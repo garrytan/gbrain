@@ -52,6 +52,9 @@ export interface SwapRecord {
     gaps?: { total: number; observed_at: string };
     at: string;
   };
+  /** The managed carry (managed-carry.ts): only a run whose record says `managed` has it, so an unmanaged record keeps the
+   * bytes it had before the carry existed. */
+  managed_carry?: ManagedCarryRecord;
   switch?: { previous: PreviousAuthority; at: string };
   /** Set when a resume found this run switched with no store fence for it (a build without the fence, or another
    * run's accepted fence): writes may have reached the Rust store before the fence, so a failed probe never restores
@@ -62,6 +65,23 @@ export interface SwapRecord {
   error?: { state: SwapState; code: string; reason: string | null; diagnostic_id: string; at: string } | null;
   /** A failback of this swap (`gbrain engine swap --to <old engine>`); the swap's own state stays `succeeded`. */
   failback?: FailbackRecord;
+}
+
+/**
+ * The receipt of a managed carry. `plan_digest` names the Rust store's managed carry plan the pre-copy used. `precopy` is
+ * the resumable cursor of the copy before the write fence: the relation it is in and the last key it sent (null at the
+ * start of that relation); `done` once every relation is copied. `delta` is the carry behind the fence. `verified` is the
+ * check behind the fence that a resume at `verified` trusts only for the carry plan it names.
+ */
+export interface ManagedCarryRecord {
+  plan_digest: string;
+  precopy: { relation: string | null; after: string[] | null; rows: number; done: boolean; at: string };
+  delta?: { changes: number; carried: number; deleted: number; recopied: string[]; at: string };
+  verified?: {
+    plan_digest: string;
+    relations: Array<{ relation: string; rows: number; digest: string; checked_keys: number }>;
+    at: string;
+  };
 }
 
 export const FAILBACK_STATES = ['planned', 'copied', 'verified', 'switched', 'succeeded'] as const;

@@ -135,8 +135,9 @@ const SWITCH_SOURCE_TEXT: Record<'env' | 'config' | 'default', string> = {
  * incarnation. The swap does not copy `persistence_source_bindings` either, so a claimed source would lose its claim and
  * classic sync, which refuses a claimed source (persistence/sync-authority.ts), would run on it after the cutover.
  */
-function managedReason(enabled: boolean, claimed: readonly string[]): string {
+function managedReason(enabled: boolean, claimed: readonly string[], approved = false): string {
   if (enabled) return 'persistence_brain.enabled is true';
+  if (approved && claimed.length === 0) return 'the run was approved as a managed brain; persistence_brain.enabled is false now and no writer claims a source, but the run still carries the managed-mode tables, so it is checked as managed';
   return `persistence_brain.enabled is false, but a writer claims source(s) ${claimed.join(', ')} through persistence_source_bindings; the swap does not copy the claim, so classic sync, which refuses a claimed source, would run on it after the cutover`;
 }
 
@@ -145,12 +146,12 @@ function managedReason(enabled: boolean, claimed: readonly string[]): string {
  * the run checks it again before the recovery checkpoint, before the drain and inside the fence transaction (plan.ts
  * managedRunGate). `unserved`: the Rust
  * engine of this build does not serve managed mode (plan.ts rustHoldsManagedStorage). `switch_off`: it does, but the
- * managed-swap switch is off (plan.ts managedSwapSwitch). `not_carried`: the switch is on, but the Rust seed plan does not copy
- * the managed-mode tables (plan.ts rustCarriesManagedMode), so a cutover would leave the brain unmanaged.
+ * managed-swap switch is off (plan.ts managedSwapSwitch). `not_carried`: the switch is on, but the Rust store's managed carry plan does
+ * not carry the managed-mode tables (managed-carry.ts planCarriesManagedMode), so a cutover would leave the brain unmanaged.
  */
-export function managedStorageError(kind: ManagedStorageRefusal = 'unserved', opts: { source?: 'env' | 'config' | 'default'; stage?: ManagedRefusalStage; enabled?: boolean; claimed?: readonly string[] } = {}): OperationError {
+export function managedStorageError(kind: ManagedStorageRefusal = 'unserved', opts: { source?: 'env' | 'config' | 'default'; stage?: ManagedRefusalStage; enabled?: boolean; claimed?: readonly string[]; approved?: boolean } = {}): OperationError {
   const row = SWAP_RECOVERY.managed_storage;
-  const reason = managedReason(opts.enabled ?? true, opts.claimed ?? []);
+  const reason = managedReason(opts.enabled ?? true, opts.claimed ?? [], opts.approved === true);
   const uses = `This brain uses managed storage (${reason}).`;
   const run = opts.stage === 'run' || opts.stage === 'run_start';
   const fenced = opts.stage === 'fenced';
@@ -186,7 +187,7 @@ export function managedStorageError(kind: ManagedStorageRefusal = 'unserved', op
   }
   if (kind === 'not_carried') {
     return out('The swap is refused: this brain uses managed storage, and this build\'s swap does not copy the managed-mode tables to the Rust engine.',
-      `${uses} The managed-swap switch is on, but the Rust store's seed plan does not copy the managed-mode tables: ${MANAGED_TABLES_LEFT}. A cutover would report success with managed mode lost. ${changed}`,
+      `${uses} The managed-swap switch is on, but the Rust store's managed carry plan does not carry the managed-mode tables: ${MANAGED_TABLES_LEFT}. A cutover would report success with managed mode lost. ${changed}`,
       `This brain uses managed storage. The managed-swap switch is on, but this build's engine swap does not copy the managed-mode tables to the Rust engine, so the swap is refused and the brain keeps its current engine.`,
       'Do you want to keep this brain on its current engine until a build carries managed mode?');
   }

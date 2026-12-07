@@ -19,8 +19,7 @@ import { activeWorktreeRefreshes } from '../persistence/worktree-refresh.ts';
 import { evaluateReadiness, type GapEvidence, type ReadinessVerdict, type ShadowStatus } from './readiness.ts';
 import { seedBlock, type GapEvidenceReader, type SwapSeedBlock } from './seed-gap-recheck.ts';
 import { servedCapabilities } from '../rust-engine/store-capabilities.ts';
-import type { SeedPlan } from '../rust-engine/store.ts';
-import type { Rpc } from './verify.ts';
+import { planCarriesManagedMode, type ManagedCarryPlan } from './managed-carry.ts';
 import { capabilityReport, estimateWritePause, type CapabilityReport, type WritePauseEstimate } from './capability.ts';
 import { swapBlockers, type SwapBlocker } from './gates.ts';
 import { policyInForce, READINESS_POLICY, type PolicyInForce, type ReadinessPolicy } from './policy.ts';
@@ -205,16 +204,18 @@ export async function readClaimedSources(engine: BrainEngine): Promise<string[]>
  * runs `READ COMMITTED`: fence.ts fencePrimary) both reads come after the fence's table locks, so a claim committed before
  * them is seen and refuses with the fence rolled back, and the fence refuses any claim after that.
  */
-export interface ManagedUse { enabled: boolean; claimed: readonly string[] }
-export async function assertNotManaged(engine: BrainEngine, managedSwapEnv?: string, stage: ManagedRefusalStage = 'plan', lock?: 'share'): Promise<ManagedUse | null> {
+export interface ManagedUse { enabled: boolean; claimed: readonly string[]; approved?: boolean }
+export async function assertNotManaged(engine: BrainEngine, managedSwapEnv?: string, stage: ManagedRefusalStage = 'plan', lock?: 'share', approvedManaged = false): Promise<ManagedUse | null> {
   const enabled = await readManagedMode(engine, { lock, refusal: { subject: 'The engine swap plan', consequence: 'the swap refuses rather than guess whether the brain uses managed storage' } });
   const claimed = await readClaimedSources(engine);
-  if (!enabled && claimed.length === 0) return null;
-  const why = { stage, enabled, claimed };
+  // A run approved as managed is checked as managed even when the brain reads unmanaged now: it carries the managed-mode
+  // tables either way, and only a build and switch that carry managed mode may do that.
+  if (!enabled && claimed.length === 0 && !approvedManaged) return null;
+  const why = { stage, enabled, claimed, ...(!enabled && claimed.length === 0 ? { approved: true } : {}) };
   if (!rustHoldsManagedStorage()) throw managedStorageError('unserved', why);
   const sw = await managedSwapSwitch(engine, managedSwapEnv);
   if (!sw.on) throw managedStorageError('switch_off', { ...why, source: sw.source });
-  return { enabled, claimed };
+  return why.approved ? { enabled, claimed, approved: true } : { enabled, claimed };
 }
 
 /** The managed-mode tables a swap must carry to the Rust store before a managed brain may cut over: every persistence table
@@ -241,19 +242,15 @@ export function managedApproved(run: { managed?: boolean; plan_hash: string; man
   return run.plan_hash === planHash;
 }
 
-/** Whether the Rust store's seed plan copies every managed-mode table (MANAGED_MODE_RELATIONS). */
-export async function rustCarriesManagedMode(rpc: Rpc): Promise<boolean> {
-  const plan = await rpc<SeedPlan>('seedPlan', {}, 30_000);
-  const carried = new Set(plan.relations.map(r => r.relation));
-  return MANAGED_MODE_RELATIONS.every(name => carried.has(name));
-}
-
 /** When the run checks managed mode: before the recovery checkpoint (`before_checkpoint`, so a refused run writes no
  * checkpoint), before the drain, inside the transaction that puts the write fence up, and with the fence already up
  * (`fenced`: before the final verification and before the switch, so a run recorded at `fenced` or `verified` by a build
  * without this check is checked on resume). */
 export type ManagedGatePhase = 'before_checkpoint' | 'before_drain' | 'in_fence' | 'fenced';
-export type ManagedRunGate = (engine: BrainEngine, phase: ManagedGatePhase) => Promise<void>;
+export type ManagedRunGate = ((engine: BrainEngine, phase: ManagedGatePhase) => Promise<void>) & {
+  /** The Rust store's managed carry plan the gate read, or null when it has not read one (an unmanaged run). */
+  carryPlan(): ManagedCarryPlan | null;
+};
 
 /**
  * The run's managed-mode check (run.ts runSwapStates, fence.ts fencePrimary). The plan check runs before the approval, so a
@@ -263,19 +260,23 @@ export type ManagedRunGate = (engine: BrainEngine, phase: ManagedGatePhase) => P
  * SHARE`: on a connection whose default isolation is REPEATABLE READ the transaction's snapshot predates the trigger locks,
  * and a locking read of a row changed since then fails the transaction instead of reading the old mode. A managed brain
  * passes only when this build serves managed mode, the switch is on, the approved plan read the brain as managed
- * (`approvedManaged`, the run record's `managed`), and the Rust seed plan copies the managed-mode tables (asked once per run
- * invocation, before the checkpoint, before the drain or with the fence up; a brain that turned managed inside the fence was never asked, and refuses).
+ * (`approvedManaged`, the run record's `managed`), and the Rust store's managed carry plan carries the managed-mode tables
+ * (managed-carry.ts planCarriesManagedMode; asked once per run invocation, before the checkpoint, before the drain or with
+ * the fence up; a brain that turned managed inside the fence was never asked, and refuses). A run approved as managed is
+ * checked as managed even when the brain reads unmanaged now. `carries` throws a typed `CarryError` when the plan cannot
+ * be read; run.ts records it as `verification_incomplete`.
  */
-export function managedRunGate(managedSwapEnv: string | undefined, carries: () => Promise<boolean>, approvedManaged = false): ManagedRunGate {
-  let carried: boolean | null = null;
-  return async (engine, phase) => {
+export function managedRunGate(managedSwapEnv: string | undefined, carries: () => Promise<ManagedCarryPlan | null>, approvedManaged = false): ManagedRunGate {
+  let plan: ManagedCarryPlan | null | undefined;
+  const gate = async (engine: BrainEngine, phase: ManagedGatePhase): Promise<void> => {
     const stage = phase === 'fenced' ? 'fenced' : phase === 'before_checkpoint' ? 'run_start' : 'run';
-    const use = await assertNotManaged(engine, managedSwapEnv, stage, phase === 'in_fence' ? 'share' : undefined);
+    const use = await assertNotManaged(engine, managedSwapEnv, stage, phase === 'in_fence' ? 'share' : undefined, approvedManaged);
     if (!use) return;
     if (!approvedManaged) throw managedStorageError('not_approved', { stage, ...use });
-    if (carried === null && phase !== 'in_fence') carried = await carries();
-    if (carried !== true) throw managedStorageError('not_carried', { stage, ...use });
+    if (plan === undefined && phase !== 'in_fence') plan = await carries();
+    if (!plan || !planCarriesManagedMode(plan)) throw managedStorageError('not_carried', { stage, ...use });
   };
+  return Object.assign(gate, { carryPlan: () => plan ?? null });
 }
 
 /**

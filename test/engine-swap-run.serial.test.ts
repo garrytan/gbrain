@@ -22,7 +22,8 @@ import { runSwapStates, startRecord, type SwapRunDeps } from '../src/core/engine
 import { readSwapRecord, REAL_FS, swapRecordPath, swapRunDir, writeSwapRecord, type SwapFs, type SwapState } from '../src/core/engine-swap/record.ts';
 import { switchAuthority } from '../src/core/engine-swap/route.ts';
 import { DrainBlockedError, fencePrimary, primaryFenced } from '../src/core/engine-swap/fence.ts';
-import { MANAGED_MODE_RELATIONS, managedRunGate, type ManagedRunGate } from '../src/core/engine-swap/plan.ts';
+import { managedRunGate, type ManagedGatePhase, type ManagedRunGate } from '../src/core/engine-swap/plan.ts';
+import { carryingPlan } from './helpers/managed-carry-plan.ts';
 import { planFailback, runFailback, verifyFailback } from '../src/core/engine-swap/failback.ts';
 import { dropGraduationFence, readGraduationRow, withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
 import { resolveSyncPersistenceMode } from '../src/core/persistence/sync-authority.ts';
@@ -403,12 +404,12 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
   test('managed mode committed after the check before the drain is refused inside the fence, and the committed mode stays', async () => {
     const w = await open();
     const runId = '00000000-0000-4000-8000-0000000000ab';
-    const real = managedRunGate(undefined, async () => true);
+    const real = managedRunGate(undefined, async () => carryingPlan());
     // The mode is committed outside the fence transaction, after the check before the drain passed.
-    const gate: ManagedRunGate = async (engine, phase) => {
+    const gate: ManagedRunGate = Object.assign(async (engine: BrainEngine, phase: ManagedGatePhase) => {
       await real(engine, phase);
       if (phase === 'before_drain') await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-    };
+    }, { carryPlan: real.carryPlan });
     const error = await fencePrimary(w.primary, runId, { hostId: w.deps.hostId, config: w.deps.config, gate }).then(() => null, (e: unknown) => e);
     expect(error).toBeInstanceOf(OperationError);
     expect((error as OperationError).reason).toBe('managed_storage');
@@ -419,12 +420,12 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
   test('a brain that turns managed inside the fence transaction is refused there, and the fence and the change roll back', async () => {
     const w = await open();
     const runId = '00000000-0000-4000-8000-0000000000aa';
-    const real = managedRunGate(undefined, async () => true);
+    const real = managedRunGate(undefined, async () => carryingPlan());
     // The mode flips after the gate's check before the drain and after the triggers are in place, inside the same transaction.
-    const gate: ManagedRunGate = async (engine, phase) => {
+    const gate: ManagedRunGate = Object.assign(async (engine: BrainEngine, phase: ManagedGatePhase) => {
       if (phase === 'in_fence') await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
       await real(engine, phase);
-    };
+    }, { carryPlan: real.carryPlan });
     const error = await fencePrimary(w.primary, runId, { hostId: w.deps.hostId, config: w.deps.config, gate }).then(() => null, (e: unknown) => e);
     expect(error).toBeInstanceOf(OperationError);
     expect((error as OperationError).reason).toBe('managed_storage');
@@ -517,15 +518,8 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     delete legacy.managed;
     writeFileSync(w.deps.recordPath, JSON.stringify(legacy));
     await withGraduationRun(w.primary, legacy.run_id, tx => tx.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1'));
-    // The seed plan of a build whose swap copies the managed-mode tables; every later call is the real store.
-    let asked = false;
-    const openRust = async () => {
-      const side = await w.deps.openRust();
-      if (asked) return side;
-      asked = true;
-      return { ...side, rpc: async <T>(method: string, args?: Record<string, unknown>, ms?: number): Promise<T> =>
-        method === 'seedPlan' ? ({ relations: MANAGED_MODE_RELATIONS.map(relation => ({ relation })) } as T) : side.rpc<T>(method, args, ms) };
-    };
+    // The store of this build carries the managed-mode tables (managedCarryPlan); the run carries them behind the fence.
+    const openRust = w.deps.openRust;
     const cli = async (extra: string[]): Promise<{ code: number; doc: Record<string, any> }> => {
       let text = '';
       const code = await withEnv({ GBRAIN_HOME: w.home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, async () => runEngineSwap(['--to', 'rust', '--resume', ...extra, '--json'], {

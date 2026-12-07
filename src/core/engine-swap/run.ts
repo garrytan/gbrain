@@ -32,7 +32,11 @@ import {
   readSwapRecord, REAL_FS, swapRunDir, writeSwapRecord, type SwapFs, type SwapRecord, type SwapState,
 } from './record.ts';
 import { swapRefusal, type SwapRefusalReason } from './refusals.ts';
-import { managedLossesDigest, managedRunGate, rustCarriesManagedMode, type ManagedRunGate } from './plan.ts';
+import { managedLossesDigest, managedRunGate, type ManagedRunGate } from './plan.ts';
+import {
+  CarryError, carryAndVerifyManaged, dropManagedTracking, managedCarryPlanDigest, precopyManaged, readManagedCarryPlan,
+  type CarryDeps, type ManagedCarryPlan,
+} from './managed-carry.ts';
 import {
   configNamesStore, probePassed, restoreAuthority, savedDatabaseUrl, switchAuthority, type PreviousAuthority, type RouteProber,
 } from './route.ts';
@@ -56,7 +60,7 @@ export interface SwapRunDeps {
   openRust: () => Promise<RustSide>;
   /** One store-fence call. Production goes through the store's owner, or opens the store when none runs
    * (engine-swap.ts `defaultStoreFence`); unset, the call goes through `openRust` (tests). */
-  storeFence?: (op: 'read' | 'install' | 'accept', runId: string) => Promise<SwapFenceMarker | null>;
+  storeFence?: (op: 'read' | 'install' | 'accept' | 'release', runId: string) => Promise<SwapFenceMarker | null>;
   prober: RouteProber;
   /** Re-checked right before the switch: a refusal when anything still selects the old engine. */
   routeCheck: () => OperationError | null;
@@ -80,7 +84,7 @@ export type SwapStep = 'store_fenced' | 'config_published' | 'store_accepted' | 
 const DIAG = (): string => randomUUID().slice(0, 8);
 
 /** One store-fence call: `deps.storeFence`, else through the Rust side, closed after. */
-async function storeFence(deps: SwapRunDeps, op: 'read' | 'install' | 'accept', runId: string): Promise<SwapFenceMarker | null> {
+async function storeFence(deps: SwapRunDeps, op: 'read' | 'install' | 'accept' | 'release', runId: string): Promise<SwapFenceMarker | null> {
   if (deps.storeFence) return deps.storeFence(op, runId);
   const rust = await deps.openRust();
   try {
@@ -174,15 +178,64 @@ async function fencedManagedStep(record: SwapRecord, deps: SwapRunDeps, gate: Ma
 }
 
 /** Runs one managed-mode check and records its refusal: `managed_storage` for a managed refusal, `storage_error` (with no
- * refusal reason) for a missing or malformed persistence state. Any other error is thrown as it is. */
+ * refusal reason) for a missing or malformed persistence state, and the code of a managed carry step that could not finish
+ * (managed-carry.ts CarryError) as `verification_incomplete`. Any other error is thrown as it is. */
 async function managedStep(record: SwapRecord, deps: SwapRunDeps, check: () => Promise<void>): Promise<void> {
   try {
     await check();
   } catch (error) {
     if (isManagedRefusal(error)) fail(record, deps, record.state, 'managed_storage', 'managed_storage');
     else if (isStorageRefusal(error)) fail(record, deps, record.state, 'storage_error', null);
+    else if (error instanceof CarryError) {
+      fail(record, deps, record.state, error.code, 'verification_incomplete');
+      throw swapRefusal('verification_incomplete', `the managed carry stopped: ${error.message}.`, carryConsequence(record.state));
+    }
     throw error;
   }
+}
+
+/** What a stopped managed carry leaves, by the state it stopped in. */
+function carryConsequence(state: SwapState): string {
+  return state === 'checkpointed'
+    ? 'The run stopped before the write fence: nothing was switched and the brain keeps its current engine. Fix what the error names, then run --resume; the copy continues where it stopped.'
+    : 'The primary keeps authority and stays fenced; nothing was switched. Fix what the error names, then run --resume.';
+}
+
+/** The managed carry plan the gate read this invocation; a managed run whose gate read none cannot carry. */
+function carryPlanOf(gate: ManagedRunGate): ManagedCarryPlan {
+  const plan = gate.carryPlan();
+  if (!plan) throw new CarryError('carry_plan_unreadable', 'the run has no managed carry plan from the Rust store');
+  return plan;
+}
+
+/** Runs one managed carry step with the Rust side open, the record saved after each batch. */
+async function carryStep(record: SwapRecord, deps: SwapRunDeps, gate: ManagedRunGate,
+  step: (d: CarryDeps, plan: ManagedCarryPlan) => Promise<void>): Promise<void> {
+  await managedStep(record, deps, async () => {
+    const plan = carryPlanOf(gate);
+    let rust: RustSide;
+    try { rust = await deps.openRust(); } catch (error) {
+      throw new CarryError('carry_store_unavailable', `the Rust store could not be opened for the managed carry (${message(error)})`);
+    }
+    try {
+      await step({
+        primary: deps.primary, rpc: rust.rpc, runId: record.run_id, now: () => deps.now?.() ?? new Date(), progress: deps.progress,
+        save: () => { record.updated_at = (deps.now?.() ?? new Date()).toISOString(); writeSwapRecord(deps.recordPath, record, deps.fs ?? REAL_FS); },
+      }, plan);
+    } catch (error) {
+      if (error instanceof CarryError || isManagedRefusal(error) || isStorageRefusal(error)) throw error;
+      throw new CarryError('carry_failed', message(error));
+    } finally {
+      await rust.close();
+    }
+  });
+}
+
+/** Whether the record holds a managed carry verified for the plan the gate read this invocation. */
+function carryVerifiedFor(record: SwapRecord, gate: ManagedRunGate): boolean {
+  const plan = gate.carryPlan();
+  const verified = record.managed_carry?.verified;
+  return plan !== null && verified !== undefined && verified.plan_digest === managedCarryPlanDigest(plan);
 }
 
 function isManagedRefusal(error: unknown): boolean {
@@ -197,11 +250,15 @@ function isStorageRefusal(error: unknown): boolean {
 /** Runs (or resumes) `record` to `succeeded`. Throws a typed error at the first state that cannot finish. */
 export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Promise<SwapRecord> {
   const fs = deps.fs ?? REAL_FS;
-  // One managed-mode gate per invocation, so the Rust seed plan is asked at most once.
+  // One managed-mode gate per invocation, so the Rust store's managed carry plan is asked at most once.
   const gate = managedRunGate(deps.managedSwapEnv, async () => {
-    const rust = await deps.openRust();
-    try { return await rustCarriesManagedMode(rust.rpc); } finally { await rust.close(); }
+    let rust: RustSide;
+    try { rust = await deps.openRust(); } catch (error) {
+      throw new CarryError('carry_plan_unreadable', `the Rust store could not be opened to read its managed carry plan (${message(error)})`);
+    }
+    try { return await readManagedCarryPlan(rust.rpc); } finally { await rust.close(); }
   }, record.managed === true);
+  const managed = record.managed === true;
   for (;;) {
     const state = record.state;
     if (state === 'succeeded') return record;
@@ -231,6 +288,11 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
         'A checkpoint that changed after it was written is never trusted. The primary keeps authority.');
     }
     if (state === 'checkpointed') {
+      if (managed) {
+        // The managed pre-copy runs before the drain, with the change tracking on, so the fence waits only for the delta.
+        await managedStep(record, deps, () => gate(deps.primary, 'before_drain'));
+        await carryStep(record, deps, gate, (d, plan) => precopyManaged(d, record, plan));
+      }
       await fenceStep(record, deps, gate);
       advance(record, deps, 'fenced');
       continue;
@@ -240,7 +302,25 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
       throw swapRefusal('verification_incomplete', 'the write fence on the primary is gone.', 'Without the fence a write could land after the final digest. Run --resume from the fence step.');
     }
     if (state === 'fenced' || state === 'verified') await fencedManagedStep(record, deps, gate);
+    if (state === 'verified' && managed && !configNamesStore(deps.rustStore) && !carryVerifiedFor(record, gate)) {
+      // A managed run is switched only on a carry verified for the store's current managed carry plan. A record from an
+      // earlier attempt or another build (or one whose switch was undone after a failed probe) is verified again: lift
+      // this run's store fence, which a carry write may not cross, and go back to `fenced`. The config does not name the
+      // Rust store, so nothing reached it since the fence went up.
+      try {
+        await storeFence(deps, 'release', record.run_id);
+      } catch (error) {
+        fail(record, deps, state, 'store_fence_failed', 'verification_incomplete');
+        throw swapRefusal('verification_incomplete', `the Rust store fence could not be lifted to verify the managed carry again (${message(error)}).`,
+          'Nothing was switched, so the old engine keeps authority and stays fenced. Fix what the error names, then run --resume.');
+      }
+      record.state = 'fenced';
+      writeSwapRecord(deps.recordPath, record, fs);
+      deps.progress?.('engine swap: the managed carry is verifying again behind the write fence');
+      continue;
+    }
     if (state === 'fenced') {
+      if (managed) await carryStep(record, deps, gate, (d, plan) => carryAndVerifyManaged(d, record, plan));
       const rust = await deps.openRust();
       try {
         record.verify = await verifyEngines({ primary: deps.primary, reads: rust.reads, rpc: rust.rpc, dir: deps.shadowDir, intervalRows: deps.intervalRows, seedPlanDigest: record.seed_plan_digest });
@@ -333,6 +413,10 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
       await markPrimaryCutover(deps.primary, record.run_id);
       deps.onStep?.('primary_cutover');
       advance(record, deps, 'succeeded');
+      // The change tracking is no longer read once the primary is cut over; a failed drop leaves only the evidence schema.
+      if (managed) await dropManagedTracking(deps.primary, record.run_id).catch((error: unknown) => {
+        deps.progress?.(`engine swap: the managed carry's change tracking could not be removed from the old engine (${message(error)})`);
+      });
       continue;
     }
   }

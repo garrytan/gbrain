@@ -179,7 +179,7 @@ const rustSlugs = async (w: World): Promise<string[]> =>
       expect((await primary.executeRaw<{ default_transaction_isolation: string }>('SHOW default_transaction_isolation'))[0]!.default_transaction_isolation).toBe('repeatable read');
       const runId = '00000000-0000-4000-8000-0000000000aa';
       const opts = { hostId: '00000000-0000-4000-8000-000000000002', config: { engine: 'postgres', embedding_disabled: true } as never };
-      const gate = managedRunGate(undefined, async () => false);
+      const gate = managedRunGate(undefined, async () => null);
       // A write turns managed mode on and holds its row lock. The check before the drain cannot see it (not committed), so
       // the fence goes on: its transaction takes its snapshot, then its trigger DDL waits for the table lock the write holds.
       // (A run whose fence is already fully up skips the fence transaction and checks with the fence up instead.)
@@ -228,7 +228,7 @@ const rustSlugs = async (w: World): Promise<string[]> =>
       await primary.connect({ database_url: db.databaseUrl, poolSize: 4 });
       const runId = '00000000-0000-4000-8000-0000000000ab';
       const opts = { hostId: '00000000-0000-4000-8000-000000000002', config: { engine: 'postgres', embedding_disabled: true } as never };
-      const gate = managedRunGate(undefined, async () => false);
+      const gate = managedRunGate(undefined, async () => null);
       const held = writer.begin(async tx => {
         await tx.unsafe(`INSERT INTO persistence_source_bindings (source_id, source_incarnation, worktree_id)
           SELECT id, incarnation, '${WORKTREE}' FROM sources WHERE id = 'work-example'`);
