@@ -520,7 +520,7 @@ src/core/schema-pack/unify-types-handler.ts	execute_raw	1
 src/core/schema-verify.ts	execute_raw	2
 src/core/search-vector-backfill.ts	execute_raw	3
 src/core/search/dedup.ts	execute_raw	1
-src/core/search/fact-relevance.ts	execute_raw	3	GST-4534 (master): readEntityDatedFacts, the general dated-fact history read; GST-5166 (master): +1 readUnslottedTransitionRows (an engine without raw SQL skips it by a typed lacksRawSql check) and +1 readMentionedEntityDatedFacts; the Rust brain refuses the dated reads with engine_capability_missing until typed members exist (part 7.2 for the two dated-fact reads, part 8 for readUnslottedTransitionRows)
+src/core/search/fact-relevance.ts	execute_raw	2	GST-4534 (master): readEntityDatedFacts, the general dated-fact history read; GST-5166 (master): +1 readMentionedEntityDatedFacts; the Rust brain refuses the dated reads with engine_capability_missing until typed members exist (part 7.2); readUnslottedTransitionRows now reads through the typed member
 src/core/search/projection-statistics.ts	execute_raw	11
 src/core/search/query-cache-gate.ts	execute_raw	2
 src/core/search/query-cache.ts	execute_raw	6

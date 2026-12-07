@@ -23,7 +23,6 @@
  * (deriveSlotEnds) group every key of one entity as that entity.
  */
 import type { BrainEngine } from '../engine.ts';
-import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { PageReadScope } from '../types.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
@@ -1272,9 +1271,7 @@ export async function slotWindows(engine: BrainEngine, scope: FactPoolScope, rea
   }
   const entityPairs = resolved.flatMap(k => k.slugs.map(entity_slug => ({ source_id: k.source_id, entity_slug })));
   let unslottedRows: Awaited<ReturnType<typeof readUnslottedTransitionRows>> = [];
-  // An engine without raw SQL (the Rust addon) skips GST-5166's unslotted-transition read by a typed capability check and
-  // keeps the windows from its typed slot rows (known gap, pinned by a parity case; closes in part 8 before the opt-in swap).
-  if (!lacksRawSql(engine) && Number.isFinite(earliestMs)) {
+  if (Number.isFinite(earliestMs)) {
     try {
       unslottedRows = await readUnslottedTransitionRows(engine, scope, entityPairs, { minValidFrom: new Date(earliestMs) });
     } catch (err) { // silent-read-ok: auxiliary unslotted transition read falls back to already-fetched slotRows ends

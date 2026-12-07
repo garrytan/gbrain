@@ -2131,6 +2131,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'readFactsEmbeddingColumn': OOS.factsRecallSites,
   'listNearestFacts': OOS.factsRecallSites,
   'listSlotRows': OOS.factsRecallSites,
+  'readUnslottedTransitionRows': OOS.factsRecallSites,
   'listPoolUnbackedKeys': OOS.factsRecallSites,
   'listCallOffCueFacts': OOS.factsRecallSites,
   'listPoolEntityPairs': OOS.factsRecallSites,
