@@ -17,7 +17,8 @@
 //! - `t 0x02 id` -> a write gate receipt; `t 0x03 target_table \0 target_id \0 content_hash \0
 //!   detector_version` -> its id ([`write_gate`]).
 //! - `t 0x04 id` -> a write gate hold; `t 0x05 source \0 slug \0 fingerprint \0
-//!   detector_version` -> its id ([`write_gate`]).
+//!   detector_version [\0 page_id]` -> its id, and `t 0x11 source \0 page_id \0 fingerprint \0
+//!   detector_version` -> the id of a hold bound to a page ([`write_gate`]).
 //! - `t 0x06 id` -> a trust proposal; `t 0x07 action \0 target_table \0 target_id \0
 //!   related_table \0 related_id` -> the id of the pending one; `t 0x08 table \0 row_id
 //!   proposal_id` -> empty, a proposal that names the row ([`proposals`]).

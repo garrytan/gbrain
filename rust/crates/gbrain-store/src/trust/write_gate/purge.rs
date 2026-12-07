@@ -5,8 +5,8 @@
 //! else removes them with the page.
 
 use super::{
-    HOLD, HOLD_DEDUPE, HoldRecord, ReceiptRecord, all_holds, all_receipts, by_id, delete_receipt,
-    read_id, receipts_of, tagged,
+    HOLD, HOLD_DEDUPE, HoldRecord, ReceiptRecord, all_holds, all_receipts, by_id,
+    delete_hold_indexes, delete_receipt, receipts_of, tagged,
 };
 use crate::error::{Result, StoreError};
 use crate::kv::{KvWrite, scan_prefix};
@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
 /// One purged page of `deletePurgedSlugHolds`: its slug and, for a tombstone expiry, the instant it was soft deleted (ISO
-/// text, microseconds kept). The page's id, which the SQL engines also take, binds a hold to a page there; the store's holds
-/// are kept by slug alone, so it is not read.
+/// text, microseconds kept). The page's id, which the SQL engines also take, is not read: the store finds a slug's holds by
+/// slug (a bound hold keeps the slug it was last written under), so a hold bound to another page is not told apart here.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PurgedSlugPage {
@@ -85,11 +85,7 @@ pub(crate) fn delete_slug_holds(
             {
                 continue;
             }
-            let version = hold.detector_version.to_string();
-            tx.delete(&tagged(
-                HOLD_DEDUPE,
-                &[&hold.source_id, &hold.slug, &hold.fingerprint, &version],
-            ))?;
+            delete_hold_indexes(tx, &hold)?;
             tx.delete(&by_id(HOLD, id))?;
             holds += 1;
             for receipt in receipts_of(&*tx, "write_gate_holds", &id.to_string())? {
@@ -116,14 +112,7 @@ impl Store {
                 .collect();
             holds.sort_by_key(|h| h.id);
             for h in &holds {
-                let version = h.detector_version.to_string();
-                let index = tagged(
-                    HOLD_DEDUPE,
-                    &[&h.source_id, &h.slug, &h.fingerprint, &version],
-                );
-                if read_id(&*tx, &index)? == Some(h.id) {
-                    tx.delete(&index)?;
-                }
+                delete_hold_indexes(tx, h)?;
                 tx.delete(&by_id(HOLD, h.id))?;
             }
             Ok(holds.into_iter().map(|h| h.id.to_string()).collect())
@@ -135,8 +124,8 @@ impl Store {
     /// last seen) up to it, so a hold that arrived after the soft delete stays; one without loses every hold of the slug. A slug
     /// named by several pages loses the holds any of them covers. `{ write_gate_holds, write_gate_receipts }`.
     ///
-    /// The store keeps a hold by source and slug alone (no bound page, no candidate pages, no recheck notes), so the SQL
-    /// engines' rules for a hold bound to another page or marked with candidates have no rows here. The deletes are
+    /// The store finds a hold by source and slug alone (no candidate pages, no recheck notes), so the SQL engines' rule that
+    /// leaves a hold bound to another page alone, and their rules for a hold marked with candidates, are not applied here. The deletes are
     /// `delete_slug_holds`, which the page hard deletes also run inside their own transaction.
     pub fn delete_purged_slug_holds(
         &self,
