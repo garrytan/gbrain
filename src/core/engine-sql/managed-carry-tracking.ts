@@ -23,6 +23,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 
 type Db = Pick<BrainEngine, 'executeRaw'>;
 type TxDb = Pick<BrainEngine, 'executeRaw' | 'transaction'>;
@@ -57,7 +58,7 @@ export const CARRY_FUNCTION = 'gbrain_carry.track';
 export const CARRY_ROW_TRIGGER = 'gbrain_carry_rows';
 export const CARRY_TRUNCATE_TRIGGER = 'gbrain_carry_trunc';
 
-/** The run's last 'truncate' row names the whole relation; its key is the empty object. */
+/** What a change recorded: a `truncate` names the whole relation and has the empty object for its key. */
 export type CarryOp = 'insert' | 'update' | 'delete' | 'truncate';
 
 /** One changed key of a carried table: the latest event recorded for it. `key` maps each key column to its text; `{}` for a truncate. */
@@ -73,6 +74,8 @@ export class CarryTrackingError extends Error {
   }
 }
 
+const CARRY_RUN_TABLE = `${CARRY_SCHEMA}.run`;
+const CARRY_CHANGES_TABLE = `${CARRY_SCHEMA}.changes`;
 const RELATIONS_SQL = `ARRAY[${MANAGED_CARRY_RELATIONS.map(r => `'${r}'`).join(', ')}]::text[]`;
 const keyObject = (rel: ManagedCarryRelation, row: 'OLD' | 'NEW'): string =>
   `jsonb_build_object(${MANAGED_CARRY_KEYS[rel].map(c => `'${c}', ${row}.${c}::text`).join(', ')})`;
@@ -103,7 +106,7 @@ END
 `;
 const FUNCTION_MD5 = createHash('md5').update(FUNCTION_BODY).digest('hex');
 
-const CREATE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION ${CARRY_FUNCTION}() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $carry$${FUNCTION_BODY}$carry$`;
+const CREATE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION ${CARRY_FUNCTION}() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS ` + '$carry$' + FUNCTION_BODY + '$carry$';
 
 /** Every statement of the install, one per call (PGLite runs a single statement per query), in dependency order. */
 const INSTALL_SQL: readonly string[] = [
@@ -151,6 +154,12 @@ const DROP_SQL: readonly string[] = [
 
 interface Binding { schemaExists: boolean; bound: boolean; runId: string | null }
 
+/** Runs a fragment: its constant text spliced, its values bound by renderFragment. */
+function run<T>(db: Db, fragment: SqlFragment): Promise<T[]> {
+  const { text, params } = renderFragment(fragment);
+  return db.executeRaw<T>(text, params);
+}
+
 async function readBinding(db: Db): Promise<Binding> {
   const [row] = await db.executeRaw<{ schema_exists: boolean; bound: boolean }>(
     `SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = '${CARRY_SCHEMA}') AS schema_exists,
@@ -175,15 +184,15 @@ export async function trackingIntact(engine: Db, runId: string): Promise<boolean
   assertRunId(runId);
   const binding = await readBinding(engine);
   if (!binding.bound || binding.runId !== runId) return false;
-  const [row] = await engine.executeRaw<{ changes: boolean; schema_ok: boolean; body_ok: boolean | null; triggers: string }>(
-    `SELECT to_regclass('${CARRY_SCHEMA}.changes') IS NOT NULL AS changes,
+  const [row] = await run<{ changes: boolean; schema_ok: boolean; body_ok: boolean | null; triggers: string }>(engine, sqlFragment`
+    SELECT to_regclass(${trustedSql(`'${CARRY_SCHEMA}.changes'`)}) IS NOT NULL AS changes,
             r.brain_schema = current_schema() AS schema_ok,
-            (SELECT md5(p.prosrc) = r.function_md5 FROM pg_proc p WHERE p.oid = to_regprocedure('${CARRY_FUNCTION}()')) AS body_ok,
+            (SELECT md5(p.prosrc) = r.function_md5 FROM pg_proc p WHERE p.oid = to_regprocedure(${trustedSql(`'${CARRY_FUNCTION}()'`)})) AS body_ok,
             (SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-              WHERE n.nspname = current_schema() AND c.relname = ANY(${RELATIONS_SQL}) AND NOT t.tgisinternal
-                AND t.tgfoid = to_regprocedure('${CARRY_FUNCTION}()') AND t.tgenabled = 'A'
-                AND ((t.tgname = '${CARRY_ROW_TRIGGER}' AND t.tgtype = 29) OR (t.tgname = '${CARRY_TRUNCATE_TRIGGER}' AND t.tgtype = 32)))::text AS triggers
-       FROM ${CARRY_SCHEMA}.run r WHERE r.singleton = 1`);
+              WHERE n.nspname = current_schema() AND c.relname = ANY(${[...MANAGED_CARRY_RELATIONS]}::text[]) AND NOT t.tgisinternal
+                AND t.tgfoid = to_regprocedure(${trustedSql(`'${CARRY_FUNCTION}()'`)}) AND t.tgenabled = 'A'
+                AND ((t.tgname = ${CARRY_ROW_TRIGGER} AND t.tgtype = 29) OR (t.tgname = ${CARRY_TRUNCATE_TRIGGER} AND t.tgtype = 32)))::text AS triggers
+       FROM ${trustedSql(CARRY_RUN_TABLE)} r WHERE r.singleton = 1`);
   return row !== undefined && row.changes === true && row.schema_ok === true && row.body_ok === true && Number(row.triggers) === MANAGED_CARRY_RELATIONS.length * 2;
 }
 
@@ -199,14 +208,14 @@ export async function installCarryTracking(engine: TxDb, runId: string): Promise
     await tx.executeRaw(LOCK_AND_SERIALIZE_SQL);
     const binding = await readBinding(tx);
     if (binding.bound) {
-      if (binding.runId !== runId) throw new CarryTrackingError('carry_tracking_other_run', `carry tracking is live for run ${binding.runId}, not ${runId}`);
+      if (binding.runId !== null && binding.runId !== runId) throw new CarryTrackingError('carry_tracking_other_run', `carry tracking is live for run ${binding.runId}, not ${runId}`);
       if (await trackingIntact(tx, runId)) return { installed: false };
       throw new CarryTrackingError('carry_tracking_lost', `carry tracking for run ${runId} is installed but no longer intact; drop it and start the carry over`);
     }
     if (binding.schemaExists) throw new CarryTrackingError('carry_tracking_foreign_schema', `a schema named ${CARRY_SCHEMA} exists that carry tracking did not create`);
-    await tx.executeRaw(`SELECT set_config('gbrain.carry_run', $1, true)`, [runId]);
+    await run(tx, sqlFragment`SELECT set_config('gbrain.carry_run', ${runId}, true)`);
     for (const sql of INSTALL_SQL) await tx.executeRaw(sql);
-    await tx.executeRaw(`INSERT INTO ${CARRY_SCHEMA}.run (run_id, function_md5) VALUES ($1, $2)`, [runId, FUNCTION_MD5]);
+    await run(tx, sqlFragment`INSERT INTO ${trustedSql(CARRY_RUN_TABLE)} (run_id, function_md5) VALUES (${runId}, ${FUNCTION_MD5})`);
     return { installed: true };
   });
 }
@@ -227,19 +236,19 @@ export async function readCarryChanges(engine: Db, runId: string, afterSeq: numb
   await requireRun(engine, runId);
   if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) throw new CarryTrackingError('carry_tracking_invalid', 'afterSeq must be a non-negative integer');
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000_000) throw new CarryTrackingError('carry_tracking_invalid', 'limit must be an integer from 1 to 1000000');
-  const rows = await engine.executeRaw<{ seq: string; relation: string; key: string; op: CarryOp }>(
-    `SELECT c.seq::text AS seq, c.relation, c.key::text AS key, c.op FROM ${CARRY_SCHEMA}.changes c
-      WHERE c.seq > $1::bigint AND c.run_id = $2
-        AND NOT EXISTS (SELECT 1 FROM ${CARRY_SCHEMA}.changes n WHERE n.relation = c.relation AND n.key = c.key AND n.seq > c.seq)
-      ORDER BY c.seq LIMIT $3::int`, [String(afterSeq), runId, limit]);
+  const rows = await run<{ seq: string; relation: string; key: string; op: CarryOp }>(engine, sqlFragment`
+    SELECT c.seq::text AS seq, c.relation, c.key::text AS key, c.op FROM ${trustedSql(CARRY_CHANGES_TABLE)} c
+      WHERE c.seq > ${String(afterSeq)}::bigint AND c.run_id = ${runId}
+        AND NOT EXISTS (SELECT 1 FROM ${trustedSql(CARRY_CHANGES_TABLE)} n WHERE n.relation = c.relation AND n.key = c.key AND n.seq > c.seq)
+      ORDER BY c.seq LIMIT ${limit}::int`);
   return rows.map(r => ({ seq: Number(r.seq), relation: r.relation, key: JSON.parse(r.key) as Record<string, string>, op: r.op }));
 }
 
 /** How many entries `readCarryChanges(runId, 0, ...)` would return: the distinct (relation, key) pairs changed since the install. */
 export async function carryChangesCount(engine: Db, runId: string): Promise<number> {
   await requireRun(engine, runId);
-  const [row] = await engine.executeRaw<{ n: string }>(
-    `SELECT count(*)::text AS n FROM (SELECT 1 FROM ${CARRY_SCHEMA}.changes WHERE run_id = $1 GROUP BY relation, key) s`, [runId]);
+  const [row] = await run<{ n: string }>(engine, sqlFragment`
+    SELECT count(*)::text AS n FROM (SELECT 1 FROM ${trustedSql(CARRY_CHANGES_TABLE)} WHERE run_id = ${runId} GROUP BY relation, key) s`);
   return Number(row?.n ?? 0);
 }
 
@@ -253,7 +262,7 @@ export async function dropCarryTracking(engine: TxDb, runId: string): Promise<{ 
   return engine.transaction(async tx => {
     await tx.executeRaw(LOCK_AND_SERIALIZE_SQL);
     const binding = await readBinding(tx);
-    if (binding.bound && binding.runId !== runId) throw new CarryTrackingError('carry_tracking_other_run', `carry tracking is live for run ${binding.runId}, not ${runId}`);
+    if (binding.runId !== null && binding.runId !== runId) throw new CarryTrackingError('carry_tracking_other_run', `carry tracking is live for run ${binding.runId}, not ${runId}`);
     if (!binding.bound && binding.schemaExists) throw new CarryTrackingError('carry_tracking_foreign_schema', `a schema named ${CARRY_SCHEMA} exists that carry tracking did not create`);
     const triggers = await tx.executeRaw<{ n: string }>(
       `SELECT count(*)::text AS n FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgname IN ('${CARRY_ROW_TRIGGER}', '${CARRY_TRUNCATE_TRIGGER}')`);
