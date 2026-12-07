@@ -215,6 +215,14 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
 
   const EVERY_READER = [`member:${ALICE}`, `member:${BOB}`, `member:${CAROL}`, `member:${DANA}`, 'group:team-a'];
 
+  test('TAG1025 refuses a non-owner arbitrary index-state probe and preserves the owner response on both call paths', async () => {
+    const probe = `g6-remote-index-probe-${route}`;
+    const ownerAnswer = await owner.readRequestIndexStates([probe]);
+    expect(ownerAnswer).toEqual([{ name: probe, valid: true, phase: null, blocks_done: null, blocks_total: null }]);
+    expect(await both('readRequestIndexStates', [[probe]], alice, same)).toEqual(twice('permission_denied:index_state_owner_only'));
+    expect(await both('readRequestIndexStates', [[probe]], dana, same)).toEqual(twice(ownerAnswer));
+  });
+
   test('g5 readLinkContextOriginPages checks each requested page against the member and source grant', async () => {
     const refs = [
       { source_id: 'default', slug: 'notes/household-open' },

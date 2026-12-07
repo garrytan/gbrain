@@ -873,6 +873,14 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     const verdict = await filterSources(engine, grant, args, call);
     return 'args' in verdict ? { ...verdict, mapRow: row => ({ ...row, evidence: [], thread_id: null, dedup_key: '' }) } : verdict;
   },
+  // Request index metadata is a doctor/maintenance read. The owner receives the native answer; any other remote caller
+  // is refused before the store sees caller-selected index names.
+  readRequestIndexStates: (_engine, _grant, args) => {
+    if (!callerIsOwner()) {
+      throw refusedForm('readRequestIndexStates', 'The request index state read', 'index_state_owner_only', 'request index states are a brain-owner maintenance read');
+    }
+    return run(...args);
+  },
   // In process a remote caller that may not read private pages reads no pin unless its credential is bound to the brain
   // owner (questions/service.ts requireOwnerCapable, GST-2059); the pins of its granted sources only. This server cannot
   // see a slug fence or a delegation, which also refuse in process, and the owner read's question-page filter
