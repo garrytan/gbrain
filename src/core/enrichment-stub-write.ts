@@ -166,7 +166,11 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
       saved.revision = (await writtenAt(tx, sourceId, slug, id!))?.revision ?? saved.revision;
     }
   };
+  // A transaction its runner runs again (the Rust store reruns a conflicted attempt) starts each attempt with no refusal
+  // and no saved row, so only the attempt that commits, or the last one that failed, decides what the call reports.
+  const attempt = () => { refusedAtWrite = null; written = null; };
   const beforeCommit = async (tx: BrainEngine) => {
+    attempt();
     await recheck?.(tx);
     const saved = await tx.readPageSnapshot(slug, { sourceId });
     await lowerSaved(tx, saved ? Number(saved.page.id) : null);
@@ -197,6 +201,7 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
     );
     try {
       await maintenanceTransaction(engine, async tx => {
+        attempt();
         await recheck?.(tx);
         // The import's content and write-gate checks, applied here: their markers ride on the page and their receipt
         // is saved in this transaction, so the page is stored with its quarantine or flag record or not at all.

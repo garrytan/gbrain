@@ -55,6 +55,8 @@ import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import type { AuthInfo } from '../../src/core/ops/contract.ts';
 import { normalizeSourceConfig } from '../../src/core/sources-load.ts';
+import { writeEntityStub } from '../../src/core/enrichment-stub-write.ts';
+import { deriveTrust } from '../../src/core/trust/taint.ts';
 
 const { arms } = parityArms(testBackends());
 const SRC = 'work';
@@ -693,4 +695,40 @@ describe('engine parity: one entity commits whole or not at all (B2, C2, D2, F2 
         .toEqual({ bothLocked: 2, firstKeys: { [STUB]: [STUB, OTHER].sort(), [OTHER]: [STUB, OTHER].sort() }, outcomes: ['written', 'written'], kim: { timeline: 1, links: 1 }, lee: { timeline: 1, links: 1 } });
     }
   }, 180_000);
+});
+
+describe('engine parity: a stub write its transaction runs again reports what the committed attempt did', () => {
+  test('a stub whose first attempt is refused at its later steps and whose rerun commits is reported saved, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      // As the Rust store's runner does for a conflicted attempt: the outermost transaction's callback runs again in a
+      // new transaction. Here the first attempt's later steps fail once, so only the rerun commits.
+      const target = arm.engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const transaction = target.transaction!;
+      let depth = 0, laterSteps = 0, reran = false;
+      target.transaction = async function (this: unknown, ...args: unknown[]) {
+        if (depth > 0) return transaction.apply(this, args);
+        depth++;
+        try {
+          try { return await transaction.apply(this, args); } catch (error) {
+            if (reran || laterSteps !== 1) throw error;
+            reran = true;
+            return await transaction.apply(this, args);
+          }
+        } finally { depth--; }
+      };
+      let saved: { id?: unknown } | null = null, refusal: unknown = null;
+      try {
+        saved = await writeEntityStub(arm.engine, { ctx: undefined, derivation: await deriveTrust(arm.engine, [], { channel: 'derive:enrichment' }),
+          sourceId: SRC, scope: { sourceId: SRC }, slug: STUB, plannedIncarnation: null,
+          stub: { frontmatter: {}, content: 'Kim Example works on the harbor.', type: 'person', title: 'Kim Example' },
+          afterSave: async () => { if (laterSteps++ === 0) throw new Error('the first attempt lost a write conflict'); } });
+      } catch (error) { refusal = (error as { code?: unknown }).code ?? String(error); } finally { target.transaction = transaction; }
+      const stored = await arm.engine.getPage(STUB, { sourceId: SRC });
+      expect({ backend: arm.backend, reran, laterSteps, refusal, savedIsStored: stored !== null && Number(stored.id) === Number(saved?.id) })
+        .toEqual({ backend: arm.backend, reran: true, laterSteps: 2, refusal: null, savedIsStored: true });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
 });
