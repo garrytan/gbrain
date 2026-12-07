@@ -231,7 +231,9 @@ export async function remoteLabelsChecked<T extends { parsedPage: { frontmatter:
  * (defaultSourceMemberWriter: an unbound credential, or a source that is neither default nor federated), the writer the
  * folder rules list, or the owner. The caller holds the source row lock `sources federate`, a binding's source and an
  * owner change (access/owner.ts setOwner, clearOwner) take, so a source federated, or an owner changed, while the call
- * ran refuses here instead of publishing the page shared.
+ * ran refuses here instead of publishing the page shared. A change to source default's federation, which this check
+ * also reads for another source (noGrantFloorReads), takes every source row (commands/sources.ts runFederate), so it
+ * waits for this page.
  */
 export async function folderReadersStillHold(tx: BrainEngine, authority: WriteAuthority, slug: string,
   stored: { deleted_at?: unknown } | null | undefined, frontmatter: unknown, folderWriter: string | null, what: string, writerStamp: boolean): Promise<void> {

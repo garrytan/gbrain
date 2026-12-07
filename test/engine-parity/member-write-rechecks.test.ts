@@ -57,6 +57,7 @@ import type { AuthInfo } from '../../src/core/ops/contract.ts';
 import { normalizeSourceConfig } from '../../src/core/sources-load.ts';
 import { writeEntityStub } from '../../src/core/enrichment-stub-write.ts';
 import { deriveTrust } from '../../src/core/trust/taint.ts';
+import { runSources } from '../../src/commands/sources.ts';
 
 const { arms } = parityArms(testBackends());
 const SRC = 'work';
@@ -782,5 +783,48 @@ describe('engine parity: a redacted source slug never chooses which page passes 
         .toEqual({ backend: arm.backend, outcomes: ['written', 'written'], redacted: true, leaks: false, tiers: ['external_untrusted', 'external_untrusted'], links: [] });
     }
     expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+});
+
+describe('engine parity: a change to source default\'s federation never lands between a member page\'s commit check and its commit', () => {
+  // Two connections: PGLite and the Rust store take one write at a time, so only Postgres can interleave them.
+  test.skipIf(!process.env.DATABASE_URL)('sources federate default waits for a member\'s page write on another source whose commit check already read default\'s federation (Postgres)', async () => {
+    const pg = arms().filter(a => a.backend === 'postgres');
+    expect(pg.length).toBe(1);
+    for (const arm of pg) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      // SRC is federated and default isolated, so SRC has no member writer and bob's new page takes no reader stamp;
+      // federating default again gives SRC one, whose new pages are stamped.
+      await setSourceFlag(arm.engine, SRC, 'federated');
+      await runSources(arm.engine, ['unfederate', 'default']);
+      const target = arm.engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const names = ['listActiveSourceConfigs', 'listSourceRoutingRows'];
+      const originals = new Map(names.map(name => [name, target[name]!]));
+      // The member-writer read runs twice: when the write is prepared (its readers), then in the commit check inside
+      // the write transaction (folderReadersStillHold). The change starts right after the second read.
+      let reads = 0, fired = false, waited = false, change: Promise<unknown> = Promise.resolve();
+      for (const name of names) {
+        target[name] = async function (this: unknown, ...args: unknown[]) {
+          const memberWriterRead = (new Error().stack ?? '').includes('defaultSourceMemberWriter');
+          const result = await originals.get(name)!.apply(this, args);
+          if (memberWriterRead && ++reads === 2 && !fired) {
+            fired = true;
+            change = runSources(arm.engine, ['federate', 'default']);
+            waited = await waitsOnLock(arm.engine, change);
+          }
+          return result;
+        };
+      }
+      let outcome: string;
+      try { outcome = await write(arm.engine, 'bob-example', 'put_page', 'notes/by-bob'); } finally { for (const [name, fn] of originals) target[name] = fn; }
+      await change;
+      const page = await arm.engine.getPage('notes/by-bob', { sourceId: SRC });
+      expect({ fired, reads, outcome, waited, readers: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
+        .toEqual({ fired: true, reads: 2, outcome: 'written', waited: true, readers: 'no reader limit' });
+      // With default federated again, the same write is stamped.
+      expect(await write(arm.engine, 'bob-example', 'put_page', 'notes/by-bob-2')).toBe('written');
+      expect((await arm.engine.getPage('notes/by-bob-2', { sourceId: SRC }))?.frontmatter?.readable_by).toEqual(['member:bob-example']);
+    }
   }, 120_000);
 });
