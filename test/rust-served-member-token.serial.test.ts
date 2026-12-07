@@ -101,7 +101,7 @@ describeAddon('a member key on the protocol v3 wire', () => {
     process.env.GBRAIN_RUST_MULTIUSER = '1';
     process.env.GBRAIN_RUST_COMMIT_LOG = '1';
     dir = mkdtempSync(join(tmpdir(), 'gbrain-member-token-'));
-    owner = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, servedOptions: { verify: { memberWire: () => wireOpen } } });
+    owner = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, servedOptions: { verify: { memberWire: () => wireOpen }, transactions: () => true } });
     await owner.connect({ engine: 'rust', database_path: dir } as never);
     const e = owner as unknown as BrainEngine;
     await addMember(e, OWNER);
@@ -232,7 +232,7 @@ describeAddon('a member key on the protocol v3 wire', () => {
 
   test('M13: a member gets no positions capability or write position and cannot send min_position', async () => {
     wireOpen = true;
-    const raw = await rawPeer(keys.bob, ['positions']);
+    const raw = await rawPeer(keys.bob, ['positions', 'txn']);
     try {
       const write = await raw.send({ t: 'fn', name: OWNER_RUN_OPERATION, args: encodeValue([
         'put_page', { slug: 'notes/bob-position', content: `---\ntitle: Note\nreadable_by: [${MEMBER}]\n---\nWritten.` },
@@ -240,7 +240,12 @@ describeAddon('a member key on the protocol v3 wire', () => {
       ]) });
       expect(write.ok).toBe(true);
       expect(await bodyOf('notes/bob-position')).toBe('Written.');
-      expect({ caps: raw.hello.caps, position: write.position }).toEqual({ caps: [], position: undefined });
+      expect({ caps: raw.hello.caps, position: write.position }).toEqual({ caps: ['txn'], position: undefined });
+      const begin = await raw.send({ t: 'txn', op: 'begin' });
+      expect(begin.ok).toBe(true);
+      const txn = decodeValue(begin.value as Wire) as string;
+      const commit = await raw.send({ t: 'txn', op: 'commit', txn });
+      expect({ ok: commit.ok, value: decodeValue(commit.value as Wire) }).toEqual({ ok: true, value: null });
       const read = await raw.send({ t: 'call', member: 'getPage', args: encodeValue(['notes/bob-position', {}]), min_position: 'cp1:0.0' });
       expect(read.ok).toBe(false);
       expect((decodeError(read.error as never) as Failure).reason).toBe('frame_malformed');
