@@ -469,7 +469,7 @@ async function planEntityOnce(
   if (action === 'updated') {
     // The source page's key is locked with the entity's, in one sorted acquisition, so two calls that mention each
     // other's pages never lock them in opposite orders; a source slug no page key accepts is left to the step, which
-    // refuses it after the recheck as before. A refused recheck wrote nothing, so the name answers as not found.
+    // saves no link and answers as a missing source page (D2). A refused recheck wrote nothing, so the name answers as not found.
     let done: { value: Mentioned } | null;
     try {
       done = stub ? await onWrittenStub(engine, stub, async tx => mentionIn!(tx, stub.authority), derivation.trust, sourceUnlinkable(opts) || !lockableSlug(request.sourceSlug) ? [] : [{ sourceId, slug: request.sourceSlug }])
@@ -504,7 +504,9 @@ interface Mentioned { timelineAdded: boolean; backlinkCreated: boolean }
  *
  * D2, checked before the link: the source page's key is locked, then the page is read; a remote caller links only to a
  * live page it can read at that point, and any caller only to a page row that exists. Otherwise the step saves no link
- * and the timeline entry still commits, so the reply is the one a missing source page gets.
+ * and the timeline entry still commits, so the reply is the one a missing source page gets. A slug no page key accepts
+ * (validateSlug rejects its spelling) never reaches the lock: the step treats it as a missing source page, so a caller's
+ * unvalidated source slug cannot abort the whole call with an internal error.
  */
 async function unmanagedMention(engine: BrainEngine, ctx: OperationContext | undefined, opts: EnrichmentTrustOptions | undefined,
   request: EnrichmentRequest, sourceId: string, scope: { sourceId: string } | undefined, slugNow: () => string,
@@ -521,7 +523,7 @@ async function unmanagedMention(engine: BrainEngine, ctx: OperationContext | und
       if (added) await recordTimelineFlag(tx, assessment, { slug, source_id: sourceId, ...entry });
       timelineAdded = true;
     }
-    if (sourceUnlinkable(opts)) return { timelineAdded, backlinkCreated: false };
+    if (sourceUnlinkable(opts) || !lockableSlug(request.sourceSlug)) return { timelineAdded, backlinkCreated: false };
     await tx.lockPageKeys([{ sourceId, slug: request.sourceSlug }]);
     // MF2: a checked caller's read of the source page is judged live, from its write authority (put_page's publication
     // check, which re-resolves the member the authority is bound to), never with the caller-access record the request

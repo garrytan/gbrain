@@ -354,3 +354,28 @@ describe('engine parity: should-fix, every flagged row of a same-day batch gets 
     expect(arms().length).toBeGreaterThan(0);
   }, 300_000);
 });
+
+describe('engine parity: ship#1, a source slug no page key accepts does not abort the call', () => {
+  // The mention step locked the caller-supplied source slug with no lockableSlug guard, so a spelling validateSlug
+  // rejects (a pasted Windows path, a leading '/', '..') threw a plain Error inside the write transaction and the
+  // whole name was refused with internal_error, storing nothing. D2 answers it as a missing source page: no link, the
+  // timeline entry still commits. (extract_entities is a mutating op, so the source slug reaches the step unvalidated.)
+  for (const existing of [false, true]) {
+    test(`a member's extract_entities whose source slug no page key accepts ${existing ? 'updates the found page' : 'saves the stub'} with its timeline entry and no backlink, on every arm`, async () => {
+      for (const arm of arms()) {
+        await resetArm(arm);
+        await seed(arm.engine, arm.backend);
+        if (existing) await arm.engine.putPage(STUB, KIM_PAGE as never, { sourceId: SRC });
+        const { outcome, reply } = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', 'notes\\lunch');
+        const rows = await arm.engine.getTimeline(STUB, { limit: 100, sourceId: SRC } as never);
+        const links = await arm.engine.getLinks(STUB, { sourceId: SRC } as never);
+        expect({ backend: arm.backend, outcome, entity: entityResult(reply, STUB) && {
+            action: entityResult(reply, STUB)!.action, backlinkCreated: entityResult(reply, STUB)!.backlinkCreated },
+          timeline: rows.filter(r => String(r.source).includes('lunch')).length, links: links.filter(l => l.to_slug === 'notes\\lunch').length })
+          .toEqual({ backend: arm.backend, outcome: 'written',
+            entity: { action: existing ? 'updated' : 'created', backlinkCreated: false }, timeline: 1, links: 0 });
+      }
+      expect(arms().length).toBeGreaterThan(0);
+    }, 120_000);
+  }
+});
