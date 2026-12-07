@@ -89,7 +89,7 @@ written, with `format_unknown` and this message:
 this brain has store format {v}, newer than the formats this build opens ([…]); nothing was changed
 ```
 
-`[…]` is the opening build's `FORMAT_VERSIONS`. Only a number below its oldest known one reads "older"; any other number it does not list reads "newer", including one inside the list's span (10, 11 and 15 to 18 for this build). The TypeScript engine maps the refusal to
+`[…]` is the opening build's `FORMAT_VERSIONS`. Only a number below its oldest known one reads "older"; any other number it does not list reads "newer", including one inside the list's span (10, 11 and 15 to 18, and the trunk's allotted 21 to 24, for this build). The TypeScript engine maps the refusal to
 `rust_store_unreadable` with `reason: format_unknown` (`src/core/rust-engine/store-errors.ts`), whose
 hint is "For a newer format, upgrade gbrain". The brain stays as the newer build left it, so
 upgrading gbrain again opens it with nothing lost.
