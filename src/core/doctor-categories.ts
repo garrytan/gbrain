@@ -210,6 +210,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'malformed_path_pages',
   'memory_writeback',
   'core_memory',
+  'compiled_context_withdrawal_stale',
+  'compiled_context_withdrawal_hygiene',
   'grade_confidence_drift',
   'graph_coverage',
   'graph_signals_coverage',
