@@ -94,7 +94,7 @@ function sqlArm(name: string, open: () => Promise<{ engine: SqlEngine; close: ()
       ['markTransactionReadOnly', (tx: any) => tx.markTransactionReadOnly()],
     ] as const) {
       test(`${label} after a failed statement throws 25P02 with Postgres's message`, async () => {
-        let seen: { code?: string; message?: string } | null = null;
+        let seen = null as { code?: string; message?: string } | null; // a cast, so tsc does not narrow seen to null across the callback that sets it
         // Postgres ends a transaction a statement failed in by rethrowing that statement's error; PGLite does not.
         await arm.engine.transaction(async (tx: any) => {
           try { await tx.executeRaw('SELECT * FROM no_such_table_for_25p02'); } catch { /* the failed statement is the setup */ }
