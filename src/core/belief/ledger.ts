@@ -102,7 +102,8 @@ async function beginBeliefBatch(tx: BrainEngine, opts: BeliefBatchOptions): Prom
   try {
     assertHeldPageKeys(tx, opts.slugs.map(slug => ({ sourceId: opts.sourceId, slug })));
   } catch (error) {
-    await tx.executeRaw(`SELECT set_config('plan_cache_mode', $1, true)`, [source.planModePrev]);
+    // The Rust transaction retains the setting in its transaction scope; it has no SQL setting to restore.
+    if (tx.kind !== 'rust') await tx.executeRaw(`SELECT set_config('plan_cache_mode', $1, true)`, [source.planModePrev]);
     throw error;
   }
   const pre = await readBeliefState(tx, opts.sourceId, opts.slugs, [], undefined, source.planModePrev);
