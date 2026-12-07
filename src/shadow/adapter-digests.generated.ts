@@ -39,7 +39,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/access-members.ts", "3178dbfb63af14408259d00b8bb4a7ffc0d59c50efc74638e689d13d591ec3f4"],
 
-  ["store-members/access-policies.ts", "0aa98bda407474ccd1c5d9e97c93718852e2220d5184862f6493aa1e22ce9edf"],
+  ["store-members/access-policies.ts", "a8a433d54a988c1291a9730a3d59c96943e76783479f2bb2e16ede179f8afbb4"],
 
   ["store-members/access-policy.ts", "e7779635905646a6173e4f340af2b341f8f044e8c653557862cb66add1ff73f4"],
 
@@ -413,7 +413,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-visibility.ts", "b5883e3f8d4ef3f0e418623475d0c36efe833009f4b69575fc13533f81a816f0"],
 
-  ["store-members/pages.ts", "2a32786476d33f4083a6c3aca48e060e72112bf0f86818b61a61cff9e5be7273"],
+  ["store-members/pages.ts", "6151f69e3ee714319ec7afc320dfbc6d3edf842e5d9fa2aec9ffd3a0595b7d39"],
 
   ["store-members/persistence-admission.ts", "26229901938b1899e7320a221b6ead98f1494bae771d959ad770b3302e0c6a4b"],
 

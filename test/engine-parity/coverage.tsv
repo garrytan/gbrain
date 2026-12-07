@@ -179,7 +179,7 @@ getPage	pages	yes	414	yes	yes	yes	serves
 readPageSnapshot	pages	yes	171	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	20	no	yes	yes	serves
-putPage	pages	yes	1748	yes	yes	yes	serves
+putPage	pages	yes	1750	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
