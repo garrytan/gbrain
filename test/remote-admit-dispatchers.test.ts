@@ -807,11 +807,14 @@ describe('the commit position reads and the HTTP front with no store', () => {
       .toEqual(['Promise.reject', 'denied', 'fn', 'import', 'readOwnerMemberId']);
     // The owner lookup must be the throwing read: a config fault rejects this request rather than treating it as no owner.
     const ownerRead = functionNamed(parse(join(ROOT, 'src/core/access/owner.ts')), 'readOwnerMemberId');
-    expect(statements(ownerRead)).toEqual([
+    const ownerBody = statements(ownerRead);
+    expect(ownerBody).toEqual([
       'const raw = (await engine.getConfig(OWNER_MEMBER_KEY))?.trim();',
       'return raw && ACCESS_ID_RE.test(raw) ? raw : null;',
     ]);
+    // Keep this separate from the source-body pin: the HTTP gate must bind its call to this declaration identity, not a same-named helper.
     expect(collect(gate, ts.CallExpression).filter(c => code(c.expression) === 'readOwnerMemberId').map(code)).toEqual(['readOwnerMemberId(engine)']);
+    expect(ownerBody.join(' ')).toContain('await engine.getConfig(OWNER_MEMBER_KEY)');
     // Where the front is told to use it: only when there is no store of this process and the brain is multi-user.
     const withSession = statements(functionNamed(served('served/http-session.ts'), 'withHttpPrincipalSession'));
     expect(withSession.filter(s => s.includes('ownerOnlyGate('))).toEqual([
