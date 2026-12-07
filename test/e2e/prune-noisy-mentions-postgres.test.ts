@@ -130,16 +130,19 @@ describePg('prune-noisy-mentions + common-word gate on Postgres', () => {
     await teardownDB();
   });
 
-  test('batched DELETE subquery uses idx_links_to with no Sort node', async () => {
+  test('batched source-scoped SELECT uses idx_links_to with no Sort node', async () => {
     const engine = getEngine();
     const rows = await engine.executeRaw<{ 'QUERY PLAN': string }>(
-      `EXPLAIN SELECT id FROM links
-       WHERE to_page_id = $1
-         AND link_type = 'mentions'
-         AND link_source = 'mentions'
-         AND (link_kind IS NULL OR link_kind = 'plain')
+      `EXPLAIN SELECT l.id, f.source_id, f.slug
+       FROM links l
+       JOIN pages f ON f.id = l.from_page_id
+       WHERE l.to_page_id = $1
+         AND f.source_id = ANY($2::text[])
+         AND l.link_type = 'mentions'
+         AND l.link_source = 'mentions'
+         AND (l.link_kind IS NULL OR l.link_kind = 'plain')
        LIMIT 200`,
-      [ids['companies/status']],
+      [ids['companies/status'], ['default']],
     );
     const plan = rows.map(r => r['QUERY PLAN']).join('\n');
     expect(/idx_links_to/.test(plan)).toBe(true);

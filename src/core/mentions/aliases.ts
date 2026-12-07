@@ -37,7 +37,7 @@ import { stripFactsFence } from '../facts-fence.ts';
 import { isGenericEntityToken } from '../entity-name-quality.ts';
 import { hasCJK, tokenizeTitle } from '../by-mention.ts';
 import { isShortCode } from './short-codes.ts';
-import { COMMON_ALIAS_CAPTURE_WORDS, isCommonEnglishWord } from './common-words.ts';
+import { COMMON_ALIAS_CAPTURE_WORDS, isQuarterToken } from './common-words.ts';
 
 const CUES = [
   'also known as', 'a\\.k\\.a\\.?', 'aka', 'known internally as', 'internally known as', 'known to the team as', 'better known as',
@@ -89,8 +89,11 @@ export interface DeclarationOpts {
  */
 export interface Declaration { alias: string; line: number; selfCode?: true }
 
-const isCommon = (t: string) => isCommonEnglishWord(t);
-/** True for the common English, department, calendar and quarter words a derived alias may never be. */
+const isCommon = (t: string) => {
+  const lower = t.toLowerCase();
+  return COMMON_ALIAS_CAPTURE_WORDS.has(lower) || isQuarterToken(lower);
+};
+/** True for calendar, department, quarter, and structural words excluded from alias capture (shared with proactive-brief). */
 export const isCommonAliasWord = isCommon;
 const isNameToken = (t: string) => /^[A-Z][A-Za-z0-9&.\u2019'-]*$/.test(t) || (/^[0-9][A-Za-z0-9&.-]*$/.test(t) && /[A-Z]/.test(t));
 const POSSESSIVE_RE = /['\u2019]s$/;
@@ -129,9 +132,7 @@ export function captureName(rest: string, opts: { multiword?: boolean } = {}): s
 function finish(words: string[]): string | null {
   const name = words.join(' ').replace(/[.,;]+$/, '');
   const tokens = name.split(/\s+/).filter(w => !/^the$/i.test(w));
-  if (!tokens.length) return null;
-  const deferToGenericGuard = tokens.length === 1 && isGenericEntityToken(tokens[0]!) && !COMMON_ALIAS_CAPTURE_WORDS.has(tokens[0]!.toLowerCase());
-  if (!deferToGenericGuard && tokens.every(isCommon)) return null;
+  if (!tokens.length || tokens.every(isCommon)) return null;
   if (!/[A-Z0-9]/.test(name)) return null;
   return name;
 }

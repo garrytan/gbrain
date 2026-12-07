@@ -8,25 +8,30 @@
  * Safety invariants:
  *   - Explicit-only and dry-run by default: previews candidate edge count, per-reason
  *     breakdown, and top noisy targets; mutates only with `--apply`.
- *   - Strictly targets derived plain-text auto-mentions ONLY:
- *     `link_type = 'mentions' AND link_source = 'mentions' AND (link_kind IS NULL OR link_kind = 'plain')`.
+ *   - Strictly targets derived plain-text auto-mentions originating from active sources
+ *     in scope ONLY:
+ *     `link_type = 'mentions' AND link_source = 'mentions' AND (link_kind IS NULL OR link_kind = 'plain') AND f.source_id = ANY($scopeSources)`.
  *     Never touches explicit markdown links, wikilinks, manual `add_link`,
- *     `mcp-remote-mention`, `typed_ner`, non-`mentions` link types, git files, or pages.
- *   - Exact parity with `buildGazetteer`: calls `buildGazetteer(engine, { policy, dropped })`
- *     directly so user `mentions.allow` / `mentions.ignore` / `mentions.exclude_slugs`
- *     are honoured identically. Targets that still have a surviving gazetteer entry
- *     (e.g. a multi-word frontmatter alias) are left intact and reported as a residual
- *     so `gbrain extract --stale` can reconcile them per-page without losing valid alias links.
- *   - Scale-safe on multi-million-row Postgres brains: each item is one noisy target page
- *     (bounded memory), and `apply` deletes its matching edges in bounded short-transaction
+ *     `mcp-remote-mention`, `typed_ner`, non-`mentions` link types, archived or
+ *     out-of-scope sources, git files, or pages.
+ *   - Exact parity with `buildGazetteer(..., { strict: true })`: a failed pack or
+ *     `page_aliases` read aborts rather than authorizing deletion. Targets that still
+ *     have a surviving gazetteer entry (e.g. a multi-word frontmatter alias) are left
+ *     intact and reported as a residual.
+ *   - TOCTOU-fenced & Read-Committed-safe: each batch re-checks policy, target title,
+ *     and target aliases before deleting, re-checks `to_page_id`, `link_type`,
+ *     `link_source`, `link_kind`, and origin source on the `DELETE`, and checks
+ *     `beliefCoveredSources` inside the batch transaction.
+ *   - Scale-safe on multi-million-row Postgres brains: deletes in bounded short-transaction
  *     batches (`--batch-size`, default 10,000) via `idx_links_to` with zero sort and zero
  *     long-running table lock. Interruptible and idempotent on resume; works on PGLite,
  *     Postgres, repo-less, and git-backed brains alike.
  */
 
+import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { buildGazetteer, tokenizeTitle, type DroppedName } from '../by-mention.ts';
-import { readMentionPolicy } from '../mentions/policy.ts';
+import { readMentionPolicy, type MentionPolicy } from '../mentions/policy.ts';
 import { beliefCoveredSources, unmanagedBeliefPoint } from '../belief/projection-point.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isMissingSchemaObject } from '../utils.ts';
@@ -53,7 +58,10 @@ export interface NoisyTargetCandidate {
   title: string;
   reason: DroppedName['reason'];
   edge_count: number;
-  single_token_title: boolean;
+  /** Exact normalized single token when the dropped title is 1 token; null otherwise. */
+  single_token_norm: string | null;
+  /** Sorted `page_aliases.alias_norm` values observed at plan time for TOCTOU fencing. */
+  planned_aliases: string[];
 }
 
 interface RunStats {
@@ -62,11 +70,14 @@ interface RunStats {
   pruned_targets: number;
   batch_size: number;
   target_ids: number[];
+  scope_sources: string[];
 }
 
 interface PruneTargetItem extends RepairItem {
   target: NoisyTargetCandidate;
   batchSize: number;
+  scopeSources: string[];
+  plannedPolicyHash: string;
   stats: RunStats;
 }
 
@@ -79,6 +90,21 @@ export function normalizePruneBatchSize(raw: number | undefined): number {
     throw new Error(`batchSize must be an integer between 1 and ${MAX_PRUNE_BATCH_SIZE} (got ${raw})`);
   }
   return raw;
+}
+
+function hashPolicySnapshot(policy: MentionPolicy): string {
+  return createHash('sha256').update(JSON.stringify({
+    enabled: policy.enabled,
+    disabledBy: policy.disabledBy,
+    typeAdds: [...policy.typeAdds].sort(),
+    typeRemoves: [...policy.typeRemoves].sort(),
+    ignore: [...policy.ignore].map(s => s.toLowerCase()).sort(),
+    allow: [...(policy.allow ?? [])].map(s => s.toLowerCase()).sort(),
+    excludeSlugs: [...policy.excludeSlugs].sort(),
+    aliasDeny: [...policy.aliasDeny].map(s => s.toLowerCase()).sort(),
+    multiwordAliases: policy.multiwordAliases,
+    siblingMerge: policy.siblingMerge,
+  })).digest('hex');
 }
 
 async function resolvePageIds(
@@ -101,22 +127,51 @@ async function resolvePageIds(
   return out;
 }
 
+async function loadAliasesByTarget(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  pairs: ReadonlyArray<{ source_id: string; slug: string }>,
+): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  for (let i = 0; i < pairs.length; i += TARGET_PROBE_CHUNK) {
+    const slice = pairs.slice(i, i + TARGET_PROBE_CHUNK);
+    const rows = await engine.executeRaw<{ source_id: string; slug: string; alias_norm: string }>(
+      `SELECT pa.source_id, pa.slug, pa.alias_norm
+         FROM page_aliases pa
+         JOIN unnest($1::text[], $2::text[]) AS k(source_id, slug)
+           ON pa.source_id = k.source_id AND pa.slug = k.slug
+        ORDER BY pa.source_id, pa.slug, pa.alias_norm`,
+      [slice.map(p => p.source_id), slice.map(p => p.slug)],
+    );
+    for (const r of rows) {
+      const key = `${r.source_id}\0${r.slug}`;
+      const list = out.get(key) ?? [];
+      list.push(r.alias_norm);
+      out.set(key, list);
+    }
+  }
+  return out;
+}
+
 async function countPlainMentionEdgesByTarget(
   engine: Pick<BrainEngine, 'executeRaw'>,
   pageIds: readonly number[],
+  scopeSources: readonly string[],
 ): Promise<Map<number, number>> {
   const counts = new Map<number, number>();
+  if (!pageIds.length || !scopeSources.length) return counts;
   for (let i = 0; i < pageIds.length; i += TARGET_PROBE_CHUNK) {
     const slice = pageIds.slice(i, i + TARGET_PROBE_CHUNK);
     const rows = await engine.executeRaw<{ page_id: number; edge_count: string | number }>(
       `SELECT l.to_page_id AS page_id, COUNT(*)::bigint AS edge_count
          FROM links l
+         JOIN pages f ON f.id = l.from_page_id
         WHERE l.to_page_id = ANY($1::int[])
+          AND f.source_id = ANY($2::text[])
           AND l.link_type = 'mentions'
           AND l.link_source = 'mentions'
           AND (l.link_kind IS NULL OR l.link_kind = 'plain')
         GROUP BY l.to_page_id`,
-      [slice],
+      [slice, [...scopeSources]],
     );
     for (const r of rows) counts.set(Number(r.page_id), Number(r.edge_count));
   }
@@ -124,54 +179,89 @@ async function countPlainMentionEdgesByTarget(
 }
 
 /**
- * Delete one bounded batch of plain auto-mention links targeting `targetPageId`.
- * Uses `idx_links_to` with a bounded LIMIT (no sort, short transaction).
- * Respects belief-ledger coverage when any origin source has active belief coverage.
+ * Re-verify that policy, target title, and target alias set have not changed
+ * since `plan()` classified this target as noisy. Prevents TOCTOU deletion if
+ * an operator adds `mentions.allow`, renames the page, or adds a surviving alias
+ * while a multi-batch prune is in flight.
+ */
+async function checkTargetStillUnchanged(
+  engine: BrainEngine,
+  target: NoisyTargetCandidate,
+  plannedPolicyHash: string,
+): Promise<string | null> {
+  const currentPolicy = await readMentionPolicy(engine);
+  if (hashPolicySnapshot(currentPolicy) !== plannedPolicyHash) {
+    return 'mention policy changed since preview';
+  }
+  const rows = await engine.executeRaw<{ title: string | null; alias_norms: string[] | null }>(
+    `SELECT p.title,
+            COALESCE(
+              (SELECT array_agg(pa.alias_norm ORDER BY pa.alias_norm)
+                 FROM page_aliases pa
+                WHERE pa.source_id = p.source_id AND pa.slug = p.slug),
+              ARRAY[]::text[]
+            ) AS alias_norms
+       FROM pages p
+      WHERE p.id = $1 AND p.deleted_at IS NULL`,
+    [target.page_id],
+  );
+  const row = rows[0];
+  if (!row) return 'target page was deleted since preview';
+  if ((row.title ?? '') !== target.title) return 'target page title changed since preview';
+  const currentAliases = Array.isArray(row.alias_norms) ? row.alias_norms : [];
+  if (
+    currentAliases.length !== target.planned_aliases.length
+    || currentAliases.some((a, i) => a !== target.planned_aliases[i])
+  ) {
+    return 'target page aliases changed since preview';
+  }
+  return null;
+}
+
+/**
+ * Delete up to `batchSize` plain derived auto-mention edges pointing to
+ * `targetPageId` whose originating page belongs to `scopeSources`, in one
+ * short transaction.
+ *
+ * Uses `idx_links_to` + `pages_pkey` with `LIMIT $3` and no sort. Re-checks
+ * `to_page_id`, `link_type`, `link_source`, `link_kind`, and `f.source_id`
+ * on the `DELETE` statement to guard against PostgreSQL Read Committed
+ * concurrent retargeting, and evaluates `beliefCoveredSources` inside the
+ * transaction so live belief coverage is never missed.
  */
 async function deleteOneMentionBatch(
   engine: BrainEngine,
   targetPageId: number,
+  scopeSources: readonly string[],
   batchSize: number,
-  hasBeliefCoverage: boolean,
-): Promise<number> {
-  if (!hasBeliefCoverage) {
-    return engine.transaction(async tx => {
-      const deleted = await tx.executeRaw<{ id: number }>(
-        `WITH batch AS (
-           SELECT l.id
-             FROM links l
-            WHERE l.to_page_id = $1
-              AND l.link_type = 'mentions'
-              AND l.link_source = 'mentions'
-              AND (l.link_kind IS NULL OR l.link_kind = 'plain')
-            LIMIT $2
-         )
-         DELETE FROM links l
-         USING batch b
-         WHERE l.id = b.id
-         RETURNING l.id`,
-        [targetPageId, batchSize],
-      );
-      return deleted.length;
-    });
-  }
-
+): Promise<{ selected: number; deleted: number }> {
   const beliefs: Array<ReturnType<typeof unmanagedBeliefPoint>> = [];
-  const count = await engine.transaction(async tx => {
+  const res = await engine.transaction(async tx => {
     const rows = await tx.executeRaw<{ id: number; from_source_id: string; from_slug: string }>(
       `SELECT l.id, f.source_id AS from_source_id, f.slug AS from_slug
          FROM links l
          JOIN pages f ON f.id = l.from_page_id
         WHERE l.to_page_id = $1
+          AND f.source_id = ANY($2::text[])
           AND l.link_type = 'mentions'
           AND l.link_source = 'mentions'
           AND (l.link_kind IS NULL OR l.link_kind = 'plain')
-        LIMIT $2`,
-      [targetPageId, batchSize],
+        LIMIT $3`,
+      [targetPageId, [...scopeSources], batchSize],
     );
-    if (!rows.length) return 0;
+    if (!rows.length) return { selected: 0, deleted: 0 };
     const ids = rows.map(r => Number(r.id));
-    const covered = await beliefCoveredSources(tx, rows.map(r => r.from_source_id));
+
+    let covered = new Set<string>();
+    if (typeof tx.readLedgerSource === 'function') {
+      try {
+        covered = await beliefCoveredSources(tx, rows.map(r => r.from_source_id));
+      } catch (err) { // silent-read-ok: older schemas without sources or belief_events have no belief coverage
+        rethrowCapabilityRefusal(err);
+        if (!isMissingSchemaObject(err, 'table', ['sources', 'belief_events'])) throw err;
+      }
+    }
+
     const bySource = new Map<string, string[]>();
     for (const r of rows) {
       if (!covered.has(r.from_source_id)) continue;
@@ -179,19 +269,24 @@ async function deleteOneMentionBatch(
       list.push(r.from_slug);
       bySource.set(r.from_source_id, list);
     }
+
     const execDelete = async () => {
       const deleted = await tx.executeRaw<{ id: number }>(
-        `DELETE FROM links
-          WHERE id = ANY($1::int[])
-            AND to_page_id = $2
-            AND link_type = 'mentions'
-            AND link_source = 'mentions'
-            AND (link_kind IS NULL OR link_kind = 'plain')
-          RETURNING id`,
-        [ids, targetPageId],
+        `DELETE FROM links l
+           USING pages f
+          WHERE l.id = ANY($1::int[])
+            AND f.id = l.from_page_id
+            AND f.source_id = ANY($3::text[])
+            AND l.to_page_id = $2
+            AND l.link_type = 'mentions'
+            AND l.link_source = 'mentions'
+            AND (l.link_kind IS NULL OR l.link_kind = 'plain')
+          RETURNING l.id`,
+        [ids, targetPageId, [...scopeSources]],
       );
       return deleted.length;
     };
+
     const sources = [...bySource.keys()].sort();
     const runNested = (idx: number): Promise<number> => {
       if (idx >= sources.length) return execDelete();
@@ -200,42 +295,58 @@ async function deleteOneMentionBatch(
       beliefs.push(point);
       return point.run(tx, () => runNested(idx + 1));
     };
-    return runNested(0);
+    const deleted = await runNested(0);
+    return { selected: rows.length, deleted };
   });
   for (const point of beliefs) await point.commit(engine);
-  return count;
+  return res;
 }
 
 /**
- * Remove stale saved gazetteer entries for a pruned single-token target so the
- * next `gbrain extract --stale` does not scan the whole corpus for a 1-token word
- * that could never mask a longer phrase under maximal-munch.
+ * Remove ONLY the stale saved single-token title entry for a pruned target (never
+ * multi-word saved entries, which must stay for maximal-munch invalidation on
+ * subsequent passes) and bump `mention_index_status.generation` in the same
+ * advisory-locked transaction when any row is removed so concurrent mention
+ * sweeps observe the generation bump.
  */
-async function clearStaleGazetteerEntries(engine: BrainEngine, sourceId: string, targetSlug: string): Promise<void> {
+async function clearStaleSingleTokenGazetteerEntry(
+  engine: BrainEngine,
+  sourceId: string,
+  targetSlug: string,
+  singleTokenNorm: string,
+  targetPageId: number,
+): Promise<void> {
   try {
     await engine.transaction(async tx => {
       await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [`gbrain:mention-entries:${sourceId}`]);
-      await tx.executeRaw(
-        'DELETE FROM mention_gazetteer_entries WHERE source_id = $1 AND target_slug = $2',
-        [sourceId, targetSlug],
+      const removed = await tx.executeRaw<{ name_norm: string }>(
+        `DELETE FROM mention_gazetteer_entries
+          WHERE source_id = $1
+            AND target_slug = $2
+            AND position(' ' in name_norm) = 0
+            AND lower(name_norm) = $3
+            AND NOT EXISTS (
+              SELECT 1 FROM links l
+               WHERE l.to_page_id = $4
+                 AND l.link_type = 'mentions'
+                 AND l.link_source = 'mentions'
+                 AND (l.link_kind IS NULL OR l.link_kind = 'plain')
+            )
+          RETURNING name_norm`,
+        [sourceId, targetSlug, singleTokenNorm, targetPageId],
       );
+      if (removed.length > 0) {
+        await tx.executeRaw(
+          `UPDATE mention_index_status
+              SET generation = generation + 1, updated_at = NOW()
+            WHERE source_id = $1`,
+          [sourceId],
+        );
+      }
     });
   } catch (err) {
     rethrowCapabilityRefusal(err);
-    if (!isMissingSchemaObject(err, 'table', 'mention_gazetteer_entries')) throw err;
-  }
-}
-
-async function anyBeliefCoveredSource(engine: BrainEngine): Promise<boolean> {
-  if (typeof engine.readLedgerSource !== 'function') return false;
-  try {
-    const sources = await engine.executeRaw<{ id: string }>('SELECT id FROM sources');
-    if (!sources.length) return false;
-    return (await beliefCoveredSources(engine, sources.map(s => s.id))).size > 0;
-  } catch (err) { // silent-read-ok: older schemas without sources or belief tables have no belief-covered sources
-    rethrowCapabilityRefusal(err);
-    if (isMissingSchemaObject(err, 'table', ['sources', 'ledger_sources'])) return false;
-    throw err;
+    if (!isMissingSchemaObject(err, 'table', ['mention_gazetteer_entries', 'mention_index_status'])) throw err;
   }
 }
 
@@ -247,20 +358,24 @@ export const pruneNoisyMentionsRepair: RepairHandler = {
   async plan(engine: BrainEngine, scope: RepairScope, _after, opts?: RepairPlanOptions): Promise<RepairPlan> {
     const batchSize = normalizePruneBatchSize(opts?.batchSize);
     const policy = await readMentionPolicy(engine);
+    const plannedPolicyHash = hashPolicySnapshot(policy);
     const dropped: DroppedName[] = [];
-    const gazetteer = await buildGazetteer(engine, { policy, dropped });
+    // Strict mode: abort if pack or page_aliases cannot be read so a transient read
+    // failure can never misclassify an aliased entity as alias-less and delete links.
+    const gazetteer = await buildGazetteer(engine, { policy, dropped, strict: true });
 
     const survivingTargets = new Set<string>();
     for (const bucket of gazetteer.values()) {
       for (const entry of bucket) survivingTargets.add(`${entry.source_id}\0${entry.slug}`);
     }
 
-    const scopeSet = new Set(scope.source_ids);
+    // Consider noisy targets across all active sources; edge ownership is enforced
+    // strictly by originating page source (`f.source_id = ANY(scope.source_ids)`).
     const candidateDrops = new Map<string, DroppedName>();
     const survivingAliasDrops = new Map<string, DroppedName>();
 
     for (const d of dropped) {
-      if (d.origin !== 'title' || !scopeSet.has(d.source_id) || !NOISY_TITLE_DROP_REASONS.has(d.reason)) continue;
+      if (d.origin !== 'title' || !NOISY_TITLE_DROP_REASONS.has(d.reason)) continue;
       const key = `${d.source_id}\0${d.slug}`;
       if (survivingTargets.has(key)) {
         if (!survivingAliasDrops.has(key)) survivingAliasDrops.set(key, d);
@@ -273,7 +388,12 @@ export const pruneNoisyMentionsRepair: RepairHandler = {
       source_id: d.source_id,
       slug: d.slug,
     }));
-    const pageIdsByKey = allPairs.length ? await resolvePageIds(engine, allPairs) : new Map<string, number>();
+    const [pageIdsByKey, aliasesByKey] = allPairs.length
+      ? await Promise.all([
+          resolvePageIds(engine, allPairs),
+          loadAliasesByTarget(engine, [...candidateDrops.values()].map(d => ({ source_id: d.source_id, slug: d.slug }))),
+        ])
+      : [new Map<string, number>(), new Map<string, string[]>()];
 
     const candidatePageIds: number[] = [];
     const survivingAliasPageIds: number[] = [];
@@ -287,8 +407,12 @@ export const pruneNoisyMentionsRepair: RepairHandler = {
     }
 
     const [candidateCounts, survivingAliasCounts] = await Promise.all([
-      candidatePageIds.length ? countPlainMentionEdgesByTarget(engine, candidatePageIds) : Promise.resolve(new Map<number, number>()),
-      survivingAliasPageIds.length ? countPlainMentionEdgesByTarget(engine, survivingAliasPageIds) : Promise.resolve(new Map<number, number>()),
+      candidatePageIds.length
+        ? countPlainMentionEdgesByTarget(engine, candidatePageIds, scope.source_ids)
+        : Promise.resolve(new Map<number, number>()),
+      survivingAliasPageIds.length
+        ? countPlainMentionEdgesByTarget(engine, survivingAliasPageIds, scope.source_ids)
+        : Promise.resolve(new Map<number, number>()),
     ]);
 
     const targets: NoisyTargetCandidate[] = [];
@@ -297,6 +421,7 @@ export const pruneNoisyMentionsRepair: RepairHandler = {
       if (pageId === undefined) continue;
       const edgeCount = candidateCounts.get(pageId) ?? 0;
       if (edgeCount <= 0) continue;
+      const tokens = tokenizeTitle(drop.name);
       targets.push({
         page_id: pageId,
         source_id: drop.source_id,
@@ -304,7 +429,8 @@ export const pruneNoisyMentionsRepair: RepairHandler = {
         title: drop.name,
         reason: drop.reason,
         edge_count: edgeCount,
-        single_token_title: tokenizeTitle(drop.name).length <= 1,
+        single_token_norm: tokens.length === 1 ? tokens[0]! : null,
+        planned_aliases: aliasesByKey.get(key) ?? [],
       });
     }
 
@@ -319,6 +445,7 @@ export const pruneNoisyMentionsRepair: RepairHandler = {
       pruned_targets: 0,
       batch_size: batchSize,
       target_ids: targets.map(t => t.page_id),
+      scope_sources: [...scope.source_ids],
     };
     Object.defineProperty(scope, STATS_SYM, { value: stats, configurable: true, writable: true });
 
@@ -331,6 +458,8 @@ export const pruneNoisyMentionsRepair: RepairHandler = {
       change: { from: String(target.edge_count), to: '0' },
       target,
       batchSize,
+      scopeSources: [...scope.source_ids],
+      plannedPolicyHash,
       stats,
     }));
 
@@ -374,27 +503,39 @@ export const pruneNoisyMentionsRepair: RepairHandler = {
   },
 
   async apply(ctx, item, opts) {
-    const { target, batchSize, stats } = item as PruneTargetItem;
-    const hasBeliefs = await anyBeliefCoveredSource(ctx.engine);
+    const { target, batchSize, scopeSources, plannedPolicyHash, stats } = item as PruneTargetItem;
 
     let deletedEdges = 0;
     let batches = 0;
     let interrupted = false;
+    let driftReason: string | null = null;
 
     for (;;) {
       if (opts?.stop?.aborted) {
         interrupted = true;
         break;
       }
-      const deleted = await deleteOneMentionBatch(ctx.engine, target.page_id, batchSize, hasBeliefs);
-      if (deleted === 0) break;
+      driftReason = await checkTargetStillUnchanged(ctx.engine, target, plannedPolicyHash);
+      if (driftReason) break;
+
+      const { selected, deleted } = await deleteOneMentionBatch(ctx.engine, target.page_id, scopeSources, batchSize);
+      if (selected === 0) break;
       deletedEdges += deleted;
       batches++;
-      if (deleted < batchSize) break;
+      if (selected < batchSize) break;
     }
 
     stats.deleted_edges += deletedEdges;
     stats.batches += batches;
+
+    if (driftReason) {
+      return {
+        applied: deletedEdges > 0,
+        outcome: 'target_changed',
+        reason: `${driftReason}; skipped remaining edges on ${target.source_id}:${target.slug} — re-run preview to re-evaluate`,
+        detail: { deleted_edges: deletedEdges, batches, title: target.title, reason: target.reason },
+      };
+    }
 
     if (interrupted) {
       return {
@@ -408,8 +549,10 @@ export const pruneNoisyMentionsRepair: RepairHandler = {
       };
     }
 
-    if (target.single_token_title) {
-      await clearStaleGazetteerEntries(ctx.engine, target.source_id, target.slug);
+    // Clear the single-token saved gazetteer entry only if no plain auto-mention
+    // edges remain pointing to this target anywhere in the brain.
+    if (target.single_token_norm) {
+      await clearStaleSingleTokenGazetteerEntry(ctx.engine, target.source_id, target.slug, target.single_token_norm, target.page_id);
     }
 
     if (deletedEdges > 0) {
@@ -433,7 +576,7 @@ export const pruneNoisyMentionsRepair: RepairHandler = {
     const stats = scoped[STATS_SYM];
     delete scoped[STATS_SYM];
     const remainingMap = stats && stats.target_ids.length
-      ? await countPlainMentionEdgesByTarget(ctx.engine, stats.target_ids)
+      ? await countPlainMentionEdgesByTarget(ctx.engine, stats.target_ids, stats.scope_sources)
       : new Map<number, number>();
     let remainingEdges = 0;
     for (const count of remainingMap.values()) remainingEdges += count;

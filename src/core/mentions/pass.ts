@@ -164,10 +164,16 @@ async function sourcesInScope(engine: BrainEngine, sourceId?: string): Promise<s
   return rows.map(r => r.id);
 }
 
-function policyFingerprint(types: string[], crossSource: boolean, policy: MentionPolicy): string {
+/**
+ * Stable mention policy fingerprint. Omits `allow` when empty so brains without
+ * `mentions.allow` keep their pre-upgrade hash and avoid an unbatched full-corpus
+ * rescan on upgrade (GST-5451).
+ */
+export function policyFingerprint(types: string[], crossSource: boolean, policy: MentionPolicy): string {
+  const allow = [...(policy.allow ?? [])].map(n => n.toLowerCase()).sort();
   return createHash('sha256').update(JSON.stringify({
     types, crossSource, ignore: [...policy.ignore].map(n => n.toLowerCase()).sort(),
-    allow: [...(policy.allow ?? [])].map(n => n.toLowerCase()).sort(),
+    ...(allow.length ? { allow } : {}),
     aliasDeny: [...policy.aliasDeny].map(n => n.toLowerCase()).sort(), multiword: policy.multiwordAliases, siblings: policy.siblingMerge,
   })).digest('hex').slice(0, 16);
 }

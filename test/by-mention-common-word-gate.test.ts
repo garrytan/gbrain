@@ -463,4 +463,157 @@ describe('Deliverable 3: safe, batched, dry-run-first prune-noisy-mentions repai
     expect((resumed.details as { deleted_edges: number }).deleted_edges).toBe(3);
     expect((resumed.details as { remaining_edges: number }).remaining_edges).toBe(0);
   });
+
+  test('Pass-1 review regressions: multi-word common-token aliases stay captured; single-word declared alias respects mentions.allow', async () => {
+    const { captureName } = await import('../src/core/mentions/aliases.ts');
+    expect(captureName('Public Health', { multiword: true })).toBe('Public Health');
+    expect(captureName('Open Source Initiative', { multiword: true })).toBe('Open Source Initiative');
+    expect(captureName('Main Street', { multiword: true })).toBe('Main Street');
+    expect(captureName('Big Blue', { multiword: true })).toBe('Big Blue');
+    expect(captureName('First Round', { multiword: true })).toBe('First Round');
+    expect(captureName('Monday', { multiword: true })).toBeNull();
+    // Single-word declared alias "Cloud" stays captured so mentions.allow can opt it back in at gazetteer admission.
+    expect(captureName('Cloud', { multiword: true })).toBe('Cloud');
+
+    await engine.putPage('companies/acme-cloud', {
+      type: 'company',
+      title: 'Acme Platform',
+      compiled_truth: 'Acme Platform, also known as Cloud, builds tools.',
+      timeline: '',
+      frontmatter: { type: 'company', title: 'Acme Platform', aliases: ['Cloud'] },
+    });
+    await engine.executeRaw(
+      "INSERT INTO page_aliases (source_id, slug, alias_norm, alias_text, origin) VALUES ('default', 'companies/acme-cloud', 'cloud', 'Cloud', 'declared') ON CONFLICT DO NOTHING",
+    );
+    const droppedDefault: DroppedName[] = [];
+    const gazDefault = await buildGazetteer(engine, { dropped: droppedDefault });
+    expect(gazDefault.has('cloud')).toBe(false);
+    expect(droppedDefault.some(d => d.name.toLowerCase() === 'cloud' && d.reason === 'common_word')).toBe(true);
+
+    await engine.setConfig('mentions.allow', '["cloud"]');
+    const gazAllowed = await buildGazetteer(engine);
+    expect(gazAllowed.has('cloud')).toBe(true);
+  });
+
+  test('Pass-1 review regression: policyFingerprint stays identical when mentions.allow is unset (no upgrade full-corpus rescan)', async () => {
+    const { createHash } = await import('node:crypto');
+    const { policyFingerprint } = await import('../src/core/mentions/pass.ts');
+    const basePolicy = {
+      enabled: true,
+      disabledBy: null as null,
+      typeAdds: [] as string[],
+      typeRemoves: [] as string[],
+      ignore: [] as string[],
+      allow: [] as string[],
+      excludeSlugs: [] as string[],
+      aliasDeny: [] as string[],
+      multiwordAliases: true,
+      siblingMerge: true,
+    };
+    const types = ['company', 'entity', 'organization', 'person'];
+    const preUpgradeHash = createHash('sha256').update(JSON.stringify({
+      types, crossSource: false, ignore: [], aliasDeny: [], multiword: true, siblings: true,
+    })).digest('hex').slice(0, 16);
+    expect(policyFingerprint(types, false, basePolicy)).toBe(preUpgradeHash);
+    const withAllow = { ...basePolicy, allow: ['apple'] };
+    expect(policyFingerprint(types, false, withAllow)).not.toBe(preUpgradeHash);
+  });
+
+  test('Pass-1 review regression: --source scope isolates pruning to originating source and preserves other sources', async () => {
+    const { pruneNoisyMentionsRepair } = await import('../src/core/repair/prune-noisy-mentions.ts');
+    await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('src-b', 'Source B') ON CONFLICT (id) DO NOTHING");
+    await engine.setConfig('mentions.cross_source', 'true');
+    await seedEntity('companies/status', 'Status');
+    await engine.putPage('notes/from-a', { type: 'note', title: 'A', compiled_truth: 'Status', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+    await engine.putPage('notes/from-b', { type: 'note', title: 'B', compiled_truth: 'Status', timeline: '', frontmatter: {} }, { sourceId: 'src-b' });
+    await engine.addLinksBatch([
+      { from_slug: 'notes/from-a', to_slug: 'companies/status', link_type: 'mentions', link_source: 'mentions', context: 'Status', from_source_id: 'default', to_source_id: 'default' },
+      { from_slug: 'notes/from-b', to_slug: 'companies/status', link_type: 'mentions', link_source: 'mentions', context: 'Status', from_source_id: 'src-b', to_source_id: 'default' },
+    ]);
+
+    const scopeA = await resolveRepairScope(engine, 'default');
+    const ctx = { engine, config: { engine: 'pglite' }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false } as never;
+    const res = await runRepair(ctx, pruneNoisyMentionsRepair, scopeA, { apply: true, explicit: true });
+    expect((res.details as { deleted_edges: number }).deleted_edges).toBe(1);
+
+    const remaining = await engine.executeRaw<{ from_source: string; from_slug: string }>(
+      "SELECT f.source_id AS from_source, f.slug AS from_slug FROM links l JOIN pages f ON f.id = l.from_page_id WHERE l.link_source = 'mentions'",
+    );
+    expect(remaining).toEqual([{ from_source: 'src-b', from_slug: 'notes/from-b' }]);
+  });
+
+  test('Pass-1 review regression: strict alias read failure aborts plan; TOCTOU drift aborts mid-target; multi-word gazetteer entries survive cleanup', async () => {
+    const { pruneNoisyMentionsRepair } = await import('../src/core/repair/prune-noisy-mentions.ts');
+    await seedEntity('companies/status', 'Status');
+    for (let i = 1; i <= 4; i++) {
+      await engine.putPage(`notes/t${i}`, { type: 'note', title: `T${i}`, compiled_truth: 'Status', timeline: '', frontmatter: {} });
+    }
+    await engine.addLinksBatch(Array.from({ length: 4 }, (_, idx) => ({
+      from_slug: `notes/t${idx + 1}`, to_slug: 'companies/status', link_type: 'mentions', link_source: 'mentions', context: 'Status',
+      from_source_id: 'default', to_source_id: 'default',
+    })));
+
+    // 1) Failed page_aliases read MUST reject plan() (strict: true), never authorize deletion.
+    const failingEngine = new Proxy(engine, {
+      get(target, prop, receiver) {
+        if (prop === 'executeRaw') {
+          return async (sql: string, params?: unknown[]) => {
+            if (/FROM\s+page_aliases/i.test(sql)) throw new Error('simulated page_aliases read timeout');
+            return target.executeRaw(sql, params);
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as unknown as PGLiteEngine;
+    const scope = await resolveRepairScope(engine);
+    await expect(pruneNoisyMentionsRepair.plan(failingEngine, scope, null)).rejects.toThrow(/page_aliases/);
+
+    // 2) TOCTOU fence: opting 'status' into mentions.allow after batch 1 stops remaining deletion cleanly.
+    let txCount = 0;
+    const origTx = engine.transaction.bind(engine);
+    const driftEngine = new Proxy(engine, {
+      get(target, prop, receiver) {
+        if (prop === 'transaction') {
+          return async <T>(fn: (tx: import('../src/core/engine.ts').BrainEngine) => Promise<T>): Promise<T> => {
+            const res = await origTx(fn);
+            txCount++;
+            if (txCount === 1) await engine.setConfig('mentions.allow', '["status"]');
+            return res;
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as unknown as PGLiteEngine;
+    const ctxDrift = { engine: driftEngine, config: { engine: 'pglite' }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false } as never;
+    const drifted = await runRepair(ctxDrift, pruneNoisyMentionsRepair, scope, { apply: true, explicit: true, batchSize: 2 });
+    expect((drifted.details as { deleted_edges: number }).deleted_edges).toBe(2);
+    expect((drifted.details as { remaining_edges: number }).remaining_edges).toBe(2);
+    await engine.unsetConfig('mentions.allow');
+
+    // 3) Single-token gazetteer cleanup removes ONLY 'status', keeping any multi-word saved entry intact and bumping generation.
+    await engine.executeRaw(
+      "INSERT INTO mention_index_status (source_id, generation, state, pending, counted_at, updated_at) VALUES ('default', 5, 'complete', 0, NOW(), NOW()) ON CONFLICT (source_id) DO UPDATE SET generation = 5",
+    );
+    await engine.executeRaw(
+      "INSERT INTO mention_gazetteer_entries (source_id, name_norm, target_slug, case_sensitive) VALUES ('default', 'status', 'companies/status', false), ('default', 'status corp', 'companies/status', false) ON CONFLICT DO NOTHING",
+    );
+    const ctxClean = { engine, config: { engine: 'pglite' }, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: false } as never;
+    const clean = await runRepair(ctxClean, pruneNoisyMentionsRepair, scope, { apply: true, explicit: true, batchSize: 10 });
+    expect((clean.details as { deleted_edges: number }).deleted_edges).toBe(2);
+    const savedNames = (await engine.executeRaw<{ name_norm: string }>(
+      "SELECT name_norm FROM mention_gazetteer_entries WHERE source_id = 'default' AND target_slug = 'companies/status' ORDER BY name_norm",
+    )).map(r => r.name_norm);
+    expect(savedNames).toEqual(['status corp']);
+    const gen = Number((await engine.executeRaw<{ generation: string }>(
+      "SELECT generation::text AS generation FROM mention_index_status WHERE source_id = 'default'",
+    ))[0]!.generation);
+    expect(gen).toBe(6);
+
+    // 4) apply_command preserves --limit and --batch-size on prune-noisy-mentions preview.
+    const { repairRunner } = await import('../src/core/repair/registry.ts');
+    const runner = await repairRunner(engine, { apply: false, logger: { info() {}, warn() {}, error() {} } });
+    const prev = await runner.run('prune-noisy-mentions', scope, { explicit: true, limit: 1, batchSize: 500 });
+    expect(prev.apply_command).toContain('--limit 1');
+    expect(prev.apply_command).toContain('--batch-size 500');
+  });
 });
