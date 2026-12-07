@@ -304,7 +304,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   const mutation: PreparedMutation = { observedRevision: ready.observedRevision, noop: dbOnlyNoop || (ready.noop && p.targetHash === sha256(rendered)),
     trust: await ownerImportTrust(engine, row, ready.parsedPage?.frontmatter, p.sourcePath), deferEmbedding: image || p.noEmbed, validate: async tx => { await checkPaths(tx); await ready.validate(tx); },
     ...(ready.afterCommit ? { afterCommit: ready.afterCommit } : {}),
-    ...(dbOnlyNoop ? { databaseOnlyReason: 'db_only' as const } : { file: { root, path, content: rendered, expectedBeforeHash: p.targetHash } }),
+    ...(dbOnlyNoop ? { databaseOnlyReason: 'db_only' as const } : { file: { root, path, content: dbOnly ? content : rendered, expectedBeforeHash: p.targetHash } }),
     apply: async tx => {
       const applied = await ready.apply(tx);
       await bindOrigin(tx, { sourceId: row.source_id, slug: row.slug, sourcePath: p.sourcePath });

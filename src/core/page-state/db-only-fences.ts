@@ -22,7 +22,8 @@
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { LINKS_FENCE_BEGIN, LINKS_FENCE_END } from '../links-fence.ts';
-import { indexOfOutsideCode, scanMarkdownCode, unclosedCodeFenceStart, type MarkdownCodeMap } from '../fence-scan.ts';
+import { codeEndAt, indexOfOutsideCode, scanMarkdownCode, unclosedCodeFenceStart, type MarkdownCodeMap } from '../fence-scan.ts';
+import { storedLabelsToKeep } from '../persistence/label-edit.ts';
 
 export type ManagedFenceKind = 'facts' | 'takes' | 'links';
 
@@ -32,13 +33,13 @@ export interface ManagedFenceSpec {
   readonly headingRe: RegExp;
   readonly begin: string;
   readonly end: string;
-  readonly markerNeedle: string;
+  readonly markerRe: RegExp;
 }
 
 export const MANAGED_FENCES: readonly ManagedFenceSpec[] = [
-  { kind: 'facts', heading: '## Facts', headingRe: /^##[ \t]+facts[ \t]*$/i, begin: FACTS_FENCE_BEGIN, end: FACTS_FENCE_END, markerNeedle: 'gbrain:facts:' },
-  { kind: 'takes', heading: '## Takes', headingRe: /^##[ \t]+takes[ \t]*$/i, begin: TAKES_FENCE_BEGIN, end: TAKES_FENCE_END, markerNeedle: 'gbrain:takes:' },
-  { kind: 'links', heading: '## Links', headingRe: /^##[ \t]+links[ \t]*$/i, begin: LINKS_FENCE_BEGIN, end: LINKS_FENCE_END, markerNeedle: 'gbrain:links:' },
+  { kind: 'facts', heading: '## Facts', headingRe: /^##[ \t]+facts[ \t]*$/i, begin: FACTS_FENCE_BEGIN, end: FACTS_FENCE_END, markerRe: /<!-{2,}\s*gbrain:facts:/i },
+  { kind: 'takes', heading: '## Takes', headingRe: /^##[ \t]+takes[ \t]*$/i, begin: TAKES_FENCE_BEGIN, end: TAKES_FENCE_END, markerRe: /<!-{2,}\s*gbrain:takes:/i },
+  { kind: 'links', heading: '## Links', headingRe: /^##[ \t]+links[ \t]*$/i, begin: LINKS_FENCE_BEGIN, end: LINKS_FENCE_END, markerRe: /<!-{2,}\s*gbrain:links:/i },
 ];
 
 export interface ExtractedFenceSpan {
@@ -59,8 +60,26 @@ export interface PreserveDbOnlyBodyResult {
   readonly unbalancedKinds: ManagedFenceKind[];
 }
 
-export function hasManagedFenceMarker(text: string, spec: ManagedFenceSpec, code?: MarkdownCodeMap): boolean {
-  return text.includes(spec.markerNeedle) && indexOfOutsideCode(text, spec.markerNeedle, 0, code) !== -1;
+function findCommentMarkersOutsideCode(text: string, markerRe: RegExp, code: MarkdownCodeMap): number[] {
+  if (!text || !text.includes('<!--')) return [];
+  const re = new RegExp(markerRe.source, 'gi');
+  const hits: number[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    const end = codeEndAt(code, match.index);
+    if (end !== -1) {
+      re.lastIndex = Math.max(re.lastIndex, end);
+      continue;
+    }
+    hits.push(match.index);
+  }
+  return hits;
+}
+
+export function hasManagedFenceMarker(text: string, specOrKind: ManagedFenceSpec | ManagedFenceKind, code?: MarkdownCodeMap): boolean {
+  if (!text || !text.includes('<!--')) return false;
+  const spec = typeof specOrKind === 'string' ? MANAGED_FENCES.find(s => s.kind === specOrKind)! : specOrKind;
+  return findCommentMarkersOutsideCode(text, spec.markerRe, code ?? scanMarkdownCode(text)).length > 0;
 }
 
 function findAllOutsideCode(text: string, needle: string, code: MarkdownCodeMap): number[] {
@@ -74,6 +93,26 @@ function findAllOutsideCode(text: string, needle: string, code: MarkdownCodeMap)
     cursor = at + needle.length;
   }
   return hits;
+}
+
+/** GST-2519 / #11182: carry omitted stored privacy labels onto a db_only import before fencing and hashing. */
+export function carryStoredDbOnlyLabels(incoming: Record<string, unknown>, stored: Record<string, unknown> | null | undefined): void {
+  if (!stored) return;
+  for (const key of storedLabelsToKeep(stored, incoming)) incoming[key] = stored[key];
+}
+
+/** #11182: refuse replacing a db_only page whose omitted stored managed fence is unbalanced/malformed. */
+export function unbalancedStoredFenceRefusal(slug: string, unbalancedKinds: readonly ManagedFenceKind[]) {
+  const kinds = unbalancedKinds.join(', ');
+  const message = `Stored db_only page '${slug}' has an unbalanced or malformed ${kinds} fence; import refused so the stored fence is not overwritten. Repair the stored fence before re-importing.`;
+  return {
+    slug,
+    status: 'error' as const,
+    chunks: 0,
+    error: message,
+    refusal: { code: 'invalid_fence' as const, reason: 'unparseable' as const, message },
+    skip_reason: 'invalid_fence' as const,
+  };
 }
 
 function expandHeadingAbove(text: string, fenceStart: number, headingRe: RegExp): { sectionStart: number; headingLine: string | null } {
@@ -95,11 +134,11 @@ function expandHeadingAbove(text: string, fenceStart: number, headingRe: RegExp)
 }
 
 function collectBalancedSpansForSpec(text: string, spec: ManagedFenceSpec, code: MarkdownCodeMap): ExtractedFenceSpan[] | null {
-  if (!text.includes(spec.markerNeedle)) return [];
+  const allMarkers = findCommentMarkersOutsideCode(text, spec.markerRe, code);
+  if (allMarkers.length === 0) return [];
   const begins = findAllOutsideCode(text, spec.begin, code);
   const ends = findAllOutsideCode(text, spec.end, code);
-  if (begins.length === 0 && ends.length === 0) return [];
-  if (begins.length !== ends.length) return null;
+  if (begins.length === 0 || begins.length !== ends.length) return null;
 
   const spans: ExtractedFenceSpan[] = [];
   for (let i = 0; i < begins.length; i++) {
@@ -119,8 +158,7 @@ function collectBalancedSpansForSpec(text: string, spec: ManagedFenceSpec, code:
     });
   }
 
-  // Fail closed for this kind if a stray/near-miss marker sits outside the balanced spans.
-  const allMarkers = findAllOutsideCode(text, spec.markerNeedle, code);
+  // Fail closed for this kind if a stray/near-miss comment marker sits outside the balanced spans.
   for (const at of allMarkers) {
     if (!spans.some(span => at >= span.fenceStart && at < span.fenceEnd)) return null;
   }

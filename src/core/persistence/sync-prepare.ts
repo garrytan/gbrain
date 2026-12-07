@@ -29,7 +29,7 @@ import { sealImportedPage, sealPageTextProjection } from '../page-state/projecti
 import { abortSegmentedStaging, materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
 import { prepareManagedSyncStreamed, type SyncBodyRef } from './sync-streamed.ts';
 import { bodyUnread, fenceBody, withoutBody } from '../page-body/page-shape.ts';
-import { preserveDbOnlyBodyFences } from '../page-state/db-only-fences.ts';
+import { hasManagedFenceMarker, preserveDbOnlyBodyFences } from '../page-state/db-only-fences.ts';
 import { pipelined, transactionMemo } from '../page-state/transactions.ts';
 import { prepareCanonicalProjections } from './canonical-projections.ts';
 import { sliceMemo } from './slice-memo.ts';
@@ -963,7 +963,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   }
   const dbOnly = isSourceDbOnlySlug(root, row.slug, 'not_db_only');
   let importContent = keepDbOnlyLabels(root, row.slug, base, p.content, parsedInput.frontmatter);
-  if (row.authority.remote) {
+  if (row.authority.remote && (!dbOnly || hasManagedFenceMarker(parsedInput.compiled_truth, 'takes') || hasManagedFenceMarker(parsedInput.timeline ?? '', 'takes'))) {
     const stored = base ? fenceBody(base.page) : null;
     const compiled_truth = preserveProtectedTakes(parsedInput.compiled_truth, stored?.compiled_truth ?? '');
     const timeline = preserveProtectedTakes(parsedInput.timeline ?? '', stored?.timeline ?? '');
@@ -1012,7 +1012,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   if (overlay && p.companyApproval) throw companyWritebackRefusal(row, p, fenceFixes);
   // #5409: a read-only mirror keeps its canonical metadata in the database only; its checkout stays the remote's bytes. GST-3743: so does every import of a checkout nothing on this host commits (foreignCheckout).
   enterClaimStep(clock, 'mirror_check', undefined, 'db');
-  const databaseOnlyReason = overlay && await sourceMirrorReadOnly(engine, row.source_id) ? 'mirror_read_only' as const : await sliceMemo(unbounded, `foreign\0${row.source_id}`, () => foreignCheckout(engine, row.source_id, binding)) ? 'foreign_checkout' as const : undefined;
+  const databaseOnlyReason = overlay && dbOnly ? 'db_only' as const : overlay && await sourceMirrorReadOnly(engine, row.source_id) ? 'mirror_read_only' as const : await sliceMemo(unbounded, `foreign\0${row.source_id}`, () => foreignCheckout(engine, row.source_id, binding)) ? 'foreign_checkout' as const : undefined;
   const canonicalFile = overlay && !databaseOnlyReason && writeThroughConfigured(await engine.getConfig('sync.write_through')) ? serializePageToMarkdown(renderedPage, tags) : null;
   const writeback = canonicalWritebackNeeded(row, p, p.content, canonicalFile);
   // A rename projects against the moved page (same id), so its pinned timeline rows carry over.

@@ -396,6 +396,165 @@ for (const backend of testBackends()) describe(`[${backend}] #11182 db_only re-i
           const afterRemoteEdit = (await engine.getPage(DOC_SLUG, { sourceId: 'default' }))!;
           expect(afterRemoteEdit.compiled_truth).toContain('A third paragraph');
           expect(parseFactsFence(afterRemoteEdit.compiled_truth).facts.map(f => f.claim)).toEqual([factClaim, privateFact]);
+
+          // Astra #3: an unbalanced stored fence must refuse replacement rather than overwriting/destroying it.
+          const brokenBody = `# Acme Example Source Note\n\nAcme Example ships widget releases on a quarterly schedule.\n\n<!--- gbrain:takes:begin -->\n| 1 | orphan take |`;
+          await importFromContent(engine, DOC_SLUG, `---\ntype: note\ntitle: Acme Example Source Note\n---\n\n${brokenBody}\n`, { noEmbed: true, fences: 'lenient' });
+          const refused = await importFromFile(engine, extFile, DOC_REL, { noEmbed: true });
+          expect(refused).toMatchObject({ status: 'error', skip_reason: 'invalid_fence', refusal: { code: 'invalid_fence' } });
+          const stillBroken = (await engine.getPage(DOC_SLUG, { sourceId: 'default' }))!;
+          expect(stillBroken.compiled_truth).toBe(brokenBody);
+        } finally {
+          await close();
+        }
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 180_000);
+
+  test('Astra #1 + Opus #1 + Astra #3: db_only import preserves private labels, never writes DB fences to checkout disk, and refuses unbalanced stored fence', () => managedBrain(async ({ engine, ctx, root }) => {
+    const extDir = mkdtempSync(join(tmpdir(), 'gbrain-11182-priv-'));
+    try {
+      const extFile = join(extDir, 'doc-example.md');
+      writeFileSync(extFile, DOC_V1);
+
+      const first = await importManagedFile(engine, extFile, DOC_REL, { sourceId: 'default', noEmbed: true });
+      expect(first.status).toBe('imported');
+
+      // Mark page visibility: private + readable_by in DB, and attach accepted take + world-visibility fact.
+      const factClaim = 'Acme Example private roadmap launches Q3';
+      const takeClaim = 'Acme Example private bet holds steady';
+      const basePage = (await engine.getPage(DOC_SLUG, { sourceId: 'default' }))!;
+      const withTakes = upsertTakeRow(basePage.compiled_truth, { claim: takeClaim, kind: 'bet', holder: 'world', weight: 0.8, active: true }).body.trim();
+      const fencedBody = [
+        withTakes,
+        '## Facts',
+        renderFactsTable([{ rowNum: 1, claim: factClaim, kind: 'fact', confidence: 1, visibility: 'world', notability: 'medium', active: true }]),
+      ].join('\n\n');
+      const seededFile = join(extDir, 'seeded-private.md');
+      writeFileSync(seededFile, `---\ntype: note\ntitle: Acme Example Source Note\nvisibility: private\nreadable_by: [alice-example]\n---\n\n${fencedBody}\n`);
+      const seeded = await importManagedFile(engine, seededFile, DOC_REL, { sourceId: 'default', noEmbed: true });
+      expect(seeded.status).toBe('imported');
+      const before = (await engine.getPage(DOC_SLUG, { sourceId: 'default' }))!;
+      expect(before.frontmatter.visibility).toBe('private');
+      expect(before.frontmatter.readable_by).toEqual(['alice-example']);
+
+      // Unlabeled byte-identical external re-import -> skips unchanged and preserves private labels + facts + takes.
+      const skipRes = await importManagedFile(engine, extFile, DOC_REL, { sourceId: 'default', noEmbed: true });
+      expect(skipRes.status).toBe('skipped');
+      const afterSkip = (await engine.getPage(DOC_SLUG, { sourceId: 'default' }))!;
+      expect(afterSkip.frontmatter.visibility).toBe('private');
+      expect(afterSkip.frontmatter.readable_by).toEqual(['alice-example']);
+      expect(afterSkip.knowledge_revision).toBe(before.knowledge_revision);
+
+      // Unlabeled genuine prose edit -> updates prose, preserves private labels + DB fences in DB,
+      // and NEVER writes DB-only fences or private labels into the checkout copy on disk.
+      writeFileSync(extFile, DOC_V2);
+      const editRes = await importManagedFile(engine, extFile, DOC_REL, { sourceId: 'default', noEmbed: true });
+      expect(editRes.status).toBe('imported');
+      const afterEdit = (await engine.getPage(DOC_SLUG, { sourceId: 'default' }))!;
+      expect(afterEdit.compiled_truth).toContain('A second paragraph added to the external source copy.');
+      expect(afterEdit.frontmatter.visibility).toBe('private');
+      expect(afterEdit.frontmatter.readable_by).toEqual(['alice-example']);
+      expect(parseFactsFence(afterEdit.compiled_truth).facts.map(f => f.claim)).toEqual([factClaim]);
+      expect(parseTakesFence(afterEdit.compiled_truth).takes.map(t => t.claim)).toEqual([takeClaim]);
+
+      const checkoutCopy = join(root, DOC_REL);
+      if (existsSync(checkoutCopy)) {
+        const { readFileSync } = await import('node:fs');
+        const disk = readFileSync(checkoutCopy, 'utf8');
+        expect(disk).not.toContain(TAKES_FENCE_BEGIN);
+        expect(disk).not.toContain(FACTS_FENCE_BEGIN);
+        expect(disk).not.toContain('visibility: private');
+        expect(disk).not.toContain(factClaim);
+        expect(disk).not.toContain(takeClaim);
+      }
+
+    } finally {
+      rmSync(extDir, { recursive: true, force: true });
+    }
+  }, { databaseUrl, setup: setupDbOnlyRepo }), 180_000);
+
+  test('Astra #2: managed sync with write_through and remote authority never writes DB-only fences back into a git-tracked file', () => managedBrain(async ({ engine, ctx, root }) => {
+    await engine.setConfig('sync.write_through', 'true');
+    const trackedRel = 'sources/tracked-writeback-example.md';
+    const trackedSlug = 'sources/tracked-writeback-example';
+    mkdirSync(join(root, 'sources'), { recursive: true });
+    writeFileSync(join(root, trackedRel), DOC_V1);
+    commitFiles(root, [trackedRel], 'add tracked db_only file');
+    await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true });
+    await drainEffects(engine);
+
+    const claim = 'Tracked DB-only take stays out of Git checkout';
+    const propId = await insertProposal(engine, trackedSlug, claim);
+    await acceptProposal({ engine, brainDir: root, sourceId: 'default', config: ctx.config }, propId);
+    await drainEffects(engine);
+
+    // Also prove remote-authority sync preparation produces zero writeback on unchanged db_only tracked file
+    // (previously preserveProtectedTakes stripped '## Takes' heading, setting overlay=true and writing fences to disk).
+    const { prepareManagedSyncMutation } = await import('../src/core/persistence/sync-prepare.ts');
+    const [latestReq] = await engine.executeRaw<Record<string, unknown>>(
+      `SELECT * FROM persistence_requests WHERE source_id = 'default' AND slug = $1 AND intent->>'kind' = 'managed_sync_import' ORDER BY created_at DESC LIMIT 1`,
+      [trackedSlug],
+    );
+    const snap = (await engine.readPageSnapshot(trackedSlug, { sourceId: 'default' }))!;
+    const remoteRow = {
+      ...latestReq,
+      request_id: randomUUID(),
+      page_id: snap.page.id,
+      authority: { ...(latestReq!.authority as Record<string, unknown>), remote: true },
+      intent: { ...(latestReq!.intent as Record<string, unknown>), expected_revision: snap.revision },
+    };
+    const preparedRemote = await prepareManagedSyncMutation(engine, remoteRow as never, ctx.config, undefined, { unsaved: true });
+    expect(preparedRemote.file).toBeUndefined();
+    expect(preparedRemote.contentUnchanged).toBe(true);
+
+    writeFileSync(join(root, trackedRel), DOC_V2);
+    commitFiles(root, [trackedRel], 'edit tracked db_only file with write_through on');
+    await performManagedSync(engine, { sourceId: 'default', noPull: true, noEmbed: true, noExtract: true });
+    await drainEffects(engine);
+
+    const { readFileSync } = await import('node:fs');
+    const onDisk = readFileSync(join(root, trackedRel), 'utf8');
+    expect(onDisk).not.toContain(TAKES_FENCE_BEGIN);
+    expect(onDisk).not.toContain(FACTS_FENCE_BEGIN);
+    const stored = (await engine.getPage(trackedSlug, { sourceId: 'default' }))!;
+    expect(stored.compiled_truth).toContain('A second paragraph added to the external source copy.');
+    expect(parseTakesFence(stored.compiled_truth).takes.map(t => t.claim)).toEqual([claim]);
+  }, { databaseUrl, setup: setupDbOnlyRepo }), 180_000);
+
+  test('Astra #5: configured destination source root takes precedence over rogue gbrain.yml in external import dir', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-11182-prec-'));
+    try {
+      await withEnv({ GBRAIN_HOME: home, HOME: home, GBRAIN_NO_WRITE_THROUGH: '1' }, async () => {
+        _resetWriteThroughCacheForTest();
+        const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+        try {
+          const destRoot = join(home, 'tracked-dest');
+          const rogueExt = join(home, 'rogue-ext');
+          mkdirSync(destRoot, { recursive: true });
+          mkdirSync(join(rogueExt, 'sources'), { recursive: true });
+          // Destination source is tracked (no storage.db_only), while external dir declares storage.db_only.
+          writeFileSync(join(destRoot, 'gbrain.yml'), 'storage:\n  db_only: []\n');
+          writeFileSync(join(rogueExt, 'gbrain.yml'), 'storage:\n  db_only:\n    - sources/\n');
+          await engine.executeRaw('UPDATE sources SET local_path = $1 WHERE id = $2', [destRoot, 'default']);
+
+          const extFile = join(rogueExt, DOC_REL);
+          writeFileSync(extFile, DOC_V1);
+          const first = await importFromFile(engine, extFile, DOC_REL, { noEmbed: true });
+          expect(first.status).toBe('imported');
+
+          const claim = 'Tracked dest take should not be treated as db_only';
+          const seeded = (await engine.getPage(DOC_SLUG, { sourceId: 'default' }))!;
+          const withTake = upsertTakeRow(seeded.compiled_truth, { claim, kind: 'bet', holder: 'world', weight: 0.7, active: true }).body.trim();
+          await importFromContent(engine, DOC_SLUG, `---\ntype: note\ntitle: Acme Example Source Note\n---\n\n${withTake}\n`, { noEmbed: true });
+
+          // Re-importing from rogueExt must follow destRoot (NOT db_only), so it does not carry the fence.
+          const second = await importFromFile(engine, extFile, DOC_REL, { noEmbed: true });
+          expect(second).toMatchObject({ slug: DOC_SLUG, status: 'imported' });
+          const after = (await engine.getPage(DOC_SLUG, { sourceId: 'default' }))!;
+          expect(after.compiled_truth).not.toContain(TAKES_FENCE_BEGIN);
         } finally {
           await close();
         }
@@ -485,13 +644,26 @@ describe('preserveDbOnlyBodyFences unit edge cases (#11182)', () => {
     expect(res).toMatchObject({ preserved: false, body: incoming, preservedKinds: [] });
   });
 
-  test('unbalanced stored takes fence fails closed for takes while still preserving balanced facts fence', () => {
+  test('unbalanced stored takes fence reports unbalancedKinds so caller refuses replacement (#11182 Astra #3)', () => {
     const stored = `# Doc\n\nProse.\n\n## Facts\n\n${factsBlock}\n\n<!--- gbrain:takes:begin -->\nunclosed row`;
     const res = preserveDbOnlyBodyFences({ body: '# Doc\n\nProse.', tail: '' }, { body: stored, tail: '' });
+    expect(res.unbalancedKinds).toEqual(['takes']);
     expect(res.preservedKinds).toEqual(['facts']);
     expect(res.matchedOutsideFences).toBe(false);
-    expect(res.body).toContain(factsBlock);
-    expect(res.body).not.toContain('unclosed row');
+  });
+
+  test('plain prose mentioning gbrain:takes: does not claim fence ownership (#11182 Astra #4)', () => {
+    const prose = '# Doc\n\nThis note discusses the gbrain:takes: and gbrain:facts: namespaces in plain prose.';
+    const stored = `${prose}\n\n## Takes\n\n${takesBlock}\n\n## Facts\n\n${factsBlock}`;
+    const same = preserveDbOnlyBodyFences({ body: prose, tail: '' }, { body: stored, tail: '' });
+    expect(same).toMatchObject({ preserved: true, matchedOutsideFences: true, body: stored, unbalancedKinds: [] });
+    expect(same.preservedKinds).toEqual(['takes', 'facts']);
+
+    const edited = preserveDbOnlyBodyFences({ body: `${prose}\n\nExtra line.`, tail: '' }, { body: stored, tail: '' });
+    expect(edited.preserved).toBe(true);
+    expect(edited.matchedOutsideFences).toBe(false);
+    expect(edited.body).toContain(takesBlock);
+    expect(edited.body).toContain(factsBlock);
   });
 
   test('legacy repeated facts fences (2 blocks) are both preserved on unchanged and edit', () => {

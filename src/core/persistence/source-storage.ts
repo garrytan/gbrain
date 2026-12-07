@@ -76,8 +76,10 @@ export function isSourceDbOnlySlug(root: string, slug: string, onInvalid: 'refus
 }
 
 /**
- * #11182: whether a file import targets a declared `storage.db_only` slug,
- * checking the import root first and then the source's configured checkout root.
+ * #11182: whether a file import targets a declared `storage.db_only` slug.
+ * The destination source's configured checkout root is authoritative; an
+ * external import directory's `gbrain.yml` is consulted only when the
+ * destination source has no configured root.
  */
 export async function isImportDbOnlySlug(
   engine: Pick<BrainEngine, 'getSource' | 'getConfig'>,
@@ -85,11 +87,11 @@ export async function isImportDbOnlySlug(
   slug: string,
   sourceRoot?: string,
 ): Promise<boolean> {
-  if (sourceRoot && isSourceDbOnlySlug(sourceRoot, slug, 'not_db_only')) return true;
   const source = typeof engine.getSource === 'function' ? await engine.getSource(sourceId) : null;
-  let root = source?.local_path || null;
-  if (!root && sourceId === 'default' && typeof engine.getConfig === 'function') {
-    root = (await engine.getConfig('sync.repo_path')) || null;
+  let configuredRoot = source?.local_path || null;
+  if (!configuredRoot && sourceId === 'default' && typeof engine.getConfig === 'function') {
+    configuredRoot = (await engine.getConfig('sync.repo_path')) || null;
   }
-  return !!root && root !== sourceRoot && isSourceDbOnlySlug(root, slug, 'not_db_only');
+  if (configuredRoot) return isSourceDbOnlySlug(configuredRoot, slug, 'not_db_only');
+  return !!sourceRoot && isSourceDbOnlySlug(sourceRoot, slug, 'not_db_only');
 }
