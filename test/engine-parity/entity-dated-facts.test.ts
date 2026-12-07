@@ -124,7 +124,7 @@ const facts = (rows: FactCandidate[]) => rows.map(r => r.fact);
 
 describe('engine parity: the dated-fact relevance read of one entity', () => {
   parityTest('the active and the ended branch: active rows, ended rows and the rows each branch leaves out', {
-    methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy'],
+    methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy', 'listEntityDatedFacts'],
   }, async (engine, backend) => {
     await seed(engine, backend);
     const read = async (slugs: readonly string[] = KEYS, extra: Record<string, unknown> = {}) =>
@@ -148,7 +148,7 @@ describe('engine parity: the dated-fact relevance read of one entity', () => {
   });
 
   parityTest('the pool read policy: world-only, private provenance and a second source', {
-    methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy'],
+    methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy', 'listEntityDatedFacts'],
   }, async (engine, backend) => {
     await seed(engine, backend);
     const read = async (extra: Record<string, unknown> = {}, sourceId = SRC) =>
@@ -177,7 +177,7 @@ describe('engine parity: the dated-fact relevance read of one entity', () => {
   });
 
   parityTest('allowedDimensions, targetWindows and limit: the dimension filter, the window tiers and the per-branch cut', {
-    methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy'],
+    methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy', 'listEntityDatedFacts'],
   }, async (engine, backend) => {
     await seed(engine, backend);
     const read = async (opts: Parameters<typeof readEntityDatedFacts>[4]) =>
@@ -218,7 +218,7 @@ describe('engine parity: the dated-fact relevance read of one entity', () => {
 
   // Its own case: the withdrawal ledger write is the one seed member a Rust brain may still refuse, so the other cases do not need it.
   parityTest('the withdrawal ledger: a withdrawn ended claim never shows, one for another subject does', {
-    methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy', 'insertFactWithdrawal'],
+    methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy', 'insertFactWithdrawal', 'listEntityDatedFacts'],
   }, async (engine, backend) => {
     await seed(engine, backend, true);
     const read = async (slugs: readonly string[]) => (await readEntityDatedFacts(engine, scope(), SRC, slugs)).map(view);
