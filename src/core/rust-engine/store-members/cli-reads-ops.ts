@@ -65,6 +65,7 @@ export const listExtractionPendingPages: StoreMember<[opts: { sourceIds?: string
   (brain, opts) => {
     const taken = takeOptions('listExtractionPendingPages', opts, ['sourceIds', 'sourceId', 'excludePrivate', 'limit', 'offset']);
     const excludePrivate = storePagePolicy('listExtractionPendingPages', taken.excludePrivate, { callerReaders: true });
+    if (Array.isArray(taken.sourceIds) && taken.sourceIds.length === 0) return Promise.resolve([]);
     return storeCall({ member: 'listExtractionPendingPages' }, () => brain.listExtractionPendingPages({
       sourceIds: taken.sourceIds, sourceId: taken.sourceId, limit: taken.limit, offset: taken.offset, excludePrivate: excludePrivate ?? null,
     }));
