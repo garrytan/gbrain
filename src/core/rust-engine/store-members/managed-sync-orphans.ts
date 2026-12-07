@@ -454,7 +454,7 @@ export const readContentReceiptBinding: StoreMember<[sourceId: string], ContentR
   const host = await storeCall({ member, sourceId }, () => brain.readHostBinding(binding.worktree_id, owner.owner_host_id)) as { local_path: string } | null;
   const brainId = await readPersistenceBrainId(brain);
   const key = `shared_skills.content.v1.${sourceId}.${source.incarnation}`;
-  const value = await storeCall({ member, sourceId }, () => brain.getConfig(key));
+  const value = await storeCall<string | null>({ member, sourceId }, () => brain.getConfig(key) as Promise<string | null>);
   if (!host || !brainId || value === null) return null;
   return { incarnation: source.incarnation, brain_id: brainId, key, value, owner_host_id: owner.owner_host_id,
     manifest: owner.manifest, worktree_root: host.local_path, relative_path: binding.relative_path };
