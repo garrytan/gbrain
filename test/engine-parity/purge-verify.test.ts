@@ -22,7 +22,8 @@
   */
 import { describe, expect } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { parityArms } from './harness.ts';
+import { createSource, parityArms } from './harness.ts';
+import { writeState } from '../../src/core/notifier/store.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PurgeProbe } from '../../src/core/engine-sql/facts-purge-plan.ts';
@@ -58,6 +59,24 @@ describe('engine parity: purge receipt reads', () => {
       return { table };
     });
   }
+
+
+  parityTest('inventory probes find session and notifier records seeded through typed members', {
+    methods: ['upsertSessionState', 'writeNotifierState', 'countPurgeProbe'],
+  }, async (engine, backend) => {
+    const sentinel = 'purge privacy sentinel';
+    await engine.upsertSessionState(SRC, 'purge-probe', 'session', {
+      standingEntities: [{ text: sentinel }], surfacedSlugs: [], lastWakeAt: null, replaceStanding: false,
+      replaceCursorSlug: false, factsCursorAt: null, factsCursorId: null, degradedWakes: 'keep',
+    });
+    await createSource(engine, backend, 'purge-notifier');
+    await writeState(engine, 'purge-notifier', { state: 'retry', reason: 'retry', firstDue: 'keep',
+      error: { code: 'probe', message: sentinel, tracePath: null } });
+    const session = await engine.countPurgeProbe({ kind: 'table', table: 'session_context_state', sourceId: SRC, needles: [sentinel] }, ROWS);
+    const notifier = await engine.countPurgeProbe({ kind: 'table', table: 'sync_notifier_sources', sourceId: 'purge-notifier', needles: [sentinel] }, ROWS);
+    expect({ session, notifier }).toEqual({ session: 1, notifier: 1 });
+    return { session, notifier };
+  });
 
 
   parityTest('the write-gate hold probe excludes a hold bound to a page that reuses the purged slug', {
