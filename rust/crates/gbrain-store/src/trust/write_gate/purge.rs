@@ -1,31 +1,43 @@
 //! The deletes of a page purge's sweep in the write gate (`deletePurgedPageHolds` and `deletePurgedPageGateReceipts`, SQL in
-//! src/core/engine-sql/page-purge-sweep.ts): every hold of a slug in a source, and the receipts that name a page, its facts,
-//! its takes or those holds; and `deletePurgedSlugHolds` (engine-sql/purge-slug-stores.ts), the same holds of several slugs
+//! src/core/engine-sql/page-purge-sweep.ts): the holds a purged page owns in a source (bound to its page id, or unbound at its slug when no other page of its reach exists), and the receipts that name a page, its facts,
+//! its takes or those holds; and `deletePurgedSlugHolds` (engine-sql/purge-slug-stores.ts), the same holds of several pages
 //! up to each page's deletion time, with the receipts of the holds it deleted. Neither table has a foreign key, so nothing
 //! else removes them with the page.
 
+use super::binding::{owned_by_deleted_page, source_holds};
 use super::{
-    HOLD, HOLD_DEDUPE, HoldRecord, ReceiptRecord, all_holds, all_receipts, by_id,
-    delete_hold_indexes, delete_receipt, receipts_of, tagged,
+    HOLD, HoldRecord, ReceiptRecord, all_receipts, by_id, delete_hold_indexes, delete_receipt,
+    receipts_of,
 };
+use crate::Store;
 use crate::error::{Result, StoreError};
-use crate::kv::{KvWrite, scan_prefix};
+use crate::kv::KvWrite;
 use crate::links::no_nul;
 use crate::persistence::parse_timestamptz;
-use crate::{Store, get_json, keys};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
-/// One purged page of `deletePurgedSlugHolds`: its slug and, for a tombstone expiry, the instant it was soft deleted (ISO
-/// text, microseconds kept). The page's id, which the SQL engines also take, is not read: the store finds a slug's holds by
-/// slug (a bound hold keeps the slug it was last written under), so a hold bound to another page is not told apart here.
+/// One purged page of `deletePurgedSlugHolds`: its slug, its id when the caller has it, and, for a tombstone expiry, the instant
+/// it was soft deleted (ISO text, microseconds kept). The id decides which holds the page owns: a hold bound to it goes
+/// wherever it was renamed to, and a hold bound to another page is left alone.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PurgedSlugPage {
     pub slug: String,
     #[serde(default)]
+    pub id: Option<i64>,
+    #[serde(default)]
     pub deleted_at: Option<String>,
+}
+
+/// One purged page as the deletes read it: slug, id when known, and the cut-off (the later of a hold's created and last seen
+/// must be up to it; None is no cut-off).
+#[derive(Debug, Clone)]
+pub(crate) struct PurgedPage<'a> {
+    pub slug: &'a str,
+    pub id: Option<u64>,
+    pub upto: Option<i64>,
 }
 
 /// A page's `deletedAt` as microseconds: what `::timestamptz` makes of the text the callers send (Postgres `deleted_at::text`,
@@ -39,77 +51,70 @@ fn deleted_at_micros(text: &str) -> Result<i64> {
     })
 }
 
-/// The deletes of `deletePurgedSlugHolds` inside a caller's transaction: for each slug of the source, every hold last seen
-/// (the later of created and last seen) up to its cut-off, or every hold of the slug when the cut-off is None, with its
-/// dedupe key and the receipts of the hold. Each slug's holds are read through the dedupe index by prefix, so the store is
-/// never loaded whole. The page hard deletes (`deletePages`, `purgeDeletedPages`, page_ops.rs) call it with the slugs they
-/// removed. Returns (holds, receipts) deleted.
+/// The deletes of `deletePurgedSlugHolds` inside a caller's transaction (`holdOwnedByDeletedPageSql` with the `upto` rule): a
+/// hold of the source goes when some purged page owns it (bound to that page, or unbound and reaching its slug with no other
+/// page row reachable) and the hold was last seen (the later of created and last seen) up to that page's cut-off, with its
+/// dedupe keys and the receipts of the hold. The source's holds are read once through the dedupe index, so the store is
+/// never loaded whole. The page hard deletes (`deletePages`, `purgeDeletedPages`, page_ops.rs) call it, after removing the
+/// pages, with the pages they removed. Returns (holds, receipts) deleted.
 pub(crate) fn delete_slug_holds(
     tx: &mut dyn KvWrite,
     source_id: &str,
-    cutoffs: &BTreeMap<&str, Option<i64>>,
+    pages: &[PurgedPage<'_>],
 ) -> Result<(u64, u64)> {
     let mut holds = 0u64;
     let mut receipts = 0u64;
-    for (slug, cutoff) in cutoffs {
-        let mut prefix = tagged(HOLD_DEDUPE, &[source_id, slug]);
-        prefix.push(0);
-        let mut ids = Vec::new();
-        let mut failure = None;
-        scan_prefix(&*tx, &prefix, false, &mut |_, v| {
-            match keys::be8(v) {
-                Some(id) => ids.push(id),
-                None => {
-                    failure = Some(StoreError::new(
-                        crate::error::STORE_CORRUPT,
-                        "bad write gate index entry",
-                    ));
-                }
-            }
-            failure.is_none()
-        })?;
-        if let Some(e) = failure {
-            return Err(e);
-        }
-        for id in ids {
-            let Some(hold) = get_json::<HoldRecord>(&*tx, &by_id(HOLD, id))? else {
-                return Err(StoreError::new(
-                    crate::error::STORE_CORRUPT,
-                    "write gate hold index without its row",
-                ));
-            };
-            let last = hold.created_at_us.max(hold.last_seen_at_us);
-            if hold.source_id != source_id
-                || hold.slug != *slug
-                || cutoff.is_some_and(|upto| last > upto)
-            {
+    if pages.is_empty() {
+        return Ok((holds, receipts));
+    }
+    for hold in source_holds(&*tx, source_id)? {
+        let last = hold.created_at_us.max(hold.last_seen_at_us);
+        let mut owned = false;
+        for page in pages {
+            if page.upto.is_some_and(|upto| last > upto) {
                 continue;
             }
-            delete_hold_indexes(tx, &hold)?;
-            tx.delete(&by_id(HOLD, id))?;
-            holds += 1;
-            for receipt in receipts_of(&*tx, "write_gate_holds", &id.to_string())? {
-                delete_receipt(tx, &receipt)?;
-                receipts += 1;
+            if owned_by_deleted_page(&*tx, &hold, page.id, page.slug)? {
+                owned = true;
+                break;
             }
+        }
+        if !owned {
+            continue;
+        }
+        delete_hold_indexes(tx, &hold)?;
+        tx.delete(&by_id(HOLD, hold.id))?;
+        holds += 1;
+        for receipt in receipts_of(&*tx, "write_gate_holds", &hold.id.to_string())? {
+            delete_receipt(tx, &receipt)?;
+            receipts += 1;
         }
     }
     Ok((holds, receipts))
 }
 
 impl Store {
-    /// `deletePurgedPageHolds(sourceId, slug)`: deletes every hold of the slug in the source, with its dedupe key; the ids as
-    /// text in id order.
-    pub fn delete_purged_page_holds(&self, source_id: &str, slug: &str) -> Result<Vec<String>> {
+    /// `deletePurgedPageHolds(sourceId, slug, pageId)`: deletes the holds a purge of the page owns (`holdOwnedByDeletedPageSql`:
+    /// bound to `page_id`, or unbound and reaching the slug with no other page row reachable), with their dedupe keys; the ids
+    /// as text in id order. Without a page id only unbound holds are owned.
+    pub fn delete_purged_page_holds(
+        &self,
+        source_id: &str,
+        slug: &str,
+        page_id: Option<i64>,
+    ) -> Result<Vec<String>> {
         no_nul(
             "deletePurgedPageHolds",
             &[("sourceId", source_id), ("slug", slug)],
         )?;
+        let page_id = page_id.and_then(|id| u64::try_from(id).ok());
         self.write(|tx| {
-            let mut holds: Vec<HoldRecord> = all_holds(&*tx)?
-                .into_iter()
-                .filter(|h| h.source_id == source_id && h.slug == slug)
-                .collect();
+            let mut holds: Vec<HoldRecord> = Vec::new();
+            for h in source_holds(&*tx, source_id)? {
+                if owned_by_deleted_page(&*tx, &h, page_id, slug)? {
+                    holds.push(h);
+                }
+            }
             holds.sort_by_key(|h| h.id);
             for h in &holds {
                 delete_hold_indexes(tx, h)?;
@@ -119,14 +124,14 @@ impl Store {
         })
     }
 
-    /// `deletePurgedSlugHolds(sourceId, pages)`: deletes the holds of each page's slug in the source, with their dedupe keys,
-    /// and the receipts of the holds deleted. A page with `deletedAt` loses only the holds last seen (the later of created and
-    /// last seen) up to it, so a hold that arrived after the soft delete stays; one without loses every hold of the slug. A slug
-    /// named by several pages loses the holds any of them covers. `{ write_gate_holds, write_gate_receipts }`.
+    /// `deletePurgedSlugHolds(sourceId, pages)`: deletes the holds the purged pages own, with their dedupe keys, and the receipts
+    /// of the holds deleted. A page with `deletedAt` loses only the holds last seen (the later of created and last seen) up to
+    /// it, so a hold that arrived after the soft delete stays; one without loses every hold it owns. A hold bound to another
+    /// page is left alone. `{ write_gate_holds, write_gate_receipts }`.
     ///
-    /// The store finds a hold by source and slug alone (no candidate pages, no recheck notes), so the SQL engines' rule that
-    /// leaves a hold bound to another page alone, and their rules for a hold marked with candidates, are not applied here. The deletes are
-    /// `delete_slug_holds`, which the page hard deletes also run inside their own transaction.
+    /// The store keeps no candidate pages and no recheck notes, so the SQL engines' rules for a hold marked with candidates, and
+    /// the note they leave for a hold kept for a surviving page, have no rows here. The deletes are `delete_slug_holds`, which
+    /// the page hard deletes also run inside their own transaction.
     pub fn delete_purged_slug_holds(
         &self,
         source_id: &str,
@@ -134,29 +139,24 @@ impl Store {
     ) -> Result<Value> {
         let op = "deletePurgedSlugHolds";
         no_nul(op, &[("sourceId", source_id)])?;
-        // The latest instant a slug's holds go up to; None is every hold of the slug.
-        let mut cutoffs: BTreeMap<&str, Option<i64>> = BTreeMap::new();
+        let mut purged: Vec<PurgedPage<'_>> = Vec::with_capacity(pages.len());
         for page in pages {
             no_nul(op, &[("slugs", page.slug.as_str())])?;
             let upto = match &page.deleted_at {
                 None => None,
                 Some(text) => Some(deleted_at_micros(text)?),
             };
-            cutoffs
-                .entry(page.slug.as_str())
-                .and_modify(|seen| {
-                    *seen = match (*seen, upto) {
-                        (Some(a), Some(b)) => Some(a.max(b)),
-                        _ => None,
-                    };
-                })
-                .or_insert(upto);
+            purged.push(PurgedPage {
+                slug: page.slug.as_str(),
+                id: page.id.and_then(|id| u64::try_from(id).ok()),
+                upto,
+            });
         }
-        if cutoffs.is_empty() {
+        if purged.is_empty() {
             return Ok(json!({ "write_gate_holds": 0, "write_gate_receipts": 0 }));
         }
         self.write(|tx| {
-            let (holds, receipts) = delete_slug_holds(tx, source_id, &cutoffs)?;
+            let (holds, receipts) = delete_slug_holds(tx, source_id, &purged)?;
             Ok(json!({ "write_gate_holds": holds, "write_gate_receipts": receipts }))
         })
     }

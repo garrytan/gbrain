@@ -19,7 +19,8 @@ const RECEIPT_DATES = ['created_at', 'last_seen_at'];
 const HOLD_DATES = ['created_at', 'last_seen_at', 'decided_at'];
 // A hold row carries the page it is bound to (`page_id`, null when it is bound to none) as the store keeps it: a hold written with a page id
 // (or at the slug of a page in its source) is bound to that page and follows it through a rename. The store keeps no candidate pages
-// and does not yet bind a hold that waits for a page created later (engine-sql/hold-binding.ts), so `page_candidates` is always null.
+// and binds a hold that waits for a page created later when the page is first created at its slug, but does not walk aliases or rename history
+// (engine-sql/hold-binding.ts), so `page_candidates` is always null.
 const toHoldRow = (row: Record<string, unknown>) => ({ page_candidates: null, ...withDates(row, HOLD_DATES) }) as unknown as WriteGateHoldRow;
 
 export const upsertWriteGateReceipt: Member<'upsertWriteGateReceipt'> = (brain, input) =>

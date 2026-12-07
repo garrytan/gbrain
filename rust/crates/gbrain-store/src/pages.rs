@@ -1468,6 +1468,10 @@ pub(crate) fn put_page_counting(
         guard_guest_page(&*tx, None, &record)?;
     }
     write_page_setting_vector(tx, &record)?;
+    if !existed {
+        // `HOLD_BIND_CTE`: the holds that were waiting for this slug now follow this page.
+        crate::trust::write_gate::bind_waiting_holds(tx, &record)?;
+    }
     if let Some(stamp) = &options.contextual_retrieval {
         crate::aliases::stamp_contextual_retrieval(tx, record.id, stamp)?;
     }

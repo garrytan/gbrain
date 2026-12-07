@@ -29,8 +29,8 @@ type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infe
 export const deletePurgedPageTrustProposals: Member<'deletePurgedPageTrustProposals'> = (brain, sourceId, pageId, factIds, takeIds) =>
   storeCall({ member: 'deletePurgedPageTrustProposals', sourceId }, () => brain.deletePurgedPageTrustProposals(sourceId, pageId, [...factIds], [...takeIds]));
 
-export const deletePurgedPageHolds: Member<'deletePurgedPageHolds'> = async (brain, sourceId, slug) =>
-  ((await storeCall({ member: 'deletePurgedPageHolds', sourceId }, () => brain.deletePurgedPageHolds(sourceId, slug))) as string[]).sort(byId);
+export const deletePurgedPageHolds: Member<'deletePurgedPageHolds'> = async (brain, sourceId, slug, pageId) =>
+  ((await storeCall({ member: 'deletePurgedPageHolds', sourceId }, () => brain.deletePurgedPageHolds(sourceId, slug, pageId ?? null))) as string[]).sort(byId);
 
 export const deletePurgedPageGateReceipts: Member<'deletePurgedPageGateReceipts'> = (brain, pageId, factIds, takeIds, holdIds) =>
   storeCall({ member: 'deletePurgedPageGateReceipts' }, () => brain.deletePurgedPageGateReceipts(pageId, [...factIds], [...takeIds], [...holdIds]));
@@ -76,11 +76,11 @@ export const deletePurgedSlugStoreRows: Member<'deletePurgedSlugStoreRows'> = (b
   storeCall({ member: 'deletePurgedSlugStoreRows', sourceId }, () => brain.deletePurgedSlugStoreRows(sourceId, [...slugs]));
 
 /**
- * The holds of the pages' slugs (up to each page's `deletedAt`) and their receipts. The store keeps a hold by source and slug
- * alone, so the page id the SQL engines bind holds by is not sent (rust/docs/store/facts.md).
+ * The holds the pages own (up to each page's `deletedAt`) and their receipts: a hold bound to a page by its id, or an unbound
+ * one that reaches the slug, as the SQL engines pick them (rust/docs/store/trust.md).
  */
 export const deletePurgedSlugHolds: Member<'deletePurgedSlugHolds'> = (brain, sourceId, pages) =>
-  storeCall({ member: 'deletePurgedSlugHolds', sourceId }, () => brain.deletePurgedSlugHolds(sourceId, pages.map(p => ({ slug: p.slug, deletedAt: p.deletedAt ?? null }))));
+  storeCall({ member: 'deletePurgedSlugHolds', sourceId }, () => brain.deletePurgedSlugHolds(sourceId, pages.map(p => ({ slug: p.slug, id: p.id ?? null, deletedAt: p.deletedAt ?? null }))));
 
 /** The store keeps no secret store, so no page holds a secret occurrence. */
 export const listPageSecretOccurrences: Member<'listPageSecretOccurrences'> = async () => [];

@@ -103,9 +103,12 @@ impl Store {
         } else {
             Vec::new()
         };
+        // `holdAppliesToPageSql` is given the page at the slug (live or soft-deleted), as the SQL subselect finds it.
+        let page_id = crate::pages::read_page(&*read, &input.source_id, &input.slug)?.map(|p| p.id);
         let held_fps = crate::trust::write_gate::held_fact_fingerprints(
             &*read,
             &input.source_id,
+            page_id,
             &input.slug,
         )?;
         let mut out = Vec::with_capacity(checked.len());

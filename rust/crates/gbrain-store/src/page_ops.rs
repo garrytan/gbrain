@@ -481,15 +481,15 @@ pub(crate) fn write_changed(
 /// take proposals (with their idempotency entries and nudges), the open loops (with their dedupe keys), the page aliases,
 /// slug aliases and rename history, scrubbed in PGLite's order (src/core/engine-sql/pages.ts deletePages). Between the
 /// name stores and the slug stores, as `scrubPurgedSlugHolds` runs there, go the slugs' write-gate holds with their receipts
-/// (`trust::write_gate::delete_slug_holds`): each slug's holds last seen up to its cut-off in `hold_cutoffs` (a purged
-/// tombstone's `deleted_at`), or every hold of the slug when the cut-off is None (`deletePages`). The store keeps holds by
-/// slug alone, so the SQL rules for a hold bound to a page id or marked with candidate pages have no rows here. Core-edit
-/// notices are not scrubbed here.
+/// (`trust::write_gate::delete_slug_holds`): the holds each purged page owns (bound to its id, or unbound and reaching its slug
+/// with no other page left there), last seen up to the page's cut-off in `purged` (a purged tombstone's `deleted_at`), or
+/// all of them when the cut-off is None (`deletePages`). The store keeps no candidate-marked holds. Core-edit notices are
+/// not scrubbed here.
 fn scrub_purged_slugs(
     tx: &mut dyn KvWrite,
     source_id: &str,
     slugs: &[String],
-    hold_cutoffs: &BTreeMap<&str, Option<i64>>,
+    purged: &[crate::trust::write_gate::PurgedPage<'_>],
     secret_occurrences: &BTreeSet<u64>,
 ) -> Result<()> {
     crate::eval_capture::remove_retrieved_slugs(tx, source_id, slugs)?;
@@ -497,7 +497,7 @@ fn scrub_purged_slugs(
     crate::volunteer_events::scrub_purged_slugs(tx, source_id, slugs)?;
     crate::retrieval_feedback::scrub_purged_slugs(tx, source_id, slugs)?;
     // `scrubPurgedSlugHolds`, before the slug stores as in the SQL engines.
-    crate::trust::write_gate::delete_slug_holds(tx, source_id, hold_cutoffs)?;
+    crate::trust::write_gate::delete_slug_holds(tx, source_id, purged)?;
     // `deletePurgedSlugStoreRows` (engine-sql/purge-slug-stores.ts SLUG_STORE_DELETES), in its order: the take proposals
     // and open loops filed under the slug, then the aliases and rename history.
     let wanted: BTreeSet<&str> = slugs.iter().map(String::as_str).collect();
@@ -1139,15 +1139,24 @@ impl Store {
         }
         self.write(|tx| {
             let mut deleted = Vec::new();
+            let mut ids = Vec::new();
             let mut secrets = BTreeSet::new();
             for page in pages_by_slugs(&*tx, &source, slugs)? {
                 secrets.extend(crate::secret_store::page_occurrence_ids(&*tx, page.id)?);
                 remove_page(tx, &page)?;
+                ids.push(page.id);
                 deleted.push(page.slug);
             }
-            let cutoffs: BTreeMap<&str, Option<i64>> =
-                deleted.iter().map(|slug| (slug.as_str(), None)).collect();
-            scrub_purged_slugs(tx, &source, &deleted, &cutoffs, &secrets)?;
+            let purged: Vec<crate::trust::write_gate::PurgedPage<'_>> = deleted
+                .iter()
+                .zip(&ids)
+                .map(|(slug, id)| crate::trust::write_gate::PurgedPage {
+                    slug: slug.as_str(),
+                    id: Some(*id),
+                    upto: None,
+                })
+                .collect();
+            scrub_purged_slugs(tx, &source, &deleted, &purged, &secrets)?;
             Ok(deleted)
         })
     }
@@ -1236,16 +1245,20 @@ impl Store {
             let now = self.env.now_micros();
             for (source, slugs) in &by_source {
                 // Each purged page's holds go up to its soft delete: a hold seen after it stays (`deletedAt` in the SQL engines).
-                let cutoffs: BTreeMap<&str, Option<i64>> = pages
+                let purged: Vec<crate::trust::write_gate::PurgedPage<'_>> = pages
                     .iter()
                     .filter(|p| &p.source_id == source)
-                    .map(|p| (p.slug.as_str(), p.deleted_at_us))
+                    .map(|p| crate::trust::write_gate::PurgedPage {
+                        slug: p.slug.as_str(),
+                        id: Some(p.id),
+                        upto: p.deleted_at_us,
+                    })
                     .collect();
                 scrub_purged_slugs(
                     tx,
                     source,
                     slugs,
-                    &cutoffs,
+                    &purged,
                     &secrets.remove(source).unwrap_or_default(),
                 )?;
                 crate::facts::expire_gone_page_facts(tx, trust, source, slugs, now)?;

@@ -60,7 +60,7 @@ function receiptRoute(member: string, probe: Exclude<PurgeProbe, { kind: 'table'
     case 'query_cache': return { kind: 'none' };
     case 'slug_key':
       return RECEIPT_ABSENT_SLUG_STORES.has(probe.store) ? { kind: 'none' }
-        : { kind: 'receipt', probe: { kind: 'slug_key', store: probe.store, sourceId: probe.sourceId, slug: probe.slug } };
+        : { kind: 'receipt', probe: { kind: 'slug_key', store: probe.store, sourceId: probe.sourceId, slug: probe.slug, pageId: probe.pageId ?? null } };
     case 'page_rows': return { kind: 'receipt', probe: { kind: 'page_rows', store: probe.store, pageId: probe.pageId } };
     case 'fact_refs':
       return { kind: 'receipt', probe: { kind: 'fact_refs', store: probe.store, sourceId: probe.sourceId, factIds: [...probe.factIds] } };
