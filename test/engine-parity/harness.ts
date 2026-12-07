@@ -39,6 +39,7 @@ import type { TestBackend } from '../helpers/test-backends.ts';
 import { armHas, isCapabilityRefusal, missingCapability, type EngineCapability } from './arm-capabilities.ts';
 import {
   archiveRustSource, createRustSource, newRustBrain, openRustBrain, refreshRustPageOrigin, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal, type DivergenceRow,
+  readSetupRefused, UNPROVEN_SETUP_CEILING, type SetupRefusedRow,
 } from './rust-arm.ts';
 
 /** The backends a parity arm can run on: the SQL ones every suite selects, and the opt-in Rust engine. */
@@ -282,6 +283,33 @@ export async function restrictFolder(engine: BrainEngine, backend: ParityBackend
   }
 }
 
+/**
+ * The member that raised each typed refusal: the innermost recorded call the error came out of (a member called on a
+ * transaction handle, not the `transaction` call that rethrows it).
+ */
+const refusalMembers = new WeakMap<object, string>();
+
+/** The fields a typed refusal may carry its code and capability in: the error, its detail, its envelope. */
+function refusalHolders(error: unknown): Array<Record<string, unknown>> {
+  if (typeof error !== 'object' || error === null) return [];
+  const e = error as { detail?: unknown; envelope?: { detail?: unknown } };
+  return [error, e.detail, e.envelope, e.envelope?.detail].filter((h): h is Record<string, unknown> => typeof h === 'object' && h !== null);
+}
+
+/** The capability a typed refusal names, for the report line. */
+function refusalCapability(error: unknown): string | undefined {
+  for (const h of refusalHolders(error)) {
+    const named = typeof h.capability === 'string' ? h.capability : typeof h.reason === 'string' ? h.reason : undefined;
+    if (named !== undefined) return named;
+  }
+  return undefined;
+}
+
+/** The member that raised a typed refusal, when a recorded engine call raised it. */
+export function refusalRaisedBy(error: unknown): string | undefined {
+  return typeof error === 'object' && error !== null ? refusalMembers.get(error) : undefined;
+}
+
 /** Wrap an engine so every direct method call on the handle is recorded. */
 function recordingEngine(engine: BrainEngine, calls: Set<string>, refusals: unknown[] = []): BrainEngine {
   return new Proxy(engine, {
@@ -300,6 +328,9 @@ function recordingEngine(engine: BrainEngine, calls: Set<string>, refusals: unkn
         // Keep every typed refusal a member raised: a case may catch one and carry on (the Rust arm reads them).
         return result.catch((error: unknown) => {
           if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') refusals.push(error);
+          if (refusalHolders(error).some((h) => h.code === 'engine_capability_missing') && !refusalMembers.has(error as object)) {
+            refusalMembers.set(error as object, prop);
+          }
           throw error;
         });
       };
@@ -327,7 +358,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
   let arms: ParityArm[] = [];
   const selected: ParityBackend[] = [...backends, ...(rustArmRequested() ? ['rust' as const] : [])];
   const testFile = callerTestFile(new Error().stack);
-  const tally: RustTally = { compared: 0, refused: 0, diverged: 0 };
+  const tally: RustTally = { compared: 0, refused: 0, setupRefused: 0, diverged: 0 };
   beforeAll(async () => {
     const opened: ParityArm[] = [];
     try {
@@ -343,7 +374,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
     arms = [];
     for (const arm of closing) await arm.close();
     if (closing.some((arm) => arm.backend === 'rust')) {
-      console.log(`[rust arm] ${testFile}: ${tally.compared} equal to PGLite, ${tally.refused} stopped on a typed refusal, ${tally.diverged} expected divergences`);
+      console.log(`[rust arm] ${testFile}: ${tally.compared} equal to PGLite, ${tally.refused} stopped on a typed refusal, ${tally.setupRefused} setup refused, ${tally.diverged} expected divergences`);
     }
   }, 60_000);
 
@@ -369,7 +400,8 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
           const divergence = readDivergences().find((row) => row.file === testFile && row.name === name);
           try {
             await checkRustArm({ name, opts, run: () => scenario(recordingEngine(arm.engine, calls, refusals), arm.backend, ctx), calls, refusals,
-              reference: results[0], divergence }, tally);
+              raisedBy: refusalRaisedBy, reference: results[0], divergence, file: testFile,
+              setupRefused: { rows: readSetupRefused(), ceiling: UNPROVEN_SETUP_CEILING } }, tally);
           } finally {
             for (const engine of extra) await engine.disconnect().catch(() => undefined);
           }
@@ -380,8 +412,10 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
           if (!runs) {
             // The arm lacks a `refuses` capability: the scenario must stop on the typed refusal.
             const refusal = await scenario(recordingEngine(arm.engine, calls), arm.backend, ctx).then(() => null, (e: unknown) => e);
-            expect({ backend: arm.backend, refused: isCapabilityRefusal(refusal, opts.requires!) })
-              .toEqual({ backend: arm.backend, refused: true });
+            // The target ran before the refusal is accepted, as on the Rust arm (checkRustArm).
+            const notCalled = opts.methods.filter((m) => !calls.has(m));
+            expect({ backend: arm.backend, refused: isCapabilityRefusal(refusal, opts.requires!), declaredButNotCalled: notCalled })
+              .toEqual({ backend: arm.backend, refused: true, declaredButNotCalled: [] });
             continue;
           }
           value = await scenario(recordingEngine(arm.engine, calls), arm.backend, ctx);
@@ -413,7 +447,7 @@ function callerTestFile(stack: string | undefined): string {
 }
 
 /** What the Rust arm did with each case of one file, printed when the file finishes. */
-export interface RustTally { compared: number; refused: number; diverged: number }
+export interface RustTally { compared: number; refused: number; setupRefused: number; diverged: number }
 
 export interface RustCase<T> {
   name: string;
@@ -422,15 +456,25 @@ export interface RustCase<T> {
   calls: Set<string>;
   /** The typed refusals the engine raised during the case, including ones the case caught. */
   refusals: unknown[];
+  /** The member that raised a typed refusal (refusalRaisedBy), or undefined when no recorded call raised it. */
+  raisedBy: (error: unknown) => string | undefined;
   /** What the first arm returned: the answer the Rust arm is compared with. */
   reference: { backend: ParityBackend; value: T } | undefined;
   divergence: DivergenceRow | undefined;
+  /** The parity file the case is in, as a row of test/rust-setup-refused.tsv names it. */
+  file: string;
+  /** Every row of test/rust-setup-refused.tsv, and the most rows it may hold (UNPROVEN_SETUP_CEILING). */
+  setupRefused: { rows: readonly SetupRefusedRow[]; ceiling: number };
 }
 
 /**
- * The Rust arm's check for one case (rust-arm.ts). A case has exactly three acceptable outcomes on Rust:
+ * The Rust arm's check for one case (rust-arm.ts). A case has exactly four acceptable outcomes on Rust:
  *  - it ends on the typed refusal of a capability it reaches (a member Rust does not serve, or an option a served
- *    member declines): counted as refused;
+ *    member declines) after its target ran (every declared member was called, or a declared member that was called
+ *    raised it): counted as refused, printed by name and not failing (a refusal proves nothing, never counts as equal);
+ *  - it ends on such a refusal from a setup step before its target ran, and test/rust-setup-refused.tsv lists the case
+ *    with that refusing call, within UNPROVEN_SETUP_CEILING rows: counted as setup refused, printed by name and not
+ *    failing (it never counts as equal; an unlisted case, or a listed case that ends any other way, fails);
  *  - it returns the value the reference arm returned: counted as equal;
  *  - it returns a value that differs from the reference in exactly the way its row in test/rust-expected-divergence/
  *    names (a named normaliser maps both sides to one value, and the raw values must still differ so a stale row
@@ -454,26 +498,61 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   const refusedBy = (e: unknown) => [...capabilities].some((capability) => isCapabilityRefusal(e, capability as EngineCapability));
   const caught = c.refusals.filter(refusedBy).length;
 
-  if ('error' in outcome) {
-    // Only the terminal outcome counts: a refusal caught earlier does not excuse a different failure.
-    if (!refusedBy(outcome.error)) {
-      if (outcome.error instanceof Error) {
-        outcome.error.message = `[rust] ${outcome.error.message}${caught > 0 ? ` (the case had caught ${caught} typed refusal(s) before this)` : ''}`;
-      }
-      throw outcome.error;
+  // Only the terminal outcome counts: a refusal caught earlier does not excuse a different failure.
+  if ('error' in outcome && !refusedBy(outcome.error)) {
+    if (outcome.error instanceof Error) {
+      outcome.error.message = `[rust] ${outcome.error.message}${caught > 0 ? ` (the case had caught ${caught} typed refusal(s) before this)` : ''}`;
     }
+    throw outcome.error;
+  }
+  const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+  // A row of test/rust-setup-refused.tsv excuses only the setup refusal it names; a listed case that ends any other way
+  // fails until its row is removed (and UNPROVEN_SETUP_CEILING lowered).
+  const listed = c.setupRefused.rows.find((r) => r.file === c.file && r.name === c.name);
+  const staleListing = () => new Error(`[rust] "${c.name}" is listed in test/rust-setup-refused.tsv but no longer stops on a setup `
+    + `refusal; remove the row and lower UNPROVEN_SETUP_CEILING`);
+  if ('error' in outcome) {
+    // A refusal is accepted only after the target ran: either every declared member was called, or a declared member
+    // was called and raised the refusal itself (the case ends there, so the declared members after it never run; they
+    // are reported with the refusal). A refusal from a step before the target (a setup write, an undeclared helper)
+    // while a declared member has not run leaves the target unproven and fails.
+    const by = c.raisedBy(outcome.error);
+    const raisedByTarget = by !== undefined && c.opts.methods.includes(by as never) && c.calls.has(by);
+    if (missing.length > 0 && !raisedByTarget) {
+      // Setup refused: a setup step refused before the target ran. It never counts as equal or toward a floor. It
+      // passes only when its row is listed with this refusing call and the list is within UNPROVEN_SETUP_CEILING.
+      const where = `its typed refusal came from ${by ?? 'no recorded engine call'} before the target ran (declaredButNotCalled: ${JSON.stringify(missing)})`;
+      if (!listed) throw new Error(`[rust] "${c.name}" is unproven: ${where}; it is not listed in test/rust-setup-refused.tsv`);
+      if (listed.call !== by) throw new Error(`[rust] "${c.name}" is unproven: ${where}; its row in test/rust-setup-refused.tsv names ${listed.call}`);
+      if (c.setupRefused.rows.length > c.setupRefused.ceiling) {
+        throw new Error(`[rust] test/rust-setup-refused.tsv lists ${c.setupRefused.rows.length} setup-refused cases, over `
+          + `UNPROVEN_SETUP_CEILING = ${c.setupRefused.ceiling}; raising the ceiling is an owner decision`);
+      }
+      if (c.divergence) {
+        throw new Error(`[rust] "${c.name}" has a row in test/rust-expected-divergence/ (${c.divergence.reason}) but now stops on a typed refusal; remove the row`);
+      }
+      tally.setupRefused++;
+      console.log(`[rust arm] setup refused (listed, not failing): "${c.name}": ${by} refused before the target ran; `
+        + `declared members not reached: ${missing.join(', ')}`);
+      return;
+    }
+    if (listed) throw staleListing();
     if (c.divergence) {
       throw new Error(`[rust] "${c.name}" has a row in test/rust-expected-divergence/ (${c.divergence.reason}) but now stops on a typed refusal; remove the row`);
     }
     tally.refused++;
+    const capability = refusalCapability(outcome.error);
+    console.log(`[rust arm] refused (reported, not failing): "${c.name}": ${by ?? 'an unrecorded call'} refused${capability ? ` (${capability})` : ''}`
+      + `${missing.length > 0 ? `; declared members not reached: ${missing.join(', ')}` : ''}`);
     return;
   }
+  if (listed) throw staleListing();
+  // It returned: every declared method must have been called on the engine.
+  expect({ backend: 'rust', case: c.name, declaredButNotCalled: missing }).toEqual({ backend: 'rust', case: c.name, declaredButNotCalled: [] });
 
   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
   expect({ backend: 'rust', case: c.name, reachesRefusingMember: refusing.length > 0 && capabilities.size > 0, caughtRefusals: caught })
     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
-  const missing = c.opts.methods.filter((m) => !c.calls.has(m));
-  expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
   const reference = c.reference!;
   let same = true;
   try {

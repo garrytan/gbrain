@@ -136,3 +136,23 @@ export function readDivergences(dir = DIVERGENCE_DIR): DivergenceRow[] {
     });
   });
 }
+
+/** A Rust-arm case that stops on a typed refusal from a setup step before its target ran: `test/rust-setup-refused.tsv`. */
+export interface SetupRefusedRow { file: string; name: string; call: string; reason: string }
+
+/**
+ * The most setup-refused cases the Rust arm may list. It only goes down: lower it in the change that removes a row.
+ * Raising it is an owner decision, never a way to pass.
+ */
+export const UNPROVEN_SETUP_CEILING = 13;
+
+export const SETUP_REFUSED_FILE = join(import.meta.dir, '..', 'rust-setup-refused.tsv');
+
+/** The rows of `test/rust-setup-refused.tsv`: `file<TAB>case name<TAB>refusing call<TAB>reason`; `#` starts a comment. */
+export function readSetupRefused(path = SETUP_REFUSED_FILE): SetupRefusedRow[] {
+  return readFileSync(path, 'utf8').split('\n').filter((l) => l.trim() !== '' && !l.startsWith('#')).map((line) => {
+    const [file, caseName, call, reason] = line.split('\t');
+    if (!file || !caseName || !call || !reason) throw new Error(`${path}: a row needs file, case name, refusing call and reason, tab separated: ${line}`);
+    return { file, name: caseName, call, reason };
+  });
+}
