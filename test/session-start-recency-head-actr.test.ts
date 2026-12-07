@@ -670,6 +670,20 @@ describe('sb2-03 Step 1: cross-turn non-starvation, context_pack ID parity, & ca
     const passiveMeta = await getBrainHotMemoryMeta('get_stats', makeCtx({ remote: true, sessionId: 'sess-empty' }));
     const passiveFacts = (passiveMeta?.brain_hot_memory as { facts: TurnContextFact[] }).facts;
     expect(passiveFacts.length).toBeGreaterThanOrEqual(1);
+
+    // Fail-closed: if reading context.hot_memory.session_only throws, active surfaces suppress hot facts
+    // rather than falling open to cross-session 90d backfill.
+    const failingEngine = Object.create(engine) as PGLiteEngine;
+    failingEngine.getConfig = async (key: string) => {
+      if (key === SESSION_ONLY_KEY) throw new Error('transient config read error');
+      return engine.getConfig(key);
+    };
+    const failedReadMeta = await getBrainHotMemoryMeta(
+      'turn_context',
+      makeCtx({ engine: failingEngine, remote: true, sessionId: 'sess-empty' }),
+      { allowWidenedFallback: true },
+    );
+    expect(failedReadMeta).toBeUndefined();
   });
 
   test('review fix #2: owner-backed cluster with newer quoted agent_written duplicate keeps owner rep and never bypasses quote checks', async () => {

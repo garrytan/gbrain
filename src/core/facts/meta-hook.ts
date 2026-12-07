@@ -521,23 +521,30 @@ export async function getBrainHotMemoryMeta(
   const withdrawalsRead = withdrawalWatermark(ctx.engine, sourceId);
   const trustGenerationRead = readTrustGeneration(ctx.engine);
   const rankingRead = opts.ranking !== undefined ? Promise.resolve(opts.ranking) : readHotMemoryRanking(ctx.engine);
+  // On active surfaces where the caller omitted sessionOnly, read the DB key
+  // strictly (without swallowing errors to false): a successfully read missing
+  // key keeps the default false, whereas a failed config read fails closed and
+  // suppresses the hot-facts arm before caching or querying cross-session history.
   const sessionOnlyRead =
     opts.sessionOnly !== undefined
       ? Promise.resolve(opts.sessionOnly === true)
-      : allowWidenedFallback
-        ? readHotMemorySessionOnly(ctx.engine)
+      : allowWidenedFallback && typeof ctx.engine.getConfig === 'function'
+        ? ctx.engine.getConfig(HOT_MEMORY_SESSION_ONLY_KEY).then((v) => isConfigTruthy(v))
         : Promise.resolve(false);
+  const strictReads = Promise.all([trustGenerationRead, sessionOnlyRead]);
   trustGenerationRead.catch(() => {});
-  const [withdrawals, ranking, sessionOnly] = await Promise.all([withdrawalsRead, rankingRead, sessionOnlyRead]);
-  const useCache = opts.now === undefined && !(ranking !== 'recent' && opts.excludeFact !== undefined);
+  strictReads.catch(() => {});
+  const [withdrawals, ranking] = await Promise.all([withdrawalsRead, rankingRead]);
   let trustGeneration: string;
+  let sessionOnly: boolean;
   let policy: Awaited<ReturnType<typeof proactiveEligibility>>;
   try {
-    trustGeneration = await trustGenerationRead;
+    [trustGeneration, sessionOnly] = await strictReads;
     policy = await proactiveEligibility(ctx, 'hot_memory');
   } catch {
     return undefined;
   }
+  const useCache = opts.now === undefined && !(ranking !== 'recent' && opts.excludeFact !== undefined);
   // Collision-free structured cache key (Astra High #10): covers engine, source,
   // visibility tier, session (distinguishing null from '_'), allow-list, eligibility,
   // session-only, quoting, topK, ranking mode, widened-fallback opt-in, tail scoring,
