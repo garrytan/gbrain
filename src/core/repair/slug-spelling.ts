@@ -50,6 +50,7 @@ import { markBeliefCommits } from '../belief/append.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { slugSpellingPreviewArgv } from '../persistence/legacy-slug-put.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
+import { requireRawSql } from '../rust-engine/errors.ts';
 import { loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { assertGuardTablesReadable, carryGuards, rekeyAttachments } from './slug-spelling-guards.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan, type RepairScope } from './core.ts';
@@ -442,6 +443,8 @@ function movePage(engine: BrainEngine, sourceId: string, page: SpellingPage, inc
 }
 
 async function movePageUnderStoredSlug(engine: BrainEngine, sourceId: string, page: SpellingPage, incarnation: string): Promise<RepairItemOutcome> {
+  // This move still includes raw reads and writes for attachments and guards; refuse before taking any page lock.
+  requireRawSql(engine, 'repair slug-spelling apply');
   if (await managedPersistenceEnabled(engine)) throw managedRemedyRefusal(sourceId);
   const publicationId = randomUUID();
   const report = { appended: 0 };
