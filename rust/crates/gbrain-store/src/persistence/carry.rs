@@ -27,6 +27,7 @@
 //! `effects::rebuild_order_index`), then the checks of the derived relations, then the store identity: the format
 //! record's `brain_id` and creation time are set to `persistence_brain.brain_id` and `writer_version_cutoff`.
 
+mod derive;
 mod rows;
 #[cfg(test)]
 mod tests;
@@ -42,7 +43,7 @@ use crate::seed::{
 use crate::{Store, StoredFormat, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The most sort keys one carry call names.
 pub const MAX_SORTS: usize = 5000;
@@ -290,6 +291,33 @@ fn check_columns(spec: &Spec, row: &SeedRow) -> Result<()> {
     Ok(())
 }
 
+/// Every entry sent is the one its row derives (`derive.rs`), and no two rows of the call share a sort key with
+/// different native records: either would let a batch pair a row with another row's entry, or leave a native record
+/// no entry can find.
+fn check_entries(spec: &Spec, rows: &[SeedRow], entries: &[(Vec<u8>, [u8; 32])]) -> Result<()> {
+    let mut seen: BTreeMap<Vec<u8>, Option<Vec<u8>>> = BTreeMap::new();
+    for (n, (row, (sort, digest))) in rows.iter().zip(entries).enumerate() {
+        derive::check_entry(spec, row, sort, digest)
+            .map_err(|e| StoreError::new(e.code, format!("{} (row {n})", e.message)))?;
+        let native_key = native(spec.relation)
+            .map(|nat| (nat.key)(&identity_of(spec, row)))
+            .transpose()?;
+        if let Some(previous) = seen.insert(sort.clone(), native_key.clone())
+            && previous != native_key
+        {
+            return Err(StoreError::new(
+                INVALID_ARGUMENT,
+                format!(
+                    "carry_entry_mismatch: {}: two rows share the sort key {} and hold different native records (row {n})",
+                    spec.relation,
+                    to_hex(sort)
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn identity_of(spec: &Spec, row: &SeedRow) -> SeedRow {
     let columns: &[&str] = if spec.keep_row {
         spec.columns
@@ -365,6 +393,7 @@ impl Store {
         for row in &rows {
             check_columns(spec, row)?;
         }
+        check_entries(spec, &rows, &parsed)?;
         let stored = self.write_as(seed_trust(), |tx| {
             carry_claim(tx, seed_id)?;
             claim_run(tx, run_id)?;

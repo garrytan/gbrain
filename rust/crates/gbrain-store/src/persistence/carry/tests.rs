@@ -45,21 +45,40 @@ fn full(store: &Store, relation: &str, set: &[(&str, &str)]) -> SeedRow {
     row
 }
 
-/// A digest input whose sort key is the text `sort` and whose digest is 32 bytes of `byte`.
-fn dg(sort: &str, byte: u8) -> DigestInput {
-    DigestInput {
-        sort: to_hex(sort.as_bytes()),
-        digest: to_hex(&[byte; 32]),
+/// The entry `row` derives (`derive.rs`): its sort key and digest, as hex. A row that has no sort key gets a made-up
+/// entry, so the call under test refuses the row for its own reason.
+fn entry_for(relation: &str, row: &SeedRow) -> DigestInput {
+    let spec = rows::spec(relation).unwrap();
+    match derive::sort_key(spec, row) {
+        Ok(sort) => DigestInput {
+            sort: to_hex(&sort),
+            digest: to_hex(&derive::row_digest(row)),
+        },
+        Err(_) => DigestInput {
+            sort: to_hex(b"x"),
+            digest: to_hex(&[0; 32]),
+        },
     }
 }
 
-fn put(s: &Store, relation: &str, rows: Vec<SeedRow>, digests: Vec<DigestInput>) -> Result<u64> {
+/// The sort key `row` derives.
+fn sort_bytes(relation: &str, row: &SeedRow) -> Vec<u8> {
+    derive::sort_key(rows::spec(relation).unwrap(), row).unwrap()
+}
+
+/// The sort key (hex) `row` derives.
+fn sort_of(relation: &str, row: &SeedRow) -> String {
+    entry_for(relation, row).sort
+}
+
+fn put(s: &Store, relation: &str, rows: Vec<SeedRow>) -> Result<u64> {
+    let digests: Vec<_> = rows.iter().map(|r| entry_for(relation, r)).collect();
     s.carry_managed_rows(SEED, RUN, relation, rows, &digests)
         .map(|r| r.stored)
 }
 
-fn put_one(s: &Store, relation: &str, row: SeedRow, sort: &str) {
-    assert_eq!(put(s, relation, vec![row], vec![dg(sort, 7)]).unwrap(), 1);
+fn put_one(s: &Store, relation: &str, row: SeedRow) {
+    assert_eq!(put(s, relation, vec![row]).unwrap(), 1);
 }
 
 fn request(s: &Store, id: &str, request_id: &str, sequence: &str, state: &str) -> SeedRow {
@@ -188,7 +207,6 @@ fn rows_become_the_records_the_native_readers_return() {
                 ("created_at", TS),
             ],
         ),
-        "w1",
     );
     put_one(
         &s,
@@ -204,7 +222,6 @@ fn rows_become_the_records_the_native_readers_return() {
                 ("git_durability", "enabled"),
             ],
         ),
-        "h1",
     );
     put_one(
         &s,
@@ -220,15 +237,13 @@ fn rows_become_the_records_the_native_readers_return() {
                 ("topology_generation", "2"),
             ],
         ),
-        "s1",
     );
     put_one(
         &s,
         "persistence_requests",
         request(&s, U3, U4, "9", "running"),
-        "r1",
     );
-    put_one(&s, "persistence_effects", effect(&s, "12", U3, "git"), "e1");
+    put_one(&s, "persistence_effects", effect(&s, "12", U3, "git"));
     put_one(
         &s,
         "persistence_counters",
@@ -244,7 +259,6 @@ fn rows_become_the_records_the_native_readers_return() {
                 ("recovery_bytes", "5"),
             ],
         ),
-        "c1",
     );
     put_one(
         &s,
@@ -269,7 +283,6 @@ fn rows_become_the_records_the_native_readers_return() {
                 ("updated_at", TS),
             ],
         ),
-        "t1",
     );
     put_one(
         &s,
@@ -295,7 +308,6 @@ fn rows_become_the_records_the_native_readers_return() {
                 ("barrier_sequence", "11"),
             ],
         ),
-        "f1",
     );
     put_one(
         &s,
@@ -311,7 +323,6 @@ fn rows_become_the_records_the_native_readers_return() {
                 ("created_at", TS),
             ],
         ),
-        "l1",
     );
     put_one(
         &s,
@@ -329,7 +340,6 @@ fn rows_become_the_records_the_native_readers_return() {
                 ("job_id", "7"),
             ],
         ),
-        "m1",
     );
     put_one(
         &s,
@@ -344,7 +354,6 @@ fn rows_become_the_records_the_native_readers_return() {
                 ("updated_at", TS),
             ],
         ),
-        "o1",
     );
     put_one(
         &s,
@@ -359,7 +368,6 @@ fn rows_become_the_records_the_native_readers_return() {
                 ("created_at", TS),
             ],
         ),
-        "p1",
     );
     put_one(
         &s,
@@ -378,7 +386,6 @@ fn rows_become_the_records_the_native_readers_return() {
                 ("mode_epoch", "6"),
             ],
         ),
-        "b1",
     );
 
     // The request-id index is finish's: the store reads a request through it.
@@ -495,24 +502,14 @@ fn a_column_the_plan_does_not_name_or_a_row_leaves_out_refuses_the_call_naming_i
     let s = store();
     let mut unknown = full(&s, "persistence_counters", &[("key", "k")]);
     unknown.insert("surprise".into(), Some("1".into()));
-    let e = code(put(
-        &s,
-        "persistence_counters",
-        vec![unknown],
-        vec![dg("k", 1)],
-    ));
+    let e = code(put(&s, "persistence_counters", vec![unknown]));
     assert!(
         e.starts_with("invalid_argument") && e.contains("unknown column surprise"),
         "{e}"
     );
     let mut missing = full(&s, "persistence_counters", &[("key", "k")]);
     missing.remove("lifetime_ids");
-    let e = code(put(
-        &s,
-        "persistence_counters",
-        vec![missing],
-        vec![dg("k", 1)],
-    ));
+    let e = code(put(&s, "persistence_counters", vec![missing]));
     assert!(
         e.starts_with("invalid_argument") && e.contains("missing column lifetime_ids"),
         "{e}"
@@ -531,27 +528,23 @@ fn a_column_the_plan_does_not_name_or_a_row_leaves_out_refuses_the_call_naming_i
         ],
     );
     let bad = full(&s, "persistence_counters", &[("key", "bad")]);
-    let e = code(put(
-        &s,
-        "persistence_counters",
-        vec![good, bad],
-        vec![dg("ok", 1), dg("bad", 2)],
-    ));
+    let ok_sort = sort_of("persistence_counters", &good);
+    let e = code(put(&s, "persistence_counters", vec![good, bad]));
     assert!(
         e.contains("row 1") && e.contains("outstanding_count"),
         "{e}"
     );
     assert!(
-        s.carry_managed_entries(SEED, "persistence_counters", &[to_hex(b"ok")])
+        s.carry_managed_entries(SEED, "persistence_counters", &[ok_sort.clone()])
             .is_err()
             || {
-                s.carry_managed_entries(SEED, "persistence_counters", &[to_hex(b"ok")])
+                s.carry_managed_entries(SEED, "persistence_counters", &[ok_sort])
                     .unwrap()[0]
                     .digest
                     .is_none()
             }
     );
-    let e = code(put(&s, "persistence_nothing", vec![], vec![]));
+    let e = code(put(&s, "persistence_nothing", vec![]));
     assert!(
         e.starts_with("invalid_argument") && e.contains("persistence_nothing"),
         "{e}"
@@ -567,7 +560,7 @@ fn digests_must_align_with_rows_and_be_hex_of_the_right_size() {
         &[("singleton", "1"), ("strict_sources", "0")],
     );
     assert!(
-        code(put(&s, "git_canonical_brain", vec![row.clone()], vec![]))
+        code(s.carry_managed_rows(SEED, RUN, "git_canonical_brain", vec![row.clone()], &[]))
             .contains("1 rows and 0 digests")
     );
     let short = DigestInput {
@@ -602,13 +595,13 @@ fn a_run_id_other_than_the_first_writers_and_a_malformed_one_are_refused() {
         "git_canonical_brain",
         &[("singleton", "1"), ("strict_sources", "0")],
     );
-    put_one(&s, "git_canonical_brain", row.clone(), "g");
+    put_one(&s, "git_canonical_brain", row.clone());
     let other = s.carry_managed_rows(
         SEED,
         "run-2",
         "git_canonical_brain",
         vec![row.clone()],
-        &[dg("g", 7)],
+        &[entry_for("git_canonical_brain", &row)],
     );
     assert!(code(other).starts_with("invalid_state"));
     assert!(code(s.carry_managed_finish(SEED, "run-2")).starts_with("invalid_state"));
@@ -624,8 +617,8 @@ fn a_run_id_other_than_the_first_writers_and_a_malformed_one_are_refused() {
         SEED,
         "no good",
         "git_canonical_brain",
-        vec![row],
-        &[dg("g", 7)],
+        vec![row.clone()],
+        &[entry_for("git_canonical_brain", &row)],
     );
     assert!(code(bad).starts_with(INVALID_ARGUMENT));
     // The seed that owns the store is the only one that may carry or read.
@@ -659,15 +652,11 @@ fn entries_and_the_relation_digest_follow_the_relation_digest_algebra() {
             )
         })
         .collect();
-    let digests: Vec<_> = sorts
+    let digests: Vec<_> = rows
         .iter()
-        .enumerate()
-        .map(|(i, k)| dg(k, i as u8 + 1))
+        .map(|r| entry_for("persistence_counters", r))
         .collect();
-    assert_eq!(
-        put(&s, "persistence_counters", rows, digests.clone()).unwrap(),
-        3
-    );
+    assert_eq!(put(&s, "persistence_counters", rows).unwrap(), 3);
     let got = s
         .carry_managed_digest(SEED, "persistence_counters")
         .unwrap();
@@ -693,17 +682,21 @@ fn entries_and_the_relation_digest_follow_the_relation_digest_algebra() {
         .carry_managed_entries(
             SEED,
             "persistence_counters",
-            &[to_hex(b"ab"), to_hex(b"zz"), to_hex(b"a")],
+            &[
+                digests[2].sort.clone(),
+                to_hex(b"zz"),
+                digests[0].sort.clone(),
+            ],
         )
         .unwrap();
     assert_eq!(
         entries[0].digest.as_deref(),
-        Some(to_hex(&[3; 32]).as_str())
+        Some(digests[2].digest.as_str())
     );
     assert_eq!(entries[1].digest, None);
     assert_eq!(
         entries[2].digest.as_deref(),
-        Some(to_hex(&[1; 32]).as_str())
+        Some(digests[0].digest.as_str())
     );
     assert_eq!(entries[1].sort, to_hex(b"zz"));
     // The carry's entries are not the seed's: the seed digest of the same name is empty.
@@ -714,22 +707,19 @@ fn entries_and_the_relation_digest_follow_the_relation_digest_algebra() {
 #[test]
 fn a_delete_removes_the_record_and_the_entry_and_an_effect_delete_spares_a_row_that_took_its_key() {
     let s = store();
-    put_one(
-        &s,
-        "persistence_requests",
-        request(&s, U3, U4, "1", "committed"),
-        "r1",
+    let req = request(&s, U3, U4, "1", "committed");
+    let req_sort = sort_of("persistence_requests", &req);
+    put_one(&s, "persistence_requests", req);
+    let (e1, e2) = (effect(&s, "1", U3, "git"), effect(&s, "2", U3, "git"));
+    let (sort1, sort2) = (
+        sort_of("persistence_effects", &e1),
+        sort_of("persistence_effects", &e2),
     );
-    put_one(&s, "persistence_effects", effect(&s, "1", U3, "git"), "e1");
+    put_one(&s, "persistence_effects", e1);
     // The primary deleted effect 1 and inserted effect 2 on the same (request, kind); the carry sees the insert first.
-    put_one(&s, "persistence_effects", effect(&s, "2", U3, "git"), "e2");
+    put_one(&s, "persistence_effects", e2);
     let r = s
-        .carry_managed_delete(
-            SEED,
-            RUN,
-            "persistence_effects",
-            &[to_hex(b"e1"), to_hex(b"nope")],
-        )
+        .carry_managed_delete(SEED, RUN, "persistence_effects", &[sort1, to_hex(b"nope")])
         .unwrap();
     assert_eq!(r.deleted, 1);
     let read = s.read().unwrap();
@@ -743,7 +733,7 @@ fn a_delete_removes_the_record_and_the_entry_and_an_effect_delete_spares_a_row_t
     );
     drop(read);
     let r = s
-        .carry_managed_delete(SEED, RUN, "persistence_effects", &[to_hex(b"e2")])
+        .carry_managed_delete(SEED, RUN, "persistence_effects", &[sort2])
         .unwrap();
     assert_eq!(r.deleted, 1);
     let read = s.read().unwrap();
@@ -760,7 +750,7 @@ fn a_delete_removes_the_record_and_the_entry_and_an_effect_delete_spares_a_row_t
         0
     );
     // A request delete takes the record away.
-    s.carry_managed_delete(SEED, RUN, "persistence_requests", &[to_hex(b"r1")])
+    s.carry_managed_delete(SEED, RUN, "persistence_requests", &[req_sort])
         .unwrap();
     assert!(s.get_write_request(&principal(), U4).unwrap().is_none());
 }
@@ -785,7 +775,6 @@ fn clear_removes_every_record_and_entry_of_a_relation_and_the_relation_can_be_ca
                     ("created_at", TS),
                 ],
             ),
-            &format!("w{n}"),
         );
     }
     put_one(
@@ -801,7 +790,6 @@ fn clear_removes_every_record_and_entry_of_a_relation_and_the_relation_can_be_ca
                 ("coordination_path", "/c"),
             ],
         ),
-        "h",
     );
     assert_eq!(
         s.carry_managed_clear(SEED, RUN, "persistence_worktrees")
@@ -854,7 +842,6 @@ fn clear_removes_every_record_and_entry_of_a_relation_and_the_relation_can_be_ca
             "git_canonical_brain",
             &[("singleton", "1"), ("strict_sources", "0")],
         ),
-        "g",
     );
     assert_eq!(
         s.carry_managed_clear(SEED, RUN, "git_canonical_brain")
@@ -882,7 +869,6 @@ fn clear_removes_every_record_and_entry_of_a_relation_and_the_relation_can_be_ca
                 ("created_at", TS),
             ],
         ),
-        "again",
     );
     let read = s.read().unwrap();
     assert_eq!(
@@ -901,22 +887,19 @@ fn finish_rebuilds_the_request_indexes_counters_and_sequence_floor_and_answers_a
         &s,
         "persistence_requests",
         request(&s, U1, U2, "5", "queued"),
-        "r1",
     );
     put_one(
         &s,
         "persistence_requests",
         request(&s, U3, U4, "9", "committed"),
-        "r2",
     );
     put_one(
         &s,
         "persistence_requests",
         request(&s, U5, U6, "7", "running"),
-        "r3",
     );
-    put_one(&s, "persistence_effects", effect(&s, "4", U1, "git"), "e1");
-    put_one(&s, "persistence_effects", effect(&s, "10", U3, "git"), "e2");
+    put_one(&s, "persistence_effects", effect(&s, "4", U1, "git"));
+    put_one(&s, "persistence_effects", effect(&s, "10", U3, "git"));
     let first = finish(&s);
     let f = &first.floors;
     assert_eq!(
@@ -954,7 +937,6 @@ fn finish_rebuilds_the_request_indexes_counters_and_sequence_floor_and_answers_a
         &s,
         "persistence_requests",
         request(&s, U5, U6, "7", "committed"),
-        "r3",
     );
     assert_eq!(finish(&s).floors.outstanding, 1);
     assert_eq!(s.journal_outstanding().unwrap()["brain"], 1);
@@ -968,13 +950,11 @@ fn finish_refuses_what_the_primary_keys_and_foreign_keys_would() {
         &s,
         "persistence_requests",
         request(&s, U1, U2, "5", "queued"),
-        "r1",
     );
     put_one(
         &s,
         "persistence_requests",
         request(&s, U3, U4, "5", "queued"),
-        "r2",
     );
     let e = code(s.carry_managed_finish(SEED, RUN));
     assert!(
@@ -992,13 +972,11 @@ fn finish_refuses_what_the_primary_keys_and_foreign_keys_would() {
         &s,
         "persistence_requests",
         request(&s, U1, U2, "5", "queued"),
-        "r1",
     );
     put_one(
         &s,
         "persistence_requests",
         request(&s, U3, U2, "6", "queued"),
-        "r2",
     );
     let e = code(s.carry_managed_finish(SEED, RUN));
     assert!(
@@ -1011,22 +989,16 @@ fn finish_refuses_what_the_primary_keys_and_foreign_keys_would() {
         &s,
         "persistence_requests",
         request(&s, U1, U2, "1", "queued"),
-        "r1",
     );
-    put_one(&s, "persistence_effects", effect(&s, "3", U1, "git"), "e1");
-    put_one(
-        &s,
-        "persistence_effects",
-        effect(&s, "3", U1, "other"),
-        "e2",
-    );
+    put_one(&s, "persistence_effects", effect(&s, "3", U1, "git"));
+    put_one(&s, "persistence_effects", effect(&s, "3", U1, "other"));
     let e = code(s.carry_managed_finish(SEED, RUN));
     assert!(
         e.starts_with("constraint_violation") && e.contains("persistence_effects_pkey"),
         "{e}"
     );
     let s = store();
-    put_one(&s, "persistence_effects", effect(&s, "3", U5, "git"), "e1");
+    put_one(&s, "persistence_effects", effect(&s, "3", U5, "git"));
     let e = code(s.carry_managed_finish(SEED, RUN));
     assert!(
         e.starts_with("constraint_violation") && e.contains("request_id_fkey"),
@@ -1049,7 +1021,6 @@ fn finish_refuses_what_the_primary_keys_and_foreign_keys_would() {
                     ("created_at", TS),
                 ],
             ),
-            sort,
         );
     }
     let e = code(s.carry_managed_finish(SEED, RUN));
@@ -1071,7 +1042,6 @@ fn derived_relations_are_checked_against_the_records_they_stand_for() {
             "git_canonical_brain",
             &[("singleton", "1"), ("strict_sources", "1")],
         ),
-        "g",
     );
     let e = code(s.carry_managed_finish(SEED, RUN));
     assert!(
@@ -1086,7 +1056,6 @@ fn derived_relations_are_checked_against_the_records_they_stand_for() {
             "git_canonical_brain",
             &[("singleton", "1"), ("strict_sources", "0")],
         ),
-        "g",
     );
     assert_eq!(
         finish(&s)
@@ -1110,7 +1079,7 @@ fn derived_relations_are_checked_against_the_records_they_stand_for() {
             ("registered_at", TS),
         ],
     );
-    put_one(&s, "persistence_writer_protocols", protocol.clone(), "p");
+    put_one(&s, "persistence_writer_protocols", protocol.clone());
     let e = code(s.carry_managed_finish(SEED, RUN));
     assert!(
         e.starts_with("constraint_violation") && e.contains("worktree_id_fkey"),
@@ -1132,7 +1101,6 @@ fn derived_relations_are_checked_against_the_records_they_stand_for() {
                 ("created_at", TS),
             ],
         ),
-        "w",
     );
     assert_eq!(
         finish(&s)
@@ -1146,27 +1114,14 @@ fn derived_relations_are_checked_against_the_records_they_stand_for() {
     // A protocol version the table's CHECK refuses.
     let mut bad = protocol;
     bad.insert("protocol_version".into(), Some("3".into()));
-    assert!(
-        code(put(
-            &s,
-            "persistence_writer_protocols",
-            vec![bad],
-            vec![dg("p", 1)]
-        ))
-        .contains("protocol_version")
-    );
+    assert!(code(put(&s, "persistence_writer_protocols", vec![bad])).contains("protocol_version"));
     // A consumer row has nowhere to go: refused when it arrives, nothing kept.
     let consumer = full(
         &s,
         "persistence_consumers",
         &[("host_id", U1), ("pid", "1"), ("nonce", "n")],
     );
-    let e = code(put(
-        &s,
-        "persistence_consumers",
-        vec![consumer],
-        vec![dg("c", 1)],
-    ));
+    let e = code(put(&s, "persistence_consumers", vec![consumer]));
     assert!(
         e.starts_with("invalid_state") && e.contains("persistence_consumers"),
         "{e}"
@@ -1200,7 +1155,6 @@ fn finish_adopts_the_carried_brain_identity_and_writer_version_cutoff_and_does_s
                 ("mode_epoch", "0"),
             ],
         ),
-        "b",
     );
     // Nothing moves before finish: the row is held, the identity is the store's own.
     assert_eq!(s.brain_id(), before);
@@ -1238,7 +1192,7 @@ fn carry_writes_are_refused_under_a_fenced_swap_marker_and_work_again_after_rele
         "git_canonical_brain",
         &[("singleton", "1"), ("strict_sources", "0")],
     );
-    put_one(&s, "git_canonical_brain", row.clone(), "g");
+    put_one(&s, "git_canonical_brain", row.clone());
     s.install_swap_fence("fence-run").unwrap();
     let fenced = |e: String| assert!(e.starts_with(ENGINE_SWAP_WRITE_FENCED), "{e}");
     fenced(code(s.carry_managed_rows(
@@ -1246,13 +1200,13 @@ fn carry_writes_are_refused_under_a_fenced_swap_marker_and_work_again_after_rele
         RUN,
         "git_canonical_brain",
         vec![row.clone()],
-        &[dg("g", 7)],
+        &[entry_for("git_canonical_brain", &row)],
     )));
     fenced(code(s.carry_managed_delete(
         SEED,
         RUN,
         "git_canonical_brain",
-        &[to_hex(b"g")],
+        &[sort_of("git_canonical_brain", &row)],
     )));
     fenced(code(s.carry_managed_clear(
         SEED,
@@ -1275,7 +1229,7 @@ fn carry_writes_are_refused_under_a_fenced_swap_marker_and_work_again_after_rele
             .cleared,
         1
     );
-    put_one(&s, "git_canonical_brain", row, "g");
+    put_one(&s, "git_canonical_brain", row);
     finish(&s);
 }
 
@@ -1300,20 +1254,17 @@ fn tamper(s: &Store, mut f: impl FnMut(&mut dyn KvWrite) -> Result<()>) {
 #[test]
 fn finish_refuses_an_entry_whose_native_record_is_gone() {
     let s = store();
-    put_one(&s, "persistence_worktrees", worktree_row(&s, U1), "w1");
-    put_one(
-        &s,
-        "persistence_requests",
-        request(&s, U2, U3, "1", "queued"),
-        "r1",
-    );
+    put_one(&s, "persistence_worktrees", worktree_row(&s, U1));
+    let req = request(&s, U2, U3, "1", "queued");
+    let req_sort = sort_of("persistence_requests", &req);
+    put_one(&s, "persistence_requests", req);
     // The records are there: finish agrees.
     finish(&s);
     tamper(&s, |tx| tx.delete(&keys::request(U2)));
     let e = code(s.carry_managed_finish(SEED, RUN));
     assert!(
         e.starts_with("invalid_state: carry_native_mismatch: persistence_requests: 1 digest entries, 0 native records")
-            && e.contains(&format!("the entry with sort {} has no native record", to_hex(b"r1"))),
+            && e.contains(&format!("the entry with sort {} has no native record", req_sort)),
         "{e}"
     );
     // The other relation is untouched and its records still read.
@@ -1323,13 +1274,13 @@ fn finish_refuses_an_entry_whose_native_record_is_gone() {
 #[test]
 fn finish_refuses_a_native_record_no_digest_entry_names() {
     let s = store();
-    put_one(&s, "persistence_worktrees", worktree_row(&s, U1), "w1");
-    put_one(&s, "persistence_worktrees", worktree_row(&s, U2), "w2");
+    let w1 = sort_of("persistence_worktrees", &worktree_row(&s, U1));
+    let w2 = sort_bytes("persistence_worktrees", &worktree_row(&s, U2));
+    put_one(&s, "persistence_worktrees", worktree_row(&s, U1));
+    put_one(&s, "persistence_worktrees", worktree_row(&s, U2));
     finish(&s);
     // The entry of one row goes (a delete that took the entry and not the record): the record is a stray.
-    tamper(&s, |tx| {
-        tx.delete(&entry_key("persistence_worktrees", b"w2"))
-    });
+    tamper(&s, |tx| tx.delete(&entry_key("persistence_worktrees", &w2)));
     let e = code(s.carry_managed_finish(SEED, RUN));
     assert!(
         e.starts_with("invalid_state: carry_native_mismatch: persistence_worktrees: 1 digest entries, 2 native records")
@@ -1337,7 +1288,7 @@ fn finish_refuses_a_native_record_no_digest_entry_names() {
         "{e}"
     );
     // A carried delete takes the record and the entry of w1; w2's stray record stays and still refuses.
-    s.carry_managed_delete(SEED, RUN, "persistence_worktrees", &[to_hex(b"w1")])
+    s.carry_managed_delete(SEED, RUN, "persistence_worktrees", &[w1])
         .unwrap();
     assert!(code(s.carry_managed_finish(SEED, RUN)).contains("0 digest entries, 1 native records"));
     // Once the stray record is gone the relation is whole again.
@@ -1367,7 +1318,7 @@ fn finish_checks_the_brain_mode_record_and_the_counts_of_a_relation_with_no_rows
             ],
         )
     };
-    put_one(&s, "persistence_brain", brain(), "b");
+    put_one(&s, "persistence_brain", brain());
     tamper(&s, |tx| {
         tx.delete(&super::super::worktrees::brain_mode_key())
     });
@@ -1378,7 +1329,7 @@ fn finish_checks_the_brain_mode_record_and_the_counts_of_a_relation_with_no_rows
     );
     // A native record of a relation the primary has no row for refuses too.
     let s = store();
-    put_one(&s, "persistence_worktrees", worktree_row(&s, U1), "w1");
+    put_one(&s, "persistence_worktrees", worktree_row(&s, U1));
     tamper(&s, |tx| {
         put_json(
             tx,
@@ -1390,5 +1341,105 @@ fn finish_checks_the_brain_mode_record_and_the_counts_of_a_relation_with_no_rows
     assert!(
         e.starts_with("invalid_state: carry_native_mismatch: persistence_source_bindings: 0 digest entries, 1 native records"),
         "{e}"
+    );
+}
+
+#[test]
+fn an_entry_that_is_not_the_one_its_row_derives_is_refused_and_nothing_is_kept() {
+    let s = store();
+    let (w1, w2) = (worktree_row(&s, U1), worktree_row(&s, U2));
+    let (e1, e2) = (
+        entry_for("persistence_worktrees", &w1),
+        entry_for("persistence_worktrees", &w2),
+    );
+    // The row of worktree 1 with worktree 2's sort key and digest: the pairing finish could not catch.
+    let e = code(s.carry_managed_rows(
+        SEED,
+        RUN,
+        "persistence_worktrees",
+        vec![w1.clone(), w2.clone()],
+        &[e2.clone(), e1.clone()],
+    ));
+    assert!(
+        e.starts_with("invalid_argument: carry_entry_mismatch: persistence_worktrees")
+            && e.contains("sort key")
+            && e.contains("row 0"),
+        "{e}"
+    );
+    // The right sort key with another row's digest.
+    let e = code(s.carry_managed_rows(
+        SEED,
+        RUN,
+        "persistence_worktrees",
+        vec![w1.clone()],
+        &[DigestInput {
+            sort: e1.sort.clone(),
+            digest: e2.digest.clone(),
+        }],
+    ));
+    assert!(
+        e.starts_with("invalid_argument: carry_entry_mismatch") && e.contains("digest"),
+        "{e}"
+    );
+    // A digest of a different value of the same column.
+    let mut changed = w1.clone();
+    changed.insert("state".into(), Some("retired".into()));
+    assert!(
+        code(s.carry_managed_rows(
+            SEED,
+            RUN,
+            "persistence_worktrees",
+            vec![changed],
+            &[e1.clone()]
+        ))
+        .contains("carry_entry_mismatch")
+    );
+    // Refused before the store was claimed: it holds no entry and no record.
+    assert!(
+        s.carry_managed_digest(SEED, "persistence_worktrees")
+            .is_err()
+    );
+    assert!(s.read_worktree_owner(U1).unwrap().is_none());
+    // The right entries are taken.
+    assert_eq!(put(&s, "persistence_worktrees", vec![w1, w2]).unwrap(), 2);
+}
+
+#[test]
+fn two_rows_of_one_call_that_share_a_sort_key_and_hold_different_native_records_are_refused() {
+    let s = store();
+    put_one(
+        &s,
+        "persistence_requests",
+        request(&s, U3, U4, "1", "committed"),
+    );
+    // Effects 1 and 1 on different (request, kind): one SQL key, two native keys.
+    let a = effect(&s, "1", U3, "git");
+    let b = effect(&s, "1", U3, "notify");
+    assert_eq!(
+        sort_of("persistence_effects", &a),
+        sort_of("persistence_effects", &b)
+    );
+    let e = code(put(&s, "persistence_effects", vec![a.clone(), b]));
+    assert!(
+        e.starts_with("invalid_argument: carry_entry_mismatch: persistence_effects")
+            && e.contains("share the sort key"),
+        "{e}"
+    );
+    assert_eq!(
+        s.carry_managed_digest(SEED, "persistence_effects")
+            .unwrap()
+            .rows,
+        0
+    );
+    // The same row twice is one row.
+    assert_eq!(
+        put(&s, "persistence_effects", vec![a.clone(), a]).unwrap(),
+        2
+    );
+    assert_eq!(
+        s.carry_managed_digest(SEED, "persistence_effects")
+            .unwrap()
+            .rows,
+        1
     );
 }
