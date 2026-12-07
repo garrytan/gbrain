@@ -40,8 +40,6 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
-  worktreeClaimStore: 'nothing: the lock is released when the call ends, so running it again repeats no write',
-  writerAdminStore: 'nothing: the setting lasts only for the call, so running it again repeats no write',
   ...OWNER_IPC_TYPED_CONFIRMING_READS,
   executeRaw: 'a SELECT of the rows the statement changes', executeRawDirect: 'a SELECT of the rows the statement changes',
   runMigration: 'the brain schema version (gbrain doctor --json)', initSchema: 'the brain schema version (gbrain doctor --json)',
