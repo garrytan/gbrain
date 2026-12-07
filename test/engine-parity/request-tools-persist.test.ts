@@ -20,12 +20,31 @@ import { describe, expect } from 'bun:test';
 import { operations, __resetRequestToolsPersistLimiterForTests } from '../../src/core/operations.ts';
 import type { OperationContext } from '../../src/core/operations.ts';
 import { parityArms } from './harness.ts';
+import { addMember, bindCredential, disableMember } from '../../src/core/access/members.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
 const requestTools = operations.find((o) => o.name === 'request_tools')!;
 
 describe('engine parity: request_tools surface persist', () => {
+  parityTest('T-C2 a surface persist from a disabled member is refused and changes nothing',
+    { methods: ['insertOauthClient', 'readOauthClient', 'patchOauthClient', 'logMcpRequest'] }, async (engine) => {
+      __resetRequestToolsPersistLimiterForTests();
+      await addMember(engine, 'bob-example');
+      await engine.insertOauthClient({ client_id: 'bound', client_name: 'bound' });
+      await bindCredential(engine, { kind: 'client', id: 'bound' }, { member: 'bob-example' });
+      const ctx = { engine, config: { engine: engine.kind } as OperationContext['config'], remote: true, transport: 'http', sourceId: 'default', dryRun: false,
+        logger: { info() {}, warn() {}, error() {} }, surfaceCeiling: 'full', auth: { token: 't', clientId: 'bound', scopes: ['read'] } } as unknown as OperationContext;
+      const call = () => requestTools.handler(ctx, { surface: 'full' }).then(() => 'ok', (e: { code?: string }) => e.code ?? 'error');
+      expect(await call()).toBe('ok');
+      expect((await engine.readOauthClient('bound'))?.surface).toBe('full');
+      await engine.patchOauthClient('bound', { surface: null, surface_set_by: null });
+      await disableMember(engine, 'bob-example');
+      expect(await call()).toBe('permission_denied');
+      expect((await engine.readOauthClient('bound'))?.surface).toBeNull();
+      return { refused: true };
+    });
+
   parityTest('a persisted surface patches the client and writes one surface_change audit row; an operator pin is refused and not audited',
     { methods: ['insertOauthClient', 'readOauthClient', 'patchOauthClient', 'logMcpRequest', 'readClientOpUsage'] }, async (engine) => {
       __resetRequestToolsPersistLimiterForTests();

@@ -16,6 +16,7 @@
 // src/mcp/publish-gates.ts (→ operations), and the assembled `operations`
 // array itself — are loaded via dynamic import inside the handler instead
 // (the verbs.ts house pattern).
+import { boundMemberNotLive } from '../access/caller.ts';
 import { isUndefinedColumnError } from '../utils.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { suggestNearest } from '../levenshtein.ts';
@@ -524,6 +525,10 @@ const request_tools: Operation = {
         return { persisted: false, reason: NO_CLIENT_SURFACE };
       }
       const current = client as { surface?: string | null; surface_set_by?: string | null };
+      if (await boundMemberNotLive(ctx.engine, 'client', clientId)) {
+        throw opError('permission_denied', 'The member this client is bound to is disabled or removed.',
+          'Surface persistence needs a client bound to a live member. Ask the brain host\'s operator to re-enable or rebind it.');
+      }
       const operatorLocked = () => {
         const e = opError(
           'permission_denied',

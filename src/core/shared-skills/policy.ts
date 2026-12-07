@@ -5,6 +5,7 @@ import type { Action } from '../agent-output.ts';
 import { policyFix } from './fixes.ts';
 import { sourceScopeOpts } from '../ops/context.ts';
 import { hasScope } from '../scope.ts';
+import { boundMemberNotLive } from '../access/caller.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { isOwnerOnlySourceConfig } from '../access/owner-only.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
@@ -159,6 +160,11 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
     liveScopes = auth.scopes.filter(scope => hasScope(tokenGrant.scopes, scope));
     liveOperations = auth.allowedOperations == null ? currentOperations : currentOperations == null ? auth.allowedOperations : intersect(auth.allowedOperations, currentOperations);
     liveSources = parsed.allowedSources ?? [parsed.sourceId];
+  }
+  if ((auth.principal.kind === 'legacy_token' || auth.principal.kind === 'oauth_client')
+    && await boundMemberNotLive(ctx.engine, auth.principal.kind === 'oauth_client' ? 'client' : 'token', auth.principal.id)) {
+    throw opError('permission_denied', 'The member this credential is bound to is disabled or removed.',
+      'Shared skill reads need a credential bound to a live member. Ask the brain host\'s operator to re-enable or rebind it.',);
   }
   const liveSlugFence = await ctx.engine.readWriterSlugFence(auth.principal);
   liveSources = (await filterOwnerOnlySkillSources(ctx, liveSources, callerMemberId, liveSlugFence != null)) ?? liveSources;

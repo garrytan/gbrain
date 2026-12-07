@@ -35,7 +35,7 @@ import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { OWNER_IPC_REMOTE_READS } from '../../src/core/rust-engine/owner-ipc/routes.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { mintLegacyToken, revokeLegacyTokenById } from '../../src/core/token-mint.ts';
-import { addMember, bindCredential } from '../../src/core/access/members.ts';
+import { addMember, bindCredential, disableMember } from '../../src/core/access/members.ts';
 import { setOwner } from '../../src/core/access/owner.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
@@ -47,6 +47,7 @@ const { parityTest, arms } = parityArms(testBackends());
 const UUID_G = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
 const REVISIONS: Record<string, string> = { notes: 'e0000000-0000-4000-8000-0000000000c1', plans: 'e0000000-0000-4000-8000-0000000000c5' };
 const GUIDE = 'Read the notes guide.\n';
+const SECRET_MARKER = 'sha256-secret-marker-acme-example';
 
 async function inFreshHome<T>(fn: () => Promise<T>): Promise<T> {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-parity-skills-catalog-'));
@@ -229,3 +230,35 @@ describe("a member's claimed grant on a catalog read", () => {
     }
   }, 240_000);
 });
+
+// Value: protects=skill discovery stops when the credential's member stops; fails_when=a disabled member still lists and reads published skills; why_new=existing cases revoke the credential or narrow its grant, never the member.
+test('N3 a disabled member stops its bound token and client catalog reads', async () => {
+  const failures: unknown[] = [];
+  for (const arm of arms()) try {
+    await resetArm(arm);
+    const engine = arm.engine;
+    await inFreshHome(async () => {
+      await publishTwoSkills(engine, arm.backend);
+      await addMember(engine, 'alice-example'); await setOwner(engine, 'alice-example');
+      await addMember(engine, 'bob-example');
+      const minted = await mintLegacyToken(engine, { name: 'bob-skill-reader', scopes: ['read'], sourceGrant: ['default'], takesHolders: ['world'] });
+      await bindCredential(engine, { kind: 'token', id: minted.id }, { member: 'bob-example' });
+      await engine.insertOauthClient({ client_id: 'bob-skill-client', client_name: 'bob-skill-client', client_secret_hash: SECRET_MARKER,
+        scope: 'read', source_id: 'default', federated_read: ['default'], bound_max_concurrent: 1, delegated_namespace: 'none' } as never);
+      await bindCredential(engine, { kind: 'client', id: 'bob-skill-client' }, { member: 'bob-example' });
+      const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine });
+      const token = await provider.verifyAccessToken(minted.token) as unknown as Auth;
+      const clientAuth = { ...token, clientId: 'bob-skill-client', principal: { kind: 'oauth_client', id: 'bob-skill-client' } } as unknown as Auth;
+      const seen: string[] = [];
+      const read = async (auth: Auth): Promise<Record<string, unknown>> => listed(await http(engine, 'list_skills', { schema_version: 2 }, auth, seen)) as Record<string, unknown>;
+      const before = { token: await read(token), client: await read(clientAuth) };
+      await disableMember(engine, 'bob-example');
+      const after: { token: { code?: string }; client: { code?: string } } = { token: await read(token), client: await read(clientAuth) };
+      console.log(`N3 outcomes ${arm.backend}: ${JSON.stringify({ before, after })}`);
+      expect(before).toEqual({ token: { answered: ['notes', 'plans'] }, client: { answered: ['notes', 'plans'] } });
+      expect(after.token.code).toBe('permission_denied');
+      expect(after.client.code).toBe('permission_denied');
+    }); console.log(`N3 ${arm.backend}: PASS`);
+  } catch (error) { console.error(`N3 ${arm.backend}: FAIL`, error); failures.push(error); }
+  expect(failures).toEqual([]);
+}, 240_000);
