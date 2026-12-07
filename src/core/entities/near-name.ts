@@ -21,6 +21,7 @@ import type { BrainEngine } from '../engine.ts';
 import { nameWords, matchNameVariant, editDistance, type NameMatchKind } from './name-variants.ts';
 import { isFactEntityPage } from './resolve.ts';
 import { remoteReadFloorSql } from '../search/private-visibility.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 
 export type NearNameKind = 'same' | 'typo' | 'acronym';
 
@@ -148,7 +149,8 @@ export interface EntityNameLoad { names: EntityName[]; truncated: boolean; alias
 /**
  * The live entity names (title, aliases, slug basename) of one source a caller may read: fact-entity pages
  * plus the source pack's linkable entity types. Private pages are left out for callers that exclude them,
- * so a hidden page never shapes what a restricted caller is shown.
+ * so a hidden page never shapes what a restricted caller is shown. Soft-deleted pages and pages marked in
+ * needs_rederive are left out for every caller, as on every other read surface.
  */
 export async function loadEntityNames(engine: BrainEngine, sourceId: string, opts: { excludePrivate?: boolean; max?: number } = {}): Promise<EntityNameLoad> {
   const max = opts.max ?? NEAR_NAME_MAX_ENTITIES;
@@ -156,7 +158,7 @@ export async function loadEntityNames(engine: BrainEngine, sourceId: string, opt
   const rows = await engine.executeRaw<{ slug: string; type: string | null; title: string | null; aliases: unknown; distinct_from: unknown; created_at: string }>(
     `SELECT p.slug, p.type, p.title, p.frontmatter -> 'aliases' AS aliases, p.frontmatter -> 'distinct_from' AS distinct_from,
             p.created_at::text AS created_at
-       FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL ${privacy}
+       FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} ${privacy}
       ORDER BY p.id LIMIT $2`,
     [sourceId, max + 1],
   );
