@@ -42,7 +42,7 @@ const LEDGER_FILE = 'agent-instructions.json';
 const LEDGER_LOCK_FILE = 'agent-instructions.lock';
 
 /** Harnesses whose instruction surface gbrain can write. */
-export const BRAIN_FIRST_HARNESSES = ['claude-code', 'codex', 'opencode', 'openclaw', 'hermes', 'cursor'] as const;
+export const BRAIN_FIRST_HARNESSES = ['claude-code', 'codex', 'opencode', 'openclaw', 'hermes', 'cursor', 'antigravity'] as const;
 export type BrainFirstHarness = (typeof BRAIN_FIRST_HARNESSES)[number];
 export function isBrainFirstHarness(v: string | undefined): v is BrainFirstHarness {
   return (BRAIN_FIRST_HARNESSES as readonly string[]).includes(v ?? '');
@@ -325,6 +325,8 @@ export function brainFirstTarget(harness: BrainFirstHarness, opts: { scope?: 'us
     }
     case 'cursor':
       return { harness, path: join(projectDir, '.cursor', 'rules', 'gbrain-brain-first.mdc'), role: 'Cursor project rule (always applied)', project: true };
+    case 'antigravity':
+      return { harness, path: join(home(), '.gemini', 'GEMINI.md'), role: 'Antigravity global rules', project: false };
   }
 }
 

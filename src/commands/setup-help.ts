@@ -3,6 +3,7 @@ export const SETUP_HELP = `gbrain setup <harness> — give an agent harness memo
 Usage: gbrain setup claude-code [flags]
        gbrain setup codex [flags]
        gbrain setup hermes [flags]   (registers MCP through hermes mcp add, then the rule and hook)
+       gbrain setup antigravity [flags]   (registers MCP through agy mcp add, then the rule)
        gbrain setup openclaw|opencode|cursor [flags]   (after the harness's own
          MCP registration: writes the brain-first rule and per-turn hook; without it
          agents in a new session seldom call gbrain)
@@ -181,6 +182,7 @@ Cursor's rule is always applied.
   hermes       $HERMES_HOME/SOUL.md, after the identity text (never created: an
                empty SOUL.md would replace Hermes's default identity)
   cursor       ./.cursor/rules/gbrain-brain-first.mdc (project rule)
+  antigravity  ~/.gemini/GEMINI.md (global rules)
   Other clients (Claude Desktop, ChatGPT, Perplexity, Grok, Muse): --instructions-only
   prints the block to paste into the client's custom instructions.
 
@@ -195,7 +197,8 @@ serve --http owner with gbrain bootstrap harness --harness <harness> --yes.
 
 Supported harnesses: claude-code, codex (MCP, hooks and instructions). hermes: setup
 registers MCP through Hermes's own hermes mcp add and writes the instruction block
-and hook. opencode, openclaw and cursor: setup writes the instruction block and
+and hook. antigravity: setup registers MCP through the Antigravity CLI's own agy mcp add
+and writes the instruction block. opencode, openclaw and cursor: setup writes the instruction block and
 prints the MCP registration step from their guide.
 setup and onboard differ: setup wires a harness to a brain; onboard (post-connect)
 improves an existing brain's content.

@@ -11,6 +11,6 @@ import { SETUP_HELP } from '../src/commands/setup-help.ts';
 describe('gbrain setup --help usage', () => {
   test('the first lines name every harness setup writes instructions for', () => {
     const head = SETUP_HELP.split('\n').slice(0, 8).join('\n');
-    for (const harness of ['claude-code', 'codex', 'openclaw', 'hermes', 'opencode', 'cursor']) expect(head).toContain(harness);
+    for (const harness of ['claude-code', 'codex', 'openclaw', 'hermes', 'antigravity', 'opencode', 'cursor']) expect(head).toContain(harness);
   });
 });

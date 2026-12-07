@@ -49,6 +49,9 @@ export const HARNESS_ADAPTERS: readonly HarnessAdapter[] = [
   { id: 'hermes', label: 'Hermes', aliases: [], modes: ['stdio'], connection: 'manual', renewable: true,
     guide: 'docs/mcp/HERMES.md', reload: 'Run `hermes mcp test gbrain` and confirm it lists the gbrain tools.', nativeInstructions: 'manual',
     evidence: dated([`${repo}docs/mcp/HERMES.md`]) },
+  { id: 'antigravity', label: 'Antigravity', aliases: ['agy'], modes: ['stdio'], connection: 'manual', renewable: true,
+    guide: 'docs/mcp/ANTIGRAVITY.md', reload: 'Start a new agy session and run `agy mcp list`.', nativeInstructions: 'existing',
+    evidence: { documentedAt: '2026-12-07', runtimeTestedAt: '2026-12-07', references: [`${repo}docs/mcp/ANTIGRAVITY.md`] } },
   ...(['cursor', 'perplexity', 'chatgpt', 'generic'] as const).map(id => ({
     id, label: id === 'generic' ? 'your agent' : id === 'perplexity' ? 'Perplexity Computer' : id, aliases: [], modes: ['http'] as HarnessMode[],
     connection: 'manual' as const, renewable: true, guide: 'docs/guides/hosted-harness-access.md',
