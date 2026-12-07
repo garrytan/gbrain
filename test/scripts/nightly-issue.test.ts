@@ -742,6 +742,30 @@ describe('master-red: push-to-master runs', () => {
     expect(open.calls.some(c => c.method === 'PATCH')).toBe(false);
   });
 
+  test('nightly-red: a cancelled scheduled run whose jobs failed or timed out opens the incident; one with only cancelled jobs changes nothing', async () => {
+    const h = heavy();
+    const cancelledRun = { ...h.run, conclusion: 'cancelled' };
+    const failedJobs = fakeClient({ ...h, run: cancelledRun });
+    const r1 = await watchRun({ client: failedJobs.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(r1.assessment.state).toBe('red');
+    expect(r1.plan.action).toBe('create');
+    expect(failedJobs.calls.some(c => c.method === 'POST' && c.path === 'repos/{repo}/issues')).toBe(true);
+
+    const shard = { id: 7201, name: 'race-hunt (3)', conclusion: 'cancelled', steps: [] } as unknown as JobInfo;
+    const others = h.jobs.jobs.map(j => (j.conclusion === 'failure' ? { ...j, conclusion: 'cancelled' } : j));
+    const notes: Record<number, unknown[]> = Object.fromEntries(others.filter(j => j.conclusion === 'cancelled').map(j => [j.id, [{ annotation_level: 'failure', message: 'The run was canceled by @someone.' }]]));
+    notes[shard.id] = [{ annotation_level: 'failure', message: 'The job running on runner GitHub Actions 12 has exceeded the maximum execution time of 65 minutes.' }];
+    const timedOut = fakeClient({ run: cancelledRun, jobs: { total_count: others.length + 1, jobs: [...others, shard] }, annotations: notes });
+    const r2 = await watchRun({ client: timedOut.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(r2.assessment.failures.map(f => `${f.job}:${f.conclusion}`)).toEqual(['race-hunt (3):timed_out']);
+    expect(r2.plan.action).toBe('create');
+
+    const quiet = fakeClient({ run: cancelledRun, jobs: { total_count: others.length, jobs: others }, annotations: notes });
+    const r3 = await watchRun({ client: quiet.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(r3.plan.action).toBe('none');
+    expect(quiet.calls.some(c => c.method !== 'GET')).toBe(false);
+  });
+
   test('incomplete evidence (unreadable manifest or annotations) never closes and is reported, never read as zero failures', async () => {
     const w = testWorld(T.g8315, T.r8320);
     await go(w, T.r8320);
