@@ -85,8 +85,9 @@ function buildsRecord(source: string): boolean {
   const file = ts.createSourceFile('served.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   let found = false;
   const visit = (node: ts.Node): void => {
-    if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === 'record') {
-      if (node.initializer.kind !== ts.SyntaxKind.NullKeyword) found = true;
+    if ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node))
+      && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === 'record') {
+      if (!ts.isPropertyAssignment(node) || node.initializer.kind !== ts.SyntaxKind.NullKeyword) found = true;
     }
     ts.forEachChild(node, visit);
   };
@@ -97,9 +98,10 @@ function buildsRecord(source: string): boolean {
 test('the record-build exemption accepts only a complete null initializer, not its prefix or type syntax', () => {
   expect(buildsRecord('const x = { record: null };')).toBe(false);
   expect(buildsRecord('type X = { record: CallerAccess };')).toBe(false);
-  for (const value of ['someRecord', 'null ?? x', 'null || x', 'condition ? null : x', '(null ?? x)', 'makeRecord()']) {
+  for (const value of ['someRecord', 'null ?? x', 'null || x', 'condition ? null : x', '(null ?? x)', 'makeRecord()', 'record']) {
     expect(buildsRecord(`const x = { record: ${value} };`)).toBe(true);
   }
+  expect(buildsRecord('const record = someRecord; const x = { record };')).toBe(true);
 });
 
 describe('the A1 pin file', () => {
