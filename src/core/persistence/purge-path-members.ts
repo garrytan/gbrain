@@ -48,6 +48,8 @@ export const PURGE_OWNERS = {
   segmentedRewrite: 'trunk (segment-pending-stamp f71c844551, contains 34fa27c472)',
   /** The belief-ledger half of a purge (belief/purge.ts, belief/preimages.ts): typed members the Rust store serves (rust-engine/purge-ledger-sites). */
   beliefLedger: 'lane 3 (purge-ledger-sites)',
+  /** Members the purge calls whose Rust store is not in this build: served by a later step of the Rust engine landing. */
+  laterStep: 'a later step of the Rust engine landing',
 } as const;
 
 /**
@@ -74,6 +76,10 @@ export type PurgePathEntry<E extends string = 'retention'> = PurgePathMember<E> 
 const { ours, beliefProbe, requestIndexes } = PURGE_OWNERS;
 const { nov25 } = PURGE_DUE;
 const served = (owner: string, ...members: Array<keyof BrainEngine & string>): PurgePathMember[] => members.map(member => ({ member, owner }));
+/** Why a member of this list stops a Rust purge in this build: its store is not here yet. Drop the entry's `stop` where a step serves it. */
+export const NOT_SERVED_YET = 'its Rust store is not in this build';
+export const stopped = <E extends string = 'retention'>(...members: Array<keyof BrainEngine & string>): PurgePathMember<E>[] =>
+  members.map(member => ({ member, owner: PURGE_OWNERS.laterStep, stop: NOT_SERVED_YET }));
 
 /**
  * Retention-only raw sites that stop a Rust purge. None is left: the carry's parks, the owed-purge records, the
@@ -155,10 +161,8 @@ export const PURGE_PATH: readonly PurgePathEntry[] = [
     'listUnreviewedSyncTombstones',
     // the derived-origin carry: labels, parks, the owed-purge record
     'putPage', 'createVersion', 'addPageTagsById', 'pruneFrontmatterTags', 'replaceDerivedAliases', 'setPageAliases', 'upsertChunks',
-    'deleteChunksExcept', 'getChunkReuseRows', 'moveChunkIndexes', 'findDuplicatePage', 'writePageLabelGuard', 'writeTextProjectionSeal',
+    'deleteChunksExcept', 'findDuplicatePage', 'writePageLabelGuard',
     'listDerivedOriginParks', 'listPurgeParks', 'upsertDerivedOriginPark', 'recordOwedPurgeRows', 'listCheckoutFiles', 'hasWithdrawnFenceClaim',
-    // the belief ledger (a brain with belief events)
-    'readBeliefFactsById', 'readBeliefStateRows', 'readOpenBeliefLifetimes', 'insertBeliefEvents', 'endBeliefLifetime', 'markBeliefCommits',
     // the persistence journal and consumer that run the purge request
     'declarePersistence', 'publicationJournalStore', 'insertWriteRequest', 'completeWriteRow', 'completeEffectRow', 'insertPublicationEffects', 'readWriteRequest',
     'readWriteRequestById', 'readWriteRequestProgress', 'lockWriteRequest', 'lockWriteRequestsById', 'lockPageKeys', 'lockPersistenceCounters',
@@ -169,7 +173,7 @@ export const PURGE_PATH: readonly PurgePathEntry[] = [
     'listCompactableReceipts', 'sweepJournalChunk', 'findTopologyChanges', 'readTopologyChange', 'getWorktreeBinding', 'readAdmissionSource',
     'readEffectBytes', 'readGraduationGateRow', 'readJournalCeiling', 'readJournalLimitRows', 'readLedgerSource', 'readLocalWriterRow',
     'readMirrorGateRows', 'readPersistenceBrainId', 'readReceiptBudget', 'readSourceMembership', 'readSourceState', 'readCounterRows',
-    'readCycleLocks', 'readManagedModeRows', 'probeIdleWork', 'probeNoopEmbeddingSettle', 'readNoopEmbeddingCandidates', 'readEmbeddingCompletion',
+    'readCycleLocks', 'readManagedModeRows', 'probeIdleWork', 'probeNoopEmbeddingSettle', 'readNoopEmbeddingCandidates',
     'readPageEmbeddingBudget', 'readPageIndexingState', 'readSegmentedEmbedPage', 'releasePageEmbeddingLease', 'takePageEmbeddingLease',
     'hasSegmentStorage', 'getSource', 'getSourceStrictness', 'listOnboardingSources', 'listSharedSkillPackRoots', 'sharedSkillPackTablePresent',
     'registerBeforeDisconnect', 'applyTransactionSettings', 'readTransactionSettings', 'setWriteContext', 'transaction', 'transactionDirect',
@@ -200,6 +204,10 @@ export const PURGE_PATH: readonly PurgePathEntry[] = [
     // typed reads every engine serves since conflict row 61a
     'readSourceMaxPageId', 'listFileClaimCandidates',
   ),
+  // The page import's chunk reuse and seal, the belief ledger's reads and writes (a brain with belief events) and the embedding
+  // completion read: members this build does not serve, so a Rust purge refuses before it writes anything.
+  ...stopped('getChunkReuseRows', 'moveChunkIndexes', 'writeTextProjectionSeal', 'readBeliefFactsById', 'readBeliefStateRows',
+    'readOpenBeliefLifetimes', 'insertBeliefEvents', 'endBeliefLifetime', 'markBeliefCommits', 'readEmbeddingCompletion'),
   ...GUARDED_SITES,
 ];
 

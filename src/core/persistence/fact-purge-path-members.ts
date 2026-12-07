@@ -45,7 +45,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { refusePurgeEntryStop } from '../rust-engine/errors.ts';
-import { PURGE_DUE, PURGE_OWNERS, entryStops, type PurgePathEntry, type PurgePathStop } from './purge-path-members.ts';
+import { PURGE_DUE, PURGE_OWNERS, entryStops, stopped, type PurgePathEntry, type PurgePathStop } from './purge-path-members.ts';
 
 /** The requests that write: a real run, and `--status --continue` (it continues the derivation sweep). */
 export type FactPurgeEntryPoint = 'purge' | 'continue';
@@ -130,29 +130,34 @@ export const FACT_PURGE_PATH: readonly FactPurgeEntry[] = [
     'listRequestsHoldingStagings', 'readManifest', 'readSegmentedPageHead', 'readSegmentTexts', 'readSourceIncarnation', 'openBodyStaging',
     'stageSegmentTexts', 'allocateBodyOccurrenceIds', 'stageManifestRows', 'stageSegmentChunks', 'setBodyStagingState', 'readPageOrigin',
     'flipBodyGeneration', 'sealSegmentedPage', 'readSegmentedVersionBodyBytes', 'readPagesRowEstimate',
-    'applyTransactionSettings', 'bumpSourcePurgeEpoch', 'clearQueryCache', 'clearUnkeptChunkVectors', 'completeWriteRow',
+    'applyTransactionSettings', 'bumpSourcePurgeEpoch', 'clearQueryCache', 'completeWriteRow',
     'countFactFingerprintLeftovers', 'countLegacyDerivedPages', 'countPurgeProbe', 'countPurgeReviewRows',
     'countPurgeVersionsCarryingClaim', 'declarePersistence', 'deleteChunksExcept', 'deleteProjectionJob',
     'deletePurgeDecideProposals', 'deletePurgeReviewProposals', 'deletePurgeReviewQueue', 'findTopologyChanges', 'getChunks',
-    'getConfig', 'getConfigValues', 'getSource', 'hasBeliefEvents', 'hasDrainableProjectionJob', 'hasPersistenceTable',
-    'insertBeliefEvents', 'insertFactPurge', 'insertHoldingPagePurges', 'insertTakePurge', 'insertWriteRequest',
+    'getConfig', 'getConfigValues', 'getSource', 'hasBeliefEvents', 'hasPersistenceTable',
+    'insertFactPurge', 'insertHoldingPagePurges', 'insertTakePurge', 'insertWriteRequest',
     'listDerivationClaimForms', 'listDerivedRows', 'listGitEffectsCarryingReason', 'listPageSourcePathsForPurge',
     'listPurgeMatchCandidates', 'listPurgePagesById', 'listQueuedPageProjections', 'listRequestsCarryingClaim',
     'listSegmentedPageBodies', 'listSegmentedVersionBodies', 'listSimilarActiveFacts', 'listStagingPartEdges',
     'listStagingsHoldingClaim', 'listWithdrawalChunks', 'loadPurgeTarget', 'lockPageKeys', 'lockPersistenceCounters',
-    'lockPurgeSource', 'lockWriteRequest', 'lockWriteRequestsById', 'markBeliefCommits', 'planFactPurgeIds', 'planFactPurgeTakes',
-    'probePurgeDerivations', 'purgeSubjectPageLive', 'readBeliefFactsById', 'readBeliefStateRows', 'readChunkKeepState',
+    'lockPurgeSource', 'lockWriteRequest', 'lockWriteRequestsById', 'planFactPurgeIds', 'planFactPurgeTakes',
+    'probePurgeDerivations', 'purgeSubjectPageLive',
     'readDerivationPurgeState', 'readEffectBytes', 'readGraduationGateRow', 'readJournalLimitRows', 'readLedgerSource',
-    'readLocalWriterRow', 'readOpenBeliefLifetimes', 'readPageIndexingState', 'readPageSnapshot', 'readPageTrustRows',
+    'readLocalWriterRow', 'readPageIndexingState', 'readPageSnapshot',
     'readPersistenceBrainId', 'readProjectionJobReason', 'readPurgeSourceLocalPath', 'readSourceMembership', 'readSourcePurgeFlags',
     'readSourceRow', 'readTopologyChange', 'readTransactionSettings', 'readWithdrawalDiscovery', 'readWriteRequest',
     'recordDerivationPurgeRow', 'redactWriteRequestRow', 'relationExists', 'releaseTerminalBytes', 'requireSynchronousCommit',
-    'restorePageTrust', 'setProjectionChunkerVersion', 'setPurgeProbeTimeout', 'setWriteContext', 'sweepSegments', 'transaction',
-    'upsertChunks', 'writeTextProjectionSeal',
+    'restorePageTrust', 'setPurgeProbeTimeout', 'setWriteContext', 'sweepSegments', 'transaction',
+    'upsertChunks',
     // served on Rust by main's batch 9: the purge's writes (purge_writes.rs), the segmented purge writes (lane 1), the terminal
     // compaction (lane 5) and the generation ledger's typed text scrub
     'deletePurgedTakes', 'deletePurgeTrustProposals', 'deletePurgeOpenLoops', 'deletePurgeWriteGateHolds', 'deletePurgeWriteGateReceipts', 'blankPurgeCoreEditNotices', 'deletePurgedFacts', 'listPagesForPurgeRewrite', 'updatePageBodyForPurge', 'deletePurgedChunks', 'compactTerminalIntent', 'createVersion', 'deleteRewrittenSegmentDerivations', 'deleteUnstagedSegmentChunks', 'listPurgeVersionBodies', 'scrubGenerationTextRows'
   ),
+  // The belief ledger's reads and writes (a brain with belief events), the projection rebuild's chunk reads and writes, the
+  // page trust read and the text projection seal: members this build does not serve, so a Rust purge refuses before it writes.
+  ...stopped<'purge'>('clearUnkeptChunkVectors', 'hasDrainableProjectionJob', 'insertBeliefEvents', 'markBeliefCommits', 'readBeliefFactsById',
+    'readBeliefStateRows', 'readChunkKeepState', 'readOpenBeliefLifetimes', 'readPageTrustRows', 'setProjectionChunkerVersion',
+    'writeTextProjectionSeal'),
   ...GUARDED_SITES,
 ];
 
