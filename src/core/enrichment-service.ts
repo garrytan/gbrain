@@ -26,7 +26,7 @@ import { portableSegment, RESERVED_DEVICE_NAME, segmentByteBudget, truncateUtf8 
 // engine.putPage, so fresh entity pages land in the retrieval surface
 // (content_chunks + embeddings) — the #2163 concept-page precedent.
 import { serializeMarkdown } from './markdown.ts';
-import { EntityCreateRaced, existingEntityTarget, onWrittenStub, stubPlanSource, writeEntityStub, type WrittenStub } from './enrichment-stub-write.ts';
+import { EntityCreateRaced, existingEntityTarget, onWrittenStub, stubPlanSource, stubWriteAuthorityRead, writeEntityStub, type WrittenStub } from './enrichment-stub-write.ts';
 // #4222: shared generic-token reject list — same list gates the by-mention
 // gazetteer and drives the junk_entity_hubs doctor check.
 import { isJunkEntityName } from './entity-name-quality.ts';
@@ -414,7 +414,16 @@ async function planEntityOnce(
     // An unmanaged brain writes a stub directly, so a name whose resolution met a page the caller cannot read is never
     // created over it: it answers as not found (a missing page would get a stub here). A managed brain refuses every new
     // stub below, so a hidden page and a missing one stop the call alike.
-    if (hiddenSeen && !managed) return notFound();
+    // C-L4-1: the skip first runs the create's own authority read (stubWriteAuthorityRead), so a caller whose write
+    // would be refused gets that refusal whether the page at the slug is hidden or missing, and only a caller whose
+    // write could have gone ahead is answered with the skip — the reply never betrays a hidden page's existence. The
+    // read's page-visibility refusal answers as the skip, exactly as the missing page's write answers it (the stub
+    // write turns that one refusal into EntityCreateRaced and the name skips).
+    if (hiddenSeen && !managed) {
+      try { await stubWriteAuthorityRead(ctx, sourceId, plannedIncarnation, slug); }
+      catch (error) { if ((error as { code?: unknown } | null)?.code === 'page_not_found') return notFound(); throw error; }
+      return notFound();
+    }
     // CREATE path — new entity page
     const title = request.entityName;
     const type = request.entityType;

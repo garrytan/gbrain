@@ -227,3 +227,43 @@ describe('engine parity: p2#20, a deleted source page gets no backlink from a lo
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
 });
+
+describe('engine parity: C-L4-1, a hidden entity page and a missing one answer a fenced caller alike', () => {
+  // hiddenSeen (planEntityOnce) skipped the name as not found before any write check ran, so a caller whose write
+  // would be refused could probe a page's private existence by its reply: a page hidden at the name's slug answered
+  // with the skip, a missing one went on to the create and its refusal. The skip now runs the create's own first
+  // authority read first, so both answer with that refusal, and nothing is stored either way.
+  const fenced = async (engine: BrainEngine, text: string): Promise<{ ok: boolean; entities?: Array<Array<string | null>>; code?: string }> => {
+    const ctx = { engine, config: { engine: engine.kind }, sourceId: SRC, remote: true, dryRun: false,
+      logger: { info() {}, warn() {}, error() {} },
+      auth: { token: 'synthetic', clientId: 'client-fenced-c-l4', principal: { kind: 'oauth_client', id: 'client-fenced-c-l4' },
+        scopes: ['read', 'write'], sourceId: SRC } } as unknown as OperationContext;
+    return (operations.find(o => o.name === 'extract_entities')!.handler(ctx, { text, source_slug: 'notes/lunch' }) as Promise<{ entities: Array<{ slug: string; action: string; skipped_reason?: string }> }>)
+      .then(out => ({ ok: true, entities: out.entities.map(e => [e.slug, e.action, e.skipped_reason ?? null]) as Array<Array<string | null>> }),
+      (e: { code?: string }) => ({ ok: false, code: String(e.code) }));
+  };
+
+  test('a fenced caller\'s name whose page is hidden gets the refusal a missing one gets, and nothing is stored either way, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await arm.engine.insertOauthClient({ client_id: 'client-fenced-c-l4', client_name: 'client-fenced-c-l4', scope: 'read write', source_id: SRC,
+        bound_slug_prefixes: ['notes/'] } as never);
+      // Hidden from the fenced caller: a page at the name's slug that names another member as its only reader.
+      await arm.engine.putPage('people/pia-example', { type: 'person', title: 'Pia Example', compiled_truth: 'Pia Example private notes.', timeline: '',
+        frontmatter: { readable_by: ['member:alice-example'] } } as never, { sourceId: SRC });
+      const hidden = await fenced(arm.engine, 'Lunch with Pia Example went well.');
+      const missing = await fenced(arm.engine, 'Lunch with Ron Example went well.');
+      const pia = await arm.engine.getPage('people/pia-example', { sourceId: SRC } as never);
+      expect({ backend: arm.backend, hidden, missing, hiddenText: pia?.compiled_truth, ron: await arm.engine.getPage('people/ron-example', { sourceId: SRC } as never) })
+        .toEqual({ backend: arm.backend, hidden: { ok: false, code: 'permission_denied' }, missing: { ok: false, code: 'permission_denied' },
+          hiddenText: 'Pia Example private notes.', ron: null });
+      // A caller whose write could go ahead still gets the skip for a hidden page, and the page is untouched.
+      const bob = await extract(arm.engine, 'bob-example', 'Lunch with Pia Example went well.');
+      expect({ backend: arm.backend, outcome: bob.outcome, reason: entityResult(bob.reply, 'people/pia-example')?.skipped_reason ?? null,
+        pia: (await arm.engine.getPage('people/pia-example', { sourceId: SRC } as never))?.compiled_truth })
+        .toEqual({ backend: arm.backend, outcome: 'written', reason: 'page_not_found', pia: 'Pia Example private notes.' });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+});

@@ -128,6 +128,17 @@ export async function existingEntityTarget(engine: BrainEngine, ctx: OperationCo
 }
 
 /**
+ * C-L4-1: the authority read a create's own first check runs (stubWriterReaders' submissionAuthority), so a name whose
+ * resolution met a page the caller cannot read is answered with the refusal a missing page gets: a caller whose write
+ * would be refused is refused before the hidden-page skip, and one whose write could go ahead learns only what the
+ * skip says — the reply and the stored effects never turn the skip into a private-existence oracle.
+ */
+export async function stubWriteAuthorityRead(ctx: OperationContext | undefined, sourceId: string, plannedIncarnation: string | null, slug: string): Promise<void> {
+  if (!checksWriter(ctx)) return;
+  await submissionAuthority(ctx, 'extract_entities', sourceId, plannedIncarnation ?? '', slug);
+}
+
+/**
  * Writes one new stub page, lowers it to the derivation's tier and records its taint edges in the same transaction, and
  * returns the row it saved. Throws EntityCreateRaced when a page appeared at its slug, and the import's refusal when it
  * refused the page.
