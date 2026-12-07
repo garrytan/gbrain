@@ -80,6 +80,7 @@ const SIGNED_NUMBER_RE = /^[+-]\d/;
 const PLAIN_DECIMAL_RE = /^[+-]?\d+\.\d+$/;
 const CODE_EXT_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs|rs|py|go|sql|json|yaml|yml|toml|md|conf)$/i;
 const DOT_PREFIX_TECH_RE = /^\.[A-Za-z][A-Za-z0-9]*$/;
+const DOTTED_CONFIG_KEY_RE = /^[a-z][a-z0-9_-]+(?:\.[a-z][a-z0-9_-]+)+$/;
 const PATH_OR_SYMBOL_MARKER_RE = /[\\/_+#@]|::/;
 
 const TECH_HYPHEN_SEGMENTS = new Set([
@@ -121,9 +122,9 @@ export const IDF_STOPWORDS: ReadonlySet<string> = new Set([
 ]);
 
 const OPERATOR_RE = /(?<![!<>=])(?:<=|>=|===|!==|==|!=|<(?!-(?!\d))|(?<!-)>)(?![=<>])/g;
-const OPERAND_STOP_RE = /[\s;,()[\]{}!<>=]/;
-const SIGNED_NUMBER_TOKEN_RE = /(?:(?<![\p{L}\p{N}])[+-])?[$€£¥]?\d[\d,.:/-]*\s?(?:k|m|bn|b|%|percent)?\b/gu;
-const NEGATIVE_ZERO_RE = /^-[$€£¥]?0+(?:\.0+)?(?:k|m|bn|b|%|percent)?$/i;
+const OPERAND_STOP_RE = /[\s;,!<>=]/;
+const SIGNED_NUMBER_TOKEN_RE = /(?:(?<![\p{L}\p{N}])[+-])?[$€£¥]?\d[\d,.:/-]*(?:[a-z]+|\s*%(?![\p{L}\p{N}])|\s+(?:k|m|bn|b|percent)\b)?(?![\p{L}\p{N}])/gu;
+const NEGATIVE_ZERO_RE = /^-[$€£¥]?0+(?:\.0+)?(?:[a-z]+|%)?$/i;
 
 /** Parse `facts.dedup_veto`: `on` (default) | `shadow` | `off`; unknown values fail safe to `on`. */
 export function parseDedupVetoMode(raw: string | null | undefined): DedupVetoMode {
@@ -180,16 +181,18 @@ function stripCapitalizedPossessive(raw: string): string {
   return raw;
 }
 
-function isCaseSensitiveTechToken(raw: string, lower: string, allCapsClaim: boolean): boolean {
+function isCaseSensitiveTechToken(tok: VetoToken, allCapsClaim: boolean): boolean {
+  const { raw, lower, afterSentenceEnd } = tok;
   if ((/[\\/_]|::/.test(raw) || raw.startsWith('#')) && isPathOrSymbolIdentifier(raw, lower)) return true;
   if (isTechnicalDotted(raw)) return true;
+  if (!allCapsClaim && isTechnicalHyphenated(raw, lower) && (!afterSentenceEnd || /[A-Z]/.test(raw.slice(1)))) return true;
   if (INTERNAL_CAMEL_RE.test(raw)) return true;
   if (!allCapsClaim && UPPER_ACRONYM_RE.test(raw) && !IGNORED_UPPER_ACRONYMS.has(raw)) return true;
   return false;
 }
 
 function tokenMatchKey(tok: VetoToken, allCapsClaim: boolean): string {
-  if (isCaseSensitiveTechToken(tok.raw, tok.lower, allCapsClaim)) {
+  if (isCaseSensitiveTechToken(tok, allCapsClaim)) {
     return tok.raw;
   }
   return stripCapitalizedPossessive(tok.raw).toLowerCase();
@@ -243,14 +246,42 @@ export function isTitleCaseSentence(tokens: readonly VetoToken[]): boolean {
 }
 
 function cleanOperand(raw: string): string {
-  return raw.replace(LEADING_WRAPPERS, '').replace(TRAILING_WRAPPERS, '').toLowerCase();
+  const trimmed = raw.replace(/^[[{"'‘“«]+/, '').replace(/[.,;:!?\]}"'’”»]+$/, '');
+  const match = new Int32Array(trimmed.length).fill(-1);
+  const stack: number[] = [];
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed[i] === '(') stack.push(i);
+    else if (trimmed[i] === ')' && stack.length > 0) match[stack.pop()!] = i;
+  }
+  let lo = 0;
+  let hi = trimmed.length - 1;
+  while (lo < hi && trimmed[lo] === '(' && match[lo] === hi) {
+    lo++;
+    hi--;
+    while (lo <= hi && /\s/.test(trimmed[lo]!)) lo++;
+    while (hi >= lo && /\s/.test(trimmed[hi]!)) hi--;
+  }
+  const s = trimmed.slice(lo, hi + 1);
+  return s.replace(/^[[{"'‘“«]+/, '').replace(/[.,;:!?\]}"'’”»]+$/, '').toLowerCase();
 }
 
 function scanLeftOperand(text: string, opStart: number): string {
   let end = opStart;
   while (end > 0 && /\s/.test(text[end - 1]!)) end--;
   let start = end;
-  while (start > 0 && !OPERAND_STOP_RE.test(text[start - 1]!)) start--;
+  let depth = 0;
+  while (start > 0) {
+    const ch = text[start - 1]!;
+    if (ch === ')') { depth++; start--; continue; }
+    if (ch === '(') {
+      if (depth === 0) break;
+      depth--;
+      start--;
+      continue;
+    }
+    if (OPERAND_STOP_RE.test(ch)) break;
+    start--;
+  }
   return cleanOperand(text.slice(start, end));
 }
 
@@ -258,7 +289,19 @@ function scanRightOperand(text: string, opEnd: number): string {
   let start = opEnd;
   while (start < text.length && /\s/.test(text[start]!)) start++;
   let end = start;
-  while (end < text.length && !OPERAND_STOP_RE.test(text[end]!)) end++;
+  let depth = 0;
+  while (end < text.length) {
+    const ch = text[end]!;
+    if (ch === '(') { depth++; end++; continue; }
+    if (ch === ')') {
+      if (depth === 0) break;
+      depth--;
+      end++;
+      continue;
+    }
+    if (OPERAND_STOP_RE.test(ch)) break;
+    end++;
+  }
   return cleanOperand(text.slice(start, end));
 }
 
@@ -276,7 +319,12 @@ function isAngleBracketWrapper(text: string, op: string, start: number, end: num
 
 /** Extract position-anchored `(leftNorm|op|rightNorm)` operator triples. */
 export function extractOperatorTriples(text: string): Set<string> {
-  const norm = text.normalize('NFKC').replace(/\u2212/g, '-');
+  const norm = text
+    .normalize('NFKC')
+    .replace(/\u2212/g, '-')
+    .replace(/\u2264/g, '<=')
+    .replace(/\u2265/g, '>=')
+    .replace(/\u2260/g, '!=');
   const triples = new Set<string>();
   OPERATOR_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -345,6 +393,7 @@ function isTechnicalDotted(raw: string): boolean {
   if (/\d/.test(raw)) return true;
   if (CODE_EXT_RE.test(raw)) return true;
   if (DOT_PREFIX_TECH_RE.test(raw)) return true;
+  if (DOTTED_CONFIG_KEY_RE.test(raw)) return true;
   return false;
 }
 
@@ -421,10 +470,12 @@ export function evaluateStructuralDiscriminator(a: string, b: string): DedupVeto
   const tokensB = tokenizeForVeto(b);
   const allCapsA = isAllCapsClaim(tokensA);
   const allCapsB = isAllCapsClaim(tokensB);
+  const rawSetA = new Set(tokensA.map(t => t.raw));
+  const rawSetB = new Set(tokensB.map(t => t.raw));
   const keysA = new Set(tokensA.map(t => tokenMatchKey(t, allCapsA)));
   const keysB = new Set(tokensB.map(t => tokenMatchKey(t, allCapsB)));
-  const diffA = tokensA.filter(t => !keysB.has(tokenMatchKey(t, allCapsA)));
-  const diffB = tokensB.filter(t => !keysA.has(tokenMatchKey(t, allCapsB)));
+  const diffA = tokensA.filter(t => !rawSetB.has(t.raw) && !keysB.has(tokenMatchKey(t, allCapsA)));
+  const diffB = tokensB.filter(t => !rawSetA.has(t.raw) && !keysA.has(tokenMatchKey(t, allCapsB)));
   const techTokens = [
     ...diffA.filter(t => isTechnicalIdentifier(t, allCapsA)).map(t => t.raw),
     ...diffB.filter(t => isTechnicalIdentifier(t, allCapsB)).map(t => t.raw),

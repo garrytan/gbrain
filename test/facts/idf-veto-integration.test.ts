@@ -161,6 +161,93 @@ for (const backend of testBackends()) {
       expect([off2.inserted, off2.duplicate, off2.dedup_vetoed]).toEqual([0, 1, undefined]);
     });
 
+    test('descending candidate walk: veto on top-1 (0.99) still matches genuine lower-ranked duplicate (0.98) in both decideSingleFact and backstop', async () => {
+      const apiRow = await engine.insertFact({
+        fact: 'Service calls acme-api every hour',
+        kind: 'fact',
+        entity_slug: ENTITY,
+        visibility: 'world',
+        source: 'sync:import',
+        embedding: Float32Array.from(unitVec(0.98, 40, 41)),
+        embedding_model: MODEL,
+      }, { source_id: 'default' });
+      await engine.insertFact({
+        fact: 'Service calls acme-plugin every hour',
+        kind: 'fact',
+        entity_slug: ENTITY,
+        visibility: 'world',
+        source: 'sync:import',
+        embedding: Float32Array.from(unitVec(0.99, 40, 41)),
+        embedding_model: MODEL,
+      }, { source_id: 'default' });
+
+      // decideSingleFact with dropOnly=true skips vetoed 0.99 acme-plugin and matches 0.98 acme-api.
+      const vetoCalls: string[] = [];
+      const single = await decideSingleFact(
+        engine,
+        'default',
+        { fact: 'Service invokes acme-api each hour', kind: 'fact', visibility: 'world', entity_slug: ENTITY },
+        Float32Array.from(unitVec(1, 40, 41)),
+        MODEL,
+        'sync:import',
+        { dropOnly: true, onVeto: v => vetoCalls.push(v.reason ?? '') },
+      );
+      expect(single.status).toBe('superseded');
+      expect(single.candidate?.id).toBe(apiRow.id);
+      expect(vetoCalls).toEqual([]);
+
+      // Unmanaged backstop also skips vetoed 0.99 acme-plugin and deduplicates against 0.98 acme-api.
+      const bs = await extract('meetings/walk-k', 'Service invokes acme-api each hour', unitVec(1, 40, 41));
+      expect(bs.inserted).toBe(0);
+      expect(bs.duplicate).toBe(1);
+      expect(bs.fact_ids).toEqual([apiRow.id]);
+      expect(bs.dedup_vetoed).toBeUndefined();
+
+      // Manual remember (dropOnly omitted): veto on different-kind top-1 must NOT supersede a runner-up same-kind row,
+      // and capture lanes (hook:writeback) must never drop or fire spurious explicit-lane veto callbacks.
+      await engine.executeRaw('DELETE FROM facts');
+      await engine.insertFact({
+        fact: 'Service calls acme-cli',
+        kind: 'preference',
+        entity_slug: ENTITY,
+        visibility: 'world',
+        source: 'user-manual',
+        embedding: Float32Array.from(unitVec(0.99, 44, 45)),
+        embedding_model: MODEL,
+      }, { source_id: 'default' });
+      await engine.insertFact({
+        fact: 'Service calls acme-sdk',
+        kind: 'fact',
+        entity_slug: ENTITY,
+        visibility: 'world',
+        source: 'user-manual',
+        embedding: Float32Array.from(unitVec(0.98, 44, 45)),
+        embedding_model: MODEL,
+      }, { source_id: 'default' });
+      const manual = await decideSingleFact(
+        engine,
+        'default',
+        { fact: 'Service calls acme-api', kind: 'fact', visibility: 'world', entity_slug: ENTITY },
+        Float32Array.from(unitVec(1, 44, 45)),
+        MODEL,
+        'user-manual',
+      );
+      expect(manual.status).toBe('inserted');
+
+      const capVetos: string[] = [];
+      const capDec = await decideSingleFact(
+        engine,
+        'default',
+        { fact: 'Service calls acme-api', kind: 'fact', visibility: 'world', entity_slug: ENTITY },
+        Float32Array.from(unitVec(1, 44, 45)),
+        MODEL,
+        'hook:writeback',
+        { dropOnly: true, onVeto: v => capVetos.push(v.reason ?? '') },
+      );
+      expect(capDec.status).toBe('inserted');
+      expect(capVetos).toEqual([]);
+    });
+
     test('unmanaged backstop defensive visibility filter: private candidate never drops a world fact', async () => {
       await engine.insertFact({
         fact: 'acme ships weekly',

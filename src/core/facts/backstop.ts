@@ -51,9 +51,9 @@ import type { GBrainConfig } from '../config.ts';
 import { isAvailable } from '../ai/gateway.ts';
 import { withAIInvocationPreflight } from '../ai/invocation-guard.ts';
 import { decideSingleFact } from './single-prepare.ts';
-import { cosineVerdict, dedupCapturedFacts, withCaptureDrops, wouldDedupSamePage } from './capture-dedup.ts';
+import { cosineVerdict, dedupCapturedFacts, isCaptureLane, withCaptureDrops, wouldDedupSamePage } from './capture-dedup.ts';
 import { warnSamePageShadow } from './same-page-shadow.ts';
-import { readDedupVetoMode } from './idf-veto.ts';
+import { readDedupVetoMode, type DedupVetoMode } from './idf-veto.ts';
 import { readSupersessionThreshold } from './supersession-threshold.ts';
 import { assertAmbientCaptureAdmissible, type FactsBackstopSource } from './capture-sources.ts';
 import { appendContextNote, type InferredVia } from './subject-infer.ts';
@@ -800,6 +800,41 @@ export async function checkFactAgainstSaved(engine: BrainEngine, sourceId: strin
 }
 
 /** The actual pipeline body — always runs inside a BudgetTracker scope (#4210). */
+function matchBackstopCosineCandidate<T extends { id: number; fact: string; source: string; source_session: string | null; visibility: import('../engine.ts').FactVisibility; embedding?: Float32Array | null; expired_at?: Date | string | null; valid_until?: Date | string | null }>(
+  candidates: readonly T[],
+  embedding: Float32Array,
+  claim: string,
+  threshold: number | null,
+  ctx: { source: FactsBackstopSource; sessionId: string | null; visibility: import('../engine.ts').FactVisibility; dedupVetoMode: DedupVetoMode },
+  cosineSimilarity: (a: Float32Array, b: Float32Array) => number,
+): { matchedId: number | null; vetoed: boolean; samePage: { id: number; score: number } | null } {
+  if (isCaptureLane(ctx.source)) return { matchedId: null, vetoed: false, samePage: null };
+  const now = Date.now();
+  const scored: Array<{ row: T; score: number }> = [];
+  for (const c of candidates) {
+    if (!c.embedding || c.expired_at || c.visibility !== ctx.visibility || (c.valid_until && new Date(c.valid_until).getTime() <= now)) continue;
+    scored.push({ row: c, score: cosineSimilarity(embedding, c.embedding) });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  let sawVeto = false;
+  for (const entry of scored) {
+    if (threshold === null || entry.score < threshold) break;
+    let observed = false;
+    const verdict = cosineVerdict(ctx.source, entry.score, claim, entry.row.fact, threshold, {
+      mode: 'drop_only',
+      veto: { mode: ctx.dedupVetoMode, onVeto: () => { observed = true; } },
+    });
+    if (verdict === 'duplicate') return { matchedId: entry.row.id, vetoed: observed, samePage: null };
+    if (observed) sawVeto = true;
+  }
+  for (const entry of scored) {
+    if (wouldDedupSamePage({ source: ctx.source, sessionId: ctx.sessionId, visibility: ctx.visibility }, entry.row, entry.score, claim, { mode: ctx.dedupVetoMode })) {
+      return { matchedId: null, vetoed: sawVeto, samePage: { id: entry.row.id, score: entry.score } };
+    }
+  }
+  return { matchedId: null, vetoed: sawVeto, samePage: null };
+}
+
 async function runPipelineBodyInner(
   input: PipelineInput,
   ctx: FactsBackstopCtx,
@@ -935,17 +970,11 @@ async function runPipelineBodyInner(
         f.fact,
         { embedding: f.embedding, embeddingModel: f.embedding_model, k: DEDUP_CANDIDATE_LIMIT, attributedTo: f.attributed_to ?? null, excludeMemberPages: true },
       );
-      let top: { row: typeof candidates[number]; score: number } | null = null;
-      for (const c of candidates) {
-        if (!c.embedding || c.expired_at || c.visibility !== visibility || (c.valid_until && new Date(c.valid_until).getTime() <= Date.now())) continue;
-        const s = cosineSimilarity(f.embedding, c.embedding);
-        if (!top || s > top.score) top = { row: c, score: s };
-      }
-      if (top && cosineVerdict(ctx.source, top.score, f.fact, top.row.fact, (await readSupersessionThreshold(ctx.engine, f.embedding_model, f.embedding.length)).threshold, { mode: 'drop_only', veto: { mode: dedupVetoMode, onVeto: () => { dedupVetoedCount++; } } }) === 'duplicate') {
-        matchedExistingId = top.row.id;
-      } else if (top && wouldDedupSamePage({ source: ctx.source, sessionId: ctx.sessionId, visibility }, top.row, top.score, f.fact, { mode: dedupVetoMode })) {
-        wouldDedupSamePageCount++; warnSamePageShadow(ctx.sessionId, top.row.id, top.score);
-      }
+      const threshold = (await readSupersessionThreshold(ctx.engine, f.embedding_model, f.embedding.length)).threshold;
+      const match = matchBackstopCosineCandidate(candidates, f.embedding, f.fact, threshold, { source: ctx.source, sessionId: ctx.sessionId, visibility, dedupVetoMode }, cosineSimilarity);
+      if (match.vetoed) dedupVetoedCount++;
+      if (match.matchedId !== null) matchedExistingId = match.matchedId;
+      else if (match.samePage) { wouldDedupSamePageCount++; warnSamePageShadow(ctx.sessionId, match.samePage.id, match.samePage.score); }
     }
 
     if (matchedExistingId !== null) {

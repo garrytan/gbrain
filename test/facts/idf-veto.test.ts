@@ -23,6 +23,8 @@ describe('Tier A signed numbers (mode-gated under symbol; legacy claimsDiverge s
     ['-$50 vs $50', 'Balance hit -$50', 'Balance reached $50'],
     ['unicode minus −5 vs 5', 'Temp dropped to −5 C', 'Temp reached 5 C'],
     ['repeated magnitude multiset -5 & 5 vs -5 & -5', 'Limits are -5 and 5', 'Limits are -5 and -5'],
+    ['attached unit -5ms vs 5ms', 'Clock offset reached -5ms', 'Clock offset was 5ms'],
+    ['attached unit -10px vs 10px', 'Margin shifted -10px', 'Margin shifted 10px'],
   ])('vetoes %s under on, observes under shadow, and skips under off', (_label, a, b) => {
     expect(claimsDiverge(a, b)).toBe(false);
     const res = evaluateStructuralDiscriminator(a, b);
@@ -41,6 +43,9 @@ describe('Tier A signed numbers (mode-gated under symbol; legacy claimsDiverge s
     expect(structuralDiscriminatorDiverges('Temp dropped to −5 C', 'Temperature fell to -5 C')).toBe(false);
     expect(structuralDiscriminatorDiverges('Margin climbed +5%', 'Margin grew 5%')).toBe(false);
     expect(structuralDiscriminatorDiverges('Delta hit -0%', 'Delta reached 0%')).toBe(false);
+    expect(structuralDiscriminatorDiverges('Clock offset hit -0ms', 'Clock offset reached 0ms')).toBe(false);
+    expect(structuralDiscriminatorDiverges('Temp dropped to -5 in winter', 'Temp fell to -5 during winter')).toBe(false);
+    expect(structuralDiscriminatorDiverges('Use -5 % tolerance', 'Use -5% tolerance')).toBe(false);
     expect(structuralDiscriminatorDiverges('Budget is $100', 'Budget is $200')).toBe(false);
     expect(claimsDiverge('Budget is $100', 'Budget is $200')).toBe(true);
   });
@@ -61,6 +66,9 @@ describe('Tier A position-anchored comparison and equality operators (symbol)', 
     ['=== vs !==', 'Check mode === strict', 'Check mode !== strict'],
     ['position-anchored operator move', 'Retries > 0; failures 0', 'Retries 0; failures > 0'],
     ['swapped operands', 'Require a < b', 'Require b < a'],
+    ['parenthesized call expressions', 'Alert when avg(latency) > (budget)', 'Alert if avg(latency) < (budget)'],
+    ['unicode >= vs <=', 'Policy requires retries ≥ 0', 'Policy requires retries ≤ 0'],
+    ['unicode != vs ==', 'Check status ≠ ready', 'Check status == ready'],
   ])('vetoes %s', (_label, a, b) => {
     const res = evaluateStructuralDiscriminator(a, b);
     expect(res.vetoed).toBe(true);
@@ -70,6 +78,9 @@ describe('Tier A position-anchored comparison and equality operators (symbol)', 
   test('spaced vs tight identical operators do not falsely veto', () => {
     expect(extractOperatorTriples('Constraint x < y')).toEqual(extractOperatorTriples('Constraint x<y'));
     expect(structuralDiscriminatorDiverges('Constraint x < y', 'Constraint x<y')).toBe(false);
+    expect(structuralDiscriminatorDiverges('Alert when (avg(latency) > budget)', 'Alert if avg(latency) > (budget)')).toBe(false);
+    expect(structuralDiscriminatorDiverges('Guard if(x > limit) holds', 'Guard if (x > limit) holds')).toBe(false);
+    expect(structuralDiscriminatorDiverges('Alert when (((avg(latency)))) > (((budget)))', 'Alert if avg(latency) > budget')).toBe(false);
   });
 
   test('arrows and angle-bracket URLs do not falsely trigger symbol veto', () => {
@@ -126,6 +137,13 @@ describe('Tier A narrow technical identifiers (structural)', () => {
     ['email case-insensitive paraphrase', 'Send alerts to alice@Example.com', 'Route alerts to alice@example.com'],
     ['C++ case-insensitive paraphrase', 'Service is written in C++', 'Service is built in c++'],
     ['C# case-insensitive paraphrase', 'Service is written in C#', 'Service is built in c#'],
+    ['GBEV-3 idiom day-to-day', 'Alice runs day-to-day operations', 'Alice handles daily operations'],
+    ['GBEV-3 idiom up-to-date', 'Docs stay up-to-date each week', 'Docs remain current each week'],
+    ['sentence-initial hyphenated service capitalization', 'Acme-api handles auth requests', 'The acme-api handles auth requests'],
+    ['identical hyphenated casing moved mid-sentence', 'Acme-api handles requests', 'Requests go through Acme-api'],
+    ['ALL CAPS vs mixed case with shared acronym', 'BUILD USES AWS API', 'Build uses AWS API'],
+    ['prose abbreviations e.g./i.e.', 'Supports formats e.g. csv files', 'Supports formats i.e. csv files'],
+    ['missing space after period typo', 'Task done.Next step is review', 'Task done.Later step is review'],
   ])('does NOT falsely veto plain prose: %s', (_label, a, b) => {
     expect(structuralDiscriminatorDiverges(a, b)).toBe(false);
   });
@@ -139,6 +157,11 @@ describe('Tier A narrow technical identifiers (structural)', () => {
     ['case-only camelCase vs PascalCase', 'Router invokes getUser first', 'Router calls GetUser first'],
     ['case-only camelCase vs lowercase', 'Payload includes userID field', 'Payload contains userid field'],
     ['case-only HTML fragment identifier', 'Link jumps to #Overview', 'Link points to #overview'],
+    ['case-only hyphenated git ref', 'Deploy tracks release-V2 branch', 'Deploy tracks release-v2 branch'],
+    ['lowercase dotted config key', 'Set cache.enabled for workers', 'Set cache.disabled for workers'],
+    ['GBEV-3 cloud region us-east-1 vs us-west-2', 'Cluster runs in us-east-1 region', 'Cluster runs in us-west-2 region'],
+    ['GBEV-3 cipher aes-256-gcm vs aes-128-gcm', 'Storage uses aes-256-gcm encryption', 'Storage uses aes-128-gcm encryption'],
+    ['GBEV-3 header x-api-key vs x-auth-token', 'Proxy validates x-api-key header', 'Proxy validates x-auth-token header'],
   ])('preserves case in match keys for case-sensitive paths and code identifiers: %s', (_label, a, b) => {
     const res = evaluateStructuralDiscriminator(a, b);
     expect(res.vetoed).toBe(true);
