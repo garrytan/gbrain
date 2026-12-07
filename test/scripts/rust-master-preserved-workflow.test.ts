@@ -43,7 +43,9 @@ test('routes both Rust branch families including the manifest and fails closed',
 
 test('authoritative launcher uses only the base event and read-only permissions', () => {
   const baseText = readFileSync(join(import.meta.dir, '../../.github/workflows/rust-master-preserved-base.yml'), 'utf8');
-  const base = load(baseText) as typeof workflow;
+  const base = load(baseText) as Omit<typeof workflow, 'on'> & {
+    on: { pull_request_target: { branches: string[]; types: string[]; paths?: string[] } };
+  };
   expect(base.on).toEqual({ pull_request_target: { branches: ['master'], types: ['opened', 'synchronize', 'reopened', 'edited', 'ready_for_review'] } });
   expect(base.permissions).toEqual({ contents: 'read' });
   const job = base.jobs['master-preserved']!;
