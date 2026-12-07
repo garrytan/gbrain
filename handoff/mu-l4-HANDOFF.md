@@ -5,6 +5,45 @@ handoff for the successor session. It names people only by role: "the
 coordinator" (who sends rulings) and "the owner" (who approves plans).
 Ruling references below use the coordinator's message time, not its thread code.
 
+## 0b. Update, 2026-12-06 about 11:35 PM PST (Sun Dec 6)
+
+This section supersedes sections 0a and 0 where they differ.
+
+- Lane head on origin: `vorflux/m8-m9-extract-stubs` = `18cd16ffae8d1491b794aacf004927b5cd3a0a5a` (8 plain commits on
+  f9be723259, fast-forward pushes). The lane owner's ruling on /ship pass 1 (10:20 PM PST; exact words
+  in `/var/tmp/mu-l4/ship2/ruling-2220.txt`) is applied:
+  - Fixed, each with its own fail-first test in test/engine-parity/member-write-rechecks.test.ts: S (stale refusal
+    after a Rust retry), ov#17 (storage error read as page_not_found), ov#9 (redacted source slug picks the trust
+    source), ov#5 (federating default now takes every source row), ov#4 (`gbrain config set|unset
+    access.owner_member` now runs setOwner/clearOwner). Evidence: `/var/tmp/mu-l4/evidence/ship1fix/pre-*.txt`.
+  - Changelog: B2 Fixed bullet corrected; Known-limit bullets with a Dec 15 follow-up for ov#2, ov#3, ov#8, ov#6,
+    ov#12, ov#16; a Known-limit bullet for ov#10; notes for ov#1, ov#7, ov#11, ov#13, ov#14, ov#15.
+- **Landing rule A1 (the lane owner's ruling):** no multi-user PR to master may carry a deferred privacy must-fix.
+  ov#2, ov#3, ov#8, ov#4 and ov#5 must be fixed before the multi-user privacy PR opens to master (ov#4 and ov#5 are
+  fixed on the lane; keep them). The same applies to ov#12 if a second /ship read rates it privacy-relevant.
+- Verification at f493638a24 (`/var/tmp/mu-l4/final/run4.out`): typecheck, size, jsonb, behavior-changes,
+  public-surface clean; targeted lane 230 pass, 1 fail (trust-write-gate-drift, red at trunk); extract-entities-managed
+  42/0; member-write-rechecks 29/0 (PGLite, Postgres, Rust arm); config tests 166/0. regen-all was stale (flag
+  registry), fixed in 6d5ae6a902.
+- Correction: the "1 fail" in the targeted lane at f9be723259 (section 0a) was NOT trust-write-gate-drift. It was
+  test/engine-parity/plain-member-writes.test.ts, broken by the lane since 0274c892a1 (the owner-overwrite race no
+  longer fired). 18cd16ffae rewrites it to race an existing page; a mutation run shows it guards the revision check.
+  Targeted lane at 18cd16ffae: 231 pass, 0 fail (`/var/tmp/mu-l4/final/lane-18cd.log`). trust-write-gate-drift is a
+  separate file, red at trunk.
+- Disclosures: the S test forces a rerun by wrapping the outermost transaction (a seam); the ov#9 no-backlink
+  assertion is not fail-first (only the tier part is); the ov#5 test and the ov#4 lock test are Postgres-only.
+- /ship second pass at 18cd16ffae: BLOCKED, no receipt. Pass 2 (whole range 7b24fb40ad..18cd16ffae) found new
+  blocking items no ruling covers (`/var/tmp/mu-l4/ship3/p2/pass2-findings.md`): privacy 5-origin-edge (managed
+  backlinkCreated does not check the edge's origin page), 7 (purged alias target slug reused, race), 12-owner
+  (source registered during an owner change; not in the landing rule list); non-privacy 14 (recordTimelineFlag uses
+  executeRaw, which the Rust store lacks, so a flagged mention fails the name; traced only), 17 (stub-write treats
+  access_identity_unavailable as a refusal), 18 (managed stub refusal drops earlier names' timeline bullets; Fixed
+  bullet overclaims), 20 (local caller backlinks a deleted source page; changelog says it does not), 11 (mixed-case
+  source slug gets tier unknown); notes 4-residual, 16. Pass 2 rates ov#12 not privacy-relevant. The pass-2 review
+  token is open in p2/token; next step after a ruling is to log the pass-2 row.
+- Next: item (b), one publication per name, due Wed Dec 9 (terms from 10315530 unchanged: derivation internal only,
+  refuse or ignore a caller `derivation` with a test, remove the guard, Minder's read and a different-family review).
+
 ## 0a. Update, 2026-12-06 about 10:25 PM PST (Sun Dec 6)
 
 This section supersedes section 0 where they differ.
