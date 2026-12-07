@@ -321,6 +321,32 @@ describe('engine parity: B2, a member\'s new page takes the source\'s sharing as
       }
     }, 120_000);
   }
+
+  test('an absent owner: with no owner named, or one naming no member, a labelled-only grant succeeds and leaves the owner as it was; naming that member the owner is then refused, on every arm', async () => {
+    const settle = (p: Promise<unknown>) => p.then(() => 'ok', (e: { code?: string }) => e?.code ?? String(e));
+    const got: unknown[] = [], want: unknown[] = [];
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await addMember(arm.engine, 'alice-example');
+      const labelledOnly = async (id: string) => (await arm.engine.readAccessMembers({ id }))[0]?.labelled_only === true;
+      const owner = async () => await arm.engine.getConfig('access.owner_member') ?? null;
+      // No owner named: the strict read under the source locks reads no owner, and the grant goes through.
+      const noOwner = { before: await owner(), grant: await settle(setMemberLabelledOnly(arm.engine, 'alice-example', true, { remote: false })) };
+      const afterGrant = { owner: await owner(), labelledOnly: await labelledOnly('alice-example') };
+      const nameOwner = await settle(setOwner(arm.engine, 'alice-example'));
+      const afterOwner = { owner: await owner(), labelledOnly: await labelledOnly('alice-example') };
+      // An owner key naming a member that does not exist: it is not the member the grant is for, so the grant goes through.
+      await arm.engine.setConfig('access.owner_member', 'carol-example');
+      const absent = { grant: await settle(setMemberLabelledOnly(arm.engine, 'bob-example', true, { remote: false })), owner: await owner(), labelledOnly: await labelledOnly('bob-example') };
+      got.push({ backend: arm.backend, noOwner, afterGrant, nameOwner, afterOwner, absent });
+      want.push({ backend: arm.backend, noOwner: { before: null, grant: 'ok' }, afterGrant: { owner: null, labelledOnly: true },
+        nameOwner: 'access_labelled_only_owner', afterOwner: { owner: null, labelledOnly: true },
+        absent: { grant: 'ok', owner: 'carol-example', labelledOnly: true } });
+    }
+    expect(got).toEqual(want);
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
 });
 
 /**
