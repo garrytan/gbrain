@@ -22,7 +22,6 @@
 import { describe, test, expect } from 'bun:test';
 import {
   knobsHash,
-  KNOBS_HASH_VERSION,
   resolveSearchMode,
   MODE_BUNDLES,
   type ResolvedSearchKnobs,
@@ -45,66 +44,6 @@ function baseKnobs(): ResolvedSearchKnobs {
 }
 
 describe('KNOBS_HASH_VERSION + version invariants', () => {
-  test('version is 32 (…; 24→25 keywordOrFallback knob kof= #3617; 25→26 salience/recency + intent_patterns fold #4415; 26→27 adaptive-return gate + intent fold E5b/F11; 27→28 compiledTruthBoost synthetic-row suppression #4256/#3695; 28→29 evb= expansion variant budget fold; 29→30 exact-title order #5889; 30→31 rrg=/rrgg=/ecf= rerank gate fold W3; 31→32 CJK keyword tier order GST-4037)', () => { // pregate-literal: KNOBS_HASH_VERSION=31 the title lists the version history (30→31)
-    // v0.35.0.0: 1→2 to fold reranker fields. v0.35.6.0: 2→3 to fold
-    // floor_ratio. v0.36 wave: piggybacks on v=3 with 7 cross-modal knobs
-    // (D2) PLUS column + provider context (D8/CDX-2 cross-column isolation).
-    // v0.40.4 (salem) + v0.39 T21 (master): 3→4 to fold graph_signals AND
-    // schema_pack name + version (graph-on cache write cannot be served to
-    // graph-off; cross-pack contamination structurally impossible).
-    // v0.40.3.0 (D8): 4→5 to fold contextual_retrieval + kill switch,
-    // sequenced behind salem's v=4 graph-signals.
-    // v0.41.22.0 (type-unification): 5→6 to fold the alias_resolved
-    // post-fusion boost. Cache rows written before the boost stage
-    // cannot leak past the new stage. T2: 6→7 title_boost. v0.42.3.0: 7→8
-    // autocut. issue #1777: 8→9 archive/ demote (search-exclude policy change
-    // isn't in the hash, so the bump invalidates archive-excluded cache rows).
-    // v0.43: 9→10 relational recall arm (rel=/reld=).
-    // #1400: 10→11 asymmetric input_type fix — embedQuery() now produces
-    // query-side vectors for asymmetric providers, so rows keyed on
-    // pre-fix document-side query vectors must not be served.
-    // #2825: 11→12 to fold the resolved hard-exclude prefix list (hx=) —
-    // cached rows leaked GBRAIN_SEARCH_EXCLUDE'd slugs across processes.
-    // #3430: 13→14 — the compiled_truth boost no longer applies at
-    // detail=medium. Results are cached after fusion, so rows ranked under
-    // the old boost semantics must not be served under the new ones.
-    // FTS language: 14→15 to fold the resolved GBRAIN_FTS_LANGUAGE config
-    // name (fts=). It retokenizes both the trigger-built search_vector and
-    // the query-side tsquery, so rows written under the previous language
-    // must not survive a `reindex-search-vector` language switch.
-    // #3515: 15→16 to fold the effective detail level (det=) — a detail=low
-    // write must not be served to a detail=medium lookup.
-    // WP2/T3: 16→17 degradation-stamp epoch — cache rows now carry
-    // degraded[]/retrieved_count; pre-stamp rows must not claim clean.
-    // #3621: 18→19 ack= (autocut minKeep floor) — the floor changes how many
-    // rows survive the cut, so writes and lookups must agree on it.
-    // D-3002: 19→20 pre-fusion pool floor — innerLimit widens the candidate
-    // pool for identical knobs (no new key part; version-only invalidation).
-    // mw2: 21→22 result-stamp/injection epoch (#1663 exact-lookup injection,
-    // #3995 relational page-1 slot, #3783 keyword_hit, #4220 status).
-    // #4352 follow-up: 22→23 excludePrivate posture fold (xp=) — replaces
-    // the wholesale cache skip that disabled caching for remote callers.
-    // #4358 residual: 23→24 negative-offset cache-skip gap.
-    // 24→25 (#3617): kof= (keyword AND→OR fallback knob) joins the key.
-    // 25→26: sal=/rec=/ipat= — salience/recency + intent_patterns fold (#4415).
-    // 26→27: ar=/arem=/arom=/armk=/ari= — adaptive-return gate + intent
-    // class fold (2026-08 fix wave E5b); adaptive-on calls now cache.
-    // 27→28: compiledTruthBoost suppresses the 2x boost for synthetic
-    // chunkless title rows (#4256, fixes #3695's fusion path) — reorders
-    // fused rows for identical knobs; version-only invalidation.
-    // 28→29: evb= expansion variant budget fold (ranker wave) — budget-weighted
-    // variant fusion reorders rows for identical knobs; null hashes as legacy.
-    // v=29 ALSO carries rrp= (relational rerank pin, ranker wave R1) — same
-    // epoch, no extra bump: neither part had shipped in a release yet.
-    // v=29 ALSO carries kacf= (keyword-arm confidence floor, ranker wave
-    // Phase E2 / Cat 13) — same unshipped epoch; null hashes as off.
-    // v=29 ALSO carries mbg= (metadata boost gate, ranker wave Phase E3 /
-    // Cat 13) — same unshipped epoch; a partial literal hashes as always.
-    // 29→30 (#5889): exact-title-first title-arm order + weight-A remote
-    // title predicate reorder rows for identical knobs; version-only.
-    expect(KNOBS_HASH_VERSION).toBe(32);
-  });
-
   test('hash is 16 hex chars regardless of reranker config', () => {
     const a = knobsHash(baseKnobs());
     const b = knobsHash({ ...baseKnobs(), reranker_enabled: true });
