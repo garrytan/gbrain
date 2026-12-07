@@ -115,7 +115,6 @@ listSupersessions	fact supersessions; factPolicy flag-gated
 listTakes	take rows; privacy flag-gated
 listVisibleBeliefLifetimes	Client picks lifetime uuids; filtered only by the remote read floor, not the grant; a liveness check on uuids the client already knows; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 listVisibleNameVariantCandidates	The grant-scoped twin is listNameVariantCandidates (remote-arg-scope.ts:1065), which calls this member on the server. The raw member is still allowlisted and callable with any sourceId and excludePrivate:false, returning name variants and titles of any source; severity: medium; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
-listWriteRequestRows	Client picks principal and sourceId; no principal check on the arguments (remote-claim.ts checks only the claim); returns write receipts of any principal. S5 whole-op work does not cover it (remote-whole-ops.ts has no reference); severity: high; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 livePageIdsAt	client picks slug and source refs
 loadContradictionsTrend	contradiction data; no remote need
 pageAwaitsRederive	Client picks an integer page id; a yes/no per page id for any page (low severity, enumerable); severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
