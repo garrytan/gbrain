@@ -116,6 +116,26 @@ describe('labelled-only grant: who may set it', () => {
     expect(await engine.getConfig('access.owner_member')).toBe(OWNER);
     await setMemberLabelledOnly(engine, BOT, false, { remote: false });
   });
+
+  test('a fault reading the owner under the source locks refuses the grant and leaves the flag clear', async () => {
+    // Only the read made inside the locked transaction fails; the check before the lock still reads the owner.
+    const transaction = engine.transaction.bind(engine);
+    const spy = spyOn(engine, 'transaction').mockImplementation(((fn: (tx: unknown) => Promise<unknown>) => transaction(tx =>
+      fn(new Proxy(tx, { get: (t, k) => {
+        if (k === 'getConfig') return async (key: string) => {
+          if (key === 'access.owner_member') throw new Error('owner config read fault');
+          return t.getConfig(key);
+        };
+        const v = Reflect.get(t, k);
+        return typeof v === 'function' ? v.bind(t) : v;
+      } })))) as never);
+    try {
+      const refused = await setMemberLabelledOnly(engine, BOT, true, { remote: false }).catch(e => e);
+      expect(String(refused?.message)).toContain('owner config read fault');
+    } finally { spy.mockRestore(); }
+    const [row] = await engine.executeRaw<{ labelled_only: boolean }>('SELECT labelled_only FROM access_members WHERE id = $1', [BOT]);
+    expect(row!.labelled_only).toBe(false);
+  });
 });
 
 for (const kind of testBackends()) {

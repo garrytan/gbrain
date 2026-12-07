@@ -21,6 +21,9 @@ import type { Page } from '../types.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { withPublicationGuard } from '../persistence/publication-guard.ts';
 import { remoteTargetHidden } from '../persistence/page-visibility.ts';
+import { screenWriteSecrets } from '../persistence/write-secrets.ts';
+import { storedWriteSlug } from '../persistence/legacy-slug-put.ts';
+import { normalizeSlug } from '../utils.ts';
 
 // ---------------------------------------------------------------------------
 // Extraction quarantine lane (issue #160)
@@ -82,19 +85,33 @@ const extract_entities: Operation = {
       );
     }
     if (ctx.dryRun) return { dry_run: true, action: 'extract_entities', trusted };
+    // The excerpt around each name is stored (a new stub's body, an existing page's timeline entry), and so is the
+    // source slug (the stub's `source:` field, the timeline entry's source, the link context), so both pass the remote
+    // write screen put_page applies (secrets.on_write): refused under block, redacted under redact. The whole text is
+    // screened, before any excerpt is cut, so an excerpt never keeps part of a value the screen would claim.
+    const screened = screenWriteSecrets(ctx, 'extract_entities', { text, source_slug: p.source_slug }).params;
+    const sourceId = ctx.sourceId || 'default';
+    const redacted = screened.source_slug !== p.source_slug;
+    // The slug is screened as the caller sent it (a lower-cased secret could slip past a case-sensitive pattern), then a
+    // slug the screen kept is read at the spelling a stored page has, so a mixed-case slug takes its page's trust.
+    const sourceSlug = redacted ? screened.source_slug as string : await storedSourceSlug(ctx, sourceId, p.source_slug as string);
     const { extractEntities, enrichEntities } = await import('../enrichment-service.ts');
-    const found = extractEntities(text);
+    const found = extractEntities(screened.text as string);
     const capped = found.slice(0, MAX_EXTRACT_ENTITIES);
     // GBRA-431: a source page the remote caller cannot read is treated exactly as a missing one (no backlink to it).
-    const sourceHidden = await remoteTargetHidden(ctx.engine, ctx.remote, ctx.sourceId || 'default', p.source_slug as string);
+    const sourceHidden = await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, sourceSlug);
+    // A redacted source slug names no page: the trust the stub restates is read from the page the caller's own slug
+    // names (by id, so that slug is never stored), when the caller may read it, and no backlink is made.
+    const sourceRedacted = !redacted ? undefined : { pageId: await readableSourcePageId(ctx, sourceId, p.source_slug as string) };
     const results = await enrichEntities(
       ctx.engine,
-      capped.map((e) => ({ entityName: e.name, entityType: e.type, context: e.context, sourceSlug: p.source_slug as string })),
+      capped.map((e) => ({ entityName: e.name, entityType: e.type, context: e.context, sourceSlug })),
       {
         trusted,
         ...(ctx.sourceId ? { sourceId: ctx.sourceId } : {}),
         ctx,
         sourceHidden,
+        ...(sourceRedacted ? { sourceRedacted } : {}),
         // Pure local DB writes — no external API call to pace, so the
         // system-load capacity gate would only stall the caller.
         throttle: false,
@@ -327,3 +344,41 @@ async function reviewDecision(ctx: OperationContext, action: ReviewDecision, slu
 export const extractionOperations: Operation[] = [
   extract_entities, extraction_pending, extraction_review,
 ];
+
+/**
+ * The spelling a stored page has for the slug `raw`: its exact bytes or their lower case when a page holds them, else its
+ * normal form (`raw` when it has none). A stored spelling is restated only when the caller may read the page it names and
+ * that page is live: a page hidden from the caller, or a soft-deleted one, answers as a missing one (F1), so its spelling
+ * is never stored on the stub or in a timeline entry — the normal form is used, the spelling an empty brain would store.
+ * The existing-page write lookup (storedWriteSlug) is unchanged: it keeps soft-deleted rows so a write can revive them.
+ */
+async function storedSourceSlug(ctx: OperationContext, sourceId: string, raw: string): Promise<string> {
+  let slug: string;
+  try { slug = normalizeSlug(raw); } catch { return raw; }
+  const stored = await storedWriteSlug(ctx.engine, sourceId, raw, slug);
+  if (stored === null) return slug;
+  const snapshot = await ctx.engine.readPageSnapshot(stored, { sourceId, includeDeleted: true });
+  if (!snapshot || snapshot.page.deleted_at != null) return slug;
+  return await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, stored) ? slug : stored;
+}
+
+/**
+ * The id of the page the caller's `raw` slug names in `sourceId` (its stored spelling only when the caller may read that
+ * page and it is live, as storedSourceSlug answers: a soft-deleted page answers as absent, F1), or null when the caller
+ * may not read it or no row holds it. The id is read before and after the visibility check and
+ * must not change, so a page put at the slug during the check (one the check never judged) never gives its id; a slug
+ * whose page keeps changing answers as hidden.
+ */
+async function readableSourcePageId(ctx: OperationContext, sourceId: string, raw: string): Promise<number | null> {
+  const slug = await storedSourceSlug(ctx, sourceId, raw);
+  const idAt = async () => {
+    const [row] = await ctx.engine.readPageTrustRows({ keys: [{ source_id: sourceId, slug }], includeDeleted: true });
+    return row ? Number(row.id) : null;
+  };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const before = await idAt();
+    if (await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, slug)) return null;
+    if (before === await idAt()) return before;
+  }
+  return null;
+}

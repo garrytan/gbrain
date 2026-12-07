@@ -72,6 +72,7 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
   const a: WriteAuthority = {
     ...(ctx.agentLabel ? { agentLabel: ctx.agentLabel } : {}),
     version: 1, principal, remote: ctx.remote !== false, sourceId, sourceIncarnation,
+    ...((principal.kind === 'legacy_token' || principal.kind === 'oauth_client') ? { boundMember: await ctx.engine.readCredentialMemberId({ kind: principal.kind === 'legacy_token' ? 'token' : 'client', id: principal.id }) } : {}),
     // GBRA-231: a channel audience (anything but one member) never relaxes privacy, so its ceiling hides private pages.
     excludePrivate: (actingFor !== undefined && currentCallerAccess().hidePrivate) || await excludesPrivateWritesAtAdmission(ctx.engine, ctx.remote !== false),
     ...(actingFor ? { actingFor } : {}),
@@ -212,6 +213,7 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
     } else if (!operationAllowed(row.allowed_operations, granted) ||
       (row.bound_slug_prefixes != null && (!strings(row.bound_slug_prefixes) || !prefixAllowed(row.bound_slug_prefixes, slug)))) deny('The current operation or slug grant excludes this write.');
     await assertBoundMemberEnabled(engine, 'client', a.principal.id);
+    if (!await sameBoundMember(engine, a)) deny('The credential member differs from the admitted writer.');
     return;
   }
   if (a.principal.kind === 'legacy_token') {
@@ -225,6 +227,7 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
     if (!operationAllowed(liveOperations, granted) || skillWrite(operation) && !liveOperations?.includes(operation)) deny('The current legacy operation grant excludes this write.');
     if (!hasScope(grant.scopes, 'write') || !ownSource(authSourcesFromGrant(grant).sourceId, grant.sources.kind === 'none')) deny('The current token no longer permits this source write.');
     await assertBoundMemberEnabled(engine, 'token', a.principal.id);
+    if (!await sameBoundMember(engine, a)) deny('The credential member differs from the admitted writer.');
     return;
   }
   if (a.principal.kind === 'local_cli' || a.principal.kind === 'local_stdio') {
@@ -339,11 +342,17 @@ function onceReads(engine: BrainEngine): BrainEngine {
     return typeof value === 'function' ? value.bind(target) : value;
   } });
 }
+async function sameBoundMember(engine: AuthorityEngine, authority: WriteAuthority): Promise<boolean> {
+  const { kind, id } = authority.principal;
+  if (kind !== 'legacy_token' && kind !== 'oauth_client') return true;
+  const current = await engine.readCredentialMemberId({ kind: kind === 'legacy_token' ? 'token' : 'client', id });
+  return (authority.boundMember ?? null) === current;
+}
 export async function ownRequestAccessible(ctx: OperationContext, row: WriteRequest): Promise<boolean> {
   try {
     const engine = onceReads(ctx.engine);
     const auth = await submissionAuthority({ ...ctx, engine, attestedOp: row.authority?.attestedOp, attestedSource: row.authority?.attestedSource }, row.operation, row.source_id, row.source_incarnation, row.slug);
-    if (auth.principal.kind !== row.principal_kind || auth.principal.id !== row.principal_id) return false;
+    if (auth.principal.kind !== row.principal_kind || auth.principal.id !== row.principal_id || !await sameBoundMember(engine, row.authority)) return false;
     // GST-359 C2: under one credential, a receipt belongs to the person or audience it was written for.
     if (!sameAttestedActor(row.authority?.actingFor)) return false;
     await authorizeStoredRequest(engine, row);

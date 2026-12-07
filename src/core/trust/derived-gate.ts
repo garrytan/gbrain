@@ -52,17 +52,21 @@ export function timelineRowAllowed(assessment: WriteGateAssessment): boolean {
   return assessment.verdict === 'allow' || assessment.verdict === 'flag';
 }
 
+/** The most rows of one page and day the flagged row's lookup reads (getTimeline's limit). */
+const FLAG_LOOKUP_LIMIT = 1000;
+
 /**
  * Records a flagged timeline row's receipt after its insert, in the same
  * transaction. Batch inserts return no ids, so the row is found by its
- * natural key (page, date, summary, source).
+ * natural key (page, date, summary, source), through the typed getTimeline
+ * read every engine has (the Rust store has no executeRaw).
  */
 export async function recordTimelineFlag(tx: BrainEngine, assessment: WriteGateAssessment,
   row: { slug: string; source_id?: string; date: string; summary: string; source?: string | null }, requestId?: string | null): Promise<void> {
   if (assessment.verdict !== 'flag') return;
   const sourceId = row.source_id ?? 'default';
-  const [entry] = await tx.executeRaw<{ id: number }>(`SELECT te.id FROM timeline_entries te JOIN pages p ON p.id=te.page_id
-    WHERE p.source_id=$1 AND p.slug=$2 AND te.date=$3::date AND te.summary=$4 AND COALESCE(te.source,'')=COALESCE($5,'') ORDER BY te.id DESC LIMIT 1`,
-  [sourceId, row.slug, row.date, row.summary, row.source ?? null]);
+  const sameDay = await tx.getTimeline(row.slug, { sourceId, after: row.date, before: row.date, limit: FLAG_LOOKUP_LIMIT });
+  // Newest first (date, then id, descending), so the first match is the row this transaction just inserted.
+  const entry = sameDay.find(e => e.summary === row.summary && (e.source ?? '') === (row.source ?? ''));
   if (entry) await recordWriteGateReceipt(tx, { targetTable: 'timeline_entries', targetId: Number(entry.id), sourceId, assessment, requestId });
 }

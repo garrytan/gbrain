@@ -405,6 +405,9 @@ export async function tryRunConfigEngineFree(args: string[]): Promise<boolean> {
 const setLineGrammarConfig = async (engine: BrainEngine, key: string, value: string) => (await import('./config-line-grammar.ts')).setLineGrammarConfig(engine, key, value);
 
 async function setConfigWithDecideHooks(engine: BrainEngine, key: string, value: string, force = false): Promise<void> {
+  // The brain owner is named only through `gbrain access owner set`'s checks (an enabled member that is not
+  // labelled-only) and its source locks, so a page write in progress never lands with a former owner's readers.
+  if (key === 'access.owner_member') { await (await import('../core/access/owner.ts')).setOwner(engine, value); return; }
   if (await setLineGrammarConfig(engine, key, value)) return;
   if (key === 'sync.admission') return (await import('./config/sync-admission-value.ts')).setSyncAdmissionValue(engine, value);
   if (key === 'sync.metafile_pages') return (await import('./config/sync-metafile-pages-value.ts')).setMetafilePagesValue(engine, value);

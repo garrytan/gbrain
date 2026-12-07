@@ -36,7 +36,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { CHECKPOINT_VALIDATION_TIMEOUT } from '../../src/core/persistence/checkpoint-validation.ts';
 import { FILE_DRIFT_MESSAGE } from '../../src/core/persistence/drift-conflicts.ts';
-import { submissionAuthority } from '../../src/core/persistence/authority.ts';
+import { submissionAuthority, authorizeStoredRequest } from '../../src/core/persistence/authority.ts';
 import { requestPrincipalForContext } from '../../src/core/persistence/page-mutations.ts';
 import { registerServeLocalWriters } from '../../src/core/persistence/provider.ts';
 import { mintLegacyToken } from '../../src/core/token-mint.ts';
@@ -94,6 +94,8 @@ const NO_MORE_THAN_IN_PROCESS = {
 };
 const OWN = 'b0000000-0000-4000-8000-0000000000c1';
 const OWN_2 = 'b0000000-0000-4000-8000-0000000000c2';
+const OWN_3 = 'b0000000-0000-4000-8000-0000000000c3';
+const OWN_4 = 'b0000000-0000-4000-8000-0000000000c6';
 const FOREIGN = 'b0000000-0000-4000-8000-0000000000c4';
 const MISSING = 'b0000000-0000-4000-8000-0000000000c5';
 
@@ -150,6 +152,62 @@ async function tokenReceipt(engine: BrainEngine, who: { auth: Record<string, unk
   await seedTypedRequest(engine, { ...r, source: 'default', principalKind: principal.kind, principalId: principal.id, authority, intent: { kind: 'put_page', slug: r.slug } });
 }
 
+test('L3 credential rebound to another enabled member cannot inherit its queued receipt', async () => {
+  for (const arm of arms()) await inFreshHome(async () => {
+    const engine = arm.engine;
+    await addMember(engine, 'rebound-member');
+    const rebound = await tokenCaller(engine, 'token-rebound-member', 'alice-example');
+    await tokenReceipt(engine, rebound, { slug: 'notes/rebound', state: 'queued', requestId: OWN_3 });
+    const id = (rebound.auth.principal as { id: string }).id;
+    await bindCredential(engine, { kind: 'token', id }, { member: 'rebound-member' });
+    const answers = await Promise.all([
+      remoteCall(engine, 'get_write_request', { request_id: OWN_3 }, rebound.ctx),
+      remoteCall(engine, 'list_write_requests', {}, rebound.ctx),
+      remoteCall(engine, 'cancel_write_request', { request_id: OWN_3 }, rebound.ctx),
+    ]);
+    expect(answers.map(codeOf)).toEqual(['not_found', null, 'not_found']);
+    expect(answers[1].body.requests).toEqual([]);
+    expect((await engine.readWriteRequest('legacy_token', id, OWN_3))?.state).toBe('queued');
+  });
+}, 240_000);
+
+// Value: protects=receipt ownership follows the admitted member, not a reusable credential id; fails_when=a rebound credential reads or cancels the former member's request; why_new=existing cases only change the page readers or the credential's live status.
+test('credential binding at receipt admission survives get list cancel and stored authorization', async () => {
+  const failures: unknown[] = [];
+  for (const arm of arms()) try { await inFreshHome(async () => {
+    const engine = arm.engine;
+    const me = await tokenCaller(engine, 'receipt-binding-example', 'alice-example');
+    const target = { kind: 'token' as const, id: (me.auth.principal as { id: string }).id };
+    await tokenReceipt(engine, me, { slug: 'notes/binding', state: 'queued', requestId: OWN_4 });
+    const row = (await engine.readWriteRequest('legacy_token', target.id, OWN_4))!;
+    const read = async () => {
+      const get = await remoteCall(engine, 'get_write_request', { request_id: OWN_4 }, me.ctx);
+      const list = await remoteCall(engine, 'list_write_requests', {}, me.ctx);
+      return { get: codeOf(get), ids: (list.body.requests ?? []).map((r: { request_id: string }) => r.request_id) };
+    };
+    expect(await read()).toEqual({ get: null, ids: [OWN_4] });
+    await bindCredential(engine, target, { member: 'dana-member' });
+    expect(await read()).toEqual({ get: 'not_found', ids: [] });
+    const cancel = await remoteCall(engine, 'cancel_write_request', { request_id: OWN_4 }, me.ctx);
+    expect(codeOf(cancel)).toBe('not_found');
+    await expect(authorizeStoredRequest(engine, row)).rejects.toMatchObject({ code: 'permission_denied' });
+    expect((await engine.readWriteRequest('legacy_token', target.id, OWN_4))?.state).toBe('queued');
+    // Identity equality, not binding history: an unbound interval hides it; restoring the original member restores access.
+    await bindCredential(engine, target, { member: null });
+    await expect(authorizeStoredRequest(engine, row)).rejects.toMatchObject({ code: 'permission_denied' });
+    await bindCredential(engine, target, { member: 'alice-example' });
+    expect(await read()).toEqual({ get: null, ids: [OWN_4] });
+    await authorizeStoredRequest(engine, row);
+    // Old rows without a binding fail closed for a credential that is bound now.
+    const legacy = structuredClone(row);
+    delete legacy.authority.boundMember;
+    await expect(authorizeStoredRequest(engine, legacy)).rejects.toMatchObject({ code: 'permission_denied' });
+    const restored = await remoteCall(engine, 'cancel_write_request', { request_id: OWN_4, dry_run: true }, me.ctx);
+    expect(codeOf(restored)).toBeNull();
+    expect(restored.body.action).toBe('cancel_write_request');
+  }); console.log(`binding arm ${arm.backend}: PASS`); } catch (error) { console.error(`binding arm ${arm.backend}: FAIL`, error); failures.push(error); }
+  expect(failures).toEqual([]);
+}, 240_000);
 
 parityTest('a remote get_write_request answers the caller\'s own receipt and one not_found for a foreign and a missing id', {
   methods: ['readRequestEffects', 'readWriteRequest'], timeout: 240_000,

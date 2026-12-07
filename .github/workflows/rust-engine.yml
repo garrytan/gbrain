@@ -1184,6 +1184,9 @@ jobs:
           lane shadow-rechunk-chunk-ids "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/shadow-rechunk-chunk-ids.test.ts"   # 1s
           lane rust-engine-spend-rollback "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-engine-spend-rollback.test.ts"   # 0s
           lane rust-store-newer-format-refusal "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-store-newer-format-refusal.test.ts"   # 0s
+          # A member's calls on the brain host's own HTTP server of a multi-user brain: the session each call runs in, the reads it
+          # may make, its bound token, and the stub pages extract_entities creates for it. A missing addon is an error.
+          lane served-member-sessions "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $req bash scripts/run-with-receipt.sh rust-store served-member-sessions -- $t test/rust-http-session-post-call.serial.test.ts test/rust-owner-ipc-audience-takeover.serial.test.ts test/rust-host-member-reads.serial.test.ts test/rust-served-member-token.serial.test.ts test/rust-host-member-entity-stubs.serial.test.ts"
           # One lane: run its command, keep its log, record "<exit> <seconds>". Always exits 0 so xargs runs every lane.
           cat > "$pool/run-lane.sh" <<'LANE'
           id="$1"; pool="$2"; started=$(date +%s)

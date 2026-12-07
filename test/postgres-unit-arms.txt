@@ -272,6 +272,7 @@ test/engine-parity/delete-page.test.ts
 test/engine-parity/derivation-inputs.test.ts
 test/engine-parity/derivation-purge-record.test.ts
 test/engine-parity/derivation-sweep.test.ts
+test/engine-parity/derived-edge-nonowner-proof.test.ts
 test/engine-parity/disabled-member-writes.test.ts
 test/engine-parity/distinct-page-writers.test.ts
 test/engine-parity/doctor-acc.test.ts
@@ -315,6 +316,7 @@ test/engine-parity/eval-harness-reads.test.ts
 test/engine-parity/export-bytes.test.ts
 test/engine-parity/extract-all-segmented.test.ts
 test/engine-parity/extract-bookkeeping.test.ts
+test/engine-parity/extract-entities-review-fixes.test.ts
 test/engine-parity/extract-takes-reads.test.ts
 test/engine-parity/extract-takes.test.ts
 test/engine-parity/extraction.test.ts
@@ -460,6 +462,7 @@ test/engine-parity/mcp-get-tags.test.ts
 test/engine-parity/meeting-pages.test.ts
 test/engine-parity/meetings-connector-sync-end-to-end.test.ts
 test/engine-parity/meetings-sync.test.ts
+test/engine-parity/member-write-rechecks.test.ts
 test/engine-parity/member-writes-hidden-entities.test.ts
 test/engine-parity/member-writes-on-hidden-pages.test.ts
 test/engine-parity/memory-mutation-reads.test.ts
@@ -1346,6 +1349,7 @@ test/policy-enforcement.test.ts
 test/policy-hook-serve.test.ts
 test/policy-hooks-b2.test.ts
 test/postgres-source-lock-contention.test.ts
+test/privacy-entity-atomicity.test.ts
 test/privacy-label-ignored.test.ts
 test/projection-readiness-postgres.test.ts
 test/projection-readiness-repeatable-read-postgres.test.ts

@@ -27,6 +27,9 @@ export async function setLineGrammarConfig(engine: BrainEngine, key: string, val
   return true;
 }
 
+/** The brain owner key (search/private-visibility.ts OWNER_MEMBER_KEY). */
+const OWNER_KEY = 'access.owner_member';
+
 /**
  * Delete config rows; line-grammar keys commit with the extraction generation in one transaction.
  * `_internal.*` keys are gbrain's own state: a single unset refuses one, a pattern unset skips them.
@@ -37,7 +40,12 @@ export async function unsetConfigKeys(engine: BrainEngine, keys: string[], opts:
     process.exit(1);
   }
   let deleted = 0;
-  for (const k of keys.filter(k => !isLineGrammarKey(k) && !isInternalConfigKey(k))) deleted += Math.max(0, await engine.unsetConfig(k));
+  // The brain owner is cleared only as `gbrain access owner clear` clears it, under its source locks (access/owner.ts).
+  if (keys.includes(OWNER_KEY) && await engine.getConfig(OWNER_KEY) != null) {
+    await (await import('../core/access/owner.ts')).clearOwner(engine);
+    deleted++;
+  }
+  for (const k of keys.filter(k => k !== OWNER_KEY && !isLineGrammarKey(k) && !isInternalConfigKey(k))) deleted += Math.max(0, await engine.unsetConfig(k));
   const grammarKeys = keys.filter(isLineGrammarKey);
   if (grammarKeys.length) await changeLineGrammarConfig(engine, async tx => { for (const k of grammarKeys) deleted += await tx.unsetConfig(k); });
   return deleted;

@@ -262,9 +262,10 @@ describe('team template refuses a brain that is not fresh, before any write', ()
   });
 
   test('a member taken off labelled-only while it runs stops it before any member key is issued', async () => {
-    const original = engine.setConfig.bind(engine);
-    const spy = spyOn(engine, 'setConfig').mockImplementation(async (k: string, v: string) => {
-      await original(k, v);
+    const original = engine.setConfig;
+    const spy = spyOn(engine, 'setConfig').mockImplementation(async function (this: unknown, k: string, v: string) {
+      // Called on the engine a transaction hands out too, so the write stays in that transaction.
+      await original.call(this, k, v);
       if (k === 'access.serves') await engine.executeRaw("UPDATE access_members SET labelled_only = false WHERE id = 'bob-example'");
     });
     try {
@@ -275,9 +276,10 @@ describe('team template refuses a brain that is not fresh, before any write', ()
   });
 
   test('a group changed while it runs stops it before any member key is issued', async () => {
-    const original = engine.setConfig.bind(engine);
-    const spy = spyOn(engine, 'setConfig').mockImplementation(async (k: string, v: string) => {
-      await original(k, v);
+    const original = engine.setConfig;
+    const spy = spyOn(engine, 'setConfig').mockImplementation(async function (this: unknown, k: string, v: string) {
+      // Called on the engine a transaction hands out too, so the write stays in that transaction.
+      await original.call(this, k, v);
       if (k === 'access.serves') await addGroup(engine, 'team-eng', [BOB]);
     });
     try {
@@ -298,9 +300,10 @@ describe('team template refuses a brain that is not fresh, before any write', ()
   });
 
   test('pages that arrive while it runs stop it before any member key is issued', async () => {
-    const original = engine.setConfig.bind(engine);
-    const spy = spyOn(engine, 'setConfig').mockImplementation(async (k: string, v: string) => {
-      await original(k, v);
+    const original = engine.setConfig;
+    const spy = spyOn(engine, 'setConfig').mockImplementation(async function (this: unknown, k: string, v: string) {
+      // Called on the engine a transaction hands out too, so the write stays in that transaction.
+      await original.call(this, k, v);
       if (k === 'access.serves') await local('put_page', { slug: 'late/page', content: page('late') });
     });
     try {

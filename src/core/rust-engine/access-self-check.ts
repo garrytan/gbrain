@@ -56,6 +56,7 @@ interface AccessStore {
   readonly storeSchemaVersion?: number | null;
   /** Server mode: the store-minted handle of the principal session this call runs in (principal-session.ts). */
   readonly scopeHandle?: string;
+  readonly readOnly?: boolean;
 }
 const accessStore = new AsyncLocalStorage<AccessStore>();
 // A read with no remote policy in server mode renders the owner-only form by the store's pinned version, the same one
@@ -78,7 +79,7 @@ export function storeMultiuser(store: object): boolean {
  * Runs `fn`, a served member on `store`, with the store's answer in context when the store is in multi-user mode;
  * otherwise just runs it. `addon` holds the pure `deriveAccessPolicy` export the self-check compares with.
  */
-export function withAccessStore<T>(store: object, addon: object, fn: () => T, opts: { server?: boolean; storeSchemaVersion?: number | null; scopeHandle?: string } = {}): T {
+export function withAccessStore<T>(store: object, addon: object, fn: () => T, opts: { server?: boolean; storeSchemaVersion?: number | null; scopeHandle?: string; readOnly?: boolean } = {}): T {
   if (!storeMultiuser(store)) return fn();
   const outer = accessStore.getStore();
   const own = (addon as { deriveAccessPolicy?: unknown }).deriveAccessPolicy;
@@ -88,8 +89,14 @@ export function withAccessStore<T>(store: object, addon: object, fn: () => T, op
   const server = opts.server === true || outer?.server === true;
   const pinned = opts.server === true ? opts.storeSchemaVersion : outer?.server === true ? outer.storeSchemaVersion : undefined;
   const scopeHandle = opts.scopeHandle ?? outer?.scopeHandle;
-  return accessStore.run({ multiuser: true, ...(derive ? { derive } : {}), ...(server ? { server } : {}),
+  const readOnly = opts.readOnly === true || outer?.readOnly === true;
+  return accessStore.run({ multiuser: true, readOnly, ...(derive ? { derive } : {}), ...(server ? { server } : {}),
     ...(server ? { storeSchemaVersion: pinned ?? null } : {}), ...(server && scopeHandle !== undefined ? { scopeHandle } : {}) }, fn);
+}
+
+/** A read-only principal call cannot grant a transaction raw saved-row readback. */
+export function accessSessionReadOnly(): boolean {
+  return accessStore.getStore()?.readOnly === true;
 }
 
 /**

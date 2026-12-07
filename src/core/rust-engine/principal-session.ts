@@ -139,7 +139,7 @@ export async function openPrincipalSession(store: RustStore, bearer: string, add
       const version = (record.remotePolicy as { schemaVersion?: unknown } | undefined)?.schemaVersion;
       const storeSchemaVersion = typeof version === 'number' && Number.isInteger(version) ? version : null;
       const result = await withoutCallerAccess(() => withCallerAccess(record as Partial<CallerAccess>,
-        () => withAccessStore(store, addon, fn, { server: true, storeSchemaVersion, scopeHandle: handle })));
+        () => withAccessStore(store, addon, fn, { server: true, storeSchemaVersion, scopeHandle: handle, readOnly: opts.readOnly })));
       // The store's check again once the call ended: a key revoked or rescoped, a member disabled or an owner moved mid-call
       // means the caller is not told it succeeded (an error the call itself raised passes unchanged above).
       try { await brain.checkScope(handle); } catch (error) { released ||= storeDropped(error); asMoved(error, opts.readOnly); }
