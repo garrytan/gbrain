@@ -308,6 +308,7 @@ export function reportMarkdown(r: ReplayReport): string {
     ...Object.entries(r.by_class).sort().map(([k, v]) => `| ${k} | ${v} |`), '', '| count | value |', '|---|---|',
     ...Object.entries(r.counts).map(([k, v]) => `| ${k} | ${v} |`), ''];
   if (r.by_class.replay_diverged) lines.push('replay_diverged: every arm refused a call that succeeded on the live brain; the replay was not faithful there (often a conditional write whose expected revision was created after the snapshot), so those calls prove nothing either way.', '');
+  if (r.counts.gaps > 0) lines.push('The epoch holds calls the replay cannot see (raw SQL, reserved connections, function arguments), so it cannot tell whether a folder rule was written: on the Rust arm a read with no caller record refuses `folder_rules_unseeded` and stays uncompared.', '');
   if (r.arms.length === 2) lines.push('With two arms a difference shows that PGLite and Rust disagree, not which one is wrong.', '');
   lines.push('| member | field path | class | count |', '|---|---|---|---|');
   const groups = new Map<string, number>();
@@ -505,6 +506,9 @@ export async function runReplayChild(runDir: string, deps: ChildDeps, now: () =>
     overMemory += seg.skipped;
   }
   const plan = buildUnits(records, spec.cut);
+  // A gap is a call the replay cannot see (raw SQL, where every folder rule is written, a reserved connection, a function argument): the epoch may
+  // have written a rule the seed's counts did not hold, so the Rust copy refuses callerless reads when the epoch holds any.
+  const armSpec: RunSpec = plan.counts.gaps > 0 ? { ...spec, folder_rules: true } : spec;
   const known = new Set<string>();
   for (const r of records) collectKnown(r.args, known);
   if (spec.seeded_ids && existsSync(spec.seeded_ids)) for (const id of JSON.parse(readFileSync(spec.seeded_ids, 'utf8')) as string[]) known.add(id);
@@ -513,7 +517,7 @@ export async function runReplayChild(runDir: string, deps: ChildDeps, now: () =>
   const arms = [...ARM_ORDER];
   const engines = {} as Record<ArmName, BrainEngine>;
   try {
-    for (const a of arms) engines[a] = await deps.openArm(a, spec, runDir);
+    for (const a of arms) engines[a] = await deps.openArm(a, armSpec, runDir);
     const norms = { rust: new NormState(known, window) };
     const diffs: ReportDiff[] = [];
     let compared = 0;

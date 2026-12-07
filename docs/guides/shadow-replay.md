@@ -62,7 +62,8 @@ in this release") before anything runs.
   caught by a purge never lands in the next recording.
 - The nightly run seals the recording before it replays it: every recording process writes out its calls of that
   recording and acknowledges, and the next recording starts at the same moment. The run waits up to 10 seconds.
-- Raw SQL, reserved connections and calls with a function argument are not replayable and count as `gaps`.
+- Raw SQL, reserved connections and calls with a function argument are not replayable and count as `gaps`. The replay cannot tell whether such a call wrote a folder rule, so when an epoch holds any gap the
+  Rust copy refuses a read with no caller record (`folder_rules_unseeded`) and that read stays uncompared; `report.md` says so.
 - After the replay, every page a replayed write named is read back on each arm (`sweep:` rows), so a write that one
   engine dropped is caught even when it returned the right answer.
 - Timestamps the replay itself produced and ids first created during the replay are matched one to one between arms.
