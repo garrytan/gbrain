@@ -332,4 +332,76 @@ describe('ingestion roundtrip — multi-source coordination', () => {
 
     await daemon.stop();
   }, 15_000);
+
+  test('unrecognized inbox drops (.docx/.xlsx/.pptx/.csv/.svg/.yaml/.env) never save raw local paths as pages while .md/.txt still ingest cleanly', async () => {
+    const { logger, messages } = captureLogger();
+    const handler = makeIngestCaptureHandler(engine);
+    const dispatchedEvents: IngestionEvent[] = [];
+
+    const daemon = new IngestionDaemon({
+      engine,
+      logger,
+      dispatch: captureDispatcher(handler, dispatchedEvents),
+    });
+    daemons.push(daemon);
+
+    fs.mkdirSync(inboxDir, { recursive: true });
+    const source = createInboxFolderSource({
+      inboxDir,
+      debounceMs: 50,
+      awaitStabilityMs: 100,
+      _watchFactory: pollingWatchFactory,
+    });
+    daemon.register({ source });
+
+    const zipMagic = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+    const refusedDrops: Array<[string, Buffer | string]> = [
+      ['proposal.docx', zipMagic],
+      ['model.xlsx', zipMagic],
+      ['slides.pptx', zipMagic],
+      ['table.csv', 'org,tier\nacme-example,pro\n'],
+      ['diagram.svg', '<svg xmlns="http://www.w3.org/2000/svg"><title>Diagram</title></svg>'],
+      ['config.yaml', 'owner: alice-example\n'],
+      ['.env', 'SYNTHETIC_SECRET=placeholder\n'],
+    ];
+    const refusedPaths = refusedDrops.map(([name, body]) => {
+      const p = path.join(inboxDir, name);
+      fs.writeFileSync(p, body);
+      return p;
+    });
+
+    const mdPath = path.join(inboxDir, 'note.md');
+    const txtPath = path.join(inboxDir, 'memo.txt');
+    fs.writeFileSync(mdPath, '# Inbox markdown note\n\nStill works identically.');
+    fs.writeFileSync(txtPath, 'Plain text inbox memo body.');
+
+    await daemon.start();
+    await waitFor(
+      () =>
+        dispatchedEvents.length >= 2 &&
+        messages.filter((m) => m.level === 'warn' && m.msg.includes('refused unsupported file')).length === refusedPaths.length,
+      15000,
+    );
+
+    expect(dispatchedEvents).toHaveLength(2);
+    const rows = await engine.executeRaw<{ slug: string; compiled_truth: string }>(
+      'SELECT slug, compiled_truth FROM pages ORDER BY slug',
+    );
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      for (const refusedPath of refusedPaths) {
+        expect(row.compiled_truth).not.toContain(refusedPath);
+      }
+      expect(row.compiled_truth).not.toContain(inboxDir);
+      expect(row.compiled_truth).not.toContain('SYNTHETIC_SECRET');
+    }
+    expect(rows.some((r) => r.compiled_truth.includes('Still works identically.'))).toBe(true);
+    expect(rows.some((r) => r.compiled_truth.includes('Plain text inbox memo body.'))).toBe(true);
+
+    for (const refusedPath of refusedPaths) {
+      expect(fs.existsSync(refusedPath)).toBe(true);
+    }
+
+    await daemon.stop();
+  }, 15_000);
 });
