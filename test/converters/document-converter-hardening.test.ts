@@ -981,11 +981,11 @@ describe('database-backed hardening regressions (#2, #5, #6, #8, #13)', () => {
     fs.mkdirSync(pendingDir, { recursive: true, mode: 0o700 });
     const origPath = path.join(inboxDir, 'legit.csv');
     fs.writeFileSync(origPath, 'a,b\n1,2\n');
-    const validKey = 'abcdef0123456789abcdef01';
+    const validDropId = 'ab'.repeat(12);
 
     await expect(
       writePendingDropRecord(pendingDir, {
-        key: validKey,
+        key: validDropId,
         originalPath: origPath,
         filename: '../../escaped.csv',
         contentHash: 'deadbeef',
@@ -994,9 +994,9 @@ describe('database-backed hardening regressions (#2, #5, #6, #8, #13)', () => {
     ).rejects.toMatchObject({ code: 'invalid_params' });
 
     fs.writeFileSync(
-      path.join(pendingDir, `${validKey}.json`),
+      path.join(pendingDir, `${validDropId}.json`),
       JSON.stringify({
-        key: validKey,
+        key: validDropId,
         originalPath: origPath,
         filename: '../../escaped.csv',
         contentHash: 'deadbeef',
@@ -1127,10 +1127,10 @@ describe('database-backed hardening regressions (#2, #5, #6, #8, #13)', () => {
     const bytes = Buffer.from('a,b\n1,2\n', 'utf8');
     const bytesSha = createHash('sha256').update(bytes).digest('hex');
     const snap = await writeImmutableSnapshot(snapDir, bytes, bytesSha);
-    const key = '11223344556677889900aabb';
+    const dropId = '11'.repeat(12);
     const origPath = path.join(inboxDir, 'transient.csv');
     await writePendingDropRecord(pendingDir, {
-      key,
+      key: dropId,
       originalPath: origPath,
       filename: 'transient.csv',
       contentHash: 'h-transient',
@@ -1164,7 +1164,7 @@ describe('database-backed hardening regressions (#2, #5, #6, #8, #13)', () => {
     await src.stop();
 
     const remaining = await listPendingDropRecords(pendingDir);
-    expect(remaining.map((r) => r.key)).toContain(key);
+    expect(remaining.map((r) => r.key)).toContain(dropId);
   });
 
   test('PREGATE_NO_LANE: embedded WASM ambient declarations in src/types/image-decoders.d.ts match real asset paths', async () => {
