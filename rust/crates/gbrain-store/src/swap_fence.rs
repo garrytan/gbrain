@@ -93,6 +93,12 @@ pub(crate) fn check(tx: &dyn KvRead) -> Result<()> {
     ))
 }
 
+/// Whether a swap fence is `accepted`: the route probe passed and the authority switch took effect. Read on the
+/// caller's own transaction, so the carry writes that call it serialize against the acceptance.
+pub(crate) fn accepted(read_: &dyn KvRead) -> Result<bool> {
+    Ok(read(read_)?.is_some_and(|f| f.state == SwapFenceState::Accepted))
+}
+
 fn valid_run(run_id: &str) -> Result<()> {
     let ok = !run_id.is_empty()
         && run_id.len() <= 64

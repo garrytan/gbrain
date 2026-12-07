@@ -1537,3 +1537,69 @@ fn a_row_whose_native_key_changes_under_one_sql_key_takes_its_old_record_away() 
         .unwrap();
     assert_eq!(native_count(&s, "persistence_topology_changes"), 0);
 }
+
+fn fence_accepted(s: &Store) {
+    s.install_swap_fence("fence-run").unwrap();
+    s.accept_swap_fence("fence-run").unwrap();
+}
+
+#[test]
+fn carry_mutations_are_sealed_once_the_swap_fence_is_accepted_and_a_finish_retry_returns_its_receipt()
+ {
+    let s = store();
+    let w1 = worktree_row(&s, U1);
+    put_one(&s, "persistence_worktrees", w1.clone());
+    put_one(
+        &s,
+        "persistence_requests",
+        request(&s, U3, U4, "1", "queued"),
+    );
+    let receipt = finish(&s);
+    fence_accepted(&s);
+    let sealed = |e: String| {
+        assert!(
+            e.starts_with("invalid_state: carry_sealed"),
+            "expected a sealed refusal, got {e}"
+        );
+    };
+    // A replayed pre-copy batch must not restore a request a native writer has moved on.
+    sealed(code(s.carry_managed_rows(
+        SEED,
+        RUN,
+        "persistence_requests",
+        vec![request(&s, U3, U4, "1", "queued")],
+        &[entry_for(
+            "persistence_requests",
+            &request(&s, U3, U4, "1", "queued"),
+        )],
+    )));
+    sealed(code(s.carry_managed_delete(
+        SEED,
+        RUN,
+        "persistence_worktrees",
+        &[sort_of("persistence_worktrees", &w1)],
+    )));
+    sealed(code(s.carry_managed_clear(
+        SEED,
+        RUN,
+        "persistence_worktrees",
+    )));
+    // Nothing changed, and the finish retry returns the receipt it stored.
+    assert!(s.read_worktree_owner(U1).unwrap().is_some());
+    assert_eq!(finish(&s), receipt);
+    // Another run's finish is still refused by the run claim.
+    assert!(code(s.carry_managed_finish(SEED, "run-2")).starts_with("invalid_state"));
+}
+
+#[test]
+fn a_finish_after_accept_with_no_receipt_is_refused_and_a_carry_write_voids_the_receipt() {
+    let s = store();
+    put_one(&s, "persistence_worktrees", worktree_row(&s, U1));
+    finish(&s);
+    // A carry write after the finish makes the receipt stale: it is voided, so an accepted store refuses.
+    put_one(&s, "persistence_worktrees", worktree_row(&s, U2));
+    fence_accepted(&s);
+    let e = code(s.carry_managed_finish(SEED, RUN));
+    assert!(e.starts_with("invalid_state: carry_sealed"), "{e}");
+    assert!(e.contains("no finish receipt"), "{e}");
+}

@@ -49,6 +49,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_SORTS: usize = 5000;
 
 const STATE: &str = "carry_state";
+/// The meta record holding what the last finish answered, until a carry write voids it.
+const RECEIPT: &str = "carry_finish";
 
 // ---- results -------------------------------------------------------------------------------
 
@@ -91,15 +93,15 @@ pub struct CarryEntryInfo {
     pub digest: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CarryRelationDigest {
-    pub relation: &'static str,
+    pub relation: String,
     pub rows: u64,
     pub digest: String,
 }
 
 /// What finish left the store at.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CarryFloors {
     /// The next `persistence_requests.sequence` the store hands out.
     pub next_sequence: u64,
@@ -115,7 +117,7 @@ pub struct CarryFloors {
     pub brain_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CarryFinish {
     pub relations: Vec<CarryRelationDigest>,
     pub floors: CarryFloors,
@@ -318,6 +320,24 @@ fn check_entries(spec: &Spec, rows: &[SeedRow], entries: &[(Vec<u8>, [u8; 32])])
     Ok(())
 }
 
+/// Once the swap fence is `accepted` the native store is the authority and its writers run: a carry write (a replayed
+/// pre-copy batch, a delete, a clear) would overwrite what they committed. Every carry write reads the marker on its
+/// own transaction, so it serializes against the acceptance. `carry_sealed` is the message prefix.
+fn refuse_sealed(tx: &dyn KvRead) -> Result<()> {
+    if crate::swap_fence::accepted(tx)? {
+        return Err(StoreError::new(
+            INVALID_STATE,
+            "carry_sealed: the engine swap fence was accepted; the carry takes no more rows, deletes or clears",
+        ));
+    }
+    Ok(())
+}
+
+/// A carry write changes what finish answers: the stored receipt no longer describes the store.
+fn void_receipt(tx: &mut dyn KvWrite) -> Result<()> {
+    tx.delete(&keys::meta(RECEIPT))
+}
+
 /// A relation whose native key is not its SQL key (`persistence_effects`: `(request_id, kind)`;
 /// `persistence_topology_changes`: `(principal_id, request_id)`) can change the native key of a row under one sort key.
 /// The entry the new row replaces is the only thing that names the old record, so the old record goes in the same
@@ -412,8 +432,10 @@ impl Store {
         }
         check_entries(spec, &rows, &parsed)?;
         let stored = self.write_as(seed_trust(), |tx| {
+            refuse_sealed(&*tx)?;
             carry_claim(tx, seed_id)?;
             claim_run(tx, run_id)?;
+            void_receipt(tx)?;
             for (n, row) in rows.iter().enumerate() {
                 drop_moved_record(tx, spec, &parsed[n].0, row)?;
                 (spec.put)(tx, &Row { relation, row }).map_err(|e| {
@@ -444,8 +466,10 @@ impl Store {
         let spec = spec(relation)?;
         let sorts = parse_sorts(sorts)?;
         let deleted = self.write_as(seed_trust(), |tx| {
+            refuse_sealed(&*tx)?;
             carry_claim(tx, seed_id)?;
             claim_run(tx, run_id)?;
+            void_receipt(tx)?;
             let mut deleted = 0u64;
             for sort in &sorts {
                 let Some(entry) = read_entry(&*tx, relation, sort)? else {
@@ -473,8 +497,10 @@ impl Store {
     ) -> Result<CarryCleared> {
         let spec = spec(relation)?;
         let cleared = self.write_as(seed_trust(), |tx| {
+            refuse_sealed(&*tx)?;
             carry_claim(tx, seed_id)?;
             claim_run(tx, run_id)?;
+            void_receipt(tx)?;
             let mut held: Vec<(Vec<u8>, SeedRow)> = Vec::new();
             for_each_entry(&*tx, relation, &mut |sort, entry| {
                 held.push((sort.to_vec(), entry.row));
@@ -529,6 +555,16 @@ impl Store {
         let (finish, adopted) = self.write_as(seed_trust(), |tx| {
             carry_claim(tx, seed_id)?;
             claim_run(tx, run_id)?;
+            if crate::swap_fence::accepted(&*tx)? {
+                // A retry after acceptance: the carry is sealed, so the answer is the one the last finish stored.
+                return match get_json::<CarryFinish>(&*tx, &keys::meta(RECEIPT))? {
+                    Some(receipt) => Ok((receipt, None)),
+                    None => Err(StoreError::new(
+                        INVALID_STATE,
+                        "carry_sealed: the engine swap fence was accepted and the store holds no finish receipt",
+                    )),
+                };
+            }
             let requests = crate::journal::rebuild_request_indexes(tx)?;
             let (effects, max_effect_id) = super::effects::rebuild_order_index(tx)?;
             check_unique_credentials(&*tx)?;
@@ -541,7 +577,7 @@ impl Store {
             for s in specs() {
                 let d = digest_of(&*tx, s.relation)?;
                 relations.push(CarryRelationDigest {
-                    relation: s.relation,
+                    relation: s.relation.to_owned(),
                     rows: d.rows,
                     digest: d.digest,
                 });
@@ -555,9 +591,12 @@ impl Store {
                     outstanding: requests.outstanding,
                     effects,
                     max_effect_id,
-                    brain_id: adopted.clone().unwrap_or_default(),
+                    brain_id: get_json::<StoredFormat>(&*tx, &keys::meta("format"))?
+                        .map(|f| f.brain_id)
+                        .unwrap_or_default(),
                 },
             };
+            put_json(tx, &keys::meta(RECEIPT), &finish)?;
             Ok((finish, adopted))
         })?;
         self.publish_seeded_format()?;
