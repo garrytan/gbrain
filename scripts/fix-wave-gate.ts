@@ -55,29 +55,29 @@ export interface GateClient {
 }
 
 export function gateMessage(handle: string): string {
-  const credit = 'credit you as co-author: the commit says `Contributed by @' + handle + '` and carries a `Co-Authored-By:` trailer with your name';
+  const credit = 'credit you in full (`Contributed by @' + handle + '`, a `Co-Authored-By:` trailer, and a `CHANGELOG.md` entry)';
   return [
     COMMENT_MARKER,
-    `Thanks for this pull request, @${handle}. Here is how we handle outside pull requests, so you know what to expect:`,
+    `Thanks for this pull request, @${handle}. Here is how we handle outside contributions, so you know what to expect:`,
     '',
-    '- **Documentation people read** (not files agents load, such as SKILL.md or AGENTS.md) can be merged as it is, after we check every link, command and install step in it.',
-    `- **Small, plainly correct fixes in an open area** (about 40 lines or fewer not counting tests, such as an error message, a typo or a bug fix with a failing test) are taken even when the gain is small. We add the \`small-fix\` label, bring the fix into our daily batch of small fixes and ${credit}. The target is to land it within 48 hours of the label going on.`,
-    `- **Everything else**, including all other code and anything that runs, we read as a detailed bug report. When we take it, we rebuild it on current master with the same credit.`,
+    '- **Responsiveness is open; the code supply chain is closed.** We triage outside issues and pull requests quickly, and we treat external PRs as high-signal reference implementations, repros, and design proposals rather than direct merges.',
+    `- **Accepted code fixes are rebuilt and verified internally.** We re-implement accepted changes on current \`master\` through our full test, evaluation, security, and signed-release pipeline, ${credit}, and close this PR cleanly with a link to the verified fix.`,
+    '- **Direct external merges are rare exceptions**, limited to narrowly scoped, mechanically verified typo or human-readable documentation fixes (never Markdown that agents load, such as `SKILL.md` or `AGENTS.md`) or explicitly trusted maintainers, after full internal review and CI.',
     '',
-    "When we rebuild a change, we close this PR with a link to the PR that landed it. When we don't take one, we close it with a short note saying why and what would change our answer. So apart from documentation, \"closed, not merged\" is the normal outcome and doesn't mean your work was turned down.",
+    'For external code PRs, "closed, not merged" is the normal happy outcome and does not mean your contribution was turned down. When we do not take a change, we close the PR with a short note saying why and what would change our answer.',
     '',
-    'For a larger change, show us:',
+    'To help us triage and verify your contribution quickly, please include:',
     '',
-    '- a way to reproduce the problem on current master, or a failing test;',
-    '- what goes wrong for someone using gbrain because of it;',
+    '- a minimal reproduction on current `master`, or a failing test;',
+    '- what goes wrong for someone using gbrain without the change;',
     '- the version you saw it on (`gbrain version`).',
     '',
-    'A limit of 3 open pull requests applies only to someone whose recent pull requests have mostly been closed without being taken. It never applies to anyone who has had a pull request taken (merged or rebuilt) in the last 90 days.',
+    'A limit of 3 open pull requests applies only to accounts whose recent pull requests have mostly been closed without being taken. It never applies to anyone who has had a contribution accepted in the last 90 days.',
     '',
-    `Which areas are open to outside pull requests, and which need an issue first: ${WELCOME_URL}`,
-    `More in CONTRIBUTING.md, "How an outside pull request is handled": ${CONTRIBUTING_URL}`,
+    `How we welcome contributions and which areas should start with an issue: ${WELCOME_URL}`,
+    `Full details in CONTRIBUTING.md ("How an outside pull request is handled"): ${CONTRIBUTING_URL}`,
     '',
-    'This comment comes from the fix-wave gate check. It is red on every outside pull request by design, and a maintainer clears it when merging a documentation change.',
+    'This comment comes from the fix-wave gate check. It is red on every outside pull request by design and is not a negative judgment of your work; a maintainer clears it only for an approved direct-merge exception.',
   ].join('\n');
 }
 

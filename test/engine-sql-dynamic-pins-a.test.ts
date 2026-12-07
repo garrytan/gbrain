@@ -48,7 +48,7 @@ function recorder() {
   return { calls, exec, raw: executeRaw as <R>(text: string, params?: unknown[]) => Promise<R[]> };
 }
 
-const SCAN_SELECT = `SELECT id, slug, knowledge_revision::text AS revision, content_hash, source_path, source_uri, revision_write_request_id::text AS request_id, (extract(epoch FROM updated_at) * 1000)::float8 AS updated_ms, deleted_at IS NOT NULL AS deleted, database_only_reason FROM pages`;
+const SCAN_SELECT = `SELECT id, slug, knowledge_revision::text AS revision, content_hash, source_path, source_uri, revision_write_request_id::text AS request_id, (extract(epoch FROM updated_at) * 1000)::float8 AS updated_ms, deleted_at IS NOT NULL AS deleted, database_only_reason, withheld_source_path FROM pages`;
 const BLANK = `COALESCE(btrim(source_path), '')=''`;
 
 describe('repair-page-scans.ts rendered SQL', () => {

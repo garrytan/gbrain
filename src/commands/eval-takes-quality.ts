@@ -178,11 +178,13 @@ export async function runEvalTakesQuality(engine: BrainEngine, args: string[]): 
       process.stderr.write(`run failed: ${e instanceof Error ? e.message : String(e)}\n`);
       process.exit(1);
     }
-    try {
-      await writeReceipt(engine, result.receipt);
-    } catch (e) {
-      process.stderr.write(`receipt-write to DB failed: ${e instanceof Error ? e.message : String(e)}\n`);
-      process.exit(1);
+    if (result.receipt.cycles_run > 0 || result.receipt.verdict !== 'inconclusive') {
+      try {
+        await writeReceipt(engine, result.receipt);
+      } catch (e) {
+        process.stderr.write(`receipt-write to DB failed: ${e instanceof Error ? e.message : String(e)}\n`);
+        process.exit(1);
+      }
     }
     if (json) {
       console.log(JSON.stringify(result.receipt, null, 2));
@@ -236,11 +238,21 @@ export async function runEvalTakesQuality(engine: BrainEngine, args: string[]): 
       slugPrefix: prior.corpus.slug_prefix,
       source: prior.corpus.source,
     });
-    try {
-      await writeReceipt(engine, result.receipt);
-    } catch {
-      // best-effort: do NOT fail the regress comparison just because we
-      // couldn't persist this run's receipt
+    if (result.receipt.cycles_run > 0 || result.receipt.verdict !== 'inconclusive') {
+      try {
+        await writeReceipt(engine, result.receipt);
+      } catch {
+        // best-effort: do NOT fail the regress comparison just because we
+        // couldn't persist this run's receipt
+      }
+    }
+    if (result.receipt.verdict === 'inconclusive') {
+      if (json) {
+        console.log(JSON.stringify({ schema_version: 1, current: result.receipt, prior, delta: null }, null, 2));
+      } else {
+        console.log(`\nINCONCLUSIVE: ${result.receipt.verdictMessage ?? 'insufficient judge scores to compare against prior receipt'}`);
+      }
+      process.exit(verdictExitCode('inconclusive'));
     }
     const delta = compareReceipts(result.receipt, prior, { threshold });
     if (json) {
