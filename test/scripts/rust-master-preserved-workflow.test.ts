@@ -24,15 +24,18 @@ test('one stable check runs on every master PR without path or job skips', () =>
 test('checks the PR head with full history and no persisted credentials', () => {
   const steps = workflow.jobs['master-preserved']!.steps;
   expect(steps[0]!.uses).toBe('actions/checkout@11d5960a326750d5838078e36cf38b85af677262');
-  expect(steps[0]!.with).toEqual({ ref: '${{ github.event.pull_request.head.sha }}', 'fetch-depth': 0, 'persist-credentials': false });
+  expect(steps[0]!.with).toEqual({ ref: 'master', 'fetch-depth': 0, 'persist-credentials': false });
   expect(steps[1]!.with!['bun-version']).toBe('1.4.4');
 });
 test('routes both Rust branch families including the manifest and fails closed', () => {
   const step = workflow.jobs['master-preserved']!.steps.at(-1)!;
-  expect(step.env).toEqual({ HEAD_BRANCH: '${{ github.head_ref }}' });
+  expect(step.env).toEqual({ HEAD_BRANCH: '${{ github.head_ref }}', PR_HEAD: '${{ github.event.pull_request.head.sha }}', PR_NUMBER: '${{ github.event.pull_request.number }}' });
   expect(step.run).toContain('rust-engine/*|vorflux/part*');
   expect(step.run).toContain('set -euo pipefail');
-  expect(step.run).toContain('bun scripts/check-master-preserved.ts');
+  expect(step.run).toContain('git show origin/master:scripts/check-master-preserved.ts');
+  expect(step.run).toContain('[[ \"$PR_NUMBER\" = 11220 ]]');
+  expect(step.run).toContain('bun --no-env-file \"$checker\" --repo \"$GITHUB_WORKSPACE\" --head \"$PR_HEAD\"');
+  expect(step.run).toContain('cd \"$RUNNER_TEMP\"');
   expect(text).not.toContain('--no-fetch');
   expect(text).not.toContain('continue-on-error');
   expect(text).not.toContain('secrets.');

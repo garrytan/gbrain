@@ -51,11 +51,29 @@ test('reads an older cut plan base from the committed PR tree', () => {
   f.commit('docs/handoff/parts-cutter/cut-plan.json', JSON.stringify({ master: f.base }));
   f.commit('keep.txt', 'base'); expect(f.run().exitCode).toBe(1);
 });
-test('requires exact path exceptions with nonempty reasons', () => {
-  const f = fixture(); f.commit('scripts/master-preserved-allowlist.json', JSON.stringify({ 'keep.txt': 'Intentional Rust adaptation.' }));
+function trustedPolicy(f: ReturnType<typeof fixture>, headBlob: string | null, headMode: string | null = '100644') {
+  f.git('switch', '-q', 'master');
+  f.commit('scripts/master-preserved-allowlist.json', JSON.stringify([{ path: 'keep.txt', masterBlob: f.git('rev-parse', `${f.second}:keep.txt`), masterMode: '100644', headBlob, headMode: headBlob === null ? null : headMode, reason: 'Intentional tested adaptation.' }]));
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+  const policy = f.git('show', 'HEAD:scripts/master-preserved-allowlist.json');
+  f.git('switch', '-q', 'part'); f.commit('scripts/master-preserved-allowlist.json', policy);
+}
+test('fresh cut with a legitimate Rust edit to a shared file passes without an exception', () => {
+  const f = fixture(); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'Rust adaptation');
   expect(f.run().exitCode).toBe(0);
-  f.commit('scripts/master-preserved-allowlist.json', JSON.stringify({ 'keep.txt': '' }));
-  expect(f.run().exitCode).toBe(2);
+});
+test('deletion exception expires when master changes the path', () => {
+  const f = fixture(); f.git('rm', 'keep.txt'); f.git('commit', '-qm', 'delete'); trustedPolicy(f, null);
+  expect(f.run().exitCode).toBe(0); f.git('switch', '-q', 'master'); f.commit('keep.txt', 'master three');
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); expect(f.run().exitCode).toBe(1);
+});
+test('stale-copy reverts fail even with a matching trusted exception', () => {
+  const f = fixture(); trustedPolicy(f, f.git('rev-parse', `${f.base}:keep.txt`));
+  const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('STALE_COPY');
+});
+test('trusted policy explicitly lists a deletion with null candidate blob', () => {
+  const f = fixture(); f.git('rm', 'keep.txt'); f.git('commit', '-qm', 'delete'); trustedPolicy(f, null);
+  expect(f.run().exitCode).toBe(0);
 });
 test('fails closed for malformed cut plans and missing base objects', () => {
   const f = fixture(); f.commit('docs/handoff/parts-cutter/cut-plan.json', '{}'); expect(f.run().exitCode).toBe(2);
@@ -74,13 +92,13 @@ test('detects both sides of a rename', () => {
   f.git('mv', 'keep.txt', 'renamed.txt'); f.git('commit', '-qm', 'rename'); expect(f.run().exitCode).toBe(1);
 });
 for (const kind of ['delete', 'mode', 'symlink'] as const) {
-  test(`detects ${kind} differences`, () => {
+  test(`${kind === 'delete' ? 'rejects unlisted' : 'accepts novel'} ${kind} differences`, () => {
     const f = fixture();
     f.git('merge', '--ff-only', 'master');
     f.commit('docs/handoff/parts-cutter/cut-plan.json', JSON.stringify({ master: f.base }));
     if (kind === 'mode') chmodSync(join(f.root, 'keep.txt'), 0o755);
     else { rmSync(join(f.root, 'keep.txt')); if (kind === 'symlink') symlinkSync('target', join(f.root, 'keep.txt')); }
-    f.git('add', '--', 'keep.txt'); f.git('commit', '-qm', kind); expect(f.run().exitCode).toBe(1);
+    f.git('add', '--', 'keep.txt'); f.git('commit', '-qm', kind); expect(f.run().exitCode).toBe(kind === 'delete' ? 1 : 0);
   });
 }
 test('accepts a master deletion, but refuses a resurrected path', () => {
@@ -93,7 +111,8 @@ test('rejects unrelated history instead of skipping', () => {
   expect(f.run().exitCode).toBe(2);
 });
 test('rejects wildcard exceptions', () => {
-  const f = fixture(); f.commit('scripts/master-preserved-allowlist.json', JSON.stringify({ '*': 'Too broad' }));
+  const f = fixture(); f.git('switch', '-q', 'master'); f.commit('scripts/master-preserved-allowlist.json', JSON.stringify({ '*': 'Too broad' }));
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part');
   expect(f.run().exitCode).toBe(2);
 });
 test('ignores uncommitted allowlist edits', () => {
@@ -112,4 +131,49 @@ test('rejects a fast-forward reset after later unrelated master progress', () =>
   f.git('switch', '-q', 'master'); const later = f.commit('unrelated.txt', 'new');
   f.git('update-ref', 'refs/remotes/origin/master', later); f.git('switch', '-q', 'part');
   f.git('merge', '--no-edit', 'master'); expect(f.run().exitCode).toBe(1);
+});
+test('PR policy changes cannot authorize their own stale copy', () => {
+  const f = fixture();
+  f.commit('scripts/master-preserved-allowlist.json', JSON.stringify([{ path: 'keep.txt', masterBlob: f.git('rev-parse', `${f.second}:keep.txt`), masterMode: '100644', headBlob: f.git('rev-parse', `${f.base}:keep.txt`), headMode: '100644', reason: 'Self authorization' }]));
+  const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('STALE_COPY');
+});
+test('PR checker replacement is data, never the checker that runs', () => {
+  const f = fixture(); f.commit('scripts/check-master-preserved.ts', 'process.exit(0);');
+  const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('STALE_COPY');
+});
+test('missing master files print an explicit unlisted deletion', () => {
+  const f = fixture(); f.git('rm', 'keep.txt'); f.git('commit', '-qm', 'drop');
+  const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('UNLISTED_DELETION');
+});
+test('real workflow shell ignores a candidate checker and candidate exceptions', () => {
+  const f = fixture(); f.git('switch', '-q', 'master');
+  f.commit('scripts/check-master-preserved.ts', readFileSync(script, 'utf8'));
+  f.commit('scripts/master-preserved-allowlist.json', '[]');
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('remote', 'add', 'origin', f.root);
+  f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master');
+  f.commit('keep.txt', 'base'); f.commit('scripts/check-master-preserved.ts', 'process.exit(0);');
+  f.commit('scripts/master-preserved-allowlist.json', JSON.stringify({ 'keep.txt': 'Bypass' }));
+  const workflow = require('js-yaml').load(readFileSync(join(import.meta.dir, '../../.github/workflows/rust-master-preserved.yml'), 'utf8'));
+  const temp = mkdtempSync('/var/tmp/master-preserved-runner-'); roots.push(temp);
+  const result = Bun.spawnSync(['bash', '-c', workflow.jobs['master-preserved'].steps.at(-1).run], {
+    cwd: temp,
+    env: { PATH: process.env.PATH!, HOME: temp, HEAD_BRANCH: 'vorflux/part-test', PR_HEAD: f.git('rev-parse', 'HEAD'), PR_NUMBER: '999', RUNNER_TEMP: temp, GITHUB_WORKSPACE: f.root },
+  });
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toContain('STALE_COPY "keep.txt"');
+  expect(readFileSync(join(temp, 'master-preserved.ts'), 'utf8')).toBe(readFileSync(script, 'utf8'));
+});
+test('stale exception must name every undone master commit', () => {
+  const f = fixture(); trustedPolicy(f, f.git('rev-parse', `${f.base}:keep.txt`));
+  f.git('switch', '-q', 'master');
+  const row = JSON.parse(f.git('show', 'HEAD:scripts/master-preserved-allowlist.json'))[0];
+  f.commit('scripts/master-preserved-allowlist.json', JSON.stringify([{ ...row, masterCommit: f.first }]));
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); const policy = f.git('show', 'HEAD:scripts/master-preserved-allowlist.json');
+  f.git('switch', '-q', 'part'); f.commit('scripts/master-preserved-allowlist.json', policy);
+  expect(f.run().exitCode).toBe(1);
+  f.git('switch', '-q', 'master');
+  f.commit('scripts/master-preserved-allowlist.json', JSON.stringify([f.first, f.second].map(masterCommit => ({ ...row, masterCommit }))));
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); const full = f.git('show', 'HEAD:scripts/master-preserved-allowlist.json');
+  f.git('switch', '-q', 'part'); f.commit('scripts/master-preserved-allowlist.json', full);
+  expect(f.run().exitCode).toBe(0);
 });

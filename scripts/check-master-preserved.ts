@@ -2,20 +2,17 @@
 /**
  * Refuse Rust cuts that undo master. Approval: owner go-ahead, Dec 7.
  * Shared definition for CI, the parts cutter and the part driver:
- * `bun scripts/check-master-preserved.ts [--head <commit>] [--no-fetch]`.
+ * `bun scripts/check-master-preserved.ts [--repo <path>] [--head <commit>] [--no-fetch]`.
  * Default: fetch origin/master, inspect committed trees only, exit 1 for drift,
  * 2 for unavailable history/invalid policy. --no-fetch is for offline fixtures
  * whose caller already fetched master; CI must never use it.
  *
- * Protect paths changed since merge-base, cut-plan.json's master (if present),
- * AND the original first-parent fork. That last range catches a cut which merged
- * master then reset its tree, even when the cut plan is absent from the PR.
- * Also protect every PR-different path with master history: this conservative
- * fallback catches fast-forward resets with no surviving pre-cut baseline.
- * Match means identical current master tree entry (blob/type/mode or absence),
- * not the intermediate content of each historical commit. Rename sides count
- * as delete/add. Intentional Rust edits need exact paths and nonempty reasons in
- * scripts/master-preserved-allowlist.json in the PR tree (no globs).
+ * Inspect merge-base and cut-plan history, then compare differing paths against
+ * master's first-parent blobs. Novel shared-file edits pass. Only stale copies
+ * and unlisted deletions fail. Policy comes from trusted master and binds path,
+ * current master blob/mode, candidate blob/mode and reason. A stale-copy exception
+ * must additionally name the undone masterCommit; path-only exemptions cannot
+ * hide reverts. Updating the current master entry expires every prior binding.
  * Callers can import inspectMasterPreserved to inspect pinned commits without
  * checkout changes. This does not implement cutter stale-base/test-delete rules.
  */
@@ -48,17 +45,29 @@ function jsonFile(root: string, head: string, entries: Map<string, string>, path
   }
   return JSON.parse(git(root, 'show', `${head}:${path}`));
 }
-function exceptions(value: unknown): Set<string> {
-  if (value === undefined) return new Set();
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${ALLOWLIST} must map exact paths to reasons`);
-  for (const [path, reason] of Object.entries(value)) {
-    if (!path || path.startsWith('/') || path.split('/').some(p => !p || p === '.' || p === '..') || /[*?\[\]\\\x00-\x1f]/.test(path)
-      || typeof reason !== 'string' || !reason.trim()) throw new Error(`${ALLOWLIST}: invalid exact path or empty reason: ${JSON.stringify(path)}`);
+type Exception = { path: string; masterBlob: string; masterMode: string; headBlob: string | null; headMode: string | null; reason: string; masterCommit?: string };
+function exceptions(value: unknown, masterTree: Map<string, string>, headTree: Map<string, string>): Map<string, Exception[]> {
+  if (value === undefined) return new Map();
+  if (!Array.isArray(value)) throw new Error(`${ALLOWLIST} must contain change-bound entries`);
+  const allowed = new Map<string, Exception[]>();
+  for (const row of value as Exception[]) {
+    if (!row || typeof row.path !== 'string' || !row.path || row.path.startsWith('/')
+      || row.path.split('/').some(p => !p || p === '.' || p === '..') || /[*?\[\]\\\x00-\x1f]/.test(row.path)
+      || (row.masterCommit !== undefined && !/^[a-f0-9]{40}$/.test(row.masterCommit))
+      || typeof row.reason !== 'string' || !row.reason.trim()
+      || !/^[a-f0-9]{40}$/.test(row.masterBlob) || !/^(100644|100755|120000|160000)$/.test(row.masterMode)
+      || !(row.headBlob === null ? row.headMode === null : typeof row.headBlob === 'string' && /^[a-f0-9]{40}$/.test(row.headBlob) && /^(100644|100755|120000|160000)$/.test(row.headMode ?? ''))) {
+      throw new Error(`${ALLOWLIST}: invalid change-bound exception`);
+    }
+    const matches = (entry: string | undefined, blob: string | null, mode: string | null) =>
+      blob === null ? entry === undefined : entry === `${mode} ${mode === '160000' ? 'commit' : 'blob'} ${blob}`;
+    if (matches(masterTree.get(row.path), row.masterBlob, row.masterMode)
+      && matches(headTree.get(row.path), row.headBlob, row.headMode)) allowed.set(row.path, [...(allowed.get(row.path) ?? []), row]);
   }
-  return new Set(Object.keys(value));
+  return allowed;
 }
 
-export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef = 'origin/master') {
+export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef = 'origin/master', bootstrapPolicy = false) {
   if (git(root, 'rev-parse', '--is-shallow-repository').trim() !== 'false') throw new Error('Full history required; shallow repository refused');
   const head = commitId(root, headRef);
   const master = commitId(root, masterRef);
@@ -83,49 +92,80 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     if (!parents[0]) throw new Error('Cannot compute original branch fork');
     bases.add(git(root, 'merge-base', parents[0], master).trim());
   }
-  const allow = exceptions(jsonFile(root, head, headTree, ALLOWLIST));
+  // Policy comes from trusted master, never the candidate. Only initial rollout
+  // may explicitly use candidate policy while master has no checker.
+  if (bootstrapPolicy && masterTree.has('scripts/check-master-preserved.ts')) throw new Error('Bootstrap forbidden once master has the checker');
+  const policyRef = bootstrapPolicy ? head : master;
+  const allow = exceptions(jsonFile(root, policyRef, bootstrapPolicy ? headTree : masterTree, ALLOWLIST), masterTree, headTree);
   const commits = new Set<string>();
   for (const base of bases) {
     if (!base) throw new Error('Cannot compute merge-base');
     for (const c of git(root, 'rev-list', '--reverse', `${base}..${master}`).trim().split('\n').filter(Boolean)) commits.add(c);
   }
-  // A fast-forward can erase every recoverable old baseline. Protect existing
-  // master paths changed by the PR as well, attributed to their latest master
-  // commit. Additions unique to the PR remain free; intentional edits use policy.
   const differences = git(root, 'diff', '--name-only', '--no-renames', '-z', master, head).split('\0').filter(Boolean);
+  const staleCopies: string[] = [];
+  const unlistedDeletions: string[] = [];
+  const undone = new Map<string, Set<string>>();
+  const record = (commit: string, path: string) => {
+    const paths = undone.get(commit) ?? new Set<string>(); paths.add(path); undone.set(commit, paths);
+  };
+  // Read master history once; per-path git log calls make large cuts quadratic.
+  const histories = new Map<string, { commit: string; blob: string }[]>();
+  const tokens = git(root, 'log', '--first-parent', '--diff-merges=first-parent', '--format=COMMIT:%H', '--raw', '-z', '--no-abbrev', '--no-renames', master).split('\0');
+  let commit = '';
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!.trim();
+    if (token.startsWith('COMMIT:')) { commit = token.slice(7); continue; }
+    if (!token.startsWith(':')) continue;
+    const path = tokens[++i]!; const blob = token.split(' ')[3]!;
+    const rows = histories.get(path) ?? []; rows.push({ commit, blob }); histories.set(path, rows);
+  }
   for (const path of differences) {
-    if (allow.has(path)) continue;
-    const last = git(root, 'log', '-1', '--format=%H', master, '--', `:(literal)${path}`).trim();
-    if (last) commits.add(last);
-    else if (masterTree.has(path)) throw new Error(`Cannot attribute master path: ${JSON.stringify(path)}`);
+    const current = masterTree.get(path); const candidate = headTree.get(path);
+    // Follow the landed master's first-parent line, not side-branch blobs.
+    const history = histories.get(path) ?? [];
+    if (current && !candidate) {
+      if (!allow.has(path)) { unlistedDeletions.push(path); if (history[0]) record(history[0].commit, path); }
+      continue;
+    }
+    if (!candidate || candidate === current) continue;
+    const blob = candidate.split(' ')[2];
+    const newer: string[] = [];
+    for (const revision of history) {
+      if (revision.blob === blob) {
+        const denied = newer.filter(commit => !(allow.get(path) ?? []).some(row => row.masterCommit === commit));
+        if (denied.length) { staleCopies.push(path); for (const commit of denied) record(commit, path); }
+        break;
+      }
+      newer.push(revision.commit);
+    }
   }
-  const reverted: RevertedCommit[] = [];
-  for (const c of commits) {
-    const changed = new Set(git(root, 'diff-tree', '--root', '--first-parent', '--diff-merges=first-parent', '--no-commit-id', '--name-only', '--no-renames', '-r', '-z', c).split('\0').filter(Boolean));
-    const paths = [...changed].filter(path => !allow.has(path) && headTree.get(path) !== masterTree.get(path)).sort();
-    if (paths.length) reverted.push({ commit: c, paths });
-  }
-  return { head, master, bases: [...bases], checked: commits.size, reverted };
+  const reverted: RevertedCommit[] = [...undone].map(([commit, paths]) => ({ commit, paths: [...paths].sort() }));
+  return { head, master, bases: [...bases], checked: commits.size, reverted, staleCopies, unlistedDeletions };
 }
 
 if (import.meta.main) {
   try {
     const args = process.argv.slice(2);
-    let head = 'HEAD'; let fetch = true;
+    let head = 'HEAD'; let fetch = true; let bootstrap = false; let root = process.cwd();
     for (let i = 0; i < args.length; i++) {
       if (args[i] === '--no-fetch') fetch = false;
+      else if (args[i] === '--bootstrap-policy') bootstrap = true;
+      else if (args[i] === '--repo' && args[i + 1]) root = args[++i]!;
       else if (args[i] === '--head' && args[i + 1]) head = args[++i]!;
       else throw new Error(`Unknown or incomplete argument: ${args[i]}`);
     }
-    const root = process.cwd();
     if (fetch) git(root, 'fetch', '--no-tags', 'origin', '+refs/heads/master:refs/remotes/origin/master');
-    const result = inspectMasterPreserved(root, head);
+    const result = inspectMasterPreserved(root, head, 'origin/master', bootstrap);
+    for (const path of result.staleCopies) console.log(`STALE_COPY ${JSON.stringify(path)}`);
+    for (const path of result.unlistedDeletions) console.log(`UNLISTED_DELETION ${JSON.stringify(path)}`);
+    const failed = result.reverted.length > 0 || result.staleCopies.length > 0 || result.unlistedDeletions.length > 0;
     for (const item of result.reverted) {
       console.log(`REVERTED ${item.commit}`);
       for (const path of item.paths) console.log(`  ${JSON.stringify(path)}`);
     }
-    console.log(`master-preserved: ${result.reverted.length ? 'FAIL' : 'PASS'} (${result.reverted.length}/${result.checked} master commits have unapproved tree differences)`);
-    process.exitCode = result.reverted.length ? 1 : 0;
+    console.log(`master-preserved: ${failed ? 'FAIL' : 'PASS'} (${result.reverted.length}/${result.checked} master commits have unapproved tree differences)`);
+    process.exitCode = failed ? 1 : 0;
   } catch (error) {
     console.error(`master-preserved: ERROR: ${error instanceof Error ? error.message : error}`);
     process.exitCode = 2;

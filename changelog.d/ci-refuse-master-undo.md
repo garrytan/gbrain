@@ -1,1 +1,1 @@
-Rust pull requests now have a CI check that detects unapproved changes to files already changed on master, including stale cuts that reset the tree after a master merge.
+Rust pull requests now have a CI check that detects unapproved changes to files already changed on master, including stale cuts that reset the tree after a master merge. The checker and change-bound exceptions come from master, so candidate changes cannot approve their own reverts.

@@ -93,17 +93,26 @@ The guard's own branch also runs the check before its first merge. Making
 `Rust master preserved` required is a separate branch-protection setting; the
 workflow does not change it.
 
-`bun scripts/check-master-preserved.ts` fetches master and compares committed Git
-tree entries, including deletion and file mode. It protects paths touched by master
-since the merge-base, any cut plan's `master` commit, and the original first-parent
-fork. The fork range catches a tree reset after a master merge even without a plan.
-Every comparison uses master's current content, not intermediate commit content.
-A conservative fallback also protects PR-different paths with any master history,
-so fast-forward resets cannot erase the baseline. Existing-file Rust edits thus
-need explicit exceptions even when master last changed those files before the fork.
-An intentional Rust change needs an exact path and a nonempty reason in
-`scripts/master-preserved-allowlist.json`; wildcard exceptions are invalid.
-Missing history, failed fetches and invalid policies fail closed.
+`bun scripts/check-master-preserved.ts` fetches master and inspects committed Git
+trees. It validates merge-base and cut-plan history, then compares differing paths
+against master's first-parent history. A real new Rust edit to a shared file
+passes without requiring exact equality with master. A stale copy of an older
+master blob fails, and the output names the undone master commits and paths.
+
+The workflow reads the checker from `origin/master` and treats the PR tree only as
+Git data. It executes the checker outside the checkout with environment-file
+loading disabled. Only the initial guard PR can use candidate code when master
+has no checker; every other missing-checker case fails closed.
+
+Exceptions come from master's `scripts/master-preserved-allowlist.json`, not from
+the candidate. Each entry names `path`, `masterBlob`, `masterMode`, `headBlob`,
+`headMode` and `reason`. Both committed entries must match. An exception expires
+when master changes that path. A deletion needs explicit null `headBlob` and
+`headMode` values. Reason-only exceptions and wildcard paths are invalid.
+A stale-copy exception must also name the undone `masterCommit`; each undone
+commit needs its own row. A whole-path exception cannot hide undone commits.
+Unlisted missing files fail as `UNLISTED_DELETION`; stale copies print `STALE_COPY`.
+Missing history, failed fetches and invalid trusted policies fail closed.
 
 Run the focused tests with
 `bun test test/scripts/check-master-preserved.test.ts test/scripts/rust-master-preserved-workflow.test.ts`.
