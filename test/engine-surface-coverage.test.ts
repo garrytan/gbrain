@@ -456,7 +456,6 @@ const UNCALLED: readonly string[] = [
   'readLiveSyncPassRows',
   'readOpCheckpointRecord',
   'readOpCheckpointRecords',
-  'readPrivateOnlySlugs',
   'readRefreshTiming',
   'readRemirrorEffects',
   'readRequestIndexStates',
@@ -677,6 +676,13 @@ const EX_UNCALLED_SHAPE_PINS: Record<string, () => Promise<void>> = {
       expect(rows[0]).toEqual({ source_id: 'default', slug: 'wiki/vc/fund-a', readable: true });
     }
     expect(await engine.readCallerPageAccess([], { policy: 'read' })).toEqual([]);
+  },
+  readPrivateOnlySlugs: async () => {
+    // Ex-UNCALLED: test/engine-parity/page-visibility.test.ts calls it on every arm.
+    // Empty input short-circuits; seeded public pages are never private-only; unknown slugs are not named.
+    expect(await engine.readPrivateOnlySlugs([])).toEqual([]);
+    expect(await engine.readPrivateOnlySlugs(['wiki/vc/fund-a', 'smoke-g02-missing'])).toEqual([]);
+    expect(await engine.readPrivateOnlySlugs(['wiki/vc/fund-a'], { sourceId: 'default' }, { includeDeleted: true })).toEqual([]);
   },
 };
 
@@ -2595,13 +2601,6 @@ const SMOKES: Record<string, () => Promise<void>> = {
       await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op = $1`, [op]);
     }
   },
-  readPrivateOnlySlugs: async () => {
-    // Empty input short-circuits; seeded public pages are never private-only; unknown slugs are not named.
-    expect(await engine.readPrivateOnlySlugs([])).toEqual([]);
-    expect(await engine.readPrivateOnlySlugs(['wiki/vc/fund-a', 'smoke-g02-missing'])).toEqual([]);
-    expect(await engine.readPrivateOnlySlugs(['wiki/vc/fund-a'], { sourceId: 'default' }, { includeDeleted: true })).toEqual([]);
-  },
-
   readRefreshTiming: async () => {
     // No such refresh row: null (uuid-typed key, so use a well-formed unknown uuid).
     expect(await engine.readRefreshTiming('00000000-0000-4000-8000-000000000200')).toBeNull();

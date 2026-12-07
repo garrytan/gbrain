@@ -138,4 +138,21 @@ describe('engine parity: page visibility guards', () => {
       expect(out['a member of the readers / access']).toContain('default:notes/readers=true');
       return out;
     });
+
+  parityTest('readPrivateOnlySlugs names the slugs whose every in-scope row the caller policy hides, by scope and deleted rows',
+    { methods: ['putPage', 'softDeletePage', 'readPrivateOnlySlugs'] }, async (engine, backend) => {
+      await seed(engine, backend);
+      const out: Record<string, string[]> = {};
+      for (const c of CALLERS) {
+        const slugs = askedAbout(c, 'read', SLUGS);
+        const read = (scope?: { sourceId?: string; sourceIds?: string[] }, opts?: { includeDeleted?: boolean }) =>
+          as(c.access, async () => sorted(await engine.readPrivateOnlySlugs(slugs, scope, opts)));
+        out[`${c.name} / every source`] = await read();
+        out[`${c.name} / other`] = await read({ sourceId: 'other' });
+        out[`${c.name} / federated`] = await read({ sourceIds: ['default', 'other'] }, { includeDeleted: true });
+      }
+      expect(out['none / every source']).toContain('notes/private');
+      expect(out['none / every source']).toContain('secret/pending');
+      return out;
+    });
 });
