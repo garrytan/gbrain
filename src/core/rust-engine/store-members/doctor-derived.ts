@@ -75,7 +75,7 @@ export const listRecordedTombstones: Member<'listRecordedTombstones'> = async (b
   for (const row of rows as Array<{ id: number; source_id: string; slug: string; deleted_us: string }>) {
     let recorded = sources.get(row.source_id);
     if (recorded === undefined) {
-      recorded = await storeCall({ member: 'listRecordedTombstones' }, () => brain.hasBeliefEvents(row.source_id));
+      recorded = (await storeCall({ member: 'listRecordedTombstones' }, () => brain.hasBeliefEvents(row.source_id))) === true;
       sources.set(row.source_id, recorded);
     }
     if (recorded || releasedIds.has(Number(row.id))) out.push(row);
