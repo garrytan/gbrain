@@ -159,6 +159,11 @@ jobs:
           set -euo pipefail
           f="$HOME/datasets/longmemeval/longmemeval_s_cleaned.json"
           mkdir -p "$(dirname "$f")"
+          # A restored copy that fails the check is downloaded again, so a bad cache entry can never stop a run.
+          if [ -s "$f" ] && ! echo "$LME_S_SHA256  $f" | sha256sum -c --status -; then
+            echo "::warning::The restored LongMemEval-S dataset failed its sha256 check; downloading it again."
+            rm -f "$f"
+          fi
           [ -s "$f" ] || curl -fsSL --connect-timeout 30 --max-time 300 --retry 2 -o "$f" "$LME_S_URL"
           echo "$LME_S_SHA256  $f" | sha256sum -c -
       # The all-minilm tag can move to other weights. The pulled model's digest keys the embedding cache here, and the

@@ -8,7 +8,10 @@
  * and keyed so a changed dataset or embedding model never restores old data.
  */
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { load } from 'js-yaml';
 
 type Step = { name?: string; id?: string; uses?: string; if?: string; run?: string; with?: Record<string, string> };
@@ -107,10 +110,8 @@ describe('engine pre-gate cache saves', () => {
     });
 
     test(`${p.save}: runs when the job fails, never over an exact hit, and only after its inputs are good`, () => {
-      const cond = byId(p.save).if ?? '';
-      expect(cond).toContain('always()');
-      expect(cond).toContain(`steps.${p.restore}.outputs.cache-hit != 'true'`);
-      expect(cond).toContain(`steps.${p.after}.outcome == 'success'`);
+      // The whole condition, so an added success() or a dropped guard fails here.
+      expect(byId(p.save).if).toBe(`always() && steps.${p.restore}.outputs.cache-hit != 'true' && steps.${p.after}.outcome == 'success'`);
     });
 
     test(`${p.save}: comes after every step that can fail the job`, () => {
@@ -133,5 +134,36 @@ describe('engine pre-gate cache saves', () => {
       expect(String(s.with?.path)).not.toContain('longmemeval');
       expect(String(s.with?.path)).not.toContain('gbrain-engine-pregate');
     }
+  });
+});
+
+describe('engine pre-gate dataset download', () => {
+  /** Run the download step's script with a stand-in curl that writes `served` to its -o file. */
+  function runDownload(cached: string | null, served: string) {
+    const dir = mkdtempSync(join(tmpdir(), 'pregate-lme-'));
+    try {
+      const bin = join(dir, 'bin');
+      mkdirSync(bin);
+      writeFileSync(join(dir, 'served'), served);
+      writeFileSync(join(bin, 'curl'), `#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && { cp "${join(dir, 'served')}" "$2"; exit 0; }; shift; done\nexit 1\n`);
+      chmodSync(join(bin, 'curl'), 0o755);
+      const f = join(dir, 'datasets', 'longmemeval', 'longmemeval_s_cleaned.json');
+      if (cached !== null) { mkdirSync(join(dir, 'datasets', 'longmemeval'), { recursive: true }); writeFileSync(f, cached); }
+      const r = Bun.spawnSync(['bash', '-c', byId('lmedownload').run!], {
+        env: { PATH: `${bin}:${process.env.PATH}`, HOME: dir, LME_S_URL: 'https://example.invalid/lme.json', LME_S_SHA256: createHash('sha256').update('good data').digest('hex') },
+      });
+      return { code: r.exitCode, file: readFileSync(f, 'utf8') };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test('a restored copy that fails its sha256 check is downloaded again, and the step passes', () => {
+    expect(runDownload('corrupt cache entry', 'good data')).toEqual({ code: 0, file: 'good data' });
+  });
+
+  test('a good restored copy is kept, and a bad download still fails the step', () => {
+    expect(runDownload('good data', 'never fetched')).toEqual({ code: 0, file: 'good data' });
+    expect(runDownload(null, 'bad download').code).not.toBe(0);
   });
 });
