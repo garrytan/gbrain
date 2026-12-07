@@ -102,7 +102,7 @@ pub(crate) fn to_halfvec(vector: &[f32], dims: Option<usize>) -> Result<Vec<f32>
 }
 
 /// `x` rounded to the nearest `f16` (ties to even), as an `f32`; `None` when it overflows.
-fn half_round(x: f32) -> Option<f32> {
+pub(crate) fn half_round(x: f32) -> Option<f32> {
     if x == 0.0 {
         return Some(x);
     }

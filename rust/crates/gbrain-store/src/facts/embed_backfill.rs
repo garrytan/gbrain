@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::doctor::{embeddable_staleness, embedding_dims};
-use super::embedding::{md5_hex, parse_vector, to_halfvec};
+use super::embedding::{half_round, md5_hex, parse_vector, to_halfvec};
 use super::{BY_SOURCE, FactRecord, fact_key, read_fact, text_key, with_id, write_fact};
 use crate::Store;
 use crate::config::read_config;
@@ -80,6 +80,45 @@ fn row_version(read: &dyn KvRead, id: u64) -> Result<Option<String>> {
     Ok(read
         .get(&fact_key(id))?
         .map(|bytes| md5_hex(&String::from_utf8_lossy(&bytes))))
+}
+
+/// `$n::halfvec(dims)` of a vector literal. [`parse_vector`] words its errors for the `vector` type; this install casts
+/// to `halfvec`, so the message names that type, as the SQL engines' does (the code stays the store's own). The SQL
+/// engines read each element straight into `halfvec`, so an element too large for it fails first, naming the element
+/// as it was written, before any later element or the width is looked at.
+fn halfvec_of(literal: &str, width: usize) -> Result<Vec<f32>> {
+    let inner = literal
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'));
+    for token in inner.into_iter().flat_map(|inner| inner.split(',')) {
+        let token = token.trim();
+        match token.parse::<f32>() {
+            Ok(x) if x.is_finite() && half_round(x).is_none() => {
+                return Err(StoreError::invalid(format!(
+                    "\"{token}\" is out of range for type halfvec"
+                )));
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    let named = |mut e: StoreError| {
+        if let Some(rest) = e.message.strip_prefix("vector ") {
+            e.message = format!("halfvec {rest}");
+        } else if let Some(rest) = e
+            .message
+            .strip_prefix("invalid input syntax for type vector:")
+        {
+            e.message = format!("invalid input syntax for type halfvec:{rest}");
+        } else if let Some(head) = e.message.strip_suffix(" in vector") {
+            e.message = format!("{head} in halfvec");
+        } else if let Some(head) = e.message.strip_suffix("type vector") {
+            e.message = format!("{head}type halfvec");
+        }
+        e
+    };
+    to_halfvec(&parse_vector(literal).map_err(named)?, Some(width))
 }
 
 impl Store {
@@ -235,7 +274,7 @@ impl Store {
             // malformed or not `dims` wide fails the install even for a row that no longer matches.
             let mut vectors = Vec::with_capacity(rows.len());
             for (_, row) in &rows {
-                vectors.push(to_halfvec(&parse_vector(&row.embedding)?, Some(width))?);
+                vectors.push(halfvec_of(&row.embedding, width)?);
             }
             let archived = read_source(&*tx, &q.source_id)?.is_none_or(|s| s.archived);
             let mut installed = 0u64;
@@ -353,12 +392,25 @@ mod tests {
         let (s, id) = brain_with_fact("4");
         let stale = |embedding: &str| json!([{ "id": id.to_string(), "version": "stale", "embedding": embedding }]);
         for (dims, embedding, message) in [
-            (4.0, "[]", "vector must have at least 1 dimension"),
+            (4.0, "[]", "halfvec must have at least 1 dimension"),
             (4.0, "[1,2]", "expected 4 dimensions, not 2"),
+            (4.0, "[1,NaN,0,0]", "NaN not allowed in halfvec"),
+            (4.0, "[1,inf,0,0]", "infinite value not allowed in halfvec"),
+            (
+                4.0,
+                "[1,x,0,0]",
+                "invalid input syntax for type halfvec: \"[1,x,0,0]\"",
+            ),
+            (4.0, "", "invalid input syntax for type halfvec: \"\""),
+            (
+                4.0,
+                "[1,1e6,0,0]",
+                "\"1e6\" is out of range for type halfvec",
+            ),
             (
                 4.0,
                 "[1,2",
-                "invalid input syntax for type vector: \"[1,2\"",
+                "invalid input syntax for type halfvec: \"[1,2\"",
             ),
         ] {
             let e = install(&s, dims, stale(embedding)).unwrap_err();
@@ -371,7 +423,7 @@ mod tests {
         let (s, id) = brain_with_fact("0");
         let stale = |embedding: &str| json!([{ "id": id.to_string(), "version": "stale", "embedding": embedding }]);
         for (embedding, message) in [
-            ("[]", "vector must have at least 1 dimension"),
+            ("[]", "halfvec must have at least 1 dimension"),
             ("[1,2]", "expected 0 dimensions, not 2"),
         ] {
             let e = install(&s, 0.0, stale(embedding)).unwrap_err();
