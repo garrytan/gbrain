@@ -281,6 +281,8 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     const presented = auth && typeof auth === 'object' && auth.scheme === 'bearer' ? auth.token : undefined;
     const done = (who: AuthenticatedPrincipal) => {
       principal = who;
+      // M13 option C: positions reveal a global clock and cannot fence a member's reads across connections.
+      if (who.kind !== 'local_owner' && who.kind !== 'owner_token') caps.delete('positions');
       leavePreauth();
       if (helloTimer) clearTimeout(helloTimer);
       follower = primaryFollowerSession({ engine: side.engine, principal: who, network, offered: offered.has(FOLLOWER_CAP), opts: opts.follower, socket, refuse: refuseConnection, log: opts.log, gate: state.gate });
@@ -335,6 +337,9 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     if (refusedReusedId(id, member)) return; // before every answer by id (a replay too); frames prepare one at a time
     const stale = staleCredential() ?? probeCallRefusal(principal!, kind, member, frame);
     if (stale) { replyDirect(id, member, stale); return; }
+    if (frame.min_position !== undefined && !caps.has('positions')) {
+      replyDirect(id, member, servedPositionRefused(member, 'unsupported')); return;
+    }
     let remote: boolean;
     try { remote = effectiveRemote(principal!, frame.remote, member); } catch (error) { replyDirect(id, member, error); return; }
     const remoteRefused = remote ? remoteCallRefusal(kind, member, frame.args, principal!, frame.txn !== undefined) : null;

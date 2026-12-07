@@ -326,7 +326,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
         if (op !== 'commit') { writeFrame({ t: 'result', id, ok: true, value: null }); return; }
         const position = await committedPosition(open.engine);
         const refused = open.gated && ctx.afterCommit ? await ctx.afterCommit(positionWire(position)) : null;
-        writeFrame(refused ? { t: 'result', id, ok: false, error: encodeErr(refused) } : { t: 'result', id, ok: true, value: encodeValue(position) });
+        writeFrame(refused ? { t: 'result', id, ok: false, error: encodeErr(refused) } : { t: 'result', id, ok: true, value: encodeValue(ctx.caps().has('positions') ? position : null) });
       },
       (error: unknown) => writeFrame(op === 'rollback' && (error as { rolledBackByClient?: boolean })?.rolledBackByClient
         ? { t: 'result', id, ok: true, value: null }
