@@ -205,7 +205,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listPageBeliefLifetimes', 'listPageChangeReasons', 'listPageContentHashes', 'listPageFenceFactCells',
   'listPageGitEffectsForStrip', 'listPageIdSlugs', 'listPageLinkStreams', 'listPageMirrorFacts',
   'listPageMirrorTakeHashes', 'listPageOutLinks', 'listPageProseHits', 'listPagePurgeLiveClaims', 'listPagePurgeRows',
-  'listPagePurgeTombstones', 'listPageQuoteTiers', 'listPageRefsByIds', 'listPageRefsForSlugs',
+  'listPagePurgeTombstones', 'listPageQuoteTiers', 'listPageRefsByIds', 'listPageRefsForSlugs', 'listFlaggedPages', 'listActivationSuppressedPageIds',
   'listPageSecretOccurrences', 'listPageSegmentShas', 'listPageSourcePathsForPurge', 'listPageStates',
   'listPageStatusByRef', 'listPageTakeRowNums', 'listPageTimelineReceipts', 'listPageTrustTiersByKey',
   'listPageTruths', 'listPageTypePairs', 'listPageVersionBodiesForPurge', 'listPageVersionFenceBodies',

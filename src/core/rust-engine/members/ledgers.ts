@@ -230,6 +230,8 @@ export const LEDGER_MEMBERS = {
   listVersionTrustTiers: 'page_versions',
   listVersionReasonWriters: 'page_versions',
   listPageRefsByIds: 'pages',
+  listFlaggedPages: 'pages',
+  listActivationSuppressedPageIds: 'pages',
   listPageQuoteTiers: 'pages',
   listPageTrustTiersByKey: 'pages',
   lockLivePagesByKey: 'pages',
