@@ -605,6 +605,7 @@ stored.
 
 ```bash
 gbrain decide receipts [--slot <slot>] [--since <hours>] [--json]    # aggregates only
+gbrain decide receipts --reliability [--slot <slot>] [--since <hours>] [--json]  # per-slot & per-model reliability rollup
 gbrain decide receipts --slot evidence --what-if-threshold 0.4       # replay a threshold, no provider call
 ```
 

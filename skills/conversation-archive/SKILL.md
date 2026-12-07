@@ -329,7 +329,8 @@ every time.
   refusal carries the current tail sha in its fix: re-read, then append again.
 - To fix a line you saw in a window read, call `edit_page` with `within` set to
   the window's `edit_target` range. That tells repeated lines ("ok", "thanks")
-  apart without matching the rest of the page.
+  apart without matching the rest of the page. For heading-scoped updates on a
+  page, read with `get_page` `section:` and write back with `edit_page` `section:`.
 - An append bigger than one request goes through an upload session with mode
   `append`; `gbrain append` does this by itself.
 

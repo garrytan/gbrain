@@ -21,7 +21,7 @@ import type { AuthInfo, ParamDef } from '../src/core/ops/contract.ts';
 import { dispatchToolCall, dispatchRenderContext } from '../src/mcp/dispatch.ts';
 import * as surfaces from '../src/mcp/surface.ts';
 import { allowedOpNames, filterOpsForSurface, type McpSurface } from '../src/mcp/surface.ts';
-import { PARAM_NOT_ON_SURFACE_CODE } from '../src/mcp/hidden-tool-hint.ts';
+import { PARAM_NOT_ON_SURFACE_CODE, paramNotOnSurface } from '../src/mcp/hidden-tool-hint.ts';
 import { CODES } from '../src/core/error-registry.ts';
 import { SUBMIT_AGENT_DEFAULT_MAX_TURNS } from '../src/core/ops/jobs.ts';
 import { importFromContent } from '../src/core/import-file.ts';
@@ -394,6 +394,80 @@ for (const kind of testBackends()) {
     });
   });
 }
+
+describe('nested fullSurfaceOnly param confinement and STARTER_CALLABLE_NESTED_PARAMS (ossgb-1206 A1)', () => {
+  const editPageOp = operations.find(o => o.name === 'edit_page')!;
+  const getPageOp = operations.find(o => o.name === 'get_page')!;
+
+  test('get_page section is advertised directly on starter and core; edit_page edits[].expect_matches is stripped on starter/core and present on full', () => {
+    for (const surface of ['core', 'starter'] as const) {
+      const [gp] = filterOpsForSurface([getPageOp], surface);
+      expect(gp?.params.section).toBeDefined();
+      const [ep] = filterOpsForSurface([editPageOp], surface);
+      expect(ep?.params.section).toBeDefined();
+      expect(ep?.params.edits?.items?.properties?.expect_matches).toBeUndefined();
+      expect(ep?.params.edits?.items?.properties?.old_text).toBeDefined();
+    }
+    const [fullEp] = filterOpsForSurface([editPageOp], 'full');
+    expect(fullEp?.params.edits?.items?.properties?.expect_matches).toBeDefined();
+  });
+
+  test('STARTER_CALLABLE_NESTED_PARAMS allows edits[].expect_matches on starter while refusing unallowlisted nested fullSurfaceOnly fields', () => {
+    expect(surfaces.nestedHiddenParamKeys(editPageOp, { edits: [{ old_text: 'a', new_text: 'b', expect_matches: 2 }] }, 'starter'))
+      .toEqual(['edits[].expect_matches']);
+    expect(surfaces.nestedParamCallable(editPageOp, 'edits[].expect_matches', 'starter')).toBe(true);
+    expect(paramNotOnSurface(editPageOp, { slug: 'notes/x', expected_revision: 'r', edits: [{ old_text: 'a', new_text: 'b', expect_matches: 2 }] },
+      { surface: 'starter', ceiling: 'full', transport: 'stdio', canWiden: true, readOnly: false, isCallable: () => true })).toBeNull();
+
+    for (const [opName, nested] of Object.entries(surfaces.STARTER_CALLABLE_NESTED_PARAMS)) {
+      const fullOp = operations.find(o => o.name === opName)!;
+      const starterOp = filterOpsForSurface([fullOp], 'starter')[0]!;
+      expect(fullOp).toBeDefined();
+      expect(starterOp).toBeDefined();
+      for (const [path, why] of Object.entries(nested)) {
+        expect(why.length).toBeGreaterThan(20);
+        const m = /^([^.[]+)(\[\])?\.(.+)$/.exec(path);
+        expect(m).not.toBeNull();
+        const [, top, isArr, leaf] = m!;
+        const fullContainer = isArr ? fullOp.params[top!]?.items?.properties : fullOp.params[top!]?.properties;
+        const starterContainer = isArr ? starterOp.params[top!]?.items?.properties : starterOp.params[top!]?.properties;
+        expect(fullContainer?.[leaf!]?.fullSurfaceOnly).toBe(true);
+        expect(starterContainer?.[leaf!]).toBeUndefined();
+      }
+    }
+
+    const syntheticOp = {
+      ...editPageOp,
+      params: {
+        ...editPageOp.params,
+        edits: {
+          ...editPageOp.params.edits!,
+          items: {
+            ...editPageOp.params.edits!.items!,
+            properties: {
+              ...editPageOp.params.edits!.items!.properties!,
+              secret_knob: { type: 'boolean' as const, fullSurfaceOnly: true, description: 'Full-only test knob.' },
+            },
+          },
+        },
+      },
+    };
+    const refused = paramNotOnSurface(syntheticOp, { slug: 'notes/x', expected_revision: 'r', edits: [{ old_text: 'a', new_text: 'b', secret_knob: true }] },
+      { surface: 'starter', ceiling: 'full', transport: 'stdio', canWiden: true, readOnly: false, isCallable: () => true });
+    expect(refused?.code).toBe(CODE);
+    expect(refused?.message).toContain('edits[].secret_knob');
+
+    // filterCallableNestedParamDef retains allowlisted nested fullSurfaceOnly fields (edits[].expect_matches)
+    // and strips unallowlisted nested fullSurfaceOnly properties (edits[].secret_knob) on starter.
+    const filteredStarter = surfaces.filterCallableNestedParamDef(syntheticOp, syntheticOp.params.edits!, 'edits', 'starter');
+    expect(filteredStarter.items?.properties).toHaveProperty('old_text');
+    expect(filteredStarter.items?.properties).toHaveProperty('expect_matches');
+    expect(filteredStarter.items?.properties).not.toHaveProperty('secret_knob');
+    const filteredFull = surfaces.filterCallableNestedParamDef(syntheticOp, syntheticOp.params.edits!, 'edits', 'full');
+    expect(filteredFull.items?.properties).toHaveProperty('expect_matches');
+    expect(filteredFull.items?.properties).toHaveProperty('secret_knob');
+  });
+});
 
 describe('a starter caller\'s off-surface content_origin', () => {
   const remember = operations.find(o => o.name === 'remember')!;

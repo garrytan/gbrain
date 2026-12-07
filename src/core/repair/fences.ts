@@ -434,7 +434,7 @@ async function applyFence(ctx: OperationContext, entry: ApprovedFence, opts: App
   const read = await readFenceTarget(engine, src, { key: entry.key, path: entry.path });
   if (!read.ok) return skipped(moved, `The candidate is ${read.reason === 'gone' ? 'gone' : read.reason}.`);
   const target = read.target;
-  if (target.before !== entry.before || (target.snapshot?.revision ?? null) !== entry.revision && target.mode !== 'managed' && target.mode !== 'legacy') {
+  if (target.mode !== entry.mode || target.before !== entry.before || (target.snapshot?.revision ?? null) !== entry.revision && target.mode !== 'managed' && target.mode !== 'legacy') {
     return skipped(moved, `${entry.path ?? entry.slug} changed since it was ${opts.expect ? 'previewed' : 'read'}; preview again with gbrain repair fences --source ${src.id}.`);
   }
   const runModel = (await settings(engine, { noLlm: opts.noLlm })).model;

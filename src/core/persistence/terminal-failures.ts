@@ -29,7 +29,7 @@ import { MANAGED_SYNC_PASS_OP } from './sync-pass-row.ts';
 import { SYNC_PASS_SUPERSEDED } from './sync-checkpoint-replaced.ts';
 import type { PublicCategory } from './public-category.ts';
 import { GRANDFATHER_RETIRED } from './publication-failure.ts';
-import { classifyTerminal, dispositionOf, driftSinceAction, faultOperation, TERMINAL_FIXED_IN, supersessionOrderSql, supersessionSql, terminalInspectArgv, terminalKnockOnSql, type TerminalCategory,
+import { classifyTerminal, dispositionOf, driftSinceAction, faultOperation, TERMINAL_FIXED_IN, supersessionAggregateCtes, supersessionOrderSql, supersessionSql, terminalInspectArgv, terminalKnockOnSql, type TerminalCategory,
   type TerminalDisposition, type TerminalVerdict, CONNECTION_MESSAGE_PATTERN, LEGACY_PUBLICATION_PREFIX } from './terminal-classify.ts';
 
 export const TERMINAL_WINDOW_KEY = 'persistence.terminal_failures.window_days';
@@ -129,29 +129,35 @@ export type TerminalSummary = { status: 'ok'; window_days: number; window_clampe
  * The one aggregate. `sourceIds` narrows it (a remote scope or one source); otherwise every non-archived source.
  * `checkpointBlockers` are PR A's `checkpoint_blockers` per source (the caller read them; this module never recomputes them).
  */
-export async function readTerminalFailureSummary(engine: BrainEngine, opts: { sourceIds?: string[]; thresholds?: TerminalThresholds;
-  checkpointBlockers?: Map<string, Array<{ request_id: string; slug: string; knock_on: boolean; recovery: boolean }>> } = {}): Promise<TerminalSummary> {
-  const t = opts.thresholds ?? await readTerminalThresholds(engine);
-  const schemaBehind = await readSchemaBehind(engine);
-  const span = Math.max(t.windowDays, 8);
+const SUMMARY_CARRY_COLUMNS = [
+  { name: 'request_id', nullExpr: 'NULL::text' },
+  { name: 'origin', nullExpr: 'NULL::text' },
+  { name: 'reason', nullExpr: 'NULL::text' },
+  { name: 'cause', nullExpr: 'NULL::text' },
+  { name: 'blocked_reason', nullExpr: 'NULL::text' },
+  { name: 'compacted', nullExpr: 'NULL::boolean' },
+  { name: 'knock_on', nullExpr: 'NULL::boolean' },
+  { name: 'routed_message', nullExpr: 'NULL::text' },
+  { name: 'build', nullExpr: 'NULL::text' },
+  { name: 'ended_at', nullExpr: 'NULL::timestamptz' },
+] as const;
+
+/** SQL statement used by `readTerminalFailureSummary` (exported so parity and EXPLAIN plan tests exercise the exact production query). */
+export function terminalFailureSummarySql(): string {
   const days = Array.from({ length: 7 }, (_, i) => `count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND NOT settled AND ended_at <= now()-interval '${i + 1} day' AND ended_at > now()-interval '${i + 2} day')::int AS d${i + 2}`).join(',\n      ');
-  const rows = await bounded<KeyColumns & { set: number; resolved: boolean | null; rows: number; in_window: number; n_24h: number; oldest: string | null; oldest_age: number | null;
-    distinct_slugs: number; distinct_intents: number; recovery_ids: string[] | null; recovery_slugs: string[] | null } & Record<string, number>>(engine,
-    `WITH base AS (
+  const sup = supersessionAggregateCtes('base', SYNC_PASS_SUPERSEDED, SUMMARY_CARRY_COLUMNS);
+  return `WITH RECURSIVE base AS MATERIALIZED (
       SELECT r.id, r.request_id::text AS request_id, r.source_id, r.slug, r.digest, r.sequence, r.operation, r.intent->>'kind' AS intent_kind, r.state, r.error_code,
         r.error_detail->>'origin' AS origin, ${SCHEMA_AWARE_REASON('r')} AS reason, r.error_detail->>'cause' AS cause,
         r.recovery IS NOT NULL AS has_recovery, r.blocked_reason, r.compacted, ${terminalKnockOnSql('r')} AS knock_on,
         ${ROUTED_MESSAGE('r')} AS routed_message, ${BUILD('r')} AS build, ${ENDED('r')} AS ended_at
       FROM persistence_requests r JOIN sources s ON s.id=r.source_id AND s.archived IS NOT TRUE
       WHERE (${RECOVERY('r')} OR (${TERMINAL('r')} AND ${ENDED('r')} > now()-($1::int*interval '1 day')))
-        AND ($2::text[] IS NULL OR r.source_id=ANY($2::text[]))
-    ), resolved AS (
-      SELECT r.id, EXISTS (SELECT 1 FROM persistence_requests c WHERE ${supersessionSql('r', 'c', 'r.intent_kind')} AND c.state='committed') AS settled
-      FROM base r WHERE NOT r.has_recovery AND EXISTS (SELECT 1 FROM persistence_requests c WHERE ${supersessionSql('r', 'c', 'r.intent_kind')})
-    ), tagged AS (
-      SELECT b.*, (x.id IS NOT NULL OR (NOT b.has_recovery AND b.error_code='${SYNC_PASS_SUPERSEDED}')) AS resolved,
-        (COALESCE(x.settled, false) OR (NOT b.has_recovery AND b.error_code='${SYNC_PASS_SUPERSEDED}')) AS settled, (b.has_recovery OR b.ended_at > now()-($3::int*interval '1 day')) AS in_window, ${HISTORICAL_BY_BUILD('b')} AS historical_build
-      FROM base b LEFT JOIN resolved x ON x.id=b.id
+        AND ($2::text[] IS NULL OR (s.id=ANY($2::text[]) AND r.source_id=ANY($2::text[])))
+    ), ${sup.ctes}, tagged AS (
+      SELECT b.*, ${sup.resolved} AS resolved, ${sup.settled} AS settled,
+        (b.has_recovery OR b.ended_at > now()-($3::int*interval '1 day')) AS in_window, ${HISTORICAL_BY_BUILD('b')} AS historical_build
+      FROM ${sup.from}
     )
     SELECT GROUPING(state) AS set, source_id, state, error_code, origin, reason, cause, operation, intent_kind, has_recovery, blocked_reason, compacted, knock_on, routed_message, build, resolved,
       count(*) FILTER (WHERE in_window)::int AS rows, count(*) FILTER (WHERE in_window)::int AS in_window,
@@ -165,7 +171,17 @@ export async function readTerminalFailureSummary(engine: BrainEngine, opts: { so
       (array_agg(slug ORDER BY sequence) FILTER (WHERE has_recovery))[1:20] AS recovery_slugs
     FROM tagged
     GROUP BY GROUPING SETS ((source_id, state, error_code, origin, reason, cause, operation, intent_kind, has_recovery, blocked_reason, compacted, knock_on, routed_message, build, resolved), (source_id))
-    ORDER BY source_id`, [span, opts.sourceIds ?? null, t.windowDays]);
+    ORDER BY source_id`;
+}
+
+export async function readTerminalFailureSummary(engine: BrainEngine, opts: { sourceIds?: string[]; thresholds?: TerminalThresholds;
+  checkpointBlockers?: Map<string, Array<{ request_id: string; slug: string; knock_on: boolean; recovery: boolean }>> } = {}): Promise<TerminalSummary> {
+  const t = opts.thresholds ?? await readTerminalThresholds(engine);
+  const schemaBehind = await readSchemaBehind(engine);
+  const span = Math.max(t.windowDays, 8);
+  const rows = await bounded<KeyColumns & { set: number; resolved: boolean | null; rows: number; in_window: number; n_24h: number; oldest: string | null; oldest_age: number | null;
+    distinct_slugs: number; distinct_intents: number; recovery_ids: string[] | null; recovery_slugs: string[] | null } & Record<string, number>>(engine,
+    terminalFailureSummarySql(), [span, opts.sourceIds ?? null, t.windowDays]);
   if (rows === 'unknown') return { status: 'unknown', window_days: t.windowDays, reason: `the aggregate did not finish within ${TERMINAL_STATEMENT_MS} ms (or no connection within ${TERMINAL_ACQUIRE_MS} ms)` };
   const bySource = new Map<string, TerminalSourceSummary>();
   const summaryOf = (sourceId: string) => {

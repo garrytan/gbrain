@@ -510,6 +510,188 @@ function connectorRetrySql(r: string, c: string, rKind?: string): string {
           SELECT 1 FROM lineage WHERE request_id=k.request_id)))`;
 }
 
+export interface SupersessionCarryColumn {
+  name: string;
+  nullExpr: string;
+}
+
+/**
+ * #11104: set-based CTE equivalent of `supersessionSql` for the grouped terminal-failure aggregate
+ * (`readTerminalFailureSummary`). Replaces the per-failed-row correlated `EXISTS` scan (which grew as failed × later
+ * receipts per slug and hit the 5 s statement timeout at ~5,000 failed rows) with:
+ * - a single bounded sweep over `persistence_requests` (`sequence > min_seq`, active sources, and an in-place
+ *   `O(log S)` JSONB `#>>` lookup against nested `slug_maps` `{ source_id: { slug: min_seq } }` so unrelated receipts
+ *   are discarded in the scan filter with zero disk spill and no slug-count cliff) folded against `slugs` via
+ *   `UNION ALL` + `WindowAgg OVER (PARTITION BY source_id, slug)` — eliminating per-slug nested loops over
+ *   `persistence_requests` so skewed or stale `pg_stats` (e.g. a hot slug + an unanalyzed burst) can never fall back
+ *   to repeated sequence-range or sequential scans,
+ * - primary-key `persistence_requests_pkey` (`id = l.id`, guarded by `needs_intent`) lookups only on matched rows
+ *   whose supersession branch needs `intent`, preserving #8729's TOAST discipline,
+ * - zero CTE-to-CTE joins: `base UNION ALL later` evaluated via single-sort window functions over `(source_id, slug, digest)`
+ *   and `(source_id, slug)`, plus `connector_lineage` seeded from `later_matched` via PK lookup and walked back on the
+ *   unique `(principal_kind, principal_id, request_id)` key before folding via `UNION ALL` + `bool_or(...) OVER (PARTITION BY id)`.
+ */
+export function supersessionAggregateCtes(
+  baseCte: string,
+  syncedPassCode: string,
+  carryColumns: readonly SupersessionCarryColumn[] = [],
+): {
+  ctes: string; from: string; resolved: string; settled: string;
+} {
+  const removals = PAGE_REMOVAL_OPERATIONS.map(op => `'${op}'`).join(',');
+  const carrySelect = carryColumns.length ? `, ${carryColumns.map(c => `b.${c.name}`).join(', ')}` : '';
+  const carryNulls = carryColumns.length ? `, ${carryColumns.map(c => `${c.nullExpr} AS ${c.name}`).join(', ')}` : '';
+  const carryPass = carryColumns.length ? `, ${carryColumns.map(c => c.name).join(', ')}` : '';
+  const carryW = carryColumns.length ? `, ${carryColumns.map(c => `w.${c.name}`).join(', ')}` : '';
+  const ctes = `slugs AS MATERIALIZED (
+      SELECT source_id, slug, min(sequence) AS min_seq,
+        bool_or(operation='put_page') AS has_put_page,
+        bool_or(slug='__managed_sync_checkpoint__' AND operation='submit_job' AND COALESCE(intent_kind,'managed_sync_checkpoint')='managed_sync_checkpoint') AS has_checkpoint,
+        bool_or(operation='submit_job' AND intent_kind IN (${SYNC_PAGE_WRITE_KINDS})) AS has_sync_page,
+        min(sequence) FILTER (WHERE operation='submit_job' AND intent_kind IN (${CONNECTOR_WRITE_KINDS})) AS min_connector_seq
+      FROM ${baseCte}
+      WHERE NOT has_recovery AND error_code IS DISTINCT FROM '${syncedPassCode}'
+      GROUP BY source_id, slug
+    ), slug_bounds AS MATERIALIZED (
+      SELECT min(min_seq) AS min_seq,
+        array_agg(DISTINCT source_id) AS source_ids,
+        (SELECT jsonb_object_agg(source_id, slug_map)
+          FROM (SELECT source_id, jsonb_object_agg(slug, min_seq::text) AS slug_map FROM slugs GROUP BY source_id) sm) AS slug_maps
+      FROM slugs
+    ), later_pool AS (
+      SELECT true AS _is_slug, NULL::uuid AS id, s.source_id, s.slug, s.min_seq AS sequence,
+        NULL::text AS digest, NULL::text AS state, NULL::text AS operation, NULL::uuid AS worktree_id,
+        s.min_seq, s.has_put_page, s.has_checkpoint, s.has_sync_page, s.min_connector_seq
+      FROM slugs s
+      UNION ALL
+      SELECT false AS _is_slug, c.id, c.source_id, c.slug, c.sequence,
+        c.digest, c.state, c.operation, c.worktree_id,
+        NULL::bigint, false, false, false, NULL::bigint
+      FROM persistence_requests c
+      WHERE c.sequence > (SELECT min_seq FROM slug_bounds)
+        AND c.source_id = ANY(((SELECT source_ids FROM slug_bounds)::text[]))
+        AND c.sequence > (((SELECT slug_maps FROM slug_bounds) #>> ARRAY[c.source_id, c.slug])::bigint)
+        AND c.state IN ('committed','failed','queued','running','recovering')
+    ), later_matched AS MATERIALIZED (
+      SELECT id, source_id, slug, sequence, digest, state, operation, worktree_id,
+        slug_has_put_page, slug_has_checkpoint, slug_has_sync_page, slug_min_connector_seq,
+        ((slug_has_put_page AND state='failed' AND operation='put_page')
+          OR (slug_has_checkpoint AND state='committed' AND operation='submit_job')
+          OR (slug_has_sync_page AND state='committed' AND operation='submit_job' AND worktree_id IS NOT NULL AND slug='__managed_sync_checkpoint__')) AS needs_intent
+      FROM (
+        SELECT _is_slug, id, source_id, slug, sequence, digest, state, operation, worktree_id,
+          min(CASE WHEN _is_slug THEN min_seq END) OVER (PARTITION BY source_id, slug) AS slug_min_seq,
+          bool_or(CASE WHEN _is_slug THEN has_put_page END) OVER (PARTITION BY source_id, slug) AS slug_has_put_page,
+          bool_or(CASE WHEN _is_slug THEN has_checkpoint END) OVER (PARTITION BY source_id, slug) AS slug_has_checkpoint,
+          bool_or(CASE WHEN _is_slug THEN has_sync_page END) OVER (PARTITION BY source_id, slug) AS slug_has_sync_page,
+          min(CASE WHEN _is_slug THEN min_connector_seq END) OVER (PARTITION BY source_id, slug) AS slug_min_connector_seq
+        FROM later_pool
+      ) m
+      WHERE NOT _is_slug AND slug_min_seq IS NOT NULL AND sequence > slug_min_seq
+    ), later AS (
+      SELECT l.source_id, l.slug, l.sequence, l.digest, l.state, l.operation,
+        CASE WHEN l.slug_has_put_page AND l.state='failed' AND l.operation='put_page'
+          THEN COALESCE(NOT (k.intent ? 'kind'), false) ELSE false END AS is_failed_caller_put,
+        CASE WHEN l.slug_has_checkpoint AND l.state='committed' AND l.operation='submit_job'
+          THEN COALESCE(k.intent->>'kind','managed_sync_checkpoint')='managed_sync_checkpoint' ELSE false END AS is_committed_checkpoint,
+        CASE WHEN l.slug_has_sync_page AND l.state='committed'
+          AND (l.operation IN (${PAGE_CONTENT_WRITES}) OR (l.operation='submit_job' AND l.worktree_id IS NOT NULL
+            AND (l.slug<>'__managed_sync_checkpoint__' OR k.intent->>'kind' IN (${SYNC_PAGE_WRITE_KINDS}))))
+          THEN true ELSE false END AS is_committed_sync_page_write
+      FROM later_matched l
+      LEFT JOIN LATERAL (
+        SELECT k.intent FROM persistence_requests k WHERE l.needs_intent AND k.id=l.id OFFSET 0
+      ) k ON true
+    ), connector_lineage(id, principal_kind, principal_id, source_id, source_incarnation, operation, slug, intent_kind, sequence, intent, depth) AS (
+      SELECT cc.id, cc.principal_kind, cc.principal_id, cc.source_id, cc.source_incarnation, cc.operation, cc.slug,
+        cc.intent->>'kind', cc.sequence, cc.intent, 0
+      FROM later_matched lm
+      JOIN LATERAL (
+        SELECT cc.id, cc.principal_kind, cc.principal_id, cc.source_id, cc.source_incarnation, cc.operation, cc.slug,
+          cc.sequence, cc.intent
+        FROM persistence_requests cc
+        WHERE cc.id=lm.id
+        OFFSET 0
+      ) cc ON true
+      WHERE lm.slug_min_connector_seq IS NOT NULL AND lm.sequence>lm.slug_min_connector_seq
+        AND lm.operation='submit_job' AND lm.state='committed'
+        AND cc.intent->>'kind' IN (${CONNECTOR_WRITE_KINDS}) AND COALESCE(cc.intent ? 'retryOf', false)
+      UNION ALL
+      SELECT p.id, l.principal_kind, l.principal_id, l.source_id, l.source_incarnation, l.operation, l.slug,
+        l.intent_kind, p.sequence, p.intent, l.depth+1
+      FROM connector_lineage l
+      JOIN LATERAL (
+        SELECT p.id, p.sequence, p.source_id, p.source_incarnation, p.operation, p.slug, p.intent
+        FROM persistence_requests p
+        WHERE p.principal_kind=l.principal_kind AND p.principal_id=l.principal_id
+          AND p.request_id=CASE WHEN l.intent->>'retryOf' ~ ${UUID_TEXT} THEN (l.intent->>'retryOf')::uuid END
+        OFFSET 0
+      ) p ON true
+      WHERE l.depth<${CONNECTOR_RETRY_LINEAGE_MAX_DEPTH} AND p.sequence<l.sequence
+        AND p.source_id=l.source_id AND p.source_incarnation=l.source_incarnation
+        AND p.operation=l.operation AND p.slug=l.slug AND p.intent->>'kind'=l.intent_kind
+    ), sup_combined AS (
+      SELECT true AS _is_base, b.id, b.source_id, b.slug, b.digest, b.sequence, b.operation, b.intent_kind, b.state, b.error_code, b.has_recovery,
+        false AS is_failed_caller_put, false AS is_committed_checkpoint, false AS is_committed_sync_page_write${carrySelect}
+      FROM ${baseCte} b
+      UNION ALL
+      SELECT false AS _is_base, NULL::uuid AS id, l.source_id, l.slug, l.digest, l.sequence, l.operation, NULL::text AS intent_kind, l.state, NULL::text AS error_code, false AS has_recovery,
+        l.is_failed_caller_put, l.is_committed_checkpoint, l.is_committed_sync_page_write${carryNulls}
+      FROM later l
+    ), sup_windowed AS (
+      SELECT _is_base, id, source_id, slug, digest, sequence, operation, intent_kind, state, error_code, has_recovery${carryPass},
+        max(CASE WHEN NOT _is_base THEN sequence END) OVER (PARTITION BY source_id, slug, digest) AS max_digest_seq,
+        max(CASE WHEN NOT _is_base AND state='committed' THEN sequence END) OVER (PARTITION BY source_id, slug, digest) AS max_digest_committed_seq,
+        max(CASE WHEN NOT _is_base AND state<>'failed' AND operation IN (${removals}) THEN sequence END) OVER (PARTITION BY source_id, slug) AS max_removal_active,
+        max(CASE WHEN NOT _is_base AND state='committed' AND operation IN (${removals}) THEN sequence END) OVER (PARTITION BY source_id, slug) AS max_removal_committed,
+        max(CASE WHEN NOT _is_base AND state<>'failed' THEN sequence END) OVER (PARTITION BY source_id, slug) AS max_any_active,
+        max(CASE WHEN NOT _is_base AND state='committed' THEN sequence END) OVER (PARTITION BY source_id, slug) AS max_any_committed,
+        max(CASE WHEN NOT _is_base AND is_committed_checkpoint THEN sequence END) OVER (PARTITION BY source_id, slug) AS max_checkpoint_committed,
+        max(CASE WHEN NOT _is_base AND is_failed_caller_put THEN sequence END) OVER (PARTITION BY source_id, slug) AS max_failed_caller_put,
+        max(CASE WHEN NOT _is_base AND is_committed_sync_page_write THEN sequence END) OVER (PARTITION BY source_id, slug) AS max_sync_page_committed
+      FROM sup_combined
+    ), sup_conn_combined AS (
+      SELECT true AS _is_base, w.id, w.source_id, w.slug, w.digest, w.sequence, w.operation, w.intent_kind, w.state, w.error_code, w.has_recovery${carryW},
+        w.max_digest_seq, w.max_digest_committed_seq, w.max_removal_active, w.max_removal_committed, w.max_any_active, w.max_any_committed,
+        w.max_checkpoint_committed, w.max_failed_caller_put, w.max_sync_page_committed
+      FROM sup_windowed w
+      WHERE w._is_base
+      UNION ALL
+      SELECT false AS _is_base, cr.id, NULL::text AS source_id, NULL::text AS slug, NULL::text AS digest, NULL::bigint AS sequence,
+        NULL::text AS operation, NULL::text AS intent_kind, NULL::text AS state, NULL::text AS error_code, false AS has_recovery${carryNulls},
+        NULL::bigint, NULL::bigint, NULL::bigint, NULL::bigint, NULL::bigint, NULL::bigint, NULL::bigint, NULL::bigint, NULL::bigint
+      FROM (SELECT DISTINCT id FROM connector_lineage WHERE depth>0) cr
+    ), sup_annotated AS (
+      SELECT *, COALESCE(bool_or(NOT _is_base) OVER (PARTITION BY id), false) AS is_connector_resolved
+      FROM sup_conn_combined
+    ), sup_rows AS (
+      SELECT id, source_id, slug, digest, sequence, operation, intent_kind, state, error_code, has_recovery${carryPass},
+        max_digest_seq, max_digest_committed_seq, max_removal_active, max_removal_committed, max_any_active, max_any_committed,
+        max_checkpoint_committed, max_failed_caller_put, max_sync_page_committed, is_connector_resolved
+      FROM sup_annotated
+      WHERE _is_base
+    )`;
+  const resolved = `COALESCE(NOT b.has_recovery AND (
+          b.error_code='${syncedPassCode}'
+          OR (b.digest IS NOT NULL AND b.max_digest_seq > b.sequence)
+          OR b.max_removal_active > b.sequence
+          OR (b.operation='put_page' AND (b.max_any_active > b.sequence OR b.max_failed_caller_put > b.sequence))
+          OR (b.slug='__managed_sync_checkpoint__' AND b.operation='submit_job' AND COALESCE(b.intent_kind,'managed_sync_checkpoint')='managed_sync_checkpoint' AND b.max_checkpoint_committed > b.sequence)
+          OR (b.operation='submit_job' AND b.intent_kind IN (${SYNC_PAGE_WRITE_KINDS}) AND b.max_sync_page_committed > b.sequence)
+          OR (b.operation='submit_job' AND b.intent_kind IN (${CONNECTOR_WRITE_KINDS}) AND b.is_connector_resolved)
+        ), false)`;
+  const settled = `COALESCE(NOT b.has_recovery AND (
+          b.error_code='${syncedPassCode}'
+          OR (b.digest IS NOT NULL AND b.max_digest_committed_seq > b.sequence)
+          OR b.max_removal_committed > b.sequence
+          OR (b.operation='put_page' AND b.max_any_committed > b.sequence)
+          OR (b.slug='__managed_sync_checkpoint__' AND b.operation='submit_job' AND COALESCE(b.intent_kind,'managed_sync_checkpoint')='managed_sync_checkpoint' AND b.max_checkpoint_committed > b.sequence)
+          OR (b.operation='submit_job' AND b.intent_kind IN (${SYNC_PAGE_WRITE_KINDS}) AND b.max_sync_page_committed > b.sequence)
+          OR (b.operation='submit_job' AND b.intent_kind IN (${CONNECTOR_WRITE_KINDS}) AND b.is_connector_resolved)
+        ), false)`;
+  return { ctes, from: 'sup_rows b', resolved, settled };
+}
+
 /** The order that picks the most telling superseding request: the same intent committed, then the same intent, then the oldest later write. */
 export function supersessionOrderSql(r: string, c: string): string {
   return `(${c}.digest=${r}.digest AND ${c}.state='committed') DESC, (${c}.digest=${r}.digest) DESC, ${c}.sequence`;
