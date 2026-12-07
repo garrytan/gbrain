@@ -22,6 +22,7 @@ import { nameWords, matchNameVariant, editDistance, type NameMatchKind } from '.
 import { isFactEntityPage } from './resolve.ts';
 import { remoteReadFloorSql } from '../search/private-visibility.ts';
 import { buildVisibilityClause } from '../search/sql-ranking.ts';
+import type { TrustTier } from '../trust/tier.ts';
 
 export type NearNameKind = 'same' | 'typo' | 'acronym';
 
@@ -150,17 +151,18 @@ export interface EntityNameLoad { names: EntityName[]; truncated: boolean; alias
  * The live entity names (title, aliases, slug basename) of one source a caller may read: fact-entity pages
  * plus the source pack's linkable entity types. Private pages are left out for callers that exclude them,
  * so a hidden page never shapes what a restricted caller is shown. For every caller it also applies search's
- * page gate, buildVisibilityClause('p', 's'): soft-deleted pages, pages marked in needs_rederive, pages whose
- * text projection is not served, quarantined pages, pinned-question pages and pages of an archived source.
+ * page gate, buildVisibilityClause('p', 's', { minTrust }): soft-deleted pages, pages marked in needs_rederive,
+ * pages whose text projection is not served, quarantined pages, pinned-question pages, pages of an archived
+ * source and, when minTrust is set, pages below the caller's read floor (resolveReadEligibility).
  */
-export async function loadEntityNames(engine: BrainEngine, sourceId: string, opts: { excludePrivate?: boolean; max?: number } = {}): Promise<EntityNameLoad> {
+export async function loadEntityNames(engine: BrainEngine, sourceId: string, opts: { excludePrivate?: boolean; max?: number; minTrust?: TrustTier } = {}): Promise<EntityNameLoad> {
   const max = opts.max ?? NEAR_NAME_MAX_ENTITIES;
   const privacy = opts.excludePrivate ? `AND ${remoteReadFloorSql('p')}` : '';
   const rows = await engine.executeRaw<{ slug: string; type: string | null; title: string | null; aliases: unknown; distinct_from: unknown; created_at: string }>(
     `SELECT p.slug, p.type, p.title, p.frontmatter -> 'aliases' AS aliases, p.frontmatter -> 'distinct_from' AS distinct_from,
             p.created_at::text AS created_at
        FROM pages p JOIN sources s ON s.id = p.source_id
-      WHERE p.source_id = $1 ${buildVisibilityClause('p', 's')} ${privacy}
+      WHERE p.source_id = $1 ${buildVisibilityClause('p', 's', { minTrust: opts.minTrust })} ${privacy}
       ORDER BY p.id LIMIT $2`,
     [sourceId, max + 1],
   );

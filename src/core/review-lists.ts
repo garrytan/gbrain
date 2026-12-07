@@ -14,6 +14,7 @@ import type { BrainEngine } from './engine.ts';
 import type { OperationContext } from './ops/contract.ts';
 import { privateProvenanceFilterUnderPolicy, resolveExcludePrivatePages, worldOnlyFacts } from './search/private-visibility.ts';
 import { deletedPageProjectionHiddenSql, rederiveHiddenSql } from './eligibility/sql.ts';
+import { resolveReadEligibility } from './eligibility/policy.ts';
 import { buildNearNameIndex, loadEntityNames, normalizeEntityName, queryNearNames, shardCountFor, type NearNameKind } from './entities/near-name.ts';
 import { quoteFacts } from './search/transcript-quote.ts';
 
@@ -83,7 +84,9 @@ export async function listPossibleDuplicates(engine: BrainEngine, ctx: Operation
   opts: { limit: number; cursor?: unknown; sinceDays: number; excludePrivate: boolean }):
   Promise<{ count: number; rows: DuplicateRow[]; next_cursor: string | null; complete: boolean; shards: number; reason?: string }> {
   return serialized(async () => {
-    const loaded = await loadEntityNames(engine, sourceId, { excludePrivate: opts.excludePrivate });
+    // extraction_pending takes no min_trust param, so the floor is the connection's plus the trust.read_policy filter floor.
+    const { floor } = await resolveReadEligibility(ctx);
+    const loaded = await loadEntityNames(engine, sourceId, { excludePrivate: opts.excludePrivate, minTrust: floor });
     const shards = shardCountFor(loaded.names);
     const cursor = parseCursor(opts.cursor);
     const shard = Math.min(cursor.shard, shards - 1);
