@@ -13,19 +13,20 @@ import type { ChunkInput } from '../types.ts';
 import { carryChunkMetadata } from '../embed-stale.ts';
 import { MARKDOWN_CHUNKER_VERSION } from '../chunkers/recursive.ts';
 import { normalizeAliasList } from '../search/alias-normalize.ts';
+import { sealPageTextProjection } from '../page-state/text-seal.ts';
 import { withGraduationRun } from '../persistence/graduation-schema.ts';
 import {
   canonical, differingParts, embeddingsAgree, FACT_FIELDS, FILE_FIELDS, hashOf, readConfig, readFacts, readOpenLoops,
-  PAGE_PARTS, readPageImage, readSources, refKey, TAKE_FIELDS, type FactImage, type PageImage, type PagePart, type PageRef,
+  PAGE_PARTS, readPageImage, readSources, refKey, TAKE_FIELDS, type FactImage, type PageImage, type PageDiffPart, type PagePart, type PageRef,
 } from './failback-read.ts';
 
-export interface PageDiff { ref: PageRef; parts: PagePart[]; rust: PageImage | null; primary: PageImage | null }
+export interface PageDiff { ref: PageRef; parts: PageDiffPart[]; rust: PageImage | null; primary: PageImage | null }
 
 export interface KeyedDiff<K> { add: K[]; change: K[]; remove: K[] }
 
 export interface FailbackDiff {
   pages: PageDiff[];
-  counts: { changed: number; added: number; removed: number; unchanged: number };
+  counts: { changed: number; added: number; removed: number; unchanged: number; /** pages whose only difference is the seal: re-sealed, no page version recorded */ sealed_only: number };
   facts: KeyedDiff<number>;
   open_loops: KeyedDiff<number>;
   config: KeyedDiff<string>;
@@ -61,14 +62,14 @@ export async function diffBrains(rust: BrainEngine, primary: BrainEngine): Promi
   const refs = new Map<string, PageRef>();
   for (const r of [...await pageRefs(rust), ...await pageRefs(primary)]) refs.set(refKey(r), r);
   const pages: PageDiff[] = [];
-  const counts = { changed: 0, added: 0, removed: 0, unchanged: 0 };
+  const counts = { changed: 0, added: 0, removed: 0, unchanged: 0, sealed_only: 0 };
   const hashParts: unknown[] = [];
   for (const key of [...refs.keys()].sort()) {
     const ref = refs.get(key)!;
     const [r, p] = await Promise.all([readPageImage(rust, ref), readPageImage(primary, ref)]);
     const parts = differingParts(r, p);
     if (!parts.length) { if (r) counts.unchanged++; continue; }
-    if (r && !p) counts.added++; else if (!r && p) counts.removed++; else counts.changed++;
+    if (r && !p) counts.added++; else if (!r && p) counts.removed++; else if (parts.length === 1 && parts[0] === 'sealed') counts.sealed_only++; else counts.changed++;
     pages.push({ ref, parts, rust: r, primary: p });
     hashParts.push([key, parts, r ? r.parts : null, r ? r.embeddings.map(e => (e ? hashOf(Array.from(e)) : null)) : null]);
   }
@@ -135,7 +136,7 @@ async function writePage(tx: BrainEngine, d: PageDiff): Promise<void> {
   const scope = { sourceId: ref.source_id };
   if (!d.rust) { await tx.deletePage(ref.slug, scope); return; }
   const img = d.rust;
-  const parts = new Set<PagePart>(d.primary ? d.parts : PAGE_PARTS);
+  const parts = new Set<PageDiffPart>(d.primary ? d.parts : PAGE_PARTS);
   const p = img.parts.page as Record<string, unknown>;
   if (parts.has('page')) {
     await tx.putPage(ref.slug, {
@@ -192,6 +193,13 @@ async function writePage(tx: BrainEngine, d: PageDiff): Promise<void> {
   }
 }
 
+/** Makes the page's seal on the primary what the Rust engine returned: sealed against its current revision, or not sealed. */
+async function writeSeal(tx: BrainEngine, d: PageDiff): Promise<void> {
+  if (d.rust!.sealed) { await sealPageTextProjection(tx, d.ref.slug, d.ref.source_id); return; }
+  await tx.executeRaw('UPDATE pages SET text_projection_revision = NULL WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL AND text_projection_revision IS NOT NULL',
+    [d.ref.slug, d.ref.source_id]);
+}
+
 async function writeLinks(tx: BrainEngine, d: PageDiff): Promise<void> {
   if (!d.rust) return;
   const pageId = await pageIdOn(tx, d.ref);
@@ -239,6 +247,8 @@ export async function copyBack(primary: BrainEngine, runId: string, diff: Failba
         ingested_at = $3::timestamptz WHERE slug = $4 AND source_id = $5 AND deleted_at IS NULL`,
       [p.created_at ?? null, p.updated_at ?? null, p.ingested_at ?? null, d.ref.slug, d.ref.source_id]));
   }
+  // The seal last: every write above (tags included) clears it on the primary, and the Rust engine's answer is the truth.
+  for (const d of diff.pages) if (d.rust) await run(tx => writeSeal(tx, d));
   if (diff.facts.add.length || diff.facts.change.length || diff.facts.remove.length) {
     const vt = await vectorType(primary, 'facts');
     await run(async tx => {

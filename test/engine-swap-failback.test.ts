@@ -21,13 +21,14 @@ import { primaryFenced } from '../src/core/engine-swap/fence.ts';
 import { readSwapRecord, writeSwapRecord } from '../src/core/engine-swap/record.ts';
 import { restoreAuthority } from '../src/core/engine-swap/route.ts';
 import { copyBack, diffBrains } from '../src/core/engine-swap/failback-copy.ts';
-import { readGraduationRow } from '../src/core/persistence/graduation-schema.ts';
+import { sealPageTextProjection } from '../src/core/page-state/text-seal.ts';
+import { readGraduationRow, withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
 import {
   FAILBACK_ACCEPTED_LOSSES, planFailback, runFailback, verifyFailback, type FailbackDeps,
 } from '../src/core/engine-swap/failback.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
-import { openFailbackWorld, openPglite, RUN, writeAfterSwap, type FailbackArm, type FailbackWorld } from './helpers/failback-world.ts';
+import { embeddingDims, openFailbackWorld, openPglite, RUN, vector, writeAfterSwap, type FailbackArm, type FailbackWorld } from './helpers/failback-world.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const URL_ = process.env.DATABASE_URL;
@@ -179,6 +180,37 @@ for (const arm of arms) {
       expect((await readGraduationRow(w.primary))!.state).toBe('rolled_back');
       expect((await verifyFailback(w.rust, w.primary)).mismatches).toEqual([]);
       expect(readSwapRecord(w.deps.recordPath)!.failback!.state).toBe('succeeded');
+    }, 180_000);
+
+    // The Rust engine's tag writes do not touch a page's text seal; the stand-in's do, so the test seals it again, as Rust keeps it.
+    const seal = async (e: BrainEngine, body: string): Promise<void> => {
+      await e.sealChunks('people/alice-example', [{ chunk_index: 0, chunk_text: body, chunk_source: 'compiled_truth', embedding: vector(await embeddingDims(e), 3), model: 'test-model', token_count: 4 }], { sourceId: 'default' });
+    };
+    const revisions = async (e: BrainEngine) => (await e.executeRaw<{ k: string | null; t: string | null }>(
+      `SELECT knowledge_revision::text AS k, text_projection_revision::text AS t FROM pages WHERE slug = 'people/alice-example'`))[0]!;
+
+    scenario('a tag added on Rust to a sealed page leaves the page sealed on the old primary, and verification flags a seal that differs', undefined, async w => {
+      await withGraduationRun(w.primary, RUN, tx => seal(tx, 'Alice runs widget-co.'));
+      await seal(w.rust, 'Alice runs widget-co.');
+      expect((await verifyFailback(w.rust, w.primary)).mismatches).toEqual([]);
+      await w.rust.addTag('people/alice-example', 'vip');
+      await sealPageTextProjection(w.rust, 'people/alice-example', 'default');
+      const rust = await revisions(w.rust);
+      expect(rust.t).toBe(rust.k);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      expect(plan.pages).toMatchObject({ changed: 1, added: 0, removed: 0 });
+      const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+      expect(done.failback!.state).toBe('succeeded');
+      expect(await w.primary.getTags('people/alice-example')).toEqual(['founder', 'vip']);
+      const old = await revisions(w.primary);
+      expect(old.t).not.toBeNull();
+      expect(old.t).toBe(old.k);
+      expect((await verifyFailback(w.rust, w.primary)).mismatches).toEqual([]);
+      // A seal that differs between the engines is a mismatch by name, not a pass.
+      await withGraduationRun(w.primary, RUN, tx => tx.executeRaw(`UPDATE pages SET text_projection_revision = NULL WHERE slug = 'people/alice-example'`));
+      const check = await verifyFailback(w.rust, w.primary);
+      expect(check.ok).toBe(false);
+      expect(check.mismatches).toEqual([{ part: 'pages.sealed', key: 'default/people/alice-example' }]);
     }, 180_000);
 
     scenario('failback refuses without a succeeded swap, and on a changed plan', undefined, async w => {

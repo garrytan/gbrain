@@ -103,7 +103,7 @@ export function renderFailbackPlan(p: FailbackPlan): string {
   const fields = Object.entries(p.losses.not_carried_fields).map(([t, cols]) => `${t}.${cols.join(`, ${t}.`)}`);
   return [
     `Failback plan: rust -> ${p.target}   plan ${p.plan_hash}   (swap run ${p.run_id})`,
-    `Pages: ${p.pages.changed} changed, ${p.pages.added} added, ${p.pages.removed} removed, ${p.pages.unchanged} unchanged`,
+    `Pages: ${p.pages.changed} changed, ${p.pages.added} added, ${p.pages.removed} removed, ${p.pages.unchanged} unchanged${p.pages.sealed_only ? `, ${p.pages.sealed_only} re-sealed` : ''}`,
     `Facts: ${kd(p.facts)}. Open loops: ${kd(p.open_loops)}. Config keys: ${kd(p.config)}. Sources: ${kd(p.sources)}.`,
     ...p.losses.accepted.map(l => `Accepted loss ${l.name}: ${l.count} (${l.detail})`),
     `Not carried by failback (no Rust read call returns it, or failback does not write it back), ${p.losses.not_carried_tables.length} table(s), kept as they were at the swap: ${p.losses.not_carried_tables.join(', ') || 'none'}`,
