@@ -83,26 +83,33 @@ const invokeCandidate = async <T>(engine: BrainEngine, member: 'listPendingCoreE
 
 parityTest('g5 readLinkContextOriginPages retains only granted readable origin pages', { methods: ['readLinkContextOriginPages'] }, async (engine, backend) => {
   const f = await setup(engine, backend);
-  return { granted: slugs(await invoke<Array<{ slug: string }>>(engine, 'readLinkContextOriginPages', [[f.openId, f.hiddenId, f.teamId, f.spareId]], f.alice)),
+  const out = { granted: slugs(await invoke<Array<{ slug: string }>>(engine, 'readLinkContextOriginPages', [[f.openId, f.hiddenId, f.teamId, f.spareId]], f.alice)),
     none: await invoke<unknown[]>(engine, 'readLinkContextOriginPages', [[f.hiddenId, f.spareId]], f.none) };
+  expect(out).toEqual({ granted: ['notes/open', 'notes/team'], none: [] });
+  return out;
 });
 
 parityTest('g5 readEntityCardRows retains only caller-readable granted rows', { methods: ['readEntityCardRows'] }, async (engine, backend) => {
   const f = await setup(engine, backend);
   const granted = await invoke<Array<{ slug: string }>>(engine, 'readEntityCardRows', ['default', { slugs: ['notes/open', 'notes/hidden'], titleLc: 'shared widget', slugLike: 'notes/%' }, { excludePrivate: false }], f.alice);
   const spare = await invoke<unknown[]>(engine, 'readEntityCardRows', ['spare', { slugs: ['notes/spare'] }, {}], f.alice);
-  return { granted: slugs(granted), spare };
+  const out = { granted: slugs(granted), spare };
+  expect(out).toEqual({ granted: ['notes/open'], spare: [] });
+  return out;
 });
 
 parityTest('g5 readSourceRow projects only a granted source safely', { methods: ['readSourceRow'] }, async (engine, backend) => {
   const f = await setup(engine, backend);
-  return { team: await invoke<{ id: string; local_path: null; archived: boolean; config: Record<string, never> } | null>(engine, 'readSourceRow', ['team'], f.alice),
+  const out = { team: await invoke<{ id: string; local_path: null; archived: boolean; config: Record<string, never> } | null>(engine, 'readSourceRow', ['team'], f.alice),
     spare: await invoke(engine, 'readSourceRow', ['spare'], f.alice) };
+  expect(out).toEqual({ team: { id: 'team', local_path: null, archived: false, config: {} }, spare: null });
+  return out;
 });
 
 parityTest('g5 listPagesTitledIn cannot widen source or page policy', { methods: ['listPagesTitledIn'] }, async (engine, backend) => {
   const f = await setup(engine, backend);
   const rows = await invoke<Array<{ slug: string }>>(engine, 'listPagesTitledIn', ['shared widget team widget', { sourceIds: ['default', 'team', 'spare'], excludePrivate: false }], f.alice);
+  expect(slugs(rows)).toEqual(['notes/open', 'notes/team']);
   return slugs(rows);
 });
 
@@ -127,6 +134,7 @@ const writeRequest = async (engine: BrainEngine, tokenId: string) => engine.inse
 parityTest('g5 readWriteRequest binds receipt principals to the caller', { methods: ['readWriteRequest'] }, async (engine, backend) => {
   const f = await setup(engine, backend); const row = await writeRequest(engine, f.aliceToken);
   const own = await invoke<{ id: string } | null>(engine, 'readWriteRequest', ['legacy_token', f.aliceToken, row.request_id], f.alice);
+  expect(own?.id).toBe(row.id);
   const foreign = await expect(invoke(engine, 'readWriteRequest', ['legacy_token', f.bobToken, row.request_id], f.alice)).rejects.toMatchObject({ code: 'permission_denied', reason: 'principal_not_caller' });
   return { own: own?.id === row.id, foreign };
 });
@@ -135,6 +143,7 @@ parityTest('g5 listWriteRequestRows binds receipt principal and source', { metho
   const f = await setup(engine, backend); const row = await writeRequest(engine, f.aliceToken);
   const filter = { before: null, limit: 20, slugPrefixes: null, operations: null, slugAllowList: null };
   const own = await invoke<Array<{ id: string }>>(engine, 'listWriteRequestRows', ['legacy_token', f.aliceToken, 'default', filter], f.alice);
+  expect(own.map(value => value.id)).toEqual([row.id]);
   const foreign = await expect(invoke(engine, 'listWriteRequestRows', ['legacy_token', f.bobToken, 'default', filter], f.alice)).rejects.toMatchObject({ code: 'permission_denied', reason: 'principal_not_caller' });
   return { own: own.map(value => value.id).includes(row.id), foreign };
 });
