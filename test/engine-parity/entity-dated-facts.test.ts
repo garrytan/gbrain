@@ -20,7 +20,8 @@
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { readEntityDatedFacts, type FactCandidate } from '../../src/core/search/fact-relevance.ts';
-import { createSource, parityArms } from './harness.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { createSource, parityArms, restrictFolder } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -176,6 +177,39 @@ describe('engine parity: the dated-fact relevance read of one entity', () => {
     // The read names one source: a pool over two sources still reads the named one's rows only.
     expect(out.twoSources).toEqual(out.plain);
     expect(out.twoSourcesOther).toEqual(['employer in the other source']);
+    return out;
+  });
+
+  parityTest('the typed read applies member lineage for an ordinary member, a labelled-only member and a pending folder prefix', {
+    methods: ['putPage', 'insertFacts', 'listEntityDatedFacts'],
+  }, async (engine, backend) => {
+    await seed(engine, backend);
+    await engine.putPage('notes/member-lineage', note('Member lineage', { readable_by: ['member:alice-example'] }));
+    await engine.putPage('notes/pending-lineage', note('Pending lineage'));
+    await fenced(engine, [
+      { fact: 'ordinary member lineage dated fact', valid_from: at('2024-07-01'), source_markdown_slug: 'notes/member-lineage' },
+      { fact: 'pending prefix dated fact', valid_from: at('2024-07-02'), source_markdown_slug: 'notes/pending-lineage' },
+    ]);
+    await restrictFolder(engine, backend, SRC, 'notes/pending-lineage', 'pending');
+    const read = (access: Record<string, unknown>) => withCallerAccess(access as never, async () => {
+      const q = { scope: scope({ excludePrivate: true }), sourceId: SRC, slugs: KEYS, limit: 100 };
+      const direct = await engine.listEntityDatedFacts(q);
+      const throughCaller = await readEntityDatedFacts(engine, scope({ excludePrivate: true }), SRC, KEYS);
+      return { direct: facts([...direct.active, ...direct.ended]), throughCaller: facts(throughCaller) };
+    });
+    const out = {
+      ordinary: await read({ identity: ['member:alice-example'], hidePrivate: true, lineage: true }),
+      labelledOnly: await read({ identity: ['member:alice-example'], hidePrivate: true, labelledOnly: true, lineage: true }),
+      pending: await read({ identity: ['member:alice-example'], hidePrivate: true, lineage: true,
+        folderCoverage: [{ source_id: SRC, prefix: 'notes/pending-lineage' }] }),
+    };
+    // Both member forms read the fact derived from the page that names them; the captured pending prefix hides its page's fact.
+    for (const form of [out.ordinary, out.labelledOnly]) {
+      expect(form.direct).toContain('ordinary member lineage dated fact');
+      expect(form.throughCaller).toContain('ordinary member lineage dated fact');
+    }
+    expect(out.pending.direct).not.toContain('pending prefix dated fact');
+    expect(out.pending.throughCaller).not.toContain('pending prefix dated fact');
     return out;
   });
 

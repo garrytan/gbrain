@@ -123,7 +123,7 @@ test/engine-parity/entity-basename.test.ts	3	0
 test/engine-parity/entity-card-option-reads.test.ts	6	0
 test/engine-parity/entity-card-references.test.ts	2	0
 test/engine-parity/entity-card-timeline.test.ts	2	0
-test/engine-parity/entity-dated-facts.test.ts	3	1	the withdrawal-ledger case seeds with insertFactWithdrawal, which this tree's store members do not serve yet
+test/engine-parity/entity-dated-facts.test.ts	4	1	the withdrawal-ledger case seeds with insertFactWithdrawal, which this tree's store members do not serve yet
 test/engine-parity/entity-fuzzy.test.ts	3	0
 test/engine-parity/entity-identities.test.ts	13	0
 test/engine-parity/entity-names-siblings.test.ts	1	0
@@ -276,7 +276,7 @@ test/engine-parity/memory-recall-dates.test.ts	9	0
 test/engine-parity/mention-coverage-private.test.ts	5	0
 test/engine-parity/mention-coverage.test.ts	9	0
 test/engine-parity/mention-pass.test.ts	4	0
-test/engine-parity/mentioned-entity-dated-facts.test.ts	7	1	the withdrawal-ledger case seeds with insertFactWithdrawal, which this tree's store members do not serve yet
+test/engine-parity/mentioned-entity-dated-facts.test.ts	8	1	the withdrawal-ledger case seeds with insertFactWithdrawal, which this tree's store members do not serve yet
 test/engine-parity/migrate-embeddings-usage.test.ts	1	0
 test/engine-parity/migrate-engine-source.test.ts	2	0
 test/engine-parity/mirror-read-only-flag.test.ts	1	0
