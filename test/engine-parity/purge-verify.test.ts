@@ -49,6 +49,26 @@ async function seed(engine: BrainEngine) {
 }
 
 describe('engine parity: purge receipt reads', () => {
+  parityTest('countPurgeProbe finds retrieval rows that still name the purged slug', {
+    methods: ['putPage', 'insertRetrievalEvents', 'applyRetrievalRatings', 'countPurgeProbe'],
+  }, async (engine) => {
+    await engine.putPage('notes/gone', note('Gone', 'Gone.'));
+    await engine.putPage('notes/keeper', note('Keeper', 'Keeper.'));
+    const edge = 'notes/gone|mentions|notes/keeper';
+    await engine.insertRetrievalEvents([{ id: 'purge-probe-retrieval', client_id: 'local', op: 'query',
+      pages: [{ source_id: SRC, slug: 'notes/gone', content_hash: null, rank: 1, cited: false }],
+      links: [{ source_id: SRC, edge_key: edge, to_slug: 'notes/keeper' }] }]);
+    await engine.applyRetrievalRatings({ eventId: 'purge-probe-retrieval', clientId: 'local', signal: 'explicit', alpha: 0.4, targets: [
+      { kind: 'page', source_id: SRC, key: 'notes/gone', rating: 5, content_hash: null },
+      { kind: 'link', source_id: SRC, key: edge, rating: 5, content_hash: null },
+    ] });
+    const count = (store: 'retrieval_event_pages' | 'retrieval_event_links' | 'retrieval_feedback' | 'retrieval_weights') =>
+      engine.countPurgeProbe({ kind: 'slug_key', store, sourceId: SRC, slug: 'notes/gone' }, ROWS);
+    const out = { pages: await count('retrieval_event_pages'), links: await count('retrieval_event_links'), feedback: await count('retrieval_feedback'), weights: await count('retrieval_weights') };
+    expect(out).toEqual({ pages: 1, links: 1, feedback: 2, weights: 2 });
+    return out;
+  });
+
   parityTest('countPurgeProbe counts each probe kind within the source and stops one row past its bound', { methods: ['countPurgeProbe'] }, async (engine) => {
     const { pageId, factId, factHash } = await seed(engine);
     const count = (probe: PurgeProbe, rows = ROWS) => engine.countPurgeProbe(probe, rows);
