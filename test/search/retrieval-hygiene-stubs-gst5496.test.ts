@@ -167,7 +167,7 @@ describe('Item 2: thin contact-only stub down-ranking + contact-lookup guardrail
     expect(out[0].rank_prior).toBeUndefined();
     // All three thin contact-only stubs are penalized and drop below substantive results.
     for (const stub of out.slice(3)) {
-      expect(stub.rank_prior).toBeLessThan(0.5);
+      expect(stub.rank_prior).toBe(THIN_CONTACT_STUB_PRIOR);
     }
   });
 

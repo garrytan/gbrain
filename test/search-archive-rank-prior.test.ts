@@ -33,7 +33,7 @@ describe('archive rank prior', () => {
   });
 
   test('a list with only archive rows is unchanged', () => {
-    const rows = [archive('2026-11-02', 1, 0.6), archive('2026-11-03', 2, 0.5)];
+    const rows = [archive('2026-11-02', 1, 0.6), archive('2026-11-03', 2, 0.5)]; // pregate-literal: REDIRECT_STUB_PRIOR=0.5 archive fixture score
     expect(applyRankPriors(rows, 'launch plan')).toBe(rows);
   });
 
