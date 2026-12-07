@@ -2347,6 +2347,7 @@
     "content_sanity.max_markup_ratio",
     "content_sanity.prose_check_enabled",
     "context.at_risk",
+    "context.hot_memory.ranking",
     "context.hot_memory.session_only",
     "context.proactive_brief",
     "conversation_parser.llm_fallback_enabled",
