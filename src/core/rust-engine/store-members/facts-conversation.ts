@@ -8,7 +8,7 @@
  * cast error.
  */
 import type { BrainEngine } from '../../engine.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, transactionStatement, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -127,9 +127,9 @@ export const countEmbeddedFactsAmong: Member<'countEmbeddedFactsAmong'> = (brain
 };
 
 /** A store write runs alone, so there is no row to lock until the transaction ends. */
-export const lockPageById: Member<'lockPageById'> = async (_brain, pageId) => {
+export const lockPageById: Member<'lockPageById'> = transactionStatement('lockPageById', undefined, (pageId) => {
   if (!Number.isInteger(pageId)) refuseMember('lockPageById', 'a page id that is not an integer');
-};
+});
 
 /** The store keeps the `fact_relink_attempts` table on every brain (rust/crates/gbrain-store/src/facts/relink.rs). */
 export const factRelinkAttemptsTableExists: Member<'factRelinkAttemptsTableExists'> = async () => true;

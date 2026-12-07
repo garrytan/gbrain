@@ -11,7 +11,7 @@
  * The two page reads answer from the store's pages by exact slug (no alias), as the SQL reads `pages`.
  */
 import type { FenceHoldFileRow, FenceHoldKey, FenceHoldRow } from '../../engine-sql/fence-holds.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { storeCall, transactionStatement, type StoreMember } from './common.ts';
 
 /** The held rows of `kinds` in `sourceIds` (one owner with `ownerKey`), oldest first; `created_at` is `timestamptz::text`. */
 export const listFenceHoldRows: StoreMember<[sourceIds: readonly string[], kinds: readonly string[], ownerKey?: string], FenceHoldRow[]> =
@@ -29,7 +29,7 @@ export const readFenceOriginGone: StoreMember<[sourceId: string, slug: string], 
 };
 
 /** The store's write is the generation key lock (see the module comment). */
-export const lockGenerationKey: StoreMember<[lockKey: string], void> = async () => {};
+export const lockGenerationKey: StoreMember<[lockKey: string], void> = transactionStatement('lockGenerationKey', undefined);
 
 /** Deletes the key's held row when it waits for a readable fence (see the module comment). */
 export const clearFenceHoldRows: StoreMember<[key: FenceHoldKey], void> = async (brain, key) => {

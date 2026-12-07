@@ -19,7 +19,7 @@ import { LIVE_PAGES_NAMING_READER_LIMIT, PAGES_NAMING_READER_LIMIT } from '../..
 import type { ScopeSourceLock } from '../../engine-sql/access-credentials.ts';
 import type { DrainHolderProgressRow } from '../../engine-sql/persistence-journal.ts';
 import { readOauthClient } from './jobs-oauth-clients.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { storeCall, transactionStatement, type StoreMember } from './common.ts';
 import type { StoreBrain } from '../store.ts';
 import { uuidText } from '../store-codec.ts';
 import { OWNER_MEMBER_KEY } from '../../search/private-visibility.ts';
@@ -261,7 +261,7 @@ export const readJobPrincipal: StoreMember<[principal: { kind: JobPrincipalKind;
 };
 
 /** The store keeps no memory proposals, so upkeep expires nothing. */
-export const expireMemoryProposals: StoreMember<[reason: string], number> = async () => 0;
+export const expireMemoryProposals: StoreMember<[reason: string], number> = transactionStatement('expireMemoryProposals', 0);
 
 /** No memory proposals exist on this engine (see expireMemoryProposals), so none awaits its owner. */
 export const listAwaitingMemoryProposals: StoreMember<[limit: number], Array<Record<string, unknown>>> = async () => [];
@@ -270,7 +270,7 @@ export const listAwaitingMemoryProposals: StoreMember<[limit: number], Array<Rec
 export const readMemoryProposal: StoreMember<[principalKind: string, principalId: string, requestId: string], Record<string, unknown> | null> = async () => null;
 
 /** No memory proposals exist on this engine (see expireMemoryProposals), so upkeep purges nothing. */
-export const purgeMemoryProposals: StoreMember<[retentionDays: number], number> = async () => 0;
+export const purgeMemoryProposals: StoreMember<[retentionDays: number], number> = transactionStatement('purgeMemoryProposals', 0);
 
 /** No memory proposals exist on this engine (see expireMemoryProposals), so none is pending: count 0, no oldest age. */
 export const readPendingProposalSummary: StoreMember<[], PendingProposalRow | null> = async () => ({ n: 0, oldest: null });

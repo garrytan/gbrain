@@ -13,7 +13,7 @@
  *   missing cache, as on a brain whose cache holds no row.
  */
 import type { BrainEngine } from '../../engine.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { storeCall, transactionStatement, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -30,4 +30,4 @@ export const deletePurgedNameStoreRows: Member<'deletePurgedNameStoreRows'> = as
   mention_gazetteer_entries: 0,
 });
 
-export const clearQueryCache: Member<'clearQueryCache'> = async () => 0;
+export const clearQueryCache: Member<'clearQueryCache'> = transactionStatement('clearQueryCache', 0);

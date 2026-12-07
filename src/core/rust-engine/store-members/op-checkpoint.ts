@@ -6,7 +6,7 @@
  */
 import { MARKDOWN_CHUNKER_VERSION } from '../../chunkers/recursive.ts';
 import type { SyncImportPageQuery, SyncImportPageRow, SyncImportPageWindow } from '../../engine-sql/sync-pass-pages.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { storeCall, transactionStatement, type StoreMember } from './common.ts';
 import type { OpCheckpointRecord } from '../../engine-sql/write-misc.ts';
 
 /**
@@ -109,7 +109,7 @@ export const purgeStaleCheckpoints: StoreMember<[ttlDays: number], number> = (br
  * `purgeStaleAppliedCaptures`: the store keeps no applied captures (every writer, ingestion/applied-captures.ts, goes
  * through `executeRaw`, which this engine refuses), so none is stale.
  */
-export const purgeStaleAppliedCaptures: StoreMember<[ttlDays: number], number> = async () => 0;
+export const purgeStaleAppliedCaptures: StoreMember<[ttlDays: number], number> = transactionStatement('purgeStaleAppliedCaptures', 0);
 
 /** One soak counter added to (persistence/op_checkpoint.rs `add_soak_counter_event_in`, one store write). */
 export const addSoakCounterEvent: StoreMember<[op: string, day: string, kind: string, n: number], void> = async (brain, op, day, kind, n) => {

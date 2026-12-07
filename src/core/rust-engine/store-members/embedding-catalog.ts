@@ -22,7 +22,7 @@
 import type { BrainEngine } from '../../engine.ts';
 import { FIXED_VECTOR_COLUMNS, PRIMARY_EMBEDDING_TABLES, type ChunkColumnType, type ChunkVectorColumn, type ChunkVectorCoverageRow, type FixedVectorColumn } from '../../engine-sql/embedding-catalog.ts';
 import type { BrainStats } from '../../types.ts';
-import { refuseMember, requireTextColumn, storeCall, type StoreMember } from './common.ts';
+import { refuseMember, requireTextColumn, storeCall, transactionStatement, type StoreMember } from './common.ts';
 import { listAllSources } from './sources.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -103,4 +103,4 @@ export const countChunkColumnCoverage: Member<'countChunkColumnCoverage'> = asyn
 };
 
 /** The store keeps no query cache (no search result is cached on a Rust brain), so the schema-pack invalidation deletes nothing. */
-export const invalidateQueryCacheRows: Member<'invalidateQueryCacheRows'> = async () => 0;
+export const invalidateQueryCacheRows: Member<'invalidateQueryCacheRows'> = transactionStatement('invalidateQueryCacheRows', 0);

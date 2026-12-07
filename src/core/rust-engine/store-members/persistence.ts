@@ -30,7 +30,7 @@ import type { DreamDeferralReceipt } from '../../engine-sql/dream-cycle.ts';
 import { PAGE_BODY_CONFIG_KEYS } from '../../page-body/limits.ts';
 import { requestRow, topologyRow, uuidText, withDates } from '../store-codec.ts';
 import { withdrawalEffectsData } from '../../engine-sql/persistence-journal.ts';
-import { requireTextColumn, storeCall, type StoreMember } from './common.ts';
+import { requireTextColumn, storeCall, transactionStatement, type StoreMember } from './common.ts';
 import type { RustEngine } from '../../rust-engine.ts';
 import { heldRefusal, managedServed } from './managed-hold.ts';
 import type { StoreBrain } from '../store.ts';
@@ -182,7 +182,7 @@ export const readAccessTokenWriteGrant: StoreMember<[tokenId: string, opts?: { l
   return row ? withDates(row, ['revoked_at']) : null;
 };
 /** The store runs one write transaction at a time, so the share lock has nothing to hold off. */
-export const shareLockWriteCredential: StoreMember<[kind: 'oauth_client' | 'legacy_token', id: string], void> = async () => {};
+export const shareLockWriteCredential: StoreMember<[kind: 'oauth_client' | 'legacy_token', id: string], void> = transactionStatement('shareLockWriteCredential', undefined);
 
 /** The existing counter rows of `keys` in key byte order (`COLLATE "C"`), unlocked; a missing key has no row. */
 export const readCounterRows: StoreMember<[keys: readonly string[]], CounterRow[]> = (brain, keys) =>
@@ -315,7 +315,7 @@ export const compactTerminalIntent: StoreMember<[compaction: TerminalIntentCompa
  * Synchronous commit for the current transaction: nothing to set. A store commit makes every write durable before it
  * returns (gbrain-store kv.rs `commit`), so each commit already waits for the flush.
  */
-export const requireSynchronousCommit: StoreMember<[], void> = async () => undefined;
+export const requireSynchronousCommit: StoreMember<[], void> = transactionStatement('requireSynchronousCommit', undefined);
 
 /**
  * Stores a publication's effects (rust/docs/store/persistence.md, "Publication effects"): every kind is stored, a

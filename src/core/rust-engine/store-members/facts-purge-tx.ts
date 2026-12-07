@@ -12,7 +12,7 @@
  * rather than guess at its cast error. `listPurgeStreamSlugs` answers in byte order; its SQL has no ORDER BY.
  */
 import type { BrainEngine } from '../../engine.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, transactionStatement, type StoreMember } from './common.ts';
 import { withDates } from '../store-codec.ts';
 import { escapeFenceCell } from '../../fence-shared.ts';
 
@@ -79,10 +79,10 @@ export const insertPurgeEffects: Member<'insertPurgeEffects'> = async (brain, re
  */
 
 /** page_body_staging_parts: written only by persistence/page-upload.ts appendPart (an executeRaw insert). */
-export const deletePurgedStagingParts: Member<'deletePurgedStagingParts'> = async () => 0;
+export const deletePurgedStagingParts: Member<'deletePurgedStagingParts'> = transactionStatement('deletePurgedStagingParts', 0);
 
 /** page_view_digests: written only by engine-sql/page-view-digests.ts writePageViewDigest (SQL engines; the store keeps no digests, store-members/page-view-digests.ts). */
-export const deletePageViewDigests: Member<'deletePageViewDigests'> = async () => {};
+export const deletePageViewDigests: Member<'deletePageViewDigests'> = transactionStatement('deletePageViewDigests', undefined);
 
 /** take_proposals: the store keeps the queue (takes/proposals.rs), so the purge deletes the proposals that state the claim. */
 export const deletePurgeTakeProposals: Member<'deletePurgeTakeProposals'> = (brain, sourceId, factHash) =>

@@ -20,7 +20,7 @@ import { privateProvenanceFilterUnderPolicy } from '../../search/private-visibil
 import { withDates } from '../store-codec.ts';
 import { FACTS_FENCE_BEGIN } from '../../facts-fence.ts';
 import { FACTLESS_SETTLE_LIMIT } from '../../engine-sql/facts-purge.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, transactionStatement, type StoreMember } from './common.ts';
 import type { StoreBrain } from '../store.ts';
 import { mapStoreError, storeErrorCode } from '../store-errors.ts';
 import { storeFloorPolicy, storePrivacyPolicy } from './private-provenance.ts';
@@ -212,7 +212,7 @@ export const deletePurgeWriteGateReceipts: Member<'deletePurgeWriteGateReceipts'
  * `blankPurgeCoreEditNotices`: the store keeps no core edit notices (their only writer, the core guard in
  * persistence/core-guard.ts, goes through `executeRaw`, which this engine refuses), so it blanks none.
  */
-export const blankPurgeCoreEditNotices: Member<'blankPurgeCoreEditNotices'> = async () => 0;
+export const blankPurgeCoreEditNotices: Member<'blankPurgeCoreEditNotices'> = transactionStatement('blankPurgeCoreEditNotices', 0);
 
 export const deletePurgedFacts: Member<'deletePurgedFacts'> = (brain, factIds, sourceId) =>
   storeCall({ member: 'deletePurgedFacts', sourceId }, () => brain.deletePurgedFacts(purgeIds('deletePurgedFacts', factIds), sourceId));

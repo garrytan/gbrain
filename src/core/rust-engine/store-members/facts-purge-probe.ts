@@ -7,10 +7,10 @@
  * and otherwise resolves with nothing. `probePurgeDerivations` passes the cursor as its three parts.
  */
 import type { BrainEngine } from '../../engine.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, transactionStatement, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
-export const setPurgeProbeTimeout: Member<'setPurgeProbeTimeout'> = async (_brain, ms) => {
+export const setPurgeProbeTimeout: Member<'setPurgeProbeTimeout'> = transactionStatement('setPurgeProbeTimeout', undefined, (ms) => {
   if (!Number.isFinite(ms) || ms < 0) refuseMember('setPurgeProbeTimeout', 'a statement timeout that is negative or not finite');
-};
+});

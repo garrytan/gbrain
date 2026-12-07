@@ -8,7 +8,7 @@
  * much it recomputes.
  */
 import type { BrainEngine } from '../../engine.ts';
-import type { StoreMember } from './common.ts';
+import { transactionStatement, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -16,4 +16,4 @@ type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infe
 export const readPageViewDigest: Member<'readPageViewDigest'> = async () => null;
 
 /** The store keeps no digest cache, so there is nothing to store and no older revision to drop. */
-export const writePageViewDigest: Member<'writePageViewDigest'> = async () => {};
+export const writePageViewDigest: Member<'writePageViewDigest'> = transactionStatement('writePageViewDigest', undefined);

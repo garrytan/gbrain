@@ -15,7 +15,7 @@ import { WATCHDOG_SUSPECT_MARK } from '../../minions/watchdog-attribution.ts';
 import type { RustEngine } from '../../rust-engine.ts';
 import { withDates } from '../store-codec.ts';
 import type { StoreBrain } from '../store.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { storeCall, transactionStatement, type StoreMember } from './common.ts';
 
 /** The `timestamptz` columns of `minion_jobs`, `minion_inbox` and `minion_attachments`. */
 const JOB_DATES = ['lock_until', 'delay_until', 'timeout_at', 'private_queue_lease_until', 'created_at', 'started_at', 'finished_at', 'updated_at'] as const;
@@ -133,7 +133,7 @@ export const retryJob = async function retryJob(this: RustEngine, _brain: StoreB
  * write transaction at a time, so inside one the lock is already held, and outside one Postgres releases it at once:
  * the member resolves with nothing to do on every engine. It waits for an open transaction, as a write does.
  */
-export const lockOAuthClient: StoreMember<[clientId: string], void> = async () => undefined;
+export const lockOAuthClient: StoreMember<[clientId: string], void> = transactionStatement('lockOAuthClient', undefined);
 
 // ---------------------------------------------------------------- inbox
 
