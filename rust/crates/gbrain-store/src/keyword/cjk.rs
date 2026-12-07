@@ -19,15 +19,18 @@
 //! is the raw query (no dash-run collapse) and `POSITION` is 1-based in characters; the reciprocal
 //! is taken of the `real` position, so it is `1.0 / (pos as f32)` widened.
 //!
-//! Strict (`match: 'all'`): every term matches, ordered by score. The OR fallback
-//! (`match: 'any'`, more than one term): any term matches, the score is
-//! `1000 * matched + score`, ordered by the matched count, then score. Both break ties by page id,
-//! then chunk id. `searchKeyword` (`dedup`) also keeps `modality = 'text'` chunks only, takes the
-//! first `innerLimit` chunks in that order, keeps each page's best chunk (score, then page id,
-//! then chunk id), orders by score, page id and chunk id, and applies `OFFSET` and `LIMIT`.
-//! `searchKeywordChunks` applies `OFFSET` and `LIMIT` to the chunk order.
+//! The query is OR-ed alternatives of AND-ed terms (`cjkMatchAlternatives`: `a OR b c` is `a | (b & c)`, a quoted
+//! phrase is one term and stays required when the OR fallback relaxes its alternative). Strict (`match: 'all'`): a
+//! chunk holds every term of one alternative. The OR fallback (`match: 'any'`, more than one term): a chunk holds
+//! any term, or, when an alternative holds a quoted phrase, any alternative's phrases (an alternative without one
+//! holds any of its terms). A statement with tiers (the OR fallback, or a strict pass of several alternatives)
+//! orders by `match_tier` (the matched-term count, plus `terms + 1` when a strict alternative holds) and then the
+//! uncapped score, and returns `1000 * match_tier + LEAST(score, 999)`; one without tiers orders and returns the
+//! score. Both break ties by page id, then chunk id. `searchKeyword` (`dedup`) also keeps `modality = 'text'`
+//! chunks only, keeps each page's best chunk in that order, and applies `OFFSET` and `LIMIT` to the pages.
+//! `searchKeywordChunks` applies `OFFSET` and `LIMIT` to the chunk order. Every row carries its `match_tier`.
 //!
-//! `orFallback` (`opts.orFallback` with more than one whitespace term): when the strict rows fall
+//! `orFallback` (`opts.orFallback` with more than one match term): when the strict rows fall
 //! short of the limit, the OR variant answers instead.
 //!
 //! The bounded arm (`opts.cjkKeyword`) follows PGLite's rule, bounded by work: up to
@@ -48,7 +51,7 @@ use super::walk::{Admit, walk_text_chunks};
 use crate::Store;
 use crate::chunks::{ChunkRecord, read_stats};
 use crate::cli_reads::pg_text::pg_lower;
-use crate::error::Result;
+use crate::error::{Result, StoreError};
 use crate::pages::PageRecord;
 use crate::timeline::latest_entry_micros;
 
@@ -62,6 +65,16 @@ pub struct CjkTerm {
     pub text: String,
     /// `ILIKE` (the term has case); `false` is `LIKE`.
     pub ilike: bool,
+}
+
+/// One OR alternative of a CJK query, as `cjkMatchAlternatives` returns it: the terms it requires, and the
+/// quoted phrases among them (which the OR fallback keeps required).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CjkGroup {
+    pub terms: Vec<String>,
+    #[serde(default)]
+    pub phrases: Vec<String>,
 }
 
 /// The bounded arm's work bound (`opts.cjkKeyword`).
@@ -80,6 +93,9 @@ pub struct CjkBound {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CjkRun {
     pub terms: Vec<CjkTerm>,
+    /// The OR alternatives over `terms`; empty is one alternative holding every term.
+    #[serde(default)]
+    pub groups: Vec<CjkGroup>,
     /// `searchKeyword` (page grain, text chunks only); `false` is `searchKeywordChunks`.
     pub dedup: bool,
     /// The OR fallback applies (`orFallback` and more than one whitespace term).
@@ -101,42 +117,111 @@ pub struct CjkKeywordResult {
     pub cap_hit: bool,
 }
 
+/// The OR alternatives as indices into the term list.
+struct Alternatives {
+    terms: Vec<Vec<usize>>,
+    phrases: Vec<Vec<usize>>,
+}
+
+/// What one chunk's text satisfies.
+pub(super) struct Verdict {
+    /// How many terms the text matches.
+    pub(super) matched: usize,
+    /// An alternative holds with every term (the strict `AND` of `OR`).
+    pub(super) strict: bool,
+    /// The OR fallback's match.
+    pub(super) relaxed: bool,
+}
+
 /// The terms with their lowered `ILIKE` patterns.
 pub(super) struct CjkMatcher<'a> {
     terms: &'a [CjkTerm],
     lowered: Vec<Option<String>>,
+    alternatives: Alternatives,
 }
 
 impl<'a> CjkMatcher<'a> {
-    pub(super) fn new(terms: &'a [CjkTerm]) -> Self {
-        Self {
+    /// `groups` empty is one alternative holding every term. A group naming a text that is no term refuses.
+    pub(super) fn new(terms: &'a [CjkTerm], groups: &[CjkGroup]) -> Result<Self> {
+        let index = |text: &str| {
+            terms
+                .iter()
+                .position(|t| t.text == text)
+                .ok_or_else(|| StoreError::invalid(format!("a CJK group names {text:?}, which is not a term")))
+        };
+        let mut alternatives = Alternatives {
+            terms: Vec::new(),
+            phrases: Vec::new(),
+        };
+        if groups.is_empty() {
+            alternatives.terms.push((0..terms.len()).collect());
+            alternatives.phrases.push(Vec::new());
+        }
+        for group in groups {
+            alternatives
+                .terms
+                .push(group.terms.iter().map(|t| index(t)).collect::<Result<_>>()?);
+            alternatives
+                .phrases
+                .push(group.phrases.iter().map(|t| index(t)).collect::<Result<_>>()?);
+        }
+        Ok(Self {
             terms,
             lowered: terms
                 .iter()
                 .map(|t| t.ilike.then(|| pg_lower(&t.text)))
                 .collect(),
-        }
+            alternatives,
+        })
     }
 
-    /// How many terms `text` matches.
-    pub(super) fn matched(&self, text: &str) -> usize {
+    /// How many alternatives the query has.
+    fn group_count(&self) -> usize {
+        self.alternatives.terms.len()
+    }
+
+    /// Which terms `text` matches.
+    fn hits(&self, text: &str) -> Vec<bool> {
         let mut lowered_text: Option<String> = None;
-        let mut n = 0;
-        for (term, lowered) in self.terms.iter().zip(&self.lowered) {
-            let hit = match lowered {
+        self.terms
+            .iter()
+            .zip(&self.lowered)
+            .map(|(term, lowered)| match lowered {
                 None => text.contains(term.text.as_str()),
                 Some(pattern) => lowered_text
                     .get_or_insert_with(|| pg_lower(text))
                     .contains(pattern.as_str()),
-            };
-            n += usize::from(hit);
-        }
-        n
+            })
+            .collect()
     }
 
-    /// Every term matches (the strict `AND`; no terms match nothing).
-    pub(super) fn all(&self, text: &str) -> bool {
-        !self.terms.is_empty() && self.matched(text) == self.terms.len()
+    /// What `text` satisfies: the matched-term count, the strict match and the OR fallback's match.
+    pub(super) fn verdict(&self, text: &str) -> Verdict {
+        let hits = self.hits(text);
+        let matched = hits.iter().filter(|h| **h).count();
+        let all = |group: &[usize]| group.iter().all(|&i| hits[i]);
+        let strict = !self.terms.is_empty() && self.alternatives.terms.iter().any(|g| all(g));
+        let quoted = self.alternatives.phrases.iter().any(|p| !p.is_empty());
+        let relaxed = if quoted {
+            self.alternatives
+                .terms
+                .iter()
+                .zip(&self.alternatives.phrases)
+                .any(|(group, phrases)| {
+                    if phrases.is_empty() {
+                        group.iter().any(|&i| hits[i])
+                    } else {
+                        all(phrases)
+                    }
+                })
+        } else {
+            matched > 0
+        };
+        Verdict {
+            matched,
+            strict,
+            relaxed,
+        }
     }
 
     /// `Σ count(t, term_i)`: the page members' rank, before the source factor.
@@ -166,23 +251,56 @@ struct Hit {
     page: usize,
     page_id: u64,
     chunk: ChunkRecord,
-    matched: usize,
-    /// The strict score, source factor applied.
+    verdict: Verdict,
+    /// The term-frequency score (`tf_rank`), source factor applied.
     score: f64,
 }
 
 /// How a scoring statement ranks and windows its rows.
 struct Window {
     dedup: bool,
-    inner_limit: usize,
     limit: usize,
     offset: usize,
 }
 
+/// What the query is made of: the term count and the alternative count decide which statements have tiers.
+struct Shape {
+    terms: usize,
+    groups: usize,
+}
+
+impl Shape {
+    /// The statement has match tiers: the any-term variant, or a strict pass of several alternatives.
+    fn tiered(&self, any: bool) -> bool {
+        self.terms > 1 && (any || self.groups > 1)
+    }
+
+    /// `match_tier`: the matched-term count, plus `terms + 1` for a chunk a strict alternative holds.
+    fn tier(&self, hit: &Hit, any: bool) -> u64 {
+        if !self.tiered(any) {
+            return 0;
+        }
+        let strict = if self.groups > 1 && hit.verdict.strict {
+            self.terms as u64 + 1
+        } else {
+            0
+        };
+        hit.verdict.matched as u64 + strict
+    }
+
+    /// The statement's WHERE: every term of an alternative, or (any-term variant) the relaxed match.
+    fn admits(&self, hit: &Hit, any: bool) -> bool {
+        if any && self.terms > 1 {
+            hit.verdict.relaxed
+        } else {
+            hit.verdict.strict
+        }
+    }
+}
+
 impl Store {
     /// The CJK fallback of `searchKeyword` (`run.dedup`) and `searchKeywordChunks`. `query` is
-    /// the raw query; `options` carry the resolved filters and the window (`limit`, `offset`,
-    /// `innerLimit`).
+    /// the raw query; `options` carry the resolved filters and the window (`limit`, `offset`).
     pub fn search_keyword_cjk(
         &self,
         query: &str,
@@ -191,11 +309,6 @@ impl Store {
     ) -> Result<CjkKeywordResult> {
         let limit = row_count(options.limit.unwrap_or(20.0), "LIMIT")?;
         let offset = row_count(options.offset.unwrap_or(0.0), "OFFSET")?;
-        let inner_limit = if run.dedup {
-            row_count(options.inner_limit.unwrap_or((limit * 3) as f64), "LIMIT")?
-        } else {
-            0
-        };
         let cap = run
             .bounded
             .as_ref()
@@ -211,12 +324,14 @@ impl Store {
         }
         let window = Window {
             dedup: run.dedup,
-            inner_limit,
             limit,
             offset,
         };
-        let any_variant = run.terms.len() > 1;
-        let matcher = CjkMatcher::new(&run.terms);
+        let matcher = CjkMatcher::new(&run.terms, &run.groups)?;
+        let shape = Shape {
+            terms: run.terms.len(),
+            groups: matcher.group_count(),
+        };
         let read = self.read()?;
         let capped = match (&run.bounded, cap) {
             (Some(bound), Some(_)) => read_stats(&*read)?.chunks as f64 > bound.capped_chunks,
@@ -234,13 +349,14 @@ impl Store {
             let mut factor: Option<f64> = None;
             let first = hits.len();
             for chunk in chunks {
-                let matched = matcher.matched(&chunk.chunk_text);
-                if matched == 0 {
+                let verdict = matcher.verdict(&chunk.chunk_text);
+                if verdict.matched == 0 {
                     continue;
                 }
                 let factor = *factor.get_or_insert_with(|| source_factor(&page, &options.boosts));
                 let text = &chunk.chunk_text;
-                let bonus = if any_variant {
+                // The raw query counts again when there are several terms.
+                let bonus = if shape.terms > 1 {
                     occurrences(text, query)
                 } else {
                     0
@@ -251,7 +367,7 @@ impl Store {
                     page_id: page.id,
                     score: (counts + position_term(text, query)) * factor,
                     chunk,
-                    matched,
+                    verdict,
                 });
             }
             if hits.len() > first {
@@ -261,21 +377,21 @@ impl Store {
             }
             Ok(true)
         })?;
-        let all_terms = run.terms.len();
-        let strict = |h: &&Hit| h.matched == all_terms;
-        let rows = |ranked: Vec<(&Hit, f64)>| -> Vec<Value> {
+        let rows = |ranked: Vec<Ranked>| -> Vec<Value> {
             ranked
                 .into_iter()
-                .map(|(h, score)| {
-                    let (page, stale) = &pages[h.page];
-                    result_row(page, &h.chunk, score, *stale)
+                .map(|r| {
+                    let (page, stale) = &pages[r.hit.page];
+                    let mut row = result_row(page, &r.hit.chunk, r.score, *stale);
+                    row["match_tier"] = r.tier.into();
+                    row
                 })
                 .collect()
         };
         if !capped {
-            let strict_rows = rank(hits.iter().filter(strict).collect(), false, &window);
+            let strict_rows = rank(hits.iter().collect(), false, &shape, &window);
             let ranked = if run.or_fallback && strict_rows.len() < limit {
-                rank(hits.iter().collect(), any_variant, &window)
+                rank(hits.iter().collect(), true, &shape, &window)
             } else {
                 strict_rows
             };
@@ -287,8 +403,13 @@ impl Store {
         let cap = cap.unwrap_or(0);
         let mut by_id: Vec<&Hit> = hits.iter().collect();
         by_id.sort_by_key(|h| h.chunk.id);
-        let all: Vec<&Hit> = by_id.iter().copied().filter(strict).take(cap).collect();
-        let strict_rows = rank(all.clone(), false, &window);
+        let all: Vec<&Hit> = by_id
+            .iter()
+            .copied()
+            .filter(|h| h.verdict.strict)
+            .take(cap)
+            .collect();
+        let strict_rows = rank(all.clone(), false, &shape, &window);
         if all.len() >= cap || !run.or_fallback || strict_rows.len() >= limit {
             return Ok(CjkKeywordResult {
                 rows: rows(strict_rows),
@@ -302,7 +423,7 @@ impl Store {
         let partial: Vec<&Hit> = by_id
             .iter()
             .copied()
-            .filter(|h| any_variant && h.matched < all_terms)
+            .filter(|h| shape.terms > 1 && !h.verdict.strict && h.verdict.relaxed)
             .take(room)
             .collect();
         if partial.is_empty() {
@@ -315,42 +436,48 @@ impl Store {
         let cap_hit = partial.len() >= room;
         let candidates: Vec<&Hit> = all.into_iter().chain(partial).collect();
         Ok(CjkKeywordResult {
-            rows: rows(rank(candidates, any_variant, &window)),
+            rows: rows(rank(candidates, true, &shape, &window)),
             capped: true,
             cap_hit,
         })
     }
 }
 
-/// One scoring statement over `hits`: the variant's score and order, then the window.
-fn rank<'h>(hits: Vec<&'h Hit>, any: bool, window: &Window) -> Vec<(&'h Hit, f64)> {
-    let score = |h: &Hit| {
-        if any {
-            (MATCHED_TERM_WEIGHT * h.matched as u64) as f64 + h.score
-        } else {
-            h.score
-        }
-    };
-    let mut scored: Vec<(&Hit, f64)> = hits.into_iter().map(|h| (h, score(h))).collect();
-    let by_score = |a: &(&Hit, f64), b: &(&Hit, f64)| {
-        b.1.total_cmp(&a.1)
-            .then(a.0.page_id.cmp(&b.0.page_id))
-            .then(a.0.chunk.id.cmp(&b.0.chunk.id))
-    };
+/// A row of a scoring statement: its hit, match tier and returned score.
+struct Ranked<'h> {
+    hit: &'h Hit,
+    tier: u64,
+    score: f64,
+}
+
+/// One scoring statement over `hits`: the variant's WHERE, tiers, score and order, then the window. A statement with
+/// tiers orders by tier and then the uncapped term-frequency score, and returns `1000 * tier + LEAST(tf, 999)`.
+fn rank<'h>(hits: Vec<&'h Hit>, any: bool, shape: &Shape, window: &Window) -> Vec<Ranked<'h>> {
+    let tiered = shape.tiered(any);
+    let mut scored: Vec<Ranked> = hits
+        .into_iter()
+        .filter(|h| shape.admits(h, any))
+        .map(|hit| {
+            let tier = shape.tier(hit, any);
+            let score = if tiered {
+                (MATCHED_TERM_WEIGHT * tier) as f64 + hit.score.min((MATCHED_TERM_WEIGHT - 1) as f64)
+            } else {
+                hit.score
+            };
+            Ranked { hit, tier, score }
+        })
+        .collect();
     scored.sort_by(|a, b| {
-        let matched = if any {
-            b.0.matched.cmp(&a.0.matched)
-        } else {
-            std::cmp::Ordering::Equal
-        };
-        matched.then_with(|| by_score(a, b))
+        b.tier
+            .cmp(&a.tier)
+            .then_with(|| b.hit.score.total_cmp(&a.hit.score))
+            .then(a.hit.page_id.cmp(&b.hit.page_id))
+            .then(a.hit.chunk.id.cmp(&b.hit.chunk.id))
     });
     if window.dedup {
-        scored.truncate(window.inner_limit);
-        // DISTINCT ON (source, slug): one page per (source, slug), so per page id.
-        scored.sort_by(|a, b| a.0.page_id.cmp(&b.0.page_id).then_with(|| by_score(a, b)));
-        scored.dedup_by_key(|(h, _)| h.page_id);
-        scored.sort_by(by_score);
+        // DISTINCT ON (source, slug): the best chunk of each page, in the statement's order.
+        let mut seen = std::collections::HashSet::new();
+        scored.retain(|r| seen.insert(r.hit.page_id));
     }
     scored
         .into_iter()
@@ -388,6 +515,7 @@ mod tests {
     fn run(query: &str, dedup: bool, or_fallback: bool, bounded: Option<(f64, f64)>) -> CjkRun {
         CjkRun {
             terms: terms(query),
+            groups: Vec::new(),
             dedup,
             or_fallback,
             bounded: bounded.map(|(cap, capped_chunks)| CjkBound { cap, capped_chunks }),

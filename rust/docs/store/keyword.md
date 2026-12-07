@@ -457,29 +457,37 @@ The core BM25 member (`store-members/search.ts`) is gone. Since store format 14 
 ## CJK queries
 
 A query with a CJK character (`hasCJK`) skips text search, as in both SQL engines. The match terms are
-`cjkMatchTerms(query)`: the whitespace-split terms, deduplicated, each with a trailing Korean particle stripped. A term
-whose lower and upper case differ matches with ILIKE, any other with LIKE (`likeClauses`). The TS member sends the
-terms with their operator; the store does not split the query.
+`cjkMatchTerms(query)`: the terms of every OR alternative, deduplicated, each unquoted word with a trailing Korean
+particle stripped and each double-quoted phrase one exact term. A term whose lower and upper case differ matches with
+ILIKE, any other with LIKE (`likeClauses`). The TS member sends the terms with their operator, and the alternatives
+(`cjkMatchAlternatives`: `a OR b c` is `a | (b & c)`) as `groups`, each with the quoted phrases among its terms; the
+store does not split the query.
 
 - `searchKeyword` and `searchKeywordChunks` call `searchKeywordCjk(query, options, run)` (`keyword/cjk.rs`), the port
   of `src/core/search/cjk-keyword-sql.ts` as `engine-sql/cjk-search.ts` runs it on PGLite. A chunk matches when it
-  holds every term (strict). Its score is, in `double precision`, the sum of the non-overlapping occurrences of each
-  term (`REPLACE` is case-sensitive, so an ILIKE match of another case counts 0), plus the occurrences of the raw query
-  when there are two or more terms, plus `1 / position` of the raw query (1-based in characters, through a `real`, 0
-  when absent), times the source factor. Rows sort by score, then page id, then chunk id; `searchKeyword` keeps the
-  best text chunk per page from the first `innerLimit` rows, then applies `offset` and `limit`. `searchKeywordChunks`
-  keeps every chunk, image chunks included.
-- `orFallback` with two or more raw terms (`splitCJKQueryTerms`, before the particle strip): when the strict rows are
-  fewer than `limit`, every chunk holding any term ranks by `1000 × matched terms + score`.
+  holds every term of one alternative (strict). Its score is, in `double precision`, the sum of the non-overlapping
+  occurrences of each term (`REPLACE` is case-sensitive, so an ILIKE match of another case counts 0), plus the
+  occurrences of the raw query when there are two or more terms, plus `1 / position` of the raw query (1-based in
+  characters, through a `real`, 0 when absent), times the source factor. A strict pass of several alternatives has
+  match tiers (the matched-term count, plus the term count plus one when an alternative holds): rows sort by tier,
+  then the uncapped score, then page id, then chunk id, and return `1000 × tier + LEAST(score, 999)`; a pass of one
+  alternative sorts and returns the score. Every row carries its `match_tier`, which the TS member marks on the
+  result (`markKeywordTier`) so a keyless `hybridSearch` keeps the tiers. `searchKeyword` keeps each page's best text
+  chunk in that order, then applies `offset` and `limit` to the pages (`innerLimit` is not read on a CJK query).
+  `searchKeywordChunks` keeps every chunk, image chunks included.
+- `orFallback` with two or more match terms (`cjkMatchTerms`, so one quoted phrase is one term): when the strict rows
+  are fewer than `limit`, a chunk holding any term ranks by `1000 × tier + LEAST(score, 999)`. When an alternative
+  holds a quoted phrase, the fallback matches an alternative by its phrases alone (an alternative without one by any of
+  its terms), so a quoted phrase stays required.
 - `cjkKeyword` is the bounded arm. When the brain holds more than `pgliteCappedChunks` (50,000) chunks, the store scores
   only the first `candidateCap` (2,000) strict candidates, then partial ones for the OR fallback, and the member reports
   `onMeta` with `capped` and, when a stage filled the cap, `incomplete: 'candidate_budget'`. PGLite compares
   `pg_class.reltuples`, an estimate; the store compares its exact chunk count. PGLite takes candidates in heap order;
   the store takes them by ascending chunk id, the order of a freshly written heap. Postgres bounds the same arm by a
   statement deadline instead, so the arms are not compared in the parity suite.
-- `countKeywordPages` and `searchKeywordPages` send `cjkTerms`: a page matches when one of its text chunks holds every
-  term, scored by the sum of the term occurrences times the source factor (`buildKeywordMatch`'s CJK arm). The slug
-  handles do not apply, and `handlesOnly` matches nothing.
+- `countKeywordPages` and `searchKeywordPages` send `cjkTerms` and `cjkGroups` (`cjkMatchGroups`): a page matches when
+  one of its text chunks holds every term of one alternative, scored by the sum of the term occurrences times the
+  source factor (`buildKeywordMatch`'s CJK arm). The slug handles do not apply, and `handlesOnly` matches nothing.
 - `searchTitles` runs its usual statements on a CJK query, as both SQL engines do.
 
 ILIKE folds case with `pg_lower`, the store's port of the C.UTF-8 collation PGLite uses. A Postgres database with
