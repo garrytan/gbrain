@@ -28,7 +28,7 @@ import {
 } from '../src/core/engine-swap/failback.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
-import { embeddingDims, openFailbackWorld, openPglite, RUN, vector, writeAfterSwap, type FailbackArm, type FailbackWorld } from './helpers/failback-world.ts';
+import { embeddingDims, openFailbackWorld, openPglite, RUN, vector, writeAfterSwap, type FailbackArm, type FailbackSeed, type FailbackWorld } from './helpers/failback-world.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const URL_ = process.env.DATABASE_URL;
@@ -44,6 +44,36 @@ if (URL_) {
 const inHome = <T>(w: FailbackWorld, fn: () => Promise<T>): Promise<T> => withEnv({ GBRAIN_HOME: w.home }, fn);
 const configEngine = (w: FailbackWorld): string => JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).engine;
 
+/** Raises a fact's stored tier the way an owner confirmation does (a promotion ceiling covers the raise). */
+const seedConfirmedFact: FailbackSeed = async engine => {
+  await engine.transaction(async tx => {
+    await tx.executeRaw(`SELECT set_config('gbrain.write_trust_promotion', 'user_confirmed', true)`);
+    await tx.executeRaw(`UPDATE facts SET trust_tier = 'user_confirmed' WHERE fact = 'Alice prefers mornings'`);
+  });
+};
+
+/** A page in a guest source: the guest row goes in last, and only on the primary, so the stand-in Rust engine takes the edit. */
+const seedGuestPage: FailbackSeed = async (engine, role) => {
+  await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('guest-notes', 'guest-notes')`);
+  await engine.putPage('notes/guest-note', { type: 'note', title: 'Guest note', compiled_truth: 'Written by a guest.', timeline: '' }, { sourceId: 'guest-notes' });
+  if (role === 'primary') await engine.executeRaw(`INSERT INTO guest_sources (source_id, writers, trust_ceiling) VALUES ('guest-notes', ARRAY['member:someone']::text[], 'external_untrusted')`);
+};
+
+/** A page with provenance columns set, to be cleared on Rust. */
+const seedProvenancePage: FailbackSeed = async engine => {
+  await engine.putPage('notes/provenance', { type: 'note', title: 'Provenance', compiled_truth: 'Has a path and a date.', timeline: '',
+    source_path: 'notes/provenance.md', effective_date: new Date('2026-03-04T00:00:00Z'), effective_date_source: 'frontmatter' });
+};
+
+/** Two takes on one page with fixed ids and timestamps, so both engines hold identical rows. */
+const seedTakes: FailbackSeed = async engine => {
+  await engine.putPage('notes/takes', { type: 'note', title: 'Takes', compiled_truth: 'Has two takes.', timeline: '' });
+  for (const [id, rowNum, claim] of [[9001, 1, 'First claim'], [9002, 2, 'Second claim']] as const) {
+    await engine.executeRaw(`INSERT INTO takes (id, page_id, row_num, claim, kind, holder, weight, created_at, updated_at)
+      SELECT $1, p.id, $2, $3, 'take', 'brain', 0.5, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z' FROM pages p WHERE p.slug = 'notes/takes'`, [id, rowNum, claim]);
+  }
+};
+
 async function expectRefused(p: Promise<unknown>, reason: string): Promise<OperationError> {
   const error = await p.then(() => null, (e: unknown) => e);
   expect(error).toBeInstanceOf(OperationError);
@@ -55,10 +85,10 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<Opera
 for (const arm of arms) {
   describe(`failback to a ${arm.name} primary`, () => {
     /** One world per scenario, opened in beforeAll and closed in afterAll. */
-    function scenario(name: string, over: ((e: { primary: BrainEngine; rust: BrainEngine }) => Partial<FailbackDeps>) | undefined, body: (w: FailbackWorld) => Promise<void>, timeout: number): void {
+    function scenario(name: string, over: ((e: { primary: BrainEngine; rust: BrainEngine }) => Partial<FailbackDeps>) | undefined, body: (w: FailbackWorld) => Promise<void>, timeout: number, seed?: FailbackSeed): void {
       describe(name, () => {
         let w: FailbackWorld;
-        beforeAll(async () => { w = await openFailbackWorld(arm, over); }, 180_000);
+        beforeAll(async () => { w = await openFailbackWorld(arm, over, seed); }, 180_000);
         afterAll(async () => { await w?.close(); });
         test(name, () => body(w), timeout);
       });
@@ -278,5 +308,53 @@ for (const arm of arms) {
       expect((changed as OperationError).code).toBe('preview_changed');
       expect(configEngine(w)).toBe('rust');
     }, 120_000);
+
+    scenario('a changed fact above unknown keeps its tier through failback', undefined, async w => {
+      await writeAfterSwap(w.rust);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+      expect(done.failback!.state).toBe('succeeded');
+      const [fact] = await w.primary.executeRaw<{ trust_tier: string; expired_at: string | null }>(`SELECT trust_tier, expired_at FROM facts WHERE fact = 'Alice prefers mornings'`);
+      expect(fact!.trust_tier).toBe('user_confirmed');
+      expect(fact!.expired_at).not.toBeNull();
+      expect((await verifyFailback(w.rust, w.primary)).mismatches).toEqual([]);
+    }, 180_000, seedConfirmedFact);
+
+    scenario('a page changed in a guest source is carried back, and the guest ceiling still holds', undefined, async w => {
+      await w.rust.putPage('notes/guest-note', { type: 'note', title: 'Guest note', compiled_truth: 'Edited on Rust.', timeline: '' }, { sourceId: 'guest-notes' });
+      await w.rust.putPage('notes/guest-new', { type: 'note', title: 'Guest new', compiled_truth: 'Added on Rust.', timeline: '' }, { sourceId: 'guest-notes' });
+      const plan = await inHome(w, () => planFailback(w.deps));
+      const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+      expect(done.failback!.state).toBe('succeeded');
+      expect((await w.primary.getPage('notes/guest-note', { sourceId: 'guest-notes' }))!.compiled_truth).toBe('Edited on Rust.');
+      expect((await w.primary.getPage('notes/guest-new', { sourceId: 'guest-notes' }))!.compiled_truth).toBe('Added on Rust.');
+      const tiers = await w.primary.executeRaw<{ trust_tier: string }>(`SELECT trust_tier FROM pages WHERE source_id = 'guest-notes'`);
+      expect(tiers.map(t => t.trust_tier)).toEqual(['external_untrusted', 'external_untrusted']);
+      expect((await verifyFailback(w.rust, w.primary)).mismatches).toEqual([]);
+    }, 180_000, seedGuestPage);
+
+    scenario('a provenance column cleared on Rust is cleared on the primary', undefined, async w => {
+      await w.rust.executeRaw(`UPDATE pages SET source_path = NULL, effective_date = NULL, effective_date_source = NULL WHERE slug = 'notes/provenance'`);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+      expect(done.failback!.state).toBe('succeeded');
+      const [row] = await w.primary.executeRaw<{ source_path: string | null; effective_date: string | null; effective_date_source: string | null }>(
+        `SELECT source_path, effective_date, effective_date_source FROM pages WHERE slug = 'notes/provenance'`);
+      expect(row).toEqual({ source_path: null, effective_date: null, effective_date_source: null });
+      expect((await verifyFailback(w.rust, w.primary)).mismatches).toEqual([]);
+    }, 180_000, seedProvenancePage);
+
+    scenario('takes whose row numbers swap on Rust are copied back', undefined, async w => {
+      // The swap is two statements on Rust too: the unique key (page_id, row_num) is checked per row.
+      await w.rust.executeRaw(`UPDATE takes SET row_num = 0 WHERE id = 9001`);
+      await w.rust.executeRaw(`UPDATE takes SET row_num = 1 WHERE id = 9002`);
+      await w.rust.executeRaw(`UPDATE takes SET row_num = 2 WHERE id = 9001`);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+      expect(done.failback!.state).toBe('succeeded');
+      const rows = await w.primary.executeRaw<{ id: number; row_num: number }>(`SELECT id, row_num FROM takes ORDER BY id`);
+      expect(rows.map(r => [Number(r.id), r.row_num])).toEqual([[9001, 2], [9002, 1]]);
+      expect((await verifyFailback(w.rust, w.primary)).mismatches).toEqual([]);
+    }, 180_000, seedTakes);
   });
 }
