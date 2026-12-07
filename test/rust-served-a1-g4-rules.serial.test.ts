@@ -302,6 +302,17 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     expect(await both('readWriteRequest', ['legacy_token', tokenIds.alice!, open.request_id], claimOf(tokenIds.alice!, ['team']), ids)).toEqual(twice(null));
   });
 
+  test('g5 listWriteRequestRows binds the principal and source without widening caller filters', async () => {
+    const filter = { before: null, limit: 20, slugPrefixes: null, operations: null, slugAllowList: null };
+    const ids: Pick = v => (v as Row[]).map(r => r.id);
+    expect(await both('listWriteRequestRows', ['legacy_token', tokenIds.alice!, 'default', filter], alice, ids)).toEqual(twice([REQ.open]));
+    expect(await both('listWriteRequestRows', ['legacy_token', tokenIds.dana!, 'default', filter], alice, ids)).toEqual(twice('permission_denied:principal_not_caller'));
+    expect(await both('listWriteRequestRows', ['legacy_token', tokenIds.alice!, 'default', filter], bob, ids)).toEqual(twice('permission_denied:principal_not_caller'));
+    expect(await both('listWriteRequestRows', ['legacy_token', tokenIds.alice!, 'default', filter], null, ids)).toEqual(twice('permission_denied:principal_not_caller'));
+    expect(await both('listWriteRequestRows', ['legacy_token', tokenIds.alice!, 'default', filter], claimOf(tokenIds.alice!, ['team']), ids)).toEqual(twice([]));
+    expect(await both('listWriteRequestRows', ['legacy_token', tokenIds.alice!, 'default', { ...filter, slugAllowList: ['notes/missing'] }], alice, ids)).toEqual(twice([]));
+  });
+
   test('the folder access read takes its readers from the caller\'s bound identity, whatever readers the client names, on both routes', async () => {
     // What the owner answers in process for everyone: the answers the remote caller must not match.
     expect(folder(await owner.readFolderAccess(EVERY_READER))).toEqual({
