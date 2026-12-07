@@ -285,6 +285,50 @@ describe('extraction_pending review lists', () => {
     });
   }
 
+  // The read floor (eligibility/policy.ts resolveReadEligibility): a page below it never shapes the list.
+  const tier = async (slugs: string[], t: string) => {
+    for (const slug of slugs) {
+      await engine.executeRaw(`UPDATE pages SET trust_tier = $1 WHERE slug = $2`, [t, slug]);
+      const [{ id }] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = $1`, [slug]);
+      await reseal(id);
+    }
+  };
+  const belowFloor = async () => {
+    await page('companies/acme', 'ACME');
+    await page('companies/acmx', 'ACMX');
+    await page('companies/acmq', 'ACMQ');
+    await page('companies/widget-co', 'Widget Co', { aliases: ['ACMY'] });
+    const hiddenTexts = ['companies/acmq', 'ACMQ', 'companies/widget-co', 'Widget Co', 'ACMY'];
+    return hiddenTexts;
+  };
+
+  test('a page below the connection read floor never shapes possible_duplicates for a remote caller', async () => {
+    const hiddenTexts = await belowFloor();
+    await tier(['companies/acmq', 'companies/widget-co'], 'external_untrusted');
+    const open = JSON.stringify((await pending.handler(ctx(), { include: ['possible_duplicates'] }) as Record<string, any>).possible_duplicates);
+    expect(open).toContain('"slug":"companies/acmq"');
+    expect(open).toContain('"name":"ACMY"');
+    const floored = ctx({ auth: { minTrust: 'unknown' } as OperationContext['auth'] });
+    const out = await pending.handler(floored, { include: ['possible_duplicates'] }) as Record<string, any>;
+    expect(out.possible_duplicates.rows.map((r: any) => r.slug)).toContain('companies/acmx');
+    for (const hiddenText of hiddenTexts) expect(JSON.stringify(out.possible_duplicates)).not.toContain(hiddenText);
+  });
+
+  for (const remote of [true, false]) {
+    test(`a page below the brain-wide filter floor never shapes possible_duplicates for ${remote ? 'a remote caller' : 'the local owner'}`, async () => {
+      const hiddenTexts = await belowFloor();
+      await tier(['companies/acmq', 'companies/widget-co'], 'external_untrusted');
+      await engine.setConfig('trust.read_policy', 'filter');
+      try {
+        const out = await pending.handler(ctx({ remote }), { include: ['possible_duplicates'] }) as Record<string, any>;
+        expect(out.possible_duplicates.rows.map((r: any) => r.slug)).toContain('companies/acmx');
+        for (const hiddenText of hiddenTexts) expect(JSON.stringify(out.possible_duplicates)).not.toContain(hiddenText);
+      } finally {
+        await engine.setConfig('trust.read_policy', 'label');
+      }
+    });
+  }
+
   test('possible_duplicates only looks at recently created pages', async () => {
     await page('companies/acme', 'ACME');
     await page('companies/acmx', 'ACMX');

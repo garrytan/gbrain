@@ -180,4 +180,35 @@ d('extraction quarantine lane (live Postgres)', () => {
       });
     }
   });
+
+  describe('possible_duplicates leaves out pages below the read floor', () => {
+    beforeAll(async () => {
+      for (const slug of ['companies/pg-trsk', 'companies/pg-trsx', 'companies/pg-trsu']) {
+        const title = slug.slice('companies/'.length).toUpperCase().replace('-', '');
+        await engine.putPage(slug, { title, type: 'company', compiled_truth: `# ${title}`, timeline: '', frontmatter: {} });
+      }
+      await engine.executeRaw(`UPDATE pages SET trust_tier = 'external_untrusted' WHERE slug = 'companies/pg-trsu'`);
+      await seal();
+    });
+    const flagged = async (c: OperationContext) => {
+      const out = await operationsByName['extraction_pending']!.handler(c, { include: ['possible_duplicates'] }) as Record<string, any>;
+      const slugs: string[] = out.possible_duplicates.rows.flatMap((r: any) => [r.slug, ...r.near.map((n: any) => n.slug)]);
+      expect(slugs).toContain('companies/pg-trsx');
+      return slugs;
+    };
+    test('a remote caller with no floor still sees the untrusted page', async () => {
+      expect(await flagged(ctx())).toContain('companies/pg-trsu');
+    });
+    test('a remote caller whose token sets a read floor never sees the untrusted page', async () => {
+      expect(await flagged(ctx({ auth: { minTrust: 'unknown' } as OperationContext['auth'] }))).not.toContain('companies/pg-trsu');
+    });
+    test('the brain-wide filter read policy hides the untrusted page for the local owner', async () => {
+      await engine.setConfig('trust.read_policy', 'filter');
+      try {
+        expect(await flagged(ctx({ remote: false }))).not.toContain('companies/pg-trsu');
+      } finally {
+        await engine.setConfig('trust.read_policy', 'label');
+      }
+    });
+  });
 });
