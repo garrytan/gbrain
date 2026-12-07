@@ -68,7 +68,9 @@ import { decorateEmbeddingDimError } from './embedding-dim-check.ts';
 import { embeddingSendBlocked } from './embedding-disabled.ts';
 import { resolveImportContextualMode } from './import-contextual-mode.ts';
 import { runGuardrails } from './guardrails.ts';
-import { pageBodySegmentedError } from './page-body/page-shape.ts';
+import { bodyUnread, pageBodySegmentedError } from './page-body/page-shape.ts';
+import { carryStoredDbOnlyLabels, preserveDbOnlyBodyFences, unbalancedStoredFenceRefusal } from './page-state/db-only-fences.ts';
+import { isImportDbOnlySlug } from './persistence/source-storage.ts';
 import { mergeHiddenFactRows } from './import-hidden-rows.ts';
 import { abortSegmentedStaging, bodyStorageOf, demoteSegmentedPage, materializedPage, materializedSnapshot, sealSegmentedPage, stageSegmentedImport,
   stringWriteStorage, type SegmentedImport } from './persistence/segmented-apply.ts';
@@ -329,6 +331,8 @@ export async function importFromContent(
     beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>;
     /** GST-2112: the revision (null: no page) a caller's check read; a different base refuses `revision_conflict`, and the write transaction re-proves the base. */
     expectedBaseRevision?: string | null;
+    /** #11182: `storage.db_only` file imports preserve omitted managed fences (`## Takes`/`## Facts`/`## Links`) from the stored DB page. */
+    preserveDbOnlyFences?: boolean;
     onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void;
   } & ImportFenceOptions = {},
 ): Promise<ImportResult> {
@@ -424,6 +428,7 @@ export async function importFromContent(
     const existing = opts.prepare ? existingSnapshot?.page ?? null : await materializedPage(engine, await engine.getPage(slug, { sourceId: sourceId ?? 'default', includeDeleted: true }));
     if (opts.expectedBaseRevision !== undefined) assertPageRevision(existing ? { revision: existing.knowledge_revision! } : null, { expectedRevision: opts.expectedBaseRevision });
     if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
+    if (opts.preserveDbOnlyFences === true && existing && !existing.deleted_at) carryStoredDbOnlyLabels(parsed.frontmatter, existing.frontmatter);
 
     const collisionOwner = collidingSlugOwner(existing, slug, opts.sourceRoot, opts.sourcePath);
     if (collisionOwner) {
@@ -453,7 +458,12 @@ export async function importFromContent(
     // #6188 (E7): Tier 1 in place before the hidden-row merge and withdrawal preservation; the hash covers the normalized body.
     const fences = await applyImportFences({ engine, sourceId: sourceId ?? 'default', slug, mode: opts.fences ?? 'lenient', screened: opts.fenceScreen, screen, parsed, activePack: opts.activePack, remote: opts.remote === true, existing });
     if (fences.refused) return fences.refused;
-    const kept = opts.remote === true && existing ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows) : null;
+    const carried = opts.preserveDbOnlyFences === true && existing && !existing.deleted_at && !bodyUnread(existing)
+      ? preserveDbOnlyBodyFences({ body: parsed.compiled_truth, tail: parsed.timeline }, { body: existing.compiled_truth, tail: existing.timeline ?? '' }) : null;
+    if (carried?.unbalancedKinds.length) return unbalancedStoredFenceRefusal(slug, carried.unbalancedKinds);
+    if (carried) { parsed.compiled_truth = carried.body; parsed.timeline = carried.tail; }
+    const kept = opts.remote === true && existing && !(carried?.preservedKinds.includes('facts') && !carried.unbalancedKinds.includes('facts'))
+      ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows) : null;
     const fenceFields = { ...fences.fields, ...(kept?.count ? { privateRowsKept: kept } : {}) };
     const { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } = await import('./facts/withdrawal.ts');
     parsed.compiled_truth = (await preserveWithdrawnFenceRows(engine, sourceId ?? 'default', parsed.compiled_truth, slug)).trim();
@@ -1170,12 +1180,14 @@ export async function importFromFile(
   // precedence in computeEffectiveDate. e.g. `daily/2024-03-15.md` →
   // filename `2024-03-15`.
   const fileBasename = basename(relativePath, '.md');
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- walks up from the caller's own file path by the depth of its own relative path to recover the import root; import-identity confines every probe under that root
+  const sourceRoot = resolve(filePath, ...relativePath.split(/[\\/]/).map(() => '..'));
+  const preserveDbOnlyFences = await isImportDbOnlySlug(engine, opts.sourceId ?? 'default', resolvedSlug, sourceRoot);
   const imported = await importFromContent(engine, resolvedSlug, content, {
-    ...opts, preserveGateMarkers: true, writeGate: await ownerSourceGateInput(engine, opts.sourceId ?? 'default', parsed.frontmatter),
+    ...opts, preserveGateMarkers: true, preserveDbOnlyFences, writeGate: await ownerSourceGateInput(engine, opts.sourceId ?? 'default', parsed.frontmatter),
     filename: fileBasename,
     sourcePath: relativePath,
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- walks up from the caller's own file path by the depth of its own relative path to recover the import root; import-identity confines every probe under that root
-    sourceRoot: resolve(filePath, ...relativePath.split(/[\\/]/).map(() => '..')),
+    sourceRoot,
     fileTimes: { birthtime: stat.birthtime, mtime: stat.mtime, firstCommit: opts.firstCommitAt },
     // The disk file IS the source of truth: a file the user emptied is a
     // deliberate clear, so it passes putPage's empty-overwrite guard.
