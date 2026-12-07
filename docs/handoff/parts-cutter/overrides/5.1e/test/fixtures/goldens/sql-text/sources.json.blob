@@ -1,0 +1,334 @@
+{
+  "golden": {
+    "domain": "sources",
+    "methods": {
+      "advanceSyncCheckpoint": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "string",
+              "boolean",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "null",
+              "boolean",
+              "string",
+              "boolean",
+              "string"
+            ],
+            "sql": "UPDATE sources SET last_commit = $1, last_sync_at = now(), config = jsonb_set(( WITH RECURSIVE root_layers(value, depth) AS ( SELECT COALESCE(config, '{}'::jsonb), 0 UNION ALL SELECT gbrain_try_jsonb(value #>> '{}'), depth + 1 FROM root_layers WHERE depth < 10 AND jsonb_typeof(value) = 'string' AND gbrain_try_jsonb(value #>> '{}') IS NOT NULL ), root(value) AS ( SELECT value FROM root_layers ORDER BY depth DESC LIMIT 1 ), fragment_seeds(ordinality, value) AS ( SELECT 0::bigint, value FROM root WHERE jsonb_typeof(value) = 'object' UNION ALL SELECT item.ordinality, item.value FROM root, LATERAL jsonb_array_elements( CASE WHEN jsonb_typeof(root.value) = 'array' THEN root.value ELSE '[]'::jsonb END ) WITH ORDINALITY AS item(value, ordinality) ), fragment_layers(ordinality, value, depth) AS ( SELECT ordinality, value, 0 FROM fragment_seeds UNION ALL SELECT ordinality, gbrain_try_jsonb(value #>> '{}'), depth + 1 FROM fragment_layers WHERE depth < 10 AND jsonb_typeof(value) = 'string' AND gbrain_try_jsonb(value #>> '{}') IS NOT NULL ), fragments AS ( SELECT DISTINCT ON (ordinality) ordinality, value FROM fragment_layers ORDER BY ordinality, depth DESC ) SELECT COALESCE( jsonb_object_agg(entry.key, entry.value ORDER BY fragments.ordinality), '{}'::jsonb ) FROM fragments CROSS JOIN LATERAL jsonb_each( CASE WHEN jsonb_typeof(fragments.value) = 'object' THEN fragments.value ELSE '{}'::jsonb END ) AS entry(key, value) ), '{slug_root_mode}', to_jsonb(CASE WHEN $2::boolean THEN COALESCE(config->>'slug_root_mode', $3::text) ELSE $4::text END)), newest_content_at = (SELECT MAX(updated_at) FROM pages WHERE source_id = $5 AND deleted_at IS NULL) WHERE id = $6 AND incarnation = $7::uuid AND (last_commit IS NOT DISTINCT FROM $8::text OR ($9::boolean AND last_commit = $10)) AND ($11::boolean OR config->>'slug_root_mode' IS NULL OR config->>'slug_root_mode' = $12) RETURNING id",
+            "textSha256": "bdb8f7b046edc4679ecd2cfe0a61cb635a40c90f856048fb75ab6603c456c39c"
+          },
+          {
+            "lane": "pool",
+            "params": [
+              "string",
+              "string"
+            ],
+            "sql": "SELECT config->>'slug_root_mode' AS mode FROM sources WHERE id = $1 AND incarnation = $2::uuid",
+            "textSha256": "10ed52243782f97daef79a8c784a013afe71b7554e93102fbb36a4448150b9df"
+          }
+        ]
+      },
+      "countDefaultSourceSplit": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [],
+            "sql": "SELECT COALESCE(SUM(CASE WHEN source_id = 'default' THEN 1 ELSE 0 END), 0) AS default_pages, COALESCE(SUM(CASE WHEN source_id <> 'default' THEN 1 ELSE 0 END), 0) AS non_default_pages, COUNT(DISTINCT source_id) FILTER (WHERE source_id <> 'default') AS non_default_sources FROM pages WHERE deleted_at IS NULL",
+            "textSha256": "a6b4777ef6df7355cf421077a62b9c88c47ebc510ed7355cfd0aab1717f6c809"
+          }
+        ]
+      },
+      "countSourcePages": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "string"
+            ],
+            "sql": "SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL",
+            "textSha256": "8df332e3453057b765b5fe6552164cfbc5f35cd4a465c23aef079ac519020be5"
+          }
+        ],
+        "includeDeleted": [
+          {
+            "lane": "pool",
+            "params": [
+              "string"
+            ],
+            "sql": "SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1",
+            "textSha256": "922701182eaf557026d97ef1d3d3811f2327e890ea68c98f920ce4309c3d05f9"
+          }
+        ]
+      },
+      "deleteSourceRecord": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string"
+            ],
+            "sql": "WITH rehomed AS (UPDATE needs_rederive nr SET source_id = resolved.owner_source_id FROM (SELECT n.derived_table, n.derived_id, CASE n.derived_table WHEN 'pages' THEN (SELECT rop.source_id FROM pages rop WHERE rop.id = CASE WHEN n.derived_id ~ '^(0|[1-9][0-9]{0,17})$' OR (n.derived_id ~ '^[1-9][0-9]{18}$' AND n.derived_id <= '9223372036854775807') THEN n.derived_id::bigint END) WHEN 'facts' THEN (SELECT rof.source_id FROM facts rof WHERE rof.id = CASE WHEN n.derived_id ~ '^(0|[1-9][0-9]{0,17})$' OR (n.derived_id ~ '^[1-9][0-9]{18}$' AND n.derived_id <= '9223372036854775807') THEN n.derived_id::bigint END) WHEN 'takes' THEN (SELECT rop.source_id FROM takes rot JOIN pages rop ON rop.id = rot.page_id WHERE rot.id = CASE WHEN n.derived_id ~ '^(0|[1-9][0-9]{0,17})$' OR (n.derived_id ~ '^[1-9][0-9]{18}$' AND n.derived_id <= '9223372036854775807') THEN n.derived_id::bigint END) WHEN 'timeline_entries' THEN (SELECT rop.source_id FROM timeline_entries roe JOIN pages rop ON rop.id = roe.page_id WHERE roe.id = CASE WHEN n.derived_id ~ '^(0|[1-9][0-9]{0,17})$' OR (n.derived_id ~ '^[1-9][0-9]{18}$' AND n.derived_id <= '9223372036854775807') THEN n.derived_id::bigint END) END AS owner_source_id FROM needs_rederive n WHERE n.source_id = $1) resolved WHERE nr.derived_table = resolved.derived_table AND nr.derived_id = resolved.derived_id AND nr.source_id IS DISTINCT FROM resolved.owner_source_id AND EXISTS (SELECT 1 FROM sources s WHERE s.id = resolved.owner_source_id)), stranded AS (SELECT count(*)::int AS n FROM pages WHERE source_id = $2 AND NOT EXISTS ( SELECT 1 FROM pg_constraint c JOIN pg_trigger t ON t.tgconstraint = c.oid AND t.tgrelid = c.confrelid WHERE c.contype = 'f' AND c.conrelid = 'pages'::regclass AND c.confrelid = 'sources'::regclass AND c.confdeltype = 'c' AND c.conkey = ARRAY[(SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = 'pages'::regclass AND a.attname = 'source_id')] AND t.tgfoid = 'pg_catalog.\"RI_FKey_cascade_del\"'::regproc AND (t.tgenabled = 'A' OR (t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica')))), gone AS (DELETE FROM sources WHERE id = $3 AND (SELECT n FROM stranded) = 0 RETURNING id, incarnation), unbound AS (DELETE FROM persistence_source_bindings b USING gone WHERE b.source_id = gone.id AND b.source_incarnation = gone.incarnation), cursors AS (DELETE FROM op_checkpoints c USING gone WHERE c.op = 'managed-sync' AND c.completed_keys->0->>'sourceId' = gone.id), scrub_retrieval_event_pages AS (DELETE FROM retrieval_event_pages WHERE source_id = $4 AND EXISTS (SELECT 1 FROM gone)), scrub_retrieval_event_links AS (DELETE FROM retrieval_event_links WHERE source_id = $5 AND EXISTS (SELECT 1 FROM gone)), scrub_retrieval_feedback AS (DELETE FROM retrieval_feedback WHERE source_id = $6 AND EXISTS (SELECT 1 FROM gone)), scrub_context_volunteer_events AS (DELETE FROM context_volunteer_events WHERE source_id = $7 AND EXISTS (SELECT 1 FROM gone)), scrub_core_edit_notices AS (DELETE FROM core_edit_notices WHERE source_id = $8 AND EXISTS (SELECT 1 FROM gone)), scrub_write_gate_holds AS (DELETE FROM write_gate_holds WHERE source_id = $9 AND EXISTS (SELECT 1 FROM gone) RETURNING id::text AS id), scrub_write_gate_receipts AS (DELETE FROM write_gate_receipts r USING scrub_write_gate_holds h WHERE r.target_table = 'write_gate_holds' AND r.target_id = h.id), scrub_eval_candidates AS (UPDATE eval_candidates c SET retrieved_slugs = ARRAY(SELECT u.s FROM unnest(c.retrieved_slugs) WITH ORDINALITY AS u(s, n) WHERE EXISTS (SELECT 1 FROM pages pg WHERE pg.slug = u.s AND pg.source_id = ANY(c.source_ids) AND pg.source_id <> $10) ORDER BY u.n) WHERE $11 = ANY(c.source_ids) AND EXISTS (SELECT 1 FROM unnest(c.retrieved_slugs) AS r(s) WHERE NOT EXISTS (SELECT 1 FROM pages pg WHERE pg.slug = r.s AND pg.source_id = ANY(c.source_ids) AND pg.source_id <> $12)) AND EXISTS (SELECT 1 FROM gone)) SELECT id, 0 AS stranded FROM gone UNION ALL SELECT NULL, n FROM stranded WHERE n > 0 AND EXISTS (SELECT 1 FROM sources WHERE id = $13 )",
+            "textSha256": "0203850997689bda2e27b904b53d3d27aecf381d101461f88685a2018daa9cb3"
+          }
+        ],
+        "expiredArchiveOnly": [
+          {
+            "lane": "pool",
+            "params": [
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string",
+              "string"
+            ],
+            "sql": "WITH rehomed AS (UPDATE needs_rederive nr SET source_id = resolved.owner_source_id FROM (SELECT n.derived_table, n.derived_id, CASE n.derived_table WHEN 'pages' THEN (SELECT rop.source_id FROM pages rop WHERE rop.id = CASE WHEN n.derived_id ~ '^(0|[1-9][0-9]{0,17})$' OR (n.derived_id ~ '^[1-9][0-9]{18}$' AND n.derived_id <= '9223372036854775807') THEN n.derived_id::bigint END) WHEN 'facts' THEN (SELECT rof.source_id FROM facts rof WHERE rof.id = CASE WHEN n.derived_id ~ '^(0|[1-9][0-9]{0,17})$' OR (n.derived_id ~ '^[1-9][0-9]{18}$' AND n.derived_id <= '9223372036854775807') THEN n.derived_id::bigint END) WHEN 'takes' THEN (SELECT rop.source_id FROM takes rot JOIN pages rop ON rop.id = rot.page_id WHERE rot.id = CASE WHEN n.derived_id ~ '^(0|[1-9][0-9]{0,17})$' OR (n.derived_id ~ '^[1-9][0-9]{18}$' AND n.derived_id <= '9223372036854775807') THEN n.derived_id::bigint END) WHEN 'timeline_entries' THEN (SELECT rop.source_id FROM timeline_entries roe JOIN pages rop ON rop.id = roe.page_id WHERE roe.id = CASE WHEN n.derived_id ~ '^(0|[1-9][0-9]{0,17})$' OR (n.derived_id ~ '^[1-9][0-9]{18}$' AND n.derived_id <= '9223372036854775807') THEN n.derived_id::bigint END) END AS owner_source_id FROM needs_rederive n WHERE n.source_id = $1) resolved WHERE nr.derived_table = resolved.derived_table AND nr.derived_id = resolved.derived_id AND nr.source_id IS DISTINCT FROM resolved.owner_source_id AND EXISTS (SELECT 1 FROM sources s WHERE s.id = resolved.owner_source_id)), stranded AS (SELECT count(*)::int AS n FROM pages WHERE source_id = $2 AND NOT EXISTS ( SELECT 1 FROM pg_constraint c JOIN pg_trigger t ON t.tgconstraint = c.oid AND t.tgrelid = c.confrelid WHERE c.contype = 'f' AND c.conrelid = 'pages'::regclass AND c.confrelid = 'sources'::regclass AND c.confdeltype = 'c' AND c.conkey = ARRAY[(SELECT a.attnum FROM pg_attribute a WHERE a.attrelid = 'pages'::regclass AND a.attname = 'source_id')] AND t.tgfoid = 'pg_catalog.\"RI_FKey_cascade_del\"'::regproc AND (t.tgenabled = 'A' OR (t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica')))), gone AS (DELETE FROM sources WHERE id = $3 AND archived = true AND archived_at > '1970-01-02'::timestamptz AND archive_expires_at > '1970-01-02'::timestamptz AND archive_expires_at <= now() AND (SELECT n FROM stranded) = 0 RETURNING id, incarnation), unbound AS (DELETE FROM persistence_source_bindings b USING gone WHERE b.source_id = gone.id AND b.source_incarnation = gone.incarnation), cursors AS (DELETE FROM op_checkpoints c USING gone WHERE c.op = 'managed-sync' AND c.completed_keys->0->>'sourceId' = gone.id), scrub_retrieval_event_pages AS (DELETE FROM retrieval_event_pages WHERE source_id = $4 AND EXISTS (SELECT 1 FROM gone)), scrub_retrieval_event_links AS (DELETE FROM retrieval_event_links WHERE source_id = $5 AND EXISTS (SELECT 1 FROM gone)), scrub_retrieval_feedback AS (DELETE FROM retrieval_feedback WHERE source_id = $6 AND EXISTS (SELECT 1 FROM gone)), scrub_context_volunteer_events AS (DELETE FROM context_volunteer_events WHERE source_id = $7 AND EXISTS (SELECT 1 FROM gone)), scrub_core_edit_notices AS (DELETE FROM core_edit_notices WHERE source_id = $8 AND EXISTS (SELECT 1 FROM gone)), scrub_write_gate_holds AS (DELETE FROM write_gate_holds WHERE source_id = $9 AND EXISTS (SELECT 1 FROM gone) RETURNING id::text AS id), scrub_write_gate_receipts AS (DELETE FROM write_gate_receipts r USING scrub_write_gate_holds h WHERE r.target_table = 'write_gate_holds' AND r.target_id = h.id), scrub_eval_candidates AS (UPDATE eval_candidates c SET retrieved_slugs = ARRAY(SELECT u.s FROM unnest(c.retrieved_slugs) WITH ORDINALITY AS u(s, n) WHERE EXISTS (SELECT 1 FROM pages pg WHERE pg.slug = u.s AND pg.source_id = ANY(c.source_ids) AND pg.source_id <> $10) ORDER BY u.n) WHERE $11 = ANY(c.source_ids) AND EXISTS (SELECT 1 FROM unnest(c.retrieved_slugs) AS r(s) WHERE NOT EXISTS (SELECT 1 FROM pages pg WHERE pg.slug = r.s AND pg.source_id = ANY(c.source_ids) AND pg.source_id <> $12)) AND EXISTS (SELECT 1 FROM gone)) SELECT id, 0 AS stranded FROM gone UNION ALL SELECT NULL, n FROM stranded WHERE n > 0 AND EXISTS (SELECT 1 FROM sources WHERE id = $13 AND archived = true AND archived_at > '1970-01-02'::timestamptz AND archive_expires_at > '1970-01-02'::timestamptz AND archive_expires_at <= now())",
+            "textSha256": "a1026e1cd978bbe04c3c9b311e425973590b8da7a74fb6c6e77ca22e98b1611a"
+          }
+        ]
+      },
+      "getSource": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "string"
+            ],
+            "sql": "SELECT id, name, local_path, last_commit, last_sync_at, config, created_at, contextual_retrieval_mode, trust_frontmatter_overrides FROM sources WHERE id = $1",
+            "textSha256": "62f0fbc57b866ec35d27b204bffed68c8c0fe2b01b0f1c9d762645e14d571356"
+          }
+        ]
+      },
+      "holdPageEmbedding": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "number",
+              "string"
+            ],
+            "sql": "INSERT INTO page_embedding_budget (page_id, state, reason) VALUES ($1, 'held', $2) ON CONFLICT (page_id) DO UPDATE SET state = 'held', reason = EXCLUDED.reason, updated_at = now()",
+            "textSha256": "d331fc3e8d32335fe5321fdb303ec775b52e8bee53006be323009fdff8742fa4"
+          }
+        ]
+      },
+      "insertSource": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "string",
+              "string",
+              "string",
+              "json"
+            ],
+            "sql": "INSERT INTO sources (id, name, local_path, config) VALUES ($1, $2, $3, $4)",
+            "textSha256": "0f59e819ffe46e63d64c380e55c8022626850eab62b5f96c673c7d5685a7dcdb"
+          }
+        ]
+      },
+      "listActiveSourceConfigs": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [],
+            "sql": "SELECT id, config, archived FROM sources WHERE archived = false ORDER BY id",
+            "textSha256": "c53c7976fb939fbcd0d1d28fc6544ee7d97df591d4fa9eacf9c2c66bc7e218fc"
+          }
+        ]
+      },
+      "listAllSources": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "boolean",
+              "boolean"
+            ],
+            "sql": "SELECT id, name, local_path, last_sync_at, config FROM sources WHERE ($1 OR archived IS NOT TRUE) AND ($2 OR (local_path IS NOT NULL AND config->>'role' IS DISTINCT FROM 'storage_manifest')) ORDER BY (id = 'default') DESC, id",
+            "textSha256": "7a9f40530ae88bb9c1d059fb6b47a75e864c4e3a9579d0145dfdff0bfdae61ce"
+          }
+        ]
+      },
+      "listImportOriginDirs": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "string"
+            ],
+            "sql": "SELECT DISTINCT p.source_id, regexp_replace(p.source_uri, '[/\\\\][^/\\\\]+$', '') AS dir_uri, s.local_path FROM pages p JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE WHERE p.deleted_at IS NULL AND p.source_id <> $1 AND p.source_uri LIKE 'file://%'",
+            "textSha256": "12d9794c71f61834a972d2701473679fc628071a1a850ec6969baf37e40bc912"
+          }
+        ]
+      },
+      "listLocalPathSources": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [],
+            "sql": "SELECT id, local_path, archived FROM sources WHERE local_path IS NOT NULL",
+            "textSha256": "1dd7814b965c14090ee33bf1c44121abffc58c1a95b477a2755cc51615452682"
+          }
+        ]
+      },
+      "listSourceLocalPaths": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [],
+            "sql": "SELECT local_path FROM sources WHERE local_path IS NOT NULL AND local_path <> ''",
+            "textSha256": "c7ffb048a4fd728fc6ccb9ec8d9f4dd3eb3d14173d5a73c101a2cb8eb6449c91"
+          }
+        ]
+      },
+      "listSourceRoutingRows": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [],
+            "sql": "SELECT id, local_path, archived, config, EXISTS (SELECT 1 FROM pages WHERE source_id = 'default' AND deleted_at IS NULL) AS default_has_pages FROM sources ORDER BY id",
+            "textSha256": "054aca20c098f544c08e897c04f7b4e40a1d032830a5ccfa14d9f93aa06bb3fc"
+          }
+        ]
+      },
+      "lockSourceForUpdate": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "string"
+            ],
+            "sql": "SELECT id FROM sources WHERE id=$1 FOR UPDATE",
+            "textSha256": "91493e544465e91a2b5d1836ca3e2134fcff8a19c04745459fead7d6ed36e908"
+          }
+        ]
+      },
+      "lockSourceRow": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "string"
+            ],
+            "sql": "SELECT id, local_path, config, archived FROM sources WHERE id=$1 FOR UPDATE",
+            "textSha256": "c96279eec5f617f9eee6412cb97ea5799f1b30d4c826b2eaf5be7c7456bf2c08"
+          }
+        ]
+      },
+      "markSourceSynced": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "string"
+            ],
+            "sql": "UPDATE sources SET last_sync_at = now() WHERE id = $1 RETURNING id",
+            "textSha256": "72bc1a1d299ab56d8d771bcac792ea729527abe61c469a9e0a340d7acbba5827"
+          }
+        ]
+      },
+      "readPageSizeRows": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "string",
+              "number"
+            ],
+            "sql": "SELECT p.slug, (CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END)::bigint AS bytes, p.body_storage = 'segmented' AS segmented, p.frontmatter, b.state, b.reason FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id WHERE p.source_id = $1 AND p.deleted_at IS NULL AND (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip' OR (CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > $2 OR p.body_storage = 'segmented' OR b.page_id IS NOT NULL) ORDER BY p.slug COLLATE \"C\"",
+            "textSha256": "a0fecf88f17a3217b226130091ae27f06442fecd20bbf205c1e6ed92a49ef342"
+          }
+        ],
+        "slugs": [
+          {
+            "lane": "pool",
+            "params": [
+              "string",
+              "array<string>",
+              "number"
+            ],
+            "sql": "SELECT p.slug, (CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END)::bigint AS bytes, p.body_storage = 'segmented' AS segmented, p.frontmatter, b.state, b.reason FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($2::text[]) AND (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip' OR (CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > $3 OR p.body_storage = 'segmented' OR b.page_id IS NOT NULL) ORDER BY p.slug COLLATE \"C\"",
+            "textSha256": "59155a20cf7bb95ed355ede6c37056106e6643019de7a2fb5bb86dac18647fb5"
+          }
+        ]
+      },
+      "readSourceRow": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "string"
+            ],
+            "sql": "SELECT id, local_path, config, archived FROM sources WHERE id=$1",
+            "textSha256": "38c9109affe2faf67e65aa6c6874018bf3b040173ea8d5836ccab976354a368d"
+          }
+        ]
+      },
+      "sampleDefaultHashTwinSlugs": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "string"
+            ],
+            "sql": "WITH shared AS ( SELECT p1.slug FROM pages p1 JOIN pages p2 ON p2.slug = p1.slug AND p2.source_id = 'default' AND p2.deleted_at IS NULL AND p2.source_uri IS NULL AND p2.content_hash IS NOT NULL AND p2.content_hash = p1.content_hash JOIN sources sd ON sd.id = 'default' AND sd.archived IS NOT TRUE AND sd.last_sync_at IS NULL AND sd.last_commit IS NULL WHERE p1.source_id = $1 AND p1.deleted_at IS NULL ) SELECT (SELECT count(*)::int FROM shared) AS total, slug FROM shared ORDER BY slug LIMIT 5",
+            "textSha256": "287af86073d99437d69a123146611c8eab7cace9cc1153b4c2408b25fcf5e724"
+          }
+        ]
+      },
+      "sampleImportedDirSlugs": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "string",
+              "array<string>"
+            ],
+            "sql": "WITH matched AS ( SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND regexp_replace(source_uri, '[/\\\\][^/\\\\]+$', '') = ANY($2::text[]) ) SELECT (SELECT count(*)::int FROM matched) AS total, slug FROM matched ORDER BY slug LIMIT 5",
+            "textSha256": "f03d8a74c592d2633a0d9659eef7a16139eaed091dec12f402acc8494f838ff1"
+          }
+        ]
+      },
+      "updateSourceConfig": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "json",
+              "string"
+            ],
+            "sql": "UPDATE sources SET config = ( WITH RECURSIVE root_layers(value, depth) AS ( SELECT COALESCE(config, '{}'::jsonb), 0 UNION ALL SELECT gbrain_try_jsonb(value #>> '{}'), depth + 1 FROM root_layers WHERE depth < 10 AND jsonb_typeof(value) = 'string' AND gbrain_try_jsonb(value #>> '{}') IS NOT NULL ), root(value) AS ( SELECT value FROM root_layers ORDER BY depth DESC LIMIT 1 ), fragment_seeds(ordinality, value) AS ( SELECT 0::bigint, value FROM root WHERE jsonb_typeof(value) = 'object' UNION ALL SELECT item.ordinality, item.value FROM root, LATERAL jsonb_array_elements( CASE WHEN jsonb_typeof(root.value) = 'array' THEN root.value ELSE '[]'::jsonb END ) WITH ORDINALITY AS item(value, ordinality) ), fragment_layers(ordinality, value, depth) AS ( SELECT ordinality, value, 0 FROM fragment_seeds UNION ALL SELECT ordinality, gbrain_try_jsonb(value #>> '{}'), depth + 1 FROM fragment_layers WHERE depth < 10 AND jsonb_typeof(value) = 'string' AND gbrain_try_jsonb(value #>> '{}') IS NOT NULL ), fragments AS ( SELECT DISTINCT ON (ordinality) ordinality, value FROM fragment_layers ORDER BY ordinality, depth DESC ) SELECT COALESCE( jsonb_object_agg(entry.key, entry.value ORDER BY fragments.ordinality), '{}'::jsonb ) FROM fragments CROSS JOIN LATERAL jsonb_each( CASE WHEN jsonb_typeof(fragments.value) = 'object' THEN fragments.value ELSE '{}'::jsonb END ) AS entry(key, value) ) || $1 WHERE id = $2",
+            "textSha256": "f60452bce6db5db7619b76b5f03ed2843641c13d35708bfbca459d0bf3468b8d"
+          }
+        ]
+      }
+    }
+  },
+  "normalizer": "sql-text-v1"
+}

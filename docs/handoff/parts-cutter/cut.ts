@@ -7,6 +7,7 @@
 //   bun docs/handoff/parts-cutter/cut.ts <id|all> --bounded-check  run only the bounded-list check (boundedlist.ts) on that cut or on every cut
 //   options: --repo <path> (default: cwd), --plan <cut-plan.json> (default: next to this file)
 //   A cut written with --out runs the bounded-list check too (exit 6 on findings; CUT_BOUNDED_CHECK=0 skips it).
+//   --count-check (or CUT_COUNT_CHECK=1) with --out also runs countcheck.ts on the tree (count-check.tsv; exit 7 on a failed row).
 //
 // Needs both commits of cut-plan.json (master and the merged main) in the repo, and node_modules/typescript.
 // The tool never commits, pushes or deletes branches.
@@ -179,5 +180,9 @@ if (process.env.CUT_BOUNDED_CHECK !== '0' && await boundedCheck([id])) { console
 if (args.includes('--late-check') || process.env.CUT_LATE_CHECK === '1') {
   const r = Bun.spawnSync(['bun', join(dirname(new URL(import.meta.url).pathname), 'latemember.ts'), '--plan', planPath, '--repo', repo, '--cut', id], { stdout: 'inherit', stderr: 'inherit', env: process.env });
   if (r.exitCode !== 0) { console.error(`late-member check ${id}: FAILED (exit ${r.exitCode}); the tree is written, the cut is not accepted`); process.exit(r.exitCode === 4 ? 4 : 5); }
+}
+if (args.includes('--count-check') || process.env.CUT_COUNT_CHECK === '1') {
+  const r = Bun.spawnSync(['bun', join(dirname(new URL(import.meta.url).pathname), 'countcheck.ts'), out!], { stdout: 'inherit', stderr: 'inherit', env: process.env });
+  if (r.exitCode !== 0) { console.error(`count check ${id}: FAILED (exit ${r.exitCode}); the tree is written, the cut is not accepted`); process.exit(7); }
 }
 console.log(`cut ${id}: master ${plan.master.slice(0, 10)} + ${k + 1} PRs (${plan.prs.slice(0, k + 1).join(' ')}) -> ${out} (${wrote} written, ${removed} removed)`);
