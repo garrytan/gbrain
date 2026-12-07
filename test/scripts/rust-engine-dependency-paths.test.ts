@@ -3,6 +3,8 @@ import { Glob } from 'bun';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, posix } from 'node:path';
 import { load } from 'js-yaml';
+import ts from 'typescript';
+import { activeSteps, activeTestFiles, packageTargets } from '../helpers/rust-workflow-inputs.ts';
 
 const root = join(import.meta.dir, '../..');
 const workflowPath = process.env.RUST_ENGINE_WORKFLOW ?? join(root, '.github/workflows/rust-engine.yml');
@@ -38,16 +40,8 @@ function globRegExp(glob: string): RegExp {
 }
 
 function filesNamedByWorkflow(value: Workflow): string[] {
-  const files = new Set<string>();
-  for (const job of Object.values(value.jobs)) for (const step of job.steps ?? []) {
-    const run = step.run ?? '';
-    // The workflow's test command lines are the source of truth. Globbed parity suites expand at test time.
-    for (const match of run.matchAll(/\btest\/[\w./*-]+\.test\.ts\b/g)) {
-      if (match[0].includes('*')) for (const file of new Glob(match[0]).scanSync({ cwd: root })) files.add(file);
-      else files.add(match[0]);
-    }
-    // These are test execution/receipt helpers, not build or setup scripts. Their resource literals are part of
-    // the test's execution graph even though shell does not expose them through TypeScript imports.
+  const files = new Set(activeTestFiles(value.jobs));
+  for (const run of activeSteps(value.jobs)) {
     for (const match of run.matchAll(/\bscripts\/(?:run-with-receipt\.sh|require-executed-tests\.ts)\b/g)) files.add(match[0]);
   }
   files.add('bunfig.toml');
@@ -58,7 +52,7 @@ function filesNamedByWorkflow(value: Workflow): string[] {
 }
 
 function isRepositorySource(path: string): boolean {
-  return path.startsWith('src/') || path.startsWith('test/') || path.startsWith('scripts/');
+  return path.startsWith('src/') || path.startsWith('test/') || path.startsWith('scripts/') || path.startsWith('vendor/');
 }
 
 function resolve(from: string, specifier: string): string | null {
@@ -91,28 +85,76 @@ function literalResources(file: string, source: string): string[] {
     const segments = [...match[1]!.matchAll(/["']([A-Za-z0-9_.-]+)["']/g)].map(part => part[1]!);
     if (segments.every(segment => segment !== '.' && segment !== '..')) addResource(resources, posix.join(posix.dirname(file), ...segments));
   }
+  // Resolve lexical constants and qualified path.join/resolve calls, including directory inventories. Dynamic
+  // filenames under a statically known repository directory inherit that directory as their input set.
+  const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const constants = new Map<string, ts.Expression>();
+  const collect = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) constants.set(node.name.text, node.initializer);
+    ts.forEachChild(node, collect);
+  };
+  collect(ast);
+  const evaluate = (node: ts.Expression, seen = new Set<string>()): string | undefined => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+    if (node.getText(ast) === 'import.meta.dir') return posix.dirname(file);
+    if (ts.isIdentifier(node)) {
+      if (seen.has(node.text)) return undefined;
+      const value = constants.get(node.text);
+      if (value) return evaluate(value, new Set([...seen, node.text]));
+    }
+    if (ts.isCallExpression(node)) {
+      const name = ts.isIdentifier(node.expression) ? node.expression.text : ts.isPropertyAccessExpression(node.expression) ? node.expression.name.text : '';
+      if (name === 'join' || name === 'resolve') {
+        const segments = node.arguments.map(arg => evaluate(arg, seen));
+        if (segments.every((segment): segment is string => segment !== undefined)) return posix.normalize(posix.join(...segments));
+        // A loop's filename is unknown, but its directory is still a resolved input.
+        if (segments[0] && /^(?:src|test|scripts|vendor)\//.test(segments[0])) return segments[0];
+      }
+    }
+    return undefined;
+  };
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node)) {
+      const name = ts.isIdentifier(node.expression) ? node.expression.text : ts.isPropertyAccessExpression(node.expression) ? node.expression.name.text : '';
+      const isPath = name === 'join' || name === 'resolve';
+      const isRead = /^(?:readFileSync|readdirSync|readFile|readdir)$/.test(name);
+      const value = isPath ? evaluate(node) : isRead && node.arguments[0] ? evaluate(node.arguments[0]) : undefined;
+      if (value && /^(?:src|test|scripts|vendor)\/.+/.test(value) && (isRead || value.startsWith('test/fixtures/'))) addResource(resources, value);
+      else if (file.endsWith('.test.ts') && isRead && node.arguments[0] && /\b(?:ROOT|REPO)\b|import\.meta\.dir/.test(node.arguments[0].getText(ast))) {
+        throw new Error(`unresolved repository read in ${file}: ${node.arguments[0].getText(ast)}`);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(ast);
   return [...resources];
 }
 
-export function dependencyClosure(roots: string[]): string[] {
+export function dependencyClosure(roots: string[], sources: Record<string, string> = {}): string[] {
   const pending = [...roots];
   const seen = new Set<string>();
+  const processed = new Set<string>();
   const transpiler = new Bun.Transpiler({ loader: 'ts' });
   while (pending.length) {
     const file = pending.pop()!;
-    if (seen.has(file) || !existsSync(join(root, file))) continue;
+    if (processed.has(file) || !existsSync(join(root, file)) && !(file in sources)) continue;
     seen.add(file);
-    const source = readFileSync(join(root, file), 'utf8');
+    processed.add(file);
+    const source = sources[file] ?? readFileSync(join(root, file), 'utf8');
     if (['.ts', '.mts', '.tsx', '.js', '.mjs'].includes(extname(file))) {
       let imports: ReturnType<typeof transpiler.scan>['imports'];
       try { imports = transpiler.scan(source).imports; }
       catch (error) { throw new Error(`cannot scan ${file}: ${error instanceof Error ? error.message : String(error)}`); }
       for (const entry of imports) {
+        if (entry.path.startsWith('#')) { pending.push(...packageTargets(entry.path)); continue; }
         const resolved = resolve(file, entry.path);
         if (resolved) pending.push(resolved);
       }
     }
-    pending.push(...literalResources(file, source));
+    for (const resource of literalResources(file, source)) {
+      if (resource.startsWith('scripts/') || resource.startsWith('test/helpers/')) pending.push(resource);
+      else seen.add(resource);
+    }
     if (file === 'bunfig.toml') {
       for (const match of source.matchAll(/"(\.\/test\/[^"]+\.ts)"/g)) pending.push(match[1]!.slice(2));
     }
@@ -154,5 +196,44 @@ describe('rust-engine.yml dependency path filter', () => {
   test('pushes trigger for the resolved execution graph too', () => {
     const value = workflow();
     expect(dependencyClosure(filesNamedByWorkflow(value)).filter(file => !matches(value.on.push.paths, file))).toEqual([]);
+  });
+});
+
+
+describe('ownership review regressions', () => {
+  test('B1 package alias targets belong to both workflow filters', () => {
+    const dependencies = dependencyClosure(['test/e2e/shadow-seed-pieces.test.ts']);
+    expect(dependencies).toContain('vendor/postgres/src/index.js');
+    const aliases = Object.keys(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).imports);
+    for (const alias of aliases) {
+      const file = 'test/alias-addon-input.test.ts';
+      const source = `import postgres from '${alias}'; describe.skipIf(!HAVE_ADDON)('alias', () => {});`;
+      const throughAlias = dependencyClosure([file], { [file]: source });
+      for (const target of packageTargets(alias)) {
+        expect(throughAlias).toContain(target);
+        for (const paths of [workflow().on.push.paths, workflow().on.pull_request.paths]) expect(matches(paths, target)).toBe(true);
+      }
+    }
+    for (const paths of [workflow().on.push.paths, workflow().on.pull_request.paths]) {
+      expect(matches(paths, 'vendor/postgres/src/index.js')).toBe(true);
+    }
+  });
+  test('B3 join ROOT directory reads include actual fixture files', () => {
+    const dependencies = dependencyClosure(['test/rust-cli-parity.serial.test.ts']);
+    const fixture = 'test/fixtures/rust-cli-parity-brain/companies/acme-example.md';
+    expect(dependencies).toContain(fixture);
+    const virtual = 'test/directory-addon-input.test.ts';
+    for (const expression of ["join(ROOT, 'test', 'fixtures', 'rust-cli-parity-brain')", "path.join(ROOT, 'test', 'fixtures', 'rust-cli-parity-brain')"]) {
+      expect(dependencyClosure([virtual], { [virtual]: `const ROOT = resolve(import.meta.dir, '..'); readdirSync(${expression});` })).toContain(fixture);
+    }
+    expect(dependencies.filter(file => !matches([...workflow().on.push.paths, '!'+fixture], file))).toContain(fixture);
+  });
+  test('B3 coverage input includes the CJK source on both events', () => {
+    const dependencies = dependencyClosure(['test/engine-parity/coverage.test.ts']);
+    expect(dependencies).toContain('test/e2e/engine-parity-cjk.test.ts');
+    expect(dependencies.filter(file => !matches([...workflow().on.push.paths, '!test/e2e/engine-parity-cjk.test.ts'], file))).toContain('test/e2e/engine-parity-cjk.test.ts');
+    for (const paths of [workflow().on.push.paths, workflow().on.pull_request.paths]) {
+      expect(matches(paths, 'test/e2e/engine-parity-cjk.test.ts')).toBe(true);
+    }
   });
 });

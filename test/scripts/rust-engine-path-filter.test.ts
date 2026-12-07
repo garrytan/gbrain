@@ -6,12 +6,13 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { load } from 'js-yaml';
 import ts from 'typescript';
+import { activeBackupProof, activeTestFiles } from '../helpers/rust-workflow-inputs.ts';
 
 // rust-engine.yml is the only workflow with the built addon for most of the files its jobs name, and without the
 // addon those files skip and Bun exits 0. A file that its path filter does not match, or that the schedule does not
 // run, can break on master with no red run anywhere.
-type Step = { id?: string; name?: string; run?: string; if?: string };
-type Job = { if?: string; needs?: string | string[]; steps?: Step[] };
+type Step = { id?: string; name?: string; run?: string; if?: string | boolean };
+type Job = { if?: string | boolean; needs?: string | string[]; steps?: Step[] };
 const root = join(import.meta.dir, '../..');
 const workflow = load(readFileSync(join(root, '.github/workflows/rust-engine.yml'), 'utf8')) as {
   on: { pull_request: { paths: string[] }; push: { paths: string[] }; schedule?: unknown[] }; jobs: Record<string, Job>;
@@ -37,10 +38,7 @@ function namedTestFiles(jobs = workflow.jobs): Map<string, string[]> {
   const out = new Map<string, string[]>();
   for (const [name, job] of Object.entries(jobs)) {
     const files = new Set<string>();
-    for (const step of job.steps ?? []) for (const m of (step.run ?? '').matchAll(/\btest\/[\w./*-]+\.test\.ts\b/g)) {
-      if (m[0].includes('*')) for (const file of new Glob(m[0]).scanSync({ cwd: root })) files.add(file);
-      else files.add(m[0]);
-    }
+    for (const file of activeTestFiles({ [name]: job })) files.add(file);
     if (files.size) out.set(name, [...files].sort());
   }
   return out;
@@ -132,10 +130,10 @@ describe('rust-engine.yml runs every test file it owns', () => {
   test('the backup round-trip proof equals its registered test count', () => {
     const file = 'test/backup-rust-roundtrip.test.ts';
     const required = readFileSync(join(root, '.github/workflows/rust-addon-required.yml'), 'utf8');
-    const match = required.match(/lane backup-rust-roundtrip all:(\d+) test\/backup-rust-roundtrip\.test\.ts/);
+    const proof = activeBackupProof((load(required) as { jobs: Record<string, Job> }).jobs);
     const count = registeredTests(file);
     expect(count).toBe(25);
-    expect(Number(match?.[1])).toBe(count);
+    expect(proof).toBe(count);
     // A previous all:5 passed even when twenty registered cases did not run.
     for (const floor of [5, count - 1]) expect(floor === count).toBe(false);
   });
@@ -167,5 +165,27 @@ describe('rust-engine.yml runs every test file it owns', () => {
   test('master pushes keep the existing macOS fallback', () => {
     expect(JSON.parse(scopeOutputs('push').targets!).map((cell: { target: string }) => cell.target))
       .toEqual(['linux-x64-glibc', 'darwin-arm64']);
+  });
+});
+
+
+describe('active ownership review regressions', () => {
+  test('B2 commented and inactive backup lanes do not own the file', () => {
+    const file = 'test/backup-rust-roundtrip.test.ts';
+    const lane = 'lane backup-rust-roundtrip all:25 '+file+' "$t"';
+    for (const run of ['# '+lane, 'if false; then\n'+lane+'\nfi', 'false && '+lane,
+      'disabled() { '+lane+'; }', "cat <<'OFF'\n"+lane+'\nOFF', 'exit 0\n'+lane, 'lane() { :; }\n'+lane, "t='false'\n"+lane]) {
+      const jobs = { tests: { steps: [{ run }] } };
+      expect([...namedTestFiles(jobs).values()].flat()).not.toContain(file);
+      expect(activeBackupProof(jobs)).toBeUndefined();
+    }
+    const required = readFileSync(join(root, '.github/workflows/rust-addon-required.yml'), 'utf8');
+    const commented = required.replace(/^([ \t]*)(lane backup-rust-roundtrip .*)$/m, '$1# $2');
+    const disabledJobs = (load(commented) as { jobs: Record<string, Job> }).jobs;
+    expect(activeTestFiles(disabledJobs)).not.toContain(file);
+    expect(activeBackupProof(disabledJobs)).toBeUndefined();
+    expect([...namedTestFiles({ tests: { if: '${{ false && success() }}', steps: [{ run: lane }] } }).values()].flat()).not.toContain(file);
+    expect([...namedTestFiles({ tests: { if: 'false', steps: [{ run: lane }] } }).values()].flat()).not.toContain(file);
+    expect([...namedTestFiles({ tests: { steps: [{ if: '${{ false }}', run: lane }] } }).values()].flat()).not.toContain(file);
   });
 });
