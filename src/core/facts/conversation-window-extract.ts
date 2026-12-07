@@ -20,11 +20,11 @@ import { conversationOwner, guardOwnerFact, isGenericOwnerSelfRef, isOwnerLabelR
 import { appendContextNote } from './subject-infer.ts';
 import { isNullLikeEntity } from './write-single.ts';
 import type { ConversationSegment } from './conversation-types.ts';
-import { ownerHasSurvivingTextInSegment, projectSegmentForExtraction, quietSourceMessagesFor, renderSegmentForExtraction, segmentOf } from './conversation-windows.ts';
+import { keepQuietClaimsForMessages, ownerHasSurvivingTextInSegment, projectSegmentForExtraction, renderSegmentForExtraction, segmentOf } from './conversation-windows.ts';
 import { AGENT_NOISE_SCRUBBER_RULES_VERSION, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
 import { resolveNoiseScrubberConfig } from './noise-scrubber-config.ts';
 import { extractFactsFromTurnWithOutcome, type ExtractInput, type ExtractedFact } from './extract.ts';
-import { keepQuietClaims, keptQuiet } from './keep-quiet.ts';
+import { keptQuiet } from './keep-quiet.ts';
 import { isFactPurged, isFactWithdrawn } from './withdrawal.ts';
 import { tagSlots } from './slot-tagging.ts';
 import { tightenToStoredPage, type FactVisibility } from './visibility.ts';
@@ -189,7 +189,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
     kept.push(i);
     guarded.push(next);
   }
-  const quiet = visibility === 'world' ? keepQuietClaims(quietSourceMessagesFor(quietFrom)) : [];
+  const quiet = visibility === 'world' ? keepQuietClaimsForMessages(quietFrom) : [];
   const rows = await Promise.all(guarded.map(async row => keptQuiet(row.fact, quiet)
     && !await isFactWithdrawn(run.engine, run.sourceId, 'world', row.fact, row.entity_slug ?? null) ? { ...row, visibility: 'private' as const } : row));
   // GBRA-574: slots come from a second call over facts whose person was named exactly: by identity evidence alone (an

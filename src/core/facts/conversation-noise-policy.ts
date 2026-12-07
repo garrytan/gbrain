@@ -27,6 +27,8 @@ import {
 export interface ConversationNoisePolicy {
   scrubberMode: AgentNoiseScrubberMode;
   cronPolicy: ExtractCronJobsPolicy;
+  /** True when the caller explicitly passed --include-cron on this invocation. */
+  explicitIncludeCron?: boolean;
 }
 
 export interface NoisePolicyCounters {
@@ -48,8 +50,10 @@ export async function resolveConversationNoisePolicy(
     );
   }
   let cronPolicy = cfg.extractCronJobs;
+  let explicitIncludeCron = false;
   if (includeCron === true) {
     cronPolicy = { kind: 'all', raw: 'all' };
+    explicitIncludeCron = true;
   } else if (typeof includeCron === 'string' && includeCron.trim().length > 0) {
     const parsed = parseExtractCronJobs(includeCron);
     if (!parsed) {
@@ -58,8 +62,9 @@ export async function resolveConversationNoisePolicy(
       );
     }
     cronPolicy = parsed;
+    explicitIncludeCron = true;
   }
-  return { scrubberMode: cfg.mode, cronPolicy };
+  return { scrubberMode: cfg.mode, cronPolicy, ...(explicitIncludeCron ? { explicitIncludeCron: true } : {}) };
 }
 
 /**
@@ -112,12 +117,11 @@ export function detectExcludedCronPage(
   page: Pick<Page, 'slug' | 'frontmatter'>,
   policy: ConversationNoisePolicy,
 ): { excluded: boolean; jobName: string | null } {
-  if (policy.scrubberMode !== 'on') return { excluded: false, jobName: null };
+  if (policy.scrubberMode === 'off') return { excluded: false, jobName: null };
+  if (policy.scrubberMode === 'shadow' && !policy.explicitIncludeCron) return { excluded: false, jobName: null };
   const cron = detectOpenClawCronPage(page);
   if (!cron.isCron) return { excluded: false, jobName: null };
-  const ta = page.frontmatter?.transcript_archive as { cron_job?: unknown } | undefined;
-  const fromSlugLabel = !(typeof ta?.cron_job === 'string' && ta.cron_job.trim().length > 0);
-  if (isCronJobAllowed(policy.cronPolicy, cron.jobName, { fromSlugLabel })) return { excluded: false, jobName: cron.jobName };
+  if (isCronJobAllowed(policy.cronPolicy, cron.jobName)) return { excluded: false, jobName: cron.jobName };
   return { excluded: true, jobName: cron.jobName };
 }
 

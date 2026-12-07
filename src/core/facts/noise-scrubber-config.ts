@@ -86,25 +86,15 @@ export function parseExtractCronJobs(raw: unknown): ExtractCronJobsPolicy | null
   return { kind: 'allowlist', jobs, raw: jobs.join(',') };
 }
 
-function legacyCronSlugLabel(job: string): string {
-  return job.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24).replace(/-+$/, '');
-}
-
 export function isCronJobAllowed(
   policy: ExtractCronJobsPolicy,
   jobName: string | null,
-  opts?: { fromSlugLabel?: boolean },
 ): boolean {
   if (policy.kind === 'all') return true;
   if (policy.kind === 'none') return false;
   if (!jobName) return false;
   const norm = jobName.trim().toLowerCase();
-  if (policy.jobs.includes(norm)) return true;
-  // Legacy archived pages without transcript_archive.cron_job store a 24-char truncated label in the slug.
-  if (opts?.fromSlugLabel) {
-    return policy.jobs.some((job) => job.length > 24 && legacyCronSlugLabel(job) === norm);
-  }
-  return false;
+  return policy.jobs.includes(norm);
 }
 
 function resolveMode(

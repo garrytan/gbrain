@@ -79,7 +79,7 @@ export function conversationHash8(harness: TranscriptFormat, conversationKey: st
 }
 
 export function conversationLabel(harness: TranscriptFormat, conversationKey: string, channel?: ArchiveChannel): string {
-  if (channel?.cronJob) return 'cron-' + (slugifySegment(channel.cronJob).slice(0, 24).replace(/-+$/, '') || conversationHash8(harness, conversationKey));
+  if (channel?.verified && channel?.cronJob) return 'cron-' + (slugifySegment(channel.cronJob).slice(0, 24).replace(/-+$/, '') || conversationHash8(harness, conversationKey));
   if (channel?.verified && (channel.chatType === 'group' || channel.chatType === 'room')) return channel.chatType + '-' + conversationHash8(harness, conversationKey);
   if (channel?.verified && channel.chatType === 'direct') return 'dm';
   return harness;
@@ -122,6 +122,8 @@ export interface ArchiveDayInput {
   embeddingHold?: string;
   /** GST-3216: stamp the day's speaker_owner marker (render.ts) when the session shows whose the user turns are. */
   owner?: SpeakerOwnerStamp;
+  /** Hash-stability flag: omit cron_job frontmatter stamp when checking pre-upgrade ledger hashes. */
+  omitCronJobStamp?: boolean;
 }
 
 export interface ArchiveDayRender { baseSlug: string; parts: RenderedPart[]; messages: number }
@@ -147,7 +149,7 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
     day,
     timezone: input.timezone,
     ...(input.channel?.verified && input.channel.chatType ? { chat_type: input.channel.chatType } : {}),
-    ...(input.channel?.cronJob ? { cron_job: input.channel.cronJob } : {}),
+    ...(input.channel?.cronJob && !input.omitCronJobStamp ? { cron_job: input.channel.cronJob } : {}),
     first_ts: timestamps[0] ?? null,
     last_ts: timestamps[timestamps.length - 1] ?? null,
     messages: slice.messages.length,

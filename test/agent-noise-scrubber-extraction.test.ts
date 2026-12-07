@@ -962,7 +962,47 @@ for (const backend of testBackends()) {
       );
       expect(afterNarrow.map((r) => r.visibility)).toEqual(['private']);
 
-    }, 120_000);
+      // Astra #2: running again on identical split-turn keep-quiet input MUST reuse (0 new LLM calls, no infinite loop!)
+      let repeatCalls = 0;
+      await runExtractConversationFactsCore(engine, {
+        sourceId: 'default',
+        slug: splitPrivSlug,
+        force: true,
+        segmentLimit: 1,
+        noEmbed: true,
+        extractor: async () => { repeatCalls++; return []; },
+      });
+      expect(repeatCalls).toBe(0);
+
+      // Astra #7 + Specialist #1 + Adv-Native #1: bumping stored noise_scrubber_v to 0 on an intact segmented row reopens it under scrubber=on!
+      const verPage = await engine.getPage(splitPrivSlug, { sourceId: 'default' });
+      const derivs = await engine.readSegmentDerivations(verPage!.id, { kind: 'conversation_facts' });
+      const lastDeriv = derivs[derivs.length - 1]!;
+      const oldOut = lastDeriv.output as { windows: Array<Record<string, unknown>> };
+      oldOut.windows.push({ ordinal: 999, sha: 'stale-v0-sha', facts: 0, noise_skipped: true, noise_scrubber_v: 0 });
+      await engine.upsertSegmentDerivations([{
+        pageId: verPage!.id,
+        kind: 'conversation_facts',
+        occurrenceId: lastDeriv.occurrenceId,
+        version: lastDeriv.version,
+        segmentSha256: lastDeriv.segmentSha256,
+        contextHash: lastDeriv.contextHash,
+        state: 'done',
+        output: oldOut,
+        receipt: lastDeriv.receipt,
+      }]);
+      await engine.executeRaw(
+        `UPDATE facts SET context = 'noise_skipped_windows=1;nsv=0' WHERE source_id = 'default' AND source_markdown_slug = $1 AND source = $2 AND expired_at IS NULL`,
+        [splitPrivSlug, TERMINAL_AUDIT_SOURCE],
+      );
+      const reopenVer = await runExtractConversationFactsCore(engine, {
+        sourceId: 'default',
+        slug: splitPrivSlug,
+        noEmbed: true,
+        extractor: async () => [],
+      });
+      expect(reopenVer.pages_skipped_completed).toBe(0);
+    }, 180_000);
 
     test('Pass 2 sweep & extract.ts regressions: sweep retires writeback-off under scrubber read error; extract.ts fails closed and honors scrubber=off on Layer 4', async () => {
       // 9. Astra #2 (CRITICAL revocation): sweep MUST retire banked .wb- files under memory.auto_writeback=off

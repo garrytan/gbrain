@@ -710,6 +710,29 @@ export async function runTranscriptArchive(engine: BrainEngine, opts: ArchiveRun
   }
 }
 
+/** Keep pre-upgrade archive hash when only speaker_owner or cron_job frontmatter stamps changed (GST-3216 / GST-5464). */
+function maybeKeepPlainArchiveDay(
+  beforeHash: string | undefined,
+  dayInput: Parameters<typeof renderArchiveDay>[0],
+  rendered: ReturnType<typeof renderArchiveDay>,
+  contentHash: string,
+): { rendered: ReturnType<typeof renderArchiveDay>; contentHash: string } {
+  const hasOwner = rendered.parts.some(p => p.frontmatter[SPEAKER_OWNER_KEY]);
+  const hasCron = Boolean(dayInput.channel?.cronJob);
+  if (!beforeHash || beforeHash === contentHash || (!hasOwner && !hasCron)) return { rendered, contentHash };
+  const variants = [
+    ...(hasCron ? [{ omitCronJobStamp: true as const }] : []),
+    ...(hasOwner ? [{ owner: undefined }] : []),
+    ...(hasCron && hasOwner ? [{ owner: undefined, omitCronJobStamp: true as const }] : []),
+  ];
+  for (const v of variants) {
+    const plain = renderArchiveDay({ ...dayInput, ...v });
+    const plainHash = sha256(plain.parts.map(p => p.content).join('\u0000'));
+    if (plainHash === beforeHash) { Object.assign(dayInput, v); return { rendered: plain, contentHash: plainHash }; }
+  }
+  return { rendered, contentHash };
+}
+
 async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { enabled: boolean; sourceId: string; privacy: Privacy; signal?: AbortSignal }): Promise<ArchiveRunResult> {
   const dryRun = opts.dryRun === true;
   const now = opts.now ?? new Date();
@@ -895,11 +918,7 @@ async function archiveSource(engine: BrainEngine, opts: ArchiveRunOpts, ctx: { e
       // GST-3216: a day archived before speaker_owner existed gets the marker only on a write it needs anyway; adding
       // it alone would rewrite every archived day of a session that is read again (`gbrain identity backfill` covers
       // stored Google and iMessage connector pages, not archived transcript days).
-      if (before?.hash && before.hash !== contentHash && rendered.parts.some(p => p.frontmatter[SPEAKER_OWNER_KEY])) {
-        const plain = renderArchiveDay({ ...dayInput, owner: undefined });
-        const plainHash = sha256(plain.parts.map(p => p.content).join('\u0000'));
-        if (plainHash === before.hash) { rendered = plain; contentHash = plainHash; dayInput.owner = undefined; }
-      }
+      ({ rendered, contentHash } = maybeKeepPlainArchiveDay(before?.hash, dayInput, rendered, contentHash));
       const lost = before?.ids ? before.ids.some(id => !ids.includes(id)) : (before?.messages ?? 0) > rendered.messages;
       if (before?.hash && lost) {
         outcome.status = 'kept';

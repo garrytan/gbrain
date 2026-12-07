@@ -638,7 +638,7 @@ describe('Config parsers & KNOWN_CONFIG_KEYS registration', () => {
       cronJob: 'nightly-digest',
     });
 
-    // Astra #8 + Opus Adv #5: legacy pre-upgrade 24-char truncated cron slug matches full allowlisted job name
+    // Astra #6: ambiguous truncated 24-char slug without full cron_job frontmatter NEVER admits another job by prefix collision
     const longJob = 'very-long-openclaw-cron-job-name-2026';
     const legacySlug = 'conversations/openclaw/2026-08-03/cron-very-long-openclaw-cron-1a2b3c4d';
     const allowLong = parseExtractCronJobs(longJob)!;
@@ -647,13 +647,40 @@ describe('Config parsers & KNOWN_CONFIG_KEYS registration', () => {
         { slug: legacySlug, frontmatter: { transcript_archive: { harness: 'openclaw' } } },
         { scrubberMode: 'on', cronPolicy: allowLong },
       ).excluded,
-    ).toBe(false);
+    ).toBe(true);
     expect(
       detectExcludedCronPage(
-        { slug: 'conversations/openclaw/2026-08-03/cron-other-job-1a2b3c4d', frontmatter: { transcript_archive: { harness: 'openclaw' } } },
+        { slug: legacySlug, frontmatter: { transcript_archive: { harness: 'openclaw', cron_job: longJob } } },
         { scrubberMode: 'on', cronPolicy: allowLong },
       ).excluded,
+    ).toBe(false);
+
+    // Astra #5: shadow mode with explicit --include-cron keeps unrelated cron jobs excluded
+    expect(
+      detectExcludedCronPage(
+        { slug: 'conversations/openclaw/2026-08-03/cron-other-job-1a2b3c4d', frontmatter: { transcript_archive: { harness: 'openclaw', cron_job: 'other-job' } } },
+        { scrubberMode: 'shadow', cronPolicy: parseExtractCronJobs('daily-digest')!, explicitIncludeCron: true },
+      ).excluded,
     ).toBe(true);
+
+    // Red-Team #1: unverified cron session keeps stable 'openclaw' slug (no rename/delete) while stamping cron_job in frontmatter
+    const unverifiedCron = renderArchiveDay({
+      harness: 'openclaw',
+      conversationKey: 'agent:main:cron:nightly-digest',
+      channel: { verified: false, cronJob: 'nightly-digest' },
+      day: '2026-08-03',
+      timezone: 'UTC',
+      redacted: {
+        session: { meta: { harness: 'openclaw', sessionId: 'agent:main:cron:nightly-digest' }, messages: [{ role: 'user', speaker: 'User', text: 'Ping', timestamp: '2026-08-03T08:00:00Z' }] },
+        redactionCount: 0,
+        imperativesFlagged: 0,
+      },
+      slice: { day: '2026-08-03', messages: [{ role: 'user', speaker: 'User', text: 'Ping', timestamp: '2026-08-03T08:00:00Z' }], indexes: [0] },
+      complete: true,
+      partTargetBytes: 1_000_000,
+    });
+    expect(unverifiedCron.baseSlug).toContain('/openclaw-');
+    expect((unverifiedCron.parts[0]!.frontmatter.transcript_archive as Record<string, unknown>).cron_job).toBe('nightly-digest');
 
     // Opus Adv #7: malformed includeCron throws loudly instead of silently falling back
     await expect(

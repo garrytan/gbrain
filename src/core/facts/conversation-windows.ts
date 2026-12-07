@@ -25,10 +25,12 @@
  * Lives in `src/core/facts/` so core consumers never import from
  * `src/commands/` (the command re-exports these names for its callers).
  */
+import { createHash } from 'node:crypto';
 import type { ConversationMessage, ConversationSegment, SplitSegmentsOpts } from './conversation-types.ts';
 import type { SpeakerOwnerBasis } from '../identity/speaker-owner.ts';
 import { classifyNoiseTurn, projectSpansOntoSlice, type AgentNoiseScrubberMode, type ExclusionSpan } from '../transcripts/agent-noise-scrubber.ts';
 import { isAssistantSpeakerLabel } from './conversation-owner-guard.ts';
+import { keepQuietClaims } from './keep-quiet.ts';
 
 /** Maximum gap between adjacent messages before we cut a new segment. */
 export const DEFAULT_SEGMENT_GAP_MINUTES = 30;
@@ -131,10 +133,20 @@ export interface TurnOriginMeta {
   spans: readonly ExclusionSpan[];
   nonAssistantNoise: boolean;
   assistantNoise: boolean;
+  /** Cached keep-quiet claims for a split oversized turn (computed once per source turn, O(1) across pieces). */
+  quietClaims?: readonly Set<string>[];
+  /** Deterministic digest of quietClaims when non-empty, else ''. */
+  quietSha?: string;
 }
 
 const TURN_ORIGIN_SYMBOL = Symbol.for('gbrain.conversationTurnOriginMeta');
 type MessageWithOrigin = ConversationMessage & { [TURN_ORIGIN_SYMBOL]?: TurnOriginMeta };
+
+function digestQuietClaims(claims: readonly Set<string>[]): string {
+  if (claims.length === 0) return '';
+  const canonical = claims.map((c) => [...c].sort().join(' ')).join('\n');
+  return createHash('sha256').update(canonical).digest('hex').slice(0, 16);
+}
 
 function computeBaseTurnMeta(fullText: string, preserveGroupSender = false): Omit<TurnOriginMeta, 'pieceStart'> {
   const nonAsst = classifyNoiseTurn(fullText, { trustedAssistant: false, ...(preserveGroupSender ? { preserveGroupSender: true } : {}) });
@@ -152,13 +164,61 @@ export function hasSplitTurnInMessages(messages: readonly ConversationMessage[])
   return messages.some((m) => Boolean((m as MessageWithOrigin)[TURN_ORIGIN_SYMBOL]));
 }
 
+/** Deterministic O(window) privacy digest for any split oversized turns in the window (empty when none have keep-quiet cues). */
+export function splitTurnQuietSha(messages: readonly ConversationMessage[]): string {
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  for (const m of messages) {
+    const attached = (m as MessageWithOrigin)[TURN_ORIGIN_SYMBOL];
+    if (!attached?.quietSha) continue;
+    const key = `${m.speaker}:${m.timestamp}:${attached.quietSha}`;
+    if (!seen.has(key)) { seen.add(key); parts.push(attached.quietSha); }
+  }
+  if (parts.length === 0) return '';
+  return parts.length === 1 ? parts[0]! : createHash('sha256').update(parts.join(':')).digest('hex').slice(0, 16);
+}
+
+/** O(window) keep-quiet claims reusing cached per-turn claims for split oversized turns instead of rescanning full turns per piece. */
+export function keepQuietClaimsForMessages(messages: readonly ConversationMessage[]): Set<string>[] {
+  const out: Set<string>[] = [];
+  const seenTurns = new Set<string>();
+  for (const m of messages) {
+    const attached = (m as MessageWithOrigin)[TURN_ORIGIN_SYMBOL];
+    if (attached?.quietClaims) {
+      const key = `${m.speaker}:${m.timestamp}:${attached.fullText.length}`;
+      if (!seenTurns.has(key)) {
+        seenTurns.add(key);
+        for (const c of attached.quietClaims) out.push(c);
+      }
+      continue;
+    }
+    for (const c of keepQuietClaims([m])) out.push(c);
+  }
+  return out;
+}
+
+/** True when any split piece in the window now projects to surviving non-noise text (invalidates a stale noise_skipped cache hit). */
+export function hasSurvivingSplitTurnText(
+  messages: readonly ConversationMessage[],
+  opts?: { preserveGroupSender?: boolean },
+): boolean {
+  for (const m of messages) {
+    const attached = (m as MessageWithOrigin)[TURN_ORIGIN_SYMBOL];
+    if (!attached) continue;
+    const meta = getTurnOriginMeta(m, opts);
+    if (meta.nonAssistantNoise) continue;
+    if (projectSpansOntoSlice(m.text, meta.pieceStart, meta.spans).trim().length > 0) return true;
+  }
+  return false;
+}
+
 /** Complete-turn span/noise metadata for a windowed message (reads split-piece origin when split). */
 export function getTurnOriginMeta(m: ConversationMessage, opts?: { preserveGroupSender?: boolean }): TurnOriginMeta {
   const preserve = opts?.preserveGroupSender === true;
   const attached = (m as MessageWithOrigin)[TURN_ORIGIN_SYMBOL];
   if (attached) {
     if (!preserve) return attached;
-    return { ...computeBaseTurnMeta(attached.fullText, true), pieceStart: attached.pieceStart };
+    return { ...computeBaseTurnMeta(attached.fullText, true), pieceStart: attached.pieceStart, quietClaims: attached.quietClaims, quietSha: attached.quietSha };
   }
   return { ...computeBaseTurnMeta(m.text, preserve), pieceStart: 0 };
 }
@@ -173,10 +233,15 @@ function splitOversizedTurn(m: ConversationMessage, pageTitle: string, maxChars:
     );
   }
   const baseMeta = computeBaseTurnMeta(m.text);
+  const quietClaims = keepQuietClaims([{ speaker: m.speaker, text: m.text }]);
+  const quietSha = digestQuietClaims(quietClaims);
   let offset = 0;
   return splitTurnText(m.text, budget).map((text) => {
     const piece: ConversationMessage = { ...m, text };
-    Object.defineProperty(piece, TURN_ORIGIN_SYMBOL, { value: { ...baseMeta, pieceStart: offset }, enumerable: false });
+    Object.defineProperty(piece, TURN_ORIGIN_SYMBOL, {
+      value: { ...baseMeta, pieceStart: offset, quietClaims, quietSha },
+      enumerable: false,
+    });
     offset += text.length;
     return piece;
   });

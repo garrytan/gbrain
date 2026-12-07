@@ -8,7 +8,8 @@
  * selected (mounted-brain isolation). Never overwrites a corrupt/unreadable
  * host config file — initializes `{ engine: 'pglite' }` only on confirmed ENOENT.
  */
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../../core/engine.ts';
 import { configPath, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../../core/config.ts';
 import {
@@ -52,6 +53,36 @@ function validateValue(key: string, value: string): string | null {
 
 function cleanEmptyFactsSlot(cfg: GBrainConfig): void {
   if (cfg.facts && Object.keys(cfg.facts).length === 0) delete cfg.facts;
+}
+
+const MIRROR_LOCK_STALE_MS = 30_000;
+const MIRROR_LOCK_ATTEMPTS = 40;
+const MIRROR_LOCK_RETRY_MS = 50;
+
+/** Cross-process O_EXCL lock serializing DB + host config.json mirror writes so concurrent commands never invert plane order. */
+async function withHostMirrorLock<T>(enabled: boolean, fn: () => Promise<T>): Promise<T> {
+  if (!enabled) return fn();
+  const lockPath = join(dirname(configPath()), '.config-mirror.lock');
+  mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
+  let acquired = false;
+  for (let attempt = 0; attempt < MIRROR_LOCK_ATTEMPTS; attempt++) {
+    try {
+      writeFileSync(lockPath, `${process.pid}\n`, { flag: 'wx', mode: 0o600 });
+      acquired = true;
+      break;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      const age = (() => { try { return Date.now() - statSync(lockPath).mtimeMs; } catch { return 0; } })();
+      if (age > MIRROR_LOCK_STALE_MS) { try { rmSync(lockPath, { force: true }); } catch { /* raced */ } }
+      else await new Promise((r) => setTimeout(r, MIRROR_LOCK_RETRY_MS));
+    }
+  }
+  if (!acquired) throw new Error(`timed out waiting for host config mirror lock (${lockPath})`);
+  try {
+    return await fn();
+  } finally {
+    try { rmSync(lockPath, { force: true }); } catch { /* best effort */ }
+  }
 }
 
 /**
@@ -155,37 +186,39 @@ async function handleSet(
   if (!normalized) process.exit(1);
 
   const hostPlane = await hostBrainSelected();
-  let hostCfg: GBrainConfig | null = null;
-  if (hostPlane) {
+  await withHostMirrorLock(hostPlane, async () => {
+    let hostCfg: GBrainConfig | null = null;
+    if (hostPlane) {
+      try {
+        hostCfg = readHostConfigStrict().cfg;
+      } catch (e) {
+        console.error(`[config] ERROR: failed to read host config file (${e instanceof Error ? e.message : String(e)}).`);
+        console.error('[config] Nothing was written — fix or repair config.json first.');
+        process.exit(1);
+      }
+    }
     try {
-      hostCfg = readHostConfigStrict().cfg;
+      await engine.setConfig(key, normalized);
     } catch (e) {
-      console.error(`[config] ERROR: failed to read host config file (${e instanceof Error ? e.message : String(e)}).`);
-      console.error('[config] Nothing was written — fix or repair config.json first.');
+      console.error(`[config] ERROR: DB-plane write failed (${e instanceof Error ? e.message : String(e)}).`);
+      console.error('[config] Nothing was written to the database or host file mirror.');
       process.exit(1);
     }
-  }
-  try {
-    await engine.setConfig(key, normalized);
-  } catch (e) {
-    console.error(`[config] ERROR: DB-plane write failed (${e instanceof Error ? e.message : String(e)}).`);
-    console.error('[config] Nothing was written to the database or host file mirror.');
-    process.exit(1);
-  }
-  if (hostPlane && hostCfg) {
-    try {
-      const latest = readHostConfigStrict().cfg;
-      latest.facts = { ...(latest.facts ?? {}), [leafFor(key)]: normalized };
-      saveConfig(latest);
-    } catch (e) {
-      console.error(`[config] ERROR: DB plane updated to '${normalized}', but writing the host file mirror failed (${e instanceof Error ? e.message : String(e)}).`);
-      console.error(`[config] Re-run: gbrain config set ${key} ${normalized} after fixing file permissions so engine-free hooks match.`);
-      process.exit(1);
+    if (hostPlane && hostCfg) {
+      try {
+        const latest = readHostConfigStrict().cfg;
+        latest.facts = { ...(latest.facts ?? {}), [leafFor(key)]: normalized };
+        saveConfig(latest);
+      } catch (e) {
+        console.error(`[config] ERROR: DB plane updated to '${normalized}', but writing the host file mirror failed (${e instanceof Error ? e.message : String(e)}).`);
+        console.error(`[config] Re-run: gbrain config set ${key} ${normalized} after fixing file permissions so engine-free hooks match.`);
+        process.exit(1);
+      }
+    } else if (!hostPlane) {
+      console.log('[config] mounted brain selected — the machine-local mirror belongs to the host brain and is untouched (DB row only).');
     }
-  } else if (!hostPlane) {
-    console.log('[config] mounted brain selected — the machine-local mirror belongs to the host brain and is untouched (DB row only).');
-  }
-  console.log(`Set ${key} = ${normalized} (${hostPlane ? 'db + file planes' : 'db plane only — mounted brain'})`);
+    console.log(`Set ${key} = ${normalized} (${hostPlane ? 'db + file planes' : 'db plane only — mounted brain'})`);
+  });
 }
 
 async function handleUnset(
@@ -194,40 +227,43 @@ async function handleUnset(
   hostBrainSelected: () => Promise<boolean>,
 ): Promise<void> {
   const hostPlane = await hostBrainSelected();
-  let hostState: { cfg: GBrainConfig; existed: boolean } | null = null;
-  if (hostPlane) {
-    try {
-      hostState = readHostConfigStrict();
-    } catch (e) {
-      console.error(`[config] ERROR: failed to read host config file (${e instanceof Error ? e.message : String(e)}).`);
-      console.error('[config] Nothing was unset — fix or repair config.json first.');
-      process.exit(1);
-    }
-  }
-  let dbDeleted = 0;
-  try {
-    dbDeleted = await engine.unsetConfig(key);
-  } catch (e) {
-    console.error(`[config] ERROR: DB-plane delete failed (${e instanceof Error ? e.message : String(e)}).`);
-    console.error('[config] Nothing was changed on the database or host file mirror.');
-    process.exit(1);
-  }
-  let fileHad = false;
-  if (hostPlane && hostState?.existed) {
-    const leaf = leafFor(key);
-    try {
-      const latest = readHostConfigStrict();
-      if (latest.existed && latest.cfg.facts && leaf in latest.cfg.facts) {
-        delete latest.cfg.facts[leaf];
-        cleanEmptyFactsSlot(latest.cfg);
-        saveConfig(latest.cfg);
-        fileHad = true;
+  const { dbDeleted, fileHad } = await withHostMirrorLock(hostPlane, async () => {
+    let hostState: { cfg: GBrainConfig; existed: boolean } | null = null;
+    if (hostPlane) {
+      try {
+        hostState = readHostConfigStrict();
+      } catch (e) {
+        console.error(`[config] ERROR: failed to read host config file (${e instanceof Error ? e.message : String(e)}).`);
+        console.error('[config] Nothing was unset — fix or repair config.json first.');
+        process.exit(1);
       }
+    }
+    let deleted = 0;
+    try {
+      deleted = await engine.unsetConfig(key);
     } catch (e) {
-      console.error(`[config] ERROR: DB row unset, but clearing host file mirror failed (${e instanceof Error ? e.message : String(e)}).`);
+      console.error(`[config] ERROR: DB-plane delete failed (${e instanceof Error ? e.message : String(e)}).`);
+      console.error('[config] Nothing was changed on the database or host file mirror.');
       process.exit(1);
     }
-  }
+    let cleared = false;
+    if (hostPlane && hostState?.existed) {
+      const leaf = leafFor(key);
+      try {
+        const latest = readHostConfigStrict();
+        if (latest.existed && latest.cfg.facts && leaf in latest.cfg.facts) {
+          delete latest.cfg.facts[leaf];
+          cleanEmptyFactsSlot(latest.cfg);
+          saveConfig(latest.cfg);
+          cleared = true;
+        }
+      } catch (e) {
+        console.error(`[config] ERROR: DB row unset, but clearing host file mirror failed (${e instanceof Error ? e.message : String(e)}).`);
+        process.exit(1);
+      }
+    }
+    return { dbDeleted: deleted, fileHad: cleared };
+  });
   if (fileHad || dbDeleted > 0) {
     const planes = [dbDeleted > 0 ? 'db plane' : null, fileHad ? 'file plane' : null].filter(Boolean).join(' + ');
     console.log(`Unset ${key} (${planes})`);
