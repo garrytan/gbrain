@@ -54,6 +54,7 @@ describe('follow child carry dispatch', () => {
       ['carryManagedClear', { runId: 'run-1', relation: 'persistence_worktrees' }],
       ['carryManagedEntries', { relation: 'persistence_worktrees', sorts: ['aa'] }],
       ['carryManagedDigest', { relation: 'persistence_worktrees' }],
+      ['carryManagedFinish', { runId: 'run-1', primaryNow: '2026-01-02T03:04:05.000Z' }],
       ['carryManagedFinish', { runId: 'run-1' }],
       ['swapFence', { op: 'release', runId: 'run-1' }],
     ]);
@@ -64,10 +65,11 @@ describe('follow child carry dispatch', () => {
       ['clear', 'seed-9', 'run-1', 'persistence_worktrees'],
       ['entries', 'seed-9', 'persistence_worktrees', ['aa']],
       ['digest', 'seed-9', 'persistence_worktrees'],
-      ['finish', 'seed-9', 'run-1'],
+      ['finish', 'seed-9', 'run-1', '2026-01-02T03:04:05.000Z'],
+      ['finish', 'seed-9', 'run-1', undefined],
       ['fence', 'release', 'run-1'],
     ]);
-    expect(lines.map((l) => l.ok)).toEqual(Array(8).fill(true));
+    expect(lines.map((l) => l.ok)).toEqual(Array(9).fill(true));
     expect(lines[1]).toMatchObject({ value: { stored: 1 } });
     expect(lines[2]).toMatchObject({ value: { deleted: 2 } });
     expect(lines[3]).toMatchObject({ value: { cleared: 3 } });
@@ -78,5 +80,32 @@ describe('follow child carry dispatch', () => {
     expect(lines.map((l) => l.ok)).toEqual([false, false]);
     const notOwner = await run({ carryManagedFinish: (async () => ({})) as never }, [['carryManagedFinish', { runId: 'run-1' }]], false);
     expect(notOwner[0]).toMatchObject({ ok: false, error: { code: 'not_owner' } });
+  });
+
+  test('a refusal keeps its code, its carry reason and the relation or column it names, and a missing member has its own code', async () => {
+    const refuse = (code: string, message: string) => (async () => { throw Object.assign(new Error(message), { code }); }) as never;
+    const lines = await run({
+      carryManagedRows: refuse('invalid_argument', 'carry_entry_mismatch: persistence_effects: the digest differs (row 3)'),
+      carryManagedFinish: refuse('invalid_state', 'carry_consumer_live: persistence_consumers: host h pid 4 is still listed'),
+      carryManagedDelete: refuse('invalid_argument', 'carry persistence_writer_protocols.protocol_version: is not 2'),
+      carryManagedClear: refuse('invalid_state', 'carry_sealed: the engine swap fence was accepted'),
+      carryManagedDigest: refuse('invalid_argument', 'carry_entry_mismatch: not_a_relation_secret: x'),
+    }, [
+      ['carryManagedRows', { runId: 'r', relation: 'persistence_effects', rows: [], digests: [] }],
+      ['carryManagedFinish', { runId: 'r' }],
+      ['carryManagedDelete', { runId: 'r', relation: 'persistence_writer_protocols', sorts: [] }],
+      ['carryManagedClear', { runId: 'r', relation: 'persistence_effects' }],
+      ['carryManagedDigest', { relation: 'x' }],
+      ['carryManagedEntries', { relation: 'persistence_effects', sorts: [] }],
+    ]);
+    expect(lines[0]).toMatchObject({ ok: false, error: { code: 'invalid_argument', reason: 'carry_entry_mismatch', relation: 'persistence_effects' } });
+    expect(lines[1]).toMatchObject({ ok: false, error: { code: 'invalid_state', reason: 'carry_consumer_live', relation: 'persistence_consumers' } });
+    expect(lines[2]).toMatchObject({ ok: false, error: { code: 'invalid_argument', relation: 'persistence_writer_protocols', column: 'protocol_version' } });
+    expect(lines[3]).toMatchObject({ ok: false, error: { code: 'invalid_state', reason: 'carry_sealed' } });
+    expect((lines[3].error as Record<string, unknown>).relation).toBeUndefined();
+    // A name the plan does not hold is not repeated.
+    expect((lines[4].error as Record<string, unknown>).relation).toBeUndefined();
+    expect(JSON.stringify(lines[0])).not.toContain('row 3');
+    expect(lines[5]).toMatchObject({ ok: false, error: { code: 'carry_member_missing' } });
   });
 });

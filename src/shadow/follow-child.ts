@@ -48,7 +48,7 @@ export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterv
 /** A managed-carry member of the store, or a refusal naming it when the addon build has none. */
 function carryMember<K extends keyof Required<FollowStore> & `carryManaged${string}` | 'managedCarryPlan'>(store: FollowStore, name: K): NonNullable<FollowStore[K]> {
   const member = store[name];
-  if (typeof member !== 'function') throw new Error(`this Rust store has no ${name}: install the addon built with this gbrain`);
+  if (typeof member !== 'function') throw Object.assign(new Error(`this Rust store has no ${name}: install the addon built with this gbrain`), { code: 'carry_member_missing' });
   return member.bind(store) as NonNullable<FollowStore[K]>;
 }
 
@@ -232,6 +232,26 @@ function holdsVeto(file: FollowerFile): boolean {
 const errorCode = (error: unknown): string => {
   const raw = (error as { code?: unknown } | null)?.code ?? (error instanceof Error ? error.name : 'rpc_failed');
   return typeof raw === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(raw) ? raw : 'rpc_failed';
+};
+
+/** The relations of the managed carry (`managedCarryPlan`): the only relation names a carry refusal may repeat. */
+const CARRY_RELATIONS = new Set([
+  'git_canonical_brain', 'op_checkpoint_paths', 'op_checkpoints', 'persistence_brain', 'persistence_consumers', 'persistence_counters', 'persistence_effects',
+  'persistence_host_bindings', 'persistence_local_writers', 'persistence_requests', 'persistence_source_bindings', 'persistence_topology_changes',
+  'persistence_worktree_refreshes', 'persistence_worktrees', 'persistence_writer_protocols', 'sync_wanted_markers',
+]);
+/**
+ * What a managed-carry refusal says beyond its code, from the store's message prefix: `carry_<reason>: <relation>: ...`
+ * (`carry_entry_mismatch`, `carry_native_mismatch`, `carry_sealed`, `carry_consumer_live`, `carry_json_inexact`) or
+ * `carry <relation>.<column>: ...`. Only the reason token, a relation of the plan and a column identifier come through, never the rest.
+ */
+const carryDetail = (error: unknown): { reason?: string; relation?: string; column?: string } => {
+  const message = error instanceof Error ? error.message : '';
+  const reason = /^(carry_[a-z_]{1,40}):(?: ([a-z_]{1,48})[:.])?/.exec(message);
+  if (reason) return { reason: reason[1], ...(reason[2] && CARRY_RELATIONS.has(reason[2]) ? { relation: reason[2] } : {}) };
+  const column = /^carry ([a-z_]{1,48})(?:\.([a-z_]{1,48}))?:/.exec(message);
+  if (!column || !CARRY_RELATIONS.has(column[1])) return {};
+  return { relation: column[1], ...(column[2] ? { column: column[2] } : {}) };
 };
 
 export class FollowChild {
@@ -769,7 +789,7 @@ export class FollowChild {
       // The interval this check covered stays unrewritten, so the store still holds the stale facts: coverage goes with them
       // until a pass that starts after this failure repairs and checks them.
       if (e.method === 'factCheck') this.invalidate('fact_fingerprint_failed', 'facts');
-      line = { t: 'resp', id: e.id, ok: false, error: { code: errorCode(error), message: errorCode(error) } }; // a code, never the exception's text: the control channel carries no content
+      line = { t: 'resp', id: e.id, ok: false, error: { code: errorCode(error), message: errorCode(error), ...carryDetail(error) } }; // a code and allowlisted carry identifiers, never the exception's text: the control channel carries no content
     }
     try { this.o.writeControl(JSON.stringify(line) + '\n'); } catch { /* parent gone */ }
   }
@@ -851,7 +871,7 @@ export class FollowChild {
       case 'carryManagedClear': this.changes++; return carryMember(store, 'carryManagedClear')(id, a.runId as string, a.relation as string);
       case 'carryManagedEntries': return carryMember(store, 'carryManagedEntries')(id, a.relation as string, a.sorts as string[]);
       case 'carryManagedDigest': return carryMember(store, 'carryManagedDigest')(id, a.relation as string);
-      case 'carryManagedFinish': this.changes++; return carryMember(store, 'carryManagedFinish')(id, a.runId as string);
+      case 'carryManagedFinish': this.changes++; return carryMember(store, 'carryManagedFinish')(id, a.runId as string, typeof a.primaryNow === 'string' ? a.primaryNow : undefined);
       // The facts a reconcile interval repaired, with the primary's fingerprints of each (reconcile.ts `checkFacts`).
       case 'factCheck': {
         const texts = a.texts as string[];

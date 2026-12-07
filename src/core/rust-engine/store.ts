@@ -178,7 +178,7 @@ export interface RustStore {
    * checks them and the derived relations, adopts the carried brain identity, and answers each relation's rows and digest
    * with the floors it left. Idempotent.
    */
-  carryManagedFinish(seedId: string, runId: string): Promise<ManagedCarryFinish>;
+  carryManagedFinish(seedId: string, runId: string, primaryNow?: string): Promise<ManagedCarryFinish>;
   close(): Promise<void>;
 }
 
@@ -189,6 +189,10 @@ export interface ManagedCarryPlan { version: 1; relations: ManagedCarryRelation[
 export interface ManagedCarryFloors {
   next_sequence: number; max_sequence: number; requests: number; outstanding: number;
   effects: number; max_effect_id: number; brain_id: string;
+  /** The shared-skill flag at finish: `adopted`, `not_adopted` (no current-owner protocol-2 registration) or `off`. */
+  shared_publication: 'adopted' | 'not_adopted' | 'off';
+  /** Consumer rows whose heartbeat had lapsed on `primaryNow`: not carried, still in the relation's rows and digest. */
+  stale_consumers: number;
 }
 export interface ManagedCarryFinish {
   relations: Array<{ relation: string; rows: number; digest: string }>;
@@ -435,7 +439,7 @@ export async function openRustStore(addon: object, databasePath: string, options
     carryManagedClear: (seedId, runId, relation) => call('carryManagedClear', () => brain.carryManagedClear(seedId, runId, relation)),
     carryManagedEntries: (seedId, relation, sorts) => call('carryManagedEntries', () => brain.carryManagedEntries(seedId, relation, sorts)),
     carryManagedDigest: (seedId, relation) => call('carryManagedDigest', () => brain.carryManagedDigest(seedId, relation)),
-    carryManagedFinish: (seedId, runId) => call('carryManagedFinish', () => brain.carryManagedFinish(seedId, runId)),
+    carryManagedFinish: (seedId, runId, primaryNow) => call('carryManagedFinish', () => brain.carryManagedFinish(seedId, runId, primaryNow)),
     async close() {
       try { await brain.close(); } finally { await pool.shutdown(STORE_SHUTDOWN_WAIT_MS).catch(() => undefined); }
     },
