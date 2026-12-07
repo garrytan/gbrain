@@ -442,7 +442,7 @@ test/engine-parity/shared-skill-members.test.ts	10	1
 test/engine-parity/skill-pack-roots.test.ts	2	0
 test/engine-parity/slot-ends-callers.test.ts	3	0
 test/engine-parity/slot-ends-refusal.test.ts	1	0
-test/engine-parity/slot-ends-unslotted-gap.test.ts	0	0
+test/engine-parity/slot-ends-unslotted-gap.test.ts	3	0
 test/engine-parity/slug-normalize.test.ts	4	13
 test/engine-parity/slug-spelling-repair-reads.test.ts	1	1
 test/engine-parity/snapshot-body-generation.test.ts	3	0
@@ -510,9 +510,10 @@ test/engine-parity/trust-backfill.test.ts	0	1
 test/engine-parity/trust-fence.test.ts	7	0
 test/engine-parity/trust-floor-refusal.test.ts	1	0
 test/engine-parity/trust-keep-ports-sync20.test.ts	3	1
-test/engine-parity/trust-proposals.test.ts	4	1
+test/engine-parity/trust-proposals.test.ts	5	0
 test/engine-parity/trust-reads.test.ts	13	0
-test/engine-parity/trust-review-catalog.test.ts	0	1
+test/engine-parity/trust-review-catalog.test.ts	1	0
+test/engine-parity/trust-review-write-gate.test.ts	5	0
 test/engine-parity/trust-tier-reads.test.ts	29	0
 test/engine-parity/trust-withdrawals.test.ts	8	0
 test/engine-parity/trust-write-gate.test.ts	7	0
