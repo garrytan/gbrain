@@ -66,7 +66,8 @@ impl Store {
 mod tests {
     use super::*;
     use crate::pages::{PageInput, PutPageOptions, read_page, write_page};
-    use crate::sources::DEFAULT_SOURCE;
+    /// The default source id (`sources::DEFAULT_SOURCE`), spelled out so this test takes nothing from another domain.
+    const DEFAULT_SOURCE: &str = "default";
 
     fn put(store: &Store, source: Option<&str>, slug: &str, path: &str) {
         let input = PageInput {
@@ -105,10 +106,7 @@ mod tests {
         let store = crate::test_support::store();
         for id in ["beta", "alpha"] {
             store
-                .upsert_source(&crate::sources::SourceInput {
-                    id: id.into(),
-                    ..Default::default()
-                })
+                .upsert_source(&serde_json::from_value(serde_json::json!({ "id": id })).unwrap())
                 .unwrap();
         }
         store

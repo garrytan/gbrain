@@ -138,7 +138,6 @@ pub mod repair_fence_scans;
 pub mod repair_plan_scans;
 pub mod repair_scans;
 pub mod repair_secret_spans;
-pub mod repair_twin_counts;
 pub mod repair_twin_merge;
 pub mod repair_versions;
 pub mod restore;
