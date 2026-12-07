@@ -616,7 +616,9 @@ function normalizeErrorString(text: string): string {
 }
 
 export function isExcludedDoomLoopError(errText: string): boolean {
-  return /^DelegationDeniedError(?::|\b)/i.test(errText.trim());
+  const trimmed = errText.trim();
+  return /^DelegationDeniedError(?::|\b)/i.test(trimmed)
+    || /^(?:[A-Za-z_$][A-Za-z0-9_$]*Error:\s*)?agent_bindings_invalid:/i.test(trimmed);
 }
 
 function classifyAndHashOutcome(

@@ -31,4 +31,18 @@ describe('book-mirror chapter results', () => {
     expect(chapterAnalysisFromJob({ status: 'dead', result: null }, 9, 2))
       .toEqual({ index: 2, result: '', failed: true, error: 'job 9 status=dead' });
   });
+
+  it('a child halted by doom_loop is a failed chapter instead of a completed empty chapter (GST-5462)', () => {
+    const out = chapterAnalysisFromJob(
+      { status: 'completed', result: { result: '', stop_reason: 'doom_loop' } },
+      42,
+      4,
+    );
+    expect(out).toEqual({
+      index: 4,
+      result: '',
+      failed: true,
+      error: 'subagent halted by doom-loop breaker (job 42 stop_reason=doom_loop)',
+    });
+  });
 });

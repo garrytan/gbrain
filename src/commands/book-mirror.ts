@@ -354,6 +354,9 @@ export function chapterAnalysisFromJob(
   if (stop_reason === 'refusal') {
     return { index, result: '', failed: true, error: `provider refusal or output filter stop (job ${childId} stop_reason=refusal)` };
   }
+  if (stop_reason === 'doom_loop') {
+    return { index, result: '', failed: true, error: `subagent halted by doom-loop breaker (job ${childId} stop_reason=doom_loop)` };
+  }
   return { index, result, failed: false };
 }
 

@@ -759,4 +759,45 @@ describe('runSubagentViaGateway (v0.38 Slice 1 — full handler path through gat
     );
     expect(JSON.stringify(lastMsg[0]?.content_blocks)).toContain('gbrain_doom_loop_stop');
   });
+
+  it('doom_loop: repeated DelegationDeniedError on gateway path is excluded from loop breaker (GST-5462)', async () => {
+    const { DelegationDeniedError } = await import('../../src/core/minions/delegated-policy.ts');
+    let modelCalls = 0;
+    __setChatTransportForTests(async () => {
+      modelCalls++;
+      if (modelCalls <= 6) {
+        return {
+          text: '',
+          blocks: [{ type: 'tool-call', toolCallId: `dd_${modelCalls}`, toolName: 'guarded_tool', input: { slug: 'notes/alice-example' } }] as ChatBlock[],
+          stopReason: 'tool_calls',
+          usage: { input_tokens: 10, output_tokens: 4, cache_read_tokens: 0, cache_creation_tokens: 0 },
+          model: 'anthropic:claude-sonnet-4-6',
+          providerId: 'anthropic',
+        } satisfies ChatResult;
+      }
+      return {
+        text: 'done after withdrawal',
+        blocks: [{ type: 'text', text: 'done after withdrawal' }] as ChatBlock[],
+        stopReason: 'end',
+        usage: { input_tokens: 5, output_tokens: 3, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        model: 'anthropic:claude-sonnet-4-6',
+        providerId: 'anthropic',
+      } satisfies ChatResult;
+    });
+    const guardedTool: ToolDef = {
+      name: 'guarded_tool',
+      description: 'throws DelegationDeniedError on withdrawn grant',
+      input_schema: { type: 'object' },
+      idempotent: true,
+      async execute() { throw new DelegationDeniedError(['delegated_tool_withdrawn']); },
+    };
+    const handler = buildHandler([guardedTool]);
+    const { ctx } = await makeFakeJob({ prompt: 'delegated withdrawal test', model: 'anthropic:claude-sonnet-4-6' });
+    ctx.data.max_turns = 10;
+    const res = await handler(ctx);
+    expect(res.stop_reason).toBe('end_turn');
+    expect(res.result).toBe('done after withdrawal');
+    expect(res.doom_loop).toBeUndefined();
+    expect(modelCalls).toBe(7);
+  });
 });

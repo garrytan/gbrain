@@ -1074,7 +1074,7 @@ describe('Accounting, intra-turn burst, audit privacy, and skillopt default', ()
           ordinal: 0,
           toolName: 'brain_put_page',
           input: { slug: 'notes/denied-example', content: 'x' },
-          output: `${denied.name}: ${denied.message}`,
+          output: i % 2 === 0 ? `${denied.name}: ${denied.message}` : denied.message,
           isError: true,
         });
         expect(d.action).toBe('none');
