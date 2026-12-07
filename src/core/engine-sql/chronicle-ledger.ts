@@ -70,7 +70,7 @@ export const CHRONICLE_STATE_SQL = {
 
 /**
  * The chronicle judge reservation's lock, insert and prune, kept apart from CHRONICLE_STATE_SQL's reads so the
- * owner-socket read scan (test/rust-owner-ipc-read-classes.test.ts) sees that those reads reach no write.
+ * owner-socket read classification (owner-ipc/typed-member-classes.ts) sees that those reads reach no write.
  */
 export const CHRONICLE_RESERVATION_SQL = {
   reserveLock: "SELECT pg_advisory_xact_lock(hashtext('gbrain:chronicle:daily_reservation'))",

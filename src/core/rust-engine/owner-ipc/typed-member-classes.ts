@@ -208,7 +208,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'staleLinkRelationshipKeys', 'storedTimelineRowsByPageIds', 'sumClientSpendSince',
   'summarizeSubagentToolExecutions', 'wordLexemes',
   // Added when the repair, purge, rebuild, belief and archive lanes merged: each reads only (a row-lock read included), as its
-  // engine-sql function and the Rust store function it calls show (test/rust-owner-ipc-read-classes.test.ts scans both).
+  // engine-sql function and the Rust store function it calls show.
   'countAccessReaderDrift', 'countConnectorCheckpointsKeyed', 'countKeptAtomRetirements',
   'countKeptFailedReceipts', 'countLiveFileBackedPages', 'countLiveTimelineEntries', 'countPageChildOrphans',
   'countPendingTextChunks', 'countPurgeProbe', 'countSegmentedOriginPages', 'countUnfilledAttribution',
@@ -248,7 +248,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'readSourcePurgeEpoch', 'readTakeRowTier', 'readTakeRowTierByClaim', 'readTimelineVersionBody',
   'readVersionContent',
   // Added when the sync and notifier lanes merged: each reads only, as its engine-sql function and the Rust store function it calls
-  // show (test/rust-owner-ipc-read-classes.test.ts scans both). A cursor declare or fetch and a lock take no entry here.
+  // show. A cursor declare or fetch and a lock take no entry here.
   'countBrainLivePages', 'countChunksBySource', 'countCompanyPages', 'countGitHolds',
   'countHeldBehindImport', 'countIdentityDowngradeCarry', 'countLivePagesBySource', 'countPeopleFolderPages', 'countRepoBoundSources',
   'countWaitingJobs', 'countWaitingJobsForNames', 'hasAccessPolicyState', 'hasCompletedFactsExtraction', 'hasDeferralRoom',
@@ -306,7 +306,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   // the enforced member CLI's pre-write and output-guard reads (engine-sql/page-mutation-reads.ts): SELECTs only
   'readStoredPageLabels', 'readMemberPageReadable', 'readSlugFolderRules', 'readHiddenPageSlugs',
   // Added when the batch 10 lanes merged (cli-members-next and the lanes after it): each reads only (a row-lock read included),
-  // as its engine-sql function and the Rust store function it calls show (test/rust-owner-ipc-read-classes.test.ts scans both).
+  // as its engine-sql function and the Rust store function it calls show.
   'accessTokenLive', 'countAtomExtractionBacklog', 'countChunkColumnCoverage', 'countClaimLiftedRows',
   'countCompactedCallerRefusals', 'countConversationPipelinePages', 'countCredentialProjectionPending',
   'countDatedMeetingPages', 'countDefaultSourceFiles', 'listAdoptedSkillPackSourceIds', 'countDerivedVisibility', 'countDistinctInboundLinkers',
@@ -418,7 +418,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   // Doctor tallies (engine-sql/doctor-tallies.ts): counts over pages, facts and timeline rows.
   'countLiveSegmentedPages', 'countValidityLapsedFacts', 'countOrphanEventProjections',
   // The persistence diagnostic reads the byte-order lane typed: SELECTs only (lockEffectRow a row-lock read), as their
-  // engine-sql functions and the Rust store functions they call show (test/rust-owner-ipc-read-classes.test.ts scans both).
+  // engine-sql functions and the Rust store functions they call show.
   'countReadersNoncanonicalHolds', 'listAtomBacklogSourceIds', 'listReaderCandidatePages', 'listRetryTrackedEffects',
   'listRevivalPages', 'listSourceRequestsByRequestId', 'lockEffectRow', 'readHeldHitRows', 'readSourceRequestById',
   // The segmented write path's reads (engine-sql/segmented-writes.ts). lockSegmentedGenerationPage takes a row lock only.
