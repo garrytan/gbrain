@@ -296,17 +296,17 @@ export function analyzeCrate(crateDir) {
           if (attr.some(t => t.t === 'macro_export')) diagnostic(file, toks[i].pos, 'banned_macro_export', 'macro_export attributes are not supported');
           if (['cfg', 'cfg_attr'].includes(attr[0]?.t) && /\b(?:any|all)\(\)/.test(text)) diagnostic(file, toks[i].pos, 'empty_cfg_predicate', 'empty any()/all() predicates are not supported');
         }
-        // Macro definitions and macro arguments can both emit a module, named directly or by a metavariable.
-        const modName = toks[i].t === 'mod' ? (toks[i + 1]?.t === '$' ? i + 2 : i + 1) : -1;
-        if (modName > 0 && isIdent(toks[modName]?.t) && toks[modName + 1]?.t === ';') diagnostic(file, toks[i].pos, 'banned_macro_file_module', 'file module declarations inside macros are not supported');
-        // Macro tokens are scanned in the caller's scope, so an inline module would resolve super:: wrongly.
-        if (modName > 0 && isIdent(toks[modName]?.t) && toks[modName + 1]?.t === '{') diagnostic(file, toks[i].pos, 'banned_macro_inline_module', 'inline module declarations inside macros are not supported');
+        // Macro tokens can emit a module in any spelling, and are scanned in the caller's scope,
+        // so every module declaration inside a macro definition or argument is refused.
+        if (toks[i].t === 'mod') diagnostic(file, toks[i].pos, 'banned_macro_module', 'module declarations inside macros are not supported');
         if (toks[i].t === 'include' && toks[i + 1]?.t === '!') diagnostic(file, toks[i].pos, 'banned_include', 'include! source loading is not supported');
         if (toks[i].t === 'use') {
           const tree = parseUseTree(toks, i + 1);
           for (const p of tree.paths) addRef(current, p.segs, file, toks[i].pos, test, { ...extra, mention: true });
           if (extra.macroBody && tree.paths.some(p => p.segs[0] === 'crate' && (p.segs.length === 1 || p.segs[1] === '*'))) diagnostic(file, toks[i].pos, 'banned_macro_domain_path', 'macro body root aliases and globs cannot prove a single domain');
           if (tree.paths.some(p => p.segs.includes('include'))) diagnostic(file, toks[i].pos, 'aliased_include', 'include imports are not supported');
+          // A re-export emitted by a macro has no binding, so its importers would lose the real owner.
+          if (toks[i - 1]?.t === 'pub' || (toks[i - 1]?.t === ')' && toks.slice(Math.max(start, i - 6), i).some(t => t.t === 'pub'))) diagnostic(file, toks[i].pos, 'banned_macro_reexport', 'macro tokens cannot re-export items with pub use');
         }
         const absolute = toks[i].t === '::' && (i === start || !isIdent(toks[i - 1]?.t) || ['mut', 'return', 'const', 'as', 'in'].includes(toks[i - 1]?.t));
         const first = absolute ? i + 1 : i;
@@ -399,6 +399,8 @@ export function analyzeCrate(crateDir) {
               diagnostic(file, value.pos, 'absolute_attribute_path', 'use a plain crate:: attribute path');
               continue;
             }
+            // serde(crate = "name") names a crate; only a local module of that name is a dependency.
+            if (attrName === 'serde' && key === 'crate' && isIdent(value.value)) { addRef(current, [value.value], file, value.pos, test(), { namespace: 'module' }); continue; }
             if (pathKey && isIdent(value.value)) {
               addRef(current, [value.value], file, value.pos, test(), { attrBare: true, namespace: key === 'with' ? 'module' : ['from', 'try_from', 'into', 'remote'].includes(key) ? 'type' : 'value' });
               continue;
@@ -535,7 +537,23 @@ export function analyzeCrate(crateDir) {
           continue;
         }
         if (['struct', 'enum', 'type', 'trait', 'fn', 'const', 'static', 'union'].includes(tok) && isIdent(toks[i + 1]?.t)) {
-          bind(current, toks[i + 1].t, { kind: 'item', owner: current.owner, valueOnly: ['fn', 'const', 'static'].includes(tok), typeOnly: ['type', 'trait', 'enum', 'union'].includes(tok), conditional: conditionalBinding, file, pos: toks[i].pos, test: test() });
+          // An enum glob brings in only its variants, so record them for glob lookup.
+          let variants;
+          if (tok === 'enum') {
+            variants = [];
+            let open = i + 2;
+            while (open < stop && toks[open].t !== '{' && toks[open].t !== ';') open++;
+            const close = toks[open]?.t === '{' ? matching(open, '{', '}') : open;
+            for (let k = open + 1, expect = true; k < close; k++) {
+              const t = toks[k].t;
+              if (t === '#' && toks[k + 1]?.t === '[') { k = matching(k + 1, '[', ']'); continue; }
+              if (['(', '{', '['].includes(t)) { k = matching(k, t, { '(': ')', '{': '}', '[': ']' }[t]); expect = false; continue; }
+              if (t === ',') { expect = true; continue; }
+              if (expect && isIdent(t)) variants.push(t);
+              expect = false;
+            }
+          }
+          bind(current, toks[i + 1].t, { kind: 'item', owner: current.owner, valueOnly: ['fn', 'const', 'static'].includes(tok), typeOnly: ['type', 'trait', 'enum', 'union'].includes(tok), conditional: conditionalBinding, file, pos: toks[i].pos, test: test(), variants });
         }
         if (tok === '::' && isIdent(toks[i + 1]?.t) && (!isIdent(prev) || ['mut', 'return', 'const', 'as', 'in'].includes(prev))) {
           const segs = ['::', toks[i + 1].t];
@@ -593,6 +611,9 @@ export function analyzeCrate(crateDir) {
     activeFiles.delete(physical);
   };
   load(join(srcDir, 'lib.rs'), root, srcDir);
+  // Fail closed: a source file that no module declaration reached was never checked.
+  const sources = dir => readdirSync(dir, { withFileTypes: true }).flatMap(e => e.isDirectory() ? sources(join(dir, e.name)) : e.name.endsWith('.rs') ? [join(dir, e.name)] : []);
+  for (const source of sources(srcDir)) if (!files.has(source)) diagnostics.push({ file: relative(crateDir, source), line: 1, code: 'unloaded_source', message: 'source file is not reached from lib.rs through a plain module declaration' });
 
   const unique = values => [...new Map(values.map(v => [v.kind === 'module' ? 'm' + v.value.id : 'i' + v.owner + ':' + !!v.valueOnly + ':' + !!v.typeOnly + ':' + !!v.macroOnly, v])).values()];
   const terminal = owner => ({ kind: 'item', owner });
@@ -621,7 +642,7 @@ export function analyzeCrate(crateDir) {
       if ((glob.test && !test) || (!glob.publicUse && !inside(consumer, scope))) continue;
       for (const target of resolvePath(glob.segs.slice(0, -1), glob.scope, test, next)) {
         if (target.kind === 'module') found.push(...lookup(target.value, name, test, next, false, namespace, consumer));
-        else found.push(target);
+        else if (!target.variants || target.variants.includes(name)) found.push(target);
       }
     }
     if (found.length || explicit.length) return unique([...matchingExplicit, ...found]).filter(e => namespace === 'value' ? e.kind !== 'module' && !e.typeOnly && !e.macroOnly : namespace === 'module' ? e.kind === 'module' : true);
