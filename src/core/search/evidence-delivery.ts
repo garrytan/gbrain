@@ -37,6 +37,7 @@ import { safeSplitIndex } from '../text-safe.ts';
 import { loadFenceChunkOverlay, type FenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { DEFAULT_INLINE_BODY_BYTES, locateChunksByStoredSpans, projectPageText, TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { readSegmentedWindows } from './segmented-evidence.ts';
+import { adjustClippedLineRange, attachDeliveredLineMeta, copyDeliveredLineMeta, deliveredBlockLineRange, type DeliveredLineRangeResult } from '../line-anchors.ts';
 import { stripChunkHeader } from '../chunkers/code.ts';
 import { OperationError } from '../ops/contract.ts';
 import { blockDateHeaders, evidenceDateHeaderEnabled, evidenceTitlesEnabled } from './evidence-date.ts';
@@ -578,6 +579,7 @@ interface Doc {
   text: string;
   pieces: Piece[];
   spans: Array<{ id: number; chunk_index: number; start: number; end: number }>;
+  runs?: Array<{ baseOffset: number; lineStart?: number }>;
 }
 
 const HEADING = /^ {0,3}(#{1,6})[ \t]+\S/;
@@ -793,6 +795,7 @@ function planBlock(page: ChunkWindowPage, hits: SearchResult[], requested: Exclu
     ].filter(sp => !placed.has(sp.id)),
   ].sort((a, b) => a.chunk_index - b.chunk_index);
   const doc = buildDoc(text, spans);
+  doc.runs = [{ baseOffset: 0, lineStart: 1 }];
   return blockFromDoc(page, hits, doc, hits.map(h => locateAnchor(doc, h, textBytes <= SPAN_ONLY_LOCATE_BYTES)), requested, radius, textBytes > DEFAULT_INLINE_BODY_BYTES);
 }
 
@@ -801,16 +804,17 @@ function planBlock(page: ChunkWindowPage, hits: SearchResult[], requested: Exclu
  * hits, never a page text, a whole-page projection or a text search. Each window is a run of the document: emission
  * marks the gap between two runs and a section never crosses one.
  */
-async function planSegmentedBlock(engine: BrainEngine, page: ChunkWindowPage, hits: SearchResult[], requested: Exclude<ReturnUnit, 'chunk' | 'auto'>, radius: number, includeTimeline: boolean): Promise<PlannedBlock> {
+async function planSegmentedBlock(engine: BrainEngine, page: ChunkWindowPage, hits: SearchResult[], requested: Exclude<ReturnUnit, 'chunk' | 'auto'>, radius: number, includeTimeline: boolean, hideHeld: boolean): Promise<PlannedBlock> {
   const best = hits[0];
   if (!page.sealed) return fallbackBlock(best, hits, 'unsealed_page');
   if (page.chunks.length === 0 && page.row_limited) return fallbackBlock(best, hits, 'row_limit');
   const read = await readSegmentedWindows(engine, page, hits.map(h => ({ chunk_id: h.chunk_id, chunk_index: h.chunk_index, text: hitPageText(h) })),
-    { unit: requested, radius, includeTimeline });
-  const doc: Doc = { text: '', pieces: [], spans: [] };
+    { unit: requested, radius, includeTimeline, hideHeld });
+  const doc: Doc = { text: '', pieces: [], spans: [], runs: [] };
   const placed = new Map<number, { start: number; end: number }>();
   read.runs.forEach((run, k) => {
     const base = doc.text.length;
+    doc.runs!.push({ baseOffset: base, lineStart: run.lineStart });
     for (const p of buildDoc(run.text, []).pieces) doc.pieces.push({ ...p, run: k, start: p.start + base, end: p.end + base });
     for (const sp of run.spans) doc.spans.push({ ...sp, start: sp.start + base, end: sp.end + base });
     for (const [id, at] of read.placed) if (at.run === k) placed.set(id, { start: at.start + base, end: at.end + base });
@@ -1127,7 +1131,7 @@ function allocateCapped(blocks: Block[], chunks: ChunkItem[], plan: EvidencePlan
   return { kept, chunks: keptChunks };
 }
 
-function emit(b: Block, tokenizer: 'cl100k' | 'heuristic'): { text: string; spans: MatchSpan[]; unmapped: number[]; tokens: number } {
+function emit(b: Block, tokenizer: 'cl100k' | 'heuristic'): { text: string; spans: MatchSpan[]; unmapped: number[]; tokens: number; lines?: DeliveredLineRangeResult } {
   const order = [...b.selected].sort((x, y) => x - y);
   const emitStart = new Map<number, number>();
   let text = '';
@@ -1164,7 +1168,8 @@ function emit(b: Block, tokenizer: 'cl100k' | 'heuristic'): { text: string; span
       segStart = next;
     }
   }
-  return { text: trimmed, spans, unmapped, tokens };
+  const lines = deliveredBlockLineRange(b, order, text.length - trimmed.length);
+  return { text: trimmed, spans, unmapped, tokens, ...(lines ? { lines } : {}) };
 }
 
 // ---------------------------------------------------------------------------
@@ -1264,7 +1269,7 @@ export async function deliverEvidence(
           chunkSources: scope.detail === 'low' ? ['compiled_truth'] : ['compiled_truth', 'timeline'],
           maxRows: Math.min(MAX_ROWS, requests.reduce((n, r) => n + (r.to_index - r.from_index + 1), 0)),
         });
-        for (const p of rows) if (!p.segmented) p.fenceOverlay = await loadFenceChunkOverlay(engine, { sourceId: p.source_id, slug: p.slug, compiled_truth: p.compiled_truth, timeline: p.timeline });
+        for (const p of rows) if (!p.segmented) p.fenceOverlay = await loadFenceChunkOverlay(engine, { sourceId: p.source_id, slug: p.slug, compiled_truth: p.compiled_truth, timeline: p.timeline }, { hideHeld: worldOnlyFacts(scope.requireSafeChunks) });
         return rows;
       };
       const rows = await withTimeout(read(), timeoutMs);
@@ -1290,7 +1295,7 @@ export async function deliverEvidence(
   const unit = plan.unit === 'auto' ? 'page' : plan.unit;
   const segmentedReads = new Map(groups.flatMap(g => {
     const page = !fetchFailure && g.reason !== 'long_page' && g.pageId !== null ? pages?.get(g.pageId) : undefined;
-    return page?.segmented ? [[g, planSegmentedBlock(engine, page, g.hits, unit, plan.window, scope.detail !== 'low').catch(() => null)] as const] : [];
+    return page?.segmented ? [[g, planSegmentedBlock(engine, page, g.hits, unit, plan.window, scope.detail !== 'low', worldOnlyFacts(scope.requireSafeChunks)).catch(() => null)] as const] : [];
   }));
   // C1 date headers: one line per block (passthrough rows included), paid for inside the budget like the title.
   const headerFor = plan.dateHeader ? await blockDateHeaders(engine, hits, () => fallbacks.add('date_header_unavailable'), { titles: plan.titleHeader === true }) : () => '';
@@ -1375,7 +1380,7 @@ export async function deliverEvidence(
       ...(b.fallbackReason && (b.unit === 'chunk' || b.fallbackReason === PAGE_OVER_INLINE_BYTES) ? { fallback_reason: b.fallbackReason } : {}),
       ...(b.reason ? { reason: b.reason } : {}),
     };
-    return { ...b.hit, title: b.title, chunk_text: text, delivered };
+    return { ...b.hit, title: b.title, chunk_text: text, ...(out.lines ? attachDeliveredLineMeta(delivered, out.lines) : {}), delivered };
   });
 
   // Under the cap the kept chunks join before redaction, so every evidence
@@ -1459,8 +1464,9 @@ function redactDelivered(results: DeliveredSearchResult[], tokenizer: 'cl100k' |
     const allowed = r.delivered.tokens + countEvidenceTokens(r.title ?? '', tokenizer) - titleTok;
     if (countEvidenceTokens(text, tokenizer) > allowed) text = sliceToTokenCount(text, allowed, tokenizer);
     const unmapped = [...new Set([...(r.delivered.unmapped_chunk_ids ?? []), ...r.delivered.match_spans.map(s => s.chunk_id)])];
+    const { line_start: _ls, line_end: _le, ...rest } = r;
     return {
-      ...r,
+      ...rest,
       title: rr.title,
       chunk_text: text,
       delivered: {
@@ -1499,7 +1505,7 @@ export function capEvidenceToBudget<T extends SearchResult & { delivered?: Deliv
     const textTok = count(asDelivered(r.chunk_text));
     if (titleTok + textTok <= remaining) {
       remaining -= titleTok + textTok;
-      out.push(!r.delivered || r.delivered.tokens === textTok ? r : { ...r, delivered: { ...r.delivered, tokens: textTok } });
+      out.push(!r.delivered || r.delivered.tokens === textTok ? r : { ...r, delivered: copyDeliveredLineMeta(r.delivered, { ...r.delivered, tokens: textTok }) });
       continue;
     }
     const source = (r.chunk_text ?? '').endsWith(EVIDENCE_CUT_MARKER) ? (r.chunk_text ?? '').slice(0, -EVIDENCE_CUT_MARKER.length) : r.chunk_text ?? '';
@@ -1524,6 +1530,8 @@ export function capEvidenceToBudget<T extends SearchResult & { delivered?: Deliv
       const spans = r.delivered.match_spans.filter(s => s.start < body.length).map(s => ({ ...s, end: Math.min(s.end, body.length) }));
       const unmapped = [...new Set([...(r.delivered.unmapped_chunk_ids ?? []), ...r.delivered.match_spans.map(s => s.chunk_id).filter(id => !spans.some(s => s.chunk_id === id))])];
       row.delivered = { ...r.delivered, match_spans: spans, tokens: count(asDelivered(text)), truncated: true, ...(unmapped.length > 0 ? { unmapped_chunk_ids: unmapped } : {}) };
+      const adj = adjustClippedLineRange(r, body, spans, delivery.date_header === true, EVIDENCE_OMISSION, row.delivered);
+      if (adj.line_start !== undefined && adj.line_end !== undefined) { row.line_start = adj.line_start; row.line_end = adj.line_end; } else { delete row.line_start; delete row.line_end; }
     }
     out.push(row);
   }
@@ -1576,17 +1584,15 @@ export function capDeliveredSnippets<T extends SearchResult & { delivered?: Deli
     const spans = r.delivered.match_spans.filter(s => s.start < keep).map(s => ({ ...s, end: Math.min(s.end, keep) }));
     const lost = r.delivered.match_spans.filter(s => s.start >= keep).map(s => s.chunk_id);
     const unmapped = [...new Set([...(r.delivered.unmapped_chunk_ids ?? []), ...lost.filter(id => !spans.some(s => s.chunk_id === id))])];
+    const nextDelivered = { ...r.delivered, match_spans: spans, tokens: countEvidenceTokens(text, tokenizer), truncated: true, ...(unmapped.length > 0 ? { unmapped_chunk_ids: unmapped } : {}) };
+    const adj = adjustClippedLineRange(r, r.chunk_text.slice(0, keep), spans, delivery.date_header === true, EVIDENCE_OMISSION, nextDelivered);
+    const { line_start: _ls, line_end: _le, ...baseRow } = r;
     return {
-      ...r,
+      ...baseRow,
+      ...(adj.line_start !== undefined && adj.line_end !== undefined ? { line_start: adj.line_start, line_end: adj.line_end } : {}),
       chunk_text: text,
-      delivered: {
-        ...r.delivered,
-        match_spans: spans,
-        tokens: countEvidenceTokens(text, tokenizer),
-        truncated: true,
-        ...(unmapped.length > 0 ? { unmapped_chunk_ids: unmapped } : {}),
-      },
-    };
+      delivered: nextDelivered,
+    } as T;
   });
   if (!any) return results;
   if (!delivery.fallbacks.includes('snippet_cap')) delivery.fallbacks = [...delivery.fallbacks, 'snippet_cap'].sort();

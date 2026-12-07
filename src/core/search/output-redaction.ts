@@ -1,4 +1,5 @@
 import { applyRedaction, planRedaction, TRANSCRIPT_LANE_SCAN_OPTS, type RedactionPlan } from '../secret-scan.ts';
+import { copyDeliveredLineMeta } from '../line-anchors.ts';
 import { DEGRADED_REASONS, DEGRADED_STAGES } from '../types.ts';
 import type { Operation } from '../ops/contract.ts';
 
@@ -92,6 +93,7 @@ export function redactRetrievalOutput<T, M>(results: T[], meta: M, opts: Retriev
       }
       Object.defineProperty(out, key, { value: next, enumerable: true, writable: true, configurable: true });
     }
+    copyDeliveredLineMeta(value, out);
     return out;
   }
 

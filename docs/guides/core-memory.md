@@ -108,7 +108,7 @@ callers follow `memory.core.remote_edit`:
 
 | Harness | How core arrives |
 |---|---|
-| Claude Code | The session-start hook prints the core block first, then the usual digest. The heartbeat records `core_chars` and `core_revision`. `GBRAIN_CORE=0` suppresses core for one session. |
+| Claude Code & Codex | The session-start hook fits core first under the harness cap (10,000 chars on Claude Code, 10,000 UTF-8 bytes on Codex), trimming whole core pages or emitting an omit notice with `core_omitted: true` if core alone exceeds the cap so active outage alerts still arrive. The heartbeat records `core_chars` and `core_revision` when delivered. `GBRAIN_CORE=0` suppresses core for one session. |
 | OpenClaw | The context engine adds the core block on every turn from a read-only fetch, refreshed at most once a minute. |
 | Any MCP client | `context_pack` returns a `core` field and prepends the block to `text`; call it with no `entities` to get core alone. Core counts inside `budget_tokens`. |
 | Static instruction files | `gbrain compile-context --include-core` writes core into the compiled file. Targets include `codex-global` (`$CODEX_HOME/AGENTS.md`) and `hermes` (`.hermes.md`, kept out of git). Core is never written into a git-tracked file; `--remove-core` recompiles without it. |
@@ -147,6 +147,6 @@ Two pieces cover that:
 ## Troubleshooting
 
 `gbrain doctor` runs a `core_memory` check: core over budget, out-of-range
-settings, core pages that are deleted or withheld, compiled files carrying an
-old core revision, and writers that predate the core guard. Each finding names
-its fix.
+settings, core pages that are deleted or withheld, session-start hooks that
+omitted core over the harness hook cap, compiled files carrying an old core
+revision, and writers that predate the core guard. Each finding names its fix.
