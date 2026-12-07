@@ -1,0 +1,5 @@
+**`gbrain serve --http` can let people sign in through your own OpenID Connect provider (Pocket ID, Zitadel, Keycloak), mapping their groups to existing OAuth clients.**
+
+### Added
+- External OIDC sign-in for the HTTP MCP server, off by default (`GBRAIN_OIDC_CONFIG`). Access tokens from the configured issuer are checked against its published keys (asymmetric algorithms only), exact issuer, a configured audience, and their validity window; the person's groups or roles (a token claim, Zitadel's role map, or userinfo) select the first matching existing OAuth client, whose stored grant applies unchanged. A person in no mapped group gets 403. GBrain's own OAuth, owner consent and legacy tokens keep working side by side; the owner dashboard is never federated.
+- Optional `/oidc` shim for providers without RFC 8414 metadata or dynamic registration: path-based metadata, a registration endpoint that hands out one pre-registered public client, and a token pass-through that turns a dead grant's `invalid_request` into `invalid_grant`. Guide: `docs/mcp/EXTERNAL_OIDC.md`.

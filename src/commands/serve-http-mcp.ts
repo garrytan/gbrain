@@ -166,7 +166,7 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
   const tokenLimit = rateLimitStep('GBRAIN_HTTP_RATE_LIMIT_TOKEN', limiters.token,
     req => createHash('sha256').update(((req as any).auth as AuthInfo).token).digest('hex'), 'Too many requests for this token');
   app.post('/mcp', ipLimit, withBearerScopeHint(
-    requireBearerAuth({ verifier: resourceVerifier, resourceMetadataUrl }), ['read', 'write'],
+    requireBearerAuth({ verifier: resourceVerifier, resourceMetadataUrl }), ctx.externalOidc?.config.advertise ? ctx.externalOidc.config.scopes : ['read', 'write'],
   ), mcpForegroundMiddleware, tokenLimit, (req: Request, res: Response) => withEngineScope(engine, () => withRequestConfigSnapshot(engine, () => handleMcpPost(req, res))));
 
   // #6721: one config snapshot serves every config read of one POST /mcp (the
@@ -180,7 +180,7 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
     // verifyAccessToken (which JOINs oauth_clients in its existing token
     // SELECT). No per-request DB roundtrip needed. Falls back to clientId
     // for legacy tokens or when the JOIN row's client_name is NULL.
-    const agentName = authInfo.clientName ?? authInfo.clientId;
+    const agentName = (authInfo.clientName ?? authInfo.clientId) + (authInfo.externalIdentity ? ` (${authInfo.externalIdentity.actor})` : '');
 
     // WP4 (D2): per-request effective surface + fail-closed allow-set,
     // recomputed per request (amendment 20) so rescopes/request_tools

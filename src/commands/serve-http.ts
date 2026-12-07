@@ -56,6 +56,7 @@ import { NoticeLedger } from '../core/notice-ledger.ts';
 import { createSessionAdvisoryDedup, type SessionAdvisoryDedup } from '../core/persistence/page-advisories.ts';
 import { createReadinessCache, type ReadinessCache } from '../core/readiness.ts';
 import { withLocalScope } from '../core/engine-scope-store.ts';
+import { createExternalOidc, withExternalOidc, type ExternalOidc } from './serve-http-oidc.ts';
 
 export { extractGitHubItemRef, githubKindCoversRepo, selectGitHubItemSources } from './serve-http-webhooks.ts';
 export { HEALTH_TIMEOUT_MS, probeHealth, probeLiveness, type ProbeHealthResult } from './serve-http-metrics.ts';
@@ -490,6 +491,8 @@ export interface ServeHttpContext {
   oauthProvider: GBrainOAuthProvider;
   /** Access-token verifier that also rejects tokens bound to a different resource. */
   resourceVerifier: OAuthTokenVerifier;
+  /** External OIDC issuer (GBRAIN_OIDC_CONFIG), null when off; serve-http-oidc.ts. */
+  externalOidc?: ExternalOidc | null;
   bootstrapHash: string;
   /** Admin cookie sessions: sessionId -> expiresAt. */
   adminSessions: Map<string, number>;
@@ -703,6 +706,9 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
     }
   }
 
+  // External OIDC: off unless GBRAIN_OIDC_CONFIG is set; misconfiguration refuses to start (serve-http-oidc.ts).
+  const externalOidc = await createExternalOidc(sql, mcpResourceUrl, process.env);
+
   // Sweep expired tokens on startup (non-blocking)
   try {
     const swept = await oauthProvider.sweepExpiredTokens();
@@ -789,7 +795,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
   // The SDK validates expiry/scopes but leaves audience enforcement to us.
   // Legacy grants without a resource retain their existing compatibility; an
   // origin-bound token minted before #5222 passes the same canonicalizer.
-  const resourceVerifier = {
+  const resourceVerifier = withExternalOidc({
     async verifyAccessToken(token: string) {
       const auth = await oauthProvider.verifyAccessToken(token);
       if (auth.resource) {
@@ -801,7 +807,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
       }
       return auth;
     },
-  };
+  }, externalOidc, oauthProvider);
 
   // F9: cookie `secure` flag honors both the request's TLS state (req.secure
   // is set when express trust-proxy lands an X-Forwarded-Proto: https) AND
@@ -824,7 +830,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
   const { ingestRateLimiter, githubWebhookLimiter } = createWebhookLimiters();
   const ctx: ServeHttpContext = {
     noticeLedger: new NoticeLedger(), advisoryDedup: createSessionAdvisoryDedup(), readinessCache: createReadinessCache(), engine, config, sql, bind, enableDcr, logFullParams, surface: options.surface, advertise: options.advertise ?? null, mcpOperationsBase,
-    issuerUrl, mcpResourceUrl, resourceMetadataUrl, oauthProvider, resourceVerifier,
+    issuerUrl, mcpResourceUrl, resourceMetadataUrl, oauthProvider, resourceVerifier, externalOidc,
     bootstrapHash, adminSessions, adminCookie,
     magicLinkNonces: new Map<string, number>(),
     consumedNonces: new Set<string>(),

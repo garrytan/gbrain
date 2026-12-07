@@ -44,6 +44,7 @@ import { grantValidationContext, validateClientGrant, insertClientGrant, assertG
 import { resolveTokenGrant, touchTokenLastUsed } from './grants/legacy-token.ts';
 import { clientReadShared, tokenReadSources } from './grants/read-shared.ts';
 import { NO_SOURCES } from './source-id.ts';
+import type { ExternalIdentity } from './oidc/verifier.ts';
 
 /**
  * A slug-prefix write binding is only meaningful if every entry actually
@@ -806,132 +807,7 @@ export class GBrainOAuthProvider implements OAuthServerProvider {
       }
     }
 
-    if (oauthRows.length > 0) {
-      const row = oauthRows[0];
-      const currentGrant = row.current_grant && typeof row.current_grant === 'object' ? row.current_grant as Record<string, unknown> : {};
-      for (const field of ['allowed_operations', 'grant_revision', 'grant_profile', 'grant_repair_reasons', 'bound_tools', 'bound_source_id', 'bound_brain_id', 'delegated_slug_prefixes', 'delegated_namespace', 'bound_max_concurrent', 'budget_usd_per_day']) row[field] = currentGrant[field];
-      row.client_deleted_at = currentGrant.deleted_at;
-      row.grant_projection_present = 'allowed_operations' in currentGrant;
-      if (row.client_deleted_at != null || row.current_scopes == null) throw new InvalidTokenError('Client revoked or missing');
-      const issuedScopes = Array.isArray(row.scopes) ? row.scopes as string[] : [];
-      const effectiveScopes = intersectGrantedScopes(issuedScopes, parseScopeString(String(row.current_scopes)));
-      const grantProjectionDegraded = row.grant_profile != null && (row.grant_projection_present !== true || !Array.isArray(row.allowed_operations));
-      if (grantProjectionDegraded) throw new InvalidTokenError('Client grant schema incomplete; run gbrain apply-migrations --yes');
-      // NULL expires_at is treated as expired (fail-closed). Schema permits NULL,
-      // and the SDK's bearerAuth requires `typeof expiresAt === 'number'` — we
-      // throw here rather than return an undefined-bearing AuthInfo.
-      const expiresAt = coerceTimestamp(row.expires_at);
-      if (expiresAt === undefined || expiresAt < now) {
-        throw new InvalidTokenError('Token expired');
-      }
-      // v0.34.1 (#876): federated_read normalization. SELECT returns
-      // either a JS array (Postgres / PGLite text[] driver mapping) or
-      // undefined when the legacy projection ran (pre-v61 brain). Empty
-      // array vs undefined matters: empty array = explicit no-federated-
-      // read; undefined = column missing on this brain.
-      const federatedRaw = row.federated_read;
-      const rowSourceId = (row.source_id as string | null) ?? undefined;
-      let allowedSources = Array.isArray(federatedRaw)
-        ? (federatedRaw as string[])
-        : undefined;
-      // Degraded-projection safety: `resolveRequestedScope` only authorizes an
-      // explicitly requested `source_id` when `allowedSources` is a NON-EMPTY
-      // array — with it undefined, a remote caller naming any source is
-      // accepted. On a brain missing `federated_read` the ladder above returns
-      // exactly that undefined, so a client scoped to one source could read
-      // every other source by passing `source_id`. Synthesize the client's own
-      // source as its grant so the authorization check stays armed. (Legacy
-      // `access_tokens` keep their historical scope handling below — this only
-      // covers the OAuth rows whose column we just dropped.)
-      if (allowedSources === undefined && rowSourceId !== undefined) {
-        allowedSources = [rowSourceId];
-      }
-      // Grant membership is live: archiving a previously granted source must
-      // not leave its old snapshot readable. A wholly inactive grant exposes
-      // no operations; authenticated capability metadata can explain why.
-      if (rowSourceId !== undefined && row.source_active === false) effectiveScopes.length = 0;
-      if (allowedSources?.length && Array.isArray(row.active_read_sources)) {
-        allowedSources = allowedSources.filter(id => (row.active_read_sources as string[]).includes(id));
-        if (allowedSources.length === 0) effectiveScopes.length = 0;
-      }
-      const shared = await clientReadShared(this.sql, currentGrant, allowedSources ?? [rowSourceId ?? 'default'], effectiveScopes.length > 0, async () => (await tokenMemberBinding(this.sql, currentGrant, currentGrant.client_id_issued_at)).member?.id ?? null);
-      // v0.42.72.0: slug-prefix write binding. Array (even empty — the
-      // fence treats [] as deny-all, matching submit_agent's fail-closed
-      // posture) when the client carries a binding; undefined when the
-      // column is NULL, the projection degraded, or the brain predates
-      // the column.
-      const boundRaw = row.bound_slug_prefixes;
-      const boundSlugPrefixes = Array.isArray(boundRaw)
-        ? (boundRaw as string[])
-        : undefined;
-      // Fail CLOSED on the fence axis. If the projection degraded, we do not
-      // know whether this client carries a binding, and "column absent" is
-      // indistinguishable from "no binding" downstream. On a genuinely
-      // pre-v85 brain no binding can exist and this is harmless; the case
-      // that matters is a partially broken schema (interrupted migration,
-      // restored dump missing one column) where bindings DO exist and every
-      // bound client would otherwise be silently unfenced.
-      const fenceProjectionDegraded = !('bound_slug_prefixes' in row);
-      // WP4 (D2): per-client tool surface. Raw TEXT threaded as-is — the
-      // value space is OPEN (amendment 18; future tiers write tier names into
-      // this column), so parsing/warning happens at the serve-http resolution
-      // site, not here. Undefined when the column is NULL, the projection
-      // degraded (v127 rung), or the brain predates v127. Surface degrade is
-      // fail-open by design: the server ceiling still bounds every request.
-      const rowSurface = typeof row.surface === 'string' ? row.surface : undefined;
-      const rowSurfaceSetBy = typeof row.surface_set_by === 'string' ? row.surface_set_by : undefined;
-      // The explicit no-source grant: every read and write refuses
-      // (NO_SOURCES, the same sentinel a `--sources none` token carries).
-      const sourcesNone = currentGrant.source_grant === 'none';
-      const clientHolders = Array.isArray(currentGrant.takes_holders)
-        ? (currentGrant.takes_holders as unknown[]).filter((h): h is string => typeof h === 'string') : undefined;
-      return {
-        token,
-        clientId: row.client_id as string,
-        principal: { kind: 'oauth_client', id: row.client_id as string },
-        ...withAttestRight(await tokenMemberBinding(this.sql, currentGrant, currentGrant.client_id_issued_at), currentGrant, row.token_grant), ...shared?.flags,
-        clientName: (row.client_name as string | null) ?? undefined,
-        scopes: effectiveScopes,
-        issuedScopes,
-        sourceActive: rowSourceId === undefined ? undefined : row.source_active === true,
-        allowedOperations: Array.isArray(row.allowed_operations) ? row.allowed_operations as string[] : null,
-        grantRevision: Number(row.grant_revision ?? 0),
-        grantProfile: typeof row.grant_profile === 'string' ? row.grant_profile : null,
-        grantRepairReasons: Array.isArray(row.grant_repair_reasons) ? row.grant_repair_reasons as string[] : [],
-        tokenTtlSeconds: currentGrant.token_ttl == null ? null : Number(currentGrant.token_ttl),
-        boundTools: Array.isArray(row.bound_tools) ? row.bound_tools as string[] : null,
-        boundSourceId: typeof row.bound_source_id === 'string' ? row.bound_source_id : null,
-        boundBrainId: typeof row.bound_brain_id === 'string' ? row.bound_brain_id : null,
-        delegatedSlugPrefixes: Array.isArray(row.delegated_slug_prefixes) ? row.delegated_slug_prefixes as string[] : null,
-        delegatedNamespace: row.delegated_namespace === 'job' ? 'job' : 'prefixes',
-        boundMaxConcurrent: Number(row.bound_max_concurrent ?? 1),
-        budgetUsdPerDay: row.budget_usd_per_day == null ? null : String(row.budget_usd_per_day),
-        expiresAt,
-        resource: row.resource ? new URL(row.resource as string) : undefined,
-        // v0.34.1 (#861, D2): source-isolation scope from oauth_clients.
-        // Undefined when the row predates v60 or when the brain itself
-        // predates v60 (fell through to the legacy projection above).
-        sourceId: sourcesNone ? NO_SOURCES : rowSourceId,
-        // v0.34.1 (#876): federated read scope. sourceScopeOpts in
-        // operations.ts prefers this array over scalar sourceId when set
-        // and non-empty.
-        allowedSources: sourcesNone ? [] : shared?.allowedSources ?? allowedSources,
-        ...(sourcesNone ? { hasSourceGrant: true } : {}),
-        // Per-client takes holders; undefined → the /mcp dispatch site's fail-closed ['world'].
-        ...(clientHolders ? { takesHoldersAllowList: clientHolders } : {}),
-        // v0.42.72.0: write fence — consumed by enforceClientSlugFence in
-        // operations.ts on every direct slug-mutating write op.
-        boundSlugPrefixes,
-        ...(fenceProjectionDegraded ? { fenceProjectionDegraded: true } : {}),
-        // WP4: per-client surface + operator-lock marker (amendment 19).
-        ...(rowSurface !== undefined ? { surface: rowSurface } : {}),
-        ...(rowSurfaceSetBy !== undefined ? { surfaceSetBy: rowSurfaceSetBy } : {}),
-        // #5575 (CEO-18): the client's read floor; current_grant is the whole row, so no projection rung needs it.
-        ...(storedMinTrust(currentGrant.min_trust) ? { minTrust: storedMinTrust(currentGrant.min_trust) } : {}),
-        // GBRA-156 / GBRA-575: private pages and private facts in the sources the client's grant names (source_id + federated_read), never its bound source.
-        ...(sourcesNone || rowSourceId === undefined ? {} : privatePagesAuth(grantFromClient(grantFromRow({ ...currentGrant, source_id: rowSourceId, federated_read: allowedSources ?? [] })))),
-      } as CoreAuthInfo as SdkAuthInfo;
-    }
+    if (oauthRows.length > 0) return this.projectClientToken(oauthRows[0], token, now);
 
     // Fallback: legacy access_tokens table (backward compat). SELECT * keeps
     // every schema generation readable: pre-v38 rows have no permissions,
@@ -976,6 +852,171 @@ export class GBrainOAuthProvider implements OAuthServerProvider {
     }
 
     throw new InvalidTokenError('Invalid token');
+  }
+
+  /**
+   * One OAuth client grant, projected into AuthInfo from a row shaped like verifyAccessToken's token JOIN (token
+   * columns plus the live client row). Shared by gbrain's own access tokens and verifyMappedClient (external OIDC).
+   */
+  private async projectClientToken(row: Record<string, unknown>, token: string, now: number): Promise<SdkAuthInfo> {
+    const currentGrant = row.current_grant && typeof row.current_grant === 'object' ? row.current_grant as Record<string, unknown> : {};
+    for (const field of ['allowed_operations', 'grant_revision', 'grant_profile', 'grant_repair_reasons', 'bound_tools', 'bound_source_id', 'bound_brain_id', 'delegated_slug_prefixes', 'delegated_namespace', 'bound_max_concurrent', 'budget_usd_per_day']) row[field] = currentGrant[field];
+    row.client_deleted_at = currentGrant.deleted_at;
+    row.grant_projection_present = 'allowed_operations' in currentGrant;
+    if (row.client_deleted_at != null || row.current_scopes == null) throw new InvalidTokenError('Client revoked or missing');
+    const issuedScopes = Array.isArray(row.scopes) ? row.scopes as string[] : [];
+    const effectiveScopes = intersectGrantedScopes(issuedScopes, parseScopeString(String(row.current_scopes)));
+    const grantProjectionDegraded = row.grant_profile != null && (row.grant_projection_present !== true || !Array.isArray(row.allowed_operations));
+    if (grantProjectionDegraded) throw new InvalidTokenError('Client grant schema incomplete; run gbrain apply-migrations --yes');
+    // NULL expires_at is treated as expired (fail-closed). Schema permits NULL,
+    // and the SDK's bearerAuth requires `typeof expiresAt === 'number'` — we
+    // throw here rather than return an undefined-bearing AuthInfo.
+    const expiresAt = coerceTimestamp(row.expires_at);
+    if (expiresAt === undefined || expiresAt < now) {
+      throw new InvalidTokenError('Token expired');
+    }
+    // v0.34.1 (#876): federated_read normalization. SELECT returns
+    // either a JS array (Postgres / PGLite text[] driver mapping) or
+    // undefined when the legacy projection ran (pre-v61 brain). Empty
+    // array vs undefined matters: empty array = explicit no-federated-
+    // read; undefined = column missing on this brain.
+    const federatedRaw = row.federated_read;
+    const rowSourceId = (row.source_id as string | null) ?? undefined;
+    let allowedSources = Array.isArray(federatedRaw)
+      ? (federatedRaw as string[])
+      : undefined;
+    // Degraded-projection safety: `resolveRequestedScope` only authorizes an
+    // explicitly requested `source_id` when `allowedSources` is a NON-EMPTY
+    // array — with it undefined, a remote caller naming any source is
+    // accepted. On a brain missing `federated_read` the ladder above returns
+    // exactly that undefined, so a client scoped to one source could read
+    // every other source by passing `source_id`. Synthesize the client's own
+    // source as its grant so the authorization check stays armed. (Legacy
+    // `access_tokens` keep their historical scope handling below — this only
+    // covers the OAuth rows whose column we just dropped.)
+    if (allowedSources === undefined && rowSourceId !== undefined) {
+      allowedSources = [rowSourceId];
+    }
+    // Grant membership is live: archiving a previously granted source must
+    // not leave its old snapshot readable. A wholly inactive grant exposes
+    // no operations; authenticated capability metadata can explain why.
+    if (rowSourceId !== undefined && row.source_active === false) effectiveScopes.length = 0;
+    if (allowedSources?.length && Array.isArray(row.active_read_sources)) {
+      allowedSources = allowedSources.filter(id => (row.active_read_sources as string[]).includes(id));
+      if (allowedSources.length === 0) effectiveScopes.length = 0;
+    }
+    const shared = await clientReadShared(this.sql, currentGrant, allowedSources ?? [rowSourceId ?? 'default'], effectiveScopes.length > 0, async () => (await tokenMemberBinding(this.sql, currentGrant, currentGrant.client_id_issued_at)).member?.id ?? null);
+    // v0.42.72.0: slug-prefix write binding. Array (even empty — the
+    // fence treats [] as deny-all, matching submit_agent's fail-closed
+    // posture) when the client carries a binding; undefined when the
+    // column is NULL, the projection degraded, or the brain predates
+    // the column.
+    const boundRaw = row.bound_slug_prefixes;
+    const boundSlugPrefixes = Array.isArray(boundRaw)
+      ? (boundRaw as string[])
+      : undefined;
+    // Fail CLOSED on the fence axis. If the projection degraded, we do not
+    // know whether this client carries a binding, and "column absent" is
+    // indistinguishable from "no binding" downstream. On a genuinely
+    // pre-v85 brain no binding can exist and this is harmless; the case
+    // that matters is a partially broken schema (interrupted migration,
+    // restored dump missing one column) where bindings DO exist and every
+    // bound client would otherwise be silently unfenced.
+    const fenceProjectionDegraded = !('bound_slug_prefixes' in row);
+    // WP4 (D2): per-client tool surface. Raw TEXT threaded as-is — the
+    // value space is OPEN (amendment 18; future tiers write tier names into
+    // this column), so parsing/warning happens at the serve-http resolution
+    // site, not here. Undefined when the column is NULL, the projection
+    // degraded (v127 rung), or the brain predates v127. Surface degrade is
+    // fail-open by design: the server ceiling still bounds every request.
+    const rowSurface = typeof row.surface === 'string' ? row.surface : undefined;
+    const rowSurfaceSetBy = typeof row.surface_set_by === 'string' ? row.surface_set_by : undefined;
+    // The explicit no-source grant: every read and write refuses
+    // (NO_SOURCES, the same sentinel a `--sources none` token carries).
+    const sourcesNone = currentGrant.source_grant === 'none';
+    const clientHolders = Array.isArray(currentGrant.takes_holders)
+      ? (currentGrant.takes_holders as unknown[]).filter((h): h is string => typeof h === 'string') : undefined;
+    return {
+      token,
+      clientId: row.client_id as string,
+      principal: { kind: 'oauth_client', id: row.client_id as string },
+      ...withAttestRight(await tokenMemberBinding(this.sql, currentGrant, currentGrant.client_id_issued_at), currentGrant, row.token_grant), ...shared?.flags,
+      clientName: (row.client_name as string | null) ?? undefined,
+      scopes: effectiveScopes,
+      issuedScopes,
+      sourceActive: rowSourceId === undefined ? undefined : row.source_active === true,
+      allowedOperations: Array.isArray(row.allowed_operations) ? row.allowed_operations as string[] : null,
+      grantRevision: Number(row.grant_revision ?? 0),
+      grantProfile: typeof row.grant_profile === 'string' ? row.grant_profile : null,
+      grantRepairReasons: Array.isArray(row.grant_repair_reasons) ? row.grant_repair_reasons as string[] : [],
+      tokenTtlSeconds: currentGrant.token_ttl == null ? null : Number(currentGrant.token_ttl),
+      boundTools: Array.isArray(row.bound_tools) ? row.bound_tools as string[] : null,
+      boundSourceId: typeof row.bound_source_id === 'string' ? row.bound_source_id : null,
+      boundBrainId: typeof row.bound_brain_id === 'string' ? row.bound_brain_id : null,
+      delegatedSlugPrefixes: Array.isArray(row.delegated_slug_prefixes) ? row.delegated_slug_prefixes as string[] : null,
+      delegatedNamespace: row.delegated_namespace === 'job' ? 'job' : 'prefixes',
+      boundMaxConcurrent: Number(row.bound_max_concurrent ?? 1),
+      budgetUsdPerDay: row.budget_usd_per_day == null ? null : String(row.budget_usd_per_day),
+      expiresAt,
+      resource: row.resource ? new URL(row.resource as string) : undefined,
+      // v0.34.1 (#861, D2): source-isolation scope from oauth_clients.
+      // Undefined when the row predates v60 or when the brain itself
+      // predates v60 (fell through to the legacy projection above).
+      sourceId: sourcesNone ? NO_SOURCES : rowSourceId,
+      // v0.34.1 (#876): federated read scope. sourceScopeOpts in
+      // operations.ts prefers this array over scalar sourceId when set
+      // and non-empty.
+      allowedSources: sourcesNone ? [] : shared?.allowedSources ?? allowedSources,
+      ...(sourcesNone ? { hasSourceGrant: true } : {}),
+      // Per-client takes holders; undefined → the /mcp dispatch site's fail-closed ['world'].
+      ...(clientHolders ? { takesHoldersAllowList: clientHolders } : {}),
+      // v0.42.72.0: write fence — consumed by enforceClientSlugFence in
+      // operations.ts on every direct slug-mutating write op.
+      boundSlugPrefixes,
+      ...(fenceProjectionDegraded ? { fenceProjectionDegraded: true } : {}),
+      // WP4: per-client surface + operator-lock marker (amendment 19).
+      ...(rowSurface !== undefined ? { surface: rowSurface } : {}),
+      ...(rowSurfaceSetBy !== undefined ? { surfaceSetBy: rowSurfaceSetBy } : {}),
+      // #5575 (CEO-18): the client's read floor; current_grant is the whole row, so no projection rung needs it.
+      ...(storedMinTrust(currentGrant.min_trust) ? { minTrust: storedMinTrust(currentGrant.min_trust) } : {}),
+      // GBRA-156 / GBRA-575: private pages and private facts in the sources the client's grant names (source_id + federated_read), never its bound source.
+      ...(sourcesNone || rowSourceId === undefined ? {} : privatePagesAuth(grantFromClient(grantFromRow({ ...currentGrant, source_id: rowSourceId, federated_read: allowedSources ?? [] })))),
+    } as CoreAuthInfo as SdkAuthInfo;
+  }
+
+  /**
+   * External OIDC (src/core/oidc/): a verified IdP identity takes the live grant of the client its group maps to,
+   * through the same projection as that client's own tokens. Issued scopes are the client's scopes, the token lives
+   * until the IdP's exp or the client's token TTL counted from iat (whichever is first), and the grant label `oidc`
+   * never carries the attest right. Current schema only: a brain missing a grant column refuses (apply-migrations).
+   */
+  async verifyMappedClient(token: string, identity: ExternalIdentity): Promise<SdkAuthInfo> {
+    const now = Math.floor(Date.now() / 1000);
+    let rows: Record<string, unknown>[];
+    try {
+      rows = await this.sql`
+        SELECT c.client_id, c.client_name, c.scope AS current_scopes, (to_jsonb(c) - 'client_secret_hash') AS current_grant,
+               EXISTS(SELECT 1 FROM sources s WHERE s.id = to_jsonb(c)->>'source_id'
+                 AND NOT COALESCE((to_jsonb(s)->>'archived')::boolean, false)) AS source_active,
+               ARRAY(SELECT s.id FROM sources s WHERE NOT COALESCE((to_jsonb(s)->>'archived')::boolean, false)
+                 AND s.id IN (SELECT jsonb_array_elements_text(COALESCE(NULLIF(to_jsonb(c)->'federated_read', 'null'::jsonb), jsonb_build_array(to_jsonb(c)->>'source_id'))))) AS active_read_sources,
+               c.source_id, c.federated_read, c.bound_slug_prefixes, c.surface, c.surface_set_by
+        FROM oauth_clients c
+        WHERE c.client_id = ${identity.clientId} AND (to_jsonb(c)->>'deleted_at') IS NULL
+      `;
+    } catch (err) {
+      if (isUndefinedColumnError(err, 'surface')) throw new InvalidTokenError('Client grant schema incomplete; run gbrain apply-migrations --yes');
+      throw err;
+    }
+    if (rows.length === 0) throw new InvalidTokenError('Mapped client revoked or missing');
+    const row = rows[0];
+    const grant = row.current_grant && typeof row.current_grant === 'object' ? row.current_grant as Record<string, unknown> : {};
+    const ttl = grant.token_ttl == null ? this.tokenTtl : Number(grant.token_ttl);
+    const expiresAt = identity.issuedAt === undefined ? identity.expiresAt : Math.min(identity.expiresAt, identity.issuedAt + ttl);
+    if (expiresAt < now) throw new InvalidTokenError('Token expired');
+    Object.assign(row, { scopes: parseScopeString(String(row.current_scopes ?? '')), expires_at: expiresAt, resource: null, token_grant: 'oidc' });
+    const { clientId: _client, expiresAt: _exp, issuedAt: _iat, ...externalIdentity } = identity;
+    return { ...await this.projectClientToken(row, token, now), externalIdentity } as SdkAuthInfo;
   }
 
   // -------------------------------------------------------------------------
