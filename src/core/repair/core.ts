@@ -55,6 +55,7 @@ import type { GenerationsSelection } from '../generations/repair.ts';
 import type { PrivateLabelsLedger } from './private-labels.ts';
 import type { OpenFactsRequest } from './open-facts.ts';
 import type { ReadersRequest } from './readers.ts';
+import { isContentionReceipt, isTransactionContention } from './transaction-contention.ts';
 
 export const REPAIR_KINDS = ['timeline', 'visibility', 'safe-chunks', 'contextual-mode', 'connector-checkpoints', 'request-indexes', 'connector-fences', 'take-supersession', 'accepted-takes', 'orphan-bindings', 'embedding-effects', 'attribution-backfill', 'planner-stats', 'google-file-modes', 'stale-atoms', 'atoms-restore', 'atom-fence-rows', 'extractor-facts', 'unwithdrawn-facts', 'purged-page-facts', 'purged-change-reasons', 'conversation-labels', 'captured-facts', 'agent-session-facts', 'redacted-facts', 'loop-facts', 'ontology-facts', 'facts-rehome', 'consolidate-ties', 'duplicate-facts', 'orphan-children', 'failed-writes', 'split-facts', 'frontmatter', 'fences', 'slug-conflicts', 'timeline-comments', 'timeline-order', 'contact-rows', 'managed-sync-orphans', 'content-receipt-root', 'frontmatter-keys', 'file-drift', 'stuck-recovery', 'ghost-pages', 'origin-twins', 'moved-pages', 'receipt-compaction', 'aliases', 'rename-identity', 'slug-spelling', 'overwritten-edits', 'legacy-twins', 'missing-tables', 'url-clone-fences', 'segmented-mirror', 'segmented-tiling', 'uncommitted-deletions', 'generations', 'lost-fence-rows', 'fact-claim-dates', 'provenance', 'secret-spans', 'rows-behind', 'facts-home', 'access', 'private-labels', 'open-facts'] as const;
 export type RepairKind = typeof REPAIR_KINDS[number];
@@ -483,7 +484,7 @@ async function runRepairScoped(ctx: OperationContext, handler: RepairHandler, sc
         result.applied++;
         await handler.onCommitted?.(ctx, done.item, done.request_id);
         if (result.outcomes) result.outcomes = { ...result.outcomes, committed_after_wait: (result.outcomes.committed_after_wait ?? 0) + 1 };
-      } else if (done.error_code === 'revision_conflict') result.skipped++;
+      } else if (done.error_code === 'revision_conflict') countRevisionConflict(result, handler, done.item, done.error_message ?? '');
       else result.failed.push({ item: `${done.item.source_id}:${done.item.slug}`, source_id: done.item.source_id, slug: done.item.slug, reason: done.error_code ?? done.state,
         message: redactConnectionInfo(done.error_message ?? `The write ended ${done.state}.`), retry: 'next_full_scan' });
     }
@@ -498,7 +499,7 @@ async function runRepairScoped(ctx: OperationContext, handler: RepairHandler, sc
       if ('error' in settled) {
         const receipt = acceptedPendingReceipt(settled.error);
         if (receipt) { unresolved.push({ index, item: pending[index]!, request_id: receipt.request_id }); continue; }
-        if (settled.error instanceof OperationError && settled.error.code === 'revision_conflict') { result.skipped++; continue; }
+        if (settled.error instanceof OperationError && settled.error.code === 'revision_conflict') { countRevisionConflict(result, handler, pending[index]!, settled.error); continue; }
         // A page the batch already tried and the run stopped before reaching: reported as failed, never counted by the breaker.
         const item = pending[index]!, failure = { ...classifyItemFailure(settled.error), key: `${item.source_id}:${item.slug}` };
         result.failed.push(failedEntry(handler.kind, item, failure));
@@ -615,8 +616,8 @@ async function runRepairScoped(ctx: OperationContext, handler: RepairHandler, sc
       }
       if (typeof applied === 'object' && applied.failure !== undefined) continue;
     } catch (error) {
-      // A page edited since planning is left for the next full scan.
-      if (error instanceof OperationError && error.code === 'revision_conflict') { result.skipped++; continue; }
+      // A page edited since planning is left for the next full scan (countRevisionConflict).
+      if (error instanceof OperationError && error.code === 'revision_conflict') { countRevisionConflict(result, handler, item, error); continue; }
       const receipt = acceptedPendingReceipt(error);
       if (receipt) {
         // #6543 (D1): an accepted write publishes whether or not this run waits; keep going while a consumer here publishes.
@@ -688,6 +689,25 @@ async function runRepairScoped(ctx: OperationContext, handler: RepairHandler, sc
 }
 
 /** One item-scoped failure as `result.failed` reports it: nothing written, and the next full scan retries the item. */
+/**
+ * A page write that met `revision_conflict`. A plain one (the page changed since planning) is skipped for the next full scan.
+ * With multi-user on, one that lost to concurrent writers after its retries (`transaction_contention`) changed nothing, so the
+ * item is failed with the resume command, never skipped. The breaker does not count it (contention, not the item's fault),
+ * and the hook is not told: the item is not refused. `conflict` is the thrown error, or a settled receipt's message.
+ */
+function countRevisionConflict(result: RepairResult, handler: RepairHandler, item: RepairItem, conflict: unknown): void {
+  const message = typeof conflict === 'string' ? (isContentionReceipt('revision_conflict', conflict) ? conflict : null)
+    : isTransactionContention(conflict) ? (conflict as Error).message : null;
+  if (message === null) { result.skipped++; return; }
+  const failure: ItemFailure = { code: 'revision_conflict', scope: 'item', class: 'transient', requestId: null, key: `${item.source_id}:${item.slug}`,
+    message: `${message} Rerun \`${result.apply_command}\` to resume; the next full scan retries this item.` };
+  result.failed.push(failedEntry(handler.kind, item, failure));
+  result.outcomes = { ...result.outcomes, failed: (result.outcomes?.failed ?? 0) + 1 };
+  if ((result.outcome_items ??= []).length < (handler.outcomeItemsLimit ?? SAMPLE * 2)) {
+    result.outcome_items.push({ item: failure.key, outcome: 'failed', reason: failure.code, detail: { message: redactConnectionInfo(failure.message) } });
+  }
+}
+
 function failedEntry(kind: string, item: RepairItem, failure: ItemFailure): RepairResult['failed'][number] {
   return { item: `${item.source_id}:${item.slug}`, source_id: item.source_id, slug: item.slug, reason: failure.code, message: redactConnectionInfo(failure.message), retry: 'next_full_scan',
     fix: readFix(`Previews ${kind} for source ${item.source_id} (read-only); it lists ${item.slug} again with its current state. A run with no stored cursor retries it.`,

@@ -82,6 +82,7 @@ interface PlannedRow extends FactRef { cls: string; fence: boolean }
 /** The class and reason builders moved to engine-sql/open-facts-scans.ts with the two scans; re-exported for their callers. */
 export { openFactClassSql, openFactsReasonSql } from '../engine-sql/open-facts-scans.ts';
 import { openFactClassSql, openFactsReasonSql } from '../engine-sql/open-facts-scans.ts';
+import { isTransactionContention } from './transaction-contention.ts';
 
 /** One keyset window of eligible facts: ids in (after, upper], the selected classes, every exclusion in the statement. */
 async function planWindow(engine: BrainEngine, sel: Selection, limit: number, upper: number | null): Promise<PlannedRow[]> {
@@ -358,7 +359,7 @@ function settle(item: OpenItem, requestId: string, changed: readonly number[], w
 
 /** Item failures that leave the item's facts as they were, reported as its outcome instead of failing the run. */
 const ITEM_REFUSALS = new Set(['revision_conflict', 'source_changed', 'label_edit_refused', 'page_body_segmented', 'canonical_file_missing']);
-const refusal = (error: unknown) => error instanceof OperationError && (ITEM_REFUSALS.has(error.code) || ITEM_REFUSALS.has(String(error.detail ?? ''))) ? error : null;
+const refusal = (error: unknown) => error instanceof OperationError && !isTransactionContention(error) && (ITEM_REFUSALS.has(error.code) || ITEM_REFUSALS.has(String(error.detail ?? ''))) ? error : null;
 const CHANGED = 'it changed since the preview (a page it names turned private or went away, the fact was withdrawn, contested, edited or retired), so the locked recheck left it';
 
 type PinnedRow = { id: number; row_num: number | null; fact_md5: string };

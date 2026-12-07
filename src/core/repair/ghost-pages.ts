@@ -68,6 +68,7 @@ import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, sa
 import { MASS_RECONCILE_MIN_PAGES, MASS_RECONCILE_RATIO, massReconcileAllowed } from '../sync-reconcile.ts';
 import { ghostPageNow, scanGhostSource, UNRESOLVABLE_PATH_CODE, type GhostOwner, type GhostPage, type GhostSourceScan, type UnresolvablePage } from '../ghost-pages.ts';
 import { afterCursor, REPAIR_ITEM_FAILURE_CODES, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from './core.ts';
+import { isTransactionContention } from './transaction-contention.ts';
 
 export const GHOST_PAGES_INTENT = GHOST_RETIREMENT_INTENT;
 /** Ghosts one preview lists; a larger set is applied in rounds (preview, apply, preview again). */
@@ -468,7 +469,7 @@ export async function retireGhost(ctx: OperationContext, ghost: GhostPage, owner
     try {
       await submitMaintenanceIntent(engine, authority, ghost.slug, { kind: GHOST_PAGES_INTENT, expected_revision: ghost.revision, ghost, owner }, await requestId());
     } catch (error) {
-      if (error instanceof OperationError && ['revision_conflict', 'page_not_found', 'page_identity_changed'].includes(error.code)) {
+      if (error instanceof OperationError && !isTransactionContention(error) && ['revision_conflict', 'page_not_found', 'page_identity_changed'].includes(error.code)) {
         const refused = error.code === 'revision_conflict' ? GHOST_REFUSED_RE.exec(error.message) : null;
         if (refused) return { applied: false, outcome: 'refused', reason: refused[1]!, detail: { message: refused[2]! } };
         return changed(error.message);

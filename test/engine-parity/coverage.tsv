@@ -176,10 +176,10 @@ pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
 getPage	pages	yes	414	yes	yes	yes	serves
-readPageSnapshot	pages	yes	170	no	yes	yes	serves
+readPageSnapshot	pages	yes	171	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	20	no	yes	yes	serves
-putPage	pages	yes	1745	yes	yes	yes	serves
+putPage	pages	yes	1746	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
@@ -716,7 +716,7 @@ readFactTrustTier	facts	yes	2	no	yes	yes	serves
 listFenceFactRowNums	facts	yes	2	no	yes	yes	serves
 readLiveFactRowTier	facts	yes	1	no	yes	yes	serves
 insertFact	facts	yes	219	yes	yes	yes	serves
-insertFacts	facts	yes	377	no	yes	yes	serves
+insertFacts	facts	yes	378	no	yes	yes	serves
 deleteFactsForPage	facts	yes	8	no	yes	yes	serves
 expireFact	facts	yes	107	no	yes	yes	serves
 listFactsByEntity	facts	yes	84	yes	yes	yes	serves
@@ -1763,7 +1763,7 @@ countLabelFacts	facts_repair	yes	2	no	yes	yes	serves
 listLabelFactCandidates	facts_repair	yes	2	no	yes	yes	serves
 listSegmentedLabelPages	facts_repair	yes	2	no	yes	yes	serves
 hasActiveAuditMarker	facts_repair	yes	2	no	yes	yes	serves
-listRedactedFactCandidates	facts_repair	yes	3	no	yes	yes	serves
+listRedactedFactCandidates	facts_repair	yes	4	no	yes	yes	serves
 restoreRedactedFactTexts	facts_repair	yes	2	no	yes	yes	serves
 listProjectedFenceRows	facts_repair	yes	2	no	yes	yes	serves
 listUnexpiredFactIds	facts_repair	yes	2	no	yes	yes	serves

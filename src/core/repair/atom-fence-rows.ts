@@ -31,6 +31,7 @@ import { OperationError } from '../ops/contract.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from './core.ts';
+import { isTransactionContention } from './transaction-contention.ts';
 
 export const MIN_CLAIM_CHARS = 12;
 const BATCH = 500;
@@ -163,7 +164,7 @@ export const atomFenceRowsRepair: RepairHandler = {
         request_id: await repairRequestId(ctx, 'atom-fence-rows', entry, snapshot.revision) } });
       return { applied: true, outcome: 'narrowed' };
     } catch (error) {
-      if (error instanceof OperationError && ['revision_conflict', 'page_not_found', 'page_identity_changed'].includes(error.code)) {
+      if (error instanceof OperationError && !isTransactionContention(error) && ['revision_conflict', 'page_not_found', 'page_identity_changed'].includes(error.code)) {
         return { applied: false, outcome: 'changed_since_preview', reason: error.message };
       }
       throw error;

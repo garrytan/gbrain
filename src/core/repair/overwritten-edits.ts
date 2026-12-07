@@ -31,6 +31,7 @@ import { syncGit, syncGitPath } from '../persistence/sync-discovery.ts';
 import { readSyncImportProvenances, writeGitHold } from '../persistence/sync-holds.ts';
 import { fileDriftHold } from '../persistence/sync-page-fault.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairScope } from './core.ts';
+import { isTransactionContention } from './transaction-contention.ts';
 
 const DOCS = 'docs/guides/repair.md#overwritten-edits';
 const COMMAND = 'gbrain repair overwritten-edits';
@@ -153,7 +154,7 @@ async function restoreEdit(ctx: OperationContext, entry: RepairItem, edit: Appro
     await submitPageMutation({ ...ctx, sourceId: edit.source_id }, { operation: 'revert_version', databaseOnly: 'overwrite_restore',
       params: { slug: edit.slug, source_id: edit.source_id, version_id: edit.version_id, expected_revision: edit.page_revision, request_id: requestId } });
   } catch (error) {
-    if (error instanceof OperationError && ['revision_conflict', 'page_identity_changed', 'page_not_found'].includes(error.code)) return changed(error.code, { request_id: requestId });
+    if (error instanceof OperationError && !isTransactionContention(error) && ['revision_conflict', 'page_identity_changed', 'page_not_found'].includes(error.code)) return changed(error.code, { request_id: requestId });
     throw error;
   }
   const hold = await holdDivergentFile(engine, edit, requestId);

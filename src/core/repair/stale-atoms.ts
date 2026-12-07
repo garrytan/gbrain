@@ -46,6 +46,7 @@ import { stampDerivedRetirement } from '../persistence/derived-retirement-hold.t
 import { publishGeneration } from '../generations/publish.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from './core.ts';
+import { isTransactionContention } from './transaction-contention.ts';
 
 export const STALE_ATOMS_RETIRED_BY = 'stale-atoms';
 export const STALE_ATOMS_INTENT = 'managed_maintenance_retire_stale_atoms';
@@ -164,7 +165,7 @@ async function retireStaleAtom(ctx: OperationContext, atom: StaleAtom): Promise<
     return outcome.state === 'published' && outcome.retired.includes(atom.slug) ? { applied: true, outcome: 'retired' }
       : changed('the atom is no longer an owned, unedited atom of its origin');
   } catch (error) {
-    if (error instanceof OperationError && ['revision_conflict', 'page_not_found', 'page_identity_changed', 'generation_fenced', 'generation_live_conflict'].includes(error.code)) {
+    if (error instanceof OperationError && !isTransactionContention(error) && ['revision_conflict', 'page_not_found', 'page_identity_changed', 'generation_fenced', 'generation_live_conflict'].includes(error.code)) {
       return changed(error.message);
     }
     if (error instanceof OperationError && error.code === 'source_changed') return { applied: false, outcome: 'file_conflict', reason: error.message };

@@ -49,6 +49,7 @@ import { TAKES_FENCE_BEGIN, parseTakesFence, type ParsedTake } from '../takes-fe
 import { countOutsideCode } from '../fence-scan.ts';
 import { takesPreparation } from '../takes-write.ts';
 import { afterCursor, repairRequestId, type RepairCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairScope } from './core.ts';
+import { isTransactionContention } from './transaction-contention.ts';
 
 export type SupersessionEvidence = 'journal' | 'database' | 'fence_structure';
 
@@ -227,7 +228,7 @@ async function reprojectPage(ctx: OperationContext, entry: RepairItem, plan: Pag
       await submitDatabaseMaintenanceIntent(ctx.engine, authority, page.slug, { kind: TAKE_REPROJECT_INTENT, expected_revision: plan.revision,
         page_id: page.id, reproject: plan.reproject }, await repairRequestId(ctx, 'take-supersession', entry, plan.revision));
     } catch (error) {
-      if (error instanceof OperationError && error.code === 'revision_conflict') throw revisionConflict(page);
+      if (error instanceof OperationError && error.code === 'revision_conflict' && !isTransactionContention(error)) throw revisionConflict(page);
       throw error;
     }
     return;

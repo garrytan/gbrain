@@ -99,6 +99,7 @@ import { sourceMirrorReadOnly } from '../persistence/mirror-read-only.ts';
 import { assessFileGoneDeletion, comparedListing, comparePage, heldLiveDrift, isHeldFileGoneTarget, isLiveFileGone, linesNotCarried, mirrorDriftRoute, newerPageParagraph, readDriftEvidence, type ComparedPage } from './file-drift-compare.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairPlanOptions, type RepairScope } from './core.ts';
+import { isTransactionContention } from './transaction-contention.ts';
 
 export type DriftSide = 'file' | 'database';
 /** Where a page's resolved result differs from the preferred side, and why. */
@@ -765,7 +766,7 @@ async function applyDeletedSide(ctx: OperationContext, page: ApprovedPage, artif
     }
     return { applied: true, outcome: 'repaired', detail: { request_id: requestId, prefer: artifact.prefer, action, state: pin.state } };
   } catch (error) {
-    if (acceptedPendingReceipt(error) || !(error instanceof OperationError) || ['owner_unavailable', 'writer_lock_unavailable', 'writer_busy', 'write_pending'].includes(error.code)) throw error;
+    if (acceptedPendingReceipt(error) || !(error instanceof OperationError) || isTransactionContention(error) || ['owner_unavailable', 'writer_lock_unavailable', 'writer_busy', 'write_pending'].includes(error.code)) throw error;
     const changed = ['changed_since_preview', 'revision_conflict', 'page_identity_changed', 'page_not_found', 'source_changed'].includes(error.code);
     return { applied: false, outcome: changed ? 'changed_since_preview' : 'refused', reason: error.code,
       detail: { request_id: requestId, action, message: error.message, ...(error.why ? { why: error.why } : {}), fix: error.fix ?? repreviewFix(page, 'detach_page' in artifact
@@ -1163,7 +1164,7 @@ export const fileDriftRepair: RepairHandler = {
         ...(artifact.prefer === 'file' ? { keep_file_bytes: true } : {}) }, artifact.discards ? { discardFileHash: artifact.preview.preconditions.raw_file_hash } : {}));
       outcome = { applied: true, outcome: 'repaired', detail: { request_id: requestId, prefer: artifact.prefer } };
     } catch (error) {
-      if (acceptedPendingReceipt(error) || !(error instanceof OperationError) || ['owner_unavailable', 'writer_lock_unavailable', 'writer_busy', 'write_pending'].includes(error.code)) throw error;
+      if (acceptedPendingReceipt(error) || !(error instanceof OperationError) || isTransactionContention(error) || ['owner_unavailable', 'writer_lock_unavailable', 'writer_busy', 'write_pending'].includes(error.code)) throw error;
       const changed = error.code === 'revision_conflict' || error.code === 'page_identity_changed' || error.code === 'page_not_found'
         || error.code === 'source_changed' && error.message.startsWith('Reconciliation preview is stale');
       outcome = { applied: false, outcome: changed ? 'changed_since_preview' : 'refused', reason: error.code,

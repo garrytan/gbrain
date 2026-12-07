@@ -368,6 +368,41 @@ describe('engine parity: the history repair kinds of batch 6a', () => {
       restoreCommits();
     }
   }));
+  parityTest('a repair page write that meets a plain revision_conflict counts as skipped the same way on every arm', {
+    methods: ['putPage', 'insertFacts', 'readPageSnapshot', 'listRedactedFactCandidates'],
+    timeout: 60_000,
+  }, async (engine) => withDir(async () => {
+    // The page changes right after each read of it during the apply, so the restore's page write names a revision the
+    // page no longer has: a plain revision_conflict (the page changed since it was read), not lost contention. It stays
+    // skipped on every arm; only a transaction_contention conflict reports failed (test/repair-transaction-contention.test.ts).
+    await seedRedactedSource(engine);
+    const fence = renderFactsTable([{ rowNum: 1, claim: ABS_DAMAGED, kind: 'fact', confidence: 1, visibility: 'private', notability: 'high', active: true, context: NOTES }] as never);
+    const body = (edit: number) => ({ type: 'company', title: 'Acme Example', compiled_truth: `Acme Example notes.${edit ? ` Edit ${edit}.` : ''}\n\n## Facts\n\n${fence}\n`, timeline: '' });
+    await engine.putPage(ACME, body(0), { sourceId: 'default' });
+    const res = await engine.insertFacts([{ fact: ABS_DAMAGED, kind: 'fact', entity_slug: ACME, visibility: 'private', source: 'fence', context: NOTES,
+      row_num: 1, source_markdown_slug: ACME }] as never, { source_id: 'default' });
+    const id = Number(res.ids[0]);
+    const previewed = await runKind(engine, 'redacted-facts', false);
+    expect(previewed.affected).toBe(1);
+    let edits = 0;
+    const editedAfterEachRead = new Proxy(engine, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target);
+        if (prop !== 'readPageSnapshot') return typeof value === 'function' ? value.bind(target) : value;
+        return async (...args: Parameters<BrainEngine['readPageSnapshot']>) => {
+          const snapshot = await target.readPageSnapshot(...args);
+          if (args[0] === ACME) await target.putPage(ACME, body(++edits), { sourceId: 'default' });
+          return snapshot;
+        };
+      },
+    });
+    const applied = await runKind(editedAfterEachRead, 'redacted-facts', true, { expect: previewed.preview_hash });
+    expect(applied).toMatchObject({ applied: 0, skipped: 1, failed: [] });
+    expect(edits).toBeGreaterThan(0);
+    const after = await factTexts(engine, { abs: id });
+    expect(after).toEqual({ abs: ABS_DAMAGED });
+    return { preview: shape(previewed), applied: shape(applied), after };
+  }));
   parityTest('the fact-text repair members answer and write the same rows on every arm', {
     methods: ['putPage', 'insertFacts', 'listRedactedFactCandidates', 'restoreRedactedFactTexts', 'listProjectedFenceRows', 'listUnexpiredFactIds',
       'lockFactRows', 'expireFactWithNote', 'expirePageFactsBySource', 'readMaxFactRowNum', 'listRetainedVersionBodies', 'createVersion'],
