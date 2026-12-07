@@ -148,6 +148,7 @@ import { factAdmissionFloorsEntry } from './checks/fact-admission-floors.ts';
 import { unlinkedFactsEntry } from './checks/unlinked-facts.ts';
 import { edgeValidityEntry } from './checks/edge-validity.ts';
 import { coreMemoryEntry } from './checks/core-memory.ts';
+import { compiledContextWithdrawalEntry } from './checks/compiled-context-withdrawal.ts';
 import { dedupeAutoLinksEntry, entityDuplicatesEntry, personTitleDuplicatesEntry } from './checks/entity-duplicates.ts';
 import { plannerStatsEntry } from './checks/planner-stats.ts';
 import { revisionBackfillEntry } from './checks/revision-backfill.ts';
@@ -389,6 +390,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   // Held writes no live page matches: held for a soft-deleted page, or for no page (doctor/checks/write-gate-holds-stranded.ts).
   writeGateHoldsStrandedEntry,
   coreMemoryEntry,
+  compiledContextWithdrawalEntry,
   persistenceConsumersEntry,
   // GBRA-133: this role's session connections across every process, against the pooler's limit (read-only).
   sessionLaneBudgetEntry,

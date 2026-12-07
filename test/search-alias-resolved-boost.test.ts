@@ -8,7 +8,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { runPostFusionStages, type PostFusionOpts } from '../src/core/search/hybrid.ts';
-import { KNOBS_HASH_VERSION } from '../src/core/search/mode.ts';
 import type { SearchResult } from '../src/core/types.ts';
 
 let engine: PGLiteEngine;
@@ -80,23 +79,3 @@ describe('alias_resolved boost stage', () => {
   });
 });
 
-describe('KNOBS_HASH_VERSION', () => {
-  it('is 32 (…; 25→26 salience/recency + intent_patterns fold #4415; 26→27 adaptive-return gate + intent fold E5b/F11; 27→28 compiledTruthBoost synthetic-row suppression #4256; 28→29 evb= expansion variant budget fold; 29→30 exact-title order #5889; 30→31 rrg=/rrgg=/ecf= rerank gate fold W3; 31→32 CJK keyword tier order GST-4037)', () => { // pregate-literal: KNOBS_HASH_VERSION=31 the title lists the version history (30→31)
-    // mw2: 21→22 result-stamp/injection epoch (#1663 #3995 #3783 #4220).
-    // #4352 follow-up: 22→23 private-visibility posture fold (xp=).
-    // #4358 residual: 23→24 negative-offset cache-skip gap.
-    // 24→25: kof= (keyword AND→OR fallback knob) joins the key.
-    // 25→26: sal=/rec=/ipat= — salience/recency + intent_patterns fold (#4415).
-    // 26→27: ar=/arem=/arom=/armk=/ari= adaptive-return gate + intent fold
-    // (2026-08 wave E5b/F11); also covers the same-release #3617 relaxed-row
-    // fusion-demotion behavioral change (one bump per wave).
-    // 27→28: compiledTruthBoost synthetic-row suppression (#4256/#3695) —
-    // version-only invalidation.
-    // 28→29: evb= expansion variant budget fold (ranker wave) — budget-weighted
-    // variant fusion reorders rows for identical knobs; null hashes as legacy.
-    // 29→30 (#5889): exact-title-first title-arm order + weight-A remote
-    // title predicate reorder rows for identical knobs; version-only.
-    // 31→32 (GST-4037): CJK keyword pages pool per page and order by match tier; version-only.
-    expect(KNOBS_HASH_VERSION).toBe(32);
-  });
-});

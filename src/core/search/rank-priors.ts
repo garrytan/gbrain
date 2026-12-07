@@ -28,13 +28,38 @@
  * `search.rank_priors false` turns them off.
  */
 import type { SearchResult } from '../types.ts';
+import { isSlugShapedQuery } from './exact-lookup.ts';
+import {
+  type StubPageFact,
+  isContactOrIdentifierQuery,
+  isMergedRedirectStubRow,
+  isPersonOnlyTypeFilter,
+  isThinContactStubRow,
+  isTopicalQueryForPersonRow,
+} from './stub-hygiene.ts';
 
 export const PERSON_PRIOR = 0.85;
 export const OCR_PRIOR = 0.6;
 export const UNDATED_PRIOR = 0.85;
-export const REDIRECT_STUB_PRIOR = 0.5;
+export const REDIRECT_STUB_PRIOR = 0.2;
+export const THIN_CONTACT_STUB_PRIOR = 0.2;
 export const ARCHIVE_PRIOR = 0.8;
 export const ARCHIVE_HITS_PER_DAY = 2;
+
+export interface RankPriorsContext {
+  /** Per-page collapse facts (bodyChars, lead, target) when available from the search pipeline. */
+  facts?: ReadonlyMap<number, StubPageFact>;
+  /** Page ids already verified as substantive (e.g. via timeline/chunks during alias hop) so short leads are not re-demoted. */
+  verifiedNonStubPageIds?: ReadonlySet<number>;
+  /** `${source_id}:${slug}` keys matched by an exact full-query declared alias (exempt from thin-contact demotion). */
+  fullQueryAliasKeys?: ReadonlySet<string>;
+  /** Caller type filter (`--type`) — suppresses thin-contact demotion when explicitly `person`. */
+  type?: string;
+  /** Caller types filter (`--types`) — suppresses thin-contact demotion when explicitly `['person']`. */
+  types?: readonly string[];
+}
+
+const fullQueryAliasKey = (r: Pick<SearchResult, 'source_id' | 'slug'>): string => `${r.source_id ?? 'default'}:${r.slug}`;
 
 const PERSON_TYPES = new Set(['person']);
 const ORG_TYPES = new Set(['company', 'organization', 'org', 'startup', 'product']);
@@ -91,7 +116,7 @@ function coverage(queryWords: string[], text: string): number {
 }
 
 /** The prior for each row (1 = none), computed against the whole list. */
-export function rankPriors(rows: SearchResult[], query: string): number[] {
+export function rankPriors(rows: SearchResult[], query: string, ctx?: RankPriorsContext): number[] {
   const qList = words(query);
   const qWords = new Set(qList);
   const content = qList.filter(w => !STOP.has(w));
@@ -104,12 +129,28 @@ export function rankPriors(rows: SearchResult[], query: string): number[] {
   const value = (r: SearchResult) => (reranked ? r.rerank_score ?? -Infinity : r.score);
   const written = archiveGated(query) ? rows.filter(r => archiveDay(r) === undefined).map(value) : [];
   const supersededDemoted = reranked && rows.some(r => !r.superseded && Number.isFinite(r.rerank_score));
-  return rows.map(r => {
+  const slugLookup = isSlugShapedQuery(query);
+  const queryLower = query.trim().toLowerCase();
+  const skipThinContact = isPersonOnlyTypeFilter(ctx) || isContactOrIdentifierQuery(query);
+  const isThinContact = rows.map(r => {
+    if (skipThinContact) return false;
+    if (ctx?.verifiedNonStubPageIds?.has(r.page_id)) return false;
+    if (ctx?.fullQueryAliasKeys?.has(fullQueryAliasKey(r))) return false;
+    if (r.exact_lookup === 'slug' || (slugLookup && r.slug.toLowerCase() === queryLower)) return false;
+    return isThinContactStubRow(r, ctx?.facts?.get(r.page_id)) && isTopicalQueryForPersonRow(query, r, true);
+  });
+  const hasThinContactCompetitor = isThinContact.some(Boolean) && isThinContact.some(flag => !flag);
+  return rows.map((r, i) => {
     let prior = 1;
     if (personDemoted && PERSON_TYPES.has(r.type)) prior *= PERSON_PRIOR;
     if (isImageRow(r) && coverage(content, r.chunk_text ?? '') <= 0.5) prior *= OCR_PRIOR;
     if (temporal && !isDated(r)) prior *= UNDATED_PRIOR;
-    if (r.redirect_to) prior *= REDIRECT_STUB_PRIOR;
+    const isExactSlugHit = r.exact_lookup === 'slug' || (slugLookup && r.slug.toLowerCase() === queryLower);
+    if (!isExactSlugHit && isMergedRedirectStubRow(r, ctx?.facts?.get(r.page_id))) {
+      prior *= REDIRECT_STUB_PRIOR;
+    } else if (hasThinContactCompetitor && isThinContact[i]) {
+      prior *= THIN_CONTACT_STUB_PRIOR;
+    }
     if (supersededDemoted && r.superseded && Number.isFinite(r.rerank_score) && Number.isFinite(r.supersede_penalty) && r.supersede_penalty! > 0 && r.supersede_penalty! < 1) {
       prior *= r.supersede_penalty!;
     }
@@ -132,10 +173,10 @@ function capArchiveDays(rows: SearchResult[]): SearchResult[] {
 }
 
 /** Apply the priors (module comment). Returns a new array; changed rows are copies. */
-export function applyRankPriors(input: SearchResult[], query: string): SearchResult[] {
+export function applyRankPriors(input: SearchResult[], query: string, ctx?: RankPriorsContext): SearchResult[] {
   const rows = archiveGated(query) ? capArchiveDays(input) : input;
   if (rows.length === 0) return rows;
-  const priors = rankPriors(rows, query);
+  const priors = rankPriors(rows, query, ctx);
   if (priors.every(p => p === 1) && !rows.some(isImageRow)) return rows;
   const stamped = rows.map((r, i) => {
     const image = isImageRow(r) ? { image_page: true as const } : {};
@@ -171,4 +212,122 @@ export function applyRankPriors(input: SearchResult[], query: string): SearchRes
   }
   slots.forEach((slot, n) => { stamped[slot] = seq[n].row; });
   return stamped;
+}
+
+/**
+ * Post-identity-tier stub hygiene (GST-5496): runs after the second collapse
+ * pass (which follows alias hops and exact-lookup injection). Demotes any
+ * unresolved merged redirect stub or thin contact-only person stub (on a
+ * non-contact topical query) that an identity tier injected or re-promoted
+ * ahead of substantive rows — including rows without a rerank_score in a
+ * reranked list. Exact-slug lookups and person-only type filters are untouched.
+ */
+/** True when a row qualifies for post-collapse stub demotion under `query` and `ctx`. */
+export function postCollapseStubPriorForRow(
+  r: SearchResult,
+  query: string,
+  ctx?: RankPriorsContext,
+  precomputed?: { slugLookup: boolean; queryLower: string; skipThinContact: boolean },
+): number {
+  if (r.relational_pinned) return 1;
+  const slugLookup = precomputed ? precomputed.slugLookup : isSlugShapedQuery(query);
+  const queryLower = precomputed ? precomputed.queryLower : query.trim().toLowerCase();
+  if (r.exact_lookup === 'slug' || (slugLookup && r.slug.toLowerCase() === queryLower)) return 1;
+  const fact = ctx?.facts?.get(r.page_id);
+  if (isMergedRedirectStubRow(r, fact)) return REDIRECT_STUB_PRIOR;
+  const skipThinContact = precomputed ? precomputed.skipThinContact : (isPersonOnlyTypeFilter(ctx) || isContactOrIdentifierQuery(query));
+  if (
+    !skipThinContact
+    && !ctx?.verifiedNonStubPageIds?.has(r.page_id)
+    && !ctx?.fullQueryAliasKeys?.has(fullQueryAliasKey(r))
+    && isThinContactStubRow(r, fact)
+    && isTopicalQueryForPersonRow(query, r, true)
+  ) {
+    return THIN_CONTACT_STUB_PRIOR;
+  }
+  return 1;
+}
+
+export function applyPostCollapseStubPriors(
+  input: SearchResult[],
+  query: string,
+  ctx?: RankPriorsContext,
+): SearchResult[] {
+  if (input.length <= 1) return input;
+  const precomputed = {
+    slugLookup: isSlugShapedQuery(query),
+    queryLower: query.trim().toLowerCase(),
+    skipThinContact: isPersonOnlyTypeFilter(ctx) || isContactOrIdentifierQuery(query),
+  };
+
+  const stubPrior = input.map(r => postCollapseStubPriorForRow(r, query, ctx, precomputed));
+
+  if (stubPrior.every(p => p === 1) || !stubPrior.some(p => p === 1)) return input;
+
+  const reranked = input.some(r => Number.isFinite(r.rerank_score));
+  const needsWork = stubPrior.some((p, i) => {
+    if (p === 1) return false;
+    const r = input[i];
+    if (r.rank_prior == null || r.rank_prior > p) return true;
+    if (r.alias_hit || r.qualified_alias_hit || r.exact_lookup === 'title') {
+      return stubPrior.slice(i + 1).some(later => later === 1);
+    }
+    return false;
+  });
+  if (!needsWork) return input;
+
+  const out = [...input];
+  const substantiveScores = out
+    .map((r, i) => (stubPrior[i] === 1 && !r.relational_pinned ? (reranked ? (r.rank_score ?? r.rerank_score) : r.score) : undefined))
+    .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  const topSubstantive = substantiveScores.length > 0 ? Math.max(...substantiveScores) : 0;
+
+  for (let i = 0; i < out.length; i++) {
+    const p = stubPrior[i];
+    if (p === 1) continue;
+    const r = out[i];
+    const effectivePrior = r.rank_prior != null ? Math.min(r.rank_prior, p) : p;
+    if (reranked) {
+      const base = Number.isFinite(r.rerank_score) ? r.rerank_score! : topSubstantive;
+      const nextRankScore = base > 0 ? base * effectivePrior : base === 0 ? -1e-6 : base / effectivePrior;
+      const finalRankScore = r.rank_score != null && Number.isFinite(r.rank_score) ? Math.min(r.rank_score, nextRankScore) : nextRankScore;
+      out[i] = { ...r, rank_prior: effectivePrior, rank_score: finalRankScore };
+    } else {
+      const baseScore = Number.isFinite(r.score) ? r.score : topSubstantive;
+      const alreadyApplied = r.rank_prior != null && r.rank_prior <= p && !(r.alias_hit || r.qualified_alias_hit || r.exact_lookup === 'title');
+      const nextScore = alreadyApplied ? baseScore : baseScore * effectivePrior;
+      out[i] = { ...r, rank_prior: effectivePrior, score: nextScore };
+    }
+  }
+
+  const slots = out.map((_, i) => i).filter(i => !out[i].relational_pinned);
+  const seq = slots.filter(i => stubPrior[i] === 1).map(i => ({ row: out[i], orig: i, penalized: false }));
+  const firstRerankedInSeq = reranked
+    ? seq.findIndex(item => Number.isFinite(item.row.rank_score) || Number.isFinite(item.row.rerank_score))
+    : -1;
+  const seqOrderVal = (item: { row: SearchResult; orig: number; penalized: boolean }, pos: number): number => {
+    if (!reranked) return item.row.score;
+    const score = item.row.rank_score ?? item.row.rerank_score;
+    if (Number.isFinite(score)) return score!;
+    // Leading unscored non-penalized rows (alias-hopped / exact-lookup / collapse readTarget injections)
+    // sit ahead of the reranked head and must never compare as -Infinity against a demoted stub.
+    if (!item.penalized && (firstRerankedInSeq === -1 || pos < firstRerankedInSeq || item.row.alias_hit || item.row.qualified_alias_hit || item.row.exact_lookup)) {
+      return Infinity;
+    }
+    return -Infinity;
+  };
+  for (const i of slots.filter(i => stubPrior[i] !== 1)) {
+    const v = reranked ? (out[i].rank_score ?? out[i].rerank_score ?? -Infinity) : out[i].score;
+    let minPos = 0;
+    for (let j = seq.length - 1; j >= 0; j--) {
+      if (!seq[j].penalized && seq[j].orig < i) { minPos = j + 1; break; }
+    }
+    let at = seq.length;
+    for (let j = minPos; j < seq.length; j++) {
+      if (seqOrderVal(seq[j], j) < v) { at = j; break; }
+    }
+    seq.splice(at, 0, { row: out[i], orig: i, penalized: true });
+  }
+  slots.forEach((slot, n) => { out[slot] = seq[n].row; });
+  return out;
 }

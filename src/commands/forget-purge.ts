@@ -160,6 +160,10 @@ export async function runForgetPurge(engine: BrainEngine | (() => Promise<BrainE
     const done = await invoke({ ...base, confirm: token, expected_revision: dry.expected_revision, request_id: requestId ?? dry.request_id,
       ...(args.includes('--vacuum') ? { vacuum: true } : {}) });
     out(done, renderPurgeReceipt(done));
+    if (!json && Array.isArray(done.stale_compiled_views) && done.stale_compiled_views.length > 0) {
+      const { formatStaleCompiledViewsWarning } = await import('../core/context/compiled-core.ts');
+      process.stderr.write(formatStaleCompiledViewsWarning(done.stale_compiled_views as Array<{ path: string; command: string; cwd: string }>));
+    }
     setCliExitVerdict(Number(done.exit_code ?? 0));
   } catch (error) {
     if (!await reportPersistenceCliError(error, json)) throw error;

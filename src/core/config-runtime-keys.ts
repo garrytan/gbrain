@@ -32,6 +32,7 @@ export const RUNTIME_READER_CONFIG_KEYS: readonly string[] = [
   'entity_identity.union', // entity-identity.ts: links/backlinks union across identity co-members, default off
   'writer.lint_on_put_page', // output/post-write.ts lint after put_page, default off
   'context.hot_memory.session_only', // facts/meta-hook.ts, read by the turn_context and context_pack IPC handlers: hot memory never falls back to other sessions' facts, default off
+  'context.hot_memory.ranking', // facts/reinforcement.ts (GST-5461): hot-memory ranking mode recent (default) | recency_head | reinforced
   'serve.cli_socket', // config.ts loadConfigWithEngine (snapshot only) → serve.ts: a Postgres serve answers CLI reads over a private Unix socket, default off
   'sources.refresh_fetch_timeout_ms', 'sources.refresh_drain_wait_ms', // persistence/worktree-refresh.ts: refresh fetch bound (default 120 s) and drain wait (default 60 s), in ms
   'sources.refresh_publish_diverged', // persistence/worktree-refresh.ts (#7686): refresh publishes a diverged checkout's local commits merged with the upstream before fast-forwarding; unset = on when Git durability is on
