@@ -1834,3 +1834,66 @@ fn a_consumer_row_is_taken_before_the_drain_and_finish_refuses_a_live_one_by_the
     // The store keeps no consumer row of its own.
     assert_eq!(native_count(&s, "persistence_requests"), 0);
 }
+
+fn brain_row_u5(s: &Store) -> SeedRow {
+    full(
+        s,
+        "persistence_brain",
+        &[
+            ("singleton", "1"),
+            ("brain_id", U5),
+            ("enabled", "f"),
+            ("writer_protocol_floor", "1"),
+            ("skill_bundles_enabled", "f"),
+            ("writer_version_cutoff", "2025-03-04 05:06:07+00"),
+            ("mode_epoch", "0"),
+        ],
+    )
+}
+
+fn format_brain_id(dir: &std::path::Path) -> String {
+    crate::format::read(dir).unwrap().unwrap().brain_id
+}
+
+/// The scenario of the next test: a disk-backed store whose `FORMAT` cannot be replaced for the first finish (an
+/// undeletable `FORMAT.tmp`), then a retry on the same handle, optionally after the swap fence was accepted.
+fn finish_retry_after_a_failed_format_write(name: &str, accept_first: bool) {
+    let dir =
+        std::env::temp_dir().join(format!("gbrain-carry-format-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let s = Store::open_dir(&dir.join("brain"), crate::OpenOptions::default()).unwrap();
+    let dir = dir.join("brain");
+    let before = s.brain_id();
+    put_one(&s, "persistence_brain", brain_row_u5(&s));
+    let blocker = dir.join("FORMAT.tmp");
+    std::fs::create_dir_all(blocker.join("inner")).unwrap();
+    let e = code(s.carry_managed_finish(SEED, RUN, None));
+    assert!(e.starts_with("store_io"), "{e}");
+    // The record committed the new identity; the file did not follow.
+    assert_eq!(format_brain_id(&dir), before);
+    let read = s.read().unwrap();
+    let stored: StoredFormat = get_json(&*read, &keys::meta("format")).unwrap().unwrap();
+    drop(read);
+    assert_eq!(stored.brain_id, U5);
+    if accept_first {
+        fence_accepted(&s);
+    }
+    // A retry while the file is still blocked refuses again rather than report success.
+    assert!(code(s.carry_managed_finish(SEED, RUN, None)).starts_with("store_io"));
+    std::fs::remove_dir_all(&blocker).unwrap();
+    let done = s.carry_managed_finish(SEED, RUN, None).unwrap();
+    assert_eq!(done.floors.brain_id, U5);
+    assert_eq!(s.brain_id(), U5);
+    assert_eq!(format_brain_id(&dir), U5);
+    assert_eq!(s.carry_managed_finish(SEED, RUN, None).unwrap(), done);
+}
+
+#[test]
+fn a_finish_retry_repairs_a_format_file_the_first_finish_could_not_rewrite() {
+    finish_retry_after_a_failed_format_write("open", false);
+}
+
+#[test]
+fn a_finish_retry_after_the_fence_was_accepted_repairs_the_format_file_too() {
+    finish_retry_after_a_failed_format_write("sealed", true);
+}

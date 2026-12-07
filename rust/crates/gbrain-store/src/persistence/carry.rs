@@ -572,13 +572,13 @@ impl Store {
                 ))
             })?),
         };
-        let (finish, adopted) = self.write_as(seed_trust(), |tx| {
+        let mut finish = self.write_as(seed_trust(), |tx| {
             carry_claim(tx, seed_id)?;
             claim_run(tx, run_id)?;
             if crate::swap_fence::accepted(&*tx)? {
                 // A retry after acceptance: the carry is sealed, so the answer is the one the last finish stored.
                 return match get_json::<CarryFinish>(&*tx, &keys::meta(RECEIPT))? {
-                    Some(receipt) => Ok((receipt, None)),
+                    Some(receipt) => Ok(receipt),
                     None => Err(StoreError::new(
                         INVALID_STATE,
                         "carry_sealed: the engine swap fence was accepted and the store holds no finish receipt",
@@ -593,7 +593,7 @@ impl Store {
             check_native_records(&*tx)?;
             check_git_canonical(&*tx)?;
             check_writer_protocols(&*tx)?;
-            let adopted = adopt_identity(tx)?;
+            adopt_identity(tx)?;
             let shared_publication = adopt_publication_flag(tx)?;
             let mut relations = Vec::new();
             for s in specs() {
@@ -621,23 +621,36 @@ impl Store {
                 },
             };
             put_json(tx, &keys::meta(RECEIPT), &finish)?;
-            Ok((finish, adopted))
+            Ok(finish)
         })?;
         self.publish_seeded_format()?;
-        let mut finish = finish;
-        if let Some(id) = adopted {
-            // Committed with the record; `FORMAT` follows by atomic rename, and the next open repairs it if this is cut short.
-            self.set_brain_id(&id);
-            if let Some(dir) = &self.dir
-                && let Some(mut on_disk) = crate::format::read(dir)?
-                && on_disk.brain_id != id
-            {
-                on_disk.brain_id = id;
-                crate::format::write(dir, &on_disk)?;
-            }
-        }
+        // Every answer, a retry and a sealed receipt included, leaves the handle and `FORMAT` at the committed identity.
+        self.reconcile_identity()?;
         finish.floors.brain_id = self.brain_id();
         Ok(finish)
+    }
+}
+
+impl Store {
+    /// Moves the open handle and `FORMAT` to the brain id the committed format record holds. The record commits with
+    /// the carry; `FORMAT` follows by atomic rename. A failed rename leaves the record ahead of the file, so every
+    /// finish compares the record with the handle and the file, and a retry repairs what an earlier call left.
+    fn reconcile_identity(&self) -> Result<()> {
+        let stored: Option<StoredFormat> = get_json(&*self.read()?, &keys::meta("format"))?;
+        let Some(stored) = stored else {
+            return Ok(());
+        };
+        if self.brain_id() != stored.brain_id {
+            self.set_brain_id(&stored.brain_id);
+        }
+        if let Some(dir) = &self.dir
+            && let Some(mut on_disk) = crate::format::read(dir)?
+            && on_disk.brain_id != stored.brain_id
+        {
+            on_disk.brain_id = stored.brain_id;
+            crate::format::write(dir, &on_disk)?;
+        }
+        Ok(())
     }
 }
 
