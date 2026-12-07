@@ -17,7 +17,8 @@
  *    reader limit on a source every credential without a grant now reads. A source made owner-only while the write runs
  *    refuses the member's write with page_not_found and stores nothing. On a federated source whose owner is the
  *    writer, an owner changed while the write runs refuses it with revision_conflict, since the owner's unstamped page
- *    would otherwise land shared under a writer who is no longer the owner.
+ *    would otherwise land shared under a writer who is no longer the owner. An owner change takes every source row lock,
+ *    so on Postgres it waits for a page write whose commit check already read the owner (two connections).
  *  - Regression (B2): the readers were decided only at preparation, and the stub write's commit check read the grant,
  *    the incarnation and the archive flag, none of which federation or owner_only changes.
  *  - Contract (C2): when extract_entities finds a page that already exists at an entity's slug, its timeline entry and
@@ -31,7 +32,9 @@
  *    dispatchToolCall; the policy is the file-plane config a fresh GBRAIN_HOME holds. B2 wraps two engine reads the
  *    preparation makes (changesDuring) only to time a real source config or owner write between preparation and
  *    commit; C2 and D2 time a real page write or key revocation the same way, just before the call's first write
- *    transaction after it read the entity page (beforeWriteAfterRead). The wrapped calls keep their real answers.
+ *    transaction after it read the entity page (beforeWriteAfterRead); the owner race runs a real owner change
+ *    on a second connection right after the commit check read the owner (afterCommitOwnerRead). The wrapped calls keep
+ *    their real answers.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -42,6 +45,7 @@ import { createSource, parityArms, resetArm, type ParityBackend } from './harnes
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { addMember, bindCredential } from '../../src/core/access/members.ts';
+import { setOwner } from '../../src/core/access/owner.ts';
 import { mintLegacyToken, revokeLegacyTokenById } from '../../src/core/token-mint.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
@@ -251,6 +255,30 @@ describe('engine parity: B2, a member\'s new page takes the source\'s sharing as
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
+
+  // Two connections: PGLite and the Rust store take one write at a time, so only Postgres can interleave them.
+  test('an owner change waits for a member\'s page write whose commit check already read the owner, so the page never lands with a former owner\'s readers (Postgres)', async () => {
+    for (const arm of arms().filter(a => a.backend === 'postgres')) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await setSourceFlag(arm.engine, SRC, 'federated');
+      await addMember(arm.engine, 'alice-example');
+      await setOwner(arm.engine, 'bob-example');
+      let change: Promise<unknown> = Promise.resolve();
+      let doneInWrite = false;
+      const race = afterCommitOwnerRead(arm.engine, async () => {
+        change = setOwner(arm.engine, 'alice-example');
+        doneInWrite = await Promise.race([change.then(() => true), new Promise<boolean>(r => setTimeout(() => r(false), 1500))]);
+      });
+      let outcome: string;
+      try { outcome = await write(arm.engine, 'bob-example', 'put_page', 'notes/by-bob'); } finally { race.restore(); }
+      await change;
+      const page = await arm.engine.getPage('notes/by-bob', { sourceId: SRC });
+      expect({ fired: race.fired(), outcome, ownerChangedDuringWrite: doneInWrite, readers: page && (page.frontmatter?.readable_by ?? 'no reader limit'),
+        owner: await arm.engine.getConfig('access.owner_member') })
+        .toEqual({ fired: true, outcome: 'written', ownerChangedDuringWrite: false, readers: 'no reader limit', owner: 'alice-example' });
+    }
+  }, 120_000);
 });
 
 /**
@@ -271,6 +299,23 @@ function beforeWriteAfterRead(engine: BrainEngine, slug: string, change: () => P
     return transaction.apply(this, args);
   };
   return { fired: () => fired, restore: () => { target.getPage = getPage; target.transaction = transaction; } };
+}
+
+/**
+ * Runs `change` once, right after the commit check of a member's new page (folderReadersStillHold) read the live owner
+ * (defaultSourceWriterIsOwner reads the owner key, then the owner's member row), inside the page's write transaction.
+ */
+function afterCommitOwnerRead(engine: BrainEngine, change: () => Promise<unknown>): { fired: () => boolean; restore: () => void } {
+  const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const readLiveMember = target.readLiveMember!;
+  let fired = false;
+  target.readLiveMember = async function (this: unknown, ...args: unknown[]) {
+    const stack = new Error().stack ?? '';
+    const result = await readLiveMember.apply(this, args);
+    if (!fired && stack.includes('folderReadersStillHold') && stack.includes('defaultSourceWriterIsOwner')) { fired = true; await change(); }
+    return result;
+  };
+  return { fired: () => fired, restore: () => { target.readLiveMember = readLiveMember; } };
 }
 
 /** The timeline rows and links the call left between the entity page `slug` and notes/lunch. */

@@ -229,8 +229,9 @@ export async function remoteLabelsChecked<T extends { parsedPage: { frontmatter:
  * `writerStamp`: preparation gave the write the default-source writer's reader rule (defaultSourceWriterReaders). An
  * unstamped new page is then left so only while that rule still leaves it unstamped, read again live: no member writer
  * (defaultSourceMemberWriter: an unbound credential, or a source that is neither default nor federated), the writer the
- * folder rules list, or the owner. The caller holds the source row lock `sources federate` and a binding's source take,
- * so a source federated, or an owner changed, while the call ran refuses here instead of publishing the page shared.
+ * folder rules list, or the owner. The caller holds the source row lock `sources federate`, a binding's source and an
+ * owner change (access/owner.ts setOwner, clearOwner) take, so a source federated, or an owner changed, while the call
+ * ran refuses here instead of publishing the page shared.
  */
 export async function folderReadersStillHold(tx: BrainEngine, authority: WriteAuthority, slug: string,
   stored: { deleted_at?: unknown } | null | undefined, frontmatter: unknown, folderWriter: string | null, what: string, writerStamp: boolean): Promise<void> {

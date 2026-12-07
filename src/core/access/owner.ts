@@ -151,6 +151,19 @@ export function labelledOnlyOwnerError(member: string, via: 'grant' | 'owner'): 
 }
 
 /**
+ * An owner change, made while it holds every source row (FOR UPDATE, in id order, as page writes take them). A member's
+ * new page is checked against the live owner under its source lock (page-visibility.ts folderReadersStillHold), so the
+ * change either waits for that write to commit or commits before the check reads the owner: a page never lands with
+ * the readers of an owner that is no longer the owner. One writer at a time on PGLite and the Rust store already.
+ */
+async function underSourceLocks(engine: BrainEngine, change: (tx: BrainEngine) => Promise<unknown>): Promise<void> {
+  await engine.transaction(async tx => {
+    await tx.lockAllSourceRows('update');
+    await change(tx);
+  });
+}
+
+/**
  * Names the owner; refuses an ill-formed or non-enabled member, and (GBRA-108 design 1) a labelled-only one, before
  * writing anything.
  */
@@ -158,12 +171,12 @@ export async function setOwner(engine: BrainEngine, raw: unknown): Promise<Owner
   const { member } = await memberIdentity(engine, raw);
   const [row] = await engine.readAccessMembers({ id: member });
   if (row?.labelled_only === true) throw labelledOnlyOwnerError(member, 'owner');
-  await engine.setConfig(OWNER_MEMBER_KEY, member);
+  await underSourceLocks(engine, tx => tx.setConfig(OWNER_MEMBER_KEY, member));
   return ownerView(engine);
 }
 
 /** Names no owner: every caller reads under the ordinary read policy again. */
 export async function clearOwner(engine: BrainEngine): Promise<OwnerView> {
-  await engine.unsetConfig(OWNER_MEMBER_KEY);
+  await underSourceLocks(engine, tx => tx.unsetConfig(OWNER_MEMBER_KEY));
   return { owner: null, bound_credentials: [], reads_restricted: await ownerReadsRestrictedOn(engine) };
 }
