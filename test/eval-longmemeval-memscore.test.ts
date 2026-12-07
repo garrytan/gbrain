@@ -8,16 +8,18 @@
  *   - Judge backfill preserves search_latency_ms and never times judge calls as search latency
  *   - One-line stderr MemScore with explicit QA vs recall_all@k labeling
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import type Anthropic from '@anthropic-ai/sdk';
 import { runEvalLongMemEval } from '../src/commands/eval-longmemeval.ts';
 import type { ThinkLLMClient } from '../src/core/think/index.ts';
 import type { ChatResult } from '../src/core/ai/gateway.ts';
 import { createBenchmarkBrain } from '../src/eval/longmemeval/harness.ts';
 import type { JudgeChatFn } from '../src/eval/shared/judge-runner.ts';
+import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
+import { EmbeddingCache, type EmbedTransportFn } from '../src/eval/shared/embed-cache.ts';
 import { RETRIEVED_CONTEXT_TOKEN_BASIS } from '../src/eval/longmemeval/metrics.ts';
 import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
 
@@ -394,5 +396,66 @@ describe('sb2-11 PR 1: LongMemEval MemScore telemetry & resume rigor', () => {
     expect(summary?.memscore.search_latency_ms).toMatchObject({ n_expected: 1, n_observed: 1, n_missing: 0 });
     expect(summary?.memscore.complete).toBe(false);
     expect(summary?.memscore.incomplete_reasons).toContain('pre_search_failures');
+  }, 60_000);
+
+  test('embed-cache commit failure after search keeps search_latency_ms and is not tagged pre_search_failure', async () => {
+    const out = join(dir, 'embed-commit-fail.jsonl');
+    const cachePath = join(dir, 'embed-commit-fail.sqlite');
+    const dims = 1536;
+    const fakeEmbed = (async (p: { values: string[] }) => ({
+      embeddings: p.values.map(v => Array.from({ length: dims }, (_, j) => (j === v.length % dims ? 1 : 0.01))),
+      values: p.values,
+      usage: { tokens: p.values.length },
+      warnings: [],
+    })) as unknown as EmbedTransportFn;
+    let calls = 0;
+    const spy = spyOn(EmbeddingCache.prototype, 'withTransaction').mockImplementation(async function <T>(fn: () => T | Promise<T>): Promise<T> {
+      calls++;
+      const res = await fn();
+      if (calls === 1) throw new Error('simulated embed-cache commit failure');
+      return res;
+    });
+    try {
+      configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: dims, env: { OPENAI_API_KEY: 'sk-fake' } });
+      __setEmbedTransportForTests(fakeEmbed);
+      const res = await runCapturing(
+        [dataset, '--retrieval-only', '--no-trajectory', '--by-type', '--top-k', '5', '--mode', 'balanced', '--reranker', 'off', '--autocut', 'off', '--limit', '2', '--embed-cache', cachePath, '--output', out],
+        { engine, embedTransport: fakeEmbed },
+      );
+      expect(res.error).toBeNull();
+      const { rows, summary } = splitOutput(out);
+      expect(rows).toHaveLength(2);
+      const errRow = rows.find(r => r.question_id === 'ms-1')!;
+      expect(errRow.error).toContain('simulated embed-cache commit failure');
+      expect(errRow.pre_search_failure).toBeUndefined();
+      expect(typeof errRow.search_latency_ms).toBe('number');
+      expect(errRow.search_latency_ms).toBeGreaterThanOrEqual(0);
+      expect(typeof errRow.retrieved_context_tokens).toBe('number');
+      expect(errRow.retrieved_context_tokens).toBeGreaterThan(0);
+      expect(summary?.memscore.pre_search_failures).toBe(0);
+      expect(summary?.memscore.search_latency_ms).toMatchObject({ n_expected: 2, n_observed: 2, n_missing: 0 });
+    } finally {
+      spy.mockRestore();
+      __setEmbedTransportForTests(null);
+      resetGateway();
+    }
+  }, 60_000);
+
+  test('same file given as relative --resume-from and absolute --output resumes in place without losing prior rows', async () => {
+    const outAbs = join(dir, 'same-file-spellings.jsonl');
+    const r1 = await runCapturing([dataset, ...BASE, '--retrieval-only', '--limit', '1', '--output', outAbs], { engine });
+    expect(r1.error).toBeNull();
+    expect(splitOutput(outAbs).rows.map(r => r.question_id)).toEqual(['ms-1']);
+
+    const resumeRel = relative(process.cwd(), outAbs);
+    const r2 = await runCapturing(
+      [dataset, ...BASE, '--retrieval-only', '--output', outAbs, '--resume-from', resumeRel],
+      { engine },
+    );
+    expect(r2.error).toBeNull();
+    const parsed = splitOutput(outAbs);
+    expect(parsed.rows.map(r => r.question_id)).toEqual(['ms-1', 'ms-2', 'ms-3_abs']);
+    expect(parsed.summary?.memscore.complete).toBe(true);
+    expect(parsed.summary?.memscore.search_latency_ms).toMatchObject({ n_expected: 3, n_observed: 3, n_missing: 0 });
   }, 60_000);
 });

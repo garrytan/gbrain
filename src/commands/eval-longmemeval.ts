@@ -1411,6 +1411,7 @@ async function runOneQuestion(
   let preRerank: SearchResult[] | undefined;
   let viaRow: viaOperation.ViaOperationRow | undefined;
   let searchLatencyMs: number | undefined;
+  let retrievedContextTokens = 0;
   // The embed-producing section (import + search) runs in ONE embed-cache
   // transaction and COMMITS before the trajectory lookup / reader call.
   const results: SearchResult[] = await ctx.embedTxn(async () => {
@@ -1436,34 +1437,31 @@ async function runOneQuestion(
     if (ctx.synopsis) Object.assign(extra0, { contextual_synopsis: await synopsisTier.applySynopsisTier(engine, adapterPages, ctx.synopsis) });
     if (ctx.factKeys) Object.assign(extra0, { fact_keys: await retrievalArms.applyFactKeyArm(engine, adapterPages, ctx.factKeys.arm, ctx.factKeys.spend) });
     const searchStart = performance.now();
+    let searched: SearchResult[];
     if (opts.viaOp.op) {
       const via = await viaOperation.runViaOperation(engine, q.question, { ...opts.viaOp, op: opts.viaOp.op }, ctx.expectExpansion);
-      searchLatencyMs = roundLatencyMs(performance.now() - searchStart);
       meta = via.meta; viaRow = via.row;
-      return via.results;
+      searched = via.results;
+    } else if (opts.keywordOnly) {
+      searched = await engine.searchKeyword(q.question, { limit: opts.topK });
+    } else {
+      const searchOpts: HybridSearchOpts = {
+        limit: opts.arms.timeScope ? Math.max(opts.topK, opts.arms.timeScopePool) : opts.topK,
+        // Per-call wins over the bundle: expansion fires ONLY with --expansion.
+        expansion: opts.expansion,
+        ...(expandFn ? { expandFn } : {}),
+        ...(opts.expansionVariantBudget !== undefined ? { expansionVariantBudget: opts.expansionVariantBudget } : {}),
+        onMeta: (m) => { meta = m; }, ...decideLane.lmeDecideSearchOpts(ctx.decide),
+        ...(opts.capturePool
+          ? { onRerankPool: (p: readonly SearchResult[], pre?: readonly SearchResult[]) => { pool = [...p]; preRerank = pre ? [...pre] : undefined; } }
+          : {}),
+      };
+      searched = retrievalArms.scopeResults(await hybridSearch(engine, q.question, searchOpts), opts.arms, { q, pageMeta, slugToRaw, gold, k: opts.topK, extra: extra0 });
     }
-    if (opts.keywordOnly) {
-      const kw = await engine.searchKeyword(q.question, { limit: opts.topK });
-      searchLatencyMs = roundLatencyMs(performance.now() - searchStart);
-      return kw;
-    }
-    const searchOpts: HybridSearchOpts = {
-      limit: opts.arms.timeScope ? Math.max(opts.topK, opts.arms.timeScopePool) : opts.topK,
-      // Per-call wins over the bundle: expansion fires ONLY with --expansion.
-      expansion: opts.expansion,
-      ...(expandFn ? { expandFn } : {}),
-      ...(opts.expansionVariantBudget !== undefined ? { expansionVariantBudget: opts.expansionVariantBudget } : {}),
-      onMeta: (m) => { meta = m; }, ...decideLane.lmeDecideSearchOpts(ctx.decide),
-      ...(opts.capturePool
-        ? { onRerankPool: (p: readonly SearchResult[], pre?: readonly SearchResult[]) => { pool = [...p]; preRerank = pre ? [...pre] : undefined; } }
-        : {}),
-    };
-    const scoped = retrievalArms.scopeResults(await hybridSearch(engine, q.question, searchOpts), opts.arms, { q, pageMeta, slugToRaw, gold, k: opts.topK, extra: extra0 });
     searchLatencyMs = roundLatencyMs(performance.now() - searchStart);
-    return scoped;
+    retrievedContextTokens = recordPostSearchTelemetry(searched, pageMeta, READER_MAX_SESSION_CHARS, searchLatencyMs, engine.kind, telemetry);
+    return searched;
   });
-
-  const retrievedContextTokens = recordPostSearchTelemetry(results, pageMeta, READER_MAX_SESSION_CHARS, searchLatencyMs, engine.kind, telemetry);
 
   // Trajectory routing for temporal / knowledge_update intents. Skips for
   // 'other' or when --no-trajectory. Best-effort (trajectory-route.ts).

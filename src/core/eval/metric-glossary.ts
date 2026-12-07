@@ -346,7 +346,7 @@ export const METRIC_GLOSSARY: Readonly<Record<string, Readonly<MetricGlossEntry>
   'search_latency_ms': Object.freeze({
     industry_term: 'Isolated per-question retrieval latency (ms, LongMemEval)',
     eli10: 'How many milliseconds the search step itself took for one question, measured strictly around retrieval — excluding table reset, haystack import, embedding ingest, synopsis/fact-key build, trajectory routing, answer generation, and judging. Missing legacy values stay null and are never imputed as zero.',
-    range: '0..unbounded milliseconds (p50, p95, mean), lower is better. Comparable only across runs on the same engine kind and machine.',
+    range: '0..unbounded milliseconds (p50, p95, mean), lower is better. Comparable only across runs on the same engine kind, machine, embed-cache state, and expansion/rerank configuration.',
   }),
   'retrieved_context_tokens': Object.freeze({
     industry_term: 'Retrieved context token size (deterministic estimate, LongMemEval)',

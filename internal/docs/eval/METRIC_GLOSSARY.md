@@ -474,7 +474,7 @@ Every metric `gbrain eval *` and `gbrain search stats` reports has a plain-Engli
 
 **Plain English:** How many milliseconds the search step itself took for one question, measured strictly around retrieval — excluding table reset, haystack import, embedding ingest, synopsis/fact-key build, trajectory routing, answer generation, and judging. Missing legacy values stay null and are never imputed as zero.
 
-**Range:** 0..unbounded milliseconds (p50, p95, mean), lower is better. Comparable only across runs on the same engine kind and machine.
+**Range:** 0..unbounded milliseconds (p50, p95, mean), lower is better. Comparable only across runs on the same engine kind, machine, embed-cache state, and expansion/rerank configuration.
 
 ### Retrieved context token size (deterministic estimate, LongMemEval)
 
