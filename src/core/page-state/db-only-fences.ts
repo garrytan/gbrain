@@ -60,26 +60,30 @@ export interface PreserveDbOnlyBodyResult {
   readonly unbalancedKinds: ManagedFenceKind[];
 }
 
-function findCommentMarkersOutsideCode(text: string, markerRe: RegExp, code: MarkdownCodeMap): number[] {
+function markerGlobalRegex(kind: ManagedFenceKind): RegExp {
+  switch (kind) {
+    case 'facts': return /<!-{2,}\s*gbrain:facts:/gi;
+    case 'takes': return /<!-{2,}\s*gbrain:takes:/gi;
+    case 'links': return /<!-{2,}\s*gbrain:links:/gi;
+  }
+}
+
+function findCommentMarkersOutsideCode(text: string, kind: ManagedFenceKind, code: MarkdownCodeMap): number[] {
   if (!text || !text.includes('<!--')) return [];
-  const re = new RegExp(markerRe.source, 'gi');
   const hits: number[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(text)) !== null) {
-    const end = codeEndAt(code, match.index);
-    if (end !== -1) {
-      re.lastIndex = Math.max(re.lastIndex, end);
-      continue;
-    }
-    hits.push(match.index);
+  for (const match of text.matchAll(markerGlobalRegex(kind))) {
+    const idx = match.index;
+    if (idx === undefined) continue;
+    if (codeEndAt(code, idx) !== -1) continue;
+    hits.push(idx);
   }
   return hits;
 }
 
 export function hasManagedFenceMarker(text: string, specOrKind: ManagedFenceSpec | ManagedFenceKind, code?: MarkdownCodeMap): boolean {
   if (!text || !text.includes('<!--')) return false;
-  const spec = typeof specOrKind === 'string' ? MANAGED_FENCES.find(s => s.kind === specOrKind)! : specOrKind;
-  return findCommentMarkersOutsideCode(text, spec.markerRe, code ?? scanMarkdownCode(text)).length > 0;
+  const kind = typeof specOrKind === 'string' ? specOrKind : specOrKind.kind;
+  return findCommentMarkersOutsideCode(text, kind, code ?? scanMarkdownCode(text)).length > 0;
 }
 
 function findAllOutsideCode(text: string, needle: string, code: MarkdownCodeMap): number[] {
@@ -134,7 +138,7 @@ function expandHeadingAbove(text: string, fenceStart: number, headingRe: RegExp)
 }
 
 function collectBalancedSpansForSpec(text: string, spec: ManagedFenceSpec, code: MarkdownCodeMap): ExtractedFenceSpan[] | null {
-  const allMarkers = findCommentMarkersOutsideCode(text, spec.markerRe, code);
+  const allMarkers = findCommentMarkersOutsideCode(text, spec.kind, code);
   if (allMarkers.length === 0) return [];
   const begins = findAllOutsideCode(text, spec.begin, code);
   const ends = findAllOutsideCode(text, spec.end, code);
