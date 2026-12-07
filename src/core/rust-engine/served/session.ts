@@ -381,8 +381,13 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     // Request ids (decision 6).
     let entry: ReturnType<RequestTable['begin']> | null = null;
     const req = frame.req;
-    if (req !== undefined && caps.has('request_ids')) {
-      if (typeof req !== 'string' || !REQUEST_ID.test(req)) { replyDirect(id, member, servedProtocol('frame_malformed', 'reason=req')); return; }
+    if (req !== undefined && caps.has('request_ids') && (typeof req !== 'string' || !REQUEST_ID.test(req))) {
+      replyDirect(id, member, servedProtocol('frame_malformed', 'reason=req')); return;
+    }
+    // A member read is authorized again by the trunk's grant-held path when it is resent, rather than by a stored
+    // RequestTable outcome. A page that became private therefore cannot replay its earlier body.
+    const memberRead = prepared.kind === 'member_token' && ownerMemberOnlyReads(member);
+    if (!memberRead && req !== undefined && caps.has('request_ids')) {
       const journaled = kind === 'fn' && member === OWNER_RUN_OPERATION && Array.isArray(args) && typeof args[0] === 'string' && JOURNALED_OPERATIONS.has(args[0]);
       if (journaled) args = withJournalRequestId(args, req);
       const ph = replayHash(kind, member, args, access, remote, frame);

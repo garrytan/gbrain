@@ -54,6 +54,7 @@ import { basisEmbedding } from './engine-parity/harness.ts';
 import { createRustMember, createRustSource, loadRustArmAddon, rustAccessBrain, rustArmAddonPath, RUST_MULTIUSER_CONFIG_KEY } from './engine-parity/rust-arm.ts';
 
 import { registerServedReceiptStdioBoundary } from './helpers/served-receipt-stdio.ts';
+import { registerServedMemberReadReplay } from './helpers/served-member-read-replay.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
@@ -1255,4 +1256,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
 });
 
 // Runs in the existing addon-required A1 gate, not an addon-free generic serial fixture.
-if (HAVE_ADDON) registerServedReceiptStdioBoundary();
+if (HAVE_ADDON) {
+  registerServedReceiptStdioBoundary();
+  registerServedMemberReadReplay();
+}
