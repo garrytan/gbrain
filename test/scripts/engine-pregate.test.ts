@@ -640,6 +640,30 @@ describe('cancelling questions and bounded cleanup', () => {
     }
   });
 
+  test('a timed-out restore also kills the copy\'s own child processes, so none keeps writing or holds the run', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pregate-snap-'));
+    try {
+      const home = join(dir, 'home');
+      mkdirSync(home);
+      // rsync forks workers. This stand-in forks one that keeps the output pipes open and records its process id.
+      const fake = join(dir, 'rsync-forks');
+      const pidFile = join(dir, 'worker.pid');
+      writeFileSync(fake, `#!/bin/sh\nsleep 30 &\necho $! > '${pidFile}'\nexec sleep 30\n`, { mode: 0o755 });
+      const snap = await snapshotBrain({ home, pgDatabase: undefined } as unknown as Brain, null, { restoreMs: 300, rsync: fake });
+      const t = Date.now();
+      const err = await snap.restore().then(() => null, (e: unknown) => (e instanceof Error ? e.message : String(e)));
+      expect(Date.now() - t).toBeLessThan(5_000);
+      expect(err).toMatch(/^restore_timeout: /);
+      const pid = Number(readFileSync(pidFile, 'utf8').trim());
+      const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+      for (let i = 0; i < 50 && alive(); i++) await Bun.sleep(20);
+      expect(alive()).toBe(false);
+      await snap.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 40_000);
+
   test('all questions share one time budget: a slow search on every question stops the loop, not the step', async () => {
     let ran = 0;
     const out = await runQuestions(['a', 'b', 'c', 'd', 'e'], async () => { ran++; await Bun.sleep(30); return 'ok'; }, (_q, err) => err, { questionMs: 1000, drainMs: 50, totalMs: 70 });

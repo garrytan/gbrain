@@ -2,7 +2,8 @@
  * scripts/engine-pregate-issue.ts: the issue a red scheduled Engine pre-gate run files.
  *
  * 1. Protects: the standing `Nightly known-red` issue is updated (and opened once when none is open) only when the
- *    report proves the run failed on the known Rust persistence_journal refusal alone: PGLite and Postgres ran with
+ *    report proves the run failed on the known Rust persistence_journal refusal alone: no Rust verb check gave a wrong
+ *    answer, and PGLite and Postgres ran with
  *    no verb-suite error and every search arm present, scored on every question and not degraded.
  *    Regression: a PGLite or Postgres failure hidden under the standing known-red issue (a false green).
  * 2. Protects: anything else (a verb-suite error, a degraded or missing arm, a missing or unreadable report, an addon
@@ -39,6 +40,13 @@ const cleanEngine = (engine: string) => ({
   ms: 1,
 });
 
+const rustCases = (n: number) => [
+  ...Array.from({ length: n }, (_, i) => ({ case: `c${i}`, verb: 'recall', status: 'pass', detail: '' })),
+  { case: 'remember', verb: 'remember', status: 'refuse', detail: 'unavailable: needs the raw_sql capability' },
+  { case: 'entity', verb: 'entity', status: 'skip', detail: 'entity seed is unavailable' },
+];
+const rustVerbs = () => ({ cli: { seeded: true, ms: 1, cases: rustCases(16) }, mcp: { seeded: true, ms: 1, cases: rustCases(8) } });
+
 /** The report of a run that failed only on the known gap, shaped like master's run 47457037333. */
 const knownReport = () => ({
   schema: 'engine-pregate/1',
@@ -47,7 +55,8 @@ const knownReport = () => ({
   engines: [
     cleanEngine('pglite'),
     cleanEngine('postgres'),
-    { engine: 'rust', ran: true, init: step, lme: { questions: 48, answered: 1, errors: 1, first_error: 'gbrain import: engine_capability_missing persistence_journal', stopped_early: 'stopped after question 1: the engine refused the import', degraded: {}, arms: {} }, ms: 1 },
+    // Rust verb checks refuse where the engine lacks a capability (master run 47500605365: 16 pass, 14 refuse, 2 skip).
+    { engine: 'rust', ran: true, init: step, verbs: rustVerbs(), lme: { questions: 48, answered: 1, errors: 1, first_error: 'gbrain import: engine_capability_missing persistence_journal', stopped_early: 'stopped after question 1: the engine refused the import', degraded: {}, arms: {} }, ms: 1 },
   ],
 });
 const knownRun = (report: unknown = knownReport()): RunFacts => ({ result: 'failure', build: 'success', rustcheck: 'failure', report });
@@ -110,6 +119,16 @@ describe('engine pre-gate issue routing', () => {
     await expectNewIssueEachTime('pglite cli check refused', knownRun(withEngine('pglite', e => { e.verbs.cli.cases[3]!.status = 'refuse'; return e; })), /pglite cli verb suite: 1 check\(s\) not passing/);
     await expectNewIssueEachTime('pglite mcp check differs', knownRun(withEngine('pglite', e => { e.verbs.mcp.cases[0]!.status = 'differ'; return e; })), /pglite mcp verb suite: 1 check/);
     await expectNewIssueEachTime('postgres cli suite missing', knownRun(withEngine('postgres', e => { delete (e.verbs as Partial<typeof e.verbs>).cli; return e; })), /postgres cli verb suite did not run/);
+  });
+
+  test('a Rust verb check that gives a wrong answer next to the known refusal opens a new issue', async () => {
+    const withRust = (change: (v: ReturnType<typeof rustVerbs>) => void) => {
+      const r = knownReport();
+      return { ...r, engines: r.engines.map(e => (e.engine === 'rust' ? { ...e, verbs: (() => { const v = rustVerbs(); change(v); return v; })() } : e)) };
+    };
+    await expectNewIssueEachTime('rust mcp check differs', knownRun(withRust(v => { v.mcp.cases[2]!.status = 'differ'; })), /rust mcp verb suite: 1 check\(s\) gave a wrong answer/);
+    await expectNewIssueEachTime('rust cli check with no known status', knownRun(withRust(v => { v.cli.cases[0]!.status = 'crashed'; })), /rust cli verb suite: 1 check\(s\) gave a wrong answer/);
+    await expectNewIssueEachTime('rust cli suite missing', knownRun(withRust(v => { delete (v as Partial<typeof v>).cli; })), /rust cli verb suite did not run/);
   });
 
   test('a degraded, missing or partly scored PGLite or Postgres search arm opens a new issue', async () => {

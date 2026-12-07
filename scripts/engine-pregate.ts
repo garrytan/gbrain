@@ -208,17 +208,22 @@ function childEnv(home: string, o: Options, rust: boolean, pgPassword?: string):
  * after timeoutMs is killed and this rejects with `cli_timeout: ...`, so the caller can never read a killed call as an
  * answer: main records it as the error that stopped that engine, and the other engines and the report still run.
  */
-export function spawnBounded(argv: string[], label: string, o: { env: Record<string, string>; cwd: string; signal?: AbortSignal; timeoutMs: number }): Promise<Run> {
+export function spawnBounded(argv: string[], label: string, o: { env: Record<string, string>; cwd: string; signal?: AbortSignal; timeoutMs: number; group?: boolean }): Promise<Run> {
   const t0 = performance.now();
   o.signal?.throwIfAborted();
   return new Promise((res, rej) => {
-    const p = spawn(argv[0]!, argv.slice(1), { cwd: o.cwd, env: o.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    // group: the child leads its own process group and a kill reaches every process in it, so a forked worker (rsync
+    // forks two) can neither hold the output pipes open past the limit nor keep running after it.
+    const p = spawn(argv[0]!, argv.slice(1), { cwd: o.cwd, env: o.env, stdio: ['ignore', 'pipe', 'pipe'], detached: o.group === true });
     let stdout = '';
     let stderr = '';
     let timedOut = false;
     p.stdout.on('data', d => { stdout += d; });
     p.stderr.on('data', d => { stderr += d; });
-    const kill = () => p.kill('SIGKILL');
+    const kill = () => {
+      if (o.group && p.pid) try { process.kill(-p.pid, 'SIGKILL'); return; } catch { /* the group is gone: kill the child alone */ }
+      p.kill('SIGKILL');
+    };
     const timer = setTimeout(() => { timedOut = true; kill(); }, o.timeoutMs);
     o.signal?.addEventListener('abort', kill, { once: true });
     // A child that cannot start (a missing binary, EAGAIN) emits 'error', not 'close': reject so the caller sees it.
@@ -649,7 +654,7 @@ export async function snapshotBrain(b: Brain, admin: Pick<SQL, 'unsafe'> | null,
       let r: Run;
       try {
         r = await spawnBounded([o.rsync ?? 'rsync', '-a', '--delete', '--checksum', `${snap}/`, `${b.home}/`], label,
-          { env: { PATH: process.env.PATH ?? '' }, cwd: dirname(b.home), signal, timeoutMs: b.deadline === undefined ? limit : Math.min(limit, callBudgetMs(b.deadline, label)) });
+          { env: { PATH: process.env.PATH ?? '' }, cwd: dirname(b.home), signal, group: true, timeoutMs: b.deadline === undefined ? limit : Math.min(limit, callBudgetMs(b.deadline, label)) });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         throw new Error(msg.startsWith(CLI_TIMEOUT) ? `${RESTORE_TIMEOUT}: ${msg.slice(CLI_TIMEOUT.length + 2)}` : msg);

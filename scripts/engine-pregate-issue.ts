@@ -9,7 +9,8 @@
  * An allow-list, two paths, nothing else:
  * - The standing `Nightly known-red` issue is updated (or opened, when none is open) ONLY when the report proves the
  *   run is otherwise fully clean: the report exists and parses, the one Rust failure is exactly the known
- *   persistence_journal import refusal, and PGLite and Postgres each ran with no error, a passing import smoke test,
+ *   persistence_journal import refusal, no Rust verb check gave a wrong answer (refusals and skips are the gap's own
+ *   consequence), and PGLite and Postgres each ran with no error, a passing import smoke test,
  *   both verb suites run with every check passing, and every search arm present, scored on every question and never
  *   degraded. See `knownOnlyProblems`.
  * - Anything else, a missing or unreadable report included, opens a NEW issue every time. No adoption of an older
@@ -27,6 +28,8 @@ export const LABELS = ['nightly-red', 'engine-pregate'];
 export const ARMS = ['keyword', 'vector', 'hybrid'] as const;
 /** Verb check results that count as clean on PGLite and Postgres; refuse, differ and skip do not. */
 const CLEAN_VERB = new Set(['pass', 'expected-difference']);
+/** What a Rust verb check may report beside the known gap: anything but a wrong answer (`differ`) or an unknown status. */
+const RUST_VERB = new Set(['pass', 'expected-difference', 'refuse', 'skip']);
 
 /** What the run handed over. `report` is the parsed report.json; `reportProblem` says why there is none. */
 export interface RunFacts { result: string; build: string; rustcheck: string; report: unknown; reportProblem?: string }
@@ -90,6 +93,14 @@ export function knownOnlyProblems(f: RunFacts): string[] {
   if (!Array.isArray(r.engines)) out.push('the report has no engine list');
   const rustEngine = engines.find(e => e?.engine === 'rust');
   if (!rustEngine || rustEngine.ran !== true || rustEngine.error) out.push(`the Rust engine ${rustEngine ? `stopped: ${text(rustEngine.error ?? rustEngine.not_run_reason ?? 'did not run')}` : 'is missing from the report'}`);
+  // A Rust verb check may refuse (the engine lacks that capability yet) or skip, but a wrong answer is a new failure:
+  // the producer's expected marker reads only the suites' errors, not their checks.
+  for (const surface of ['cli', 'mcp']) {
+    const v = obj(obj(rustEngine?.verbs)?.[surface]);
+    if (!v) { out.push(`rust ${surface} verb suite did not run`); continue; }
+    const bad = (Array.isArray(v.cases) ? v.cases.map(obj) : []).filter(c => !c || !RUST_VERB.has(String(c.status)));
+    if (bad.length) out.push(`rust ${surface} verb suite: ${bad.length} check(s) gave a wrong answer (${bad.slice(0, 3).map(c => `${text(c?.case, 80)}: ${text(c?.status, 30)} ${text(c?.detail, 120)}`).join('; ')})`);
+  }
   for (const kind of ['pglite', 'postgres']) out.push(...engineProblems(kind, engines.find(e => e?.engine === kind) ?? null));
   return out;
 }
