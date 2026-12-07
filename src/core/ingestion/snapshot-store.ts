@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { chmod, lstat, mkdir, open, readdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, open, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import { DocumentConversionError } from '../converters/types.ts';
@@ -10,9 +10,14 @@ import { relativeEscapesRoot } from '../path-confine.ts';
 export const DEFAULT_SNAPSHOT_MAX_BYTES = 32 * 1024 * 1024;
 export const SNAPSHOT_SHA256_RE = /^[0-9a-f]{64}$/;
 
+/** Default trusted inbox root under ~/.gbrain/inbox (honors GBRAIN_HOME). */
+export function defaultInboxDir(): string {
+  return gbrainPath('inbox');
+}
+
 /** Default fixed private snapshot directory under ~/.gbrain/inbox/.snapshots. */
 export function defaultInboxSnapshotDir(): string {
-  return join(gbrainPath('inbox'), '.snapshots');
+  return join(defaultInboxDir(), '.snapshots');
 }
 
 function noFollowReadFlags(): number {
@@ -39,9 +44,67 @@ export async function ensurePrivateDir(dirPath: string): Promise<void> {
       'Remove the symlink or non-directory inside the inbox directory and restart ingestion.',
     );
   }
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    throw opError(
+      'permission_denied',
+      `Private directory "${basename(dirPath)}" is owned by uid ${st.uid}, not the current user (${process.getuid()}).`,
+      'Remove the foreign directory and let gbrain recreate it under your own user account.',
+    );
+  }
   await chmod(dirPath, 0o700).catch(() => {
     // Non-fatal on filesystems without POSIX mode bits.
   });
+}
+
+/**
+ * Verifies `absPath` resolves strictly inside `rootDir` with zero symlinks on
+ * any path component at or below `rootDir`, and that the leaf is a regular file.
+ */
+export async function assertAnchoredRegularFile(
+  rootDir: string,
+  absPath: string,
+): Promise<{ size: number; mtimeMs: number }> {
+  const rootAbs = resolve(rootDir);
+  const targetAbs = resolve(absPath);
+  const rel = relative(rootAbs, targetAbs);
+  if (!rel || rel === '.' || relativeEscapesRoot(rel) || isAbsolute(rel)) {
+    throw opError(
+      'permission_denied',
+      `File "${basename(absPath)}" escapes the configured inbox root.`,
+      'Drop files directly inside the configured inbox directory without symlinks or traversal.',
+    );
+  }
+  const parts = rel.split(sep).filter((p) => p.length > 0);
+  let cur = rootAbs;
+  for (let i = 0; i < parts.length; i++) {
+    cur = join(cur, parts[i]!);
+    const st = await lstat(cur);
+    if (st.isSymbolicLink()) {
+      throw opError(
+        'permission_denied',
+        `Refusing symlink component "${parts[i]}" while inspecting inbox file.`,
+        'Copy regular files directly into the inbox instead of symlinks.',
+      );
+    }
+    if (i < parts.length - 1 && !st.isDirectory()) {
+      throw opError(
+        'document_unreadable',
+        `Expected directory component "${parts[i]}" inside inbox.`,
+        'Check the inbox folder contents and retry.',
+      );
+    }
+    if (i === parts.length - 1) {
+      if (!st.isFile()) {
+        throw opError(
+          'document_unreadable',
+          `Inbox path "${basename(absPath)}" is not a regular file.`,
+          'Provide a regular file in the inbox directory.',
+        );
+      }
+      return { size: st.size, mtimeMs: st.mtimeMs };
+    }
+  }
+  throw opError('document_unreadable', 'Empty inbox file path.', 'Provide a valid file inside the inbox directory.');
 }
 
 export interface AnchoredFileRead {
@@ -176,29 +239,65 @@ export async function writeImmutableSnapshot(
 
   await ensurePrivateDir(snapshotDir);
   const snapshotPath = join(snapshotDir, digest);
+  const tmpPath = join(snapshotDir, `.tmp-${digest.slice(0, 12)}-${randomUUID()}`);
+
+  const handle = await open(tmpPath, exclusiveCreateFlags(), 0o600);
+  try {
+    await handle.writeFile(bytes);
+    await handle.sync().catch(() => {});
+  } catch (err) {
+    await handle.close().catch(() => {});
+    await unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+  await handle.close();
+  await chmod(tmpPath, 0o600).catch(() => {});
+
+  const publishFromTmp = async (): Promise<void> => {
+    try {
+      await link(tmpPath, snapshotPath);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'EXDEV' || code === 'EPERM' || code === 'ENOTSUP' || code === 'ENOSYS') {
+        await rename(tmpPath, snapshotPath);
+        return;
+      }
+      throw err;
+    }
+  };
 
   try {
-    const handle = await open(snapshotPath, exclusiveCreateFlags(), 0o600);
-    try {
-      await handle.writeFile(bytes);
-      await handle.sync().catch(() => {});
-    } finally {
-      await handle.close();
-    }
-    await chmod(snapshotPath, 0o600).catch(() => {});
+    await publishFromTmp();
     return { snapshotPath, sha256: digest };
   } catch (err) {
     if ((err as { code?: string })?.code !== 'EEXIST') throw err;
-    // Content-addressed file already exists — verify non-symlink regular file + exact SHA-256!
-    const existing = await readConfinedSnapshot(snapshotDir, digest, Math.max(bytes.byteLength, DEFAULT_SNAPSHOT_MAX_BYTES));
-    if (existing.byteLength !== bytes.byteLength) {
+    // Content-addressed file already exists — verify non-symlink regular file + exact SHA-256.
+    // If a prior crash left a corrupted partial file, self-heal by replacing it once.
+    try {
+      const existing = await readConfinedSnapshot(
+        snapshotDir,
+        digest,
+        Math.max(bytes.byteLength, DEFAULT_SNAPSHOT_MAX_BYTES),
+      );
+      if (existing.byteLength === bytes.byteLength) {
+        return { snapshotPath, sha256: digest };
+      }
+    // silent-read-ok: corrupt or truncated leftover snapshot falls through to atomic self-heal replace
+    } catch {
+      // atomically replaced below
+    }
+    const existingSt = await lstat(snapshotPath).catch(() => null);
+    if (existingSt && existingSt.isSymbolicLink()) {
       throw opError(
-        'local_conflict',
-        `Existing immutable snapshot ${digest.slice(0, 12)} length disagrees with incoming bytes.`,
-        'Inspect and remove the corrupted file under .snapshots/ before retrying.',
+        'permission_denied',
+        `Refusing to overwrite symlink at snapshot ${digest.slice(0, 12)}.`,
+        'Inspect and remove the symlink under .snapshots/ before retrying.',
       );
     }
+    await rename(tmpPath, snapshotPath);
     return { snapshotPath, sha256: digest };
+  } finally {
+    await unlink(tmpPath).catch(() => {});
   }
 }
 

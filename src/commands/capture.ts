@@ -337,6 +337,11 @@ export async function runCapture(engine: BrainEngine | null, args: string[], opt
       const prepared = await prepareLocalCaptureFile(parsed.filePath, maxCompressionRatio !== undefined ? { maxCompressionRatio } : undefined);
       if (prepared.converted) {
         convertedMarkdown = prepared.markdown;
+        if (prepared.truncated) {
+          console.error(
+            `gbrain capture: WARNING converted document "${parsed.filePath}" was truncated (${prepared.truncatedReason ?? 'budget cap reached'}); inspect frontmatter truncated_reason.`,
+          );
+        }
       }
     } catch (error) {
       if (isDocumentConversionError(error)) {

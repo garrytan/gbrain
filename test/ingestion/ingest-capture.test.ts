@@ -10,7 +10,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { writeImmutableSnapshot } from '../../src/core/ingestion/snapshot-store.ts';
+import { defaultInboxSnapshotDir, writeImmutableSnapshot } from '../../src/core/ingestion/snapshot-store.ts';
+import { withEnv } from '../helpers/with-env.ts';
 import {
   buildSyntheticDocx,
   buildSyntheticXlsx,
@@ -1161,5 +1162,30 @@ describe('ingest_capture handler — private snapshot document conversion & secu
     expect(result.status).toBe('imported');
     const page = await engine.getPage('inbox/raw-html-e1', { sourceId: 'default' });
     expect(page?.compiled_truth).toContain('<h1>Raw HTML Preserved</h1>');
+  });
+
+  test('default jobs.ts registration (no snapshotDir arg) resolves GBRAIN_HOME/inbox/.snapshots consistently', async () => {
+    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'gbrain-default-inbox-'));
+    try {
+      await withEnv({ GBRAIN_HOME: fakeHome }, async () => {
+        const snapDir = defaultInboxSnapshotDir();
+        expect(snapDir).toBe(path.join(fakeHome, '.gbrain', 'inbox', '.snapshots'));
+        const snap = await stageSnapshot(snapDir, Buffer.from('k,v\nalpha,beta\n', 'utf8'));
+        const handler = makeIngestCaptureHandler(engine);
+        const ev = makeEvent({
+          source_kind: 'inbox-folder',
+          content_type: 'text/csv',
+          content: `snapshot:sha256:${snap.sha256}`,
+          untrusted_payload: false,
+          metadata: { original_filename: 'default-home.csv', snapshot_sha256: snap.sha256, is_text: false },
+        });
+        const result = await handler(makeJob({ event: ev, slug: 'inbox/default-home-csv' }));
+        expect(result.status).toBe('imported');
+        const page = await engine.getPage('inbox/default-home-csv', { sourceId: 'default' });
+        expect(page?.compiled_truth).toContain('alpha');
+      });
+    } finally {
+      fs.rmSync(fakeHome, { recursive: true, force: true });
+    }
   });
 });

@@ -21,7 +21,7 @@ import { assertManagedFilesystemWrite } from '../../persistence/filesystem-guard
 import { watch, type FSWatcher, type ChokidarOptions } from 'chokidar';
 import { mkdir, rename, lstat } from 'node:fs/promises';
 import { existsSync, statSync } from 'node:fs';
-import { resolve, basename, join, extname } from 'node:path';
+import { resolve, basename, isAbsolute, join, relative, extname } from 'node:path';
 import {
   MIME_CSV,
   MIME_DOCX,
@@ -30,7 +30,9 @@ import {
   MIME_TSV,
   MIME_XLSX,
 } from '../../converters/types.ts';
+import { relativeEscapesRoot } from '../../path-confine.ts';
 import {
+  assertAnchoredRegularFile,
   DEFAULT_SNAPSHOT_MAX_BYTES,
   ensurePrivateDir,
   listPendingDropRecords,
@@ -268,13 +270,14 @@ async function handleInboxFileAdd(
       return;
     }
   } else {
+    let anchoredMeta: { size: number; mtimeMs: number };
     try {
-      const check = await lstat(absPath);
-      if (check.isSymbolicLink() || !check.isFile()) return;
+      anchoredMeta = await assertAnchoredRegularFile(cfg.inboxDirAbs, absPath);
     } catch {
       return;
     }
-    const statDigest = computeContentHash(`${absPath}|${info.size}|${info.mtimeMs}`);
+    sizeBytes = anchoredMeta.size;
+    const statDigest = computeContentHash(`${absPath}|${anchoredMeta.size}|${anchoredMeta.mtimeMs}`);
     content = `unsupported:${contentType}:${statDigest.slice(0, 16)}`;
     contentHash = statDigest;
   }
@@ -432,10 +435,25 @@ export function createInboxFolderSource(opts: InboxFolderSourceOpts): IngestionS
       // Reconcile any unacknowledged pending drops left over from a prior crash.
       const unacked = await listPendingDropRecords(pendingDirAbs);
       for (const rec of unacked) {
-        if (!existsSync(rec.originalPath)) {
+        const resolvedRec = resolve(rec.originalPath);
+        const relRec = relative(inboxDirAbs, resolvedRec);
+        if (
+          !relRec ||
+          relRec === '.' ||
+          relativeEscapesRoot(relRec) ||
+          isAbsolute(relRec) ||
+          isUnderInternalDir(resolvedRec)
+        ) {
+          ctx.logger.warn(
+            `inbox-folder: dropping pending record ${rec.key} whose path escapes inbox root`,
+          );
+          await removePendingDropRecord(pendingDirAbs, rec.key);
+          continue;
+        }
+        if (!existsSync(resolvedRec)) {
           await removePendingDropRecord(pendingDirAbs, rec.key);
         } else {
-          scheduleHandle(rec.originalPath, ctx);
+          scheduleHandle(resolvedRec, ctx);
         }
       }
 

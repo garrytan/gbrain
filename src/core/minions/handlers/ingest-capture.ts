@@ -271,6 +271,8 @@ function assertIngestCapturePayload(event: IngestionEvent, isTombstone: boolean)
 export interface IngestCaptureHandlerOptions {
   /** Trusted host-configured private .snapshots/ directory (NEVER read from job.data/event). */
   readonly snapshotDir?: string;
+  /** Maximum readable snapshot size in bytes (defaults to DEFAULT_SNAPSHOT_MAX_BYTES = 32 MiB). */
+  readonly maxSnapshotBytes?: number;
 }
 
 export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: IngestCaptureHandlerOptions = {}) {
@@ -379,7 +381,7 @@ export function makeIngestCaptureHandler(engine: BrainEngine, handlerOpts: Inges
     let effectiveContent = event.content;
     if (!isTombstone && payloadPlan.snapshotSha256) {
       const snapshotDir = handlerOpts.snapshotDir ?? defaultInboxSnapshotDir();
-      const snapshotBytes = await readConfinedSnapshot(snapshotDir, payloadPlan.snapshotSha256);
+      const snapshotBytes = await readConfinedSnapshot(snapshotDir, payloadPlan.snapshotSha256, handlerOpts.maxSnapshotBytes);
       const maxZipRatio = parseZipMaxRatioConfig(await readOptionalEngineConfig(engine, 'ingestion.zip_max_ratio'));
       const origFilename = typeof event.metadata?.original_filename === 'string' ? event.metadata.original_filename : undefined;
       const mimeHint = typeof event.metadata?.mime_hint === 'string' ? event.metadata.mime_hint : event.content_type;

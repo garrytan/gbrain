@@ -449,6 +449,7 @@ export class IngestionDaemon {
     // window are expected. Default-undefined source.mode treats as
     // 'trickle' for v0.38 back-compat.
     const sourceMode = state.registration.source.mode ?? 'trickle';
+    let markedDedupKey: string | null = null;
     if (sourceMode === 'trickle') {
       // #3756: tombstones dedup on (source_kind, 'tombstone', slug) — two
       // deletes of the same slug within the window are one delete, and a
@@ -464,6 +465,7 @@ export class IngestionDaemon {
         // Silent dedup hit. dedup.hits counter already incremented.
         return { accepted: true, reason: 'dedup_hit' };
       }
+      markedDedupKey = dedupKey;
     }
     // Migration mode: skip the dedup window entirely. The source's own
     // idempotency layer is the authoritative duplicate gate; reaching here
@@ -474,6 +476,7 @@ export class IngestionDaemon {
     const windowStart = nowMs - this.rateLimit.windowMs;
     state.rateLimitTimestamps = state.rateLimitTimestamps.filter((t) => t > windowStart);
     if (state.rateLimitTimestamps.length >= this.rateLimit.capacity) {
+      if (markedDedupKey !== null) this.dedup.unmark(sourceKind, markedDedupKey);
       state.rateLimitHits++;
       this.opts.logger.warn(
         `[ingestion] source '${sourceId}' rate limit hit ` +
@@ -488,6 +491,7 @@ export class IngestionDaemon {
     try {
       const outcome = await this.opts.dispatch(effectiveEvent);
       if (outcome.kind === 'failed') {
+        if (markedDedupKey !== null) this.dedup.unmark(sourceKind, markedDedupKey);
         this.opts.logger.warn(
           `[ingestion] source '${sourceId}' dispatch failed: ${outcome.error}`,
         );
@@ -495,6 +499,7 @@ export class IngestionDaemon {
       }
       return { accepted: true };
     } catch (err) {
+      if (markedDedupKey !== null) this.dedup.unmark(sourceKind, markedDedupKey);
       this.opts.logger.error(
         `[ingestion] source '${sourceId}' dispatcher threw: ${err instanceof Error ? err.message : String(err)}`,
       );

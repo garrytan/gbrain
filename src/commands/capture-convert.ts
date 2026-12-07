@@ -26,6 +26,7 @@ export interface CaptureFilePrepared {
   readonly originalSha256: string;
   readonly converterId: string;
   readonly truncated: boolean;
+  readonly truncatedReason?: string;
 }
 
 export interface CaptureFilePassthrough {
@@ -114,6 +115,7 @@ export async function prepareLocalCaptureFile(
       originalSha256: serialized.originalSha256,
       converterId: result.converterId,
       truncated: serialized.truncated,
+      ...(serialized.truncatedReason ? { truncatedReason: serialized.truncatedReason } : {}),
     };
   } finally {
     await handle.close();

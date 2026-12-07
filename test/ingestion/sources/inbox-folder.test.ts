@@ -9,10 +9,13 @@ import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import * as crypto from 'node:crypto';
 import {
   createInboxFolderSource,
   __testing,
 } from '../../../src/core/ingestion/sources/inbox-folder.ts';
+import { IngestionDaemon } from '../../../src/core/ingestion/daemon.ts';
+import { writeImmutableSnapshot, readConfinedSnapshot, writePendingDropRecord } from '../../../src/core/ingestion/snapshot-store.ts';
 import { IngestionTestHarness } from '../../../src/core/ingestion/test-harness.ts';
 import type { FSWatcher } from 'chokidar';
 
@@ -514,5 +517,116 @@ describe('InboxFolderSource — file ingestion', () => {
     await waitFor(() => !fs.existsSync(f), 2000);
     expect(fs.readdirSync(pendingDir).filter((n) => n.endsWith('.json')).length).toBe(0);
     await source2.stop();
+  });
+
+  test('forged .pending record pointing outside inboxDir is dropped on startup reconcile without moving or emitting', async () => {
+    const outsideFile = path.join(tmpRoot, 'outside-photo.png');
+    fs.writeFileSync(outsideFile, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    const pendingDir = path.join(inboxDir, '.pending');
+    await writePendingDropRecord(pendingDir, {
+      key: 'rec1',
+      originalPath: outsideFile,
+      filename: 'outside-photo.png',
+      contentHash: 'a'.repeat(64),
+      createdAt: new Date().toISOString(),
+    });
+
+    const stub = makeStubWatcher();
+    const source = createInboxFolderSource({
+      inboxDir,
+      debounceMs: 20,
+      _watchFactory: () => stub.watcher,
+    });
+    const harness = new IngestionTestHarness();
+    const startPromise = harness.run(source);
+    stub.fireReady();
+    await startPromise;
+
+    await waitFor(
+      () => harness.logs.some((l) => l.level === 'warn' && l.msg.includes('escapes inbox root')),
+      1500,
+    );
+    expect(harness.events).toHaveLength(0);
+    expect(fs.existsSync(outsideFile)).toBe(true);
+    expect(fs.readdirSync(pendingDir).filter((n) => n.endsWith('.json'))).toHaveLength(0);
+    await harness.stop();
+  });
+
+  test('writeImmutableSnapshot atomically writes and self-heals a crash-leftover corrupted snapshot', async () => {
+    const snapDir = path.join(inboxDir, '.snapshots');
+    const body = Buffer.from('col1,col2\nval1,val2\n', 'utf8');
+    const sha = crypto.createHash('sha256').update(body).digest('hex');
+    fs.mkdirSync(snapDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(snapDir, sha), 'partial');
+
+    const res = await writeImmutableSnapshot(snapDir, body, sha);
+    expect(res.sha256).toBe(sha);
+    const verified = await readConfinedSnapshot(snapDir, sha);
+    expect(Buffer.compare(verified, body)).toBe(0);
+  });
+
+  test('IngestionDaemon emitWithAck unmarks dedup on rate_limited and dispatch_failed so retries dispatch instead of returning dedup_hit', async () => {
+    let nowMs = 1_000_000;
+    let failNext = false;
+    const dispatched: string[] = [];
+    const daemon = new IngestionDaemon({
+      engine: null as never,
+      logger: { info() {}, warn() {}, error() {} },
+      rateLimit: { capacity: 1, windowMs: 60_000 },
+      _now: () => nowMs,
+      dispatch: async (ev) => {
+        if (failNext) {
+          failNext = false;
+          return { kind: 'failed', error: 'transient queue error' };
+        }
+        dispatched.push(ev.content);
+        return { kind: 'queued', jobId: dispatched.length };
+      },
+    });
+
+    let capturedCtx: any;
+    daemon.register({
+      source: {
+        id: 'ack-test',
+        kind: 'inbox-folder',
+        async start(ctx) { capturedCtx = ctx; },
+        async stop() {},
+        async healthCheck() { return { status: 'ok' }; },
+      },
+    });
+    await daemon.start();
+
+    const makeEv = (text: string) => ({
+      source_id: 'ack-test',
+      source_kind: 'inbox-folder',
+      source_uri: `/inbox/${text}.md`,
+      received_at: new Date(nowMs).toISOString(),
+      content_type: 'text/markdown' as const,
+      content: text,
+      content_hash: crypto.createHash('sha256').update(text).digest('hex'),
+      untrusted_payload: false,
+    });
+
+    expect(await capturedCtx.emitWithAck(makeEv('first'))).toEqual({ accepted: true });
+    expect(dispatched).toEqual(['first']);
+
+    expect(await capturedCtx.emitWithAck(makeEv('second'))).toEqual({ accepted: false, reason: 'rate_limited' });
+
+    nowMs += 61_000;
+    expect(await capturedCtx.emitWithAck(makeEv('second'))).toEqual({ accepted: true });
+    expect(dispatched).toEqual(['first', 'second']);
+
+    nowMs += 61_000;
+    failNext = true;
+    expect(await capturedCtx.emitWithAck(makeEv('third'))).toEqual({ accepted: false, reason: 'dispatch_failed' });
+    nowMs += 61_000;
+    expect(await capturedCtx.emitWithAck(makeEv('third'))).toEqual({ accepted: true });
+    expect(dispatched).toEqual(['first', 'second', 'third']);
+
+    nowMs += 61_000;
+    expect(await capturedCtx.emitWithAck(makeEv('third'))).toEqual({ accepted: true, reason: 'dedup_hit' });
+    expect(dispatched).toEqual(['first', 'second', 'third']);
+
+    await daemon.stop();
   });
 });
