@@ -28,6 +28,7 @@
         "exifr": "^7.1.3",
         "express": "^5.1.0",
         "express-rate-limit": "^7.5.0",
+        "fast-xml-parser": "5.12.1",
         "heic-decode": "^2.1.0",
         "js-yaml": "^4.3.2",
         "jsonc-parser": "^3.3.1",

@@ -1,0 +1,805 @@
+import type { BrainEngine } from '../engine.ts';
+import { opError } from '../ops/contract.ts';
+import {
+  createStagedConnectorGitBatch,
+  deleteConnectorPage,
+  flushStagedConnectorGit,
+  publishConnectorPage,
+  type ConnectorPublishCtx,
+  type PublishSummary,
+} from '../connectors/api-source.ts';
+import { readAllSourceHolds, readConnectorCursorState } from '../connectors/item-holds-store.ts';
+import { withPublishedWorksSync } from './lock.ts';
+import { readManagedMode } from '../persistence/managed-mode.ts';
+import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
+import { assertInlineBody } from '../page-body/page-shape.ts';
+import {
+  assertPublishedWorksSqlCapability,
+  loadActivePublishedWorksSource,
+  updatePublishedWorksSourceConfig,
+  withPublishedWorksLease,
+} from './lock.ts';
+import { parsePublishedWorksSourceConfig } from './source-config.ts';
+import {
+  assertSafePublicUrl,
+  extractYouTubeVideoId,
+  guardedFetch,
+  normalizePublicDisplayUrl,
+  resolveBlogFeed,
+  resolvePodcastFeed,
+  resolveYouTubeChannel,
+  resolveYouTubePlaylist,
+} from './url-resolve.ts';
+import { parseFeedXml } from './feed-parse.ts';
+import {
+  fetchPublicUrlSnapshot,
+  resolveYouTubeApiKey,
+  verifyAndFetchYouTubeItem,
+} from './youtube-api.ts';
+import {
+  buildEntityMatcherIndex,
+  linkPublishedWork,
+  loadLinkableEntities,
+  matchesOwnerName,
+  parseQualifiedSlugRef,
+  validateOwnerSlug,
+} from './linker.ts';
+import { renderPublishedWorkPage } from './render.ts';
+import {
+  buildOwnerTranscriptBlock,
+  stripOwnerTranscriptBlock,
+  stripProviderTranscriptSection,
+} from './transcript-fence.ts';
+import {
+  createRunBudget,
+  loadPublishedWorksState,
+  readDurableSuppressions,
+  reconcilePublishedWorksLinks,
+  savePublishedWorksState,
+  stageOrPublishWorkItem,
+  writeDurableSuppressions,
+} from './sync.ts';
+import {
+  feedAuthorMismatch,
+  worksAmbiguousSource,
+  worksSourceMissing,
+} from './errors.ts';
+import {
+  PUBLISHED_WORKS_KIND,
+  PW_MAX_FEED_BYTES,
+  normalizePublishedWorksState,
+  type FeedConfig,
+  type OnExistingPolicy,
+  type PublishedWorkOrigin,
+  type PublishedWorkOwnership,
+  type PublishedWorkRole,
+  type PublishedWorkSubtype,
+  type PublishedWorksSyncDeps,
+  type WorkRecord,
+} from './types.ts';
+
+export async function listPublishedWorksSourceIds(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  allowedSourceIds?: readonly string[] | null,
+): Promise<string[]> {
+  const rows = await engine.executeRaw<{ id: string }>(
+    `SELECT id FROM sources WHERE archived IS NOT TRUE AND config->>'kind' = $1 ORDER BY id`,
+    [PUBLISHED_WORKS_KIND],
+  );
+  const all = rows.map((r) => r.id);
+  if (!allowedSourceIds) return all;
+  const allow = new Set(allowedSourceIds);
+  return all.filter((id) => allow.has(id));
+}
+
+export async function resolvePublishedWorksSourceId(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  requested?: string | null,
+  allowedSourceIds?: readonly string[] | null,
+): Promise<string> {
+  if (requested) {
+    const ids = await listPublishedWorksSourceIds(engine, allowedSourceIds);
+    if (!ids.includes(requested)) throw worksSourceMissing(requested);
+    return requested;
+  }
+  const ids = await listPublishedWorksSourceIds(engine, allowedSourceIds);
+  if (ids.length === 0) throw worksSourceMissing();
+  if (ids.length > 1) throw worksAmbiguousSource(ids);
+  return ids[0]!;
+}
+
+function findWorkRecord(works: Record<string, WorkRecord>, slugOrKey: string): WorkRecord | null {
+  if (works[slugOrKey]) return works[slugOrKey]!;
+  for (const w of Object.values(works)) {
+    if (w.slug === slugOrKey) return w;
+  }
+  return null;
+}
+
+export interface WorksFeedsAddOpts {
+  youtubeChannel?: string;
+  youtubePlaylist?: string;
+  podcastFeed?: string;
+  blogFeed?: string;
+  ownership?: PublishedWorkOwnership;
+  role?: PublishedWorkRole;
+  matchHost?: string;
+  subtype?: PublishedWorkSubtype;
+  confirmOwner?: boolean;
+  dryRun?: boolean;
+}
+
+export async function worksFeedsList(engine: BrainEngine, sourceId: string) {
+  assertPublishedWorksSqlCapability(engine);
+  const meta = await loadActivePublishedWorksSource(engine, sourceId);
+  const cfg = parsePublishedWorksSourceConfig(meta.config, meta.local_path ?? '');
+  return {
+    source_id: sourceId,
+    feeds: cfg.feeds.map((f) => ({
+      feed_id: f.feed_id,
+      kind: f.kind,
+      display_url: f.display_url,
+      ownership: f.ownership,
+      role: f.role,
+      subtype: f.subtype,
+      ...(f.match_host ? { match_host: f.match_host } : {}),
+      ...(f.confirm_owner ? { confirm_owner: true } : {}),
+      added_at: f.added_at,
+    })),
+  };
+}
+
+export async function worksFeedsAdd(
+  engine: BrainEngine,
+  sourceId: string,
+  opts: WorksFeedsAddOpts,
+  deps: PublishedWorksSyncDeps = {},
+) {
+  assertPublishedWorksSqlCapability(engine);
+  const selectors = [opts.youtubeChannel, opts.youtubePlaylist, opts.podcastFeed, opts.blogFeed].filter(Boolean);
+  if (selectors.length !== 1) {
+    throw opError('invalid_params', 'Specify exactly one feed flag (--youtube-channel, --youtube-playlist, --podcast-feed, or --blog-feed).', 'Pass one feed selector per gbrain works feeds add call.');
+  }
+  const nowIso = new Date(deps.now ? deps.now() : Date.now()).toISOString();
+  const ownership: PublishedWorkOwnership = opts.ownership ?? 'solo';
+
+  let feed: FeedConfig;
+  if (opts.youtubeChannel) {
+    const r = await resolveYouTubeChannel(opts.youtubeChannel, deps.http);
+    feed = { ...r, ownership, role: opts.role ?? 'host', subtype: opts.subtype ?? 'video', ...(opts.matchHost ? { match_host: opts.matchHost } : {}), ...(opts.confirmOwner ? { confirm_owner: true } : {}), added_at: nowIso };
+  } else if (opts.youtubePlaylist) {
+    const r = resolveYouTubePlaylist(opts.youtubePlaylist);
+    feed = { ...r, ownership, role: opts.role ?? 'host', subtype: opts.subtype ?? 'video', ...(opts.matchHost ? { match_host: opts.matchHost } : {}), ...(opts.confirmOwner ? { confirm_owner: true } : {}), added_at: nowIso };
+  } else if (opts.podcastFeed) {
+    const r = await resolvePodcastFeed(opts.podcastFeed, deps.http);
+    feed = { ...r, ownership, role: opts.role ?? 'host', subtype: opts.subtype ?? 'podcast', ...(opts.matchHost ? { match_host: opts.matchHost } : {}), ...(opts.confirmOwner ? { confirm_owner: true } : {}), added_at: nowIso };
+  } else {
+    const r = await resolveBlogFeed(opts.blogFeed!, deps.http);
+    feed = { ...r, ownership, role: opts.role ?? 'author', subtype: opts.subtype ?? 'article', ...(opts.matchHost ? { match_host: opts.matchHost } : {}), ...(opts.confirmOwner ? { confirm_owner: true } : {}), added_at: nowIso };
+  }
+
+  const meta = await loadActivePublishedWorksSource(engine, sourceId);
+  const cfg = parsePublishedWorksSourceConfig(meta.config, meta.local_path ?? '');
+  const owner = cfg.ownerSlug ? await validateOwnerSlug(engine, cfg.ownerSlug, cfg.linkSources) : null;
+
+  if (opts.dryRun) {
+    const res = await guardedFetch(feed.fetch_url, { maxBytes: PW_MAX_FEED_BYTES }, deps.http);
+    const parsed = parseFeedXml(res.body.toString('utf8'), res.headers.get('content-type') ?? '', feed);
+    if (feed.ownership === 'solo' && !feed.confirm_owner && owner && parsed.feedAuthor && !matchesOwnerName(parsed.feedAuthor, owner)) {
+      throw feedAuthorMismatch(feed.feed_id, parsed.feedAuthor, owner.title, sourceId);
+    }
+    return {
+      source_id: sourceId,
+      dry_run: true,
+      feed: { feed_id: feed.feed_id, kind: feed.kind, display_url: feed.display_url, ownership: feed.ownership, role: feed.role, subtype: feed.subtype },
+      item_count: parsed.items.length,
+      feed_author: parsed.feedAuthor,
+    };
+  }
+
+  return withPublishedWorksLease(engine, sourceId, {}, async (lease) => {
+    const freshCfg = parsePublishedWorksSourceConfig(lease.source.config, lease.source.local_path ?? '');
+    const nextFeeds = [...freshCfg.feeds.filter((f) => f.feed_id !== feed.feed_id), feed];
+    await lease.assertHeld();
+    await updatePublishedWorksSourceConfig(engine, sourceId, lease.source.incarnation, {
+      ...lease.source.config,
+      pw_feeds: nextFeeds,
+    });
+    return {
+      source_id: sourceId,
+      dry_run: false,
+      feed: { feed_id: feed.feed_id, kind: feed.kind, display_url: feed.display_url, ownership: feed.ownership, role: feed.role, subtype: feed.subtype },
+      total_feeds: nextFeeds.length,
+    };
+  });
+}
+
+export async function worksFeedsRemove(
+  engine: BrainEngine,
+  sourceId: string,
+  feedId: string,
+  mode: 'keep-pages' | 'remove-pages',
+) {
+  assertPublishedWorksSqlCapability(engine);
+  const initialMeta = await loadActivePublishedWorksSource(engine, sourceId);
+  const initialCfg = parsePublishedWorksSourceConfig(initialMeta.config, initialMeta.local_path ?? '');
+  if (!initialCfg.feeds.some((f) => f.feed_id === feedId)) {
+    throw opError('invalid_params', `Feed "${feedId}" is not registered on source "${sourceId}".`, `Run gbrain works feeds list --source ${sourceId} to inspect registered feed IDs.`);
+  }
+  const managed = await readManagedMode(engine);
+  if (mode === 'remove-pages' && managed) {
+    let removedPages = 0;
+    await withPublishedWorksSync(engine, sourceId, initialCfg, { sourceId, noExtract: true }, async (session) => {
+      const freshMeta = await loadActivePublishedWorksSource(engine, sourceId);
+      const freshCfg = parsePublishedWorksSourceConfig(freshMeta.config, freshMeta.local_path ?? '');
+      const nextFeeds = freshCfg.feeds.filter((f) => f.feed_id !== feedId);
+      const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, freshMeta.incarnation, freshCfg, session);
+      const summary: PublishSummary = { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 };
+      const ctx: ConnectorPublishCtx = { engine, sourceId, managed: session, summary, label: 'Published Works', tag: PUBLISHED_WORKS_KIND, record: freshCfg.record, dir: freshCfg.dir };
+      for (const [k, w] of Object.entries(state.works)) {
+        const remaining = w.memberships.filter((m) => m !== feedId);
+        if (w.memberships.includes(feedId) && remaining.length === 0) {
+          await deleteConnectorPage(ctx, w.rel_path, `published-works(${sourceId}): remove feed ${feedId} page ${w.slug}`, `published-works:${sourceId}:feed_removed`);
+          delete state.works[k];
+          removedPages++;
+        } else {
+          w.memberships = remaining;
+        }
+      }
+      delete state.feed_cursors[feedId];
+      await savePublishedWorksState(engine, sourceId, freshMeta.incarnation, cursorKey, state, session, { final: true, summary });
+      await updatePublishedWorksSourceConfig(engine, sourceId, freshMeta.incarnation, { ...freshMeta.config, pw_feeds: nextFeeds });
+    });
+    return { source_id: sourceId, removed_feed_id: feedId, mode, removed_pages: removedPages };
+  }
+
+  return withPublishedWorksLease(engine, sourceId, {}, async (lease) => {
+    const cfg = parsePublishedWorksSourceConfig(lease.source.config, lease.source.local_path ?? '');
+    if (!cfg.feeds.some((f) => f.feed_id === feedId)) {
+      throw opError('invalid_params', `Feed "${feedId}" is not registered on source "${sourceId}".`, `Run gbrain works feeds list --source ${sourceId} to inspect registered feed IDs.`);
+    }
+    const nextFeeds = cfg.feeds.filter((f) => f.feed_id !== feedId);
+    let removedPages = 0;
+
+    if (mode === 'remove-pages') {
+      const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, lease.source.incarnation, cfg, null);
+      const summary: PublishSummary = { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 };
+      const ctx: ConnectorPublishCtx = { engine, sourceId, managed: null, summary, label: 'Published Works', tag: PUBLISHED_WORKS_KIND, record: cfg.record, dir: cfg.dir };
+      for (const [k, w] of Object.entries(state.works)) {
+        const remaining = w.memberships.filter((m) => m !== feedId);
+        if (w.memberships.includes(feedId) && remaining.length === 0) {
+          await deleteConnectorPage(ctx, w.rel_path, `published-works(${sourceId}): remove feed ${feedId} page ${w.slug}`, `published-works:${sourceId}:feed_removed`);
+          delete state.works[k];
+          removedPages++;
+        } else {
+          w.memberships = remaining;
+        }
+      }
+      delete state.feed_cursors[feedId];
+      await savePublishedWorksState(engine, sourceId, lease.source.incarnation, cursorKey, state, null, { final: true, summary });
+    }
+
+    await lease.assertHeld();
+    await updatePublishedWorksSourceConfig(engine, sourceId, lease.source.incarnation, {
+      ...lease.source.config,
+      pw_feeds: nextFeeds,
+    });
+    return { source_id: sourceId, removed_feed_id: feedId, mode, removed_pages: removedPages };
+  });
+}
+
+export interface WorksAddOpts {
+  url: string;
+  role?: PublishedWorkRole;
+  ownership?: PublishedWorkOrigin;
+  subtype?: PublishedWorkSubtype;
+  confirmPublic?: boolean;
+  onExisting?: OnExistingPolicy;
+  dryRun?: boolean;
+}
+
+export async function worksAddSingle(
+  engine: BrainEngine,
+  sourceId: string,
+  opts: WorksAddOpts,
+  deps: PublishedWorksSyncDeps = {},
+) {
+  assertPublishedWorksSqlCapability(engine);
+  assertSafePublicUrl(opts.url);
+  const displayUrl = normalizePublicDisplayUrl(opts.url);
+  const ytId = extractYouTubeVideoId(displayUrl);
+  const sourceMeta = await loadActivePublishedWorksSource(engine, sourceId);
+  const cfg = parsePublishedWorksSourceConfig(sourceMeta.config, sourceMeta.local_path ?? '');
+  const apiKey = resolveYouTubeApiKey(cfg.tokenEnv, deps.env);
+  const budget = createRunBudget(deps);
+
+  const runFetch = async (knownPublicYtIds?: ReadonlySet<string>) => {
+    const item = ytId
+      ? await verifyAndFetchYouTubeItem(ytId, {
+          apiKey,
+          knownPublicVideoIds: knownPublicYtIds,
+          confirmPublic: opts.confirmPublic,
+          sourceId,
+          http: deps.http,
+          budget,
+        })
+      : await fetchPublicUrlSnapshot(displayUrl, {
+          subtype: opts.subtype,
+          http: deps.http,
+          budget,
+        });
+    if (opts.subtype) item.subtype = opts.subtype;
+    return item;
+  };
+
+  if (opts.dryRun) {
+    const item = await runFetch();
+    return { source_id: sourceId, dry_run: true, work_key: item.work_key, title: item.title, display_url: item.display_url, subtype: item.subtype };
+  }
+
+  return withPublishedWorksSync(
+    engine,
+    sourceId,
+    cfg,
+    { sourceId, noExtract: true },
+    async (managed) => {
+      const nowIso = new Date(deps.now ? deps.now() : Date.now()).toISOString();
+      const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
+      const knownPublicYtIds = new Set<string>(Object.keys(state.works).filter((k) => k.startsWith('yt:')).map((k) => k.slice(3)));
+      const item = await runFetch(knownPublicYtIds);
+      const owner = cfg.ownerSlug ? await validateOwnerSlug(engine, cfg.ownerSlug, cfg.linkSources) : null;
+      const entityIndex = buildEntityMatcherIndex(await loadLinkableEntities(engine, cfg.linkSources, sourceId));
+      const summary: PublishSummary = { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 };
+      const stagedGit = !managed && cfg.record === 'git' ? createStagedConnectorGitBatch() : undefined;
+      const ctx: ConnectorPublishCtx = {
+        engine, sourceId, managed, summary, label: 'Published Works', tag: PUBLISHED_WORKS_KIND,
+        record: cfg.record, dir: cfg.dir, gated: true, ...(stagedGit ? { stagedGit } : {}),
+      };
+      const outcome = await stageOrPublishWorkItem({
+        ctx,
+        state,
+        item,
+        origin: opts.ownership ?? 'first_party',
+        ownerRole: opts.role ?? 'author',
+        owner,
+        entityIndex,
+        onExisting: opts.onExisting ?? 'skip',
+        snapshotOnly: true,
+        nowIso,
+      });
+      if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): add ${state.works[item.work_key]?.slug ?? item.work_key}`);
+      const isManaged = managed !== null;
+      await reconcilePublishedWorksLinks(engine, sourceId, summary.pagesAffected, isManaged);
+      const rec = state.works[item.work_key];
+      if (rec) rec.stage = 'links_reconciled';
+      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary });
+      return {
+        source_id: sourceId,
+        dry_run: false,
+        status: outcome,
+        work_key: item.work_key,
+        slug: rec?.slug ?? null,
+        display_url: item.display_url,
+        title: item.title,
+      };
+    },
+  );
+}
+
+export async function worksRefresh(
+  engine: BrainEngine,
+  sourceId: string,
+  slugOrKey: string,
+  deps: PublishedWorksSyncDeps = {},
+) {
+  assertPublishedWorksSqlCapability(engine);
+  const sourceMeta = await loadActivePublishedWorksSource(engine, sourceId);
+  const cfg = parsePublishedWorksSourceConfig(sourceMeta.config, sourceMeta.local_path ?? '');
+  return withPublishedWorksSync(
+    engine,
+    sourceId,
+    cfg,
+    { sourceId, noExtract: true },
+    async (managed) => {
+      const nowIso = new Date(deps.now ? deps.now() : Date.now()).toISOString();
+      const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
+      const rec = findWorkRecord(state.works, slugOrKey);
+      if (!rec) throw opError('not_found', `Work "${slugOrKey}" was not found in source "${sourceId}".`, `Run gbrain works list --source ${sourceId} to see indexed works.`);
+      const apiKey = resolveYouTubeApiKey(cfg.tokenEnv, deps.env);
+      const budget = createRunBudget(deps);
+      const ytId = extractYouTubeVideoId(rec.display_url);
+      const item = ytId
+        ? await verifyAndFetchYouTubeItem(ytId, { apiKey, knownPublicVideoIds: new Set([ytId]), confirmPublic: true, sourceId, http: deps.http, budget })
+        : await fetchPublicUrlSnapshot(rec.display_url, { subtype: rec.subtype, http: deps.http, budget });
+      item.subtype = rec.subtype;
+      const owner = cfg.ownerSlug ? await validateOwnerSlug(engine, cfg.ownerSlug, cfg.linkSources) : null;
+      const entityIndex = buildEntityMatcherIndex(await loadLinkableEntities(engine, cfg.linkSources, sourceId));
+      const summary: PublishSummary = { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 };
+      const stagedGit = !managed && cfg.record === 'git' ? createStagedConnectorGitBatch() : undefined;
+      const ctx: ConnectorPublishCtx = { engine, sourceId, managed, summary, label: 'Published Works', tag: PUBLISHED_WORKS_KIND, record: cfg.record, dir: cfg.dir, gated: true, ...(stagedGit ? { stagedGit } : {}) };
+      const outcome = await stageOrPublishWorkItem({
+        ctx, state, item, origin: rec.origin, ownerRole: rec.owner_role, owner, entityIndex, onExisting: 'skip', nowIso,
+      });
+      if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): refresh ${rec.slug}`);
+      const isManaged = managed !== null;
+      await reconcilePublishedWorksLinks(engine, sourceId, summary.pagesAffected, isManaged);
+      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary });
+      return { source_id: sourceId, status: outcome, slug: rec.slug, work_key: rec.work_key };
+    },
+  );
+}
+
+/**
+ * Attach a local transcript (.txt / .vtt / .srt) into a durable owner-transcript fence that
+ * takes strict precedence over provider captions and survives file deletion & retitled re-syncs.
+ */
+export async function worksAttachTranscript(
+  engine: BrainEngine,
+  sourceId: string,
+  slugOrKey: string,
+  transcriptText: string,
+  deps: PublishedWorksSyncDeps = {},
+) {
+  assertPublishedWorksSqlCapability(engine);
+  const rawTranscript = transcriptText;
+  const { block, sha256 } = buildOwnerTranscriptBlock(rawTranscript);
+  const sourceMeta = await loadActivePublishedWorksSource(engine, sourceId);
+  const cfg = parsePublishedWorksSourceConfig(sourceMeta.config, sourceMeta.local_path ?? '');
+
+  return withPublishedWorksSync(
+    engine,
+    sourceId,
+    cfg,
+    { sourceId, noExtract: true },
+    async (managed) => {
+      const nowIso = new Date(deps.now ? deps.now() : Date.now()).toISOString();
+      const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
+      const rec = findWorkRecord(state.works, slugOrKey);
+      if (!rec) throw opError('not_found', `Work "${slugOrKey}" was not found in source "${sourceId}".`, `Run gbrain works list --source ${sourceId}.`);
+      const existing = await engine.getPage(rec.slug, { sourceId });
+      if (!existing) throw opError('not_found', `Page "${rec.slug}" does not exist in source "${sourceId}".`, `Run gbrain sync --source ${sourceId} first.`);
+      assertInlineBody(existing, 'published-works attach-transcript');
+
+      const cleanedBody = stripProviderTranscriptSection(stripOwnerTranscriptBlock(existing.compiled_truth ?? ''));
+      const combinedBody = [cleanedBody, `## Transcript (Owner Attached)\n\n${block}`].filter(Boolean).join('\n\n');
+      const nextFm: Record<string, unknown> = { ...(existing.frontmatter ?? {}), transcript_status: 'owner_attached' };
+      const existingTags = Array.isArray((existing.frontmatter as Record<string, unknown> | undefined)?.tags)
+        ? ((existing.frontmatter as Record<string, unknown>).tags as string[])
+        : [];
+      const updatedMarkdown = serializePageToMarkdown({
+        ...existing,
+        frontmatter: nextFm,
+        compiled_truth: combinedBody,
+      }, existingTags);
+
+      const summary: PublishSummary = { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 };
+      const stagedGit = !managed && cfg.record === 'git' ? createStagedConnectorGitBatch() : undefined;
+      const ctx: ConnectorPublishCtx = { engine, sourceId, managed, summary, label: 'Published Works', tag: PUBLISHED_WORKS_KIND, record: cfg.record, dir: cfg.dir, gated: false, ...(stagedGit ? { stagedGit } : {}) };
+      await publishConnectorPage(ctx, {
+        relPath: rec.rel_path,
+        markdown: updatedMarkdown,
+        commitMessage: `published-works(${sourceId}): attach owner transcript for ${rec.slug}`,
+        privateMessage: `published-works(${sourceId}): remove private page ${rec.slug}`,
+        retireReason: `published-works:${sourceId}:transcript_attached`,
+      });
+      if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): attach owner transcript for ${rec.slug}`);
+      rec.transcript_status = 'owner_attached';
+      rec.transcript_sha = sha256;
+      rec.updated_at = nowIso;
+      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary });
+      return { source_id: sourceId, slug: rec.slug, work_key: rec.work_key, transcript_status: 'owner_attached', transcript_sha: sha256 };
+    },
+  );
+}
+
+/** Promote a shared-channel review candidate or confirm an indexed work's first-party role. */
+export async function worksConfirmRole(
+  engine: BrainEngine,
+  sourceId: string,
+  slugOrKey: string,
+  role: PublishedWorkRole,
+  deps: PublishedWorksSyncDeps = {},
+) {
+  assertPublishedWorksSqlCapability(engine);
+  const sourceMeta = await loadActivePublishedWorksSource(engine, sourceId);
+  const cfg = parsePublishedWorksSourceConfig(sourceMeta.config, sourceMeta.local_path ?? '');
+  return withPublishedWorksSync(
+    engine,
+    sourceId,
+    cfg,
+    { sourceId, noExtract: true },
+    async (managed) => {
+      const nowIso = new Date(deps.now ? deps.now() : Date.now()).toISOString();
+      const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
+      const owner = cfg.ownerSlug ? await validateOwnerSlug(engine, cfg.ownerSlug, cfg.linkSources) : null;
+      const entityIndex = buildEntityMatcherIndex(await loadLinkableEntities(engine, cfg.linkSources, sourceId));
+      const summary: PublishSummary = { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 };
+      const stagedGit = !managed && cfg.record === 'git' ? createStagedConnectorGitBatch() : undefined;
+      const ctx: ConnectorPublishCtx = { engine, sourceId, managed, summary, label: 'Published Works', tag: PUBLISHED_WORKS_KIND, record: cfg.record, dir: cfg.dir, gated: true, ...(stagedGit ? { stagedGit } : {}) };
+
+      const candidate = state.review_candidates[slugOrKey];
+      let targetSlug: string;
+      let targetKey: string;
+      if (candidate) {
+        await stageOrPublishWorkItem({
+          ctx,
+          state,
+          item: candidate.item,
+          origin: 'first_party',
+          ownerRole: role,
+          owner,
+          entityIndex,
+          onExisting: 'skip',
+          feedId: candidate.feed_id,
+          confirmedRole: role,
+          nowIso,
+        });
+        delete state.review_candidates[slugOrKey];
+        targetKey = candidate.work_key;
+        targetSlug = state.works[targetKey]!.slug;
+      } else {
+        const rec = findWorkRecord(state.works, slugOrKey);
+        if (!rec) throw opError('not_found', `Work or review candidate "${slugOrKey}" was not found in source "${sourceId}".`, `Run gbrain works status --source ${sourceId} --candidates.`);
+        const existing = await engine.getPage(rec.slug, { sourceId });
+        if (!existing) throw opError('not_found', `Page "${rec.slug}" not found.`, `Run gbrain sync --source ${sourceId}.`);
+        assertInlineBody(existing, 'published-works confirm-role');
+        const links = linkPublishedWork(
+          { work_key: rec.work_key, display_url: rec.display_url, title: rec.title, published_at: rec.published_at, subtype: rec.subtype, description: existing.compiled_truth ?? '' },
+          { origin: 'first_party', ownerRole: role, owner, index: entityIndex },
+        );
+        const rendered = renderPublishedWorkPage({
+          item: { work_key: rec.work_key, display_url: rec.display_url, title: rec.title, published_at: rec.published_at, subtype: rec.subtype, description: existing.compiled_truth ?? '', source_channel: rec.source_channel },
+          slug: rec.slug,
+          origin: 'first_party',
+          ownerRole: role,
+          links,
+        });
+        await publishConnectorPage(ctx, {
+          relPath: rec.rel_path,
+          markdown: rendered.markdown,
+          commitMessage: `published-works(${sourceId}): confirm role ${role} on ${rec.slug}`,
+          privateMessage: `published-works(${sourceId}): remove private page ${rec.slug}`,
+          retireReason: `published-works:${sourceId}:role_confirmed`,
+        });
+        rec.origin = 'first_party';
+        rec.owner_role = role;
+        rec.confirmed_role = role;
+        rec.updated_at = nowIso;
+        targetKey = rec.work_key;
+        targetSlug = rec.slug;
+      }
+
+      if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): confirm role ${role} on ${targetSlug}`);
+      const isManaged = managed !== null;
+      await reconcilePublishedWorksLinks(engine, sourceId, summary.pagesAffected, isManaged);
+      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary });
+      return { source_id: sourceId, slug: targetSlug, work_key: targetKey, origin: 'first_party', owner_role: role };
+    },
+  );
+}
+
+/** Non-destructive provenance adoption of an existing page (`<source>:<slug>`) into the published-works catalog. */
+export async function worksAdopt(
+  engine: BrainEngine,
+  sourceId: string,
+  targetRef: string,
+  opts: { role?: PublishedWorkRole; subtype?: PublishedWorkSubtype } = {},
+  deps: PublishedWorksSyncDeps = {},
+) {
+  assertPublishedWorksSqlCapability(engine);
+  const { sourceId: existingSrc, slug: existingSlug } = parseQualifiedSlugRef(targetRef, 'default');
+  const existingPage = await engine.getPage(existingSlug, { sourceId: existingSrc });
+  if (!existingPage) {
+    throw opError('not_found', `Page "${existingSrc}:${existingSlug}" does not exist.`, 'Pass an existing source:slug page reference (for example, default:media/video/example).');
+  }
+  const fm = (existingPage.frontmatter ?? {}) as Record<string, unknown>;
+  const rawUrl = typeof fm.url === 'string' ? fm.url.trim() : '';
+  if (!rawUrl) {
+    throw opError('invalid_params', `Page "${existingSrc}:${existingSlug}" has no public url in frontmatter to adopt.`, 'Add a public url field or register the public URL with gbrain works add.');
+  }
+  assertSafePublicUrl(rawUrl);
+  const displayUrl = normalizePublicDisplayUrl(rawUrl);
+  const ytId = extractYouTubeVideoId(displayUrl);
+  const workKey = ytId ? `yt:${ytId}` : `url:${displayUrl}`;
+  const sourceMeta = await loadActivePublishedWorksSource(engine, sourceId);
+  const cfg = parsePublishedWorksSourceConfig(sourceMeta.config, sourceMeta.local_path ?? '');
+
+  return withPublishedWorksSync(
+    engine,
+    sourceId,
+    cfg,
+    { sourceId, noExtract: true },
+    async (managed) => {
+      const nowIso = new Date(deps.now ? deps.now() : Date.now()).toISOString();
+      const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
+      const owner = cfg.ownerSlug ? await validateOwnerSlug(engine, cfg.ownerSlug, cfg.linkSources) : null;
+      const entityIndex = buildEntityMatcherIndex(await loadLinkableEntities(engine, cfg.linkSources, sourceId));
+      const summary: PublishSummary = { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 };
+      const stagedGit = !managed && cfg.record === 'git' ? createStagedConnectorGitBatch() : undefined;
+      const ctx: ConnectorPublishCtx = { engine, sourceId, managed, summary, label: 'Published Works', tag: PUBLISHED_WORKS_KIND, record: cfg.record, dir: cfg.dir, gated: true, ...(stagedGit ? { stagedGit } : {}) };
+
+      const item = {
+        work_key: workKey,
+        display_url: displayUrl,
+        title: existingPage.title || existingSlug,
+        published_at: typeof fm.published_at === 'string' ? fm.published_at : null,
+        subtype: opts.subtype ?? 'article',
+        description: `Adopted catalog entry referencing [[${existingSrc}:${existingSlug}]].`,
+        public_verified: true,
+      };
+      await stageOrPublishWorkItem({
+        ctx, state, item, origin: 'first_party', ownerRole: opts.role ?? 'author', owner, entityIndex, onExisting: 'alias', snapshotOnly: true, nowIso,
+      });
+      if (state.works[workKey]) {
+        state.works[workKey]!.adopted_from = { source_id: existingSrc, slug: existingSlug };
+      }
+      delete state.adoption_candidates[workKey];
+      if (stagedGit) await flushStagedConnectorGit(ctx, `published-works(${sourceId}): adopt ${existingSrc}:${existingSlug}`);
+      const isManaged = managed !== null;
+      await reconcilePublishedWorksLinks(engine, sourceId, summary.pagesAffected, isManaged);
+      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary });
+      return {
+        source_id: sourceId,
+        work_key: workKey,
+        slug: state.works[workKey]?.slug ?? null,
+        adopted_from: `${existingSrc}:${existingSlug}`,
+      };
+    },
+  );
+}
+
+/**
+ * Retract a published work via deleteConnectorPage (managed/unmanaged Git/DB + fact retirement)
+ * and record a durable tombstone that survives future syncs AND --reset-checkpoint.
+ */
+export async function worksRemove(
+  engine: BrainEngine,
+  sourceId: string,
+  slugOrKey: string,
+  reason?: string,
+  deps: PublishedWorksSyncDeps = {},
+) {
+  assertPublishedWorksSqlCapability(engine);
+  const sourceMeta = await loadActivePublishedWorksSource(engine, sourceId);
+  const cfg = parsePublishedWorksSourceConfig(sourceMeta.config, sourceMeta.local_path ?? '');
+  return withPublishedWorksSync(
+    engine,
+    sourceId,
+    cfg,
+    { sourceId, noExtract: true },
+    async (managed) => {
+      const nowIso = new Date(deps.now ? deps.now() : Date.now()).toISOString();
+      const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
+      const rec = findWorkRecord(state.works, slugOrKey);
+      if (!rec) throw opError('not_found', `Work "${slugOrKey}" was not found in source "${sourceId}".`, `Run gbrain works list --source ${sourceId}.`);
+      const summary: PublishSummary = { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 };
+      const ctx: ConnectorPublishCtx = { engine, sourceId, managed, summary, label: 'Published Works', tag: PUBLISHED_WORKS_KIND, record: cfg.record, dir: cfg.dir };
+      await deleteConnectorPage(ctx, rec.rel_path, `published-works(${sourceId}): remove ${rec.slug}`, `published-works:${sourceId}:removed`);
+      state.suppressions[rec.work_key] = {
+        work_key: rec.work_key,
+        slug: rec.slug,
+        removed_at: nowIso,
+        reason: reason ?? null,
+      };
+      delete state.works[rec.work_key];
+      await writeDurableSuppressions(engine, sourceId, sourceMeta.incarnation, state.suppressions);
+      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary });
+      return {
+        source_id: sourceId,
+        work_key: rec.work_key,
+        slug: rec.slug,
+        suppressed: true,
+        facts_retired: summary.factsRetired,
+        note: 'Removed from active memory and working HEAD. Prior Git history and backups may still contain earlier commits.',
+      };
+    },
+  );
+}
+
+/** Clear a work's suppression tombstone so the next sync (or immediate refresh) re-ingests it. */
+export async function worksRestore(
+  engine: BrainEngine,
+  sourceId: string,
+  slugOrKey: string,
+  _deps: PublishedWorksSyncDeps = {},
+) {
+  assertPublishedWorksSqlCapability(engine);
+  const sourceMeta = await loadActivePublishedWorksSource(engine, sourceId);
+  const cfg = parsePublishedWorksSourceConfig(sourceMeta.config, sourceMeta.local_path ?? '');
+  return withPublishedWorksSync(
+    engine,
+    sourceId,
+    cfg,
+    { sourceId, noExtract: true },
+    async (managed) => {
+      const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
+      const match = state.suppressions[slugOrKey] ?? Object.values(state.suppressions).find((s) => s.slug === slugOrKey) ?? null;
+      if (!match) {
+        throw opError('not_found', `No suppressed work matching "${slugOrKey}" in source "${sourceId}".`, `Run gbrain works list --source ${sourceId} --excluded to view suppressed works.`);
+      }
+      delete state.suppressions[match.work_key];
+      await writeDurableSuppressions(engine, sourceId, sourceMeta.incarnation, state.suppressions);
+      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true });
+      return {
+        source_id: sourceId,
+        work_key: match.work_key,
+        slug: match.slug,
+        restored: true,
+        next: `gbrain sync --source ${sourceId}`,
+      };
+    },
+  );
+}
+
+export async function worksList(
+  engine: BrainEngine,
+  opts: { sourceId?: string; subtype?: string; excluded?: boolean; allowedSourceIds?: readonly string[] | null } = {},
+) {
+  assertPublishedWorksSqlCapability(engine);
+  const ids = opts.sourceId
+    ? [await resolvePublishedWorksSourceId(engine, opts.sourceId, opts.allowedSourceIds)]
+    : await listPublishedWorksSourceIds(engine, opts.allowedSourceIds);
+  const managed = await readManagedMode(engine);
+  const sources: Array<{ source_id: string; works: WorkRecord[]; excluded: Array<{ work_key: string; slug: string; removed_at: string; reason: string | null }> }> = [];
+  for (const id of ids) {
+    const meta = await loadActivePublishedWorksSource(engine, id);
+    const rawState = await readConnectorCursorState(engine, meta, managed);
+    const state = normalizePublishedWorksState(rawState);
+    const durableSuppressions = await readDurableSuppressions(engine, id, meta.incarnation);
+    state.suppressions = { ...state.suppressions, ...durableSuppressions };
+    let works = Object.values(state.works);
+    if (opts.subtype) works = works.filter((w) => w.subtype === opts.subtype);
+    works.sort((a, b) => (b.published_at ?? '').localeCompare(a.published_at ?? '') || a.slug.localeCompare(b.slug));
+    const excluded = Object.values(state.suppressions).sort((a, b) => b.removed_at.localeCompare(a.removed_at));
+    sources.push({ source_id: id, works: opts.excluded ? [] : works, excluded: opts.excluded ? excluded : [] });
+  }
+  return { sources };
+}
+
+export async function worksStatus(
+  engine: BrainEngine,
+  opts: { sourceId?: string; candidates?: boolean; allowedSourceIds?: readonly string[] | null } = {},
+) {
+  assertPublishedWorksSqlCapability(engine);
+  const ids = opts.sourceId
+    ? [await resolvePublishedWorksSourceId(engine, opts.sourceId, opts.allowedSourceIds)]
+    : await listPublishedWorksSourceIds(engine, opts.allowedSourceIds);
+  const allHolds = await readAllSourceHolds(engine, { sourceIds: ids });
+  const holdsBySource = new Map(allHolds.map((h) => [h.sourceId, h.held]));
+
+  const managed = await readManagedMode(engine);
+  const sources = [];
+  for (const id of ids) {
+    const meta = await loadActivePublishedWorksSource(engine, id);
+    const cfg = parsePublishedWorksSourceConfig(meta.config, meta.local_path ?? '');
+    const rawState = await readConnectorCursorState(engine, meta, managed);
+    const state = normalizePublishedWorksState(rawState);
+    const durableSuppressions = await readDurableSuppressions(engine, id, meta.incarnation);
+    state.suppressions = { ...state.suppressions, ...durableSuppressions };
+    const held = holdsBySource.get(id) ?? [];
+    sources.push({
+      source_id: id,
+      record: cfg.record,
+      owner_slug: cfg.ownerSlug,
+      feeds: cfg.feeds.map((f) => ({
+        feed_id: f.feed_id,
+        kind: f.kind,
+        display_url: f.display_url,
+        ownership: f.ownership,
+        role: f.role,
+        subtype: f.subtype,
+        cursor: state.feed_cursors[f.feed_id] ?? null,
+      })),
+      works_count: Object.keys(state.works).length,
+      suppressed_count: Object.keys(state.suppressions).length,
+      held_count: held.length,
+      held,
+      adoption_candidates: Object.values(state.adoption_candidates),
+      review_candidates_count: Object.keys(state.review_candidates).length,
+      ...(opts.candidates ? { review_candidates: Object.values(state.review_candidates) } : {}),
+    });
+  }
+  return { sources };
+}
+
+export { parseMarkdown };

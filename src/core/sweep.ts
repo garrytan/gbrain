@@ -343,6 +343,12 @@ export function _resetDeferredSegmentedPagesForTests(): void {
  * stampExtracted advancing the links_extracted_at watermark (both kinds
  * run here, so stamping is correct per extract.ts's C3/D6 rule).
  */
+async function isPublishedWorksSource(engine: BrainEngine, sourceId: string): Promise<boolean> {
+  const { fetchSource, parseSourceConfig } = await import('./sources-load.ts');
+  const row = await fetchSource(engine, sourceId);
+  return row ? parseSourceConfig(row.config).kind === 'published-works' : false;
+}
+
 async function runLinksTimelinePass(
   engine: BrainEngine,
   ctx: PassCtx & FreshBudget & { cutoffIso: string; log: (msg: string) => void },
@@ -400,10 +406,9 @@ async function runLinksTimelinePass(
   const { resolveCandidateSources, stampExtracted, resolveLinkFallbackDefault } = await import('../commands/extract.ts');
 
   const resolver = makeResolver(engine, { mode: 'batch', sourceId });
-  const globalBasename = await isGlobalBasenameEnabled(engine);
+  const [globalBasename, skipBodyLinks, { loadActivePackForLocalEngine }] = await Promise.all([isGlobalBasenameEnabled(engine), isPublishedWorksSource(engine, sourceId), import('./schema-pack/best-effort.ts')]);
   // #3190: pack-aware verbs — the sweep must type edges the same way the
   // extract command does or reconciliation flip-flops the link_type.
-  const { loadActivePackForLocalEngine } = await import('./schema-pack/best-effort.ts');
   const pack = (await loadActivePackForLocalEngine(engine, { sourceId }))?.manifest ?? null;
   if (linksEnabled && !pack) throw new Error('Cannot extract links: active schema pack is unavailable.');
 
@@ -459,7 +464,7 @@ async function runLinksTimelinePass(
       if (linksEnabled) {
         // skipFrontmatter matches user-invoked `gbrain extract links`
         // (frontmatter backfill stays a migration-orchestrator concern).
-        const extracted = await linksOf(snapshot, { skipFrontmatter: true, globalBasename, pack, temporal: segmented,
+        const extracted = await linksOf(snapshot, { skipFrontmatter: true, ...(skipBodyLinks ? { skipBodyLinks: true } : {}), globalBasename, pack, temporal: segmented,
           ...(segmented && timelineEnabled ? { onBlock: timelineOf } : {}) });
         if (extracted.temporalBody) temporalBodies.set(slug, extracted.temporalBody);
         if (extracted.candidates.length > 0) {

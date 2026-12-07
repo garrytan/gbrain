@@ -261,6 +261,27 @@ export async function runEnforcedCliOnly(command: string, subArgs: string[], dep
     if (['--pending', '--supersessions', '--session', '--watch', '--since-last-run'].some(f => subArgs.some(a => a === f || a.startsWith(f + '=')))) await refuseEnforced(label, 'arguments_not_allowed');
     return deps.handleCliOnly(command, subArgs);
   }
+  if (command === 'works') {
+    const probe = await deps.connectEngine();
+    try {
+      const ea = await enforcedAccess(probe, label);
+      const srcIdx = subArgs.findIndex((a) => a === '--source' || a.startsWith('--source='));
+      if (srcIdx >= 0) {
+        const tok = subArgs[srcIdx]!;
+        const reqSource = tok === '--source' ? subArgs[srcIdx + 1] : tok.slice('--source='.length);
+        if (reqSource && ea.hiddenSources.has(reqSource)) await refuseEnforced(label, 'target_not_readable', { engine: probe });
+      }
+      emitFilteredNotice();
+      const { listPublishedWorksSourceIds } = await import('../core/published-works/works-ops.ts');
+      const allIds = await listPublishedWorksSourceIds(probe);
+      const readableIds = allIds.filter((id) => !ea.hiddenSources.has(id));
+      const { runWorks } = await import('../commands/works.ts');
+      await runWorks(probe, subArgs, { allowedSourceIds: readableIds });
+      return;
+    } finally {
+      await probe.disconnect().catch(() => {});
+    }
+  }
   if (command === 'doctor' && subArgs.some(a => a !== '--json')) await refuseEnforced(label, 'arguments_not_allowed');
   const syncSource = command === 'sync' || command === 'sources' ? syncSourceArg(command, subArgs) : undefined;
   if (syncSource === null) await refuseEnforced(label, 'arguments_not_allowed');

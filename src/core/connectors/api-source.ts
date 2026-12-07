@@ -29,9 +29,13 @@ import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedErr
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { slugifyPath } from '../sync.ts';
-import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
 import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
+import { parseMarkdown } from '../markdown.ts';
+import { parseFactsFence } from '../facts-fence.ts';
+import { folderRestricted, isDerivationPrivate } from '../search/private-visibility.ts';
+import type { PreparedContentImport } from '../persistence/prepared-import.ts';
 
 export const DAY_MS = 86_400_000;
 
@@ -103,6 +107,32 @@ export interface PublishSummary {
   added: number; modified: number; deleted: number; chunksCreated: number; embedded: number; pagesAffected: string[]; factsRetired: number;
 }
 
+export interface StagedConnectorWrite {
+  slug: string;
+  relPath: string;
+  filePath: string;
+  markdown: string;
+  created: boolean;
+  retireReason: string;
+  onStage?: (stage: 'committed' | 'imported') => Promise<void> | void;
+}
+
+export interface StagedConnectorRemoval {
+  relPath: string;
+  filePath: string;
+  commitMessage: string;
+}
+
+/** Opt-in staged batch buffer for unmanaged Git connector runs (0 bytes before privacy/gate pass, 1 commit per flush). */
+export interface StagedConnectorGitBatch {
+  writes: StagedConnectorWrite[];
+  removals: StagedConnectorRemoval[];
+}
+
+export function createStagedConnectorGitBatch(): StagedConnectorGitBatch {
+  return { writes: [], removals: [] };
+}
+
 export interface ConnectorPublishCtx {
   engine: BrainEngine; sourceId: string; managed: ManagedConnectorSync | null; summary: PublishSummary;
   /** The kind as people name it in messages ("Meetings", "Slack"), and the lower-case tag in commit subjects and logs. */
@@ -110,6 +140,8 @@ export interface ConnectorPublishCtx {
   record: 'git' | 'database'; dir: string | null;
   /** An unmanaged import passes the external-untrusted write gate, as every managed connector import does. */
   gated?: boolean;
+  /** Opt-in staged unmanaged-Git mode: screens fences/privacy/writeGate before touching disk, batches into 1 Git commit. */
+  stagedGit?: StagedConnectorGitBatch;
 }
 
 export interface ConnectorPage {
@@ -121,6 +153,17 @@ export interface ConnectorPage {
   privateMessage: string;
   /** Recorded on the retired facts when the page changed. */
   retireReason: string;
+  /** Optional stage callback for staged unmanaged-Git mode. */
+  onStage?: (stage: 'committed' | 'imported') => Promise<void> | void;
+}
+
+function hasPrivateFactsRow(text: string | null | undefined): boolean {
+  if (!text) return false;
+  try {
+    return parseFactsFence(text).facts.some((f) => f.visibility !== 'world');
+  } catch {
+    return false;
+  }
 }
 
 /** Publishes one page in the source's record mode; counts it and retires the facts of a changed page. */
@@ -136,6 +179,71 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const result = await managed.importMarkdown(relPath, markdown);
     status = result.status; created = result.created;
     summary.chunksCreated += result.chunks;
+  } else if (ctx.stagedGit) {
+    const existing = await engine.getPage(slug, { sourceId });
+    if (existing) assertInlineBody(existing, `${ctx.tag} staged connector publish`);
+    markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
+    const parsed = parseMarkdown(markdown, relPath);
+    const folderRestr = await folderRestricted(engine, sourceId, slug);
+    const hasPrivateFence = hasPrivateFactsRow(parsed.compiled_truth) || hasPrivateFactsRow(parsed.timeline)
+      || (existing ? (hasPrivateFactsRow(existing.compiled_truth) || hasPrivateFactsRow(existing.timeline)) : false);
+    const isPrivate = hasPrivateFence
+      || isDerivationPrivate({ type: parsed.type, frontmatter: parsed.frontmatter, folder_restricted: folderRestr })
+      || (existing ? isDerivationPrivate({ type: existing.type, frontmatter: existing.frontmatter, folder_restricted: folderRestr }) : false);
+
+    const { importFromContent } = await import('../import-file.ts');
+    const importOpts = {
+      noEmbed: true,
+      sourceId,
+      sourcePath: relPath,
+      preserveGateMarkers: true,
+      holdNoncanonicalPrivate: true,
+      content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
+      ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}),
+    };
+    let prepared: PreparedContentImport | undefined;
+    const screenRes = await importFromContent(engine, slug, markdown, {
+      ...importOpts,
+      holdNoncanonicalPrivate: true,
+      prepare: async (p) => { prepared = p; return p.result; },
+    });
+    if (screenRes.status === 'error' || screenRes.error) throw new Error(screenRes.error ?? `Import failed for ${relPath}`);
+    const quarantined = screenRes.quarantined === true;
+    const isNoop = prepared ? prepared.noop : screenRes.status === 'skipped';
+
+    if (ctx.record === 'git') {
+      const root = await gitCheckoutOf(ctx.dir);
+      if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
+      const filePath = join(ctx.dir, relPath);
+      if (!isWriteTargetContained(filePath, ctx.dir)) throw new OperationError('invalid_params', `${relPath} resolves outside the source directory.`, 'This is a gbrain defect; report it.');
+      if (isPrivate || quarantined) {
+        if (existsSync(filePath)) {
+          ctx.stagedGit.removals.push({ relPath, filePath, commitMessage: page.privateMessage });
+        }
+        // DB-only import so 0 bytes are written to working tree or Git history.
+        const dbRes = await importFromContent(engine, slug, markdown, { ...importOpts, holdNoncanonicalPrivate: true });
+        if (dbRes.status === 'error' || dbRes.error) throw new Error(dbRes.error ?? `Import failed for ${relPath}`);
+        status = dbRes.status === 'imported' ? 'imported' : 'skipped';
+        created = !existing;
+        summary.chunksCreated += dbRes.chunks;
+      } else if (isNoop) {
+        return 'unchanged';
+      } else {
+        const idx = ctx.stagedGit.writes.findIndex((w) => w.slug === slug);
+        const entry: StagedConnectorWrite = { slug, relPath, filePath, markdown, created: !existing, retireReason: page.retireReason, onStage: page.onStage };
+        if (idx >= 0) ctx.stagedGit.writes[idx] = entry;
+        else ctx.stagedGit.writes.push(entry);
+        return existing ? 'modified' : 'added';
+      }
+    } else {
+      if (isNoop) return 'unchanged';
+      const dbRes = await importFromContent(engine, slug, markdown, { ...importOpts, holdNoncanonicalPrivate: true });
+      if (dbRes.status === 'error' || dbRes.error) throw new Error(dbRes.error ?? `Import failed for ${relPath}`);
+      status = dbRes.status === 'imported' ? 'imported' : 'skipped';
+      created = !existing;
+      summary.chunksCreated += dbRes.chunks;
+      await page.onStage?.('imported');
+    }
   } else {
     const existing = await engine.getPage(slug, { sourceId });
     markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
@@ -170,6 +278,78 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
   const retired = await retireFactsFromPage(engine, { sourceId, slug, reason: page.retireReason, managed: !!managed });
   summary.factsRetired += retired.retired;
   return 'modified';
+}
+
+/**
+ * Flush a staged unmanaged-Git batch: re-verifies lease if supplied, writes accepted files and removes
+ * turned-private files, creates ONE batched `commitPathsLocked` commit, then imports every accepted page to DB.
+ */
+export async function flushStagedConnectorGit(
+  ctx: ConnectorPublishCtx,
+  commitMessage: string,
+  opts: { assertLease?: () => Promise<void> } = {},
+): Promise<{ committed: number; imported: number }> {
+  const batch = ctx.stagedGit;
+  if (!batch || (batch.writes.length === 0 && batch.removals.length === 0)) {
+    return { committed: 0, imported: 0 };
+  }
+  if (ctx.managed || ctx.record !== 'git') return { committed: 0, imported: 0 };
+  await opts.assertLease?.();
+  const root = await gitCheckoutOf(ctx.dir);
+  if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, ctx.sourceId);
+
+  const commitPaths: string[] = [];
+  for (const r of batch.removals) {
+    if (isWriteTargetContained(r.filePath, ctx.dir) && existsSync(r.filePath)) {
+      rmSync(r.filePath);
+      commitPaths.push(checkoutPath(root, ctx.dir, r.relPath));
+    }
+  }
+  for (const w of batch.writes) {
+    if (!isWriteTargetContained(w.filePath, ctx.dir)) {
+      throw new OperationError('invalid_params', `${w.relPath} resolves outside the source directory.`, 'This is a gbrain defect; report it.');
+    }
+    mkdirSync(join(w.filePath, '..'), { recursive: true, mode: 0o700 });
+    atomicWriteFileSync(w.filePath, w.markdown, { mode: 0o600 });
+    commitPaths.push(checkoutPath(root, ctx.dir, w.relPath));
+  }
+  if (commitPaths.length > 0) {
+    const uniquePaths = [...new Set(commitPaths)];
+    const { commitPathsLocked } = await import('../git/commit-push.ts');
+    commitPathsLocked(ctx.dir, uniquePaths, commitMessage, { lockWaitMs: 30_000 });
+  }
+  const writes = [...batch.writes];
+  batch.writes.length = 0;
+  batch.removals.length = 0;
+
+  let imported = 0;
+  const { importFromContent } = await import('../import-file.ts');
+  for (const w of writes) {
+    await w.onStage?.('committed');
+    const result = await importFromContent(ctx.engine, w.slug, w.markdown, {
+      noEmbed: true,
+      sourceId: ctx.sourceId,
+      sourcePath: w.relPath,
+      preserveGateMarkers: true,
+      holdNoncanonicalPrivate: true,
+      content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
+      ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: w.relPath }, requestId: null } } : {}),
+    });
+    if (result.status === 'error' || result.error) throw new Error(result.error ?? `Import failed for ${w.relPath}`);
+    ctx.summary.chunksCreated += result.chunks;
+    if (result.status === 'imported') {
+      ctx.summary.pagesAffected.push(w.slug);
+      if (w.created) ctx.summary.added++;
+      else {
+        ctx.summary.modified++;
+        const retired = await retireFactsFromPage(ctx.engine, { sourceId: ctx.sourceId, slug: w.slug, reason: w.retireReason, managed: false });
+        ctx.summary.factsRetired += retired.retired;
+      }
+      imported++;
+    }
+    await w.onStage?.('imported');
+  }
+  return { committed: commitPaths.length, imported };
 }
 
 /**

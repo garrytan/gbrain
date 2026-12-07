@@ -61,6 +61,7 @@ import { CONNECTOR_FACTS_PAGE_LIMIT } from '../connectors/api-source.ts';
 import type { GoogleSourceConfig } from '../google/types.ts';
 import { isTrustTier, minTrust } from '../trust/tier.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from './content-author-schema.ts';
+import { carryOwnerTranscriptFence } from '../published-works/transcript-fence.ts';
 
 interface ConnectorLease { handle: DbLockHandle; signal: AbortSignal; }
 type ConnectorIntentKind = 'connector_v2_import' | 'connector_v2_delete' | 'connector_v2_checkpoint' | 'connector_v2_google_receipts';
@@ -1415,9 +1416,9 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   if (hold) throw connectorFenceRefusal(row.source_id, row.slug, hold);
   const fenced = storedFence && hasFence(snapshot!.page.compiled_truth)
     ? preserveCanonicalFences(snapshot!.page, parsed.compiled_truth) : parsed.compiled_truth;
-  const content = (carried.materialized || fenced !== parsed.compiled_truth) && snapshot
+  const content = carryOwnerTranscriptFence(snapshot?.page ?? null, (carried.materialized || fenced !== parsed.compiled_truth) && snapshot
     ? serializePageToMarkdown({ ...snapshot.page, ...parsed, compiled_truth: fenced, timeline: carried.timeline, type: parsed.typeExplicit ? parsed.type : snapshot.page.type }, parsed.tags)
-    : p.content;
+    : p.content, p.sourcePath);
   let prepared: PreparedContentImport | undefined;
   const tier = 'external_untrusted';
   const result = await importFromContent(engine, row.slug, content, { sourceId: row.source_id, sourcePath: p.sourcePath,

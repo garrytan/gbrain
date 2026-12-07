@@ -2144,6 +2144,7 @@ off until the user opts in, and paid enrichment is a separate choice.
 | Generic "ingest this" (auto-routes to above) | `skills/ingest/SKILL.md` |
 | "two-tier extraction", "triage then deep read", "smart model routing", "cheap triage expensive analysis" | `skills/two-tier-extraction/SKILL.md` |
 | "bulk ingest", "bulk import", "ingest all", "ingestion pipeline" | `skills/bulk-ingestion/SKILL.md` |
+| "catalog my published works", "index my YouTube channel", "sync my podcast feed", "import my videos/essays", "attach transcript to my interview" | `gbrain sources add <id> --kind published-works` & `gbrain works` directly. See `docs/guides/published-works.md` |
 | "ingest this publication", "ingest this whole blog", "ingest this feed", "ingest this newsletter archive" | `skills/blog-ingest/SKILL.md` |
 | "chatgpt export", "claude export", "perplexity export", "conversation history" | `skills/conversation-archive/SKILL.md` |
 | "connect my chatgpt", "connect my claude account", "sync my chat history", "chatgpt oauth", "auto-import my chats", "keep my conversations synced" | `skills/chat-connectors/SKILL.md` |

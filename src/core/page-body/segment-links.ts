@@ -146,20 +146,24 @@ export async function extractSegmentedPageLinks(engine: BrainEngine, page: Segme
   const temporalBody: TemporalBody = { lines: [], narrative: [], ranged: [] };
   let seq = 0;
   let attendanceComplete = true;
-  for await (const w of bodyWindows(engine, page, opts)) {
-    const body = await extractBodyLinks(page.slug, w.text, page.type, resolver,
-      { ...opts, roleText, regexBudget, window: { start: w.start, end: w.end, offset: w.offset } });
-    attendanceComplete &&= body.attendanceComplete;
-    opts.onBlock?.(w.block);
-    for (const link of body.links) {
-      const key = candidateKey(link.candidate);
-      const prior = kept.get(key);
-      if (!prior || link.pass < prior.pass || (link.pass === prior.pass && link.index < prior.index)) kept.set(key, { ...detachedValue(link), seq: seq++ });
+  if (!opts.skipBodyLinks || opts.onBlock || opts.temporal) {
+    for await (const w of bodyWindows(engine, page, opts)) {
+      if (!opts.skipBodyLinks) {
+        const body = await extractBodyLinks(page.slug, w.text, page.type, resolver,
+          { ...opts, roleText, regexBudget, window: { start: w.start, end: w.end, offset: w.offset } });
+        attendanceComplete &&= body.attendanceComplete;
+        for (const link of body.links) {
+          const key = candidateKey(link.candidate);
+          const prior = kept.get(key);
+          if (!prior || link.pass < prior.pass || (link.pass === prior.pass && link.index < prior.index)) kept.set(key, { ...detachedValue(link), seq: seq++ });
+        }
+      }
+      opts.onBlock?.(w.block);
+      if (!opts.temporal) continue;
+      temporalBody.lines.push(...detachedValue(datedLines(w.block.text)));
+      if (w.block.region === 'truth') temporalBody.narrative.push(...detachedValue(narrativeRefs(w.block.text)));
+      for (const line of rangedRelationLines(w.text)) if (line.start >= w.start && line.start < w.end) temporalBody.ranged.push(detachedValue({ ...line, start: line.start + w.offset }));
     }
-    if (!opts.temporal) continue;
-    temporalBody.lines.push(...detachedValue(datedLines(w.block.text)));
-    if (w.block.region === 'truth') temporalBody.narrative.push(...detachedValue(narrativeRefs(w.block.text)));
-    for (const line of rangedRelationLines(w.text)) if (line.start >= w.start && line.start < w.end) temporalBody.ranged.push(detachedValue({ ...line, start: line.start + w.offset }));
   }
   const fm = await frontmatterLinks(page.slug, page.frontmatter, page.type, resolver, opts);
   const body = [...kept.values()].sort((a, b) => a.pass - b.pass || a.index - b.index || a.seq - b.seq).map(link => link.candidate);

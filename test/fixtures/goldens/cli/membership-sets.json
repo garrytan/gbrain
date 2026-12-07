@@ -261,7 +261,8 @@
         "waiting",
         "wakeshift",
         "watch",
-        "whoknows"
+        "whoknows",
+        "works"
       ],
       "CLI_ONLY_SELF_HELP": [
         "access",
@@ -386,7 +387,8 @@
         "waiting",
         "wakeshift",
         "watch",
-        "whoknows"
+        "whoknows",
+        "works"
       ],
       "SELF_HELP_WITHOUT_ENGINE": [
         "access",
@@ -443,7 +445,8 @@
         "value",
         "wakeshift",
         "watch",
-        "whoknows"
+        "whoknows",
+        "works"
       ],
       "STARTUP_HOOK_SKIP_COMMANDS": [
         "bundled-skill",
@@ -520,7 +523,8 @@
         "trust",
         "value",
         "wakeshift",
-        "watch"
+        "watch",
+        "works"
       ],
       "THIN_CLIENT_REFUSE_HINTS": [
         "advisor",
@@ -565,7 +569,8 @@
         "sync",
         "takes",
         "transcripts",
-        "wakeshift"
+        "wakeshift",
+        "works"
       ]
     }
   },

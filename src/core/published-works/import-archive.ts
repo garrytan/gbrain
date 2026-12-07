@@ -1,0 +1,519 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { extname } from 'node:path';
+import type { BrainEngine } from '../engine.ts';
+import { opError, OperationError } from '../ops/contract.ts';
+import {
+  createStagedConnectorGitBatch,
+  flushStagedConnectorGit,
+  type ConnectorPublishCtx,
+  type PublishSummary,
+} from '../connectors/api-source.ts';
+import { assertPublishedWorksSqlCapability, loadActivePublishedWorksSource, withPublishedWorksSync } from './lock.ts';
+import { parsePublishedWorksSourceConfig } from './source-config.ts';
+import {
+  assertSafePublicUrl,
+  computeWorkKey,
+  extractYouTubeVideoId,
+  normalizePublicDisplayUrl,
+} from './url-resolve.ts';
+import {
+  fetchPublicUrlSnapshot,
+  resolveYouTubeApiKey,
+  verifyAndFetchYouTubeItem,
+} from './youtube-api.ts';
+import { buildEntityMatcherIndex, loadLinkableEntities, validateOwnerSlug } from './linker.ts';
+import {
+  createRunBudget,
+  loadPublishedWorksState,
+  reconcilePublishedWorksLinks,
+  savePublishedWorksState,
+  stageOrPublishWorkItem,
+} from './sync.ts';
+import { worksImportFileChanged } from './errors.ts';
+import {
+  PUBLISHED_WORKS_IMPORT_OP,
+  PUBLISHED_WORKS_KIND,
+  isPublishedWorkRole,
+  isPublishedWorkSubtype,
+  type NormalizedWorkItem,
+  type OnExistingPolicy,
+  type PublishedWorkOrigin,
+  type PublishedWorkRole,
+  type PublishedWorkSubtype,
+  type PublishedWorksSyncDeps,
+} from './types.ts';
+
+export type ImportArchiveFormat = 'urls' | 'jsonl' | 'csv';
+
+export interface ParsedArchiveRow {
+  row_index: number;
+  url: string;
+  role?: PublishedWorkRole;
+  subtype?: PublishedWorkSubtype;
+  title?: string;
+  published_at?: string;
+  description?: string;
+  transcript?: string;
+  guests?: string[];
+  topics?: string[];
+  tags?: string[];
+  origin?: PublishedWorkOrigin;
+}
+
+export interface ImportRowReceipt {
+  row_index: number;
+  work_key: string | null;
+  status: 'imported' | 'skipped' | 'held' | 'failed';
+  reason?: string;
+  code?: string;
+  slug?: string;
+}
+
+export interface ImportCheckpointData {
+  version: 1;
+  checkpoint_id: string;
+  source_id: string;
+  file_sha256: string;
+  format: ImportArchiveFormat;
+  completed_rows: Record<number, ImportRowReceipt>;
+  updated_at: string;
+}
+
+export interface WorksImportOpts {
+  filePath: string;
+  rawBytes: Uint8Array | Buffer;
+  format?: ImportArchiveFormat;
+  role?: PublishedWorkRole;
+  origin?: PublishedWorkOrigin;
+  onExisting?: OnExistingPolicy;
+  resumeCheckpointId?: string;
+  limit?: number;
+  dryRun?: boolean;
+}
+
+export interface WorksImportResult {
+  checkpoint_id: string;
+  source_id: string;
+  format: ImportArchiveFormat;
+  dry_run: boolean;
+  total_rows: number;
+  imported: number;
+  skipped: number;
+  held: number;
+  failed: number;
+  partial_reason: 'limit_reached' | null;
+  resume_command: string | null;
+  rows: ImportRowReceipt[];
+}
+
+export function detectArchiveFormat(filePath: string, explicit?: string): ImportArchiveFormat {
+  if (explicit === 'urls' || explicit === 'jsonl' || explicit === 'csv') return explicit;
+  const ext = extname(filePath).toLowerCase();
+  if (ext === '.jsonl' || ext === '.ndjson') return 'jsonl';
+  if (ext === '.csv') return 'csv';
+  return 'urls';
+}
+
+function normalizeDateField(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const t = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return t;
+  if (/^\d{8}$/.test(t)) return `${t.slice(0, 4)}-${t.slice(4, 6)}-${t.slice(6, 8)}`;
+  const parsed = Date.parse(t);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : undefined;
+}
+
+function splitSemicolonList(raw: unknown): string[] | undefined {
+  if (Array.isArray(raw)) {
+    const out = raw.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim());
+    return out.length ? out : undefined;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const out = raw.split(';').map((s) => s.trim()).filter(Boolean);
+    return out.length ? out : undefined;
+  }
+  return undefined;
+}
+
+function parseCsvLine(line: string): string[] {
+  const fields: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+      else if (ch === '"') inQuotes = false;
+      else cur += ch;
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      fields.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  fields.push(cur);
+  return fields;
+}
+
+export function parseArchiveText(rawText: string, format: ImportArchiveFormat): ParsedArchiveRow[] {
+  const lines = rawText.replace(/^\uFEFF/, '').split(/\r?\n/);
+  const rows: ParsedArchiveRow[] = [];
+
+  if (format === 'urls') {
+    lines.forEach((line, idx) => {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) return;
+      rows.push({ row_index: idx + 1, url: trimmed });
+    });
+    return rows;
+  }
+
+  if (format === 'jsonl') {
+    lines.forEach((line, idx) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      let obj: Record<string, unknown>;
+      try {
+        obj = JSON.parse(trimmed) as Record<string, unknown>;
+      } catch {
+        throw opError('invalid_params', `Invalid JSON on line ${idx + 1} of JSONL import file.`, 'Fix the malformed JSON line and retry.');
+      }
+      const ytId = typeof obj.id === 'string' && /^[a-zA-Z0-9_-]{11}$/.test(obj.id.trim()) ? obj.id.trim() : null;
+      const url = typeof obj.url === 'string' && obj.url.trim()
+        ? obj.url.trim()
+        : typeof obj.webpage_url === 'string' && obj.webpage_url.trim()
+          ? obj.webpage_url.trim()
+          : ytId
+            ? `https://www.youtube.com/watch?v=${ytId}`
+            : '';
+      if (!url) return;
+      rows.push({
+        row_index: idx + 1,
+        url,
+        ...(isPublishedWorkRole(obj.role) ? { role: obj.role } : {}),
+        ...(isPublishedWorkSubtype(obj.subtype) ? { subtype: obj.subtype } : {}),
+        ...(typeof obj.title === 'string' && obj.title.trim() ? { title: obj.title.trim() } : {}),
+        ...(normalizeDateField(obj.published_at ?? obj.upload_date) ? { published_at: normalizeDateField(obj.published_at ?? obj.upload_date) } : {}),
+        ...(typeof obj.description === 'string' && obj.description.trim() ? { description: obj.description.trim() } : {}),
+        ...(typeof obj.transcript === 'string' && obj.transcript.trim() ? { transcript: obj.transcript.trim() } : {}),
+        ...(splitSemicolonList(obj.guests) ? { guests: splitSemicolonList(obj.guests) } : {}),
+        ...(splitSemicolonList(obj.topics) ? { topics: splitSemicolonList(obj.topics) } : {}),
+        ...(splitSemicolonList(obj.tags) ? { tags: splitSemicolonList(obj.tags) } : {}),
+        ...(obj.origin === 'first_party' || obj.origin === 'third_party' ? { origin: obj.origin } : {}),
+      });
+    });
+    return rows;
+  }
+
+  // CSV (including YouTube Takeout "Video ID" column)
+  const nonEmpty = lines.map((l, idx) => ({ l, idx: idx + 1 })).filter((x) => x.l.trim().length > 0);
+  if (nonEmpty.length === 0) return [];
+  const header = parseCsvLine(nonEmpty[0]!.l).map((h) => h.trim().toLowerCase());
+  const col = (...names: string[]) => {
+    for (const name of names) {
+      const i = header.indexOf(name);
+      if (i >= 0) return i;
+    }
+    return -1;
+  };
+  const iUrl = col('url', 'webpage_url', 'link');
+  const iVideoId = col('video id', 'video_id');
+  const iRole = col('role');
+  const iSubtype = col('subtype');
+  const iTitle = col('title');
+  const iDate = col('published_at', 'date', 'upload_date', 'playlist video creation timestamp');
+  const iDesc = col('description');
+  const iTranscript = col('transcript');
+  const iGuests = col('guests');
+  const iTopics = col('topics');
+  const iTags = col('tags');
+  const iOrigin = col('origin');
+
+  for (let r = 1; r < nonEmpty.length; r++) {
+    const entry = nonEmpty[r]!;
+    const cells = parseCsvLine(entry.l);
+    const get = (idx: number) => (idx >= 0 ? (cells[idx] ?? '').trim() : '');
+    const rawUrl = get(iUrl);
+    const rawVid = get(iVideoId);
+    const url = rawUrl || (/^[a-zA-Z0-9_-]{11}$/.test(rawVid) ? `https://www.youtube.com/watch?v=${rawVid}` : '');
+    if (!url) continue;
+    const roleVal = get(iRole);
+    const subVal = get(iSubtype);
+    const originVal = get(iOrigin);
+    rows.push({
+      row_index: entry.idx,
+      url,
+      ...(isPublishedWorkRole(roleVal) ? { role: roleVal } : {}),
+      ...(isPublishedWorkSubtype(subVal) ? { subtype: subVal } : {}),
+      ...(get(iTitle) ? { title: get(iTitle) } : {}),
+      ...(normalizeDateField(get(iDate)) ? { published_at: normalizeDateField(get(iDate)) } : {}),
+      ...(get(iDesc) ? { description: get(iDesc) } : {}),
+      ...(get(iTranscript) ? { transcript: get(iTranscript) } : {}),
+      ...(splitSemicolonList(get(iGuests)) ? { guests: splitSemicolonList(get(iGuests)) } : {}),
+      ...(splitSemicolonList(get(iTopics)) ? { topics: splitSemicolonList(get(iTopics)) } : {}),
+      ...(splitSemicolonList(get(iTags)) ? { tags: splitSemicolonList(get(iTags)) } : {}),
+      ...(originVal === 'first_party' || originVal === 'third_party' ? { origin: originVal } : {}),
+    });
+  }
+  return rows;
+}
+
+async function readImportCheckpoint(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  checkpointId: string,
+): Promise<ImportCheckpointData | null> {
+  const [row] = await engine.executeRaw<{ completed_keys: ImportCheckpointData[] }>(
+    'SELECT completed_keys FROM op_checkpoints WHERE op = $1 AND fingerprint = $2',
+    [PUBLISHED_WORKS_IMPORT_OP, checkpointId],
+  );
+  return row?.completed_keys?.[0] ?? null;
+}
+
+async function writeImportCheckpoint(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  cp: ImportCheckpointData,
+): Promise<void> {
+  await engine.executeRaw(
+    `INSERT INTO op_checkpoints(op, fingerprint, completed_keys) VALUES($1, $2, $3::text::jsonb)
+       ON CONFLICT(op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = now()`,
+    [PUBLISHED_WORKS_IMPORT_OP, cp.checkpoint_id, JSON.stringify([cp])],
+  );
+}
+
+/**
+ * Resumable batch archive import (`gbrain works import <file>`).
+ * Bound to (source_id, file_sha256); enforces positive public-listing & secret-locator guards on every row.
+ */
+export async function runWorksImport(
+  engine: BrainEngine,
+  sourceId: string,
+  opts: WorksImportOpts,
+  deps: PublishedWorksSyncDeps = {},
+): Promise<WorksImportResult> {
+  assertPublishedWorksSqlCapability(engine);
+  const rawBytes = opts.rawBytes;
+  const fileSha = createHash('sha256').update(rawBytes).digest('hex');
+  const format = detectArchiveFormat(opts.filePath, opts.format);
+  const parsedRows = parseArchiveText(Buffer.from(rawBytes).toString('utf8'), format);
+  const checkpointId = opts.resumeCheckpointId ?? `imp-${fileSha.slice(0, 12)}-${randomUUID().slice(0, 8)}`;
+
+  let checkpoint: ImportCheckpointData;
+  if (opts.resumeCheckpointId) {
+    const stored = await readImportCheckpoint(engine, opts.resumeCheckpointId);
+    if (!stored || stored.source_id !== sourceId) {
+      throw opError('invalid_params', `Import checkpoint "${opts.resumeCheckpointId}" was not found for source "${sourceId}".`, 'Start a fresh import without --resume.');
+    }
+    if (stored.file_sha256 !== fileSha) {
+      throw worksImportFileChanged(opts.resumeCheckpointId);
+    }
+    checkpoint = stored;
+  } else {
+    checkpoint = {
+      version: 1,
+      checkpoint_id: checkpointId,
+      source_id: sourceId,
+      file_sha256: fileSha,
+      format,
+      completed_rows: {},
+      updated_at: new Date(deps.now ? deps.now() : Date.now()).toISOString(),
+    };
+  }
+
+  const sourceMeta = await loadActivePublishedWorksSource(engine, sourceId);
+  const cfg = parsePublishedWorksSourceConfig(sourceMeta.config, sourceMeta.local_path ?? '');
+
+  if (opts.dryRun) {
+    const receipts: ImportRowReceipt[] = [];
+    let held = 0;
+    let failed = 0;
+    for (const row of parsedRows) {
+      try {
+        assertSafePublicUrl(row.url);
+        const displayUrl = normalizePublicDisplayUrl(row.url);
+        const ytId = extractYouTubeVideoId(displayUrl);
+        receipts.push({ row_index: row.row_index, work_key: computeWorkKey({ youtubeVideoId: ytId, displayUrl }), status: 'skipped', reason: 'dry_run' });
+      } catch (err) {
+        const code = err instanceof OperationError ? err.code : 'invalid_url';
+        const isHeld = code === 'works_private_feed_rejected' || code === 'works_public_status_unverified';
+        if (isHeld) held++;
+        else failed++;
+        receipts.push({ row_index: row.row_index, work_key: null, status: isHeld ? 'held' : 'failed', code, reason: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    return {
+      checkpoint_id: checkpointId,
+      source_id: sourceId,
+      format,
+      dry_run: true,
+      total_rows: parsedRows.length,
+      imported: 0,
+      skipped: receipts.filter((r) => r.status === 'skipped').length,
+      held,
+      failed,
+      partial_reason: null,
+      resume_command: null,
+      rows: receipts,
+    };
+  }
+
+  return withPublishedWorksSync(
+    engine,
+    sourceId,
+    cfg,
+    { sourceId, noExtract: true },
+    async (managed) => {
+      const nowFn = deps.now ?? (() => Date.now());
+      const nowIso = () => new Date(nowFn()).toISOString();
+      const { state, cursorKey } = await loadPublishedWorksState(engine, sourceId, sourceMeta.incarnation, cfg, managed);
+      const owner = cfg.ownerSlug ? await validateOwnerSlug(engine, cfg.ownerSlug, cfg.linkSources) : null;
+      const entityIndex = buildEntityMatcherIndex(await loadLinkableEntities(engine, cfg.linkSources, sourceId));
+      const apiKey = resolveYouTubeApiKey(cfg.tokenEnv, deps.env);
+      const budget = createRunBudget(deps);
+      const summary: PublishSummary = { added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], factsRetired: 0 };
+      const stagedGit = !managed && cfg.record === 'git' ? createStagedConnectorGitBatch() : undefined;
+      const ctx: ConnectorPublishCtx = {
+        engine, sourceId, managed, summary, label: 'Published Works', tag: PUBLISHED_WORKS_KIND,
+        record: cfg.record, dir: cfg.dir, gated: true, ...(stagedGit ? { stagedGit } : {}),
+      };
+
+      const knownPublicYtIds = new Set<string>(
+        Object.keys(state.works).filter((k) => k.startsWith('yt:')).map((k) => k.slice(3)),
+      );
+      const receipts: ImportRowReceipt[] = [];
+      let imported = 0;
+      let skipped = 0;
+      let held = 0;
+      let failed = 0;
+      let processedThisRun = 0;
+      let partialReason: 'limit_reached' | null = null;
+      const seenKeys = new Set<string>();
+
+      for (const row of parsedRows) {
+        if (checkpoint.completed_rows[row.row_index]) {
+          receipts.push(checkpoint.completed_rows[row.row_index]!);
+          skipped++;
+          continue;
+        }
+        if (opts.limit !== undefined && processedThisRun >= opts.limit) {
+          partialReason = 'limit_reached';
+          break;
+        }
+        try {
+          assertSafePublicUrl(row.url);
+          const displayUrl = normalizePublicDisplayUrl(row.url);
+          const ytId = extractYouTubeVideoId(displayUrl);
+          const workKey = computeWorkKey({ youtubeVideoId: ytId, displayUrl });
+          if (seenKeys.has(workKey) || state.suppressions[workKey]) {
+            const r: ImportRowReceipt = { row_index: row.row_index, work_key: workKey, status: 'skipped', reason: state.suppressions[workKey] ? 'suppressed' : 'duplicate_in_file' };
+            checkpoint.completed_rows[row.row_index] = r;
+            receipts.push(r);
+            skipped++;
+            continue;
+          }
+          seenKeys.add(workKey);
+
+          let fetched: NormalizedWorkItem;
+          if (ytId) {
+            fetched = await verifyAndFetchYouTubeItem(ytId, {
+              apiKey,
+              knownPublicVideoIds: knownPublicYtIds,
+              confirmPublic: false,
+              sourceId,
+              http: deps.http,
+              budget,
+            });
+          } else {
+            fetched = await fetchPublicUrlSnapshot(displayUrl, {
+              subtype: row.subtype,
+              http: deps.http,
+              budget,
+            });
+          }
+
+          const merged: NormalizedWorkItem = {
+            ...fetched,
+            ...(row.title ? { title: row.title } : {}),
+            ...(row.published_at ? { published_at: row.published_at } : {}),
+            ...(row.subtype ? { subtype: row.subtype } : {}),
+            ...(row.description ? { description: row.description } : {}),
+            ...(row.transcript ? { transcript_text: row.transcript } : {}),
+            ...(row.guests ? { guests: row.guests } : {}),
+            ...(row.topics ? { topics: row.topics } : {}),
+            ...(row.tags ? { tags: row.tags } : {}),
+          };
+
+          const outcome = await stageOrPublishWorkItem({
+            ctx,
+            state,
+            item: merged,
+            origin: row.origin ?? opts.origin ?? 'first_party',
+            ownerRole: row.role ?? opts.role ?? 'author',
+            owner,
+            entityIndex,
+            onExisting: opts.onExisting ?? 'skip',
+            snapshotOnly: true,
+            nowIso: nowIso(),
+          });
+
+          const slug = state.works[workKey]?.slug;
+          const r: ImportRowReceipt = outcome === 'skipped_existing'
+            ? { row_index: row.row_index, work_key: workKey, status: 'skipped', reason: 'existing_page_collision' }
+            : { row_index: row.row_index, work_key: workKey, status: 'imported', slug };
+          checkpoint.completed_rows[row.row_index] = r;
+          receipts.push(r);
+          if (r.status === 'imported') imported++;
+          else skipped++;
+          processedThisRun++;
+        } catch (err) {
+          const code = err instanceof OperationError ? err.code : 'import_row_failed';
+          const isHeld = code === 'works_public_status_unverified' || code === 'works_private_feed_rejected';
+          const r: ImportRowReceipt = {
+            row_index: row.row_index,
+            work_key: null,
+            status: isHeld ? 'held' : 'failed',
+            code,
+            reason: err instanceof Error ? err.message : String(err),
+          };
+          checkpoint.completed_rows[row.row_index] = r;
+          receipts.push(r);
+          if (isHeld) held++;
+          else failed++;
+          processedThisRun++;
+        }
+      }
+
+      if (stagedGit) {
+        await flushStagedConnectorGit(ctx, `published-works(${sourceId}): import ${stagedGit.writes.length} work(s)`);
+      }
+      const isManaged = managed !== null;
+      await reconcilePublishedWorksLinks(engine, sourceId, summary.pagesAffected, isManaged);
+      for (const slug of summary.pagesAffected) {
+        const rec = Object.values(state.works).find((w) => w.slug === slug);
+        if (rec) rec.stage = 'links_reconciled';
+      }
+
+      checkpoint.updated_at = nowIso();
+      await writeImportCheckpoint(engine, checkpoint);
+      await savePublishedWorksState(engine, sourceId, sourceMeta.incarnation, cursorKey, state, managed, { final: true, summary });
+
+      const needsResume = partialReason !== null || held > 0 || failed > 0;
+      return {
+        checkpoint_id: checkpointId,
+        source_id: sourceId,
+        format,
+        dry_run: false,
+        total_rows: parsedRows.length,
+        imported,
+        skipped,
+        held,
+        failed,
+        partial_reason: partialReason,
+        resume_command: needsResume ? `gbrain works import ${opts.filePath} --source ${sourceId} --resume ${checkpointId}` : null,
+        rows: receipts,
+      };
+    },
+  );
+}
