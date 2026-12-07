@@ -677,6 +677,12 @@ const FIXED_ANSWER_READS: Array<[member: string, call: (tx: BrainEngine) => Prom
   ['relationExists', (tx) => tx.relationExists('pages')],
   ['readServerEncoding', (tx) => tx.readServerEncoding()],
   ['readTokenLifetimeClampedClients', (tx) => tx.readTokenLifetimeClampedClients()],
+  ['readOauthClientColumns', (tx) => tx.readOauthClientColumns('grant')],
+  ['listEmbeddingStores', (tx) => tx.listEmbeddingStores()],
+  ['hasOAuthBoundSourceColumn', (tx) => tx.hasOAuthBoundSourceColumn()],
+  ['factRelinkAttemptsTableExists', (tx) => tx.factRelinkAttemptsTableExists()],
+  ['readRowSecurityTables', (tx) => tx.readRowSecurityTables([])],
+  ['readRowSecurityBrainTables', (tx) => tx.readRowSecurityBrainTables()],
 ];
 
 async function fixedAnswerOutcomes(tx: BrainEngine): Promise<Record<string, string>> {
