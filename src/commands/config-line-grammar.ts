@@ -40,10 +40,13 @@ export async function unsetConfigKeys(engine: BrainEngine, keys: string[], opts:
     process.exit(1);
   }
   let deleted = 0;
-  // The brain owner is cleared only as `gbrain access owner clear` clears it, under its source locks (access/owner.ts).
-  if (keys.includes(OWNER_KEY) && await engine.getConfig(OWNER_KEY) != null) {
-    await (await import('../core/access/owner.ts')).clearOwner(engine);
-    deleted++;
+  // The brain owner is cleared only as `gbrain access owner clear` clears it, under its source locks
+  // (access/owner.ts underSourceLocks) — with no owner row set too, so the unset waits out a page write
+  // or owner change holding the source rows instead of reading between them, and the count is the rows
+  // the locked unset really deleted.
+  if (keys.includes(OWNER_KEY)) {
+    await (await import('../core/access/owner.ts')).underSourceLocks(engine,
+      async tx => { deleted += Math.max(0, await tx.unsetConfig(OWNER_KEY)); });
   }
   for (const k of keys.filter(k => k !== OWNER_KEY && !isLineGrammarKey(k) && !isInternalConfigKey(k))) deleted += Math.max(0, await engine.unsetConfig(k));
   const grammarKeys = keys.filter(isLineGrammarKey);

@@ -109,6 +109,7 @@ test/concept-rebuild-holds-unmanaged-9653.test.ts
 test/concept-rebuild-purge-9653.test.ts
 test/concept-rebuild-races-9653.test.ts
 test/concept-rename-history-gst2687.test.ts
+test/config-owner-unset-source-lock.test.ts
 test/config-values-for-share.test.ts
 test/connector-replacement-retire.test.ts
 test/consolidate-fenced-close-reimport.test.ts
