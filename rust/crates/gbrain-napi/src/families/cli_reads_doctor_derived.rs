@@ -54,6 +54,19 @@ impl Brain {
         })
     }
 
+    /// `countLedgerCoveredAtomRetirements(sourceIds)`: the restorable re-extraction retirements a live
+    /// atom generation's ledger also records, as a number.
+    #[napi]
+    pub fn count_ledger_covered_atom_retirements<'env>(
+        &self,
+        env: &'env Env,
+        source_ids: Vec<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.count_ledger_covered_atom_retirements(&source_ids)
+        })
+    }
+
     /// `listTimelineHistoryBatch(sourceIds, afterId)`: the next 200 pages carrying own timeline rows.
     #[napi]
     pub fn list_timeline_history_batch<'env>(
