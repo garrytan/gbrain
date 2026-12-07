@@ -14,7 +14,7 @@
  *  - Seam: the Rust arm is the raw addon `Brain`, and the SQL arms call the helper directly, because installFactEmbeddings is
  *    not a BrainEngine member and no CLI, JSON or MCP path reaches it yet.
  *
- * The Rust arm needs the addon `bun run rust:build` writes (or GBRAIN_RUST_ENGINE_ADDON); it skips without it
+ * The Rust arm needs the addon `bun run rust:build` writes (or GBRAIN_TEST_RUST_ENGINE_ADDON, since the test preload strips GBRAIN_RUST_ENGINE_ADDON); it skips without it
  * (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes it an error). The Postgres arm runs under DATABASE_URL.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -32,7 +32,7 @@ import { openRustStore, type RustStore } from '../src/core/rust-engine/store.ts'
 import { testBackends } from './helpers/test-backends.ts';
 
 const TARGET = detectAddonTarget();
-const BUILT = process.env.GBRAIN_RUST_ENGINE_ADDON
+const BUILT = process.env.GBRAIN_TEST_RUST_ENGINE_ADDON ?? process.env.GBRAIN_RUST_ENGINE_ADDON
   ?? join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
