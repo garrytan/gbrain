@@ -129,7 +129,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'listOutsideContentFenceCounts', 'listOverdueHeldWrites', 'listOversizedStaleFacts', 'listOwnLinkIds',
   'listOwnedPrivateQueues', 'listOwnerProposalRows', 'listOwnerRecoveryHeads', 'listOwnerTierFacts',
   'listPageAliasNames', 'listPageChangeReasons', 'listPageGitEffectsForStrip', 'listPageProseHits',
-  'listPageRefsByIds', 'listPageSourcePathsForPurge', 'listPageStates', 'listPageStatusByRef',
+  'listPageRefsByIds', 'listFlaggedPages', 'listActivationSuppressedPageIds', 'listPageSourcePathsForPurge', 'listPageStates', 'listPageStatusByRef',
   'listPagelessEntityFacts', 'listPagesForPurgeRewrite', 'listPagesTitledIn', 'listPendingContradictions',
   'listPendingSegmentedProjections', 'listPhantomFactRows', 'listPoolEntityPairs', 'listPooledFactRows', 'listPoolUnbackedKeys',
   'listPrivateQueueHealth', 'listPurgeEffects', 'listPurgeMatchCandidates', 'listPurgePagesById',
