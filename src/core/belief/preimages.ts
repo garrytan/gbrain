@@ -8,7 +8,6 @@
  * policy, and page-at-time discloses those bodies as pruned.
  */
 import type { BrainEngine } from '../engine.ts';
-import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../page-size-policy.ts';
 
 export interface PreimageNeed { pageId: number; slug: string; revision: string }
@@ -38,7 +37,7 @@ export async function preimageGaps(engine: Pick<BrainEngine, 'executeRaw'>, sour
     JOIN belief_page_lifetimes l ON l.page_lifetime = e.page_lifetime
     JOIN pages p ON p.id = l.page_id AND p.source_id = e.source_id
     WHERE e.source_id = $1 AND e.subject_kind = 'page' AND NOT e.purged AND e.origin IN ('live', 'unmanaged')
-      AND ${rederiveHiddenSql('pages', 'p')}
+      AND NOT (p.deleted_at IS NOT NULL AND EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text AND elig_nr.marked_at = p.deleted_at))
       AND ($2::boolean OR e.recorded_at > now() - make_interval(days => $3::int))
       AND e.value->>'revision_before' IS NOT NULL AND e.value->>'revision_before' IS DISTINCT FROM e.value->>'revision_after'
       AND p.body_storage IS DISTINCT FROM 'segmented'

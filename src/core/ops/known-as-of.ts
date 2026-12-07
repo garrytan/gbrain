@@ -10,6 +10,7 @@ import { opTransport, readFix } from './op-fix.ts';
 import { assertExplicitSourceLive, federatedSearchScope, pageNotFoundError, parseSourceIdParam, readHolders } from './context.ts';
 import { inlineBodyBytes } from './get-page-body.ts';
 import { historyQuarantine, pageTrustForRead, type QuarantinedView } from './get-page-projection.ts';
+import { derivedHiddenCutoffSql } from '../belief/history.ts';
 import { parseKnownAsOf, readPageAtTime, remoteMayRead, type PageAtTime, type PageInterval } from '../belief/page-at-time.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
@@ -58,15 +59,14 @@ async function targetSource(ctx: OperationContext, p: Record<string, unknown>, o
   const rows = await ctx.engine.executeRaw<{ source_id: string }>(`SELECT DISTINCT e.source_id FROM belief_events e
     JOIN sources s ON s.id = e.source_id AND s.incarnation = e.source_incarnation
     WHERE e.slug = $1 AND e.subject_kind = 'page' AND e.event_type <> 'derived.hidden'
-      AND NOT EXISTS (SELECT 1 FROM belief_events h WHERE h.source_id = e.source_id AND h.source_incarnation = e.source_incarnation
-        AND h.subject_kind = e.subject_kind AND h.subject_key = e.subject_key AND h.event_type = 'derived.hidden' AND h.id > e.id)
+      AND ${derivedHiddenCutoffSql('e', { pageOnly: true })}
       AND ($2::text[] IS NULL OR e.source_id = ANY($2::text[])) ${visible} ORDER BY e.source_id`, [p.slug, scope.sourceIds ?? null]);
   if (rows.length === 1) return rows[0]!.source_id;
   if (rows.length > 1) {
     throw opError('invalid_params', `${op}: ${String(p.slug)} has recorded history in several sources (${rows.map(r => r.source_id).join(', ')}).`, 'Pass source_id to name one.');
   }
   if (scope.sourceIds?.length === 1) return scope.sourceIds[0]!;
-  if (ctx.remote !== false) throw pageNotFoundError(ctx, String(p.slug), { includeDeleted: p.include_deleted === true });
+  if (ctx.remote !== false || scope.sourceIds) throw pageNotFoundError(ctx, String(p.slug), { includeDeleted: p.include_deleted === true });
   return 'default';
 }
 

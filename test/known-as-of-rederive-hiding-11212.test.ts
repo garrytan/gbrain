@@ -32,8 +32,8 @@ import { operationsByName } from '../src/core/operations.ts';
 import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
-import { enableBeliefLedger } from '../src/core/belief/coverage.ts';
-import { fillCommitMarks } from '../src/core/belief/coverage-report.ts';
+import { disableBeliefLedger, enableBeliefLedger } from '../src/core/belief/coverage.ts';
+import { fillCommitMarks, scanBeliefDrift } from '../src/core/belief/coverage-report.ts';
 import { readPageAtTime } from '../src/core/belief/page-at-time.ts';
 import { beliefChanges } from '../src/core/belief/changes.ts';
 import { readBeliefHistory } from '../src/core/belief/history.ts';
@@ -147,6 +147,8 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       expect(hist.some(e => e.event_type === 'derived.hidden')).toBe(true);
       expect(hist.filter(e => e.event_type !== 'derived.hidden')).toEqual([]);
       expect(await preimageGaps(b.engine, b.sourceId)).toEqual([]);
+      // derived.hidden records the post-hide state_hash so doctor's drift scan reports zero drift.
+      expect((await scanBeliefDrift(b.engine, b.sourceId, { deep: true })).drifted).toEqual([]);
     }), 120_000);
 
     test('purge_fact hides derived page from local and remote get_page/get_versions known_as_of (include_deleted false & true) and post-rederive keeps pre-purge intervals hidden', () => brain(async b => {
@@ -195,34 +197,53 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         }
       }
 
+      // derived.hidden records the real post-hide state_hash so scanBeliefDrift sees zero drift.
+      expect((await scanBeliefDrift(b.engine, b.sourceId, { deep: true })).drifted).toEqual([]);
+
+      // Coverage restart while hidden baselines the soft-deleted contaminated revision; even after same-lifetime
+      // re-derivation clears needs_rederive, that post-hide baseline must NOT reopen the hidden interval.
+      await disableBeliefLedger(b.engine, b.sourceId);
+      await enableBeliefLedger(b.engine, b.sourceId);
+      const tPostHideBaseline = await at(b);
+
       // Per BELIEF_LEDGER.md §6.5: even if needs_rederive is later cleared and a clean re-derivation is published,
-      // pre-derived.hidden intervals stay permanently hidden while the fresh re-derived interval is readable.
+      // pre-derived.hidden intervals and post-hide baselines stay permanently hidden while the fresh re-derived interval is readable.
       await b.engine.executeRaw(`DELETE FROM needs_rederive WHERE derived_table = 'pages' AND derived_id = $1`, [String(derivedRow!.id)]);
       await b.put(derivedSlug, beliefPage({ type: 'atom', title: 'Fact Derived', prose: 'Clean rederived canary_clean_rederived.', frontmatter: { visibility: 'world' } }));
       const tRederived = await at(b);
 
-      expect(await call(b.ctx, 'get_page', { slug: derivedSlug, known_as_of: tBeforePurge, include_deleted: true }))
-        .toMatchObject({ ok: false, code: 'page_not_found' });
-      const afterRederive = await call(b.ctx, 'get_page', { slug: derivedSlug, known_as_of: tRederived });
-      expect(afterRederive.ok).toBe(true);
-      expect(afterRederive.text).toContain('canary_clean_rederived');
-      expect(afterRederive.text).not.toContain('canary_fact_purge');
-
-      const versionsAfter = await call(b.ctx, 'get_versions', { slug: derivedSlug, known_as_of: tRederived, include_body: true, diff: true });
-      expect(versionsAfter.ok).toBe(true);
-      expect(versionsAfter.text).toContain('canary_clean_rederived');
-      expect(versionsAfter.text).not.toContain('canary_fact_purge');
+      for (const [who, ctx] of [['local', b.ctx], ['remote', remote]] as const) {
+        expect(await call(ctx, 'get_page', { slug: derivedSlug, known_as_of: tBeforePurge, include_deleted: true }))
+          .toMatchObject({ ok: false, code: 'page_not_found' });
+        expect(await call(ctx, 'get_page', { slug: derivedSlug, known_as_of: tPostHideBaseline, include_deleted: true }))
+          .toMatchObject({ ok: false, code: 'page_not_found' });
+        const afterRederive = await call(ctx, 'get_page', { slug: derivedSlug, known_as_of: tRederived });
+        expect({ who, ok: afterRederive.ok, hasClean: afterRederive.text.includes('canary_clean_rederived'), leaked: afterRederive.text.includes('canary_fact_purge') })
+          .toEqual({ who, ok: true, hasClean: true, leaked: false });
+        const versionsAfter = await call(ctx, 'get_versions', { slug: derivedSlug, known_as_of: tRederived, include_body: true, diff: true });
+        expect({ who, ok: versionsAfter.ok, hasClean: versionsAfter.text.includes('canary_clean_rederived'), leaked: versionsAfter.text.includes('canary_fact_purge') })
+          .toEqual({ who, ok: true, hasClean: true, leaked: false });
+      }
     }), 120_000);
 
-    test('cross-source needs_rederive (deleted_at IS NULL, no derived.hidden), pre-rename slugs, and federated targetSource all stay hidden', () => brain(async b => {
+    test('cross-source needs_rederive (with permanent derived.hidden cutoff through re-derivation), pre-rename slugs, and federated targetSource all stay hidden', () => brain(async b => {
       // Unmanaged brain lets us test cross-source needs_rederive, renamePageOntoSlug, and federated targetSource in one clean brain.
+      // Note: b.sourceId is a non-default source name? Create an isolated sibling sourceA & sourceB alongside 'default' so scoped misses never leak 'default'.
+      const sourceA = `${b.sourceId}-a`;
       const sourceB = `${b.sourceId}-b`;
+      const rootA = join(b.root, 'source-a');
       const rootB = join(b.root, 'source-b');
+      mkdirSync(rootA, { recursive: true });
       mkdirSync(rootB, { recursive: true });
+      await b.engine.executeRaw('INSERT INTO sources(id, name, local_path) VALUES($1, $1, $2)', [sourceA, rootA]);
       await b.engine.executeRaw('INSERT INTO sources(id, name, local_path) VALUES($1, $1, $2)', [sourceB, rootB]);
+      await claimWorktree(b.engine, sourceA, rootA);
       await claimWorktree(b.engine, sourceB, rootB);
+      const ctxA = { ...b.ctx, sourceId: sourceA };
       const ctxB = { ...b.ctx, sourceId: sourceB };
+      const brainA = brainApi(b.engine, ctxA, rootA, sourceA);
       const brainB = brainApi(b.engine, ctxB, rootB, sourceB);
+      await brainA.enable();
       await brainB.enable();
 
       const t0 = await at(b);
@@ -231,10 +252,14 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       await brainB.put(crossSlug, beliefPage({ type: 'atom', title: 'Cross Derived', prose: 'Cross-source canary_cross_v1.', facts: ['Cross fact canary_cross_fact'], frontmatter: { visibility: 'world' } }));
       await brainB.put(crossSlug, beliefPage({ type: 'atom', title: 'Cross Derived', prose: 'Cross-source canary_cross_v2.', facts: ['Cross fact canary_cross_fact'], frontmatter: { visibility: 'world' } }));
 
-      // Also test federated targetSource: same slug exists in source A (hidden) and source B (clean).
+      // Also test federated targetSource: same slug exists in source A (hidden) and source B (clean),
+      // and a scoped-miss slug exists in sourceA (hidden) and isolated 'default' (outside scope [sourceA, sourceB]).
       const sharedSlug = 'atoms/shared-fed-example';
-      await b.put(sharedSlug, beliefPage({ type: 'atom', title: 'Shared A', prose: 'Hidden canary_shared_hidden_a.', frontmatter: { visibility: 'world' } }));
+      await brainA.put(sharedSlug, beliefPage({ type: 'atom', title: 'Shared A', prose: 'Hidden canary_shared_hidden_a.', frontmatter: { visibility: 'world' } }));
       await brainB.put(sharedSlug, beliefPage({ type: 'atom', title: 'Shared B', prose: 'Clean canary_shared_clean_b.', frontmatter: { visibility: 'world' } }));
+      const scopedOnlySlug = 'atoms/scoped-only-a-example';
+      await brainA.put(scopedOnlySlug, beliefPage({ type: 'atom', title: 'Scoped A', prose: 'Hidden canary_scoped_hidden_a.', frontmatter: { visibility: 'world' } }));
+      await b.put(scopedOnlySlug, beliefPage({ type: 'atom', title: 'Default Isolated', prose: 'Isolated canary_default_isolated.', frontmatter: { visibility: 'world' } }));
 
       // Also test rename-before-purge AND multi-lifetime slug reuse:
       // Lifetime 1 starts at oldSlug, moves to newSlug (later marked needs_rederive);
@@ -259,7 +284,11 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       );
       const [sharedARow] = await b.engine.executeRaw<{ id: number }>(
         'SELECT id FROM pages WHERE source_id = $1 AND slug = $2',
-        [b.sourceId, sharedSlug],
+        [sourceA, sharedSlug],
+      );
+      const [scopedARow] = await b.engine.executeRaw<{ id: number }>(
+        'SELECT id FROM pages WHERE source_id = $1 AND slug = $2',
+        [sourceA, scopedOnlySlug],
       );
       const litDerivedSlug = 'atoms/derived-lit#line=9';
       await importFromContent(b.engine, litDerivedSlug, beliefPage({ type: 'atom', title: 'Derived Lit', prose: 'Derived literal anchor canary_cross_lit.', frontmatter: { visibility: 'world' } }), { sourceId: sourceB, noEmbed: true });
@@ -271,9 +300,10 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         'SELECT id FROM pages WHERE source_id = $1 AND slug = $2',
         [sourceB, litDerivedSlug],
       );
-      await b.engine.transaction(tx => withCoordinatedWrite(tx, [b.sourceId, sourceB], async () => {
+      await b.engine.transaction(tx => withCoordinatedWrite(tx, [b.sourceId, sourceA, sourceB], async () => {
         await recordDerivationInputs(tx, { table: 'pages', id: crossRow!.id, sourceId: sourceB }, [{ table: 'pages', id: inputRow!.id }]);
-        await recordDerivationInputs(tx, { table: 'pages', id: sharedARow!.id, sourceId: b.sourceId }, [{ table: 'pages', id: inputRow!.id }]);
+        await recordDerivationInputs(tx, { table: 'pages', id: sharedARow!.id, sourceId: sourceA }, [{ table: 'pages', id: inputRow!.id }]);
+        await recordDerivationInputs(tx, { table: 'pages', id: scopedARow!.id, sourceId: sourceA }, [{ table: 'pages', id: inputRow!.id }]);
         await recordDerivationInputs(tx, { table: 'pages', id: renamedRow!.id, sourceId: b.sourceId }, [{ table: 'pages', id: inputRow!.id }]);
         await recordDerivationInputs(tx, { table: 'pages', id: litRow!.id, sourceId: sourceB }, [{ table: 'pages', id: inputRow!.id }]);
       }, TEST_WRITE_ATTRIBUTION));
@@ -337,12 +367,46 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       expect(await call(ctxB, 'get_page', { slug: litDerivedSlug, source_id: sourceB, known_as_of: '2020-01-01T00:00:00Z' })).toMatchObject({ ok: false, code: 'invalid_params' });
       expect(await call(remoteB, 'get_page', { slug: litDerivedSlug, source_id: sourceB, known_as_of: '2020-01-01T00:00:00Z' })).toMatchObject({ ok: false, code: 'invalid_params' });
 
-      // Federated lookup without source_id skips the needs_rederive source and resolves the clean sibling in sourceB.
-      const fedLocal = { ...b.ctx, sourceId: undefined, localFederatedSourceIds: [b.sourceId, sourceB] } as unknown as BeliefBrain['ctx'];
+      // Federated lookup without source_id skips the needs_rederive sourceA and resolves the clean sibling in sourceB.
+      const fedLocal = { ...b.ctx, sourceId: sourceA, localFederatedSourceIds: [sourceA, sourceB] } as unknown as BeliefBrain['ctx'];
       const fedOut = await call(fedLocal, 'get_page', { slug: sharedSlug, known_as_of: tAfterPurge });
       expect(fedOut.ok).toBe(true);
       expect(fedOut.text).toContain('canary_shared_clean_b');
       expect(fedOut.text).not.toContain('canary_shared_hidden_a');
+
+      // Scoped miss in [sourceA, sourceB] must return page_not_found and NEVER fall back to isolated 'default'.
+      const scopedMiss = await call(fedLocal, 'get_page', { slug: scopedOnlySlug, known_as_of: tAfterPurge });
+      expect({ ok: scopedMiss.ok, code: scopedMiss.ok ? null : scopedMiss.code, leakedDefault: scopedMiss.text.includes('canary_default_isolated') })
+        .toEqual({ ok: false, code: 'page_not_found', leakedDefault: false });
+      const scopedMissVersions = await call(fedLocal, 'get_versions', { slug: scopedOnlySlug, known_as_of: tAfterPurge, include_body: true });
+      expect({ ok: scopedMissVersions.ok, code: scopedMissVersions.ok ? null : scopedMissVersions.code, leakedDefault: scopedMissVersions.text.includes('canary_default_isolated') })
+        .toEqual({ ok: false, code: 'page_not_found', leakedDefault: false });
+
+      // Cross-source purge must persist a permanent derived.hidden cutoff in sourceB with zero drift,
+      // and keep pre-purge / post-hide-baseline intervals hidden even after same-lifetime re-derivation clears needs_rederive.
+      const histB = await readBeliefHistory(b.engine, { sourceId: sourceB, slug: crossSlug, remote: false });
+      expect(histB.some(e => e.event_type === 'derived.hidden')).toBe(true);
+      expect(histB.filter(e => e.event_type !== 'derived.hidden')).toEqual([]);
+      expect((await scanBeliefDrift(b.engine, sourceB, { deep: true })).drifted).toEqual([]);
+
+      // Live cross-source needs_rederive page (deleted_at IS NULL) is still audited by doctor's preimageGaps.
+      expect(await preimageGaps(b.engine, sourceB)).toEqual([]);
+
+      await disableBeliefLedger(b.engine, sourceB);
+      await enableBeliefLedger(b.engine, sourceB);
+      const tCrossPostHideBaseline = await at(b);
+
+      await b.engine.executeRaw(`DELETE FROM needs_rederive WHERE derived_table = 'pages' AND derived_id = $1`, [String(crossRow!.id)]);
+      await brainB.put(crossSlug, beliefPage({ type: 'atom', title: 'Cross Derived', prose: 'Clean cross rederived canary_cross_rederived_clean.', frontmatter: { visibility: 'world' } }));
+      const tCrossRederived = await at(b);
+
+      for (const [who, ctx] of [['local', ctxB], ['remote', remoteB]] as const) {
+        expect(await call(ctx, 'get_page', { slug: crossSlug, source_id: sourceB, known_as_of: tCrossPostHideBaseline, include_deleted: true }))
+          .toMatchObject({ ok: false, code: 'page_not_found' });
+        const crossVersions = await call(ctx, 'get_versions', { slug: crossSlug, source_id: sourceB, known_as_of: tCrossRederived, include_body: true, diff: true });
+        expect({ who, ok: crossVersions.ok, hasClean: crossVersions.text.includes('canary_cross_rederived_clean'), leakedOld: crossVersions.text.includes('canary_cross_v') })
+          .toEqual({ who, ok: true, hasClean: true, leakedOld: false });
+      }
     }, { managed: false }), 120_000);
 
     test('local known_as_of keeps legitimate private, soft-deleted (include_deleted), and purged reads working while remote callers remain gated', () => brain(async b => {

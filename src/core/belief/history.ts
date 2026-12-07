@@ -25,6 +25,31 @@ import { remoteReadFloorSql } from '../search/private-visibility.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 
+/**
+ * Excludes events hidden by a `derived.hidden` cutoff:
+ * - for non-page subjects (`fact`, `take`, etc.), any earlier or backfill event on the same key;
+ * - for a page-level `derived.hidden` on `page_lifetime`, every event on that lifetime (pre-hide
+ *   history, backfill, legacy post-hide `page.deleted`, coverage-restart `baseline`, `reconcile`,
+ *   or plain `restore_page`) until a clean non-deleted publication (`page.published`, or
+ *   `page.restored` from a non-`restore_page` rewrite) lands on that lifetime after the hide.
+ */
+export function derivedHiddenCutoffSql(alias: string, opts: { pageOnly?: boolean; allowMarker?: boolean } = {}): string {
+  const pageBranch = `${alias}.page_lifetime IS NOT NULL AND h.subject_kind = 'page' AND h.page_lifetime = ${alias}.page_lifetime
+    AND NOT (${alias}.id > h.id AND ${alias}.origin <> 'backfill' AND EXISTS (
+      SELECT 1 FROM belief_events r
+      WHERE r.source_id = h.source_id AND r.source_incarnation = h.source_incarnation
+        AND r.subject_kind = 'page' AND r.page_lifetime = h.page_lifetime
+        AND r.id > h.id AND r.id <= ${alias}.id
+        AND r.origin IN ('live', 'unmanaged')
+        AND (r.event_type = 'page.published' OR (r.event_type = 'page.restored' AND COALESCE(r.cause->>'op', '') <> 'restore_page'))
+        AND COALESCE((r.value->>'deleted')::boolean, false) = false))`;
+  const body = opts.pageOnly
+    ? pageBranch
+    : `((${alias}.subject_kind <> 'page' AND h.subject_kind = ${alias}.subject_kind AND h.subject_key = ${alias}.subject_key AND (h.id > ${alias}.id OR ${alias}.origin = 'backfill')) OR (${pageBranch}))`;
+  const pred = `NOT EXISTS (SELECT 1 FROM belief_events h WHERE h.source_id = ${alias}.source_id AND h.source_incarnation = ${alias}.source_incarnation AND h.event_type = 'derived.hidden' AND h.id <> ${alias}.id AND (${body}))`;
+  return opts.allowMarker ? `(${alias}.event_type = 'derived.hidden' OR ${pred})` : pred;
+}
+
 export interface BeliefHistoryRow {
   id: number; slug: string; page_lifetime: string | null; subject_kind: string; subject_key: string; event_type: string; origin: string;
   trust_tier: string; writer_tier: string | null; tier_basis: string; visibility: string; recorded_at: string; source_time: string | null;
@@ -74,9 +99,7 @@ export async function readBeliefHistoryPage(engine: BrainEngine, q: BeliefHistor
     WHERE e.source_id = $1 AND e.source_incarnation = (SELECT s.incarnation FROM sources s WHERE s.id = $1) AND ($2::text IS NULL OR e.slug = $2) AND ($3::text IS NULL OR e.subject_key = $3) AND e.id > $4
       AND ($6::timestamptz IS NULL OR e.recorded_at > $6::timestamptz) AND ($7::timestamptz IS NULL OR e.recorded_at <= $7::timestamptz)
       AND ($8::text[] IS NULL OR e.subject_key = ANY($8::text[])) AND ($9::bigint IS NULL OR e.id < $9::bigint)
-      AND NOT EXISTS (SELECT 1 FROM belief_events h WHERE h.source_id = e.source_id AND h.source_incarnation = e.source_incarnation
-        AND ((h.subject_kind = e.subject_kind AND h.subject_key = e.subject_key) OR (e.page_lifetime IS NOT NULL AND h.subject_kind = 'page' AND h.page_lifetime = e.page_lifetime))
-        AND h.event_type = 'derived.hidden' AND h.id <> e.id AND (h.id > e.id OR e.origin = 'backfill'))
+      AND ${derivedHiddenCutoffSql('e', { allowMarker: true })}
       AND (e.event_type = 'derived.hidden' OR e.page_lifetime IS NULL OR NOT EXISTS (
         SELECT 1 FROM belief_page_lifetimes bpl JOIN pages p ON p.id = bpl.page_id
         WHERE bpl.page_lifetime = e.page_lifetime AND NOT ${rederiveHiddenSql('pages', 'p')}))

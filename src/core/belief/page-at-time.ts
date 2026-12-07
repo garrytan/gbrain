@@ -20,6 +20,7 @@ import { remoteReadFloorSql } from '../search/private-visibility.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../page-size-policy.ts';
 import { coverageAt } from './coverage-report.ts';
+import { derivedHiddenCutoffSql } from './history.ts';
 
 const INSTANT = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/i;
 const DATE_ONLY = /^\d{4}-\d{2}(?:-\d{2})?$/;
@@ -94,8 +95,7 @@ export async function readPageEvents(engine: BrainEngine, sourceId: string, slug
     FROM belief_events e LEFT JOIN belief_commit_marks m ON m.publication_id = e.publication_id
     WHERE e.source_id = $1 AND e.page_lifetime IN (SELECT page_lifetime FROM lt) AND e.subject_kind = 'page' AND e.origin <> 'backfill'
       AND NOT (e.event_type = ANY($4::text[]))
-      AND NOT EXISTS (SELECT 1 FROM belief_events h WHERE h.source_id = e.source_id AND h.source_incarnation = e.source_incarnation
-        AND h.subject_kind = e.subject_kind AND h.subject_key = e.subject_key AND h.event_type = 'derived.hidden' AND h.id > e.id)
+      AND ${derivedHiddenCutoffSql('e', { pageOnly: true })}
       AND NOT EXISTS (SELECT 1 FROM belief_page_lifetimes bpl JOIN pages p ON p.id = bpl.page_id
         WHERE bpl.page_lifetime = e.page_lifetime AND NOT ${rederiveHiddenSql('pages', 'p')})
     ORDER BY e.id`, [sourceId, slug, at.toISOString(), SKIPPED]);
