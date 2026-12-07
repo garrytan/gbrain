@@ -25,6 +25,9 @@
  */
 
 import { INJECTION_PATTERNS } from '../../core/think/sanitize.ts';
+import type { SearchResult } from '../../core/types.ts';
+import { estimateTokens } from '../../core/search/token-budget.ts';
+import { RETRIEVED_CONTEXT_TOKEN_BASIS, sessionIdFromSlug, type QuestionTelemetry } from './metrics.ts';
 
 /** Default per-session bound (extractor-era). The reader overrides it. */
 export const DEFAULT_MAX_SESSION_CHARS = 4000;
@@ -91,4 +94,61 @@ export function renderChatBlock(sessions: ChatSessionForPrompt[], options: Rende
     lines.push(`<chat_session id="${idAttr}"${dateAttr}>\n${text}\n</chat_session>`);
   }
   return { rendered: lines.join('\n\n'), sanitizedCount, truncatedCount };
+}
+
+export interface RetrievedSessionPage {
+  slug: string;
+  content: string;
+  date?: string;
+}
+
+export interface RetrievedSessionsRenderResult extends RenderResult {
+  contextSessions: number;
+}
+
+/**
+ * Deterministically render the distinct retrieved sessions into the canonical
+ * <chat_session> context body shared by both --retrieval-only token accounting
+ * and reader answer generation.
+ */
+export function renderRetrievedSessionsBlock(
+  results: readonly SearchResult[],
+  pages: readonly RetrievedSessionPage[],
+  maxSessionChars: number = DEFAULT_MAX_SESSION_CHARS,
+): RetrievedSessionsRenderResult {
+  const byId = new Map<string, { body: string; date?: string }>();
+  for (const p of pages) byId.set(p.slug, { body: p.content, date: p.date });
+  const seenSlugs = new Set<string>();
+  const sessions: ChatSessionForPrompt[] = [];
+  for (const r of results) {
+    if (seenSlugs.has(r.slug)) continue;
+    seenSlugs.add(r.slug);
+    const entry = byId.get(r.slug);
+    sessions.push({
+      session_id: sessionIdFromSlug(r.slug),
+      date: entry?.date,
+      body: entry?.body ?? r.chunk_text,
+    });
+  }
+  const rendered = renderChatBlock(sessions, { maxSessionChars });
+  return { ...rendered, contextSessions: sessions.length };
+}
+
+/** Measure canonical retrieved-context tokens and record completed post-search telemetry. */
+export function recordPostSearchTelemetry(
+  results: readonly SearchResult[],
+  pages: readonly RetrievedSessionPage[],
+  maxSessionChars: number,
+  searchLatencyMs: number | undefined,
+  engineKind: string,
+  telemetry?: QuestionTelemetry,
+): number {
+  const tokens = estimateTokens(renderRetrievedSessionsBlock(results, pages, maxSessionChars).rendered);
+  if (telemetry) {
+    telemetry.search_latency_ms = searchLatencyMs;
+    telemetry.retrieved_context_tokens = tokens;
+    telemetry.retrieved_context_token_basis = RETRIEVED_CONTEXT_TOKEN_BASIS;
+    telemetry.engine_kind = engineKind;
+  }
+  return tokens;
 }
