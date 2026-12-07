@@ -381,7 +381,17 @@ async function planEntityOnce(
       return { slug, action: 'skipped', skipped_reason: 'retired_page_unfollowable', tier, backlinkCreated: false, timelineAdded: false,
         mentionCount, mentionSources, suggestedTier, tierEscalated };
     }
-    if (live.slug !== slug) { slug = live.slug; existingPage = await engine.getPage(slug, { sourceId }); }
+    if (live.slug !== slug) {
+      slug = live.slug;
+      existingPage = await engine.getPage(slug, { sourceId });
+      // F9: the live target the retirement named is gone or unreadable at the reread (deleted, purged or hidden while
+      // the call ran): the retirement is unfollowable, as if followRetirement had answered null — the name skips and
+      // nothing is written, never a new stub over the target's row.
+      if (!existingPage) {
+        return { slug, action: 'skipped', skipped_reason: 'retired_page_unfollowable', tier, backlinkCreated: false, timelineAdded: false,
+          mentionCount, mentionSources, suggestedTier, tierEscalated };
+      }
+    }
   }
   let action: 'created' | 'updated' | 'skipped';
   // The row the timeline entry and backlink go to, and only to (onWrittenStub): the stub this call saved, or the existing

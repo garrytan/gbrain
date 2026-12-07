@@ -267,3 +267,39 @@ describe('engine parity: C-L4-1, a hidden entity page and a missing one answer a
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
 });
+
+describe('engine parity: F9, a retirement whose live target vanished mid-call is unfollowable, never a new stub', () => {
+  // followRetirement resolved the retired page's live target; the revision reread that follows it found nothing, and
+  // the name fell through to the create path, which wrote a new stub over the target's soft-deleted row. A vanished or
+  // hidden target answers as an unfollowable retirement, and nothing is written.
+  test('a member\'s name whose retired page\'s target is soft-deleted while the call runs is skipped as retired_page_unfollowable and writes nothing, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      const RETIRED = 'people/old-kim';
+      const CANON = STUB;
+      await arm.engine.putPage(RETIRED, { type: 'person', title: 'Old Kim', compiled_truth: 'Old Kim notes.', timeline: '',
+        frontmatter: { superseded_by: CANON } } as never, { sourceId: SRC });
+      await arm.engine.putPage(CANON, { type: 'person', title: 'Kim Example', compiled_truth: 'Kim Example notes.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
+      let deleted = false;
+      // The hop read that answers the live target's row: the retirement was judged on it, then the page is soft-deleted,
+      // so the target reread after the hop finds nothing.
+      const restore = overrideMethod(arm.engine, 'readRetirementHop', original => async function (this: unknown, ...args: unknown[]) {
+        const out = await original.apply(this, args);
+        if (!deleted && (out as { slug?: string } | null)?.slug === CANON) {
+          deleted = true;
+          await arm.engine.softDeletePage(CANON, { sourceId: SRC });
+        }
+        return out;
+      });
+      let reply: { outcome: string; reply: string };
+      try { reply = await extract(arm.engine, 'bob-example', 'Lunch with Old Kim went well.'); } finally { restore(); }
+      const canon = await arm.engine.getPage(CANON, { sourceId: SRC, includeDeleted: true } as never);
+      expect({ backend: arm.backend, deleted: deleted, outcome: reply.outcome, reason: entityResult(reply.reply, CANON)?.skipped_reason ?? null,
+        canonDeleted: canon?.deleted_at != null, canonText: canon?.compiled_truth, ...await mentionWrites(arm.engine, CANON) })
+        .toEqual({ backend: arm.backend, deleted: true, outcome: 'written', reason: 'retired_page_unfollowable',
+          canonDeleted: true, canonText: 'Kim Example notes.', timeline: 0, links: 0 });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+});

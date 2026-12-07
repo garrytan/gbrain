@@ -804,3 +804,40 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
     }, { databaseUrl, setup: ({ engine }) => seed(engine) });
   }, 180_000);
 });
+
+describe('extract_entities on a managed brain: F9, a retirement whose target vanished mid-call', () => {
+  for (const databaseUrl of [undefined, ...(process.env.DATABASE_URL ? [process.env.DATABASE_URL] : [])])
+  test(`a member key's name whose retired page's target is soft-deleted while the call runs is skipped, never a batch-refusing stub (${databaseUrl ? 'postgres' : 'pglite'})`, async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      const putPage = operations.find(o => o.name === 'put_page')!.handler;
+      await putPage(ctx, { slug: 'people/old-alice', content: '---\ntype: person\ntitle: Old Alice\nsuperseded_by: people/alice-example\n---\n\nOld Alice notes.\n' });
+      await seedEntity(ctx);
+      await memberKey(engine);
+      let deleted = false;
+      const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const hop = target.readRetirementHop!;
+      target.readRetirementHop = async function (this: unknown, ...args: unknown[]) {
+        const out = await hop.apply(this, args);
+        if (!deleted && (out as { slug?: string } | null)?.slug === 'people/alice-example') {
+          deleted = true;
+          await putPage(ctx, { slug: 'people/alice-example', expected_revision: (await engine.readPageSnapshot('people/alice-example'))!.revision,
+            content: '---\ntype: person\ntitle: Alice Example\ndeleted: true\n---\n\nGone.\n' }).catch(() => undefined);
+          // Through the page door, as the owner: the target the retirement named is soft-deleted.
+          const door = operations.find(o => o.name === 'delete_page')!.handler;
+          await door(ctx, { slug: 'people/alice-example', expected_revision: (await engine.readPageSnapshot('people/alice-example'))!.revision });
+        }
+        return out;
+      };
+      const live = await startServeHttp(engine, { surface: 'full' });
+      try {
+        const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Old Alice went well.', source_slug: 'meetings/notes' });
+        const alice = await engine.executeRaw<{ deleted: boolean }>('SELECT deleted_at IS NOT NULL AS deleted FROM pages WHERE slug=\'people/alice-example\'');
+        expect({ fired: deleted, ok: reply.ok, code: reply.code,
+          entities: (reply.body?.entities ?? []).map((e: any) => [e.slug, e.action, e.skipped_reason ?? null]),
+          aliceDeleted: alice.some(r => r.deleted) })
+          .toEqual({ fired: true, ok: true, code: '',
+            entities: [['people/alice-example', 'skipped', 'retired_page_unfollowable']], aliceDeleted: true });
+      } finally { target.readRetirementHop = hop; await live.close(); }
+    }, { databaseUrl, setup: ({ engine }) => seed(engine) });
+  }, 240_000);
+});
