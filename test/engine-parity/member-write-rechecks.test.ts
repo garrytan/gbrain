@@ -168,11 +168,8 @@ describe('engine parity: F2, the excerpt a member\'s extract_entities stores pas
       await seed(arm.engine, arm.backend);
       const { outcome, reply } = await withOnWrite('redact', () => extract(arm.engine, 'bob-example', TEXT));
       const stored = await storedText(arm.engine, STUB);
-      const page = await arm.engine.getPage(STUB, { sourceId: SRC });
-      const entries = await arm.engine.getTimeline(STUB, { limit: 100, sourceId: SRC } as never);
-      expect({ backend: arm.backend, outcome, leaks: reply.includes(TOKEN) || (stored ?? '').includes(TOKEN),
-        frontmatterRedacted: JSON.stringify(page?.frontmatter ?? {}).includes('<REDACTED:'), timelineRedacted: entries.some(e => String(e.source ?? '').includes('<REDACTED:')) })
-        .toEqual({ backend: arm.backend, outcome: 'written', leaks: false, frontmatterRedacted: true, timelineRedacted: true });
+      expect({ backend: arm.backend, outcome, leaks: reply.includes(TOKEN) || (stored ?? '').includes(TOKEN), redacted: (stored ?? '').includes('<REDACTED:') })
+        .toEqual({ backend: arm.backend, outcome: 'written', leaks: false, redacted: true });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
@@ -200,8 +197,12 @@ describe('engine parity: F2, the excerpt a member\'s extract_entities stores pas
       // Harmless text: the only credential is in the source slug, so the stored token proves the source field was screened, not dropped.
       const { outcome, reply } = await withOnWrite('redact', () => extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', `notes/${TOKEN}`));
       const stored = await storedText(arm.engine, STUB);
-      expect({ backend: arm.backend, outcome, leaks: reply.includes(TOKEN) || (stored ?? '').includes(TOKEN), redacted: (stored ?? '').includes('<REDACTED:') })
-        .toEqual({ backend: arm.backend, outcome: 'written', leaks: false, redacted: true });
+      // Each place that stores the source slug holds it redacted: the new page's `source` and its timeline entry's source.
+      const source = String((await arm.engine.getPage(STUB, { sourceId: SRC }))?.frontmatter?.source ?? '');
+      const entries = await arm.engine.getTimeline(STUB, { limit: 100, sourceId: SRC } as never);
+      expect({ backend: arm.backend, outcome, leaks: reply.includes(TOKEN) || (stored ?? '').includes(TOKEN),
+        pageSourceRedacted: source.startsWith('notes/<REDACTED:'), timelineSourceRedacted: entries.some(e => e.source === source) })
+        .toEqual({ backend: arm.backend, outcome: 'written', leaks: false, pageSourceRedacted: true, timelineSourceRedacted: true });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
