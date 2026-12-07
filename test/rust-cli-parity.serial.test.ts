@@ -51,7 +51,7 @@
  *    an error). GBRAIN_TEST_PARITY_DUMP_DIR=<dir> writes every raw output there for inspection.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
@@ -65,6 +65,7 @@ import {
   type CaseState, type CaseVerdict, type PathMark, type Refusal, type RefusalApproval, type Surface,
 } from './helpers/rust-parity-proof.ts';
 import approvalFixture from './fixtures/rust-cli-parity-expected-refusals.json';
+import { exportTreeBytes, refusalForMcpReply } from './helpers/rust-cli-parity-boundaries.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 const CLI = join(ROOT, 'src', 'cli.ts');
@@ -165,7 +166,7 @@ function engineMissing(run: Run): boolean {
 
 // ---- the cases -----------------------------------------------------------------------------------------------------
 
-/** Writes that build each brain, in order. Their outcome is reported; a diverged one fails the run, a refused one does not. */
+/** Writes that build each brain, in order. Divergence and any refusal without an exact checked-in approval fail. */
 const SETUP: string[][] = [
   ['import', FIXTURE, '--no-embed', '--json'],
   ['extract', 'all', '--source', 'db', '--json'],
@@ -268,28 +269,12 @@ interface Out { exitCode: number; text: string; refusal: Refusal | null; raw: Bu
 
 const fromRun = (run: Run): Out => ({ exitCode: run.exitCode, text: latin1(run.stdout), refusal: refusal(run), raw: run.stdout, stderr: run.stderr });
 
-/** Every file under `dir` as `== <path> (<bytes> bytes)` and its bytes, in path order: the export as one output. */
-function treeBytes(dir: string): Buffer {
-  const files: string[] = [];
-  const walk = (d: string) => {
-    for (const name of readdirSync(d).sort()) {
-      const p = join(d, name);
-      if (statSync(p).isDirectory()) walk(p);
-      else files.push(p);
-    }
-  };
-  if (existsSync(dir)) walk(dir);
-  return Buffer.concat(files.flatMap((f) => {
-    const bytes = readFileSync(f);
-    return [Buffer.from(`== ${relative(dir, f)} (${bytes.length} bytes)\n`, 'utf8'), bytes, Buffer.from('\n')];
-  }));
-}
-
 async function markdownRun(brain: Brain, args: string[], i: number): Promise<Out> {
   if (args[0] !== 'export') return fromRun(await cli(brain, args));
   const dir = join(brain.home, `export-${i}`); // under the brain's home, so the brain-paths mask covers it
   const run = await cli(brain, args.map((a) => (a === '<export>' ? dir : a)));
-  const files = treeBytes(dir);
+  // A failed export proves only its command output. Never inspect partial output, which could include untrusted links.
+  const files = run.exitCode === 0 ? exportTreeBytes(dir) : Buffer.alloc(0);
   const raw = Buffer.concat([run.stdout, Buffer.from('\n== files ==\n'), files]);
   return { exitCode: run.exitCode, text: latin1(raw), refusal: refusal(run), raw, stderr: run.stderr };
 }
@@ -313,7 +298,10 @@ async function mcpSession(brain: Brain): Promise<Map<string, Out>> {
   const replies = await mcpExchange(proc, mcpRequests(), { timeoutMs: 300_000, who: `the ${brain.name} brain`, stderr });
   servePids.set(brain.name, proc.pid);
   const out = new Map<string, Out>();
-  for (const [name, r] of replies) out.set(name, { exitCode: r.exitCode, text: latin1(r.raw), refusal: refusalIn(r.text), raw: r.raw, stderr: r.note });
+  for (const [name, r] of replies) {
+    // mcpExchange derives this from the JSON-RPC result's isError/error status, not content text.
+    out.set(name, { exitCode: r.exitCode, text: latin1(r.raw), refusal: refusalForMcpReply({ isError: r.exitCode !== 0, text: r.text }), raw: r.raw, stderr: r.note });
+  }
   return out;
 }
 
@@ -374,8 +362,10 @@ function judge(surface: Surface, name: string, i: number, outs: { ref: Out; cont
   dump(surface, i, refBrain.name, outs.ref);
   dump(surface, i, ctlBrain.name, outs.control);
   dump(surface, i, 'rust', outs.rust);
+  // Markdown and exported file bytes are user content. No global diagnostic mask may rewrite them.
+  const applicableMasks = surface === 'markdown' ? [] : MASKS;
   const mask = (out: Out, brain: Brain, hits: Map<string, number>) =>
-    applyMasks(out.text, MASKS, { surface, label: name, paths: pathMarks(brain), servePid: surface === 'mcp' ? servePids.get(brain.name) : undefined }, hits);
+    applyMasks(out.text, applicableMasks, { surface, label: name, paths: pathMarks(brain), servePid: surface === 'mcp' ? servePids.get(brain.name) : undefined }, hits);
   const want = { exitCode: outs.ref.exitCode, text: mask(outs.ref, refBrain, maskHits.reference) };
   const control = { exitCode: outs.control.exitCode, text: mask(outs.control, ctlBrain, maskHits.reference) };
   const vsMirror = useMirror ? 'vs mirror' : '';

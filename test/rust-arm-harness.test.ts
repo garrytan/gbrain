@@ -4,9 +4,10 @@
  * refusal caught earlier excusing an unrelated failure, a divergence row excusing any thrown error, and a refusal
  * accepted before the declared target ran) now fail.
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import ts from 'typescript';
 import { describe, expect, test } from 'bun:test';
-import { checkRustArm, type RustCase, type RustTally } from './engine-parity/harness.ts';
+import { assertSetupRefusalsObserved, checkRustArm, type RustCase, type RustTally } from './engine-parity/harness.ts';
 import {
   DIVERGENCE_NORMALIZERS, readDivergences, readSetupRefused, rustMemberCapability, rustRefusal, UNPROVEN_SETUP_CEILING, type SetupRefusedRow,
 } from './engine-parity/rust-arm.ts';
@@ -40,6 +41,16 @@ describe('the Rust arm check', () => {
   });
   test('unknown_flag and raw_sql refusals cannot pass', async () => {
     for (const code of ['unknown_flag', 'raw_sql']) await expect(checkRustArm(rustCase({ run: async () => { throw Object.assign(new Error(code), { code }); } }), tally())).rejects.toThrow();
+  });
+  test('listed setup cannot hide a mismatched capability or earlier refusal', async () => {
+    const rows = { rows: [{ file: FILE, name: 'case', call: REFUSED, reason: 'documented raw SQL setup' }], ceiling: 13 };
+    await expect(checkRustArm(rustCase({ setupRefused: rows, opts: { methods: [SERVED] as never }, calls: new Set([REFUSED]), raisedBy: () => REFUSED,
+      run: async () => { throw refusal('pages'); } }), tally())).rejects.toThrow();
+    await expect(checkRustArm(rustCase({ setupRefused: rows, opts: { methods: [SERVED] as never }, calls: new Set([REFUSED]), raisedBy: () => REFUSED,
+      refusals: [Object.assign(new Error('earlier'), { code: 'unknown_flag' })], run: async () => { throw refusal('raw_sql'); } }), tally())).rejects.toThrow();
+  });
+  test('a skipped or removed setup case leaves a stale runtime row', () => {
+    expect(() => assertSetupRefusalsObserved(FILE, [{ file: FILE, name: 'skipped', call: REFUSED, reason: 'named gap' }], new Set())).toThrow('unobserved');
   });
   test('the capability names the tests rely on exist', () => {
     expect(rustRefusal(SERVED)).toBeNull();
@@ -216,7 +227,24 @@ describe('setup refused: the second ratchet', () => {
     expect(new Set(rows.map((r) => `${r.file}\t${r.name}`)).size).toBe(rows.length);
     for (const r of rows) {
       expect({ file: r.file, exists: existsSync(r.file) }).toEqual({ file: r.file, exists: true });
-      expect(require('node:fs').readFileSync(r.file, 'utf8')).toContain(JSON.stringify(r.name).slice(1, -1));
+      const source = ts.createSourceFile(r.file, readFileSync(r.file, 'utf8'), ts.ScriptTarget.Latest, true);
+      let registered = false;
+      const visit = (node: ts.Node): void => {
+        if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'parityTest'
+          && node.arguments[0] && ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === r.name) {
+          let parent: ts.Node | undefined = node.parent;
+          let skipped = false;
+          while (parent) {
+            if (ts.isCallExpression(parent) && ts.isPropertyAccessExpression(parent.expression)
+              && ['skip', 'todo', 'skipIf', 'todoIf'].includes(parent.expression.name.text)) skipped = true;
+            parent = parent.parent;
+          }
+          if (!skipped) registered = true;
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+      expect({ file: r.file, case: r.name, activeParityRegistration: registered }).toEqual({ file: r.file, case: r.name, activeParityRegistration: true });
     }
   });
 });

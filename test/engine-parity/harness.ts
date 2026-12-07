@@ -354,8 +354,14 @@ export interface ParitySuite {
  * requires its row in `test/postgres-unit-arms.txt` (the lane that runs the
  * Postgres arm in CI). `test/engine-parity/coverage.test.ts` pins that call.
  */
+export function assertSetupRefusalsObserved(file: string, rows: readonly SetupRefusedRow[], observed: ReadonlySet<string>): void {
+  const stale = rows.filter(row => row.file === file && !observed.has(row.name)).map(row => row.name);
+  if (stale.length) throw new Error(`[rust] unobserved expected setup refusals in ${file}: ${stale.join('; ')}`);
+}
+
 export function parityArms(backends: readonly TestBackend[]): ParitySuite {
   let arms: ParityArm[] = [];
+  const observedSetup = new Set<string>();
   const selected: ParityBackend[] = [...backends, ...(rustArmRequested() ? ['rust' as const] : [])];
   const testFile = callerTestFile(new Error().stack);
   const tally: RustTally = { compared: 0, refused: 0, setupRefused: 0, diverged: 0 };
@@ -374,6 +380,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
     arms = [];
     for (const arm of closing) await arm.close();
     if (closing.some((arm) => arm.backend === 'rust')) {
+      assertSetupRefusalsObserved(testFile, readSetupRefused(), observedSetup);
       console.log(`[rust arm] ${testFile}: ${tally.compared} equal to PGLite, ${tally.refused} stopped on a typed refusal, ${tally.setupRefused} setup refused, ${tally.diverged} expected divergences`);
     }
   }, 60_000);
@@ -401,7 +408,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
           try {
             await checkRustArm({ name, opts, run: () => scenario(recordingEngine(arm.engine, calls, refusals), arm.backend, ctx), calls, refusals,
               raisedBy: refusalRaisedBy, reference: results[0], divergence, file: testFile,
-              setupRefused: { rows: readSetupRefused(), ceiling: UNPROVEN_SETUP_CEILING } }, tally);
+              setupRefused: { rows: readSetupRefused(), ceiling: UNPROVEN_SETUP_CEILING }, observedSetup }, tally);
           } finally {
             for (const engine of extra) await engine.disconnect().catch(() => undefined);
           }
@@ -458,6 +465,7 @@ export interface RustCase<T> {
   file: string;
   /** Every row of test/rust-setup-refused.tsv, and the most rows it may hold (UNPROVEN_SETUP_CEILING). */
   setupRefused: { rows: readonly SetupRefusedRow[]; ceiling: number };
+  observedSetup?: Set<string>;
 }
 
 /**
@@ -514,6 +522,10 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
       if (c.divergence) {
         throw new Error(`[rust] "${c.name}" has a row in test/rust-expected-divergence/ (${c.divergence.reason}) but now stops on a typed refusal; remove the row`);
       }
+      const expected = rustMemberCapability(listed.call);
+      if (!expected || !isCapabilityRefusal(outcome.error, expected as EngineCapability)) throw new Error(`[rust] listed setup refusal capability does not match ${listed.call}`);
+      if (c.refusals.some(error => error !== outcome.error)) throw new Error('[rust] listed setup refusal hides an earlier distinct refusal');
+      c.observedSetup?.add(c.name);
       tally.setupRefused++;
       console.log(`[rust arm] setup refused (listed, not failing): "${c.name}": ${by} refused before the target ran; `
         + `declared members not reached: ${missing.join(', ')}`);

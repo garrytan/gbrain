@@ -161,6 +161,15 @@ describe('refusals and the floor', () => {
       .toBe('readPageSnapshot (option resolveAlias)');
   });
 
+  test('the terminal code wins over a quoted earlier refusal and member qualifiers stay exact', () => {
+    const quoted = 'Error [internal_error]: earlier Error [engine_capability_missing]: This brain\'s engine does not support searchKeyword (option sourceIds) yet (it needs the access_control capability)';
+    expect(refusalIn(quoted)).toEqual({ code: 'internal_error' });
+    expect(refusalIn(JSON.stringify({ code: 'engine_capability_missing', detail: 'member=searchKeyword (option sourceIds) for a remote caller capability=access_control outcome=none' })))
+      .toEqual({ code: 'engine_capability_missing', member: 'searchKeyword (option sourceIds) for a remote caller' });
+    expect(refusalIn(JSON.stringify({ code: 'engine_capability_missing', detail: 'member=searchKeyword (option limit) capability=access_control outcome=none' })))
+      .toEqual({ code: 'engine_capability_missing', member: 'searchKeyword (option limit)' });
+  });
+
   test('two runs that fail with the same exit code and stdout are unproven, not equal (stderr is not compared)', () => {
     const v = verdictFor({ exitCode: 1, text: '' }, { exitCode: 1, text: '' }, null);
     expect(v).toEqual({ verdict: 'unproven', exit: { want: 1, got: 1 } });
@@ -254,15 +263,25 @@ describe('the proof masks only what they name (PARITY_MASKS)', () => {
     expect(compare(reply(7, 25), reply(7, 75), 'mcp', label)).toBe('diverged');
   });
 
-  test('the stage timing mask takes the timings object of the MCP reply envelope, not the same text in a tool result', () => {
+  test('query-stage timing metadata remains raw until a full-metadata case proves a needed mask', () => {
     const label = 'tools/call search {"query":"keyword","match":"keyword"}';
     const timings = (ms: number) => `"timings":{"total_ms":${ms},"stages_ms":{"setup":${ms},"lexical":2},"overlapped_ms":{"meta_held":${ms}}}`;
     const reply = (top: number, inBody: number) =>
       `{"result":{"content":[{"type":"text","text":"{\\"note\\":\\"${timings(inBody).replace(/"/g, '\\\\\\"')}\\"}"}],"_meta":{"rows":"lean",${timings(top)},"access":{}}},"jsonrpc":"2.0","id":9}`;
-    expect(compare(reply(41, 25), reply(97, 25), 'mcp', label)).toBe('equal');
+    expect(compare(reply(41, 25), reply(97, 25), 'mcp', label)).toBe('diverged');
     expect(compare(reply(41, 25), reply(41, 75), 'mcp', label)).toBe('diverged');
-    // A call that reports no stage timings keeps the numbers raw.
-    expect(compare(reply(41, 25), reply(97, 25), 'mcp', 'tools/call get_page {"slug":"people/alice-example"}')).toBe('diverged');
+  });
+
+  test('a full-metadata timing mask preserves sibling result fields', () => {
+    const label = 'tools/call search {"query":"keyword","include_meta":true}';
+    const mask: ByteMask = { id: 'full-metadata-timings', reason: 'explicit full metadata timing object', timingsObject: true, surfaces: ['mcp'], cases: [label] };
+    const reply = (ms: number, total: number) => `{"result":{"_meta":{"timings":{"total_ms":${ms},"stages":{"lexical":${ms}}},"total_count":${total}}}}`;
+    const maskedCompare = (want: string, got: string) => verdictFor(
+      ok(applyMasks(want, [mask], { surface: 'mcp', label })),
+      ok(applyMasks(got, [mask], { surface: 'mcp', label })), null,
+    ).verdict;
+    expect(maskedCompare(reply(41, 7), reply(97, 7))).toBe('equal');
+    expect(maskedCompare(reply(41, 7), reply(97, 8))).toBe('diverged');
   });
 
   test('an instant in a page body is not masked as the health report instant', () => {
@@ -298,12 +317,12 @@ describe('the proof masks only what they name (PARITY_MASKS)', () => {
  * An in-memory stdio serve: it answers each request with `answer(request)` (whole lines), prints `trailing` when stdin
  * closes, then exits with `exit`; `hang` keeps it running after stdin closes until it is killed.
  */
-function fakeServe(answer: (req: { id?: number; method: string }) => string[], end: { exit?: number; trailing?: string[]; hang?: boolean } = {}): McpProcess & { killedWith: string | null } {
+function fakeServe(answer: (req: { id?: number; method: string }) => string[], end: { exit?: number; trailing?: string[]; trailingFinalNewline?: boolean; hang?: boolean } = {}): McpProcess & { killedWith: string | null } {
   let controller!: ReadableStreamDefaultController<Uint8Array>;
   let resolveExit!: (code: number) => void;
   const stdout = new ReadableStream<Uint8Array>({ start(c) { controller = c; } });
   const exited = new Promise<number>((r) => { resolveExit = r; });
-  const push = (line: string) => controller.enqueue(new TextEncoder().encode(`${line}\n`));
+  const push = (line: string, newline = true) => controller.enqueue(new TextEncoder().encode(`${line}${newline ? '\n' : ''}`));
   const proc = {
     killedWith: null as string | null,
     signalCode: null as string | null,
@@ -313,7 +332,8 @@ function fakeServe(answer: (req: { id?: number; method: string }) => string[], e
       write(chunk: string) { for (const line of chunk.split('\n').filter(Boolean)) for (const out of answer(JSON.parse(line))) push(out); },
       flush() {},
       end() {
-        for (const line of end.trailing ?? []) push(line);
+        const trailing = end.trailing ?? [];
+        for (const [i, line] of trailing.entries()) push(line, i < trailing.length - 1 || end.trailingFinalNewline !== false);
         if (end.hang) return;
         controller.close();
         resolveExit(end.exit ?? 0);
@@ -358,6 +378,18 @@ describe('an MCP session keeps every stdout line and fails when its serve ends b
 
   test('a line printed after the last reply, when the client disconnects, fails the last case', async () => {
     expect(await caseVerdict(fakeServe(clean, { trailing: ['bye'] }))).toBe('diverged');
+  });
+
+  test('a trailing line preserves whether the server terminated it', async () => {
+    const [terminated, unterminated] = await Promise.all([
+      run(fakeServe(clean, { trailing: ['bye'], trailingFinalNewline: true })),
+      run(fakeServe(clean, { trailing: ['bye'], trailingFinalNewline: false })),
+    ]);
+    const label = 'tools/call get_page';
+    expect(terminated.get(label)!.raw.toString('utf8')).toEndWith('bye\n');
+    expect(unterminated.get(label)!.raw.toString('utf8')).toEndWith('bye');
+    expect(unterminated.get(label)!.raw.toString('utf8')).not.toEndWith('bye\n');
+    expect(verdictFor(ok(latin1(terminated.get(label)!.raw)), ok(latin1(unterminated.get(label)!.raw)), null).verdict).toBe('diverged');
   });
 
   test('a serve that exits nonzero after answering fails every case', async () => {

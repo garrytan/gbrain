@@ -30,6 +30,8 @@ export type ByteMask = {
 } & (
   /** A function replacement rewrites inside the match (for example only the numbers of an object, keeping its keys). */
   | { pattern: RegExp; replacement: string | ((match: string) => string) }
+  /** Mask numeric values inside one complete, unescaped JSON `timings` object. */
+  | { timingsObject: true }
   /** Replace the literal temp paths of the brain that printed the output (`PathMark`s) with their marks. */
   | { brainPaths: true }
   /**
@@ -108,6 +110,13 @@ export function applyMasks(text: string, masks: readonly ByteMask[],
       if (hits && n > 0) hits.set(mask.id, (hits.get(mask.id) ?? 0) + n);
       continue;
     }
+    if ('timingsObject' in mask) {
+      const masked = maskTimingObjects(out);
+      out = masked.text;
+      n = masked.values;
+      if (hits && n > 0) hits.set(mask.id, (hits.get(mask.id) ?? 0) + n);
+      continue;
+    }
     if (!mask.pattern.global) throw new Error(`mask ${mask.id}: the pattern must be global (/g)`);
     n = out.match(mask.pattern)?.length ?? 0;
     const { replacement } = mask;
@@ -115,6 +124,46 @@ export function applyMasks(text: string, masks: readonly ByteMask[],
     if (hits && n > 0) hits.set(mask.id, (hits.get(mask.id) ?? 0) + n);
   }
   return out;
+}
+
+/**
+ * Mask numeric fields only inside complete unescaped `"timings": {...}` objects. The MCP tool result is JSON text
+ * inside the reply, so its escaped `\"timings\"` is deliberately not a match. Brace matching keeps sibling reply
+ * fields (for example `total_count`) outside the mask.
+ */
+function maskTimingObjects(text: string): { text: string; values: number } {
+  const start = /(?<!\\)"timings":\{/g;
+  let out = '';
+  let from = 0;
+  let values = 0;
+  for (let match = start.exec(text); match;) {
+    let depth = 1;
+    let quoted = false;
+    let escaped = false;
+    let end = match.index + match[0].length;
+    for (; end < text.length && depth > 0; end++) {
+      const ch = text[end]!;
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') quoted = false;
+      } else if (ch === '"') quoted = true;
+      else if (ch === '{') depth++;
+      else if (ch === '}') depth--;
+    }
+    if (depth === 0) {
+      const object = text.slice(match.index, end);
+      const rendered = object.replace(/(":)-?\d+(?:\.\d+)?(?:e[+-]?\d+)?/gi, (_value, prefix: string) => {
+        values++;
+        return `${prefix}<ms>`;
+      });
+      out += text.slice(from, match.index) + rendered;
+      from = end;
+      start.lastIndex = end;
+    }
+    match = start.exec(text);
+  }
+  return { text: out ? out + text.slice(from) : text, values };
 }
 
 const show = (s: string) => JSON.stringify(s);
@@ -180,8 +229,8 @@ export function checkEqualFloor(verdicts: readonly CaseVerdict[], floor: number)
   return { ok: equal >= floor, equal, floor };
 }
 
-/** The member as a refusal names it: `readPageSnapshot`, `readPageSnapshot (option resolveAlias)`, `get_page for a remote caller`. */
-const MEMBER = String.raw`\S+(?: \(option [^)]*\))?(?: for a remote caller)?`;
+/** The member as a refusal names it, preserving every qualifier that identifies the refusing call. */
+const MEMBER = String.raw`.+?`;
 /** The human line a typed refusal prints where there is no JSON body (`get` without `--json`, `export`). */
 const REFUSAL_LINE = new RegExp(String.raw`engine does not support (${MEMBER}) yet \(it needs the \S+ capability\)`);
 /** A machine-readable or human-line failure code, with a member when the engine named one. */
@@ -217,17 +266,21 @@ export function staleRefusalApprovals(approvals: readonly RefusalApproval[], obs
 export function refusalIn(text: string): Refusal | null {
   let body: unknown;
   try { body = JSON.parse(text); } catch {
-    const member = REFUSAL_LINE.exec(text)?.[1];
-    if (member) return { code: 'engine_capability_missing', member };
+    // An outer terminal error can quote an earlier capability refusal in its message. Its code, not the quoted text,
+    // identifies this failure.
     const code = /\[([a-z][a-z0-9_]*)\]/.exec(text)?.[1];
-    return code ? { code, ...(code === 'engine_capability_missing' ? { member: 'unknown member' } : {}) } : null;
+    if (code) return { code, ...(code === 'engine_capability_missing' ? { member: REFUSAL_LINE.exec(text)?.[1] ?? 'unknown member' } : {}) };
+    const member = REFUSAL_LINE.exec(text)?.[1];
+    return member ? { code: 'engine_capability_missing', member } : null;
   }
+  // The outer JSON-RPC/operation envelope is terminal. Only fall through to its object error envelope when it does
+  // not name a code itself.
   const holders = [body, (body as { error?: unknown } | null)?.error].filter((h): h is Record<string, unknown> => typeof h === 'object' && h !== null);
   for (const h of holders) {
     const code = h.code ?? (typeof h.error === 'string' ? h.error : undefined);
     if (typeof code !== 'string') continue;
     if (code !== 'engine_capability_missing') return { code };
-    const fromDetail = new RegExp(String.raw`member=(${MEMBER})`).exec(String(h.detail ?? ''))?.[1];
+    const fromDetail = /member=(.*?) capability=/.exec(String(h.detail ?? ''))?.[1];
     const fromMessage = new RegExp(String.raw`does not support (${MEMBER}) yet`).exec(String(h.message ?? ''))?.[1];
     return { code, member: fromDetail ?? fromMessage ?? 'unknown member' };
   }
@@ -247,7 +300,6 @@ export function refusedMemberIn(text: string): string | null {
  * The control brain proves each entry: drop one and its cases go `unproven`.
  */
 export const PARITY_MASKS: readonly ByteMask[] = [
-  { id: 'brain-paths', reason: 'each brain lives in its own temp dir, and the output can name that path', brainPaths: true },
   {
     id: 'timings', reason: 'how long a run took in milliseconds is read off the wall clock; only the JSON field of the cases that report one',
     surfaces: ['cli-json'], cases: ['search-exact "graph memory" --json', 'orphans --json', 'entity "Alice Example" --json'],
@@ -258,13 +310,6 @@ export const PARITY_MASKS: readonly ByteMask[] = [
     id: 'mcp-timings', reason: 'the same run timing in the tool result of the MCP calls that report one (the result is a JSON string, so its keys are escaped once)',
     surfaces: ['mcp'], cases: ['tools/call search_exact {"phrase":"graph memory"}', 'tools/call entity {"name":"Alice Example"}'],
     pattern: /(?<!\\)(\\"(?:latency_ms|elapsed_ms)\\":)\d+/g, replacement: '$1<ms>',
-  },
-  {
-    id: 'query-stage-timings',
-    reason: 'the MCP search and query replies carry a per-stage timing object of wall-clock milliseconds in the reply envelope (not in the tool result text); only its numbers are masked, its keys stay',
-    surfaces: ['mcp'],
-    cases: ['tools/call search {"query":"keyword","match":"keyword"}', 'tools/call search {"query":"graph memory","match":"keyword"}', 'tools/call query {"query":"keyword ranking"}'],
-    pattern: /(?<!\\)"timings":\{"total_ms".*?\}\}\}/g, replacement: (m) => m.replace(/(":)\d+/g, '$1<ms>'),
   },
   {
     id: 'health-computed-at', reason: 'health stamps the instant it computed the report',
@@ -314,16 +359,22 @@ export async function mcpExchange(proc: McpProcess, requests: ReadonlyArray<{ la
   opts: { timeoutMs: number; who: string; stderr: Promise<string> }): Promise<Map<string, McpReply>> {
   const reader = proc.stdout.getReader();
   let buf = Buffer.alloc(0);
-  const nextLine = async (): Promise<Buffer | null> => {
+  /** A complete stdout frame, retaining its line terminator; the final unterminated bytes are one frame too. */
+  const nextFrame = async (): Promise<Buffer | null> => {
     for (;;) {
       const nl = buf.indexOf(0x0a);
       if (nl >= 0) {
-        const line = buf.subarray(0, nl);
+        const frame = buf.subarray(0, nl + 1);
         buf = buf.subarray(nl + 1);
-        return line;
+        return frame;
       }
       const { value, done } = await reader.read();
-      if (done) return null;
+      if (done) {
+        if (buf.length === 0) return null;
+        const frame = buf;
+        buf = Buffer.alloc(0);
+        return frame;
+      }
       buf = Buffer.concat([buf, Buffer.from(value)]);
     }
   };
@@ -338,20 +389,20 @@ export async function mcpExchange(proc: McpProcess, requests: ReadonlyArray<{ la
       proc.stdin.write(`${JSON.stringify(message)}\n`);
       proc.stdin.flush?.();
       // No line is skipped: whatever the serve prints before the reply is part of the bytes compared.
-      const lines: Buffer[] = [];
-      let line: Buffer | null;
+      const frames: Buffer[] = [];
+      let frame: Buffer | null;
       for (;;) {
-        line = await nextLine();
-        if (line === null) break;
-        lines.push(line);
-        if ((parse(line) as { id?: unknown } | undefined)?.id === message.id) break;
+        frame = await nextFrame();
+        if (frame === null) break;
+        frames.push(frame);
+        if ((parse(frame) as { id?: unknown } | undefined)?.id === message.id) break;
       }
-      if (line === null) throw new Error(`MCP serve on ${opts.who} closed before answering ${name}: ${await opts.stderr}`);
-      const body = parse(line) as { result?: { isError?: boolean; content?: Array<{ text?: string }> }; error?: unknown } | undefined;
+      if (frame === null) throw new Error(`MCP serve on ${opts.who} closed before answering ${name}: ${await opts.stderr}`);
+      const body = parse(frame) as { result?: { isError?: boolean; content?: Array<{ text?: string }> }; error?: unknown } | undefined;
       const text = body?.result?.content?.[0]?.text ?? '';
       // A JSON-RPC error, a reply with no result, and a tool error are failures (exit 1): two of them are never `equal`.
       const failed = !body?.result || body.error !== undefined || body.result.isError === true;
-      last = { exitCode: failed ? 1 : 0, text, raw: Buffer.concat(lines.flatMap((l, i) => (i ? [Buffer.from('\n'), l] : [l]))), note: '' };
+      last = { exitCode: failed ? 1 : 0, text, raw: Buffer.concat(frames), note: '' };
       out.set(name, last);
       if (message.method === 'initialize') {
         proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
@@ -360,11 +411,10 @@ export async function mcpExchange(proc: McpProcess, requests: ReadonlyArray<{ la
     }
   } finally {
     proc.stdin.end();
-    // What the serve prints after the last reply (on disconnect) belongs to the last case.
+    // What the serve prints after the last reply (on disconnect) belongs to the last case, byte for byte.
     const after: Buffer[] = [];
-    if (last) for (let line = await nextLine(); line !== null; line = await nextLine()) after.push(line);
-    if (buf.length > 0) after.push(buf);
-    if (last && after.length > 0) last.raw = Buffer.concat([last.raw, ...after.flatMap((l) => [Buffer.from('\n'), l])]);
+    if (last) for (let frame = await nextFrame(); frame !== null; frame = await nextFrame()) after.push(frame);
+    if (last && after.length > 0) last.raw = Buffer.concat([last.raw, ...after]);
     code = await proc.exited;
     clearTimeout(killer);
   }

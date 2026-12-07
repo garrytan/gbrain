@@ -18,7 +18,7 @@ name: Rust engine
 #              (test/rust-cli-parity.serial.test.ts: each CLI, markdown and MCP read on a Rust brain must be
 #              byte-equal to PGLite after the named masks; a diverged or unproven case fails, and so does an
 #              equal count below EQUAL_FLOOR, which only goes up; a refused case is listed in the job
-#              summary by name and does not fail; a brain switches to Rust only when every command is equal). In
+#              summary by name and fails unless its exact checked-in approval permits it; a brain switches to Rust only when every command is equal). In
 #              the Rust arm, a case whose setup step refuses before its target runs is "setup refused": it is listed
 #              by name in test/rust-setup-refused.tsv (at most UNPROVEN_SETUP_CEILING rows), counted in the job
 #              summary, and an unlisted one fails. Then the job checks
@@ -100,6 +100,11 @@ on:
       - 'test/fixtures/rust-cli-parity-brain/**'
       - 'test/helpers/rust-parity-proof.ts'
       - 'test/rust-parity-proof.test.ts'
+      - 'test/rust-setup-refused.tsv'
+      - 'test/fixtures/rust-cli-parity-expected-refusals.json'
+      - 'test/helpers/rust-cli-parity-boundaries.ts'
+      - 'test/rust-cli-parity-boundaries.test.ts'
+      - 'test/rust-parity-workflow-inputs.test.ts'
       - 'test/shadow-seed*.test.ts'
       - 'test/shadow-follow*.test.ts'
       - 'test/shadow-reseed-process.test.ts'
@@ -138,6 +143,11 @@ on:
       - 'test/fixtures/rust-cli-parity-brain/**'
       - 'test/helpers/rust-parity-proof.ts'
       - 'test/rust-parity-proof.test.ts'
+      - 'test/rust-setup-refused.tsv'
+      - 'test/fixtures/rust-cli-parity-expected-refusals.json'
+      - 'test/helpers/rust-cli-parity-boundaries.ts'
+      - 'test/rust-cli-parity-boundaries.test.ts'
+      - 'test/rust-parity-workflow-inputs.test.ts'
       - '.github/workflows/rust-engine.yml'
   workflow_dispatch:
   schedule:
@@ -858,8 +868,8 @@ jobs:
           {
             echo "### Rust parity: only exact expected refusals may pass"
             echo '```'
-            grep -h -e '^\[rust parity\] [0-9]* equal' -e '^\[rust parity\] refused (reported' -e '^\[rust arm\] .*: [0-9]* equal to PGLite' "$pool"/*.log || echo "no parity summary line found"
-            echo "Rust arm refused cases: $(cat "$pool"/*.log | grep -c '^\[rust arm\] refused (reported' || true)"
+            grep -h -e '^\[rust parity\]' -e '^  .* | ' -e '^\[rust arm\] .*: [0-9]* equal to PGLite' -e 'has an unlisted refusal from' "$pool"/*.log || echo "no parity summary line found"
+            echo "Rust arm unlisted refusal failures: $(grep -h 'has an unlisted refusal from' "$pool"/*.log | wc -l | tr -d ' ')"
             echo "Rust arm setup refused cases (test/rust-setup-refused.tsv, at most UNPROVEN_SETUP_CEILING): $(cat "$pool"/*.log | grep -c '^\[rust arm\] setup refused (listed' || true)"
             grep -h '^\[rust arm\] setup refused (listed' "$pool"/*.log || true
             echo '```'
