@@ -1,0 +1,4 @@
+---
+kind: default
+---
+Full-mode standing-question refreshes (initial answers, `--full` / `full: true`, deletions, withdrawals, contradictions, and non-monotonic questions) now default to `particle:particle-1` when no standing-question model is explicitly configured and `PARTICLE_API_KEY` is set, cutting full-refresh answer cost by ~18x while matching Claude Opus 5.5 within noise in gbrain-evals#724. Installs without `PARTICLE_API_KEY` fall back seamlessly to the existing deep tier default with no error, and incremental refreshes stay on the deep tier. Any explicit override (per-pin model, `models.standing_questions`, `models.auto_think`, `models.tier.deep`, `models.default`, or `GBRAIN_MODEL`) still wins; to pin Opus 5.5 when `PARTICLE_API_KEY` is present, run `gbrain config set models.standing_questions anthropic:claude-opus-5-5`.

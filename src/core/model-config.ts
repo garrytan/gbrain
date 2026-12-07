@@ -182,12 +182,18 @@ const PIN_KEY_BY_TIER: Record<ModelTier, 'expansion_model' | 'chat_model'> = {
  * env is computed from the file-plane config + process.env, and a SERVABLE
  * file-plane pin for the tier is consulted below the key walk (#3813).
  */
+function mergedKeyEnv(
+  env?: Record<string, string | undefined>,
+): { fileCfg: GBrainConfig | null; merged: Record<string, string> } {
+  const fileCfg = env ? null : throwSafeLoadConfig();
+  return { fileCfg, merged: env ? realEnv(env) : mergedProviderEnv(fileCfg, process.env) };
+}
+
 export function resolveTierDefault(
   tier: ModelTier,
   env?: Record<string, string | undefined>,
 ): string {
-  const fileCfg = env ? null : throwSafeLoadConfig();
-  const merged = env ? realEnv(env) : mergedProviderEnv(fileCfg, process.env);
+  const { fileCfg, merged } = mergedKeyEnv(env);
   for (const entry of PROVIDER_TIER_DEFAULTS) {
     if (merged[entry.envKey]) return entry.tiers(tier);
   }
@@ -223,6 +229,22 @@ export function providerKeyReady(model: string, env: Record<string, string>): bo
   const required = recipe.auth_env?.required ?? [];
   if (required.length === 0) return true;
   return required.every((k) => !!env[k]);
+}
+
+/**
+ * True when `model`'s chat provider has every required auth env var present in
+ * `env` (or, when omitted, the merged file-plane config + process env),
+ * treating empty and whitespace-only values as absent.
+ */
+export function isChatProviderKeyReady(
+  model: string,
+  env?: Record<string, string | undefined>,
+): boolean {
+  const { merged } = mergedKeyEnv(env);
+  const nonBlank = Object.fromEntries(
+    Object.entries(merged).filter(([, v]) => v.trim() !== ''),
+  ) as Record<string, string>;
+  return providerKeyReady(model, nonBlank);
 }
 
 const _unservablePinWarningsEmitted = new Set<string>();
