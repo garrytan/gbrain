@@ -227,7 +227,19 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     expect(await both('readLinkContextOriginPages', [ids], null, slugs)).toEqual(twice([]));
     expect(await both('readLinkContextOriginPages', [[ids[1]]], alice, same)).toEqual(twice([]));
     expect(await both('readLinkContextOriginPages', [[2147483647]], alice, same)).toEqual(twice([]));
-    expect(await both('readLinkContextOriginPages', [ids], dana, slugs)).toEqual(twice(refs.map(r => r.slug).sort()));
+    expect(await both('readLinkContextOriginPages', [ids], dana, slugs)).toEqual(twice(['notes/household-hush', 'notes/team-open']));
+  });
+
+  test('g5 readEntityCardRows takes privacy and source from the member grant', async () => {
+    const match = { slugs: ['notes/household-open', 'notes/household-hush', 'notes/team-open', 'notes/spare-carol'] };
+    const slugs: Pick = v => (v as Row[]).map(r => r.slug).sort();
+    expect(await both('readEntityCardRows', ['default', match, { excludePrivate: false }], alice, slugs)).toEqual(twice(['notes/household-open']));
+    expect(await both('readEntityCardRows', ['default', match, { excludePrivate: false }], bob, slugs)).toEqual(twice(['notes/household-open']));
+    expect(await both('readEntityCardRows', ['team', match, { excludePrivate: false }], alice, slugs)).toEqual(twice([]));
+    expect(await both('readEntityCardRows', ['team', match, { excludePrivate: false }], bob, slugs)).toEqual(twice(['notes/team-open']));
+    expect(await both('readEntityCardRows', ['spare', match, { excludePrivate: false }], alice, slugs)).toEqual(twice([]));
+    expect(await both('readEntityCardRows', ['default', match], null, same)).toEqual(twice([]));
+    expect(await both('readEntityCardRows', ['default', { titleLc: 'household hush', slugs: [], slugLike: 'notes/%' }, { excludePrivate: false }], alice, slugs)).toEqual(twice(['notes/household-open']));
   });
 
   test('the folder access read takes its readers from the caller\'s bound identity, whatever readers the client names, on both routes', async () => {
