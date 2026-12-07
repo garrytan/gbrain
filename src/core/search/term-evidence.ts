@@ -693,10 +693,10 @@ export function computeTermEvidence(
   rows: ReadonlyArray<TermEvidenceRow>,
   opts: { explain?: boolean } = {},
 ): TermEvidenceResult {
+  const explain = opts.explain === true;
+  if (!explain && rows.length === 0) return { meta: undefined, perRowMissing: undefined };
   const terms = extractQueryContentTerms(query);
   if (terms.length === 0) return { meta: undefined, perRowMissing: undefined };
-
-  const explain = opts.explain === true;
   const allOmitted = rows.length > 0 && rows.every(r => r.evidence_omitted === true);
   const matchedAny = new Array<boolean>(terms.length).fill(false);
   let matchedCount = 0;

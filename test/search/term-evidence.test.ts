@@ -169,8 +169,18 @@ describe('computeTermEvidence (pure)', () => {
     const totalNonEmpty = computeTermEvidence('quantumflux zephyrcube', rows, { explain: false });
     expect(totalNonEmpty.meta).toEqual({ missing_from_results: ['quantumflux', 'zephyrcube'] });
 
+    // Empty 0-row responses omit term_evidence in default mode (empty_retrieval already reports 0 results),
+    // while explain: true still reports full query_terms / missing_from_results breakdown.
     const totalEmpty = computeTermEvidence('quantumflux zephyrcube', [], { explain: false });
-    expect(totalEmpty.meta).toEqual({ missing_from_results: ['quantumflux', 'zephyrcube'] });
+    expect(totalEmpty.meta).toBeUndefined();
+    expect(totalEmpty.perRowMissing).toBeUndefined();
+    const totalEmptyExplain = computeTermEvidence('quantumflux zephyrcube', [], { explain: true });
+    expect(totalEmptyExplain.meta).toEqual({
+      missing_from_results: ['quantumflux', 'zephyrcube'],
+      query_terms: ['quantumflux', 'zephyrcube'],
+      matched_in_results: [],
+    });
+    expect(totalEmptyExplain.perRowMissing).toEqual([]);
   });
 
   test('identifier matching uses identifier-query.ts format invariance (phone, URL, code)', () => {
@@ -238,7 +248,9 @@ describe('computeTermEvidence (pure)', () => {
     expect(computeTermEvidence('status https://example.com/555-555-0142', [
       makeRow({ title: 'Status', chunk_text: 'Status at https://example.com/555-555-0142.' }),
     ]).meta).toBeUndefined();
-    expect(computeTermEvidence('https://app.example.com/magic?token=secretlink123', []).meta).toEqual({
+    expect(computeTermEvidence('https://app.example.com/magic?token=secretlink123', [
+      makeRow({ title: 'Other', chunk_text: 'Unrelated content.' }),
+    ]).meta).toEqual({
       missing_from_results: ['https://app.example.com/…'],
     });
     // Long (>200-char), explicit-port, scheme-less, and markdown-wrapped URLs rejected by parseIdentifier must be omitted rather than tokenized into words.
@@ -538,12 +550,19 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
       expect('corpus_missing' in (leanRetrieval ?? {})).toBe(false);
     });
 
-    test(`MCP ${op}: total miss populates missing_from_results; stopword-only query omits term_evidence`, async () => {
+    test(`MCP ${op}: empty 0-row response and stopword-only query omit term_evidence; explain: true reports breakdown`, async () => {
       const miss = await withEnv(KEYLESS_ENV, () =>
         dispatchToolCall(engine, op, { query: 'quantumflux zephyrcube' }, mcpOpts(false)));
       expect(JSON.parse(miss.content[0]!.text)).toEqual([]);
-      expect((miss._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
+      expect((miss._meta?.retrieval as Record<string, unknown> | undefined)?.term_evidence).toBeUndefined();
+
+      const missExplain = await withEnv(KEYLESS_ENV, () =>
+        dispatchToolCall(engine, op, { query: 'quantumflux zephyrcube', explain: true }, mcpOpts(false)));
+      expect(JSON.parse(missExplain.content[0]!.text)).toEqual([]);
+      expect((missExplain._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
         missing_from_results: ['quantumflux', 'zephyrcube'],
+        query_terms: ['quantumflux', 'zephyrcube'],
+        matched_in_results: [],
       });
 
       const stopOnly = await withEnv(KEYLESS_ENV, () =>
@@ -657,12 +676,18 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
     expect(clean.isError).toBeFalsy();
     expect((clean._meta?.retrieval as Record<string, unknown> | undefined)?.term_evidence).toBeUndefined();
 
-    const miss = await withEnv(KEYLESS_ENV, () =>
-      dispatchToolCall(engine, 'search', { query: 'heron quantumflux', match: 'keyword' }, mcpOpts(false)));
-    expect(miss.isError).toBeFalsy();
-    expect((miss._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
-      missing_from_results: ['heron', 'quantumflux'],
+    const partialMiss = await withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, 'search', { query: 'heron OR quantumflux', match: 'keyword' }, mcpOpts(false)));
+    expect(partialMiss.isError).toBeFalsy();
+    expect((partialMiss._meta?.retrieval as Record<string, unknown>)?.term_evidence).toEqual({
+      missing_from_results: ['quantumflux'],
     });
+
+    const emptyMiss = await withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, 'search', { query: 'heron quantumflux', match: 'keyword' }, mcpOpts(false)));
+    expect(emptyMiss.isError).toBeFalsy();
+    expect(JSON.parse(emptyMiss.content[0]!.text)).toEqual([]);
+    expect((emptyMiss._meta?.retrieval as Record<string, unknown> | undefined)?.term_evidence).toBeUndefined();
   });
 
   test('quoted-row fence banners never pollute matching and snippet_chars truncation is reflected honestly', async () => {

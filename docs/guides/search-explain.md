@@ -46,9 +46,10 @@ When `explain: true` is set, each returned row also carries `missing_terms`
 `_meta.retrieval.term_evidence` includes `missing_from_results`, `query_terms`,
 and `matched_in_results`. On normal calls (`explain` omitted or `false`),
 `search` and `query` attach `_meta.retrieval.term_evidence` (`{ "missing_from_results": [...] }`)
-only when at least one query term is absent from every returned row — clean
-hits omit it completely to keep payload size unchanged, and `--explain` prints
-a `missing from results:` header line whenever terms are missing.
+only when at least one row is returned and at least one query term is absent from
+every returned row — clean hits and empty 0-result responses omit it completely
+to keep payload size unchanged, and `--explain` prints a `missing from results:`
+header line whenever terms are missing.
 
 ## See where the time went
 
