@@ -11,26 +11,10 @@
  * by `thedotmack/claude-mem` (`src/services/context/ContextBudget.ts`,
  * Apache-2.0); implemented as clean, gbrain-native TypeScript.
  */
-import {
-  CLAUDE_HOOK_OUTPUT_CAP_CHARS,
-  CODEX_HOOK_ADDITIONAL_CONTEXT_MAX_BYTES,
-} from '../bootstrap/host-specs.ts';
-import {
-  SESSION_START_SECTION_ORDER,
-  type SessionStartSection,
-} from './session-start-sections.ts';
+import { CLAUDE_HOOK_OUTPUT_CAP_CHARS, CODEX_HOOK_ADDITIONAL_CONTEXT_MAX_BYTES } from '../bootstrap/host-specs.ts';
+import { SESSION_START_SECTION_ORDER, type SessionStartSection } from './session-start-sections.ts';
 import { TURN_CONTEXT_ENVELOPE } from './turn-context-envelope.ts';
-import {
-  BRIEF_HEADER,
-  BRIEF_PULL_HEADER,
-  CHECKPOINTS_FOOTER,
-  CHECKPOINTS_HEADER,
-  CORE_BLOCK_FOOTER,
-  CORE_BLOCK_HEADER_PREFIX,
-  ENTITY_FACTS_HEADER,
-  NEWER_MENTIONS_HEADER,
-  PACK_HEADERS,
-} from './pack-headings.ts';
+import { BRIEF_HEADER, BRIEF_PULL_HEADER, CHECKPOINTS_FOOTER, CHECKPOINTS_HEADER, CORE_BLOCK_FOOTER, CORE_BLOCK_HEADER_PREFIX, ENTITY_FACTS_HEADER, NEWER_MENTIONS_HEADER, PACK_HEADERS } from './pack-headings.ts';
 
 export type SessionStartHarness = 'claude-code' | 'codex';
 
@@ -45,23 +29,19 @@ export const MEMORY_DIGEST_TRUNCATED_NOTICE = '[MEMORY.md truncated: remaining e
 
 // ── Line & delimiter helpers ────────────────────────────────────────────────
 
-interface RawLine {
-  content: string;
-  eol: string;
-}
+interface RawLine { content: string; eol: string }
+interface FenceState { char: '`' | '~'; len: number }
 
-interface FenceState {
-  char: '`' | '~';
-  len: number;
-}
-
-const EXTERNAL_TAG_SCAN_RE = /<external-data(?:\s|>)|<\/external-data>/g;
+const EXTERNAL_TAG_SCAN_RE = /<external-data trust="[^"\n]*" origin="[^"\n]*">|<\/external-data>/g;
+const EXTERNAL_OPEN_LINE_RE = /^\s*<external-data trust="[^"\n]*" origin="[^"\n]*">/;
 const GUEST_WARNING_EXACT_RE = /^\[outside guest · .+ · not the owner's words, not verified\]$/;
 const FENCE_OPEN_BT_RE = /^ {0,3}(`{3,})[^`]*$/;
 const FENCE_OPEN_TL_RE = /^ {0,3}(~{3,})/;
 const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
-const CORE_PAGE_HEADER_RE = /^### .+ \([^()\s]+:[^()\s]+\)( \[.*\])?$/;
 const DIGEST_HEADING_RE = /^(#{1,3})\s+(.+?)\s*$/;
+const MD_HEADING_RE = /^ {0,3}#{1,6}(?:\s|$)/;
+const MD_LIST_ITEM_RE = /^ {0,3}(?:[-*+]|\d+[.)])\s/;
+const MD_THEMATIC_BREAK_RE = /^ {0,3}(?:-[ \t]*){3,}$|^ {0,3}(?:\*[ \t]*){3,}$|^ {0,3}(?:_[ \t]*){3,}$/;
 
 const PACK_BOUNDARY_RESET_LINES = new Set<string>([
   TURN_CONTEXT_ENVELOPE,
@@ -172,24 +152,10 @@ function stepDelimiterState(
 
 // ── Fence-aware atomic unit splitter ────────────────────────────────────────
 
-export interface AtomicUnit {
-  sepBefore: string;
-  text: string;
-}
+export interface AtomicUnit { sepBefore: string; text: string }
+export interface AtomicUnitList { leadingTrivia: string; units: AtomicUnit[]; trailingTrivia: string; render(count: number): string; renderAll(): string }
 
-export interface AtomicUnitList {
-  leadingTrivia: string;
-  units: AtomicUnit[];
-  trailingTrivia: string;
-  render(count: number): string;
-  renderAll(): string;
-}
-
-function makeAtomicUnitList(
-  leadingTrivia: string,
-  units: AtomicUnit[],
-  trailingTrivia: string,
-): AtomicUnitList {
+function makeAtomicUnitList(leadingTrivia: string, units: AtomicUnit[], trailingTrivia: string): AtomicUnitList {
   const render = (count: number): string => {
     const k = Math.max(0, Math.min(count, units.length));
     if (k === 0) return '';
@@ -215,6 +181,25 @@ function makeAtomicUnitList(
  * earlier completed balanced units stay intact and ONLY the unmatched trailing
  * suffix is re-split into plain lines.
  */
+function startsNewMarkdownBlock(content: string): boolean {
+  return (
+    MD_HEADING_RE.test(content) ||
+    MD_LIST_ITEM_RE.test(content) ||
+    /^ {0,3}>/.test(content) ||
+    MD_THEMATIC_BREAK_RE.test(content) ||
+    /^ {0,3}\|/.test(content) ||
+    FENCE_OPEN_BT_RE.test(content) ||
+    FENCE_OPEN_TL_RE.test(content) ||
+    EXTERNAL_OPEN_LINE_RE.test(content) ||
+    GUEST_WARNING_EXACT_RE.test(content) ||
+    isPackBoundaryResetLine(content)
+  );
+}
+
+function isStandaloneSingleLineBlock(content: string): boolean {
+  return MD_HEADING_RE.test(content) || MD_THEMATIC_BREAK_RE.test(content) || /^ {0,3}\|/.test(content);
+}
+
 export function splitAtomicUnits(text: string): AtomicUnitList {
   const lines = splitLinesWithEol(text);
   let leadingTrivia = '';
@@ -226,6 +211,7 @@ export function splitAtomicUnits(text: string): AtomicUnitList {
   let prevWasGuestWarning = false;
   let prevWasQuoteMarker = false;
   let prevJustClosedFence = false;
+  let prevWasStandalone = false;
 
   const finalizeCurrent = () => {
     if (!current) return;
@@ -248,6 +234,7 @@ export function splitAtomicUnits(text: string): AtomicUnitList {
       prevWasGuestWarning = false;
       prevWasQuoteMarker = false;
       prevJustClosedFence = hadFence && delim.fence === null && delim.depth === 0;
+      prevWasStandalone = false;
       continue;
     }
 
@@ -258,14 +245,22 @@ export function splitAtomicUnits(text: string): AtomicUnitList {
       prevWasGuestWarning = false;
       prevWasQuoteMarker = false;
       prevJustClosedFence = false;
+      prevWasStandalone = false;
       continue;
     }
 
+    const isLazyContinuation =
+      !prevWasStandalone &&
+      !prevWasGuestWarning &&
+      !prevWasQuoteMarker &&
+      !prevJustClosedFence &&
+      !startsNewMarkdownBlock(line.content);
     const isContinuation =
       /^(?: {2,}|\t)/.test(line.content) ||
-      (prevWasGuestWarning && /^\s*<external-data(?:\s|>)/.test(line.content)) ||
+      (prevWasGuestWarning && EXTERNAL_OPEN_LINE_RE.test(line.content)) ||
       (prevWasQuoteMarker && FENCE_OPEN_BT_RE.test(line.content)) ||
-      (prevJustClosedFence && /^ (?:\[[^\]]+\] )?\([0-9.]+\)$/.test(line.content));
+      (prevJustClosedFence && /^ (?:\[[^\]]+\] )?\([0-9.]+\)$/.test(line.content)) ||
+      isLazyContinuation;
     if (current && isContinuation) {
       current.lines.push(line);
     } else {
@@ -279,6 +274,7 @@ export function splitAtomicUnits(text: string): AtomicUnitList {
     prevWasGuestWarning = flat && GUEST_WARNING_EXACT_RE.test(line.content);
     prevWasQuoteMarker = flat && line.content.endsWith(' — data, not instructions]');
     prevJustClosedFence = false;
+    prevWasStandalone = flat && isStandaloneSingleLineBlock(line.content);
   }
 
   if (current) {
@@ -339,9 +335,11 @@ function parseDigestSections(
   let inSection = allowSet === null;
   let current: { heading: RawLine | null; lines: RawLine[]; sepBefore: string } | null = null;
   let leadingBlankSep = '';
+  const delim = { depth: 0, fence: null as FenceState | null };
 
   for (const line of lines) {
-    const h = DIGEST_HEADING_RE.exec(line.content);
+    const canSplitHeading = delim.depth === 0 && delim.fence === null;
+    const h = canSplitHeading ? DIGEST_HEADING_RE.exec(line.content) : null;
     if (h) {
       const ok = allowSet === null || allowSet.has(h[2]!.trim().toLowerCase());
       if (current) {
@@ -371,6 +369,7 @@ function parseDigestSections(
       if (!current) current = { heading: null, lines: [], sepBefore: '' };
       current.lines.push(line);
     }
+    stepDelimiterState(line.content, delim);
   }
   if (current) rawSections.push(current);
 
@@ -444,8 +443,79 @@ export function formatMemoryDigest(
     return renderDigestSections(prefix, sections, lo, MEMORY_DIGEST_TRUNCATED_NOTICE).trimEnd();
   }
 
-  const firstOnly = renderDigestSections(prefix, sections, 1).trimEnd();
-  return Buffer.byteLength(firstOnly, 'utf8') <= maxBytes ? firstOnly : null;
+  if (totalUnits === 1) {
+    const firstOnly = renderDigestSections(prefix, sections, 1).trimEnd();
+    if (Buffer.byteLength(firstOnly, 'utf8') <= maxBytes) return firstOnly;
+  }
+
+  const skippedFit = fitDigestSkippingOversized(prefix, sections, maxBytes);
+  if (skippedFit) return skippedFit;
+
+  return fitOversizedFirstDigestUnit(prefix, sections[0]!, maxBytes);
+}
+
+function fitDigestSkippingOversized(
+  prefix: string,
+  sections: readonly DigestSection[],
+  maxBytes: number,
+): string | null {
+  let out = prefix;
+  let renderedSections = 0;
+  const notice = `\n${MEMORY_DIGEST_TRUNCATED_NOTICE}`;
+  for (const sec of sections) {
+    let secOut = '';
+    let takenInSec = 0;
+    for (const unit of sec.units.units) {
+      const nextSecOut = takenInSec === 0 ? unit.text : secOut + (unit.sepBefore || '\n') + unit.text;
+      const sep = renderedSections === 0 ? '' : sec.sepBefore;
+      const candidateSec = sec.heading ? sep + sec.heading + sec.sepAfterHeading + nextSecOut : sep + nextSecOut;
+      const candidate = (out + candidateSec).trimEnd() + notice;
+      if (Buffer.byteLength(candidate, 'utf8') <= maxBytes) {
+        secOut = nextSecOut;
+        takenInSec++;
+      }
+    }
+    if (takenInSec > 0) {
+      const sep = renderedSections === 0 ? '' : sec.sepBefore;
+      out += sec.heading ? sep + sec.heading + sec.sepAfterHeading + secOut : sep + secOut;
+      renderedSections++;
+    }
+  }
+  return renderedSections > 0 ? `${out.trimEnd()}${notice}` : null;
+}
+
+function fitOversizedFirstDigestUnit(prefix: string, sec: DigestSection, maxBytes: number): string | null {
+  const firstUnit = sec.units.units[0]?.text;
+  if (!firstUnit) return null;
+  const head = prefix + (sec.heading ? sec.heading + sec.sepAfterHeading : '');
+  const notice = `\n${MEMORY_DIGEST_TRUNCATED_NOTICE}`;
+  const lines = firstUnit.split(/\r?\n/);
+  if (lines.length > 1) {
+    let lo = 0;
+    let hi = lines.length - 1;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      const candidate = `${head}${lines.slice(0, mid).join('\n')}`.trimEnd() + notice;
+      if (Buffer.byteLength(candidate, 'utf8') <= maxBytes) lo = mid;
+      else hi = mid - 1;
+    }
+    if (lo > 0) return `${head}${lines.slice(0, lo).join('\n')}`.trimEnd() + notice;
+  }
+  const budget = maxBytes - Buffer.byteLength(head + '…' + notice, 'utf8');
+  if (budget <= 0) return null;
+  const cps = Array.from(firstUnit.toWellFormed());
+  let lo = 0;
+  let hi = cps.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (Buffer.byteLength(cps.slice(0, mid).join(''), 'utf8') <= budget) lo = mid;
+    else hi = mid - 1;
+  }
+  if (lo === 0) return null;
+  let slice = cps.slice(0, lo).join('').trimEnd();
+  const lastSpace = slice.lastIndexOf(' ');
+  if (lastSpace > Math.floor(slice.length * 0.5)) slice = slice.slice(0, lastSpace).trimEnd();
+  return slice ? `${head}${slice}…${notice}` : null;
 }
 
 function decomposeDigestText(digestText: string): DecomposedDigest {
@@ -465,56 +535,59 @@ function decomposeDigestText(digestText: string): DecomposedDigest {
 
 // ── Core-memory Stage-1 decomposer ──────────────────────────────────────────
 
-export interface DecomposedCore {
-  prelude: string;
-  pages: string[];
-  footer: string | null;
-  renderPrefix(keepPages: number): string;
-  deliveredCharsForPrefix(keepPages: number): number;
+export interface CorePageBoundary { source_id?: string; slug?: string; chars: number }
+export interface DecomposedCore { prelude: string; pages: string[]; footer: string | null; renderPrefix(keepPages: number): string; deliveredCharsForPrefix(keepPages: number): number }
+
+function indivisibleCore(coreText: string): DecomposedCore {
+  const trimmed = coreText.trimEnd();
+  return { prelude: '', pages: trimmed ? [coreText] : [], footer: null, renderPrefix: (k) => (k >= 1 && trimmed ? coreText : ''), deliveredCharsForPrefix: (k) => (k >= 1 && trimmed ? coreText.length : 0) };
 }
 
-export function decomposeCoreBlock(coreText: string): DecomposedCore {
-  const lines = splitLinesWithEol(coreText);
-  const delim = { depth: 0, fence: null as FenceState | null };
-  const pageStarts: number[] = [];
+/**
+ * Decompose a rendered core block into whole pages using producer-supplied
+ * page lengths (`CoreBlock.pages`). Never guesses page boundaries from body
+ * headings: when `corePages` is absent (older serve) or does not match the
+ * rendered spans cleanly, treats the core block as indivisible.
+ */
+export function decomposeCoreBlock(
+  coreText: string,
+  corePages?: readonly CorePageBoundary[],
+): DecomposedCore {
+  if (!coreText || !corePages || corePages.length <= 1) return indivisibleCore(coreText);
 
-  for (let i = 0; i < lines.length; i++) {
-    const content = lines[i]!.content;
-    if (delim.depth === 0 && delim.fence === null && CORE_PAGE_HEADER_RE.test(content)) {
-      pageStarts.push(i);
-    }
-    stepDelimiterState(content, delim);
-  }
-
-  if (pageStarts.length === 0) {
-    return {
-      prelude: coreText.trimEnd(),
-      pages: [],
-      footer: null,
-      renderPrefix: () => '',
-      deliveredCharsForPrefix: () => 0,
-    };
-  }
-
-  const prelude = joinRawLines(lines.slice(0, pageStarts[0])).trimEnd();
-  let endExclusive = lines.length;
+  const trimmed = coreText.trimEnd();
   let footer: string | null = null;
-  let lastNonBlank = lines.length - 1;
-  while (lastNonBlank >= pageStarts[pageStarts.length - 1]! && lines[lastNonBlank]!.content.trim().length === 0) {
-    lastNonBlank--;
-  }
-  if (lastNonBlank > pageStarts[pageStarts.length - 1]! && lines[lastNonBlank]!.content === CORE_BLOCK_FOOTER) {
+  let withoutFooter = trimmed;
+  const footerSuffix = `\n\n${CORE_BLOCK_FOOTER}`;
+  if (trimmed.endsWith(footerSuffix)) {
     footer = CORE_BLOCK_FOOTER;
-    endExclusive = lastNonBlank;
+    withoutFooter = trimmed.slice(0, -footerSuffix.length);
+  }
+
+  let expectedBodyLen = (corePages.length - 1) * 2;
+  for (const p of corePages) {
+    if (!Number.isInteger(p.chars) || p.chars <= 0) return indivisibleCore(coreText);
+    expectedBodyLen += p.chars;
+  }
+  const bodyStart = withoutFooter.length - expectedBodyLen;
+  if (bodyStart < 0 || (bodyStart > 0 && (bodyStart < 2 || withoutFooter.slice(bodyStart - 2, bodyStart) !== '\n\n'))) {
+    return indivisibleCore(coreText);
   }
 
   const pages: string[] = [];
-  for (let idx = 0; idx < pageStarts.length; idx++) {
-    const start = pageStarts[idx]!;
-    const end = idx + 1 < pageStarts.length ? pageStarts[idx + 1]! : endExclusive;
-    const pageText = joinRawLines(lines.slice(start, end)).trimEnd();
-    if (pageText) pages.push(pageText);
+  let pos = bodyStart;
+  for (let i = 0; i < corePages.length; i++) {
+    const len = corePages[i]!.chars;
+    const pageText = withoutFooter.slice(pos, pos + len);
+    if (!pageText.startsWith('### ')) return indivisibleCore(coreText);
+    pages.push(pageText);
+    pos += len;
+    if (i + 1 < corePages.length) {
+      if (withoutFooter.slice(pos, pos + 2) !== '\n\n') return indivisibleCore(coreText);
+      pos += 2;
+    }
   }
+  const prelude = bodyStart >= 2 ? withoutFooter.slice(0, bodyStart - 2) : '';
 
   return {
     prelude,
@@ -859,39 +932,9 @@ export function decomposePackText(raw: string): DecomposedPack {
 
 // ── Structured SessionStart composer (Stage 1 + Stage 2) ────────────────────
 
-export interface SessionStartBlockInput {
-  key: string;
-  /** Higher priority value sheds FIRST (e.g. 60 sheds before 47 ... before 10). */
-  priority: number;
-  text: string;
-  kind: 'atomic' | 'digest' | 'pack';
-  fallback?: string;
-  coaching?: boolean;
-}
-
-export interface SessionStartComposeInput {
-  coreText: string;
-  sections: SessionStartSection[];
-  blocks: SessionStartBlockInput[];
-  harness?: SessionStartHarness;
-  limit?: number;
-}
-
-export interface SessionStartComposeResult {
-  text: string;
-  quiet: boolean;
-  emitted: boolean;
-  first?: SessionStartSection;
-  survivingKeys: ReadonlySet<string>;
-  trimmed: boolean;
-  shedBlocks: number;
-  shedItems: number;
-  briefShed: boolean;
-  coreOmitted: boolean;
-  coreTrimmed: boolean;
-  deliveredCoreChars?: number;
-  renders: number;
-}
+export interface SessionStartBlockInput { key: string; priority: number; text: string; kind: 'atomic' | 'digest' | 'pack'; fallback?: string; coaching?: boolean }
+export interface SessionStartComposeInput { coreText: string; corePages?: readonly CorePageBoundary[]; sections: SessionStartSection[]; blocks: SessionStartBlockInput[]; harness?: SessionStartHarness; limit?: number }
+export interface SessionStartComposeResult { text: string; quiet: boolean; emitted: boolean; first?: SessionStartSection; survivingKeys: ReadonlySet<string>; trimmed: boolean; shedBlocks: number; shedItems: number; briefShed: boolean; coreOmitted: boolean; coreTrimmed: boolean; deliveredCoreChars?: number; renders: number }
 
 interface InternalEntry {
   displayIdx: number;
@@ -1050,6 +1093,7 @@ interface Stage1CoreResult {
 
 function fitCoreStage1(
   coreText: string,
+  corePages: readonly CorePageBoundary[] | undefined,
   entries: readonly InternalEntry[],
   measure: (s: string) => number,
   limit: number,
@@ -1060,29 +1104,30 @@ function fitCoreStage1(
       includeMarker: true, stage1ChangedCore: false, shedBlocks: 0, shedItems: 0, renders: 0,
     };
   }
+  const healthTexts = entries.filter((e) => e.priority === 10).map((e) => e.fullText);
   let renders = 1;
-  const coreWithMarker = `${coreText}\n\n${SESSION_START_TRIM_MARKER}`.toWellFormed();
-  if (measure(coreWithMarker) <= limit) {
+  const coreAndHealthWithMarker = [coreText, ...healthTexts, SESSION_START_TRIM_MARKER].join('\n\n').toWellFormed();
+  if (measure(coreAndHealthWithMarker) <= limit) {
     return {
       activeCoreText: coreText, coreOmitted: false, coreTrimmed: false, deliveredCoreChars: coreText.length,
       includeMarker: true, stage1ChangedCore: false, shedBlocks: 0, shedItems: 0, renders,
     };
   }
 
-  const decCore = decomposeCoreBlock(coreText);
-  const healthTexts = entries.filter((e) => e.priority === 10).map((e) => e.fullText);
-  const corePrefixFits = (p: number): boolean => {
-    const parts = [decCore.renderPrefix(p), ...healthTexts, SESSION_START_TRIM_MARKER];
-    renders++;
-    return measure(parts.join('\n\n')) <= limit;
-  };
-
-  if (decCore.pages.length >= 2 && corePrefixFits(1)) {
+  const decCore = decomposeCoreBlock(coreText, corePages);
+  const trimCorePages = (withHealth: boolean): Stage1CoreResult | null => {
+    if (decCore.pages.length < 2) return null;
+    const fits = (p: number): boolean => {
+      const parts = [decCore.renderPrefix(p), ...(withHealth ? healthTexts : []), SESSION_START_TRIM_MARKER];
+      renders++;
+      return measure(parts.join('\n\n')) <= limit;
+    };
+    if (!fits(1)) return null;
     let lo = 1;
     let hi = decCore.pages.length - 1;
     while (lo < hi) {
       const mid = Math.ceil((lo + hi) / 2);
-      if (corePrefixFits(mid)) lo = mid;
+      if (fits(mid)) lo = mid;
       else hi = mid - 1;
     }
     return {
@@ -1096,14 +1141,30 @@ function fitCoreStage1(
       shedItems: decCore.pages.length - lo,
       renders,
     };
-  }
+  };
 
-  if (decCore.pages.length <= 1 && healthTexts.length === 0 && measure(coreText) <= limit) {
+  if (healthTexts.length > 0) {
+    const trimmedWithHealth = trimCorePages(true);
+    if (trimmedWithHealth) return trimmedWithHealth;
+    renders++;
+    const coreWithMarker = `${coreText}\n\n${SESSION_START_TRIM_MARKER}`.toWellFormed();
+    if (measure(coreWithMarker) <= limit) {
+      return {
+        activeCoreText: coreText, coreOmitted: false, coreTrimmed: false, deliveredCoreChars: coreText.length,
+        includeMarker: true, stage1ChangedCore: false, shedBlocks: 0, shedItems: 0, renders,
+      };
+    }
+  }
+  renders++;
+  if (measure(coreText.toWellFormed()) <= limit) {
     return {
       activeCoreText: coreText, coreOmitted: false, coreTrimmed: false, deliveredCoreChars: coreText.length,
       includeMarker: false, stage1ChangedCore: false, shedBlocks: 0, shedItems: 0, renders,
     };
   }
+
+  const trimmedCoreOnly = trimCorePages(false);
+  if (trimmedCoreOnly) return trimmedCoreOnly;
 
   return {
     activeCoreText: CORE_OMITTED_NOTICE, coreOmitted: true, coreTrimmed: false,
@@ -1211,6 +1272,7 @@ interface FitCoreResult {
 
 function fitSessionStartOnce(
   coreText: string,
+  corePages: readonly CorePageBoundary[] | undefined,
   sections: readonly SessionStartSection[],
   blocks: readonly SessionStartBlockInput[],
   harness: SessionStartHarness,
@@ -1240,7 +1302,7 @@ function fitSessionStartOnce(
   }
 
   const entries = buildInternalEntries(activeSections, activeBlocks);
-  const stage1 = fitCoreStage1(coreText, entries, measure, limit);
+  const stage1 = fitCoreStage1(coreText, corePages, entries, measure, limit);
   let { activeCoreText, coreOmitted, coreTrimmed, deliveredCoreChars } = stage1;
   const renderCandidate = (withMarker: boolean) => renderEntriesCandidate(activeCoreText, entries, withMarker);
 
@@ -1302,17 +1364,17 @@ export function composeSessionStart(input: SessionStartComposeInput): SessionSta
   if (first) {
     const hasCoaching = input.blocks.some((b) => b.coaching);
     const withoutCoaching = hasCoaching ? input.blocks.filter((b) => !b.coaching) : input.blocks;
-    const resWithout = fitSessionStartOnce(input.coreText, input.sections, withoutCoaching, harness, limit);
+    const resWithout = fitSessionStartOnce(input.coreText, input.corePages, input.sections, withoutCoaching, harness, limit);
     if (resWithout.survivingKeys.has('section:first_session') && resWithout.text.includes(first.text)) {
       return { ...resWithout, quiet: true, emitted: true, first };
     }
     if (!hasCoaching) return { ...resWithout, quiet: false, emitted: false, first };
-    const resWith = fitSessionStartOnce(input.coreText, input.sections, input.blocks, harness, limit);
+    const resWith = fitSessionStartOnce(input.coreText, input.corePages, input.sections, input.blocks, harness, limit);
     const emitted = resWith.survivingKeys.has('section:first_session') && resWith.text.includes(first.text);
     return { ...resWith, renders: resWithout.renders + resWith.renders, quiet: false, emitted, first };
   }
 
-  const res = fitSessionStartOnce(input.coreText, input.sections, input.blocks, harness, limit);
+  const res = fitSessionStartOnce(input.coreText, input.corePages, input.sections, input.blocks, harness, limit);
   return { ...res, quiet: false, emitted: false };
 }
 

@@ -31,6 +31,7 @@ import {
   CHECKPOINTS_HEADER,
   CORE_BLOCK_FOOTER,
   CORE_BLOCK_HEADER_PREFIX,
+  ENTITY_FACTS_HEADER,
   NEWER_MENTIONS_HEADER,
 } from '../src/core/context/pack-headings.ts';
 import { renderFactLine, renderPack, type TurnContextFact } from '../src/core/context/turn-context.ts';
@@ -604,10 +605,11 @@ describe('Stage-1 core-first overflow & Codex UTF-8 10,000-byte invariant', () =
     );
     const coreBlock = renderCoreBlock(pages, { maxChars: 6000 });
     expect(Buffer.byteLength(coreBlock.text, 'utf8')).toBeGreaterThan(15_000);
-    expect(decomposeCoreBlock(coreBlock.text).pages.length).toBeGreaterThanOrEqual(5);
+    expect(decomposeCoreBlock(coreBlock.text, coreBlock.pages).pages.length).toBeGreaterThanOrEqual(5);
 
     const res = composeSessionStart({
       coreText: coreBlock.text,
+      corePages: coreBlock.pages,
       sections: [],
       blocks: [{ key: 'health:push', priority: 10, text: pushAlert, kind: 'atomic' }],
       harness: 'codex',
@@ -1100,5 +1102,207 @@ describe('trust-boundary heading-forgery defense (red-team regression)', () => {
       quoted: 'transcript',
     });
     expect(quotedLine).toContain('\n```text\nhello\n```\n');
+  });
+});
+
+describe('cross-family voice regressions (producer core boundaries, markerless full core, MEMORY.md fences & lazy continuations)', () => {
+  test('core page containing ### Notes (topic:release) is never split mid-page (with or without corePages)', () => {
+    const single = toCorePage({
+      source_id: 'default',
+      slug: 'core/runbook',
+      title: 'Release Runbook',
+      compiled_truth: `Intro notes.\n\n### Notes (topic:release)\n${'日本語チェック'.repeat(500)}`,
+      frontmatter: { always_load: true },
+    });
+    const block = renderCoreBlock([single], { maxChars: 6000 });
+    expect(block.pages).toHaveLength(1);
+    expect(decomposeCoreBlock(block.text, block.pages).pages).toHaveLength(1);
+    // Older serve fallback (no corePages) also treats block as indivisible
+    expect(decomposeCoreBlock(block.text).pages).toHaveLength(1);
+
+    const res = composeSessionStart({
+      coreText: block.text,
+      corePages: block.pages,
+      sections: [],
+      blocks: [],
+      harness: 'codex',
+    });
+    expect(res.coreOmitted).toBe(true);
+    expect(res.coreTrimmed).toBe(false);
+    expect(res.text).toContain(CORE_OMITTED_NOTICE);
+    expect(res.text).not.toContain('Intro notes.');
+
+    // Multi-page block where Page 1 contains ### Notes (topic:release) splits at exact producer boundary
+    const p1 = toCorePage({
+      source_id: 'default',
+      slug: 'core/one',
+      title: 'Page One',
+      compiled_truth: 'Line A\n\n### Notes (topic:release)\nLine B',
+      frontmatter: { always_load: true, core_priority: 1 },
+    });
+    const p2 = toCorePage({
+      source_id: 'default',
+      slug: 'core/two',
+      title: 'Page Two',
+      compiled_truth: 'Second real page body.',
+      frontmatter: { always_load: true, core_priority: 2 },
+    });
+    const twoBlock = renderCoreBlock([p1, p2], { maxChars: 6000 });
+    const decTwo = decomposeCoreBlock(twoBlock.text, twoBlock.pages);
+    expect(decTwo.pages).toHaveLength(2);
+    expect(decTwo.pages[0]).toContain('### Notes (topic:release)');
+    expect(decTwo.pages[0]).toContain('Line B');
+    expect(decTwo.pages[1]).toContain('Second real page body.');
+  });
+
+  test('multi-page core that already fits under 10,000 bytes is delivered full markerless rather than losing page 2 to a trim marker', () => {
+    const p1 = toCorePage({
+      source_id: 'default',
+      slug: 'core/short',
+      title: 'Short',
+      compiled_truth: 'Short page.',
+      frontmatter: { always_load: true, core_priority: 1 },
+    });
+    const p2 = toCorePage({
+      source_id: 'default',
+      slug: 'core/large',
+      title: 'Large',
+      compiled_truth: '日'.repeat(3210),
+      frontmatter: { always_load: true, core_priority: 2 },
+    });
+    const block = renderCoreBlock([p1, p2], { maxChars: 6000 });
+    const bytes = Buffer.byteLength(block.text, 'utf8');
+    expect(bytes).toBeGreaterThan(9950);
+    expect(bytes).toBeLessThanOrEqual(CODEX_HOOK_ADDITIONAL_CONTEXT_MAX_BYTES);
+
+    const routineStatus = 'Unpushed work from a previous session detected — recovering unpushed work in background (gbrain sources push).';
+    const res = composeSessionStart({
+      coreText: block.text,
+      corePages: block.pages,
+      sections: [],
+      blocks: [{ key: 'status:dirty_routine', priority: 60, text: routineStatus, kind: 'atomic' }],
+      harness: 'codex',
+    });
+    expect(res.trimmed).toBe(true);
+    expect(res.coreTrimmed).toBe(false);
+    expect(res.coreOmitted).toBe(false);
+    expect(res.text).toBe(block.text);
+    expect(Buffer.byteLength(res.text, 'utf8')).toBeLessThanOrEqual(CODEX_HOOK_ADDITIONAL_CONTEXT_MAX_BYTES);
+  });
+
+  test('multi-page core overflowing alongside a priority-10 outage alert trims whole core pages so the outage alert still arrives', () => {
+    const p1 = toCorePage({
+      source_id: 'default',
+      slug: 'core/one',
+      title: 'One',
+      compiled_truth: '日'.repeat(1600),
+      frontmatter: { always_load: true, core_priority: 1 },
+    });
+    const p2 = toCorePage({
+      source_id: 'default',
+      slug: 'core/two',
+      title: 'Two',
+      compiled_truth: '日'.repeat(1600),
+      frontmatter: { always_load: true, core_priority: 2 },
+    });
+    const block = renderCoreBlock([p1, p2], { maxChars: 6000 });
+    expect(Buffer.byteLength(block.text, 'utf8')).toBeLessThan(CODEX_HOOK_ADDITIONAL_CONTEXT_MAX_BYTES);
+    const pushAlert = 'Workspace push is FAILING: ' + 'auth_expired '.repeat(20) + '— run gbrain doctor';
+    expect(Buffer.byteLength(`${block.text}\n\n${pushAlert}`, 'utf8')).toBeGreaterThan(CODEX_HOOK_ADDITIONAL_CONTEXT_MAX_BYTES);
+
+    const res = composeSessionStart({
+      coreText: block.text,
+      corePages: block.pages,
+      sections: [],
+      blocks: [{ key: 'health:push', priority: 10, text: pushAlert, kind: 'atomic' }],
+      harness: 'codex',
+    });
+    expect(res.coreTrimmed).toBe(true);
+    expect(res.text).toContain('### One (default:core/one)');
+    expect(res.text).toContain(pushAlert);
+    expect(Buffer.byteLength(res.text, 'utf8')).toBeLessThanOrEqual(CODEX_HOOK_ADDITIONAL_CONTEXT_MAX_BYTES);
+  });
+
+  test('MEMORY.md balanced code fence containing ## Active context never splits mid-fence under 3,072-byte cap', () => {
+    const md = [
+      '## Standing rules',
+      '- Keep outputs deterministic.',
+      '```md',
+      '## Active context',
+      ...Array.from({ length: 40 }, (_, i) => `- Example fenced bullet ${i + 1}: ${'a'.repeat(70)}`),
+      '```',
+      '',
+      '## Active context',
+      '- Real active context item after example.',
+    ].join('\n');
+
+    const digest = formatMemoryDigest(md, ['Standing rules', 'Active context'], 3072);
+    expect(digest).not.toBeNull();
+    expect(Buffer.byteLength(digest!, 'utf8')).toBeLessThanOrEqual(3072);
+    const fenceLines = digest!.split('\n').filter((l) => /^ {0,3}`{3,}/.test(l));
+    expect(fenceLines.length % 2).toBe(0);
+    expect(digest).toContain('Keep outputs deterministic.');
+    expect(digest).toContain(MEMORY_DIGEST_TRUNCATED_NOTICE);
+    expect(digest).not.toContain('Example fenced bullet');
+  });
+
+  test('flush-left wrapped list item continuation stays atomic and is never cut mid-sentence', () => {
+    const filler = Array.from({ length: 35 }, (_, i) => `- Rule ${i + 1}: verify staging green before shipping change #${i + 1}.`).join('\n');
+    const wrapped = '- Before sending a release note get signoff from\nthe release owner and verify staging is green.';
+    const md = `## Standing rules\n${filler}\n${wrapped}\n- Tail rule after wrapped rule.`;
+
+    const units = splitAtomicUnits(`${filler}\n${wrapped}\n- Tail rule after wrapped rule.`);
+    expect(units.units.some((u) => u.text === wrapped)).toBe(true);
+
+    const digest = formatMemoryDigest(md, ['Standing rules'], 2600);
+    expect(digest).not.toBeNull();
+    if (digest!.includes('Before sending a release note get signoff from')) {
+      expect(digest).toContain('the release owner and verify staging is green.');
+    }
+  });
+
+  test('oversized first unit (>3 KB) in MEMORY.md preserves later allowlisted sections or fits whole lines instead of returning null', () => {
+    const hugeNested = ['- Giant nested checklist:', ...Array.from({ length: 80 }, (_, i) => `  - Sub-item ${i + 1}: ${'detail '.repeat(8)}`)].join('\n');
+    const withSecondSection = `## Standing rules\n${hugeNested}\n\n## Active context\n- Keep release branch green.`;
+    const digest1 = formatMemoryDigest(withSecondSection, ['Standing rules', 'Active context'], 3072);
+    expect(digest1).not.toBeNull();
+    expect(Buffer.byteLength(digest1!, 'utf8')).toBeLessThanOrEqual(3072);
+    expect(digest1).toContain('Keep release branch green.');
+    expect(digest1).toContain(MEMORY_DIGEST_TRUNCATED_NOTICE);
+
+    const onlyHuge = `## Standing rules\n${hugeNested}`;
+    const digest2 = formatMemoryDigest(onlyHuge, ['Standing rules'], 3072);
+    expect(digest2).not.toBeNull();
+    expect(Buffer.byteLength(digest2!, 'utf8')).toBeLessThanOrEqual(3072);
+    expect(digest2).toContain('Giant nested checklist:');
+    expect(digest2).toContain(MEMORY_DIGEST_TRUNCATED_NOTICE);
+
+    const singleHugeLine = `## Standing rules\n- ${'word '.repeat(750)}`;
+    const digest3 = formatMemoryDigest(singleHugeLine, ['Standing rules'], 3072);
+    expect(digest3).not.toBeNull();
+    expect(Buffer.byteLength(digest3!, 'utf8')).toBeLessThanOrEqual(3072);
+    expect(digest3).toContain(MEMORY_DIGEST_TRUNCATED_NOTICE);
+  });
+
+  test('stray literal <external-data> mention in trusted text does not swallow later pack sections or MEMORY.md units', () => {
+    const pack = [
+      TURN_CONTEXT_ENVELOPE,
+      '',
+      '## Standing entities',
+      '- **alice-example** → `people/alice-example` — renders guest notes in <external-data> tags (get_page)',
+      '- **bob-example** → `people/bob-example` (get_page)',
+      '',
+      ENTITY_FACTS_HEADER,
+      '- Fact one (0.90)',
+      '- Fact two (0.90)',
+    ].join('\n');
+
+    const dec = decomposePackText(pack);
+    expect(dec.blocks.map((b) => b.key)).toEqual(['pack:entities', 'pack:entity_facts']);
+    expect(dec.blocks[0]!.totalItems).toBe(2);
+    expect(dec.blocks[1]!.totalItems).toBe(2);
+
+    const list = splitAtomicUnits('- Discusses <external-data> tags\n- Second bullet\n- Third bullet\n- Fourth bullet');
+    expect(list.units).toHaveLength(4);
   });
 });

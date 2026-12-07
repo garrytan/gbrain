@@ -150,7 +150,7 @@ export interface TurnContextResult {
    * Always-loaded core block (core-memory.ts) on session-start and coreOnly
    * requests; absent from older serves and from every other trigger.
    */
-  core?: { text: string; revision: string; chars_used: number; chars_limit: number; truncated: boolean };
+  core?: { text: string; revision: string; chars_used: number; chars_limit: number; truncated: boolean; pages?: Array<{ source_id: string; slug: string; chars: number }> };
   /**
    * #5575 ENG-11, coreOnly requests: the core block's trust cache identity
    * (eligibility/generation.ts). `unchanged` answers a request whose

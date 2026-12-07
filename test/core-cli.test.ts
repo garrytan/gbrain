@@ -189,6 +189,26 @@ describe('core_memory doctor check', () => {
     } finally {
       rmSync(hbHome, { recursive: true, force: true });
     }
+
+    // Other-source session with core_chars: 0 and !core_omitted counts as core-aware (no stale-server warning)
+    const zeroHome = mkdtempSync(join(tmpdir(), 'gb-core-hb-zero-'));
+    try {
+      await withEnv({ GBRAIN_HOME: zeroHome }, async () => {
+        await writeHeartbeat({
+          ts: new Date().toISOString(),
+          event: 'session-start',
+          outcome: 'ok',
+          duration_ms: 8,
+          core_chars: 0,
+          core_revision: 'rev-empty-source',
+        });
+        const zeroCheck = await coreMemoryCheck(engine);
+        expect(zeroCheck.status).toBe('ok');
+        expect((zeroCheck.details as { delivered_last_7d?: boolean | null }).delivered_last_7d).toBe(true);
+      });
+    } finally {
+      rmSync(zeroHome, { recursive: true, force: true });
+    }
   });
 });
 

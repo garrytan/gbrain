@@ -76,8 +76,7 @@ export async function coreMemoryCheck(engine: BrainEngine): Promise<Omit<Check, 
       const recentStarts = tail.filter(e => e.event === 'session-start' && Date.parse(e.ts) >= cutoff);
       // Only hook-wired installs write heartbeats; with none at all, delivery is unknown rather than missing.
       if (recentStarts.length > 0) {
-        const allWithheld = withheld.length > 0 && block.pages.length === 0;
-        delivered = recentStarts.some(e => e.core_omitted !== true && typeof e.core_chars === 'number' && (e.core_chars > 0 || allWithheld));
+        delivered = recentStarts.some(e => e.core_omitted !== true && typeof e.core_chars === 'number');
         omittedForCap = !delivered && recentStarts.some(e => e.core_omitted === true);
       }
     } catch { delivered = null; }

@@ -530,11 +530,12 @@ async function hookSessionStart(io: HookIo): Promise<number> {
   let outcome: HookHeartbeatEntry['outcome'] = 'ok';
   let reason: string | undefined;
   const blocks: SessionStartBlockInput[] = [];
-  const coreBox: { core: { text: string; revision: string; chars_used: number } | null; reason?: string } = { core: null };
+  const coreBox: { core: { text: string; revision: string; chars_used: number; pages?: Array<{ source_id: string; slug: string; chars: number }> } | null; reason?: string } = { core: null };
   // Coaching callbacks fire ONLY when the block actually survives into delivered stdout and is not quieted.
   const coaching = new Map<string, () => void>();
   const pack6: FirstSessionPackState = { reached: false, sections: [] };
   let composeMeta: SessionStartComposeResult | null = null;
+  let composedCore: typeof coreBox.core = null;
   let startup = false;
   let sessionId = 'unknown';
 
@@ -629,8 +630,10 @@ async function hookSessionStart(io: HookIo): Promise<number> {
       reason = serveNotReady ? 'serve_not_ready' : 'deadline';
     }
     const sections = res === DEADLINE && !pack6.outcome && !pack6.firstSession ? [] : [...pack6.sections];
+    composedCore = coreBox.core;
     composeMeta = composeSessionStart({
-      coreText: coreBox.core?.text ?? '',
+      coreText: composedCore?.text ?? '',
+      corePages: composedCore?.pages,
       sections,
       blocks,
       harness: io.harness === 'codex' ? 'codex' : 'claude-code',
@@ -653,9 +656,9 @@ async function hookSessionStart(io: HookIo): Promise<number> {
     outcome = 'error';
     reason = errorCode(e); // fail-open: empty stdout, exit 0
   }
-  const hasCoreText = Boolean(coreBox.core?.text);
+  const hasCoreText = Boolean(composedCore?.text);
   const coreOmitted = Boolean(hasCoreText && composeMeta && (composeMeta.coreOmitted || !composeMeta.text));
-  const coreDelivered = Boolean(coreBox.core && !coreOmitted);
+  const coreDelivered = Boolean(composedCore && !coreOmitted);
   await writeHeartbeat(io, {
     ts: new Date().toISOString(),
     event: 'session-start',
@@ -664,8 +667,8 @@ async function hookSessionStart(io: HookIo): Promise<number> {
     duration_ms: Date.now() - t0,
     ...(coreDelivered
       ? {
-          core_chars: composeMeta?.coreTrimmed ? (composeMeta.deliveredCoreChars ?? coreBox.core!.chars_used) : coreBox.core!.chars_used,
-          core_revision: coreBox.core!.revision,
+          core_chars: composeMeta?.coreTrimmed ? (composeMeta.deliveredCoreChars ?? composedCore!.chars_used) : composedCore!.chars_used,
+          core_revision: composedCore!.revision,
         }
       : {}),
     ...(composeMeta?.trimmed
