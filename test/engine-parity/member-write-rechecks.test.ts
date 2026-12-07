@@ -18,7 +18,8 @@
  *    refuses the member's write with page_not_found and stores nothing. On a federated source whose owner is the
  *    writer, an owner changed while the write runs refuses it with revision_conflict, since the owner's unstamped page
  *    would otherwise land shared under a writer who is no longer the owner. An owner change takes every source row lock,
- *    so on Postgres it waits for a page write whose commit check already read the owner (two connections).
+ *    so on Postgres it waits for a page write whose commit check already read the owner (two connections). A
+ *    labelled-only grant takes the same locks, so it and an owner change for the same member never both succeed.
  *  - Regression (B2): the readers were decided only at preparation, and the stub write's commit check read the grant,
  *    the incarnation and the archive flag, none of which federation or owner_only changes.
  *  - Contract (C2): when extract_entities finds a page that already exists at an entity's slug, its timeline entry and
@@ -47,6 +48,7 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { addMember, bindCredential } from '../../src/core/access/members.ts';
 import { setOwner } from '../../src/core/access/owner.ts';
+import { setMemberLabelledOnly } from '../../src/core/access/labelled-only.ts';
 import { mintLegacyToken, revokeLegacyTokenById } from '../../src/core/token-mint.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
@@ -259,7 +261,7 @@ describe('engine parity: B2, a member\'s new page takes the source\'s sharing as
   }, 120_000);
 
   // Two connections: PGLite and the Rust store take one write at a time, so only Postgres can interleave them.
-  test('an owner change waits for a member\'s page write whose commit check already read the owner, so the page never lands with a former owner\'s readers (Postgres)', async () => {
+  test.skipIf(!process.env.DATABASE_URL)('an owner change waits for a member\'s page write whose commit check already read the owner, so the page never lands with a former owner\'s readers (Postgres)', async () => {
     for (const arm of arms().filter(a => a.backend === 'postgres')) {
       await resetArm(arm);
       await seed(arm.engine, arm.backend);
@@ -267,18 +269,43 @@ describe('engine parity: B2, a member\'s new page takes the source\'s sharing as
       await addMember(arm.engine, 'alice-example');
       await setOwner(arm.engine, 'bob-example');
       let change: Promise<unknown> = Promise.resolve();
-      let doneInWrite = false;
+      let ownerChangeWaited = false;
       const race = afterCommitOwnerRead(arm.engine, async () => {
         change = setOwner(arm.engine, 'alice-example');
-        doneInWrite = await Promise.race([change.then(() => true), new Promise<boolean>(r => setTimeout(() => r(false), 1500))]);
+        ownerChangeWaited = await waitsOnLock(arm.engine, change);
       });
       let outcome: string;
       try { outcome = await write(arm.engine, 'bob-example', 'put_page', 'notes/by-bob'); } finally { race.restore(); }
       await change;
+      expect(arm.backend).toBe('postgres');
       const page = await arm.engine.getPage('notes/by-bob', { sourceId: SRC });
-      expect({ fired: race.fired(), outcome, ownerChangedDuringWrite: doneInWrite, readers: page && (page.frontmatter?.readable_by ?? 'no reader limit'),
+      expect({ fired: race.fired(), outcome, ownerChangeWaited, readers: page && (page.frontmatter?.readable_by ?? 'no reader limit'),
         owner: await arm.engine.getConfig('access.owner_member') })
-        .toEqual({ fired: true, outcome: 'written', ownerChangedDuringWrite: false, readers: 'no reader limit', owner: 'alice-example' });
+        .toEqual({ fired: true, outcome: 'written', ownerChangeWaited: true, readers: 'no reader limit', owner: 'alice-example' });
+    }
+  }, 120_000);
+
+  test.skipIf(!process.env.DATABASE_URL)('an owner change and a labelled-only grant for the same member never both succeed (Postgres)', async () => {
+    const pg = arms().filter(a => a.backend === 'postgres');
+    expect(pg.length).toBe(1);
+    for (const arm of pg) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await addMember(arm.engine, 'alice-example');
+      // A page write holds the source rows, so both changes queue behind it, after each looked at the other's rule.
+      let release!: () => void, locked!: () => void;
+      const held = new Promise<void>(r => { release = r; }), isLocked = new Promise<void>(r => { locked = r; });
+      const blocker = arm.engine.transaction(async tx => { await tx.lockAllSourceRows('update'); locked(); await held; });
+      await isLocked;
+      const settle = (p: Promise<unknown>) => p.then(() => 'ok', (e: { code?: string }) => e?.code ?? String(e));
+      const owner = settle(setOwner(arm.engine, 'alice-example'));
+      const ownerWaited = await waitsOnLock(arm.engine, owner);
+      const grant = settle(setMemberLabelledOnly(arm.engine, 'alice-example', true, { remote: false }));
+      const grantWaited = await waitsOnLock(arm.engine, grant, 2);
+      release();
+      await blocker;
+      const results = [await owner, await grant];
+      expect({ ownerWaited, grantWaited, succeeded: results.filter(r => r === 'ok').length }).toEqual({ ownerWaited: true, grantWaited: true, succeeded: 1 });
     }
   }, 120_000);
 });
@@ -301,6 +328,22 @@ function beforeWriteAfterRead(engine: BrainEngine, slug: string, change: () => P
     return transaction.apply(this, args);
   };
   return { fired: () => fired, restore: () => { target.getPage = getPage; target[before] = transaction; } };
+}
+
+/**
+ * Whether another Postgres session waits on a lock (at least `waiters` of them) before `done` settles: polls
+ * pg_stat_activity for up to 10 s. A change that never waits settles first and answers false.
+ */
+async function waitsOnLock(engine: BrainEngine, done: Promise<unknown>, waiters = 1): Promise<boolean> {
+  let settled = false;
+  done.then(() => { settled = true; }, () => { settled = true; });
+  for (let i = 0; i < 200 && !settled; i++) {
+    const [row] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pg_stat_activity
+      WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`);
+    if (Number(row?.n) >= waiters) return true;
+    await new Promise(r => setTimeout(r, 50));
+  }
+  return false;
 }
 
 /**

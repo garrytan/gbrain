@@ -154,9 +154,10 @@ export function labelledOnlyOwnerError(member: string, via: 'grant' | 'owner'): 
  * An owner change, made while it holds every source row (FOR UPDATE, in id order, as page writes take them). A member's
  * new page is checked against the live owner under its source lock (page-visibility.ts folderReadersStillHold), so the
  * change either waits for that write to commit or commits before the check reads the owner: a page never lands with
- * the readers of an owner that is no longer the owner. One writer at a time on PGLite and the Rust store already.
+ * the readers of an owner that is no longer the owner. One writer at a time on PGLite and the Rust store already. A
+ * labelled-only change takes the same locks, so it and an owner change check each other's rule one after the other.
  */
-async function underSourceLocks(engine: BrainEngine, change: (tx: BrainEngine) => Promise<unknown>): Promise<void> {
+export async function underSourceLocks(engine: BrainEngine, change: (tx: BrainEngine) => Promise<unknown>): Promise<void> {
   await engine.transaction(async tx => {
     await tx.lockAllSourceRows('update');
     await change(tx);
@@ -165,13 +166,16 @@ async function underSourceLocks(engine: BrainEngine, change: (tx: BrainEngine) =
 
 /**
  * Names the owner; refuses an ill-formed or non-enabled member, and (GBRA-108 design 1) a labelled-only one, before
- * writing anything.
+ * writing anything. The member is checked under the source locks, so a labelled-only grant made while the change
+ * waited for them is seen.
  */
 export async function setOwner(engine: BrainEngine, raw: unknown): Promise<OwnerView> {
-  const { member } = await memberIdentity(engine, raw);
-  const [row] = await engine.readAccessMembers({ id: member });
-  if (row?.labelled_only === true) throw labelledOnlyOwnerError(member, 'owner');
-  await underSourceLocks(engine, tx => tx.setConfig(OWNER_MEMBER_KEY, member));
+  await underSourceLocks(engine, async tx => {
+    const { member } = await memberIdentity(tx, raw);
+    const [row] = await tx.readAccessMembers({ id: member });
+    if (row?.labelled_only === true) throw labelledOnlyOwnerError(member, 'owner');
+    await tx.setConfig(OWNER_MEMBER_KEY, member);
+  });
   return ownerView(engine);
 }
 
