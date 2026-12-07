@@ -38,7 +38,7 @@ export interface SubagentHeartbeatEvent {
   type: 'heartbeat';
   job_id: number;
   event: 'llm_call_started' | 'llm_call_completed' | 'tool_called' | 'tool_result' | 'tool_failed'
-    | 'oneshot_fallback' | 'oneshot_timeout';
+    | 'oneshot_fallback' | 'oneshot_timeout' | 'doom_loop_warn' | 'doom_loop_stop';
   /** #4216: set to 'oneshot' on the single-call path's events. */
   mode?: string;
   /** #4216: fallback reason for oneshot_fallback events. */
@@ -52,6 +52,14 @@ export interface SubagentHeartbeatEvent {
   tokens?: { in?: number; out?: number; cache_read?: number; cache_create?: number };
   /** Short error text for tool_failed. First 200 chars. */
   error?: string;
+  /** Outcome class for doom_loop_warn / doom_loop_stop events (non-identifying). */
+  kind?: 'error' | 'read_budget' | 'read' | 'write';
+  /** Repeat count within the sliding window for doom_loop_* events. */
+  count?: number;
+  /** Sliding window size for doom_loop_* events. */
+  window_size?: number;
+  /** True when a doom_loop_stop fired inside a single burst turn. */
+  burst?: boolean;
 }
 
 export type SubagentAuditEvent = SubagentSubmissionEvent | SubagentHeartbeatEvent;

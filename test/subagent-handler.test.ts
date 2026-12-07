@@ -1557,4 +1557,17 @@ describe('legacy loop: an accepted tool write that is still pending (#5474)', ()
     expect((await makeSubagentHandler({ engine, client, toolRegistry: [lookalike] })(ctx)).stop_reason).toBe('end_turn');
     expect(dispatches).toBe(1);
   });
+
+  test('repeated failing tool stops with stop_reason=doom_loop on direct path (GST-5462)', async () => {
+    const client = new FakeMessagesClient(Array.from({ length: 6 }, (_, i) => ({
+      content: [{ type: 'tool_use', id: `dl_${i}`, name: 'broken', input: { slug: 'notes/loop-example' } } as any],
+      stop_reason: 'tool_use' as any,
+    })));
+    const ctx = await makeCtx({ prompt: 'loop broken tool' });
+    const res = await makeSubagentHandler({ engine, client, toolRegistry: [makeThrowingTool('broken')] })(ctx);
+    expect(res.stop_reason).toBe('doom_loop');
+    expect(res.turns_count).toBe(5);
+    expect(client.calls.length).toBe(5);
+    expect(res.doom_loop).toMatchObject({ tool_name: 'broken', kind: 'error', count: 5, burst: false });
+  });
 });

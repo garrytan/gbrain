@@ -724,4 +724,39 @@ describe('runSubagentViaGateway (v0.38 Slice 1 — full handler path through gat
     // tool exec keyed to it, follow-up user with results, second assistant).
     expect(msgs.length).toBeGreaterThanOrEqual(3);
   });
+
+  it('doom_loop: 5 identical failing calls stop the gateway loop and persist stop marker (GST-5462)', async () => {
+    let modelCalls = 0;
+    __setChatTransportForTests(async () => {
+      modelCalls++;
+      return {
+        text: '',
+        blocks: [{ type: 'tool-call', toolCallId: `dl_${modelCalls}`, toolName: 'always_fail', input: { slug: 'notes/missing-example' } }] as ChatBlock[],
+        stopReason: 'tool_calls',
+        usage: { input_tokens: 10, output_tokens: 4, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        model: 'anthropic:claude-sonnet-4-6',
+        providerId: 'anthropic',
+      } satisfies ChatResult;
+    });
+    const failTool: ToolDef = {
+      name: 'always_fail',
+      description: 'always fails',
+      input_schema: { type: 'object' },
+      idempotent: true,
+      async execute() { throw new Error('missing page'); },
+    };
+    const handler = buildHandler([failTool]);
+    const { jobId, ctx } = await makeFakeJob({ prompt: 'loop fail', model: 'anthropic:claude-sonnet-4-6' });
+    ctx.data.max_turns = 10;
+    const res = await handler(ctx);
+    expect(res.stop_reason).toBe('doom_loop');
+    expect(res.turns_count).toBe(5);
+    expect(modelCalls).toBe(5);
+    expect(res.doom_loop).toMatchObject({ tool_name: 'always_fail', kind: 'error', count: 5, burst: false });
+    const lastMsg = await engine.executeRaw<{ content_blocks: unknown }>(
+      `SELECT content_blocks FROM subagent_messages WHERE job_id = $1 ORDER BY message_idx DESC LIMIT 1`,
+      [jobId],
+    );
+    expect(JSON.stringify(lastMsg[0]?.content_blocks)).toContain('gbrain_doom_loop_stop');
+  });
 });

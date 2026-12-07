@@ -262,6 +262,13 @@ function renderBlock(
     return;
   }
 
+  if (block.type === 'gbrain_doom_loop_config') return;
+  if (block.type === 'gbrain_doom_loop_stop') {
+    out.push(`> doom_loop_stop: tool=\`${String(block.tool_name ?? 'unknown')}\` kind=${String(block.kind ?? '?')} count=${String(block.count ?? '?')}/${String(block.window_size ?? '?')} burst=${String(Boolean(block.burst))}`);
+    out.push('');
+    return;
+  }
+
   // Unknown block type — dump as a fenced JSON block for diagnostics.
   out.push(`**${block.type}**`);
   out.push('```json', truncate(safeJson(block, 2), maxOutputBytes), '```');

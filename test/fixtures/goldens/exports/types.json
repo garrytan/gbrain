@@ -2778,10 +2778,28 @@
       {
         "kind": "interface",
         "members": [
+          "observe: (call: { turnIdx: number; messageIdx: number; ordinal: number; toolName: string; input: unknown; output: unknown; isError: boolean; }) => ToolLoopDoomDecision",
+          "skipMessage?: string | undefined"
+        ],
+        "name": "ToolLoopDoomController"
+      },
+      {
+        "kind": "interface",
+        "members": [
+          "action: \"none\" | \"warn\" | \"stop\"",
+          "annotatedOutput?: unknown",
+          "stop?: Record<string, unknown> | undefined"
+        ],
+        "name": "ToolLoopDoomDecision"
+      },
+      {
+        "kind": "interface",
+        "members": [
           "abortSignal?: AbortSignal | undefined",
           "acquireTurnPermit?: (() => Promise<TurnPermit>) | undefined",
           "allowFallback?: boolean | undefined",
           "cacheSystem?: boolean | undefined",
+          "doomLoop?: ToolLoopDoomController | undefined",
           "initialMessages: ChatMessage[]",
           "maxTokens?: number | undefined",
           "maxTurns?: number | undefined",
@@ -2791,7 +2809,7 @@
           "onToolCallComplete?: ((gbrainToolUseId: string, output: unknown) => Promise<void>) | undefined",
           "onToolCallFailed?: ((gbrainToolUseId: string, error: string) => Promise<void>) | undefined",
           "onToolCallStart?: ((turnIdx: number, messageIdx: number, ordinal: number, toolName: string, input: unknown, providerToolCallId: string) => Promise<{ gbrainToolUseId: string; }>) | undefined",
-          "onToolResultTurn?: ((turnIdx: number, messageIdx: number, blocks: ChatBlock[]) => Promise<void>) | undefined",
+          "onToolResultTurn?: ((turnIdx: number, messageIdx: number, blocks: ChatBlock[], meta?: { doomStop?: Record<string, unknown>; }) => Promise<void>) | undefined",
           "purpose?: string | undefined",
           "replayState?: ToolLoopReplayState | undefined",
           "system?: string | undefined",
@@ -2814,6 +2832,7 @@
       {
         "kind": "interface",
         "members": [
+          "doomStop?: Record<string, unknown> | undefined",
           "finalText: string",
           "messages: ChatMessage[]",
           "stopReason: ToolLoopStopReason",
@@ -2826,7 +2845,7 @@
         "kind": "type",
         "name": "ToolLoopStopReason",
         "signature": [
-          "\"aborted\" | \"length\" | \"end\" | \"unrecoverable\" | \"refusal\" | \"content_filter\" | \"max_turns\" | \"empty_response\""
+          "\"aborted\" | \"length\" | \"end\" | \"unrecoverable\" | \"refusal\" | \"content_filter\" | \"max_turns\" | \"empty_response\" | \"doom_loop\""
         ]
       },
       {
