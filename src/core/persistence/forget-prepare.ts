@@ -212,8 +212,15 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
         WHERE id=$1 AND source_id=$2`, [id, sourceId, `forgotten: ${reason}`]));
       // Internal post-commit signal for local-only compiled-summary staleness warnings;
       // receiptFor() strips _affected_withdrawal unconditionally so remote/public receipts never see it.
+      // Pages are capped at 32 slugs (~2 KiB max) to stay strictly inside the 16 KiB journal outcome reservation.
+      const MAX_AFFECTED_PAGES = 32;
       const affectedWithdrawal = commit.withdrawn && !remote && commit.visibility === 'world'
-        ? { subject: commit.subject ?? '*', visibility: 'world' as const }
+        ? {
+            subject: commit.subject ?? '*',
+            visibility: 'world' as const,
+            pages: pages.slice(0, MAX_AFFECTED_PAGES),
+            ...(pages.length > MAX_AFFECTED_PAGES ? { pages_truncated: true as const } : {}),
+          }
         : undefined;
       return row.operation === 'forget'
         ? { id: rawId, expired: fact.expired_at === null, reason, protocol_version: 1, ...(affectedWithdrawal ? { _affected_withdrawal: affectedWithdrawal } : {}) }

@@ -259,15 +259,17 @@ export const persistenceOperations: Operation[] = [
       }
       let receipt: Record<string, unknown> = { ...await publicReceipt(ctx, row, (await writeHealthFacts(ctx.engine, [row])).get(row.id)), ...await approvedProposal(ctx, principal, row) };
       if (ctx.remote === false && row.state === 'committed' && (row.operation === 'forget' || row.operation === 'forget_fact')) {
-        const affected = (row.outcome as { _affected_withdrawal?: { subject?: string; visibility?: string } } | null)?._affected_withdrawal;
+        const affected = (row.outcome as { _affected_withdrawal?: { subject?: string; visibility?: string; pages?: string[]; pages_truncated?: boolean } } | null)?._affected_withdrawal;
         if (affected?.visibility === 'world') {
           try {
             const { findStaleCompiledViewsForWithdrawal } = await import('../context/compiled-core.ts');
+            const storedPages = Array.isArray(affected.pages) ? affected.pages : [];
+            const mergedPages = [...new Set([...storedPages, ...(row.slug ? [row.slug] : [])])];
             const stale = await findStaleCompiledViewsForWithdrawal(ctx.engine, {
               sourceId: row.source_id,
-              subject: affected.subject ?? '*',
+              subject: affected.pages_truncated ? '*' : (affected.subject ?? '*'),
               visibility: 'world',
-              pages: row.slug ? [row.slug] : [],
+              pages: mergedPages,
             });
             if (stale.length > 0) receipt = { ...receipt, stale_compiled_views: stale };
           } catch { // silent-read-ok: best-effort local compiled-view warning on receipt read must never fail get_write_request

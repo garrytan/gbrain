@@ -52,8 +52,11 @@ import {
 } from '../core/context/compiled-core.ts';
 import {
   blockContentSha256,
+  confirmDiskLeakLocally,
   dedupeWithdrawalRefs,
+  readCompiledRefLiveState,
   readCompiledWithdrawalDigest,
+  readWorldLedgerForConfirmation,
 } from '../core/context/compiled-withdrawal-digest.ts';
 import { ruleSlugOf } from '../core/rules/record.ts';
 
@@ -282,6 +285,7 @@ export interface CompileSnapshotOptions {
   includeCore: boolean;
   includeRules: boolean;
   outFlag?: string;
+  cwd?: string;
 }
 
 export interface CompileSnapshotResult {
@@ -312,7 +316,7 @@ export function buildCompileRefreshArgv(flags: CompileFlags, sourceId: string, a
 
 /** Reconstruct snapshot compilation options from a stored registry record's typed refresh_argv. */
 export function compileOptionsFromRecord(
-  rec: Pick<CompiledViewRecord, 'target' | 'source_id' | 'revision' | 'refresh_argv'>,
+  rec: Pick<CompiledViewRecord, 'target' | 'source_id' | 'revision' | 'refresh_argv' | 'cwd'>,
   scanConfig: SensitivityScanConfig,
 ): CompileSnapshotOptions | null {
   const fallbackTarget = (COMPILE_TARGETS as readonly string[]).includes(rec.target)
@@ -332,6 +336,7 @@ export function compileOptionsFromRecord(
         includeCore: parsed.includeCore,
         includeRules: parsed.includeRules,
         ...(parsed.out ? { outFlag: parsed.out } : {}),
+        ...(rec.cwd ? { cwd: rec.cwd } : {}),
       };
     } catch { /* fall through to record fields */ }
   }
@@ -342,6 +347,7 @@ export function compileOptionsFromRecord(
     scanConfig,
     includeCore: rec.revision !== null || fallbackTarget === 'codex-global',
     includeRules: false,
+    ...(rec.cwd ? { cwd: rec.cwd } : {}),
   };
 }
 
@@ -365,7 +371,13 @@ export async function compileContextInSnapshot(
   let coreRenderedRefs: CompiledViewRenderedRef[] = [];
   if (opts.includeCore) {
     const block = await loadCoreBlock(tx, { sessionSourceId: opts.sourceId, excludePrivate: true, notices: [] });
-    const command = `gbrain compile-context --target ${opts.target}${opts.target === 'codex-global' ? '' : ' --include-core'}${opts.outFlag ? ` --out ${opts.outFlag}` : ''}`;
+    // Canonicalize --out in the header comment: omit it whenever outFlag resolves to
+    // the target's default path so initial default compiles and refresh_argv replays
+    // emit byte-identical headers (and --check exits 0 against an unchanged brain).
+    const headerCwd = opts.cwd ?? process.cwd();
+    const isDefaultOut = opts.outFlag != null && resolve(headerCwd, opts.outFlag) === resolve(defaultOutPath(opts.target, headerCwd));
+    const headerOutFlag = opts.outFlag && !isDefaultOut ? opts.outFlag : undefined;
+    const command = `gbrain compile-context --target ${opts.target}${opts.target === 'codex-global' ? '' : ' --include-core'}${headerOutFlag ? ` --out ${headerOutFlag}` : ''}`;
     core = { text: block.text, revision: block.revision, command };
     coreRenderedRefs = block.pages.map(p => ({ source_id: p.source_id, slug: p.slug, revision: p.revision ?? null }));
   }
@@ -462,12 +474,14 @@ export async function runCompileContext(
       }
     }
 
-    const priorRecord = flags.check
+    const priorRecord = !flags.stdout
       ? (() => {
         const state = readCompiledViewsState();
         return state.ok ? (state.files.find(r => r.path === absOutPath) ?? null) : null;
       })()
       : null;
+
+    const existing = !flags.stdout && existsSync(outPath) ? readFileSync(outPath, 'utf-8') : null;
 
     // Single read-only repeatable-read snapshot closes multi-read TOCTOU races;
     // transaction commits before any filesystem, git, or registry I/O.
@@ -482,6 +496,7 @@ export async function runCompileContext(
         includeCore: flags.includeCore,
         includeRules: flags.includeRules,
         ...(flags.out ? { outFlag: flags.out } : {}),
+        cwd,
       });
       let drifted: boolean | null = null;
       if (
@@ -492,21 +507,52 @@ export async function runCompileContext(
       ) {
         const refs = priorRecord.rendered_refs ?? snap.renderedRefs;
         const livePriorFp = await readCompiledWithdrawalDigest(tx, refs);
-        // Only classify stale_reason='withdrawal' when the withdrawal/purge digest itself changed;
-        // ordinary content edits in a source with historical tombstones report stale_reason='content'.
-        drifted = livePriorFp !== priorRecord.withdrawal_fp || snap.withdrawalFp !== priorRecord.withdrawal_fp;
+        // Compare against the SAME prior manifest (never across different manifests when budget changes),
+        // and also run 100%-local leak confirmation on removed lines for carried-entity withdrawals.
+        let isWithdrawal = livePriorFp !== priorRecord.withdrawal_fp;
+        if (!isWithdrawal && existing !== null && refs.length > 0) {
+          const diskBlock = SPLICE_TARGETS.has(flags.target)
+            ? (() => { const m = extractManagedBlock(existing); return m.ok ? m.block : null; })()
+            : existing;
+          if (diskBlock !== null && diskBlock !== snap.text) {
+            const liveState = await readCompiledRefLiveState(tx, refs);
+            if (liveState.sourcesWithWorldLedger.size > 0) {
+              const ledger = await readWorldLedgerForConfirmation(tx, refs, true);
+              isWithdrawal = confirmDiskLeakLocally(diskBlock, snap.text, ledger.confirmedHashes, ledger.scopedClaims) !== null;
+            }
+          }
+        }
+        drifted = isWithdrawal;
       }
       return { snapshot: snap, priorWithdrawalDrifted: drifted };
     });
 
     const { text, meta } = snapshot;
 
+    // Cross-brain overwrite guard: refuse writing from a different workspace into
+    // a tracked summary file owned by another brain (prevents overwriting brain A's
+    // file with brain B's memory when running an absolute --out refresh from workspace B).
+    if (
+      !flags.check &&
+      !flags.stdout &&
+      priorRecord &&
+      priorRecord.brain_ref != null &&
+      snapshot.brainRef != null &&
+      priorRecord.brain_ref !== snapshot.brainRef &&
+      priorRecord.cwd != null &&
+      resolve(priorRecord.cwd) !== resolve(cwd)
+    ) {
+      process.stderr.write(
+        `compile-context: refusing to overwrite ${absOutPath} because it is tracked for a different brain (workspace: ${priorRecord.cwd}). ` +
+          `Run this refresh from ${priorRecord.cwd} (cd ${formatShellCommand([priorRecord.cwd])} && ...) instead.\n`,
+      );
+      return EXIT_ERROR;
+    }
+
     // Drops are always reported: slug + family + fingerprint, never the text.
     for (const d of meta.scan_drops) {
       process.stderr.write(`compile-context: ${formatSensitivityDrop(d, cwd)}\n`);
     }
-
-    const existing = existsSync(outPath) ? readFileSync(outPath, 'utf-8') : null;
 
     const envelope = (extra: Partial<CompileEnvelope>): CompileEnvelope => ({
       target: flags.target,

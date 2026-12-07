@@ -10,12 +10,14 @@
  * - Deterministic UTF-8 byte ordering (`COLLATE "C"` in SQL, `Buffer.compare`
  *   in JS) with length-prefixed framing so delimiter collisions are impossible
  *   and PGLite + Postgres produce byte-identical digests regardless of locale.
- * - DB-side candidate matching uses `gbrain_fact_fingerprint` and
- *   `gbrain_fact_fingerprint_v1` directly in SQL so locale-sensitive Unicode
- *   folding (e.g. Turkish dotted I, Greek sigma) matches tombstones identically.
+ * - Local-only disk confirmation: never transmits local disk lines to Postgres;
+ *   matches removed disk content locally via SHA-256 + multiset occurrence
+ *   exclusion (`disk > live`).
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { withdrawalFenceBlocks } from '../facts/withdrawal-overlay.ts';
+import { escapeFenceCell, parseRowCells, stripStrikethrough } from '../fence-shared.ts';
 import { normalizeLoweredClaim } from '../facts/withdrawal-schema.ts';
 
 export const COMPILED_WITHDRAWAL_FP_DOMAIN = 'gbrain:compiled-withdrawal-fp:v1\0';
@@ -133,32 +135,19 @@ SELECT kind, source_id, subject, fact_hash
 FROM combined
 ORDER BY kind COLLATE "C", source_id COLLATE "C", subject COLLATE "C", fact_hash COLLATE "C"`;
 
-const CORE_WITHDRAWAL_DIGEST_SQL = `WITH core_pages AS (
-  SELECT source_id, slug
-  FROM pages
-  WHERE deleted_at IS NULL
-    AND frontmatter @> '{"always_load": true}'::jsonb
-    AND source_id = ANY($1::text[])
-),
-core_sources AS (
-  SELECT DISTINCT source_id FROM core_pages
-),
-combined AS (
+// Source-wide world withdrawals + purges: never filter by current always_load
+// because a cached page could lose always_load before its fact is withdrawn
+// (without bumping trust_policy_state) and must still bust the 60s core memo.
+const CORE_WITHDRAWAL_DIGEST_SQL = `WITH combined AS (
   SELECT 'w'::text AS kind, w.source_id, w.subject, w.fact_hash
   FROM fact_withdrawals w
   WHERE w.visibility = 'world'
-    AND (
-      (w.subject = '*' AND w.source_id IN (SELECT source_id FROM core_sources))
-      OR EXISTS (SELECT 1 FROM core_pages cp WHERE cp.source_id = w.source_id AND cp.slug = w.subject)
-    )
+    AND w.source_id = ANY($1::text[])
   UNION ALL
   SELECT 'p'::text AS kind, p.source_id, p.subject, p.fact_hash
   FROM fact_purges p
   WHERE p.visibility = 'world'
-    AND (
-      (p.subject = '*' AND p.source_id IN (SELECT source_id FROM core_sources))
-      OR EXISTS (SELECT 1 FROM core_pages cp WHERE cp.source_id = p.source_id AND cp.slug = p.subject)
-    )
+    AND p.source_id = ANY($1::text[])
 )
 SELECT kind, source_id, subject, fact_hash
 FROM combined
@@ -258,13 +247,12 @@ export async function readWorldLedgerForConfirmation(
   engine: Pick<BrainEngine, 'executeRaw'>,
   refs: readonly CompiledWithdrawalRef[],
   includeCrossEntityCarried: boolean,
+  fallbackSourceId?: string,
 ): Promise<ScopedConfirmationLedger> {
   const deduped = dedupeWithdrawalRefs(refs);
   const tuples = await readCompiledWithdrawalTuples(engine, deduped);
   const confirmedHashes = new Set<string>(tuples.map(t => t.fact_hash));
 
-  // Proven cross-entity facts carried on a rendered page (e.g. entity_slug='people/carol', source_markdown_slug='concepts/team-notes')
-  // whose entity has a world withdrawal or purge in the same source.
   const carriedClaims: string[] = [];
   let hasUnscopedSourceTombstone = false;
   if (includeCrossEntityCarried && deduped.length > 0) {
@@ -323,6 +311,27 @@ export async function readWorldLedgerForConfirmation(
       [deduped.map(r => r.source_id), deduped.map(r => r.slug), directHashes],
     );
     for (const r of claimRows) scopedClaimSet.add(r.fact);
+  } else if (deduped.length === 0 && fallbackSourceId) {
+    const srcRows = await engine.executeRaw<{ fact_hash: string }>(
+      `SELECT fact_hash FROM fact_withdrawals WHERE visibility = 'world' AND source_id = $1
+       UNION
+       SELECT fact_hash FROM fact_purges WHERE visibility = 'world' AND source_id = $1`,
+      [fallbackSourceId],
+    );
+    for (const r of srcRows) confirmedHashes.add(r.fact_hash);
+    if (srcRows.length > 0) {
+      hasUnscopedSourceTombstone = true;
+      const claimRows = await engine.executeRaw<{ fact: string }>(
+        `SELECT DISTINCT f.fact
+         FROM facts f
+         WHERE f.source_id = $1
+           AND f.visibility = 'world'
+           AND f.expired_at IS NOT NULL
+           AND (gbrain_fact_fingerprint(f.fact) = ANY($2::text[]) OR gbrain_fact_fingerprint_v1(f.fact) = ANY($2::text[]))`,
+        [fallbackSourceId, [...confirmedHashes]],
+      );
+      for (const r of claimRows) scopedClaimSet.add(r.fact);
+    }
   }
 
   return {
@@ -332,32 +341,7 @@ export async function readWorldLedgerForConfirmation(
   };
 }
 
-/**
- * Evaluate candidate strings extracted from disk using the database's exact
- * `gbrain_fact_fingerprint` and `gbrain_fact_fingerprint_v1` functions so
- * locale-dependent Unicode folding matches stored tombstones byte for byte.
- */
-export async function matchDiskCandidatesInDb(
-  engine: Pick<BrainEngine, 'executeRaw'>,
-  candidates: readonly string[],
-  hashes: ReadonlySet<string>,
-): Promise<number> {
-  if (candidates.length === 0 || hashes.size === 0) return 0;
-  const unique = [...new Set(candidates.filter(c => c.length > 0))];
-  if (unique.length === 0) return 0;
-  const hashList = [...hashes];
-  const [row] = await engine.executeRaw<{ n: number }>(
-    `SELECT COUNT(*)::int AS n
-     FROM unnest($1::text[]) AS c(claim)
-     WHERE gbrain_fact_fingerprint(c.claim) = ANY($2::text[])
-        OR gbrain_fact_fingerprint_v1(c.claim) = ANY($2::text[])
-        OR encode(sha256(convert_to(c.claim, 'UTF8')), 'hex') = ANY($2::text[])`,
-    [unique, hashList],
-  );
-  return Number(row?.n ?? 0);
-}
-
-/** Pure-JS helper for unit checks: match a claim against hashes (v2 normalized, v1 lowered, or raw). */
+/** Pure-local SHA-256 matcher against withdrawal/purge hashes (v2 normalized, v1 lowered, or raw). Zero disk text leaves the machine. */
 export function claimMatchesWithdrawalHashes(claim: string, hashes: ReadonlySet<string>): boolean {
   if (hashes.size === 0 || !claim) return false;
   const v1Text = claim.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -367,4 +351,137 @@ export function claimMatchesWithdrawalHashes(claim: string, hashes: ReadonlySet<
   if (hashes.has(v1Hash)) return true;
   const rawHash = createHash('sha256').update(claim).digest('hex');
   return hashes.has(rawHash);
+}
+
+export type DiskLeakConfirmationMethod = 'fence_hash' | 'withdrawn_text' | 'removed_line_hash';
+
+function activeWorldFenceClaims(text: string): string[] {
+  if (!text.includes('gbrain:facts:begin')) return [];
+  const out: string[] = [];
+  for (const block of withdrawalFenceBlocks(text)) {
+    for (const f of block.parsed.facts) {
+      if (f.active && !f.forgotten && f.visibility === 'world') out.push(f.claim);
+    }
+  }
+  return out;
+}
+
+function multisetExcess(diskItems: readonly string[], liveItems: readonly string[]): string[] {
+  const liveCounts = new Map<string, number>();
+  for (const item of liveItems) liveCounts.set(item, (liveCounts.get(item) ?? 0) + 1);
+  const excess: string[] = [];
+  for (const item of diskItems) {
+    const remaining = liveCounts.get(item) ?? 0;
+    if (remaining > 0) {
+      liveCounts.set(item, remaining - 1);
+    } else {
+      excess.push(item);
+    }
+  }
+  return excess;
+}
+
+function countOccurrences(haystack: string, needle: string): number {
+  if (!needle) return 0;
+  let count = 0;
+  let idx = 0;
+  while (true) {
+    const found = haystack.indexOf(needle, idx);
+    if (found === -1) break;
+    count++;
+    idx = found + needle.length;
+  }
+  return count;
+}
+
+function normalizeWhitespaceLower(text: string): string {
+  return text.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function extractRemovedLineCandidates(lines: readonly string[]): string[] {
+  const candidates: string[] = [];
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    candidates.push(trimmed);
+    if (trimmed.startsWith('|')) {
+      const cells = parseRowCells(trimmed);
+      if (cells && cells.length >= 2) {
+        const claimCell = stripStrikethrough(cells[1]!.trim()).text.trim();
+        if (claimCell) candidates.push(claimCell);
+      }
+    }
+    if (trimmed.startsWith('- ')) {
+      const colonIdx = trimmed.indexOf(': ');
+      if (colonIdx > 2) candidates.push(trimmed.slice(colonIdx + 2).trim());
+    }
+  }
+  return candidates;
+}
+
+/**
+ * 100%-local confirmation that a stale compiled file on disk still carries a
+ * withdrawn or purged world claim that a fresh compile would remove.
+ *
+ * Never transmits any disk text to the database, and enforces strict
+ * live-exclusion / occurrence-count checks (disk > live) so active claims on
+ * other subjects or unchanged hand-written prose never trigger false P0s or
+ * contradictory refresh loops.
+ */
+export function confirmDiskLeakLocally(
+  diskViewText: string,
+  liveViewText: string,
+  confirmedHashes: ReadonlySet<string>,
+  scopedClaims: readonly string[],
+): { confirmation: DiskLeakConfirmationMethod; matches: number } | null {
+  if (diskViewText === liveViewText) return null;
+  if (confirmedHashes.size === 0 && scopedClaims.length === 0) return null;
+
+  if (confirmedHashes.size > 0) {
+    const removedFenceClaims = multisetExcess(activeWorldFenceClaims(diskViewText), activeWorldFenceClaims(liveViewText));
+    let fenceMatches = 0;
+    for (const claim of removedFenceClaims) {
+      if (claimMatchesWithdrawalHashes(claim, confirmedHashes)) fenceMatches++;
+    }
+    if (fenceMatches > 0) return { confirmation: 'fence_hash', matches: fenceMatches };
+  }
+
+  const removedLines = multisetExcess(diskViewText.split('\n'), liveViewText.split('\n'));
+  if (removedLines.length === 0) return null;
+
+  const removedLower = removedLines.join('\n').toLowerCase();
+  const removedNorm = normalizeWhitespaceLower(removedLines.join('\n'));
+  const diskLower = diskViewText.toLowerCase();
+  const liveLower = liveViewText.toLowerCase();
+  const diskNorm = normalizeWhitespaceLower(diskViewText);
+  const liveNorm = normalizeWhitespaceLower(liveViewText);
+  let textMatches = 0;
+  for (const claim of scopedClaims) {
+    const trimmed = claim.trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    const escaped = escapeFenceCell(trimmed).toLowerCase();
+    const norm = normalizeWhitespaceLower(trimmed);
+    const inRemoved = trimmed.length >= 4
+      ? (removedLower.includes(lower) || removedLower.includes(escaped) || (norm.length >= 4 && removedNorm.includes(norm)))
+      : removedLines.some(line => line.trim().toLowerCase() === lower);
+    if (!inRemoved) continue;
+    const exceedsLive =
+      countOccurrences(diskLower, lower) > countOccurrences(liveLower, lower) ||
+      countOccurrences(diskLower, escaped) > countOccurrences(liveLower, escaped) ||
+      (norm.length >= 4 && countOccurrences(diskNorm, norm) > countOccurrences(liveNorm, norm));
+    if (exceedsLive) textMatches++;
+  }
+  if (textMatches > 0) return { confirmation: 'withdrawn_text', matches: textMatches };
+
+  if (confirmedHashes.size > 0) {
+    const candidates = new Set(extractRemovedLineCandidates(removedLines));
+    let lineMatches = 0;
+    for (const c of candidates) {
+      if (claimMatchesWithdrawalHashes(c, confirmedHashes)) lineMatches++;
+    }
+    if (lineMatches > 0) return { confirmation: 'removed_line_hash', matches: lineMatches };
+  }
+
+  return null;
 }

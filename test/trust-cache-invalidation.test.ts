@@ -360,7 +360,22 @@ for (const backendName of testBackends()) {
       );
       const ipcAfterPurge = await handler({ kind: 'context_pack', protocol: 2, secret: 's', coreOnly: true, coreIdentity: id3 });
       expect(ipcAfterPurge?.coreTrust?.unchanged).toBe(false);
-      expect(ipcAfterPurge?.coreTrust?.identity).not.toBe(id3);
+      const id4 = ipcAfterPurge?.coreTrust?.identity;
+      expect(id4).not.toBe(id3);
+
+      // Removing always_load from a cached core page and then withdrawing its world fact MUST still bust the 60s memo.
+      await engine.executeRaw(
+        `UPDATE pages SET frontmatter = '{}'::jsonb WHERE source_id = 'default' AND slug = $1`,
+        [slug],
+      );
+      await engine.executeRaw(
+        `INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, withdrawn_at)
+         VALUES ('default', 'world', $1, gbrain_fact_fingerprint($2), now()) ON CONFLICT DO NOTHING`,
+        [slug, `After always_load dropped ${marker}`],
+      );
+      const ipcAfterFlagDrop = await handler({ kind: 'context_pack', protocol: 2, secret: 's', coreOnly: true, coreIdentity: id4 });
+      expect(ipcAfterFlagDrop?.coreTrust?.unchanged).toBe(false);
+      expect(ipcAfterFlagDrop?.coreTrust?.identity).not.toBe(id4);
     });
 
     test('sb2-01 A1: v1 server identity is never accepted for memo reuse or memoization, and SQL failure delivers nothing', async () => {

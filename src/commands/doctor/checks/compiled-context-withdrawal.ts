@@ -12,8 +12,8 @@
  *     rendered page `knowledge_revision` against the current brain (skips
  *     records from other brains via `brain_ref`). Clean files stop here.
  *   - Stage 2 (only on Stage-1 drift): recompile inside a single read-only
- *     snapshot transaction and verify strictly scoped leaks against DB
- *     fingerprints (`gbrain_fact_fingerprint` / `_v1`) and scoped claims.
+ *     snapshot transaction and confirm strictly scoped leaks 100% locally
+ *     (zero disk text sent to DB; strict `disk > live` live-exclusion guard).
  *       - Confirmed exposure of a withdrawn or purged world claim still on
  *         disk -> P0 `fail` on `compiled_context_withdrawal_stale` (never
  *         echoes the forgotten/purged claim text; per-record error isolation
@@ -28,22 +28,21 @@ import { connectedEngine, type DoctorContext, type DoctorEntry } from '../contex
 import { agentFix } from '../check-fix.ts';
 import { readBrainRef } from '../../../core/brain-ref.ts';
 import {
+  formatRefreshCommandForDisplay,
   readCompiledFileFromDisk,
   readCompiledViewsState,
   type CompiledViewRecord,
 } from '../../../core/context/compiled-core.ts';
 import {
   blockContentSha256,
-  matchDiskCandidatesInDb,
+  confirmDiskLeakLocally,
   readCompiledRefLiveState,
   readCompiledWithdrawalDigest,
   readWorldLedgerForConfirmation,
+  type DiskLeakConfirmationMethod,
 } from '../../../core/context/compiled-withdrawal-digest.ts';
 import { loadSensitivityConfig } from '../../../core/context/sensitivity-scan.ts';
 import { isEngineCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
-import { withdrawalFenceBlocks } from '../../../core/facts/withdrawal-overlay.ts';
-import { normalizeLoweredClaim } from '../../../core/facts/withdrawal-schema.ts';
-import { escapeFenceCell, parseRowCells, stripStrikethrough } from '../../../core/fence-shared.ts';
 import {
   compileContextInSnapshot,
   compileOptionsFromRecord,
@@ -54,7 +53,7 @@ const DOCS = 'docs/guides/checkpoint-compaction.md';
 const SPLICE_TARGETS = new Set(['codex', 'codex-global']);
 const DISPLAY_CAP = 5;
 
-type ConfirmationMethod = 'fence_hash' | 'withdrawn_text' | 'removed_line_hash';
+type ConfirmationMethod = DiskLeakConfirmationMethod;
 
 export interface ConfirmedLeakFinding {
   path: string;
@@ -100,93 +99,6 @@ function checkArgvFor(rec: Pick<CompiledViewRecord, 'path' | 'target' | 'source_
   if (!base.includes('--check')) base.push('--check');
   if (!base.includes('--json')) base.push('--json');
   return base;
-}
-
-function activeWorldFenceClaims(text: string): string[] {
-  if (!text.includes('gbrain:facts:begin')) return [];
-  const out: string[] = [];
-  for (const block of withdrawalFenceBlocks(text)) {
-    for (const f of block.parsed.facts) {
-      if (f.active && !f.forgotten && f.visibility === 'world') out.push(f.claim);
-    }
-  }
-  return out;
-}
-
-function normalizeWhitespaceLower(text: string): string {
-  return text.toLowerCase().replace(/\s+/g, ' ').trim();
-}
-
-function extractLineCandidates(lines: readonly string[]): string[] {
-  const candidates: string[] = [];
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
-    candidates.push(trimmed);
-    if (trimmed.startsWith('|')) {
-      const cells = parseRowCells(trimmed);
-      if (cells && cells.length >= 2) {
-        const claimCell = stripStrikethrough(cells[1]!.trim()).text.trim();
-        if (claimCell) candidates.push(claimCell);
-      }
-    }
-    if (trimmed.startsWith('- ')) {
-      const colonIdx = trimmed.indexOf(': ');
-      if (colonIdx > 2) candidates.push(trimmed.slice(colonIdx + 2).trim());
-    }
-  }
-  return candidates;
-}
-
-async function confirmDiskLeakInTx(
-  tx: Pick<BrainEngine, 'executeRaw'>,
-  diskViewText: string,
-  liveViewText: string,
-  sameAsLive: boolean,
-  confirmedHashes: ReadonlySet<string>,
-  scopedClaims: readonly string[],
-): Promise<{ confirmation: ConfirmationMethod; matches: number } | null> {
-  if (confirmedHashes.size === 0 && scopedClaims.length === 0) return null;
-
-  // Signal A: active world fence claims on disk matching a strictly scoped withdrawal/purge hash
-  // via Postgres/PGLite gbrain_fact_fingerprint/_v1 (locale-exact with tombstone writes).
-  const diskActive = activeWorldFenceClaims(diskViewText);
-  if (diskActive.length > 0 && confirmedHashes.size > 0) {
-    const fenceMatches = await matchDiskCandidatesInDb(tx, diskActive, confirmedHashes);
-    if (fenceMatches > 0) return { confirmation: 'fence_hash', matches: fenceMatches };
-  }
-
-  const liveLineSet = new Set(liveViewText.split('\n'));
-  const removedLines = sameAsLive ? [] : diskViewText.split('\n').filter(line => !liveLineSet.has(line));
-  const searchLines = sameAsLive ? diskViewText.split('\n') : removedLines;
-  if (searchLines.length === 0) return null;
-
-  // Signal B: known withdrawn world fact claim (strictly scoped to rendered refs) present on disk
-  // — checks removed lines when disk differs from live, OR full disk block when a withdrawn fact
-  // still sits verbatim in frontmatter.summary / ordinary prose (disk === live).
-  const targetLower = searchLines.join('\n').toLowerCase();
-  const targetNorm = normalizeWhitespaceLower(searchLines.join('\n'));
-  let textMatches = 0;
-  for (const claim of scopedClaims) {
-    const trimmed = claim.trim();
-    if (!trimmed) continue;
-    const escaped = escapeFenceCell(trimmed).toLowerCase();
-    const norm = normalizeWhitespaceLower(trimmed);
-    const matched = trimmed.length >= 4
-      ? (targetLower.includes(trimmed.toLowerCase()) || targetLower.includes(escaped) || (norm.length >= 4 && targetNorm.includes(norm)))
-      : searchLines.some(line => line.trim().toLowerCase() === trimmed.toLowerCase());
-    if (matched) textMatches++;
-  }
-  if (textMatches > 0) return { confirmation: 'withdrawn_text', matches: textMatches };
-
-  // Signal C: line / table-cell / synopsis-bullet candidates matched in DB against scoped purge/withdrawal hashes.
-  if (confirmedHashes.size > 0) {
-    const candidates = extractLineCandidates(searchLines);
-    const lineHashMatches = await matchDiskCandidatesInDb(tx, candidates, confirmedHashes);
-    if (lineHashMatches > 0) return { confirmation: 'removed_line_hash', matches: lineHashMatches };
-  }
-
-  return null;
 }
 
 async function inspectRecord(
@@ -235,19 +147,23 @@ async function inspectRecord(
     const same = SPLICE_TARGETS.has(rec.target)
       ? spliceCompiledBlock(fullDiskText, compiled.text) === fullDiskText
       : fullDiskText === compiled.text;
-    // When disk matches live AND withdrawal_fp did not change AND block did not revert, clean!
-    if (same && !fpDrifted && !blockDrifted) return { same: true as const, confirmed: null, hasUnscoped: false };
-    const ledger = await readWorldLedgerForConfirmation(tx, refs, revDrifted || blockDrifted);
-    const confirmed = await confirmDiskLeakInTx(
+    if (same) return { same: true as const, confirmed: null, hasUnscoped: false };
+    const ledger = await readWorldLedgerForConfirmation(
       tx,
+      refs,
+      revDrifted || blockDrifted,
+      blockDrifted && refs.length === 0 ? rec.source_id : undefined,
+    );
+    const confirmed = confirmDiskLeakLocally(
       diskViewText,
       compiled.text,
-      same,
       ledger.confirmedHashes,
       ledger.scopedClaims,
     );
-    return { same, confirmed, hasUnscoped: ledger.hasUnscopedSourceTombstone };
+    return { same: false as const, confirmed, hasUnscoped: ledger.hasUnscopedSourceTombstone };
   });
+
+  const displayRefresh = formatRefreshCommandForDisplay(rec);
 
   if (stage2.confirmed) {
     return {
@@ -256,7 +172,7 @@ async function inspectRecord(
         target: rec.target,
         source_id: rec.source_id,
         ...(rec.cwd ? { cwd: rec.cwd } : {}),
-        refresh: rec.command,
+        refresh: displayRefresh,
         refresh_argv: checkArgvFor(rec),
         confirmation: stage2.confirmed.confirmation,
         matches: stage2.confirmed.matches,
@@ -264,7 +180,7 @@ async function inspectRecord(
     };
   }
 
-  if (!stage2.same && (fpDrifted || (blockDrifted && stage2.hasUnscoped))) {
+  if (!stage2.same && (fpDrifted || blockDrifted)) {
     return {
       hygiene: {
         kind: 'possible_withdrawal_drift',
@@ -272,9 +188,11 @@ async function inspectRecord(
         target: rec.target,
         source_id: rec.source_id,
         ...(rec.cwd ? { cwd: rec.cwd } : {}),
-        refresh: rec.command,
+        refresh: displayRefresh,
         refresh_argv: checkArgvFor(rec),
-        detail: 'a world withdrawal or purge occurred on rendered pages and the compiled file differs from a fresh compile; refresh to ensure no paraphrased text remains',
+        detail: blockDrifted
+          ? 'the compiled summary block on disk differs from the last recorded compile and from a fresh compile; refresh to sync it'
+          : 'a world withdrawal or purge occurred on rendered pages and the compiled file differs from a fresh compile; refresh to ensure no paraphrased text remains',
       },
     };
   }

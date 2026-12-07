@@ -399,7 +399,7 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
   const sub = await submission(ctx, operation, params);
   if (sub.prior) {
     const replayed = await waitForWrite(ctx.engine, sub.prior, ctx.config, waitMs ?? ctx.writeWaitMs);
-    return withStaleCompiledViews(ctx, replayed, await withSimilarActive(ctx, operation, sub.sourceId, sub.p, writeResponse(replayed)), replayed.slug ? [replayed.slug] : []);
+    return withStaleCompiledViews(ctx, replayed, await withSimilarActive(ctx, operation, sub.sourceId, sub.p, writeResponse(replayed)));
   }
   const { p, sourceId, principal, callerIntent, requestId, clientRequestId } = sub;
   const id = Number(p.id);
@@ -523,15 +523,17 @@ async function withStaleCompiledViews(
   affectedSlugs: readonly string[] = [],
 ): Promise<Record<string, unknown>> {
   if (ctx.remote !== false || written.state !== 'committed') return response;
-  const affected = (written.outcome as { _affected_withdrawal?: { subject?: string; visibility?: string } } | null)?._affected_withdrawal;
+  const affected = (written.outcome as { _affected_withdrawal?: { subject?: string; visibility?: string; pages?: string[]; pages_truncated?: boolean } } | null)?._affected_withdrawal;
   if (!affected || affected.visibility !== 'world') return response;
   try {
     const { findStaleCompiledViewsForWithdrawal } = await import('../context/compiled-core.ts');
+    const storedPages = Array.isArray(affected.pages) ? affected.pages : [];
+    const mergedPages = [...new Set([...affectedSlugs, ...storedPages, ...(written.slug ? [written.slug] : [])])];
     const stale = await findStaleCompiledViewsForWithdrawal(ctx.engine, {
       sourceId: written.source_id,
-      subject: affected.subject ?? '*',
+      subject: affected.pages_truncated && affectedSlugs.length === 0 ? '*' : (affected.subject ?? '*'),
       visibility: 'world',
-      pages: affectedSlugs,
+      pages: mergedPages,
     });
     return stale.length > 0 ? { ...response, stale_compiled_views: stale } : response;
   } catch {

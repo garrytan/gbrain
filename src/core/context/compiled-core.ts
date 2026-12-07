@@ -122,6 +122,21 @@ export function formatShellCommand(argv: readonly string[]): string {
     .join(' ');
 }
 
+/**
+ * Format a tracked view's refresh command for terminal display, prefixing
+ * `cd <cwd> &&` for project-scoped targets so pasting the command from another
+ * workspace connects to the recorded brain and loads its sensitivity config.
+ */
+export function formatRefreshCommandForDisplay(rec: Pick<CompiledViewRecord, 'target' | 'command' | 'refresh_argv' | 'cwd'>): string {
+  const baseCmd = Array.isArray(rec.refresh_argv) && rec.refresh_argv.length > 0
+    ? formatShellCommand(rec.refresh_argv)
+    : rec.command;
+  if (rec.cwd && rec.target !== 'codex-global') {
+    return `cd ${formatShellCommand([rec.cwd])} && ${baseCmd}`;
+  }
+  return baseCmd;
+}
+
 function isValidRecordShape(raw: unknown): raw is CompiledViewRecord {
   if (!raw || typeof raw !== 'object') return false;
   const r = raw as Record<string, unknown>;
@@ -412,9 +427,7 @@ export async function findStaleCompiledViewsForWithdrawal(
       matched = rec.source_id === affected.sourceId || affected.sourceId === 'default';
     }
     if (!matched) continue;
-    const command = Array.isArray(rec.refresh_argv) && rec.refresh_argv.length > 0
-      ? formatShellCommand(rec.refresh_argv)
-      : rec.command;
+    const command = formatRefreshCommandForDisplay(rec);
     hits.set(rec.path, { path: rec.path, command, cwd: rec.cwd ?? dirname(rec.path) });
   }
   return [...hits.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));

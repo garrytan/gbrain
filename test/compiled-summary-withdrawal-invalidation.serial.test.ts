@@ -694,6 +694,19 @@ for (const kind of testBackends()) describe(`sb2-01 compiled summary withdrawal 
         pages: ['concepts/core-profile'],
       });
       expect(staleB).toEqual([]);
+
+      // Pass-2 #1: running refresh with Brain A's absolute --out from another workspace with Brain B MUST refuse
+      // so Brain B cannot overwrite Brain A's tracked summary file.
+      const cwdB = mkdtempSync(join(tmpdir(), 'gbrain-sb201-wsb-'));
+      try {
+        const outA = join(cwd, '.claude', 'gbrain-context.md');
+        const beforeA = readFileSync(outA, 'utf8');
+        const crossWrite = await runCompile(engineB, ['--target', 'claude-code', '--out', outA], cwdB);
+        expect(crossWrite.code).toBe(2);
+        expect(readFileSync(outA, 'utf8')).toBe(beforeA);
+      } finally {
+        rmSync(cwdB, { recursive: true, force: true });
+      }
     } finally {
       await closeB();
     }
@@ -1004,7 +1017,18 @@ for (const kind of testBackends()) describe(`sb2-01 compiled summary withdrawal 
       rmSync(badCwd, { recursive: true, force: true });
     }
 
-    // 3. Verbatim prose (disk === live): forgetting a structured fact whose text still sits verbatim in page synopsis
+    // 3a. Replaying saved refresh_argv (--out /abs/default/path) with --check exits 0 (canonicalized header)
+    rmSync(compiledViewsRegistryPath(), { force: true });
+    expect((await runCompile(engine, ['--target', 'claude-code', '--include-core'], cwd)).code).toBe(0);
+    const cleanReg = readCompiledViewsState();
+    expect(cleanReg.ok).toBe(true);
+    if (cleanReg.ok) {
+      const savedArgv = cleanReg.files[0]!.refresh_argv!;
+      expect((await runCompile(engine, [...savedArgv.slice(2), '--check'], cwd)).code).toBe(0);
+    }
+
+    // 3b. Verbatim freeform prose (disk === live): honest boundary — refreshing cannot remove hand-written
+    //     prose from the source note, so doctor does NOT emit a contradictory "refresh to clear" P0 alarm.
     await resetBrainTables();
     rmSync(compiledViewsRegistryPath(), { force: true });
     const proseClaim = 'Alice still-in-prose-synopsis codename Vega-42';
@@ -1020,11 +1044,97 @@ for (const kind of testBackends()) describe(`sb2-01 compiled summary withdrawal 
       visibility: 'world',
     });
     expect((await runCompile(engine, ['--target', 'claude-code'], cwd)).code).toBe(0);
-    // Forget WITHOUT editing the page prose -> fresh compile emits identical synopsis (disk === live!)
     await submitForgetMutation(localCtx(engine), 'forget', { id: String(proseFactId) });
     const sameAsLiveDoc = await compiledContextWithdrawalChecks(engine);
-    expect(sameAsLiveDoc.stale.status).toBe('fail');
-    expect((sameAsLiveDoc.stale.details?.confirmed as Array<{ confirmation: string }>)[0]?.confirmation).toBe('withdrawn_text');
+    expect(sameAsLiveDoc.stale.status).toBe('ok');
+
+    // 3c. Restored old compiled file AFTER the rendered page is deleted (replacement rendered_refs: []):
+    //     block_sha256 mismatch + source fallback MUST still catch the restored withdrawn fact as P0!
+    await resetBrainTables();
+    rmSync(compiledViewsRegistryPath(), { force: true });
+    const deletedClaim = 'Alice deleted-page-restore codename Orion-77';
+    await engine.putPage('concepts/ephemeral-core', {
+      type: 'note',
+      title: 'Ephemeral Core',
+      compiled_truth: `# Ephemeral Core\n\n${factsSection([makeFactRow(1, deletedClaim)])}`,
+      frontmatter: { always_load: true },
+    });
+    const delFactId = await seedFact(engine, {
+      claim: deletedClaim,
+      entitySlug: 'concepts/ephemeral-core',
+      sourceMarkdownSlug: 'concepts/ephemeral-core',
+      visibility: 'world',
+      rowNum: 1,
+    });
+    expect((await runCompile(engine, ['--target', 'claude-code', '--include-core'], cwd)).code).toBe(0);
+    const oldBytesBeforeDelete = readFileSync(outPath, 'utf8');
+    await submitForgetMutation(localCtx(engine), 'forget', { id: String(delFactId) });
+    await engine.deletePage('concepts/ephemeral-core');
+    expect((await runCompile(engine, ['--target', 'claude-code', '--include-core'], cwd)).code).toBe(0);
+    writeFileSync(outPath, oldBytesBeforeDelete);
+    const afterDeleteRestoreDoc = await compiledContextWithdrawalChecks(engine);
+    expect(afterDeleteRestoreDoc.stale.status).toBe('fail');
+
+    // 3d. Multi-subject live exclusion in the SAME file: Alice and Bob BOTH rendered with identical claim;
+    //     forgetting Alice's fact and refreshing keeps Bob's active claim -> ZERO false P0!
+    await resetBrainTables();
+    rmSync(compiledViewsRegistryPath(), { force: true });
+    const sharedBothClaim = 'Prefers oolong tea at 3pm';
+    await engine.putPage('concepts/alice-core', {
+      type: 'note',
+      title: 'Alice Core',
+      compiled_truth: `# Alice Core\n\n${factsSection([makeFactRow(1, sharedBothClaim)])}`,
+      frontmatter: { always_load: true },
+    });
+    await engine.putPage('concepts/bob-core', {
+      type: 'note',
+      title: 'Bob Core',
+      compiled_truth: `# Bob Core\n\n${factsSection([makeFactRow(1, sharedBothClaim)])}`,
+      frontmatter: { always_load: true },
+    });
+    const aliceOolongId = await seedFact(engine, {
+      claim: sharedBothClaim,
+      entitySlug: 'concepts/alice-core',
+      sourceMarkdownSlug: 'concepts/alice-core',
+      visibility: 'world',
+      rowNum: 1,
+    });
+    expect((await runCompile(engine, ['--target', 'claude-code', '--include-core'], cwd)).code).toBe(0);
+    await submitForgetMutation(localCtx(engine), 'forget', { id: String(aliceOolongId) });
+    // Before refresh: disk has 2 copies, live has 1 -> confirmed P0!
+    expect((await compiledContextWithdrawalChecks(engine)).stale.status).toBe('fail');
+    // After refresh: Bob's active copy stays on disk and in live -> clean!
+    expect((await runCompile(engine, ['--target', 'claude-code', '--include-core'], cwd)).code).toBe(0);
+    expect((await compiledContextWithdrawalChecks(engine)).stale.status).toBe('ok');
+
+    // 3e. Carried-entity withdrawal on --check --json reports stale_reason='withdrawal'
+    await resetBrainTables();
+    rmSync(compiledViewsRegistryPath(), { force: true });
+    const carriedClaim = 'Carol prefers sunset walks codename Dusk-19';
+    await engine.putPage('concepts/team-notes', {
+      type: 'note',
+      title: 'Team Notes',
+      compiled_truth: `# Team Notes\n\n${factsSection([makeFactRow(1, carriedClaim)])}`,
+      frontmatter: { always_load: true },
+    });
+    const carolCarriedId = await seedFact(engine, {
+      claim: carriedClaim,
+      entitySlug: 'people/carol-example',
+      sourceMarkdownSlug: 'concepts/team-notes',
+      visibility: 'world',
+      rowNum: 1,
+    });
+    expect((await runCompile(engine, ['--target', 'claude-code', '--include-core'], cwd)).code).toBe(0);
+    await submitForgetMutation(localCtx(engine), 'forget', { id: String(carolCarriedId) });
+    await engine.putPage('concepts/team-notes', {
+      type: 'note',
+      title: 'Team Notes',
+      compiled_truth: '# Team Notes\n\nNo active clauses.\n',
+      frontmatter: { always_load: true },
+    });
+    const carriedCheck = await runCompile(engine, ['--target', 'claude-code', '--include-core', '--check', '--json'], cwd);
+    expect(carriedCheck.code).toBe(1);
+    expect(JSON.parse(carriedCheck.stdout).stale_reason).toBe('withdrawal');
 
     // 4. Subject scoping: forgetting entity A's "Prefers green tea" must NOT flag entity B's compiled view as P0
     await resetBrainTables();
