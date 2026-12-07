@@ -431,7 +431,9 @@ async function runOne(job: HarvestJob): Promise<{
       let run: Awaited<ReturnType<typeof runCorpusWindows>>;
       try {
         // Paste stripping & noise projection happen per turn inside the window planner (#5812, GST-5464).
-        const scrubberMode = (await resolveNoiseScrubberConfig(job.engine)).mode;
+        const noiseCfg = await resolveNoiseScrubberConfig(job.engine);
+        if (noiseCfg.modeReadError) return { outcome: 'degraded', reason: 'noise_config_read_error' };
+        const scrubberMode = noiseCfg.mode;
         run = await runCorpusWindows({
           full, raw, fileStat, maxWindows: 1, overBudget: () => false, signal: abort.signal, scrubberMode,
           failures: { fingerprint: await harvestFingerprint(job) },
@@ -601,11 +603,18 @@ async function runWritebackTurn(job: HarvestJob, full: string, ingestedPath: str
   let turn: Awaited<ReturnType<typeof runCorpusTurn>>;
   try {
     // #6785: the same failure cap as the sweep's turn files (one record per file).
-    const scrubberMode = (await resolveNoiseScrubberConfig(job.engine)).mode;
+    const noiseCfg = await resolveNoiseScrubberConfig(job.engine);
+    if (noiseCfg.modeReadError) return { outcome: 'degraded', reason: 'noise_config_read_error' };
+    const scrubberMode = noiseCfg.mode;
     const wbText = corpusTextForExtraction(job.file, raw, { scrubberMode });
-    turn = wbText.trim().length === 0
-      ? { status: 'complete', result: { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] } }
-      : await runCorpusTurn({
+    if (wbText.trim().length === 0) {
+      await writeFile(
+        ingestedPath,
+        JSON.stringify({ ingested_at: new Date().toISOString(), facts_inserted: 0, facts_duplicate: 0, facts_superseded: 0, skipped: 'agent_envelope_only', lane: 'writeback' }) + '\n',
+      );
+      return { outcome: 'ok', reason: 'agent_envelope_only', inserted: 0, duplicate: 0, superseded: 0 };
+    }
+    turn = await runCorpusTurn({
       full, signal: abort.signal, incarnation: job.sourceIncarnation ?? null,
       failures: { fingerprint: await harvestFingerprint(job) },
       extract: () => runFactsPipeline(wbText, {

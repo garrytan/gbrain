@@ -29,6 +29,8 @@ export interface NoisePolicyCounters {
   pages_skipped: number;
   pages_skipped_cron_policy?: number;
   windows_noise_skipped?: number;
+  windows_would_noise_skip?: number;
+  shadow_stripped_bytes?: number;
 }
 
 export async function resolveConversationNoisePolicy(
@@ -36,6 +38,11 @@ export async function resolveConversationNoisePolicy(
   includeCron?: boolean | string,
 ): Promise<ConversationNoisePolicy> {
   const cfg = await resolveNoiseScrubberConfig(engine);
+  if (cfg.modeReadError || cfg.cronReadError) {
+    throw new Error(
+      'Failed to read facts.agent_noise_scrubber / facts.extract_cron_jobs from database config; refusing to certify extraction under fallback defaults.',
+    );
+  }
   let cronPolicy = cfg.extractCronJobs;
   if (includeCron === true) {
     cronPolicy = { kind: 'all', raw: 'all' };
@@ -62,10 +69,42 @@ export function parseIncludeCronFlag(
   if (!parsed) {
     return {
       consume: 1,
-      error: `--include-cron takes 'all', 'none', or a comma-separated list of slugified job names (got '${next}').`,
+      error: `--include-cron takes 'all', 'none', or a comma-separated list of cron job names (got '${next}').`,
     };
   }
   return { value: parsed.raw, consume: 1 };
+}
+
+/** Pure pre-limit cron policy check (no stderr spam; used both before --limit and under page lock). */
+/** True when an outcome row settled under scrubber=on should reopen under off/shadow. */
+export function shouldReopenNoiseOutcome(context: string | null | undefined, scrubberMode?: AgentNoiseScrubberMode): boolean {
+  if (!scrubberMode || scrubberMode === 'on' || typeof context !== 'string') return false;
+  return context.includes('agent_noise_only') || context.includes('noise_skipped_windows=');
+}
+
+/** Pre-limit enumeration filter: drop cron-excluded pages before --limit slicing so cron-* never starves real pages. */
+export function filterCronExcludedPages<T extends Pick<Page, 'slug' | 'frontmatter'>>(
+  pages: readonly T[],
+  policy: ConversationNoisePolicy,
+  result: NoisePolicyCounters,
+): T[] {
+  return pages.filter((page) => {
+    if (!detectExcludedCronPage(page, policy).excluded) return true;
+    result.pages_skipped++;
+    result.pages_skipped_cron_policy = (result.pages_skipped_cron_policy ?? 0) + 1;
+    return false;
+  });
+}
+
+export function detectExcludedCronPage(
+  page: Pick<Page, 'slug' | 'frontmatter'>,
+  policy: ConversationNoisePolicy,
+): { excluded: boolean; jobName: string | null } {
+  if (policy.scrubberMode !== 'on') return { excluded: false, jobName: null };
+  const cron = detectOpenClawCronPage(page);
+  if (!cron.isCron) return { excluded: false, jobName: null };
+  if (isCronJobAllowed(policy.cronPolicy, cron.jobName)) return { excluded: false, jobName: cron.jobName };
+  return { excluded: true, jobName: cron.jobName };
 }
 
 /**
@@ -77,26 +116,26 @@ export function skipCronPageByPolicy(
   page: Pick<Page, 'slug' | 'frontmatter'>,
   policy: ConversationNoisePolicy,
   result: NoisePolicyCounters,
+  opts?: { quiet?: boolean },
 ): boolean {
-  if (policy.scrubberMode !== 'on') return false;
-  const cron = detectOpenClawCronPage(page);
-  if (!cron.isCron) return false;
-  if (isCronJobAllowed(policy.cronPolicy, cron.jobName)) return false;
-
+  const check = detectExcludedCronPage(page, policy);
+  if (!check.excluded) return false;
   result.pages_skipped++;
   result.pages_skipped_cron_policy = (result.pages_skipped_cron_policy ?? 0) + 1;
-  const optJob = cron.jobName ?? 'all';
-  const cliOpt = cron.jobName ? ` --include-cron ${cron.jobName}` : ' --include-cron';
-  process.stderr.write(
-    `[extract-conversation-facts] SKIP ${page.slug}: OpenClaw cron page (${cron.jobName ?? 'unnamed'}) skipped by facts.extract_cron_jobs=${policy.cronPolicy.raw}; ` +
-      `opt in with 'gbrain config set facts.extract_cron_jobs ${optJob}' or${cliOpt}\n`,
-  );
+  if (!opts?.quiet) {
+    const optJob = check.jobName ?? 'all';
+    const cliOpt = check.jobName ? ` --include-cron ${check.jobName}` : ' --include-cron';
+    process.stderr.write(
+      `[extract-conversation-facts] SKIP ${page.slug}: OpenClaw cron page (${check.jobName ?? 'unnamed'}) skipped by facts.extract_cron_jobs=${policy.cronPolicy.raw}; ` +
+        `opt in with 'gbrain config set facts.extract_cron_jobs ${optJob}' or${cliOpt}\n`,
+    );
+  }
   return true;
 }
 
 export function mergeNoiseResultCounts(
   target: NoisePolicyCounters,
-  source: Pick<NoisePolicyCounters, 'pages_skipped_cron_policy' | 'windows_noise_skipped'>,
+  source: Pick<NoisePolicyCounters, 'pages_skipped_cron_policy' | 'windows_noise_skipped' | 'windows_would_noise_skip' | 'shadow_stripped_bytes'>,
 ): void {
   if (source.pages_skipped_cron_policy) {
     target.pages_skipped_cron_policy = (target.pages_skipped_cron_policy ?? 0) + source.pages_skipped_cron_policy;
@@ -104,9 +143,17 @@ export function mergeNoiseResultCounts(
   if (source.windows_noise_skipped) {
     target.windows_noise_skipped = (target.windows_noise_skipped ?? 0) + source.windows_noise_skipped;
   }
+  if (source.windows_would_noise_skip) {
+    target.windows_would_noise_skip = (target.windows_would_noise_skip ?? 0) + source.windows_would_noise_skip;
+  }
+  if (source.shadow_stripped_bytes) {
+    target.shadow_stripped_bytes = (target.shadow_stripped_bytes ?? 0) + source.shadow_stripped_bytes;
+  }
 }
 
-export function printNoiseSummaryLines(aggregate: Pick<NoisePolicyCounters, 'pages_skipped_cron_policy' | 'windows_noise_skipped'>): void {
+export function printNoiseSummaryLines(
+  aggregate: Pick<NoisePolicyCounters, 'pages_skipped_cron_policy' | 'windows_noise_skipped' | 'windows_would_noise_skip' | 'shadow_stripped_bytes'>,
+): void {
   if (aggregate.pages_skipped_cron_policy) {
     console.log(
       `  Skipped ${aggregate.pages_skipped_cron_policy} OpenClaw cron page(s) by default policy (opt in with 'gbrain config set facts.extract_cron_jobs <job,...|all>' or '--include-cron').`,
@@ -114,5 +161,10 @@ export function printNoiseSummaryLines(aggregate: Pick<NoisePolicyCounters, 'pag
   }
   if (aggregate.windows_noise_skipped) {
     console.log(`  Skipped ${aggregate.windows_noise_skipped} all-noise window(s) before LLM extraction (0 model calls).`);
+  }
+  if (aggregate.windows_would_noise_skip || aggregate.shadow_stripped_bytes) {
+    console.log(
+      `  [shadow] Scrubber would skip ${aggregate.windows_would_noise_skip ?? 0} window(s) and strip ${aggregate.shadow_stripped_bytes ?? 0} envelope byte(s) (model inputs unchanged).`,
+    );
   }
 }

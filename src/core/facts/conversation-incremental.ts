@@ -102,6 +102,8 @@ export interface SegmentedConversationCounters {
   grammar_previews?: GrammarPreview[];
   /** GST-5464: windows skipped before LLM extraction because every turn projected to agent noise. */
   windows_noise_skipped?: number;
+  windows_would_noise_skip?: number;
+  shadow_stripped_bytes?: number;
 }
 
 /** What a run under the operator's format (null: none) would do on one page: its messages and windows, the windows it would extract, and the facts its settled collection would remove. */
@@ -156,14 +158,20 @@ function buildOccurrenceDerivation(
 }
 
 async function projectIncrementalWindow(
-  pageTitle: string,
+  page: Pick<Page, 'title' | 'slug' | 'frontmatter'>,
   seg: ConversationSegment,
   scrubberMode: 'on' | 'off' | 'shadow',
   getPageOwner: () => Promise<ConversationOwner>,
 ) {
-  if (scrubberMode !== 'on') return null;
+  if (scrubberMode === 'off') return null;
   const ownerInfo = await getPageOwner();
-  return projectSegmentForExtraction(pageTitle, seg, { mode: scrubberMode, ownerBasis: ownerInfo.basis, ownerLabel: ownerInfo.label });
+  const chatType = (page.frontmatter?.transcript_archive as { chat_type?: unknown } | undefined)?.chat_type;
+  return projectSegmentForExtraction(page.title || page.slug, seg, {
+    mode: scrubberMode,
+    ownerBasis: ownerInfo.basis,
+    ownerLabel: ownerInfo.label,
+    preserveGroupSender: chatType === 'group' || chatType === 'room',
+  });
 }
 
 async function countDryRunWindows(
@@ -171,7 +179,7 @@ async function countDryRunWindows(
   from: number,
   pattern: string | null,
   streamRun: (end: number) => Promise<{ start: number; windows: StreamWindow[] }>,
-  pageTitle: string,
+  page: Pick<Page, 'title' | 'slug' | 'frontmatter'>,
   scrubberMode: 'on' | 'off' | 'shadow',
   getPageOwner: () => Promise<ConversationOwner>,
   result: SegmentedConversationCounters,
@@ -181,7 +189,11 @@ async function countDryRunWindows(
     const next = await streamRun(end);
     for (const w of next.windows) {
       if (w.state !== 'todo') continue;
-      const proj = await projectIncrementalWindow(pageTitle, w.seg, scrubberMode, getPageOwner);
+      const proj = await projectIncrementalWindow(page, w.seg, scrubberMode, getPageOwner);
+      if (scrubberMode === 'shadow' && proj) {
+        if (proj.wouldSkip) result.windows_would_noise_skip = (result.windows_would_noise_skip ?? 0) + 1;
+        if (proj.strippedBytes > 0) result.shadow_stripped_bytes = (result.shadow_stripped_bytes ?? 0) + proj.strippedBytes;
+      }
       if (proj?.noiseSkipped) { result.windows_noise_skipped = (result.windows_noise_skipped ?? 0) + 1; continue; }
       todo++;
     }
@@ -374,7 +386,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
   let pageOwner: ConversationOwner | null = null;
   const getPageOwner = async () => (pageOwner ??= await conversationOwner(engine, sourceId, page));
   if (run.dryRun) {
-    const todo = await countDryRunWindows(liveIds.length, from, pattern, streamRun, pageTitle, scrubberMode, getPageOwner, result);
+    const todo = await countDryRunWindows(liveIds.length, from, pattern, streamRun, page, scrubberMode, getPageOwner, result);
     result.segments_processed += run.segmentLimit > 0 ? Math.min(todo, run.segmentLimit) : todo;
     result.pages_processed++;
     if (opts.grammar !== undefined) {
@@ -425,8 +437,9 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
       }
       const settled = final && unchanged && stop === null && !opts.sinceIso && streamedFrom <= from;
       const liveKeys = settled ? settledWindows.map(w => w.key) : null;
-      const collect = settled && !settledWindows.some(w => w.failed || w.noiseSkipped);
-      const outcome = !liveKeys ? null : liveKeys.length ? terminalAuditFact(page.slug, 0, versionToken)
+      const noiseSkippedCount = settledWindows.filter(w => w.noiseSkipped).length;
+      const collect = settled && !settledWindows.some(w => w.failed);
+      const outcome = !liveKeys ? null : liveKeys.length ? terminalAuditFact(page.slug, 0, versionToken, { noiseSkippedWindows: noiseSkippedCount })
         : nonExtractableAuditFact(page.slug, 0, versionToken, pattern ? 'fewer than two eligible messages' : 'no conversation messages found');
       const published = await publishConversationFacts(db, sourceId, page.slug, outcome ? [...batch.rows, outcome] : batch.rows,
         { scope: 'window', segments: { windows: batch.windows, moves, replace: batch.keys, live: collect ? liveKeys : null } });
@@ -453,7 +466,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
       streamedFrom = end = next.start;
       for (const w of next.windows.filter(x => x.state === 'todo').reverse()) {
         if (run.signal?.aborted) throw new Error('aborted');
-        const projected = await projectIncrementalWindow(pageTitle, w.seg, scrubberMode, getPageOwner);
+        const projected = await projectIncrementalWindow(page, w.seg, scrubberMode, getPageOwner);
         if (projected?.noiseSkipped) {
           Object.assign(w, { state: 'noise_skipped' as const, noiseSkipped: true, text: null, facts: await countWindowFacts(engine, sourceId, page.slug, sourceWindowKey(w.window)) });
           result.windows_noise_skipped = (result.windows_noise_skipped ?? 0) + 1;

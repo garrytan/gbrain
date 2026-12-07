@@ -757,7 +757,9 @@ async function runCorpusIngestPass(
   // #6785: a capped window re-arms once when this fingerprint changed since its last failure.
   const { extractionConfigFingerprint } = await import('./facts/extraction-availability.ts');
   const fingerprint = await extractionConfigFingerprint(engine).catch(() => null);
-  const scrubberMode = (await resolveNoiseScrubberConfig(engine)).mode;
+  const noiseScrubberCfg = await resolveNoiseScrubberConfig(engine);
+  if (noiseScrubberCfg.modeReadError) { skip('noise_config_read_error', candidates.length); return; }
+  const scrubberMode = noiseScrubberCfg.mode;
   const parkedAt = now();
   for (const [base, location] of [[spoolDir, 'spool'], [dir, 'legacy']] as const) {
     let entries: string[];
@@ -935,12 +937,14 @@ async function runCorpusIngestPass(
       let r: Awaited<ReturnType<typeof runFactsPipeline>>;
       if (wbMeta) {
         const wbText = corpusTextForExtraction(name, raw, { scrubberMode });
-        const turn = wbText.trim().length === 0
-          ? { status: 'complete' as const, result: { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] } }
-          : await windows.runCorpusTurn({
-              full, signal, incarnation: fileSource.incarnation, failures: { fingerprint, now }, attempted,
-              extract: () => runFactsPipeline(wbText, pipelineCtx),
-            });
+        if (wbText.trim().length === 0) {
+          await writeFile(full + CORPUS_INGESTED_SUFFIX, JSON.stringify({ ingested_at: new Date().toISOString(), facts_inserted: 0, facts_duplicate: 0, skipped: 'agent_envelope_only' }) + '\n');
+          skip('agent_envelope_only'); continue;
+        }
+        const turn = await windows.runCorpusTurn({
+          full, signal, incarnation: fileSource.incarnation, failures: { fingerprint, now }, attempted,
+          extract: () => runFactsPipeline(wbText, pipelineCtx),
+        });
         if (turn.status !== 'complete') {
           abortLoop = turn.status === 'unavailable';
           skip(CORPUS_WINDOW_SKIP[turn.status], abortLoop ? candidates.length - i : 1);

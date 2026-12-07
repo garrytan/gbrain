@@ -7,7 +7,7 @@
  * real CLI subprocesses for dual-plane config set/get/unset/unset --pattern.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -649,6 +649,172 @@ for (const backend of testBackends()) {
         resetGateway();
       }
     });
+
+    test('Pass 1 regressions: mixed heartbeat narrows active world claim to private; legacy & full segmented pages reopen on scrubber off without --force; --limit 1 is not starved by cron pages; shadow reports counts', async () => {
+      // 1. Astra #1: An unrelated heartbeat window on the same page MUST NOT keep an older active world claim publicly visible when re-extracted with keep-quiet
+      const slugPriv = 'conversations/mixed-heartbeat-privacy';
+      const basePrivContent = [
+        '---',
+        'type: conversation',
+        'title: Mixed Heartbeat Privacy',
+        'date: 2026-08-04',
+        '---',
+        `**Alice Example** (10:00 AM): Acme Example signed a lease in Austin.`,
+        `**Assistant** (10:01 AM): Noted.`,
+      ].join('\n');
+      await importFromContent(engine, slugPriv, basePrivContent, { noEmbed: true, sourceId: 'default' });
+      await engine.setConfig('facts.default_visibility', 'world');
+      await runExtractConversationFactsCore(engine, {
+        sourceId: 'default',
+        slug: slugPriv,
+        noEmbed: true,
+        extractor: async () => [{
+          fact: 'Acme Example signed a lease in Austin',
+          kind: 'fact',
+          entity_slug: null,
+          attributed_to: 'user',
+          source: 'cli:extract-conversation-facts',
+          confidence: 0.95,
+          notability: 'high',
+        }],
+      });
+      // Now page gains keep-quiet on the claim PLUS an unrelated heartbeat window >30m later
+      const narrowedContent = [
+        '---',
+        'type: conversation',
+        'title: Mixed Heartbeat Privacy',
+        'date: 2026-08-04',
+        '---',
+        `**Alice Example** (10:00 AM): Please keep this quiet: Acme Example signed a lease in Austin.`,
+        `**Assistant** (10:01 AM): Noted.`,
+        `**Alice Example** (12:00 PM): ${CONVO_INFO({ message_id: 'hb-priv' })}`,
+        `**Assistant** (12:01 PM): HEARTBEAT_OK`,
+      ].join('\n');
+      await importFromContent(engine, slugPriv, narrowedContent, { noEmbed: true, sourceId: 'default' });
+      const privRun = await runExtractConversationFactsCore(engine, {
+        sourceId: 'default',
+        slug: slugPriv,
+        noEmbed: true,
+        extractor: async () => [{
+          fact: 'Acme Example signed a lease in Austin',
+          kind: 'fact',
+          entity_slug: null,
+          attributed_to: 'user',
+          source: 'cli:extract-conversation-facts',
+          confidence: 0.95,
+          notability: 'high',
+        }],
+      });
+      expect(privRun.windows_noise_skipped).toBe(1);
+      const activeWorldRows = await engine.executeRaw<{ id: number }>(
+        `SELECT id FROM facts WHERE source_markdown_slug = $1 AND fact = 'Acme Example signed a lease in Austin' AND visibility <> 'private'`,
+        [slugPriv],
+      );
+      expect(activeWorldRows.length).toBe(0);
+
+      // 2. Specialist #1 + Astra #3: Flipping scrubber to off reopens the settled legacy mixed-noise page immediately without --force!
+      await engine.setConfig('facts.agent_noise_scrubber', 'off');
+      const seenAfterOff: string[] = [];
+      const reopenLegacy = await runExtractConversationFactsCore(engine, {
+        sourceId: 'default',
+        slug: slugPriv,
+        noEmbed: true,
+        extractor: async (input) => { seenAfterOff.push(input.turnText); return []; },
+      });
+      expect(reopenLegacy.pages_skipped_completed).toBe(0);
+      expect(seenAfterOff.some((t) => t.includes('HEARTBEAT_OK'))).toBe(true);
+
+      // 3. Astra #13: Shadow mode populates windows_would_noise_skip and shadow_stripped_bytes without dropping model input
+      await engine.setConfig('facts.agent_noise_scrubber', 'shadow');
+      const shadowRun = await runExtractConversationFactsCore(engine, {
+        sourceId: 'default',
+        slug: slugPriv,
+        force: true,
+        noEmbed: true,
+        extractor: async () => [],
+      });
+      expect(shadowRun.windows_noise_skipped ?? 0).toBe(0);
+      expect(shadowRun.windows_would_noise_skip).toBe(1);
+      expect((shadowRun.shadow_stripped_bytes ?? 0)).toBeGreaterThan(20);
+
+      // 4. Red-Team #1 + Astra #2 + #3: Fully-settled segmented page (>1 MiB, NO segmentLimit) reopens on off without --force, AND cleans up deleted windows while protecting noise_skipped windows
+      await engine.setConfig('facts.agent_noise_scrubber', 'on');
+      const segSlug = 'conversations/segmented-full-settle-reopen';
+      const filler = 'Status note for project alpha. '.repeat(195);
+      const segLines: string[] = [
+        '---',
+        'type: conversation',
+        'title: Segmented Full Settle',
+        'date: 2026-08-04',
+        '---',
+      ];
+      for (let i = 0; i < 175; i++) {
+        const hr = 1 + Math.floor(i / 60);
+        const mm = String(i % 60).padStart(2, '0');
+        segLines.push(`**Alice Example** (${hr}:${mm} AM): turn ${i} ${filler}`);
+      }
+      segLines.push('**Alice Example** (8:00 PM): HEARTBEAT_OK');
+      segLines.push('**Assistant** (8:01 PM): NO_REPLY');
+      const segBody = segLines.join('\n');
+      expect(Buffer.byteLength(segBody, 'utf8')).toBeGreaterThan(1_050_000);
+      await importFromContent(engine, segSlug, segBody, { noEmbed: true, sourceId: 'default' });
+      const segRunOn = await runExtractConversationFactsCore(engine, {
+        sourceId: 'default',
+        slug: segSlug,
+        noEmbed: true,
+        extractor: async () => [],
+      });
+      expect(segRunOn.windows_noise_skipped).toBeGreaterThanOrEqual(1);
+      // Flip to off: MUST reopen the settled segmented page WITHOUT --force and deliver the HEARTBEAT_OK window!
+      await engine.setConfig('facts.agent_noise_scrubber', 'off');
+      const segOffSeen: string[] = [];
+      const segRunOff = await runExtractConversationFactsCore(engine, {
+        sourceId: 'default',
+        slug: segSlug,
+        noEmbed: true,
+        extractor: async (input) => { segOffSeen.push(input.turnText); return []; },
+      });
+      expect(segRunOff.pages_skipped_completed).toBe(0);
+      expect(segOffSeen.some((t) => t.includes('HEARTBEAT_OK'))).toBe(true);
+
+      // 5. Astra #4 + Opus Adv #3: --limit 1 with a cron-* page sorting first does NOT starve the real conversation page after it!
+      await engine.setConfig('facts.agent_noise_scrubber', 'on');
+      await engine.setConfig('facts.extract_cron_jobs', 'none');
+      const cronFirst = 'conversations/openclaw/2026-01-01/cron-aaa-first-1a2b3c4d';
+      const realAfter = 'conversations/openclaw/2026-01-01/dm-zzz-real-5e6f7a8b';
+      await importFromContent(engine, cronFirst, [
+        '---',
+        'type: conversation',
+        'title: Cron First',
+        'date: 2026-01-01',
+        'transcript_archive:',
+        '  harness: openclaw',
+        '  cron_job: aaa-first',
+        '---',
+        '**Alice Example** (8:00 AM): Run digest',
+        '**Assistant** (8:01 AM): Digest done.',
+      ].join('\n'), { noEmbed: true, sourceId: 'default' });
+      await importFromContent(engine, realAfter, [
+        '---',
+        'type: conversation',
+        'title: Real After Cron',
+        'date: 2026-01-01',
+        'transcript_archive:',
+        '  harness: openclaw',
+        '---',
+        '**Alice Example** (9:00 AM): I moved to Zurich.',
+        '**Assistant** (9:01 AM): Congrats on Zurich!',
+      ].join('\n'), { noEmbed: true, sourceId: 'default' });
+      const extractedSlugs: string[] = [];
+      const limited = await runExtractConversationFactsCore(engine, {
+        sourceId: 'default',
+        limit: 1,
+        noEmbed: true,
+        extractor: async (input) => { extractedSlugs.push(input.sessionId ?? ''); return []; },
+      });
+      expect(limited.pages_skipped_cron_policy).toBeGreaterThanOrEqual(1);
+      expect(extractedSlugs.some((s) => s.includes(realAfter))).toBe(true);
+    }, 120_000);
   });
 }
 
@@ -735,5 +901,21 @@ describe('C1 dual-plane config propagation via real CLI (host mirror + DB plane)
     expect((await cli(['config', 'unset', '--pattern', 'facts.'])).code).toBe(0);
     expect(fileConfig().facts?.agent_noise_scrubber).toBeUndefined();
     expect(fileConfig().facts?.extract_cron_jobs).toBeUndefined();
+
+    // Opus Adv #7: unexpected extra positional argument fails loudly without writing
+    expect((await cli(['config', 'set', 'facts.extract_cron_jobs', 'daily', 'digest'])).code).toBe(1);
+    expect(fileConfig().facts?.extract_cron_jobs).toBeUndefined();
+
+    // Astra #8: malformed host config.json fails loudly and is NEVER clobbered with { engine: 'pglite' }
+    const cfgPath = join(home, '.gbrain', 'config.json');
+    const backup = readFileSync(cfgPath, 'utf8');
+    try {
+      writeFileSync(cfgPath, '{not valid json', 'utf8');
+      const corrupt = await cli(['config', 'set', 'facts.agent_noise_scrubber', 'off']);
+      expect(corrupt.code).toBe(1);
+      expect(readFileSync(cfgPath, 'utf8')).toBe('{not valid json');
+    } finally {
+      writeFileSync(cfgPath, backup, 'utf8');
+    }
   }, 90_000);
 });

@@ -48,10 +48,12 @@ export interface ResolvedNoiseScrubberConfig {
   fromEnv: boolean;
   extractCronJobs: ExtractCronJobsPolicy;
   cronJobsValid: boolean;
+  modeReadError?: true;
+  cronReadError?: true;
   readError?: true;
 }
 
-const CRON_JOB_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const CRON_JOB_SLUG_RE = /^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$/;
 
 /** Strictly parse `on | off | shadow`. Returns null on unrecognized values (no truthy coercion). */
 export function parseNoiseScrubberMode(raw: unknown): AgentNoiseScrubberMode | null {
@@ -88,7 +90,8 @@ export function isCronJobAllowed(policy: ExtractCronJobsPolicy, jobName: string 
   if (policy.kind === 'all') return true;
   if (policy.kind === 'none') return false;
   if (!jobName) return false;
-  return policy.jobs.includes(jobName.trim().toLowerCase());
+  const norm = jobName.trim().toLowerCase();
+  return policy.jobs.includes(norm);
 }
 
 function resolveMode(
@@ -140,14 +143,25 @@ export async function resolveNoiseScrubberConfig(
   if (!engine) {
     return { ...resolveMode(null, resolvedEnv), ...resolveCronPolicy(null) };
   }
-  try {
-    const [dbMode, dbCron] = await Promise.all([
-      engine.getConfig(AGENT_NOISE_SCRUBBER_KEY),
-      engine.getConfig(EXTRACT_CRON_JOBS_KEY),
-    ]);
-    return { ...resolveMode(dbMode, resolvedEnv), ...resolveCronPolicy(dbCron) };
-  } catch (err) {
-    rethrowCapabilityRefusal(err);
-    return { ...resolveMode(null, resolvedEnv), ...resolveCronPolicy(null), readError: true };
-  }
+  let dbMode: string | null = null;
+  let dbCron: string | null = null;
+  let modeReadError = false;
+  let cronReadError = false;
+  const [modeRes, cronRes] = await Promise.allSettled([
+    engine.getConfig(AGENT_NOISE_SCRUBBER_KEY),
+    engine.getConfig(EXTRACT_CRON_JOBS_KEY),
+  ]);
+  if (modeRes.status === 'fulfilled') dbMode = modeRes.value;
+  else { rethrowCapabilityRefusal(modeRes.reason); modeReadError = true; }
+  if (cronRes.status === 'fulfilled') dbCron = cronRes.value;
+  else { rethrowCapabilityRefusal(cronRes.reason); cronReadError = true; }
+  const resolvedMode = resolveMode(dbMode, resolvedEnv);
+  const effectiveModeReadError = modeReadError && !resolvedMode.fromEnv;
+  return {
+    ...resolvedMode,
+    ...resolveCronPolicy(dbCron),
+    ...(effectiveModeReadError ? { modeReadError: true as const } : {}),
+    ...(cronReadError ? { cronReadError: true as const } : {}),
+    ...(effectiveModeReadError || cronReadError ? { readError: true as const } : {}),
+  };
 }

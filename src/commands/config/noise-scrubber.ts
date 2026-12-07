@@ -3,12 +3,14 @@
  * `facts.extract_cron_jobs` (GST-5464, sb2-05: B1 + C1).
  *
  * Kept in a sibling module to avoid growing runConfig in src/commands/config.ts.
- * Mirrors writes to the host brain's file plane (`~/.gbrain/config.json`) ONLY
- * when the host brain is selected (mounted-brain isolation) and fails loudly if
- * either the file mirror or authoritative DB write fails.
+ * Writes the authoritative DB plane first, then mirrors to the selected host
+ * brain's file plane (`~/.gbrain/config.json`) ONLY when the host brain is
+ * selected (mounted-brain isolation). Never overwrites a corrupt/unreadable
+ * host config file — initializes `{ engine: 'pglite' }` only on confirmed ENOENT.
  */
+import { readFileSync } from 'node:fs';
 import type { BrainEngine } from '../../core/engine.ts';
-import { loadConfig, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../../core/config.ts';
+import { configPath, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../../core/config.ts';
 import {
   AGENT_NOISE_SCRUBBER_ENV,
   AGENT_NOISE_SCRUBBER_KEY,
@@ -42,7 +44,7 @@ function validateValue(key: string, value: string): string | null {
   }
   const policy = parseExtractCronJobs(value);
   if (!policy) {
-    console.error(`[config] ${key} must be 'none', 'all', or a comma-separated list of slugified cron job names (e.g. 'daily-digest,weekly-triage'; got '${value}'). Nothing was written.`);
+    console.error(`[config] ${key} must be 'none', 'all', or a comma-separated list of cron job names (e.g. 'daily-digest,weekly_triage'; got '${value}'). Nothing was written.`);
     return null;
   }
   return policy.raw;
@@ -52,6 +54,28 @@ function cleanEmptyFactsSlot(cfg: GBrainConfig): void {
   if (cfg.facts && Object.keys(cfg.facts).length === 0) delete cfg.facts;
 }
 
+/**
+ * Read the host config.json strictly: returns `{ cfg, existed: false }` ONLY on
+ * ENOENT, and throws on any I/O or JSON parse error so a corrupt config file is
+ * never silently clobbered with `{ engine: 'pglite' }`.
+ */
+function readHostConfigStrict(): { cfg: GBrainConfig; existed: boolean } {
+  const path = configPath();
+  let raw: string;
+  try {
+    raw = readFileSync(path, 'utf-8');
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT') return { cfg: { engine: 'pglite' } as GBrainConfig, existed: false };
+    throw err;
+  }
+  const parsed = JSON.parse(raw) as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${path} must contain a JSON object`);
+  }
+  return { cfg: parsed as GBrainConfig, existed: true };
+}
+
 /** Sweep matching noise-scrubber keys out of the host file mirror during `config unset --pattern`. */
 export async function sweepNoiseScrubberFileMirror(
   prefix: string,
@@ -59,8 +83,8 @@ export async function sweepNoiseScrubberFileMirror(
 ): Promise<string[]> {
   const matches = [...NOISE_SCRUBBER_DUAL_PLANE_KEYS].filter((k) => k.startsWith(prefix));
   if (matches.length === 0 || !(await hostBrainSelected())) return [];
-  const cfg = loadConfigFileOnly();
-  if (!cfg?.facts) return [];
+  const { cfg, existed } = readHostConfigStrict();
+  if (!existed || !cfg.facts) return [];
   const swept: string[] = [];
   for (const k of matches) {
     const leaf = leafFor(k);
@@ -76,35 +100,37 @@ export async function sweepNoiseScrubberFileMirror(
   return swept;
 }
 
-async function handleGet(engine: BrainEngine, key: string): Promise<void> {
+async function handleGet(
+  engine: BrainEngine,
+  key: string,
+  hostBrainSelected: () => Promise<boolean>,
+): Promise<void> {
   const dbVal = key === AGENT_NOISE_SCRUBBER_KEY
     ? await engine.getConfig(AGENT_NOISE_SCRUBBER_KEY)
     : await engine.getConfig(EXTRACT_CRON_JOBS_KEY);
-  const filePlane = loadConfig();
-  const fileVal = filePlane?.facts?.[leafFor(key)];
+  const hostPlane = await hostBrainSelected();
+  const fileVal = hostPlane ? loadConfigFileOnly()?.facts?.[leafFor(key)] : undefined;
   const envRaw = key === AGENT_NOISE_SCRUBBER_KEY ? process.env[AGENT_NOISE_SCRUBBER_ENV] : undefined;
   const envMode = envRaw ? parseNoiseScrubberMode(envRaw) : null;
 
   if (dbVal !== null && dbVal !== undefined) {
     console.log(dbVal);
     console.error(`[config] source: db plane (authoritative for this key)${envMode ? `; overridden in this process by ${AGENT_NOISE_SCRUBBER_ENV}=${envMode}` : ''}`);
-    if (fileVal !== undefined && fileVal !== null && String(fileVal) !== String(dbVal)) {
-      console.error(`[config] WARN: file mirror disagrees ('${String(fileVal)}') — planes diverged; re-run: gbrain config set ${key} ${String(dbVal)}`);
+    if (hostPlane && fileVal !== undefined && fileVal !== null && String(fileVal) !== String(dbVal)) {
+      console.error(`[config] WARN: host file mirror disagrees ('${String(fileVal)}') — planes diverged; re-run: gbrain config set ${key} ${String(dbVal)}`);
     }
-    return;
-  }
-  if (fileVal !== undefined && fileVal !== null) {
-    console.log(String(fileVal));
-    console.error(`[config] source: file mirror (no DB row)${envMode ? `; overridden in this process by ${AGENT_NOISE_SCRUBBER_ENV}=${envMode}` : ''}`);
     return;
   }
   const fallback = envMode ?? defaultFor(key);
   console.log(fallback);
   console.error(
     envMode
-      ? `[config] source: ${AGENT_NOISE_SCRUBBER_ENV} env (process-local override; config key is unset)`
-      : `[config] source: built-in default (unset; gbrain config set ${key} <value> overrides it)`,
+      ? `[config] source: ${AGENT_NOISE_SCRUBBER_ENV} env (process-local override; DB key is unset)`
+      : `[config] source: built-in default (DB key is unset; gbrain config set ${key} <value> overrides it)`,
   );
+  if (hostPlane && fileVal !== undefined && fileVal !== null) {
+    console.error(`[config] WARN: host file mirror has '${String(fileVal)}' while DB row is unset — planes diverged; re-run: gbrain config set ${key} ${String(fileVal)} or gbrain config unset ${key}`);
+  }
 }
 
 async function handleSet(
@@ -120,36 +146,45 @@ async function handleSet(
     console.error('[config] Nothing was written.');
     process.exit(1);
   }
-  const rawValue = tail.find((a) => !a.startsWith('-'));
-  if (!rawValue) {
-    console.error(`Usage: gbrain config set ${key} <value>`);
+  const values = tail.filter((a) => !a.startsWith('-'));
+  if (values.length !== 1) {
+    console.error(`Usage: gbrain config set ${key} <value>${values.length > 1 ? ` (unexpected extra argument: '${values[1]}')` : ''}`);
     process.exit(1);
   }
-  const normalized = validateValue(key, rawValue);
+  const normalized = validateValue(key, values[0]!);
   if (!normalized) process.exit(1);
 
   const hostPlane = await hostBrainSelected();
+  let hostCfg: GBrainConfig | null = null;
   if (hostPlane) {
     try {
-      const cfg = (loadConfigFileOnly() ?? { engine: 'pglite' }) as GBrainConfig;
-      cfg.facts = { ...(cfg.facts ?? {}), [leafFor(key)]: normalized };
-      saveConfig(cfg);
+      hostCfg = readHostConfigStrict().cfg;
     } catch (e) {
-      console.error(`[config] ERROR: failed to write host file mirror (${e instanceof Error ? e.message : String(e)}).`);
-      console.error('[config] Nothing was written to the database — re-run after fixing file permissions.');
+      console.error(`[config] ERROR: failed to read host config file (${e instanceof Error ? e.message : String(e)}).`);
+      console.error('[config] Nothing was written — fix or repair config.json first.');
       process.exit(1);
     }
-  } else {
-    console.log('[config] mounted brain selected — the machine-local mirror belongs to the host brain and is untouched (DB row only).');
   }
   try {
     await engine.setConfig(key, normalized);
   } catch (e) {
-    console.error(`[config] ERROR: ${hostPlane ? 'file plane written but ' : ''}the DB-plane write failed (${e instanceof Error ? e.message : String(e)}).`);
-    console.error('[config] The authoritative runtime value is UNCHANGED — re-run this command once the database is reachable.');
+    console.error(`[config] ERROR: DB-plane write failed (${e instanceof Error ? e.message : String(e)}).`);
+    console.error('[config] Nothing was written to the database or host file mirror.');
     process.exit(1);
   }
-  console.log(`Set ${key} = ${normalized} (${hostPlane ? 'file + db planes' : 'db plane only — mounted brain'})`);
+  if (hostPlane && hostCfg) {
+    try {
+      hostCfg.facts = { ...(hostCfg.facts ?? {}), [leafFor(key)]: normalized };
+      saveConfig(hostCfg);
+    } catch (e) {
+      console.error(`[config] ERROR: DB plane updated to '${normalized}', but writing the host file mirror failed (${e instanceof Error ? e.message : String(e)}).`);
+      console.error(`[config] Re-run: gbrain config set ${key} ${normalized} after fixing file permissions so engine-free hooks match.`);
+      process.exit(1);
+    }
+  } else if (!hostPlane) {
+    console.log('[config] mounted brain selected — the machine-local mirror belongs to the host brain and is untouched (DB row only).');
+  }
+  console.log(`Set ${key} = ${normalized} (${hostPlane ? 'db + file planes' : 'db plane only — mounted brain'})`);
 }
 
 async function handleUnset(
@@ -158,19 +193,13 @@ async function handleUnset(
   hostBrainSelected: () => Promise<boolean>,
 ): Promise<void> {
   const hostPlane = await hostBrainSelected();
-  let fileHad = false;
+  let hostState: { cfg: GBrainConfig; existed: boolean } | null = null;
   if (hostPlane) {
     try {
-      const cfg = loadConfigFileOnly();
-      const leaf = leafFor(key);
-      if (cfg?.facts && leaf in cfg.facts) {
-        delete cfg.facts[leaf];
-        cleanEmptyFactsSlot(cfg);
-        saveConfig(cfg);
-        fileHad = true;
-      }
+      hostState = readHostConfigStrict();
     } catch (e) {
-      console.error(`[config] ERROR: failed to clear host file mirror (${e instanceof Error ? e.message : String(e)}).`);
+      console.error(`[config] ERROR: failed to read host config file (${e instanceof Error ? e.message : String(e)}).`);
+      console.error('[config] Nothing was unset — fix or repair config.json first.');
       process.exit(1);
     }
   }
@@ -178,12 +207,27 @@ async function handleUnset(
   try {
     dbDeleted = await engine.unsetConfig(key);
   } catch (e) {
-    console.error(`[config] ERROR: ${fileHad ? 'file plane cleared but ' : ''}the DB-plane delete failed (${e instanceof Error ? e.message : String(e)}).`);
-    console.error('[config] The authoritative runtime value is UNCHANGED — re-run this command once the database is reachable.');
+    console.error(`[config] ERROR: DB-plane delete failed (${e instanceof Error ? e.message : String(e)}).`);
+    console.error('[config] Nothing was changed on the database or host file mirror.');
     process.exit(1);
   }
+  let fileHad = false;
+  if (hostPlane && hostState?.existed) {
+    const leaf = leafFor(key);
+    if (hostState.cfg.facts && leaf in hostState.cfg.facts) {
+      try {
+        delete hostState.cfg.facts[leaf];
+        cleanEmptyFactsSlot(hostState.cfg);
+        saveConfig(hostState.cfg);
+        fileHad = true;
+      } catch (e) {
+        console.error(`[config] ERROR: DB row unset, but clearing host file mirror failed (${e instanceof Error ? e.message : String(e)}).`);
+        process.exit(1);
+      }
+    }
+  }
   if (fileHad || dbDeleted > 0) {
-    const planes = [fileHad ? 'file plane' : null, dbDeleted > 0 ? 'db plane' : null].filter(Boolean).join(' + ');
+    const planes = [dbDeleted > 0 ? 'db plane' : null, fileHad ? 'file plane' : null].filter(Boolean).join(' + ');
     console.log(`Unset ${key} (${planes})`);
     console.log(`${key} now uses its built-in default: ${defaultFor(key)}`);
     return;
@@ -209,7 +253,7 @@ export async function handleNoiseScrubberConfigCli(
   if (!key || !NOISE_SCRUBBER_DUAL_PLANE_KEYS.has(key)) return false;
 
   if (action === 'get') {
-    await handleGet(engine, key);
+    await handleGet(engine, key, hostBrainSelected);
     return true;
   }
   if (action === 'set') {

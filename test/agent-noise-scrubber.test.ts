@@ -39,8 +39,12 @@ import {
   isCronJobAllowed,
   parseExtractCronJobs,
   parseNoiseScrubberMode,
+  resolveNoiseScrubberConfig,
   resolveNoiseScrubberConfigFromFile,
 } from '../src/core/facts/noise-scrubber-config.ts';
+import { ownerHasSurvivingTextInSegment } from '../src/core/facts/conversation-windows.ts';
+import { gatewayChannel } from '../src/core/transcripts/openclaw-gateway.ts';
+import { renderArchiveDay } from '../src/core/transcripts/archive-day.ts';
 import {
   gateWritebackTurn,
   turnHash24,
@@ -483,5 +487,107 @@ describe('Config parsers & KNOWN_CONFIG_KEYS registration', () => {
   test('both config keys are registered in KNOWN_CONFIG_KEYS', () => {
     expect(KNOWN_CONFIG_KEYS).toContain(AGENT_NOISE_SCRUBBER_KEY);
     expect(KNOWN_CONFIG_KEYS).toContain(EXTRACT_CRON_JOBS_KEY);
+  });
+
+  test('Pass 1 review regressions: group sender preservation, Layer 4 precision, structural gatewayChannel, cron_job frontmatter, Bank 2 Layer 3 owner guard, shadow counts, and config readError isolation', async () => {
+    // Opus Adv #4: Group chat preserves Sender (untrusted metadata) so third-party speakers never collapse into the owner
+    const groupTurn = [
+      'Conversation info (untrusted metadata):',
+      '```json',
+      JSON.stringify({ message_id: 'g1', is_group_chat: true, chat_id: 'room-1' }),
+      '```',
+      '',
+      'Sender (untrusted metadata):',
+      '```json',
+      JSON.stringify({ label: 'bob-example', username: 'bob' }),
+      '```',
+      '',
+      'I moved to Tokyo.',
+    ].join('\n');
+    const strippedGroup = stripAgentPreamble(groupTurn).text;
+    expect(strippedGroup).not.toContain('Conversation info');
+    expect(strippedGroup).toContain('Sender (untrusted metadata):');
+    expect(strippedGroup).toContain('bob-example');
+    expect(strippedGroup).toContain('I moved to Tokyo.');
+
+    // Specialist #2 + Astra #11 + Astra #12 + Opus Adv #6: third-person ops facts & short concrete decisions survive
+    expect(isJunkFact('The gbrain_query tool is not available on the staging server since the 1.2 deploy.')).toBe(false);
+    expect(isJunkFact('MCP tools are available on the audit cluster.')).toBe(false);
+    expect(classifyNoiseTurn('The MCP tools are unavailable in this session. Ship May 5.', { trustedAssistant: true }).noise).toBe(false);
+    expect(classifyNoiseTurn('The MCP tools are not available in this session. I wired the rent to Alice yesterday.', { trustedAssistant: true }).noise).toBe(false);
+
+    // Astra #5: Bank 2 positive speaker evidence rejects whole-turn Layer 3 noise owner turn (HEARTBEAT_OK)
+    const hbSeg = {
+      messages: [
+        { speaker: 'alice-example', timestamp: '2026-08-02T18:00:00Z', text: 'HEARTBEAT_OK' },
+        { speaker: 'Assistant', timestamp: '2026-08-02T18:00:05Z', text: 'Alice moved to Mars.' },
+      ],
+    };
+    expect(ownerHasSurvivingTextInSegment({ label: 'alice-example' }, hbSeg, 'on')).toBe(false);
+    expect(ownerHasSurvivingTextInSegment({ label: 'alice-example' }, hbSeg, 'off')).toBe(true);
+
+    // Astra #6 & #7: gatewayChannel uses structural key classification; archive-day persists untruncated cron_job; underscores & UUIDs supported
+    expect(gatewayChannel({ key: 'agent:main:channel:slack:cron:ops', chatType: 'group' })).toEqual({ chatType: 'group', verified: true });
+    expect(gatewayChannel({ key: 'agent:main:cron:daily_digest_job_name_over_24_chars', chatType: 'direct' })).toEqual({
+      chatType: 'direct',
+      verified: true,
+      cronJob: 'daily_digest_job_name_over_24_chars',
+    });
+    const cronAllow = parseExtractCronJobs('daily_digest,550e8400-e29b-41d4-a716-446655440000');
+    expect(cronAllow).not.toBeNull();
+    expect(isCronJobAllowed(cronAllow!, 'daily_digest')).toBe(true);
+    expect(isCronJobAllowed(cronAllow!, '550e8400-e29b-41d4-a716-446655440000')).toBe(true);
+    const archived = renderArchiveDay({
+      harness: 'openclaw',
+      conversationKey: 'agent:main:cron:daily_digest_job_name_over_24_chars',
+      channel: { chatType: 'direct', verified: true, cronJob: 'daily_digest_job_name_over_24_chars' },
+      day: '2026-08-03',
+      timezone: 'UTC',
+      redacted: {
+        session: { meta: { harness: 'openclaw', sessionId: 'agent:main:cron:daily_digest_job_name_over_24_chars' }, messages: [{ role: 'user', speaker: 'User', text: 'Check status', timestamp: '2026-08-03T08:00:00Z' }] },
+        redactionCount: 0,
+        imperativesFlagged: 0,
+      },
+      slice: { day: '2026-08-03', messages: [{ role: 'user', speaker: 'User', text: 'Check status', timestamp: '2026-08-03T08:00:00Z' }], indexes: [0] },
+      complete: true,
+      partTargetBytes: 1_000_000,
+    });
+    const ta = archived.parts[0]!.frontmatter.transcript_archive as Record<string, unknown>;
+    expect(ta.cron_job).toBe('daily_digest_job_name_over_24_chars');
+    expect(detectOpenClawCronPage({ slug: archived.parts[0]!.slug, frontmatter: archived.parts[0]!.frontmatter })).toEqual({
+      isCron: true,
+      jobName: 'daily_digest_job_name_over_24_chars',
+    });
+
+    // Astra #13: shadow mode reports counts on writeback-gate & corpus-windows while leaving delivery untouched
+    const envOnly = 'Conversation info (untrusted metadata):\n```json\n{"message_id":"s1"}\n```\n';
+    const wbShadow = gateWritebackTurn(envOnly + '\nI prefer Postgres over MySQL for all Acme services.', { scrubberMode: 'shadow' });
+    expect(wbShadow.ok).toBe(true);
+    if (wbShadow.ok) {
+      expect(wbShadow.shadowWouldSkip).toBe(false);
+      expect((wbShadow.shadowStrippedBytes ?? 0)).toBeGreaterThan(40);
+    }
+    const corpusShadow = planCorpusWindows(
+      [{ header: '[User]\n', body: 'HEARTBEAT_OK', role: 'user', sha256: 'h1', start: 0, end: 20 }],
+      { turn: 0, offset: 0 },
+      8000,
+      new Set(),
+      { scrubberMode: 'shadow' },
+    );
+    expect(corpusShadow[0]!.text).toContain('HEARTBEAT_OK');
+    expect(corpusShadow[0]!.shadowWouldSkip).toBe(true);
+    expect((corpusShadow[0]!.shadowStrippedBytes ?? 0)).toBeGreaterThan(0);
+
+    // Astra #9: isolated DB config read errors never cross-contaminate keys
+    const isolated = await resolveNoiseScrubberConfig({
+      async getConfig(key: string) {
+        if (key === AGENT_NOISE_SCRUBBER_KEY) return 'off';
+        throw new Error('simulated cron key read failure');
+      },
+    }, {});
+    expect(isolated.mode).toBe('off');
+    expect(isolated.modeReadError).toBeUndefined();
+    expect(isolated.cronReadError).toBe(true);
+    expect(isolated.readError).toBe(true);
   });
 });

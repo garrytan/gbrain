@@ -136,9 +136,9 @@ export interface TurnOriginMeta {
 const TURN_ORIGIN_SYMBOL = Symbol.for('gbrain.conversationTurnOriginMeta');
 type MessageWithOrigin = ConversationMessage & { [TURN_ORIGIN_SYMBOL]?: TurnOriginMeta };
 
-function computeBaseTurnMeta(fullText: string): Omit<TurnOriginMeta, 'pieceStart'> {
-  const nonAsst = classifyNoiseTurn(fullText, { trustedAssistant: false });
-  const asst = nonAsst.noise ? nonAsst : classifyNoiseTurn(fullText, { trustedAssistant: true });
+function computeBaseTurnMeta(fullText: string, preserveGroupSender = false): Omit<TurnOriginMeta, 'pieceStart'> {
+  const nonAsst = classifyNoiseTurn(fullText, { trustedAssistant: false, ...(preserveGroupSender ? { preserveGroupSender: true } : {}) });
+  const asst = nonAsst.noise ? nonAsst : classifyNoiseTurn(fullText, { trustedAssistant: true, ...(preserveGroupSender ? { preserveGroupSender: true } : {}) });
   return {
     fullText,
     spans: nonAsst.spans,
@@ -148,10 +148,14 @@ function computeBaseTurnMeta(fullText: string): Omit<TurnOriginMeta, 'pieceStart
 }
 
 /** Complete-turn span/noise metadata for a windowed message (reads split-piece origin when split). */
-export function getTurnOriginMeta(m: ConversationMessage): TurnOriginMeta {
+export function getTurnOriginMeta(m: ConversationMessage, opts?: { preserveGroupSender?: boolean }): TurnOriginMeta {
+  const preserve = opts?.preserveGroupSender === true;
   const attached = (m as MessageWithOrigin)[TURN_ORIGIN_SYMBOL];
-  if (attached) return attached;
-  return { ...computeBaseTurnMeta(m.text), pieceStart: 0 };
+  if (attached) {
+    if (!preserve) return attached;
+    return { ...computeBaseTurnMeta(attached.fullText, true), pieceStart: attached.pieceStart };
+  }
+  return { ...computeBaseTurnMeta(m.text, preserve), pieceStart: 0 };
 }
 
 function splitOversizedTurn(m: ConversationMessage, pageTitle: string, maxChars: number): ConversationMessage[] {
@@ -294,12 +298,14 @@ export function ownerHasSurvivingTextInSegment(
   owner: { label: string | null },
   seg: Pick<ConversationSegment, 'messages'>,
   mode: AgentNoiseScrubberMode,
+  opts?: { preserveGroupSender?: boolean },
 ): boolean {
   if (owner.label === null) return false;
   if (mode !== 'on') return seg.messages.some((m) => m.speaker === owner.label);
   return seg.messages.some((m) => {
     if (m.speaker !== owner.label) return false;
-    const meta = getTurnOriginMeta(m);
+    const meta = getTurnOriginMeta(m, opts);
+    if (meta.nonAssistantNoise) return false;
     return projectSpansOntoSlice(m.text, meta.pieceStart, meta.spans).trim().length > 0;
   });
 }
@@ -336,6 +342,7 @@ export function projectSegmentForExtraction(
     mode: AgentNoiseScrubberMode;
     ownerBasis?: SpeakerOwnerBasis | null;
     ownerLabel?: string | null;
+    preserveGroupSender?: boolean;
     maxChars?: number;
   },
 ): ProjectedSegment {
@@ -348,7 +355,7 @@ export function projectSegmentForExtraction(
   let strippedBytes = 0;
   let droppedTurns = 0;
   for (const m of seg.messages) {
-    const meta = getTurnOriginMeta(m);
+    const meta = getTurnOriginMeta(m, opts.preserveGroupSender ? { preserveGroupSender: true } : undefined);
     const projected = projectSpansOntoSlice(m.text, meta.pieceStart, meta.spans);
     const trustedAssistant =
       allowAssistantLabels && m.speaker !== opts.ownerLabel && isAssistantSpeakerLabel(m.speaker);

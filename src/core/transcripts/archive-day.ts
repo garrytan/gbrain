@@ -147,6 +147,7 @@ export function renderArchiveDay(input: ArchiveDayInput): ArchiveDayRender {
     day,
     timezone: input.timezone,
     ...(input.channel?.verified && input.channel.chatType ? { chat_type: input.channel.chatType } : {}),
+    ...(input.channel?.cronJob ? { cron_job: input.channel.cronJob } : {}),
     first_ts: timestamps[0] ?? null,
     last_ts: timestamps[timestamps.length - 1] ?? null,
     messages: slice.messages.length,

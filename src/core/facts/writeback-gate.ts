@@ -39,7 +39,7 @@ export const WRITEBACK_SKIP_REASONS = [
 export type WritebackSkipReason = (typeof WRITEBACK_SKIP_REASONS)[number];
 
 export type WritebackGateResult =
-  | { ok: true; normalized: string; hash24: string }
+  | { ok: true; normalized: string; hash24: string; shadowWouldSkip?: boolean; shadowStrippedBytes?: number }
   | { ok: false; reason: WritebackSkipReason };
 
 /** Min chars for a substantive turn; CJK-dense turns say more with less
@@ -136,10 +136,17 @@ export function gateWritebackTurn(text: unknown, opts?: { scrubberMode?: AgentNo
   const afterPaste = stripPastedContent(trimmed).text.trim();
   if (afterPaste.length === 0) return { ok: false, reason: 'pasted_content' };
   let own = afterPaste;
-  if ((opts?.scrubberMode ?? 'on') === 'on') {
+  const scrubberMode = opts?.scrubberMode ?? 'on';
+  let shadowWouldSkip: boolean | undefined;
+  let shadowStrippedBytes: number | undefined;
+  if (scrubberMode === 'on') {
     const cls = classifyNoiseTurn(afterPaste, { trustedAssistant: false });
     if (cls.noise) return { ok: false, reason: 'agent_envelope_only' };
     if (cls.spans.length > 0) own = cls.scrubbed.trim();
+  } else if (scrubberMode === 'shadow') {
+    const cls = classifyNoiseTurn(afterPaste, { trustedAssistant: false });
+    shadowWouldSkip = cls.noise;
+    shadowStrippedBytes = Math.max(0, Buffer.byteLength(afterPaste, 'utf8') - Buffer.byteLength(cls.scrubbed, 'utf8'));
   }
   if (own.length < (CJK_RE.test(own) ? MIN_TURN_CHARS_CJK : MIN_TURN_CHARS)) {
     return { ok: false, reason: 'too_short' };
@@ -173,5 +180,10 @@ export function gateWritebackTurn(text: unknown, opts?: { scrubberMode?: AgentNo
 
   // Quoted lines are someone else's words (#8410): bank only the rest.
   const normalized = normalizeTurnText(dropQuotedLines(own));
-  return { ok: true, normalized, hash24: turnHash24(normalized) };
+  return {
+    ok: true,
+    normalized,
+    hash24: turnHash24(normalized),
+    ...(shadowWouldSkip !== undefined ? { shadowWouldSkip, shadowStrippedBytes: shadowStrippedBytes ?? 0 } : {}),
+  };
 }

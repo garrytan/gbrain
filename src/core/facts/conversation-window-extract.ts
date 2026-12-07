@@ -39,8 +39,8 @@ export interface ConversationWindowRun {
   extractor?: (input: ExtractInput) => Promise<ExtractedFact[]>;
   /** Skip per-fact embedding calls (e.g. incremental sync with --no-embed). */
   noEmbed?: boolean;
-  /** The run's counters: a window whose slot-tagging call failed adds one to `slot_tagging_failed`. */
-  result: { slot_tagging_failed?: number };
+  /** The run's counters: slot tagging and shadow-mode scrubber telemetry. */
+  result: { slot_tagging_failed?: number; windows_would_noise_skip?: number; shadow_stripped_bytes?: number };
   /** GST-5464: resolved agent noise scrubber mode for this run. */
   scrubberMode?: AgentNoiseScrubberMode;
 }
@@ -81,7 +81,13 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   let extracted: ExtractedFact[];
   const owner = await conversationOwner(run.engine, run.sourceId, page);
   const scrubberMode = run.scrubberMode ?? (await resolveNoiseScrubberConfig(run.engine)).mode;
-  const projected = projectSegmentForExtraction(page.title || page.slug, seg, { mode: scrubberMode, ownerBasis: owner.basis, ownerLabel: owner.label });
+  const chatType = (page.frontmatter?.transcript_archive as { chat_type?: unknown } | undefined)?.chat_type;
+  const preserveGroupSender = chatType === 'group' || chatType === 'room';
+  const projected = projectSegmentForExtraction(page.title || page.slug, seg, { mode: scrubberMode, ownerBasis: owner.basis, ownerLabel: owner.label, preserveGroupSender });
+  if (scrubberMode === 'shadow') {
+    if (projected.wouldSkip) run.result.windows_would_noise_skip = (run.result.windows_would_noise_skip ?? 0) + 1;
+    if (projected.strippedBytes > 0) run.result.shadow_stripped_bytes = (run.result.shadow_stripped_bytes ?? 0) + projected.strippedBytes;
+  }
   if (projected.noiseSkipped) return { extracted: 0, rows: [], resolution: emptySaveTimeResolutionCounts(), noiseSkipped: true };
   const deliveryText = scrubberMode === 'on' ? projected.modelText : text;
   const input: ExtractInput = { turnText: deliveryText, sessionId, source: CONVERSATION_FACTS_SOURCE_PREFIX, engine: run.engine, abortSignal: run.signal,
@@ -102,7 +108,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   // through the shipped resolver (alias_exact / prefix / fuzzy / slugify) while source scope is known. GBRA-574: a full
   // name with no page keeps its name key (facts.unbacked_entity_keys); no page is created.
   const raws = extracted.map(fact => fact.entity_slug);
-  const ownerSpoke = ownerHasSurvivingTextInSegment(owner, seg, scrubberMode) && ownerSpokeInSegment(owner, seg);
+  const ownerSpoke = ownerHasSurvivingTextInSegment(owner, seg, scrubberMode, { preserveGroupSender }) && ownerSpokeInSegment(owner, seg);
   const ownerSoleHuman = ownerSpoke && ownerIsSoleNonAssistantSpeaker(owner, seg);
   const ownerLabelRef = new Set<number>();
   const ownerSelfRef = new Set<number>();
@@ -280,7 +286,8 @@ export function outcomeSession(source: string, slug: string, versionToken: strin
 type OutcomeRow = NewFact & { row_num: number; source_markdown_slug: string };
 
 /** The page outcome of a complete extraction, bound to the parser-input version it read. */
-export function terminalAuditFact(slug: string, rowNum: number, versionToken: string): OutcomeRow {
+export function terminalAuditFact(slug: string, rowNum: number, versionToken: string, opts?: { noiseSkippedWindows?: number }): OutcomeRow {
+  const noiseNote = opts?.noiseSkippedWindows && opts.noiseSkippedWindows > 0 ? `noise_skipped_windows=${opts.noiseSkippedWindows}` : null;
   return {
     fact: 'EXTRACTION_COMPLETE',
     kind: 'fact',
@@ -289,7 +296,7 @@ export function terminalAuditFact(slug: string, rowNum: number, versionToken: st
     source_session: outcomeSession(TERMINAL_AUDIT_SOURCE, slug, versionToken),
     confidence: 1.0,
     notability: 'low',
-    context: stampExtractorVersion(null),
+    context: stampExtractorVersion(noiseNote),
     row_num: rowNum,
     source_markdown_slug: slug,
   };

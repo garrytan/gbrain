@@ -138,13 +138,13 @@ const IMAGE_BOILERPLATE_END = 'Keep caption in the text body.';
 const POST_COMPACTION_END = 'after memory compaction.';
 
 const OPENCLAW_CRON_SLUG_RE =
-  /^conversations\/openclaw\/\d{4}-\d{2}-\d{2}\/cron-([a-z0-9-]+?)-[0-9a-f]{8}(?:-p\d+)?$/;
+  /^conversations\/openclaw\/\d{4}-\d{2}-\d{2}\/cron-([^/]+?)-[0-9a-f]{8}(?:-p\d+)?$/i;
 
 export function normalizeCronJobSlug(raw: string): string | null {
   const slug = raw
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '');
   return slug.length > 0 ? slug : null;
@@ -177,6 +177,19 @@ export function classifyAgentSessionKey(sessionKey: string | null | undefined): 
   return { sessionClass: 'unknown', cronJob: null, isSubagent: false };
 }
 
+/** Extract raw verbatim cron job token from a structural OpenClaw cron session key, or null. */
+export function extractOpenClawCronJobRaw(sessionKey: string | null | undefined): string | null {
+  if (typeof sessionKey !== 'string' || !sessionKey.trim()) return null;
+  const rawParts = sessionKey.trim().split(':');
+  const lower = rawParts.map((p) => p.toLowerCase());
+  const rest = lower[0] === 'agent' ? lower.slice(2) : lower;
+  const rawRest = lower[0] === 'agent' ? rawParts.slice(2) : rawParts;
+  if (rest[0] === 'cron' && rest.length >= 2 && rawRest[1] && rawRest[1].trim().length > 0) {
+    return rawRest[1].trim();
+  }
+  return null;
+}
+
 /**
  * Layer 1 (B1): identify archived OpenClaw cron day pages strictly from
  * transcript_archive frontmatter + canonical slug. Never guesses from prose.
@@ -194,7 +207,7 @@ export function detectOpenClawCronPage(page: {
   }
   const slugMatch = OPENCLAW_CRON_SLUG_RE.exec(page.slug);
   if (slugMatch) {
-    return { isCron: true, jobName: slugMatch[1] ?? null };
+    return { isCron: true, jobName: slugMatch[1] ? normalizeCronJobSlug(slugMatch[1]) : null };
   }
   if (archive.cron_job === true) return { isCron: true, jobName: null };
   return { isCron: false, jobName: null };
@@ -244,7 +257,7 @@ function isPlainMetadataValue(value: unknown, depth: number): boolean {
   return false;
 }
 
-function matchFencedEnvelopeAt(text: string, pos: number): { end: number; kind: ExclusionSpanKind } | null {
+function matchFencedEnvelopeAt(text: string, pos: number): { end: number; kind: ExclusionSpanKind; isGroupChat?: boolean } | null {
   const headerEnd = lineEndAt(text, pos);
   if (headerEnd >= text.length) return null;
   const headerLine = stripCr(text.slice(pos, headerEnd));
@@ -292,7 +305,8 @@ function matchFencedEnvelopeAt(text: string, pos: number): { end: number; kind: 
   if (keys.length === 0 || !keys.some((k) => KNOWN_OPENCLAW_ENVELOPE_KEYS.has(k))) return null;
   if (!isPlainMetadataValue(record, 0)) return null;
 
-  return { end: consumeBlankLines(text, closeLineEnd), kind: hit.kind };
+  const isGroupChat = (parsed as Record<string, unknown>).is_group_chat === true;
+  return { end: consumeBlankLines(text, closeLineEnd), kind: hit.kind, ...(isGroupChat ? { isGroupChat: true } : {}) };
 }
 
 function matchMediaAttachedAt(text: string, pos: number): { end: number; kind: ExclusionSpanKind } | null {
@@ -371,7 +385,12 @@ function matchClaudeHarnessTagAt(text: string, pos: number): { end: number; kind
  * single turn. Stops immediately at the first non-preamble or malformed block.
  * Returns [] when nothing matches.
  */
-export function findEnvelopeExclusionSpans(text: string): ExclusionSpan[] {
+export interface EnvelopeScrubOpts {
+  /** Keep Sender (untrusted metadata) blocks so group/room third-party speakers never collapse into the owner. */
+  preserveGroupSender?: boolean;
+}
+
+export function findEnvelopeExclusionSpans(text: string, opts?: EnvelopeScrubOpts): ExclusionSpan[] {
   if (!text) return [];
   const spans: ExclusionSpan[] = [];
   let probe = 0;
@@ -381,9 +400,18 @@ export function findEnvelopeExclusionSpans(text: string): ExclusionSpan[] {
     probe = end < text.length ? end + 1 : end;
   }
   let pos = probe;
+  let preserveSender = opts?.preserveGroupSender === true;
   while (pos < text.length) {
+    const fenced = matchFencedEnvelopeAt(text, pos);
+    if (fenced) {
+      if (fenced.isGroupChat) preserveSender = true;
+      if (fenced.kind === 'openclaw_sender' && preserveSender) break;
+      const spanStart = spans.length === 0 && probe > 0 ? 0 : pos;
+      spans.push({ start: spanStart, end: fenced.end, kind: fenced.kind });
+      pos = fenced.end;
+      continue;
+    }
     const match =
-      matchFencedEnvelopeAt(text, pos) ??
       matchMediaAttachedAt(text, pos) ??
       matchImageBoilerplateAt(text, pos) ??
       matchPostCompactionAt(text, pos) ??
@@ -436,8 +464,8 @@ export function projectSpansOntoSlice(
 }
 
 /** Strip contiguous byte-0 trusted preamble spans from a single turn. Byte-identical on 0 matches. */
-export function stripAgentPreamble(text: string): PreambleStripResult {
-  const spans = findEnvelopeExclusionSpans(text);
+export function stripAgentPreamble(text: string, opts?: EnvelopeScrubOpts): PreambleStripResult {
+  const spans = findEnvelopeExclusionSpans(text, opts);
   if (spans.length === 0) return { text, spans, strippedBytes: 0 };
   const stripped = applyExclusionSpans(text, spans);
   const strippedBytes = Buffer.byteLength(text, 'utf8') - Buffer.byteLength(stripped, 'utf8');
@@ -506,43 +534,36 @@ const META_GROUP_C: readonly RegExp[] = [
   /\b(?:mcp|memory) tools?\b[^.!?\n]{0,40}\b(?:in this session|tool registry|available|exposed)\b/i,
 ];
 
-const META_SENTENCE_FRAMING_RE =
-  /\b(?:tools?|plugins?|mcp|session|callable|registry|exposed|wired|memory files?|memory wiki|gbrain[-_ ]?(?:context|skill|query|search|remember))\b/i;
-
 /**
- * Layer 4: pure deterministic multi-group scorer requiring >= 2 distinct
- * orthogonal pattern groups (A: session-ephemeral frame, B: tool/plugin
- * exposure status, C: memory/MCP tool self-reference).
+ * Layer 4: pure deterministic multi-group scorer requiring Group A (ephemeral
+ * session / self-referential frame) PLUS at least one orthogonal tool/plugin
+ * exposure or memory/MCP self-reference group (B or C), so third-person
+ * infrastructure/ops facts naming MCP or gbrain tools are never dropped.
  */
 export function isAgentMetaTalk(text: string): boolean {
   if (!text || text.trim().length < 12) return false;
-  let groups = 0;
-  if (META_GROUP_A.some((rx) => rx.test(text))) groups++;
-  if (META_GROUP_B.some((rx) => rx.test(text))) groups++;
-  if (groups >= 2) return true;
-  if (META_GROUP_C.some((rx) => rx.test(text))) groups++;
-  return groups >= 2;
+  if (!META_GROUP_A.some((rx) => rx.test(text))) return false;
+  return META_GROUP_B.some((rx) => rx.test(text)) || META_GROUP_C.some((rx) => rx.test(text));
 }
 
 /**
  * Pre-extract Layer 4 gate (trusted assistant provenance ONLY): true only when
- * the entire turn is session tool-capability chatter with no unrelated concrete
- * incident, decision, or personal-fact sentence.
+ * EVERY non-empty sentence (including short concrete decisions like "Ship May 5.")
+ * is either generic assistant boilerplate or matches a strict Layer 4 meta group.
  */
 function isPureAssistantMetaTalk(trimmed: string): boolean {
   if (!isAgentMetaTalk(trimmed)) return false;
   const sentences = trimmed
     .split(/(?<=[.!?])\s+|\n+/)
     .map((s) => s.trim())
-    .filter((s) => s.length >= 12);
+    .filter((s) => s.length > 0);
   if (sentences.length === 0) return false;
   return sentences.every(
     (s) =>
       isAssistantBoilerplate(s) ||
       META_GROUP_A.some((rx) => rx.test(s)) ||
       META_GROUP_B.some((rx) => rx.test(s)) ||
-      META_GROUP_C.some((rx) => rx.test(s)) ||
-      META_SENTENCE_FRAMING_RE.test(s),
+      META_GROUP_C.some((rx) => rx.test(s)),
   );
 }
 
@@ -552,9 +573,9 @@ function isPureAssistantMetaTalk(trimmed: string): boolean {
  */
 export function classifyNoiseTurn(
   text: string,
-  opts?: { trustedAssistant?: boolean },
+  opts?: { trustedAssistant?: boolean; preserveGroupSender?: boolean },
 ): TurnClassification {
-  const pre = stripAgentPreamble(text);
+  const pre = stripAgentPreamble(text, opts?.preserveGroupSender ? { preserveGroupSender: true } : undefined);
   const trimmed = pre.text.trim();
   const hasSurvivingText = trimmed.length > 0;
   if (!hasSurvivingText) {

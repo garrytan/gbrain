@@ -65,6 +65,9 @@ export interface CorpusWindow {
   endTurn: number;
   /** Offset into that turn's body where the window stops; null when the turn finished. */
   endOffset: number | null;
+  /** Shadow-mode telemetry (set only when scrubberMode === 'shadow'). */
+  shadowWouldSkip?: boolean;
+  shadowStrippedBytes?: number;
 }
 
 export interface CorpusFileStat {
@@ -167,16 +170,27 @@ export function planCorpusWindows(
   skip: ReadonlySet<string> = new Set(),
   opts?: { scrubberMode?: AgentNoiseScrubberMode },
 ): CorpusWindow[] {
-  const scrubOn = (opts?.scrubberMode ?? 'on') === 'on';
+  const mode = opts?.scrubberMode ?? 'on';
+  const scrubOn = mode === 'on';
+  const scrubShadow = mode === 'shadow';
   const windows: CorpusWindow[] = [];
   let parts: string[] = [];
   let modelParts: string[] = [];
+  let shadowSurviving = 0;
+  let shadowStrippedBytes = 0;
   let len = 0;
   let last: { turn: number; offset: number | null } = { turn: from.turn - 1, offset: null };
   const flush = (): void => {
-    windows.push({ text: modelParts.join('\n\n'), endTurn: last.turn, endOffset: last.offset });
+    windows.push({
+      text: modelParts.join('\n\n'),
+      endTurn: last.turn,
+      endOffset: last.offset,
+      ...(scrubShadow ? { shadowWouldSkip: parts.length > 0 && shadowSurviving === 0, shadowStrippedBytes } : {}),
+    });
     parts = [];
     modelParts = [];
+    shadowSurviving = 0;
+    shadowStrippedBytes = 0;
     len = 0;
   };
   for (let t = from.turn; t < turns.length; t++) {
@@ -188,10 +202,21 @@ export function planCorpusWindows(
     }
     // Annotate complete-turn exclusion spans & noise class ONCE without mutating
     // `body` or shifting legacy `.progress` stripped_offset coordinates (GST-5464).
-    const cls = scrubOn ? classifyNoiseTurn(body, { trustedAssistant: role === 'assistant' }) : null;
+    const cls = (scrubOn || scrubShadow) ? classifyNoiseTurn(body, { trustedAssistant: role === 'assistant' }) : null;
     const emitSlice = (sliceStart: number, slice: string): void => {
       if (!cls) {
         modelParts.push(header + slice);
+        return;
+      }
+      if (scrubShadow) {
+        modelParts.push(header + slice);
+        if (!cls.noise) {
+          const projected = projectSpansOntoSlice(slice, sliceStart, cls.spans);
+          shadowStrippedBytes += Math.max(0, Buffer.byteLength(slice, 'utf8') - Buffer.byteLength(projected, 'utf8'));
+          if (projected.trim().length > 0) shadowSurviving++;
+        } else {
+          shadowStrippedBytes += Buffer.byteLength(slice, 'utf8');
+        }
         return;
       }
       if (cls.noise) return;
