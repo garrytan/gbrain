@@ -22,7 +22,8 @@
 import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { readMentionedEntityDatedFacts, type FactCandidate } from '../../src/core/search/fact-relevance.ts';
-import { createSource, parityArms } from './harness.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { createSource, parityArms, restrictFolder } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -202,6 +203,39 @@ describe('engine parity: the dated facts of other entities that mention a named 
     expect(out.snake).toEqual(out.trimmed);
     expect(out.reversed).toEqual(['Alpha project reordered']);
     expect(out.firstFour).toEqual([]);
+    return out;
+  });
+
+  parityTest('the typed mention read applies member lineage for an ordinary member, a labelled-only member and a pending folder prefix', {
+    methods: ['putPage', 'insertFacts', 'listMentionedEntityDatedFacts'],
+  }, async (engine, backend) => {
+    await seed(engine, backend);
+    await engine.putPage('notes/member-lineage', note('Member lineage', { readable_by: ['member:alice-example'] }));
+    await engine.putPage('notes/pending-lineage', note('Pending lineage'));
+    await fenced(engine, [
+      { fact: 'ordinary member lineage mentions Project Alpha', valid_from: at('2024-07-01'), source_markdown_slug: 'notes/member-lineage' },
+      { fact: 'pending prefix mentions Project Alpha', valid_from: at('2024-07-02'), source_markdown_slug: 'notes/pending-lineage' },
+    ]);
+    await restrictFolder(engine, backend, SRC, 'notes/pending-lineage', 'pending');
+    const read = (access: Record<string, unknown>) => withCallerAccess(access as never, async () => {
+      const q = { scope: scope({ excludePrivate: true }), sourceId: SRC, excludeSlugs: KEYS, phrases: PHRASES, limit: 100 };
+      const direct = await engine.listMentionedEntityDatedFacts(q);
+      const throughCaller = await readMentionedEntityDatedFacts(engine, scope({ excludePrivate: true }), SRC, KEYS, PHRASES);
+      return { direct: facts([...direct.active, ...direct.ended]), throughCaller: facts(throughCaller) };
+    });
+    const out = {
+      ordinary: await read({ identity: ['member:alice-example'], hidePrivate: true, lineage: true }),
+      labelledOnly: await read({ identity: ['member:alice-example'], hidePrivate: true, labelledOnly: true, lineage: true }),
+      pending: await read({ identity: ['member:alice-example'], hidePrivate: true, lineage: true,
+        folderCoverage: [{ source_id: SRC, prefix: 'notes/pending-lineage' }] }),
+    };
+    // Both member forms read the mention derived from the page that names them; the captured pending prefix hides its page's mention.
+    for (const form of [out.ordinary, out.labelledOnly]) {
+      expect(form.direct).toContain('ordinary member lineage mentions Project Alpha');
+      expect(form.throughCaller).toContain('ordinary member lineage mentions Project Alpha');
+    }
+    expect(out.pending.direct).not.toContain('pending prefix mentions Project Alpha');
+    expect(out.pending.throughCaller).not.toContain('pending prefix mentions Project Alpha');
     return out;
   });
 
