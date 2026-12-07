@@ -258,6 +258,17 @@ impl Brain {
         })
     }
 
+    /// `isPagePurged(sourceId, contentHashes)`: resolves whether one page-purge ledger row matches.
+    #[napi]
+    pub fn is_page_purged<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+        content_hashes: Vec<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.is_page_purged(&source_id, &content_hashes))
+    }
+
     /// `upsertPagePurges(row)`: stores the page purge tombstones; resolves null.
     #[napi]
     pub fn upsert_page_purges<'env>(

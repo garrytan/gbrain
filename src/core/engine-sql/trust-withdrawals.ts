@@ -69,6 +69,14 @@ export async function isFactPurged(exec: LegacyUnscopedRead, sourceId: string, v
   return rows.length > 0;
 }
 
+/** Whether one content hash has a page-purge tombstone in this source. */
+export async function isPagePurged(exec: LegacyUnscopedRead, sourceId: string, contentHashes: readonly string[]): Promise<boolean> {
+  if (!contentHashes.length) return false;
+  const rows = await exec.executeRaw('SELECT 1 FROM page_purges WHERE source_id=$1 AND content_hash = ANY($2::text[]) LIMIT 1',
+    [sourceId, [...contentHashes]]);
+  return rows.length > 0;
+}
+
 export async function insertFactWithdrawal(exec: SqlExecutor, sourceId: string, visibility: string, claim: string, subject: string, withdrawnAt: string | null): Promise<boolean> {
   const inserted = await exec.executeRaw(`INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at)
         VALUES ($1,$2,$4,gbrain_fact_fingerprint($3),COALESCE($5::timestamptz,now())) ON CONFLICT DO NOTHING RETURNING fact_hash`, [sourceId, visibility, claim, subject, withdrawnAt]);

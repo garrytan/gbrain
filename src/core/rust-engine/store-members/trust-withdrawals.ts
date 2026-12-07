@@ -21,6 +21,14 @@ export const hasCoveringFactWithdrawal: Member<'hasCoveringFactWithdrawal'> = (b
 export const isFactWithdrawn: Member<'isFactWithdrawn'> = (brain, sourceId, visibility, claim, entitySlug, memberPage) =>
   storeCall({ member: 'isFactWithdrawn', sourceId }, () => brain.isFactWithdrawn(sourceId, visibility ?? null, claim, entitySlug ?? null, memberPage ?? null));
 
+/** The fact purge ledger's typed check, used where a Rust engine cannot run the SQL purge probe. */
+export const isFactPurged: Member<'isFactPurged'> = (brain, sourceId, visibility, claim, entitySlug) =>
+  storeCall({ member: 'isFactPurged', sourceId }, () => brain.isFactPurged(sourceId, visibility, claim, entitySlug));
+
+/** The page purge ledger's typed check, used where a Rust engine cannot run the SQL purge probe. */
+export const isPagePurged: Member<'isPagePurged'> = (brain, sourceId, contentHashes) =>
+  storeCall({ member: 'isPagePurged', sourceId }, () => brain.isPagePurged(sourceId, [...contentHashes]));
+
 /** The withdrawal overlay's `*` purges of the fingerprints `hashes`, from the fact purge ledger, in (visibility, fingerprint) order. */
 export const listGlobalPurgeWithdrawals: Member<'listGlobalPurgeWithdrawals'> = (brain, sourceId, hashes, worldOnly) =>
   storeCall({ member: 'listGlobalPurgeWithdrawals', sourceId }, () => brain.listGlobalPurgeWithdrawals(sourceId, [...hashes], worldOnly));

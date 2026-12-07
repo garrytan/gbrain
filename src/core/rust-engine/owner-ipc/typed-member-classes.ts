@@ -87,7 +87,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'hasLabelledOnlyMember', 'hasLiveFileBackedPage', 'hasOverdueWatchdogSuspect', 'hasPersistenceTable',
   'hasRearmableTargets', 'hasSegmentStorage', 'hasStoredVectors', 'hasSubagentToolExecution', 'hasUnsealedPages',
   'hasWakeCron', 'hasWakeTermsAcceptance', 'heldEntityPageDeleted', 'heldMoveDue', 'heldTargetPageLive',
-  'inboundLinkCoverage', 'isCalibrationProfileUnchanged', 'isFactPurged', 'isFactWithdrawn',
+  'inboundLinkCoverage', 'isCalibrationProfileUnchanged', 'isFactPurged', 'isFactWithdrawn', 'isPagePurged',
   'isSourceClaimed', 'linkRelationshipKeysForOrigin', 'linkRelationshipKeysForPages', 'listAccessPolicySourceIds',
   'listAccessTokens', 'listActiveAccessMembers', 'listActiveFactIdsOfPage', 'listActiveFactsForEntity',
   'listActiveSourceConfigs', 'listActiveSourceIds', 'listAgentSessionTakeCandidates', 'listAmendmentsNotApplied', 'listAppliedPolicyRevisions',

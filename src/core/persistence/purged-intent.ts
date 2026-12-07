@@ -43,7 +43,7 @@ export async function intentCarriesPurgedContent(tx: BrainEngine, row: Pick<Writ
   if (parsed) for (const body of [parsed.compiled_truth, parsed.timeline ?? '']) claims.push(...parseFactsFenceFor(body, { slug: row.slug }).facts.map(f => ({ claim: f.claim, subject: row.slug })));
   if (has.facts && claims.length && tx.capabilities?.has('raw_sql') === false) {
     // An engine without raw SQL (Rust) probes each claim through the typed ledger read: a tombstone of either
-    // visibility, as the statement below matches any visibility. Its completeWriteRow reports no page tombstones.
+    // visibility, as the statement below matches any visibility. Page tombstones use the typed hash check below.
     for (const { claim, subject: s } of claims.slice(0, 1000)) {
       for (const visibility of ['world', 'private']) if (await tx.isFactPurged(row.source_id, visibility, claim, s)) return true;
     }
@@ -72,8 +72,12 @@ export async function intentCarriesPurgedContent(tx: BrainEngine, row: Pick<Writ
         hashes.add(contentHash({ ...sanitized, frontmatter: { ...parsed.frontmatter, subtype: slugInferred.subtype } }));
       }
     }
-    const hit = await tx.executeRaw('SELECT 1 FROM page_purges WHERE source_id=$1 AND content_hash = ANY($2::text[]) LIMIT 1', [row.source_id, [...hashes]]);
-    if (hit.length) return true;
+    if (tx.capabilities?.has('raw_sql') === false) {
+      if (await tx.isPagePurged(row.source_id, [...hashes])) return true;
+    } else {
+      const hit = await tx.executeRaw('SELECT 1 FROM page_purges WHERE source_id=$1 AND content_hash = ANY($2::text[]) LIMIT 1', [row.source_id, [...hashes]]);
+      if (hit.length) return true;
+    }
   }
   return false;
 }
