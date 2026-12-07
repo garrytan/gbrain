@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { Glob } from 'bun';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +10,7 @@ import { load } from 'js-yaml';
 // rust-engine.yml is the only workflow with the built addon for most of the files its jobs name, and without the
 // addon those files skip and Bun exits 0. A file that its path filter does not match, or that the schedule does not
 // run, can break on master with no red run anywhere.
-type Step = { id?: string; name?: string; run?: string };
+type Step = { id?: string; name?: string; run?: string; if?: string };
 type Job = { if?: string; steps?: Step[] };
 const root = join(import.meta.dir, '../..');
 const workflow = load(readFileSync(join(root, '.github/workflows/rust-engine.yml'), 'utf8')) as {
@@ -36,7 +37,10 @@ function namedTestFiles(): Map<string, string[]> {
   const out = new Map<string, string[]>();
   for (const [name, job] of Object.entries(workflow.jobs)) {
     const files = new Set<string>();
-    for (const step of job.steps ?? []) for (const m of (step.run ?? '').matchAll(/\btest\/[\w./-]+\.test\.ts\b/g)) files.add(m[0]);
+    for (const step of job.steps ?? []) for (const m of (step.run ?? '').matchAll(/\btest\/[\w./*-]+\.test\.ts\b/g)) {
+      if (m[0].includes('*')) for (const file of new Glob(m[0]).scanSync({ cwd: root })) files.add(file);
+      else files.add(m[0]);
+    }
     if (files.size) out.set(name, [...files].sort());
   }
   return out;
@@ -47,7 +51,8 @@ function runsOn(job: Job, event: string): boolean {
   if (!job.if) return true;
   const js = job.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
   return Boolean(runInNewContext(js, {
-    github: { event_name: event }, cancelled: () => false, always: () => true,
+    github: { event_name: event }, matrix: { target: 'linux-x64-glibc' },
+    cancelled: () => false, always: () => true,
     needs: { scope: { result: 'success', outputs: { rust: 'true' } } },
   }, { timeout: 100 }));
 }
@@ -66,7 +71,7 @@ describe('rust-engine.yml runs every test file it owns', () => {
   });
 
   test('a push to master that changes a source those lanes run through starts the workflow', () => {
-    for (const file of ['src/cli.ts', 'src/commands/search.ts', 'scripts/run-with-receipt.sh']) {
+    for (const file of ['src/cli.ts', 'src/commands/search.ts', 'src/core/backup/rust-snapshot.ts', 'scripts/run-with-receipt.sh']) {
       expect({ file, pull_request: matches(workflow.on.pull_request.paths, file), push: matches(workflow.on.push.paths, file) })
         .toEqual({ file, pull_request: true, push: true });
     }
@@ -76,6 +81,10 @@ describe('rust-engine.yml runs every test file it owns', () => {
     expect(workflow.on.schedule?.length).toBeGreaterThan(0);
     const skipped = [...named.keys(), 'linux-addon', 'scope'].filter(name => !runsOn(workflow.jobs[name]!, 'schedule'));
     expect(skipped).toEqual([]);
+    const skippedSteps = Object.entries(workflow.jobs).flatMap(([name, job]) => (job.steps ?? [])
+      .filter(step => /\btest\/[\w./*-]+\.test\.ts\b/.test(step.run ?? '') && !runsOn(step, 'schedule'))
+      .map(step => `${name}: ${step.name ?? step.id ?? 'test step'}`));
+    expect(skippedSteps).toEqual([]);
   });
 
   test('the schedule builds only the Linux addon cell; a push still adds macOS', () => {

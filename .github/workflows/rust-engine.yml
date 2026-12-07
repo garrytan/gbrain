@@ -116,6 +116,7 @@ on:
       - 'test/backup-rust-restore-format7-seed.test.ts'
       - 'src/cli.ts'
       - 'src/commands/search.ts'
+      - 'src/core/backup/rust-snapshot.ts'
       - 'scripts/run-with-receipt.sh'
       - 'package.json'
       - '.github/workflows/rust-engine.yml'
@@ -151,6 +152,7 @@ on:
       - 'test/backup-rust-restore-format7-seed.test.ts'
       - 'src/cli.ts'
       - 'src/commands/search.ts'
+      - 'src/core/backup/rust-snapshot.ts'
       - 'scripts/run-with-receipt.sh'
       - '.github/workflows/rust-engine.yml'
   workflow_dispatch:
