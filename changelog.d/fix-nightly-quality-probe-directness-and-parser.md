@@ -1,0 +1,7 @@
+**Fix nightly quality probe directness preamble hedging and harden the cross-modal judge JSON parser against key-name drift.**
+
+### Fixed
+- Added `PROBE_READER_SYSTEM_TEXT` via `RunOpts.readerPromptOverride` in `buildLongMemEvalProbeCall` so the nightly quality probe leads directly with factual answers without meta-provenance preambles unless provenance is requested or evidence is uncertain or conflicting, while preserving untrusted-session framing, abstention when evidence is missing, and the frozen LongMemEval benchmark reader prompts.
+- Fixed `buildPrompt` in `src/core/cross-modal-eval/runner.ts` so the JSON template emits strict valid JSON with no trailing comma on the final dimension and explicitly forbids using `"scores"` as a dimension key or bare number.
+- Fixed `repairJson` and `regexNuclearOption` in `src/core/eval-shared/json-repair.ts` so multiline JSON with trailing commas or multiple embedded newlines parses cleanly without mangling structural newlines, nested `"scores": { "<DIM>": { "score": N } }` blocks never collapse the first dimension into a phantom `"scores"` key, `null` or empty scores never coerce to `0`, unambiguous nested or top-level dimension layouts unwrap cleanly, and malformed `"scores"` drift throws loudly.
+- Added strict `expectedDimensions` validation and a bounded single same-model correction retry on judge JSON parse or schema failures in `src/core/cross-modal-eval/runner.ts` so malformed judge slots recover cleanly or fail explicitly instead of recording partial scores.

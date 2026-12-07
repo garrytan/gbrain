@@ -1304,9 +1304,13 @@ score for your brain. It answers the 10 committed questions in
 `test/fixtures/longmemeval-nightly.jsonl` from an isolated in-memory
 benchmark brain, with your search mode, reranker and model routes, and has
 three judges grade the answers. It uses the direct reader (`--reader-mode
-direct`, the original terse prompt and 512-token budget), because the judges
-grade directness and the default notes reader's notes and reasoning would be
-graded as the answer (#6627). Standalone `gbrain eval longmemeval` runs keep
+direct`, 512-token budget) with a probe-specific directness instruction
+(`PROBE_READER_SYSTEM_TEXT`) that leads with the factual answer without
+retrieval-session provenance preambles unless provenance is requested or the
+evidence is uncertain or conflicting, because the judges grade directness and
+the default notes reader's notes and reasoning would be graded as the answer
+(#6627). Standalone `gbrain eval longmemeval` runs keep the frozen baseline
+prompts and
 the notes default. A PASS says the retrieval-plus-answer
 pipeline and the judges work end to end tonight; it says nothing about the
 pages in your own brain. The fixture is embedded in the gbrain binary, so
