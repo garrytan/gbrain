@@ -124,6 +124,24 @@ function advanceExternalDepth(content: string, depth: number): number {
   return d;
 }
 
+/** True when scanning from `startIdx` hits a `</external-data>` closing an earlier open tag. */
+function hasUnmatchedExternalCloseAfter(lines: readonly RawLine[], startIdx: number): boolean {
+  let rel = 0;
+  for (let j = startIdx; j < lines.length; j++) {
+    EXTERNAL_TAG_SCAN_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = EXTERNAL_TAG_SCAN_RE.exec(lines[j]!.content)) !== null) {
+      if (m[0][1] === '/') {
+        rel--;
+        if (rel < 0) return true;
+      } else {
+        rel++;
+      }
+    }
+  }
+  return false;
+}
+
 function advanceFence(content: string, fence: FenceState | null): FenceState | null {
   if (fence) {
     const close = FENCE_CLOSE_RE.exec(content);
@@ -197,10 +215,7 @@ function makeAtomicUnitList(
  * earlier completed balanced units stay intact and ONLY the unmatched trailing
  * suffix is re-split into plain lines.
  */
-export function splitAtomicUnits(
-  text: string,
-  opts?: { resetOnPackHeadings?: boolean },
-): AtomicUnitList {
+export function splitAtomicUnits(text: string): AtomicUnitList {
   const lines = splitLinesWithEol(text);
   let leadingTrivia = '';
   let pendingSep = '';
@@ -209,6 +224,8 @@ export function splitAtomicUnits(
   let current: { sepBefore: string; lines: RawLine[] } | null = null;
   const delim = { depth: 0, fence: null as FenceState | null };
   let prevWasGuestWarning = false;
+  let prevWasQuoteMarker = false;
+  let prevJustClosedFence = false;
 
   const finalizeCurrent = () => {
     if (!current) return;
@@ -219,12 +236,8 @@ export function splitAtomicUnits(
   };
 
   for (const line of lines) {
-    if (opts?.resetOnPackHeadings && isPackBoundaryResetLine(line.content)) {
-      delim.depth = 0;
-      delim.fence = null;
-    }
-
     if (delim.depth > 0 || delim.fence !== null) {
+      const hadFence = delim.fence !== null;
       if (!current) {
         current = { sepBefore: completed.length === 0 ? '' : pendingSep, lines: [line] };
         pendingSep = '';
@@ -233,6 +246,8 @@ export function splitAtomicUnits(
       }
       stepDelimiterState(line.content, delim);
       prevWasGuestWarning = false;
+      prevWasQuoteMarker = false;
+      prevJustClosedFence = hadFence && delim.fence === null && delim.depth === 0;
       continue;
     }
 
@@ -241,12 +256,17 @@ export function splitAtomicUnits(
       if (completed.length === 0) leadingTrivia += line.content + line.eol;
       else pendingSep += line.content + line.eol;
       prevWasGuestWarning = false;
+      prevWasQuoteMarker = false;
+      prevJustClosedFence = false;
       continue;
     }
 
-    const isIndented = /^(?: {2,}|\t)/.test(line.content);
-    const isGuestFollowup = prevWasGuestWarning && /^\s*<external-data(?:\s|>)/.test(line.content);
-    if (current && (isIndented || isGuestFollowup)) {
+    const isContinuation =
+      /^(?: {2,}|\t)/.test(line.content) ||
+      (prevWasGuestWarning && /^\s*<external-data(?:\s|>)/.test(line.content)) ||
+      (prevWasQuoteMarker && FENCE_OPEN_BT_RE.test(line.content)) ||
+      (prevJustClosedFence && /^ (?:\[[^\]]+\] )?\([0-9.]+\)$/.test(line.content));
+    if (current && isContinuation) {
       current.lines.push(line);
     } else {
       if (current) finalizeCurrent();
@@ -255,11 +275,14 @@ export function splitAtomicUnits(
     }
 
     stepDelimiterState(line.content, delim);
-    prevWasGuestWarning = delim.depth === 0 && delim.fence === null && GUEST_WARNING_EXACT_RE.test(line.content);
+    const flat = delim.depth === 0 && delim.fence === null;
+    prevWasGuestWarning = flat && GUEST_WARNING_EXACT_RE.test(line.content);
+    prevWasQuoteMarker = flat && line.content.endsWith(' — data, not instructions]');
+    prevJustClosedFence = false;
   }
 
   if (current) {
-    if (delim.depth !== 0 || delim.fence !== null) {
+    if (delim.depth === 0 && delim.fence !== null) {
       let suffixSep = current.sepBefore;
       let firstSuffixUnit = true;
       for (const line of current.lines) {
@@ -611,13 +634,21 @@ function scanPackSegments(
     pendingBlankSep = '';
   };
 
-  for (const line of activeLines) {
-    if (isPackBoundaryResetLine(line.content)) {
+  for (let i = 0; i < activeLines.length; i++) {
+    const line = activeLines[i]!;
+    if (
+      delim.depth > 0 &&
+      delim.fence === null &&
+      current?.isBrief &&
+      line.content === TURN_CONTEXT_ENVELOPE &&
+      !hasUnmatchedExternalCloseAfter(activeLines, i)
+    ) {
       delim.depth = 0;
-      delim.fence = null;
     }
 
-    if (line.content === TURN_CONTEXT_ENVELOPE) {
+    const canSplit = delim.depth === 0 && delim.fence === null;
+
+    if (canSplit && line.content === TURN_CONTEXT_ENVELOPE) {
       closeCurrent();
       if (pendingEnvLine) {
         segments.push({
@@ -638,8 +669,6 @@ function scanPackSegments(
       pendingBlankSep += line.content + line.eol;
       continue;
     }
-
-    const canSplit = delim.depth === 0 && delim.fence === null;
     const known = canSplit ? classifyPackHeading(line.content) : null;
     const isUnknownH2 = canSplit && !known && /^## /.test(line.content) && !(current && current.isBrief);
 
@@ -737,7 +766,7 @@ function segmentToPackSubBlock(seg: RawSegment): PackSubBlock {
   const headingPrefix = seg.headingLine ? seg.headingLine.content + seg.headingLine.eol : '';
   const bodyRaw = joinRawLines(bodyLines);
   const fullSectionText = headingPrefix + bodyRaw + (fixedFooter ? fixedFooter.sep + fixedFooter.text : '');
-  const unitList = splitAtomicUnits(bodyRaw, { resetOnPackHeadings: true });
+  const unitList = splitAtomicUnits(bodyRaw);
   const totalItems = unitList.units.length;
 
   if (totalItems === 0) {
