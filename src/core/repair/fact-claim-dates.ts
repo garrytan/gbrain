@@ -40,7 +40,6 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { submitPageMutation } from '../persistence/page-mutations.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { afterCursor, repairRequestId, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairListing, type RepairPlan, type RepairScope } from './core.ts';
-import { requireRawSql } from '../rust-engine/errors.ts';
 
 const DOCS = 'docs/guides/repair.md#fact-claim-dates';
 /** Rows a listing line names before it counts the rest. */
@@ -217,9 +216,8 @@ export const factClaimDatesRepair: RepairHandler = {
   },
   async apply(ctx, entry): Promise<RepairItemOutcome> {
     const { approved, hash, last } = entry as ClaimItem;
-    // The page move rewrites a facts fence through put_page, whose fence projection the Rust engine does not serve yet, so a
-    // Rust brain stops a page move here by name, before its first write; a database-only move is typed.
-    if (approved.page) requireRawSql(ctx.engine, 'repair fact-claim-dates page write');
+    // A page move rewrites its facts fence through the typed put_page mutation. Database-only fact moves still
+    // use their direct maintenance write and remain limited to engines that serve it.
     const outcome = approved.page ? await movePage(ctx, entry, approved.page) : await moveFacts(ctx.engine, approved.facts!);
     if (last) await clearApprovedSet(ctx.engine, { command: 'fact-claim-dates', hash });
     return outcome;
