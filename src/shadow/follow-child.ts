@@ -41,7 +41,16 @@ import { readShadowState } from './state.ts';
 // `brain` answers the seal's settings check (`configHeld`); a store without it refuses that check, never the follow.
 export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'allocatorAdvance' | 'factFingerprints' | 'seedPlan' | 'holdOwnerOnly'>
   // The engine swap's store fence (docs/guides/engine-swap.md#write-fence); a store without it refuses the call.
-  & Partial<Pick<RustStore, 'swapFence' | 'brain'>>;
+  & Partial<Pick<RustStore, 'swapFence' | 'brain'>>
+  // The engine swap's managed carry (rust/docs/store/persistence.md, "Managed carry"); a store without it refuses the call.
+  & Partial<Pick<RustStore, 'managedCarryPlan' | 'carryManagedRows' | 'carryManagedDelete' | 'carryManagedClear' | 'carryManagedEntries' | 'carryManagedDigest' | 'carryManagedFinish'>>;
+
+/** A managed-carry member of the store, or a refusal naming it when the addon build has none. */
+function carryMember<K extends keyof Required<FollowStore> & `carryManaged${string}` | 'managedCarryPlan'>(store: FollowStore, name: K): NonNullable<FollowStore[K]> {
+  const member = store[name];
+  if (typeof member !== 'function') throw new Error(`this Rust store has no ${name}: install the addon built with this gbrain`);
+  return member.bind(store) as NonNullable<FollowStore[K]>;
+}
 
 export const FOLLOW_CHILD_QUEUE_BOUND = 1024;
 const WRITE_EVERY_MS = 1_000;
@@ -834,7 +843,15 @@ export class FollowChild {
       // The engine swap's store fence (rust/docs/store/swap-fence.md): installed before the authority switch, accepted after the route probe passes.
       case 'swapFence':
         if (!store.swapFence) throw new Error('this Rust store has no swap fence');
-        return store.swapFence(a.op as 'install' | 'accept' | 'read', a.runId as string | undefined);
+        return store.swapFence(a.op as 'install' | 'accept' | 'release' | 'read', a.runId as string | undefined);
+      // The managed carry: the child supplies the seed id (`id`), so the caller names the run and the relation only.
+      case 'managedCarryPlan': return carryMember(store, 'managedCarryPlan')();
+      case 'carryManagedRows': this.changes++; return carryMember(store, 'carryManagedRows')(id, a.runId as string, a.relation as string, a.rows as ApplyEvent['rows'], a.digests as ApplyEvent['digests']);
+      case 'carryManagedDelete': this.changes++; return carryMember(store, 'carryManagedDelete')(id, a.runId as string, a.relation as string, a.sorts as string[]);
+      case 'carryManagedClear': this.changes++; return carryMember(store, 'carryManagedClear')(id, a.runId as string, a.relation as string);
+      case 'carryManagedEntries': return carryMember(store, 'carryManagedEntries')(id, a.relation as string, a.sorts as string[]);
+      case 'carryManagedDigest': return carryMember(store, 'carryManagedDigest')(id, a.relation as string);
+      case 'carryManagedFinish': this.changes++; return carryMember(store, 'carryManagedFinish')(id, a.runId as string);
       // The facts a reconcile interval repaired, with the primary's fingerprints of each (reconcile.ts `checkFacts`).
       case 'factCheck': {
         const texts = a.texts as string[];

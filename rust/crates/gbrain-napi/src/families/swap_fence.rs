@@ -11,9 +11,9 @@ use gbrain_store::error::{INVALID_ARGUMENT, StoreError};
 
 #[napi]
 impl Brain {
-    /// `swapFence(op, runId)`: `op` is `install`, `accept` or `read` (`runId` is ignored for `read`).
+    /// `swapFence(op, runId)`: `op` is `install`, `accept`, `release` or `read` (`runId` is ignored for `read`).
     /// Resolves the marker `{ run_id, state: 'fenced' | 'accepted' }`, or null for `read` when no swap
-    /// run ever fenced the store.
+    /// run ever fenced the store, and for `release` (which deletes the run's `fenced` marker).
     #[napi]
     pub fn swap_fence<'env>(
         &self,
@@ -31,9 +31,10 @@ impl Brain {
                 "read" => store.swap_fence(),
                 "install" => store.install_swap_fence(&run()?).map(Some),
                 "accept" => store.accept_swap_fence(&run()?).map(Some),
+                "release" => store.release_swap_fence(&run()?).map(|()| None),
                 other => Err(StoreError::new(
                     INVALID_ARGUMENT,
-                    format!("swapFence op is install, accept or read, not {other:?}"),
+                    format!("swapFence op is install, accept, release or read, not {other:?}"),
                 )),
             }
         })

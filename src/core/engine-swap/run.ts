@@ -56,7 +56,7 @@ export interface SwapRunDeps {
   openRust: () => Promise<RustSide>;
   /** One store-fence call. Production goes through the store's owner, or opens the store when none runs
    * (engine-swap.ts `defaultStoreFence`); unset, the call goes through `openRust` (tests). */
-  storeFence?: (op: 'read' | 'install' | 'accept', runId: string) => Promise<SwapFenceMarker | null>;
+  storeFence?: (op: 'read' | 'install' | 'accept' | 'release', runId: string) => Promise<SwapFenceMarker | null>;
   prober: RouteProber;
   /** Re-checked right before the switch: a refusal when anything still selects the old engine. */
   routeCheck: () => OperationError | null;
@@ -80,7 +80,7 @@ export type SwapStep = 'store_fenced' | 'config_published' | 'store_accepted' | 
 const DIAG = (): string => randomUUID().slice(0, 8);
 
 /** One store-fence call: `deps.storeFence`, else through the Rust side, closed after. */
-async function storeFence(deps: SwapRunDeps, op: 'read' | 'install' | 'accept', runId: string): Promise<SwapFenceMarker | null> {
+async function storeFence(deps: SwapRunDeps, op: 'read' | 'install' | 'accept' | 'release', runId: string): Promise<SwapFenceMarker | null> {
   if (deps.storeFence) return deps.storeFence(op, runId);
   const rust = await deps.openRust();
   try {

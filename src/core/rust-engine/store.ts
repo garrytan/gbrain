@@ -152,8 +152,47 @@ export interface RustStore {
    * run until `accept` records that its route probe passed; `read` returns the marker, or null when no run ever
    * fenced the store. Rejects `invalid_state` for another run's fence. Refused writes reject `engine_swap_write_fenced`.
    */
-  swapFence(op: 'install' | 'accept' | 'read', runId?: string): Promise<SwapFenceMarker | null>;
+  swapFence(op: 'install' | 'accept' | 'release' | 'read', runId?: string): Promise<SwapFenceMarker | null>;
+  /**
+   * The relations the managed carry moves into this store (rust/docs/store/persistence.md, "Managed carry"), each with
+   * its primary key columns, the columns it takes and how it is carried. Read only; needs no seed. Not a BrainEngine
+   * member.
+   */
+  managedCarryPlan(): Promise<ManagedCarryPlan>;
+  /**
+   * Stores one batch of a carried relation as the native records the store reads, upserted by key, with one digest
+   * entry per row (`digests` align with `rows`). A column outside the plan, or one a row leaves out, rejects
+   * `invalid_argument` naming it; another run's id rejects `invalid_state`. Refused by the swap fence.
+   */
+  carryManagedRows(seedId: string, runId: string, relation: string, rows: SeedRow[], digests: SeedDigest[]): Promise<{ stored: number }>;
+  /** Removes the records and digest entries of the sort keys (hex). A key with no entry is skipped. */
+  carryManagedDelete(seedId: string, runId: string, relation: string, sorts: string[]): Promise<{ deleted: number }>;
+  /** Removes every carried record and digest entry of `relation`, so its pre-copy can start again. */
+  carryManagedClear(seedId: string, runId: string, relation: string): Promise<{ cleared: number }>;
+  /** The digest of each sort key (hex), in the order asked; null where the store holds none. */
+  carryManagedEntries(seedId: string, relation: string, sorts: string[]): Promise<Array<{ sort: string; digest: string | null }>>;
+  /** The entry count and digest of the whole relation, hashed as `relationDigest` hashes a seed relation. */
+  carryManagedDigest(seedId: string, relation: string): Promise<SeedIntervalDigest>;
+  /**
+   * Rebuilds what derives from the carried records (request index, outstanding counters, sequence and effect order),
+   * checks them and the derived relations, adopts the carried brain identity, and answers each relation's rows and digest
+   * with the floors it left. Idempotent.
+   */
+  carryManagedFinish(seedId: string, runId: string): Promise<ManagedCarryFinish>;
   close(): Promise<void>;
+}
+
+/** `managedCarryPlan`: one relation of the managed carry. */
+export interface ManagedCarryRelation { relation: string; key: string[]; columns: string[]; carry: 'rows' | 'derived' }
+export interface ManagedCarryPlan { version: 1; relations: ManagedCarryRelation[] }
+/** What `carryManagedFinish` left the store at. */
+export interface ManagedCarryFloors {
+  next_sequence: number; max_sequence: number; requests: number; outstanding: number;
+  effects: number; max_effect_id: number; brain_id: string;
+}
+export interface ManagedCarryFinish {
+  relations: Array<{ relation: string; rows: number; digest: string }>;
+  floors: ManagedCarryFloors;
 }
 
 /** The engine swap's fence record in a Rust store. */
@@ -390,6 +429,13 @@ export async function openRustStore(addon: object, databasePath: string, options
     restoreCensus: (purgeRequestIds) => call('restoreCensus', () => brain.restoreCensus(purgeRequestIds)),
     restoreQuarantine: (plan) => call('restoreQuarantine', () => brain.restoreQuarantine(plan)),
     swapFence: (op, runId) => call('swapFence', () => brain.swapFence(op, runId ?? null)),
+    managedCarryPlan: () => call('managedCarryPlan', () => brain.managedCarryPlan()),
+    carryManagedRows: (seedId, runId, relation, rows, digests) => call('carryManagedRows', () => brain.carryManagedRows(seedId, runId, relation, rows, digests)),
+    carryManagedDelete: (seedId, runId, relation, sorts) => call('carryManagedDelete', () => brain.carryManagedDelete(seedId, runId, relation, sorts)),
+    carryManagedClear: (seedId, runId, relation) => call('carryManagedClear', () => brain.carryManagedClear(seedId, runId, relation)),
+    carryManagedEntries: (seedId, relation, sorts) => call('carryManagedEntries', () => brain.carryManagedEntries(seedId, relation, sorts)),
+    carryManagedDigest: (seedId, relation) => call('carryManagedDigest', () => brain.carryManagedDigest(seedId, relation)),
+    carryManagedFinish: (seedId, runId) => call('carryManagedFinish', () => brain.carryManagedFinish(seedId, runId)),
     async close() {
       try { await brain.close(); } finally { await pool.shutdown(STORE_SHUTDOWN_WAIT_MS).catch(() => undefined); }
     },
