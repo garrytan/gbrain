@@ -275,6 +275,12 @@ const parkedReason = (park: PurgePark) =>
 
 interface RecordedExpiry { slugs: string[]; exclude: number[]; blocked: DeletedPagePurge['blocked']; failed: number; parked: number; reparked: DerivedOriginPark[] }
 
+/** The explicit fail-closed result when a recorded tombstone needs the ledger batch an engine cannot run. */
+export function recordedTombstoneLedgerCapabilityBlock(row: Pick<RecordedTombstone, 'source_id' | 'slug'>): DeletedPagePurge['blocked'][number] {
+  return { source_id: row.source_id, slug: row.slug, code: 'engine_capability_missing',
+    reason: 'This engine cannot expire a belief-recorded tombstone without the ledger batch, so the tombstone was kept.' };
+}
+
 /**
  * W1 (BELIEF_LEDGER.md 6.5): on an unmanaged brain, each expired tombstone of a source the belief ledger records is
  * removed under its page key inside a belief batch, which appends `page.expired` (retention, never a purge: no
@@ -298,8 +304,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
   if (engine.capabilities?.has('raw_sql') === false) {
     for (const row of rows) {
       out.exclude.push(row.id);
-      out.blocked.push({ source_id: row.source_id, slug: row.slug, code: 'engine_capability_missing',
-        reason: 'This engine cannot expire a belief-recorded tombstone without the ledger batch, so the tombstone was kept.' });
+      out.blocked.push(recordedTombstoneLedgerCapabilityBlock(row));
     }
     return out;
   }
