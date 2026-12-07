@@ -236,8 +236,10 @@ export async function guardPurgeReplay(engine: BrainEngine, job: { name: string;
 /** The engine preview's pages carry their soft-delete time to the millisecond; an approval binds the microsecond the row stores. */
 async function withDeletedUs(engine: BrainEngine, pages: Array<{ slug: string; source_id: string; deleted_at: Date }>): Promise<Array<{ slug: string; source_id: string; deleted_at: Date; deleted_us?: string }>> {
   if (!pages.length) return pages;
-  const rows = await engine.executeRaw<{ source_id: string; slug: string; deleted_us: string }>(`SELECT p.source_id, p.slug, floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us
-    FROM pages p WHERE p.deleted_at IS NOT NULL AND (p.source_id || '/' || p.slug) = ANY($1::text[])`, [pages.map(p => `${p.source_id}/${p.slug}`)]);
+  const rows = engine.capabilities?.has('raw_sql') === false
+    ? await engine.listExpiredPages('0')
+    : await engine.executeRaw<{ source_id: string; slug: string; deleted_us: string }>(`SELECT p.source_id, p.slug, floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us
+      FROM pages p WHERE p.deleted_at IS NOT NULL AND (p.source_id || '/' || p.slug) = ANY($1::text[])`, [pages.map(p => `${p.source_id}/${p.slug}`)]);
   const us = new Map(rows.map(r => [`${r.source_id}/${r.slug}`, r.deleted_us]));
   return pages.map(p => {
     const exact = us.get(`${p.source_id}/${p.slug}`);
