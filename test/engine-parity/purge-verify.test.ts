@@ -49,6 +49,20 @@ async function seed(engine: BrainEngine) {
 }
 
 describe('engine parity: purge receipt reads', () => {
+  parityTest('stored inventory tables never report a false clean answer on the Rust engine', {
+    methods: ['countPurgeProbe'],
+  }, async (engine, backend) => {
+    const tables = ['shared_skill_revisions', 'session_context_state', 'persistence_worktree_refreshes', 'take_grade_cache', 'link_edge_proposals', 'sync_notifier_sources'];
+    const query = (table: string) => ({ kind: 'table' as const, table, sourceId: SRC, needles: ['purge privacy sentinel'] });
+    if (backend === 'rust') {
+      for (const table of tables) {
+        await expect(engine.countPurgeProbe(query(table), ROWS)).rejects.toMatchObject({ code: 'engine_capability_missing' });
+      }
+      return { refused: tables };
+    }
+    return { answers: await Promise.all(tables.map(async table => ({ table, count: await engine.countPurgeProbe(query(table), ROWS) }))) };
+  });
+
   parityTest('the write-gate hold probe excludes a hold bound to a page that reuses the purged slug', {
     methods: ['putPage', 'updateSlug', 'getPage', 'countPurgeProbe'],
   }, async (engine, backend) => {
