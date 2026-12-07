@@ -5,6 +5,57 @@ handoff for the successor session. It names people only by role: "the
 coordinator" (who sends rulings) and "the owner" (who approves plans).
 Ruling references below use the coordinator's message time, not its thread code.
 
+## 0f. Fix round under the 4:18 AM PST work order, 2026-12-07
+
+This section supersedes 0e's landing lists. All A1 fixes, the MU master blockers F7/F8 and the stale-revision
+rerun defect (T2) are fixed on the lane. No pass 4 ran; these fixes were authorized work-order items, not review rounds.
+Pushed lane head: `9b8446c099a71d835367836223c50b2c40cb4aea`.
+
+- A1 fixes (one commit each, fail-first): F1 `98be4dca54` (hidden/deleted stored spelling no longer stored on a
+  stub), F2 `41864d025d` (default-federation change waits for a member's page write; the write locks default and
+  its source rows first), F3 `1b4fa54e81` (owner-only publication reads the owner row under a lock), F4 `242a065821`
+  (a purged private page's emptied-origin edge no longer answers backlinkCreated), F5 `681708ee23` (a hidden source
+  is named in plain text, no link markup).
+- Multi-user Rust race tests `aa3b45b95d`: real OCC races for ov#5, ov#4, p2#12, F2 and F3 over `gbrain config`
+  routing, with both commit orders pinned. All passed at base: the store's read-set validation already catches them.
+- B2 wrapper repair `fadcc6340a` (test only): the owner-change wrapper armed by sniffing an async stack frame fails
+  under bun 1.3.14 and passes under 1.4.4 on every commit in the window; the wrapper now arms on the locked owner
+  read itself and passes under both versions. Tests run under bun 1.4.4.
+- F5 proof `098b080c07`: on every arm, the owner-only derived edge (bare-slug prose reference to a hidden source's
+  page) never reaches a non-owner — no edge row, backlink, graph path, search hit or wanted-pages target; every
+  hidden-page read is byte-identical to a missing slug; owner positive controls prove the filter is real. Residual
+  named per the ruling: "owner-only derived edge (bare-slug prose reference to a hidden source's page), Dec 15
+  follow-up for the extract and link-derivation owners". A2 (timeline naming) not authorized.
+- MU master blockers fixed: F7 `45794f6dfd` (Rust probe serves the owner with the owner-only test off; the p2#17
+  Rust filter removed; p2#17 passes on Rust after the fix) and F8 `29bad1bbfb` (a write-transaction read-back on
+  Rust no longer applies the caller's read policy; a member a folder rule does not name creates its stub, the rule
+  still decides readers). T2 `aaa6572b76` (a rerun of an entity's mention transaction starts from the revision the
+  call read; the discarded attempt's revision is never kept).
+- F3 gap (named per the ruling): the F3 Postgres exploit passes before the fix because the F2 lock already waits it
+  out; F3's fail-first evidence is its mechanism pin (the owner read under FOR SHARE, red on all arms at base) plus
+  owner-unchanged, owner-absent and opposite-order controls.
+- T2 honest note: with a real OCC conflict under an open transaction, the multi-user Rust call already answered
+  `updated` at base, because a mention step never moves the stub row's revision today and the suggested conflict key
+  (the entity page row) is held by lockPageKeys for the whole transaction, so a concurrent writer waits rather than
+  conflicts. The stale-revision defect is demonstrated where it bites (the attempt's own write moving the row), red
+  on every arm at base, green after.
+- Coverage guard repair `bd7be94ff5`: the lane's engine-parity files that open their own arms lacked rows in
+  test/postgres-unit-arms.txt (extract-entities-review-fixes from 45794f6dfd, and member-write-rechecks since the
+  lane created it). Both rows added; coverage.test.ts red at 098b080c07, green at bd7be94ff5 (6 pass, 0 fail).
+  No other parity file lacks a row; no other Rust skip existed for F7.
+- Changelog updated `9b8446c099`: the fixed items moved to Fixed; F6, F9, Astra-5 and the F5 residual keep Dec 15
+  follow-ups; the landing rule records the F3 mechanism-pin basis and the bun version.
+- Final verification at 9b8446c099: targeted lane 268 pass, 0 fail across 15 files (each file alone on PGLite,
+  Postgres and the Rust arms); multi-user ambient Rust run 62 pass, 0 fail over the three lane parity files;
+  coverage 6 pass, 0 fail; typecheck clean. Evidence: /var/tmp/mu-l4/evidence/a1-followup/ (lane-final*.txt).
+  These counts aggregate the engine-aware cases; they are not 268 independent cases per arm.
+- No push-triggered CI run exists on this branch (the repository's workflows do not fire on lane branches); no
+  workflow was dispatched or rerun, per the standing rule. The local runs above are the evidence.
+- Remaining by ID: A1 obligations from earlier rulings (ov#2, ov#3, ov#8, ov#4, ov#5, p2#5, p2#7, p2#12 are fixed
+  on the lane; MU5 must verify them at its own gate). Dec 15 follow-ups: F6, F9, Astra-5, the F5 residual, and the
+  other dated Known limits in the changelog. The item (b) publication change is due Wed Dec 9 (unchanged).
+- Final /ship on this head runs after this handoff update; its receipt supersedes the 0e receipt for merge decisions.
+
 ## 0e. READY after the 4:02 AM PST documentation ruling, 2026-12-07
 
 This section supersedes all earlier receipt, count and documentation-audit statuses below.
