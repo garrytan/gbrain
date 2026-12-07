@@ -145,6 +145,17 @@ describe('cross-modal-eval/aggregate', () => {
     expect(out.topImprovements[0]).toContain('Add concrete examples');
   });
 
+  test('two ok slots with zero scored dimensions FAIL instead of silently returning PASS', () => {
+    const out = aggregate({
+      slots: [
+        ok('openai:gpt-4o', {}),
+        ok('anthropic:claude-opus-4-7', {}),
+      ],
+    });
+    expect(out.verdict).toBe('fail');
+    expect(out.verdictMessage).toContain('zero dimensions');
+  });
+
   test('top improvements capped at 10', () => {
     const many = Array.from({ length: 30 }, (_, i) => `${i}. unique improvement number ${i}`);
     const out = aggregate({
