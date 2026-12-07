@@ -39,6 +39,7 @@ import { sanitizeForJsonb } from '../batch-rows.ts';
 import type { TranscriptMessage } from './types.ts';
 import { utcTimestamp } from './types.ts';
 import type { ArchiveChannel } from './archive-day.ts';
+import { extractOpenClawCronJobRaw } from './agent-noise-scrubber.ts';
 import { conversationHash8 } from './archive-day.ts';
 
 export interface GatewayTransport {
@@ -151,11 +152,13 @@ export function cliGatewayTransport(opts: {
 
 /** The verified channel of one sessions.list row. */
 export function gatewayChannel(row: Record<string, unknown>): ArchiveChannel {
-  const chatType = row.chatType;
-  if (chatType !== 'direct' && chatType !== 'group' && chatType !== 'room') return { verified: false };
   const key = String(row.key ?? '');
-  const cron = /:cron:([^:]+)/.exec(key);
-  return { chatType, verified: true, ...(cron ? { cronJob: cron[1] } : {}) };
+  const cronJob = extractOpenClawCronJobRaw(key);
+  const chatType = row.chatType;
+  if (chatType !== 'direct' && chatType !== 'group' && chatType !== 'room') {
+    return { verified: false, ...(cronJob ? { cronJob } : {}) };
+  }
+  return { chatType, verified: true, ...(cronJob ? { cronJob } : {}) };
 }
 
 function messageText(content: unknown): string {

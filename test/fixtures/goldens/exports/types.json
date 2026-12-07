@@ -3651,6 +3651,7 @@
           "engine: \"postgres\" | \"pglite\" | \"rust\"",
           "eval?: { capture?: boolean; scrub_pii?: boolean; } | undefined",
           "expansion_model?: string | undefined",
+          "facts?: { agent_noise_scrubber?: string; extract_cron_jobs?: string; } | undefined",
           "google?: { mint_socket?: boolean; broker_act?: boolean; broker_allow_root_gateway?: boolean; socket_peers?: number[]; broker_joint_probe?: number; } | undefined",
           "google_api_key?: string | undefined",
           "hooks?: { stop_push_debounce_min?: number | string; } | undefined",
@@ -6376,7 +6377,7 @@
         "kind": "function",
         "name": "extractLinksFromFile",
         "signature": [
-          "(content: string, relPath: string, allSlugs: Set<string>, opts?: { includeFrontmatter?: boolean; globalBasename?: boolean; pack?: LinkExtractionPack | null; pageTypes?: PageTypeLookup; aliases?: ReadonlyMap<string, string>; lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean; }; }) => Promise<ExtractedLink[]>"
+          "(content: string, relPath: string, allSlugs: Set<string>, opts?: { includeFrontmatter?: boolean; globalBasename?: boolean; pack?: LinkExtractionPack | null; pageTypes?: PageTypeLookup; aliases?: ReadonlyMap<string, string>; lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean; }; sourceId?: string; }) => Promise<ExtractedLink[]>"
         ]
       },
       {
@@ -6920,10 +6921,12 @@
         "kind": "interface",
         "members": [
           "explain?: ((e: LinkTypeExplanation) => void) | undefined",
+          "frontmatter?: Record<string, unknown> | undefined",
           "globalBasename?: boolean | undefined",
           "lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean; } | undefined",
           "onResolvedFrontmatterTarget?: ((slug: string) => void) | undefined",
           "pack?: LinkExtractionPack | null | undefined",
+          "plainColonMinSpeakers?: number | undefined",
           "regexBudget?: PageRegexBudget | undefined",
           "roleText?: string | undefined",
           "skipFrontmatter?: boolean | undefined",

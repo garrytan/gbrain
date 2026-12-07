@@ -506,13 +506,17 @@ function selected(entry: DoctorEntry, only: ReadonlySet<string> | null | undefin
 }
 
 /** `--only`: keep the requested checks; a requested check that produced nothing says why. */
-function onlyResult(checks: Check[], only: ReadonlySet<string>, stopped: boolean): Check[] {
+function onlyResult(checks: Check[], only: ReadonlySet<string>, unrun: ReadonlySet<string>, stopped: boolean): Check[] {
   const missing = [...only].filter((n) => !checks.some((c) => c.name === n));
   const kept = checks.filter((c) => only.has(c.name) || (stopped && missing.length > 0 && c.name === 'connection'));
   for (const name of missing) {
-    kept.push(stopped
-      ? { name, status: 'warn', message: 'Not run: the database checks stopped early (see the connection check).', details: { health: 'unknown' }, fix_unavailable_reason: 'check_errored' }
-      : infoCheck(name, 'No finding: this check does not apply to this brain right now.', 'not_applicable'));
+    if (stopped) {
+      kept.push({ name, status: 'warn', message: 'Not run: the database checks stopped early (see the connection check).', details: { health: 'unknown' }, fix_unavailable_reason: 'check_errored' });
+    } else if (unrun.has(name)) {
+      kept.push({ name, status: 'warn', message: 'Not run: no entry checked this name with the selected options.', details: { health: 'unknown', exact: false }, fix_unavailable_reason: 'check_errored' });
+    } else {
+      kept.push(infoCheck(name, 'No finding: this check does not apply to this brain right now.', 'not_applicable'));
+    }
   }
   return kept;
 }
@@ -556,6 +560,7 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
     const startedAt = Date.now();
     const preLaneReserveMs = dbLaneAt >= 0 && ctx.deadline?.deadlineAt != null ? Math.floor((ctx.deadline.deadlineAt - startedAt) / 2) : 0;
     const checks: Check[] = [];
+    const unrun = new Set(ctx.only);
     let entryBudgetMs: number | null = null;
     for (const entry of entries) {
       if (!selected(entry, ctx.only) || (!CONNECTION_LANE.has(entry) && !entryRunsAtPriority(entry, ctx.priority ?? 'all'))) continue;
@@ -603,7 +608,12 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
           }
         }
         // An engine-free --only run stops at the database gate by design: only a failed or skipped connect stopped the database checks early.
-        return ctx.only ? onlyResult(checks, ctx.only, ctx.connectError !== undefined || ctx.connectionFailed === true || ctx.fastMode) : checks;
+        return ctx.only ? onlyResult(checks, ctx.only, unrun, ctx.connectError !== undefined || ctx.connectionFailed === true || ctx.fastMode) : checks;
+      }
+      if (unrun.size && !(entry.scopeAllOnly && ctx.scope !== 'all')) {
+        for (const name of emitted) {
+          if (ctx.engine || !entry.engineChecks?.includes(name)) unrun.delete(name);
+        }
       }
       const pastDeadline = ctx.deadline?.deadlineAt != null && Date.now() >= ctx.deadline.deadlineAt;
       const produced = result.map((c) => {
@@ -620,7 +630,7 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
     }
     ctx.progress.finish();
     if (lastKnown && rawEngine && !ctx.connectionFailed) return withLastKnown(rawEngine, checks, outcomes, lastKnown);
-    return ctx.only ? onlyResult(checks, ctx.only, false) : checks;
+    return ctx.only ? onlyResult(checks, ctx.only, unrun, false) : checks;
   });
 }
 

@@ -134,7 +134,8 @@ async function scopeSources(engine: BrainEngine, opts: RelationalArmOpts): Promi
  *  never returns a meeting, so "Who attended <meeting title>?" needs its own
  *  exact-title tier. */
 function titleSeedTypes(parsed: RelationalQuery): string[] {
-  return parsed.direction === 'in' && parsed.linkTypes?.includes('attended') ? ['meeting', 'event'] : [];
+  return parsed.direction === 'in' && parsed.linkTypes?.includes('attended')
+    ? ['meeting', 'event', 'transcript', 'conversation', 'call'] : [];
 }
 
 /** Resolve a seed phrase to all in-scope (source_id, slug) pairs that
@@ -154,8 +155,11 @@ async function resolveSeedScoped(
   for (const sid of sources) {
     let r = await resolveEntitySlugWithSource(engine, sid, phrase);
     if (r?.source === 'fallback_slugify' && titleTypes.length) {
+      const attendanceMetaClause = titleTypes.includes('meeting')
+        ? " OR (type = 'source' AND (lower(COALESCE(frontmatter->>'subtype','')) IN ('meeting','transcript','call') OR lower(COALESCE(frontmatter->>'legacy_type','')) IN ('meeting','transcript','call') OR lower(slug) LIKE 'meetings/%' OR lower(slug) LIKE 'meeting/%' OR lower(slug) LIKE 'transcripts/%' OR lower(slug) LIKE 'transcript/%' OR lower(slug) LIKE 'calls/%')) OR (type = 'note' AND lower(COALESCE(frontmatter->>'legacy_type','')) IN ('meeting','transcript','call'))"
+        : '';
       const titled = await engine.executeRaw<{ slug: string }>(
-        `SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')} AND type = ANY($2::text[])
+        `SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')} AND (type = ANY($2::text[])${attendanceMetaClause})
            AND lower(title) = lower($3) AND NOT ${retiredPageSql('pages')} LIMIT 2`, [sid, titleTypes, phrase.trim()]);
       if (titled.length === 1) r = { slug: titled[0].slug, source: 'exact_page' };
     }
