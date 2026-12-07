@@ -1,0 +1,17 @@
+test/e2e/doctor-hot-checks-golden.test.ts	1	cut=1/0/1	gcopy=-	G=0/1/0	master=0/1/0
+test/e2e/doctor-json-golden.test.ts	1	cut=1/0/1	gcopy=-	G=0/1/0	master=0/1/0
+test/e2e/fold-hook-noop-6712-postgres.test.ts	1	cut=1/0/1	gcopy=-	G=0/1/0	master=0/1/0
+test/e2e/function-search-path-postgres.test.ts	1	cut=1/0/1	gcopy=0/10/0	G=0/10/0	master=0/10/0
+test/e2e/managed-import-crash.test.ts	2	cut=1/2/2	gcopy=-	G=0/4/0	master=0/4/0
+test/e2e/persistence-claim-committed-probe-7649-postgres.test.ts	4	cut=1/1/4	gcopy=0/5/0	G=0/5/0	master=0/5/0
+test/e2e/persistence-request-indexes-postgres.test.ts	4	cut=1/2/4	gcopy=0/7/0	G=0/7/0	master=0/6/0
+test/e2e/persistence-sync-options-parity.test.ts	15	cut=1/91/15	gcopy=-	G=0/107/0	master=0/106/0
+test/e2e/put-pages-group-postgres.test.ts	1	cut=1/2/1	gcopy=0/3/0	G=0/3/0	master=0/3/0
+test/e2e/shadow-seed-pieces.test.ts	1	cut=1/13/1	gcopy=-	G=1/13/1	master=1/13/1
+test/e2e/shadow-write-compare.test.ts	1	cut=1/223/1	gcopy=-	G=1/226/0	master=1/222/1
+test/e2e/write-attribution-postgres.test.ts	1	cut=1/43/1	gcopy=-	G=0/44/0	master=0/44/0
+test/engine-parity/import-command.test.ts	3	cut=1/4/3	gcopy=1/3/4	G=0/7/0	master=0/7/0
+test/fact-fingerprint-corpus.test.ts	1	cut=1/1/1	gcopy=0/2/0	G=0/2/0	master=0/2/0
+test/managed-sync-foreground-priority.test.ts	1	cut=1/7/1	gcopy=0/8/0	G=0/8/0	master=0/8/0
+test/managed-sync-lanes.test.ts	1	cut=1/17/1	gcopy=0/18/0	G=0/18/0	master=0/18/0
+test/e2e/shadow-follow.test.ts	0	cut=1/0/0	gcopy=-	G=1/0/0	master=1/0/0

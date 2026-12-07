@@ -1,0 +1,14 @@
+Mon 00:54:25 start 5.1f arm postgres plan 3c8abc4f71 repo 4a1f0fe211 bun 1.4.5 git 2.51.0
+Mon 00:54:34 cut: blob check 5.1f: 2192 of 2192 copied files match their source blob; 141 rebuilt hub files; 1452 absent
+Mon 00:54:34 cut committed in its worktree: ed3e8f31a3
+Mon 00:54:34 addon 5.1f b1582d1ace4de18d
+Mon 05:08:00 postgres lanes done in 15206s; rc!=0: 8
+Mon 05:08:00 suite: 16172 pass / 39 fail / 227 skip / 0 errors; failing files 17
+Mon 05:08:00 parse check: failing.tsv holds 39 (shards: 39 fail, 0 errors)
+Mon 05:11:48 addon G built 5ff4162efe18f279
+Mon 05:11:48 addon G 5ff4162efe18f279
+Mon 05:15:31 addon master built 45c1a800c89a0f0e
+Mon 05:15:31 addon master 45c1a800c89a0f0e
+Mon 05:41:53 solo: 17 files, 3 at once, 1582s
+Mon 05:41:53 solo done
+Mon 05:41:53 done 5.1f

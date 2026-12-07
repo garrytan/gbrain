@@ -1,0 +1,17 @@
+test/e2e/doctor-hot-checks-golden.test.ts	1
+test/e2e/doctor-json-golden.test.ts	1
+test/e2e/fold-hook-noop-6712-postgres.test.ts	1
+test/e2e/function-search-path-postgres.test.ts	1
+test/e2e/managed-import-crash.test.ts	2
+test/e2e/persistence-claim-committed-probe-7649-postgres.test.ts	4
+test/e2e/persistence-request-indexes-postgres.test.ts	4
+test/e2e/persistence-sync-options-parity.test.ts	15
+test/e2e/put-pages-group-postgres.test.ts	1
+test/e2e/shadow-seed-pieces.test.ts	1
+test/e2e/shadow-write-compare.test.ts	1
+test/e2e/write-attribution-postgres.test.ts	1
+test/engine-parity/import-command.test.ts	3
+test/fact-fingerprint-corpus.test.ts	1
+test/managed-sync-foreground-priority.test.ts	1
+test/managed-sync-lanes.test.ts	1
+test/e2e/shadow-follow.test.ts	0
