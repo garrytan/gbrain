@@ -22,6 +22,7 @@ describe('Tier A signed numbers (mode-gated under symbol; legacy claimsDiverge s
     ['-10% vs 10%', 'Delta fell to -10%', 'Delta reached 10%'],
     ['-$50 vs $50', 'Balance hit -$50', 'Balance reached $50'],
     ['unicode minus −5 vs 5', 'Temp dropped to −5 C', 'Temp reached 5 C'],
+    ['repeated magnitude multiset -5 & 5 vs -5 & -5', 'Limits are -5 and 5', 'Limits are -5 and -5'],
   ])('vetoes %s under on, observes under shadow, and skips under off', (_label, a, b) => {
     expect(claimsDiverge(a, b)).toBe(false);
     const res = evaluateStructuralDiscriminator(a, b);
@@ -124,6 +125,7 @@ describe('Tier A narrow technical identifiers (structural)', () => {
     ['ALL CAPS vs normal case paraphrase', 'ALICE LIVES IN LISBON', 'Alice lives in Lisbon'],
     ['email case-insensitive paraphrase', 'Send alerts to alice@Example.com', 'Route alerts to alice@example.com'],
     ['C++ case-insensitive paraphrase', 'Service is written in C++', 'Service is built in c++'],
+    ['C# case-insensitive paraphrase', 'Service is written in C#', 'Service is built in c#'],
   ])('does NOT falsely veto plain prose: %s', (_label, a, b) => {
     expect(structuralDiscriminatorDiverges(a, b)).toBe(false);
   });
@@ -136,6 +138,7 @@ describe('Tier A narrow technical identifiers (structural)', () => {
     ['case-only Rust/C++ namespace', 'Handler calls App::User on request', 'Handler invokes app::user on request'],
     ['case-only camelCase vs PascalCase', 'Router invokes getUser first', 'Router calls GetUser first'],
     ['case-only camelCase vs lowercase', 'Payload includes userID field', 'Payload contains userid field'],
+    ['case-only HTML fragment identifier', 'Link jumps to #Overview', 'Link points to #overview'],
   ])('preserves case in match keys for case-sensitive paths and code identifiers: %s', (_label, a, b) => {
     const res = evaluateStructuralDiscriminator(a, b);
     expect(res.vetoed).toBe(true);

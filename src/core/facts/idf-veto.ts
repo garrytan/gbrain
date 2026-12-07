@@ -181,7 +181,7 @@ function stripCapitalizedPossessive(raw: string): string {
 }
 
 function isCaseSensitiveTechToken(raw: string, lower: string, allCapsClaim: boolean): boolean {
-  if (/[\\/_]|::/.test(raw) && isPathOrSymbolIdentifier(raw, lower)) return true;
+  if ((/[\\/_]|::/.test(raw) || raw.startsWith('#')) && isPathOrSymbolIdentifier(raw, lower)) return true;
   if (isTechnicalDotted(raw)) return true;
   if (INTERNAL_CAMEL_RE.test(raw)) return true;
   if (!allCapsClaim && UPPER_ACRONYM_RE.test(raw) && !IGNORED_UPPER_ACRONYMS.has(raw)) return true;
@@ -300,11 +300,28 @@ function normalizeSignedNumber(raw: string): string {
   return noPlus;
 }
 
-/** Extract signed numeric tokens preserving leading `-` (normalizing `+` and `-0` away). */
-export function extractSignedNumbers(text: string): Set<string> {
+/** Count normalized negative numeric tokens preserving occurrence multiplicity (normalizing `+` and `-0` away). */
+export function countNegativeNumbers(text: string): Map<string, number> {
   const norm = text.normalize('NFKC').toLowerCase().replace(/\u2212/g, '-');
   const matches = norm.match(SIGNED_NUMBER_TOKEN_RE) ?? [];
-  return new Set(matches.map(normalizeSignedNumber));
+  const counts = new Map<string, number>();
+  for (const raw of matches) {
+    const token = normalizeSignedNumber(raw);
+    if (!token.startsWith('-')) continue;
+    counts.set(token, (counts.get(token) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function negativeNumberMultisetDiff(a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>): string[] {
+  const diff: string[] = [];
+  for (const [token, countA] of a) {
+    if (countA !== (b.get(token) ?? 0)) diff.push(token);
+  }
+  for (const [token] of b) {
+    if (!a.has(token)) diff.push(token);
+  }
+  return diff;
 }
 
 function setSymmetricDifference(a: ReadonlySet<string>, b: ReadonlySet<string>): string[] {
@@ -395,8 +412,8 @@ export function evaluateStructuralDiscriminator(a: string, b: string): DedupVeto
     return { vetoed: true, reason: 'symbol', tokens: opDiff };
   }
 
-  const signedDiff = setSymmetricDifference(extractSignedNumbers(a), extractSignedNumbers(b));
-  if (signedDiff.some(t => t.startsWith('-'))) {
+  const signedDiff = negativeNumberMultisetDiff(countNegativeNumbers(a), countNegativeNumbers(b));
+  if (signedDiff.length > 0) {
     return { vetoed: true, reason: 'symbol', tokens: signedDiff };
   }
 
