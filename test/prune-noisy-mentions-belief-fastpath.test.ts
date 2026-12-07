@@ -643,13 +643,41 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         ))[0]!.id);
 
         const { proxy: spyEngine, calls: lockedKeys } = spyLockPageKeys(b.engine);
+        let injectedNowaitBusy = false;
+        const origSpyTx = spyEngine.transaction.bind(spyEngine);
+        const contendedEngine = new Proxy(spyEngine, {
+          get(target, prop, receiver) {
+            if (prop === 'transaction') {
+              return async <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> =>
+                origSpyTx(async tx => fn(new Proxy(tx, {
+                  get(txTarget, txProp, txReceiver) {
+                    if (txProp === 'executeRaw') {
+                      return async (sql: string, params?: unknown[]) => {
+                        if (!injectedNowaitBusy && sql.includes('FOR UPDATE NOWAIT')) {
+                          injectedNowaitBusy = true;
+                          const busy = Object.assign(new Error('could not obtain lock on row in relation "sources"'), { code: '55P03' });
+                          throw busy;
+                        }
+                        return txTarget.executeRaw(sql, params);
+                      };
+                    }
+                    const v = Reflect.get(txTarget, txProp, txReceiver);
+                    return typeof v === 'function' ? v.bind(txTarget) : v;
+                  },
+                }) as BrainEngine));
+            }
+            const v = Reflect.get(target, prop, receiver);
+            return typeof v === 'function' ? v.bind(target) : v;
+          },
+        }) as BrainEngine;
 
         const scope = await resolveRepairScope(b.engine);
-        const res = await runRepair({ ...b.ctx, engine: spyEngine }, pruneNoisyMentionsRepair, scope, {
+        const res = await runRepair({ ...b.ctx, engine: contendedEngine }, pruneNoisyMentionsRepair, scope, {
           apply: true,
           explicit: true,
           batchSize: 100,
         });
+        expect(injectedNowaitBusy).toBe(true);
         expect(res.complete).toBe(true);
         expect((res.details as { deleted_edges: number }).deleted_edges).toBe(6);
         expect((res.details as { remaining_edges: number }).remaining_edges).toBe(0);
@@ -665,6 +693,7 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
           expect(keys.some(k => k.sourceId === secondSource)).toBe(false);
         }
 
+        // Verify FOR UPDATE NOWAIT contention (SQLSTATE 55P03) retries cleanly and commits atomically on retry.
         // b.sourceId (coverage.complete) got exact 1:1 link.retracted journaling and 0 drift.
         const completeNew = await b.engine.executeRaw<{ event_type: string }>(
           'SELECT event_type FROM belief_events WHERE source_id = $1 AND id > $2',
