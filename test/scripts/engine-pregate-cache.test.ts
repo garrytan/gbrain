@@ -67,7 +67,10 @@ function embedPrefix(digest: string): string {
   return m![1]!.replace('${digest:0:12}', digest.slice(0, 12));
 }
 
-const datasetKey = (sha: string) => evalExpr(byId('lmecache').with!.key!, { 'env.LME_S_SHA256': sha });
+const datasetCtx = (sha: string, runId = '100') => ({ 'env.LME_S_SHA256': sha, 'github.run_id': runId });
+const datasetKey = (sha: string, runId?: string) => evalExpr(byId('lmecache').with!.key!, datasetCtx(sha, runId));
+const datasetRestoreKeys = (sha: string) =>
+  evalExpr(byId('lmecache').with!['restore-keys'] ?? '', datasetCtx(sha)).split('\n').map(s => s.trim()).filter(Boolean);
 const embedCtx = (digest: string, runId = '100') => ({ 'steps.model.outputs.embed': embedPrefix(digest), 'github.run_id': runId });
 const embedKey = (digest: string, runId?: string) => evalExpr(byId('embedcache').with!.key!, embedCtx(digest, runId));
 const embedRestoreKeys = (digest: string) =>
@@ -79,8 +82,10 @@ describe('engine pre-gate cache keys', () => {
   test('the dataset key holds the dataset sha256, so a changed dataset is a cache miss', () => {
     expect(datasetKey(SHA_A)).toContain(SHA_A);
     expect(datasetKey(SHA_B)).not.toBe(datasetKey(SHA_A));
-    expect(byId('lmecache').with!['restore-keys']).toBeUndefined();
-    expect(restores(datasetKey(SHA_A), datasetKey(SHA_B), [])).toBe(false);
+    // A copy saved for one dataset is never restored for another, not even through the prefix match.
+    expect(restores(datasetKey(SHA_A, '1'), datasetKey(SHA_B, '2'), datasetRestoreKeys(SHA_B))).toBe(false);
+    // The same dataset on a later run restores the earlier run's copy through the prefix.
+    expect(restores(datasetKey(SHA_A, '1'), datasetKey(SHA_A, '2'), datasetRestoreKeys(SHA_A))).toBe(true);
   });
 
   test('the embedding key holds the model name, dimensions and digest, so a changed model is a cache miss', () => {
@@ -95,9 +100,10 @@ describe('engine pre-gate cache keys', () => {
 
 describe('engine pre-gate cache saves', () => {
   const pairs = [
-    { restore: 'lmecache', save: 'lmesave', path: '~/datasets/longmemeval/longmemeval_s_cleaned.json', after: 'lmedownload' },
+    // The dataset saves only a copy this run downloaded and checked, so a good restored copy is not saved again.
+    { restore: 'lmecache', save: 'lmesave', path: '~/datasets/longmemeval/longmemeval_s_cleaned.json', after: 'lmedownload', extra: " && steps.lmedownload.outputs.downloaded == 'true'" },
     // The embedding cache saves only after the pre-gate ran on it to its report, so a cache that fails to open is never saved again.
-    { restore: 'embedcache', save: 'embedsave', path: '~/.cache/gbrain-engine-pregate', after: 'pregate' },
+    { restore: 'embedcache', save: 'embedsave', path: '~/.cache/gbrain-engine-pregate', after: 'pregate', extra: '' },
   ];
 
   for (const p of pairs) {
@@ -113,7 +119,7 @@ describe('engine pre-gate cache saves', () => {
 
     test(`${p.save}: runs when the job fails, never over an exact hit, and only after its inputs are good`, () => {
       // The whole condition, so an added success() or a dropped guard fails here.
-      expect(byId(p.save).if).toBe(`always() && steps.${p.restore}.outputs.cache-hit != 'true' && steps.${p.after}.outcome == 'success'`);
+      expect(byId(p.save).if).toBe(`always() && steps.${p.restore}.outputs.cache-hit != 'true' && steps.${p.after}.outcome == 'success'${p.extra}`);
     });
 
     test(`${p.save}: comes after every step that can fail the job`, () => {
@@ -139,34 +145,120 @@ describe('engine pre-gate cache saves', () => {
   });
 });
 
-describe('engine pre-gate dataset download', () => {
-  /** Run the download step's script with a stand-in curl that writes `served` to its -o file. */
-  function runDownload(cached: string | null, served: string) {
-    const dir = mkdtempSync(join(tmpdir(), 'pregate-lme-'));
-    try {
-      const bin = join(dir, 'bin');
-      mkdirSync(bin);
-      writeFileSync(join(dir, 'served'), served);
-      writeFileSync(join(bin, 'curl'), `#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && { cp "${join(dir, 'served')}" "$2"; exit 0; }; shift; done\nexit 1\n`);
-      chmodSync(join(bin, 'curl'), 0o755);
-      const f = join(dir, 'datasets', 'longmemeval', 'longmemeval_s_cleaned.json');
-      if (cached !== null) { mkdirSync(join(dir, 'datasets', 'longmemeval'), { recursive: true }); writeFileSync(f, cached); }
-      const r = Bun.spawnSync(['bash', '-c', byId('lmedownload').run!], {
-        env: { PATH: `${bin}:${process.env.PATH}`, HOME: dir, LME_S_URL: 'https://example.invalid/lme.json', LME_S_SHA256: createHash('sha256').update('good data').digest('hex') },
-      });
-      return { code: r.exitCode, file: readFileSync(f, 'utf8') };
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
+/**
+ * A stand-in for `sha256sum -c [--status] -`, hashed in Bun. The workflow runs on Ubuntu, which has sha256sum; a
+ * stock macOS does not, so the tests use this there and still run every case.
+ */
+function writeSha256sum(bin: string) {
+  const js = [
+    "const { createHash } = require('node:crypto'); const { readFileSync } = require('node:fs');",
+    "const args = process.argv.slice(2); if (!args.includes('-c')) process.exit(2);",
+    "let ok = true;",
+    "for (const line of readFileSync(0, 'utf8').split('\\n').filter(Boolean)) {",
+    "  const m = /^([0-9a-f]{64})  (.+)$/.exec(line); let good = false;",
+    "  try { good = !!m && createHash('sha256').update(readFileSync(m[2])).digest('hex') === m[1]; } catch {}",
+    "  if (!args.includes('--status')) console.log((m ? m[2] : line) + ': ' + (good ? 'OK' : 'FAILED'));",
+    "  ok = ok && good;",
+    "}",
+    "process.exit(ok ? 0 : 1);",
+  ].join('\n');
+  writeFileSync(join(bin, 'sha256sum.js'), js);
+  writeFileSync(join(bin, 'sha256sum'), `#!/bin/sh\nexec "${process.execPath}" "${join(bin, 'sha256sum.js')}" "$@"\n`);
+  chmodSync(join(bin, 'sha256sum'), 0o755);
+}
 
+const GOOD = 'good data';
+const GOOD_SHA = createHash('sha256').update(GOOD).digest('hex');
+
+/** Run the download step's script with a stand-in curl that writes `served` to its -o file. */
+function runDownload(cached: string | null, served: string, opts: { bunHash?: boolean } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'pregate-lme-'));
+  try {
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(dir, 'served'), served);
+    writeFileSync(join(bin, 'curl'), `#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && { cp "${join(dir, 'served')}" "$2"; exit 0; }; shift; done\nexit 1\n`);
+    chmodSync(join(bin, 'curl'), 0o755);
+    if (opts.bunHash || !Bun.which('sha256sum')) writeSha256sum(bin);
+    const f = join(dir, 'datasets', 'longmemeval', 'longmemeval_s_cleaned.json');
+    if (cached !== null) { mkdirSync(join(dir, 'datasets', 'longmemeval'), { recursive: true }); writeFileSync(f, cached); }
+    const out = join(dir, 'github-output');
+    writeFileSync(out, '');
+    const r = Bun.spawnSync(['bash', '-c', byId('lmedownload').run!], {
+      env: { PATH: `${bin}:${process.env.PATH}`, HOME: dir, GITHUB_OUTPUT: out, LME_S_URL: 'https://example.invalid/lme.json', LME_S_SHA256: GOOD_SHA },
+    });
+    const outputs = Object.fromEntries(readFileSync(out, 'utf8').split('\n').filter(Boolean).map(l => l.split('=', 2) as [string, string]));
+    return { code: r.exitCode, file: readFileSync(f, 'utf8'), outputs };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Evaluate a step's `if:`, the `always() && a != 'x' && b == 'y'` form the save steps use. */
+function evalIf(cond: string, ctx: Record<string, string>): boolean {
+  return cond.split('&&').every(term => {
+    term = term.trim();
+    if (term === 'always()') return true;
+    const m = /^([\w.-]+)\s*(==|!=)\s*'([^']*)'$/.exec(term);
+    if (!m) throw new Error(`unknown condition ${term}`);
+    const v = ctx[m[1]!] ?? '';
+    return m[2] === '==' ? v === m[3] : v !== m[3];
+  });
+}
+
+/** One nightly run against a cache store: restore, download and check, then the save step. */
+function nightly(store: Array<{ key: string; content: string }>, runId: string, served: string) {
+  const key = datasetKey(GOOD_SHA, runId);
+  const prefixes = datasetRestoreKeys(GOOD_SHA);
+  // actions/cache: the exact key, else the newest entry whose key starts with a restore key.
+  const hit = store.find(e => e.key === key) ?? [...store].reverse().find(e => prefixes.some(p => e.key.startsWith(p)));
+  const r = runDownload(hit?.content ?? null, served);
+  const ctx: Record<string, string> = {
+    'steps.lmecache.outputs.cache-hit': String(hit?.key === key),
+    'steps.lmedownload.outcome': r.code === 0 ? 'success' : 'failure',
+    ...Object.fromEntries(Object.entries(r.outputs).map(([k, v]) => [`steps.lmedownload.outputs.${k}`, v])),
+  };
+  const save = byId('lmesave');
+  let saved = false;
+  if (evalIf(save.if!, ctx)) {
+    const saveKey = evalExpr(save.with!.key!, { 'steps.lmecache.outputs.cache-primary-key': key });
+    // A cache entry can never be overwritten.
+    if (!store.some(e => e.key === saveKey)) { store.push({ key: saveKey, content: r.file }); saved = true; }
+  }
+  return { restored: hit?.content ?? null, file: r.file, saved };
+}
+
+describe('engine pre-gate dataset download', () => {
   test('a restored copy that fails its sha256 check is downloaded again, and the step passes', () => {
-    expect(runDownload('corrupt cache entry', 'good data')).toEqual({ code: 0, file: 'good data' });
+    expect(runDownload('corrupt cache entry', GOOD)).toMatchObject({ code: 0, file: GOOD, outputs: { downloaded: 'true' } });
   });
 
   test('a good restored copy is kept, and a bad download still fails the step', () => {
-    expect(runDownload('good data', 'never fetched')).toEqual({ code: 0, file: 'good data' });
-    expect(runDownload(null, 'bad download').code).not.toBe(0);
+    expect(runDownload(GOOD, 'never fetched')).toMatchObject({ code: 0, file: GOOD, outputs: { downloaded: 'false' } });
+    const bad = runDownload(null, 'bad download');
+    expect(bad.code).not.toBe(0);
+    expect(bad.outputs.downloaded).toBeUndefined();
+  });
+
+  test('the Bun hash the tests use where sha256sum is missing (stock macOS) gives the same results', () => {
+    expect(runDownload('corrupt cache entry', GOOD, { bunHash: true })).toMatchObject({ code: 0, file: GOOD, outputs: { downloaded: 'true' } });
+    expect(runDownload(GOOD, 'never fetched', { bunHash: true })).toMatchObject({ code: 0, file: GOOD, outputs: { downloaded: 'false' } });
+    expect(runDownload(null, 'bad download', { bunHash: true }).code).not.toBe(0);
+  });
+
+  test('a damaged stored copy is replaced on the next run, and later runs restore the good copy', () => {
+    // An earlier run saved a copy that is damaged in the store.
+    const store = [{ key: datasetKey(GOOD_SHA, '1'), content: 'damaged in the store' }];
+    const second = nightly(store, '2', GOOD);
+    expect(second).toEqual({ restored: 'damaged in the store', file: GOOD, saved: true });
+    const third = nightly(store, '3', 'never fetched');
+    expect(third).toEqual({ restored: GOOD, file: GOOD, saved: false });
+  });
+
+  test('a failed download or checksum saves nothing', () => {
+    const store: Array<{ key: string; content: string }> = [];
+    expect(nightly(store, '1', 'bad download').saved).toBe(false);
+    expect(store).toEqual([]);
   });
 });
 

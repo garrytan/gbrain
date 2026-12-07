@@ -150,7 +150,11 @@ jobs:
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: ~/datasets/longmemeval/longmemeval_s_cleaned.json
-          key: ${{ format('longmemeval-s-cleaned-{0}', env.LME_S_SHA256) }}
+          # Each run that downloads the dataset saves its own copy, and a run restores the newest copy for this
+          # checksum. A stored copy that is damaged is then replaced by the next run's good download.
+          key: ${{ format('longmemeval-s-cleaned-{0}-{1}', env.LME_S_SHA256, github.run_id) }}
+          restore-keys: |
+            ${{ format('longmemeval-s-cleaned-{0}-', env.LME_S_SHA256) }}
       # A stalled download once held this step for 30 minutes: each try is bounded, and so is the step.
       - name: Download the LongMemEval-S dataset (when not cached) and check its sha256
         id: lmedownload
@@ -164,8 +168,14 @@ jobs:
             echo "::warning::The restored LongMemEval-S dataset failed its sha256 check; downloading it again."
             rm -f "$f"
           fi
-          [ -s "$f" ] || curl -fsSL --connect-timeout 30 --max-time 300 --retry 2 -o "$f" "$LME_S_URL"
+          downloaded=false
+          if [ ! -s "$f" ]; then
+            curl -fsSL --connect-timeout 30 --max-time 300 --retry 2 -o "$f" "$LME_S_URL"
+            downloaded=true
+          fi
           echo "$LME_S_SHA256  $f" | sha256sum -c -
+          # Written only after the check passed: the save step keeps a copy this run downloaded and checked.
+          echo "downloaded=$downloaded" >> "$GITHUB_OUTPUT"
       # The all-minilm tag can move to other weights. The pulled model's digest keys the embedding cache here, and the
       # script keys its cache namespace and the baseline on it too, so other weights never reuse old vectors or numbers.
       - name: Pull the local embedding model
@@ -242,12 +252,12 @@ jobs:
             exit 1
           fi
       # Saved even when a step above failed, so the next run starts warm. Never over an exact hit (a re-run of the same
-      # run), and only once the input is good: a dataset that passed its sha256 check, and an embedding cache the
+      # run), and only once the input is good: a dataset this run downloaded and checked, and an embedding cache the
       # pre-gate opened and ran on to its report (it exits non-zero when it cannot open the cache), so a damaged cache
       # is never saved again under a new key.
       - name: Save the LongMemEval-S dataset
         id: lmesave
-        if: always() && steps.lmecache.outputs.cache-hit != 'true' && steps.lmedownload.outcome == 'success'
+        if: always() && steps.lmecache.outputs.cache-hit != 'true' && steps.lmedownload.outcome == 'success' && steps.lmedownload.outputs.downloaded == 'true'
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: ~/datasets/longmemeval/longmemeval_s_cleaned.json
