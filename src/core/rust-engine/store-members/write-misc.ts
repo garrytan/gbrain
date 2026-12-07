@@ -253,8 +253,8 @@ export const readJobPrincipal: StoreMember<[principal: { kind: JobPrincipalKind;
   if (principal.kind === 'oauth_client') {
     const row = await readOauthClient(brain, principal.id);
     if (!row) return null;
-    const { client_id, deleted_at, scope, source_id, bound_slug_prefixes, surface, allowed_operations } = row;
-    return { client_id, deleted_at, scope, source_id, bound_slug_prefixes, surface, allowed_operations };
+    const { client_id, deleted_at, scope, source_id, bound_slug_prefixes, surface, allowed_operations, bound_tools, bound_source_id } = row;
+    return { client_id, deleted_at, scope, source_id, bound_slug_prefixes, surface, allowed_operations, bound_tools, bound_source_id };
   }
   const id = uuidText(principal.id);
   const raw = await storeCall({ member: 'readJobPrincipal' }, () => brain.readAccessToken(id)) as Record<string, unknown> | null;

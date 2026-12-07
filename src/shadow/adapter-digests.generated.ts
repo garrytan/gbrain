@@ -571,7 +571,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/write-guards.ts", "d19c432e846128045951e107ebd7b188d8494377490187f0138cda245373754e"],
 
-  ["store-members/write-misc.ts", "3f9e5686ca44bddcce524a78273eec182ba50764e6ebb54fe09226b08bb5f0b2"],
+  ["store-members/write-misc.ts", "fb5edf8d6efcc64e547a430378677bd15fe45adaf5258378e39f247bbb5f74ea"],
 
   ["store-members/write-scope.ts", "a3b1efe408218b3f447e74b20ffec06d90f8c8c4ce90f1c4f2f100e138ff7380"],
 

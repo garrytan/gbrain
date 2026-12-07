@@ -24,6 +24,10 @@ export interface TypedRequest {
   outcome?: unknown;
   digest?: string;
   principalId?: string;
+  /** Default `local_cli`; a receipt read by a stdio caller is admitted as `local_stdio`, one a token caller reads as `legacy_token` (its principal id is the token's). */
+  principalKind?: 'local_cli' | 'local_stdio' | 'legacy_token';
+  /** Default `{}`; a receipt a remote caller reads back needs the authority its own admission would have stored. */
+  authority?: unknown;
   requestId?: string;
 }
 
@@ -33,9 +37,9 @@ export async function seedTypedRequest(engine: BrainEngine, r: TypedRequest): Pr
   if (!source) throw new Error(`seedTypedRequest: no source ${r.source}`);
   const requestId = r.requestId ?? randomUUID();
   const row = await engine.insertWriteRequest({
-    principalKind: 'local_cli', principalId: r.principalId ?? 'collate', requestId, operation: r.operation ?? 'put_page', sourceId: r.source,
+    principalKind: r.principalKind ?? 'local_cli', principalId: r.principalId ?? 'collate', requestId, operation: r.operation ?? 'put_page', sourceId: r.source,
     sourceIncarnation: source.incarnation, pageId: null, slug: r.slug === undefined ? 'notes/x' : r.slug, worktreeId: null, topologyGeneration: null,
-    digest: r.digest ?? 'x', intent: r.intent ?? {}, authority: {}, intentBytes: 0, terminalReservation: 0, targetKind: 'page',
+    digest: r.digest ?? 'x', intent: r.intent ?? {}, authority: r.authority ?? {}, intentBytes: 0, terminalReservation: 0, targetKind: 'page',
     protocolVersion: 1, admitterVersion: 'v-collate', admitterHostId: null, counterKeys: [], clientRequestId: null,
     state: 'queued', deferredRefreshId: null,
   });

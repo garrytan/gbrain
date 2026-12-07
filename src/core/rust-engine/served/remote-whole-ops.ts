@@ -20,13 +20,19 @@
  *  - A grant that names a member credential's principal (the owner's floor serving a member, an HTTP MCP server say)
  *    runs only as the store has that credential: served/remote-claim.ts checks it before anything runs.
  *  - The client strips the bearer token from the grant it sends.
- *  - One operation crosses in one parameter form only (REMOTE_WHOLE_PARAM_FORMS): request_tools, as a surface persist.
+ *  - An operation may cross in one parameter form only (REMOTE_WHOLE_PARAM_FORMS): request_tools, as a surface persist; list_skills
+ *    and get_skill, with schema_version 2.
  *  - A guest note's attribution crosses as the X-Gbrain-Guest header and _meta.guest only (claimedGuestChannels); the
  *    server runs the same guest admission on it (listed writer, label syntax, frontmatter, readers), from its own store.
  * Fencing and replay: the owner's persistence journal and claim fences, unchanged; a journaled operation reuses the wire
  * request id (served/session.ts), so a retry after a restart is answered by the journal's own receipt, never a second
- * write. One read crosses whole too, run_doctor: a retry of it with no request record runs it again
- * (replayableWholeRead), and only while its definition still says it writes nothing.
+ * write. Reads cross whole too: run_doctor, the admin-scope job reads (get_job, get_job_progress, list_jobs and
+ * get_job_stats), the shared-skill catalog reads, get_skill_policy, and the write-receipt reads get_write_request and
+ * list_write_requests (their member lookups never reach a client). A retry of one with no request record runs it again
+ * (replayableWholeRead), and only while its definition still says it writes nothing. A whole read is never answered from a
+ * finished request record, and never from a running one: a resend of a finished one runs it again under the caller's
+ * current authorization, and a resend of a running one is refused busy (`owner_busy`) so its retry does (served/requests.ts `begin`).
+ * A write or journaled operation still attaches to its running original.
  */
 import { opError, type AuthInfo, type Operation, type OperationContext } from '../../ops/contract.ts';
 import type { McpSurface } from '../../../mcp/surface.ts';
@@ -72,6 +78,27 @@ export const REMOTE_WHOLE_OPERATIONS: Readonly<Record<string, string>> = {
   // Ruled 2026-11-28 (lane L3 S1): an admin-scope read (test/rust-served-remote-whole-ops.test.ts names it). Its checks
   // read the brain server's store and host, so it crosses whole instead of as hundreds of single member reads.
   run_doctor: 'test/engine-parity/served-remote-doctor.test.ts',
+  // Ruled 2026-11-28 (lane L3 S5): admin-scope job reads (test/rust-served-remote-whole-ops.test.ts names them). Their rows
+  // hold the job queue token and the submission authority, which publicJob removes on the server, before the wire. An
+  // agent-scope caller (assertJobOwned reads raw SQL), wait_job, get_agent_job and a list_jobs `finished_since` stay refused.
+  // get_status_snapshot is not listed: its sync report reads raw SQL (sync-status-report.ts), which the Rust engine refuses.
+  get_job: 'test/engine-parity/served-remote-jobs.test.ts',
+  get_job_progress: 'test/engine-parity/served-remote-jobs.test.ts',
+  list_jobs: 'test/engine-parity/served-remote-jobs.test.ts',
+  get_job_stats: 'test/engine-parity/served-remote-jobs.test.ts',
+  // Ruled 2026-11-28 (lane L3 S5): the shared-skill catalog reads, read-scope and writing nothing. They read the catalog's cursor
+  // key (the brain's token secret), which never crosses to a remote caller, so the brain server runs them whole. list_skills and
+  // get_skill cross only with schema_version 2 (REMOTE_WHOLE_PARAM_FORMS); get_skill_asset in every form.
+  list_skills: 'test/engine-parity/served-remote-skills-catalog.test.ts',
+  get_skill: 'test/engine-parity/served-remote-skills-catalog.test.ts',
+  get_skill_asset: 'test/engine-parity/served-remote-skills-catalog.test.ts',
+  // Ruled 2026-12-03 (lane L3 S5 merge): reads that write nothing and now resolve the caller's member on the way (trunk's
+  // owner-only skill sources, per-member receipt visibility). Those lookups (readCredentialMemberId, readLiveMember,
+  // listSourceRoutingRows) are never sent to a client, so the brain server runs the whole operation instead. get_skill_policy
+  // is the publisher's stored-policy read (admin scope with skill_publisher); the two receipt reads are write-scope.
+  get_skill_policy: 'test/engine-parity/served-remote-oauth-principal.test.ts',
+  get_write_request: 'test/engine-parity/served-remote-write-requests.test.ts',
+  list_write_requests: 'test/engine-parity/served-remote-write-requests.test.ts',
 };
 
 /**
@@ -82,6 +109,19 @@ export const REMOTE_WHOLE_OPERATIONS: Readonly<Record<string, string>> = {
  */
 const REPLAYABLE_WHOLE_READS: Readonly<Record<string, ReadonlySet<string>>> = {
   run_doctor: new Set(['tier', 'only']),
+  get_job: new Set(['id']),
+  get_job_progress: new Set(['id']),
+  // `finished_since` is on the list because the definition carries it (every definition parameter must be listed); the
+  // server still refuses that form (its terminal-event read is raw SQL), so a replay of it is a refusal too.
+  list_jobs: new Set(['status', 'queue', 'name', 'limit', 'cursor', 'fields', 'finished_since']),
+  get_job_stats: new Set(['queue', 'since_hours']),
+  // Every parameter of each definition, not only the ones a caller sends: a new parameter fails the replay closed until it is named here.
+  list_skills: new Set(['schema_version', 'limit', 'cursor', 'source_id', 'section', 'query']),
+  get_skill: new Set(['schema_version', 'qualified_id', 'expected_brain_id', 'source_incarnation', 'pack_id', 'revision', 'name', 'source_id']),
+  get_skill_asset: new Set(['source_id', 'source_incarnation', 'name', 'pack_id', 'qualified_id', 'expected_brain_id', 'revision', 'path']),
+  get_skill_policy: new Set(['source_id']),
+  get_write_request: new Set(['request_id', 'applied']),
+  list_write_requests: new Set(['source_id', 'limit', 'before']),
 };
 
 /**
@@ -108,6 +148,58 @@ export async function replayableWholeCall(kind: unknown, member: unknown, args: 
 }
 
 /**
+ * True when a frame is a whole read of REPLAYABLE_WHOLE_READS whose definition still writes nothing: a resend of it is
+ * re-authorized, never answered from a stored or a running result. Unlike replayableWholeCall this does not look at the
+ * parameter keys: the handler ignores a key it does not know, so a call with one is still the same read and must be
+ * authorized again (review G7). The key check stays with replay when the server has no record.
+ */
+export async function rerunWholeRead(kind: unknown, member: unknown, args: unknown): Promise<boolean> {
+  if (kind !== 'fn' || member !== OWNER_RUN_OPERATION || !Array.isArray(args) || typeof args[0] !== 'string') return false;
+  if (!Object.hasOwn(REPLAYABLE_WHOLE_READS, args[0])) return false;
+  const { operationsByName } = await import('../../operations.ts');
+  return operationsByName[args[0]]?.mutating === false;
+}
+
+/**
+ * The whole operations that answer only a caller with a credential, as the brain server sees it: the receipt reads resolve the
+ * caller's principal (its stdio writer, or its member) from the claim, and a frame with no claim would be resolved from the SERVER's
+ * own stdio registration and configured stdio member, another installation's identity. So the client refuses them for a caller with no
+ * grant (credentialRefusal), and the server refuses a frame with none (remoteOperationContext). "None" includes a grant whose principal is
+ * not a well-formed legacy_token or oauth_client (credentialPrincipal). A member key's connection has a claim at the server (the stored
+ * grant, with its principal, replaces the frame's), so it is not refused.
+ */
+export const REMOTE_WHOLE_CLAIM_REQUIRED: ReadonlySet<string> = new Set(['get_write_request', 'list_write_requests']);
+
+/** The refusal of a receipt read that has no credential to be answered for: nothing ran and nothing was sent. */
+function credentialRequired(name: string): Error {
+  return opError('permission_denied', `${name} on a served client needs a credential: a caller with no credential is not answered as the brain server's own stdio writer, so nothing ran.`,
+    'Call it with a credential (an access token or OAuth client) the brain server knows, or read the receipt on the machine that holds the brain.',
+    { reason: 'credential_required', retryable: false, detail: `member=${name} via=served ran=false written=nothing` });
+}
+
+/**
+ * The client's check, before it sends a whole operation of REMOTE_WHOLE_CLAIM_REQUIRED: a refusal when the caller has no grant to
+ * claim (and its connection is not a member key's, which the server answers under the stored grant) or names a stdio member (a
+ * member the server could not check), else null.
+ */
+export function credentialRefusal(name: string, ctx: OperationContext, memberKey: boolean): Error | null {
+  if (!REMOTE_WHOLE_CLAIM_REQUIRED.has(name)) return null;
+  return ctx.stdioMember !== undefined || (!memberKey && !credentialPrincipal(claimedAuth(ctx))) ? credentialRequired(name) : null;
+}
+
+/**
+ * True when `auth` names a credential principal the store can check: a legacy token or an OAuth client with an id. A grant with scopes
+ * and no such principal (omitted, null or malformed) names no credential, so the receipt lookup would fall back to the brain's own stdio
+ * writer (persistence/page-mutations.ts requestPrincipalForContext) and verifyRemoteClaim returns early for it (remote-claim.ts).
+ */
+function credentialPrincipal(auth: unknown): boolean {
+  const principal = auth && typeof auth === 'object' ? (auth as { principal?: unknown }).principal : undefined;
+  if (!principal || typeof principal !== 'object') return false;
+  const { kind, id } = principal as { kind?: unknown; id?: unknown };
+  return (kind === 'legacy_token' || kind === 'oauth_client') && typeof id === 'string' && id !== '';
+}
+
+/**
  * Operations that cross whole only in one form of their parameters (for the caller's claimed grant); any other form runs
  * on the client, as before. request_tools crosses only as the persist `{surface}` without `tools`, for a grant with an
  * OAuth client id: the listing and descriptor forms read the operation registry in the client process, and the stdio
@@ -117,6 +209,9 @@ export async function replayableWholeCall(kind: unknown, member: unknown, args: 
 export const REMOTE_WHOLE_PARAM_FORMS: Readonly<Record<string, (params: Record<string, unknown>, auth: Record<string, unknown> | null) => boolean>> = {
   request_tools: (params, auth) => params.surface !== undefined && params.tools === undefined
     && typeof auth?.clientId === 'string' && auth.clientId !== '',
+  // Only the schema 2 catalog: the other forms (schema 1 and the unversioned call) run on the client.
+  list_skills: params => params.schema_version === 2,
+  get_skill: params => params.schema_version === 2,
 };
 
 /** True when `name` is a whole operation a remote caller may send over the served wire. */
@@ -232,11 +327,16 @@ export function remoteOperationContext(name: string, op: Operation, context: unk
   const auth = (claim as { auth?: unknown } | null)?.auth;
   // A remote caller with no grant (an MCP stdio client of the owner's own process) runs with none, as in process.
   const guest = guestChannelsOf(name, context);
-  if (auth === null || auth === undefined) return { ...contextKeys(context), ...guest };
+  if (auth === null || auth === undefined) {
+    if (REMOTE_WHOLE_CLAIM_REQUIRED.has(name)) throw credentialRequired(name);
+    return { ...contextKeys(context), ...guest };
+  }
   if (typeof auth !== 'object' || Array.isArray(auth) || !Array.isArray((auth as { scopes?: unknown }).scopes)
     || !(auth as { scopes: unknown[] }).scopes.every(s => typeof s === 'string')) {
     throw ownerIpcRefusal(name, 'its caller grant is not an object with a scope list');
   }
+  // A receipt read answers a credential's own receipts: a grant that names none is refused like no grant (credentialRequired).
+  if (REMOTE_WHOLE_CLAIM_REQUIRED.has(name) && !credentialPrincipal(auth)) throw credentialRequired(name);
   const scopes = (auth as { scopes: string[] }).scopes;
   if (!operationScopesAllowed(scopes, op)) {
     throw opError('permission_denied', `${name} needs the ${op.scope ?? 'read'} scope, which the caller's grant does not hold, so nothing ran.`,

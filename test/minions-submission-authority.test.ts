@@ -11,7 +11,7 @@ import { buildJobContext } from '../src/core/minions/job-context.ts';
 import { jobsOperations } from '../src/core/ops/jobs.ts';
 import { authorizeLegacyJobs } from '../src/core/minions/authorize-legacy.ts';
 import { readSourceFileSync, writeSourceFileSync, withSourceFilesystemLock } from '../src/core/minions/source-filesystem.ts';
-import { APPLICATION_AUTHORITY, assertCurrentRemoteJobPrincipal, assertNoUnreviewedJobs, assertRemoteJobControl, authorizeJobExecution, prepareRemoteJob, withSubmissionAuthority } from '../src/core/minions/submission-authority.ts';
+import { APPLICATION_AUTHORITY, assertCurrentRemoteJobPrincipal, assertNoUnreviewedJobs, authorityDigest, assertRemoteJobControl, authorizeJobExecution, prepareRemoteJob, withSubmissionAuthority } from '../src/core/minions/submission-authority.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -142,7 +142,7 @@ describe('generic remote job authority', () => {
 
   test('the current-principal check reads the client and the token through a typed engine member, not caller raw SQL', () => isolated(async () => {
     // The two statements assertCurrentRemoteJobPrincipal ran before they moved to readJobPrincipal; a Rust brain refuses caller raw SQL.
-    const moved = (sql: string) => sql.startsWith('SELECT client_id, deleted_at, scope, source_id, bound_slug_prefixes, surface, allowed_operations FROM oauth_clients')
+    const moved = (sql: string) => sql.startsWith('SELECT client_id, deleted_at, scope, source_id, bound_slug_prefixes, surface, allowed_operations, bound_tools, bound_source_id FROM oauth_clients')
       || sql === 'SELECT * FROM access_tokens WHERE id = $1';
     const strict = new Proxy(engine, { get(target, key) {
       if (key === 'executeRaw') return (sql: string, params?: unknown[]) => moved(sql) ? Promise.reject(new Error('caller raw SQL in the principal check')) : target.executeRaw(sql, params);
@@ -162,6 +162,38 @@ describe('generic remote job authority', () => {
     await expect(assertCurrentRemoteJobPrincipal(strict, client)).rejects.toThrow('OAuth client is missing or revoked');
     // A token id named as a client finds no client.
     await expect(assertCurrentRemoteJobPrincipal(strict, { ...client, principal: { kind: 'oauth_client', id: legacyId } })).rejects.toThrow('OAuth client is missing or revoked');
+  }));
+
+  // readOauthClient is the whole client row (secret hash included) and is not a read a served client may send; a strict engine refuses it.
+  const withoutWholeClientRead = () => new Proxy(engine, { get(target, key) {
+    if (key === 'readOauthClient') return () => Promise.reject(new Error('readOauthClient is the whole client row; a principal check must not read it'));
+    const value = Reflect.get(target, key, target);
+    return typeof value === 'function' ? value.bind(target) : value;
+  } }) as BrainEngine;
+
+  test('the generic principal check of an OAuth client reads it through readJobPrincipal, not the whole client row', () => isolated(async () => {
+    const strict = withoutWholeClientRead();
+    const client = (await prepareRemoteJob(ctx(), 'lint', {})).authority;
+    await assertCurrentRemoteJobPrincipal(strict, client);
+    await engine.executeRaw("UPDATE oauth_clients SET deleted_at = now() WHERE client_id = 'client-a'");
+    await expect(assertCurrentRemoteJobPrincipal(strict, client)).rejects.toThrow('OAuth client is missing or revoked');
+  }));
+
+  test('the old-shape agent check reads its OAuth client through readJobPrincipal, not the whole client row', () => isolated(async () => {
+    const strict = withoutWholeClientRead();
+    await engine.executeRaw("UPDATE oauth_clients SET deleted_at = NULL, scope = 'read agent', bound_tools = ARRAY['search','get_page'], delegated_namespace = 'prefixes', delegated_slug_prefixes = ARRAY['wiki/'], bound_source_id = 'default', federated_read = ARRAY['default'], bound_max_concurrent = 1 WHERE client_id = 'client-a'");
+    const caller = ctx(); caller.auth!.scopes = ['read', 'agent'];
+    const submitAgent = jobsOperations.find(op => op.name === 'submit_agent')!;
+    const result = await submitAgent.handler(caller, { prompt: 'Fixture task', allowed_tools: ['search'], allowed_slug_prefixes: ['wiki/example/'] }) as { id: number };
+    const job = (await queue.getJob(result.id))!;
+    // The older explicit authority shape: a job accepted without a delegation snapshot in its data.
+    const { __delegation_grant: _snapshot, ...data } = job.data as Record<string, unknown>;
+    const old = { ...job, data, submission_authority: { ...job.submission_authority!, payloadHash: authorityDigest(data) } } as typeof job;
+    await expect(authorizeJobExecution(strict, old)).resolves.toBeDefined();
+    await engine.executeRaw("UPDATE oauth_clients SET bound_tools = ARRAY['get_page'] WHERE client_id = 'client-a'");
+    await expect(authorizeJobExecution(strict, old)).rejects.toThrow('outside the current binding');
+    await engine.executeRaw("UPDATE oauth_clients SET deleted_at = now() WHERE client_id = 'client-a'");
+    await expect(authorizeJobExecution(strict, old)).rejects.toThrow('agent owner is missing or revoked');
   }));
 
   test('retry/resume/replay retain authority; remote overrides and other principals cannot restart', () => isolated(async () => {

@@ -422,6 +422,187 @@ the caller's tools/list_changed hook, as the in-process persist does. The persis
 only: a grant whose principal is another client, or a legacy token, never sets a client's surface (the handler refuses
 `client_mismatch`, or answers `persisted: false` for a legacy token), in process and over the wire alike.
 
+**The job reads (S5).** `get_job`, `get_job_progress`, `list_jobs` and `get_job_stats` are admin-scope reads that write
+nothing. Their rows hold the job queue token and the submission authority (`getJob`, `listJobPage`, which stay on
+`OWNER_IPC_REMOTE_DENY`), so they cross whole like `run_doctor`: the brain server runs the handler, and `publicJob` removes the
+authority and redacts the queue token and a running job's lock token on the server, before the wire. The lock token is
+a worker's fence; no worker reads it from an op answer, so every op caller (local, MCP stdio, MCP HTTP, a member's
+credential on a served route) sees a held lock as `[redacted]`. Each may run again on a retry with no request record;
+the replay row of each lists every parameter of its definition (`list_jobs` lists `finished_since` only for that reason).
+`served-remote-jobs` proves the answers on every arm and that no queue token or authority is in an answer, notice or log
+line. These forms stay refused on a served client, each a typed refusal pinned on both served routes: `wait_job` (a whole
+wait would hold one of the owner's request permits for up to 55 s), `get_agent_job` and an agent-scope `get_job` or
+`get_job_progress` (`assertJobOwned` reads raw SQL), a `list_jobs` with `finished_since` (terminal-events.ts reads raw SQL),
+a remote `submit_job` (mutating, not a whole operation), `sources_status` (raw SQL), and `get_status_snapshot`: its sync report
+(`buildSyncStatusReport`, sync-status-report.ts) reads raw SQL whenever a source exists, so it answers on no Rust arm. A named
+limit: remote `get_status_snapshot` is refused on multi-user Rust (buildSyncStatusReport is executeRaw).
+
+**The write-receipt, conflict, attribution and watch reads (S5).** `get_write_request` and `list_write_requests` cross whole
+(ruled 2026-12-03, lane L3 S5 merge; see "The member-lookup reads" below). A remote `list_write_conflicts`,
+`get_write_attribution` and `list_watches` run on the client and cross as typed reads; the list below is the eight typed reads
+the S5 slice first opened, three of which (`readRequestIndexStates`, `readRequestEffects`, `readWriteWatermarkRow`) the two
+receipt reads no longer send from a served client:
+`readRequestIndexStates`, `readRequestEffects`, `readWriteWatermarkRow`, `listDriftConflictGroups`, `readDriftConflictBounds`,
+`readDriftConflictDetails`, `readRowAttribution` and `listWakeWatches`. Each but `readRequestIndexStates` (which carries no row
+data) takes a scope argument the client chose and is an A1 row. `served-remote-write-requests` and `served-remote-watches`
+prove them; the `applied: true` paths of a pending or committed receipt read raw SQL and are not proved there. A stdio
+`list_watches` caller still refuses at `readLiveMember` (not served). Five more members are denied, each with its reason:
+`listUnreviewedJobs`, `lockLegacyAccessTokens`, `readLiveOauthClients`, `readSharedSkillDeliveryBatch` and
+`readSharedSkillMember`. 31 local-only rows now carry a `not reached:` reason.
+
+**The skill catalog reads (S5).** `list_skills` and `get_skill` with `schema_version: 2`, and `get_skill_asset`, are read-scope
+reads that write nothing. Their handlers read the catalog's cursor key (the brain's token secret, `readSharedSkillCatalogIdentity`),
+which never crosses to a remote caller, so they cross whole like `run_doctor`: the brain server runs the handler, the key stays on
+the server, and no answer, notice or log line carries it. The other forms of `list_skills` and `get_skill` (no `schema_version: 2`)
+run on the client as before. Each may run again on a retry with no request record, on the same terms as `run_doctor`; the replay
+row of each lists every parameter of its definition. `served-remote-skills-catalog` proves them. `get_skill_policy` crosses whole
+too (ruled 2026-12-03; below). An OAuth client's grant is read through `readOAuthClientMemberGrant` and, for a queued job,
+`readJobPrincipal` (which now also carries `bound_tools` and `bound_source_id`), never through the whole client row, whose secret
+hash a remote caller must not receive (`readOauthClient` stays refused). `served-remote-oauth-principal` proves it. `join_brain`, `leave_brain` and `sync_brain_skills`
+stay refused on a served client: they stop at `readSharedSkillServingEpoch`, the member authority's epoch read, and nothing runs
+(`served-remote-skills-membership`). S5 makes no per-user security claim; per-user access must not lift while a1-arg-guards.tsv has rows.
+
+**The member-lookup reads (S5, ruled 2026-12-03).** Merging trunk's multi-user guards made three reads resolve the caller's member
+on the way: `get_skill_policy` (the owner-only skill-source filter reads `readCredentialMemberId` and `listSourceRoutingRows`) and
+`get_write_request` and `list_write_requests` (per-member receipt visibility reads `readLiveMember`). Those three members are local-only
+and stay so: no `OWNER_IPC_REMOTE_READS` entry, no `a1-arg-guards.tsv` row. The three operations cross whole instead, as `list_skills`
+does, in every parameter form (no `REMOTE_WHOLE_PARAM_FORMS` entry): `get_skill_policy` is an admin-scope read that needs `skill_publisher`;
+the two receipt reads are write-scope reads. The brain server verifies the caller's claim against its stored grant, runs the handler
+in process under it, so the handler's own authorization (the principal and grant checks, the owner-only source filter, the per-member
+receipt fence) applies exactly as for an in-process caller, and answers. A caller with no claim, a non-owner member and a token outside
+its source grant get no more than the same caller in process (`served-remote-oauth-principal`, `served-remote-write-requests`, each on
+PGLite, Postgres and the Rust arm, call frame and in-transaction). A raw remote client frame of `readCredentialMemberId`,
+`listSourceRoutingRows` or `readLiveMember`, outside or inside a held transaction, still refuses `engine_capability_missing`. On a
+served route a deleted, revoked or narrowed credential is refused first by the server's claim check with the same `permission_denied`
+code and a narrower message. Each replays with no request record on its own parameters only. `list_write_conflicts` and
+`get_write_attribution` do not look up a member, pass on their typed members, and stay as they were.
+
+**Review round 1 of the S5 merge (2026-12-03).** Three rules and one named loss follow from the review.
+(1) A receipt read needs a credential on a served client. `get_write_request` and `list_write_requests` with no claim, or from a
+caller marked as the local stdio member, are refused `permission_denied` / `credential_required` on the client, and again on the brain
+server for a frame with no claim (remote-whole-ops.ts `credentialRefusal`, `remoteOperationContext`): a no-claim frame would otherwise
+resolve to the server's own stdio writer and answer that writer's receipts. A member key's connection is exempt on the server because
+its stored grant replaces the frame's claim. Named loss: a stdio caller with no credential on a served client can no longer read its
+write receipts; it must use a credential. In process, and on an unserved client, the read is unchanged.
+(2) `get_skill_policy` from a no-claim stdio caller is refused on a served client (`insufficient_scope`), because the verified local
+writer the in-process branch needs does not exist on the server for that caller. A verified local stdio writer still passes in process.
+(3) A whole read is re-authorized on every resend. A finished record of a whole read (any `REPLAYABLE_WHOLE_READS` entry: the receipt
+reads, `list_skills`, `get_skill`, `get_skill_asset`, `get_skill_policy`, the job reads and `run_doctor`) is dropped when the same
+request id arrives again, retry or not, and the read runs again under the credential's current state, so a revoked credential or a page
+that stopped being readable to the caller is never answered from a stored outcome (served/requests.ts `begin`, `reauthorize`).
+Named loss: a resent whole read costs a second run (most for `run_doctor`). A read still running answers its attached resends, and a
+write or journaled operation keeps its stored outcome and runs once. A member key's whole read runs under its stored grant and never
+the grant its frame claims (`served-remote-whole-read-retry`).
+
+**Review round 2 of the S5 merge (2026-12-03).** Two rules, one named loss and one open item follow from the second review.
+(1) A receipt read needs a well-formed credential principal, not only a grant. `get_write_request` and `list_write_requests` are
+refused `permission_denied` / `credential_required` unless the grant's `principal` is an object of kind `legacy_token` or
+`oauth_client` with a non-empty string id. It is checked on the client (`credentialRefusal`) and on the brain server after a member
+key's stored grant has replaced the claim (`remoteOperationContext`, `credentialPrincipal`). Without it a grant with write scope and no
+principal passed the claim check (remote-claim.ts returns early for an absent or null principal) and the lookup fell back to the
+server's own stdio writer. Named loss: a grant with no, null or malformed principal can no longer read receipts. The audit of the same
+shape found no other crossed read that falls back to a host-local identity: the skill reads need the verified-local-writer scope that
+only the server's own credential verifier enters, and the job reads and `run_doctor` use no identity. A raw-frame test pins
+`get_skill_policy` and `list_skills` with publisher scopes and no or null principal as refused.
+(2) A whole read resent while its original is still running no longer attaches to it. Round 2 made it wait and run again; round 4
+replaced that with a busy refusal (see Review round 4), so a credential revoked while the original ran is never answered from the
+original's outcome. This covers the whole reads of `REPLAYABLE_WHOLE_READS` only; a running write or journaled operation still attaches
+and runs once.
+Open item for the lead: a whole write with no claim or a principal-less grant still resolves to the server's `local_stdio` writer
+(`requestPrincipalForContext`). That is the owner relay's own identity and by earlier ruling, so it was left alone; it is outside the
+receipt reads.
+
+**Review round 3 of the S5 merge (2026-12-03).** Two rules follow from the third review.
+(1) Whether a resend of a whole read runs again is decided by the operation, not by its parameter keys. Every call of a whole read of
+`REPLAYABLE_WHOLE_READS` whose definition still writes nothing is re-authorized on resend, finished or running, even when it carries a
+key its handler ignores (`rerunWholeRead`; served/requests.ts `begin`). The stricter key check stays only for a retry the server has no
+record of (`replayableWholeCall`): such a retry runs again only with recognized keys, and otherwise ends `outcome_unknown`. A retry
+whose finished record the server held runs again. This was the smaller change than rejecting unknown keys before admission, which would
+have changed what every accepted call may carry.
+(2) Superseded in round 4: round 3 kept a waiting resend as a pending call (served/session-wait.ts, a 30 s total bound). That code is
+removed; see Review round 4.
+
+**Review round 4 of the S5 merge (2026-12-03).** The fourth review found three more faults in the wait-and-readmit code (G9: readmission
+dropped cancellation and a duplicate frame could take the id; G10: a resend could reserve an id a dispatched call already owned; G11: the
+30 s bound was not armed while queued). The wait code is deleted (served/session-wait.ts and the `wait` admission kind), and two rules
+replace it.
+(1) A resend of a non-mutating whole read (`rerunWholeRead`) that finds its original still running is refused at once with `owner_busy`
+(reason `queue_full`, the code the client already retries with backoff, as a fresh call within the caller's budget). The refusal never
+attaches, never waits, never reserves an id and never receives the original's outcome. The client's retry finds the finished record, which
+is dropped, and the read runs again under the caller's current authorization (served/requests.ts `begin`). A running write or journaled
+operation still attaches and runs once. Named loss: a resend of a read that is still running is refused as busy and must retry. This
+replaces the round 3 loss of 30 s. The `queue_full` reason is a guess: the existing reasons are `queue_full`, `inflight_bytes` and
+`connections`, and its message ("already has N calls waiting") is imprecise for this case; no reason was added.
+(2) A call frame whose id is already in the connection's call table, being prepared, or a transaction call is refused `duplicate_id`
+before it reaches the request table (served/session-calls.ts `refusedReusedId` also checks `callOpen`), so a resend cannot take the id of
+a dispatched call and the dispatched call replies once.
+Tests (test/rust-served-whole-read-retry.serial.test.ts, 10 pass): the busy refusal with a deterministic barrier (the original is paused
+by a test-local handler wrapper and the resend's own immediate answer is the barrier), the retried resend refused after release and
+revocation, the extra-key running case, and the duplicate id against a held call. Removed with the code they tested: the cancel-while-
+waiting, duplicate-while-waiting and deadline-while-waiting tests. No test of the 30 s bound ever existed. Against the round 3 source the
+busy and extra-key running tests and the duplicate-id test fail (7 pass 3 fail). Mutations (rust-env): dropping the busy return fails
+three tests (7 pass 3 fail); dropping the `callOpen` check fails the duplicate-id test (9 pass 1 fail).
+
+**Review round 5 of the S5 merge (2026-12-03).** The fifth review found two faults in the preparation queue that ordinary calls share
+(not only whole reads). Both are fixed inside served/session.ts and served/session-calls.ts.
+(1) G12: a call frame is checked for a reused id when it arrives, not only when it is prepared. A frame whose id a dispatched call, a call
+being prepared, a transaction call or a frame already waiting in the queue owns is refused `duplicate_id` at once and never queued. Before,
+the owner of the id could reply while an earlier call held the queue, and the waiting frame then passed the preparation-time check and
+produced a second result under the freed id. The preparation-time check stays.
+(2) G13: each call frame gets its cancel state (an `AbortController` in `queued`) when it arrives, and it is the controller later used
+for `preparing`. A cancel frame or the close of the connection aborts a frame that is still waiting, and preparation returns before it
+touches the request table, so the frame never runs and never replies (a cancel of a frame being prepared already sent no reply). Before,
+a cancel that arrived while a frame waited behind another call was lost and the frame ran afterwards.
+Tests (test/rust-served-whole-read-retry.serial.test.ts, 13 pass, deterministic: the queue is held by a read that waits for a commit
+position the test's injected position reader never reaches, and the test waits for the owner's first position read before it sends the
+next frame): a dispatched call's id reused behind a held queue, a queued frame's id reused, and a cancelled queued frame that never runs
+or replies. The first and third are red on the round 4 head (the first hangs, since the duplicate is not answered until the queue
+clears, so it fails at the test peer's 8 s bound; the third fails on its assertions: the frame ran once and answered). Mutations (rust-env):
+removing the arrival check fails 2 tests (11 pass 2 fail); removing the queued-frame ownership part fails 1 (12 pass 1 fail); removing
+the cancel's abort of a queued frame fails 1 (11 pass 1 fail). Not caught: the abort of queued frames when the connection closes, the
+`aborted || closed` check at the top of preparation, and the one before the request table, each on its own and the last two together.
+They back each other up and the existing abort check before dispatch (which runs after request-table admission), so what they add is
+that a cancelled frame does not take or drop a request record; no test pins that.
+
+**Review round 6 of the S5 merge (2026-12-03).** The sixth review found one fault the round 5 diff introduced (G14, fixed) and three
+that were already in the base (G15 to G17, left open on purpose).
+G14 (High): the arrival check converted the raw `member` or `name` with `String(...)` in the socket data callback, so an authenticated
+peer could send a JSON object whose conversions are not functions (for example `{"toString":1,"valueOf":1}`) and throw a `TypeError` out
+of the reader. A call or fn frame is now checked by type first (`callFields` in served/session.ts: the name must be a string and the id a
+number or numeric string that is an integer); a frame that fails is answered `frame_malformed` (reason `call_fields`, member label
+`frame`, id 0 when the id itself is not usable) and the connection stays up. Test: one test sends an unconvertible `member`, `name` and
+`id` and then a valid call (red before the fix with `TypeError: No default value` from the reader; 14 pass after). Mutations (rust-env):
+converting the member again fails 1 test (13 pass 1 fail); converting the id again fails 1 (13 pass 1 fail).
+Open items, pre-existing and not fixed here (sent to the owner of the follow-up work): G15 (a deferred reply, an attached request or a
+stored write replay waiting for a replica, no longer owns its frame id or cancel state once preparation returns); G16 (a transaction
+begin or commit that still owes its reply does not reserve its frame id); G17 (a call being prepared can send a refusal after its cancel
+if the cancel arrives during the position read or the replica-busy check).
+The same family is closed too (follow-up to G14): the `cancel` and `txn` frames and a `txn` field on a call frame no longer convert
+before a type check (`wireId` and `wireTxnRef` in served/session-calls.ts). A cancel with an unusable id used to be a no-op; a txn
+frame with an unusable id or transaction reference, and a call frame with an unusable `txn`, are refused as `frame_malformed`
+(reasons `cancel_id`, `txn_fields`, `call_fields`). Test: one test sends the cancel, the three txn control frames, and begin, commit
+and call frames with an unconvertible `txn` (red before the fix with `TypeError: No default value`).
+
+**Review round 7 of the S5 merge (2026-12-03).** The seventh review found G14 fixed and one fault the round 6 follow-up introduced
+(G18), one more (G19) and one older (G20).
+- G18 (Medium): the follow-up answered a frame with an unusable id as `result(id 0, frame_malformed)`, and the server accepts 0 as a
+  request id, so that reply could settle a live call under id 0. Now `refuseMalformed` (served/session-calls.ts) answers a cancel,
+  call, fn or txn frame whose own id is not an integer with `result` with `id: null`. The client reads only a numeric id off a
+  result (client.ts `onFrame`), so it matches no pending call and the connection stays up. A frame whose id is usable but whose
+  other field is malformed is answered under its own id, or `duplicate_id` when a live call owns that id, as any frame is. The wire
+  has no other frame that is not tied to a call; the other choice, the `refused` frame and a close, would drop every call of the
+  connection for one bad frame.
+- G19 (Low): on a probe-token connection a txn frame got `probe_only` before its fields were checked, and a fractional id was
+  echoed. `onTxnFrame` now takes the probe refusal and sends it after the id, transaction reference and reused-id checks.
+- G20 (Medium, older): the follower client ran `String(header.replica)` on a `repl_detached` in its socket callback
+  (served/follower-serve.ts). A reply whose `replica` is not a string now stops the link with `frame_malformed` (reason
+  `repl_detached_replica`) through `onStop`, and the link closes (it reconnects as after any other drop).
+- Tests: retry serial file (17 pass): the two round 6 tests now expect `null` ids, a new test holds a call under id 0 and sends
+  an unusable-id cancel, call, fn and txn frames (the pending call is not settled and a later call answers), and a probe-token
+  test; a new `test/rust-served-follower-detach-frame.test.ts` (1 pass) runs the follower against a stand-in primary. All four new or
+  changed tests were red first. Mutations (rust-env): the null id replaced by 0 fails 4 tests; the probe refusal sent before
+  validation fails 1; `String()` on the replica again fails 1; the cancel converted with `Number()` again fails 2.
+
 **The one whole read.** `run_doctor` is an admin-scope read. Its checks read hundreds of engine members, most of them off
 `OWNER_IPC_REMOTE_READS`, so a client that ran it itself reported many checks as "could not run". It crosses whole: the
 brain server runs the doctor handler as the owner (`ctx.remote` true), under the caller's grant as a narrowing claim, and
@@ -454,9 +635,11 @@ feedback on, a remote search, query, recall and think answer on both served rout
 weights of the pages they may read and store their retrieval event for the claimed client
 (`test/engine-parity/served-remote-feedback-record.test.ts`, and think's case 4 asserts the stored event).
 
-**Reads that stay on the default ruling, by owning slice.** S5 (jobs, write requests, skills, membership): `countWaitingJobs`, `filterUnarchivedSourceIds`,
-`listAudienceAccessMembers`, `lockLegacyAccessTokens`, `readCredentialBindingForUpdate`, `readLiveAccessTokenRows`,
-`readLiveOauthClients`. S6 (pages, entities, status, code, storage, other): `countRepoBoundSources`,
+**Reads that stay on the default ruling, by owning slice.** S5 (jobs, write requests, skills, membership): `countWaitingJobs`
+(MCP initialize's readiness tail reads it; a refusal there reads as `probe_failed`), `filterUnarchivedSourceIds` (the bearer
+check, grants/read-shared.ts, reads it outside `withRemoteCaller`) and `listAudienceAccessMembers` (a remote owner read with
+lineage reads it through access/caller.ts). Each needs proof of whether its path crosses as a remote-marked frame, then a
+served row with an A1 row or a deny with its reason. S6 (pages, entities, status, code, storage, other): `countRepoBoundSources`,
 `listConnectorSources`, `listOriginTwinCounts`, `listOrphanConnectorCheckpoints`, `readDoctorSources`,
 `readOriginIndexState`, `readServerEncoding`, `sumEmbedBackfillChars`.
 
@@ -500,6 +683,9 @@ weights of the pages they may read and store their retrieval event for the claim
 `test/rust-served-a1-lock.test.ts` enforces it: while the file has rows, the served admission (served/auth.ts) must refuse
 every non-owner principal `token_not_owner` and admit the owner token only as the owner's floor, and the session's
 owner-only text and the store's owner gate must stay. A row leaves the file only with a server guard for its member.
+The lock test has its own list of open paths that are not served typed reads and hold the lock too: the bearer check's
+archived-source read (`filterUnarchivedSourceIds`, grants/read-shared.ts), which is not marked as a remote call yet. A row
+leaves that list only in the commit that closes its path (the lock-token row left with the `publicJob` redaction). S5 makes no per-user security claim; per-user access must not lift while a1-arg-guards.tsv has rows.
 
 Slice g0 (coordinator ruling EMBER-L3-a1-guards) took 26 of the 27 group-A rows out with a server guard for each
 (served/remote-arg-scope.ts, `test/rust-served-arg-scope.serial.test.ts` on both served routes). For a remote caller the

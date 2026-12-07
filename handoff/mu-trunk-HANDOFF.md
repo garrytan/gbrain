@@ -66,3 +66,13 @@ rhk fenced residual; import hold over served; quoted-page timing note; 9:28 AM i
 ## Build hygiene
 
 Set CARGO_TARGET_DIR outside /code. After each rust:build, prune rust/target/{release,x86_64-unknown-linux-gnu,test-tmp,unit-tmp}; keep rust/target/addon. Do not print the environment.
+
+## S5 intake and MU6 prerequisites
+
+- S5 intake head: 14b2fcc73049a21500660878adb2fbf19eca174c. Keep trunk principal snapshots and post-call scope checks while adopting S5 queued-call cancellation and whole-read reauthorization.
+- Under MU6 A1, G15, G16 and G17 served-session hardening are must-fix before MU6 opens to master.
+- M11, M12 and M13 remain master-blockers. M12 carries 43 allowlisted reads without a server guard and 80 unplaced hand reads.
+- Named S5 losses: wait_job, agent job forms, finished_since lists, sources_status and get_status_snapshot remain refused remotely.
+- served-remote-jobs now uses the owner-bound admin. A non-owner member admin reading the whole queue is lost coverage, not a pass. The M11 fence test remains due from the S5 lane.
+- Full gate on 50ebbf86ce accepted as no new merge-caused failure, not green. Carried reds: 28 unit failures in 18 files, all red on 7e54714500; rust-served-federated-claims; receipt-capacity golden 202451 versus 202491 bytes; optional pooler skip. Inherited doc-history, engine-sql-dynamic and rust-generation-managed remain named.
+- cargo-deny v0.22.3 is installed. Actual baseline check fails RUSTSEC-2026-0649 and RUSTSEC-2026-0650; bans, licenses and sources pass. T3 stays due December 7 at 9 AM PST, including pin-project-lite and a clean real check.
