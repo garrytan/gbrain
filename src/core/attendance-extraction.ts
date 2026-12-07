@@ -358,15 +358,14 @@ function isValidPlainAttendeeItem(item: string): boolean {
 /** True when any standalone parenthetical qualifier `(...)` (not a Markdown link target `](...)`) contains a wikilink or Markdown link. */
 function hasLinkInsideParenthetical(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
-    if (text[i] === '[' && text[i + 1] !== '[') {
-      // Skip over top-level Markdown [label](url) spans so their own URL parens aren't misread as qualifiers.
+    if (text[i] === '[' && text[i + 1] === '[') {
+      const endWiki = text.indexOf(']]', i + 2);
+      if (endWiki !== -1) { i = endWiki + 1; continue; }
+    } else if (text[i] === '[' && text[i - 1] !== '[') {
       const closeBracket = text.indexOf('](', i + 1);
-      if (closeBracket !== -1) {
+      if (closeBracket !== -1 && text[closeBracket - 1] !== ']' && !text.slice(i + 1, closeBracket).includes('[')) {
         const closeParen = text.indexOf(')', closeBracket + 2);
-        if (closeParen !== -1 && !text.slice(i + 1, closeBracket).includes('[')) {
-          i = closeParen;
-          continue;
-        }
+        if (closeParen !== -1) { i = closeParen; continue; }
       }
     }
     if (text[i] === '(' && !(text[i - 1] === ']' && text[i - 2] !== ']')) {
