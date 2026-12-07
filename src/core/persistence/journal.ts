@@ -280,8 +280,9 @@ export function assertReplayIntent(row: WriteRequest, expectedDigest: string): W
   return row;
 }
 export async function admitWrite(engine: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>,
-  transaction: <T>(fn: (tx: BrainEngine) => Promise<T>) => Promise<T> = fn => engine.transaction(fn, { pipelineFirst: isPersistenceDeclaration })): Promise<WriteRequest> {
-  const { requestId, apply } = await prepareAdmission(engine, input, overrides);
+  transaction: <T>(fn: (tx: BrainEngine) => Promise<T>) => Promise<T> = fn => engine.transaction(fn, { pipelineFirst: isPersistenceDeclaration }),
+  hooks?: { onReplay?: () => void }): Promise<WriteRequest> {
+  const { requestId, apply } = await prepareAdmission(engine, input, overrides, hooks);
   // #6355: a lent connection (the consumer's warm lane) whose session dropped is dead for every later attempt, so the
   // re-run takes a transaction from the engine's pool after the pool itself is rebuilt.
   let run = transaction;
@@ -296,7 +297,7 @@ export async function admitWrite(engine: BrainEngine, input: WriteAdmission, ove
 export async function admitWriteInTransaction(tx: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>): Promise<WriteRequest> {
   return (await prepareAdmission(tx, input, overrides)).apply(tx);
 }
-async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>) {
+async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>, hooks?: { onReplay?: () => void }) {
   const limits = await readJournalLimits(engine,overrides);
   const requestId = requireUuid(input.requestId ?? randomUUID());
   const fingerprint = intentDigest(input);
@@ -339,7 +340,9 @@ async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, over
           `Request ID ${requestId} was already accepted for a ${prior.target_kind ?? 'page'} write (protocol ${prior.protocol_version ?? 1}), so this ${input.targetKind ?? 'page'} write was not admitted. Read the original request${prior.principal_kind === 'local_cli' ? ' with the command in fix' : ' with get_write_request'} if you meant to replay it; otherwise submit this write with a new request_id.`,
           prior.principal_kind === 'local_cli' ? { fix: requestInspectFix(prior) } : {});
       }
-      return assertReplayIntent(prior, fingerprint);
+      const verified = assertReplayIntent(prior, fingerprint);
+      hooks?.onReplay?.();
+      return verified;
     }
     // #6904: only after a replay returned, so an accepted request id reconciles whatever the schema reads.
     const schemaRefusal = await schemaAdmissionRefusal(tx);
@@ -1303,7 +1306,8 @@ export function receiptFor(stored: WriteRequest, facts?: WriteHealthFacts, now =
   // PR B: a deferred row reads as queued (every receipt reader, an older client's included, knows that state) plus `deferred`.
   const state: Exclude<RequestState, 'deferred'> = stored.state === 'deferred' ? 'queued' : stored.state;
   const row = { ...stored, state };
-  const outcome = row.outcome && 'private_rows_kept' in row.outcome && !ownerWidened() ? (({ private_rows_kept: _kept, ...rest }) => rest)(row.outcome) : row.outcome;
+  let outcome = row.outcome && 'private_rows_kept' in row.outcome && !ownerWidened() ? (({ private_rows_kept: _kept, ...rest }) => rest)(row.outcome) : row.outcome;
+  if (outcome && '_affected_withdrawal' in outcome) outcome = (({ _affected_withdrawal: _w, ...rest }) => rest)(outcome);
   return {
     ...(outcome ?? {}),
     ...(outcome ? { outcome } : {}),

@@ -51,8 +51,9 @@ import type { GBrainConfig } from '../config.ts';
 import { isAvailable } from '../ai/gateway.ts';
 import { withAIInvocationPreflight } from '../ai/invocation-guard.ts';
 import { decideSingleFact } from './single-prepare.ts';
-import { cosineVerdict, dedupCapturedFacts, withCaptureDrops, wouldDedupSamePage } from './capture-dedup.ts';
+import { cosineVerdict, dedupCapturedFacts, isCaptureLane, withCaptureDrops, wouldDedupSamePage } from './capture-dedup.ts';
 import { warnSamePageShadow } from './same-page-shadow.ts';
+import { readDedupVetoMode, type DedupVetoMode } from './idf-veto.ts';
 import { readSupersessionThreshold } from './supersession-threshold.ts';
 import { assertAmbientCaptureAdmissible, type FactsBackstopSource } from './capture-sources.ts';
 import { appendContextNote, type InferredVia } from './subject-infer.ts';
@@ -196,6 +197,8 @@ export type FactsBackstopResult =
       fence_refused?: number;
       /** #6333 shadow (never a drop): facts the same-page rewording rule would have treated as duplicates. */
       would_dedup_same_page?: number;
+      /** sb2-02 (GST-5459): near-duplicate cosine drops vetoed (under 'on') or observed (under 'shadow') by the dedup safety guard. */
+      dedup_vetoed?: number;
       /** #6506: candidates skipped because the exact claim was forgotten in this source and visibility. */
       withdrawn_skipped?: number;
       /** GBRA-130 A-36 (managed): entity requests refused for their own page; the other entities' facts committed. */
@@ -217,7 +220,7 @@ interface PipelineInput {
 }
 
 /** One page or turn pipeline run's counts (runPipelineWithBody). */
-interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; withdrawn_skipped?: number; refused?: ManagedFactsRefusal[] }
+interface PipelineResult { inserted: number; duplicate: number; superseded: number; fact_ids: number[]; entity_slugs: string[]; skipped_reason?: import('./extract.ts').ExtractFailureReason; write_gate?: GateTally; fence_refused?: number; would_dedup_same_page?: number; dedup_vetoed?: number; withdrawn_skipped?: number; refused?: ManagedFactsRefusal[] }
 
 interface ParsedPageInput {
   slug: string;
@@ -578,6 +581,8 @@ export async function runFactsPipeline(
   fence_refused?: number;
   /** #6333 shadow (never a drop): facts the same-page rewording rule would have treated as duplicates. */
   would_dedup_same_page?: number;
+  /** sb2-02 (GST-5459): near-duplicate cosine drops vetoed (under 'on') or observed (under 'shadow') by the dedup safety guard. */
+  dedup_vetoed?: number;
   /** #6506: candidates skipped because the exact claim was forgotten in this source and visibility. */
   withdrawn_skipped?: number;
   /** GBRA-130 A-36 (managed): entity requests refused for their own page; the other entities' facts committed. */
@@ -645,7 +650,7 @@ async function runSegmentedPipeline(parsedPage: ParsedPageInput, pageId: number,
     inserted: a.inserted + b.inserted, duplicate: a.duplicate + b.duplicate, superseded: a.superseded + b.superseded,
     fact_ids: [...a.fact_ids, ...b.fact_ids], entity_slugs: [...new Set([...a.entity_slugs, ...b.entity_slugs])],
     skipped_reason: a.skipped_reason ?? b.skipped_reason, write_gate: mergeGateTally(a.write_gate, b.write_gate),
-    fence_refused: sum(a.fence_refused, b.fence_refused), would_dedup_same_page: sum(a.would_dedup_same_page, b.would_dedup_same_page),
+    fence_refused: sum(a.fence_refused, b.fence_refused), would_dedup_same_page: sum(a.would_dedup_same_page, b.would_dedup_same_page), dedup_vetoed: sum(a.dedup_vetoed, b.dedup_vetoed),
     withdrawn_skipped: sum(a.withdrawn_skipped, b.withdrawn_skipped), refused: a.refused || b.refused ? [...a.refused ?? [], ...b.refused ?? []] : undefined,
   }), { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [] });
 }
@@ -795,6 +800,41 @@ export async function checkFactAgainstSaved(engine: BrainEngine, sourceId: strin
 }
 
 /** The actual pipeline body — always runs inside a BudgetTracker scope (#4210). */
+function matchBackstopCosineCandidate<T extends { id: number; fact: string; source: string; source_session: string | null; visibility: import('../engine.ts').FactVisibility; embedding?: Float32Array | null; expired_at?: Date | string | null; valid_until?: Date | string | null }>(
+  candidates: readonly T[],
+  embedding: Float32Array,
+  claim: string,
+  threshold: number | null,
+  ctx: { source: FactsBackstopSource; sessionId: string | null; visibility: import('../engine.ts').FactVisibility; dedupVetoMode: DedupVetoMode },
+  cosineSimilarity: (a: Float32Array, b: Float32Array) => number,
+): { matchedId: number | null; vetoed: boolean; samePage: { id: number; score: number } | null } {
+  if (isCaptureLane(ctx.source)) return { matchedId: null, vetoed: false, samePage: null };
+  const now = Date.now();
+  const scored: Array<{ row: T; score: number }> = [];
+  for (const c of candidates) {
+    if (!c.embedding || c.expired_at || c.visibility !== ctx.visibility || (c.valid_until && new Date(c.valid_until).getTime() <= now)) continue;
+    scored.push({ row: c, score: cosineSimilarity(embedding, c.embedding) });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  let sawVeto = false;
+  for (const entry of scored) {
+    if (threshold === null || entry.score < threshold) break;
+    let observed = false;
+    const verdict = cosineVerdict(ctx.source, entry.score, claim, entry.row.fact, threshold, {
+      mode: 'drop_only',
+      veto: { mode: ctx.dedupVetoMode, onVeto: () => { observed = true; } },
+    });
+    if (verdict === 'duplicate') return { matchedId: entry.row.id, vetoed: observed, samePage: null };
+    if (observed) sawVeto = true;
+  }
+  for (const entry of scored) {
+    if (wouldDedupSamePage({ source: ctx.source, sessionId: ctx.sessionId, visibility: ctx.visibility }, entry.row, entry.score, claim, { mode: ctx.dedupVetoMode })) {
+      return { matchedId: null, vetoed: sawVeto, samePage: { id: entry.row.id, score: entry.score } };
+    }
+  }
+  return { matchedId: null, vetoed: sawVeto, samePage: null };
+}
+
 async function runPipelineBodyInner(
   input: PipelineInput,
   ctx: FactsBackstopCtx,
@@ -885,7 +925,7 @@ async function runPipelineBodyInner(
   if (managed) return withCaptureDrops(dropped, facts.length || !dropped.length ? await publishManagedFacts(ctx.engine, managed, ctx, facts, visibility, input.pageSlug, { withdrawn: 'skip' }) : null);
 
   const counts: PipelineCounts = { inserted: 0, duplicate: dropped.length, superseded: 0, fact_ids: [...dropped] };
-  let wouldDedupSamePageCount = 0;
+  let wouldDedupSamePageCount = 0, dedupVetoedCount = 0; const dedupVetoMode = await readDedupVetoMode(ctx.engine);
   const writer = await derivedFactWriter(ctx, input, derivation, counts);
   const { insertDerivedFact, write_gate } = writer;
   // Cathedral 5: slugs whose fence-write actually inserted a fact this run.
@@ -930,17 +970,11 @@ async function runPipelineBodyInner(
         f.fact,
         { embedding: f.embedding, embeddingModel: f.embedding_model, k: DEDUP_CANDIDATE_LIMIT, attributedTo: f.attributed_to ?? null, excludeMemberPages: true },
       );
-      let top: { row: typeof candidates[number]; score: number } | null = null;
-      for (const c of candidates) {
-        if (!c.embedding) continue;
-        const s = cosineSimilarity(f.embedding, c.embedding);
-        if (!top || s > top.score) top = { row: c, score: s };
-      }
-      if (top && cosineVerdict(ctx.source, top.score, f.fact, top.row.fact, (await readSupersessionThreshold(ctx.engine, f.embedding_model, f.embedding.length)).threshold) === 'duplicate') {
-        matchedExistingId = top.row.id;
-      } else if (top && wouldDedupSamePage({ source: ctx.source, sessionId: ctx.sessionId, visibility }, top.row, top.score, f.fact)) {
-        wouldDedupSamePageCount++; warnSamePageShadow(ctx.sessionId, top.row.id, top.score);
-      }
+      const threshold = (await readSupersessionThreshold(ctx.engine, f.embedding_model, f.embedding.length)).threshold;
+      const match = matchBackstopCosineCandidate(candidates, f.embedding, f.fact, threshold, { source: ctx.source, sessionId: ctx.sessionId, visibility, dedupVetoMode }, cosineSimilarity);
+      if (match.vetoed) dedupVetoedCount++;
+      if (match.matchedId !== null) matchedExistingId = match.matchedId;
+      else if (match.samePage) { wouldDedupSamePageCount++; warnSamePageShadow(ctx.sessionId, match.samePage.id, match.samePage.score); }
     }
 
     if (matchedExistingId !== null) {
@@ -952,7 +986,7 @@ async function runPipelineBodyInner(
     survived.push({ f, resolvedSlug, resolutionSource });
   }
 
-  const shadow = wouldDedupSamePageCount ? { would_dedup_same_page: wouldDedupSamePageCount } : {};
+  const shadow = { ...(wouldDedupSamePageCount ? { would_dedup_same_page: wouldDedupSamePageCount } : {}), ...(dedupVetoedCount ? { dedup_vetoed: dedupVetoedCount } : {}) };
   if (survived.length === 0) {
     return { ...counts, entity_slugs: [], write_gate, ...shadow };
   }

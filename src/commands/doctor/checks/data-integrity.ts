@@ -171,6 +171,7 @@ async function runWhoknows(ctx: DoctorContext): Promise<Check[]> {
 export const whoknowsEntry: DoctorEntry = {
   name: 'whoknows_health',
   emits: ['whoknows_health'],
+  scopeAllOnly: true,
   run: runWhoknows,
 };
 

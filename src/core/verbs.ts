@@ -921,6 +921,19 @@ export const RESPONSE_SCHEMAS: Record<VerbName, Record<string, unknown>> = {
           next: { type: 'string' },
         },
       },
+      stale_compiled_views: {
+        type: 'array',
+        description: 'Local-only (never populated for remote callers): tracked compiled summary files whose rendered pages or source were touched by this world withdrawal.',
+        items: {
+          type: 'object',
+          required: ['path', 'command', 'cwd'],
+          properties: {
+            path: { type: 'string' },
+            command: { type: 'string' },
+            cwd: { type: 'string' },
+          },
+        },
+      },
     },
   },
   // v0.45.7 (issue #1) — ambient recall. World-only by default; include_private

@@ -45,6 +45,7 @@ export function makeExtractConversationFactsHandler(engine: BrainEngine): Minion
       segmentLimit: typeof job.data.segmentLimit === 'number' ? job.data.segmentLimit : undefined,
       maxCostUsd: typeof job.data.maxCostUsd === 'number' ? job.data.maxCostUsd : undefined,
       overrideDisabled: !!job.data.overrideDisabled,
+      includeCron: typeof job.data.includeCron === 'boolean' || typeof job.data.includeCron === 'string' ? job.data.includeCron : undefined,
       // v0.41.15.0 (D9): round-trip --workers via job.data.workers so
       // `gbrain extract-conversation-facts --background --workers 20`
       // works end-to-end.

@@ -35,6 +35,7 @@ const CLAIM = 'Will send the signed contract by Friday.';
 for (const backend of testBackends()) {
   describe(`${backend}: writeSingleFact exact dedup (#5152) and NULL fallback entity (#5504)`, () => {
     let engine: BrainEngine;
+    let embeddingDims = 1536;
 
     beforeAll(async () => {
       if (backend === 'postgres') {
@@ -47,13 +48,23 @@ for (const backend of testBackends()) {
         engine = lite;
       }
       await engine.initSchema();
+      const dimRows = await engine.executeRaw<{ dims: number | string }>(
+        `SELECT a.atttypmod::int AS dims
+           FROM pg_attribute a
+           JOIN pg_class c ON c.oid = a.attrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relname = 'facts' AND a.attname = 'embedding'
+            AND a.attnum > 0 AND NOT a.attisdropped`,
+      );
+      const parsedDims = Number(dimRows[0]?.dims);
+      if (Number.isInteger(parsedDims) && parsedDims > 0) embeddingDims = parsedDims;
     }, 180_000);
 
     beforeEach(() => {
       // Keyless by construction: a provider key in the process environment
       // (the full E2E lane keeps them) must not turn the degraded branch on.
       __setEmbedTransportForTests(null);
-      configureGateway({ embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: 1536, env: {} });
+      configureGateway({ embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: embeddingDims, env: {} });
     });
 
     afterAll(async () => {
@@ -90,10 +101,10 @@ for (const backend of testBackends()) {
 
     test('with an embedding provider the write embeds and reports degraded_dedup: false; an exact repeat is still a duplicate', async () => {
       const embedded: string[] = [];
-      configureGateway({ embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'sk-test' } });
+      configureGateway({ embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: embeddingDims, env: { OPENAI_API_KEY: 'sk-test' } });
       __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
         embedded.push(...values);
-        return { embeddings: values.map(() => [1, ...new Array(1535).fill(0)]) };
+        return { embeddings: values.map(() => [1, ...new Array(embeddingDims - 1).fill(0)]) };
       }) as never);
       await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Alice.' }, { sourceId: 'default' });
       const first = await writeSingleFact(engine, 'default', { fact: CLAIM, provenance: 'fixture', entity: 'people/alice-example', remote: false });
