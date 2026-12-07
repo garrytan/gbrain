@@ -23,7 +23,7 @@ test('one stable check runs on every master PR without path or job skips', () =>
 });
 test('checks the PR head with full history and no persisted credentials', () => {
   const steps = workflow.jobs['master-preserved']!.steps;
-  expect(steps[0]!.uses).toBe('actions/checkout@v4');
+  expect(steps[0]!.uses).toBe('actions/checkout@11d5960a326750d5838078e36cf38b85af677262');
   expect(steps[0]!.with).toEqual({ ref: '${{ github.event.pull_request.head.sha }}', 'fetch-depth': 0, 'persist-credentials': false });
   expect(steps[1]!.with!['bun-version']).toBe('1.4.4');
 });
