@@ -131,7 +131,6 @@ readAdmittedPageRefs	Client picks refs and PageReadPolicy; no grant; returns whi
 readCycleLocks	operator job state; no remote need
 readEmbeddingStateCounts	aggregate counts only; counted across every source and private page, with the scope the client chose
 readEntityAliasRows	Client picks sourceId and slugs; returns aliases of pages in any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
-readEntityCardRows	Client picks sourceId, match and excludePrivate; returns title, type, frontmatter and body prefix of pages in any source, private ones too when the client sends excludePrivate:false; severity: high; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readFenceOverlayRows	Client picks the page and incoming rows; returns row visibility and trust for any page in any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readGuestRefPages	guest ref pages by ids and keys the client chose, soft-deleted pages included; the server guard (served/remote-arg-scope.ts) narrows them to the grant and forces the caller's page policy, row kept by ruling EMBER-L3:0912-PST
 readHeldCoverageRows	sync hold rows; no remote need

@@ -723,6 +723,8 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   ...hitScopes({ obj, strings, stringList, refusedForm, readableRefKeys, readableIds, hidePrivate, run, empty }),
   // Slice g4, group E: the reads of the fact pool and the typed claim read (remote-pool-scope.ts).
   ...poolScopes({ obj, strings, stringList, refusedForm, readableRefKeys, readableIds, hidePrivate, run, empty }),
+  readEntityCardRows: (_e, grant, [sourceId, match, opts], { floor }) =>
+    typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, match, privateOff(opts, floor)) : empty([]),
   getPage: (_e, grant, [slug, opts, ...rest], { floor }) => {
     const narrowed = narrowSources(obj(opts), grant);
     if (!narrowed) return empty(null);

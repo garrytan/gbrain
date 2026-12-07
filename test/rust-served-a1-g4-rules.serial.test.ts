@@ -239,7 +239,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     expect(await both('readEntityCardRows', ['team', match, { excludePrivate: false }], bob, slugs)).toEqual(twice(['notes/team-open']));
     expect(await both('readEntityCardRows', ['spare', match, { excludePrivate: false }], alice, slugs)).toEqual(twice([]));
     expect(await both('readEntityCardRows', ['default', match], null, same)).toEqual(twice([]));
-    expect(await both('readEntityCardRows', ['default', { titleLc: 'household hush', slugs: [], slugLike: 'notes/%' }, { excludePrivate: false }], alice, slugs)).toEqual(twice(['notes/household-open']));
+    expect(await both('readEntityCardRows', ['default', { titleLc: 'household hush', slugs: [], slugLike: 'notes/household-%' }, { excludePrivate: false }], alice, slugs)).toEqual(twice(['notes/household-open']));
   });
 
   test('the folder access read takes its readers from the caller\'s bound identity, whatever readers the client names, on both routes', async () => {
