@@ -72,7 +72,7 @@ export interface InboxFolderSourceOpts {
 }
 
 /** Map extension → content_type. Unknown extensions become 'unknown' and
- *  pass through unchanged; the put_page handler treats them as opaque. */
+ *  are refused in place by handleAdd so raw filesystem paths never land as notes. */
 function detectContentType(filename: string): IngestionContentType {
   const ext = extname(filename).toLowerCase();
   switch (ext) {
@@ -184,8 +184,14 @@ export function createInboxFolderSource(opts: InboxFolderSourceOpts): IngestionS
 
     const filename = basename(absPath);
     const contentType = detectContentType(filename);
+    if (contentType === 'unknown') {
+      ctx.logger.warn(
+        `inbox-folder: refused unsupported file ${filename} (unrecognized extension); leaving file in place`,
+      );
+      return;
+    }
 
-    // For text-typed content we read and emit the bytes inline. For binary
+    // For text-typed content we read and emit the bytes inline. For known binary
     // types (image/audio/video/pdf) we emit the absolute path as the content
     // and let the daemon's processor pipeline handle extraction. Path-only
     // emit for binary keeps the daemon's hot path lean — a 200MB video

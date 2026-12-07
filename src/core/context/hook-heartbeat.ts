@@ -46,6 +46,12 @@ export interface HookHeartbeatEntry {
   /** Always-loaded core: chars and revision delivered by session-start (counts/digests only). */
   core_chars?: number;
   core_revision?: string;
+  /** Session-start budget fitter telemetry (counts/booleans only, never content) [S3#7]. */
+  trimmed?: boolean;
+  shed_blocks?: number;
+  shed_items?: number;
+  brief_shed?: boolean;
+  core_omitted?: boolean;
   /** Context-pressure notice: the fill percent when the notice fired (number only). */
   pressure_pct?: number;
   /** GST-5464: shadow-mode noise scrubber observation (boolean/count only, never content). */
@@ -82,6 +88,7 @@ export const HEARTBEAT_ALLOWED_KEYS = [
   'ts', 'event', 'outcome', 'reason', 'duration_ms', 'turns', 'bytes', 'redactions',
   'segment', 'inserted', 'duplicate', 'superseded', 'near_duplicate', 'links', 'flush',
   'pattern', 'fingerprint', 'hint', 'core_chars', 'core_revision', 'pressure_pct',
+  'shadow_would_skip', 'trimmed', 'shed_blocks', 'shed_items', 'brief_shed', 'core_omitted',
 ] as const;
 
 /**
@@ -181,6 +188,11 @@ export async function writeHeartbeat(
       ...(entry.core_revision !== undefined ? { core_revision: entry.core_revision } : {}),
       ...(entry.pressure_pct !== undefined ? { pressure_pct: entry.pressure_pct } : {}),
       ...(entry.shadow_would_skip !== undefined ? { shadow_would_skip: entry.shadow_would_skip } : {}),
+      ...(entry.trimmed !== undefined ? { trimmed: entry.trimmed } : {}),
+      ...(entry.shed_blocks !== undefined ? { shed_blocks: entry.shed_blocks } : {}),
+      ...(entry.shed_items !== undefined ? { shed_items: entry.shed_items } : {}),
+      ...(entry.brief_shed !== undefined ? { brief_shed: entry.brief_shed } : {}),
+      ...(entry.core_omitted !== undefined ? { core_omitted: entry.core_omitted } : {}),
       // A seat reason carries its fixed recovery hint even when the writer did not attach one.
       ...((entry.hint ?? seatReasonHint(entry.reason)) !== undefined ? { hint: entry.hint ?? seatReasonHint(entry.reason) } : {}),
     });
