@@ -2076,8 +2076,11 @@ export async function extractFrontmatterLinks(
         const parsedAttendance = canonicalAttendance ? parseAttendanceEntry(lookupValue) : null;
         if (parsedAttendance && !hasExplicitSlugField && (parsedAttendance.negative || parsedAttendance.generic)) continue;
 
+        const trimmedLookup = lookupValue.trim();
         const linkTarget = unwrapWikilink(lookupValue);
-        const qualified = mapping.direction === 'outgoing' ? parseQualifiedFrontmatterTarget(linkTarget) : null;
+        const qualified = mapping.direction === 'outgoing' && trimmedLookup.startsWith('[[') && trimmedLookup.endsWith(']]')
+          ? parseQualifiedFrontmatterTarget(linkTarget)
+          : null;
         const allowBasename = globalBasename && !parsedAttendance?.sourcePrefix;
         let resolved: string | null = null;
         if (qualified) {

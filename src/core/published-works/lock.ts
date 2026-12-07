@@ -193,6 +193,9 @@ export async function withPublishedWorksSync<T>(
     return work(session, runOpts, assertLease);
   };
   if (!await readManagedMode(engine)) {
+    if (opts.dryRun) {
+      return withConnectorSync(engine, sourceId, PUBLISHED_WORKS_KIND, config, zeroAiOpts, (s, o) => work(s, o, undefined), onPending);
+    }
     return withPublishedWorksLease(engine, sourceId, { signal: opts.signal, deadlineAtMs: opts.deadlineAtMs }, async (lease) =>
       withConnectorSync(engine, sourceId, PUBLISHED_WORKS_KIND, config, { ...zeroAiOpts, signal: lease.signal }, (s, o) => leased(s, o, lease.assertHeld), onPending));
   }

@@ -554,9 +554,6 @@ export async function runPublishedWorksSync(
   deps: PublishedWorksSyncDeps = {},
 ): Promise<SyncResult> {
   assertPublishedWorksSqlCapability(engine);
-  if (opts.dryRun) {
-    return connectorDryRunResult('published-works', sourceId);
-  }
   const rawConfig = {
     kind: PUBLISHED_WORKS_KIND,
     pw_record: cfg.record,
@@ -572,7 +569,11 @@ export async function runPublishedWorksSync(
     sourceId,
     cfg,
     opts,
-    async (managed, runOpts, assertLease) => executePublishedWorksSweep(engine, sourceId, cfg, managed, runOpts, deps, rawConfig, assertLease),
+    async (managed, runOpts, assertLease) => (
+      runOpts.dryRun
+        ? connectorDryRunResult('published-works', sourceId)
+        : executePublishedWorksSweep(engine, sourceId, cfg, managed, runOpts, deps, rawConfig, assertLease)
+    ),
     (partial, session) => pendingConnectorResult(partial, session),
   );
 }
