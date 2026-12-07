@@ -34,9 +34,15 @@ function bareSystemPath(): string {
   if (!Bun.which('bun', { PATH: system.join(':') })) return system.join(':');
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-bare-bin-'));
   roots.push(dir);
+  // A name seen once is never linked again: /bin is often a link to /usr/bin, and existsSync reads a dangling link as absent.
+  const linked = new Set(['bun', 'bunx']);
   for (const sys of system) {
     if (!existsSync(sys)) continue;
-    for (const name of readdirSync(sys)) if (name !== 'bun' && name !== 'bunx' && !existsSync(join(dir, name))) symlinkSync(join(sys, name), join(dir, name));
+    for (const name of readdirSync(sys)) {
+      if (linked.has(name)) continue;
+      linked.add(name);
+      symlinkSync(join(sys, name), join(dir, name));
+    }
   }
   return dir;
 }
