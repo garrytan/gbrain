@@ -389,6 +389,7 @@ test/scripts/full-ci-workflow.test.ts	full-ci label lifetime	7	readFileSync
 test/scripts/full-ci-workflow.test.ts	master-push reuse of a passed full-suite run	2	readFileSync
 test/scripts/gh-issue-agent-filed.test.ts	agent-filed label	2	readFileSync
 test/scripts/heavy-door-workflow.test.ts	heavy door supply chain and coverage gates	8	readFileSync
+test/scripts/macos-package-classifier.test.ts	(file-level)	15	readFileSync
 test/scripts/macos-runner-events.test.ts	scripts/ci-macos-scope.sh	6	readFileSync
 test/scripts/macos-runner-events.test.ts	the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (GST-4399)	5	readFileSync
 test/scripts/macos-validation-dispatch-scope.test.ts	macos-validation.yml: which events start the macOS jobs	4	exec-scan,readFileSync
