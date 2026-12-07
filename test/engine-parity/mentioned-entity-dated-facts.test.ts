@@ -230,6 +230,82 @@ describe('engine parity: the dated facts of other entities that mention a named 
     return out;
   });
 
+  // The member itself, not the caller's reader: the reader trims phrases and caps them at four, the member takes what it is given.
+  const direct = async (engine: BrainEngine, phrases: readonly string[]) => {
+    const found = await engine.listMentionedEntityDatedFacts({ scope: scope(), sourceId: SRC, excludeSlugs: KEYS, phrases, limit: 100 });
+    return { active: found.active.map(r => r.fact), ended: found.ended.map(r => r.fact) };
+  };
+
+  parityTest('the member reads a phrase with a backslash, an underscore, a hyphen, a percent sign or non-ASCII text as its words in order', {
+    methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy', 'listMentionedEntityDatedFacts'],
+  }, async (engine, backend) => {
+    await seed(engine, backend);
+    await fenced(engine, [
+      { fact: 'Copied C:\\temp\\notes to the share', entity_slug: 'bob-example', valid_from: at('2020-04-01') },
+      { fact: 'Copied C temp notes to the share', entity_slug: 'bob-example', valid_from: at('2020-04-02') },
+      { fact: 'the snake_case rename landed', entity_slug: 'bob-example', valid_from: at('2020-05-01') },
+      { fact: 'a snake sat in the case', entity_slug: 'bob-example', valid_from: at('2020-05-02') },
+      { fact: 'well-known ledger entry', entity_slug: 'bob-example', valid_from: at('2020-06-01') },
+      { fact: 'a well known ledger entry', entity_slug: 'bob-example', valid_from: at('2020-06-02') },
+      { fact: 'Release is 100% done', entity_slug: 'bob-example', valid_from: at('2020-07-01') },
+      { fact: 'Release is 100 done', entity_slug: 'bob-example', valid_from: at('2020-07-02') },
+      { fact: 'Zoë Müller joined the board', entity_slug: 'bob-example', valid_from: at('2020-08-01') },
+      { fact: 'ZOË MÜLLER left the board', entity_slug: 'bob-example', valid_from: at('2020-08-02') },
+      { fact: 'ended: Copied C:\\temp\\notes', entity_slug: 'bob-example', valid_from: at('2010-04-01'), valid_until: at('2010-12-31') },
+      { fact: 'ended: Zoë Müller on the board', entity_slug: 'bob-example', valid_from: at('2010-08-01'), valid_until: at('2010-12-31') },
+    ]);
+    const out = {
+      backslash: await direct(engine, ['C:\\temp']),
+      underscore: await direct(engine, ['snake_case']),
+      hyphen: await direct(engine, ['well-known']),
+      percent: await direct(engine, ['100%']),
+      nonAscii: await direct(engine, ['Zoë Müller']),
+      nonAsciiUpper: await direct(engine, ['ZOË MÜLLER']),
+    };
+    // A backslash and a percent sign are literal; an underscore and a hyphen are word breaks, so the phrase is its words in order.
+    expect(out.backslash.active).toEqual(['Copied C:\\temp\\notes to the share']);
+    expect(out.backslash.ended).toEqual(['ended: Copied C:\\temp\\notes']);
+    expect(out.underscore.active).toContain('the snake_case rename landed');
+    expect(out.hyphen.active).toContain('well-known ledger entry');
+    // The active branch also needs the phrase's full-text match, and the stemmer keeps `well-known` whole: only the ended branch reads it as two words.
+    expect(out.hyphen.active).not.toContain('a well known ledger entry');
+    expect(out.percent.active).toEqual(['Release is 100% done']);
+    expect(out.nonAscii.active).toContain('Zoë Müller joined the board');
+    return out;
+  });
+
+  parityTest('the member answers a phrase of separators only with nothing, and a real phrase beside it is unchanged', {
+    methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy', 'listMentionedEntityDatedFacts'],
+  }, async (engine, backend) => {
+    await seed(engine, backend);
+    const none = { active: [], ended: [] };
+    const out = {
+      hyphens: await direct(engine, ['--']),
+      underscores: await direct(engine, ['__']),
+      mixed: await direct(engine, ['- _']),
+      withAWord: await direct(engine, ['--', 'Project Alpha']),
+      word: await direct(engine, ['Project Alpha']),
+    };
+    // A phrase with no word used to become `%%`, which every dated fact matches; none of these may match anything.
+    expect(out.hyphens).toEqual(none);
+    expect(out.underscores).toEqual(none);
+    expect(out.mixed).toEqual(none);
+    // A word-less phrase beside a real one changes nothing.
+    expect(out.withAWord).toEqual(out.word);
+    expect(out.word.active.length).toBeGreaterThan(0);
+    return out;
+  });
+
+  parityTest('the member answers no phrase at all with nothing', {
+    methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy', 'listMentionedEntityDatedFacts'],
+  }, async (engine, backend) => {
+    await seed(engine, backend);
+    // `phrases: []` used to build `AND ()`, a syntax error on the SQL engines, while the Rust engine answered nothing.
+    const empty = await direct(engine, []);
+    expect(empty).toEqual({ active: [], ended: [] });
+    return empty;
+  });
+
   // Its own case: the withdrawal ledger write is the one seed member a Rust brain may still refuse, so the other cases do not need it.
   parityTest('the withdrawal ledger: a withdrawn ended claim never shows', { methods: ['putPage', 'insertFacts', 'insertFact', 'expireFact', 'setFactSupersededBy', 'insertFactWithdrawal'] }, async (engine, backend) => {
     await seed(engine, backend, true);
