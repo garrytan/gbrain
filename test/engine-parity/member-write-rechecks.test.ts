@@ -289,29 +289,38 @@ describe('engine parity: B2, a member\'s new page takes the source\'s sharing as
     }
   }, 120_000);
 
-  test.skipIf(!process.env.DATABASE_URL)('an owner change and a labelled-only grant for the same member never both succeed (Postgres)', async () => {
-    const pg = arms().filter(a => a.backend === 'postgres');
-    expect(pg.length).toBe(1);
-    for (const arm of pg) {
-      await resetArm(arm);
-      await seed(arm.engine, arm.backend);
-      await addMember(arm.engine, 'alice-example');
-      // A page write holds the source rows, so both changes queue behind it, after each looked at the other's rule.
-      let release!: () => void, locked!: () => void;
-      const held = new Promise<void>(r => { release = r; }), isLocked = new Promise<void>(r => { locked = r; });
-      const blocker = arm.engine.transaction(async tx => { await tx.lockAllSourceRows('update'); locked(); await held; });
-      await isLocked;
-      const settle = (p: Promise<unknown>) => p.then(() => 'ok', (e: { code?: string }) => e?.code ?? String(e));
-      const owner = settle(setOwner(arm.engine, 'alice-example'));
-      const ownerWaited = await waitsOnLock(arm.engine, owner);
-      const grant = settle(setMemberLabelledOnly(arm.engine, 'alice-example', true, { remote: false }));
-      const grantWaited = await waitsOnLock(arm.engine, grant, 2);
-      release();
-      await blocker;
-      const results = [await owner, await grant];
-      expect({ ownerWaited, grantWaited, succeeded: results.filter(r => r === 'ok').length }).toEqual({ ownerWaited: true, grantWaited: true, succeeded: 1 });
-    }
-  }, 120_000);
+  for (const first of ['owner', 'grant'] as const) {
+    test.skipIf(!process.env.DATABASE_URL)(`an owner change and a labelled-only grant for the same member never both succeed, ${first} first (Postgres)`, async () => {
+      const pg = arms().filter(a => a.backend === 'postgres');
+      expect(pg.length).toBe(1);
+      for (const arm of pg) {
+        await resetArm(arm);
+        await seed(arm.engine, arm.backend);
+        await addMember(arm.engine, 'alice-example');
+        // A page write holds the source rows, so both changes queue behind it, after each looked at the other's rule.
+        let release!: () => void, locked!: () => void;
+        const held = new Promise<void>(r => { release = r; }), isLocked = new Promise<void>(r => { locked = r; });
+        const blocker = arm.engine.transaction(async tx => { await tx.lockAllSourceRows('update'); locked(); await held; });
+        await isLocked;
+        const settle = (p: Promise<unknown>) => p.then(() => 'ok', (e: { code?: string }) => e?.code ?? String(e));
+        const start = { owner: () => settle(setOwner(arm.engine, 'alice-example')),
+          grant: () => settle(setMemberLabelledOnly(arm.engine, 'alice-example', true, { remote: false })) };
+        const second = first === 'owner' ? 'grant' : 'owner';
+        const one = start[first]();
+        const firstWaited = await waitsOnLock(arm.engine, one);
+        const two = start[second]();
+        const secondWaited = await waitsOnLock(arm.engine, two, 2);
+        release();
+        await blocker;
+        const outcomes = { [first]: await one, [second]: await two };
+        const [member] = await arm.engine.readAccessMembers({ id: 'alice-example' });
+        expect({ firstWaited, secondWaited, ...outcomes,
+          owner: await arm.engine.getConfig('access.owner_member') ?? null, labelledOnly: member?.labelled_only === true })
+          .toEqual({ firstWaited: true, secondWaited: true, [first]: 'ok', [second]: 'access_labelled_only_owner',
+            owner: first === 'owner' ? 'alice-example' : null, labelledOnly: first === 'grant' });
+      }
+    }, 120_000);
+  }
 });
 
 /**
