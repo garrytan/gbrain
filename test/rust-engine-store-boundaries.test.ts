@@ -1449,4 +1449,26 @@ return finalTwoCases;
     expect(run('--root', root).code).toBe(0);
   });
 
+  const sixCases = (() => {
+type SixCase = { id: string; files: Record<string, string>; serde?: boolean; featureBoth?: boolean; testCfg?: boolean; allow?: string[][]; want: number; diagnostic?: string };
+const finalSixCases: SixCase[] = [
+  { id: 'F1-macro-emitted-file-module', files: { 'pages.rs': 'macro_rules! load { () => { mod hidden; }; }\nload!();\n', 'pages/hidden.rs': 'use crate::facts::FactRecord;\npub fn take(_: FactRecord) {}\n', 'facts.rs': 'pub struct FactRecord;\n' }, want: 1 },
+  { id: 'F2-qualified-real-derive', serde: true, files: { 'facts.rs': 'pub use serde::Serialize;\n', 'pages.rs': '#[derive(crate::facts::Serialize)]\npub struct Record { value: u32 }\n' }, want: 1 },
+  { id: 'F3-parent-macro-child-generated-glob', files: { 'kv.rs': 'macro_rules! make { () => { pub struct Generated; }; }\npub mod child { make!(); }\n', 'pages.rs': 'use crate::kv::child::*;\npub fn take(_: Generated) {}\n' }, want: 1 },
+  { id: 'F4-cfg-feature-serde-default', serde: true, featureBoth: true, files: { 'pages.rs': '#[derive(serde::Deserialize)]\npub struct Record {\n #[cfg_attr(feature = "wire", serde(default))]\n value: u32,\n}\n' }, want: 0 },
+  { id: 'F5-root-file-test-module', testCfg: true, files: { 'lib.rs': '#[cfg(test)]\nmod facade_test;\n', 'facade_test.rs': '' }, want: 0 },
+  { id: 'F6-local-macro-literal-serde-path', serde: true, files: { 'pages.rs': 'macro_rules! record { () => {\n #[derive(serde::Serialize)]\n struct LocalRecord {\n  #[serde(skip_serializing_if = "crate::facts::skip")]\n  value: u32,\n }\n}; }\nrecord!();\npub fn local_use() { let _local = LocalRecord { value: 1 }; }\n', 'facts.rs': 'pub fn skip(_: &u32) -> bool { false }\n' }, want: 1 },
+];
+return finalSixCases;
+})();
+  for (const c of sixCases) it(`voice ${c.id}`, () => {
+    const root = mkdtempSync(join(tmpdir(), 'store-final-six-')); tempDirs.push(root);
+    const files = { 'kv.rs': '', 'pages.rs': '', 'facts.rs': '', ...c.files, 'lib.rs': 'pub mod kv;\npub mod pages;\npub mod facts;\n' + (c.files['lib.rs'] ?? '') };
+    for (const [n, text] of Object.entries(files)) { const p = join(root, STORE_SRC, n); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, text); }
+    const data = join(root, 'rust/scripts/store-boundaries'); mkdirSync(data, { recursive: true });
+    writeFileSync(join(data, 'domains.tsv'), 'kv\tcore\npages\tpages\nfacts\tfacts\n');
+    for (const n of ['allowlist.tsv', 'baseline.tsv']) writeFileSync(join(data, n), (c.allow ?? []).map(r => r.join('\t')).join('\n') + '\n');
+    expect(run('--root', root).code).toBe(c.want);
+  });
+
 });

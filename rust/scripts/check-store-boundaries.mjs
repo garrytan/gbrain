@@ -290,11 +290,13 @@ export function analyzeCrate(crateDir) {
           const open = toks[i + 1].t === '[' ? i + 1 : i + 2;
           const end = matching(open, '[', ']');
           const attr = toks.slice(open + 1, end), text = attr.filter(t => t.t !== 'STRING').map(t => t.t).join('');
+          if (attr.some(t => t.t === 'serde')) diagnostic(file, toks[i].pos, 'banned_macro_serde_attribute', 'serde metadata inside macro tokens is not supported');
           if (attr.some(t => t.t === 'path')) diagnostic(file, toks[i].pos, 'banned_macro_path_attribute', 'path attributes inside macro tokens are not supported');
           if (attr.some(t => t.t === 'macro_use')) diagnostic(file, toks[i].pos, 'banned_macro_use', 'macro_use attributes are not supported');
           if (attr.some(t => t.t === 'macro_export')) diagnostic(file, toks[i].pos, 'banned_macro_export', 'macro_export attributes are not supported');
           if (['cfg', 'cfg_attr'].includes(attr[0]?.t) && /\b(?:any|all)\(\)/.test(text)) diagnostic(file, toks[i].pos, 'empty_cfg_predicate', 'empty any()/all() predicates are not supported');
         }
+        if (extra.macroBody && toks[i].t === 'mod' && isIdent(toks[i + 1]?.t) && toks[i + 2]?.t === ';') diagnostic(file, toks[i].pos, 'banned_macro_file_module', 'file module declarations inside macros are not supported');
         if (toks[i].t === 'include' && toks[i + 1]?.t === '!') diagnostic(file, toks[i].pos, 'banned_include', 'include! source loading is not supported');
         if (toks[i].t === 'use') {
           const tree = parseUseTree(toks, i + 1);
@@ -356,6 +358,7 @@ export function analyzeCrate(crateDir) {
               if (attr[at].t === '(') parents.push(attr[at - 1]?.t);
               else if (attr[at].t === ')') parents.pop();
             }
+            if (attr[0]?.t === 'cfg_attr' && attrName === 'serde' && !parents.includes('serde')) continue;
             if (parents.some(p => ['rename', 'rename_all', 'rename_all_fields'].includes(p))) continue;
             if (attr[k - 1]?.t === '=' && key === 'path' && ['path', 'cfg_attr'].includes(attrName)) {
               if (value.escaped) { diagnostic(file, value.pos, 'escaped_path_string', 'escaped module paths are not supported'); continue; }
@@ -406,6 +409,7 @@ export function analyzeCrate(crateDir) {
               n = j - 1;
             }
           }
+          scanPaths(open + 1, end, current, test());
           i = end;
           continue;
         }
@@ -414,8 +418,8 @@ export function analyzeCrate(crateDir) {
           const form = toks[i + 2]?.t;
           if (form !== '{' && form !== ';') continue;
           const topLevel = current === root && !test();
-          if (topLevel || (current === root && form === ';')) topModules.add(name);
-          const owner = topLevel || (current === root && form === ';') ? name : current.owner;
+          if (topLevel || (current === root && form === ';' && domainOf.has(name))) topModules.add(name);
+          const owner = topLevel || (current === root && form === ';' && domainOf.has(name)) ? name : current.owner;
           const child = makeScope(null, null, owner, test(), join(dir, name));
           child.moduleParent = current.module;
           bind(current, name, { kind: 'module', value: child, test: test(), conditional: conditionalBinding, file, pos: toks[i].pos });
@@ -675,7 +679,7 @@ export function analyzeCrate(crateDir) {
   for (const ref of references.filter(r => r.isUse)) {
     const name = ref.segs.at(-1);
     const importTargets = resolvePath(ref.segs, ref.scope, ref.test);
-    if (ref.segs.at(-1) === '*' && importTargets.some(t => t.kind === 'module' && macroDefinitions.some(d => d.module === t.value && d.generated.length && macroCalls.some(c => c.name === d.name && c.scope === d.module)))) {
+    if (ref.segs.at(-1) === '*' && importTargets.some(t => t.kind === 'module' && macroDefinitions.some(d => d.generated.length && macroCalls.some(c => c.name === d.name && c.scope === t.value && (() => { for (let at = c.scope; at; at = at.moduleParent) if (at === d.module) return true; return false; })())))) {
       diagnostic(ref.file, ref.pos, 'banned_generated_item_import', 'globs cannot import from a module with macro-generated items');
     }
     for (const def of macroDefinitions) {
