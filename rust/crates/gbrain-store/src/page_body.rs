@@ -68,6 +68,7 @@ pub mod purge_probe;
 pub mod purge_record;
 pub(crate) mod purge_scan;
 mod purge_sweep;
+pub(crate) mod purge_sweep_list;
 
 const TEXT: u8 = 0x01;
 pub(crate) const MANIFEST: u8 = 0x02;

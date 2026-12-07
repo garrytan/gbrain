@@ -115,6 +115,7 @@ pub(crate) fn op_checkpoint_exists(read: &dyn KvRead, op: &str, fingerprint: &st
 }
 mod origin_holds;
 mod owner_scans;
+mod pass_receipts;
 pub(crate) mod projection_queue;
 mod projection_rebuild;
 mod publication;

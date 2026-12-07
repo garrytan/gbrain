@@ -22,14 +22,6 @@ connector checkpoint read (`listOrphanConnectorCheckpoints`) is served by the re
 | `brain.countNoncanonicalHolds(holdOp, code, sourceIds \| null)` | how many `holdOp` holds record `code` (`visibility_noncanonical` for `countVisibilityNoncanonicalHolds`, `readers_noncanonical` for `countReadersNoncanonicalHolds`) for an unarchived source at the incarnation they record | a count |
 | `brain.listReaderCandidatePages(sourceIds \| null)` | live pages of live sources whose frontmatter has a key other than `readable_by` that reads `readableby` lower-cased with each run of `-`, `_` and `[[:space:]]` removed | ordered by source id then slug, bytewise. Postgres orders this list by the database collation (the statement has no `COLLATE "C"`), so on a non-C database the two can differ |
 | `brain.listContentBlockedReceipts()` | for each `managed-sync` checkpoint whose first record is not `done: true`, the failed, conflicted or cancelled request of the record's `sourceId` whose request id is the record's `pending.requestId`: `{ source_id, error_code, error_message, error_detail }` | rows ordered by the cursor's source id bytewise; rows of one source keep their scan order |
-
-## Members with no writer on a Rust brain (answer empty)
-
-These members answer the empty value with no store call, which is what the same read finds on a PGLite brain nothing has
-written to. They are listed here so a later writer knows which reads it must feed:
-
-| JS | Resolves | Reads |
-| --- | --- | --- |
-| `brain.listPassAdmittedReceipts(sourceId, passId)` | `[]` | the failed receipts of one admitted pass |
+| `brain.listPassAdmittedReceipts(sourceId, passId)` | the failed, conflicted or cancelled requests of `sourceId` whose `intent.passId` is the text `passId`: `{ source_id, error_code, error_message, error_detail }` (`error_detail` null when the request records none), in the order the requests were admitted (creation time, then journal sequence; the statement has no `ORDER BY`) | `persistence/pass_receipts.rs`, over the request records; pinned by `tests/persistence_pass_receipts.rs` |
 
 `test/engine-parity/doctor-brain.test.ts` runs the members on PGLite, Postgres and Rust and compares them.
