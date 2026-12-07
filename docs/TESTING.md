@@ -96,13 +96,13 @@ It uses only read-only contents permission and no secrets or package installatio
 required-check candidate. The base-branch check takes effect only after this PR is
 merged; until then the in-PR job is the only signal.
 
-Both workflows have no path filter. They inspect `rust-engine/*` (including the
-parts manifest), `vorflux/part*` and the guard's own branch. Other branches report
-success. Making the base check required is a separate repository setting.
+Both workflows select Rust work by branch name or changed Rust-related paths.
+The checker compares the merge-base-to-head file list for plain branch names.
+Non-Rust PRs report success without content inspection. Making the base check required is a separate repository setting.
 
 `bun scripts/check-master-preserved.ts` fetches master and inspects committed Git
 trees. It validates merge-base and cut-plan history, then compares differing paths
-against master's first-parent history. A real new Rust edit to a shared file
+against all master history, including merged branches and rename sources. A real new Rust edit to a shared file
 passes without requiring exact equality with master. A stale copy of an older
 master blob fails, and the output names the undone master commits and paths.
 
@@ -113,11 +113,13 @@ checker. The base workflow has no bootstrap route and fails if its checker is ab
 
 Exceptions come from master's `scripts/master-preserved-allowlist.json`, not from
 the candidate. Each entry names `path`, `masterBlob`, `masterMode`, `headBlob`,
-`headMode` and `reason`. Both committed entries must match. An exception expires
-when master changes that path. A deletion needs explicit null `headBlob` and
+`headMode` and `reason`. Both committed entries must match. An exception is inactive
+when master changes its bound path entry. Deletion exceptions also bind the latest master
+change commit, so restoring the same pair does not reactivate an older deletion. A deletion needs explicit null `headBlob` and
 `headMode` values. Reason-only exceptions and wildcard paths are invalid.
 A stale-copy exception must also name the undone `masterCommit`; each undone
-commit needs its own row. A whole-path exception cannot hide undone commits.
+commit needs its own row. A modified resurrection after a post-fork master deletion
+also needs a row naming that deletion commit. A whole-path exception cannot hide undone commits.
 Unlisted missing files fail as `UNLISTED_DELETION`; stale copies print `STALE_COPY`.
 Missing history, failed fetches and invalid trusted policies fail closed.
 
@@ -381,7 +383,7 @@ fails on a harmless rename, and duplicates the behavioral test above.
 
 `bun run audit:contributors <base>..<head> [--prs <manifest>] [--json]`
 (`scripts/contributor-audit.ts`) re-proves discrimination for every
-first-parent commit in the range and for each PR head in `--prs`, trial-merged
+all-parent commit in the range and for each PR head in `--prs`, trial-merged
 onto `<head>`. In an isolated worktree of `<head>` it runs the change's test
 files, one Bun process per file as the unit loop does (green baseline required), reverses only that change's product hunks
 (`git diff M^1 M -- <product files> | git apply -R`; tests and docs stay),

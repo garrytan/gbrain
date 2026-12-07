@@ -71,7 +71,7 @@ describe("guard registration ⇒ execution coverage", () => {
   // exempted HERE with the reason it runs elsewhere / deliberately not.
   const EXECUTION_EXEMPT: Record<string, string> = {
     "check-master-preserved.ts":
-      "runs directly in rust-master-preserved.yml against committed PR history; not a worktree verify check",
+      "runs directly in rust-master-preserved-base.yml against committed PR history; not a worktree verify check",
     "check-bun-test-timeout.sh":
       "runs directly as a test.yml verify-job step (not via CHECKS — avoids a package.json edit)",
     "check-bash32.sh":

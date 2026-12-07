@@ -30,13 +30,15 @@ test('checks the PR head with full history and no persisted credentials', () => 
 test('routes both Rust branch families including the manifest and fails closed', () => {
   const step = workflow.jobs['master-preserved']!.steps.at(-1)!;
   expect(step.env).toEqual({ HEAD_BRANCH: '${{ github.head_ref }}', PR_HEAD: '${{ github.event.pull_request.head.sha }}', PR_NUMBER: '${{ github.event.pull_request.number }}' });
-  expect(step.run).toContain('rust-engine/*|vorflux/part*');
+  expect(step.run).toContain('--branch \"$HEAD_BRANCH\"');
   expect(step.run).toContain('set -euo pipefail');
   expect(step.run).toContain('git show origin/master:scripts/check-master-preserved.ts');
   expect(step.run).toContain('[[ \"$PR_NUMBER\" = 11220 ]]');
   expect(step.run).toContain('bun --no-env-file \"$checker\" --repo \"$GITHUB_WORKSPACE\" --head \"$PR_HEAD\"');
   expect(step.run).toContain('cd \"$RUNNER_TEMP\"');
-  expect(text).not.toContain('--no-fetch');
+  expect(step.run).toContain('--no-fetch');
+  expect(step.run).toContain('refs/pull/$PR_NUMBER/head');
+  expect((step.run!.match(/git fetch --no-tags origin \+refs\/heads\/master/g) ?? []).length).toBe(1);
   expect(text).not.toContain('continue-on-error');
   expect(text).not.toContain('secrets.');
 });

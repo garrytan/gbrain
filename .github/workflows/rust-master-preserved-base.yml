@@ -37,17 +37,14 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          case "$HEAD_BRANCH" in
-            rust-engine/*|vorflux/part*|vorflux/ci-refuse-master-undo)
-              [[ "$PR_HEAD" =~ ^[a-f0-9]{40}$ ]]
-              cd "$GITHUB_WORKSPACE"
-              git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master
-              git fetch --no-tags origin "$PR_HEAD"
-              checker="$RUNNER_TEMP/master-preserved.ts"
-              # This YAML and checker come from master; candidate objects are data.
-              git show origin/master:scripts/check-master-preserved.ts > "$checker"
-              cd "$RUNNER_TEMP"
-              bun --no-env-file "$checker" --repo "$GITHUB_WORKSPACE" --head "$PR_HEAD"
-              ;;
-            *) echo 'master-preserved: PASS (not a Rust branch)' ;;
-          esac
+          [[ "$PR_HEAD" =~ ^[a-f0-9]{40}$ ]]
+          cd "$GITHUB_WORKSPACE"
+          git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
+          git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
+          [[ "$(git rev-parse FETCH_HEAD)" = "$PR_HEAD" ]]
+          checker="$RUNNER_TEMP/master-preserved.ts"
+          # This YAML and checker come from master; candidate objects are data.
+          git show origin/master:scripts/check-master-preserved.ts > "$checker"
+          cd "$RUNNER_TEMP"
+          bun --no-env-file "$checker" --repo "$GITHUB_WORKSPACE" --head "$PR_HEAD" --no-fetch --branch "$HEAD_BRANCH"
