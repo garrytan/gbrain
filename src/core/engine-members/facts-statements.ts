@@ -22,6 +22,7 @@ import type * as PrivateLabelScansSql from '../engine-sql/private-label-scans.ts
 import type * as FactsTrustSql from '../engine-sql/facts-trust.ts';
 import type { LocalWriterInsert, LocalWriterListRow, LocalWriterRow } from '../engine-sql/persistence-state.ts';
 import type { PageReadScope } from '../types.ts';
+import type { UnslottedTransitionRow } from '../facts/slots.ts';
 import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts';
 import type * as FactTextRepairSql from '../engine-sql/fact-text-repair.ts';
 import type * as LabelRepairSql from '../engine-sql/label-repair-reads.ts';
@@ -878,6 +879,8 @@ export interface FactsStatementMembers {
   listFactHoldingRefs(ids: readonly number[]): Promise<FactsRecallSql.FactHoldingRefRow[]>;
   /** Every active conversation slot row of the given slots under the pool read policy, by valid_from, id. */
   listSlotRows(scope: FactsTrustSql.FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>, opts?: FactsRecallSql.SlotRowsOptions): Promise<FactsRecallSql.SlotFactRow[]>;
+  /** The active, readable, unslotted conversation facts of the given (source, entity) pairs that match a transition cue, newest `limit` per pair, by valid_from, id, under the pool read policy. */
+  readUnslottedTransitionRows(q: FactsRecallSql.UnslottedTransitionQuery): Promise<UnslottedTransitionRow[]>;
   /** The (source, entity) pairs among `keys` that hold an active pool fact and have no live page. */
   listPoolUnbackedKeys(scope: FactsTrustSql.FactPoolScope, keys: readonly string[], limit: number): Promise<Array<{ source_id: string; entity_slug: string }>>;
   /** The newest cue facts that retract or call off a fact, per (source, entity) pair, under the pool read policy. */
