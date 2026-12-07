@@ -273,8 +273,18 @@ async function planEntityOnce(
   const hidden = async (at: string) => ctx !== undefined && await remoteTargetHidden(engine, ctx.remote, sourceId, at);
   const notFound = (): EnrichmentResult => ({ slug: candidateSlug, action: 'skipped', skipped_reason: 'page_not_found', tier, backlinkCreated: false,
     timelineAdded: false, mentionCount, mentionSources, suggestedTier, tierEscalated });
+  // On a managed brain a missing entity is refused (managedEntity) until a new entity publishes as one write, so a page
+  // the caller cannot read takes that same refusal, under the slug the stub would take, and the call stops exactly as it
+  // stops for a missing page: what the batch already planned, and the reply, say nothing about the hidden page.
+  const hiddenAnswer = (at: string): EnrichmentResult => {
+    if (!managed) return notFound();
+    if (isJunkEntityName(request.entityName)) return junkSkipped(at);
+    throw managedSecondWrite(at, 'a new entity page');
+  };
+  const junkSkipped = (at: string): EnrichmentResult => ({ slug: at, action: 'skipped', tier, backlinkCreated: false, timelineAdded: false,
+    mentionCount, mentionSources, suggestedTier, tierEscalated });
   let existingPage = await engine.getPage(slug, scope);
-  if (await hidden(slug)) return notFound();
+  if (await hidden(slug)) return hiddenAnswer(slug);
   // F8: a page whose title maps to this slug base names this entity; any other page at the slug may name another one.
   const namesEntity = (title: string | undefined) => entitySlugBase(title ?? '') === base;
   if (!existingPage || !namesEntity(existingPage.title)) {
@@ -284,7 +294,7 @@ async function planEntityOnce(
     if (legacy !== candidateSlug && !/^(people|companies)\/$/.test(legacy)) {
       const legacySlug = await engine.resolveSlugWithAlias(legacy, sourceId);
       const legacyPage = await engine.getPage(legacySlug, { sourceId });
-      if (await hidden(legacySlug)) return notFound();
+      if (await hidden(legacySlug)) return hiddenAnswer(slug);
       // The legacy slug is lossy (José -> people/jos), so only reuse a page that names this entity.
       const same = (t: string) => t.normalize('NFC').trim().toLowerCase();
       if (legacyPage && same(legacyPage.title ?? '') === same(request.entityName)) { slug = legacySlug; existingPage = legacyPage; legacyFound = true; }
@@ -294,7 +304,7 @@ async function planEntityOnce(
     if (!legacyFound && !existingPage && untagged !== candidateSlug) {
       const untaggedSlug = await engine.resolveSlugWithAlias(untagged, sourceId);
       const untaggedPage = await engine.getPage(untaggedSlug, scope);
-      if (await hidden(untaggedSlug)) return notFound();
+      if (await hidden(untaggedSlug)) return hiddenAnswer(slug);
       if (untaggedPage && namesEntity(untaggedPage.title)) { slug = untaggedSlug; existingPage = untaggedPage; legacyFound = true; }
     }
     // An escaped slug (Aux -> companies/aux-company) can be another entity's natural slug, and a natural slug can be
@@ -307,7 +317,7 @@ async function planEntityOnce(
       const tagged = `${prefix}/${entitySegment(base, request.entityType, true)}`;
       const taggedSlug = tagged === candidateSlug ? null : await engine.resolveSlugWithAlias(tagged, sourceId);
       const taggedPage = taggedSlug === null ? null : await engine.getPage(taggedSlug, scope);
-      if (taggedSlug !== null && await hidden(taggedSlug)) return notFound();
+      if (taggedSlug !== null && await hidden(taggedSlug)) return hiddenAnswer(taggedSlug);
       if (taggedSlug === null || (taggedPage && !namesEntity(taggedPage.title))) {
         return { slug, action: 'skipped', skipped_reason: 'entity_slug_taken', tier, backlinkCreated: false, timelineAdded: false,
           mentionCount, mentionSources, suggestedTier, tierEscalated };
@@ -351,19 +361,7 @@ async function planEntityOnce(
     // near-empty mega-hubs that accrete thousands of mention edges.
     // Existing pages are user-visible and stay trusted (CK12 precedent);
     // only creation is gated — no auto-delete, ever.
-    if (isJunkEntityName(request.entityName)) {
-      return {
-        slug,
-        action: 'skipped',
-        tier,
-        backlinkCreated: false,
-        timelineAdded: false,
-        mentionCount,
-        mentionSources,
-        suggestedTier,
-        tierEscalated,
-      };
-    }
+    if (isJunkEntityName(request.entityName)) return junkSkipped(slug);
     // CREATE path — new entity page
     const title = request.entityName;
     const type = request.entityType;
@@ -523,8 +521,8 @@ const timelineEntryFor = (sourceSlug: string, context: string) =>
  * Completes a managed entity's plan with its timeline bullet: the gate decides whether it is written and whether a stub
  * carries it inline. An entity is one unit: until a managed entity publishes as one write, a name that needs a new stub
  * (whose trust lowering, and a flagged bullet, follow it as separate writes) is refused here, before anything is written
- * for it, so no stub ever commits without its bullet or its tier. A hidden page and a missing one both plan a stub, so
- * both take this refusal alike.
+ * for it, so no stub ever commits without its bullet or its tier. A page the caller cannot read takes the same refusal
+ * (planEntityOnce's hiddenAnswer), so a hidden page and a missing one stop the call alike.
  */
 async function managedEntity(engine: BrainEngine, step: ManagedEntity, context: string): Promise<ManagedEntity> {
   if (step.stub !== null) throw managedSecondWrite(step.result.slug, 'a new entity page');

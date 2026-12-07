@@ -20,7 +20,7 @@ import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 import { testWaitMs } from './helpers/wait-for.ts';
 import { startServeHttp } from './helpers/live-mcp-servers.ts';
-import { memberKey, rawCall } from './engine-parity/member-hidden-fixture.ts';
+import { memberKey, normalized, rawCall } from './engine-parity/member-hidden-fixture.ts';
 
 const op = operations.find(o => o.name === 'extract_entities')!;
 const run = (ctx: OperationContext, text: string) => op.handler(ctx, { text, source_slug: 'meetings/notes' }) as Promise<{
@@ -183,6 +183,31 @@ describe(`extract_entities on a managed brain (#6262, ${databaseUrl ? 'postgres'
       } finally { await live.close(); }
     }, { databaseUrl, setup: ({ engine }) => seed(engine) });
   }, 180_000);
+
+  // An entity page the member cannot read stops the call as a missing one does: the same refusal, and the readable
+  // entity planned before it is written in neither case, so neither the reply nor that entity's page tells them apart.
+  test('a member key\'s call naming an entity page it cannot read gets the reply a missing entity gets, and the same writes', async () => {
+    const outcome = async (hiddenCedar: boolean) => {
+      let out: unknown;
+      await managedBrain(async ({ engine, ctx }) => {
+        await operations.find(o => o.name === 'put_page')!.handler(ctx, { slug: 'people/dell-example', content: '---\ntype: person\ntitle: Dell Example\n---\n\nA person.\n' });
+        await memberKey(engine);
+        const live = await startServeHttp(engine, { surface: 'full' });
+        try {
+          const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Dell Example and Cedar Example today.', source_slug: 'meetings/notes' });
+          out = { ok: reply.ok, code: reply.code, reply: normalized(reply.text, []), dell: (await timeline(engine, 'people/dell-example')).length };
+        } finally { await live.close(); }
+      }, { databaseUrl, setup: async ({ engine }) => {
+        await seed(engine);
+        if (hiddenCedar) await engine.putPage('people/cedar-example', { type: 'person', title: 'Cedar Example', compiled_truth: 'Private notes.', timeline: '',
+          frontmatter: { readable_by: ['member:alice-example'] } });
+      } });
+      return out;
+    };
+    const missing = await outcome(false);
+    expect(missing).toMatchObject({ ok: false, code: 'managed_extract_stub_unavailable', dell: 0 });
+    expect(await outcome(true)).toEqual(missing);
+  }, 240_000);
 
   // D2: the reply's backlinkCreated for a source page the member cannot read matches the one a missing source page gets,
   // even when the entity page already links to it (a link the owner made earlier, which the member cannot see).
