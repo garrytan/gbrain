@@ -73,7 +73,7 @@ fn page(store: &Store, slug: &str, frontmatter: Value) {
 }
 
 fn fact(store: &Store, text: &str, source: &str, page: Option<&str>) -> u64 {
-    let id = store
+    store
         .insert_facts(&args::<InsertFactsArgs>(json!({
             "sourceId": "default",
             "rows": [{
@@ -85,8 +85,7 @@ fn fact(store: &Store, text: &str, source: &str, page: Option<&str>) -> u64 {
         })))
         .unwrap()["ids"][0]
         .as_u64()
-        .unwrap();
-    id
+        .unwrap()
 }
 
 fn expire(store: &Store, id: u64) {
