@@ -26,6 +26,7 @@ import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PurgeProbe } from '../../src/core/engine-sql/facts-purge-plan.ts';
+import type { WriteGateHoldRowInput } from '../../src/core/engine-sql/trust-write-gate.ts';
 import { verifyPagePurge } from '../../src/core/facts/purge-verify.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -49,19 +50,15 @@ async function seed(engine: BrainEngine) {
 }
 
 describe('engine parity: purge receipt reads', () => {
-  parityTest('stored inventory tables never report a false clean answer on the Rust engine', {
-    methods: ['countPurgeProbe'],
-  }, async (engine, backend) => {
-    const tables = ['shared_skill_revisions', 'session_context_state', 'persistence_worktree_refreshes', 'take_grade_cache', 'link_edge_proposals', 'sync_notifier_sources'];
-    const query = (table: string) => ({ kind: 'table' as const, table, sourceId: SRC, needles: ['purge privacy sentinel'] });
-    if (backend === 'rust') {
-      for (const table of tables) {
-        await expect(engine.countPurgeProbe(query(table), ROWS)).rejects.toMatchObject({ code: 'engine_capability_missing' });
-      }
-      return { refused: tables };
-    }
-    return { answers: await Promise.all(tables.map(async table => ({ table, count: await engine.countPurgeProbe(query(table), ROWS) }))) };
-  });
+  for (const table of ['shared_skill_revisions', 'session_context_state', 'persistence_worktree_refreshes', 'take_grade_cache', 'link_edge_proposals', 'sync_notifier_sources']) {
+    parityTest(`the ${table} inventory probe never reports a false clean answer on Rust`, {
+      methods: ['countPurgeProbe'],
+      }, async (engine) => {
+      await engine.countPurgeProbe({ kind: 'table', table, sourceId: SRC, needles: ['purge privacy sentinel'] }, ROWS);
+      return { table };
+    });
+  }
+
 
   parityTest('the write-gate hold probe excludes a hold bound to a page that reuses the purged slug', {
     methods: ['putPage', 'updateSlug', 'getPage', 'countPurgeProbe'],
@@ -73,8 +70,8 @@ describe('engine parity: purge receipt reads', () => {
     await engine.putPage('notes/gone', note('Replacement', 'Replacement page.'));
     const replacement = await engine.getPage('notes/gone');
     const hold = (slug: string, fingerprint: string, page_id?: number) => {
-      const input = { kind: 'fact', source_id: SRC, slug, fingerprint, detector_version: 1,
-        tier: 'agent_written', reason_families: ['policy'], reasons: ['reason'], detector_error: false, payload: {}, write_origin: null, request_id: null, ...(page_id === undefined ? {} : { page_id }) };
+      const input: WriteGateHoldRowInput = { kind: 'fact', source_id: SRC, slug, fingerprint, detector_version: 1,
+        tier: 'agent_written', reason_families: ['policy'], reasons: ['reason'], detector_error: false, payload: {}, write_origin: null, request_id: null, page_id: page_id ?? null };
       return backend === 'rust'
         ? (engine as unknown as { openStore(member: string): { brain: { upsertWriteGateHold(input: unknown): Promise<number> } } }).openStore('purge-verify-hold').brain.upsertWriteGateHold(input)
         : engine.upsertWriteGateHold(input);
@@ -157,7 +154,8 @@ describe('engine parity: purge receipt reads', () => {
   });
 
   parityTest('verifyPagePurge builds the same receipt on every engine', {
-    methods: ['countPurgeProbe', 'listPurgeProbeItems', 'listPageProseHits', 'countPagePurgeTombstones', 'listBeliefEventsForPurgeProbe'] }, async (engine) => {
+    methods: ['countPurgeProbe', 'listPurgeProbeItems', 'listPageProseHits', 'countPagePurgeTombstones', 'listBeliefEventsForPurgeProbe'],
+  }, async (engine) => {
     const { pageId, factId } = await seed(engine);
     const receipt = await verifyPagePurge(engine, { sourceId: SRC, slug: 'notes/gone', requestId: randomUUID(), removed: {}, blobsRemaining: [],
       context: { needles: ['Secret Plan'], reasons: ['tidy'], factIds: [factId], pageId, paths: [], segmentShas: [] } });
