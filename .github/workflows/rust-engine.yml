@@ -57,6 +57,7 @@ name: Rust engine
 #     that change rust/**, the loader files (src/core/rust-engine.ts, src/core/rust-engine/**) or
 #     this workflow file, or package.json addon build hooks / @napi-rs/cli (merge-base compared through bounded APIs).
 #     API or checkout failures run the full job; package-only unrelated edits skip the PR macOS cell.
+#     GitHub matches paths against only the first 300 changed files; a PR whose only matching paths come later starts no run.
 #     macOS runners are the landing line's bottleneck. Covered by every push to master.
 #   - The cargo-deny advisory check runs on a pull request only when it changes rust/** (which
 #     holds rust/Cargo.lock), so a new RustSec advisory cannot turn an unrelated pull request red.
@@ -169,9 +170,11 @@ jobs:
       targets: ${{ steps.scope.outputs.targets }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        id: scopecode
         timeout-minutes: 2
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: scripts/rust-macos-scope.mjs
           sparse-checkout-cone-mode: false
         continue-on-error: true
@@ -183,11 +186,13 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
           CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SCOPE_CODE: ${{ steps.scopecode.outcome }}
         run: |
           set -euo pipefail
           rust=true
           macos=true
-          if decision=$(timeout -k 2 45 node scripts/rust-macos-scope.mjs); then
+          if [ "${SCOPE_CODE:-}" = success ] && decision=$(timeout -k 2 45 node scripts/rust-macos-scope.mjs); then
             if jq -e 'type == "object" and (.rust | type == "boolean") and (.macos | type == "boolean")' <<< "$decision" >/dev/null; then
               rust=$(jq -r .rust <<< "$decision")
               macos=$(jq -r .macos <<< "$decision")

@@ -2,7 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 export function buildInputs(p) {
   return JSON.stringify([['rust:build', 'prerust:build', 'postrust:build'].map(k => p.scripts?.[k] ?? null),
-    ['dependencies', 'devDependencies', 'optionalDependencies'].map(k => p[k]?.['@napi-rs/cli'] ?? null)]);
+    ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'overrides', 'resolutions']
+      .map(k => p[k]?.['@napi-rs/cli'] ?? null)]);
 }
 export function macosScope(env, api) {
   const full = { rust: true, macos: true };
@@ -15,14 +16,15 @@ export function macosScope(env, api) {
     const files = pages.flat();
     if (files.length !== +env.CHANGED_FILES) return full;
     const paths = files.flatMap(f => [f.filename, ...(f.previous_filename === undefined ? [] : [f.previous_filename])]);
-    if (paths.some(p => typeof p !== 'string' || p.includes('\0'))) return full;
+    if (paths.some(p => typeof p !== 'string' || !p || p.includes('\0'))) return full;
+    if (files.some(f => f.status === 'renamed' && typeof f.previous_filename !== 'string')) return full;
+    const pr = api(`${prefix}/pulls/${env.PR}`);
+    const base = pr.base?.sha, head = pr.head?.sha;
+    if (![base, head].every(s => /^[0-9a-f]{40}$/.test(s ?? '')) || head !== env.HEAD_SHA) return full;
     const rust = paths.some(p => p.startsWith('rust/'));
     const native = paths.some(p => /^(rust\/|src\/core\/rust-engine(\.ts$|\/)|\.github\/workflows\/rust-engine\.yml$|scripts\/rust-macos-scope\.mjs$)/.test(p));
     if (native) return { rust, macos: true };
     if (!paths.includes('package.json')) return { rust, macos: false };
-    const pr = api(`${prefix}/pulls/${env.PR}`);
-    const base = pr.base?.sha, head = pr.head?.sha;
-    if (![base, head].every(s => /^[0-9a-f]{40}$/.test(s ?? ''))) return full;
     const merge = api(`${prefix}/compare/${base}...${head}`).merge_base_commit?.sha;
     if (!/^[0-9a-f]{40}$/.test(merge ?? '')) return full;
     const read = ref => {
