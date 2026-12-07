@@ -426,6 +426,12 @@ function classifyInternal(input: SessionScopeInput, depth: number): SessionScope
     for (const ancKey of lineageList) {
       const ancDecision = classifyInternal({ sessionKey: ancKey, policy }, depth + 1);
       if (!ancDecision.ownerBrainAllowed) {
+        if (
+          ancDecision.sessionClass === 'subagent' &&
+          ancDecision.reason === 'strict_subagent_missing_lineage'
+        ) {
+          continue;
+        }
         return {
           ownerBrainAllowed: false,
           sessionClass: keyClass === 'unknown' ? ancDecision.sessionClass : keyClass,

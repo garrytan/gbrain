@@ -188,7 +188,8 @@ describe('P0 fail-closed session/room scope classifier', () => {
         requesterSessionKey: groupOrigin,
       }).ownerBrainAllowed,
     ).toBe(false);
-    // Nested subagent with verified owner non-subagent root alongside subagent parent IS allowed!
+    // Nested subagent with verified owner non-subagent root alongside subagent parent IS allowed
+    // in both default and strictOwnerScope modes, while unverified or tainted roots stay denied.
     expect(
       classifySessionOwnerScope({
         sessionKey: nestedChild,
@@ -196,6 +197,38 @@ describe('P0 fail-closed session/room scope classifier', () => {
         requesterSessionKey: parentMain,
       }).ownerBrainAllowed,
     ).toBe(true);
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: nestedChild,
+        spawnedBy: childSubagent,
+        requesterSessionKey: parentMain,
+        policy: { strictOwnerScope: true },
+      }).ownerBrainAllowed,
+    ).toBe(true);
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: nestedChild,
+        spawnedBy: childSubagent,
+        policy: { strictOwnerScope: true },
+      }).ownerBrainAllowed,
+    ).toBe(false);
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: nestedChild,
+        spawnedBy: childSubagent,
+        requesterSessionKey: groupOrigin,
+        policy: { strictOwnerScope: true },
+      }).ownerBrainAllowed,
+    ).toBe(false);
+    const foreignSubagent = 'agent:other:subagent:parent';
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: nestedChild,
+        spawnedBy: foreignSubagent,
+        requesterSessionKey: parentMain,
+        policy: { strictOwnerScope: true },
+      }).ownerBrainAllowed,
+    ).toBe(false);
 
     // DM peer literally named "subagent" and bare "subagent:foo" MUST NOT elevate to privileged subagent!
     const dmNamedSubagent = 'agent:main:telegram:direct:subagent';
