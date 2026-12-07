@@ -17,6 +17,11 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { runEngineSwap } from '../src/commands/engine-swap.ts';
 import { primaryFenced } from '../src/core/engine-swap/fence.ts';
+import { failbackRecordPath } from '../src/commands/engine-swap-failback.ts';
+import { loadConfigFileOnly } from '../src/core/config.ts';
+import { copyBack, diffBrains } from '../src/core/engine-swap/failback-copy.ts';
+import { readSwapRecord, swapRunDir, writeSwapRecord } from '../src/core/engine-swap/record.ts';
+import { restoreAuthority } from '../src/core/engine-swap/route.ts';
 import { openFailbackCliWorld, type CliWorld } from './helpers/failback-world.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -100,5 +105,31 @@ describe('engine swap --to pglite (failback) CLI', () => {
     expect((await x.primary.getPage('notes/example'))!.compiled_truth).toBe('Edited on Rust.');
     expect(configEngine(x)).toBe('pglite');
     expect(x.out.join('\n')).toContain('The brain runs on the pglite engine again');
+  });
+
+  // A stop after the config went back to the old engine and before the switch was recorded: the record says verified.
+  scenario('--resume finishes a failback that stopped after the config went back and before the switch was recorded', async x => {
+    const run = RUN;
+    const path0 = join(x.home, '.gbrain', 'engine-swap', 'pglite-abc', 'run.json');
+    const record = readSwapRecord(path0)!;
+    await copyBack(x.primary, run, await diffBrains(x.rust, x.primary));
+    const at = '2026-11-24T21:00:00.000Z';
+    const stopped = { ...record, failback: { state: 'verified' as const, plan_hash: 'stoppedplan', target: 'pglite', started_at: at, updated_at: at, error: null } };
+    writeSwapRecord(path0, stopped);
+    await withEnv({ GBRAIN_HOME: x.home }, async () => {
+      restoreAuthority(record.switch!.previous, { runDir: swapRunDir(record.brain.key), runId: run });
+      // The config names the old engine now, so the record is found under the old engine's brain key.
+      writeSwapRecord(failbackRecordPath(loadConfigFileOnly()!)!, stopped);
+    });
+    expect(configEngine(x)).toBe('pglite');
+    expect(await primaryFenced(x.primary, run)).toBe(true);
+    expect(await cli(x, ['--to', 'pglite', '--resume'])).toBe(0);
+    expect(x.errors).toEqual([]);
+    expect(x.out.join('\n')).toContain('The brain runs on the pglite engine again');
+    expect(configEngine(x)).toBe('pglite');
+    expect(await primaryFenced(x.primary, run)).toBe(false);
+    expect((await x.primary.getPage('notes/example'))!.compiled_truth).toBe('Edited on Rust.');
+    const done = await withEnv({ GBRAIN_HOME: x.home }, async () => readSwapRecord(failbackRecordPath(loadConfigFileOnly()!)!)!);
+    expect(done.failback!.state).toBe('succeeded');
   });
 });

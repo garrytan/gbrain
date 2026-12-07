@@ -19,6 +19,8 @@ import { join } from 'node:path';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { primaryFenced } from '../src/core/engine-swap/fence.ts';
 import { readSwapRecord, writeSwapRecord } from '../src/core/engine-swap/record.ts';
+import { restoreAuthority } from '../src/core/engine-swap/route.ts';
+import { copyBack, diffBrains } from '../src/core/engine-swap/failback-copy.ts';
 import { readGraduationRow } from '../src/core/persistence/graduation-schema.ts';
 import {
   FAILBACK_ACCEPTED_LOSSES, planFailback, runFailback, verifyFailback, type FailbackDeps,
@@ -156,6 +158,28 @@ for (const arm of arms) {
       expect(await primaryFenced(w.primary, RUN)).toBe(true);
       expect(readSwapRecord(w.deps.recordPath)!.failback).toBeUndefined();
     }, 120_000);
+
+    // A stop after the config went back to the old engine and before the switch was recorded (a crash, or a read that
+    // threw): the record says verified, the config names the old engine, and every later run used to refuse.
+    scenario('a stop after the config went back and before the switch was recorded resumes to succeeded and drops the fence', undefined, async w => {
+      await writeAfterSwap(w.rust);
+      const record = readSwapRecord(w.deps.recordPath)!;
+      await copyBack(w.primary, RUN, await diffBrains(w.rust, w.primary));
+      const at = new Date('2026-11-24T21:00:00Z').toISOString();
+      writeSwapRecord(w.deps.recordPath, { ...record, failback: { state: 'verified', plan_hash: 'stoppedplan', target: arm.previous.engine, started_at: at, updated_at: at, error: null } });
+      await inHome(w, async () => restoreAuthority(record.switch!.previous, { runDir: w.deps.runDir, runId: RUN }));
+      expect(configEngine(w)).toBe(arm.previous.engine);
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+      // Read only runs work in that state too.
+      expect((await inHome(w, () => planFailback(w.deps))).pages).toMatchObject({ changed: 0, added: 0, removed: 0 });
+      const done = await inHome(w, () => runFailback(w.deps, 'stoppedplan'));
+      expect(done.failback!.state).toBe('succeeded');
+      expect(configEngine(w)).toBe(arm.previous.engine);
+      expect(await primaryFenced(w.primary, RUN)).toBe(false);
+      expect((await readGraduationRow(w.primary))!.state).toBe('rolled_back');
+      expect((await verifyFailback(w.rust, w.primary)).mismatches).toEqual([]);
+      expect(readSwapRecord(w.deps.recordPath)!.failback!.state).toBe('succeeded');
+    }, 180_000);
 
     scenario('failback refuses without a succeeded swap, and on a changed plan', undefined, async w => {
       const record = readSwapRecord(w.deps.recordPath)!;
