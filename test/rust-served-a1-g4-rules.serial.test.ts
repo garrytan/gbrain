@@ -289,6 +289,19 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     } finally { spy.mockRestore(); }
   });
 
+  test('g5 readWriteRequest reads only the caller credential and granted sources', async () => {
+    const open = (await owner.readWriteRequestById(REQ.open!))!;
+    const hush = (await owner.readWriteRequestById(REQ.hush!))!;
+    const ids: Pick = v => v === null ? null : (v as Row).id;
+    expect(await both('readWriteRequest', ['legacy_token', tokenIds.alice!, open.request_id], alice, ids)).toEqual(twice(REQ.open));
+    expect(await both('readWriteRequest', ['legacy_token', tokenIds.dana!, hush.request_id], alice, ids)).toEqual(twice('permission_denied:principal_not_caller'));
+    expect(await both('readWriteRequest', ['legacy_token', tokenIds.alice!, open.request_id], bob, ids)).toEqual(twice('permission_denied:principal_not_caller'));
+    expect(await both('readWriteRequest', ['legacy_token', tokenIds.alice!, open.request_id], null, ids)).toEqual(twice('permission_denied:principal_not_caller'));
+    expect(await both('readWriteRequest', ['local_stdio', 'local', open.request_id], alice, ids)).toEqual(twice('permission_denied:principal_not_caller'));
+    expect(await both('readWriteRequest', ['legacy_token', tokenIds.alice!, randomUUID()], alice, ids)).toEqual(twice(null));
+    expect(await both('readWriteRequest', ['legacy_token', tokenIds.alice!, open.request_id], claimOf(tokenIds.alice!, ['team']), ids)).toEqual(twice(null));
+  });
+
   test('the folder access read takes its readers from the caller\'s bound identity, whatever readers the client names, on both routes', async () => {
     // What the owner answers in process for everyone: the answers the remote caller must not match.
     expect(folder(await owner.readFolderAccess(EVERY_READER))).toEqual({
