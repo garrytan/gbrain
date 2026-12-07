@@ -109,14 +109,20 @@ interface Draft { lifetime: string; slug: string; revision: string | null; delet
 /** Replays one lifetime's events into intervals: one per content state (a revision, or a view change at one revision), rename or removal. A purge-redacted event (value NULL) carries no revision, so a purged lifetime's content changes collapse: its intervals split only where its slug or deleted state changed, which the event type and row still say. */
 function replay(events: PageEventRow[]): Draft[] {
   const out: Draft[] = [];
-  let state: { slug: string; deleted: boolean; revision: string | null } | null = null;
+  let state: { slug: string; deleted: boolean; revision: string | null; visibility: string } | null = null;
   for (const e of events) {
     const v = e.value ?? {};
     const gone = GONE[e.event_type] ?? (v.hard === true ? 'hard_deleted' : null);
-    const content = gone == null && typeof v.revision_after === 'string';
-    const next: { slug: string; deleted: boolean; revision: string | null } = { slug: e.slug, revision: content ? v.revision_after as string : state?.revision ?? null,
-      deleted: gone != null || e.event_type === 'page.deleted' || (v.deleted === true && e.event_type !== 'page.restored') };
-    if (state && !content && gone == null && next.slug === state.slug && next.deleted === state.deleted) continue;
+    const revAfter = gone == null && typeof v.revision_after === 'string' ? v.revision_after : null;
+    const sameRevBaseline = !!state && e.event_type === 'baseline' && gone == null && revAfter != null && revAfter === state.revision;
+    const content = revAfter != null && !sameRevBaseline;
+    const next: { slug: string; deleted: boolean; revision: string | null; visibility: string } = {
+      slug: e.slug,
+      revision: revAfter ?? state?.revision ?? null,
+      deleted: gone != null || e.event_type === 'page.deleted' || (v.deleted === true && e.event_type !== 'page.restored'),
+      visibility: e.visibility,
+    };
+    if (state && !content && gone == null && next.slug === state.slug && next.deleted === state.deleted && next.visibility === state.visibility) continue;
     state = next;
     out.push({ lifetime: e.lifetime, slug: next.slug, revision: next.revision, deleted: next.deleted, gone, content,
       event: { id: e.id, type: e.event_type, origin: e.origin, recorded_at: e.recorded_at, visible_at: e.observed_at, source_time: e.source_time, visibility: e.visibility } });

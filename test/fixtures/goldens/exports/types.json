@@ -6717,7 +6717,7 @@
         "kind": "variable",
         "name": "INGESTION_CONTENT_TYPES",
         "signature": [
-          "readonly [\"text/markdown\", \"text/plain\", \"text/html\", \"application/pdf\", \"application/json\", \"image/*\", \"audio/*\", \"video/*\", \"unknown\"]"
+          "readonly [\"text/markdown\", \"text/plain\", \"text/html\", \"application/pdf\", \"application/json\", \"application/vnd.openxmlformats-officedocument.wordprocessingml.document\", \"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\", \"application/vnd.openxmlformats-officedocument.presentationml.presentation\", \"text/csv\", \"text/tab-separated-values\", \"image/svg+xml\", \"image/*\", \"audio/*\", \"video/*\", \"unknown\"]"
         ]
       },
       {
@@ -6731,7 +6731,7 @@
         "kind": "type",
         "name": "IngestionContentType",
         "signature": [
-          "\"unknown\" | \"text/markdown\" | \"text/plain\" | \"text/html\" | \"application/pdf\" | \"application/json\" | \"image/*\" | \"audio/*\" | \"video/*\""
+          "\"unknown\" | \"text/markdown\" | \"text/plain\" | \"text/html\" | \"application/pdf\" | \"application/json\" | \"application/vnd.openxmlformats-officedocument.wordprocessingml.document\" | \"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\" | \"application/vnd.openxmlformats-officedocument.presentationml.presentation\" | \"text/csv\" | \"text/tab-separated-values\" | \"image/svg+xml\" | \"image/*\" | \"audio/*\" | \"video/*\""
         ]
       },
       {
@@ -6739,7 +6739,7 @@
         "members": [
           "content: string",
           "content_hash: string",
-          "content_type: \"unknown\" | \"text/markdown\" | \"text/plain\" | \"text/html\" | \"application/pdf\" | \"application/json\" | \"image/*\" | \"audio/*\" | \"video/*\"",
+          "content_type: \"unknown\" | \"text/markdown\" | \"text/plain\" | \"text/html\" | \"application/pdf\" | \"application/json\" | \"application/vnd.openxmlformats-officedocument.wordprocessingml.document\" | \"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\" | \"application/vnd.openxmlformats-officedocument.presentationml.presentation\" | \"text/csv\" | \"text/tab-separated-values\" | \"image/svg+xml\" | \"image/*\" | \"audio/*\" | \"video/*\"",
           "kind?: \"upsert\" | \"tombstone\" | undefined",
           "metadata?: Record<string, unknown> | undefined",
           "received_at: string",
@@ -6791,6 +6791,7 @@
           "abortSignal: AbortSignal",
           "config: Record<string, unknown>",
           "emit: (event: IngestionEvent) => void",
+          "emitWithAck?: ((event: IngestionEvent) => Promise<{ accepted: boolean; reason?: string; }>) | undefined",
           "engine: BrainEngine",
           "logger: Logger"
         ],
