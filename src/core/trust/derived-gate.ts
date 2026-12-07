@@ -52,9 +52,6 @@ export function timelineRowAllowed(assessment: WriteGateAssessment): boolean {
   return assessment.verdict === 'allow' || assessment.verdict === 'flag';
 }
 
-/** The most rows of one page and day the flagged row's lookup reads (getTimeline's limit). */
-const FLAG_LOOKUP_LIMIT = 1000;
-
 /**
  * Records a flagged timeline row's receipt after its insert, in the same
  * transaction. Batch inserts return no ids, so the row is found by its
@@ -65,8 +62,10 @@ export async function recordTimelineFlag(tx: BrainEngine, assessment: WriteGateA
   row: { slug: string; source_id?: string; date: string; summary: string; source?: string | null }, requestId?: string | null): Promise<void> {
   if (assessment.verdict !== 'flag') return;
   const sourceId = row.source_id ?? 'default';
-  const sameDay = await tx.getTimeline(row.slug, { sourceId, after: row.date, before: row.date, limit: FLAG_LOOKUP_LIMIT });
-  // Newest first (date, then id, descending), so the first match is the row this transaction just inserted.
-  const entry = sameDay.find(e => e.summary === row.summary && (e.source ?? '') === (row.source ?? ''));
-  if (entry) await recordWriteGateReceipt(tx, { targetTable: 'timeline_entries', targetId: Number(entry.id), sourceId, assessment, requestId });
+  // The row this transaction just wrote, read by its key (source, slug, date, summary), newest id first — the row
+  // recordWriteGateReceipt names. A same-day listing capped at 1,000 answered a batch that inserts more
+  // same-day rows than the limit: its earliest rows fell outside the listing and their required receipts were
+  // silently omitted. The keyed read has no such window (and stays a typed read, so the Rust store answers it too).
+  const id = await tx.readNewestTimelineEntryId(sourceId, row.slug, row.date, row.summary);
+  if (id != null) await recordWriteGateReceipt(tx, { targetTable: 'timeline_entries', targetId: id, sourceId, assessment, requestId });
 }
