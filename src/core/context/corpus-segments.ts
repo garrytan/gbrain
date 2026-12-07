@@ -37,6 +37,7 @@ import type { CorpusFileStat, CorpusProgress } from './corpus-windows.ts';
 import { toCorpusText, type ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
 import { mapOpenclawLine } from '../transcripts/openclaw.ts';
 import { stripPastedContent, stripPastedContentFromCorpus } from '../transcripts/pasted-content.ts';
+import { classifyNoiseTurn, type AgentNoiseScrubberMode } from '../transcripts/agent-noise-scrubber.ts';
 
 /** Length of the hex content-hash slice in segment filenames. */
 /**
@@ -478,8 +479,32 @@ export function corpusFileSessionId(name: string): string {
  * writeback turn file is one user turn; every other corpus file is
  * `toCorpusText` blocks, stripped per `[user]` block.
  */
-export function corpusTextForExtraction(path: string, text: string): string {
-  return parseWbFileName(basename(path)) ? stripPastedContent(text).text : stripPastedContentFromCorpus(text);
+export function corpusTextForExtraction(
+  path: string,
+  text: string,
+  opts?: { scrubberMode?: AgentNoiseScrubberMode },
+): string {
+  const isWb = Boolean(parseWbFileName(basename(path)));
+  const pasteStripped = isWb ? stripPastedContent(text).text : stripPastedContentFromCorpus(text);
+  if (opts?.scrubberMode !== 'on') return pasteStripped;
+  if (isWb) {
+    const cls = classifyNoiseTurn(pasteStripped, { trustedAssistant: false });
+    return cls.noise ? '' : cls.scrubbed;
+  }
+  const blocks = pasteStripped.split(/(?:^|\n\n)(?=\[(?:user|assistant)\]\n)/);
+  const kept: string[] = [];
+  for (const block of blocks) {
+    if (block.startsWith('[user]\n')) {
+      const cls = classifyNoiseTurn(block.slice('[user]\n'.length), { trustedAssistant: false });
+      if (!cls.noise && cls.scrubbed.trim().length > 0) kept.push(`[user]\n${cls.scrubbed.trim()}`);
+    } else if (block.startsWith('[assistant]\n')) {
+      const cls = classifyNoiseTurn(block.slice('[assistant]\n'.length), { trustedAssistant: true });
+      if (!cls.noise && cls.scrubbed.trim().length > 0) kept.push(`[assistant]\n${cls.scrubbed.trim()}`);
+    } else if (block.trim().length > 0) {
+      kept.push(block);
+    }
+  }
+  return kept.join('\n\n');
 }
 
 /** The TERMINAL writeback_off `.ingested` sidecar payload — the wb state

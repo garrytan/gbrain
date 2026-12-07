@@ -12,7 +12,7 @@ export function hasReadPolicy(scope?: PageReadPolicy): boolean {
 /** Callers supply fixed SQL aliases; all policy values are bound parameters. */
 export function pageReadFilter(
   alias: string,
-  scope: PageReadScope | undefined,
+  scope: (PageReadScope & { includeQuarantined?: boolean }) | undefined,
   params: unknown[],
   live = false,
 ): string {
@@ -29,7 +29,7 @@ export function pageReadFilter(
   if (live) clauses.push(
     `${alias}.deleted_at IS NULL`,
     rederiveHiddenSql('pages', alias),
-    quarantineFilterFragment(alias),
+    ...(scope?.includeQuarantined ? [] : [quarantineFilterFragment(alias)]),
     `EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id = ${alias}.source_id AND NOT read_source.archived)`,
   );
   return clauses.length ? clauses.join(' AND ') : 'TRUE';
