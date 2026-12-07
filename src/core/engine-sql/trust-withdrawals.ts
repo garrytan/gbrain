@@ -18,13 +18,13 @@
  * `lockFactForWithdrawal` locks the claim, `queueWithdrawalReview` queues its overnight review,
  * `listSegmentedPagesBySlug`, `bumpWithdrawnPageRevisions` and `readPageRevisions` move the changed pages' revisions,
  * `appendFactForgetReason` notes the reason, and `readFactWithdrawnRow` / `readFactWithdrawnBacking` read the
- * withdrawal a refused save met. The lock and the two refusal reads are whole static texts from
- * facts/withdrawal-statements.ts, passed as they are, because the refusal reads reuse placeholders.
+ * withdrawal a refused save met. The lock and the two refusal reads are whole texts from
+ * facts/withdrawal-statements.ts, built per call under the live caller and passed as they are, because the refusal reads reuse placeholders.
  */
 import type { SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
-import { FACT_WITHDRAWN_BACKING_SQL, FACT_WITHDRAWN_ROW_SQL, LOCK_FACT_FOR_WITHDRAWAL_FLOOR_SQL, LOCK_FACT_FOR_WITHDRAWAL_SQL } from '../facts/withdrawal-statements.ts';
+import { factWithdrawnBackingSql, factWithdrawnRowSql, lockFactForWithdrawalSql } from '../facts/withdrawal-statements.ts';
 
 /** One claim of a fence: its row number, its text and its visibility. */
 export interface WithdrawalClaimRow { row_num: number; claim: string; visibility: string }
@@ -169,7 +169,7 @@ export interface FactWithdrawnSpec { sourceId: string; visibility: string; fact:
 export interface FactWithdrawnRow { subject: string; withdrawn_at: string; visibility: 'world' | 'private' }
 
 export async function lockFactForWithdrawal(exec: SqlExecutor, spec: WithdrawalLockSpec): Promise<WithdrawalLockRow | null> {
-  const [row] = await exec.executeRaw<WithdrawalLockRow>(spec.remoteFloor ? LOCK_FACT_FOR_WITHDRAWAL_FLOOR_SQL : LOCK_FACT_FOR_WITHDRAWAL_SQL,
+  const [row] = await exec.executeRaw<WithdrawalLockRow>(lockFactForWithdrawalSql(spec.remoteFloor),
     [spec.id, spec.sourceId, spec.worldOnly, spec.memberPage ?? null]);
   return row ?? null;
 }
@@ -199,13 +199,13 @@ export async function appendFactForgetReason(exec: SqlExecutor, id: number, sour
 }
 
 export async function readFactWithdrawnBacking(exec: LegacyUnscopedRead, spec: FactWithdrawnSpec): Promise<{ visible: boolean; hidden: boolean }> {
-  const [backing] = await exec.executeRaw<{ visible: boolean; hidden: boolean }>(FACT_WITHDRAWN_BACKING_SQL,
+  const [backing] = await exec.executeRaw<{ visible: boolean; hidden: boolean }>(factWithdrawnBackingSql(),
     [spec.sourceId, spec.visibility, spec.fact, spec.entitySlug, spec.ownedPage]);
   return { visible: backing?.visible === true, hidden: backing?.hidden === true };
 }
 
 export async function readFactWithdrawnRow(exec: LegacyUnscopedRead, spec: FactWithdrawnSpec): Promise<FactWithdrawnRow | null> {
-  const [row] = await exec.executeRaw<FactWithdrawnRow>(FACT_WITHDRAWN_ROW_SQL,
+  const [row] = await exec.executeRaw<FactWithdrawnRow>(factWithdrawnRowSql(),
     [spec.sourceId, spec.visibility, spec.fact, spec.entitySlug, spec.excludePrivate === true, spec.ownedPage]);
   return row ?? null;
 }
