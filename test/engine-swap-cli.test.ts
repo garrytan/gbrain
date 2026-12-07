@@ -107,7 +107,7 @@ describe('engine swap --plan', () => {
     expect(r.stdout).toContain('Fingerprint rule (the probe\'s own rule, both directions)');
     const json = JSON.parse((await run(['--to', 'rust', '--plan', '--json'])).stdout);
     expect(json.way_back.losses.not_carried_tables).toContain('page_versions');
-    expect(json.way_back.known_limits.length).toBe(3);
+    expect(json.way_back.known_limits.length).toBe(4);
     expect(r.stdout).toContain('Named loss for remote callers: On a Rust brain a labelled-only member with an audience of several identities, and an audience of several identities of ordinary members, refuse by name');
     expect(r.stdout).toContain('Named loss for remote callers: On Rust, OAuth apps must sign in again each time their access token expires, until refresh-token family revoke ships on Rust.');
     expect(json.way_back.remote_limits.length).toBe(2);

@@ -213,6 +213,38 @@ for (const arm of arms) {
       expect(check.mismatches).toEqual([{ part: 'pages.sealed', key: 'default/people/alice-example' }]);
     }, 180_000);
 
+    // A soft-deleted page keeps its dependent rows and its recovery window; a purged page leaves no trace.
+    scenario('a page soft-deleted on Rust stays restorable on the old primary, and a page purged on Rust is gone from it', undefined, async w => {
+      const scope = { sourceId: 'default' };
+      const old = (slug: string) => ({ type: 'note' as const, title: slug, compiled_truth: `Before the swap: ${slug}.`, timeline: '', frontmatter: { tags: [] } });
+      // Before the swap both engines held a soft-deleted page; after it, the Rust engine purged that page.
+      await withGraduationRun(w.primary, RUN, tx => tx.putPage('notes/purged-example', old('notes/purged-example')));
+      await w.rust.putPage('notes/purged-example', old('notes/purged-example'));
+      await withGraduationRun(w.primary, RUN, async tx => {
+        await tx.softDeletePages(['notes/purged-example'], scope);
+      });
+      await w.rust.softDeletePages(['notes/purged-example'], scope);
+      const [stamp] = await w.rust.executeRaw<{ at: string }>(`SELECT deleted_at::text AS at FROM pages WHERE slug = 'notes/purged-example'`);
+      await withGraduationRun(w.primary, RUN, tx => tx.executeRaw(`UPDATE pages SET deleted_at = $1::timestamptz WHERE slug = 'notes/purged-example'`, [stamp!.at]));
+      expect((await verifyFailback(w.rust, w.primary)).mismatches).toEqual([]);
+      expect((await w.rust.purgeDeletedPages(0)).slugs).toEqual(['notes/purged-example']);
+      // The page that was live at the swap and is soft-deleted on Rust now (writeAfterSwap).
+      await writeAfterSwap(w.rust);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+      // Soft-deleted on Rust: soft-deleted on the primary, every dependent row kept, and `gbrain restore` works.
+      const kept = await w.primary.getPage('notes/old-example', { ...scope, includeDeleted: true });
+      expect(kept).not.toBeNull();
+      expect(kept!.deleted_at).not.toBeNull();
+      expect(await w.primary.getPage('notes/old-example', scope)).toBeNull();
+      const [rows] = await w.primary.executeRaw<{ chunks: number }>(`SELECT count(*)::int AS chunks FROM content_chunks WHERE page_id = $1`, [kept!.id]);
+      expect(rows!.chunks).toBe(1);
+      // Purged on Rust: gone from the primary, however it got there.
+      expect(await w.primary.getPage('notes/purged-example', { ...scope, includeDeleted: true })).toBeNull();
+      expect(await w.primary.restorePage('notes/old-example', scope)).toBe(true);
+      expect((await w.primary.getPage('notes/old-example', scope))!.compiled_truth).toBe('Removed on Rust later.');
+    }, 180_000);
+
     scenario('failback refuses without a succeeded swap, and on a changed plan', undefined, async w => {
       const record = readSwapRecord(w.deps.recordPath)!;
       writeSwapRecord(w.deps.recordPath, { ...record, state: 'verified', switch: undefined });

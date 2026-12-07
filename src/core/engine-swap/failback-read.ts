@@ -34,8 +34,8 @@ export interface PageImage {
   embeddings: Array<Float32Array | null>;
 }
 export type PagePart = keyof PageImage['parts'];
-/** What a diff names: a part of the page, or `sealed` (whether the page text is searchable: same text, different seal). */
-export type PageDiffPart = PagePart | 'sealed';
+/** What a diff names: a part of the page, `sealed` (whether the page text is searchable: same text, different seal) or `deleted` (the tombstone: when the page was soft-deleted, or that it is gone). */
+export type PageDiffPart = PagePart | 'sealed' | 'deleted';
 export const PAGE_PARTS: readonly PagePart[] = ['page', 'tags', 'links', 'timeline', 'chunks', 'raw', 'takes', 'files'];
 
 /** Page columns `getPage` returns that failback writes back. */
@@ -71,7 +71,7 @@ export const SOURCE_FIELDS = ['id', 'name', 'local_path', 'last_commit', 'last_s
  * not losses. Any other column of these tables, and every other table, is reported by `failbackLosses`.
  */
 export const FAILBACK_CARRIED: Readonly<Record<string, { read: string; columns: readonly string[]; derived: readonly string[] }>> = {
-  pages: { read: 'listAllPageRefs + getPage', columns: [...PAGE_FIELDS, 'slug', 'source_id', 'deleted_at'],
+  pages: { read: 'listAllPageRefs + listPages(includeDeleted) + getPage', columns: [...PAGE_FIELDS, 'slug', 'source_id', 'deleted_at'],
     // Recomputed by the old primary when it writes the page (ids, revisions, body storage, search vector, chunk seal).
     derived: ['id', 'search_vector', 'knowledge_revision', 'text_projection_revision', 'generation', 'corpus_generation', 'contextual_retrieval_mode',
       'chunker_version', 'embedding_signature', 'body_storage', 'body_bytes', 'truth_bytes', 'body_lines', 'body_generation', 'segment_count',
@@ -203,6 +203,21 @@ async function takesOf(engine: BrainEngine, pageId: number): Promise<Plain[]> {
   }
   return sorted(out);
 }
+
+/** Every soft-deleted page of every source with when it was deleted (ms precision, ISO), by `refKey`: the pages `listAllPageRefs` leaves out. */
+export async function readTombstones(engine: BrainEngine): Promise<Map<string, { ref: PageRef; deleted_at: string }>> {
+  const out = new Map<string, { ref: PageRef; deleted_at: string }>();
+  for (let offset = 0; ; offset += TOMBSTONE_PAGE) {
+    const rows = await engine.listPages({ includeDeleted: true, listColumnsOnly: true, sort: 'slug', limit: TOMBSTONE_PAGE, offset });
+    for (const p of rows) {
+      if (!p.deleted_at) continue;
+      const ref = { slug: p.slug, source_id: p.source_id ?? 'default' };
+      out.set(refKey(ref), { ref, deleted_at: new Date(p.deleted_at).toISOString() });
+    }
+    if (rows.length < TOMBSTONE_PAGE) return out;
+  }
+}
+const TOMBSTONE_PAGE = 500;
 
 /** One live page and every dependent row, from read calls only. Null when the page is absent or soft-deleted. */
 export async function readPageImage(engine: BrainEngine, ref: PageRef): Promise<PageImage | null> {

@@ -37,6 +37,7 @@ export const FAILBACK_ACCEPTED_LOSSES = ['page_version_collapse', 'new_row_ids']
 /** Stated in every plan and report: what failback cannot use. */
 export const FAILBACK_KNOWN_LIMITS = [
   'The Rust store\'s shadow digests are written only by the seed and the follower; writes made after the swap do not update them, so failback never reads them.',
+  'A page created on Rust after the swap and soft-deleted there is not copied back: no Rust read call returns the rows of a soft-deleted page, so the old primary has nothing to keep restorable. A page that was on the old primary at the swap keeps all its rows.',
   'Files with no page are not listed by any Rust read call (listFiles is not served); their rows keep the state they had at the swap.',
   'No read call returns a fact\'s fence row, event type, dimension or attribution (facts.row_num, source_markdown_slug, event_type, dimension, value, value_hash, dim_status, attributed_to), so a fact added on Rust after the swap makes failback refuse by name.',
 ] as const;
