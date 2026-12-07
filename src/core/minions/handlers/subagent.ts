@@ -86,6 +86,7 @@ import {
 import {
   adaptContentBlocksToChatBlocks,
   asStringIfNotObject,
+  buildPersistedDoomLoopResult,
   dispatchDirectToolRound,
   makeGatewayDoomLoopController,
   makeGatewayTurnPermit,
@@ -411,13 +412,12 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       // AND actual text — stricter than the replay rule (#6448: an empty
       // tail replays as 'error' with no provider call), because an empty
       // tail holds no completed work for this exception to protect.
-      const alreadyTerminal = (lastRow?.role === 'assistant'
+      const persistedDoomStop = lastRow?.role === 'user' && Array.isArray(lastBlocks) ? lastBlocks.find(isDoomLoopStopBlock) : undefined;
+      if (persistedDoomStop) return buildPersistedDoomLoopResult(engine, ctx.id, persistedDoomStop);
+      const alreadyTerminal = lastRow?.role === 'assistant'
         && Array.isArray(lastBlocks)
         && !lastBlocks.some(b => b?.type === 'tool_use' || b?.type === 'tool-call')
-        && lastBlocks.some(b => b?.type === 'text' && typeof b.text === 'string' && b.text.trim() !== ''))
-        || (lastRow?.role === 'user'
-          && Array.isArray(lastBlocks)
-          && lastBlocks.some(b => isDoomLoopStopBlock(b)));
+        && lastBlocks.some(b => b?.type === 'text' && typeof b.text === 'string' && b.text.trim() !== '');
       const modelSource = data.model ? 'data.model' : 'the resolved subagent model config';
       // A BARE Anthropic id (`claude-sonnet-4-6`, no `provider:` prefix) is a
       // supported value everywhere else: isAnthropicProvider() has an explicit

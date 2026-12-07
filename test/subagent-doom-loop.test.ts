@@ -51,6 +51,8 @@ import {
   DoomLoopTracker,
   attachLoopWarningToAnthropicContent,
   attachLoopWarningToGatewayOutput,
+  computeTargetKey,
+  stripLoopWarningFromTranscriptOutput,
   findTerminalDoomLoopStop,
   isDoomLoopStopBlock,
   normalizeErrorOutcome,
@@ -311,7 +313,7 @@ describe('DoomLoopTracker config, authority clamp, and fingerprinting', () => {
         messageIdx: i * 2 - 1,
         ordinal: 0,
         toolName: 'brain_put_page',
-        input: { slug: 'notes/blocked-example', content: 'x', request_id: `11111111-2222-4333-8444-55555555555${i}` },
+        input: { slug: 'notes/blocked-example', content: 'x', request_id: `aaaa1111-bbbb-4ccc-8ddd-eeeeffff000${i}` },
         output: { status: 'error', error: 'namespace violation' },
         isError: false, // putPageRejection classifies as error!
       }).action);
@@ -1169,5 +1171,195 @@ describe('Accounting, intra-turn burst, audit privacy, and skillopt default', ()
         tokens_in: null, tokens_out: null, tokens_cache_read: null, tokens_cache_create: null, model: null,
       },
     ])).toMatchObject({ tool_name: 'brain_get_page', ordinal: 4, burst: true });
+  });
+
+  test('R51-fix1: bare Error: prefix normalizes identically to raw err.message', () => {
+    expect(normalizeErrorOutcome('Error: missing page\n    at fn (x.ts:1:1)'))
+      .toBe(normalizeErrorOutcome('missing page'));
+    expect(normalizeErrorOutcome('OperationError: missing page'))
+      .toBe(normalizeErrorOutcome('Error: missing page'));
+  });
+
+  test('R51-fix3: canonicalizer enforces recursion depth cap (ineligible, never throws RangeError)', () => {
+    let deep: Record<string, unknown> = { leaf: 1 };
+    for (let i = 0; i < 80; i++) deep = { next: deep };
+    expect(computeTargetKey('brain_search', deep)).toBeNull();
+    const tracker = new DoomLoopTracker(DEFAULT_DOOM_LOOP_CONFIG, new Set(['brain_search']));
+    for (let i = 1; i <= 5; i++) {
+      const d = tracker.record({ messageIdx: i * 2 - 1, ordinal: 0, toolName: 'brain_search', input: deep, output: { ok: true }, isError: false });
+      expect(d.action).toBe('none');
+    }
+  });
+
+  test('R51-fix5: excluded DelegationDeniedError advances the 10-call sliding-window clock', () => {
+    const tracker = new DoomLoopTracker(DEFAULT_DOOM_LOOP_CONFIG, new Set(['brain_get_page', 'brain_put_page']));
+    const denied = new DelegationDeniedError(['delegated_tool_withdrawn']);
+    for (let i = 1; i <= 4; i++) {
+      tracker.record({ messageIdx: i * 2 - 1, ordinal: 0, toolName: 'brain_get_page', input: { slug: 'notes/a' }, output: { content: 'same' }, isError: false });
+    }
+    for (let i = 5; i <= 14; i++) {
+      const d = tracker.record({ messageIdx: i * 2 - 1, ordinal: 0, toolName: 'brain_put_page', input: { slug: 'notes/b', content: 'x' }, output: denied.message, isError: true });
+      expect(d.action).toBe('none');
+    }
+    // The 4 reads from calls 1..4 aged out of the 10-call window, so call 15 must NOT hard-stop.
+    const d15 = tracker.record({ messageIdx: 29, ordinal: 0, toolName: 'brain_get_page', input: { slug: 'notes/a' }, output: { content: 'same' }, isError: false });
+    expect(d15.action).toBe('none');
+  });
+
+  test('R51-fix6: request_id stripped for all persistence IPC mutation tools (brain_put_pages, edit_page, remember)', () => {
+    expect(computeTargetKey('brain_put_pages', { pages: [{ slug: 'a' }], request_id: 'r1' }))
+      .toBe(computeTargetKey('brain_put_pages', { pages: [{ slug: 'a' }], request_id: 'r2' }));
+    expect(computeTargetKey('edit_page', { slug: 'a', old: 'x', new: 'y', request_id: 'r1' }))
+      .toBe(computeTargetKey('edit_page', { slug: 'a', old: 'x', new: 'y', request_id: 'r2' }));
+    expect(computeTargetKey('brain_remember', { fact: 'f', request_id: 'r1' }))
+      .toBe(computeTargetKey('brain_remember', { fact: 'f', request_id: 'r2' }));
+  });
+
+  test('R51-fix8: gateway warning wrap/strip preserves genuine { result: X } tool output', () => {
+    const wrapped = attachLoopWarningToGatewayOutput({ result: 'exact-payload' }, false, '[system] Loop warning: test');
+    const stripped = stripLoopWarningFromTranscriptOutput(wrapped);
+    expect(stripped.hadWarning).toBe(true);
+    expect(stripped.output).toEqual({ result: 'exact-payload' });
+  });
+
+  test('R51-fix4: persisted gbrain_doom_loop_stop returns cleanly even if agent.use_gateway_loop is disabled for non-Anthropic model', async () => {
+    await engine.setConfig('agent.use_gateway_loop', 'false');
+    const job = await queue.add('subagent', { prompt: 'non-anthro stop', model: 'openai:gpt-5.4' }, {}, { allowProtectedSubmit: true });
+    const jobId = job.id;
+    await engine.executeRaw(
+      `INSERT INTO subagent_messages (job_id, message_idx, role, content_blocks, tokens_in, tokens_out)
+       VALUES ($1, 0, 'user', $2::jsonb, NULL, NULL),
+              ($1, 1, 'assistant', $3::jsonb, 12, 6),
+              ($1, 2, 'user', $4::jsonb, NULL, NULL)`,
+      [
+        jobId,
+        JSON.stringify([{ type: 'text', text: 'non-anthro stop' }]),
+        JSON.stringify([{ type: 'tool-call', toolCallId: 'c1', toolName: 'brain_get_page', input: { slug: 'notes/a' } }]),
+        JSON.stringify([
+          { type: 'tool-result', toolCallId: 'c1', toolName: 'brain_get_page', output: { content: 'same' } },
+          { type: 'gbrain_doom_loop_stop', version: 1, message_idx: 1, ordinal: 0, tool_name: 'brain_get_page', kind: 'read', count: 5, window_size: 10, burst: false },
+        ]),
+      ],
+    );
+    const handler = makeSubagentHandler({ engine, client: new FakeMessagesClient([]), toolRegistry: [] });
+    const ctx: MinionJobContext = {
+      id: jobId,
+      name: 'subagent',
+      data: { prompt: 'non-anthro stop', model: 'openai:gpt-5.4' },
+      attempts_made: 1,
+      idempotency_key: null,
+      signal: new AbortController().signal,
+      shutdownSignal: new AbortController().signal,
+      deadlineAtMs: null,
+      updateProgress: async () => {},
+      updateTokens: async () => {},
+      log: async () => {},
+      isActive: async () => true,
+      readInbox: async () => [],
+    };
+    const res = await handler(ctx);
+    expect(res.stop_reason).toBe('doom_loop');
+    expect(res.turns_count).toBe(1);
+    expect(res.tokens.in).toBe(12);
+    expect(res.doom_loop).toMatchObject({ tool_name: 'brain_get_page', kind: 'read', count: 5 });
+  });
+
+  test('R51-fix2: upgrade replay honors already-committed 6th-call write instead of fabricating DOOM_LOOP_SKIP_MESSAGE', async () => {
+    const job = await queue.add('subagent', { prompt: 'upgrade replay' }, {}, { allowProtectedSubmit: true });
+    const jobId = job.id;
+    // Older worker: no gbrain_doom_loop_config in msg 0, 6-call batch in msg 1,
+    // all 6 rows already settled in subagent_tool_executions before crash.
+    const toolUses = [
+      ...Array.from({ length: 5 }, (_, i) => ({ type: 'tool_use', id: `tu_${i}`, name: 'brain_get_page', input: { slug: 'notes/a' } })),
+      { type: 'tool_use', id: 'tu_5', name: 'brain_put_page', input: { slug: 'notes/out', content: 'written' } },
+    ];
+    await engine.executeRaw(
+      `INSERT INTO subagent_messages (job_id, message_idx, role, content_blocks)
+       VALUES ($1, 0, 'user', $2::jsonb), ($1, 1, 'assistant', $3::jsonb)`,
+      [jobId, JSON.stringify([{ type: 'text', text: 'upgrade replay' }]), JSON.stringify(toolUses)],
+    );
+    for (let i = 0; i < 5; i++) {
+      await engine.executeRaw(
+        `INSERT INTO subagent_tool_executions (job_id, message_idx, ordinal, tool_use_id, tool_name, input, status, output)
+         VALUES ($1, 1, $2, $3, 'brain_get_page', $4::jsonb, 'complete', $5::jsonb)`,
+        [jobId, i, `tu_${i}`, JSON.stringify({ slug: 'notes/a' }), JSON.stringify({ content: 'same' })],
+      );
+    }
+    await engine.executeRaw(
+      `INSERT INTO subagent_tool_executions (job_id, message_idx, ordinal, tool_use_id, tool_name, input, status, output)
+       VALUES ($1, 1, 5, 'tu_5', 'brain_put_page', $2::jsonb, 'complete', $3::jsonb)`,
+      [jobId, JSON.stringify({ slug: 'notes/out', content: 'written' }), JSON.stringify({ slug: 'notes/out', committed: true })],
+    );
+    let writeExecs = 0;
+    const tools: ToolDef[] = [
+      { name: 'brain_get_page', description: 'r', input_schema: { type: 'object' }, idempotent: true, async execute() { return { content: 'same' }; } },
+      { name: 'brain_put_page', description: 'w', input_schema: { type: 'object' }, idempotent: true, async execute() { writeExecs++; return { slug: 'notes/out', committed: true }; } },
+    ];
+    const handler = makeSubagentHandler({ engine, client: new FakeMessagesClient([]), toolRegistry: tools });
+    const ctx: MinionJobContext = {
+      id: jobId, name: 'subagent', data: { prompt: 'upgrade replay' },
+      attempts_made: 1, idempotency_key: null, signal: new AbortController().signal, shutdownSignal: new AbortController().signal,
+      deadlineAtMs: null, updateProgress: async () => {}, updateTokens: async () => {}, log: async () => {},
+      isActive: async () => true, readInbox: async () => [],
+    };
+    const res = await handler(ctx);
+    expect(res.stop_reason).toBe('doom_loop');
+    expect(writeExecs).toBe(0);
+    const closing = await engine.executeRaw<{ content_blocks: unknown }>(
+      `SELECT content_blocks FROM subagent_messages WHERE job_id = $1 AND message_idx = 2`,
+      [jobId],
+    );
+    const blocks = (typeof closing[0]!.content_blocks === 'string'
+      ? JSON.parse(closing[0]!.content_blocks)
+      : closing[0]!.content_blocks) as Array<{ tool_use_id?: string; content?: string; is_error?: boolean }>;
+    const sixth = blocks.find(b => b.tool_use_id === 'tu_5');
+    expect(sixth?.is_error).toBeUndefined();
+    expect(sixth?.content).toContain('"committed":true');
+    expect(sixth?.content).not.toContain('Tool call skipped');
+  });
+
+  test('R51-fix7: direct path settles failed tool row on AIInvocationPolicyError instead of leaving row pending', async () => {
+    const { withAIInvocationGuard, invokeAI } = await import('../src/core/ai/invocation-guard.ts');
+    const job = await queue.add('subagent', { prompt: 'policy error direct' }, {}, { allowProtectedSubmit: true });
+    const jobId = job.id;
+    const client = new FakeMessagesClient([
+      {
+        stop_reason: 'tool_use',
+        content: [{ type: 'tool_use', id: 'tu_pol', name: 'policy_tool', input: { q: 'x' } }],
+        usage: { input_tokens: 10, output_tokens: 4 },
+      },
+      {
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'handled policy denial' }],
+        usage: { input_tokens: 10, output_tokens: 4 },
+      },
+    ]);
+    const policyTool: ToolDef = {
+      name: 'policy_tool',
+      description: 'triggers real AIInvocationGuard refusal',
+      input_schema: { type: 'object' },
+      idempotent: false,
+      async execute() {
+        return await withAIInvocationGuard(
+          async () => { throw new Error('spend cap exceeded'); },
+          () => invokeAI({ operation: 'test', model: 'anthropic:claude-sonnet-4-6', kind: 'chat' }, async () => 'ok', () => null),
+        );
+      },
+    };
+    const handler = makeSubagentHandler({ engine, client, toolRegistry: [policyTool] });
+    const ctx: MinionJobContext = {
+      id: jobId, name: 'subagent', data: { prompt: 'policy error direct' },
+      attempts_made: 0, idempotency_key: null, signal: new AbortController().signal, shutdownSignal: new AbortController().signal,
+      deadlineAtMs: null, updateProgress: async () => {}, updateTokens: async () => {}, log: async () => {},
+      isActive: async () => true, readInbox: async () => [],
+    };
+    const res = await handler(ctx);
+    expect(res.stop_reason).toBe('end_turn');
+    expect(res.result).toBe('handled policy denial');
+    const rows = await engine.executeRaw<{ status: string }>(
+      `SELECT status FROM subagent_tool_executions WHERE job_id = $1`,
+      [jobId],
+    );
+    expect(rows[0]?.status).toBe('failed');
   });
 });

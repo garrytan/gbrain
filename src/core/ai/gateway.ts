@@ -4221,19 +4221,22 @@ export async function toolLoop(opts: ToolLoopOpts): Promise<ToolLoopResult> {
 
       // Step 3: execute (side effect).
       opts.onHeartbeat?.('tool_called', { turn_idx: turnIdx, tool_name: call.toolName });
+      let settledOutput: unknown;
+      let settledIsError = false;
       try {
-        const output = await handler.execute(call.input, opts.abortSignal ?? new AbortController().signal);
+        settledOutput = await handler.execute(call.input, opts.abortSignal ?? new AbortController().signal);
         // Step 4: settle complete.
-        await opts.onToolCallComplete?.(gbrainToolUseId, output);
-        roundDoomStop = recordToolLoopResult(toolResultBlocks, call, output, false, turnIdx, assistantMessageIdx, callIdx, opts.doomLoop);
+        await opts.onToolCallComplete?.(gbrainToolUseId, settledOutput);
         opts.onHeartbeat?.('tool_result', { turn_idx: turnIdx, tool_name: call.toolName });
       } catch (err) {
         if (isAIInvocationPolicyError(err)) throw err;
-        const errMsg = err instanceof Error ? err.message : String(err);
-        await opts.onToolCallFailed?.(gbrainToolUseId, errMsg);
-        roundDoomStop = recordToolLoopResult(toolResultBlocks, call, errMsg, true, turnIdx, assistantMessageIdx, callIdx, opts.doomLoop);
-        opts.onHeartbeat?.('tool_failed', { turn_idx: turnIdx, tool_name: call.toolName, error: errMsg });
+        settledOutput = err instanceof Error ? err.message : String(err);
+        settledIsError = true;
+        await opts.onToolCallFailed?.(gbrainToolUseId, settledOutput as string);
+        opts.onHeartbeat?.('tool_failed', { turn_idx: turnIdx, tool_name: call.toolName, error: settledOutput });
       }
+      // Step 5: observe outside settlement error handling so tracker throws never overwrite status='complete'.
+      roundDoomStop = recordToolLoopResult(toolResultBlocks, call, settledOutput, settledIsError, turnIdx, assistantMessageIdx, callIdx, opts.doomLoop);
     }
 
     if (stopReason === 'aborted') break;

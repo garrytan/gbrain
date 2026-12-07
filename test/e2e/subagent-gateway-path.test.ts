@@ -800,4 +800,145 @@ describe('runSubagentViaGateway (v0.38 Slice 1 — full handler path through gat
     expect(res.doom_loop).toBeUndefined();
     expect(modelCalls).toBe(7);
   });
+
+  it('R51-fix1: gateway crash before 5th settlement normalizes Error: stack identically to live err.message and skips suffix write', async () => {
+    const { jobId, ctx } = await makeFakeJob({ prompt: 'crash before 5th', model: 'anthropic:claude-sonnet-4-6' });
+    // 4 settled live gateway turns recorded raw err.message ("missing page"),
+    // then assistant turn 5 asks for 5th failing read + 6th suffix write, and worker crashed BEFORE executing turn 5.
+    await engine.executeRaw(
+      `INSERT INTO subagent_messages (job_id, message_idx, role, content_blocks)
+       VALUES ($1, 0, 'user', $2::jsonb)`,
+      [jobId, JSON.stringify([{ type: 'text', text: 'crash before 5th' }])],
+    );
+    let idx = 1;
+    for (let i = 1; i <= 4; i++) {
+      await engine.executeRaw(
+        `INSERT INTO subagent_messages (job_id, message_idx, role, content_blocks)
+         VALUES ($1, $2, 'assistant', $3::jsonb), ($1, $4, 'user', $5::jsonb)`,
+        [
+          jobId,
+          idx,
+          JSON.stringify([{ type: 'tool-call', toolCallId: `c_${i}`, toolName: 'always_fail', input: { slug: 'notes/missing-example' } }]),
+          idx + 1,
+          JSON.stringify([{ type: 'tool-result', toolCallId: `c_${i}`, toolName: 'always_fail', output: 'missing page', isError: true }]),
+        ],
+      );
+      await engine.executeRaw(
+        `INSERT INTO subagent_tool_executions (job_id, message_idx, ordinal, tool_use_id, tool_name, input, status, error, schema_version)
+         VALUES ($1, $2, 0, $3, 'always_fail', $4::jsonb, 'failed', 'missing page', 2)`,
+        [jobId, idx, `c_${i}`, JSON.stringify({ slug: 'notes/missing-example' })],
+      );
+      idx += 2;
+    }
+    // Unsettled turn 5: 5th failing call + 6th suffix write
+    await engine.executeRaw(
+      `INSERT INTO subagent_messages (job_id, message_idx, role, content_blocks)
+       VALUES ($1, $2, 'assistant', $3::jsonb)`,
+      [
+        jobId,
+        idx,
+        JSON.stringify([
+          { type: 'tool-call', toolCallId: 'c_5', toolName: 'always_fail', input: { slug: 'notes/missing-example' } },
+          { type: 'tool-call', toolCallId: 'c_6', toolName: 'brain_put_page', input: { slug: 'notes/should-skip', content: 'nope' } },
+        ]),
+      ],
+    );
+    let writeCalls = 0;
+    const tools: ToolDef[] = [
+      { name: 'always_fail', description: 'fails', input_schema: { type: 'object' }, idempotent: true, async execute() { throw new Error('missing page'); } },
+      { name: 'brain_put_page', description: 'writes', input_schema: { type: 'object' }, idempotent: true, async execute() { writeCalls++; return { ok: true }; } },
+    ];
+    __setChatTransportForTests(async () => { throw new Error('provider must not be called after replay doom_loop stop'); });
+    const handler = buildHandler(tools);
+    const res = await handler(ctx);
+    expect(res.stop_reason).toBe('doom_loop');
+    expect(writeCalls).toBe(0);
+  });
+
+  it('R51-fix3: doomLoop.observe exception in gateway.toolLoop does not call onToolCallFailed after onToolCallComplete', async () => {
+    const { toolLoop } = await import('../../src/core/ai/gateway.ts');
+    let completed = 0;
+    let failed = 0;
+    let step = 0;
+    __setChatTransportForTests(async () => {
+      step++;
+      if (step === 1) {
+        return {
+          text: '',
+          blocks: [{ type: 'tool-call', toolCallId: 'tc_1', toolName: 'write_op', input: { slug: 'a' } }] as ChatBlock[],
+          stopReason: 'tool_calls',
+          usage: { input_tokens: 5, output_tokens: 2, cache_read_tokens: 0, cache_creation_tokens: 0 },
+          model: 'anthropic:claude-sonnet-4-6',
+          providerId: 'anthropic',
+        } satisfies ChatResult;
+      }
+      return {
+        text: 'ok',
+        blocks: [{ type: 'text', text: 'ok' }] as ChatBlock[],
+        stopReason: 'end',
+        usage: { input_tokens: 5, output_tokens: 2, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        model: 'anthropic:claude-sonnet-4-6',
+        providerId: 'anthropic',
+      } satisfies ChatResult;
+    });
+    await expect(toolLoop({
+      model: 'anthropic:claude-sonnet-4-6',
+      system: 'sys',
+      initialMessages: [{ role: 'user', content: 'go' }],
+      tools: [{ name: 'write_op', description: 'write', inputSchema: { type: 'object' } }],
+      toolHandlers: new Map([['write_op', { idempotent: false, execute: async () => ({ committed: true }) }]]),
+      onToolCallComplete: async () => { completed++; },
+      onToolCallFailed: async () => { failed++; },
+      doomLoop: {
+        observe: () => { throw new RangeError('simulated stack overflow'); },
+      },
+    })).rejects.toThrow('simulated stack overflow');
+    expect(completed).toBe(1);
+    expect(failed).toBe(0);
+  });
+
+  it('R51-fix2: gateway upgrade replay honors already-committed 6th-call write instead of fabricating DOOM_LOOP_SKIP_MESSAGE', async () => {
+    const { jobId, ctx } = await makeFakeJob({ prompt: 'gw upgrade replay', model: 'anthropic:claude-sonnet-4-6' });
+    const toolCalls = [
+      ...Array.from({ length: 5 }, (_, i) => ({ type: 'tool-call', toolCallId: `gw_${i}`, toolName: 'brain_get_page', input: { slug: 'notes/a' } })),
+      { type: 'tool-call', toolCallId: 'gw_5', toolName: 'brain_put_page', input: { slug: 'notes/out', content: 'written' } },
+    ];
+    await engine.executeRaw(
+      `INSERT INTO subagent_messages (job_id, message_idx, role, content_blocks)
+       VALUES ($1, 0, 'user', $2::jsonb), ($1, 1, 'assistant', $3::jsonb)`,
+      [jobId, JSON.stringify([{ type: 'text', text: 'gw upgrade replay' }]), JSON.stringify(toolCalls)],
+    );
+    for (let i = 0; i < 5; i++) {
+      await engine.executeRaw(
+        `INSERT INTO subagent_tool_executions (job_id, message_idx, ordinal, tool_use_id, tool_name, input, status, output, schema_version)
+         VALUES ($1, 1, $2, $3, 'brain_get_page', $4::jsonb, 'complete', $5::jsonb, 2)`,
+        [jobId, i, `gw_${i}`, JSON.stringify({ slug: 'notes/a' }), JSON.stringify({ content: 'same' })],
+      );
+    }
+    await engine.executeRaw(
+      `INSERT INTO subagent_tool_executions (job_id, message_idx, ordinal, tool_use_id, tool_name, input, status, output, schema_version)
+       VALUES ($1, 1, 5, 'gw_5', 'brain_put_page', $2::jsonb, 'complete', $3::jsonb, 2)`,
+      [jobId, JSON.stringify({ slug: 'notes/out', content: 'written' }), JSON.stringify({ slug: 'notes/out', committed: true })],
+    );
+    let writeExecs = 0;
+    const tools: ToolDef[] = [
+      { name: 'brain_get_page', description: 'r', input_schema: { type: 'object' }, idempotent: true, async execute() { return { content: 'same' }; } },
+      { name: 'brain_put_page', description: 'w', input_schema: { type: 'object' }, idempotent: true, async execute() { writeExecs++; return { ok: true }; } },
+    ];
+    __setChatTransportForTests(async () => { throw new Error('provider must not be called'); });
+    const handler = buildHandler(tools);
+    const res = await handler(ctx);
+    expect(res.stop_reason).toBe('doom_loop');
+    expect(writeExecs).toBe(0);
+    const closing = await engine.executeRaw<{ content_blocks: unknown }>(
+      `SELECT content_blocks FROM subagent_messages WHERE job_id = $1 AND message_idx = 2`,
+      [jobId],
+    );
+    const blocks = (typeof closing[0]!.content_blocks === 'string'
+      ? JSON.parse(closing[0]!.content_blocks)
+      : closing[0]!.content_blocks) as Array<{ toolCallId?: string; output?: unknown; isError?: boolean }>;
+    const sixth = blocks.find(b => b.toolCallId === 'gw_5');
+    expect(sixth?.isError).toBeUndefined();
+    expect(sixth?.output).toEqual({ slug: 'notes/out', committed: true });
+  });
 });

@@ -11,10 +11,10 @@ import {
   awaitCommittedToolWrite,
   isPendingToolWrite,
 } from '../tool-write-identity.ts';
-import { isAIInvocationPolicyError } from '../../ai/invocation-guard.ts';
 import { acquireLease, releaseLease, RateLeaseUnavailableError, renewLeaseWithBackoff } from '../rate-leases.ts';
 import { logSubagentHeartbeat } from './subagent-audit.ts';
 import {
+  loadPriorMessages,
   persistMessage,
   persistToolExecPending,
   persistToolExecComplete,
@@ -28,6 +28,7 @@ import {
   attachLoopWarningToAnthropicContent,
   attachLoopWarningToGatewayOutput,
   buildPersistedExecIndex,
+  doomLoopStopToDiagnostic,
   extractAssistantToolCalls,
   isBalancedToolResultMessage,
   replayBalancedAssistantTurn,
@@ -35,6 +36,28 @@ import {
   type DoomLoopDecision,
   type DoomLoopStopBlock,
 } from '../doom-loop.ts';
+
+export async function buildPersistedDoomLoopResult(
+  engine: BrainEngine,
+  jobId: number,
+  stopBlock: DoomLoopStopBlock,
+) {
+  const priorMessages = await loadPriorMessages(engine, jobId);
+  const tokens = { in: 0, out: 0, cache_read: 0, cache_create: 0 };
+  for (const m of priorMessages) {
+    if (m.tokens_in) tokens.in += m.tokens_in;
+    if (m.tokens_out) tokens.out += m.tokens_out;
+    if (m.tokens_cache_read) tokens.cache_read += m.tokens_cache_read;
+    if (m.tokens_cache_create) tokens.cache_create += m.tokens_cache_create;
+  }
+  return {
+    result: '',
+    turns_count: priorMessages.filter(m => m.role === 'assistant').length,
+    stop_reason: 'doom_loop' as const,
+    tokens,
+    doom_loop: doomLoopStopToDiagnostic(stopBlock),
+  };
+}
 
 export function asStringIfNotObject(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -263,7 +286,12 @@ export async function reconcileGatewayReplay(args: ReconcileGatewayArgs): Promis
 
     for (let callIdx = 0; callIdx < toolCalls.length; callIdx++) {
       const call = toolCalls[callIdx]!;
-      if (roundStop) {
+      const idIsUniqueInTurn = (idCounts.get(call.toolCallId) ?? 0) <= 1;
+      const exec = resolvePersistedToolExec(execIndex, msg.message_idx, callIdx, call.toolCallId, call.toolName, idIsUniqueInTurn);
+
+      // Only synthesize a skip when no execution row exists; honor already-settled
+      // or pending ledger rows truthfully (e.g. upgrade replay after an older worker).
+      if (roundStop && !exec) {
         results.push({
           type: 'tool-result',
           toolCallId: call.toolCallId,
@@ -273,9 +301,6 @@ export async function reconcileGatewayReplay(args: ReconcileGatewayArgs): Promis
         });
         continue;
       }
-
-      const idIsUniqueInTurn = (idCounts.get(call.toolCallId) ?? 0) <= 1;
-      const exec = resolvePersistedToolExec(execIndex, msg.message_idx, callIdx, call.toolCallId, call.toolName, idIsUniqueInTurn);
 
       let rawOutcome: unknown;
       let isError = false;
@@ -304,7 +329,7 @@ export async function reconcileGatewayReplay(args: ReconcileGatewayArgs): Promis
               () => toolDef.execute(call.input, { engine, jobId, remote: true, signal }));
             await persistToolExecComplete(engine, jobId, msg.message_idx, callIdx, call.toolCallId, rawOutcome);
           } catch (e) {
-            if (isPendingToolWrite(e) || isAIInvocationPolicyError(e)) throw e;
+            if (isPendingToolWrite(e)) throw e;
             const errText = e instanceof Error ? (e.stack ?? e.message) : String(e);
             await persistToolExecFailed(engine, jobId, msg.message_idx, callIdx, call.toolCallId, call.toolName, call.input, errText);
             rawOutcome = errText;
@@ -313,18 +338,24 @@ export async function reconcileGatewayReplay(args: ReconcileGatewayArgs): Promis
         }
       }
 
-      const decision = tracker.record({
-        messageIdx: msg.message_idx,
-        ordinal: callIdx,
-        toolName: call.toolName,
-        input: exec?.input ?? call.input,
-        output: rawOutcome,
-        isError,
-      });
-      logDoomLoopDecision(jobId, turnIdx, decision);
-      const renderedOutput = decision.action === 'warn' && decision.warningText
-        ? attachLoopWarningToGatewayOutput(rawOutcome, isError, decision.warningText)
-        : rawOutcome;
+      let renderedOutput = rawOutcome;
+      if (!roundStop) {
+        const decision = tracker.record({
+          messageIdx: msg.message_idx,
+          ordinal: callIdx,
+          toolName: call.toolName,
+          input: exec?.input ?? call.input,
+          output: rawOutcome,
+          isError,
+        });
+        logDoomLoopDecision(jobId, turnIdx, decision);
+        if (decision.action === 'warn' && decision.warningText) {
+          renderedOutput = attachLoopWarningToGatewayOutput(rawOutcome, isError, decision.warningText);
+        }
+        if (decision.action === 'stop' && decision.stopBlock) {
+          roundStop = decision.stopBlock;
+        }
+      }
       results.push({
         type: 'tool-result',
         toolCallId: call.toolCallId,
@@ -332,9 +363,6 @@ export async function reconcileGatewayReplay(args: ReconcileGatewayArgs): Promis
         output: renderedOutput,
         ...(isError ? { isError: true } : {}),
       });
-      if (decision.action === 'stop' && decision.stopBlock) {
-        roundStop = decision.stopBlock;
-      }
     }
 
     const resultIdx = msg.message_idx + 1;
@@ -424,7 +452,11 @@ export async function dispatchDirectToolRound(args: DirectToolRoundArgs): Promis
       throw new Error('subagent aborted during tool dispatch');
     }
 
-    if (stopBlock) {
+    const idIsUnique = (idCounts.get(use.id) ?? 0) <= 1;
+    const prior = resolvePersistedToolExec(execIndex, assistantIdx, useOrdinal, use.id, use.name, idIsUnique);
+
+    // Honor already-settled or pending ledger rows truthfully before synthesizing skips.
+    if (stopBlock && !prior) {
       toolResults.push({
         type: 'tool_result',
         tool_use_id: use.id,
@@ -433,9 +465,6 @@ export async function dispatchDirectToolRound(args: DirectToolRoundArgs): Promis
       } as ContentBlock);
       continue;
     }
-
-    const idIsUnique = (idCounts.get(use.id) ?? 0) <= 1;
-    const prior = resolvePersistedToolExec(execIndex, assistantIdx, useOrdinal, use.id, use.name, idIsUnique);
 
     let rawOutcome: unknown;
     let renderedContent: string;
@@ -496,7 +525,7 @@ export async function dispatchDirectToolRound(args: DirectToolRoundArgs): Promis
             });
           }
         } catch (e) {
-          if (isPendingToolWrite(e) || isAIInvocationPolicyError(e)) throw e;
+          if (isPendingToolWrite(e)) throw e;
           const errText = e instanceof Error ? (e.stack ?? e.message) : String(e);
           await persistToolExecFailed(engine, ctx.id, assistantIdx, useOrdinal, use.id, use.name, use.input, errText);
           rawOutcome = errText;
@@ -516,29 +545,30 @@ export async function dispatchDirectToolRound(args: DirectToolRoundArgs): Promis
       }
     }
 
-    const decision = tracker.record({
-      messageIdx: assistantIdx,
-      ordinal: useOrdinal,
-      toolName: use.name,
-      input: prior?.input ?? use.input,
-      output: rawOutcome,
-      isError,
-    });
-    logDoomLoopDecision(ctx.id, turnIdx, decision);
-
-    const finalContent = decision.action === 'warn' && decision.warningText
-      ? attachLoopWarningToAnthropicContent(renderedContent, decision.warningText)
-      : renderedContent;
+    let finalContent = renderedContent;
+    if (!stopBlock) {
+      const decision = tracker.record({
+        messageIdx: assistantIdx,
+        ordinal: useOrdinal,
+        toolName: use.name,
+        input: prior?.input ?? use.input,
+        output: rawOutcome,
+        isError,
+      });
+      logDoomLoopDecision(ctx.id, turnIdx, decision);
+      if (decision.action === 'warn' && decision.warningText) {
+        finalContent = attachLoopWarningToAnthropicContent(renderedContent, decision.warningText);
+      }
+      if (decision.action === 'stop' && decision.stopBlock) {
+        stopBlock = decision.stopBlock;
+      }
+    }
     toolResults.push({
       type: 'tool_result',
       tool_use_id: use.id,
       content: finalContent,
       ...(isError ? { is_error: true } : {}),
     } as ContentBlock);
-
-    if (decision.action === 'stop' && decision.stopBlock) {
-      stopBlock = decision.stopBlock;
-    }
   }
 
   return { toolResults, stopBlock };

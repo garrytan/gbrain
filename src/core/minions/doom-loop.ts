@@ -17,6 +17,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { isPersistenceIpcMutation } from '../persistence/ipc.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { PersistedMessage, PersistedToolExec } from './handlers/subagent-persistence.ts';
 import { putPageRejection } from './tools/put-page-result.ts';
@@ -108,14 +109,7 @@ export const DOOM_LOOP_WARNING_PREFIX = '[system] Loop warning:';
 
 const MAX_WINDOW_SIZE = 50;
 const MAX_HASH_WORK_BYTES = 256 * 1024; // 256 KiB work cap; oversize -> ineligible for hard-stop
-
-/** Idempotent write tools whose per-call `request_id` is a correlation/idempotency token, not semantic intent. */
-const STRIP_REQUEST_ID_TOOLS: ReadonlySet<string> = new Set([
-  'brain_put_page',
-  'put_page',
-  'brain_add_timeline_entry',
-  'add_timeline_entry',
-]);
+const MAX_CANONICAL_DEPTH = 64; // Recursion cap; deeper structures -> ineligible for hard-stop
 
 /** Mutating subagent tools (successful calls classify as `write` rather than `read`). */
 const MUTATING_SUBAGENT_TOOLS: ReadonlySet<string> = new Set([
@@ -413,7 +407,7 @@ export function attachLoopWarningToGatewayOutput(output: unknown, isError: boole
   if (output !== null && typeof output === 'object' && !Array.isArray(output)) {
     return { ...(output as Record<string, unknown>), _gbrain_loop_warning: warningText };
   }
-  return { result: output ?? null, _gbrain_loop_warning: warningText };
+  return { _gbrain_doom_loop_wrapped: true, value: output ?? null, _gbrain_loop_warning: warningText };
 }
 
 export function stripLoopWarningFromTranscriptOutput(output: unknown): { output: unknown; hadWarning: boolean } {
@@ -427,12 +421,11 @@ export function stripLoopWarningFromTranscriptOutput(output: unknown): { output:
   if (output !== null && typeof output === 'object' && !Array.isArray(output)) {
     const obj = output as Record<string, unknown>;
     if (typeof obj._gbrain_loop_warning === 'string') {
-      const keys = Object.keys(obj);
-      if (keys.length === 2 && 'result' in obj) {
-        return { output: obj.result, hadWarning: true };
+      if (obj._gbrain_doom_loop_wrapped === true) {
+        return { output: obj.value, hadWarning: true };
       }
       const copy: Record<string, unknown> = {};
-      for (const k of keys) {
+      for (const k of Object.keys(obj)) {
         if (k !== '_gbrain_loop_warning') copy[k] = obj[k];
       }
       return { output: copy, hadWarning: true };
@@ -468,6 +461,7 @@ function chargeBytes(state: CanonState, chunk: string): boolean {
 }
 
 function canonicalizeNode(value: unknown, depth: number, opts: CanonOpts, state: CanonState): string | null {
+  if (depth > MAX_CANONICAL_DEPTH) return null;
   if (value === null || value === undefined) {
     return chargeBytes(state, 'null') ? 'null' : null;
   }
@@ -488,6 +482,7 @@ function canonicalizeNode(value: unknown, depth: number, opts: CanonOpts, state:
     return chargeBytes(state, s) ? s : null;
   }
   if (t === 'string') {
+    if ((value as string).length > MAX_HASH_WORK_BYTES) return null;
     const s = JSON.stringify(value);
     return chargeBytes(state, s) ? s : null;
   }
@@ -539,7 +534,7 @@ function sha256Hex(s: string): string {
 }
 
 export function computeTargetKey(toolName: string, input: unknown): string | null {
-  const stripTopLevelKeys = STRIP_REQUEST_ID_TOOLS.has(toolName)
+  const stripTopLevelKeys = isPersistenceIpcMutation(toolName.replace(/^brain_/, ''))
     ? new Set(['_meta', 'request_id'])
     : new Set(['_meta']);
   const state: CanonState = { bytes: 0, seen: new Set() };
@@ -558,6 +553,7 @@ function tryParseJsonObject(value: unknown): Record<string, unknown> | null {
     return value as Record<string, unknown>;
   }
   if (typeof value === 'string') {
+    if (value.length > MAX_HASH_WORK_BYTES) return null;
     const trimmed = value.trim();
     if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
       try {
@@ -604,7 +600,7 @@ function normalizeErrorString(text: string): string {
   // Drop stack trace frames (legacy Anthropic persists e.stack; gateway persists e.message).
   const beforeStack = trimmed.split(/\r?\n\s+at\s+/)[0] ?? trimmed;
   const firstLine = beforeStack.split(/\r?\n/)[0] ?? beforeStack;
-  const withoutClassPrefix = firstLine.replace(/^[A-Za-z_$][A-Za-z0-9_$]*Error:\s*/i, '');
+  const withoutClassPrefix = firstLine.replace(/^(?:[A-Za-z_$][A-Za-z0-9_$]*)?Error:\s*/i, '');
   const scrubbed = withoutClassPrefix
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<uuid>')
     .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})/g, '<ts>')
@@ -618,7 +614,7 @@ function normalizeErrorString(text: string): string {
 export function isExcludedDoomLoopError(errText: string): boolean {
   const trimmed = errText.trim();
   return /^DelegationDeniedError(?::|\b)/i.test(trimmed)
-    || /^(?:[A-Za-z_$][A-Za-z0-9_$]*Error:\s*)?agent_bindings_invalid:/i.test(trimmed);
+    || /^(?:(?:[A-Za-z_$][A-Za-z0-9_$]*)?Error:\s*)?agent_bindings_invalid:/i.test(trimmed);
 }
 
 function classifyAndHashOutcome(
@@ -649,7 +645,7 @@ function classifyAndHashOutcome(
     return { kind: 'error', hash: sha256Hex(`error\0${normalizeErrorOutcome(parsedObj ?? output)}`) };
   }
 
-  const kind: DoomLoopOutcomeKind = MUTATING_SUBAGENT_TOOLS.has(toolName) ? 'write' : 'read';
+  const kind: DoomLoopOutcomeKind = (MUTATING_SUBAGENT_TOOLS.has(toolName) || isPersistenceIpcMutation(toolName.replace(/^brain_/, ''))) ? 'write' : 'read';
   const canonicalInput = parsedObj ?? (typeof output === 'string' ? tryParseJsonValue(output) : output);
   const state: CanonState = { bytes: 0, seen: new Set() };
   const canon = canonicalizeNode(canonicalInput ?? null, 0, {
@@ -661,6 +657,7 @@ function classifyAndHashOutcome(
 }
 
 function tryParseJsonValue(raw: string): unknown {
+  if (raw.length > MAX_HASH_WORK_BYTES) return raw;
   const trimmed = raw.trim();
   if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
     try {
@@ -744,17 +741,31 @@ export class DoomLoopTracker {
       return { action: 'none', toolName: sanitizedName };
     }
     if (obs.isError && typeof obs.output === 'string' && isExcludedDoomLoopError(obs.output)) {
-      return { action: 'none', toolName: sanitizedName };
-    }
-
-    const targetKey = computeTargetKey(obs.toolName, obs.input);
-    if (targetKey === null) {
-      // Oversize or non-serializable input: advance clock, never collide/hard-stop.
+      // Excluded failure never counts as a match, but still advances the 10-call sliding clock.
       this.pushSlot({ eligible: false });
       return { action: 'none', toolName: sanitizedName };
     }
 
-    const { kind, hash: outcomeHash } = classifyAndHashOutcome(obs.toolName, obs.output, obs.isError);
+    let targetKey: string | null;
+    try {
+      targetKey = computeTargetKey(obs.toolName, obs.input);
+    } catch {
+      targetKey = null;
+    }
+    if (targetKey === null) {
+      // Oversize, over-depth, or non-serializable input: advance clock, never collide/hard-stop.
+      this.pushSlot({ eligible: false });
+      return { action: 'none', toolName: sanitizedName };
+    }
+
+    let kind: DoomLoopOutcomeKind;
+    let outcomeHash: string | null;
+    try {
+      ({ kind, hash: outcomeHash } = classifyAndHashOutcome(obs.toolName, obs.output, obs.isError));
+    } catch {
+      kind = 'read';
+      outcomeHash = null;
+    }
     if (outcomeHash === null) {
       // Oversize or non-serializable output: progress-reset any prior eligible hits for this target
       // (a >256 KiB result differs from an earlier small error/read), advance clock, ineligible for hard-stop.
