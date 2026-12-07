@@ -53,10 +53,8 @@ const UNREADABLE = { source_id: '!unreadable', prefix: '' };
  * unknown one and a call with no claim read as nobody. A failed read throws.
  */
 async function bound(engine: BrainEngine): Promise<string[]> {
-  const clientId = currentMemberClaim()?.clientId;
-  if (!clientId || clientId === 'local') return [];
-  const [token, client] = await Promise.all((['legacy_token', 'oauth_client'] as const).map(kind => memberIdentityFor(engine, { principal: { kind, id: clientId } })));
-  return token!.length > 0 && client!.length > 0 ? token!.filter(p => client!.includes(p)) : token!.length > 0 ? token! : client!;
+  const principal = currentMemberClaim()?.principal;
+  return principal ? memberIdentityFor(engine, { principal }) : [];
 }
 
 /**
@@ -134,10 +132,10 @@ export function identityScopes(kit: ScopeKit): Record<'readFolderAccess' | 'read
     const provable = requests.filter(r => readable.has(`${r.source_id}\u0000${r.slug}`));
     if (provable.length !== requests.length) throw refuse();
     const named = new Set(provable.map(r => `${r.principal_kind}:${r.principal_id}`));
-    const own = currentMemberClaim()?.clientId;
-    const mine = (id: string) => own !== undefined && own !== 'local' && id === own;
-    if (!oauthClientIds.every(id => mine(id) || named.has(`oauth_client:${id}`))
-      || !legacyTokenIds.every(id => mine(id) || named.has(`legacy_token:${id}`))
+    const own = currentMemberClaim()?.principal;
+    const mine = (kind: string, id: string) => own?.kind === kind && own.id === id;
+    if (!oauthClientIds.every(id => mine('oauth_client', id) || named.has(`oauth_client:${id}`))
+      || !legacyTokenIds.every(id => mine('legacy_token', id) || named.has(`legacy_token:${id}`))
       || !localWriterIds.every(id => named.has(`local_cli:${id}`) || named.has(`local_stdio:${id}`))) throw refuse();
     return run({ requestIds: wanted, oauthClientIds, legacyTokenIds, localWriterIds });
   };

@@ -64,7 +64,7 @@ const setup = async (engine: BrainEngine, backend: string): Promise<Fixture> => 
   aliceClientId = aliceToken;
   const ref = async (sourceId: string, slug: string) => Number((await engine.getPage(slug, { sourceId }))!.id);
   const [openId, hiddenId, teamId, spareId] = await Promise.all([ref('default', 'notes/open'), ref('default', 'notes/hidden'), ref('team', 'notes/team'), ref('spare', 'notes/spare')]);
-  return { alice: memberClaimOf({ auth: { clientId: aliceToken, allowedSources: ['default', 'team'] }, sourceId: 'default' }), none: null, aliceToken, bobToken, openId, hiddenId, teamId, spareId };
+  return { alice: memberClaimOf({ auth: { clientId: aliceToken, principal: { kind: 'legacy_token', id: aliceToken }, allowedSources: ['default', 'team'] }, sourceId: 'default' }), none: null, aliceToken, bobToken, openId, hiddenId, teamId, spareId };
 };
 const nativeMember = (engine: BrainEngine) => (servedOwnerOf(engine) ?? engine) as BrainEngine;
 
@@ -129,10 +129,12 @@ parityTest('g5 listPendingCoreEditNotices filters injected native candidates by 
   const alice = await invokeCandidate<Array<{ slug: string }>>(engine, 'listPendingCoreEditNotices', candidate, [null], f.alice);
   expect(slugs(alice)).toEqual(['notes/open', 'notes/team']);
   expect(await invokeCandidate<unknown[]>(engine, 'listPendingCoreEditNotices', candidate, [null], f.none)).toEqual([]);
+  const denyAll = memberClaimOf({ auth: { clientId: f.aliceToken, principal: { kind: 'legacy_token', id: f.aliceToken }, allowedSources: [] }, sourceId: 'default' });
+  expect(await invokeCandidate<unknown[]>(engine, 'listPendingCoreEditNotices', candidate, [null], denyAll)).toEqual([]);
   // A non-default-bound caller gets readable default core text and its warnings together.
   await engine.putPage('core/shared', { ...PAGE('Shared instruction', ['member:alice-example']), frontmatter: { always_load: true, readable_by: ['member:alice-example'] } }, { sourceId: 'default' });
-  const bound = memberClaimOf({ auth: { clientId: f.aliceToken }, sourceId: 'team' });
-  const blocked = memberClaimOf({ auth: { clientId: f.bobToken }, sourceId: 'team' });
+  const bound = memberClaimOf({ auth: { clientId: f.aliceToken, principal: { kind: 'legacy_token', id: f.aliceToken } }, sourceId: 'team' });
+  const blocked = memberClaimOf({ auth: { clientId: f.bobToken, principal: { kind: 'legacy_token', id: f.bobToken } }, sourceId: 'team' });
   const defaultNotices = [{ source_id: 'default', slug: 'core/shared' }, { source_id: 'default', slug: 'notes/open' }];
   const coreCandidate: CandidateMember = async (sources: unknown) => defaultNotices.filter(row => Array.isArray(sources) && sources.includes(row.source_id));
   const coreRows = (claim: typeof bound) => invoke<Array<{ slug: string }>>(engine, 'listCorePageRows', [{ sourceIds: ['default', 'team'], excludePrivate: true, forCaller: true, limit: 50 }], claim);
@@ -167,7 +169,7 @@ parityTest('g5 listWriteRequestRows binds receipt principal and source', { metho
 
 parityTest('g5 readMemoryProposal refuses foreign or absent claims before injected proposal lookup', { methods: ['readMemoryProposal'] }, async (engine, backend) => {
   const f = await setup(engine, backend); const requestId = randomUUID();
-  const row = { request_id: requestId, principal_kind: 'legacy_token', principal_id: f.aliceToken, content: 'widget-co' };
+  const row = { request_id: requestId, principal_kind: 'legacy_token', principal_id: f.aliceToken, source_id: 'default', content: 'widget-co' };
   const candidate: CandidateMember = async (kind, id, request) => kind === row.principal_kind && id === row.principal_id && request === requestId ? row : null;
   expect(await invokeCandidate<Record<string, unknown> | null>(engine, 'readMemoryProposal', candidate, ['legacy_token', f.aliceToken, requestId], f.alice)).toEqual(row);
   await expect(invokeCandidate(engine, 'readMemoryProposal', candidate, ['legacy_token', f.bobToken, requestId], f.alice)).rejects.toMatchObject({ code: 'permission_denied', reason: 'principal_not_caller' });

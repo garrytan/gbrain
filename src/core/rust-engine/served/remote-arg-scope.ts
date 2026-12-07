@@ -146,7 +146,7 @@ export function grantedSources(): Grant | null {
   const claim = currentMemberClaim();
   if (!claim) return null;
   const allowed = claim.allowedSources;
-  return new Set(allowed && allowed.length > 0 ? allowed : [claim.sourceId]);
+  return new Set(allowed ?? [claim.sourceId]);
 }
 
 /**
@@ -157,7 +157,7 @@ export function grantedSources(): Grant | null {
 export function coreGrant(): Grant {
   const grant = grantedSources();
   if (!grant) return new Set();
-  return currentMemberClaim()?.allowedSources?.length ? grant : new Set([...grant, 'default']);
+  return currentMemberClaim()?.allowedSources !== null ? grant : new Set([...grant, 'default']);
 }
 
 /**
@@ -692,9 +692,9 @@ const REMOTE_PRINCIPAL_KINDS: readonly string[] = ['oauth_client', 'legacy_token
  * answer: a missing slug fence or grant reads as unfenced or revoked to its callers.
  */
 function ownPrincipal(member: string, what: string, kind: unknown, id: unknown): void {
-  const mine = currentMemberClaim()?.clientId;
+  const mine = currentMemberClaim()?.principal;
   if (kind !== undefined && !REMOTE_PRINCIPAL_KINDS.includes(kind as string)) throw principalRefused(member, what);
-  if (typeof id !== 'string' || !mine || id !== mine) throw principalRefused(member, what);
+  if (typeof id !== 'string' || !mine || id !== mine.id || (kind !== undefined && kind !== mine.kind)) throw principalRefused(member, what);
 }
 /**
  * True for a stdio MCP process's own write receipts on the owner socket: the claim names no credential (client id
@@ -704,7 +704,7 @@ function ownPrincipal(member: string, what: string, kind: unknown, id: unknown):
  * The served wire never admits a local principal.
  */
 async function ownStdioReceipts(engine: BrainEngine, route: CallRoute | undefined, kind: unknown, id: unknown): Promise<boolean> {
-  if (route !== 'socket' || kind !== 'local_stdio' || typeof id !== 'string' || currentMemberClaim()?.clientId !== 'local') return false;
+  if (route !== 'socket' || kind !== 'local_stdio' || typeof id !== 'string' || currentMemberClaim()?.clientId !== 'local' || currentMemberClaim()?.principal !== undefined) return false;
   const row = await engine.readLocalWriterRow(id);
   return row !== undefined && row.lane === 'stdio' && row.revoked_at == null;
 }
@@ -950,11 +950,11 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     return { args: [sourceId, ...rest], mapAnswer: ownerOnlyMark };
   },
   readAccessTokenWriteGrant: (_e, _grant, [id, ...rest]) => {
-    ownPrincipal('readAccessTokenWriteGrant', 'token grant', undefined, id);
+    ownPrincipal('readAccessTokenWriteGrant', 'token grant', 'legacy_token', id);
     return run(id, ...rest);
   },
   readOAuthClientWriteGrant: (_e, _grant, [id, ...rest]) => {
-    ownPrincipal('readOAuthClientWriteGrant', 'OAuth client grant', undefined, id);
+    ownPrincipal('readOAuthClientWriteGrant', 'OAuth client grant', 'oauth_client', id);
     return run(id, ...rest);
   },
   readWriterSlugFence: (_e, _grant, [principal, ...rest]) => {
@@ -962,14 +962,13 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     ownPrincipal('readWriterSlugFence', 'writer slug fence', p.kind, p.id);
     return run(principal, ...rest);
   },
-  readMemoryProposal: async (e, _grant, [kind, id, requestId], { route }) => {
-    if (!(await ownStdioReceipts(e, route, kind, id))) {
-      ownPrincipal('readMemoryProposal', 'memory proposal', kind, id);
-      return run(kind, id, requestId);
-    }
+  readMemoryProposal: async (e, grant, [kind, id, requestId], { route }) => {
+    const stdio = await ownStdioReceipts(e, route, kind, id);
+    if (!stdio) ownPrincipal('readMemoryProposal', 'memory proposal', kind, id);
+    if (grant.size === 0) return empty(null);
     return { args: [kind, id, requestId], mapAnswer: async answer => {
-      if (!(await ownStdioReceipts(e, route, kind, id))) throw principalRefused('readMemoryProposal', 'memory proposal');
-      return answer;
+      if (stdio && !(await ownStdioReceipts(e, route, kind, id))) throw principalRefused('readMemoryProposal', 'memory proposal');
+      return answer && grant.has((answer as Raw).source_id as string) ? answer : null;
     } };
   },
   listWriteRequestRows: async (e, grant, [kind, id, sourceId, filter], { route }) => {
@@ -984,20 +983,19 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   readWriteRequest: async (e, grant, [kind, id, requestId], { route }) => {
     const stdio = await ownStdioReceipts(e, route, kind, id);
     if (!stdio) ownPrincipal('readWriteRequest', 'write request', kind, id);
+    if (grant.size === 0) return empty(null);
     return { args: [kind, id, requestId], mapAnswer: async answer => {
       if (stdio && !(await ownStdioReceipts(e, route, kind, id))) throw principalRefused('readWriteRequest', 'write request');
       return answer && grant.has((answer as Raw).source_id as string) ? answer : null;
     } };
   },
-  readWriteRequestsByRequestIds: async (e, _grant, [kind, id, ...rest], { route }) => {
-    if (!(await ownStdioReceipts(e, route, kind, id))) {
-      ownPrincipal('readWriteRequestsByRequestIds', 'write request', kind, id);
-      return run(kind, id, ...rest);
-    }
-    // The registration is checked again after the read: a revocation that commits between the two refuses the answer.
-    return { args: [kind, id, ...rest], mapAnswer: async (answer: unknown) => {
-      if (!(await ownStdioReceipts(e, route, kind, id))) throw principalRefused('readWriteRequestsByRequestIds', 'write request');
-      return answer;
+  readWriteRequestsByRequestIds: async (e, grant, [kind, id, ...rest], { route }) => {
+    const stdio = await ownStdioReceipts(e, route, kind, id);
+    if (!stdio) ownPrincipal('readWriteRequestsByRequestIds', 'write request', kind, id);
+    if (grant.size === 0) return empty([]);
+    return { args: [kind, id, ...rest], mapAnswer: async answer => {
+      if (stdio && !(await ownStdioReceipts(e, route, kind, id))) throw principalRefused('readWriteRequestsByRequestIds', 'write request');
+      return (answer as Raw[]).filter(row => grant.has(row.source_id as string));
     } };
   },
   // Slice g2 (the six reads that were pending rows): whois and the entity card's name-variant arm read candidates in

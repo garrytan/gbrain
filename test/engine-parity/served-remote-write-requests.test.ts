@@ -42,7 +42,7 @@ import { registerServeLocalWriters } from '../../src/core/persistence/provider.t
 import { mintLegacyToken } from '../../src/core/token-mint.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
-import { addMember, bindCredential, getMember } from '../../src/core/access/members.ts';
+import { addMember, bindCredential, disableMember, enableMember, getMember, removeMember } from '../../src/core/access/members.ts';
 import { setOwner } from '../../src/core/access/owner.ts';
 import { servedConnectionOf } from '../../src/core/rust-engine/served/store-returning.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
@@ -94,7 +94,6 @@ const NO_MORE_THAN_IN_PROCESS = {
 };
 const OWN = 'b0000000-0000-4000-8000-0000000000c1';
 const OWN_2 = 'b0000000-0000-4000-8000-0000000000c2';
-const OWN_3 = 'b0000000-0000-4000-8000-0000000000c3';
 const FOREIGN = 'b0000000-0000-4000-8000-0000000000c4';
 const MISSING = 'b0000000-0000-4000-8000-0000000000c5';
 
@@ -151,6 +150,7 @@ async function tokenReceipt(engine: BrainEngine, who: { auth: Record<string, unk
   await seedTypedRequest(engine, { ...r, source: 'default', principalKind: principal.kind, principalId: principal.id, authority, intent: { kind: 'put_page', slug: r.slug } });
 }
 
+
 parityTest('a remote get_write_request answers the caller\'s own receipt and one not_found for a foreign and a missing id', {
   methods: ['readRequestEffects', 'readWriteRequest'], timeout: 240_000,
 }, (engine: BrainEngine, backend: ParityBackend) => inFreshHome(async () => {
@@ -205,6 +205,37 @@ parityTest('a remote get_write_request with applied: true carries the watermark 
   expect(cancelled.body.applied.watermark.committed_through_request).toBe(cancelled.body.applied.sequence);
   expect(w.calls.has('readWriteWatermarkRow')).toBe(sentByClient(backend));
   return view;
+}));
+
+parityTest('a disabled or removed bound token cannot read, list, or cancel its own receipt with stale verified auth', {
+  methods: ['readWriteRequest', 'readCredentialMemberId', 'readLiveMember'], timeout: 240_000,
+}, (engine: BrainEngine) => inFreshHome(async () => {
+  const disabled = await tokenCaller(engine, 'token-disabled-member', 'alice-example');
+  await tokenReceipt(engine, disabled, { slug: 'notes/disabled', state: 'queued', requestId: OWN });
+  await disableMember(engine, 'alice-example');
+  try {
+    const answers = await Promise.all([
+      remoteCall(engine, 'get_write_request', { request_id: OWN }, disabled.ctx),
+      remoteCall(engine, 'list_write_requests', {}, disabled.ctx),
+      remoteCall(engine, 'cancel_write_request', { request_id: OWN }, disabled.ctx),
+    ]);
+    expect(answers.map(codeOf)).toEqual(['permission_denied', 'permission_denied', 'permission_denied']);
+    expect((await engine.readWriteRequest((disabled.auth.principal as { kind: string }).kind, (disabled.auth.principal as { id: string }).id, OWN))?.state).toBe('queued');
+  } finally { await enableMember(engine, 'alice-example'); }
+
+  await addMember(engine, 'removed-member');
+  const removed = await tokenCaller(engine, 'token-removed-member', 'removed-member');
+  await tokenReceipt(engine, removed, { slug: 'notes/removed', state: 'queued', requestId: OWN_2 });
+  await removeMember(engine, 'removed-member');
+  const answers = await Promise.all([
+    remoteCall(engine, 'get_write_request', { request_id: OWN_2 }, removed.ctx),
+    remoteCall(engine, 'list_write_requests', {}, removed.ctx),
+    remoteCall(engine, 'cancel_write_request', { request_id: OWN_2 }, removed.ctx),
+  ]);
+  expect(answers.map(codeOf)).toEqual(['permission_denied', 'permission_denied', 'permission_denied']);
+  expect((await engine.readWriteRequest((removed.auth.principal as { kind: string }).kind, (removed.auth.principal as { id: string }).id, OWN_2))?.state).toBe('queued');
+
+  return { disabled: 3, removed: 3 };
 }));
 
 parityTest('a remote list_write_requests answers the caller\'s own receipts newest first and none another principal holds', {

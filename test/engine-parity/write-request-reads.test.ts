@@ -61,7 +61,6 @@ async function answer(engine: BrainEngine, name: string, params: Record<string, 
   const op = persistenceOperations.find(o => o.name === name)!;
   try { return { ok: await op.handler(remote(engine, auth), params) }; }
   catch (error) {
-    if (auth !== undefined) console.error('authenticated served receipt refusal', error);
     return { code: (error as { code?: string }).code ?? String(error) };
   }
 }
@@ -155,16 +154,15 @@ async function assertRealServedMemberReceipts(route: 'env' | 'config'): Promise<
       get: await answerOnServedClient(client, auth, 'get_write_request', { request_id: foreign }),
       cancel: await answerOnServedClient(client, auth, 'cancel_write_request', { request_id: foreign }),
     };
-    // Record the second independent blocker without changing either identifier or admitting an unsupported read.
-    try { await client.readWriteRequest('legacy_token', minted.id, UNKNOWN); }
-    catch (error) { console.error('authenticated served receipt principal refusal', error); }
+    // The UUID remains the verified principal; the token name is not an authority alias.
+    expect(await client.readWriteRequest('legacy_token', minted.id, UNKNOWN)).toBeNull();
     expect(result.get).toEqual({ code: 'not_found' });
     expect(result.cancel).toEqual({ code: 'not_found' });
     expect(result.list).toEqual({ ok: { requests: [], next: null } });
     expect(result.listBefore).toEqual({ ok: { requests: [], next: null } });
     expect(foreignResult.get).toEqual({ code: 'not_found' });
     expect(foreignResult.cancel).toEqual({ code: 'not_found' });
-    return result;
+    return { get: 'no receipt', cancel: result.cancel, list: 'no receipt', listBefore: 'no receipt' };
   } finally {
     await client?.disconnect().catch(() => undefined);
     await listener?.close().catch(() => undefined);

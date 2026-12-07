@@ -1,3 +1,4 @@
+import type { BrainEngine } from '../src/core/engine.ts';
 /**
  * The g4 rules of the served argument scope (multi-user lane L3, slice g4, group F of the A1 pin file, "identity and
  * attribution"): a remote caller's read of the folder access rules, of an access member and of the names behind a
@@ -37,7 +38,7 @@ import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
 import { listenServed, type ServedListener } from '../src/core/rust-engine/served/listener.ts';
 import { servedConnectionOf } from '../src/core/rust-engine/served/store-returning.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
-import { __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { __resetPrivateVisibilityCacheForTests, resolveExcludePrivatePages, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
 import { remoteArgScope } from '../src/core/rust-engine/served/remote-arg-scope.ts';
 import { remoteMemberPolicy } from '../src/core/rust-engine/served/remote-member-policy.ts';
@@ -99,7 +100,7 @@ const both = async (member: string, args: unknown[], claim: MemberClaim | null, 
 const twice = (answer: unknown) => ({ frame: answer, txn: answer });
 const same: Pick = v => v;
 
-const claimOf = (clientId: string, allowedSources: string[] | null, sourceId = allowedSources?.[0] ?? 'default'): MemberClaim => ({ clientId, sourceId, allowedSources });
+const claimOf = (clientId: string, allowedSources: string[] | null, sourceId = allowedSources?.[0] ?? 'default'): MemberClaim => ({ clientId, ...(clientId !== 'local' ? { principal: { kind: 'legacy_token' as const, id: clientId } } : {}), sourceId, allowedSources });
 
 const ALICE = 'alice-example';
 const BOB = 'bob-example';
@@ -296,6 +297,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
       expect(await both('listPendingCoreEditNotices', [['spare']], alice, same)).toEqual(twice([]));
       expect(await both('listPendingCoreEditNotices', [[]], alice, same)).toEqual(twice([]));
       expect(await both('listPendingCoreEditNotices', [null], null, same)).toEqual(twice([]));
+      expect(await both('listPendingCoreEditNotices', [null], claimOf(tokenIds.alice!, [], 'default'), same)).toEqual(twice([]));
     } finally { spy.mockRestore(); }
   });
 
@@ -310,6 +312,17 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     expect(await both('readWriteRequest', ['local_stdio', 'local', open.request_id], alice, ids)).toEqual(twice('permission_denied:principal_not_caller'));
     expect(await both('readWriteRequest', ['legacy_token', tokenIds.alice!, randomUUID()], alice, ids)).toEqual(twice(null));
     expect(await both('readWriteRequest', ['legacy_token', tokenIds.alice!, open.request_id], claimOf(tokenIds.alice!, ['team']), ids)).toEqual(twice(null));
+    expect(await both('readWriteRequest', ['legacy_token', tokenIds.alice!, open.request_id], claimOf(tokenIds.alice!, []), ids)).toEqual(twice(null));
+  });
+
+  test('g6 batch receipt reads filter same-principal rows by source on ordinary and held calls', async () => {
+    const own = (await owner.readWriteRequestById(REQ.open!))!;
+    const away = await owner.insertWriteRequest({ principalKind: 'legacy_token', principalId: tokenIds.alice!, requestId: randomUUID(), operation: 'put_page', sourceId: 'team', sourceIncarnation: (await owner.readSourceMembership('team'))!.incarnation, pageId: null, slug: 'notes/team-open', worktreeId: null, topologyGeneration: null, digest: 'g6-batch-team', intent: {}, authority: {}, intentBytes: 2, terminalReservation: 0, targetKind: 'page', protocolVersion: 1, admitterVersion: 'g6', admitterHostId: null, counterKeys: [], clientRequestId: null, state: 'queued', deferredRefreshId: null } as never);
+    const ids: Pick = value => (value as Row[]).map(row => row.id).sort();
+    const args = ['legacy_token', tokenIds.alice!, [own.request_id, away.request_id]];
+    expect(await both('readWriteRequestsByRequestIds', args, claimOf(tokenIds.alice!, ['team']), ids)).toEqual(twice([away.id]));
+    expect(await both('readWriteRequestsByRequestIds', args, claimOf(tokenIds.alice!, ['default']), ids)).toEqual(twice([own.id]));
+    expect(await both('readWriteRequestsByRequestIds', args, claimOf(tokenIds.alice!, []), ids)).toEqual(twice([]));
   });
 
   test('g5 listWriteRequestRows binds the principal and source without widening caller filters', async () => {
@@ -327,10 +340,12 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     const requestId = randomUUID();
     expect(await owner.readMemoryProposal('legacy_token', tokenIds.alice!, requestId)).toBeNull();
     // No native proposal writer exists. Inject a stored row while retaining real admission and credential binding.
-    const row = { request_id: requestId, principal_kind: 'legacy_token', principal_id: tokenIds.alice!, content: 'widget-co' };
+    const row = { request_id: requestId, principal_kind: 'legacy_token', principal_id: tokenIds.alice!, source_id: 'default', content: 'widget-co' };
     const spy = spyOn(owner, 'readMemoryProposal').mockImplementation(async (kind, id, request) => kind === row.principal_kind && id === row.principal_id && request === requestId ? row : null);
     try {
       expect(await both('readMemoryProposal', ['legacy_token', tokenIds.alice!, requestId], alice, same)).toEqual(twice(row));
+      expect(await both('readMemoryProposal', ['legacy_token', tokenIds.alice!, requestId], claimOf(tokenIds.alice!, ['team']), same)).toEqual(twice(null));
+      expect(await both('readMemoryProposal', ['legacy_token', tokenIds.alice!, requestId], claimOf(tokenIds.alice!, []), same)).toEqual(twice(null));
       expect(await both('readMemoryProposal', ['legacy_token', tokenIds.alice!, requestId], bob, same)).toEqual(twice('permission_denied:principal_not_caller'));
       expect(await both('readMemoryProposal', ['legacy_token', tokenIds.alice!, requestId], null, same)).toEqual(twice('permission_denied:principal_not_caller'));
       expect(await both('readMemoryProposal', ['local_stdio', 'local', requestId], alice, same)).toEqual(twice('permission_denied:principal_not_caller'));
@@ -868,6 +883,40 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     const answered = await both('listTypedClaimFactsAtPages', [PAGES, KEYS], dana, claimNames);
     // The owner's credential reads the private claim and the claims of every granted source; the claims on a page that names readers stay hidden by the page privacy floor.
     expect(answered).toEqual(twice(sortedNames('bare-open', 'bare-spare', 'mine-private', 'open', 'spare', 'team')));
+  });
+
+  for (const poolMember of ['listFactHoldingRefs', 'listFactSourcePages']) test(`relaxed pool privacy keeps nonowners strict and preserves the owner reference bytes for ${poolMember}`, async () => {
+    const rules = await Promise.all(ALL.map(source => owner.listAccessRules(source)));
+    const savedFloor = await owner.getConfig('search.remote_private_pages');
+    const savedRestrictions = await owner.getConfig('access.restrictions_present');
+    try {
+      for (const [i, source] of ALL.entries()) await owner.applyAccessRuleChanges(source, { remove: rules[i]!.map(rule => rule.rule_id), insert: [], pending: [], revision: 2, actor: 'g6-test' });
+      await owner.setConfig('search.remote_private_pages', 'visible');
+      await owner.setConfig('access.restrictions_present', '0');
+      await owner.putPage('notes/g6-owner-private-pool', PAGE('note', 'Private owner pool', 'Owner private origin.', { visibility: 'private' }));
+      const inserted = await owner.insertFacts([{ fact: 'Private origin pool fact', kind: 'fact', visibility: 'world', source: 'cli:extract-conversation-facts:chat', source_markdown_slug: 'notes/g6-owner-private-pool' }] as never, { source_id: 'default' });
+      const ids = [Number(inserted.ids[0])];
+      __resetPrivateVisibilityCacheForTests();
+      expect(await owner.readOwnerOnlySourcesPresent()).toBe(false);
+      expect((await Promise.all(ALL.map(source => owner.listAccessRules(source)))).flat()).toEqual([]);
+      expect(await asCaller(() => resolveExcludePrivatePages(owner as unknown as BrainEngine, true), alice)).toBe(false);
+      const answers: Record<string, unknown> = {};
+      for (const name of [poolMember]) {
+        const reference = await asCaller(() => member(name)(ids), dana);
+        expect((reference as unknown[]).length).toBeGreaterThan(0);
+        answers[name] = { member: await both(name, [ids], alice, same), owner: await both(name, [ids], dana, same), reference };
+      }
+      for (const name of [poolMember]) {
+        const answer = answers[name] as { member: unknown; owner: unknown; reference: unknown };
+        expect(answer.member).toEqual(twice('permission_denied:read_out_of_scope'));
+        expect(answer.owner).toEqual(twice(answer.reference));
+      }
+    } finally {
+      for (const [i, source] of ALL.entries()) await owner.applyAccessRuleChanges(source, { remove: [], insert: rules[i]!, pending: [], revision: 3, actor: 'g6-test' });
+      await owner.setConfig('search.remote_private_pages', savedFloor ?? 'false');
+      await owner.setConfig('access.restrictions_present', savedRestrictions ?? '1');
+      __resetPrivateVisibilityCacheForTests();
+    }
   });
 
   /** A fact-id read as comparable lines. */

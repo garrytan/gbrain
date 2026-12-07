@@ -17,9 +17,11 @@ import { isTrustTier, type TrustTier } from './trust/tier.ts';
 export interface MemberClaim {
   /** The OAuth client (or `local`) the write is attributed to. */
   clientId: string;
+  /** Verified credential identity; never derived from its display name. */
+  principal?: { kind: 'legacy_token' | 'oauth_client'; id: string };
   /** The source the caller acts in. */
   sourceId: string;
-  /** The caller's source allowlist, or null when it names none. */
+  /** Explicit source allowlist: [] grants nothing; null uses the scalar source. */
   allowedSources: readonly string[] | null;
   /**
    * The caller credential's trust floor (`AuthInfo.minTrust`, `gbrain auth set-min-trust`), absent when it has none. The
@@ -57,21 +59,24 @@ const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0 
 export function parseMemberClaim(raw: unknown): MemberClaim | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
-  if (Object.keys(o).some(k => k !== 'clientId' && k !== 'sourceId' && k !== 'allowedSources' && k !== 'minTrust')) return null;
+  if (Object.keys(o).some(k => k !== 'clientId' && k !== 'sourceId' && k !== 'allowedSources' && k !== 'principal' && k !== 'minTrust')) return null;
   if (!text(o.clientId) || !text(o.sourceId)) return null;
   if (o.minTrust !== undefined && !isTrustTier(o.minTrust)) return null;
   const floor = o.minTrust !== undefined ? { minTrust: o.minTrust as TrustTier } : {};
+  const p = o.principal as Record<string, unknown> | undefined;
+  if (p !== undefined && (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).some(k => k !== 'kind' && k !== 'id') || !['legacy_token', 'oauth_client'].includes(p.kind as string) || !text(p.id))) return null;
+  const principal = p === undefined ? {} : { principal: { kind: p.kind as 'legacy_token' | 'oauth_client', id: p.id as string } };
   const sources = o.allowedSources;
   if (sources !== null && sources !== undefined) {
     if (!Array.isArray(sources) || sources.length > MAX_CLAIM_SOURCES || !sources.every(text)) return null;
-    return { clientId: o.clientId, sourceId: o.sourceId, allowedSources: Object.freeze([...sources]), ...floor };
+    return { ...floor, ...principal, clientId: o.clientId, sourceId: o.sourceId, allowedSources: Object.freeze([...sources]) };
   }
-  return { clientId: o.clientId, sourceId: o.sourceId, allowedSources: null, ...floor };
+  return { ...floor, ...principal, clientId: o.clientId, sourceId: o.sourceId, allowedSources: null };
 }
 
 /** The operation-context fields a claim reads (ops/contract.ts OperationContext). */
 interface ClaimContext {
-  auth?: { clientId?: string; allowedSources?: readonly string[]; minTrust?: TrustTier } | undefined;
+  auth?: { clientId?: string; allowedSources?: readonly string[]; minTrust?: TrustTier; principal?: { kind: string; id: string } } | undefined;
   sourceId?: string;
   localFederatedSourceIds?: readonly string[];
   explicitReadBinding?: { sourceIds: readonly string[] };
@@ -87,8 +92,10 @@ export function memberClaimOf(ctx: ClaimContext): MemberClaim {
   const allowed = ctx.auth?.allowedSources;
   const sourceId = ctx.sourceId ?? 'default';
   const floor = isTrustTier(ctx.auth?.minTrust) ? { minTrust: ctx.auth.minTrust } : {};
-  if (allowed && allowed.length > 0) return { clientId: ctx.auth?.clientId ?? 'local', sourceId, allowedSources: allowed, ...floor };
+  const p = ctx.auth?.principal;
+  const principal = p && (p.kind === 'legacy_token' || p.kind === 'oauth_client') ? { principal: { kind: p.kind as 'legacy_token' | 'oauth_client', id: p.id } } : {};
+  if (allowed !== undefined) return { ...floor, ...principal, clientId: ctx.auth?.clientId ?? 'local', sourceId, allowedSources: allowed };
   const extra = allowed === undefined ? (ctx.explicitReadBinding?.sourceIds ?? ctx.localFederatedSourceIds ?? []) : [];
   const readable = [...new Set([sourceId, ...extra])];
-  return { clientId: ctx.auth?.clientId ?? 'local', sourceId, allowedSources: readable.length > 1 ? readable : null, ...floor };
+  return { ...floor, ...principal, clientId: ctx.auth?.clientId ?? 'local', sourceId, allowedSources: readable.length > 1 ? readable : null };
 }

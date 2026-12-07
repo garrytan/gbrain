@@ -114,7 +114,7 @@ describeAddon('a member key on the protocol v3 wire', () => {
     } }, transactions: () => true } });
     await owner.connect({ engine: 'rust', database_path: dir } as never);
     const e = owner as unknown as BrainEngine;
-    await addMember(e, OWNER);
+    await addMember(e, OWNER, { email: 'alice@example.invalid' });
     await setOwner(e, OWNER);
     await addMember(e, MEMBER);
     await addMember(e, GONE);
@@ -359,6 +359,24 @@ describeAddon('a member key on the protocol v3 wire', () => {
       expect(read.ok).toBe(false);
       expect((decodeError(read.error as never) as Failure).reason).toBe('frame_malformed');
     } finally { raw.close(); }
+  });
+
+  test('a legacy token named as the owner OAuth client never inherits owner identity', async () => {
+    wireOpen = true;
+    const engine = owner as unknown as BrainEngine;
+    expect((await engine.readAccessMembers({ id: OWNER }))[0]?.email).toBe('alice@example.invalid');
+    await engine.insertOauthClient({ client_id: 'owner-client', client_name: 'owner-client', grant_types: ['client_credentials'], member_id: OWNER, scope: 'read write' });
+    const minted = await mintLegacyToken(engine, { name: 'owner-client', scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: ['default'] });
+    await bindCredential(engine, { kind: 'token', id: minted.id }, { member: MEMBER });
+    const peer = await rawPeer(minted.token);
+    try {
+      expect(peer.hello.t).toBe('hello');
+      const rows = await peer.call('readAccessMembers', [{ id: OWNER }]);
+      const folders = await peer.call('readFolderAccess', [{ sourceIds: ['default'] }]);
+      expect(folders.ok).toBe(true);
+      const names = await peer.call('readWriteAttributionNames', [{ requestIds: [], oauthClientIds: ['owner-client'], legacyTokenIds: [], localWriterIds: [] }]);
+      expect({ members: rows.ok ? rows.value : rows, folders: folders.ok, names }).toMatchObject({ members: [], folders: true, names: { ok: false, code: 'permission_denied' } });
+    } finally { peer.close(); }
   });
 
   test('a revoked member key stops new work within the recheck interval', async () => {
