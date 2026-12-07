@@ -1,0 +1,4 @@
+---
+kind: default
+---
+Remote MCP recall calls that omit limit, budget_tokens, max_chars, and return_unit now stay within a 23,000-byte JSON inline budget so large 50-hit responses fit inside agent tool-result limits instead of spilling to disk. Top-ranked page excerpts keep up to 1,200 characters for the first five hits and 500 characters for lower ranks, quote fences and redaction markers stay intact, and facts and results share the byte budget so neither arm starves the other. Trimmed responses include truncated, total_available, and inline_budget metadata with drill-down hints (naming get_page where callable). Responses already within 23,000 bytes are unchanged, and local CLI calls, thin CLI calls, hosts with mcp.result_rows set to full, and any call passing an explicit limit, budget_tokens, max_chars, or return_unit still return full uncompacted payloads.
