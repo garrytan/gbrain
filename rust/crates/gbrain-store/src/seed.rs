@@ -65,7 +65,7 @@ use crate::pages::{PageRecord, read_page_by_id};
 use crate::sources::{read_source, source_key};
 use crate::trust::{TrustTier, WriteTrust};
 use crate::{Store, StoredFormat, format, get_json, keys, put_json};
-use decode::Row;
+pub(crate) use decode::{Row, timestamp_us};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -229,7 +229,7 @@ struct Relation {
 
 /// The trust context of a seed write: rows keep the tiers and origins the other engine stored,
 /// as a backfill that may carry any tier.
-fn seed_trust() -> WriteTrust {
+pub(crate) fn seed_trust() -> WriteTrust {
     WriteTrust {
         backfill: true,
         promotion: Some(TrustTier::UserConfirmed),
@@ -314,6 +314,20 @@ impl Store {
         self.publish_seeded_format()?;
         Ok(result)
     }
+}
+
+/// The seed claim for a managed carry write (`persistence/carry.rs`): the same ownership rule as an import, and the
+/// manifest written back as an import writes it.
+pub(crate) fn carry_claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<()> {
+    check_seed_id(seed_id)?;
+    let manifest = claim(tx, seed_id)?;
+    put_json(tx, &keys::meta(MANIFEST), &manifest)
+}
+
+/// Refuses a managed carry read unless `seed_id` owns the store (`invalid_state`).
+pub(crate) fn carry_check_owner(read: &dyn KvRead, seed_id: &str) -> Result<()> {
+    check_seed_id(seed_id)?;
+    follow::check_seed(read, seed_id).map(|_| ())
 }
 
 fn check_seed_id(seed_id: &str) -> Result<()> {

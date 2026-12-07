@@ -1,0 +1,646 @@
+//! The managed carry: the calls that move a managed brain's `persistence_*` state (and the few relations that go
+//! with it) from the primary into the shadow store, as native records, before an engine swap (`gbrain engine swap
+//! --to rust`). See rust/docs/store/persistence.md, "Managed carry".
+//!
+//! The relations are not in the seed's plan (`seedPlan` and its digest are the same bytes on every brain): they have
+//! their own, [`Store::managed_carry_plan`], which names each relation, its primary key columns, the columns the
+//! store accepts (the whole table; a column outside the list, or one a row leaves out, is refused naming it) and how it
+//! is carried:
+//!
+//! - `rows`: each row is written as the record the native members already read, upserted by its key.
+//! - `derived`: the store holds the fact elsewhere (`git_canonical_brain` is the count of Git-canonical sources;
+//!   `persistence_writer_protocols` folds into the shared-publication flag) or keeps nothing (`persistence_consumers`).
+//!   The row is checked and its digest kept, and [`Store::carry_managed_finish`] checks it against the records it
+//!   derives from. A non-empty `persistence_consumers` is refused when it arrives.
+//!
+//! Every row comes with the sort key and 32-byte digest the caller computed (`src/shadow/follow-digest.ts`). The store
+//! keeps them as one entry per row under its own prefix, `M carry_digest/<relation>/<sort>`, never under the seed's
+//! `shadow_digest/`, with the columns it needs to find the record again. [`Store::carry_managed_digest`] hashes the
+//! entries as `relationDigest` does (`u32be(len sort) || sort || digest`, in sort order).
+//!
+//! The writes are seed-trust writes through `Store::write`, so a `fenced` swap fence refuses them
+//! (`engine_swap_write_fenced`) until [`Store::release_swap_fence`] or the run's accept.
+//!
+//! What derives from the records is rebuilt by [`Store::carry_managed_finish`], from the records alone, so it is safe
+//! to run again after a crash: the request-id index, the effect claim-order index, the `journal_outstanding` counters
+//! and a `next_sequence` above every carried sequence (`journal::rebuild_request_indexes`,
+//! `effects::rebuild_order_index`), then the checks of the derived relations, then the store identity: the format
+//! record's `brain_id` and creation time are set to `persistence_brain.brain_id` and `writer_version_cutoff`.
+
+mod rows;
+#[cfg(test)]
+mod tests;
+
+use self::rows::{Kind, Spec, spec, specs};
+use crate::error::{
+    CONSTRAINT_VIOLATION, INVALID_ARGUMENT, INVALID_STATE, Result, STORE_CORRUPT, StoreError,
+};
+use crate::kv::{KvRead, KvWrite, prefix_end};
+use crate::seed::{
+    DigestInput, IntervalDigest, Row, SeedRow, carry_check_owner, carry_claim, seed_trust,
+};
+use crate::{Store, StoredFormat, get_json, keys, put_json};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use std::collections::BTreeSet;
+
+/// The most sort keys one carry call names.
+pub const MAX_SORTS: usize = 5000;
+
+const STATE: &str = "carry_state";
+
+// ---- results -------------------------------------------------------------------------------
+
+/// One relation of [`Store::managed_carry_plan`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CarryRelation {
+    pub relation: &'static str,
+    pub key: &'static [&'static str],
+    pub columns: &'static [&'static str],
+    /// `rows` or `derived`.
+    pub carry: &'static str,
+}
+
+/// What [`Store::managed_carry_plan`] returns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CarryPlan {
+    pub version: u32,
+    pub relations: Vec<CarryRelation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CarryStored {
+    pub stored: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CarryDeleted {
+    pub deleted: u64,
+}
+
+/// One digest entry as [`Store::carry_managed_entries`] reports it: `digest` is `None` for a sort key with no entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CarryEntryInfo {
+    pub sort: String,
+    pub digest: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CarryRelationDigest {
+    pub relation: &'static str,
+    pub rows: u64,
+    pub digest: String,
+}
+
+/// What finish left the store at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CarryFloors {
+    /// The next `persistence_requests.sequence` the store hands out.
+    pub next_sequence: u64,
+    /// The largest carried request `sequence`, 0 with no request.
+    pub max_sequence: u64,
+    /// Request records stored, and how many are not terminal (the `journal_outstanding` counter).
+    pub requests: u64,
+    pub outstanding: i64,
+    /// Effect records stored and the largest effect id.
+    pub effects: u64,
+    pub max_effect_id: i64,
+    /// The store identity after finish.
+    pub brain_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CarryFinish {
+    pub relations: Vec<CarryRelationDigest>,
+    pub floors: CarryFloors,
+}
+
+// ---- the digest entries --------------------------------------------------------------------
+
+/// One entry: the caller's 32-byte row digest and the columns kept to find the record again.
+struct CarryEntry {
+    digest: [u8; 32],
+    row: SeedRow,
+}
+
+impl CarryEntry {
+    fn encode(&self) -> Result<Vec<u8>> {
+        let mut out = self.digest.to_vec();
+        out.extend_from_slice(&serde_json::to_vec(&self.row)?);
+        Ok(out)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<CarryEntry> {
+        let corrupt = || StoreError::new(STORE_CORRUPT, "bad carry digest entry");
+        let digest = bytes
+            .get(..32)
+            .and_then(|b| <[u8; 32]>::try_from(b).ok())
+            .ok_or_else(corrupt)?;
+        let row = serde_json::from_slice(&bytes[32..]).map_err(|_| corrupt())?;
+        Ok(CarryEntry { digest, row })
+    }
+}
+
+fn prefix(relation: &str) -> Vec<u8> {
+    keys::meta(&format!("carry_digest/{relation}/"))
+}
+
+fn entry_key(relation: &str, sort: &[u8]) -> Vec<u8> {
+    let mut key = prefix(relation);
+    key.extend_from_slice(sort);
+    key
+}
+
+fn read_entry(read: &dyn KvRead, relation: &str, sort: &[u8]) -> Result<Option<CarryEntry>> {
+    read.get(&entry_key(relation, sort))?
+        .map(|b| CarryEntry::decode(&b))
+        .transpose()
+}
+
+/// Calls `f` with the sort key and entry of every entry of `relation`, in sort order, one at a time.
+fn for_each_entry(
+    read: &dyn KvRead,
+    relation: &str,
+    f: &mut dyn FnMut(&[u8], CarryEntry) -> Result<()>,
+) -> Result<()> {
+    let prefix = prefix(relation);
+    let end = prefix_end(&prefix).unwrap_or_else(|| vec![0xFF; 64]);
+    let mut failure = None;
+    read.scan(
+        &prefix,
+        &end,
+        false,
+        &mut |k, v| match CarryEntry::decode(v).and_then(|e| f(&k[prefix.len()..], e)) {
+            Ok(()) => true,
+            Err(e) => {
+                failure = Some(e);
+                false
+            }
+        },
+    )?;
+    failure.map_or(Ok(()), Err)
+}
+
+/// The rows and digest of every entry of `relation`, hashed as the scan reaches each (`relation_digest_stream`'s
+/// algebra: `u32be(len sort) || sort || digest`).
+fn digest_of(read: &dyn KvRead, relation: &str) -> Result<IntervalDigest> {
+    let mut hasher = Sha256::new();
+    let mut rows = 0u64;
+    for_each_entry(read, relation, &mut |sort, entry| {
+        hasher.update((sort.len() as u32).to_be_bytes());
+        hasher.update(sort);
+        hasher.update(entry.digest);
+        rows += 1;
+        Ok(())
+    })?;
+    Ok(IntervalDigest {
+        rows,
+        digest: to_hex(&hasher.finalize()),
+    })
+}
+
+fn rows_of(read: &dyn KvRead, relation: &str) -> Result<Vec<SeedRow>> {
+    let mut out = Vec::new();
+    for_each_entry(read, relation, &mut |_, entry| {
+        out.push(entry.row);
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn parse_hex(what: &str, text: &str) -> Result<Vec<u8>> {
+    let bytes = text.as_bytes();
+    if !bytes.len().is_multiple_of(2)
+        || !bytes.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(invalid(format!(
+            "carry: {what} is not lowercase hex of whole bytes"
+        )));
+    }
+    Ok((0..bytes.len() / 2)
+        .map(|i| u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).unwrap_or_default())
+        .collect())
+}
+
+fn invalid(message: impl Into<String>) -> StoreError {
+    StoreError::new(INVALID_ARGUMENT, message)
+}
+
+// ---- the run -------------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize)]
+struct CarryState {
+    run_id: String,
+}
+
+/// A run id is 1 to 64 letters, digits, `-` or `_`, as the swap fence takes it. The first write names the run; the
+/// store refuses another run's carry calls until it is reseeded.
+fn claim_run(tx: &mut dyn KvWrite, run_id: &str) -> Result<()> {
+    let ok = !run_id.is_empty()
+        && run_id.len() <= 64
+        && run_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !ok {
+        return Err(invalid(
+            "a carry run id is 1 to 64 letters, digits, '-' or '_'",
+        ));
+    }
+    match get_json::<CarryState>(&*tx, &keys::meta(STATE))? {
+        Some(state) if state.run_id != run_id => Err(StoreError::new(
+            INVALID_STATE,
+            format!(
+                "the store holds carried rows of run {} and refuses calls of run {run_id}",
+                state.run_id
+            ),
+        )),
+        Some(_) => Ok(()),
+        None => put_json(
+            tx,
+            &keys::meta(STATE),
+            &CarryState {
+                run_id: run_id.to_owned(),
+            },
+        ),
+    }
+}
+
+fn check_columns(spec: &Spec, row: &SeedRow) -> Result<()> {
+    if let Some(col) = row.keys().find(|c| !spec.columns.contains(&c.as_str())) {
+        return Err(invalid(format!(
+            "carry {}: unknown column {col}",
+            spec.relation
+        )));
+    }
+    if let Some(col) = spec.columns.iter().find(|c| !row.contains_key(**c)) {
+        return Err(invalid(format!(
+            "carry {}: missing column {col}",
+            spec.relation
+        )));
+    }
+    Ok(())
+}
+
+fn identity_of(spec: &Spec, row: &SeedRow) -> SeedRow {
+    let columns: &[&str] = if spec.keep_row {
+        spec.columns
+    } else {
+        spec.identity
+    };
+    columns
+        .iter()
+        .filter_map(|c| Some(((*c).to_owned(), row.get(*c)?.clone())))
+        .collect()
+}
+
+fn parse_sorts(sorts: &[String]) -> Result<Vec<Vec<u8>>> {
+    if sorts.len() > MAX_SORTS {
+        return Err(invalid(format!(
+            "carry: at most {MAX_SORTS} sort keys per call"
+        )));
+    }
+    sorts.iter().map(|s| parse_hex("a sort key", s)).collect()
+}
+
+// ---- the calls -----------------------------------------------------------------------------
+
+impl Store {
+    /// `managedCarryPlan()`: the carried relations. Read only; needs no seed.
+    pub fn managed_carry_plan(&self) -> CarryPlan {
+        CarryPlan {
+            version: 1,
+            relations: specs()
+                .iter()
+                .map(|s| CarryRelation {
+                    relation: s.relation,
+                    key: s.key,
+                    columns: s.columns,
+                    carry: if s.kind == Kind::Rows {
+                        "rows"
+                    } else {
+                        "derived"
+                    },
+                })
+                .collect(),
+        }
+    }
+
+    /// `carryManagedRows({ seedId, runId, relation, rows, digests })`: stores each row as its native record (or checks
+    /// it, for a derived relation) and its digest entry, in one write. `digests` align with `rows`. A row with an
+    /// unknown or missing column, or one the store cannot hold, refuses the whole call and writes nothing.
+    pub fn carry_managed_rows(
+        &self,
+        seed_id: &str,
+        run_id: &str,
+        relation: &str,
+        rows: Vec<SeedRow>,
+        digests: &[DigestInput],
+    ) -> Result<CarryStored> {
+        let spec = spec(relation)?;
+        if digests.len() != rows.len() {
+            return Err(invalid(format!(
+                "carry {relation}: {} rows and {} digests",
+                rows.len(),
+                digests.len()
+            )));
+        }
+        let parsed = digests
+            .iter()
+            .map(|d| {
+                let sort = parse_hex("a sort key", &d.sort)?;
+                let digest = <[u8; 32]>::try_from(parse_hex("a row digest", &d.digest)?)
+                    .map_err(|_| invalid("carry: a row digest is 32 bytes"))?;
+                Ok((sort, digest))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for row in &rows {
+            check_columns(spec, row)?;
+        }
+        let stored = self.write_as(seed_trust(), |tx| {
+            carry_claim(tx, seed_id)?;
+            claim_run(tx, run_id)?;
+            for (n, row) in rows.iter().enumerate() {
+                (spec.put)(tx, &Row { relation, row }).map_err(|e| {
+                    StoreError::new(e.code, format!("{relation} row {n}: {}", e.message))
+                })?;
+                let (sort, digest) = &parsed[n];
+                let entry = CarryEntry {
+                    digest: *digest,
+                    row: identity_of(spec, row),
+                };
+                tx.put(&entry_key(relation, sort), &entry.encode()?)?;
+            }
+            Ok(rows.len() as u64)
+        })?;
+        self.publish_seeded_format()?;
+        Ok(CarryStored { stored })
+    }
+
+    /// `carryManagedDelete({ seedId, runId, relation, sorts })`: removes the native record and the digest entry of each
+    /// sort key (hex). A sort key with no entry is skipped. `deleted` counts the entries removed.
+    pub fn carry_managed_delete(
+        &self,
+        seed_id: &str,
+        run_id: &str,
+        relation: &str,
+        sorts: &[String],
+    ) -> Result<CarryDeleted> {
+        let spec = spec(relation)?;
+        let sorts = parse_sorts(sorts)?;
+        let deleted = self.write_as(seed_trust(), |tx| {
+            carry_claim(tx, seed_id)?;
+            claim_run(tx, run_id)?;
+            let mut deleted = 0u64;
+            for sort in &sorts {
+                let Some(entry) = read_entry(&*tx, relation, sort)? else {
+                    continue;
+                };
+                (spec.remove)(tx, &entry.row)?;
+                tx.delete(&entry_key(relation, sort))?;
+                deleted += 1;
+            }
+            Ok(deleted)
+        })?;
+        self.publish_seeded_format()?;
+        Ok(CarryDeleted { deleted })
+    }
+
+    /// `carryManagedEntries({ seedId, relation, sorts })`: the digest of each sort key (hex), in the order asked;
+    /// `digest` is null where the store holds none. Read only.
+    pub fn carry_managed_entries(
+        &self,
+        seed_id: &str,
+        relation: &str,
+        sorts: &[String],
+    ) -> Result<Vec<CarryEntryInfo>> {
+        spec(relation)?;
+        let parsed = parse_sorts(sorts)?;
+        let read = self.read()?;
+        carry_check_owner(&*read, seed_id)?;
+        sorts
+            .iter()
+            .zip(&parsed)
+            .map(|(text, sort)| {
+                Ok(CarryEntryInfo {
+                    sort: text.clone(),
+                    digest: read_entry(&*read, relation, sort)?.map(|e| to_hex(&e.digest)),
+                })
+            })
+            .collect()
+    }
+
+    /// `carryManagedDigest({ seedId, relation })`: the entry count and digest of the whole relation. Read only.
+    pub fn carry_managed_digest(&self, seed_id: &str, relation: &str) -> Result<IntervalDigest> {
+        spec(relation)?;
+        let read = self.read()?;
+        carry_check_owner(&*read, seed_id)?;
+        digest_of(&*read, relation)
+    }
+
+    /// `carryManagedFinish({ seedId, runId })`: rebuilds what derives from the carried records, checks the derived
+    /// relations, adopts the store identity, and answers the rows and digest of every relation with the floors it
+    /// left. Idempotent: a second call writes the same bytes. A failed check writes nothing.
+    pub fn carry_managed_finish(&self, seed_id: &str, run_id: &str) -> Result<CarryFinish> {
+        let (finish, adopted) = self.write_as(seed_trust(), |tx| {
+            carry_claim(tx, seed_id)?;
+            claim_run(tx, run_id)?;
+            let requests = crate::journal::rebuild_request_indexes(tx)?;
+            let (effects, max_effect_id) = super::effects::rebuild_order_index(tx)?;
+            check_unique_credentials(&*tx)?;
+            check_effects_name_requests(&*tx)?;
+            check_git_canonical(&*tx)?;
+            check_writer_protocols(&*tx)?;
+            let adopted = adopt_identity(tx)?;
+            let mut relations = Vec::new();
+            for s in specs() {
+                let d = digest_of(&*tx, s.relation)?;
+                relations.push(CarryRelationDigest {
+                    relation: s.relation,
+                    rows: d.rows,
+                    digest: d.digest,
+                });
+            }
+            let finish = CarryFinish {
+                relations,
+                floors: CarryFloors {
+                    next_sequence: crate::journal::max_sequence(&*tx)? + 1,
+                    max_sequence: requests.max_sequence,
+                    requests: requests.requests,
+                    outstanding: requests.outstanding,
+                    effects,
+                    max_effect_id,
+                    brain_id: adopted.clone().unwrap_or_default(),
+                },
+            };
+            Ok((finish, adopted))
+        })?;
+        self.publish_seeded_format()?;
+        let mut finish = finish;
+        if let Some(id) = adopted {
+            // Committed with the record; `FORMAT` follows by atomic rename, and the next open repairs it if this is cut short.
+            self.set_brain_id(&id);
+            if let Some(dir) = &self.dir
+                && let Some(mut on_disk) = crate::format::read(dir)?
+                && on_disk.brain_id != id
+            {
+                on_disk.brain_id = id;
+                crate::format::write(dir, &on_disk)?;
+            }
+        }
+        finish.floors.brain_id = self.brain_id();
+        Ok(finish)
+    }
+}
+
+// ---- finish: checks and identity -----------------------------------------------------------
+
+/// `persistence_local_writers_credential_hash_key`: two writers may not share a credential hash.
+fn check_unique_credentials(read: &dyn KvRead) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    let mut failure = None;
+    crate::kv::scan_prefix(read, &[keys::WRITER], false, &mut |_, v| {
+        let hash = serde_json::from_slice::<serde_json::Value>(v)
+            .ok()
+            .and_then(|v| {
+                v.get("credential_hash")
+                    .and_then(|h| h.as_str().map(str::to_owned))
+            });
+        match hash {
+            Some(hash) if seen.insert(hash.clone()) => true,
+            _ => {
+                failure = Some(StoreError::new(
+                    CONSTRAINT_VIOLATION,
+                    "persistence_local_writers_credential_hash_key: two local writers share one credential hash",
+                ));
+                false
+            }
+        }
+    })?;
+    failure.map_or(Ok(()), Err)
+}
+
+/// `persistence_effects_request_id_fkey`: every effect names a carried request.
+fn check_effects_name_requests(read: &dyn KvRead) -> Result<()> {
+    let mut missing = None;
+    crate::kv::scan_prefix(read, &[keys::PERSISTENCE, 0x05], false, &mut |_, v| {
+        let request = serde_json::from_slice::<serde_json::Value>(v)
+            .ok()
+            .and_then(|v| {
+                v.get("request_id")
+                    .and_then(|r| r.as_str().map(str::to_owned))
+            })
+            .unwrap_or_default();
+        match read.get(&keys::request(&request)) {
+            Ok(Some(_)) => true,
+            Ok(None) => {
+                missing = Some(StoreError::new(
+                    CONSTRAINT_VIOLATION,
+                    format!(
+                        "persistence_effects_request_id_fkey: an effect names request {request}, which was not carried"
+                    ),
+                ));
+                false
+            }
+            Err(e) => {
+                missing = Some(e);
+                false
+            }
+        }
+    })?;
+    missing.map_or(Ok(()), Err)
+}
+
+fn text<'a>(row: &'a SeedRow, col: &str) -> Option<&'a str> {
+    row.get(col).and_then(|v| v.as_deref())
+}
+
+/// `git_canonical_brain.strict_sources` is the count of sources whose `config.canonical` is `git`, which the store
+/// derives from the source records (`get_source_strictness`): the carried count must equal it.
+fn check_git_canonical(read: &dyn KvRead) -> Result<()> {
+    let rows = rows_of(read, "git_canonical_brain")?;
+    let Some(row) = rows.first() else {
+        return Ok(());
+    };
+    let held = crate::sources::all_sources(read)?
+        .iter()
+        .filter(|s| {
+            s.config
+                .get("canonical")
+                .and_then(serde_json::Value::as_str)
+                == Some("git")
+        })
+        .count();
+    let carried: usize = text(row, "strict_sources")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(usize::MAX);
+    if carried != held {
+        return Err(StoreError::new(
+            INVALID_STATE,
+            format!(
+                "git_canonical_brain.strict_sources is {carried} on the primary; the carried sources hold {held} Git-canonical"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// `persistence_writer_protocols_worktree_id_fkey`: each registered protocol names a carried worktree. The protocol
+/// itself folds into the shared-publication flag that `persistence_brain` carries; the store keeps no per-worktree row.
+fn check_writer_protocols(read: &dyn KvRead) -> Result<()> {
+    for row in rows_of(read, "persistence_writer_protocols")? {
+        let worktree = text(&row, "worktree_id")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if read
+            .get(&super::worktrees::worktree_key(&worktree))?
+            .is_none()
+        {
+            return Err(StoreError::new(
+                CONSTRAINT_VIOLATION,
+                format!(
+                    "persistence_writer_protocols_worktree_id_fkey: worktree {worktree} was not carried"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Sets the format record's `brain_id` and creation time to the carried `persistence_brain` row's `brain_id` and
+/// `writer_version_cutoff` (the SQL engines key local writer credentials and owner sockets on the brain id, and count
+/// writer versions from the cutoff). Returns the new brain id when it changed; the caller then moves the open handle
+/// and `FORMAT` after the commit, as a restore does. Nothing changes when the row matches the record.
+fn adopt_identity(tx: &mut dyn KvWrite) -> Result<Option<String>> {
+    let Some(row) = rows_of(&*tx, "persistence_brain")?.into_iter().next() else {
+        return Ok(None);
+    };
+    let Some(mut format) = get_json::<StoredFormat>(&*tx, &keys::meta("format"))? else {
+        return Err(StoreError::new(
+            STORE_CORRUPT,
+            "the format record went missing",
+        ));
+    };
+    let mut changed = false;
+    let mut brain_id = None;
+    if let Some(id) = text(&row, "brain_id").map(str::to_ascii_lowercase)
+        && id != format.brain_id
+    {
+        format.rotated_from = Some(std::mem::replace(&mut format.brain_id, id.clone()));
+        brain_id = Some(id);
+        changed = true;
+    }
+    if let Some(cutoff) = text(&row, "writer_version_cutoff").and_then(crate::seed::timestamp_us)
+        && cutoff != format.created_at_us
+    {
+        format.created_at_us = cutoff;
+        changed = true;
+    }
+    if changed {
+        put_json(tx, &keys::meta("format"), &format)?;
+    }
+    Ok(brain_id)
+}
