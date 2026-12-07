@@ -27,6 +27,7 @@ beforeEach(async () => {
   await engine.executeRaw('DELETE FROM facts');
   await engine.executeRaw('DELETE FROM content_chunks');
   await engine.executeRaw('DELETE FROM links');
+  await engine.executeRaw('DELETE FROM needs_rederive');
   await engine.executeRaw('DELETE FROM pages');
   await engine.executeRaw('DELETE FROM entity_identities').catch(() => undefined);
 });
@@ -214,6 +215,32 @@ describe('extraction_pending review lists', () => {
     const local = await pending.handler(ctx({ remote: false }), { include: ['possible_duplicates'] }) as Record<string, any>;
     expect(local.possible_duplicates.rows.map((r: any) => r.slug)).toContain('companies/acmx');
   });
+
+  for (const remote of [true, false]) {
+    const who = remote ? 'a remote caller' : 'the local owner';
+    test(`a page marked needs_rederive never shapes possible_duplicates for ${who}`, async () => {
+      await page('companies/acme', 'ACME');
+      await page('companies/acmx', 'ACMX');
+      await page('companies/acmq', 'ACMQ');
+      const [marked] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'companies/acmq'`);
+      await engine.executeRaw(`INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'test')`, [String(marked!.id)]);
+      const out = await pending.handler(ctx({ remote }), { include: ['possible_duplicates'] }) as Record<string, any>;
+      expect(out.possible_duplicates.rows.map((r: any) => r.slug)).toContain('companies/acmx');
+      expect(JSON.stringify(out.possible_duplicates)).not.toContain('companies/acmq');
+      expect(JSON.stringify(out.possible_duplicates)).not.toContain('ACMQ');
+    });
+
+    test(`a soft-deleted page never shapes possible_duplicates for ${who}`, async () => {
+      await page('companies/acme', 'ACME');
+      await page('companies/acmx', 'ACMX');
+      await page('companies/acmz', 'ACMZ');
+      await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE slug = 'companies/acmz'`);
+      const out = await pending.handler(ctx({ remote }), { include: ['possible_duplicates'] }) as Record<string, any>;
+      expect(out.possible_duplicates.rows.map((r: any) => r.slug)).toContain('companies/acmx');
+      expect(JSON.stringify(out.possible_duplicates)).not.toContain('companies/acmz');
+      expect(JSON.stringify(out.possible_duplicates)).not.toContain('ACMZ');
+    });
+  }
 
   test('possible_duplicates only looks at recently created pages', async () => {
     await page('companies/acme', 'ACME');

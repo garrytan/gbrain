@@ -120,4 +120,27 @@ d('extraction quarantine lane (live Postgres)', () => {
     expect(flagged).toContain('companies/pg-acme');
     expect(flagged).toContain('companies/pg-acmx');
   });
+  test('possible_duplicates fixture: four near names, one marked needs_rederive, one soft-deleted', async () => {
+    for (const [slug, title] of [['companies/pg-zork', 'PGZORK'], ['companies/pg-zorx', 'PGZORX'], ['companies/pg-zorq', 'PGZORQ'], ['companies/pg-zorz', 'PGZORZ']]) {
+      await engine.putPage(slug!, { title: title!, type: 'company', compiled_truth: `# ${title}`, timeline: '', frontmatter: {} });
+    }
+    const [marked] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'companies/pg-zorq'`);
+    await engine.executeRaw(`INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'test')`, [String(marked!.id)]);
+    await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE slug = 'companies/pg-zorz'`);
+  });
+  for (const remote of [true, false]) {
+    const who = remote ? 'a remote caller' : 'the local owner';
+    const flaggedFor = async () => {
+      const out = await operationsByName['extraction_pending']!.handler(ctx({ remote }), { include: ['possible_duplicates'] }) as Record<string, any>;
+      const flagged: string[] = out.possible_duplicates.rows.flatMap((r: any) => [r.slug, ...r.near.map((n: any) => n.slug)]);
+      expect(flagged).toContain('companies/pg-zorx');
+      return flagged;
+    };
+    test(`possible_duplicates leaves out a page marked needs_rederive for ${who}`, async () => {
+      expect(await flaggedFor()).not.toContain('companies/pg-zorq');
+    });
+    test(`possible_duplicates leaves out a soft-deleted page for ${who}`, async () => {
+      expect(await flaggedFor()).not.toContain('companies/pg-zorz');
+    });
+  }
 });
