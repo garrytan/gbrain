@@ -87,10 +87,12 @@ function makeEngine(pages: Page[]): CompileViewEngine {
       return rows;
     },
     async getPage(slug: string, opts?: GetPageOpts) {
-      return (
+      const found =
         pages.find((p) => p.slug === slug && (!opts?.sourceId || p.source_id === opts.sourceId)) ??
-        null
-      );
+        null;
+      if (!found) return null;
+      if (opts?.excludePrivate && isPrivatePage(found)) return null;
+      return found;
     },
   };
 }
@@ -322,5 +324,73 @@ describe('compileView — source isolation + read errors', () => {
       getPage: async () => null,
     };
     await expect(compileView(input(vanishing))).rejects.toThrow('vanished');
+  });
+
+  test('D1: second getPage enforces excludePrivate: true (flip-to-private aborts; Rust fail-closed withdrawal_overlay)', async () => {
+    const seenOpts: Array<GetPageOpts | undefined> = [];
+    const mutable = [
+      page('concepts/flip-private', {
+        title: 'Flip Private',
+        compiled_truth: 'Initially visible sentence.',
+        frontmatter: {},
+      }),
+    ];
+    const base = makeEngine(mutable);
+    const raced: CompileViewEngine = {
+      async listPages(filters) {
+        const rows = await base.listPages(filters);
+        // Simulate page turning private between listPages and getPage.
+        mutable[0] = page('concepts/flip-private', {
+          title: 'Flip Private',
+          compiled_truth: 'Now private secret body.',
+          frontmatter: { visibility: 'private' },
+        });
+        return rows;
+      },
+      async getPage(slug, opts) {
+        seenOpts.push(opts);
+        return base.getPage(slug, opts);
+      },
+    };
+    await expect(compileView(input(raced))).rejects.toThrow('vanished');
+    expect(seenOpts.length).toBeGreaterThan(0);
+    expect(seenOpts.every((o) => o?.excludePrivate === true)).toBe(true);
+  });
+
+  test('D1: loadRelationshipNotes receives sanitized visible synopsis rather than raw listPages body', async () => {
+    const hiddenMention = 'Acme Secret Co';
+    const rawBody = [
+      'Alice builds distributed systems.',
+      '',
+      '<!--- gbrain:facts:begin -->',
+      '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |',
+      '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|',
+      `| 1 | Previously worked at ${hiddenMention} | fact | 1.0 | private | high |  |  |  |  |`,
+      '<!--- gbrain:facts:end -->',
+    ].join('\n');
+    const engine: CompileViewEngine = {
+      ...makeEngine([page('people/alice-example', { title: 'Alice Example', compiled_truth: rawBody })]),
+      async executeRaw<R = Record<string, unknown>>() {
+        return [
+          {
+            from_slug: 'people/alice-example',
+            source_id: 'default',
+            to_slug: 'companies/acme-secret',
+            to_title: hiddenMention,
+            link_type: 'works_at',
+            last_end: '2025-03-01',
+            end_upper_bound: false,
+            temporal_semantics: 'state',
+            temporal_ranges: '{[2023-01-01,2025-03-01)}',
+            temporal_disputed: false,
+            temporal_undated_past: 0,
+          },
+        ] as unknown as R[];
+      },
+    };
+    const { text, meta } = await compileView(input(engine));
+    expect(text).toContain('Alice builds distributed systems.');
+    expect(text).not.toContain('summary may be stale');
+    expect(meta.rendered_refs).toEqual([{ source_id: 'default', slug: 'people/alice-example', revision: null }]);
   });
 });

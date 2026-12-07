@@ -37,7 +37,7 @@ import {
   type ReflexPointer,
 } from './retrieval-reflex.ts';
 import { volunteerContext, type VolunteeredPage } from './volunteer.ts';
-import { getBrainHotMemoryMeta } from '../facts/meta-hook.ts';
+import { getBrainHotMemoryMeta, type HotMemoryLane } from '../facts/meta-hook.ts';
 import { collapseHotFacts } from '../facts/capture-dedup.ts';
 import type { ArmStatus, RawFactRef } from './delta-cursor.ts';
 import { buildEntityCard, RECENT_FACTS_CAP, type EntityCard, type EntityOpenThread } from '../verbs/entity-card.ts';
@@ -108,6 +108,10 @@ export interface TurnContextFact {
   origin?: string;
   /** #8042: a fact saved from a chat page, returned fenced as quoted source material (search/transcript-quote.ts). */
   quoted?: 'transcript';
+  /** GST-5461: hot-memory selection lane (omitted when context.hot_memory.ranking === 'recent'). */
+  lane?: HotMemoryLane;
+  /** GST-5461: distinct corroboration UTC days beyond first observation (omitted when 0 or legacy). */
+  reinforced_days?: number;
 }
 
 /**
@@ -436,44 +440,45 @@ export async function assembleTurnContext(
         ...(policy.floor ? { auth: { minTrust: policy.floor } as OperationContext['auth'] } : {}),
       };
       // #8377 (decision A): the injected facts reach a model, so a fact below the owner's tier is quoted, as on every pull path.
-      const meta = await getBrainHotMemoryMeta('turn_context', metaCtx, { sessionOnly: opts.sessionOnly, untrusted: true });
+      // Cross-turn dedupe, same contract as volunteered pages: a fact already
+      // injected this session is not repeated. In ranked mode, excludeFact filters
+      // matches BEFORE selectHotMemoryFacts so topK=10 keeps its exact 25% head (3 slots)
+      // whether priorContextText is empty, unrelated, or matches prior facts.
+      const prior = opts.priorContextText;
+      const matchesPrior = prior ? (f: TurnContextFact) => factDedupeKeys(f).some((k) => prior.includes(k)) : undefined;
+      const meta = await getBrainHotMemoryMeta('turn_context', metaCtx, {
+        sessionOnly: opts.sessionOnly,
+        untrusted: true,
+        allowWidenedFallback: true,
+        ...(matchesPrior ? { excludeFact: (f) => matchesPrior(f as TurnContextFact) } : {}),
+      });
       const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
       withheldFacts += hot?.suppressed?.withheld ?? 0;
       const all = Array.isArray(hot?.facts) ? [...hot.facts] : [];
-      // Cross-turn dedupe, same contract as volunteered pages: a fact already
-      // injected this session is not repeated. The key is the line render()
-      // emits (renderFactLine: attribution, label or data envelope included),
-      // without the trailing confidence, which drifts as facts age. Its
-      // unlabeled form still matches, so a fact injected before labels (or
-      // before its tier changed) stays injected.
-      const prior = opts.priorContextText;
-      return prior ? all.filter((f) => !factDedupeKeys(f).some((k) => prior.includes(k))) : all;
+      return matchesPrior ? all.filter((f) => !matchesPrior(f)) : all;
     } catch {
       return [];
     }
   })();
 
-  const [reflex, facts] = await Promise.all([pointersVolunteerArm, factsArm]);
-  let { pointers, volunteered } = reflex;
-  let { text, degradedReason } = renderWithinBudget(pointers, volunteered, facts, maxBytes);
+  const [reflex, rawFacts] = await Promise.all([pointersVolunteerArm, factsArm]);
+  let budget = renderWithinBudget(reflex.pointers, reflex.volunteered, rawFacts, maxBytes);
 
   const s6 = await s6Module.then((m) => m.applyRecallNeeded(engine, recall, {
-    startedAt, prompt: window.at(-1)?.text ?? '', priorContextText: opts.priorContextText, pointers, volunteered,
+    startedAt, prompt: window.at(-1)?.text ?? '', priorContextText: opts.priorContextText, pointers: budget.pointers, volunteered: budget.volunteered,
   })).catch(() => null);
   if (s6?.window) {
-    ({ pointers, volunteered } = s6.window);
-    ({ text, degradedReason } = renderWithinBudget(pointers, volunteered, facts, maxBytes));
+    budget = renderWithinBudget(s6.window.pointers, s6.window.volunteered, rawFacts, maxBytes);
   }
 
   return {
-    text,
-    pointers,
-    // Post-trim survivors: budget trimming mutates these arrays in place, so
-    // this is exactly the set present in `text` — never the pre-budget pool
-    // (logging a trimmed-out page would corrupt the precision stats).
-    volunteered,
-    factsCount: facts.length,
-    ...(degradedReason ? { degradedReason } : {}),
+    text: budget.text,
+    pointers: budget.pointers,
+    // Post-trim survivors: exactly the set present in `text` — never the
+    // pre-budget pool (logging a trimmed-out page would corrupt precision stats).
+    volunteered: budget.volunteered,
+    factsCount: budget.facts.length,
+    ...(budget.degradedReason ? { degradedReason: budget.degradedReason } : {}),
     ...(s6 ? { decide: { recall_needed: s6.meta } } : {}),
     ...(withheldPages.size + withheldFacts ? { suppressed: suppressionSummary(withheldPages.size + withheldFacts) } : {}),
   };
@@ -481,31 +486,58 @@ export async function assembleTurnContext(
 
 /**
  * 4. Render + budget [ENG-1]: trim facts first, then volunteered pages, then
- * pointers — always lowest-confidence first. Trims the arrays in place.
+ * pointers. Clones inputs so a second render (e.g. after S6 recall_needed)
+ * never observes mutated arrays. In ranked modes (GST-5461), evicts non-pinned
+ * tail facts worst-rank-first before touching protected recency-head facts; in
+ * legacy 'recent' mode, preserves lowest-confidence-first eviction.
  */
 function renderWithinBudget(
-  pointers: ReflexPointer[],
-  volunteered: VolunteeredPage[],
-  facts: TurnContextFact[],
+  pointers: readonly ReflexPointer[],
+  volunteered: readonly VolunteeredPage[],
+  facts: readonly TurnContextFact[],
   maxBytes: number,
-): { text: string; degradedReason?: string } {
-  let text = render(pointers, volunteered, facts);
-  if (byteLen(text) <= maxBytes) return { text };
-  while (byteLen(text) > maxBytes && facts.length) {
-    dropLowestConfidence(facts);
-    text = render(pointers, volunteered, facts);
+): {
+  text: string;
+  pointers: ReflexPointer[];
+  volunteered: VolunteeredPage[];
+  facts: TurnContextFact[];
+  degradedReason?: string;
+} {
+  const keptPointers = [...pointers];
+  const keptVolunteered = [...volunteered];
+  const keptFacts = [...facts];
+  let text = render(keptPointers, keptVolunteered, keptFacts);
+  if (byteLen(text) <= maxBytes) {
+    return { text, pointers: keptPointers, volunteered: keptVolunteered, facts: keptFacts };
   }
-  while (byteLen(text) > maxBytes && volunteered.length) {
-    dropLowestConfidence(volunteered);
-    text = render(pointers, volunteered, facts);
+  const rankedMode = keptFacts.some((f) => f.lane !== undefined);
+  while (byteLen(text) > maxBytes && keptFacts.length) {
+    if (rankedMode) dropRankedFact(keptFacts);
+    else dropLowestConfidence(keptFacts);
+    text = render(keptPointers, keptVolunteered, keptFacts);
   }
-  while (byteLen(text) > maxBytes && pointers.length) {
-    dropLowestConfidence(pointers);
-    text = render(pointers, volunteered, facts);
+  while (byteLen(text) > maxBytes && keptVolunteered.length) {
+    dropLowestConfidence(keptVolunteered);
+    text = render(keptPointers, keptVolunteered, keptFacts);
+  }
+  while (byteLen(text) > maxBytes && keptPointers.length) {
+    dropLowestConfidence(keptPointers);
+    text = render(keptPointers, keptVolunteered, keptFacts);
   }
   // Even the bare envelope exceeds an absurdly small budget → inject nothing.
   if (byteLen(text) > maxBytes) text = '';
-  return { text, degradedReason: 'budget_trimmed' };
+  return { text, pointers: keptPointers, volunteered: keptVolunteered, facts: keptFacts, degradedReason: 'budget_trimmed' };
+}
+
+function dropRankedFact(items: TurnContextFact[]): void {
+  if (!items.length) return;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i]!.lane === 'reinforced') {
+      items.splice(i, 1);
+      return;
+    }
+  }
+  items.pop();
 }
 
 function byteLen(s: string): number {
@@ -611,7 +643,11 @@ async function fetchHotFacts(
       // #5575 CEO-18: the calling connection's floor keys and filters hot memory too.
       ...(floor ? { auth: { minTrust: floor } as OperationContext['auth'] } : {}),
     };
-    const meta = await getBrainHotMemoryMeta('turn_context', metaCtx, { sessionOnly: opts.sessionOnly, untrusted: opts.untrusted === true });
+    const meta = await getBrainHotMemoryMeta('turn_context', metaCtx, {
+      sessionOnly: opts.sessionOnly,
+      untrusted: opts.untrusted === true,
+      allowWidenedFallback: true,
+    });
     const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
     const facts = Array.isArray(hot?.facts) ? hot.facts.filter(f => !floor || admitsTrust(f.trust_tier ?? 'unknown', floor)) : [];
     return { facts, withheld: hot?.suppressed?.withheld ?? 0 };
