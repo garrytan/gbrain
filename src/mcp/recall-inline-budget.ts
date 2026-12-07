@@ -21,6 +21,15 @@ import { safeSplitIndex } from '../core/text-safe.ts';
 
 /** Target UTF-8 JSON ceiling for content[0].text (23 KB leaves headroom for notice blocks so total visible text stays <= 25 KB, well below Claude Code's inline spill threshold). */
 export const DEFAULT_RECALL_INLINE_BYTES = 23_000;
+/**
+ * Worst-case UTF-8 byte overhead added per kept row by `assessRoom` in
+ * `src/core/access/room.ts`. Longest possible mark is
+ * `,"room_access":{"readable":"unknown","reason":"unknown_principal"}`
+ * (66 UTF-8 bytes); reserving 80 bytes per row before `markForRoom` guarantees
+ * room marks never push the final body over cap while keeping `room.meta`,
+ * `room.notices`, and room audit counts derived from the exact emitted rows.
+ */
+export const ROOM_ACCESS_ROW_OVERHEAD_BYTES = 80;
 /** Top-ranked results keep richer excerpts so agents often answer inline without a follow-up get_page call. */
 export const TOP_RESULT_EXCERPT_COUNT = 5;
 export const TOP_RESULT_EXCERPT_CHARS = 1_200;
@@ -33,7 +42,7 @@ const MAX_INLINE_META_FIELD_CHARS = 240;
 const MIN_FALLBACK_EXCERPT_CHARS = 120;
 /** When both facts[] and results[] are non-empty, reserve 35% for facts (with bidirectional spillover). */
 const FACTS_DUAL_ARM_SHARE = 0.35;
-/** Substring appended by excerpt truncation markers; used to preserve excerpt counts on post-room re-trims. */
+/** Substring appended by excerpt truncation markers. */
 const TRUNCATED_MARKER_TOKEN = '… [truncated ';
 
 export interface RecallInlineBudgetOptions {
@@ -58,8 +67,6 @@ interface RecallFactLike {
 
 interface RecallDeliveredLike {
   chunk_ids?: unknown;
-  line_start?: unknown;
-  line_end?: unknown;
   match_spans?: unknown;
   unmapped_chunk_ids?: unknown;
   tokens?: unknown;
@@ -73,8 +80,6 @@ interface RecallResultLike {
   chunk?: unknown;
   source_id?: unknown;
   quoted?: unknown;
-  line_start?: unknown;
-  line_end?: unknown;
   delivered?: unknown;
   [key: string]: unknown;
 }
@@ -102,8 +107,6 @@ interface RecallBodyLike {
   feedback?: unknown;
   facts_groups?: Array<{ source_id: string; entity_slug: string | null; fact_ids: string[] }>;
   entity_unspecified?: { candidates: Array<{ source_id: string; entity_slug: string }>; [key: string]: unknown };
-  total_available?: { facts?: number; results?: number };
-  inline_budget?: { max_bytes?: number; excerpts_compacted?: number; [key: string]: unknown };
   [key: string]: unknown;
 }
 
@@ -220,12 +223,6 @@ function resultDrillDownMarker(
   const delivered = row.delivered && typeof row.delivered === 'object' && !Array.isArray(row.delivered)
     ? row.delivered as RecallDeliveredLike
     : null;
-  const lineStart = positiveInt(row.line_start) ?? positiveInt(delivered?.line_start);
-  const lineEnd = positiveInt(row.line_end) ?? positiveInt(delivered?.line_end);
-  if (lineStart !== null) {
-    const anchor = lineEnd !== null && lineEnd >= lineStart ? `#line=${lineStart}-${lineEnd}` : `#line=${lineStart}`;
-    return `${TRUNCATED_MARKER_TOKEN}${droppedChars} chars — get_page(${JSON.stringify(`${slug}${anchor}`)}${sourceArg})]`;
-  }
   const chunkId = caps.canAdvertiseChunkId && Array.isArray(delivered?.chunk_ids) ? positiveInt(delivered.chunk_ids[0]) : null;
   if (chunkId !== null) {
     return `${TRUNCATED_MARKER_TOKEN}${droppedChars} chars — get_page(${JSON.stringify(slug)}${sourceArg}, around_chunk_id=${chunkId})]`;
@@ -275,29 +272,42 @@ function compactDeliveredMeta(
   tokenizer: 'cl100k' | 'heuristic',
 ): Record<string, unknown> | undefined {
   if (!delivered || typeof delivered !== 'object' || Array.isArray(delivered)) return undefined;
-  const orig = delivered as RecallDeliveredLike;
-  const copy: Record<string, unknown> = { ...orig, truncated: true };
-  if (Array.isArray(orig.match_spans)) {
-    const origSpans = orig.match_spans as Array<{ start?: unknown; end?: unknown; chunk_id?: unknown }>;
-    const clipped = origSpans
-      .filter(s => s && typeof s.start === 'number' && typeof s.end === 'number' && s.start < keptEnd)
-      .map(s => ({ ...s, end: Math.min(s.end as number, keptEnd) }))
-      .filter(s => (s.end as number) > (s.start as number));
-    const keptChunkIds = new Set(clipped.map(s => s.chunk_id).filter((id): id is number => typeof id === 'number'));
-    const existingUnmapped = Array.isArray(orig.unmapped_chunk_ids)
-      ? (orig.unmapped_chunk_ids as unknown[]).filter((id): id is number => typeof id === 'number')
-      : [];
-    const lostChunkIds = origSpans
-      .map(s => s?.chunk_id)
-      .filter((id): id is number => typeof id === 'number' && !keptChunkIds.has(id));
-    const unmapped = [...new Set([...existingUnmapped, ...lostChunkIds])];
-    copy.match_spans = clipped;
-    if (unmapped.length > 0) copy.unmapped_chunk_ids = unmapped;
+  const d = delivered as RecallDeliveredLike;
+  const out: Record<string, unknown> = { ...d, truncated: true };
+  if (Array.isArray(d.match_spans)) {
+    const keptSpans: Array<Record<string, unknown>> = [];
+    const lostChunkIds: number[] = [];
+    for (const rawSpan of d.match_spans) {
+      if (!rawSpan || typeof rawSpan !== 'object') continue;
+      const span = rawSpan as { start?: unknown; end?: unknown; chunk_id?: unknown };
+      if (typeof span.start !== 'number' || typeof span.end !== 'number') continue;
+      if (span.start < keptEnd) {
+        const end = Math.min(span.end, keptEnd);
+        if (end > span.start) {
+          keptSpans.push({ ...span, end });
+          continue;
+        }
+      }
+      if (typeof span.chunk_id === 'number' && !lostChunkIds.includes(span.chunk_id)) {
+        lostChunkIds.push(span.chunk_id);
+      }
+    }
+    out.match_spans = keptSpans;
+    if (lostChunkIds.length > 0) {
+      const existing = Array.isArray(d.unmapped_chunk_ids)
+        ? d.unmapped_chunk_ids.filter((id): id is number => typeof id === 'number')
+        : [];
+      const merged = [...existing];
+      for (const id of lostChunkIds) {
+        if (!merged.includes(id)) merged.push(id);
+      }
+      out.unmapped_chunk_ids = merged;
+    }
   }
-  if (typeof orig.tokens === 'number') {
-    copy.tokens = countEvidenceTokens(nextChunkText, tokenizer);
+  if (typeof d.tokens === 'number') {
+    out.tokens = countEvidenceTokens(nextChunkText, tokenizer);
   }
-  return copy;
+  return out;
 }
 
 interface CompactedItem<T> {
@@ -314,10 +324,11 @@ function compactResultRow(
 ): CompactedItem<RecallResultLike> {
   const isQuoted = Boolean(row.quoted);
   let nextRow = row;
-  let compacted = typeof row.chunk === 'string' && row.chunk.includes(TRUNCATED_MARKER_TOKEN);
+  let compacted = false;
 
   if (typeof row.title === 'string') {
-    const titleNext = compactText(row.title, MAX_INLINE_META_FIELD_CHARS, () => '…', isQuoted);
+    // Titles are plain unquoted metadata; cap oversized titles so a single 24 KB title never blows the budget.
+    const titleNext = compactText(row.title, MAX_INLINE_META_FIELD_CHARS, () => '…', false);
     if (titleNext.compacted) {
       nextRow = { ...nextRow, title: titleNext.text };
       compacted = true;
@@ -341,7 +352,7 @@ function compactResultRow(
 function compactFactRow(row: RecallFactLike, maxChars: number, canAdvertiseLimit: boolean): CompactedItem<RecallFactLike> {
   const isQuoted = Boolean(row.quoted);
   let nextRow = row;
-  let compacted = typeof row.fact === 'string' && row.fact.includes(TRUNCATED_MARKER_TOKEN);
+  let compacted = false;
 
   if (typeof row.context === 'string') {
     // quoteFacts fences f.fact only, never f.context.
@@ -373,8 +384,8 @@ function inlineContinuation(
     return `Trimmed to stay inline. Pass ${sizing} to recall for more results or full excerpts.`;
   }
   const drill = caps.canAdvertiseChunkId
-    ? 'get_page("slug#line=start-end", source_id=...) or around_chunk_id'
-    : 'get_page("slug#line=start-end", source_id=...)';
+    ? 'get_page("slug", source_id=..., around_chunk_id=...)'
+    : 'get_page("slug", source_id=...)';
   return `Trimmed to stay inline. Read any hit in full with ${drill}, or pass ${sizing} to recall.`;
 }
 
@@ -404,6 +415,77 @@ function pruneFactGroups(
       ? { entity_unspecified: { ...raw.entity_unspecified, candidates } }
       : {}),
   };
+}
+
+/**
+ * Tracks the exact marginal byte cost of `facts_groups` and `entity_unspecified`
+ * as individual facts are selected, rather than charging all unpruned groups
+ * upfront (which starves grouped recalls with many distinct long entity slugs).
+ */
+class FactGroupSizer {
+  private readonly factToGroup = new Map<string, number>();
+  private readonly groupShellBytes: number[] = [];
+  private readonly groupCandidateKey: Array<string | null> = [];
+  private readonly candidateBytes = new Map<string, number>();
+  private readonly unspecifiedShellBytes: number;
+  private readonly keptGroups = new Set<number>();
+  private readonly keptCandidates = new Set<string>();
+  private firstCandidateBytes = 0;
+
+  constructor(raw: RecallBodyLike) {
+    const groups = raw.facts_groups ?? [];
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i]!;
+      this.groupShellBytes.push(utf8JsonBytes({ ...g, fact_ids: [] }) + 1);
+      const key = g.entity_slug !== null ? `${g.source_id}\u0000${g.entity_slug}` : null;
+      this.groupCandidateKey.push(key);
+      for (const id of g.fact_ids) {
+        if (!this.factToGroup.has(id)) this.factToGroup.set(id, i);
+      }
+    }
+    if (raw.entity_unspecified && Array.isArray(raw.entity_unspecified.candidates)) {
+      this.unspecifiedShellBytes = utf8JsonBytes({ ...raw.entity_unspecified, candidates: [] }) + 24;
+      for (const c of raw.entity_unspecified.candidates) {
+        const key = `${c.source_id}\u0000${c.entity_slug}`;
+        this.candidateBytes.set(key, (this.candidateBytes.get(key) ?? 0) + utf8JsonBytes(c) + 1);
+      }
+    } else {
+      this.unspecifiedShellBytes = 0;
+    }
+  }
+
+  marginalBytes(fact: RecallFactLike): number {
+    const id = String(fact.id);
+    const gi = this.factToGroup.get(id);
+    if (gi === undefined) return 0;
+    let delta = utf8JsonBytes(id) + 1;
+    if (!this.keptGroups.has(gi)) {
+      delta += this.groupShellBytes[gi] ?? 0;
+      const key = this.groupCandidateKey[gi];
+      if (key !== null && !this.keptCandidates.has(key) && this.candidateBytes.has(key)) {
+        const cb = this.candidateBytes.get(key)!;
+        if (this.keptCandidates.size === 1) {
+          // Reaching 2 distinct named entities materializes entity_unspecified with both candidates.
+          delta += this.unspecifiedShellBytes + this.firstCandidateBytes + cb;
+        } else if (this.keptCandidates.size >= 2) {
+          delta += cb;
+        }
+      }
+    }
+    return delta;
+  }
+
+  commit(fact: RecallFactLike): void {
+    const id = String(fact.id);
+    const gi = this.factToGroup.get(id);
+    if (gi === undefined || this.keptGroups.has(gi)) return;
+    this.keptGroups.add(gi);
+    const key = this.groupCandidateKey[gi];
+    if (key !== null && !this.keptCandidates.has(key) && this.candidateBytes.has(key)) {
+      if (this.keptCandidates.size === 0) this.firstCandidateBytes = this.candidateBytes.get(key)!;
+      this.keptCandidates.add(key);
+    }
+  }
 }
 
 function reconcileDeliveryMeta(
@@ -441,37 +523,88 @@ function reconcileDeliveryMeta(
   return next;
 }
 
-function packArm<T>(
-  candidates: CompactedItem<T>[],
+/**
+ * Progressively shrink a single item until it fits `budgetBytes` (down to
+ * `MIN_FALLBACK_EXCERPT_CHARS`), returning `null` if the item is unshrinkable
+ * or cannot fit even at minimum cap.
+ */
+function fitSingleItem<T>(
+  rawItem: T,
+  startCap: number,
   budgetBytes: number,
-  startIdx = 0,
+  compactAt: (item: T, maxChars: number) => CompactedItem<T>,
+): CompactedItem<T> | null {
+  if (budgetBytes <= 0) return null;
+  let cap = startCap;
+  while (cap >= MIN_FALLBACK_EXCERPT_CHARS) {
+    const candidate = compactAt(rawItem, cap);
+    if (candidate.bytes <= budgetBytes) return candidate;
+    if (cap === MIN_FALLBACK_EXCERPT_CHARS) break;
+    cap = Math.max(MIN_FALLBACK_EXCERPT_CHARS, Math.floor(cap / 2));
+  }
+  return null;
+}
+
+/**
+ * Pack an arm in ranked order within `budgetBytes`. Preserves strict
+ * contiguous top-K order for normal shrinkable hits, while skipping any
+ * fundamentally unrepresentable row (e.g. a >budget unparseable quoted row
+ * that cannot fit even alone in `totalArmBudget`) so subsequent valid hits
+ * are never discarded by one bad row.
+ */
+function packArm<T>(
+  candidates: readonly CompactedItem<T>[],
+  originals: readonly T[],
+  startCapFor: (index: number) => number,
+  compactAt: (item: T, maxChars: number) => CompactedItem<T>,
+  budgetBytes: number,
+  totalArmBudget: number,
+  rowReserve: number,
+  startIdx: number,
+  existingKeptCount: number,
+  extraBytesFor?: (item: T) => number,
+  onKeep?: (item: T) => void,
 ): { kept: CompactedItem<T>[]; used: number; nextIdx: number } {
   const kept: CompactedItem<T>[] = [];
   let used = 0;
   let i = startIdx;
   while (i < candidates.length) {
     const c = candidates[i]!;
-    if (used + c.bytes > budgetBytes) break;
-    kept.push(c);
-    used += c.bytes;
-    i++;
+    const extra = (extraBytesFor ? extraBytesFor(c.item) : 0) + rowReserve;
+    const totalCost = c.bytes + extra;
+    const remaining = budgetBytes - used;
+    if (totalCost <= remaining) {
+      kept.push(c);
+      used += totalCost;
+      onKeep?.(c.item);
+      i++;
+      continue;
+    }
+    if (existingKeptCount + kept.length === 0) {
+      // First item in this arm: try shrinking its excerpt to fit remaining space.
+      const shrunk = fitSingleItem(originals[i]!, startCapFor(i), remaining - extra, compactAt);
+      if (shrunk) {
+        kept.push(shrunk);
+        used += shrunk.bytes + extra;
+        onKeep?.(shrunk.item);
+        i++;
+        continue;
+      }
+      // If unrepresentable even alone in totalArmBudget, skip it so later hits survive.
+      if (totalCost > totalArmBudget && fitSingleItem(originals[i]!, startCapFor(i), totalArmBudget - extra, compactAt) === null) {
+        i++;
+        continue;
+      }
+      break;
+    }
+    // Past the first kept item: skip only if unrepresentable even alone in totalArmBudget; otherwise stop to keep prefix order.
+    if (totalCost > totalArmBudget && fitSingleItem(originals[i]!, startCapFor(i), totalArmBudget - extra, compactAt) === null) {
+      i++;
+      continue;
+    }
+    break;
   }
   return { kept, used, nextIdx: i };
-}
-
-function fitTopItem<T>(
-  rawItem: T,
-  initialCap: number,
-  budgetBytes: number,
-  compact: (item: T, cap: number) => CompactedItem<T>,
-): CompactedItem<T> | null {
-  let cap = initialCap;
-  let current = compact(rawItem, cap);
-  while (current.bytes > budgetBytes && cap > MIN_FALLBACK_EXCERPT_CHARS) {
-    cap = Math.max(MIN_FALLBACK_EXCERPT_CHARS, Math.floor(cap / 2));
-    current = compact(rawItem, cap);
-  }
-  return current.bytes <= budgetBytes ? current : null;
 }
 
 interface OriginCounts {
@@ -489,88 +622,75 @@ function assembleCompactedBody(
   caps: { canGetPage: boolean; canAdvertiseChunkId: boolean; canAdvertiseLimit: boolean },
   tokenizer: 'cl100k' | 'heuristic',
 ): Record<string, unknown> {
-  const facts = keptFacts.map(f => f.item);
-  const results = keptResults?.map(r => r.item);
-  const resultsCompacted = keptResults?.filter(r => r.compacted).length ?? 0;
-  const resultsDropped = origin.hasResults ? Math.max(0, origin.results - results!.length) : 0;
-  const newlyDroppedResults = origin.hasResults ? Math.max(0, (raw.results?.length ?? 0) - results!.length) : 0;
-  const excerptsCompacted = keptFacts.filter(f => f.compacted).length + resultsCompacted;
+  const factsArr = keptFacts.map(x => x.item);
+  const resultsArr = keptResults ? keptResults.map(x => x.item) : undefined;
+  const factsDropped = Math.max(0, origin.facts - factsArr.length);
+  const resultsDropped = origin.hasResults ? Math.max(0, origin.results - (resultsArr?.length ?? 0)) : 0;
+  const resultsCompacted = keptResults ? keptResults.filter(x => x.compacted).length : 0;
+  const excerptsCompacted = keptFacts.filter(x => x.compacted).length + resultsCompacted;
   const resultsAffected = origin.hasResults && (resultsDropped > 0 || resultsCompacted > 0);
 
-  const {
-    facts_groups: _origGroups,
-    entity_unspecified: _origUnspec,
-    delivery: _origDelivery,
-    answer_id: origAnswerId,
-    feedback: origFeedback,
-    total_available: _prevAvail,
-    inline_budget: _prevBudget,
-    ...rest
-  } = raw;
-  const groups = pruneFactGroups(raw, facts);
-  const delivery = origin.hasResults
-    ? reconcileDeliveryMeta(raw.delivery, results!, newlyDroppedResults, resultsCompacted, tokenizer)
-    : raw.delivery;
+  const out: Record<string, unknown> = { ...raw };
+  delete out.facts_groups;
+  delete out.entity_unspecified;
+  // Suppress whole-answer feedback handles whenever result rows are dropped so rate_answer never scores unseen pages.
+  if (resultsDropped > 0) {
+    delete out.answer_id;
+    delete out.feedback;
+  }
 
-  // Suppress feedback handles whenever result rows were dropped so rate_answer never rates unseen pages.
-  const feedbackFields = resultsDropped === 0
-    ? {
-        ...(origAnswerId !== undefined ? { answer_id: origAnswerId } : {}),
-        ...(origFeedback !== undefined ? { feedback: origFeedback } : {}),
-      }
-    : {};
-
-  return {
-    ...rest,
-    facts,
-    total: facts.length,
-    ...groups,
-    ...(origin.hasResults ? { results } : {}),
-    ...feedbackFields,
-    ...(delivery !== undefined ? { delivery } : {}),
-    truncated: true,
-    total_available: {
-      facts: origin.facts,
-      ...(origin.hasResults ? { results: origin.results } : {}),
-    },
-    inline_budget: {
-      max_bytes: maxBytes,
-      facts_kept: facts.length,
-      facts_dropped: Math.max(0, origin.facts - facts.length),
-      ...(origin.hasResults ? { results_kept: results!.length, results_dropped: resultsDropped } : {}),
-      excerpts_compacted: excerptsCompacted,
-      continuation: inlineContinuation(caps, resultsAffected),
-    },
+  out.facts = factsArr;
+  out.total = factsArr.length;
+  Object.assign(out, pruneFactGroups(raw, factsArr));
+  if (origin.hasResults && resultsArr) {
+    out.results = resultsArr;
+    const newlyDropped = Math.max(0, (raw.results?.length ?? 0) - resultsArr.length);
+    const reconciled = reconcileDeliveryMeta(raw.delivery, resultsArr, newlyDropped, resultsCompacted, tokenizer);
+    if (reconciled) out.delivery = reconciled;
+  }
+  out.truncated = true;
+  out.total_available = origin.hasResults
+    ? { facts: origin.facts, results: origin.results }
+    : { facts: origin.facts };
+  out.inline_budget = {
+    max_bytes: maxBytes,
+    facts_kept: factsArr.length,
+    facts_dropped: factsDropped,
+    ...(origin.hasResults ? { results_kept: resultsArr?.length ?? 0, results_dropped: resultsDropped } : {}),
+    excerpts_compacted: excerptsCompacted,
+    continuation: inlineContinuation(caps, resultsAffected),
   };
+  return out;
 }
 
+/**
+ * Last-resort strict-cap fallback when non-array metadata on `raw` alone
+ * exceeds `maxBytes`. Emits a schema-valid `RESPONSE_SCHEMAS.recall`
+ * continuation envelope strictly <= `maxBytes`.
+ */
 function buildMinimalContinuationBody(
   raw: RecallBodyLike,
   origin: OriginCounts,
   maxBytes: number,
   caps: { canGetPage: boolean; canAdvertiseChunkId: boolean; canAdvertiseLimit: boolean },
 ): Record<string, unknown> {
-  const resultsAffected = origin.hasResults && origin.results > 0;
   const minimal: Record<string, unknown> = {
-    protocol_version: raw.protocol_version ?? 1,
+    ...(raw.protocol_version !== undefined ? { protocol_version: raw.protocol_version } : {}),
     facts: [],
     total: 0,
     ...(origin.hasResults ? { results: [] } : {}),
     truncated: true,
-    total_available: {
-      facts: origin.facts,
-      ...(origin.hasResults ? { results: origin.results } : {}),
-    },
+    total_available: origin.hasResults ? { facts: origin.facts, results: origin.results } : { facts: origin.facts },
     inline_budget: {
       max_bytes: maxBytes,
       facts_kept: 0,
       facts_dropped: origin.facts,
       ...(origin.hasResults ? { results_kept: 0, results_dropped: origin.results } : {}),
       excerpts_compacted: 0,
-      continuation: inlineContinuation(caps, resultsAffected),
+      continuation: inlineContinuation(caps, origin.hasResults && origin.results > 0),
     },
   };
-  for (const key of ['facts_order', 'search_degraded', 'facts_degraded'] as const) {
+  for (const key of ['facts_order', 'facts_degraded', 'search_degraded'] as const) {
     if (raw[key] === undefined) continue;
     const candidate = { ...minimal, [key]: raw[key] };
     if (utf8JsonBytes(candidate) <= maxBytes) minimal[key] = raw[key];
@@ -581,7 +701,7 @@ function buildMinimalContinuationBody(
 /**
  * Compact and pack an oversized remote MCP `recall` response into an inline-safe
  * UTF-8 JSON byte budget while preserving top-ranked recall quality, frozen
- * schemas, and explicit caller controls.
+ * schemas, room-access accounting, and explicit caller controls.
  */
 export function budgetMcpRecallResult(
   result: unknown,
@@ -592,50 +712,41 @@ export function budgetMcpRecallResult(
   if (hasExplicitSizingParam(params) || !isRecallBody(result)) return result;
 
   const maxBytes = opts.maxBytes ?? DEFAULT_RECALL_INLINE_BYTES;
-  if (utf8JsonBytes(result) <= maxBytes) return result;
-
-  const caps = surfaceCapabilities(opts);
   const hasResults = Array.isArray(result.results);
   const origFacts = result.facts;
   const origResults = hasResults ? result.results! : [];
-  const tokenizer: 'cl100k' | 'heuristic' = result.delivery?.tokenizer === 'cl100k' ? 'cl100k' : 'heuristic';
 
-  // Preserve original pre-trim totals when re-enforcing the cap after markForRoom adds room_access labels.
-  const priorAvailable = result.inline_budget && result.total_available ? result.total_available : undefined;
+  if (utf8JsonBytes(result) <= maxBytes) return result;
+
+  // Reserve worst-case room_access headroom unconditionally when compacting an oversized response so:
+  // (1) markForRoom never pushes compacted replies over maxBytes, (2) room.meta/notices/audit match the exact emitted rows,
+  // and (3) GBRA-498 Rule 1 holds (adding a room declaration never shortens or reorders a recall reply).
+  const rowReserve = ROOM_ACCESS_ROW_OVERHEAD_BYTES;
+
+  const caps = surfaceCapabilities(opts);
+  const tokenizer: 'cl100k' | 'heuristic' = result.delivery?.tokenizer === 'cl100k' ? 'cl100k' : 'heuristic';
   const origin: OriginCounts = {
-    facts: typeof priorAvailable?.facts === 'number' ? Math.max(priorAvailable.facts, origFacts.length) : origFacts.length,
-    results: hasResults
-      ? (typeof priorAvailable?.results === 'number' ? Math.max(priorAvailable.results, origResults.length) : origResults.length)
-      : 0,
+    facts: origFacts.length,
+    results: origResults.length,
     hasResults,
   };
 
-  const alreadyBudgeted = Boolean(priorAvailable);
-  const candidateFacts = alreadyBudgeted
-    ? origFacts.map(f => ({
-        item: f,
-        compacted: (typeof f.fact === 'string' && f.fact.includes(TRUNCATED_MARKER_TOKEN))
-          || (typeof f.context === 'string' && f.context.endsWith('…')),
-        bytes: utf8JsonBytes(f) + 1,
-      }))
-    : origFacts.map(f => compactFactRow(f, MAX_INLINE_FACT_CHARS, caps.canAdvertiseLimit));
-  const candidateResults = alreadyBudgeted
-    ? origResults.map(r => ({
-        item: r,
-        compacted: (typeof r.chunk === 'string' && r.chunk.includes(TRUNCATED_MARKER_TOKEN))
-          || (typeof r.title === 'string' && r.title.endsWith('…')),
-        bytes: utf8JsonBytes(r) + 1,
-      }))
-    : origResults.map((r, i) =>
-        compactResultRow(r, i < TOP_RESULT_EXCERPT_COUNT ? TOP_RESULT_EXCERPT_CHARS : TAIL_RESULT_EXCERPT_CHARS, caps, tokenizer));
+  const compactFact = (f: RecallFactLike, cap: number) => compactFactRow(f, cap, caps.canAdvertiseLimit);
+  const compactRes = (r: RecallResultLike, cap: number) => compactResultRow(r, cap, caps, tokenizer);
 
-  // Measure the fixed envelope overhead (non-array fields + worst-case continuation metadata).
+  const candidateFacts = origFacts.map(f => compactFact(f, MAX_INLINE_FACT_CHARS));
+  const candidateResults = origResults.map((r, i) =>
+    compactRes(r, i < TOP_RESULT_EXCERPT_COUNT ? TOP_RESULT_EXCERPT_CHARS : TAIL_RESULT_EXCERPT_CHARS));
+
+  // Measure fixed envelope overhead (skeleton already omits unpruned facts_groups / entity_unspecified).
   const skeleton = assembleCompactedBody(result, origin, [], hasResults ? [] : undefined, maxBytes, caps, tokenizer);
-  const groupsOverhead = result.facts_groups
-    ? utf8JsonBytes({ facts_groups: result.facts_groups, ...(result.entity_unspecified ? { entity_unspecified: result.entity_unspecified } : {}) })
-    : 0;
-  // Add small margin (48B) for integer digit growth and delivery counter expansion.
-  const avail = Math.max(0, maxBytes - utf8JsonBytes(skeleton) - groupsOverhead - 48);
+  const avail = Math.max(0, maxBytes - utf8JsonBytes(skeleton) - 48);
+
+  const groupSizer = result.facts_groups ? new FactGroupSizer(result) : null;
+  const extraFactBytes = groupSizer ? (f: RecallFactLike) => groupSizer.marginalBytes(f) : undefined;
+  const commitFact = groupSizer ? (f: RecallFactLike) => groupSizer.commit(f) : undefined;
+  const resultCapFor = (i: number) => (i < TOP_RESULT_EXCERPT_COUNT ? TOP_RESULT_EXCERPT_CHARS : TAIL_RESULT_EXCERPT_CHARS);
+  const factCapFor = () => MAX_INLINE_FACT_CHARS;
 
   let keptFacts: CompactedItem<RecallFactLike>[] = [];
   let keptResults: CompactedItem<RecallResultLike>[] = [];
@@ -644,62 +755,34 @@ export function budgetMcpRecallResult(
     const factsTarget = Math.floor(avail * FACTS_DUAL_ARM_SHARE);
     const resultsTarget = Math.max(0, avail - factsTarget);
 
-    const f1 = packArm(candidateFacts, factsTarget, 0);
+    const f1 = packArm(candidateFacts, origFacts, factCapFor, compactFact, factsTarget, avail, rowReserve, 0, 0, extraFactBytes, commitFact);
     keptFacts = f1.kept;
-    let fNext = f1.nextIdx;
-    let fUsed = f1.used;
-    if (keptFacts.length === 0) {
-      const topFact = fitTopItem(origFacts[0]!, MAX_INLINE_FACT_CHARS, factsTarget, (f, cap) => compactFactRow(f, cap, caps.canAdvertiseLimit));
-      if (topFact) {
-        keptFacts = [topFact];
-        fNext = 1;
-        fUsed = topFact.bytes;
-      }
-    }
-
-    const r1 = packArm(candidateResults, resultsTarget, 0);
+    const r1 = packArm(candidateResults, origResults, resultCapFor, compactRes, resultsTarget, avail, rowReserve, 0, 0);
     keptResults = r1.kept;
-    let rNext = r1.nextIdx;
-    let rUsed = r1.used;
-    if (keptResults.length === 0) {
-      const topResult = fitTopItem(origResults[0]!, TOP_RESULT_EXCERPT_CHARS, resultsTarget, (r, cap) => compactResultRow(r, cap, caps, tokenizer));
-      if (topResult) {
-        keptResults = [topResult];
-        rNext = 1;
-        rUsed = topResult.bytes;
-      }
-    }
 
     // Bidirectional spillover of any unused arm share.
-    let spill = Math.max(0, avail - fUsed - rUsed);
-    if (spill > 0 && rNext < candidateResults.length) {
-      const r2 = packArm(candidateResults, spill, rNext);
+    let spill = Math.max(0, avail - f1.used - r1.used);
+    if (spill > 0 && r1.nextIdx < candidateResults.length) {
+      const r2 = packArm(candidateResults, origResults, resultCapFor, compactRes, spill, avail, rowReserve, r1.nextIdx, keptResults.length);
       keptResults.push(...r2.kept);
       spill = Math.max(0, spill - r2.used);
     }
-    if (spill > 0 && fNext < candidateFacts.length) {
-      const f2 = packArm(candidateFacts, spill, fNext);
+    if (spill > 0 && f1.nextIdx < candidateFacts.length) {
+      const f2 = packArm(candidateFacts, origFacts, factCapFor, compactFact, spill, avail, rowReserve, f1.nextIdx, keptFacts.length, extraFactBytes, commitFact);
       keptFacts.push(...f2.kept);
     }
   } else if (candidateResults.length > 0) {
-    const r1 = packArm(candidateResults, avail, 0);
-    keptResults = r1.kept;
-    if (keptResults.length === 0) {
-      const topResult = fitTopItem(origResults[0]!, TOP_RESULT_EXCERPT_CHARS, avail, (r, cap) => compactResultRow(r, cap, caps, tokenizer));
-      if (topResult) keptResults = [topResult];
-    }
+    keptResults = packArm(candidateResults, origResults, resultCapFor, compactRes, avail, avail, rowReserve, 0, 0).kept;
   } else if (candidateFacts.length > 0) {
-    const f1 = packArm(candidateFacts, avail, 0);
-    keptFacts = f1.kept;
-    if (keptFacts.length === 0) {
-      const topFact = fitTopItem(origFacts[0]!, MAX_INLINE_FACT_CHARS, avail, (f, cap) => compactFactRow(f, cap, caps.canAdvertiseLimit));
-      if (topFact) keptFacts = [topFact];
-    }
+    keptFacts = packArm(candidateFacts, origFacts, factCapFor, compactFact, avail, avail, rowReserve, 0, 0, extraFactBytes, commitFact).kept;
   }
 
-  // Exact UTF-8 JSON verification pass: trim tail rows until serialized bytes <= maxBytes.
+  // Exact UTF-8 JSON verification pass (including room_access headroom): trim tail rows until strictly <= maxBytes.
+  const fits = (body: Record<string, unknown>) =>
+    utf8JsonBytes(body) + (keptFacts.length + keptResults.length) * rowReserve <= maxBytes;
+
   let out = assembleCompactedBody(result, origin, keptFacts, hasResults ? keptResults : undefined, maxBytes, caps, tokenizer);
-  while (utf8JsonBytes(out) > maxBytes) {
+  while (!fits(out)) {
     if (keptResults.length > 0 && (keptFacts.length === 0 || keptResults.length >= keptFacts.length)) {
       keptResults.pop();
     } else if (keptFacts.length > 0) {
@@ -709,7 +792,7 @@ export function budgetMcpRecallResult(
     }
     out = assembleCompactedBody(result, origin, keptFacts, hasResults ? keptResults : undefined, maxBytes, caps, tokenizer);
   }
-  if (utf8JsonBytes(out) > maxBytes) {
+  if (!fits(out)) {
     return buildMinimalContinuationBody(result, origin, maxBytes, caps);
   }
   return out;
