@@ -945,6 +945,10 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     ownPrincipal('readWriterSlugFence', 'writer slug fence', p.kind, p.id);
     return run(principal, ...rest);
   },
+  readMemoryProposal: (_e, _grant, [kind, id, requestId]) => {
+    ownPrincipal('readMemoryProposal', 'memory proposal', kind, id);
+    return run(kind, id, requestId);
+  },
   listWriteRequestRows: (_e, grant, [kind, id, sourceId, filter]) => {
     ownPrincipal('listWriteRequestRows', 'write request', kind, id);
     return typeof sourceId === 'string' && grant.has(sourceId) ? run(kind, id, sourceId, filter) : empty([]);
