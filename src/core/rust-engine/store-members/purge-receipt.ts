@@ -21,7 +21,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { GRADUATION_INVENTORY } from '../../persistence/graduation-inventory.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { refuseIfRollbackOnly, storeCall, type StoreMember } from './common.ts';
 import { RECEIPT_ABSENT_SLUG_STORES, STORE_ABSENT_PROBE_TABLES } from './purge-absent-stores.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -44,8 +44,9 @@ function foldRelationName(table: string): string | null {
   return /^[A-Za-z_][A-Za-z0-9_$]*$/.test(bare) ? bare.toLowerCase() : null;
 }
 
-export const relationExists: Member<'relationExists'> = async (_brain, table) => {
+export const relationExists: Member<'relationExists'> = async function (brain, table) {
   const name = foldRelationName(table);
+  await refuseIfRollbackOnly(this, brain, 'relationExists');
   return name !== null && keptRelations().has(name);
 };
 
