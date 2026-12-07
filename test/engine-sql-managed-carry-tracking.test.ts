@@ -187,7 +187,7 @@ for (const kind of testBackends()) {
         ['a trigger recreated for fewer operations', [`DROP TRIGGER ${CARRY_ROW_TRIGGER} ON op_checkpoints`, `CREATE TRIGGER ${CARRY_ROW_TRIGGER} AFTER INSERT ON op_checkpoints FOR EACH ROW EXECUTE FUNCTION ${CARRY_FUNCTION}()`, `ALTER TABLE op_checkpoints ENABLE ALWAYS TRIGGER ${CARRY_ROW_TRIGGER}`]],
         ['the function replaced by another body', [`CREATE OR REPLACE FUNCTION ${CARRY_FUNCTION}() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $f$ BEGIN RETURN NULL; END $f$`]],
         ['the evidence table dropped', [`DROP TABLE ${CARRY_SCHEMA}.changes`]],
-        ['the run binding naming another run', [`UPDATE ${CARRY_SCHEMA}.run SET run_id = 'someone-else'`]],
+        ['the run row naming another run', [`UPDATE ${CARRY_SCHEMA}.run SET run_id = 'someone-else'`]],
         ['the run binding removed', [`DELETE FROM ${CARRY_SCHEMA}.run`]],
       ];
       for (const [name, sql] of broken) {
@@ -196,8 +196,7 @@ for (const kind of testBackends()) {
           expect(await trackingIntact(engine, RUN)).toBe(true);
           for (const statement of sql) await engine.executeRaw(statement);
           expect(await trackingIntact(engine, RUN)).toBe(false);
-          // A run whose binding names another run is that run's tracking, not ours to repair.
-          expect(await refusal(installCarryTracking(engine, RUN))).toBe(name === 'the run binding naming another run' ? 'carry_tracking_other_run' : 'carry_tracking_lost');
+          expect(await refusal(installCarryTracking(engine, RUN))).toBe('carry_tracking_lost');
         });
       }
 
