@@ -28,20 +28,53 @@ function git(gitRoot: string, args: string[], input?: string, maxBuffer = 32 * 1
 
 /** At this many paths `readTreeBlobs` lists the whole tree once instead of path chunks (#6712: the prescreen of a tree walk). */
 const WHOLE_TREE_AT = 1000;
-/** Blob id and size of Git paths at a commit, in chunked `ls-tree` calls (never one process per file), or one recursive listing for a large set. */
+/**
+ * Blob id and size of Git paths at a commit, in chunked `ls-tree` calls (never one process per file), or one recursive
+ * listing for a large set. A blob a partial clone never fetched has no size (NaN): Git 2.45 and newer print `BAD` for it,
+ * while an older git fails `ls-tree -l` on it, so the listing then runs without `-l` and the sizes come from `blobSizes`.
+ */
 export function readTreeBlobs(gitRoot: string, target: string, gitPaths: string[]): Map<string, TreeBlob> {
   const out = new Map<string, TreeBlob>();
   const whole = gitPaths.length >= WHOLE_TREE_AT, wanted = whole ? new Set(gitPaths) : null;
+  let unsized = false;
   for (let i = 0; i < gitPaths.length; i += 500) {
-    const rows = (whole ? git(gitRoot, ['ls-tree', '-r', '-l', '-z', target], undefined, 512 * 1024 ** 2)
-      : git(gitRoot, ['ls-tree', '-l', '-z', target, '--', ...literalPathspecs(gitPaths.slice(i, i + 500))])).toString('utf8').split('\0');
+    const list = (long: string[]) => (whole ? git(gitRoot, ['ls-tree', '-r', ...long, '-z', target], undefined, 512 * 1024 ** 2)
+      : git(gitRoot, ['ls-tree', ...long, '-z', target, '--', ...literalPathspecs(gitPaths.slice(i, i + 500))])).toString('utf8').split('\0');
+    let rows: string[];
+    try { rows = list(['-l']); } catch (error) {
+      if (!promisorFetchFailed(error)) throw error;
+      rows = list([]); unsized = true;
+    }
     for (const row of rows) {
       const tab = row.indexOf('\t');
       if (tab < 0 || wanted && !wanted.has(row.slice(tab + 1))) continue;
       const [, kind, oid, size] = row.slice(0, tab).split(/\s+/);
-      if (kind === 'blob') out.set(row.slice(tab + 1), { oid: oid!, size: Number(size) });
+      if (kind === 'blob') out.set(row.slice(tab + 1), { oid: oid!, size: size === undefined ? Number.NaN : Number(size) });
     }
     if (whole) break;
+  }
+  if (unsized) {
+    const sizes = blobSizes(gitRoot, [...out.values()].filter(blob => Number.isNaN(blob.size)).map(blob => blob.oid));
+    for (const blob of out.values()) if (Number.isNaN(blob.size)) blob.size = sizes.get(blob.oid) ?? Number.NaN;
+  }
+  return out;
+}
+
+/** A git older than 2.45 ends a read with this instead of reporting an object a partial clone never fetched as missing. */
+const promisorFetchFailed = (error: unknown) => String((error as { stderr?: unknown }).stderr ?? '').includes('from promisor remote');
+
+/** Sizes of the blobs the repository has, through one `cat-file --batch-check`, or one `cat-file -s` each where an older git fails the batch on a missing one. */
+function blobSizes(gitRoot: string, oids: string[]): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!oids.length) return out;
+  try {
+    for (const line of git(gitRoot, ['cat-file', '--batch-check'], oids.join('\n') + '\n').toString('utf8').split('\n')) {
+      const [oid, kind, size] = line.split(' ');
+      if (kind === 'blob' && size !== undefined) out.set(oid!, Number(size));
+    }
+  } catch (error) {
+    if (!promisorFetchFailed(error)) throw error;
+    for (const oid of oids) { try { out.set(oid, Number(git(gitRoot, ['cat-file', '-s', oid]).toString('utf8').trim())); } catch { /* missing */ } }
   }
   return out;
 }
@@ -118,7 +151,7 @@ export function readFilterDrivers(gitRoot: string, target: string, gitPaths: str
   try {
     if (present.length) checked = read(['cat-file', '--batch-check'], present.map(file => file.oid).join('\n') + '\n').toString('utf8').split('\n');
   } catch (error) {
-    if (!String((error as { stderr?: unknown }).stderr ?? '').includes('from promisor remote')) throw error;
+    if (!promisorFetchFailed(error)) throw error;
     checked = present.map(file => {
       try { read(['cat-file', '-e', file.oid]); return ''; } catch { return `${file.oid} missing`; }
     });
