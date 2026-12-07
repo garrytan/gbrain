@@ -7,6 +7,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { buildPersonAttendanceIndex } from '../src/core/attendance-extraction.ts';
+import { extractLinksFromFile } from '../src/commands/extract.ts';
 import { extractPageLinks, makeResolver } from '../src/core/link-extraction.ts';
 import { extractLinksForSlugs, extractStaleFromDB, runExtract } from '../src/commands/extract.ts';
 import { renderMeetingPage } from '../src/core/meetings/render.ts';
@@ -336,5 +338,79 @@ describe('deterministic meeting & transcript attended extraction', () => {
     );
     expect(r.attendanceComplete).toBe(false);
     expect(r.candidates.filter(c => c.canonicalAttendance)).toEqual([]);
+  });
+
+  test('Step 11 & Pass 2 regressions: mailto:, conflicting email, diacritic parity, parenthetical links, 600+ turns, object-form slug, foreign source prefix', async () => {
+    await seedPerson('people/alice-example', 'Alice Example', { email: 'alice@acme-example.com' });
+    await seedPerson('people/bob-example', 'Bob Example');
+    await seedPerson('people/carol-example', 'Carol Example');
+    await seedPerson('people/jose-opaque-1', 'José Example');
+
+    const live = makeResolver(engine, { mode: 'live', sourceId: 'default' });
+    const idx = buildPersonAttendanceIndex([
+      { slug: 'people/alice-example', title: 'Alice Example', email: 'alice@acme-example.com' },
+      { slug: 'people/bob-example', title: 'Bob Example' },
+      { slug: 'people/carol-example', title: 'Carol Example' },
+      { slug: 'people/jose-opaque-1', title: 'José Example' },
+    ]);
+
+    // mailto: works identically on live SQL and indexed resolver
+    expect(await live.resolveAttendance!('mailto:alice@acme-example.com', 'people')).toBe('people/alice-example');
+    expect(idx.resolve('mailto:alice@acme-example.com', 'people', 'default')).toMatchObject({ status: 'matched', slug: 'people/alice-example' });
+
+    // Conflicting explicit email refuses namesake fallback on both paths; person without email still matches by name
+    expect(await live.resolveAttendance!('Alice Example <alice@other-org.example>', 'people')).toBeNull();
+    expect(idx.resolve('Alice Example <alice@other-org.example>', 'people', 'default')).toEqual({ status: 'unmatched' });
+    expect(await live.resolveAttendance!('Bob Example <bob@acme-example.com>', 'people')).toBe('people/bob-example');
+    expect(idx.resolve('Bob Example <bob@acme-example.com>', 'people', 'default')).toMatchObject({ status: 'matched', slug: 'people/bob-example' });
+
+    // Diacritic parity: unique folded title matches, duplicate folded titles stay ambiguous on both paths
+    expect(await live.resolveAttendance!('Jose Example', 'people')).toBe('people/jose-opaque-1');
+    await seedPerson('people/jose-opaque-2', 'Jose Example');
+    const liveAmb = makeResolver(engine, { mode: 'live', sourceId: 'default' });
+    expect(await liveAmb.resolveAttendance!('Jose Example', 'people')).toBeNull();
+
+    // Parenthetical qualifier containing another link does not assert the nested person attended
+    const parenLine = 'Attendees: [[people/alice-example]] (standing in for [[people/bob-example]])';
+    const parenRes = await extractPageLinks('meetings/2026-06-20-paren', parenLine, { type: 'meeting' }, 'meeting', live, {
+      targetType: s => (s.startsWith('people/') ? 'person' : undefined),
+    });
+    expect(parenRes.candidates.filter(c => c.canonicalAttendance)).toEqual([]);
+
+    // 600 repeated speaker turns do not hide a 3rd speaker joining on turn 600
+    const turns: string[] = [];
+    for (let i = 0; i < 300; i++) {
+      turns.push(`Alice Example [00:${String(i % 60).padStart(2, '0')}]: turn ${i}`);
+      turns.push(`Bob Example [00:${String(i % 60).padStart(2, '0')}]: reply ${i}`);
+    }
+    turns.push('Carol Example [59:59]: joining late.');
+    const lateRes = await extractPageLinks('transcripts/2026-06-21-long', turns.join('\n'), { type: 'transcript' }, 'transcript' as never, live, {
+      targetType: s => (s.startsWith('people/') ? 'person' : undefined),
+    });
+    expect(lateRes.candidates.filter(c => c.canonicalAttendance).map(c => c.targetSlug).sort()).toEqual([
+      'people/alice-example',
+      'people/bob-example',
+      'people/carol-example',
+    ]);
+
+    // Object-form unresolved explicit slug holds attendanceComplete = false
+    const objRes = await extractPageLinks(
+      'meetings/2026-06-22-obj',
+      'Notes only.',
+      { type: 'meeting', attendees: [{ name: 'Missing Person', slug: 'people/missing-example' }] },
+      'meeting',
+      live,
+      { targetType: s => (s.startsWith('people/') ? 'person' : undefined) },
+    );
+    expect(objRes.attendanceComplete).toBe(false);
+
+    // File extractor rejects foreign source prefix
+    const fsLinks = await extractLinksFromFile(
+      '---\ntype: meeting\nattendees:\n  - work:people/alice-example\n---\nAttendees: work:people/alice-example\n',
+      'meetings/2026-06-23-foreign.md',
+      new Set(['people/alice-example', 'meetings/2026-06-23-foreign']),
+      { includeFrontmatter: true, sourceId: 'default', pageTypes: new Map([['people/alice-example', 'person']]) },
+    );
+    expect(fsLinks.filter(l => l.link_type === 'attended')).toEqual([]);
   });
 });

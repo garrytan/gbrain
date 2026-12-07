@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine, LinkBatchInput } from './engine.ts';
 import { extractPageLinks, extractEntityRefs, attendanceEvidenceRanges, hasAttendanceEvidence,
-  resolvedLinkCandidate, normalizeBasename, LINK_EXTRACTOR_VERSION_TS,
+  makeResolver, resolvedLinkCandidate, normalizeBasename, LINK_EXTRACTOR_VERSION_TS,
   type LinkExtractionPack, type SlugResolver } from './link-extraction.ts';
 import { slugifyPath } from './sync.ts';
 import { isValidSourceId } from './source-id.ts';
@@ -168,7 +168,8 @@ async function prepareOrigin(engine: BrainEngine, page: OriginPage, pack: LinkEx
   if (adjacent.count > MAX_EDGES) return stop('edge_limit');
   if (result.before.some(edge => edge.row_hash === null)) return stop('edge_size_limit');
   const needed = new Set<string>(pinnedSlugs);
-  const resolver: SlugResolver = { async resolve() { return null; } };
+  const liveAttendance = makeResolver(engine, { mode: 'live', sourceId: page.source_id }).resolveAttendance;
+  const resolver: SlugResolver = { async resolve() { return null; }, resolveAttendance: liveAttendance };
   const content = `${page.compiled_truth}\n${page.timeline ?? ''}`;
   const first = await extractPageLinks(page.slug, content, {}, page.type, resolver,
     { pack, skipFrontmatter: true, targetType: () => 'person' });

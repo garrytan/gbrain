@@ -14,6 +14,9 @@ import { randomUUID } from 'node:crypto';
 import { initGuestSource } from '../src/core/guests/sources.ts';
 import { withWriteAttribution } from '../src/core/persistence/context.ts';
 import { runBackfillAttended } from '../src/core/repair/backfill-attended.ts';
+import { previewAttendanceRepair } from '../src/core/attendance-repair.ts';
+import { buildRelationalArm } from '../src/core/search/relational-recall.ts';
+import { installFixtureChunks } from './helpers/page-projection.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -342,5 +345,64 @@ describe('gbrain repair backfill-attended', () => {
     } finally {
       engine.readPageSnapshotsBatch = origBatch;
     }
+  });
+
+  test('Step 11 regressions: cross-source ref rejection, attendance-repair retains plain-text edges, globalBasename, segmented plain-colon, relational recall note isolation', async () => {
+    await seedCorpus();
+    // Foreign source reference in default meeting must not map to local people/alice-example
+    await engine.putPage('meetings/2026-06-10-foreign', {
+      type: 'meeting', title: 'Foreign Ref Meeting', compiled_truth: 'Attendees: [[work:people/alice-example]]', timeline: '',
+      frontmatter: { type: 'meeting', title: 'Foreign Ref Meeting', attendees: ['work:people/alice-example'] },
+    });
+
+    // Bare wikilink attendee with global_basename enabled
+    await engine.setConfig('link_resolution.global_basename', 'true');
+    await engine.putPage('meetings/2026-06-11-bare', {
+      type: 'meeting', title: 'Bare Wikilink Meeting', compiled_truth: 'Attendees: [[alice-example]]', timeline: '',
+      frontmatter: { type: 'meeting', title: 'Bare Wikilink Meeting' },
+    });
+
+    // Segmented (>64KB) transcript with 2 plain-colon speakers far apart across windows
+    const filler = 'Detailed product notes paragraph. '.repeat(2600);
+    await engine.putPage('transcripts/2026-06-12-plain-seg', {
+      type: 'transcript', title: 'Long Plain Speaker Transcript',
+      compiled_truth: `Alice Example: Opening remarks.\n\n${filler}\n\nBob Example: Closing thoughts.`,
+      timeline: '',
+      frontmatter: { type: 'transcript', title: 'Long Plain Speaker Transcript' },
+    });
+
+    // Plain-text meeting that will be checked by existing attendance-repair
+    await engine.putPage('meetings/2026-06-13-plain', {
+      type: 'meeting', title: 'Unique Sync Title', compiled_truth: 'Attendees: Alice Example', timeline: '',
+      frontmatter: { type: 'meeting', title: 'Unique Sync Title' },
+    });
+    // Ordinary note sharing the same title must NOT break relational recall for the meeting
+    await engine.putPage('notes/same-title-note', {
+      type: 'note', title: 'Unique Sync Title', compiled_truth: 'Unrelated note.', timeline: '',
+      frontmatter: { type: 'note', title: 'Unique Sync Title' },
+    });
+
+    const applied = await runBackfillAttended(engine, { apply: true });
+    expect(applied.edges_inserted).toBeGreaterThanOrEqual(9);
+    expect(await engine.getBacklinks('meetings/2026-06-10-foreign')).toEqual([]);
+    expect((await engine.getBacklinks('meetings/2026-06-11-bare')).map(l => l.from_slug)).toEqual(['people/alice-example']);
+    expect((await engine.getBacklinks('transcripts/2026-06-12-plain-seg')).map(l => l.from_slug).sort()).toEqual([
+      'people/alice-example',
+      'people/bob-example',
+    ]);
+
+    // Existing attendance-repair must retain the plain-text attended edge, not schedule removal
+    const repairPreview = await previewAttendanceRepair(engine, {
+      sourceId: 'default', remote: false, approved: true,
+    } as never);
+    const plainOrigin = repairPreview.origins.find(o => o.page.slug === 'meetings/2026-06-13-plain');
+    expect(plainOrigin).toBeDefined();
+    expect(plainOrigin!.remove).toEqual([]);
+    expect(plainOrigin!.unchanged).toBe(1);
+
+    // Relational recall still finds Unique Sync Title despite same-titled ordinary note
+    await installFixtureChunks(engine, 'people/alice-example', [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: 'Alice Example.' }]);
+    const rel = await buildRelationalArm(engine, 'Who attended Unique Sync Title?', { sourceId: 'default' });
+    expect(rel.map(r => r.slug)).toContain('people/alice-example');
   });
 });

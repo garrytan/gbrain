@@ -282,62 +282,6 @@ export function splitAttendeeList(text: string): string[] {
   return items;
 }
 
-export interface FrontmatterAttendanceEntry {
-  field: string;
-  raw: string;
-  slug?: string;
-  email?: string;
-  name?: string;
-  contextExtra: string;
-  explicitRef: boolean;
-}
-
-/** Extract structured attendee entries from frontmatter fields (attendees, participants, people, speakers). */
-export function extractFrontmatterAttendanceEntries(
-  frontmatter: Record<string, unknown>,
-  fields: readonly string[] = ATTENDANCE_FRONTMATTER_FIELDS,
-): FrontmatterAttendanceEntry[] {
-  const out: FrontmatterAttendanceEntry[] = [];
-  for (const field of fields) {
-    const value = frontmatter[field];
-    if (value == null) continue;
-    const rawEntries = Array.isArray(value)
-      ? value
-      : typeof value === 'string' && value.includes(',') && !WIKILINK_WHOLE_RE.test(value)
-        ? splitAttendeeList(value)
-        : [value];
-    for (const entry of rawEntries) {
-      if (typeof entry === 'string') {
-        const trimmed = entry.trim();
-        if (!trimmed) continue;
-        out.push({ field, raw: trimmed, contextExtra: '', explicitRef: isExplicitAttendanceRef(trimmed) });
-      } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
-        const obj = entry as Record<string, unknown>;
-        const slug = typeof obj.slug === 'string' && obj.slug.trim() ? obj.slug.trim() : undefined;
-        const email = typeof obj.email === 'string' && obj.email.trim() ? obj.email.trim() : undefined;
-        const name = typeof obj.name === 'string' && obj.name.trim()
-          ? obj.name.trim()
-          : typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : undefined;
-        const display = name ?? slug ?? email;
-        if (!display) continue;
-        const extras: string[] = [];
-        if (typeof obj.role === 'string' && obj.role.trim()) extras.push(obj.role.trim());
-        if (typeof obj.title === 'string' && obj.title.trim() && obj.title.trim() !== display) extras.push(obj.title.trim());
-        const contextExtra = extras.length > 0 ? ' (' + extras.join(', ') + ')' : '';
-        out.push({
-          field,
-          raw: display,
-          ...(slug ? { slug } : {}),
-          ...(email ? { email } : {}),
-          ...(name ? { name } : {}),
-          contextExtra,
-          explicitRef: Boolean(slug && isExplicitAttendanceRef(slug)) || (!email && isExplicitAttendanceRef(display)),
-        });
-      }
-    }
-  }
-  return out;
-}
 
 // ─── Code-fence / HTML-comment masking (length-preserving) ───────
 
@@ -416,6 +360,10 @@ function isValidLinkedAttendanceLine(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed || hasMalformedBrackets(trimmed)) return false;
   if (hasNegativeAttendanceQualifier(trimmed)) return false;
+  // Reject links nested inside parenthetical qualifiers (e.g. "[[alice]] (standing in for [[bob]])").
+  // Mask markdown [label](target) links first so only standalone parenthetical qualifiers are checked.
+  const withoutMdLinks = trimmed.replace(/\[[^\]\n]+\]\([^)\n]+\)/g, ' ');
+  if (/\([^()\n]*(?:\[\[|\]\()[^()\n]*\)/.test(withoutMdLinks)) return false;
   let linkCount = 0;
   const withoutLinks = trimmed.replace(LINK_SPAN_RE, () => { linkCount++; return ' '; });
   if (linkCount === 0) return false;
@@ -527,7 +475,7 @@ export interface PlainTextBodyAttendee {
 
 const BOLD_TS_SPEAKER_RE = /^\*\*([^*\r\n]{2,80}?)\*\*\s*(?:\(\s*(?:\d{4}-\d{2}-\d{2}\s+)?\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?\s*\)|\[\s*(?:\d{4}-\d{2}-\d{2}\s+)?\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?\s*\])\s*:/i;
 const PREFIX_TS_SPEAKER_RE = /^(?:\*\*)?(?:\[\s*(?:\d{4}-\d{2}-\d{2}\s+)?\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?\s*\]|\(\s*(?:\d{4}-\d{2}-\d{2}\s+)?\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?\s*\)|\d{1,2}:\d{2}(?::\d{2})?)\s*(?:[-–—]\s*)?(?:\*\*)?([^:*[\]()\r\n]{2,80}?)(?:\*\*)?\s*:/i;
-const PLAIN_TS_SPEAKER_RE = /^([A-Z\p{Lu}][^:*[\]()\r\n]{1,79}?)\s*(?:\(\s*\d{1,2}:\d{2}(?::\d{2})?\s*\)\s*:|\s{2,}\d{1,2}:\d{2}(?::\d{2})?\s*$)/u;
+const PLAIN_TS_SPEAKER_RE = /^([A-Z\p{Lu}][^:*[\]()\r\n]{1,79}?)\s*(?:(?:\(\s*\d{1,2}:\d{2}(?::\d{2})?\s*\)|\[\s*\d{1,2}:\d{2}(?::\d{2})?\s*\])\s*:|\s{2,}\d{1,2}:\d{2}(?::\d{2})?\s*$)/u;
 
 const BOLD_SPEAKER_TURN_RE = /^\*\*([^*\r\n:]{2,70}?)(?::\*\*|\*\*:)\s+\S/;
 const H3_SPEAKER_RE = /^###[ \t]+([^#\r\n]{2,70}?)[ \t]*\r?$/;
@@ -571,9 +519,42 @@ function extractPlainItemsFromLine(
  * Extract plain-text attendee names/emails from Markdown attendee headers,
  * attendee bullet sections, and transcript speaker headings/turns.
  */
+/** Count distinct plain 'Speaker: text' candidates across one text block (for segmented transcript parity). */
+export function collectPlainColonSpeakerKeys(content: string, isTranscriptLike: boolean, target: Set<string>, limit = 2): void {
+  if (target.size >= limit) return;
+  const { masked, visible } = maskFencesAndComments(content);
+  let start = 0;
+  let transcriptSectionLevel: number | null = null;
+  const rawLines = visible.split('\n');
+  let inFrontmatter = rawLines[0]?.trim() === '---';
+  for (let i = 0; i < rawLines.length && target.size < limit; i++) {
+    const text = rawLines[i]!;
+    const end = start + text.length;
+    const lineStart = start;
+    start = end + 1;
+    if (inFrontmatter) {
+      if (i > 0 && /^(?:---|\.\.\.)\s*$/.test(text)) inFrontmatter = false;
+      continue;
+    }
+    if (!masked.slice(lineStart, end).trim()) continue;
+    const headingMatch = /^(#{1,6})[ \t]/.exec(text);
+    if (headingMatch && transcriptSectionLevel !== null && headingMatch[1]!.length <= transcriptSectionLevel) transcriptSectionLevel = null;
+    const trHeading = TRANSCRIPT_HEADING_RE.exec(text);
+    if (trHeading) { transcriptSectionLevel = trHeading[1]!.length; continue; }
+    if (transcriptSectionLevel === null && !isTranscriptLike) continue;
+    if (/^(?: {4}|\t)/.test(text)) continue;
+    const trimmed = text.trim();
+    if (!trimmed || trimmed.length > MAX_ATTENDEE_LINE_CHARS) continue;
+    const plainTurn = PLAIN_COLON_TURN_RE.exec(trimmed);
+    if (!plainTurn) continue;
+    const speaker = cleanSpeakerCandidate(plainTurn[1]!);
+    if (speaker) target.add(speaker.toLowerCase());
+  }
+}
+
 export function extractPlainTextBodyAttendees(
   content: string,
-  opts: { isTranscriptLike?: boolean } = {},
+  opts: { isTranscriptLike?: boolean; plainColonMinSpeakers?: number } = {},
 ): PlainTextBodyAttendee[] {
   const { masked, visible } = maskFencesAndComments(content);
   const lines: Array<{ text: string; start: number; end: number }> = [];
@@ -584,11 +565,19 @@ export function extractPlainTextBodyAttendees(
   }
 
   const out: PlainTextBodyAttendee[] = [];
+  const seenOutKeys = new Set<string>();
+  const pushUnique = (item: PlainTextBodyAttendee) => {
+    const key = item.raw.trim().toLowerCase();
+    if (!key || seenOutKeys.has(key) || out.length >= MAX_PLAIN_ATTENDEES_PER_PAGE) return;
+    seenOutKeys.add(key);
+    out.push(item);
+  };
   const plainColonCandidates: PlainTextBodyAttendee[] = [];
+  const seenPlainColon = new Set<string>();
   let attendeeSection: { level: number; valid: boolean; items: PlainTextBodyAttendee[] } | undefined;
   let transcriptSectionLevel: number | null = null;
   const finishAttendeeSection = () => {
-    if (attendeeSection?.valid) out.push(...attendeeSection.items);
+    if (attendeeSection?.valid) for (const item of attendeeSection.items) pushUnique(item);
     attendeeSection = undefined;
   };
 
@@ -639,7 +628,9 @@ export function extractPlainTextBodyAttendees(
 
     const inline = INLINE_ATTENDEE_LABEL_RE.exec(line.text);
     if (inline) {
-      extractPlainItemsFromLine(inline[1]!, line.start, 'header', out);
+      const lineItems: PlainTextBodyAttendee[] = [];
+      extractPlainItemsFromLine(inline[1]!, line.start, 'header', lineItems);
+      for (const item of lineItems) pushUnique(item);
       continue;
     }
 
@@ -652,7 +643,7 @@ export function extractPlainTextBodyAttendees(
       ?? PLAIN_TS_SPEAKER_RE.exec(trimmed);
     if (tsMatch) {
       const speaker = cleanSpeakerCandidate(tsMatch[1]!);
-      if (speaker) out.push({ raw: speaker, index: line.start, source: 'speaker', context: trimmed.slice(0, 240) });
+      if (speaker) pushUnique({ raw: speaker, index: line.start, source: 'speaker', context: trimmed.slice(0, 240) });
       continue;
     }
 
@@ -660,19 +651,21 @@ export function extractPlainTextBodyAttendees(
       const boldTurn = BOLD_SPEAKER_TURN_RE.exec(trimmed);
       if (boldTurn) {
         const speaker = cleanSpeakerCandidate(boldTurn[1]!);
-        if (speaker) out.push({ raw: speaker, index: line.start, source: 'speaker', context: trimmed.slice(0, 240) });
+        if (speaker) pushUnique({ raw: speaker, index: line.start, source: 'speaker', context: trimmed.slice(0, 240) });
         continue;
       }
       const h3 = H3_SPEAKER_RE.exec(trimmed);
       if (h3) {
         const speaker = cleanSpeakerCandidate(h3[1]!);
-        if (speaker) out.push({ raw: speaker, index: line.start, source: 'speaker', context: trimmed.slice(0, 240) });
+        if (speaker) pushUnique({ raw: speaker, index: line.start, source: 'speaker', context: trimmed.slice(0, 240) });
         continue;
       }
       const plainTurn = PLAIN_COLON_TURN_RE.exec(trimmed);
       if (plainTurn) {
         const speaker = cleanSpeakerCandidate(plainTurn[1]!);
-        if (speaker && plainColonCandidates.length < MAX_PLAIN_ATTENDEES_PER_PAGE) {
+        const key = speaker?.toLowerCase();
+        if (speaker && key && !seenPlainColon.has(key) && plainColonCandidates.length < MAX_PLAIN_ATTENDEES_PER_PAGE) {
+          seenPlainColon.add(key);
           plainColonCandidates.push({ raw: speaker, index: line.start, source: 'speaker', context: trimmed.slice(0, 240) });
         }
       }
@@ -680,11 +673,9 @@ export function extractPlainTextBodyAttendees(
   }
   finishAttendeeSection();
 
-  if (plainColonCandidates.length >= 2) {
-    for (const c of plainColonCandidates) {
-      if (out.length >= MAX_PLAIN_ATTENDEES_PER_PAGE) break;
-      out.push(c);
-    }
+  const minPlainSpeakers = opts.plainColonMinSpeakers ?? 2;
+  if (plainColonCandidates.length >= minPlainSpeakers) {
+    for (const c of plainColonCandidates) pushUnique(c);
   }
 
   return out;
@@ -711,12 +702,6 @@ export type AttendanceResolution =
 export interface PersonAttendanceIndex {
   size: number;
   resolve(raw: string, dirHint?: string | string[], sourceId?: string): AttendanceResolution;
-  resolveStructured(
-    entry: { raw: string; slug?: string; email?: string; name?: string },
-    dirHint?: string | string[],
-    sourceId?: string,
-  ): AttendanceResolution;
-  idForSlug(slug: string): number | undefined;
 }
 
 function extractEmails(emailField: unknown, emailsField: unknown): string[] {
@@ -750,6 +735,7 @@ function addToMapSet(map: Map<string, Set<string>>, key: string, value: string):
 export function buildPersonAttendanceIndex(people: readonly PersonAttendanceRecord[]): PersonAttendanceIndex {
   const bySlug = new Map<string, string>();
   const slugToId = new Map<string, number>();
+  const slugHasEmail = new Set<string>();
   const byEmail = new Map<string, Set<string>>();
   const byName = new Map<string, Set<string>>();
   const byFirstName = new Map<string, Set<string>>();
@@ -760,7 +746,9 @@ export function buildPersonAttendanceIndex(people: readonly PersonAttendanceReco
     if (normSlug && !bySlug.has(normSlug)) bySlug.set(normSlug, person.slug);
     if (person.id !== undefined) slugToId.set(person.slug, person.id);
 
-    for (const email of extractEmails(person.email, person.emails)) {
+    const emails = extractEmails(person.email, person.emails);
+    if (emails.length > 0) slugHasEmail.add(person.slug);
+    for (const email of emails) {
       addToMapSet(byEmail, email, person.slug);
     }
 
@@ -869,33 +857,17 @@ export function buildPersonAttendanceIndex(people: readonly PersonAttendanceReco
       const byEm = resolveByEmail(parsed.email);
       if (byEm.status === 'matched' || byEm.status === 'ambiguous') return byEm;
       if (!parsed.name) return { status: 'unmatched' };
-      return resolveByName(parsed.name, parsed.isSingleWord, dirHint);
+      const byNm = resolveByName(parsed.name, parsed.isSingleWord, dirHint);
+      if (byNm.status === 'matched' && slugHasEmail.has(byNm.slug)) return { status: 'unmatched' };
+      return byNm;
     }
     if (parsed.name) return resolveByName(parsed.name, parsed.isSingleWord, dirHint);
     return { status: 'unmatched' };
   };
 
-  const resolveStructured = (
-    entry: { raw: string; slug?: string; email?: string; name?: string },
-    dirHint?: string | string[],
-    sourceId?: string,
-  ): AttendanceResolution => {
-    if (entry.slug) {
-      const byS = resolve(entry.slug, dirHint, sourceId);
-      if (byS.status === 'matched' || byS.status === 'ambiguous') return byS;
-    }
-    if (entry.email) {
-      const byE = resolve(entry.email, dirHint, sourceId);
-      if (byE.status === 'matched' || byE.status === 'ambiguous') return byE;
-    }
-    return resolve(entry.name ?? entry.raw, dirHint, sourceId);
-  };
-
   return {
     size: people.length,
     resolve,
-    resolveStructured,
-    idForSlug: slug => slugToId.get(slug),
   };
 }
 

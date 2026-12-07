@@ -17,8 +17,10 @@ import {
   buildPersonAttendanceIndex,
   type PersonAttendanceIndex,
 } from '../attendance-extraction.ts';
+import { beliefCoveredSources, unmanagedBeliefPoint } from '../belief/projection-point.ts';
 import {
   extractPageLinks,
+  isGlobalBasenameEnabled,
   type LinkExtractionPack,
   type SlugResolver,
 } from '../link-extraction.ts';
@@ -26,9 +28,11 @@ import { OperationError } from '../ops/contract.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { extractSegmentedPageLinks } from '../page-body/segment-links.ts';
 import { pageSnapshotKey } from '../page-snapshot-batch.ts';
+import { REVISION_BACKFILL_PENDING } from '../page-state/types.ts';
 import { projectPageText } from '../page-window/document.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import { ownsAttendanceInference } from '../schema-pack/link-inference.ts';
+import { buildSourceLocalReferenceIndex } from '../source-local-reference-index.ts';
 import { withoutGuestSources } from '../guests/derived.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { isValidSourceId } from '../source-id.ts';
@@ -97,7 +101,9 @@ export interface BackfillAttendedResult {
 interface SourceBackfillContext {
   sourceId: string;
   index: PersonAttendanceIndex;
+  basenameMatches: (name: string) => string[];
   personSlugs: Set<string>;
+  personRevisions: Map<string, string | null>;
   pack: LinkExtractionPack | null;
   packOwnsAttendance: boolean;
 }
@@ -144,6 +150,9 @@ function makeBackfillResolver(ctx: SourceBackfillContext, telemetry: ResolutionT
       const res = ctx.index.resolve(name, dirHint, ctx.sourceId);
       return res.status === 'matched' ? res.slug : null;
     },
+    async resolveBasenameMatches(name: string): Promise<string[]> {
+      return ctx.basenameMatches(name);
+    },
   };
 }
 
@@ -154,6 +163,15 @@ async function loadSourceContext(engine: BrainEngine, sourceId: string): Promise
   ]);
   const pack = resolvedPack.manifest;
   const personSlugs = new Set(peopleRows.map(p => p.slug));
+  const personRevisions = new Map(peopleRows.map(p => [p.slug, p.knowledge_revision ?? null]));
+  const localRefIndex = buildSourceLocalReferenceIndex(peopleRows.map(p => ({
+    slug: p.slug,
+    source_id: sourceId,
+    type: 'person',
+    title: p.title,
+    aliases: p.aliases,
+    knowledge_revision: p.knowledge_revision ?? '',
+  })));
   const index = buildPersonAttendanceIndex(peopleRows.map(p => ({
     id: p.id,
     slug: p.slug,
@@ -166,7 +184,9 @@ async function loadSourceContext(engine: BrainEngine, sourceId: string): Promise
   return {
     sourceId,
     index,
+    basenameMatches: name => localRefIndex.basenameMatches(name),
     personSlugs,
+    personRevisions,
     pack,
     packOwnsAttendance: ownsAttendanceInference(pack),
   };
@@ -200,16 +220,24 @@ interface PlannedEdge {
   priority: number;
 }
 
+function normalizeSnapRevision(rev: string | null | undefined): string | null {
+  if (!rev || rev === REVISION_BACKFILL_PENDING) return null;
+  return rev;
+}
+
 async function extractOriginAttendedRows(
   engine: BrainEngine,
   row: BackfillOriginRow,
   ctx: SourceBackfillContext,
   inlineSnapshots: ReadonlyMap<string, NonNullable<Awaited<ReturnType<BrainEngine['readPageSnapshot']>>>>,
+  globalBasename: boolean,
   telemetry: ResolutionTelemetry,
-): Promise<{ planned: Map<string, PlannedEdge>; segmented: boolean }> {
+): Promise<{ planned: Map<string, PlannedEdge>; segmented: boolean; revision: string | null; staleSnapshot: boolean }> {
   const resolver = makeBackfillResolver(ctx, telemetry);
-  const targetType = (targetSlug: string) => (ctx.personSlugs.has(targetSlug) ? 'person' : 'other');
+  const targetType = (targetSlug: string, targetSourceId?: string) =>
+    (!targetSourceId || targetSourceId === row.source_id) && ctx.personSlugs.has(targetSlug) ? 'person' : 'other';
   const segmented = isSegmentedPage(row);
+  const expectedRev = row.knowledge_revision ?? null;
 
   let extracted: Awaited<ReturnType<typeof extractPageLinks>>;
   if (segmented) {
@@ -217,23 +245,31 @@ async function extractOriginAttendedRows(
       engine,
       { id: row.id, slug: row.slug, source_id: row.source_id, type: row.type as PageType, frontmatter: row.frontmatter },
       resolver,
-      { pack: ctx.pack, targetType },
+      { pack: ctx.pack, targetType, globalBasename },
     );
   } else {
     const snap = inlineSnapshots.get(pageSnapshotKey(row.source_id, row.slug));
-    const bodyText = snap ? projectPageText(snap.page, true).text : '';
+    if (!snap || normalizeSnapRevision(snap.revision) !== expectedRev) {
+      return { planned: new Map(), segmented: false, revision: expectedRev, staleSnapshot: true };
+    }
+    const snapFm = snap.page.frontmatter && typeof snap.page.frontmatter === 'object' ? snap.page.frontmatter : {};
+    if (isQuarantined(snapFm)) {
+      return { planned: new Map(), segmented: false, revision: expectedRev, staleSnapshot: true };
+    }
+    const bodyText = projectPageText(snap.page, true).text;
     extracted = await extractPageLinks(
       row.slug,
       bodyText,
-      row.frontmatter,
-      row.type as PageType,
+      snapFm,
+      snap.page.type as PageType,
       resolver,
-      { pack: ctx.pack, targetType },
+      { pack: ctx.pack, targetType, globalBasename },
     );
   }
 
   const planned = new Map<string, PlannedEdge>();
   for (const cand of extracted.candidates) {
+    if (cand.targetSourceId && cand.targetSourceId !== row.source_id) continue;
     let personSlug: string | null = null;
     let linkSource = 'markdown';
     let originField: string | null = null;
@@ -271,12 +307,13 @@ async function extractOriginAttendedRows(
         link_source: linkSource,
         origin_slug: row.slug,
         origin_source_id: row.source_id,
+        resolution_type: 'unqualified',
         ...(originField ? { origin_field: originField } : {}),
       },
     });
   }
 
-  return { planned, segmented };
+  return { planned, segmented, revision: expectedRev, staleSnapshot: false };
 }
 
 /**
@@ -291,6 +328,7 @@ export async function runBackfillAttended(
   const apply = opts.apply === true;
   const rawSourceIds = await listBackfillSources(engine, opts.sourceId);
   const sourceIds = await withoutGuestSources(engine, 'extract', rawSourceIds, id => id);
+  const globalBasename = await isGlobalBasenameEnabled(engine);
 
   const sourceContexts = new Map<string, SourceBackfillContext>();
   const packPreservedSources = new Set<string>();
@@ -357,7 +395,8 @@ export async function runBackfillAttended(
     }
 
     const batchInserts: LinkBatchInput[] = [];
-    const batchOrigins = new Map<string, { sourceId: string; slug: string; revision: string }>();
+    const batchOrigins = new Map<string, { sourceId: string; slug: string; revision: string | null }>();
+    const batchPeople = new Map<string, { sourceId: string; slug: string; revision: string | null }>();
 
     for (const row of batch) {
       pagesScanned++;
@@ -375,7 +414,10 @@ export async function runBackfillAttended(
         seenUnmatched: new Set(),
       };
 
-      const { planned, segmented } = await extractOriginAttendedRows(engine, row, ctx, inlineSnapshots, telemetry);
+      const { planned, segmented, revision, staleSnapshot } = await extractOriginAttendedRows(
+        engine, row, ctx, inlineSnapshots, globalBasename, telemetry,
+      );
+      if (staleSnapshot) continue;
       if (segmented) segmentedPagesScanned++;
       skippedAmbiguous += telemetry.ambiguous;
       skippedUnmatched += telemetry.unmatched;
@@ -391,8 +433,12 @@ export async function runBackfillAttended(
         missingForPage++;
         edgesToInsert++;
         batchInserts.push(linkRow);
-        const snapRev = inlineSnapshots.get(pageSnapshotKey(row.source_id, row.slug))?.revision ?? row.knowledge_revision;
-        batchOrigins.set(`${row.source_id}\0${row.slug}`, { sourceId: row.source_id, slug: row.slug, revision: snapRev });
+        batchOrigins.set(`${row.source_id}\0${row.slug}`, { sourceId: row.source_id, slug: row.slug, revision });
+        batchPeople.set(`${row.source_id}\0${personSlug}`, {
+          sourceId: row.source_id,
+          slug: personSlug,
+          revision: ctx.personRevisions.get(personSlug) ?? null,
+        });
         if (sampleEdges.length < MAX_SAMPLES) {
           sampleEdges.push({
             source_id: row.source_id,
@@ -407,20 +453,37 @@ export async function runBackfillAttended(
     }
 
     if (apply && batchInserts.length > 0) {
+      const beliefPoints: ReturnType<typeof unmanagedBeliefPoint>[] = [];
       const inserted = await engine.transaction(async tx => {
         const unchangedOrigins = await loadUnchangedOriginKeys(tx, [...batchOrigins.values()]);
-        const personKeys = [...new Map(batchInserts.map(r => [
-          `${r.from_source_id ?? 'default'}\0${r.from_slug}`,
-          { sourceId: r.from_source_id ?? 'default', slug: r.from_slug },
-        ])).values()];
-        const livePeople = await loadLivePersonEndpointKeys(tx, personKeys);
+        const livePeople = await loadLivePersonEndpointKeys(tx, [...batchPeople.values()]);
         const verified = batchInserts.filter(r =>
           unchangedOrigins.has(`${r.origin_source_id ?? 'default'}\0${r.origin_slug ?? r.to_slug}`)
           && livePeople.has(`${r.from_source_id ?? 'default'}\0${r.from_slug}`),
         );
         if (verified.length === 0) return 0;
-        return tx.addLinksBatch(verified, { auditSite: 'addLinksBatch' });
+        const bySource = new Map<string, LinkBatchInput[]>();
+        for (const r of verified) {
+          const sid = r.origin_source_id ?? 'default';
+          const arr = bySource.get(sid) ?? [];
+          arr.push(r);
+          bySource.set(sid, arr);
+        }
+        const covered = await beliefCoveredSources(tx, [...bySource.keys()]);
+        let total = 0;
+        for (const [sid, rowsForSource] of bySource) {
+          if (covered.has(sid)) {
+            const slugsForSource = [...new Set(rowsForSource.map(r => r.origin_slug ?? r.to_slug))];
+            const point = unmanagedBeliefPoint(sid, slugsForSource, 'backfill_attended');
+            beliefPoints.push(point);
+            total += await point.run(tx, () => tx.addLinksBatch(rowsForSource, { auditSite: 'addLinksBatch' }));
+          } else {
+            total += await tx.addLinksBatch(rowsForSource, { auditSite: 'addLinksBatch' });
+          }
+        }
+        return total;
       });
+      for (const point of beliefPoints) await point.commit(engine);
       edgesInserted += inserted;
     }
 

@@ -27,7 +27,7 @@ import { datedLines, narrativeRefs } from '../link-temporal-evidence.ts';
 import { rangedRelationLines } from '../link-effective.ts';
 import type { TemporalBody } from '../link-temporal-apply.ts';
 import { PageRegexBudget } from '../schema-pack/redos-guard.ts';
-import { isAttendanceOriginPage, isTranscriptLikeOrigin } from '../attendance-extraction.ts';
+import { collectPlainColonSpeakerKeys, isAttendanceOriginPage, isTranscriptLikeOrigin } from '../attendance-extraction.ts';
 import type { PageType } from '../types.ts';
 import { bodyBlocks, detachedValue, segmentedPassWork, type BodyBlock, type BodyBlockOptions } from './segment-blocks.ts';
 import { commitRuns, derivationScope, keyDigest, planRuns, readRuns, runIdentity, SEGMENT_PIPELINE_VERSIONS, type DeriveRun } from './segment-derive.ts';
@@ -142,6 +142,17 @@ export async function segmentedRoleText(engine: BrainEngine, page: { id: number;
 export async function extractSegmentedPageLinks(engine: BrainEngine, page: SegmentedLinkPage, resolver: SlugResolver,
   opts: ExtractPageLinksOptions & BodyBlockOptions & { temporal?: boolean; onBlock?: (block: BodyBlock) => void } = {}): Promise<PageLinksResult & { temporalBody?: TemporalBody }> {
   const roleText = opts.roleText ?? await segmentedRoleText(engine, page, opts);
+  let plainColonMinSpeakers = opts.plainColonMinSpeakers;
+  if (plainColonMinSpeakers === undefined && resolver.resolveAttendance
+    && isAttendanceOriginPage({ type: page.type, slug: page.slug, frontmatter: page.frontmatter })) {
+    const isTranscriptLike = isTranscriptLikeOrigin({ type: page.type, slug: page.slug, frontmatter: page.frontmatter });
+    const speakers = new Set<string>();
+    for await (const block of bodyBlocks(engine, page, opts)) {
+      collectPlainColonSpeakerKeys(block.text, isTranscriptLike, speakers, 2);
+      if (speakers.size >= 2) break;
+    }
+    if (speakers.size >= 2) plainColonMinSpeakers = 1;
+  }
   const regexBudget = opts.regexBudget ?? new PageRegexBudget();
   const kept = new Map<string, BodyLinkCandidate & { seq: number }>();
   const temporalBody: TemporalBody = { lines: [], narrative: [], ranged: [] };
@@ -149,7 +160,7 @@ export async function extractSegmentedPageLinks(engine: BrainEngine, page: Segme
   let attendanceComplete = true;
   for await (const w of bodyWindows(engine, page, opts)) {
     const body = await extractBodyLinks(page.slug, w.text, page.type, resolver,
-      { ...opts, frontmatter: page.frontmatter, roleText, regexBudget, window: { start: w.start, end: w.end, offset: w.offset } });
+      { ...opts, frontmatter: page.frontmatter, plainColonMinSpeakers, roleText, regexBudget, window: { start: w.start, end: w.end, offset: w.offset } });
     attendanceComplete &&= body.attendanceComplete;
     opts.onBlock?.(w.block);
     for (const link of body.links) {

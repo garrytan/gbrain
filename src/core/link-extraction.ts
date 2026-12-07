@@ -39,6 +39,7 @@ import { deriveTemporalEvidence, rowKey, type DerivedTransition } from './link-t
 import { buildRelationshipState, relationSemantics, type AssertionTense, type Stint } from './link-validity.ts';
 import {
   attendanceEvidenceRanges as attendanceEvidenceRangesImpl,
+  attendanceNameKey,
   escapeSqlLike,
   extractPlainTextBodyAttendees,
   isAttendanceOriginPage,
@@ -714,7 +715,7 @@ export interface ExtractPageLinksOptions {
   /** extractBodyLinks: extract only references starting in content[start, end), shifting offsets by `offset`. */
   window?: { start: number; end: number; offset: number };
   /** Frontmatter metadata used to classify meeting/transcript attendance origin pages in extractBodyLinks. */
-  frontmatter?: Record<string, unknown>;
+  frontmatter?: Record<string, unknown>; plainColonMinSpeakers?: number;
 }
 
 /** The authored reference of a wikilink at `idx`: a slug path, or a bare name keyed by its basename. */
@@ -1082,7 +1083,7 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
   if (isAttendancePage && resolver.resolveAttendance && !ownsAttendanceInference(opts.pack ?? null)) {
     pass = 6;
     const isTranscriptLike = isTranscriptLikeOrigin({ type: pageType, slug, frontmatter: opts.frontmatter });
-    for (const item of extractPlainTextBodyAttendees(content, { isTranscriptLike })) {
+    for (const item of extractPlainTextBodyAttendees(content, { isTranscriptLike, plainColonMinSpeakers: opts.plainColonMinSpeakers })) {
       if (!inWindow(item.index)) continue;
       const target = await resolver.resolveAttendance(item.raw, 'people');
       if (!target || target === slug) continue;
@@ -1779,57 +1780,50 @@ export function makeResolver(
 
   return {
     async resolveAttendance(name: string, dirHint?: string | string[]): Promise<string | null> {
-      let value = name.trim();
-      const colon = value.indexOf(':');
-      if (colon !== -1 && isValidSourceId(value.slice(0, colon))) {
-        if (value.slice(0, colon) !== (opts.sourceId ?? 'default')) return null;
-        value = value.slice(colon + 1);
-      }
+      const sourceId = opts.sourceId ?? 'default';
+      const parsed = parseAttendanceEntry(name);
+      if (parsed.negative || parsed.generic || (parsed.sourcePrefix && parsed.sourcePrefix !== sourceId)) return null;
       const hints = Array.isArray(dirHint) ? dirHint : dirHint ? [dirHint] : [];
-      const cacheKey = JSON.stringify([opts.sourceId ?? 'default', value, hints]);
+      const cacheKey = JSON.stringify([sourceId, name.trim(), hints]);
       if (attendanceCache.has(cacheKey)) return attendanceCache.get(cacheKey)!;
-      const parsed = parseAttendanceEntry(value);
-      if (parsed.negative || parsed.generic) {
-        if (attendanceCache.size >= attendanceCacheLimit) attendanceCache.clear();
-        attendanceCache.set(cacheKey, null);
-        return null;
-      }
       const lookupName = parsed.explicitSlug ?? parsed.name ?? '';
       const email = parsed.email ?? '';
       if (!lookupName && !email) return null;
+      const foldedName = lookupName && !lookupName.includes('/') ? attendanceNameKey(lookupName) : '';
       const slugs = !lookupName ? [] : lookupName.includes('/') ? [lookupName] : [...new Set(hints.flatMap(hint =>
-        [normalizeBasename(lookupName), slugifySegment(lookupName)].filter(Boolean).map(form => `${hint}/${form}`)))];
-      const singleWord = Boolean(lookupName && !lookupName.includes('/') && !/\s/.test(lookupName));
-      const firstPrefix = singleWord ? `${escapeSqlLike(lookupName.toLowerCase())} %` : '';
-      const aliasNorm = lookupName && !lookupName.includes('/') ? lookupName.toLowerCase().trim() : '';
-      const matches = await engine.executeRaw<{ slug: string; by_email?: boolean; exact?: boolean }>(`SELECT slug,
+        [normalizeBasename(lookupName), slugifySegment(lookupName), foldedName.replace(/[^a-z0-9\s-]/g, '').trim().replace(/\s+/g, '-')]
+          .filter(Boolean).map(form => `${hint}/${form}`)))];
+      const firstPrefix = parsed.isSingleWord && foldedName ? `${escapeSqlLike(foldedName)} %` : '';
+      const foldSql = (expr: string) => `translate(lower(${expr}),'áàâäãåéèêëíìîïóòôöõøúùûüñçýÿ','aaaaaaeeeeiiiioooooouuuuncyy')`;
+      const matches = await engine.executeRaw<{ slug: string; by_email?: boolean; exact?: boolean; has_email?: boolean }>(`SELECT slug,
         ($4::text <> '' AND (lower(COALESCE(frontmatter->>'email',''))=$4
           OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'emails')='array'
             THEN frontmatter->'emails' ELSE '[]'::jsonb END) em WHERE lower(em)=$4))) AS by_email,
-        (slug=ANY($2::text[]) OR ($3::text <> '' AND (lower(title)=lower($3)
+        (slug=ANY($2::text[]) OR ($3::text <> '' AND (${foldSql('title')}=$6 OR lower(title)=lower($3)
           OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'aliases')='array'
-            THEN frontmatter->'aliases' ELSE '[]'::jsonb END) alias WHERE lower(alias)=lower($3))
+            THEN frontmatter->'aliases' ELSE '[]'::jsonb END) alias WHERE lower(alias)=lower($3) OR ${foldSql('alias')}=$6)
           OR ($6::text <> '' AND EXISTS (SELECT 1 FROM page_aliases pa
-            WHERE pa.source_id=pages.source_id AND pa.slug=pages.slug AND pa.alias_norm=$6))))) AS exact
+            WHERE pa.source_id=pages.source_id AND pa.slug=pages.slug AND pa.alias_norm=$6))))) AS exact,
+        (COALESCE(frontmatter->>'email','') <> '' OR (jsonb_typeof(frontmatter->'emails')='array' AND jsonb_array_length(frontmatter->'emails') > 0)) AS has_email
         FROM pages
         WHERE source_id=$1 AND deleted_at IS NULL AND type='person'
           AND (slug=ANY($2::text[])
-            OR ($3::text <> '' AND (lower(title)=lower($3)
+            OR ($3::text <> '' AND (${foldSql('title')}=$6 OR lower(title)=lower($3)
               OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'aliases')='array'
-                THEN frontmatter->'aliases' ELSE '[]'::jsonb END) alias WHERE lower(alias)=lower($3))
+                THEN frontmatter->'aliases' ELSE '[]'::jsonb END) alias WHERE lower(alias)=lower($3) OR ${foldSql('alias')}=$6)
               OR ($6::text <> '' AND EXISTS (SELECT 1 FROM page_aliases pa
                 WHERE pa.source_id=pages.source_id AND pa.slug=pages.slug AND pa.alias_norm=$6))))
             OR ($4::text <> '' AND (lower(COALESCE(frontmatter->>'email',''))=$4
               OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'emails')='array'
                 THEN frontmatter->'emails' ELSE '[]'::jsonb END) em WHERE lower(em)=$4)))
-            OR ($5::text <> '' AND lower(title) LIKE $5 ESCAPE '\\'))
+            OR ($5::text <> '' AND ${foldSql('title')} LIKE $5 ESCAPE '\\'))
         ORDER BY by_email DESC, exact DESC, slug ASC
         LIMIT 4`,
-      [opts.sourceId ?? 'default', slugs, lookupName, email, firstPrefix, aliasNorm]);
+      [sourceId, slugs, lookupName, email, firstPrefix, foldedName]);
       const emailHits = matches.filter(r => r.by_email === true);
       let resolved: string | null = null;
       if (emailHits.length === 1) resolved = emailHits[0].slug;
-      else if (emailHits.length === 0 && lookupName && matches.length === 1 && matches[0].exact !== false) resolved = matches[0].slug;
+      else if (emailHits.length === 0 && lookupName && matches.length === 1 && matches[0].exact !== false && (!email || matches[0].has_email !== true)) resolved = matches[0].slug;
       if (attendanceCache.size >= attendanceCacheLimit) attendanceCache.clear();
       attendanceCache.set(cacheKey, resolved);
       return resolved;
@@ -2090,7 +2084,7 @@ export async function extractFrontmatterLinks(
           if (matches.length === 1) resolved = matches[0];
         }
         if (!resolved) {
-          if (mapping.type === 'attended' && isExplicitAttendanceRef(name)) attendanceComplete = false;
+          if (mapping.type === 'attended' && (isExplicitAttendanceRef(lookupValue) || isExplicitAttendanceRef(name))) attendanceComplete = false;
           unresolved.push({ field, name });
           continue;
         }

@@ -512,7 +512,7 @@ export async function extractLinksFromFile(
   content: string, relPath: string, allSlugs: Set<string>,
   opts?: { includeFrontmatter?: boolean; globalBasename?: boolean; pack?: LinkExtractionPack | null;
     pageTypes?: PageTypeLookup; aliases?: ReadonlyMap<string, string>;
-    lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean } },
+    lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean }; sourceId?: string },
 ): Promise<ExtractedLink[]> {
   const links: ExtractedLink[] = [];
   // Renamed pages: `allSlugs` also holds their old slugs (see
@@ -592,7 +592,7 @@ export async function extractLinksFromFile(
 
   const resolveFsAttendance = (name: string, dirHint?: string | string[]): string | null => {
     const parsedEntry = parseAttendanceEntry(name);
-    if (parsedEntry.negative || parsedEntry.generic) return null;
+    if (parsedEntry.negative || parsedEntry.generic || (parsedEntry.sourcePrefix && parsedEntry.sourcePrefix !== (opts?.sourceId ?? 'default'))) return null;
     const value = parsedEntry.explicitSlug ?? parsedEntry.name ?? '';
     if (!value) return null;
     const hints = Array.isArray(dirHint) ? dirHint : dirHint ? [dirHint] : ['people'];

@@ -45,8 +45,8 @@ const LINK_PAGE_METADATA_COLUMNS = `p.slug, p.source_id, p.type, p.title, p.fron
   p.frontmatter->>'category' AS category, p.frontmatter->>'source_type' AS source_type,
   p.frontmatter->'tags' AS tags, p.knowledge_revision`;
 
-const PAGE_ALIASES_JOIN = `LEFT JOIN (SELECT source_id, slug, jsonb_agg(alias_norm) AS page_aliases FROM page_aliases GROUP BY source_id, slug) pa
-  ON pa.source_id = p.source_id AND pa.slug = p.slug`;
+const PAGE_ALIASES_JOIN = `LEFT JOIN LATERAL (SELECT jsonb_agg(alias_norm) AS page_aliases FROM page_aliases pa
+  WHERE pa.source_id = p.source_id AND pa.slug = p.slug) pa ON true`;
 
 export async function loadLinkPageMetadata(engine: Pick<BrainEngine, 'executeRaw'>, sourceId?: string): Promise<LinkPageMetadata[]> {
   return engine.executeRaw<LinkPageMetadata>(`SELECT ${LINK_PAGE_METADATA_COLUMNS} FROM pages p ${PAGE_ALIASES_JOIN}
