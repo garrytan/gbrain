@@ -35,8 +35,12 @@ notice). User guide: [core memory](../../guides/core-memory.md).
 - `scripts/check-core-guard-coverage.mjs` (`bun run check:core-guard-coverage`,
   in `verify`): every PreparedMutation builder routes through the guard or is
   on its reviewed exemption list, and wrappers forward `exclusiveSources`.
-- Delivery: `src/commands/hook.ts` session-start (core first via
-  `src/core/context/session-start-output.ts`), `context_pack`
+- Delivery: `src/commands/hook.ts` session-start (render-and-measure priority
+  shedding + binary-search budget fitter in
+  `src/core/context/session-start-output.ts`, canonical headings in
+  `src/core/context/pack-headings.ts`, per-harness caps
+  `CLAUDE_HOOK_OUTPUT_CAP_CHARS` / `CODEX_HOOK_ADDITIONAL_CONTEXT_MAX_BYTES` in
+  `src/core/bootstrap/host-specs.ts`), `context_pack`
   (`src/core/ops/facts.ts`, `src/mcp/context-pack-handler.ts`, including the
   read-only `coreOnly` IPC arm), OpenClaw `assemble()` in
   `src/core/context-engine.ts` through `src/core/context/openclaw-core.ts`
@@ -77,8 +81,10 @@ notice). User guide: [core memory](../../guides/core-memory.md).
   `test/profile-core.test.ts`, `test/profile-import.test.ts`, `test/profile-export.test.ts`,
   `test/profile-chatgpt-grok.test.ts`.
 - `src/commands/core.ts` (`gbrain core`), `src/commands/doctor/checks/core-memory.ts`
-  (`core_memory`), schema `src/core/core-memory-schema.ts` + migration v213.
+  (`core_memory`, including over-cap session-start `core_omitted` reporting),
+  schema `src/core/core-memory-schema.ts` + migration v213.
 - Tests: `test/core-memory.test.ts`, `test/core-guard.test.ts`,
+  `test/session-start-budget-fitter.test.ts`,
   `test/core-cli.test.ts`, `test/compile-context-core.serial.test.ts`,
   `test/context-pressure.test.ts`, `test/remember-batch.test.ts`,
   `test/remember-batch-entity-7432.test.ts`,
