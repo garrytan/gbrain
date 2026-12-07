@@ -10,14 +10,13 @@
  * served: it reads pages through raw SQL. readPageVersionRow is the version row `revert_version` reverts to.
  */
 import type { PageVersion, GetVersionsOpts, PageVersionRows } from '../../page-state/version-types.ts';
+import type { PageSnapshot } from '../../page-state/types.ts';
 import type { VersionReasonRow } from '../../engine-sql/version-reasons.ts';
 import type { OverwriteCandidateRow, OverwriteContentRow, OverwriteLiveRow, OverwriteVersionRow } from '../../engine-sql/overwrite-reads.ts';
 import { toCreatedVersion, toVersion } from '../store-codec.ts';
 import { refuseMember, storeCall, takeOptions } from './common.ts';
 import type { StoreMember } from './common.ts';
 import type { PurgeVersionBodyQuery, PurgeVersionBodyRow } from '../../engine-sql/segmented-purge-writes.ts';
-import { storeErrorCode } from '../store-errors.ts';
-import { isAbortedTransaction } from '../store-errors.ts';
 
 function requireInteger(member: string, name: string, value: number): void {
   if (!Number.isSafeInteger(value)) refuseMember(member, `a ${name} that is not an integer`);
@@ -28,17 +27,20 @@ function requireInteger(member: string, name: string, value: number): void {
  * `preimage` (preimageFields: the caller's own read of the page, which the store versions instead of the page as it stands).
  * A Git-sourced reason (`reasonSource`) is served: the store drops a non-empty reason whose (commit, path) a purge
  * tombstoned for the source, in the same write, as stampableReason does. The store prunes the page's history after the snapshot as
- * `createPageVersion` does (rust/crates/gbrain-store/src/version_prune.rs). A segmented page is refused (the store
- * answers `invalid_state` before it writes): PGLite versions it as a reference to its live body generation, which the
- * Rust store does not keep.
+ * `createPageVersion` does (rust/crates/gbrain-store/src/version_prune.rs). The member sends just the snapshot fields the
+ * store persists, rather than its page wrapper and read-only overlay fields.
  */
-export const createVersion: StoreMember<[slug: string, opts?: { sourceId?: string }], PageVersion> = async (brain, slug, opts) => {
-  const scope = takeOptions('createVersion', opts, ['sourceId']);
+export const createVersion: StoreMember<[slug: string, opts?: { sourceId?: string; preimage?: PageSnapshot }], PageVersion> = async (brain, slug, opts) => {
+  const scope = takeOptions('createVersion', opts, ['sourceId', 'reason', 'reasonSource', 'historyGap', 'preimage']);
+  const snapshot = opts?.preimage;
+  if (snapshot) {
+    const { page } = snapshot;
+    scope.preimage = { revision: snapshot.revision, title: page.title, type: page.type, frontmatter: page.frontmatter,
+      tags: snapshot.tags, compiledTruth: page.compiled_truth, timeline: page.timeline, sourcePath: page.source_path,
+      deleted: page.deleted_at !== null };
+  }
   return toCreatedVersion(await storeCall({ member: 'createVersion', slug, sourceId: scope.sourceId as string | undefined },
-    () => brain.createVersion(slug, scope).catch((error: unknown) => {
-      if (storeErrorCode(error) === 'invalid_state' && !isAbortedTransaction(error)) refuseMember('createVersion', 'a segmented page');
-      throw error;
-    })));
+    () => brain.createVersion(slug, scope)));
 };
 
 export const getVersions: StoreMember<[slug: string, opts?: GetVersionsOpts<boolean>], PageVersionRows<boolean>> = async (brain, slug, opts) => {
