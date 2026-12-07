@@ -226,7 +226,7 @@ function parseFlags(args: string[]): SetupFlags | string {
     const i = args.indexOf(flag);
     return i < 0 ? undefined : args[i + 1] ?? '';
   };
-  const positionals = args.filter((a, i) => !a.startsWith('-') && !VALUE_FLAGS.has(args[i - 1] ?? ''));
+  const positionals = args.filter((a, i) => !a.startsWith('-') && !VALUE_FLAGS.has(args[i - 1] ?? '')).map((p, i) => (i === 0 ? HARNESS_ADAPTERS.find((a) => a.aliases.includes(p))?.id ?? p : p));
   const surface = value('--surface');
   if (surface !== undefined && !isRegistrationSurface(surface)) return `unknown --surface '${surface}'; pass verbs, core, starter or full`;
   const advertise = value('--advertise');
@@ -1259,7 +1259,7 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
   const surface = flags.surface ?? (isRegistrationSurface(envSurface) ? envSurface : undefined);
   const cliMcp = harness === 'hermes' && !flags.instructionsOnly
     ? hermesMcpStep({ hermesHome: dirname((brainFirstTarget('hermes', {}) as { path: string }).path), name: flags.name, surface, defaults: registrationProfile('hermes', loadConfigFileOnly()), gbrainBin: flags.gbrainBin ?? resolveGbrainBin(), remove: flags.remove, dryRun: flags.dryRun })
-    : harness === 'antigravity' && !flags.instructionsOnly ? antigravityMcpStep({ geminiHome: antigravityHome(), name: flags.name, surface, defaults: registrationProfile('other', loadConfigFileOnly()), gbrainBin: flags.gbrainBin ?? resolveGbrainBin(), remove: flags.remove, dryRun: flags.dryRun }) : null;
+    : harness === 'antigravity' && !flags.instructionsOnly ? antigravityMcpStep({ geminiHome: antigravityHome(), name: flags.name, surface, defaults: registrationProfile('antigravity', loadConfigFileOnly()), gbrainBin: flags.gbrainBin ?? resolveGbrainBin(), remove: flags.remove, dryRun: flags.dryRun }) : null;
   const served = surface ?? cliMcp?.surface, access: BrainFirstAccess = { kind: 'mcp', server: flags.name, ...(served ? { surface: served } : {}), ...(flags.serves === 'several' && servesBound(flags) ? { serves: 'several' as const } : {}) };
   const mcp = cliMcp ? { setup: cliMcp.action, docs: adapter.guide, detail: cliMcp.detail, ...(cliMcp.command ? { command: cliMcp.command } : {}) }
     : { setup: flags.instructionsOnly ? 'unchanged' as const : 'manual' as const, docs: adapter.guide };

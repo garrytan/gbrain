@@ -22,7 +22,7 @@ export { shellQuote };
  * host gbrain only prints a line for (Grok Build, opencode, Pi, a generic
  * stdio host) and `gbrain mcp expose`.
  */
-export type RegistrationHarness = 'claude-code' | 'codex' | 'hermes' | 'opencode' | 'openclaw' | 'other';
+export type RegistrationHarness = 'claude-code' | 'codex' | 'hermes' | 'antigravity' | 'opencode' | 'openclaw' | 'other';
 
 /** A registration's callable surface (`serve --surface`) and its listing (`serve --advertise`, null = the whole surface). */
 export interface RegistrationProfile { surface: McpSurface; advertise: McpSurface | null }
@@ -57,7 +57,7 @@ export const FULL_PROFILE: Readonly<RegistrationProfile> = Object.freeze({ surfa
 const SHIPPED_DEFAULT: Readonly<Partial<Record<RegistrationHarness, 'core' | 'starter' | 'full'>>> = { codex: 'core' };
 
 /** The harnesses whose default a config key can turn (`defaultSurfaceKey`): the ones gbrain setup writes an entry for. */
-export const DEFAULT_SURFACE_HARNESSES = ['claude-code', 'codex', 'hermes'] as const;
+export const DEFAULT_SURFACE_HARNESSES = ['claude-code', 'codex', 'hermes', 'antigravity'] as const;
 export type DefaultSurfaceHarness = typeof DEFAULT_SURFACE_HARNESSES[number];
 
 /**

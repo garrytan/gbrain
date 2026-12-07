@@ -78,7 +78,7 @@ const FILE_PLANE_DOTTED_KEYS: ReadonlySet<string> = new Set([
   // Engine graduation opt-out: the pre-connect migrate router reads it engine-free.
   'migrate.graduation', 'doctor.default_budget_ms', // #6803: the CLI doctor reads it pre-connect (commands/doctor/default-budget.ts)
   'minions.terminal_hook', // #7242: a command the worker runs; local file plane only, never the shared DB plane (minions/terminal-hook.ts)
-  'mcp_surface', 'mcp.default_surface_claude_code', 'mcp.default_surface_codex', 'mcp.default_surface_hermes', // I1: serve / setup read them engine-free
+  'mcp_surface', 'mcp.default_surface_claude_code', 'mcp.default_surface_codex', 'mcp.default_surface_hermes', 'mcp.default_surface_antigravity', // I1: serve / setup read them engine-free
   // GST-3849: the Google token socket reads them engine-free; the broker's own uid owns this file (core/google-socket/config.ts)
   'google.mint_socket', 'google.broker_act', 'google.broker_allow_root_gateway', 'google.socket_peers', 'google.broker_joint_probe',
 ]);

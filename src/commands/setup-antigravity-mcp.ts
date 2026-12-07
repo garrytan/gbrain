@@ -48,15 +48,13 @@ function defaultRun(argv: string[]): { ok: boolean; output: string } {
   return { ok: r.exitCode === 0, output: `${r.stdout.toString()}${r.stderr.toString()}`.trim() };
 }
 
-/** `agy` on PATH, else the CLI's long name. */
+/** `agy` on PATH (the Antigravity CLI binary; never falls back to `antigravity`, which may be the IDE launcher). */
 export function findAntigravityBin(): string | null {
-  for (const name of ['agy', 'antigravity']) {
-    try {
-      const found = Bun.which(name, { PATH: process.env.PATH ?? '' });
-      if (found) return found;
-    } catch { /* fall through */ }
+  try {
+    return Bun.which('agy', { PATH: process.env.PATH ?? '' }) ?? null;
+  } catch {
+    return null;
   }
-  return null;
 }
 
 const quote = (w: string) => (/^[A-Za-z0-9_./:=@+-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`);
@@ -80,10 +78,12 @@ const canon = (v: unknown) => JSON.stringify(v, (_k, x) => (x && typeof x === 'o
 /** What gbrain's entry holds that setup does not carry over: keys beyond command/args/env, env beyond GBRAIN_HOME, and serve flags setup does not write. */
 function unmanaged(entry: Record<string, unknown>): string[] {
   const args = Array.isArray(entry.args) ? entry.args.map(String) : [];
-  const rest = args.slice(args.indexOf('serve') + 1);
+  const serveAt = args.indexOf('serve');
+  const pre = serveAt > 0 ? args.slice(typeof entry.command === 'string' && basename(entry.command) === HOOK_LAUNCHER_NAME ? 1 : 0, serveAt) : [];
+  const rest = serveAt >= 0 ? args.slice(serveAt + 1) : args;
   const flags = rest.filter((a, i) => !SERVE_FLAGS.has(a) && !SERVE_FLAGS.has(rest[i - 1] ?? ''));
   const env = entry.env && typeof entry.env === 'object' ? Object.keys(entry.env).filter((k) => k !== 'GBRAIN_HOME').map((k) => `env ${k}`) : [];
-  return [...Object.keys(entry).filter((k) => !MANAGED_KEYS.has(k)), ...env, ...flags, ...(SERVE_FLAGS.has(rest.at(-1) ?? '') ? [rest.at(-1)!] : [])];
+  return [...Object.keys(entry).filter((k) => !MANAGED_KEYS.has(k)), ...env, ...pre, ...flags, ...(SERVE_FLAGS.has(rest.at(-1) ?? '') ? [rest.at(-1)!] : [])];
 }
 
 const tail = (s: string) => s.split('\n').filter(Boolean).slice(-3).join(' / ');
@@ -131,22 +131,27 @@ export function antigravityMcpStep(o: { geminiHome: string; name: string; surfac
   if (o.remove) return removeAntigravityMcp(o);
   const path = antigravityMcpConfigPath(o.geminiHome);
   if (!o.gbrainBin?.startsWith('/')) return { action: 'print', path, detail: 'cannot resolve an absolute gbrain path for the MCP server, so it was not registered; run setup by its full path (~/.local/bin/gbrain setup antigravity) or pass --gbrain-bin <absolute path>' };
+  let existingEntry: Record<string, unknown> | null = null;
+  try { existingEntry = readEntry(path, o.name); } catch { /* silent-read-ok: syncAntigravityMcp reads the same file inside its own handler and reports the error */ }
+  const envGbrainHome = process.env.GBRAIN_HOME?.trim() || null;
+  const priorHome = existingEntry && ours(existingEntry) && existingEntry.env && typeof existingEntry.env === 'object' && typeof (existingEntry.env as Record<string, unknown>).GBRAIN_HOME === 'string'
+    ? (existingEntry.env as Record<string, unknown>).GBRAIN_HOME as string
+    : null;
+  const launcherConfigDir = !envGbrainHome && priorHome && existingEntry?.command === hookLauncherPath(join(priorHome, '.gbrain')) ? join(priorHome, '.gbrain') : undefined;
   let command: string;
-  try { command = o.dryRun ? hookLauncherPath() : ensureHookLauncher(hookLauncherPath()); } catch (e) {
+  try { const lp = hookLauncherPath(launcherConfigDir); command = o.dryRun ? lp : ensureHookLauncher(lp); } catch (e) {
     return { action: 'error', path, detail: `the MCP server was not registered (${(e as Error).message})` };
   }
-  let profile: RegistrationProfile = o.surface ? { surface: o.surface, advertise: null } : o.defaults;
-  if (!o.surface) {
-    try {
-      const entry = readEntry(path, o.name);
-      const text = entry && ours(entry) && Array.isArray(entry.args) ? entry.args.map(String).join(' ') : '';
-      const surface = registeredSurface(text);
-      if (surface) profile = { surface, advertise: registeredAdvertise(text) };
-    } catch { /* silent-read-ok: syncAntigravityMcp reads the same file inside its own handler and reports the error */ }
+  let surface: McpSurface | null = o.surface ?? o.defaults.surface;
+  let advertise: McpSurface | null = o.surface ? null : o.defaults.advertise;
+  if (!o.surface && existingEntry && ours(existingEntry)) {
+    const text = Array.isArray(existingEntry.args) ? existingEntry.args.map(String).join(' ') : '';
+    const existingSurface = registeredSurface(text);
+    if (existingSurface !== undefined) { surface = existingSurface; advertise = existingSurface ? registeredAdvertise(text) : null; }
   }
-  const outcome = syncAntigravityMcp({ geminiHome: o.geminiHome, name: o.name, command, gbrainBin: o.gbrainBin, surface: profile.surface,
-    advertise: profile.advertise, gbrainHome: process.env.GBRAIN_HOME?.trim() || null, dryRun: o.dryRun });
-  return outcome.action === 'write' || outcome.action === 'keep' ? { ...outcome, surface: profile.surface } : outcome;
+  const outcome = syncAntigravityMcp({ geminiHome: o.geminiHome, name: o.name, command, gbrainBin: o.gbrainBin, surface,
+    advertise, gbrainHome: envGbrainHome, dryRun: o.dryRun });
+  return (outcome.action === 'write' || outcome.action === 'keep') && surface ? { ...outcome, surface } : outcome;
 }
 
 /** Remove gbrain's entry with `agy mcp remove`. Never throws. */
@@ -158,7 +163,7 @@ export function removeAntigravityMcp(o: Pick<AntigravityMcpOptions, 'geminiHome'
     const bin = o.bin !== undefined ? o.bin : findAntigravityBin();
     const command = `${quote(bin ?? 'agy')} mcp remove ${quote(o.name)}`;
     if (!bin) return { action: 'print', path, detail: 'no agy command found, so the MCP server was left; remove it where the Antigravity CLI is installed', command };
-    if (o.dryRun) return { action: 'remove', path, detail: `would remove MCP server ${o.name}: ${command}`, command };
+    if (o.dryRun) return { action: 'remove', path, detail: `would remove MCP server ${o.name}`, command };
     const out = (o.run ?? defaultRun)([bin, 'mcp', 'remove', o.name]);
     if (readEntry(path, o.name)) return { action: 'error', path, detail: `agy mcp remove left ${o.name} in ${path} (${tail(out.output) || 'no output'})`, command };
     return { action: 'remove', path, detail: `MCP server ${o.name} removed with agy mcp remove` };

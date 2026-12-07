@@ -18,8 +18,9 @@ Setup does two things:
 
 1. It registers gbrain through Antigravity's own CLI: it runs `agy mcp add`
    and reads the entry back from `~/.gemini/config/mcp_config.json`. Setup
-   finds `agy` (or `antigravity`) on PATH; without it, setup prints the
-   `agy mcp add` command to run where the CLI is installed.
+   finds `agy` on PATH (macOS/Linux; on Windows, register by hand with the
+   command below); without `agy`, setup prints the `agy mcp add` command to
+   run where the CLI is installed.
 2. It writes the brain-first block into Antigravity's global rules,
    `~/.gemini/GEMINI.md`. Text outside the markers is never touched.
 
@@ -27,11 +28,13 @@ An `mcpServers.gbrain` entry setup did not write (a hosted URL, say) is left
 alone; pass `--name <other>` to register gbrain beside it. `--dry-run`
 previews, `--remove` runs `agy mcp remove gbrain` and takes the block out, and
 `--instructions-only` manages the block alone. A rerun updates gbrain's own
-entry and keeps its member binding (`--stdio-member`) and, when `GBRAIN_HOME`
-is unset, the brain it already points at. An entry of gbrain's that carries
-other settings, or environment variables beyond `GBRAIN_HOME`, is left alone
-too (setup says which). A failed registration exits 1. Then start a new `agy`
-session.
+entry and keeps its member binding (`--stdio-member`), its existing surface
+(including a bare `serve`), and — when `GBRAIN_HOME` is unset — the brain it
+already points at. `gbrain config set mcp.default_surface_antigravity
+core|starter|full` overrides the default profile for new installs. An entry of
+gbrain's that carries other settings, or environment variables beyond
+`GBRAIN_HOME`, is left alone too (setup says which). A failed registration
+exits 1. Then start a new `agy` session.
 
 ### Register by hand
 
@@ -40,10 +43,11 @@ agy mcp add gbrain -- $(which gbrain) serve --surface starter --advertise verbs
 ```
 
 With a release binary, put `~/.local/bin/gbrain` in place of `$(which gbrain)`.
-The tool list shows the seven memory verbs (`recall`, `remember`, `entity`, …)
-plus `request_tools`; every other operation stays callable, and `request_tools`
-lists it and returns its schema. Drop `--advertise verbs` to list every
-operation. Flags of `agy mcp add` (`--env KEY=value`) go before the name.
+The tool list shows the seven memory verbs (`recall`, `remember`, `entity`, …),
+`correct` and `request_tools`; every other operation on the `starter` surface
+stays callable, and `request_tools` lists it and returns its schema. Drop
+`--advertise verbs` to list every operation. Flags of `agy mcp add`
+(`--env KEY=value`) go before the name.
 
 ## Verify
 
@@ -70,5 +74,8 @@ this file:
 Checked against agy 1.5.16 on macOS (2026-12-07): `agy mcp add` asks nothing,
 replaces an entry of the same name, and writes
 `{ "mcpServers": { "<name>": { "command", "args", "env", "disabled" } } }`;
-an HTTP server is stored with `serverUrl`. Global rules load from
+an HTTP server is stored with `serverUrl`. Antigravity lazy-loads MCP tools by
+default, supports `notifications/tools/list_changed`, and allows direct
+`call_mcp_tool` calls to callable `starter` tools such as `search` under
+`--surface starter --advertise verbs`. Global rules load from
 `~/.gemini/GEMINI.md`. Setup wires no per-turn hook for Antigravity.

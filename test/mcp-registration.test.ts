@@ -27,7 +27,7 @@ const wiring = (h: 'claude-code' | 'codex' | 'opencode', surface?: 'verbs' | 'co
 describe('registrationProfile and stdioServeArgv', () => {
   test('Codex registers core; Claude Code, Hermes, opencode, OpenClaw and other hosts keep starter listing the verbs; plugins stay full', () => {
     expect(registrationProfile('codex')).toEqual({ surface: 'core', advertise: null });
-    for (const h of ['claude-code', 'hermes', 'opencode', 'openclaw', 'other'] as const) expect(registrationProfile(h)).toEqual({ surface: 'starter', advertise: 'verbs' });
+    for (const h of ['claude-code', 'hermes', 'antigravity', 'opencode', 'openclaw', 'other'] as const) expect(registrationProfile(h)).toEqual({ surface: 'starter', advertise: 'verbs' });
     expect(CORE_PROFILE).toEqual({ surface: 'core', advertise: null });
     expect(STARTER_PROFILE).toEqual({ surface: 'starter', advertise: 'verbs' });
     expect(FULL_PROFILE).toEqual({ surface: 'full', advertise: null });
@@ -45,6 +45,8 @@ describe('registrationProfile and stdioServeArgv', () => {
     expect(registrationProfile('claude-code', { mcp: { default_surface_codex: 'starter' } })).toEqual(STARTER_PROFILE);
     expect(registrationProfile('claude-code', { mcp: { default_surface_claude_code: 'full' } })).toEqual(FULL_PROFILE);
     expect(registrationProfile('hermes', { mcp: { default_surface_hermes: 'full' } })).toEqual(FULL_PROFILE);
+    expect(defaultSurfaceKey('antigravity')).toBe('mcp.default_surface_antigravity');
+    expect(registrationProfile('antigravity', { mcp: { default_surface_antigravity: 'full' } })).toEqual(FULL_PROFILE);
     for (const widen of [false, 'false']) expect(registrationProfile('codex', { mcp: { allow_session_widen: widen } })).toEqual(CORE_PROFILE);
     expect(registrationProfile('codex', { mcp: { allow_session_widen: false, default_surface_codex: 'full' } })).toEqual(FULL_PROFILE);
     expect(registrationProfile('codex', { mcp: { allow_session_widen: true } })).toEqual(CORE_PROFILE);

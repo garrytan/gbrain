@@ -2520,6 +2520,7 @@
     "maintenance.auto",
     "maintenance.embed_daily_usd",
     "mcp.allow_session_widen",
+    "mcp.default_surface_antigravity",
     "mcp.default_surface_claude_code",
     "mcp.default_surface_codex",
     "mcp.default_surface_hermes",

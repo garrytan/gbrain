@@ -21,8 +21,8 @@ Flags:
   --json               One JSON document on stdout (target, decisions, steps, states).
   --surface S          MCP tool surface: verbs, core, starter or full, listed in full; pins the
                        entry (default: GBRAIN_SURFACE, then the surface already registered,
-                       then the harness default. Claude Code and Hermes: starter with only the
-                       memory verbs and request_tools listed (serve --surface starter
+                       then the harness default. Claude Code, Hermes and Antigravity: starter with
+                       only the memory verbs and request_tools listed (serve --surface starter
                        --advertise verbs). Codex: core (25 memory tools, <5K tokens), because
                        Codex does not reload its tool list; a Codex entry that follows the
                        default moves with it on a re-run, a pinned one stays. config

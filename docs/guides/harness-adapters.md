@@ -22,7 +22,7 @@ A supported transport is distinct from a tested vendor session. The new Grok Bot
 | chatgpt | http | Follow client settings | 1 hour | [Guide](../../docs/guides/hosted-harness-access.md) |
 | generic | http | Follow client settings | 1 hour | [Guide](../../docs/guides/hosted-harness-access.md) |
 
-Aliases: `grok` means Grok Build; `claude` means Claude Code. The older `--agent` connection commands retain their defaults. Use the separate `grok-bot`, `muse`, and `muse-code` identifiers for those products.
+Aliases: `grok` means Grok Build; `claude` means Claude Code; `agy` means Antigravity. The older `--agent` connection commands retain their defaults. Use the separate `grok-bot`, `muse`, and `muse-code` identifiers for those products.
 
 Managed installers preserve unrelated configuration and use private credential files and ownership receipts. Manual adapters give guidance; they do not write a universal configuration format. Reload behavior and native enablement steps are recorded in the install result.
 

@@ -116,9 +116,49 @@ describe('gbrain setup antigravity registers MCP through agy mcp add', () => {
     const b = box({ agy: true });
     const brain = join(b.root, 'brain');
     mkdirSync(brain);
-    await setup({ ...b, env: { ...b.env, GBRAIN_HOME: brain } }, []);
+    const first = await setup({ ...b, env: { ...b.env, GBRAIN_HOME: brain } }, []);
+    expect(first.exitCode).toBe(0);
     expect(calls(b)[0].argv.slice(0, 5)).toEqual(['mcp', 'add', '--env', `GBRAIN_HOME=${brain}`, 'gbrain']);
     expect(config(b).mcpServers.gbrain.env).toEqual({ GBRAIN_HOME: brain });
+    const kept = await setup(b, []);
+    expect(kept.exitCode).toBe(0);
+    expect(kept.doc.mcp.setup).toBe('keep');
+    expect(calls(b)).toHaveLength(1);
+    expect(config(b).mcpServers.gbrain.env).toEqual({ GBRAIN_HOME: brain });
+    const updated = await setup(b, ['--surface', 'full']);
+    expect(updated.exitCode).toBe(0);
+    expect(updated.doc.mcp.setup).toBe('write');
+    expect(config(b).mcpServers.gbrain.env).toEqual({ GBRAIN_HOME: brain });
+    expect(config(b).mcpServers.gbrain.args).toEqual([b.bin, 'serve', '--surface', 'full']);
+  });
+
+  test('an update keeps the entry\'s --stdio-member binding', async () => {
+    const b = box({ agy: true });
+    await setup(b, []);
+    const current = config(b).mcpServers.gbrain;
+    seed(b, { gbrain: { ...current, args: [...current.args, '--stdio-member', 'alice-example'] } });
+    const r = await setup(b, ['--surface', 'full']);
+    expect(r.exitCode).toBe(0);
+    expect(r.doc.mcp.setup).toBe('write');
+    expect(config(b).mcpServers.gbrain.args).toEqual([b.bin, 'serve', '--surface', 'full', '--stdio-member', 'alice-example']);
+  });
+
+  test('a bare gbrain serve entry is not silently narrowed to starter', async () => {
+    const b = box({ agy: true });
+    seed(b, { gbrain: { command: '/opt/bin/gbrain', args: ['serve'], disabled: false } });
+    const r = await setup(b, []);
+    expect(r.exitCode).toBe(0);
+    expect(r.doc.mcp.setup).toBe('write');
+    expect(config(b).mcpServers.gbrain.args).toEqual([b.bin, 'serve']);
+  });
+
+  test('gbrain setup agy resolves the alias to antigravity', async () => {
+    const b = box({ agy: true });
+    const r = await runCli(['setup', 'agy', '--gbrain-bin', b.bin, '--json'], { env: b.env, cwd: b.root });
+    const doc = JSON.parse(r.stdout);
+    expect(r.exitCode).toBe(0);
+    expect(doc.harness).toBe('antigravity');
+    expect(doc.mcp.setup).toBe('write');
   });
 
   test('an entry that is not gbrain\'s is left alone, and --name registers gbrain beside it', async () => {
@@ -140,6 +180,26 @@ describe('gbrain setup antigravity registers MCP through agy mcp add', () => {
     expect(r.doc.mcp.setup).toBe('skip');
     expect(r.doc.mcp.detail).toContain('env OTHER');
     expect(calls(b)).toHaveLength(0);
+  });
+
+  test('a gbrain entry with flags before serve is left alone and named', async () => {
+    const b = box({ agy: true });
+    seed(b, { gbrain: { command: '/opt/bin/gbrain', args: ['--profile', 'work', 'serve'], disabled: false } });
+    const r = await setup(b, []);
+    expect(r.doc.mcp.setup).toBe('skip');
+    expect(r.doc.mcp.detail).toContain('--profile');
+    expect(calls(b)).toHaveLength(0);
+  });
+
+  test('an unrelated antigravity binary on PATH is not called when agy is absent', async () => {
+    const b = box({ agy: false });
+    const ide = join(b.root, 'agybin', 'antigravity');
+    writeFileSync(ide, '#!/bin/sh\necho IDE_LAUNCHED >&2\nexit 99\n');
+    chmodSync(ide, 0o755);
+    const r = await setup(b, []);
+    expect(r.exitCode).toBe(0);
+    expect(r.doc.mcp.setup).toBe('print');
+    expect(r.stderr).not.toContain('IDE_LAUNCHED');
   });
 
   test('a disabled gbrain entry is registered again', async () => {
@@ -183,6 +243,18 @@ describe('gbrain setup antigravity registers MCP through agy mcp add', () => {
     const r = await setup(b, ['--instructions-only']);
     expect(r.doc.mcp.setup).toBe('unchanged');
     expect(calls(b)).toHaveLength(0);
+    expect(rules(b)).toContain('gbrain:brain-first:begin');
+  });
+
+  test('--remove --dry-run previews without duplicating the command or changing files', async () => {
+    const b = box({ agy: true });
+    await setup(b, []);
+    const r = await runCli(['setup', 'antigravity', '--gbrain-bin', b.bin, '--remove', '--dry-run'], { env: b.env, cwd: b.root });
+    expect(r.exitCode).toBe(0);
+    expect(calls(b)).toHaveLength(1);
+    const cmd = `${join(b.root, 'agybin', 'agy')} mcp remove gbrain`;
+    expect(r.stdout.split(cmd)).toHaveLength(2);
+    expect(config(b).mcpServers.gbrain).toBeDefined();
     expect(rules(b)).toContain('gbrain:brain-first:begin');
   });
 
