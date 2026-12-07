@@ -5,6 +5,11 @@
  * tells its child (`folder_rules`); the child marks its engine and leaves a mark in the shadow directory, which every other child
  * of the shadow reads. A reseed counts afresh.
  *
+ * The mark is durable before anything is sent: the follower writes it when it captures the write (before the primary call runs, for a
+ * planned write), so a child killed between the capture and the send, or between receiving the line and writing its own mark, is
+ * replaced by one that still refuses. A seed that was not made for follow (no digests) has no follower to tell any child, so it
+ * counts as holding rules. A mark made under an earlier seed still counts when it was made after this seed began (a write racing a reseed).
+ *
  * Authoring gate (docs/TESTING.md): (1) protects "a brain that gains a folder rule after its seed is not judged as one with none".
  * (2) Fails when the child opens its engine without the seed's counts (every callerless read refuses, or none does), when a
  * missing or unreadable count reads as zero, when the follower does not send the line for a write naming either table (or sends
@@ -60,14 +65,36 @@ describe('the child opens the seeded engine with the seed\'s counts', () => {
     seedWith(dir, { access_rules: 0, access_pending_coverage: 0 });
     const held = folderRulesOf(dir, 'seed-1');
     expect(held()).toBe(false);
-    expect(noteFolderRulesWritten(dir, 'seed-0')).toBe(true);
+    expect(noteFolderRulesWritten(dir, 'seed-0', Date.parse(SEED.started_at) - 1)).toBe(true); // made before this seed began: the seed's counts include it
     expect(held()).toBe(false);
     expect(noteFolderRulesWritten(dir, 'seed-1')).toBe(true);
     expect(held()).toBe(true);
     expect(folderRulesWritten(dir, 'seed-1')).toBe(true);
     expect(folderRulesWritten(dir, 'seed-2')).toBe(false);
+    expect(folderRulesWritten(dir, 'seed-2', SEED.started_at)).toBe(true); // made under seed-1, after seed-2 began: its counts may not include it
+    expect(folderRulesWritten(dir, 'seed-2', new Date(Date.now() + 60_000).toISOString())).toBe(false);
     writeFileSync(join(dir, 'folder-rules-written.json'), 'garbled');
     expect(folderRulesWritten(dir, 'seed-2')).toBe(true); // a mark that cannot be read is not proof of none
+  });
+});
+
+describe('a child that starts with no proof that no rule write is pending holds folder rules', () => {
+  test('a seed made without follow (no digests) has no follower to tell the child: it holds rules whatever its counts say', () => {
+    const dir = tmp();
+    writeSeedRecord(dir, { ...SEED, seed_id: 'seed-1', digests: undefined, unseeded_gap_rows: { access_rules: 0, access_pending_coverage: 0 } } as unknown as SeedRecord);
+    expect(folderRulesOf(dir, 'seed-1')()).toBe(true);
+    seedWith(dir, { access_rules: 0, access_pending_coverage: 0 });
+    expect(folderRulesOf(dir, 'seed-1')()).toBe(false);
+  });
+
+  test('a mark made under an earlier seed counts when it was made after the current seed began', () => {
+    const dir = tmp();
+    seedWith(dir, { access_rules: 0, access_pending_coverage: 0 }, 'seed-2');
+    const held = folderRulesOf(dir, 'seed-2');
+    expect(noteFolderRulesWritten(dir, 'seed-1', Date.parse(SEED.started_at) - 1)).toBe(true);
+    expect(held()).toBe(false);
+    expect(noteFolderRulesWritten(dir, 'seed-1', Date.parse(SEED.started_at) + 1)).toBe(true);
+    expect(held()).toBe(true);
   });
 });
 
@@ -121,6 +148,73 @@ describe('the follower tells the child when a write may have changed the folder 
   });
 });
 
+describe('the follower makes the mark durable before it sends the line', () => {
+  const PLAN = { relations: [{ relation: 'config', key: ['key'] }], carried: [], not_copied: [], gap_columns: [] };
+  const batch = (seq: number, items: unknown[]) => ({ seq, committed_at: Date.now(), items: items as never });
+  const rule = { kind: 'relation', relation: 'access_rules', reason: 'raw_sql' };
+  function follower(mark: () => boolean, accept: () => boolean = () => true) {
+    const events: string[] = [];
+    const reads = openReadSource(primary, { pauseMs: 0 });
+    const rpc = async (method: string) => (method === 'seedPlan' ? PLAN : {});
+    const f = new ShadowFollower({
+      reads, rpc: rpc as never,
+      markFolderRules: () => { const ok = mark(); events.push(ok ? 'mark' : 'mark_failed'); return ok; },
+      send: (line) => { const message = JSON.parse(line) as Record<string, unknown>; if (message.t !== 'folder_rules') return true; if (!accept()) { events.push('refused'); return false; } events.push('line'); return true; },
+    });
+    return { f, events, end: () => reads.close() };
+  }
+
+  test('a planned write (before its call runs) and a published one are marked first, then told', async () => {
+    const r = follower(() => true);
+    try {
+      const fill = r.f.pend([rule as never]); // the write is about to run: nothing has committed
+      expect(r.events).toEqual(['mark', 'line']);
+      fill([], Date.now());
+      r.f.publish(batch(2, [rule]));
+      await r.f.settle();
+      expect(r.events[0]).toBe('mark');
+    } finally { r.end(); }
+  });
+
+  test('a child that is gone when the write is captured still finds the mark: it is made whether or not the line is accepted', async () => {
+    const r = follower(() => true, () => false);
+    try {
+      r.f.publish(batch(1, [rule]));
+      await r.f.settle();
+      expect(r.events).toContain('mark');
+      expect(r.events).not.toContain('line');
+    } finally { r.end(); }
+  });
+
+  test('a mark that could not be written is tried again with the next batch, even when the line was accepted', async () => {
+    let writable = false;
+    const r = follower(() => writable);
+    try {
+      r.f.publish(batch(1, [rule]));
+      await r.f.settle();
+      expect(r.events.filter((e) => e === 'mark')).toHaveLength(0);
+      expect(r.events).toContain('mark_failed');
+      writable = true;
+      r.f.publish(batch(2, [{ kind: 'relation', relation: 'config', reason: 'raw_sql' }]));
+      await r.f.settle();
+      expect(r.events.filter((e) => e === 'mark')).toHaveLength(1);
+      const marked = r.events.length;
+      r.f.publish(batch(3, [{ kind: 'relation', relation: 'config', reason: 'raw_sql' }]));
+      await r.f.settle();
+      expect(r.events).toHaveLength(marked); // done: nothing more is written or sent
+    } finally { r.end(); }
+  });
+
+  test('a write to another table writes no mark', async () => {
+    const r = follower(() => true);
+    try {
+      r.f.publish(batch(1, [{ kind: 'relation', relation: 'config', reason: 'raw_sql' }]));
+      await r.f.settle();
+      expect(r.events).toEqual([]);
+    } finally { r.end(); }
+  });
+});
+
 describe('a rule written through the serving process reaches the child and its store', () => {
   test('(d) the primary gains an access rule after the seed: the child marks its engine and the shadow directory', async () => {
     const rig = await startRig({ primary });
@@ -134,6 +228,45 @@ describe('a rule written through the serving process reaches the child and its s
       for (let i = 0; i < 200 && (noted === 0 || !folderRulesWritten(rig.dir, SEED.seed_id)); i++) await new Promise((resolve) => setTimeout(resolve, 25));
       expect(noted).toBeGreaterThan(0);
       expect(folderRulesWritten(rig.dir, SEED.seed_id)).toBe(true);
+    } finally { rig.cleanup(); }
+  }, 30_000);
+
+  const ZERO = { access_rules: 0, access_pending_coverage: 0 };
+  const addRule = async (rig: Awaited<ReturnType<typeof startRig>>): Promise<void> => {
+    await primary.executeRaw(`INSERT INTO access_policy_state(source_id) VALUES('default') ON CONFLICT DO NOTHING`);
+    await rig.engine.executeRaw(`INSERT INTO access_rules(source_id,rule_id,prefix,readable_by,revision) VALUES('default','r1','secret/',ARRAY['member:alice-example'],1)`);
+  };
+
+  test('(e) the child dies between the capture and the send: the child that starts next still holds folder rules', async () => {
+    const rig = await startRig({ primary });
+    try {
+      writeSeedRecord(rig.dir, { ...SEED, unseeded_gap_rows: ZERO } as unknown as SeedRecord);
+      await rig.settled();
+      expect(folderRulesOf(rig.dir, SEED.seed_id)()).toBe(false);
+      // The child is gone when the follower sends: the supervisor takes no line for it.
+      const supervisor = rig.attached.supervisor;
+      const send = supervisor.send.bind(supervisor);
+      supervisor.send = (line: string) => (line.includes('"folder_rules"') ? false : send(line));
+      await addRule(rig);
+      await rig.attached.follower?.settle();
+      rig.killChild();
+      expect(folderRulesOf(rig.dir, SEED.seed_id)()).toBe(true); // what the restarted child asks at each served read
+    } finally { rig.cleanup(); }
+  }, 30_000);
+
+  test('(e) the child dies after it read the line and before it wrote its own mark: the child that starts next still holds folder rules', async () => {
+    const rig = await startRig({ primary });
+    try {
+      writeSeedRecord(rig.dir, { ...SEED, unseeded_gap_rows: ZERO } as unknown as SeedRecord);
+      await rig.settled();
+      // The line goes into the pipe (accepted), but the child never acts on it: its input is cut first.
+      const supervisor = rig.attached.supervisor;
+      const send = supervisor.send.bind(supervisor);
+      supervisor.send = (line: string) => { if (line.includes('"folder_rules"')) return true; return send(line); };
+      await addRule(rig);
+      await rig.attached.follower?.settle();
+      rig.killChild();
+      expect(folderRulesOf(rig.dir, SEED.seed_id)()).toBe(true);
     } finally { rig.cleanup(); }
   }, 30_000);
 });

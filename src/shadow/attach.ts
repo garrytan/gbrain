@@ -20,6 +20,7 @@ import { epochWatch, readEpochRaw } from './evidence-epoch.ts';
 import { pgliteCloseTimeoutMs } from '../core/background-work.ts';
 import { hasCapability } from '../core/engine-capabilities.ts';
 import { readSeedRecord } from './seed.ts';
+import { noteFolderRulesWritten } from './folder-rules-written.ts';
 import { MirrorQueue, zeroUsage } from './mirror.ts';
 import { SampleRegistry } from './samples.ts';
 import { readShadowState, writeSampleRate, type ShadowState } from './state.ts';
@@ -151,11 +152,13 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
     dir,
     invalidate: (reason) => { if (supervisor.active()) supervisor.send(`${JSON.stringify({ t: 'watermark', valid: false, reason })}\n`); },
   });
+  const markFolderRules = folderRulesMarker();
   const follower = reads ? new ShadowFollower({
     reads, send: (line) => supervisor.send(line), rpc,
     onDirty: (relation) => reconciler?.markDirty(relation),
     onFirstBatch: () => { void reconciler?.probe().catch(() => undefined); },
     onLost: (reason) => lost.note(reason),
+    markFolderRules: () => markFolderRules(dir),
   }) : undefined;
   generation = () => follower?.published;
   behind = () => follower?.inFlight() ?? false;
@@ -255,6 +258,18 @@ export function samplerLossHooks(dir: string, supervisor: Pick<ShadowSupervisor,
 }
 
 /** The write sampler's count of this process's writes that can change a compared row (follower.pageLinkWrites, not every batch: `published` stays what the stable rerun in checks.ts reads). */
+/** The folder-rules mark under the seed now on disk (folder-rules-written.ts), written once per seed; false when it could not be written. */
+function folderRulesMarker(): (dir: string) => boolean {
+  let marked: string | null | undefined;
+  return (dir) => {
+    const seedId = readSeedRecord(dir)?.seed_id ?? null;
+    if (marked === seedId) return true;
+    if (!noteFolderRulesWritten(dir, seedId)) return false;
+    marked = seedId;
+    return true;
+  };
+}
+
 export const writeGeneration = (follower: { pageLinkWrites: number } | undefined): (() => number | undefined) => () => follower?.pageLinkWrites;
 
 /** This process's writer identity: the engine's host id, the name its pools give their connections, its kind, version. */

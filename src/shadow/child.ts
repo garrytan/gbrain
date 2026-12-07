@@ -234,12 +234,15 @@ interface OpenedStore {
 /**
  * Whether the seeded brain holds folder rules the store lacks, asked at each served read: the seed's gap counts on the two folder-rule
  * tables (seed-gaps.ts; no record, another seed or a count that is missing or unreadable counts as yes), or a mark that a write named them
- * since (folder-rules-written.ts: a mark under this seed, whichever process's child made it).
+ * since (folder-rules-written.ts: a mark under this seed, or made after it began, by whichever process's follower or child made it).
+ * No record, or one with no follow digests (no follower watches its rule tables), proves nothing and counts as yes.
  */
 export function folderRulesOf(shadowDir: string, seedId: string | null): () => boolean {
   const record = readSeedRecord(shadowDir);
-  const seeded = record === null || seedId === null || record.seed_id !== seedId || seedHoldsFolderRules(record.unseeded_gap_rows);
-  return () => seeded || folderRulesWritten(shadowDir, seedId);
+  // A seed made without follow (no digests) has no follower to tell any child of a later rule write: it proves nothing.
+  const seeded = record === null || seedId === null || record.seed_id !== seedId || record.digests !== true || seedHoldsFolderRules(record.unseeded_gap_rows);
+  const began = record?.started_at ?? null;
+  return () => seeded || folderRulesWritten(shadowDir, seedId, began);
 }
 
 /** The primary gained a folder rule or a pending prefix, or a write that may have: this engine and every other child of the shadow refuse what needs them until a reseed. */

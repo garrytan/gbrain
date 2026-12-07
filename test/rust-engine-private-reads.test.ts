@@ -40,6 +40,9 @@ import { STORE_MEMBERS } from '../src/core/rust-engine/store-members/index.ts';
 import { withSeededStore } from '../src/core/rust-engine/seeded-store.ts';
 import { ALICE } from './helpers/shadow-checks-scenarios.ts';
 import { seedInto } from './helpers/shadow-seed-fixture.ts';
+import { folderRulesOf } from '../src/shadow/child.ts';
+import { noteFolderRulesWritten } from '../src/shadow/folder-rules-written.ts';
+import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
 import { startRig } from './helpers/shadow-stable-harness.ts';
 
 const TARGET = detectAddonTarget();
@@ -872,5 +875,23 @@ describe('a read with no caller record on a seeded store refuses by name while t
       noted.noteFolderRules(); // this process's follower saw a write naming access_rules
       expect(await refusalOf(read)).toBe(REFUSED);
     } finally { await noted.disconnect().catch(() => undefined); }
+  }, 60_000);
+  withAddon('(e) a child restarted after the follower captured a rule write opens the same store and refuses, though it never read the line', async () => {
+    const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-rust-folder-rules-'));
+    const { storePath } = await seedInto(primary, addon, dir, 'pglite');
+    const seed = { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: { access_rules: 0, access_pending_coverage: 0 }, relations: {}, digests: true };
+    writeSeedRecord(dir, seed as unknown as SeedRecord);
+    const read = (e: BrainEngine) => () => e.listFactsByEntity('default', 'people/alice-example', { excludePrivate: true });
+    const open = async () => {
+      const e = openRustEngine({ addon, databasePath: storePath, seeded: { folderRules: folderRulesOf(dir, 'seed-1') } });
+      await e.connect({ engine: 'pglite', database_path: storePath } as never);
+      return e;
+    };
+    const first = await open();
+    try { expect(await refusalOf(read(first))).toBe('served'); } finally { await first.disconnect().catch(() => undefined); }
+    expect(noteFolderRulesWritten(dir, 'seed-1')).toBe(true); // the follower's mark: the first child died before it read the line
+    const restarted = await open();
+    try { expect(await refusalOf(read(restarted))).toBe(REFUSED); } finally { await restarted.disconnect().catch(() => undefined); }
   }, 60_000);
 });

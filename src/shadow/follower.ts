@@ -92,6 +92,12 @@ export interface FollowerOptions {
    * publishing call for the latter, so the record exists before the process can exit (attach.ts leaves a line for the owner).
    */
   onLost?: (reason: string) => void;
+  /**
+   * Makes the folder-rules mark durable (folder-rules-written.ts) and returns whether it is: called when a write may have changed the
+   * folder rules, before the line to the child is sent, so the child's death between the capture and its own mark loses nothing.
+   * Absent means nothing to write.
+   */
+  markFolderRules?: () => boolean;
 }
 
 type RowsItem = Extract<Invalidation, { kind: 'rows' }>;
@@ -131,7 +137,7 @@ export class ShadowFollower implements InvalidationSink {
   private draining: Promise<void> | null = null;
   private lastSeq: number | null = null;
   private pendingInvalid: string | null = null;
-  /** A write that may have changed the folder rules, not yet told to the child (it was not accepted). */
+  /** A write that may have changed the folder rules, whose mark or line to the child is not done yet (the mark failed, or the line was not accepted). */
   private pendingFolderRules = false;
   private sentQueued = 0;
   /** The `held_from` the child was last told (`heldFrom`): null for nothing held. */
@@ -187,10 +193,17 @@ export class ShadowFollower implements InvalidationSink {
     } catch { /* the follower never fails a write */ }
   }
 
-  /** Tells the child when `items` may have changed the folder rules; a line it did not accept goes out with the next batch. */
+  /**
+   * When `items` may have changed the folder rules: makes the mark durable first (`markFolderRules`), then tells the child. A mark that could
+   * not be written, or a line the child did not accept, is tried again with the next batch, so the write is never held only in memory
+   * once the disk takes it, and a child that dies before it reads the line finds the mark when its replacement starts.
+   */
   private noteFolderRules(items: readonly Invalidation[]): void {
     if (items.some(mayWriteFolderRules)) this.pendingFolderRules = true;
-    if (this.pendingFolderRules && this.send({ t: 'folder_rules' })) this.pendingFolderRules = false;
+    if (!this.pendingFolderRules) return;
+    let marked = false;
+    try { marked = this.o.markFolderRules?.() ?? true; } catch { /* retried with the next batch */ }
+    if (this.send({ t: 'folder_rules' }) && marked) this.pendingFolderRules = false;
   }
 
   private enqueue(batch: InvalidationBatch): void {
