@@ -311,3 +311,34 @@ test('plain branch capability contract change is selected', () => {
   const f = fixture(); f.commit('src/core/engine-capabilities.ts', '// engine contract');
   expect(f.run('--branch', 'fix/capabilities').stdout.toString()).not.toContain('not a Rust PR');
 });
+
+for (const [path, before, after] of [
+  ['src/commands/rust-addon-upgrade.ts', '// old addon refresh', '// current addon refresh'],
+  ['src/eval/example/harness.ts', "import { loadRustEngineAddon } from '../../core/rust-engine/addon-loader.ts';\n// old", "import { loadRustEngineAddon } from '../../core/rust-engine/addon-loader.ts';\n// current"],
+] as const) test(`plain branch changing only ${path} cannot hide an undo`, () => {
+  const f = fixture(); f.git('switch', '-q', 'master'); f.commit(path, before);
+  const fixed = f.commit(path, after); f.git('update-ref', 'refs/remotes/origin/master', fixed);
+  f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master'); f.commit(path, before);
+  const r = f.run('--branch', 'fix/plain');
+  expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain(fixed);
+  expect(r.stdout.toString()).not.toContain('not a Rust PR');
+});
+
+for (const statement of [
+  "import type { RustEngineAddonLoad } from '../../core/rust-engine/addon-loader.ts';",
+  "const addon = await import('../../core/rust-engine/addon-loader.ts');",
+  "export { loadRustEngineAddon } from '../../core/rust-engine/addon-loader.ts';",
+]) test(`candidate-tree direct addon importer is selected: ${statement}`, () => {
+  const f = fixture(); f.commit('src/eval/example/probe.ts', statement);
+  // Working-tree content must not decide routing for a committed candidate.
+  writeFileSync(join(f.root, 'src/eval/example/probe.ts'), '// no import');
+  expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
+});
+
+test('transitive-only addon importer remains a named routing limit', () => {
+  const f = fixture(); f.git('switch', '-q', 'master');
+  f.commit('src/eval/example/direct.ts', "import '../../core/rust-engine/addon-loader.ts';");
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part');
+  f.git('merge', '--ff-only', 'master'); f.commit('src/eval/example/indirect.ts', "import './direct.ts';");
+  expect(f.run('--branch', 'fix/plain').stdout.toString()).toContain('not a Rust PR');
+});

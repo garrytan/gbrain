@@ -17,6 +17,7 @@
  * checkout changes. This does not implement cutter stale-base/test-delete rules.
  */
 import { spawnSync } from 'node:child_process';
+import { posix } from 'node:path';
 
 const PLAN = 'docs/handoff/parts-cutter/cut-plan.json';
 const ALLOWLIST = 'scripts/master-preserved-allowlist.json';
@@ -194,8 +195,23 @@ export function isRustPullRequest(root: string, headRef: string, branch: string)
   if (/^(rust-engine\/|vorflux\/part)/.test(branch) || branch === 'vorflux/ci-refuse-master-undo') return true;
   const head = commitId(root, headRef); const master = commitId(root, 'origin/master');
   const base = uniqueMergeBase(root, master, head);
-  return git(root, 'diff', '--name-only', '--no-renames', '-z', base, head).split('\0').some(path =>
-    ENGINE_WIRING.has(path) || /^(rust\/|src\/core\/rust-engine|src\/shadow\/|test\/engine-parity\/|test\/rust-|docs\/handoff\/parts-cutter\/|scripts\/(check-master-preserved\.ts|master-preserved-allowlist\.json)$|\.github\/workflows\/rust-)/.test(path));
+  const changed = git(root, 'diff', '--name-only', '--no-renames', '-z', base, head).split('\0').filter(Boolean);
+  if (changed.some(path => ENGINE_WIRING.has(path) || /^(rust\/|src\/commands\/rust-|src\/core\/rust-engine|src\/shadow\/|test\/engine-parity\/|test\/rust-|docs\/handoff\/parts-cutter\/|scripts\/(check-master-preserved\.ts|master-preserved-allowlist\.json)$|\.github\/workflows\/rust-)/.test(path))) return true;
+  const candidate = tree(root, head);
+  // Inspect committed candidate blobs only; never load or execute candidate code.
+  // Direct literal imports (including type/dynamic imports and re-exports) count.
+  // Conservative text matches can over-select; transitive importers are outside scope.
+  return changed.some(path => {
+    if (!/\.[cm]?[jt]sx?$/.test(path) || !/^100(644|755) blob /.test(candidate.get(path) ?? '')) return false;
+    const source = git(root, 'show', `${head}:${path}`);
+    const imports = source.matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?)["']([^"'\r\n]+)["']/g);
+    for (const match of imports) {
+      const specifier = match[1]!;
+      const resolved = specifier.startsWith('.') ? posix.normalize(posix.join(posix.dirname(path), specifier)) : specifier;
+      if (resolved === 'src/core/rust-engine/addon-loader.ts') return true;
+    }
+    return false;
+  });
 }
 
 if (import.meta.main) {

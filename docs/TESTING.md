@@ -96,9 +96,14 @@ It uses only read-only contents permission and no secrets or package installatio
 required-check candidate. The base-branch check takes effect only after this PR is
 merged; until then the in-PR job is the only signal.
 
-Both workflows select Rust work by branch name or changed Rust-related paths.
+Both workflows select matching Rust branches or the checker's explicit Rust paths and engine-wiring set.
+For addon code, selection covers files matching `src/commands/rust-*` or directly importing
+`src/core/rust-engine/addon-loader.ts`. The checker computes direct literal importers from committed
+candidate blobs, including type imports, dynamic imports and re-exports; it never executes them.
 The checker compares the merge-base-to-head file list for plain branch names.
-Non-Rust PRs report success without content inspection. Making the base check required is a separate repository setting.
+Other files, including transitive-only addon importers, are outside scope: a named limit unless another selector matches.
+Conservative import text matches can select comments or strings; this can cause extra inspection, not execution.
+Unselected PRs report success without content inspection. Making the base check required is a separate repository setting.
 
 `bun scripts/check-master-preserved.ts` fetches master and inspects committed Git
 trees. It validates merge-base and cut-plan history, then compares differing paths
