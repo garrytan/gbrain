@@ -17,8 +17,9 @@
  *    only the PGLite and Postgres purge suites (test/purge-retrieval-feedback-8821.test.ts, test/purge-scrub-followups-9068.test.ts)
  *    exercised them.
  *  - Seam: the exported functions of the three files above, called with the arm's engine (a transaction handle). Candidates and
- *    pages are seeded through typed writers (putPage, logEvalCandidate) and read back with listEvalCandidates. The retrieval
- *    event, rating, volunteer log, gazetteer and query cache tables have no typed writer, so their counts are the empty-store
+ *    pages are seeded through typed writers (putPage, logEvalCandidate, insertRetrievalEvents, applyRetrievalRatings,
+ *    applyGazetteerEntryChanges) and read back with listEvalCandidates, readRetrievalEvent, readFeedbackStatus and
+ *    listGazetteerEntryKeys. The volunteer log and query cache tables have no typed writer, so their counts are the empty-store
  *    answer on every arm; the PGLite and Postgres suites above seed them.
  */
 import { describe, expect } from 'bun:test';
@@ -42,7 +43,44 @@ const candidate = (query: string, slugs: string[], sources: string[]): EvalCandi
   detail_resolved: 'high', vector_enabled: true, expansion_applied: false, latency_ms: 42, remote: false, job_id: null, subagent_id: null, embedding_column: 'embedding',
 });
 
+const entry = (name_norm: string, target_slug: string) => ({ source_id: SRC, name_norm, target_slug, case_sensitive: false });
+
 describe('engine parity: the stores a page purge scrubs by slug', () => {
+  parityTest('the scrubs delete the retrieval event, rating, weight and gazetteer rows of a purged slug and count what they removed', {
+    methods: ['putPage', 'insertRetrievalEvents', 'applyRetrievalRatings', 'readRetrievalEvent', 'readFeedbackStatus', 'applyGazetteerEntryChanges',
+      'listGazetteerEntryKeys', 'transaction', 'deletePurgedFeedbackRows', 'deletePurgedNameStoreRows'],
+  }, async (engine) => {
+    await engine.putPage(SLUG, note('Doomed', 'The harbor ledger starts here.'));
+    await engine.putPage('notes/keeper', note('Keeper', 'Keeper notes.'));
+    const edge = `${SLUG}|mentions|notes/keeper`;
+    const keeperEdge = 'notes/keeper|mentions|notes/keeper';
+    await engine.insertRetrievalEvents([{ id: 'event-a', client_id: 'local', op: 'query',
+      pages: [{ source_id: SRC, slug: SLUG, content_hash: null, rank: 1, cited: false }, { source_id: SRC, slug: 'notes/keeper', content_hash: null, rank: 2, cited: true }],
+      links: [{ source_id: SRC, edge_key: edge, to_slug: 'notes/keeper' }, { source_id: SRC, edge_key: keeperEdge, to_slug: 'notes/keeper' }] }]);
+    await engine.applyRetrievalRatings({ eventId: 'event-a', clientId: 'local', signal: 'explicit', alpha: 0.3, targets: [
+      { kind: 'page', source_id: SRC, key: SLUG, rating: 1, content_hash: null }, { kind: 'page', source_id: SRC, key: 'notes/keeper', rating: 5, content_hash: null },
+      { kind: 'link', source_id: SRC, key: edge, rating: 2, content_hash: null }, { kind: 'link', source_id: SRC, key: keeperEdge, rating: 4, content_hash: null }] });
+    await engine.applyGazetteerEntryChanges(SRC, [], [entry('doomed', SLUG), entry('doomed ledger', SLUG), entry('keeper', 'notes/keeper')]);
+    const state = async () => {
+      const event = await engine.readRetrievalEvent('event-a');
+      const status = await engine.readFeedbackStatus();
+      return { pages: event!.pages.map(p => p.slug), links: event!.links.map(l => l.edge_key), ratings: status.ratings_explicit,
+        weights: status.weights_total, gazetteer: (await engine.listGazetteerEntryKeys(SRC)).map(e => e.target_slug).sort() };
+    };
+    const before = await state();
+    const feedback = await engine.transaction(tx => scrubPurgedSlugs(tx, SRC, [SLUG]));
+    const names = await engine.transaction(tx => scrubPurgedNameStores(tx, SRC, [SLUG]));
+    const after = await state();
+    const again = { feedback: await engine.transaction(tx => scrubPurgedSlugs(tx, SRC, [SLUG])), names: await engine.transaction(tx => scrubPurgedNameStores(tx, SRC, [SLUG])) };
+    expect(before).toMatchObject({ ratings: 4, weights: 4, gazetteer: [SLUG, SLUG, 'notes/keeper'] });
+    expect(feedback).toMatchObject({ retrieval_event_pages: 1, retrieval_event_links: 1, retrieval_feedback: 2, retrieval_weights: 2 });
+    expect(names).toMatchObject({ mention_gazetteer_entries: 2 });
+    expect(after).toEqual({ pages: ['notes/keeper'], links: [keeperEdge], ratings: 2, weights: 2, gazetteer: ['notes/keeper'] });
+    expect(again.feedback).toMatchObject({ retrieval_event_pages: 0, retrieval_event_links: 0, retrieval_feedback: 0, retrieval_weights: 0 });
+    expect(again.names).toMatchObject({ mention_gazetteer_entries: 0 });
+    return { before, feedback, names, after, again };
+  });
+
   parityTest('scrubPurgedSlugs strips a purged slug from the candidates that cover its source, keeps a slug another covered source holds, and counts what it rewrote', {
     methods: ['putPage', 'logEvalCandidate', 'listEvalCandidates', 'transaction', 'deletePurgedFeedbackRows'],
   }, async (engine, backend) => {
