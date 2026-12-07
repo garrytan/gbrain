@@ -242,6 +242,21 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     expect(await both('readEntityCardRows', ['default', { titleLc: 'household hush', slugs: [], slugLike: 'notes/household-%' }, { excludePrivate: false }], alice, slugs)).toEqual(twice(['notes/household-open']));
   });
 
+  test('g5 readSourceRow returns granted source liveness but no host path or raw config', async () => {
+    await owner.updateSourceConfig('team', { private_label: 'widget-co', owner_only: true });
+    try {
+      const raw = await owner.readSourceRow('team');
+      expect(raw).not.toBeNull();
+      const projected = { id: 'team', local_path: null, config: { owner_only: true }, archived: false };
+      expect(await both('readSourceRow', ['team'], alice, same)).toEqual(twice(projected));
+      expect(await both('readSourceRow', ['team'], bob, same)).toEqual(twice(projected));
+      expect(await both('readSourceRow', ['spare'], alice, same)).toEqual(twice(null));
+      expect(await both('readSourceRow', ['missing'], alice, same)).toEqual(twice(null));
+      expect(await both('readSourceRow', ['team'], null, same)).toEqual(twice(null));
+      expect((raw!.config as Row).private_label).toBe('widget-co');
+    } finally { await owner.updateSourceConfig('team', { private_label: null, owner_only: false }); }
+  });
+
   test('the folder access read takes its readers from the caller\'s bound identity, whatever readers the client names, on both routes', async () => {
     // What the owner answers in process for everyone: the answers the remote caller must not match.
     expect(folder(await owner.readFolderAccess(EVERY_READER))).toEqual({
