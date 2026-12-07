@@ -48,12 +48,14 @@ export { LME_BRAIN_RECYCLE_EVERY };
 import { haystackToPages, normalizeSessions } from '../eval/longmemeval/adapter.ts';
 import {
   generateAnswer,
+  READER_MAX_SESSION_CHARS,
   rawSessionId,
   readerConfigHash,
   renderRetrievedAsHypothesis,
   resolveReaderConfig,
   type ReaderConfig,
 } from '../eval/longmemeval/reader.ts';
+import { recordPostSearchTelemetry } from '../eval/longmemeval/sanitize.ts';
 import {
   DEFAULT_JUDGE_MODEL,
   JUDGE_MAX_TOKENS,
@@ -73,11 +75,14 @@ import {
   type RowLike,
 } from '../eval/longmemeval/judge-lane.ts';
 import { anyRowJudged, buildQaAccuracy, type QaAccuracyBlock } from '../eval/longmemeval/qa-accuracy.ts';
-import { emitByTypeSummary, makeEmitter, compactJsonlByQuestionId } from '../eval/longmemeval/emit.ts';
+import { buildLongMemEvalRunRecord, copyPriorQuestionRows, emitByTypeSummary, formatQaAccuracyStderr, formatRecallBucketsStderr, makeEmitter, compactJsonlByQuestionId, sameOutputFile } from '../eval/longmemeval/emit.ts';
 import type { BudgetLedger, JudgeChatFn } from '../eval/shared/judge-runner.ts';
 import {
   addRowToBucket,
+  aggregateRecallBuckets,
   buildByTypeSummaryV2,
+  buildMemScoreSummary,
+  buildQuestionErrorRow,
   buildRow,
   buildSlugToRawMap,
   collisionsTouchingGold,
@@ -85,34 +90,26 @@ import {
   floorBreaches,
   isAbstentionQuestion,
   newBucket,
+  RETRIEVED_CONTEXT_TOKEN_BASIS,
+  roundLatencyMs,
   sessionIdFromSlug,
   type ByTypeSummaryContext,
   type ByTypeSummaryV2,
   type LongMemEvalRow,
+  type MemScoreSummary,
+  type QuestionTelemetry,
   type RecallBucket,
   type SlugToRawMap,
 } from '../eval/longmemeval/metrics.ts';
 import {
-  buildRunConfig,
-  dedupeQuestions,
-  loadDataset,
-  loadQuestionIds,
-  redactSecrets,
-  retrievalConfigHash,
-  type CacheReceipt,
-  type DatasetQuestion,
-  type RetrievalPins,
+  applyReaderPromptOverride, buildRunConfig, dedupeQuestions, loadDataset,
+  loadQuestionIds, redactSecrets, retrievalConfigHash,
+  type CacheReceipt, type DatasetQuestion, type ReaderPromptOverride, type RetrievalPins,
 } from '../eval/longmemeval/run-config.ts';
 import {
-  checkResumeConfigHash,
-  checkResumeReaderConfig,
-  classifyDegradation,
-  countDegradation,
-  isScoredQuestionRow,
-  loadExpansionReplay,
-  loadResumeSet,
-  readJsonlRows,
-  seedBucketsFromRows,
+  checkResumeConfigHash, checkResumeQuestionContent, checkResumeReaderConfig,
+  classifyDegradation, countDegradation, isScoredQuestionRow, loadExpansionReplay,
+  loadResumeSet, questionContentFingerprint, readJsonlRows, seedBucketsFromRows,
   type RowSearchMeta,
 } from '../eval/longmemeval/resume.ts';
 import { EmbeddingCache, installEmbedCache, type EmbedTransportFn, type InstalledEmbedCache } from '../eval/shared/embed-cache.ts';
@@ -542,6 +539,8 @@ export interface RunOpts {
   judgeClient?: JudgeChatFn;
   /** Test seam: base retry backoff for judge timeouts / 429s (default 500ms). */
   judgeBackoffMs?: number;
+  /** Optional reader prompt override (nightly probe directness guidance without altering frozen baselines). */
+  readerPromptOverride?: ReaderPromptOverride;
 }
 
 /** Abort one question with an error row that carries extra diagnostic fields. */
@@ -637,7 +636,7 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
   let readerConfig: ReaderConfig;
   try {
     opts = parseArgs(args);
-    readerConfig = resolveReaderConfig({ mode: opts.readerMode, maxTokens: opts.readerMaxTokens });
+    readerConfig = applyReaderPromptOverride(resolveReaderConfig({ mode: opts.readerMode, maxTokens: opts.readerMaxTokens }), runOpts.readerPromptOverride);
   } catch (err: any) {
     process.stderr.write(`Error: ${err.message ?? err}\n`);
     fail(1);
@@ -670,8 +669,9 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
     try { return [q.question_id, normalizeSessions(q).map(x => x.session_id)] as const; } catch { return [q.question_id, []] as const; }
   }));
   const seedCtx = (k: number, includeAbstention: boolean) => ({ goldByQid, haystackByQid, k, includeAbstention });
-  /** Dataset row by id — the judge backfill takes question_type / answer from the dataset, not the row. */
+  /** Dataset row & content fingerprint by id — backfill and resume integrity use these. */
   const questionByQid = new Map<string, DatasetQuestion>(questions.map(q => [q.question_id, q]));
+  const fingerprintByQid = new Map<string, string>(questions.map(q => [q.question_id, questionContentFingerprint(q)]));
 
   if (opts.questionIdsPath) {
     try {
@@ -695,6 +695,12 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
     fail(1);
     return;
   }
+  const selectedQuestionIds = new Set(questions.map(q => q.question_id));
+  const selectedRecallEligibleIds = new Set(
+    questions
+      .filter(q => (opts.includeAbstention || !isAbstentionQuestion(q.question_id)) && (q.answer_session_ids?.length ?? 0) > 0)
+      .map(q => q.question_id),
+  );
 
   const trajectoryEnabled = !opts.noTrajectory;
   const { pins, knobs } = resolvePins(opts, runOpts, trajectoryEnabled, decideRun);
@@ -747,6 +753,8 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
     qaRows: RowLike[];
     judgeEstUsd: number | null;
     judgeLedger: BudgetLedger | null;
+    mixedConfig: boolean;
+    engineKind?: string;
   }
 
   const summaryRunConfig = (st: RunEndState): Record<string, unknown> => buildRunConfig({
@@ -784,15 +792,8 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
     let exitCode = 0;
     const elapsed = Math.round((Date.now() - st.runStart) / 1000);
     process.stderr.write(`\n[longmemeval] done. ${st.questionsRun} questions in ${elapsed}s. ${st.errorCount} errors.\n`);
-    if (Object.keys(st.buckets).length > 0) {
-      process.stderr.write(`[longmemeval] recall_all@${opts.topK} / recall_any@${opts.topK} by question_type:\n`);
-      for (const [t, v] of Object.entries(st.buckets).sort()) {
-        const pa = v.total === 0 ? 0 : (v.all_hit / v.total) * 100;
-        const pn = v.total === 0 ? 0 : (v.any_hit / v.total) * 100;
-        process.stderr.write(`  ${t}: all ${v.all_hit}/${v.total} (${pa.toFixed(1)}%), any ${v.any_hit}/${v.total} (${pn.toFixed(1)}%)\n`);
-      }
-      if (st.excludedAbstention > 0) process.stderr.write(`  (excluded ${st.excludedAbstention} abstention question(s); --include-abstention counts them)\n`);
-    }
+    const recallOut = formatRecallBucketsStderr(st.buckets, opts.topK, st.excludedAbstention);
+    if (recallOut) process.stderr.write(recallOut);
     if (st.cacheReceipt) {
       const c = st.cacheReceipt;
       process.stderr.write(`[longmemeval] embed cache: ${c.hits} hits, ${c.misses} misses, ${c.bypassed} bypassed, ${c.infra_faults} infra fault(s) (canonical ${c.canonical_sha256.slice(0, 12)})\n`);
@@ -818,17 +819,7 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
         runCostUsd: st.judgeLedger ? st.judgeLedger.actualUsd : null,
         methodologyNote: JUDGE_METHODOLOGY_NOTE,
       });
-      const pct = (x: number | null): string => (x === null ? 'n/a' : `${(x * 100).toFixed(1)}%`);
-      const ci = qa.ci95_bootstrap;
-      process.stderr.write(
-        `[longmemeval] qa_accuracy: headline ${pct(qa.accuracy_headline)} (${qa.correct}/${qa.total_questions}; ` +
-        `judge_errors ${qa.judge_errors}, skipped_budget ${qa.skipped_budget}, reader_errors ${qa.reader_errors}), ` +
-        `excluding errors ${pct(qa.accuracy_excluding_errors)} (${qa.correct}/${qa.judged}), ` +
-        `non-abstention ${pct(qa.accuracy_470)} (n=${qa.non_abstention_total}), abstention ${qa.abstention.correct}/${qa.abstention.total}; ` +
-        `ci95 [${pct(ci.lower)}, ${pct(ci.upper)}] (${ci.label}); judge ${qa.judge_model} v=${qa.judge_prompt_version}; ` +
-        `spend est ${qa.est_cost_usd === null ? 'unpriced' : `$${qa.est_cost_usd.toFixed(4)}`}, ` +
-        `this run $${(qa.run_cost_usd ?? 0).toFixed(4)}, all rows $${qa.actual_cost_usd.toFixed(4)}\n`,
-      );
+      process.stderr.write(formatQaAccuracyStderr(qa));
       if (opts.judge && !qa.complete) {
         const line = `[longmemeval] ${opts.allowIncompleteJudgments ? 'WARN' : 'FAIL'} --judge: judgments incomplete ` +
           `(judge_errors ${qa.judge_errors}, skipped_budget ${qa.skipped_budget}, unjudged ${qa.unjudged}) — NOT publishable; re-run with ` +
@@ -837,6 +828,13 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
         if (!opts.allowIncompleteJudgments) exitCode = 1;
       }
     }
+    const memscore: MemScoreSummary = buildMemScoreSummary(st.qaRows, {
+      k: opts.topK, aggregateRecall: aggregateRecallBuckets(st.buckets), ...(qa ? { qa } : {}),
+      selectedQuestionIds, selectedRecallEligibleIds, includeAbstention: opts.includeAbstention,
+      retrievalOnly: opts.retrievalOnly, expectedRetrievalConfigHash: retrievalHash, expectedExpansionReplay: Boolean(opts.expansionReplayPath), mixedConfig: st.mixedConfig,
+      ...(st.engineKind ? { defaultEngineKind: st.engineKind } : {}),
+    });
+    if (st.qaRows.length > 0) process.stderr.write(`[longmemeval] ${memscore.formatted}\n`);
     let summary: ByTypeSummaryV2 | undefined;
     if (opts.byType) {
       summary = buildByTypeSummaryV2(st.buckets, {
@@ -847,6 +845,7 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
         distinctSessionsInTopK: st.distinct,
         runConfig,
         ...(qa ? { qa } : {}),
+        memscore,
       });
       emitByTypeSummary(opts.outputPath, summary);
       if (opts.byTypeFloor !== undefined) {
@@ -887,36 +886,10 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
     if (opts.record) {
       const commit = gitShort(['rev-parse', '--short', 'HEAD'], 'unknown');
       const repoRoot = gitShort(['rev-parse', '--show-toplevel'], process.cwd());
-      const record: EvalRunRecord = {
-        schema_version: 3,
-        run_id: `${commit}-longmemeval-${pins.mode}-${Date.now().toString(36)}`,
-        ran_at: new Date().toISOString(),
-        suite: 'longmemeval',
-        mode: pins.mode,
-        commit,
-        seed: 0,
-        ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
-        params: {
-          ...runConfig,
-          questions_run: st.questionsRun,
-          output: opts.outputPath ?? null,
-          aggregate: summary?.aggregate ?? null,
-          mean_distinct_sessions: summary?.mean_distinct_sessions ?? null,
-          qa_accuracy: qa
-            ? {
-                accuracy_headline: qa.accuracy_headline, accuracy_excluding_errors: qa.accuracy_excluding_errors,
-                judged: qa.judged, correct: qa.correct, judge_errors: qa.judge_errors, skipped_budget: qa.skipped_budget,
-                judge_model: qa.judge_model, judge_config_hash: qa.judge_config_hash, complete: qa.complete,
-              }
-            : null,
-        },
-        status: exitCode === 0 ? 'completed' : 'failed',
-        duration_ms: Date.now() - st.runStart,
-        // Belt-and-braces: persistRunRecord redacts too; keep the caller-side scrub.
-        ...(st.errorMessages.length > 0 || exitCode !== 0
-          ? { error: redactSecrets([...(exitCode !== 0 ? [`exit ${exitCode}`] : []), ...st.errorMessages].join(' | ')) }
-          : {}),
-      };
+      const record: EvalRunRecord = buildLongMemEvalRunRecord({
+        commit, mode: pins.mode, limit: opts.limit, runConfig, questionsRun: st.questionsRun,
+        outputPath: opts.outputPath, summary, memscore, qa, exitCode, runStart: st.runStart, errorMessages: st.errorMessages,
+      });
       persistRunRecord(repoRoot, record, runOpts.recordDir);
       process.stderr.write(`[longmemeval] recorded ${record.run_id} (${record.status})\n`);
     }
@@ -927,12 +900,19 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
   // model/brain setup so a no-op resume costs ~zero. Refuse a mixed file
   // (rows produced under different retrieval pins) unless told otherwise.
   let appendOutput = false;
+  let resumeMixedConfig = false;
   /** Prior rows (resume). With --judge they are judged in place and re-emitted ahead of the new rows. */
   let priorRows: RowLike[] = [];
   /** Prior rows the --judge backfill judges from their stored hypothesis. */
   let backfill: RowLike[] = [];
   if (opts.resumeFromPath) {
-    priorRows = readJsonlRows(opts.resumeFromPath);
+    const rawPriorRows = readJsonlRows(opts.resumeFromPath);
+    priorRows = rawPriorRows.filter(r => r.kind !== 'by_type_summary' && typeof r.question_id === 'string' && selectedQuestionIds.has(r.question_id));
+    const cMsg = checkResumeQuestionContent(rawPriorRows, fingerprintByQid, selectedQuestionIds, datasetSha256);
+    if (cMsg) {
+      if (!opts.allowMixedRunConfig) { process.stderr.write(`${cMsg} Refusing to mix datasets; pass --allow-mixed-run-config to override.\n`); fail(1); return; }
+      resumeMixedConfig = true; process.stderr.write(`${cMsg} Continuing (--allow-mixed-run-config).\n`);
+    }
     const readerCheck = checkResumeReaderConfig(priorRows, readerConfig, normalizeModelId(model), opts.retrievalOnly, opts.judge);
     if (readerCheck.mismatched > 0 || readerCheck.unknown > 0) {
       process.stderr.write(`[longmemeval] resume: reader configuration mismatch (${readerCheck.mismatched} different, ${readerCheck.unknown} unknown). Refusing to mix reader modes, prompts, models or budgets even with --allow-mixed-run-config.\n`);
@@ -948,6 +928,7 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
         fail(1);
         return;
       }
+      resumeMixedConfig = true;
       process.stderr.write(`${msg} Continuing (--allow-mixed-run-config).\n`);
     }
     if (check.unstamped > 0) {
@@ -971,6 +952,7 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
           fail(1);
           return;
         }
+        resumeMixedConfig = true;
         process.stderr.write(`${msg} Continuing (--allow-mixed-run-config).\n`);
       }
       if (sel.retrievalOnly > 0) {
@@ -985,17 +967,14 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
     // Same-file resume ALWAYS appends (judge or not): rows persist as they land, so a
     // timeout/kill loses at most the in-flight question; the file is compacted to one
     // row per question_id (last wins) before the summary is written.
-    if (opts.outputPath && opts.resumeFromPath === opts.outputPath) appendOutput = true;
+    const sameResumeOutput = sameOutputFile(opts.outputPath, opts.resumeFromPath);
+    const outOfSlice = rawPriorRows.filter(r => r.kind !== 'by_type_summary' && typeof r.question_id === 'string' && !selectedQuestionIds.has(r.question_id)).length;
+    if (sameResumeOutput && outOfSlice > 0) { process.stderr.write(`[longmemeval] resume: refusing in-place narrowing (${outOfSlice} prior row(s) fall outside selected questions); pass a distinct --output path.\n`); fail(1); return; }
+    if (sameResumeOutput) appendOutput = true;
     if (questions.length === 0 && backfill.length === 0) {
       process.stderr.write(`[longmemeval] resume: nothing to do (all questions already answered${opts.judge ? ' and judged' : ''}).\n`);
-      if (opts.outputPath && opts.outputPath === opts.resumeFromPath) compactJsonlByQuestionId(opts.outputPath);
-      if (opts.judge && opts.outputPath && opts.outputPath !== opts.resumeFromPath) {
-        // A judge resume into a DIFFERENT output still copies the prior rows
-        // forward, so the new file is complete (rows + the summary below).
-        const em = makeEmitter(opts.outputPath, false);
-        for (const row of priorRows) if (row.kind !== 'by_type_summary' && typeof row.question_id === 'string') em.emit(row);
-        em.close();
-      }
+      if (sameResumeOutput && opts.outputPath) compactJsonlByQuestionId(opts.outputPath);
+      if (opts.outputPath && !sameResumeOutput) copyPriorQuestionRows(opts.outputPath, priorRows);
       // Even a no-op resume runs the FULL run-end block against the prior
       // rows (CDX-3 + review): --by-type emission, the floor gate, the
       // reranker / vector-degraded / expansion gates, and --record.
@@ -1021,6 +1000,7 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
         qaRows: priorRows,
         judgeEstUsd: null,
         judgeLedger: null,
+        mixedConfig: resumeMixedConfig,
       });
       return;
     }
@@ -1119,7 +1099,7 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
     vectorDegradedRows += deg.vectorDegraded;
     expansionFailedRows += deg.expansionFailed;
   }
-  if (opts.byType && opts.resumeFromPath) {
+  if (opts.resumeFromPath) {
     const seed = seedBucketsFromRows(keptPrior, buckets, seedCtx(opts.topK, opts.includeAbstention));
     distinct.push(...seed.distinct);
     excludedAbstention += seed.excludedAbstention;
@@ -1131,13 +1111,16 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
   const errorMessages: string[] = [];
   let cacheReceipt: CacheReceipt | null = null;
   let cacheSkipped: string | undefined;
+  let observedEngineKind: string | undefined;
   const qaRows: RowLike[] = [];
 
   const foldRow = (row: LongMemEvalRow): void => {
-    // gold_missing / slug_collisions count EVERY question row (abstention + no-gold rows here,
-    // collision-abort error rows in the catch below) — the set seedBucketsFromRows counts on resume.
+    // gold_missing / slug_collisions count EVERY question row (abstention + no-gold + error rows),
+    // matching seedBucketsFromRows on resume. Only scored rows (non-error or answered) feed
+    // recall buckets and excluded_abstention so live and resumed recall denominators match.
     if (row.gold_missing_from_haystack.length > 0) goldMissing++;
     if (row.slug_collision > 0) slugCollisions++;
+    if (!isScoredQuestionRow(row)) return;
     if (row.abstention && !opts.includeAbstention) { excludedAbstention++; return; }
     if (typeof row.recall_all_hit !== 'boolean') return; // no gold → not in the denominator
     const bucket = buckets[row.question_type] ?? (buckets[row.question_type] = newBucket());
@@ -1245,15 +1228,17 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
       for (const row of keptPrior) {
         if (row.kind === 'by_type_summary' || typeof row.question_id !== 'string') continue;
         qaRows.push(row);
-        // Rewrite into a DIFFERENT file: carry every prior row forward. Same-file
-        // append: the rows are already on disk.
-        if (opts.judge && !appendOutput) emitter.emit(row);
+        // Rewrite into a DIFFERENT output file (judge or non-judge): carry
+        // every prior row forward. Same-file append: rows are already on disk.
+        if (!appendOutput && (Boolean(opts.outputPath) || opts.judge)) emitter.emit(row);
       }
       for (const q of questions) {
         const brain = await brains.next();
+        observedEngineKind = brain.kind;
         const qStart = Date.now();
+        const telemetry: QuestionTelemetry = { engine_kind: brain.kind };
         try {
-          const outcome = await runOneQuestion(brain, q, ctx);
+          const outcome = await runOneQuestion(brain, q, ctx, telemetry);
           if (judgeCtx && typeof outcome.row.error !== 'string') {
             // Judge inline from the row's hypothesis (the same path the backfill
             // takes). A judge THROW (judgeRow never throws for a transport
@@ -1295,18 +1280,10 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
           const extra = err instanceof QuestionAbort ? err.extra : {};
           if (extra.expansion_replay_miss === true) expansionReplayMiss++;
           if (typeof extra.slug_collision === 'number' && extra.slug_collision > 0) slugCollisions++;
-          // Error rows carry question + question_type so the cross-modal
-          // --batch consumer can flag them as upstream errors instead of
-          // silently dropping them from the denominator.
-          const errorRow: RowLike = {
-            question_id: q.question_id,
-            question: q.question,
-            question_type: q.question_type,
-            hypothesis: '',
-            error: message,
-            retrieval_config_hash: retrievalHash,
-            ...extra,
-          };
+          const errorRow: RowLike = buildQuestionErrorRow({
+            question_id: q.question_id, question: q.question, question_type: q.question_type,
+            error: message, retrieval_config_hash: retrievalHash, question_fingerprint: fingerprintByQid.get(q.question_id), engine_kind: brain.kind, telemetry, extra,
+          });
           emitter.emit(errorRow);
           qaRows.push(errorRow);
           progress.tick(1, `${q.question_id} (error)`);
@@ -1366,14 +1343,18 @@ export async function runEvalLongMemEval(args: string[], runOpts: RunOpts = {}):
     errorCount, errorMessages, cacheReceipt, cacheSkipped,
     questionsRun: questions.length, runStart,
     qaRows, judgeEstUsd, judgeLedger,
+    mixedConfig: resumeMixedConfig,
+    ...(questions.length > 0 && observedEngineKind ? { engineKind: observedEngineKind } : {}),
   });
 }
+
 
 
 async function runOneQuestion(
   engine: BrainEngine,
   q: DatasetQuestion,
   ctx: RunContext,
+  telemetry?: QuestionTelemetry,
 ): Promise<QuestionOutcome> {
   const { opts } = ctx;
   const slugToRaw = buildSlugToRawMap(q);
@@ -1428,6 +1409,8 @@ async function runOneQuestion(
   let pool: SearchResult[] | undefined;
   let preRerank: SearchResult[] | undefined;
   let viaRow: viaOperation.ViaOperationRow | undefined;
+  let searchLatencyMs: number | undefined;
+  let retrievedContextTokens = 0;
   // The embed-producing section (import + search) runs in ONE embed-cache
   // transaction and COMMITS before the trajectory lookup / reader call.
   const results: SearchResult[] = await ctx.embedTxn(async () => {
@@ -1452,24 +1435,31 @@ async function runOneQuestion(
     }
     if (ctx.synopsis) Object.assign(extra0, { contextual_synopsis: await synopsisTier.applySynopsisTier(engine, adapterPages, ctx.synopsis) });
     if (ctx.factKeys) Object.assign(extra0, { fact_keys: await retrievalArms.applyFactKeyArm(engine, adapterPages, ctx.factKeys.arm, ctx.factKeys.spend) });
+    const searchStart = performance.now();
+    let searched: SearchResult[];
     if (opts.viaOp.op) {
       const via = await viaOperation.runViaOperation(engine, q.question, { ...opts.viaOp, op: opts.viaOp.op }, ctx.expectExpansion);
       meta = via.meta; viaRow = via.row;
-      return via.results;
+      searched = via.results;
+    } else if (opts.keywordOnly) {
+      searched = await engine.searchKeyword(q.question, { limit: opts.topK });
+    } else {
+      const searchOpts: HybridSearchOpts = {
+        limit: opts.arms.timeScope ? Math.max(opts.topK, opts.arms.timeScopePool) : opts.topK,
+        // Per-call wins over the bundle: expansion fires ONLY with --expansion.
+        expansion: opts.expansion,
+        ...(expandFn ? { expandFn } : {}),
+        ...(opts.expansionVariantBudget !== undefined ? { expansionVariantBudget: opts.expansionVariantBudget } : {}),
+        onMeta: (m) => { meta = m; }, ...decideLane.lmeDecideSearchOpts(ctx.decide),
+        ...(opts.capturePool
+          ? { onRerankPool: (p: readonly SearchResult[], pre?: readonly SearchResult[]) => { pool = [...p]; preRerank = pre ? [...pre] : undefined; } }
+          : {}),
+      };
+      searched = retrievalArms.scopeResults(await hybridSearch(engine, q.question, searchOpts), opts.arms, { q, pageMeta, slugToRaw, gold, k: opts.topK, extra: extra0 });
     }
-    if (opts.keywordOnly) return engine.searchKeyword(q.question, { limit: opts.topK });
-    const searchOpts: HybridSearchOpts = {
-      limit: opts.arms.timeScope ? Math.max(opts.topK, opts.arms.timeScopePool) : opts.topK,
-      // Per-call wins over the bundle: expansion fires ONLY with --expansion.
-      expansion: opts.expansion,
-      ...(expandFn ? { expandFn } : {}),
-      ...(opts.expansionVariantBudget !== undefined ? { expansionVariantBudget: opts.expansionVariantBudget } : {}),
-      onMeta: (m) => { meta = m; }, ...decideLane.lmeDecideSearchOpts(ctx.decide),
-      ...(opts.capturePool
-        ? { onRerankPool: (p: readonly SearchResult[], pre?: readonly SearchResult[]) => { pool = [...p]; preRerank = pre ? [...pre] : undefined; } }
-        : {}),
-    };
-    return retrievalArms.scopeResults(await hybridSearch(engine, q.question, searchOpts), opts.arms, { q, pageMeta, slugToRaw, gold, k: opts.topK, extra: extra0 });
+    searchLatencyMs = roundLatencyMs(performance.now() - searchStart);
+    retrievedContextTokens = recordPostSearchTelemetry(searched, pageMeta, READER_MAX_SESSION_CHARS, searchLatencyMs, engine.kind, telemetry);
+    return searched;
   });
 
   // Trajectory routing for temporal / knowledge_update intents. Skips for
@@ -1487,13 +1477,14 @@ async function runOneQuestion(
   let readerFields: Record<string, unknown>;
   if (opts.retrievalOnly) {
     hypothesis = renderRetrievedAsHypothesis(results, slugToRaw);
-    readerFields = { retrieval_only: true };
+    readerFields = { retrieval_only: true, reader_input_tokens: null };
   } else {
     // The gateway is called with the NORMALIZED id (gatewayClient normalizes
     // again, idempotently), so the snapshot comparison inside generateAnswer
     // sees the same string the provider echoes — a bare alias never shows up
     // as a fake `reader_model_snapshot`.
-    const answer = decideLane.lmeAbstention(ctx.decide, meta) ?? await generateAnswer(ctx.client, q, results, pageMeta, slugToRaw, normalizeModelId(ctx.model), route.block, ctx.readerConfig);
+    const abstained = decideLane.lmeAbstention(ctx.decide, meta);
+    const answer = abstained ?? await generateAnswer(ctx.client, q, results, pageMeta, slugToRaw, normalizeModelId(ctx.model), route.block, ctx.readerConfig);
     const readerError = answer.finish_reason === 'max_tokens' ? 'reader_max_tokens'
       : answer.finish_reason !== 'end_turn' ? 'reader_unknown_finish_reason'
       : answer.text === '' ? 'reader_empty_response' : null;
@@ -1507,6 +1498,7 @@ async function runOneQuestion(
       reader_max_tokens: ctx.readerConfig.maxTokens,
       reader_config_hash: ctx.readerHash,
       reader_finish_reason: answer.finish_reason, reader_usage: answer.usage,
+      reader_input_tokens: abstained ? null : (typeof answer.usage?.total_input_tokens === 'number' && answer.usage.total_input_tokens > 0 ? answer.usage.total_input_tokens : null),
       ...(readerError ? { error: readerError } : {}),
       ...(readerError && answer.text ? { reader_partial_output: answer.text } : {}),
       reader_context_chars: answer.context_chars,
@@ -1530,6 +1522,10 @@ async function runOneQuestion(
   const extra: Record<string, unknown> = {
     ...extra0,
     retrieval_config_hash: ctx.retrievalConfigHash,
+    question_fingerprint: questionContentFingerprint(q), engine_kind: engine.kind,
+    ...(searchLatencyMs !== undefined ? { search_latency_ms: searchLatencyMs } : {}),
+    retrieved_context_tokens: retrievedContextTokens,
+    retrieved_context_token_basis: RETRIEVED_CONTEXT_TOKEN_BASIS,
     ...readerFields,
     search_meta: searchMeta,
     ...(expansionVariants ? { expansion_variants: expansionVariants } : {}),
