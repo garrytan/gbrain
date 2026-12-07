@@ -1547,6 +1547,8 @@ impl Store {
                 revision_receipt: Default::default(),
             };
             write_page(tx, &record)?;
+            // `HOLD_BIND_CTE`: the holds that were waiting for this slug now follow this page.
+            crate::trust::write_gate::bind_waiting_holds(tx, &record)?;
             let state = BodyState {
                 body_storage: "segmented".into(),
                 body_generation: 0,

@@ -280,11 +280,13 @@ fn holds_and_receipts_go_with_their_dedupe_keys() {
     let second = hold(SLUG, "fp-2", "default");
     let keeper = hold("notes/keeper", "fp-3", "default");
     hold(SLUG, "fp-4", "other");
-    let deleted = store.delete_purged_page_holds("default", SLUG).unwrap();
+    let deleted = store
+        .delete_purged_page_holds("default", SLUG, None)
+        .unwrap();
     assert_eq!(deleted, vec![first.to_string(), second.to_string()]);
     assert!(
         store
-            .delete_purged_page_holds("default", SLUG)
+            .delete_purged_page_holds("default", SLUG, None)
             .unwrap()
             .is_empty()
     );

@@ -17,8 +17,11 @@
 //!   index), which follows the page through a rename.
 //!
 //! Ids come from the `write_gate_receipts` and `write_gate_holds` counters and start at 1. Neither
-//! table has a foreign key in Postgres, so a source or page delete leaves these rows. A page purge's
-//! sweep removes the holds of its slug and the receipts that name it (`write_gate/purge.rs`); a
+//! table has a foreign key in Postgres, so a source or page delete leaves these rows. A hold written
+//! before its page exists binds to the page when the page is first created at its slug, unless the
+//! hold's own page was renamed away from that slug (`write_gate/binding.rs`). A page purge's sweep
+//! removes the holds bound to the purged page, wherever it was renamed to, and the unbound holds at
+//! its slug, together with the receipts that name them (`write_gate/purge.rs`); a
 //! source delete (`sources::delete_source_record`) removes the source's holds with their receipts
 //! through [`remove_source_holds`], as `removedSourceScrubCtes` does.
 
@@ -33,10 +36,12 @@ use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod binding;
 mod purge;
 
+pub(crate) use binding::bind_waiting_holds;
 pub use purge::PurgedSlugPage;
-pub(crate) use purge::delete_slug_holds;
+pub(crate) use purge::{PurgedPage, delete_slug_holds};
 
 const RECEIPT: u8 = 0x02;
 const RECEIPT_TARGET: u8 = 0x03;
@@ -576,21 +581,39 @@ fn all_holds(read: &dyn KvRead) -> Result<Vec<HoldRecord>> {
 }
 
 /// A page purge receipt's probe of the write-gate holds (`countPurgeStoreProbe` on `write_gate_holds`): how many holds of
-/// `source_id` name `slug`, in any status.
-/// The slugs of the holds of `source_id` (read by slug alone: a hold bound to a page that was renamed since is read at the slug it was last written under).
-pub(crate) fn source_hold_slugs(read: &dyn KvRead, source_id: &str) -> Result<Vec<String>> {
-    Ok(all_holds(read)?
-        .into_iter()
-        .filter(|h| h.source_id == source_id)
-        .map(|h| h.slug)
-        .collect())
+/// `source_id` a purge of the page `page_id` (None when the probe names no id) at `slug` leaves behind, in any status:
+/// `holdResidueOfDeletedPageSql`, without the candidate-marked holds the store does not keep.
+pub(crate) fn count_for_page(
+    read: &dyn KvRead,
+    source_id: &str,
+    page_id: Option<u64>,
+    slug: &str,
+) -> Result<usize> {
+    let mut count = 0;
+    for hold in binding::source_holds(read, source_id)? {
+        if binding::owned_by_deleted_page(read, &hold, page_id, slug)? {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
-pub(crate) fn count_for_slug(read: &dyn KvRead, source_id: &str, slug: &str) -> Result<usize> {
-    Ok(all_holds(read)?
-        .iter()
-        .filter(|h| h.source_id == source_id && h.slug == slug)
-        .count())
+/// The holds of `source_id` held for the page `page_id` (None when no page holds `slug`) at `slug`, in any status and kind:
+/// `holdAppliesToPageSql`. A bound hold applies to its page alone, whatever either is called; an unbound one to the page at
+/// its slug and to a page its slug leads to through the rename record.
+fn holds_for_page(
+    read: &dyn KvRead,
+    source_id: &str,
+    page_id: Option<u64>,
+    slug: &str,
+) -> Result<Vec<HoldRecord>> {
+    let mut out = Vec::new();
+    for hold in binding::source_holds(read, source_id)? {
+        if binding::applies_to_page(read, source_id, hold.page_id, &hold.slug, page_id, slug)? {
+            out.push(hold);
+        }
+    }
+    Ok(out)
 }
 
 /// The `scrub_write_gate_holds` and `scrub_write_gate_receipts` steps of a source delete
@@ -611,19 +634,29 @@ pub(crate) fn remove_source_holds(tx: &mut dyn KvWrite, source_id: &str) -> Resu
     Ok(())
 }
 
-/// The fingerprints of the holds with `kind = 'fact'` and `status = 'held'` on page (`source_id`,
-/// `slug`), as the fence overlay (`engine-sql/cli-reads-ops.ts` `readFenceOverlayRows`) matches a
-/// fence row's fingerprint against them.
+/// Whether any hold of `source_id` is held for the page `page_id` (None when no page holds `slug`) at `slug`
+/// (`holdAppliesToPageSql`, which `concept-rebuild.ts` `STATED_SQL` tests).
+pub(crate) fn any_hold_for_page(
+    read: &dyn KvRead,
+    source_id: &str,
+    page_id: Option<u64>,
+    slug: &str,
+) -> Result<bool> {
+    Ok(!holds_for_page(read, source_id, page_id, slug)?.is_empty())
+}
+
+/// The fingerprints of the holds with `kind = 'fact'` and `status = 'held'` held for the page `page_id` (None when no page holds
+/// `slug`) at (`source_id`, `slug`), as the fence overlay (`engine-sql/cli-reads-ops.ts` `readFenceOverlayRows`) matches a fence
+/// row's fingerprint against them.
 pub(crate) fn held_fact_fingerprints(
     read: &dyn KvRead,
     source_id: &str,
+    page_id: Option<u64>,
     slug: &str,
 ) -> Result<std::collections::HashSet<String>> {
-    Ok(all_holds(read)?
+    Ok(holds_for_page(read, source_id, page_id, slug)?
         .into_iter()
-        .filter(|h| {
-            h.kind == "fact" && h.status == "held" && h.source_id == source_id && h.slug == slug
-        })
+        .filter(|h| h.kind == "fact" && h.status == "held")
         .map(|h| h.fingerprint)
         .collect())
 }
@@ -633,7 +666,9 @@ pub(crate) fn held_fact_fingerprints(
 pub(crate) struct ReleasedFactHold {
     pub id: u64,
     pub source_id: String,
+    /// The slug the hold was last written under, and the page it is bound to (None while unbound).
     pub slug: String,
+    pub page_id: Option<u64>,
     pub row_num: Option<String>,
     pub request_id: Option<String>,
 }
@@ -648,11 +683,31 @@ pub(crate) fn released_fact_holds(read: &dyn KvRead) -> Result<Vec<ReleasedFactH
             row_num: h.payload.get("row_num").and_then(jsonb_field_text),
             source_id: h.source_id,
             slug: h.slug,
+            page_id: h.page_id,
             request_id: h.request_id,
         })
         .collect();
     out.sort_by_key(|h| h.id);
     Ok(out)
+}
+
+impl ReleasedFactHold {
+    /// `holdAppliesToPageSql` for the page `page_id` (None when no page holds `slug`) at `slug` in this hold's source.
+    pub(crate) fn applies_to_page(
+        &self,
+        read: &dyn KvRead,
+        page_id: Option<u64>,
+        slug: &str,
+    ) -> Result<bool> {
+        binding::applies_to_page(
+            read,
+            &self.source_id,
+            self.page_id,
+            &self.slug,
+            page_id,
+            slug,
+        )
+    }
 }
 
 /// A hold id in `target_id` text form (`h.id::text = r.target_id`): only the canonical decimal
@@ -1356,17 +1411,67 @@ mod tests {
         assert_eq!(row["page_id"], Value::Null);
         // Deleting the page's holds leaves neither entry: the same content then opens a new hold.
         assert_eq!(
-            s.delete_purged_page_holds("default", "").unwrap(),
+            s.delete_purged_page_holds("default", "", Some(page_id))
+                .unwrap(),
             vec![a.to_string()]
         );
         let again = s.upsert_write_gate_hold(hold("fp-1")).unwrap();
         assert_ne!(again, a);
         assert_eq!(
-            s.delete_purged_page_holds("default", "people/alice-example")
+            s.delete_purged_page_holds("default", "people/alice-example", Some(page_id))
                 .unwrap(),
             vec![again.to_string()]
         );
         assert_eq!(s.upsert_write_gate_hold(hold("fp-1")).unwrap(), again + 1);
+    }
+
+    #[test]
+    fn a_page_created_later_binds_the_holds_waiting_at_its_slug_unless_its_page_was_renamed_away() {
+        let s = store();
+        // Written before any page has the slug: unbound, and a hold of another source or slug stays so.
+        let waiting = s.upsert_write_gate_hold(hold("fp-1")).unwrap();
+        let other_source = s
+            .upsert_write_gate_hold(HoldInput {
+                source_id: "other".into(),
+                ..hold("fp-1")
+            })
+            .unwrap();
+        let elsewhere = s
+            .upsert_write_gate_hold(HoldInput {
+                slug: "people/bob-example".into(),
+                ..hold("fp-1")
+            })
+            .unwrap();
+        let bound =
+            |id: u64| s.get_write_gate_hold_row(id as i64).unwrap().unwrap()["page_id"].clone();
+        assert_eq!(bound(waiting), Value::Null);
+        let page_id: i64 = page(&s, "people/alice-example").parse().unwrap();
+        assert_eq!(bound(waiting), page_id);
+        assert_eq!(bound(other_source), Value::Null);
+        assert_eq!(bound(elsewhere), Value::Null);
+        // The page moves; the same hold written under the new slug re-opens the bound row.
+        s.update_slug("people/alice-example", "people/alice-b", None)
+            .unwrap();
+        let again = s
+            .upsert_write_gate_hold(HoldInput {
+                slug: "people/alice-b".into(),
+                ..hold("fp-1")
+            })
+            .unwrap();
+        assert_eq!(again, waiting);
+        // A name a page was renamed away from: a hold written there while no page has it stays unbound when a new page
+        // takes the name, because its page still exists under the new name.
+        page(&s, "people/old-name");
+        s.update_slug("people/old-name", "people/new-name", None)
+            .unwrap();
+        let moved = s
+            .upsert_write_gate_hold(HoldInput {
+                slug: "people/old-name".into(),
+                ..hold("fp-2")
+            })
+            .unwrap();
+        page(&s, "people/old-name");
+        assert_eq!(bound(moved), Value::Null);
     }
 
     #[test]

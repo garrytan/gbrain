@@ -178,23 +178,6 @@ fn extracted_from_page(f: &crate::facts::FactRecord, slug: &str) -> Option<bool>
         .map(|c| crate::facts::repair::context_head(c) == slug)
 }
 
-/// `holdReachCte`: the slugs a hold's slug leads to through the source's slug aliases (alias to canonical) and rename
-/// record (old to new), the hold's own slug included; a cycle ends.
-fn hold_reach(read: &dyn KvRead, source_id: &str, start: &str) -> Result<BTreeSet<String>> {
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut queue = vec![start.to_string()];
-    while let Some(slug) = queue.pop() {
-        if !seen.insert(slug.clone()) {
-            continue;
-        }
-        if let Some(alias) = crate::aliases::read_slug_alias(read, source_id, &slug)? {
-            queue.push(alias.canonical_slug);
-        }
-        queue.extend(crate::aliases::renamed_to(read, source_id, &slug)?);
-    }
-    Ok(seen)
-}
-
 /// The kinds of `STATED_SQL`, in its array order.
 fn stated_kinds(
     read: &dyn KvRead,
@@ -280,14 +263,8 @@ fn stated_kinds(
     );
     // The store keeps no core_edit_notices (facts/page_purge_sweep.rs), so none is stated here.
     add("core_edit_notices", false);
-    let mut hold = false;
-    for start in crate::trust::write_gate::source_hold_slugs(read, source_id)? {
-        // A hold keeps no page id or candidate list here, so it reaches the page by its slug or a rename of it.
-        if start == slug || hold_reach(read, source_id, &start)?.contains(slug) {
-            hold = true;
-            break;
-        }
-    }
+    // `holdAppliesToPageSql('h', $1, $3)`: a hold bound to this page, or an unbound one at its slug or leading to it.
+    let hold = crate::trust::write_gate::any_hold_for_page(read, source_id, page_id, slug)?;
     add("write_gate_holds", hold);
     add(
         "title",

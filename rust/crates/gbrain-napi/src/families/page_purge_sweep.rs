@@ -29,15 +29,19 @@ impl Brain {
         })
     }
 
-    /// `deletePurgedPageHolds`: deletes every hold of the slug in the source; resolves their ids as text.
+    /// `deletePurgedPageHolds`: deletes the holds a purge of the page owns (bound to `page_id`, or unbound and reaching the slug);
+    /// resolves their ids as text.
     #[napi]
     pub fn delete_purged_page_holds<'env>(
         &self,
         env: &'env Env,
         source_id: String,
         slug: String,
+        page_id: Option<i64>,
     ) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| s.delete_purged_page_holds(&source_id, &slug))
+        self.run(env, move |s| {
+            s.delete_purged_page_holds(&source_id, &slug, page_id)
+        })
     }
 
     /// `deletePurgedPageGateReceipts`: deletes the gate receipts naming the page, its facts, its takes or its holds; resolves how many.

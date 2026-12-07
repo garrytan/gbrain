@@ -223,7 +223,7 @@ describe('engine parity: write gate holds follow their page id', () => {
 
       // The stated-row check of a concept rebuild.
       const lists = { derivedLinkSources: ['markdown'], statedLabelKeys: ['access'], synthesisKeys: ['type', 'title'] };
-      const stated = async (id: number, slug: string) => (await engine.readConceptStatedKinds(id, 'default', slug, lists)).kinds.includes('write_gate_holds');
+      const stated = async (id: number, slug: string) => (await engine.readConceptStatedKinds(id, 'default', slug, lists)).kinds!.includes('write_gate_holds');
       const concept = { renamed: await stated(p, 'notes/b'), reusedName: await stated(q, 'notes/a') };
 
       // The purge receipt's probe: what a purge of the page at this slug would leave behind.

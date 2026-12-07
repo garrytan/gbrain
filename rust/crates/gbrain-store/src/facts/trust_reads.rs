@@ -133,16 +133,19 @@ impl Store {
             };
             let row_text = row_num.to_string();
             let request = origin_text(&f, "request_id");
-            let hold = holds
-                .iter()
-                .rev()
-                .find(|h| {
-                    h.source_id == f.source_id
-                        && h.slug == slug
-                        && h.row_num.as_deref() == Some(row_text.as_str())
-                        && h.request_id == request
-                })
-                .map(|h| h.id);
+            // `holdAppliesToPageSql` is given the page at (source, slug), live or soft-deleted, as the SQL subselect finds it.
+            let page_id = crate::pages::read_page(&*read, &f.source_id, slug)?.map(|p| p.id);
+            let mut hold = None;
+            for h in holds.iter().rev() {
+                if h.source_id == f.source_id
+                    && h.row_num.as_deref() == Some(row_text.as_str())
+                    && h.request_id == request
+                    && h.applies_to_page(&*read, page_id, slug)?
+                {
+                    hold = Some(h.id);
+                    break;
+                }
+            }
             if let Some(hold_id) = hold {
                 matched.push((f, hold_id));
             }
