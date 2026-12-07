@@ -675,7 +675,7 @@ export function analyzeCrate(crateDir) {
   for (const ref of references.filter(r => r.isUse)) {
     const name = ref.segs.at(-1);
     const importTargets = resolvePath(ref.segs, ref.scope, ref.test);
-    if (ref.segs.at(-1) === '*' && importTargets.some(t => t.kind === 'module' && macroDefinitions.some(d => d.module === t.value && d.generated.length && macroCalls.some(c => c.name === d.name && c.scope.module === d.module)))) {
+    if (ref.segs.at(-1) === '*' && importTargets.some(t => t.kind === 'module' && macroDefinitions.some(d => d.module === t.value && d.generated.length && macroCalls.some(c => c.name === d.name && c.scope === d.module)))) {
       diagnostic(ref.file, ref.pos, 'banned_generated_item_import', 'globs cannot import from a module with macro-generated items');
     }
     for (const def of macroDefinitions) {

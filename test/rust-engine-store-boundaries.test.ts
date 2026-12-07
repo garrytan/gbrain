@@ -1442,4 +1442,11 @@ return finalTwoCases;
     const r = run('--root', root); expect(r.code).toBe(c.want); if (c.diagnostic) expect(r.stdout).toContain(c.diagnostic);
   });
 
+  it('closing lexical macro: function-local generated items do not taint ordinary module globs', () => {
+    const root = copyOfGood();
+    add(root, 'kv.rs', 'pub struct Ordinary; pub fn helper() { macro_rules! made { () => { struct Local; }; } made!(); }');
+    pages(root, 'use crate::kv::*; pub fn take(_: Ordinary) {}');
+    expect(run('--root', root).code).toBe(0);
+  });
+
 });
