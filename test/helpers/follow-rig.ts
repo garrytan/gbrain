@@ -47,7 +47,7 @@ export async function openFollowRig(primary: BrainEngine, addon: RustAddon, dir:
   const rust = openRustEngine({ addon, databasePath: storePath });
   await rust.connect({ engine: 'pglite', database_path: storePath } as never);
   const store = await (rust as unknown as { storeFor(member: string): Promise<FollowStore> }).storeFor('follow');
-  const waiters = new Map<number, (resp: { ok: boolean; value?: unknown; error?: { code: string; message: string } }) => void>();
+  const waiters = new Map<number, (resp: { ok: boolean; value?: unknown; error?: { code: string; message: string; reason?: string; relation?: string; column?: string } }) => void>();
   const child = new FollowChild({
     dir, store: async () => store, owner: () => true,
     writeControl: (line) => { const msg = JSON.parse(line); if (msg.t === 'dirty') opts.dirty?.(msg.relation); else waiters.get(msg.id)?.(msg); },
@@ -56,7 +56,7 @@ export async function openFollowRig(primary: BrainEngine, addon: RustAddon, dir:
   let nextId = 0;
   const rpc = <T>(method: string, args: Record<string, unknown> = {}): Promise<T> => new Promise<T>((resolve, reject) => {
     const id = ++nextId;
-    waiters.set(id, (resp) => { waiters.delete(id); if (resp.ok) resolve(resp.value as T); else reject(Object.assign(new Error(resp.error?.message), { code: resp.error?.code })); });
+    waiters.set(id, (resp) => { waiters.delete(id); if (resp.ok) resolve(resp.value as T); else reject(Object.assign(new Error(resp.error?.message), { code: resp.error?.code, reason: resp.error?.reason, relation: resp.error?.relation, column: resp.error?.column })); });
     child.handle({ t: 'rpc', id, method, args });
   });
   const reads = openReadSource(primary, { pauseMs: 0 });

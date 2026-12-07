@@ -224,11 +224,23 @@ async function carryStep(record: SwapRecord, deps: SwapRunDeps, gate: ManagedRun
       }, plan);
     } catch (error) {
       if (error instanceof CarryError || isManagedRefusal(error) || isStorageRefusal(error)) throw error;
-      throw new CarryError('carry_failed', message(error));
+      throw storeCarryRefusal(error);
     } finally {
       await rust.close();
     }
   });
+}
+
+/**
+ * A store refusal of a carry call as a `CarryError`: the store's carry reason (`carry_consumer_live`,
+ * `carry_entry_mismatch`, ...) becomes the code, with the relation and column it names; any other error is `carry_failed`.
+ */
+function storeCarryRefusal(error: unknown): CarryError {
+  const e = error as { reason?: unknown; relation?: unknown; column?: unknown };
+  const reason = typeof e?.reason === 'string' && /^carry_[a-z_]{1,40}$/.test(e.reason) ? e.reason : null;
+  if (!reason) return new CarryError('carry_failed', message(error));
+  const at = typeof e.relation === 'string' ? ` (${e.relation}${typeof e.column === 'string' ? `.${e.column}` : ''})` : '';
+  return new CarryError(reason, `${message(error)}: ${reason}${at}`);
 }
 
 /** Whether the record holds a managed carry verified for the plan the gate read this invocation. */

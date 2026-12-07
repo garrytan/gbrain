@@ -1128,6 +1128,10 @@ describe('supervisor request channel', () => {
     const bad = sup.request('m');
     children[0]!.stdout.write(JSON.stringify({ t: 'resp', id: 2, ok: false, error: { code: 'not_owner', message: 'no' } }) + '\n');
     await expect(bad).rejects.toMatchObject({ code: 'not_owner' });
+    // A managed-carry refusal keeps the reason, relation and column the child allowlisted (follow-child.ts carryDetail).
+    const carry = sup.request('carryManagedFinish');
+    children[0]!.stdout.write(JSON.stringify({ t: 'resp', id: 3, ok: false, error: { code: 'invalid_state', message: 'invalid_state', reason: 'carry_consumer_live', relation: 'persistence_consumers', column: 'renewed_at' } }) + '\n');
+    await expect(carry).rejects.toMatchObject({ code: 'invalid_state', reason: 'carry_consumer_live', relation: 'persistence_consumers', column: 'renewed_at' });
   });
   test('pending calls reject when the child exits, and a call with no child rejects', async () => {
     const { sup, children } = harness();

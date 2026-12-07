@@ -372,6 +372,32 @@ function killOnce<A extends unknown[]>(when: (...a: A) => boolean): (...a: A) =>
     await assertNoCarryTracking(w.primary);
   }, 240_000);
 
+  // The store judges a consumer stale by the primary's clock: one that renewed long ago does not keep the run from
+  // finishing, and one that renewed just now refuses the finish by name, with the fence up.
+  test('a managed swap finishes past a consumer that stopped renewing and refuses carry_consumer_live for one that renews', async () => {
+    const consumer = (renewed: string) => `INSERT INTO persistence_consumers (host_id, pid, nonce, kind, mode, renewed_at, host_json_path, persistence_home, version)
+      VALUES (gen_random_uuid(), 4242, gen_random_uuid()::text, 'cli', 'full', ${renewed}, '/var/empty/host.json', '/var/empty', 'test')`;
+    const stale = await open({ managedSwapEnv: '1' });
+    await managedRows(stale.primary);
+    await stale.primary.executeRaw(consumer("now() - interval '10 minutes'"));
+    expect(await runManaged(stale)).toBeNull();
+    expect(readSwapRecord(stale.deps.recordPath)!.state).toBe('succeeded');
+    await stale.rig.close().catch(() => undefined);
+    await stale.primary.disconnect().catch(() => undefined);
+    world = null;
+    const live = await open({ managedSwapEnv: '1' });
+    await managedRows(live.primary);
+    await live.primary.executeRaw(consumer('now()'));
+    const refused = await runManaged(live);
+    expect((refused as OperationError).reason).toBe('verification_incomplete');
+    const stopped = readSwapRecord(live.deps.recordPath)!;
+    expect(stopped.state).toBe('fenced');
+    expect(String((refused as OperationError).message)).toContain('carry_consumer_live (persistence_consumers)');
+    expect(stopped.error!.code).toBe('carry_consumer_live');
+    expect(await primaryFenced(live.primary, stopped.run_id)).toBe(true);
+    expect(configEngine(live)).toBe('pglite');
+  }, 240_000);
+
   // ES-04: an unmanaged run's record and status gain no managed field.
   test('an unmanaged run records no managed carry and no verified seed plan, and leaves no change tracking', async () => {
     const w = await open();

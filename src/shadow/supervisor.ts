@@ -620,11 +620,14 @@ export class ShadowSupervisor implements MirrorTransport {
     while ((nl = this.controlBuffer.indexOf('\n')) >= 0) {
       const line = this.controlBuffer.slice(0, nl);
       this.controlBuffer = this.controlBuffer.slice(nl + 1);
-      let msg: { t?: string; reason?: string; relation?: string; id?: number; kind?: string; session?: string; ok?: boolean; value?: unknown; error?: { code?: string; message?: string } };
+      let msg: { t?: string; reason?: string; relation?: string; id?: number; kind?: string; session?: string; ok?: boolean; value?: unknown; error?: { code?: string; message?: string; reason?: string; relation?: string; column?: string } };
       try { msg = JSON.parse(line); } catch { continue; }
       if (msg.t === 'hb') this.lastHeartbeat = this.o.now();
       else if (msg.t === 'resp' && typeof msg.id === 'number') {
-        const err = msg.ok ? undefined : new Error(msg.error?.message ?? 'rpc failed') as Error & { code?: string }; if (err) err.code = msg.error?.code ?? 'rpc_failed'; this.settleRequest(msg.id, msg.value, err);
+        const err = msg.ok ? undefined : new Error(msg.error?.message ?? 'rpc failed') as Error & { code?: string }; if (err) err.code = msg.error?.code ?? 'rpc_failed';
+        // A managed-carry refusal also names its reason, relation and column (follow-child.ts carryDetail): keep them.
+        if (err) for (const k of ['reason', 'relation', 'column'] as const) if (typeof msg.error?.[k] === 'string') (err as Error & Record<string, unknown>)[k] = msg.error[k];
+        this.settleRequest(msg.id, msg.value, err);
       }
       else if (msg.t === 'ask' && typeof msg.id === 'number' && msg.session === this.session) void this.answerAsk(msg as { id: number; kind: string }, from, this.session);
       else if (msg.t === 'dirty' && msg.relation) { try { this.o.onDirty?.(msg.relation); } catch { /* best effort */ } }

@@ -213,6 +213,12 @@ async function readRowsByKey(primary: BrainEngine, plan: DigestPlan, keys: reado
   return out;
 }
 
+/** The primary's clock, ISO-8601 in UTC: the store judges a consumer stale against it, not against this host's clock. */
+async function primaryNow(primary: BrainEngine): Promise<string> {
+  const [row] = await primary.executeRaw<{ now: string }>(`SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS now`);
+  return row!.now;
+}
+
 async function primaryCount(primary: BrainEngine, relation: string): Promise<number> {
   const [row] = await primary.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM ${quoteIdent(relation)}`);
   return Number(row?.n ?? 0);
@@ -277,7 +283,7 @@ export async function carryAndVerifyManaged(d: CarryDeps, record: SwapRecord, pl
   carry.delta = { changes, carried, deleted, recopied: [...recopy].sort(), at: d.now().toISOString() };
   d.save();
 
-  const finish = await d.rpc<{ relations: Array<{ relation: string; rows: number; digest: string }> }>('carryManagedFinish', { runId: d.runId }, CALL_MS);
+  const finish = await d.rpc<{ relations: Array<{ relation: string; rows: number; digest: string }> }>('carryManagedFinish', { runId: d.runId, primaryNow: await primaryNow(d.primary) }, CALL_MS);
   const finished = new Map(finish.relations.map(f => [f.relation, f]));
   const verified: NonNullable<ManagedCarryRecord['verified']>['relations'] = [];
   for (const r of relations) {
