@@ -142,11 +142,12 @@ export async function buildReceipt(engine: BrainEngine, pin: PinRow, view: {
   else if (pin.state === 'active' && freshness !== 'refreshing') {
     const needsRefresh = freshness === 'stale' || freshness === 'awaiting_refresh';
     const nextMode: RefreshMode = isFullRefresh(pin, evaluation.needsFull) ? 'full' : 'incremental';
-    if (!chatKeyAvailable(await resolveQuestionModel(engine, pin, { mode: nextMode }))) blocked = needsRefresh || lastAttemptFailed(pin, 'no_model_key') ? 'no_model_key' : null;
+    const hasKey = chatKeyAvailable(await resolveQuestionModel(engine, pin, { mode: nextMode }));
+    if (!hasKey && (needsRefresh || lastAttemptFailed(pin, 'no_model_key'))) blocked = 'no_model_key';
     else if (lastAttemptFailed(pin, 'budget_exhausted')) blocked = 'budget_exhausted';
     else if (lastAttemptFailed(pin, ANSWER_TOO_LONG_ERROR) && (answerTooLongCap(pin.last_error) ?? 0) >= await resolveMaxOutputTokens(engine)) blocked = 'answer_too_long';
     else if (lastAttemptFailed(pin, 'refresh_failed')) blocked = 'refresh_failed';
-    else if ((needsRefresh || newEvidence) && !(await scheduledRefreshAvailable(engine))) blocked = 'no_worker';
+    else if (hasKey && (needsRefresh || newEvidence) && !(await scheduledRefreshAvailable(engine))) blocked = 'no_worker';
   }
   const id = pinId(pin);
   return {

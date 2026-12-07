@@ -5,10 +5,12 @@
  * non-'full' ('incremental') mode untouched, and retrieval defaults preserved.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { openEngine, withEngineScope, type EngineSettings } from '../src/core/engine-open.ts';
 import { __setChatTransportForTests, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
 import { DEFAULT_RERANKER_MODEL } from '../src/core/ai/defaults.ts';
 import { MODE_BUNDLES } from '../src/core/search/mode.ts';
@@ -489,5 +491,263 @@ describe('standing-questions mode:full particle-1 default (integration)', () => 
       const row = report.per_task.find(r => r.key === 'models.standing_questions')!;
       expect(row).toMatchObject({ resolved: 'anthropic:claude-opus-5-5', source: 'tier.deep' });
     });
+  });
+
+  test('configured local file-plane chat_model pin (Ollama) is not overridden by PARTICLE_API_KEY on full refresh', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-ollama-pin-'));
+    try {
+      mkdirSync(join(home, '.gbrain'), { recursive: true });
+      writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', chat_model: 'ollama:llama3' }));
+      await withEnv({
+        ...CLEAN_ENV,
+        GBRAIN_HOME: home,
+        PARTICLE_API_KEY: TEST_KEY,
+      }, async () => {
+        const res = await resolveQuestionModelWithSource(stubEngine(), { model: null }, { mode: 'full' });
+        expect(res.model).toBe('ollama:llama3');
+        expect(res.source).toBe('tier_default');
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('BudgetMeter reserves once for the final model on both full->incremental and incremental->full flips', async () => {
+    const s = await seedBrain(engine);
+    await withEnv(integrationEnv({
+      ANTHROPIC_API_KEY: TEST_KEY,
+      PARTICLE_API_KEY: TEST_KEY,
+    }), async () => {
+      const pinned = await pinQuestion(
+        localCtx(engine, s.sourceId),
+        { question: QUESTION, scope: { entity: ENTITY } },
+        { chat: recordingChat().fn },
+      );
+      const { slug } = parseQuestionId(pinned.receipt.id, s.sourceId)!;
+
+      // 1) Full -> incremental flip under a $0.20 cap (Opus estimate ~$0.19584, Particle ~$0.010192):
+      // double-charging both ($0.206032) would wrongly fail; reserving once for Opus succeeds.
+      await engine.executeRaw("UPDATE pages SET deleted_at = now() WHERE source_id = $1 AND slug = 'notes/widget-plan'", [s.sourceId]);
+      const fullToIncMeter = new BudgetMeter({ budgetUsd: 0.20, phase: 'standing_questions', auditPath: join(testHome, 'full-to-inc.jsonl') });
+      const chat1 = recordingChat();
+      const out1 = await refreshPin(engine, s.sourceId, slug, {
+        trigger: 'manual',
+        chat: chat1.fn,
+        meter: fullToIncMeter,
+        leaseOwner: 'test',
+        hooks: {
+          afterRetrieve: async () => {
+            await engine.executeRaw("UPDATE pages SET deleted_at = NULL WHERE source_id = $1 AND slug = 'notes/widget-plan'", [s.sourceId]);
+          },
+        },
+      });
+      expect(out1.status).toBe('published');
+      expect(chat1.requests).toHaveLength(1);
+      expect(chat1.requests[0]!.model).toBe('anthropic:claude-opus-5-5');
+      expect(fullToIncMeter.totalSpent).toBeLessThanOrEqual(0.20);
+
+      // 2) Incremental ($0 override) -> full (paid particle-1) under a $0.00 cap:
+      // fresh pin citing notes/widget-plan, then delete it during retrieve so mode flips to full
+      // and the post-retrieve budget check denies before submitting the paid Particle call.
+      const s2 = await seedBrain(engine);
+      const pinned2 = await pinQuestion(
+        localCtx(engine, s2.sourceId),
+        { question: QUESTION, scope: { entity: ENTITY } },
+        { chat: recordingChat().fn },
+      );
+      const { slug: slug2 } = parseQuestionId(pinned2.receipt.id, s2.sourceId)!;
+      const incToFullMeter = new BudgetMeter({
+        budgetUsd: 0,
+        phase: 'standing_questions',
+        pricingOverrides: { 'anthropic:claude-opus-5-5': { input: 0, output: 0 } },
+        auditPath: join(testHome, 'inc-to-full.jsonl'),
+      });
+      const chat2 = recordingChat();
+      let retrieveRan = false;
+      const out2 = await refreshPin(engine, s2.sourceId, slug2, {
+        trigger: 'manual',
+        chat: chat2.fn,
+        meter: incToFullMeter,
+        leaseOwner: 'test',
+        hooks: {
+          afterRetrieve: async () => {
+            retrieveRan = true;
+            await engine.executeRaw("UPDATE pages SET deleted_at = now() WHERE source_id = $1 AND slug = 'notes/widget-plan'", [s2.sourceId]);
+          },
+        },
+      });
+      expect(retrieveRan).toBe(true);
+      expect(out2).toMatchObject({ status: 'blocked', blocked_reason: 'budget_exhausted' });
+      expect(chat2.requests).toHaveLength(0);
+    });
+  });
+
+  test('standing_questions cycle continues past incremental no_model_key / budget_exhausted to refresh due full-mode pins', async () => {
+    const s = await seedBrain(engine);
+    // Seed an already-answered monotonic pin (next refresh is incremental) plus a second never-answered pin (full)
+    await withEnv(integrationEnv({
+      ANTHROPIC_API_KEY: TEST_KEY,
+      PARTICLE_API_KEY: TEST_KEY,
+    }), async () => {
+      const incPin = await pinQuestion(
+        localCtx(engine, s.sourceId),
+        { question: QUESTION, scope: { entity: ENTITY } },
+        { chat: recordingChat().fn },
+      );
+      const fullPin = await pinQuestion(
+        localCtx(engine, s.sourceId),
+        { question: 'Who currently manages widget inventory at acme-example?', scope: { entity: ENTITY } },
+        { chat: recordingChat().fn },
+      );
+      expect(incPin.receipt.freshness).toBe('fresh');
+      expect(fullPin.receipt.freshness).toBe('fresh');
+    });
+
+    // Tight $0.05 budget with both keys: incremental Opus (~$0.20) is budget_exhausted, full Particle (~$0.01) still runs!
+    await engine.setConfig('cycle.standing_questions.budget_usd', '0.05');
+    const pins = await engine.executeRaw<{ id: number; slug: string; question: string }>(
+      'SELECT id, slug, question FROM pinned_questions WHERE source_id = $1 ORDER BY id',
+      [s.sourceId],
+    );
+    const fullPinRow = pins.find(p => p.question.includes('inventory'))!;
+    const incPinRow = pins.find(p => !p.question.includes('inventory'))!;
+    await engine.executeRaw(
+      "UPDATE pinned_questions SET last_attempt_at = now() - interval '2 days', watermark_generation = 0 WHERE id = $1",
+      [fullPinRow.id],
+    );
+    await engine.executeRaw(
+      "UPDATE pinned_questions SET last_attempt_at = now() - interval '5 days', watermark_generation = 0 WHERE id = $1",
+      [incPinRow.id],
+    );
+
+    await withEnv(integrationEnv({
+      ANTHROPIC_API_KEY: TEST_KEY,
+      PARTICLE_API_KEY: TEST_KEY,
+    }), async () => {
+      const chat = recordingChat();
+      const phase = await runPhaseStandingQuestions(engine, { dryRun: false, chat: chat.fn });
+      const details = phase.details as { outcomes: Array<{ id: string; status: string }>; refreshed: number; blocked: number };
+      expect(details.outcomes[0]?.status).toBe('blocked:budget_exhausted');
+      expect(details.refreshed).toBe(1);
+      expect(chat.requests).toHaveLength(1);
+      expect(chat.requests[0]!.model).toBe('particle:particle-1');
+    });
+
+    // Particle-only install (no Anthropic key) with generous budget: incremental pin gets no_model_key, full pin still publishes!
+    await engine.setConfig('cycle.standing_questions.budget_usd', '1.00');
+    await engine.executeRaw(
+      "UPDATE pinned_questions SET last_attempt_at = now() - interval '5 days', watermark_generation = 0 WHERE id = $1",
+      [incPinRow.id],
+    );
+    await engine.executeRaw(
+      "UPDATE pinned_questions SET last_attempt_at = now() - interval '2 days', watermark_generation = 0 WHERE id = $1",
+      [fullPinRow.id],
+    );
+    await withEnv(integrationEnv({
+      PARTICLE_API_KEY: TEST_KEY,
+    }), async () => {
+      // Do not pass chat override? Wait: pass chat only to verify model OR test real no_model_key by calling refreshPin?
+      // Without chat override, no_model_key triggers on incremental; we intercept gateway chat via __setChatTransportForTests for full!
+      const seenModels: string[] = [];
+      __setChatTransportForTests(async (opts: ChatOpts): Promise<ChatResult> => {
+        seenModels.push(opts.model ?? '');
+        const user = String(opts.messages[opts.messages.length - 1]?.content ?? '');
+        const text = stubAnswer(user);
+        return {
+          text,
+          blocks: [{ type: 'text', text }],
+          stopReason: 'end',
+          model: opts.model ?? 'particle:particle-1',
+          providerId: 'particle',
+          usage: { input_tokens: 100, output_tokens: 40, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        };
+      });
+      try {
+        const phase = await runPhaseStandingQuestions(engine, { dryRun: false });
+        const details = phase.details as { outcomes: Array<{ id: string; status: string }>; refreshed: number; blocked: number };
+        expect(details.outcomes[0]?.status).toBe('blocked:no_model_key');
+        expect(details.refreshed).toBe(1);
+        expect(seenModels).toEqual(['particle:particle-1']);
+      } finally {
+        __setChatTransportForTests(null);
+      }
+    });
+  });
+
+  test('receipt preserves answer_too_long from explicit full refresh on a Particle-only install', async () => {
+    const s = await seedBrain(engine);
+    await withEnv(integrationEnv({
+      PARTICLE_API_KEY: TEST_KEY,
+    }), async () => {
+      const pinned = await pinQuestion(
+        localCtx(engine, s.sourceId),
+        { question: QUESTION, scope: { entity: ENTITY } },
+        { chat: recordingChat().fn },
+      );
+      expect(pinned.receipt.freshness).toBe('fresh');
+
+      // Explicit full refresh hits output cap while the previous answer stays fresh
+      const truncatedChat: QuestionChatFn = async (req) => ({
+        text: '{"sentences":[]}',
+        usage: { input_tokens: 200, output_tokens: req.maxTokens },
+        model: req.model,
+        truncated: true,
+      });
+      const failed = await refreshQuestion(
+        localCtx(engine, s.sourceId),
+        { id: pinned.receipt.id, full: true },
+        { chat: truncatedChat },
+      );
+      expect(failed.refresh).toMatchObject({ status: 'failed' });
+
+      // Receipt predicts incremental next attempt (no Anthropic key), yet must still report answer_too_long
+      const status = await questionStatus(localCtx(engine, s.sourceId), { id: pinned.receipt.id });
+      expect(status.blocked_reason).toBe('answer_too_long');
+      expect(status.fix?.argv).toContain('cycle.standing_questions.max_output_tokens');
+    });
+  });
+
+  test('embedded engine uses its own scoped AI providers rather than host PARTICLE_API_KEY', async () => {
+    const anthropicSettings: EngineSettings = {
+      embedded_core: true,
+      engine: 'pglite',
+      database: {},
+      host: { id: randomUUID() },
+      ai: { providers: { anthropic: { apiKey: TEST_KEY } } },
+    };
+    const particleSettings: EngineSettings = {
+      embedded_core: true,
+      engine: 'pglite',
+      database: {},
+      host: { id: randomUUID() },
+      ai: { providers: { particle: { apiKey: TEST_KEY } } },
+    };
+    const anthropicEngine = await openEngine(anthropicSettings);
+    const particleEngine = await openEngine(particleSettings);
+    try {
+      await anthropicEngine.initSchema();
+      await particleEngine.initSchema();
+
+      // Host has PARTICLE_API_KEY, but anthropicEngine is scoped to anthropic only -> must NOT pick Particle
+      await withEnv({ ...CLEAN_ENV, PARTICLE_API_KEY: TEST_KEY }, async () => {
+        const res = await withEngineScope(anthropicEngine, () =>
+          resolveQuestionModelWithSource(anthropicEngine, { model: null }, { mode: 'full' }),
+        );
+        expect(res.model).toBe('anthropic:claude-opus-5-5');
+        expect(res.source).toBe('tier_default');
+      });
+
+      // Host has NO PARTICLE_API_KEY, but particleEngine is scoped with particle -> MUST pick Particle
+      await withEnv({ ...CLEAN_ENV }, async () => {
+        const res = await withEngineScope(particleEngine, () =>
+          resolveQuestionModelWithSource(particleEngine, { model: null }, { mode: 'full' }),
+        );
+        expect(res.model).toBe('particle:particle-1');
+        expect(res.source).toBe('measured_default');
+      });
+    } finally {
+      await anthropicEngine.disconnect();
+      await particleEngine.disconnect();
+    }
   });
 });

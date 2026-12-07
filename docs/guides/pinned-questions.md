@@ -214,7 +214,7 @@ Scheduled refreshes run in the `standing_questions` cycle phase (part of
 | `cycle.standing_questions.max_output_tokens` | `8192` | Output cap of one refresh call (also reserved up front by the budget meter, fitting ~5 Opus 5.5 refreshes or ~95 `particle:particle-1` full refreshes per $1.00 run; raise `consent.preapprove.paid.max_usd_per_run` if below the reserved estimate or lower this cap); an answer longer than this fails `answer_too_long` |
 | `cycle.standing_questions.allow_unpriced` | `false` | Let a model with no known price run uncapped |
 | `cycle.standing_questions.enabled` | `true` | `false` stops the phase |
-| `models.standing_questions` | `particle:particle-1` on full refreshes when `PARTICLE_API_KEY` is set, else deep tier | The answer model (explicit config, per-pin model, `models.tier.deep`, `models.default`, and `GBRAIN_MODEL` always win; incremental refreshes stay on the deep tier) |
+| `models.standing_questions` | `particle:particle-1` on full refreshes when `PARTICLE_API_KEY` is set, else deep tier | The answer model (explicit config, per-pin model, `models.tier.deep`, `models.default`, `GBRAIN_MODEL`, and a file-plane `chat_model` pin always win; incremental refreshes stay on the deep tier) |
 
 A draft-only pin (`publish_mode: draft`) is refreshed but not served by
 `context_pack`; `gbrain questions pin --id <id> --publish` publishes it.

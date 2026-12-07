@@ -404,10 +404,13 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
   }
   const maxTokens = await resolveMaxOutputTokens(engine);
   if (opts.meter) {
-    const check = opts.meter.check({ modelId: model, estimatedInputTokens: EST_INPUT_TOKENS, maxOutputTokens: maxTokens, label: `standing_questions:${pinId(pin)}` });
-    if (!check.allowed) {
-      await recordBlocked(engine, pin.id, 'budget_exhausted');
-      return { status: 'blocked', blocked_reason: 'budget_exhausted', detail: check.reason ?? 'budget exhausted' };
+    const preEst = { modelId: model, estimatedInputTokens: EST_INPUT_TOKENS, maxOutputTokens: maxTokens, label: `standing_questions:${pinId(pin)}` };
+    if (!opts.meter.canAfford(preEst)) {
+      const denied = opts.meter.check(preEst);
+      if (!denied.allowed) {
+        await recordBlocked(engine, pin.id, 'budget_exhausted');
+        return { status: 'blocked', blocked_reason: 'budget_exhausted', detail: denied.reason ?? 'budget exhausted' };
+      }
     }
   }
   const token = randomUUID();
@@ -434,14 +437,14 @@ export async function refreshPin(engine: BrainEngine, sourceId: string, slug: st
           await releaseLease(engine, pin.id, token, { error: 'no_model_key', spendUsd: 0 });
           return { status: 'blocked', blocked_reason: 'no_model_key', detail: `no usable chat key for ${nextModel}` };
         }
-        if (opts.meter && preMode === 'full' && mode === 'incremental') {
-          const recheck = opts.meter.check({ modelId: nextModel, estimatedInputTokens: EST_INPUT_TOKENS, maxOutputTokens: maxTokens, label: `standing_questions:${pinId(pin)}` });
-          if (!recheck.allowed) {
-            await releaseLease(engine, pin.id, token, { error: 'budget_exhausted', spendUsd: 0 });
-            return { status: 'blocked', blocked_reason: 'budget_exhausted', detail: recheck.reason ?? 'budget exhausted' };
-          }
-        }
         model = nextModel;
+      }
+    }
+    if (opts.meter) {
+      const check = opts.meter.check({ modelId: model, estimatedInputTokens: EST_INPUT_TOKENS, maxOutputTokens: maxTokens, label: `standing_questions:${pinId(pin)}` });
+      if (!check.allowed) {
+        await releaseLease(engine, pin.id, token, { error: 'budget_exhausted', spendUsd: 0 });
+        return { status: 'blocked', blocked_reason: 'budget_exhausted', detail: check.reason ?? 'budget exhausted' };
       }
     }
     opts.signal?.throwIfAborted();

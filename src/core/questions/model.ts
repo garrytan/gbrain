@@ -6,6 +6,8 @@
  * dependencies into its import graph.
  */
 import type { ConfigReader } from '../config-snapshot.ts';
+import { embeddedSettingsRecord, isEmbeddedEngine } from '../embedded-engine.ts';
+import { embeddedEngineInScope } from '../engine-scope.ts';
 import { isChatProviderKeyReady, resolveModelDetailed, type ResolveSource } from '../model-config.ts';
 import { normalizeModelId } from '../model-id.ts';
 import type { PinRow } from './store.ts';
@@ -55,8 +57,18 @@ export async function resolveQuestionModelWithSource(
     fallback: 'opus',
   });
   const model = normalizeModelId(resolved.model);
-  if (opts.mode === 'full' && (resolved.source === 'tier_default' || resolved.source === 'fallback')) {
-    if (isChatProviderKeyReady(STANDING_QUESTIONS_FULL_MEASURED_DEFAULT, opts.env)) {
+  const embedded = (engine && isEmbeddedEngine(engine) ? engine : undefined) ?? embeddedEngineInScope();
+  const pinnedByFileOrEngine = opts.env
+    ? false
+    : embedded
+      ? Boolean(embeddedSettingsRecord(embedded)?.ai?.models?.chat?.trim())
+      : Boolean(resolved.from_file_pin);
+  if (
+    opts.mode === 'full'
+    && !pinnedByFileOrEngine
+    && (resolved.source === 'tier_default' || resolved.source === 'fallback')
+  ) {
+    if (isChatProviderKeyReady(STANDING_QUESTIONS_FULL_MEASURED_DEFAULT, opts.env, engine)) {
       return { model: STANDING_QUESTIONS_FULL_MEASURED_DEFAULT, source: 'measured_default' };
     }
   }

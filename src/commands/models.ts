@@ -115,7 +115,7 @@ const PER_TASK_KEYS: PerTaskModelRoute[] = [
       if (r.source === 'measured_default') return { model: r.model, source: 'measured', label: 'measured default (full)' };
       return {
         model: r.model,
-        source: r.source === 'config_key' || r.source === 'deprecated_key' ? 'config' : 'tier_default',
+        source: r.source === 'config_key' || r.source === 'deprecated_key' ? 'config' : r.source === 'tier_config' ? 'tier_config' : 'tier_default',
         label: sourceLabel(r.source, { configKey: STANDING_QUESTIONS_MODEL_KEY, deprecatedConfigKey: 'models.auto_think', tier: 'deep' }, 'tier.deep'),
       };
     },

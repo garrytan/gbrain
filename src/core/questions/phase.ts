@@ -90,7 +90,6 @@ export async function runPhaseStandingQuestions(engine: BrainEngine, opts: Stand
     if (outcome.status === 'published') tally.refreshed++;
     else if (outcome.status === 'blocked') {
       tally.blocked++;
-      if (outcome.blocked_reason === 'budget_exhausted' || outcome.blocked_reason === 'no_model_key') break;
     } else if (outcome.status === 'failed') tally.failed++;
     else if (outcome.status === 'conflict') tally.conflicts++;
     else if (outcome.status === 'in_progress') tally.in_progress++;
