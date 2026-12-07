@@ -22,6 +22,8 @@ import type { BrainEngine } from '../src/core/engine.ts';
  *      those requests name, and the caller's own credential; any other id, a text that is no request id, a list over
  *      1024 ids and a field that is no list are refused (`read_out_of_scope`, `invalid_argument`, `too_many_ids`).
  *    - a cancelled attribution read stops before it reads a request.
+ *    - the locked forms of source membership and the caller's token and OAuth write-grant reads refuse before the
+ *      store call, while their unlocked forms still answer.
  * 2. Fails on: a server that sends a rule or a coverage row of a reader the caller does not hold or of a source outside
  *    the grant; that answers another member's email, or a member no readable page names; that names a client, a token or
  *    a writer, or a request, of a page the caller may not read; or that answers a call with no claim.
@@ -34,7 +36,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
+import { openRustEngine, RustEngine } from '../src/core/rust-engine.ts';
 import { listenServed, type ServedListener } from '../src/core/rust-engine/served/listener.ts';
 import { servedConnectionOf } from '../src/core/rust-engine/served/store-returning.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
@@ -181,6 +183,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     IDENTITY[tokenIds.bob!] = [`member:${BOB}`];
     IDENTITY[tokenIds.dana!] = [`member:${DANA}`];
     OWNER_CLIENTS.add(tokenIds.dana!);
+    await owner.insertOauthClient({ client_id: tokenIds.alice!, client_name: 'alice-grant-client', scope: 'read write', source_id: 'default' } as never);
     alice = claimOf(tokenIds.alice!, GRANTED);
     bob = claimOf(tokenIds.bob!, GRANTED);
     dana = claimOf(tokenIds.dana!, ALL);
@@ -238,6 +241,58 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     expect(ownerAnswer).toEqual([{ name: probe, valid: true, phase: null, blocks_done: null, blocks_total: null }]);
     expect(await both('readRequestIndexStates', [[probe]], alice, same)).toEqual(twice('permission_denied:index_state_owner_only'));
     expect(await both('readRequestIndexStates', [[probe]], dana, same)).toEqual(twice(ownerAnswer));
+  });
+
+  test('locking forms of source and caller grant reads refuse before the store, while unlocked forms answer', async () => {
+    const oauth = { ...alice, principal: { kind: 'oauth_client' as const, id: tokenIds.alice! } };
+    const lockClaim = (member: string) => member === 'readOAuthClientWriteGrant' ? oauth : alice;
+    const answer = (v: unknown) => (v == null ? null : 'answered');
+    const locked = [
+      ['readSourceMembership', ['default', { lock: true }], 'source_membership_lock_refused'],
+      ['readSourceMembership', ['default', { lock: 'update' }], 'source_membership_lock_refused'],
+      ['readAccessTokenWriteGrant', [tokenIds.alice!, { lock: true }], 'token_grant_lock_refused'],
+      ['readOAuthClientWriteGrant', [tokenIds.alice!, { lock: true }], 'oauth_client_grant_lock_refused'],
+    ] as const;
+    for (const [member, args, reason] of locked) {
+      expect(await both(member, args, lockClaim(member), answer)).toEqual(twice(`permission_denied:${reason}`));
+    }
+    const sourceRead = RustEngine.prototype.readSourceMembership;
+    const tokenRead = RustEngine.prototype.readAccessTokenWriteGrant;
+    const clientRead = RustEngine.prototype.readOAuthClientWriteGrant;
+    let storeCalls = 0;
+    const sourceSpy = spyOn(RustEngine.prototype, 'readSourceMembership').mockImplementation(async function (this: RustEngine, ...args: Parameters<RustEngine['readSourceMembership']>) {
+      storeCalls++; return sourceRead.apply(this, args);
+    });
+    const tokenSpy = spyOn(RustEngine.prototype, 'readAccessTokenWriteGrant').mockImplementation(async function (this: RustEngine, ...args: Parameters<RustEngine['readAccessTokenWriteGrant']>) {
+      storeCalls++; return tokenRead.apply(this, args);
+    });
+    const clientSpy = spyOn(RustEngine.prototype, 'readOAuthClientWriteGrant').mockImplementation(async function (this: RustEngine, ...args: Parameters<RustEngine['readOAuthClientWriteGrant']>) {
+      storeCalls++; return clientRead.apply(this, args);
+    });
+    try {
+      for (const [member, args, reason] of locked) {
+        expect(await both(member, args, lockClaim(member), answer)).toEqual(twice(`permission_denied:${reason}`));
+      }
+      expect(storeCalls).toBe(0);
+    } finally {
+      sourceSpy.mockRestore(); tokenSpy.mockRestore(); clientSpy.mockRestore();
+    }
+    const invoked: string[] = [];
+    for (const [member, args, reason] of locked) {
+      const scoped = remoteArgScope(owner, member, async () => { invoked.push(member); return null; }, () => true)!;
+      const outcome = await asCaller(() => settle(scoped(...args)), lockClaim(member));
+      expect(`${outcome.code}:${outcome.reason}`).toBe(`permission_denied:${reason}`);
+    }
+    expect(invoked).toEqual([]);
+    expect(await both('readSourceMembership', ['default'], alice, answer)).toEqual(twice('answered'));
+    expect(await both('readSourceMembership', ['default', {}], alice, answer)).toEqual(twice('answered'));
+    expect(await both('readSourceMembership', ['default', { lock: false }], alice, answer)).toEqual(twice('answered'));
+    expect(await both('readAccessTokenWriteGrant', [tokenIds.alice!], alice, answer)).toEqual(twice('answered'));
+    expect(await both('readAccessTokenWriteGrant', [tokenIds.alice!, {}], alice, answer)).toEqual(twice('answered'));
+    expect(await both('readAccessTokenWriteGrant', [tokenIds.alice!, { lock: false }], alice, answer)).toEqual(twice('answered'));
+    expect(await both('readOAuthClientWriteGrant', [tokenIds.alice!], oauth, answer)).toEqual(twice('answered'));
+    expect(await both('readOAuthClientWriteGrant', [tokenIds.alice!, {}], oauth, answer)).toEqual(twice('answered'));
+    expect(await both('readOAuthClientWriteGrant', [tokenIds.alice!, { lock: false }], oauth, answer)).toEqual(twice('answered'));
   });
 
   test('g5 readLinkContextOriginPages checks each requested page against the member and source grant', async () => {

@@ -741,6 +741,14 @@ async function ownStdioReceipts(engine: BrainEngine, route: CallRoute | undefine
 const principalRefused = (member: string, what: string) =>
   refusedForm(member, `The ${what} read`, 'principal_not_caller', 'a remote caller reads only its own credential\'s grant, slug fence and write requests');
 
+/** A row-lock form is host-only; an empty or unlocked options record remains the ordinary read. */
+function refuseLock(member: string, what: string, opts: unknown, reason: string): void {
+  const lock = recordArg(member, `The ${what} read`, opts, 'options').lock;
+  if (lock) {
+    throw refusedForm(member, `The locked ${what} read`, reason, 'a remote caller takes no row lock on the brain');
+  }
+}
+
 /** A source config as a remote caller sees it: only the owner-only mark (access/owner-only.ts isOwnerOnlySourceConfig). */
 const ownerOnlyMark = (answer: unknown): unknown =>
   (answer && typeof answer === 'object' ? { config: isOwnerOnlySourceConfig((answer as Raw).config) ? { [OWNER_ONLY_FLAG]: true } : {} } : answer);
@@ -973,7 +981,10 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   },
   getWorktreeBinding: oneSource,
   readAdmissionSource: oneSource,
-  readSourceMembership: oneSource,
+  readSourceMembership: (_e, grant, [sourceId, opts, ...rest]) => {
+    refuseLock('readSourceMembership', 'source membership', opts, 'source_membership_lock_refused');
+    return typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, opts, ...rest) : empty(null);
+  },
   listSharedSkillPackRoots: (_e, grant, args) => (grant.size > 0 ? { args, keep: row => grant.has(row.source_id as string) } : empty([])),
   readOwnerOnlySourceConfig: (_e, grant, [sourceId, ...rest]) => {
     if (!(typeof sourceId === 'string' && grant.has(sourceId))) {
@@ -981,13 +992,15 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     }
     return { args: [sourceId, ...rest], mapAnswer: ownerOnlyMark };
   },
-  readAccessTokenWriteGrant: (_e, _grant, [id, ...rest]) => {
+  readAccessTokenWriteGrant: (_e, _grant, [id, opts, ...rest]) => {
     ownPrincipal('readAccessTokenWriteGrant', 'token grant', 'legacy_token', id);
-    return run(id, ...rest);
+    refuseLock('readAccessTokenWriteGrant', 'token grant', opts, 'token_grant_lock_refused');
+    return run(id, opts, ...rest);
   },
-  readOAuthClientWriteGrant: (_e, _grant, [id, ...rest]) => {
+  readOAuthClientWriteGrant: (_e, _grant, [id, opts, ...rest]) => {
     ownPrincipal('readOAuthClientWriteGrant', 'OAuth client grant', 'oauth_client', id);
-    return run(id, ...rest);
+    refuseLock('readOAuthClientWriteGrant', 'OAuth client grant', opts, 'oauth_client_grant_lock_refused');
+    return run(id, opts, ...rest);
   },
   readWriterSlugFence: (_e, _grant, [principal, ...rest]) => {
     const p = obj(principal);
