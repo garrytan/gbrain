@@ -35,8 +35,9 @@ import { requirePostgresTestDatabase, testBackends } from '../helpers/test-backe
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { withEnv } from '../helpers/with-env.ts';
 
-const DIMS = 1024;
-const MODEL = 'voyage:voyage-4';
+const DIMS = 1536;
+const MODEL = 'openai:text-embedding-3-large';
+const THRESHOLDS = JSON.stringify({ [`${MODEL}@${DIMS}`]: 0.95 });
 const ENTITY = 'companies/acme-example';
 const BODY = 'Synthetic meeting note longer than eighty characters to pass backstop eligibility checks. '.repeat(2);
 
@@ -66,6 +67,7 @@ for (const backend of testBackends()) {
     let engine: BrainEngine;
 
     beforeAll(async () => {
+      configureGateway({ embedding_model: MODEL, embedding_dimensions: DIMS, env: { OPENAI_API_KEY: 'test-key' } });
       if (backend === 'postgres') {
         const pg = new PostgresEngine();
         await pg.connect({ database_url: requirePostgresTestDatabase() });
@@ -75,13 +77,13 @@ for (const backend of testBackends()) {
         await lite.connect({});
         engine = lite;
       }
-      configureGateway({ embedding_model: MODEL, embedding_dimensions: DIMS, env: { VOYAGE_API_KEY: 'test-key' } });
       await engine.initSchema();
     }, 180_000);
 
     afterAll(async () => {
       __setChatTransportForTests(null);
       __setEmbedTransportForTests(null);
+      await engine.executeRaw("DELETE FROM config WHERE key IN ('facts.dedup_veto', 'facts.supersession_thresholds')").catch(() => {});
       resetGateway();
       await engine.disconnect();
     });
@@ -89,7 +91,8 @@ for (const backend of testBackends()) {
     beforeEach(async () => {
       await engine.executeRaw('DELETE FROM facts');
       await engine.executeRaw('DELETE FROM pages');
-      await engine.executeRaw("DELETE FROM config WHERE key IN ('facts.dedup_veto', 'facts.supersession_thresholds')");
+      await engine.executeRaw("DELETE FROM config WHERE key = 'facts.dedup_veto'");
+      await engine.setConfig('facts.supersession_thresholds', THRESHOLDS);
       await engine.putPage(ENTITY, {
         type: 'company',
         title: 'Acme Example',
@@ -255,7 +258,7 @@ for (const backend of testBackends()) {
         entity_slug: ENTITY,
         visibility: 'private',
         source: 'sync:import',
-        embedding: Float32Array.from(unitVec(1, 1)),
+        embedding: Float32Array.from(unitVec(1, 0, 1)),
         embedding_model: MODEL,
       }, { source_id: 'default' });
       const worldRes = await extract('meetings/vis-world', 'acme releases every week', unitVec(0.98, 0, 1), 'world');
@@ -445,7 +448,7 @@ describe('sb2-02 Step 1 managed extraction (facts-prepare + OCC validate)', () =
   let closePostgres: (() => Promise<void>) | undefined;
 
   beforeAll(async () => {
-    configureGateway({ embedding_model: MODEL, embedding_dimensions: DIMS, env: { VOYAGE_API_KEY: 'test-key' } });
+    configureGateway({ embedding_model: MODEL, embedding_dimensions: DIMS, env: { OPENAI_API_KEY: 'test-key' } });
     for (const backend of testBackends()) {
       if (backend === 'pglite') {
         const engine = new PGLiteEngine();
@@ -482,6 +485,8 @@ describe('sb2-02 Step 1 managed extraction (facts-prepare + OCC validate)', () =
         await withEnv({ GBRAIN_HOME: home }, async () => {
           const sourceId = `sb2-${Math.random().toString(36).slice(2, 10)}`;
           await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+          await engine.executeRaw("DELETE FROM config WHERE key = 'facts.dedup_veto'");
+          await engine.setConfig('facts.supersession_thresholds', THRESHOLDS);
           await engine.executeRaw('INSERT INTO sources(id,name) VALUES($1,$1)', [sourceId]);
           await engine.putPage(ENTITY, {
             type: 'company',
