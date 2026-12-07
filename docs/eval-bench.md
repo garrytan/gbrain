@@ -1121,8 +1121,14 @@ machine-readable form:
    for v1 readers — `gold_total` / `gold_found`, `distinct_sessions_in_top_k`,
    `retrieved[]` (every returned chunk row with its raw `session_id`, rank,
    score and `rerank_score`), `retrieved_session_ids`, `search_meta`
-   (`vector_enabled`, `expansion_applied`, `degraded`, `reranked`, `autocut`)
-   and `retrieval_config_hash`.
+   (`vector_enabled`, `expansion_applied`, `degraded`, `reranked`, `autocut`),
+   `retrieval_config_hash`, `engine_kind`, the isolated retrieval-only
+   `search_latency_ms`, `retrieved_context_tokens` (one deterministic estimate
+   of the rendered retrieved sessions, same basis with or without a reader) and
+   the provider-reported `reader_input_tokens` diagnostic (`null` when no
+   reader ran). Error rows keep any latency and context tokens measured before
+   the failure; a failure before retrieval is marked `pre_search_failure`
+   instead of recording a zero latency.
 2. The `--by-type` flag emits a final `schema_version: 2` aggregate line keyed
    by `question_type` (values illustrative):
 
@@ -1145,6 +1151,15 @@ machine-readable form:
    "expansion_replay_miss": 0, "gold_missing_from_haystack": 0, "slug_collisions": 0,
    "excluded_abstention": 3, "errors": 0}}
 ```
+
+The summary also carries a `memscore` block: the quality value (`qa_accuracy`
+when the run was judged, otherwise `recall_all@k`, named in `quality_label`),
+`search_latency_ms`, `retrieved_context_tokens` and `reader_input_tokens`
+stats, `engine_kind`, `pre_search_failures`, and `complete` with
+`incomplete_reasons` (missing telemetry or questions, mixed configs or
+engines). Every run that scored rows also prints the same three numbers to
+stderr as one `MemScore (QA|recall_all@k): <quality> / <latency> p50 /
+<tokens>tok` line, with `[reader: …tok]` appended when a reader ran.
 
 `metric` names the headline: `all_rate` is strict `recall_all@k`, `any_rate`
 the lenient `recall_any@k` (rates are `null` on an empty bucket, never NaN).

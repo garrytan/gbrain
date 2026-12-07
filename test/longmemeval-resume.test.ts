@@ -144,4 +144,23 @@ describe('legacy normalized ids re-score against RAW gold through haystackByQid'
     );
     expect(buckets['single-session-user']).toMatchObject({ total: 1, all_hit: 0, any_hit: 0 });
   });
+
+  test('reader-error rows with empty hypothesis and valid retrieved ids stay excluded from recall buckets (matching live foldRow)', () => {
+    const buckets: Record<string, RecallBucket> = {};
+    const res = seedBucketsFromRows(
+      [{
+        question_id: 'mc-1',
+        question_type: 'single-session-user',
+        hypothesis: '',
+        error: 'reader_max_tokens',
+        retrieved_session_ids: ['sharegpt_yywfIrx_0'],
+        search_latency_ms: 25,
+        retrieved_context_tokens: 450,
+      }],
+      buckets, { goldByQid, haystackByQid, k: 5, includeAbstention: false },
+    );
+    expect(res.seeded).toBe(0);
+    expect(res.skipped).toBe(1);
+    expect(buckets['single-session-user']).toBeUndefined();
+  });
 });
