@@ -5,7 +5,9 @@
  * `withMemberClaim` supply the served call context that the listener normally sets. The real Rust served frame and held
  * transaction boundary is separately exercised by `rust-served-a1-g4-rules.serial.test.ts`'s g5 cases. Keeping this
  * scenario on the generic `BrainEngine` proves PGLite, Postgres, Rust single-user, and the configured Rust multi-user
- * arms agree on the wrapper's filtering without pretending SQL arms have a served transaction snapshot.
+ * arms agree on the wrapper's filtering. It does not prove M11's concurrent snapshot atomicity; the existing real served
+ * wire and held-transaction cases do that. The forwarding method deliberately retains the policy-selected receiver, so
+ * an enabled Rust multi-user arm invokes its transaction handle rather than the root engine.
  *
  * The source and page fixtures use the parity harness, never test-local SQL. Rust has no native writers for core edit
  * notices or memory proposals, so this test deliberately asserts their real empty results rather than installing a seam.
@@ -37,9 +39,13 @@ const caller = <T>(claim: ReturnType<typeof memberClaimOf> | null, fn: () => Pro
   } as never, () => withMemberClaim(claim, fn)));
 
 const invoke = async <T>(engine: BrainEngine, member: keyof BrainEngine & string, args: unknown[], claim: ReturnType<typeof memberClaimOf> | null): Promise<T> => {
-  // Preserve the engine receiver: class methods use private fields, so an unbound member can return an unrelated value.
-  const method = engine[member] as unknown as (...callArgs: unknown[]) => Promise<T>;
-  const guarded = remoteMemberPolicy(engine, member, method.bind(engine));
+  // `remoteMemberPolicy` may select a transaction receiver for an ordinary multi-user call. Look the member up on
+  // `this`, rather than closing over `engine[member]`: `guardedCall(tx, ...)` must invoke `tx[member]`, never the root.
+  const forward = async function (this: BrainEngine, ...callArgs: unknown[]): Promise<T> {
+    const receiverMethod = this[member] as unknown as (...receiverArgs: unknown[]) => Promise<T>;
+    return receiverMethod.apply(this, callArgs);
+  };
+  const guarded = remoteMemberPolicy(engine, member, forward);
   return caller(claim, () => guarded(...args) as Promise<T>);
 };
 
