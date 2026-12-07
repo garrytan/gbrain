@@ -23,8 +23,8 @@ import { quoteIdent, readKeysetRows, withDigestSession, type DigestPlan, type Ke
 import { relationRead } from '../../shadow/seed.ts';
 import { rowDigest, sortKey, sortKeyUnsupported } from '../../shadow/follow-digest.ts';
 import {
-  carryChangesCount, CarryTrackingError, installCarryTracking, MANAGED_CARRY_KEYS, MANAGED_CARRY_RELATIONS, readCarryChanges,
-  dropCarryTracking, trackingIntact, type CarryChange,
+  CarryTrackingError, installCarryTracking, MANAGED_CARRY_KEYS, MANAGED_CARRY_RELATIONS, readCarryDelta,
+  dropCarryTracking, type CarryChange,
 } from '../engine-sql/managed-carry-tracking.ts';
 import type { ManagedCarryRecord, SwapRecord } from './record.ts';
 import type { Rpc } from './verify.ts';
@@ -230,26 +230,22 @@ export async function carryAndVerifyManaged(d: CarryDeps, record: SwapRecord, pl
   if (!record.managed_carry?.precopy.done || record.managed_carry.plan_digest !== digest) await precopyManaged(d, record, plan);
   const carry = record.managed_carry!;
   const relations = relationsOf(plan);
-  const intact = await trackingIntact(d.primary, d.runId).catch(() => false);
+  // One read under the tracking's shared lock: the integrity check, every change and their count see one state, so a
+  // drop and reinstall on another connection cannot fall between them. A read that fails copies every relation again.
+  const delta = await readCarryDelta(d.primary, d.runId, CHANGE_PAGE).catch(() => ({ intact: false, changes: [] as CarryChange[], count: 0 }));
+  const intact = delta.intact;
   // The mode record is always copied whole here: the pre-copy left it out (MODE_RELATION).
   const recopy = new Set<string>(intact ? [MODE_RELATION] : relations.map(r => r.relation));
   const changed = new Map<string, CarryChange[]>();
   let changes = 0;
   if (intact) {
-    let after = 0;
-    for (;;) {
-      const page = await readCarryChanges(d.primary, d.runId, after, CHANGE_PAGE).catch((e: unknown) => { throw trackingError(e); });
-      for (const c of page) {
-        changes++;
-        if (c.op === 'truncate') recopy.add(c.relation);
-        else changed.set(c.relation, [...(changed.get(c.relation) ?? []), c]);
-      }
-      if (page.length < CHANGE_PAGE) break;
-      after = page[page.length - 1]!.seq;
+    // A truncate marker stands for the whole relation (its other entries are not returned): copy it again whole.
+    for (const c of delta.changes) {
+      changes++;
+      if (c.op === 'truncate') recopy.add(c.relation);
+      else changed.set(c.relation, [...(changed.get(c.relation) ?? []), c]);
     }
-    // The count is a separate read of the same evidence: with the writers fenced it cannot move.
-    const counted = await carryChangesCount(d.primary, d.runId).catch((e: unknown) => { throw trackingError(e); });
-    if (counted !== changes) throw new CarryError('carry_tracking_moved', `the tracked changes moved behind the write fence (${changes} read, ${counted} counted)`);
+    if (delta.count !== changes) throw new CarryError('carry_tracking_moved', `the tracked changes moved behind the write fence (${changes} read, ${delta.count} counted)`);
   } else {
     d.progress?.(`engine swap: the change tracking of run ${d.runId} is not intact; every managed relation is copied again behind the write fence`);
   }

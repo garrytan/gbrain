@@ -315,7 +315,7 @@ function killOnce<A extends unknown[]>(when: (...a: A) => boolean): (...a: A) =>
     const openRust: SwapRunDeps['openRust'] = async () => {
       const side = await honest();
       const rpc = (async (method: string, params: unknown, ms?: number) => {
-        if (method === 'managedCarryPlan') { asked++; if (broken) throw Object.assign(new Error('no carry member'), { code: 'invalid_argument' }); }
+        if (method === 'managedCarryPlan') { asked++; if (broken) throw Object.assign(new Error('no carry plan call'), { code: 'invalid_argument' }); }
         return side.rpc(method as never, params as never, ms as never);
       }) as typeof side.rpc;
       return { ...side, rpc };
