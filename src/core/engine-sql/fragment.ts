@@ -96,3 +96,14 @@ export function renderFragment(fragment: SqlFragment): { text: string; params: u
   for (let i = 0; i < fragment.values.length; i++) text += `$${i + 1}` + fragment.strings[i + 1];
   return { text, params: [...fragment.values] };
 }
+
+/**
+ * The source filter of a read scoped to `sourceIds` (federated) or `sourceId`: ` AND <column> = ANY(...)` or
+ * ` AND <column> = ...`, or nothing. A set `sourceIds` wins, and an explicit empty list matches no rows (it never
+ * widens to every source); an unset or empty `sourceId` adds no filter. `column` is code-constant text.
+ */
+export function sourceScopeFragment(column: string, scope: { sourceIds?: readonly string[]; sourceId?: string }): SqlFragment {
+  if (scope.sourceIds) return sqlFragment` AND ${trustedSql(column)} = ANY(${[...scope.sourceIds]}::text[])`;
+  if (scope.sourceId) return sqlFragment` AND ${trustedSql(column)} = ${scope.sourceId}`;
+  return sqlFragment``;
+}

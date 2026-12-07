@@ -28,7 +28,7 @@ import { proposeRevision } from '../src/core/access/policy.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { unverifiedExtractionFragment } from '../src/core/extraction-review.ts';
 import { buildVisibilityClause } from '../src/core/search/sql-ranking.ts';
-import * as cliReads from '../src/core/engine-sql/cli-reads-ops.ts';
+import { listExtractionPendingPages } from '../src/core/engine-sql/cli-reads-ops.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { ALL_SOURCES } from '../src/core/source-id.ts';
 import { asOwner } from './helpers/owner-tier.ts';
@@ -136,13 +136,10 @@ for (const kind of testBackends()) {
     });
 
     test('an explicit empty source list reads no rows', async () => {
-      // The typed read this test asks for does not exist before the fix.
-      const read = (cliReads as Record<string, unknown>).listExtractionPendingPages as
-        ((raw: unknown, opts: { sourceIds?: string[]; limit: number; offset: number }) => Promise<unknown[]>) | undefined;
-      expect(typeof read).toBe('function');
-      const rows = await read!((sql: string, params?: unknown[]) => engine.executeRaw(sql, params), { sourceIds: [], limit: 100, offset: 0 });
+      const rows = await listExtractionPendingPages((sql, params) => engine.executeRaw(sql, params), { sourceIds: [], limit: 100, offset: 0 });
       expect(rows).toEqual([]);
-      expect(rows.length).toBe(0);
+      const scoped = await listExtractionPendingPages((sql, params) => engine.executeRaw(sql, params), { sourceIds: [SRC], limit: 100, offset: 0 });
+      expect(scoped.length).toBe(4);
     });
   });
 }
