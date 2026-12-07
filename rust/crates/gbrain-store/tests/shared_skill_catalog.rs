@@ -42,6 +42,33 @@ fn heads(b: &Brain, hide_private: bool) -> Value {
 }
 
 #[test]
+fn a_private_flag_that_is_not_a_boolean_is_refused_and_stores_nothing() {
+    let b = brain("ssc-private-flag");
+    let inc = incarnation(&b);
+    for (i, flag) in [json!("true"), json!("false"), json!("banana"), json!(1), Value::Null]
+        .into_iter()
+        .enumerate()
+    {
+        let w: SharedSkillRevisionWrite = serde_json::from_value(json!({
+            "sourceId": "default", "incarnation": inc, "packId": "pack", "name": "notes",
+            "revision": format!("e0000000-0000-4000-8000-00000000d0{i}1"),
+            "metadata": {"description": "d", "private": flag, "audience": ["readers"]},
+            "files": [{"path": "skills/notes/SKILL.md"}], "deleted": false, "policyEpoch": EPOCH,
+            "requestId": "55555555-5555-4555-8555-555555555555",
+        }))
+        .unwrap();
+        let err = b.write_shared_skill_revision(&w).unwrap_err().to_string();
+        assert!(err.contains("private must be a boolean"), "{err}");
+        assert!(err.contains("(constraint shared_skill_metadata_private)"), "{err}");
+    }
+    assert_eq!(heads(&b, false), json!([]));
+    b.write_shared_skill_revision(&revision(&inc, REVISION, true))
+        .unwrap();
+    assert_eq!(heads(&b, false).as_array().unwrap().len(), 1);
+    assert_eq!(heads(&b, true), json!([]));
+}
+
+#[test]
 fn policy_write_reads_back_and_joins_the_head_list() {
     let b = brain("ssc-policy");
     let inc = incarnation(&b);

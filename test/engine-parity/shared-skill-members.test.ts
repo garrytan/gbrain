@@ -464,6 +464,42 @@ describe('engine parity: shared-skill membership', () => {
     return result;
   }));
 
+  // The head list hides a private skill by `metadata.private`. The SQL engines read it as `(metadata->>'private')::boolean`
+  // (the string "true" is private, "false" public, "banana" an error) and the JavaScript readers by truthiness (the
+  // string "false" is private), while the Rust store counted only a JSON `true`, so a head stored with the string "true"
+  // was listed to a caller who hides private skills on a Rust brain only. A revision is written only with a boolean.
+  parityTest('a revision whose private flag is not a boolean is refused and stored nowhere; a boolean one is stored and a private head is hidden', {
+    methods: ['listSharedSkillCatalogHeads', 'readSharedSkillRevision', 'readSourceMembership'],
+  }, async (engine, backend) => {
+    await installSingletons(engine, backend);
+    const incarnation = (await engine.readSourceMembership('default'))!.incarnation;
+    const list = (hidePrivate: boolean) => engine.listSharedSkillCatalogHeads({ sourceIds: null, limit: 101, sourceId: null, sourceIncarnation: null, packId: null,
+      name: null, hidePrivate });
+    const attempt = async (isPrivate: unknown, revision: string) => {
+      const write = skillRevision(incarnation, 'epoch', revision);
+      write.metadata = { ...(write.metadata as Record<string, unknown>), private: isPrivate };
+      try { await seedRevision(engine, backend, write); return 'stored'; }
+      catch (error) { return (error as Error).message.includes('private must be a boolean') ? 'refused' : String(error); }
+    };
+    const bad = [['the string true', 'true'], ['the string false', 'false'], ['a word', 'banana'], ['a number', 1], ['null', null]] as const;
+    const refused: Record<string, string> = {};
+    for (const [i, [name, value]] of bad.entries()) refused[name] = await attempt(value, `e0000000-0000-4000-8000-00000000d0${i}1`);
+    const afterRefusals = { visible: (await list(false)).length, hidden: (await list(true)).length,
+      stored: (await engine.readSharedSkillRevision({ sourceId: 'default', incarnation, packId: 'pack', name: 'notes', revision: 'e0000000-0000-4000-8000-00000000d001' })) ?? null };
+    const flag = { private: await attempt(true, 'e0000000-0000-4000-8000-00000000d0f1') };
+    const afterPrivate = { visible: (await list(false)).length, hidden: (await list(true)).length };
+    const open = { public: await attempt(false, 'e0000000-0000-4000-8000-00000000d0f2') };
+    const afterPublic = { visible: (await list(false)).length, hidden: (await list(true)).length };
+    const result = { refused, afterRefusals, flag, afterPrivate, open, afterPublic };
+    expect(result).toEqual({
+      refused: { 'the string true': 'refused', 'the string false': 'refused', 'a word': 'refused', 'a number': 'refused', null: 'refused' },
+      afterRefusals: { visible: 0, hidden: 0, stored: null },
+      flag: { private: 'stored' }, afterPrivate: { visible: 1, hidden: 0 },
+      open: { public: 'stored' }, afterPublic: { visible: 1, hidden: 1 },
+    });
+    return result;
+  });
+
   parityTest('a malformed uuid fails with 22P02; writeSharedSkillRevision refuses on a brain without shared publication', {
     methods: ['readSharedSkillRevision', 'readSharedSkillDeliveryBatch', 'writeSharedSkillRevision', 'readSourceMembership', 'declarePersistence', 'transaction'],
   }, async (engine, backend) => {

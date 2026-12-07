@@ -286,6 +286,13 @@ pub(crate) fn write_revision_in(
     let incarnation = uuid(&w.incarnation)?;
     let revision = uuid(&w.revision)?;
     let request_id = uuid(&w.request_id)?;
+    // The SQL engines refuse the same write; the readers disagree about any other value of the flag.
+    if w.metadata.get("private").is_some_and(|v| !v.is_boolean()) {
+        return Err(refused(
+            "shared_skill_metadata_private",
+            "shared skill metadata private must be a boolean".to_string(),
+        ));
+    }
     let rkey = key(
         REVISION,
         &[&w.source_id, &incarnation, &w.pack_id, &w.name, &revision],
