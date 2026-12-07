@@ -28,8 +28,11 @@ import {
   newBucket,
   addRowToBucket,
   buildByTypeSummaryV2,
+  buildMemScoreSummary,
   buildRow,
+  formatMemScoreLine,
   rawSessionId,
+  RETRIEVED_CONTEXT_TOKEN_BASIS,
   type RecallBucket,
 } from '../src/eval/longmemeval/metrics.ts';
 import { rawSessionId as readerRawSessionId } from '../src/eval/longmemeval/reader.ts';
@@ -455,5 +458,290 @@ describe('fixture test/fixtures/longmemeval-mixedcase.jsonl', () => {
     expect(mc2Hits).toEqual(['Sess_MULTI_a']);
     // Scoring that hit set reproduces the fixture's contract.
     expect(scoreRecall(mc2Hits, mc2.answer_session_ids, 5)).toMatchObject({ recall_all_hit: false, recall_any_hit: true });
+  });
+});
+
+describe('buildMemScoreSummary & formatMemScoreLine (sb2-11 D1)', () => {
+  const aggRecall = { total: 2, all_hit: 2, all_rate: 1, any_hit: 2, any_rate: 1 };
+
+  test('explicitly labels QA when judged vs recall_all@k when unjudged, and keeps retrieved_context_tokens unmixed from reader_input_tokens', () => {
+    const rows = [
+      {
+        question_id: 'q1',
+        retrieval_config_hash: 'h1',
+        engine_kind: 'pglite',
+        search_latency_ms: 40,
+        retrieved_context_tokens: 1400,
+        retrieved_context_token_basis: RETRIEVED_CONTEXT_TOKEN_BASIS,
+        reader_input_tokens: 4200,
+      },
+      {
+        question_id: 'q2',
+        retrieval_config_hash: 'h1',
+        engine_kind: 'pglite',
+        search_latency_ms: 145,
+        retrieved_context_tokens: 2246,
+        retrieved_context_token_basis: RETRIEVED_CONTEXT_TOKEN_BASIS,
+        reader_input_tokens: 5800,
+      },
+      {
+        question_id: 'q3_abs',
+        abstention: true,
+        retrieval_config_hash: 'h1',
+        engine_kind: 'pglite',
+        search_latency_ms: 210,
+        retrieved_context_tokens: 1823,
+        retrieved_context_token_basis: RETRIEVED_CONTEXT_TOKEN_BASIS,
+        reader_input_tokens: 5000,
+      },
+    ];
+
+    const qaMs = buildMemScoreSummary(rows, {
+      k: 5,
+      aggregateRecall: aggRecall,
+      qa: {
+        total_questions: 3,
+        judged: 3,
+        correct: 2,
+        judge_errors: 0,
+        accuracy: 2 / 3,
+        accuracy_headline: 2 / 3,
+        complete: true,
+        mixed_judge_config: false,
+      },
+      retrievalOnly: false,
+      expectedRetrievalConfigHash: 'h1',
+    });
+    expect(qaMs.quality_metric).toBe('qa_accuracy');
+    expect(qaMs.quality_label).toBe('QA');
+    expect(qaMs.quality).toEqual({ n_expected: 3, n_observed: 3, n_missing: 0, value: 2 / 3 });
+    expect(qaMs.search_latency_ms).toEqual({
+      n_expected: 3, n_observed: 3, n_missing: 0, p50: 145, p95: 210, mean: 131.667, engine_kind: 'pglite',
+    });
+    expect(qaMs.retrieved_context_tokens).toEqual({
+      n_expected: 3, n_observed: 3, n_missing: 0, p50: 1823, p95: 2246, mean: 1823, basis: RETRIEVED_CONTEXT_TOKEN_BASIS,
+    });
+    expect(qaMs.reader_input_tokens).toEqual({
+      n_expected: 3, n_observed: 3, n_missing: 0, p50: 5000, p95: 5800, mean: 5000,
+      basis: 'provider_reader_input_tokens', n_not_applicable: 0, n_no_reader_abstentions: 0,
+    });
+    expect(qaMs.complete).toBe(true);
+    expect(qaMs.incomplete_reasons).toEqual([]);
+    expect(qaMs.formatted).toBe('MemScore (QA): 66.7% / 145ms p50 / 1823tok [reader: 5000tok]');
+
+    const recallMs = buildMemScoreSummary(
+      rows.map(r => ({ ...r, retrieval_only: true, reader_input_tokens: null })),
+      { k: 5, aggregateRecall: { total: 2, all_hit: 1, all_rate: 0.5, any_hit: 2, any_rate: 1 }, retrievalOnly: true, expectedRetrievalConfigHash: 'h1' },
+    );
+    expect(recallMs.quality_metric).toBe('recall_all@5');
+    expect(recallMs.quality_label).toBe('recall_all@5');
+    expect(recallMs.complete).toBe(true);
+    expect(recallMs.reader_input_tokens.n_not_applicable).toBe(3);
+    expect(recallMs.reader_input_tokens.mean).toBeNull();
+    expect(recallMs.formatted).toBe('MemScore (recall_all@5): 50.0% / 145ms p50 / 1823tok');
+  });
+
+  test('never imputes missing legacy search_latency_ms as 0 and suppresses complete=true', () => {
+    const legacyRows = [
+      { question_id: 'q1', hypothesis: 'done', retrieval_only: true, retrieved_session_ids: ['s1'] },
+      { question_id: 'q2', hypothesis: 'done', retrieval_only: true, retrieved_session_ids: ['s2'] },
+    ];
+    const ms = buildMemScoreSummary(legacyRows, { k: 5, aggregateRecall: aggRecall, retrievalOnly: true });
+    expect(ms.search_latency_ms).toMatchObject({ n_expected: 2, n_observed: 0, n_missing: 2, p50: null, p95: null, mean: null });
+    expect(ms.retrieved_context_tokens).toMatchObject({ n_expected: 2, n_observed: 0, n_missing: 2, p50: null, p95: null, mean: null });
+    expect(ms.complete).toBe(false);
+    expect(ms.incomplete_reasons).toContain('missing_search_latency');
+    expect(ms.incomplete_reasons).toContain('missing_retrieved_context_tokens');
+    expect(ms.formatted).toContain('n/a / n/a [incomplete]');
+  });
+
+  test('separately counts pre-search failures and deterministic no-reader abstentions while keeping _abs and downstream failures in search denominators', () => {
+    const rows = [
+      {
+        question_id: 'q1',
+        retrieval_config_hash: 'h1',
+        engine_kind: 'postgres',
+        search_latency_ms: 20,
+        retrieved_context_tokens: 500,
+        retrieved_context_token_basis: RETRIEVED_CONTEXT_TOKEN_BASIS,
+        reader_input_tokens: 1200,
+      },
+      {
+        question_id: 'q2_abs',
+        abstention: true,
+        retrieval_config_hash: 'h1',
+        engine_kind: 'postgres',
+        search_latency_ms: 30,
+        retrieved_context_tokens: 400,
+        retrieved_context_token_basis: RETRIEVED_CONTEXT_TOKEN_BASIS,
+        reader_input_tokens: null,
+        decide: { reader_abstained: true },
+      },
+      {
+        question_id: 'q3',
+        hypothesis: '',
+        error: 'upstream 503',
+        retrieval_config_hash: 'h1',
+        engine_kind: 'postgres',
+        search_latency_ms: 40,
+        retrieved_context_tokens: 600,
+        retrieved_context_token_basis: RETRIEVED_CONTEXT_TOKEN_BASIS,
+        reader_input_tokens: null,
+      },
+      {
+        question_id: 'q4',
+        hypothesis: '',
+        error: 'slug_collision',
+        pre_search_failure: true,
+        retrieval_config_hash: 'h1',
+        engine_kind: 'postgres',
+      },
+    ];
+    const ms = buildMemScoreSummary(rows, {
+      k: 5,
+      aggregateRecall: { total: 1, all_hit: 1, all_rate: 1, any_hit: 1, any_rate: 1 },
+      retrievalOnly: false,
+      expectedRetrievalConfigHash: 'h1',
+    });
+    expect(ms.pre_search_failures).toBe(1);
+    expect(ms.engine_kind).toBe('postgres');
+    expect(ms.search_latency_ms).toMatchObject({ n_expected: 3, n_observed: 3, n_missing: 0, p50: 30, p95: 40, engine_kind: 'postgres' });
+    expect(ms.retrieved_context_tokens).toMatchObject({ n_expected: 3, n_observed: 3, n_missing: 0, mean: 500 });
+    expect(ms.reader_input_tokens).toMatchObject({
+      n_expected: 2, n_observed: 1, n_missing: 1, n_not_applicable: 1, n_no_reader_abstentions: 1, mean: 1200,
+    });
+    expect(ms.complete).toBe(false);
+    expect(ms.incomplete_reasons).toContain('pre_search_failures');
+    expect(ms.incomplete_reasons).toContain('missing_reader_input_tokens');
+  });
+
+  test('suppresses complete=true on missing selected questions, mixed config hashes, mixed token bases, and mixed engine kinds; dedupes duplicate rows last-wins', () => {
+    const baseRow = {
+      question_id: 'q1',
+      retrieval_config_hash: 'h1',
+      engine_kind: 'pglite',
+      search_latency_ms: 15,
+      retrieved_context_tokens: 300,
+      retrieved_context_token_basis: RETRIEVED_CONTEXT_TOKEN_BASIS,
+      retrieval_only: true,
+      reader_input_tokens: null,
+    };
+
+    // Missing selected question
+    const missingSel = buildMemScoreSummary([baseRow], {
+      k: 5,
+      aggregateRecall: { total: 1, all_hit: 1, all_rate: 1, any_hit: 1, any_rate: 1 },
+      selectedQuestionIds: new Set(['q1', 'q2']),
+      selectedRecallEligibleIds: new Set(['q1', 'q2']),
+      retrievalOnly: true,
+    });
+    expect(missingSel.complete).toBe(false);
+    expect(missingSel.incomplete_reasons).toContain('missing_selected_questions');
+    expect(missingSel.search_latency_ms).toMatchObject({ n_expected: 2, n_observed: 1, n_missing: 1 });
+
+    // Mixed config hash, token basis, and engine kind
+    const mixed = buildMemScoreSummary([
+      baseRow,
+      { ...baseRow, question_id: 'q2', retrieval_config_hash: 'h2', retrieved_context_token_basis: 'cl100k_base', engine_kind: 'rust' },
+    ], { k: 5, aggregateRecall: aggRecall, retrievalOnly: true });
+    expect(mixed.complete).toBe(false);
+    expect(mixed.retrieved_context_tokens.basis).toBe('mixed');
+    expect(mixed.engine_kind).toBe('mixed');
+    expect(mixed.incomplete_reasons).toEqual(expect.arrayContaining(['mixed_run_config', 'mixed_token_basis', 'mixed_engine_kind']));
+
+    // Duplicate question_id: last-wins supersedes an earlier pre-search error row
+    const deduped = buildMemScoreSummary([
+      { question_id: 'q1', hypothesis: '', error: 'transient', pre_search_failure: true, retrieval_config_hash: 'h1', engine_kind: 'pglite' },
+      baseRow,
+    ], {
+      k: 5,
+      aggregateRecall: { total: 1, all_hit: 1, all_rate: 1, any_hit: 1, any_rate: 1 },
+      selectedQuestionIds: new Set(['q1']),
+      selectedRecallEligibleIds: new Set(['q1']),
+      retrievalOnly: true,
+    });
+    expect(deduped.pre_search_failures).toBe(0);
+    expect(deduped.complete).toBe(true);
+    expect(formatMemScoreLine(deduped)).toBe(deduped.formatted);
+
+    // Additive ByTypeSummaryV2 attachment
+    const summary = buildByTypeSummaryV2({}, { k: 5, excludedAbstention: 0, goldMissingFromHaystack: 0, slugCollisions: 0, runConfig: {}, memscore: deduped });
+    expect(summary.memscore).toEqual(deduped);
+  });
+
+  test('filters extra rows outside selectedQuestionIds, flags mixed expansion_replayed, treats 0 reader_input_tokens as missing, and flags null quality on all-abstention slice', () => {
+    const base = {
+      retrieval_config_hash: 'h1',
+      engine_kind: 'pglite',
+      retrieved_context_token_basis: RETRIEVED_CONTEXT_TOKEN_BASIS,
+    };
+
+    // #3: extra row outside selectedQuestionIds must not pollute latency/token means
+    const sliced = buildMemScoreSummary([
+      { ...base, question_id: 'q1', search_latency_ms: 20, retrieved_context_tokens: 100 },
+      { ...base, question_id: 'q2', search_latency_ms: 900, retrieved_context_tokens: 9000 },
+    ], {
+      k: 5,
+      aggregateRecall: { total: 1, all_hit: 1, all_rate: 1, any_hit: 1, any_rate: 1 },
+      selectedQuestionIds: new Set(['q1']),
+      selectedRecallEligibleIds: new Set(['q1']),
+      retrievalOnly: true,
+    });
+    expect(sliced.selected_questions_expected).toBe(1);
+    expect(sliced.selected_questions_observed).toBe(1);
+    expect(sliced.search_latency_ms).toMatchObject({ n_expected: 1, n_observed: 1, n_missing: 0, mean: 20, p50: 20 });
+    expect(sliced.retrieved_context_tokens).toMatchObject({ n_expected: 1, n_observed: 1, n_missing: 0, mean: 100 });
+    expect(sliced.complete).toBe(true);
+
+    // #4: live expansion mixed with --expansion-replay under same hash is incomplete
+    const mixedReplay = buildMemScoreSummary([
+      { ...base, question_id: 'q1', search_latency_ms: 120, retrieved_context_tokens: 300 },
+      { ...base, question_id: 'q2', search_latency_ms: 15, retrieved_context_tokens: 300, expansion_replayed: true },
+    ], { k: 5, aggregateRecall: aggRecall, retrievalOnly: true });
+    expect(mixedReplay.complete).toBe(false);
+    expect(mixedReplay.incomplete_reasons).toContain('mixed_expansion_replay');
+
+    const allReplay = buildMemScoreSummary([
+      { ...base, question_id: 'q1', search_latency_ms: 12, retrieved_context_tokens: 300, expansion_replayed: true },
+      { ...base, question_id: 'q2', search_latency_ms: 18, retrieved_context_tokens: 300, expansion_replayed: true },
+    ], { k: 5, aggregateRecall: aggRecall, retrievalOnly: true, expectedExpansionReplay: true });
+    expect(allReplay.complete).toBe(true);
+
+    // #7: homogeneous all-replayed rows resumed under live mode (expectedExpansionReplay: false) is incomplete
+    const replayAsLive = buildMemScoreSummary([
+      { ...base, question_id: 'q1', search_latency_ms: 12, retrieved_context_tokens: 300, expansion_replayed: true },
+      { ...base, question_id: 'q2', search_latency_ms: 18, retrieved_context_tokens: 300, expansion_replayed: true },
+    ], { k: 5, aggregateRecall: aggRecall, retrievalOnly: true, expectedExpansionReplay: false });
+    expect(replayAsLive.complete).toBe(false);
+    expect(replayAsLive.incomplete_reasons).toContain('mixed_expansion_replay');
+
+    // #5: 0 reader_input_tokens (normalizeSdkUsage fallback) counts as missing, not observed 0
+    const zeroUsage = buildMemScoreSummary([
+      { ...base, question_id: 'q1', search_latency_ms: 20, retrieved_context_tokens: 100, reader_input_tokens: 0, reader_usage: { total_input_tokens: 0 } },
+    ], {
+      k: 5,
+      aggregateRecall: { total: 1, all_hit: 1, all_rate: 1, any_hit: 1, any_rate: 1 },
+      selectedQuestionIds: new Set(['q1']),
+      selectedRecallEligibleIds: new Set(['q1']),
+      retrievalOnly: false,
+    });
+    expect(zeroUsage.reader_input_tokens).toMatchObject({ n_expected: 1, n_observed: 0, n_missing: 1, mean: null });
+    expect(zeroUsage.complete).toBe(false);
+    expect(zeroUsage.incomplete_reasons).toContain('missing_reader_input_tokens');
+
+    // #6: unjudged all-abstention slice with quality.value === null must NOT report complete=true
+    const absOnly = buildMemScoreSummary([
+      { ...base, question_id: 'q1_abs', abstention: true, search_latency_ms: 20, retrieved_context_tokens: 100 },
+    ], {
+      k: 5,
+      aggregateRecall: { total: 0, all_hit: 0, all_rate: null, any_hit: 0, any_rate: null },
+      selectedQuestionIds: new Set(['q1_abs']),
+      selectedRecallEligibleIds: new Set(),
+      includeAbstention: false,
+      retrievalOnly: true,
+    });
+    expect(absOnly.quality.value).toBeNull();
+    expect(absOnly.complete).toBe(false);
+    expect(absOnly.incomplete_reasons).toContain('missing_quality');
   });
 });
