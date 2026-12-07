@@ -40,6 +40,8 @@ describe.skipIf(!rustArmRequested())('Rust engine: installChunkEmbeddings width 
   beforeEach(async () => {
     const opened = await openRustBrain();
     engine = opened.engine as unknown as BrainEngine;
+    // openRustBrain only connects; initSchema seeds the brain's embedding identity (embedding_model, embedding_dimensions 1536).
+    await engine.initSchema();
     dir = opened.dir;
     pageId = (await engine.putPage('embed/install', { type: 'note', title: 'install', compiled_truth: 'Two chunks.', timeline: '' })).id;
     await engine.upsertChunks('embed/install', [
