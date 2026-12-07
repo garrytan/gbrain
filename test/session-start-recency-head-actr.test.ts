@@ -601,7 +601,7 @@ describe('sb2-03 Step 1: cross-turn non-starvation, context_pack ID parity, & ca
     expect((srcPct?.brain_hot_memory as { facts: TurnContextFact[] }).facts.map((f) => f.fact)).toEqual(['Fact in source a%3Ab']);
   });
 
-  test('excludeFactIds, reinforced Step-1 fail-open, unknown config fail-safe, and multibyte UTF-8 trimming work cleanly', async () => {
+  test('reinforced Step-1 fail-open, unknown config fail-safe, and multibyte UTF-8 trimming work cleanly', async () => {
     const now = new Date();
     const idA = await seedFact('🚀 Multibyte 日本語 preference A for acme-example', {
       kind: 'preference', tier: 'user_confirmed', createdAt: daysAgo(12, now), validFrom: daysAgo(12, now),
@@ -627,15 +627,144 @@ describe('sb2-03 Step 1: cross-turn non-starvation, context_pack ID parity, & ca
     const reinfPack = await assembleContextPack(engine, {
       sourceId: 'default',
       untrusted: false,
-      excludeFactIds: [idA],
       maxBytes: 640,
     });
     const reinfIds = reinfPack.facts!.map((f) => f.id);
-    expect(reinfIds).not.toContain(idA);
     expect(reinfIds).toContain(idC);
     expect(reinfIds).toContain(idB);
+    expect(reinfIds).toContain(idA);
     // Ensure multibyte UTF-8 text is intact with no replacement characters.
     expect(reinfPack.text).not.toContain('\uFFFD');
+  });
+
+  test('review fix #1: public context_pack op honors context.hot_memory.session_only while passive MCP _meta stays unchanged', async () => {
+    const now = new Date();
+    await engine.setConfig(RANKING_KEY, 'recency_head');
+    await engine.setConfig(SESSION_ONLY_KEY, 'true');
+    await engine.executeRaw(
+      `INSERT INTO pages (slug, source_id, type, title, compiled_truth, timeline)
+       VALUES ('people/alice-example', 'default', 'person', 'Alice Example', 'Founder at acme-example.', '')`,
+    );
+    await seedFact('Other-session standing note from 10d ago', {
+      sourceSession: 'sess-other', createdAt: daysAgo(10, now), validFrom: daysAgo(10, now),
+    });
+    await seedFact('Other-session recent note 1h ago', {
+      sourceSession: 'sess-other', createdAt: hoursAgo(1, now), validFrom: hoursAgo(1, now),
+    });
+    await seedFact('Own-session note for sess-current', {
+      sourceSession: 'sess-current', createdAt: hoursAgo(2, now), validFrom: hoursAgo(2, now),
+    });
+
+    const op = operationsByName.context_pack!;
+    const emptySess = await op.handler(makeCtx({ remote: true }), {
+      entities: ['alice-example'], session_id: 'sess-empty',
+    }) as { facts: Array<{ fact: string }> };
+    expect(emptySess.facts).toHaveLength(0);
+
+    const ownSess = await op.handler(makeCtx({ remote: true }), {
+      entities: ['alice-example'], session_id: 'sess-current',
+    }) as { facts: Array<{ fact: string }> };
+    expect(ownSess.facts.map((f) => f.fact)).toEqual([expect.stringContaining('Own-session note for sess-current')]);
+
+    // Passive MCP _meta (allowWidenedFallback: false) stays unchanged by session_only.
+    const passiveMeta = await getBrainHotMemoryMeta('get_stats', makeCtx({ remote: true, sessionId: 'sess-empty' }));
+    const passiveFacts = (passiveMeta?.brain_hot_memory as { facts: TurnContextFact[] }).facts;
+    expect(passiveFacts.length).toBeGreaterThanOrEqual(1);
+  });
+
+  test('review fix #2: owner-backed cluster with newer quoted agent_written duplicate keeps owner rep and never bypasses quote checks', async () => {
+    const now = new Date();
+    await engine.setConfig(RANKING_KEY, 'recency_head');
+    await engine.executeRaw(
+      `INSERT INTO pages (slug, source_id, type, title, compiled_truth, timeline)
+       VALUES ('slack/room-beta', 'default', 'slack', 'Room Beta', 'Chat transcript', '')`,
+    );
+    // Older owner-confirmed fact (20d ago) + newer quoted agent_written duplicate (0.2h ago from Slack).
+    const ownerId = await seedFact('Shared release cadence is Thursdays', {
+      kind: 'preference', tier: 'user_confirmed', createdAt: daysAgo(20, now), validFrom: daysAgo(20, now),
+    });
+    await seedFact('Shared release cadence is Thursdays', {
+      kind: 'preference', tier: 'agent_written', createdAt: hoursAgo(0.2, now), validFrom: hoursAgo(0.2, now),
+      sourceMarkdownSlug: 'slack/room-beta', rowNum: 1,
+    });
+    await seedFact('Fresh genuine 1h event', {
+      kind: 'event', tier: 'user_confirmed', createdAt: hoursAgo(1, now), validFrom: hoursAgo(1, now),
+    });
+
+    const meta = await getBrainHotMemoryMeta('turn_context', makeCtx({ remote: false }), {
+      topK: 4, allowWidenedFallback: true, untrusted: false,
+    });
+    const facts = (meta?.brain_hot_memory as { facts: Array<TurnContextFact & { lane?: string }> }).facts;
+    const cluster = facts.find((f) => f.fact.includes('Shared release cadence is Thursdays'));
+    expect(cluster).toBeDefined();
+    // Representative MUST be the owner-tier row, NOT the newer quoted agent_written row!
+    expect(cluster!.id).toBe(ownerId);
+    expect(cluster!.trust_tier).toBe('user_confirmed');
+    // And the fresh 1h event holds slot 0 (recent_head), NOT the 20d owner fact boosted by the 0.2h quoted row.
+    expect(facts[0]!.fact).toBe('Fresh genuine 1h event');
+  });
+
+  test('review fix #3: unrelated non-empty priorContextText preserves exact 25% head size (3 of 10, never inflated to 7)', async () => {
+    const now = new Date();
+    await engine.setConfig(RANKING_KEY, 'recency_head');
+
+    // Seed 7 fresh low-confidence events (2d + 1..7h ago) + 7 heavily corroborated high-confidence preferences.
+    for (let i = 1; i <= 7; i++) {
+      await seedFact(`Minor fresh check-in #${i} for acme-example`, {
+        kind: 'event', confidence: 0.35, tier: 'agent_written',
+        createdAt: hoursAgo(i, now), validFrom: hoursAgo(i, now),
+      });
+    }
+    for (let i = 1; i <= 7; i++) {
+      for (const d of [20, 10, 5, 2]) {
+        await seedFact(`Core standing preference #${i} for acme-example`, {
+          kind: 'preference', confidence: 0.98, tier: 'user_confirmed',
+          createdAt: daysAgo(d, now), validFrom: daysAgo(d, now),
+        });
+      }
+    }
+
+    const withoutPrior = await assembleTurnContext(engine, {
+      sourceId: 'default',
+      window: [{ role: 'user', text: 'planning' }],
+    });
+    const withUnrelatedPrior = await assembleTurnContext(engine, {
+      sourceId: 'default',
+      window: [{ role: 'user', text: 'planning' }],
+      priorContextText: 'Unrelated earlier greeting that matches zero facts.',
+    });
+    // Both must render the EXACT same 10 facts (3 recent_head events + 7 reinforced preferences).
+    expect(withUnrelatedPrior.text).toBe(withoutPrior.text);
+    const eventLines = withUnrelatedPrior.text.split('\n').filter((l) => l.includes('Minor fresh check-in #'));
+    expect(eventLines.length).toBe(3);
+  });
+
+  test('review fix #4: session filled with 30 duplicate raw rows still backfills open spots from 90d history', async () => {
+    const now = new Date();
+    await engine.setConfig(RANKING_KEY, 'recency_head');
+
+    // 30 identical duplicates inside sess-noisy collapse to 1 distinct fact.
+    for (let i = 0; i < 30; i++) {
+      await seedFact('Noisy repeated session note for acme-example', {
+        sourceSession: 'sess-noisy', tier: 'user_confirmed',
+        createdAt: hoursAgo(1 + i * 0.01, now), validFrom: hoursAgo(1, now),
+      });
+    }
+    // 4 distinct 90d historical standing preferences from other sessions.
+    for (let i = 1; i <= 4; i++) {
+      await seedFact(`Historical 90d preference #${i} for acme-example`, {
+        sourceSession: `sess-old-${i}`, tier: 'user_confirmed',
+        createdAt: daysAgo(10 * i, now), validFrom: daysAgo(10 * i, now),
+      });
+    }
+
+    const pack = await assembleContextPack(engine, {
+      sourceId: 'default',
+      sessionId: 'sess-noisy',
+      untrusted: false,
+    });
+    expect(pack.factsCount).toBe(5);
+    expect(pack.facts![0]!.fact).toBe('Noisy repeated session note for acme-example');
   });
 
   test('default trust.agent_activation=allow still blocks unconfirmed flagged rows from hijacking recent_head', async () => {

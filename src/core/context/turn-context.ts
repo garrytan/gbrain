@@ -37,7 +37,7 @@ import {
   type ReflexPointer,
 } from './retrieval-reflex.ts';
 import { volunteerContext, type VolunteeredPage } from './volunteer.ts';
-import { getBrainHotMemoryMeta, readHotMemoryRanking, type HotMemoryLane } from '../facts/meta-hook.ts';
+import { getBrainHotMemoryMeta, type HotMemoryLane } from '../facts/meta-hook.ts';
 import { collapseHotFacts } from '../facts/capture-dedup.ts';
 import type { ArmStatus, RawFactRef } from './delta-cursor.ts';
 import { buildEntityCard, RECENT_FACTS_CAP, type EntityCard, type EntityOpenThread } from '../verbs/entity-card.ts';
@@ -322,8 +322,6 @@ export interface AssembleTurnContextOpts {
   eligibility?: ReadEligibility;
   /** #5575 ENG-15: an authorized caller asked for quarantined pages' cards (otherwise they are left out). */
   includeQuarantined?: boolean;
-  /** GST-5461: fact IDs already surfaced in this session to exclude before hot-memory topK selection. */
-  excludeFactIds?: readonly number[];
 }
 
 /** Default entity-card fan-out cap for pack mode. */
@@ -442,28 +440,22 @@ export async function assembleTurnContext(
         ...(policy.floor ? { auth: { minTrust: policy.floor } as OperationContext['auth'] } : {}),
       };
       // #8377 (decision A): the injected facts reach a model, so a fact below the owner's tier is quoted, as on every pull path.
+      // Cross-turn dedupe, same contract as volunteered pages: a fact already
+      // injected this session is not repeated. In ranked mode, excludeFact filters
+      // matches BEFORE selectHotMemoryFacts so topK=10 keeps its exact 25% head (3 slots)
+      // whether priorContextText is empty, unrelated, or matches prior facts.
       const prior = opts.priorContextText;
-      const ranking = await readHotMemoryRanking(engine);
-      const overfetch = ranking !== 'recent' && Boolean(prior);
+      const matchesPrior = prior ? (f: TurnContextFact) => factDedupeKeys(f).some((k) => prior.includes(k)) : undefined;
       const meta = await getBrainHotMemoryMeta('turn_context', metaCtx, {
         sessionOnly: opts.sessionOnly,
         untrusted: true,
-        ranking,
         allowWidenedFallback: true,
-        ...(overfetch ? { topK: 25 } : {}),
-        ...(opts.excludeFactIds?.length ? { excludeFactIds: opts.excludeFactIds } : {}),
+        ...(matchesPrior ? { excludeFact: (f) => matchesPrior(f as TurnContextFact) } : {}),
       });
       const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
       withheldFacts += hot?.suppressed?.withheld ?? 0;
       const all = Array.isArray(hot?.facts) ? [...hot.facts] : [];
-      // Cross-turn dedupe, same contract as volunteered pages: a fact already
-      // injected this session is not repeated. The key is the line render()
-      // emits (renderFactLine: attribution, label or data envelope included),
-      // without the trailing confidence, which drifts as facts age. Its
-      // unlabeled form still matches, so a fact injected before labels (or
-      // before its tier changed) stays injected.
-      const deduped = prior ? all.filter((f) => !factDedupeKeys(f).some((k) => prior.includes(k))) : all;
-      return overfetch ? deduped.slice(0, 10) : deduped;
+      return matchesPrior ? all.filter((f) => !matchesPrior(f)) : all;
     } catch {
       return [];
     }
@@ -655,7 +647,6 @@ async function fetchHotFacts(
       sessionOnly: opts.sessionOnly,
       untrusted: opts.untrusted === true,
       allowWidenedFallback: true,
-      ...(opts.excludeFactIds?.length ? { excludeFactIds: opts.excludeFactIds } : {}),
     });
     const hot = meta?.brain_hot_memory as { facts?: TurnContextFact[]; suppressed?: SuppressionSummary } | undefined;
     const facts = Array.isArray(hot?.facts) ? hot.facts.filter(f => !floor || admitsTrust(f.trust_tier ?? 'unknown', floor)) : [];

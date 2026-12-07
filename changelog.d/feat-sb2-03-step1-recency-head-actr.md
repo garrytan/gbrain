@@ -1,7 +1,7 @@
 **Added opt-in `context.hot_memory.ranking` with 90-day quiet-weekend recovery, a protected 25% recency head, and capture-cluster ACT-R ranking for SessionStart and turn context.**
 
 ### Added
-- Registered the DB-plane config key `context.hot_memory.ranking` (`recent` default, `recency_head`, and `reinforced` reserved for persistent reinforcement) with zero schema migrations and zero extra reads in default `recent` mode.
+- Registered the DB-plane config key `context.hot_memory.ranking` (`recent` default, `recency_head`, and `reinforced` reserved for persistent reinforcement) with zero schema migrations, zero extra serial round trips, and zero extra fact-table queries in default `recent` mode.
 - Added `src/core/facts/reinforcement.ts` implementing a protected `ceil(topK / 4)` newest-first recency head, session-first 90-day backfill on `turn_context` and `context_pack` (respecting `context.hot_memory.session_only`), and blended ACT-R power-law tail scoring over same-domain multi-day capture clusters.
 - Emitted additive `lane` and `reinforced_days` metadata on ranked hot-memory facts when `context.hot_memory.ranking` is enabled while keeping default `recent` wire payloads byte-identical.
 
