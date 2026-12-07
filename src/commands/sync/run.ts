@@ -1026,7 +1026,27 @@ async function runSingleSourceSync(
         // #6317 (D1 a′): on a managed Postgres brain whose host a live serve owns, the drain runs inside that serve as this
         // CLI's writer and returns the same SyncResult; every other case keeps this process's own consumer.
         const delegated = companyPolicy ? null : await (await import('../sync-delegate.ts')).maybeDelegateManagedSyncToServe(engine, args, opts);
-        result = delegated?.kind === 'delegated' ? delegated.result : await withTerminationOwner(ownSignals, singleSourceInterrupt, () => performSync(engine, opts));
+        try {
+          result = delegated?.kind === 'delegated' ? delegated.result : await withTerminationOwner(ownSignals, singleSourceInterrupt, () => performSync(engine, opts));
+        } catch (syncErr) {
+          if (skipLeaseFollowUnderAutopilot) {
+            const { SyncLockBusyError } = await import('../../core/sync-lock.ts');
+            if (syncErr instanceof SyncLockBusyError) {
+              const raceContended = await maybeHandleAutopilotLeaseContention(engine, args, {
+                sourceId, dryRun, watch, foreground, full, retryFailed, resetCheckpoint, timeoutSeconds, resumeCommand, jsonOut,
+              });
+              if (raceContended) {
+                result = raceContended;
+              } else {
+                throw syncErr;
+              }
+            } else {
+              throw syncErr;
+            }
+          } else {
+            throw syncErr;
+          }
+        }
       }
     } catch (error) {
       // A refused managed dry run (a case- or separator-only spelling pair) still carries its convergence receipt in the

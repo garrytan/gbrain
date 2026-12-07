@@ -514,38 +514,10 @@ describe('bare gbrain sync under live autopilot', () => {
       [clonedDir, clonedHead, chunkerStamp()],
     );
 
-    const prevSource = process.env.GBRAIN_SOURCE;
-    process.env.GBRAIN_SOURCE = 'remote-src';
     try {
-      const pgFacade = Object.create(engine, { kind: { value: 'postgres', enumerable: true } });
-      const { value, stdout } = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
-        probeLocal: () => ({
-          live: true,
-          pid: 51515,
-          heartbeat_age_seconds: 5,
-          stale_after_seconds: 900,
-          phase: 'sleep',
-          next_tick_at: null,
-        }),
-        readNotifier: async () => null,
-      }));
-      expect(value).toBe(true);
-      const parsed = JSON.parse(stdout.trim());
-      expect(parsed.status).toBe('delegated_to_autopilot');
-      expect(parsed.action).toBe('queued');
-      expect(parsed.freshness.up_to_date).toBe(false);
-      expect(typeof parsed.job_id).toBe('number');
-      const queuedRows = await engine.executeRaw<{ data: { sourceId?: string; noPull?: boolean } }>(
-        `SELECT data FROM minion_jobs WHERE id = $1`,
-        [parsed.job_id],
-      );
-      expect(queuedRows[0]?.data.sourceId).toBe('remote-src');
-      expect(queuedRows[0]?.data.noPull).toBe(false);
-
-      // When managed mode is enabled on the same source, HEAD === last_commit IS already_up_to_date.
-      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-      try {
-        const managedRun = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
+      await withEnv({ GBRAIN_SOURCE: 'remote-src' }, async () => {
+        const pgFacade = Object.create(engine, { kind: { value: 'postgres', enumerable: true } });
+        const { value, stdout } = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
           probeLocal: () => ({
             live: true,
             pid: 51515,
@@ -555,17 +527,44 @@ describe('bare gbrain sync under live autopilot', () => {
             next_tick_at: null,
           }),
           readNotifier: async () => null,
+          minionMode: 'pain_triggered',
         }));
-        expect(managedRun.value).toBe(true);
-        const managedParsed = JSON.parse(managedRun.stdout.trim());
-        expect(managedParsed.action).toBe('already_up_to_date');
-        expect(managedParsed.freshness.up_to_date).toBe(true);
-      } finally {
-        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-      }
+        expect(value).toBe(true);
+        const parsed = JSON.parse(stdout.trim());
+        expect(parsed.status).toBe('delegated_to_autopilot');
+        expect(parsed.action).toBe('queued');
+        expect(parsed.freshness.up_to_date).toBe(false);
+        expect(typeof parsed.job_id).toBe('number');
+        const queuedRows = await engine.executeRaw<{ data: { sourceId?: string; noPull?: boolean } }>(
+          `SELECT data FROM minion_jobs WHERE id = $1`,
+          [parsed.job_id],
+        );
+        expect(queuedRows[0]?.data.sourceId).toBe('remote-src');
+        expect(queuedRows[0]?.data.noPull).toBe(false);
+
+        // When managed mode is enabled on the same source, HEAD === last_commit IS already_up_to_date.
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+        try {
+          const managedRun = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
+            probeLocal: () => ({
+              live: true,
+              pid: 51515,
+              heartbeat_age_seconds: 5,
+              stale_after_seconds: 900,
+              phase: 'sleep',
+              next_tick_at: null,
+            }),
+            readNotifier: async () => null,
+          }));
+          expect(managedRun.value).toBe(true);
+          const managedParsed = JSON.parse(managedRun.stdout.trim());
+          expect(managedParsed.action).toBe('already_up_to_date');
+          expect(managedParsed.freshness.up_to_date).toBe(true);
+        } finally {
+          await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        }
+      });
     } finally {
-      if (prevSource === undefined) delete process.env.GBRAIN_SOURCE;
-      else process.env.GBRAIN_SOURCE = prevSource;
       await engine.executeRaw(`DELETE FROM sources WHERE id = 'remote-src'`);
     }
   }));
@@ -601,40 +600,41 @@ describe('bare gbrain sync under live autopilot', () => {
       next_tick_at: null,
     });
 
-    const prevSource = process.env.GBRAIN_SOURCE;
     try {
       // 1. syncEnabled=false fails open even with live autopilot
-      process.env.GBRAIN_SOURCE = 'opt-out-src';
-      expect(await maybeHandleLiveAutopilotBareSync(engine, ['--json'], { probeLocal: liveLocal, readNotifier: async () => null })).toBe(false);
+      await withEnv({ GBRAIN_SOURCE: 'opt-out-src' }, async () => {
+        expect(await maybeHandleLiveAutopilotBareSync(engine, ['--json'], { probeLocal: liveLocal, readNotifier: async () => null })).toBe(false);
+      });
 
       // 2. Non-default checkout on single-owner PGLite whose local_path != sync.repo_path fails open
-      process.env.GBRAIN_SOURCE = 'second-src';
-      expect(await maybeHandleLiveAutopilotBareSync(engine, ['--json'], { probeLocal: liveLocal, readNotifier: async () => null })).toBe(false);
+      await withEnv({ GBRAIN_SOURCE: 'second-src' }, async () => {
+        expect(await maybeHandleLiveAutopilotBareSync(engine, ['--json'], { probeLocal: liveLocal, readNotifier: async () => null })).toBe(false);
+      });
 
       // 3. Invalid GBRAIN_SOURCE fails open (so resolveCliSyncSource surfaces the canonical error)
-      process.env.GBRAIN_SOURCE = 'definitely-does-not-exist';
-      expect(await maybeHandleLiveAutopilotBareSync(engine, ['--json'], { probeLocal: liveLocal, readNotifier: async () => null })).toBe(false);
+      await withEnv({ GBRAIN_SOURCE: 'definitely-does-not-exist' }, async () => {
+        expect(await maybeHandleLiveAutopilotBareSync(engine, ['--json'], { probeLocal: liveLocal, readNotifier: async () => null })).toBe(false);
+      });
 
       // 4. An autopilot notifier row for 'second-src' must NOT vouch for 'default'
-      delete process.env.GBRAIN_SOURCE;
-      const fakeAutopilot = Bun.spawn([process.execPath, '-e', 'setTimeout(() => {}, 30000)', '--', 'gbrain', 'autopilot'], { stdout: 'ignore', stderr: 'ignore' });
-      try {
-        await engine.executeRaw(
-          `INSERT INTO sync_notifier_sources (source_id, owner_host_id, owner_kind, owner_pid, state, observed_head, observed_at, updated_at)
-           VALUES ('second-src', $1, 'autopilot', $2, 'idle', $3, now(), now())
-           ON CONFLICT (source_id) DO UPDATE SET owner_host_id = EXCLUDED.owner_host_id, owner_kind = EXCLUDED.owner_kind, owner_pid = EXCLUDED.owner_pid, state = EXCLUDED.state`,
-          [hostIdFor(engine), fakeAutopilot.pid, secondHead],
-        );
-        expect(await maybeHandleLiveAutopilotBareSync(engine, ['--json'], {
-          probeLocal: () => ({ live: false, reason: 'not_running' }),
-        })).toBe(false);
-      } finally {
-        fakeAutopilot.kill();
-        await fakeAutopilot.exited;
-      }
+      await withEnv({ GBRAIN_SOURCE: undefined }, async () => {
+        const fakeAutopilot = Bun.spawn([process.execPath, '-e', 'setTimeout(() => {}, 30000)', '--', 'gbrain', 'autopilot'], { stdout: 'ignore', stderr: 'ignore' });
+        try {
+          await engine.executeRaw(
+            `INSERT INTO sync_notifier_sources (source_id, owner_host_id, owner_kind, owner_pid, state, observed_head, observed_at, updated_at)
+             VALUES ('second-src', $1, 'autopilot', $2, 'idle', $3, now(), now())
+             ON CONFLICT (source_id) DO UPDATE SET owner_host_id = EXCLUDED.owner_host_id, owner_kind = EXCLUDED.owner_kind, owner_pid = EXCLUDED.owner_pid, state = EXCLUDED.state`,
+            [hostIdFor(engine), fakeAutopilot.pid, secondHead],
+          );
+          expect(await maybeHandleLiveAutopilotBareSync(engine, ['--json'], {
+            probeLocal: () => ({ live: false, reason: 'not_running' }),
+          })).toBe(false);
+        } finally {
+          fakeAutopilot.kill();
+          await fakeAutopilot.exited;
+        }
+      });
     } finally {
-      if (prevSource === undefined) delete process.env.GBRAIN_SOURCE;
-      else process.env.GBRAIN_SOURCE = prevSource;
       await engine.executeRaw(`DELETE FROM sources WHERE id IN ('opt-out-src', 'second-src')`);
     }
   }));
@@ -869,34 +869,69 @@ describe('bare gbrain sync under live autopilot', () => {
     );
     await engine.setConfig('autopilot.git_pull', 'false');
 
-    const prevSource = process.env.GBRAIN_SOURCE;
-    process.env.GBRAIN_SOURCE = 'nopull-src';
     try {
-      const pgFacade = Object.create(engine, { kind: { value: 'postgres', enumerable: true } });
-      const { value, stdout } = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
-        probeLocal: () => ({
-          live: true,
-          pid: 51515,
-          heartbeat_age_seconds: 5,
-          stale_after_seconds: 900,
-          phase: 'sleep',
-          next_tick_at: null,
-        }),
-        readNotifier: async () => null,
-        minionMode: 'pain_triggered',
-      }));
-      expect(value).toBe(true);
-      const parsed = JSON.parse(stdout.trim());
-      expect(parsed.action).toBe('queued');
-      expect(parsed.intent).toBe('freshness');
-      const queuedRows = await engine.executeRaw<{ data: { noPull?: boolean } }>(
-        'SELECT data FROM minion_jobs WHERE id = $1',
-        [parsed.job_id],
-      );
-      expect(queuedRows[0]?.data.noPull).toBe(true);
+      await withEnv({ GBRAIN_SOURCE: 'nopull-src' }, async () => {
+        const pgFacade = Object.create(engine, { kind: { value: 'postgres', enumerable: true } });
+        const { value, stdout } = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
+          probeLocal: () => ({
+            live: true,
+            pid: 51515,
+            heartbeat_age_seconds: 5,
+            stale_after_seconds: 900,
+            phase: 'sleep',
+            next_tick_at: null,
+          }),
+          readNotifier: async () => null,
+          minionMode: 'pain_triggered',
+        }));
+        expect(value).toBe(true);
+        const parsed = JSON.parse(stdout.trim());
+        expect(parsed.action).toBe('queued');
+        expect(parsed.intent).toBe('freshness');
+        const queuedRows = await engine.executeRaw<{ data: { noPull?: boolean } }>(
+          'SELECT data FROM minion_jobs WHERE id = $1',
+          [parsed.job_id],
+        );
+        expect(queuedRows[0]?.data.noPull).toBe(true);
+
+        // Switching to minion_mode=off clears the previously attached job_id so readOwedMarkers drains the marker.
+        const offRun = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
+          probeLocal: () => ({
+            live: true,
+            pid: 51515,
+            heartbeat_age_seconds: 5,
+            stale_after_seconds: 900,
+            phase: 'sleep',
+            next_tick_at: null,
+          }),
+          readNotifier: async () => null,
+          minionMode: 'off',
+        }));
+        expect(offRun.value).toBe(true);
+        expect(JSON.parse(offRun.stdout.trim()).action).toBe('nudged');
+        const clearedMarker = await engine.executeRaw<{ job_id: number | null }>(
+          `SELECT job_id FROM sync_wanted_markers WHERE source_id = 'nopull-src' AND intent = 'freshness'`,
+        );
+        expect(clearedMarker[0]?.job_id).toBeNull();
+
+        // Postgres autopilot started with --inline has no worker and must also nudge without queueing a job.
+        const inlineRun = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
+          probeLocal: () => ({
+            live: true,
+            pid: 51515,
+            heartbeat_age_seconds: 5,
+            stale_after_seconds: 900,
+            phase: 'sleep',
+            next_tick_at: null,
+          }),
+          lockProbeDeps: { readProcessCommand: () => 'gbrain autopilot --inline' },
+          readNotifier: async () => null,
+          minionMode: 'pain_triggered',
+        }));
+        expect(inlineRun.value).toBe(true);
+        expect(JSON.parse(inlineRun.stdout.trim()).action).toBe('nudged');
+      });
     } finally {
-      if (prevSource === undefined) delete process.env.GBRAIN_SOURCE;
-      else process.env.GBRAIN_SOURCE = prevSource;
       await engine.executeRaw(`DELETE FROM sources WHERE id = 'nopull-src'`);
     }
   }));
@@ -992,20 +1027,25 @@ describe('bare gbrain sync under live autopilot', () => {
       }),
     };
 
-    // Obsolete chunker_version forces nudge rather than already_up_to_date
-    await writeChunkerVersion(engine, 'default', '0;stale=1');
-    const obsoleteRun = await captureRun(() => maybeHandleLiveAutopilotBareSync(engine, ['--json'], liveDeps));
-    expect(obsoleteRun.value).toBe(true);
-    expect(JSON.parse(obsoleteRun.stdout.trim()).action).toBe('nudged');
-    expect(JSON.parse(obsoleteRun.stdout.trim()).freshness.up_to_date).toBe(false);
+    const pgFacade = Object.create(engine, { kind: { value: 'postgres', enumerable: true } });
 
-    // Current chunker_version + sync.include_working_tree=true forces nudge rather than already_up_to_date
+    // Obsolete chunker_version: worker-backed Postgres queues reindex; non-worker PGLite fails open (cannot use equal-HEAD marker)
+    await writeChunkerVersion(engine, 'default', '0;stale=1');
+    const obsoletePg = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], { ...liveDeps, minionMode: 'pain_triggered' }));
+    expect(obsoletePg.value).toBe(true);
+    expect(JSON.parse(obsoletePg.stdout.trim()).action).toBe('queued');
+    expect(JSON.parse(obsoletePg.stdout.trim()).freshness.up_to_date).toBe(false);
+    expect(await maybeHandleLiveAutopilotBareSync(engine, ['--json'], liveDeps)).toBe(false);
+
+    // Current chunker_version + sync.include_working_tree=true: worker-backed Postgres queues; non-worker PGLite fails open
+    await engine.executeRaw('DELETE FROM minion_jobs');
     await writeChunkerVersion(engine, 'default', chunkerStamp());
     await engine.setConfig('sync.include_working_tree', 'true');
-    const wtRun = await captureRun(() => maybeHandleLiveAutopilotBareSync(engine, ['--json'], liveDeps));
-    expect(wtRun.value).toBe(true);
-    expect(JSON.parse(wtRun.stdout.trim()).action).toBe('nudged');
-    expect(JSON.parse(wtRun.stdout.trim()).freshness.up_to_date).toBe(false);
+    const wtPg = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], { ...liveDeps, minionMode: 'pain_triggered' }));
+    expect(wtPg.value).toBe(true);
+    expect(JSON.parse(wtPg.stdout.trim()).action).toBe('queued');
+    expect(JSON.parse(wtPg.stdout.trim()).freshness.up_to_date).toBe(false);
+    expect(await maybeHandleLiveAutopilotBareSync(engine, ['--json'], liveDeps)).toBe(false);
   }));
 
   test('Blocker 8: pre-connect PGLite live autopilot guard returns fast only when live autopilot holds the DB lock', async () => {
@@ -1112,5 +1152,22 @@ describe('bare gbrain sync under live autopilot', () => {
       verify_page_command: 'gbrain --brain team-mount get <slug>',
       foreground_command: 'gbrain --brain team-mount sync --foreground --source default',
     });
+
+    // 3. Explicit --brain host is preserved (never stripped) so recovery commands do not target a mounted cwd
+    const explicitHost = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
+      explicitBrain: 'host',
+      brainId: 'host',
+      probeLocal: () => ({
+        live: true,
+        pid: 42424,
+        heartbeat_age_seconds: 5,
+        stale_after_seconds: 900,
+        phase: 'sleep',
+        next_tick_at: null,
+      }),
+      readNotifier: async () => null,
+    }));
+    expect(explicitHost.value).toBe(true);
+    expect(JSON.parse(explicitHost.stdout.trim()).next.foreground_command).toBe('gbrain --brain host sync --foreground --source default');
   }));
 });
