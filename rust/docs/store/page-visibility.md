@@ -31,7 +31,9 @@ member-access part alone (the page's readers, and the origin of a derived page):
   The `access` part renders `callerAccessAllowedSql('p')` in the current access record and serves matching no-caller
   or fresh reference renderings with the caller's reader identity, private-readable grant, satisfied folder rules,
   pending prefixes, labelled-only grant and member-lineage fields. The extended reference forwards its folder fields
-  with `callerRecord: true`. The capability is `pages`.
+  with `callerRecord: true`; a fresh reference rendering sends `callerRecord: true` too, and a caller on a brain that
+  names no readers (`restricted: false`) sends `open: true`, so a page that names readers is hidden from it whoever the
+  identity is. The capability is `pages`.
 - `readWriteVisibilityProbe(sourceId, slug)` renders `readPolicyFragment('p', [], true)` (the empty identity with
   privacy, which equals the no-caller rendering) and maps it through `storePageTextPolicy`.
 - `readPagePrivacyHidden(sourceId, slug)` passes `honorAliases` as `pagePolicyFlags(privacyPartSql('p')).honorAliases`, so it

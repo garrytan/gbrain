@@ -27,12 +27,15 @@ import type { StorePrivacyPolicy } from './private-provenance.ts';
  */
 function callerPolicy(member: string, part: PagePolicyPart): StorePrivacyPolicy {
   if (part === 'read') return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), { callerReaders: true });
+  // A caller on a brain that names no readers renders the short form: the store hides what names readers whoever the caller is (`open`).
+  const openFlag = currentCallerAccess().restricted === false ? { open: true } : {};
   const policy = judgeWidenedCaller<StorePrivacyPolicy>(readers => {
     const text = callerAccessAllowedSql('p');
     const off = { honorAliases: false, entityPrivacy: false, ownerOnly: ownerOnlyFormIn(text, 'pages', 'p') };
     if (text === renderForStoreCaller({}, () => callerAccessAllowedSql('p'))) return off;
     const canonical = renderForStoreCaller({ ...readers, hidePrivate: true }, () => callerAccessAllowedSql('p'));
-    if (text === canonical) return { ...off, ...readers };
+    // A fresh record's rendering reads its own coverage, never the live pending prefixes (`callerRecord`).
+    if (text === canonical) return { ...off, ...readers, callerRecord: true };
     // The same record with the caller's folder rules (an ordinary member that satisfies a rule too), and with the grants when it has any.
     const reference = callerReference();
     if (!reference) return undefined;
@@ -45,7 +48,7 @@ function callerPolicy(member: string, part: PagePolicyPart): StorePrivacyPolicy 
       ...(folders.folderCoverage.length ? { folderCoverage: folders.folderCoverage } : {}),
     };
   });
-  if (policy) return policy;
+  if (policy) return { ...policy, ...openFlag };
   refuseMember(member, 'a caller whose member pages, grants or lineage widen the member-access policy');
 }
 

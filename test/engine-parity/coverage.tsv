@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 344/775
+# covered: 346/775
 # lifecycle: 9/9
 # pages: 38/53
 # search: 7/7
@@ -68,7 +68,7 @@
 # field_usage: 1/1
 # alias_fanout_reads: 4/5
 # write_guards: 0/5
-# page_visibility: 1/6
+# page_visibility: 3/6
 # remote_links: 0/5
 # large_page: 2/2
 # trust_proposals: 0/3
@@ -97,13 +97,13 @@ getPage	pages	yes	59	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	231	yes	yes	yes	serves
+putPage	pages	yes	233	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	59	yes	yes	yes	serves
+softDeletePage	pages	yes	61	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	8	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves
@@ -782,9 +782,9 @@ readPageOrigin	write_guards	no	0	no	-	-	-
 listRevivalPages	write_guards	no	0	no	-	-	-
 sealImportedPage	write_guards	no	0	no	-	-	-
 readPageIndexingState	write_guards	no	0	no	-	-	-
-readPageHiddenFromCaller	page_visibility	no	0	no	-	-	-
+readPageHiddenFromCaller	page_visibility	yes	1	no	yes	yes	serves
 readPageWorldVisible	page_visibility	yes	1	no	yes	yes	serves
-readCallerPageAccess	page_visibility	no	0	no	-	-	-
+readCallerPageAccess	page_visibility	yes	1	no	yes	yes	serves
 readWriteVisibilityProbe	page_visibility	no	0	no	-	-	-
 readWriterSlugFence	page_visibility	no	0	no	-	-	-
 readPrivateOnlySlugs	page_visibility	no	0	no	-	-	-

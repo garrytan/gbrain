@@ -104,4 +104,38 @@ describe('engine parity: page visibility guards', () => {
       expect(out['a record that names the secret prefix']!['secret/pending']).toBe(false);
       return out;
     });
+
+  parityTest('readPageHiddenFromCaller judges the read and access parts per caller, including the short form',
+    { methods: ['putPage', 'softDeletePage', 'readPageHiddenFromCaller'] }, async (engine, backend) => {
+      await seed(engine, backend);
+      const out: Record<string, Record<string, boolean>> = {};
+      for (const c of CALLERS) {
+        for (const policy of ['read', 'access'] as const) {
+          const key = `${c.name} / ${policy}`;
+          out[key] = {};
+          for (const slug of askedAbout(c, policy, SLUGS)) out[key]![slug] = await as(c.access, () => engine.readPageHiddenFromCaller('default', slug, { policy }));
+        }
+      }
+      // A member on a brain that names no readers: the short form hides a page that names readers, even from a member of them.
+      expect(out[`${SHORT_FORM} / access`]!['notes/readers']).toBe(true);
+      expect(out['a member of the readers / access']!['notes/readers']).toBe(false);
+      return out;
+    });
+
+  parityTest('readCallerPageAccess reports a page that names readers as unreadable to a member on a brain that names no readers',
+    { methods: ['putPage', 'softDeletePage', 'readCallerPageAccess'] }, async (engine, backend) => {
+      await seed(engine, backend);
+      const pages = [...SLUGS.map(slug => ({ source_id: 'default', slug })), { source_id: 'other', slug: 'notes/open' }, { source_id: 'other', slug: 'notes/readers' }];
+      const out: Record<string, string[]> = {};
+      for (const c of CALLERS) {
+        for (const policy of ['read', 'access'] as const) {
+          const asked = askedAbout(c, policy, SLUGS);
+          const rows = await as(c.access, () => engine.readCallerPageAccess(pages.filter(p => p.source_id !== 'default' || asked.includes(p.slug)), { policy }));
+          out[`${c.name} / ${policy}`] = sorted(rows.map(r => `${r.source_id}:${r.slug}=${r.readable}`));
+        }
+      }
+      expect(out[`${SHORT_FORM} / access`]).toContain('default:notes/readers=false');
+      expect(out['a member of the readers / access']).toContain('default:notes/readers=true');
+      return out;
+    });
 });

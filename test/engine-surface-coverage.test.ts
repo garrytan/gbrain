@@ -433,7 +433,6 @@ const UNCALLED: readonly string[] = [
   'readBeliefEventValue',
   'readBeliefRedactions',
   'readBeliefTombstones',
-  'readCallerPageAccess',
   'readDatabaseClock',
   'readDerivationPurgeState',
   'readEffectBytes',
@@ -457,7 +456,6 @@ const UNCALLED: readonly string[] = [
   'readLiveSyncPassRows',
   'readOpCheckpointRecord',
   'readOpCheckpointRecords',
-  'readPageHiddenFromCaller',
   'readPrivateOnlySlugs',
   'readRefreshTiming',
   'readRemirrorEffects',
@@ -656,6 +654,29 @@ const EX_UNCALLED_SHAPE_PINS: Record<string, () => Promise<void>> = {
     expect(await engine.readPageWorldVisible('default', 'wiki/vc/fund-a')).toBe(true);
     expect(await engine.readPageWorldVisible('default', 'smoke-g02-missing')).toBe(false);
     expect(await engine.readPageWorldVisible('smoke-g02-no-source', 'wiki/vc/fund-a')).toBe(false);
+  },
+  readPageHiddenFromCaller: async () => {
+    // Ex-UNCALLED: test/engine-parity/page-visibility.test.ts calls it on every arm.
+    // A page row failing the caller's policy answers true; a readable page and a page that does not exist answer false.
+    for (const policy of ['read', 'access'] as const) {
+      expect(await engine.readPageHiddenFromCaller('default', 'wiki/vc/fund-a', { policy })).toBe(false);
+      expect(await engine.readPageHiddenFromCaller('default', 'smoke-g01/missing', { policy })).toBe(false);
+      expect(await engine.readPageHiddenFromCaller('smoke-g01-no-source', 'wiki/vc/fund-a', { policy })).toBe(false);
+    }
+  },
+  readCallerPageAccess: async () => {
+    // Ex-UNCALLED: test/engine-parity/page-visibility.test.ts calls it on every arm.
+    // One row per (source, slug) that names a page row; a slug with no row is absent. The local caller reads the seeded pages.
+    const pages = [
+      { source_id: 'default', slug: 'wiki/vc/fund-a' },
+      { source_id: 'default', slug: 'smoke-g01/missing' },
+    ];
+    for (const policy of ['read', 'access'] as const) {
+      const rows = await engine.readCallerPageAccess(pages, { policy });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toEqual({ source_id: 'default', slug: 'wiki/vc/fund-a', readable: true });
+    }
+    expect(await engine.readCallerPageAccess([], { policy: 'read' })).toEqual([]);
   },
 };
 
@@ -2191,19 +2212,6 @@ const SMOKES: Record<string, () => Promise<void>> = {
       await engine.executeRaw(`DELETE FROM sources WHERE id = $1`, [src]); // cascades the purge rows
     }
   },
-  readCallerPageAccess: async () => {
-    // One row per (source, slug) that names a page row; a slug with no row is absent. The local caller reads the seeded pages.
-    const pages = [
-      { source_id: 'default', slug: 'wiki/vc/fund-a' },
-      { source_id: 'default', slug: 'smoke-g01/missing' },
-    ];
-    for (const policy of ['read', 'access'] as const) {
-      const rows = await engine.readCallerPageAccess(pages, { policy });
-      expect(rows).toHaveLength(1);
-      expect(rows[0]).toEqual({ source_id: 'default', slug: 'wiki/vc/fund-a', readable: true });
-    }
-    expect(await engine.readCallerPageAccess([], { policy: 'read' })).toEqual([]);
-  },
   readDatabaseClock: async () => {
     // A UTC ISO string with microseconds that tracks the wall clock.
     const at = await engine.readDatabaseClock();
@@ -2585,14 +2593,6 @@ const SMOKES: Record<string, () => Promise<void>> = {
       expect(await engine.readOpCheckpointRecords(op, ['fp2'])).toEqual([{ n: 2 }]);
     } finally {
       await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op = $1`, [op]);
-    }
-  },
-  readPageHiddenFromCaller: async () => {
-    // A page row failing the caller's policy answers true; a readable page and a page that does not exist answer false.
-    for (const policy of ['read', 'access'] as const) {
-      expect(await engine.readPageHiddenFromCaller('default', 'wiki/vc/fund-a', { policy })).toBe(false);
-      expect(await engine.readPageHiddenFromCaller('default', 'smoke-g01/missing', { policy })).toBe(false);
-      expect(await engine.readPageHiddenFromCaller('smoke-g01-no-source', 'wiki/vc/fund-a', { policy })).toBe(false);
     }
   },
   readPrivateOnlySlugs: async () => {
