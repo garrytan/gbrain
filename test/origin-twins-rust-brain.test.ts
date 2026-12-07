@@ -17,7 +17,7 @@ afterAll(async () => { await brain.engine.disconnect(); rmSync(brain.dir, { recu
 
 describe('origin-twins plan on a Rust brain', () => {
   test('a source with no duplicate origin plans nothing instead of stopping on a raw read', async () => {
-    const plan = await originTwinsRepair.plan(brain.engine, { brain_id: 'brain-example', source_ids: ['default'] }, null, {});
+    const plan = await originTwinsRepair.plan(brain.engine, { brain_id: 'brain-example', source_ids: ['default'] }, null, { apply: false });
     expect(plan.items).toEqual([]);
   });
 });
