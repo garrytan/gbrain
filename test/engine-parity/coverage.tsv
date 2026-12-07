@@ -151,7 +151,7 @@ getPage	pages	yes	335	yes	yes	yes	serves
 readPageSnapshot	pages	yes	155	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	17	no	yes	yes	serves
-putPage	pages	yes	1578	yes	yes	yes	serves
+putPage	pages	yes	1579	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
@@ -1012,8 +1012,8 @@ settleBudgetReservation	persistence_journal	yes	2	no	yes	yes	serves
 releaseBudgetReservation	persistence_journal	yes	1	no	yes	yes	serves
 findSecretEntryByMac	persistence_journal	yes	2	no	yes	yes	serves
 secretEntryExists	persistence_journal	yes	1	no	yes	yes	serves
-insertSecretEntry	persistence_journal	yes	3	no	yes	yes	serves
-insertSecretOccurrence	persistence_journal	yes	3	no	yes	yes	serves
+insertSecretEntry	persistence_journal	yes	4	no	yes	yes	serves
+insertSecretOccurrence	persistence_journal	yes	4	no	yes	yes	serves
 readSecretEntry	persistence_journal	yes	5	no	yes	yes	serves
 listSecretOccurrences	persistence_journal	yes	5	no	yes	yes	serves
 listSecretEntrySummaries	persistence_journal	yes	5	no	yes	yes	serves
@@ -1583,7 +1583,7 @@ listPageStates	facts_cycle_sites	yes	1	no	yes	yes	serves
 countSegmentedVersionsOfPage	facts_cycle_sites	yes	1	no	yes	yes	serves
 insertReasonPurgeTombstones	facts_purge	yes	4	no	yes	yes	serves
 deletePurgedSlugStoreRows	facts_purge	yes	4	no	yes	yes	serves
-listPageSecretOccurrences	facts_purge	yes	3	no	yes	yes	serves
+listPageSecretOccurrences	facts_purge	yes	4	no	yes	yes	serves
 deletePurgedSlugHolds	facts_purge	yes	3	no	yes	yes	serves
 readHeldConcept	facts_purge	yes	3	no	yes	yes	serves
 isConceptStillHeld	facts_purge	yes	2	no	yes	yes	serves
