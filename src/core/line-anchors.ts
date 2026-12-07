@@ -79,10 +79,11 @@ export function inspectSlugLineAnchor(rawSlug: string): SlugLineAnchorResult {
   }
 
   const from = Math.max(1, start - LINE_ANCHOR_CONTEXT);
-  const count = LINE_ANCHOR_CONTEXT * 2 + 1;
-  if (!Number.isSafeInteger(from + count)) {
+  const to = start + LINE_ANCHOR_CONTEXT;
+  if (!Number.isSafeInteger(to)) {
     return { kind: 'invalid', baseSlug, reason: 'get_page: #line= line number exceeds safe integer bounds.' };
   }
+  const count = to - from + 1;
   return { kind: 'anchor', anchor: { baseSlug, start, focusLine: start, lines: { from, count } } };
 }
 
@@ -164,21 +165,37 @@ export interface DeliveredLineRangeResult {
   readonly meta: DeliveredLineRangeMeta;
 }
 
-const deliveredLineMeta = new WeakMap<object, DeliveredLineRangeMeta>();
+const DELIVERED_LINE_META = Symbol('gbrain.delivered_line_meta');
+
+function getDeliveredLineMeta(obj: object | undefined): DeliveredLineRangeMeta | undefined {
+  return obj ? (obj as Record<symbol, DeliveredLineRangeMeta | undefined>)[DELIVERED_LINE_META] : undefined;
+}
+
+function setDeliveredLineMeta(obj: object, meta: DeliveredLineRangeMeta): void {
+  Object.defineProperty(obj, DELIVERED_LINE_META, { value: meta, enumerable: false, configurable: true, writable: true });
+}
 
 export function attachDeliveredLineMeta(
   delivered: object,
   range: DeliveredLineRangeResult,
 ): { line_start: number; line_end: number } {
-  deliveredLineMeta.set(delivered, range.meta);
+  setDeliveredLineMeta(delivered, range.meta);
   return { line_start: range.line_start, line_end: range.line_end };
 }
 
+export function copyDeliveredLineMeta<T extends object>(from: object | undefined, to: T): T {
+  if (from && from !== to) {
+    const meta = getDeliveredLineMeta(from);
+    if (meta) setDeliveredLineMeta(to, meta);
+  }
+  return to;
+}
+
 export function markDeliveredLineRangeRemapped(prevDelivered: object | undefined, nextDelivered?: object): void {
-  const prev = prevDelivered ? deliveredLineMeta.get(prevDelivered) : undefined;
+  const prev = getDeliveredLineMeta(prevDelivered);
   const target = nextDelivered ?? prevDelivered;
   if (!target) return;
-  deliveredLineMeta.set(target, prev ? { ...prev, remapped: true } : { kind: 'primary_only', primaryChunkId: -1, remapped: true });
+  setDeliveredLineMeta(target, prev ? { ...prev, remapped: true } : { kind: 'primary_only', primaryChunkId: -1, remapped: true });
 }
 
 export function deliveredBlockLineRange(
@@ -270,7 +287,7 @@ export function adjustClippedLineRange(
   if (row.line_start === undefined || row.line_end === undefined) return {};
   if (keptSpans.length === 0) return { line_start: undefined, line_end: undefined };
 
-  const meta = row.delivered ? deliveredLineMeta.get(row.delivered) : undefined;
+  const meta = getDeliveredLineMeta(row.delivered);
   if (meta?.remapped) return { line_start: undefined, line_end: undefined };
 
   const isPrimaryOnly = meta
@@ -282,7 +299,7 @@ export function adjustClippedLineRange(
     const origPrimary = primaryId !== undefined ? row.delivered?.match_spans.find(s => s.chunk_id === primaryId) : undefined;
     const keptPrimary = primaryId !== undefined ? keptSpans.find(s => s.chunk_id === primaryId) : undefined;
     if (origPrimary && keptPrimary && keptPrimary.start === origPrimary.start && keptPrimary.end === origPrimary.end) {
-      if (meta && nextDelivered) deliveredLineMeta.set(nextDelivered, meta);
+      if (meta && nextDelivered) setDeliveredLineMeta(nextDelivered, meta);
       return { line_start: row.line_start, line_end: row.line_end };
     }
     return { line_start: undefined, line_end: undefined };
@@ -297,6 +314,6 @@ export function adjustClippedLineRange(
   const trimmed = pageBody.replace(/\s+$/, '');
   if (!trimmed) return { line_start: undefined, line_end: undefined };
   const clippedEnd = Math.min(row.line_end, row.line_start + countLfInString(trimmed, 0, trimmed.length - 1));
-  if (meta && nextDelivered) deliveredLineMeta.set(nextDelivered, meta);
+  if (meta && nextDelivered) setDeliveredLineMeta(nextDelivered, meta);
   return { line_start: row.line_start, line_end: Math.max(row.line_start, clippedEnd) };
 }

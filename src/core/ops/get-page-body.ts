@@ -37,7 +37,8 @@ import type { PageSnapshot } from '../page-state/types.ts';
 import { isPrivatePageForCaller, storedFactsShown, worldOnlyFacts } from '../search/private-visibility.ts';
 import { remoteReadStrips } from '../remote-body.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
-import { readHolders } from './context.ts';
+import { federatedSearchScope, parseSourceIdParam, readHolders } from './context.ts';
+import { readPageEvents } from '../belief/page-at-time.ts';
 import { dropHeldFenceRows } from '../eligibility/stamp.ts';
 import type { OperationContext, ParamDef } from './contract.ts';
 import { opError, OperationError } from './contract.ts';
@@ -240,10 +241,12 @@ export interface LineAnchorResolution {
 }
 
 /**
- * Historical `as_of` / `known_as_of` read when the slug carries `#line=`: resolve
- * any authorized historical literal slug first under the historical read policy
- * (handling renamed or soft-deleted literals without leaking hidden ones), and
- * refuse as an anchor/history conflict only when no literal exists at that time.
+ * Historical `as_of` / `known_as_of` read when the slug carries `#line=`: for
+ * `known_as_of`, resolve any authorized historical literal slug first under the
+ * historical read policy (preserving `coverage_from` for real literals and
+ * hiding unauthorized ones), and refuse as an anchor/history conflict only when
+ * no literal exists. `as_of` rejects `#` in slugs via `validatePageSlug` and
+ * refuses `#line=` anchors directly.
  */
 export async function readHistoricalWithLineAnchor(
   ctx: OperationContext,
@@ -256,7 +259,18 @@ export async function readHistoricalWithLineAnchor(
       return await reader(ctx, p);
     } catch (err) {
       const code = err instanceof OperationError ? (err.canonical ?? err.code) : undefined;
-      if (code !== 'not_found' && code !== 'page_not_found' && code !== 'coverage_from') throw err;
+      if (code === 'coverage_from') {
+        if (ctx.remote !== false || (err instanceof OperationError && (err.reason === 'backfill_only' || err.reason === 'backfill_incomplete'))) throw err;
+        const rawSlug = String(p.slug);
+        const scope = federatedSearchScope(ctx, parseSourceIdParam(p.source_id, 'get_page', { allowAll: true }));
+        if (await ctx.engine.readPageSnapshot(rawSlug, { includeDeleted: true, ...scope, resolveAlias: true })) throw err;
+        const sources = scope.sourceId ? [scope.sourceId] : scope.sourceIds?.length ? scope.sourceIds : ['default'];
+        for (const src of sources) {
+          if ((await readPageEvents(ctx.engine, src, rawSlug, new Date())).length > 0) throw err;
+        }
+      } else if (code !== 'not_found' && code !== 'page_not_found') {
+        throw err;
+      }
     }
   }
   if (anchorInfo.kind === 'invalid') {
@@ -277,7 +291,7 @@ export async function resolveSlugLineAnchor(
 ): Promise<LineAnchorResolution> {
   const { resolvePreferredPageSnapshot } = await import('./get-page-twin.ts');
   const litSnap = await resolvePreferredPageSnapshot(ctx, rawSlug, {
-    snapshot: await ctx.engine.readPageSnapshot(rawSlug, { includeDeleted: opts.includeDeleted, excludePrivate: opts.excludePrivate, ...opts.sourceOpts, resolveAlias: false }),
+    snapshot: await ctx.engine.readPageSnapshot(rawSlug, { includeDeleted: opts.includeDeleted, excludePrivate: opts.excludePrivate, ...opts.sourceOpts, resolveAlias: true }),
     sourceIdParam: opts.sourceIdParam, sourceOpts: opts.sourceOpts, includeDeleted: opts.includeDeleted, excludePrivate: opts.excludePrivate, minTrust: p.min_trust,
   });
   let litPage = litSnap?.page ?? null;
@@ -838,10 +852,11 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
   const cursorReads = startCursor !== null && startCursor.page_id === page.id && startCursor.view === req.view && startCursor.revision === revision;
   let maxBytes = await windowBudget(ctx, req.maxBytes ?? (cursorReads ? startCursor.max_bytes : undefined), DEFAULT_WINDOW_BYTES);
   const finishWindow = async () => {
-    if (typeof out.notice === 'string') {
-      ctx.emitNotice?.({ code: 'line_anchor_past_eof', kind: 'info', why: out.notice });
+    const res = await confirmed(out);
+    if (typeof res.notice === 'string') {
+      ctx.emitNotice?.({ code: 'line_anchor_past_eof', kind: 'info', why: res.notice });
     }
-    return confirmed(out);
+    return res;
   };
   for (let attempt = 0; ; attempt++) {
     let win = await select(maxBytes);
@@ -863,6 +878,8 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
       const totalLineCount = typeof size.total_lines === 'number' ? size.total_lines : 0;
       if (req.lineAnchor.start > totalLineCount) {
         out.notice = `Line ${req.lineAnchor.start} is past end of page (${totalLineCount} lines) at revision ${revision}; search again for a current line anchor.`;
+      } else if (req.lineAnchor.focusLine === undefined && req.lineAnchor.end !== undefined && req.lineAnchor.end > totalLineCount) {
+        out.notice = `Lines ${req.lineAnchor.start}-${req.lineAnchor.end} extend past end of page (${totalLineCount} lines) at revision ${revision}; search again for a current line anchor.`;
       } else {
         delete out.notice;
       }

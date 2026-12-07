@@ -709,7 +709,9 @@ export function fenceTranscriptRows<T extends Row>(rows: T[], recount?: QuoteRec
     const tokens = recount ? recount.count(chunk_text) : d.tokens;
     if (recount) { recount.delivery.tokens_delivered += tokens - d.tokens; recount.delivery.budget_used += tokens - d.tokens; }
     const match_spans = (d.match_spans ?? []).map(s => (s.start < headLen ? s : { ...s, start: s.start + prefix, end: s.end + prefix }));
-    return { ...r, chunk_text, ...title, quoted: 'transcript', delivered: { ...d, tokens, match_spans } } as T;
+    const nextD = { ...d, tokens, match_spans };
+    markDeliveredLineRangeRemapped(d, nextD);
+    return { ...r, chunk_text, ...title, quoted: 'transcript', delivered: nextD } as T;
   });
 }
 

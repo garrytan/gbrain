@@ -151,7 +151,6 @@ export function formatGetPage(r: GetPageResult): string {
     return serializeMarkdown(r.frontmatter || {}, r.compiled_truth || '', r.timeline || '', { type: r.type, title: r.title, tags: r.tags || [] });
   }
   if (r.section || r.grep) return renderSlice(r);
-  if (typeof r.notice === 'string') process.stderr.write(`[gbrain] ${r.notice}\n`);
   process.stderr.write(partialNote(r) + '\n');
   if (r.window) return r.window.text;
   if (r.outline) return renderOutline(r);

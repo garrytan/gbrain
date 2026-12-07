@@ -27,8 +27,11 @@ import { importFromContent } from '../src/core/import-file.ts';
 import { serializeMarkdown } from '../src/core/markdown.ts';
 import { pageDocument } from '../src/core/page-window/document.ts';
 import { deliveredBlockLineRange, inspectSlugLineAnchor, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor } from '../src/core/line-anchors.ts';
-import { capDeliveredSnippets, deliverEvidence, EVIDENCE_OMISSION, type EvidencePlan } from '../src/core/search/evidence-delivery.ts';
+import { capDeliveredSnippets, capEvidenceToBudget, deliverEvidence, EVIDENCE_OMISSION, type EvidencePlan } from '../src/core/search/evidence-delivery.ts';
+import { redactRetrievalOutput } from '../src/core/search/output-redaction.ts';
 import { neutralizeTranscriptRows } from '../src/core/search/transcript-quote.ts';
+import { NOTICE_CODES } from '../src/core/error-registry.ts';
+import { withStoredSlug } from '../src/core/utils.ts';
 import { leanRow } from '../src/core/search/lean-rows.ts';
 import { formatSearchRow } from '../src/cli/search-row-format.ts';
 import { formatGetPage, wantsWholePage } from '../src/cli/page-render.ts';
@@ -207,13 +210,13 @@ describe('parseSlugLineAnchor / inspectSlugLineAnchor', () => {
       baseSlug: 'docs/auth-spec',
       start: 5,
       focusLine: 5,
-      lines: { from: 1, count: 41 },
+      lines: { from: 1, count: 25 },
     });
     expect(parseSlugLineAnchor('docs/auth-spec#line=1')).toEqual({
       baseSlug: 'docs/auth-spec',
       start: 1,
       focusLine: 1,
-      lines: { from: 1, count: 41 },
+      lines: { from: 1, count: 21 },
     });
     expect(parseSlugLineAnchor('docs/auth-spec#line=42-80')).toEqual({
       baseSlug: 'docs/auth-spec',
@@ -237,7 +240,7 @@ describe('parseSlugLineAnchor / inspectSlugLineAnchor', () => {
       baseSlug: 'docs/c#guide',
       start: 10,
       focusLine: 10,
-      lines: { from: 1, count: 41 },
+      lines: { from: 1, count: 30 },
     });
   });
 
@@ -1016,5 +1019,157 @@ describe('delivery-time line_start / line_end', () => {
     const badKnownAsOf = await refusal(get({ slug: 'docs/auth-spec#line=42', known_as_of: t1, source_id: 'default' }, true));
     expect(badKnownAsOf.code).toBe('invalid_params');
     expect(badKnownAsOf.message).toContain('cannot be combined with known_as_of');
+  });
+
+  test('NFD/NFC exact-spelling resolution on anchored slugs opens the same page as unanchored get_page', async () => {
+    const nfdSlug = 'notes/cafe\u0301-anchor';
+    const nfcSlug = 'notes/caf\u00e9-anchor';
+    const nfdMd = serializeMarkdown({ title: 'Decomposed page', type: 'note' }, '# Decomposed page\n\nLine 2 decomposed marker.\nLine 3 decomposed.', '', { type: 'note', title: 'Decomposed page', tags: [] });
+    const nfcMd = serializeMarkdown({ title: 'Composed page', type: 'note' }, '# Composed page\n\nLine 2 composed marker.\nLine 3 composed.', '', { type: 'note', title: 'Composed page', tags: [] });
+    await withStoredSlug(nfdSlug, () => importFromContent(engine, nfdSlug, nfdMd, { sourceId: 'default', noEmbed: true }));
+    await importFromContent(engine, nfcSlug, nfcMd, { sourceId: 'default', noEmbed: true });
+
+    const plain = await get({ slug: nfdSlug, source_id: 'default' }, true);
+    const anchored = await get({ slug: `${nfdSlug}#line=1-3`, source_id: 'default' }, true);
+    expect(plain.slug).toBe(nfdSlug);
+    expect(anchored.slug).toBe(nfdSlug);
+    expect(anchored.window.text).toContain('Decomposed page');
+    expect(anchored.window.text).not.toContain('Composed page');
+
+    // A soft-deleted NFC literal tombstone must not hijack an active NFD anchored read
+    const tombSlug = `${nfcSlug}#line=1-3`;
+    const tombMd = serializeMarkdown({ title: 'Deleted Literal', type: 'note' }, '# Deleted Literal\n\nTombstone.', '', { type: 'note', title: 'Deleted Literal', tags: [] });
+    await importFromContent(engine, tombSlug, tombMd, { sourceId: 'default', noEmbed: true });
+    await engine.executeRaw(`UPDATE pages SET deleted_at = NOW() WHERE source_id = 'default' AND slug = $1`, [tombSlug]);
+    const anchoredAfterTomb = await get({ slug: `${nfdSlug}#line=1-3`, source_id: 'default' }, true);
+    expect(anchoredAfterTomb.slug).toBe(nfdSlug);
+    expect(anchoredAfterTomb.window.text).toContain('Decomposed page');
+    expect(anchoredAfterTomb.window.text).not.toContain('Composed page');
+  });
+
+  test('neutralizeTranscriptRows -> redactRetrievalOutput -> capDeliveredSnippets/capEvidenceToBudget drops stale line coordinates', async () => {
+    const bodyLines = [
+      '# Third-Party Call',
+      '',
+      'Alice: opening context line.',
+      '{"type":"tool_use","id":"call_r1","name":"search","input":{"a":1,\n"b":2,\n"c":3,\n"d":4}}',
+      'Bob: confirmed zzredactneutralize on source line after tool call.',
+      ...Array.from({ length: 10 }, (_, i) => `Speaker: extra padding line ${i + 6} to trigger snippet and budget clipping cleanly.`),
+    ];
+    const slug = 'meetings/redact-neutralize-clip';
+    const md = serializeMarkdown({ title: 'Third-Party Call', type: 'meeting' }, bodyLines.join('\n'), '', { type: 'meeting', title: 'Third-Party Call', tags: [] });
+    await importFromContent(engine, slug, md, { sourceId: 'default', noEmbed: true });
+    const seed = await chunkHit(slug, 'zzredactneutralize');
+    const delivered = await deliverEvidence(engine, [seed], windowPlan('window'), { sourceId: 'default', excludePrivate: false, requireSafeChunks: false }, { liveHits: true });
+    expect(delivered.results[0]!.line_start).toBeGreaterThanOrEqual(1);
+
+    const neutralized = neutralizeTranscriptRows(delivered.results, false);
+    expect(neutralized[0]!.chunk_text).not.toBe(delivered.results[0]!.chunk_text);
+    // Real production path: redactRetrievalOutput deep-copies every result including delivered
+    const redacted = redactRetrievalOutput(neutralized, { delivery: { ...delivered.delivery } });
+    expect(redacted.results[0]!.delivered).not.toBe(neutralized[0]!.delivered);
+
+    const clippedSnippet = capDeliveredSnippets(redacted.results, 180, { ...redacted.meta.delivery, fallbacks: [...redacted.meta.delivery.fallbacks] });
+    expect(clippedSnippet[0]!.line_start).toBeUndefined();
+    expect(clippedSnippet[0]!.line_end).toBeUndefined();
+
+    const budgetMeta = { ...redacted.meta.delivery, auto_packing: 'cap_only' as const, budget_tokens: 45, fallbacks: [...redacted.meta.delivery.fallbacks] };
+    const clippedBudget = capEvidenceToBudget(redacted.results, budgetMeta, false, false);
+    expect(clippedBudget[0]!.line_start).toBeUndefined();
+    expect(clippedBudget[0]!.line_end).toBeUndefined();
+  });
+
+  test('failed confirmed(out) suppresses line_anchor_past_eof notice; NOTICE_CODES registers it and formatGetPage avoids duplicate stderr', async () => {
+    expect((NOTICE_CODES as Record<string, { kind: string }> ).line_anchor_past_eof?.kind).toBe('info');
+
+    // Local CLI formatGetPage should not duplicate [gbrain] notice on stderr (applyCliOpNotices emits it)
+    const stderrWrites: string[] = [];
+    const origWrite = process.stderr.write.bind(process.stderr);
+    (process.stderr as { write: typeof process.stderr.write }).write = ((chunk: string | Uint8Array) => {
+      stderrWrites.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      formatGetPage({ slug: 'docs/auth-spec', body: 'window', window: { text: 'hello' }, notice: 'Line 999 is past end of page' });
+    } finally {
+      process.stderr.write = origWrite;
+    }
+    expect(stderrWrites.join('')).not.toContain('Line 999 is past end of page');
+
+    // Segmented past-EOF read whose pin fails confirmation must NOT emit line_anchor_past_eof
+    const notices: Array<{ code: string; why: string }> = [];
+    let pinQueries = 0;
+    const mutatedEngine = new Proxy(engine, {
+      get(target, prop, receiver) {
+        if (prop === 'executeRaw') {
+          return async (sql: string, params?: unknown[]) => {
+            const rows = await target.executeRaw(sql, params);
+            if (typeof sql === 'string' && sql.startsWith('SELECT slug, body_generation, knowledge_revision')) {
+              pinQueries++;
+              if (Array.isArray(rows) && rows.length > 0) {
+                return rows.map((r: Record<string, unknown>) => ({ ...r, revision: '00000000-0000-0000-0000-000000000000' }));
+              }
+            }
+            return rows;
+          };
+        }
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+    const ctx: OperationContext = {
+      ...makeCtx(true, notices),
+      engine: mutatedEngine,
+    };
+    const err = await refusal(getPageOp.handler(ctx, { slug: 'logs/days-segmented#line=999999', source_id: 'default' }));
+    expect(pinQueries).toBeGreaterThanOrEqual(1);
+    expect(err.canonical ?? err.code).toBe('revision_changed');
+    expect(notices.some(n => n.code === 'line_anchor_past_eof')).toBe(false);
+  });
+
+  test('preserves authorized exact rename alias containing #line= before stripping anchor', async () => {
+    const baseSlug = 'notes/alias-base';
+    const targetSlug = 'notes/renamed-literal-target';
+    const aliasSlug = 'notes/alias-base#line=2';
+    const baseMd = serializeMarkdown({ title: 'Unrelated Base', type: 'note' }, 'base line 1\nbase line 2\nbase line 3', '', { type: 'note', title: 'Unrelated Base', tags: [] });
+    const targetMd = serializeMarkdown({ title: 'Renamed Target', type: 'note' }, '# Renamed Target\n\nMoved literal body zzrenamedtarget.', '', { type: 'note', title: 'Renamed Target', tags: [] });
+    await importFromContent(engine, baseSlug, baseMd, { sourceId: 'default', noEmbed: true });
+    await importFromContent(engine, targetSlug, targetMd, { sourceId: 'default', noEmbed: true });
+    await engine.executeRaw(`INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug) VALUES ('default', $1, $2) ON CONFLICT DO NOTHING`, [aliasSlug, targetSlug]);
+
+    const res = await get({ slug: aliasSlug, source_id: 'default' }, true);
+    expect(res.slug).toBe(targetSlug);
+    expect(res.compiled_truth).toContain('zzrenamedtarget');
+  });
+
+  test('known_as_of preserves coverage_from for authorized literal #line= slug while refusing anchored slug', async () => {
+    const litSlug = 'notes/cov-lit#line=9';
+    const litMd = serializeMarkdown({ title: 'Cov Literal', type: 'note' }, '# Cov Literal\n\nCoverage test body.', '', { type: 'note', title: 'Cov Literal', tags: [] });
+    await importFromContent(engine, litSlug, litMd, { sourceId: 'default', noEmbed: true });
+    await enableBeliefLedger(engine, 'default');
+
+    const localLitErr = await refusal(get({ slug: litSlug, known_as_of: '2020-01-01T00:00:00Z', source_id: 'default' }, false));
+    expect(localLitErr.code).toBe('coverage_from');
+    const remoteLitErr = await refusal(get({ slug: litSlug, known_as_of: '2020-01-01T00:00:00Z', source_id: 'default' }, true));
+    expect(remoteLitErr.code).toBe('coverage_from');
+
+    const localAnchorErr = await refusal(get({ slug: 'docs/auth-spec#line=42', known_as_of: '2020-01-01T00:00:00Z', source_id: 'default' }, false));
+    expect(localAnchorErr.code).toBe('invalid_params');
+    const remoteAnchorErr = await refusal(get({ slug: 'docs/auth-spec#line=42', known_as_of: '2020-01-01T00:00:00Z', source_id: 'default' }, true));
+    expect(remoteAnchorErr.code).toBe('invalid_params');
+  });
+
+  test('stale explicit range ending past EOF emits past-EOF notice', async () => {
+    const shortSlug = 'notes/short-range-eof';
+    const shortMd = serializeMarkdown({ title: 'Short Page', type: 'note' }, Array.from({ length: 10 }, (_, i) => `Short line ${i + 1}`).join('\n'), '', { type: 'note', title: 'Short Page', tags: [] });
+    await importFromContent(engine, shortSlug, shortMd, { sourceId: 'default', noEmbed: true });
+
+    const notices: Array<{ code: string; why: string }> = [];
+    const res = await get({ slug: `${shortSlug}#line=1-20`, source_id: 'default' }, true, notices);
+    expect(res.line_start).toBe(1);
+    expect(res.line_end).toBe(10);
+    expect(res.notice).toContain('extend past end of page');
+    expect(res.notice).toContain(res.revision);
+    expect(notices.some(n => n.code === 'line_anchor_past_eof')).toBe(true);
   });
 });
