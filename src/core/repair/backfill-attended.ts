@@ -29,12 +29,16 @@ import { pageSnapshotKey } from '../page-snapshot-batch.ts';
 import { projectPageText } from '../page-window/document.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 import { ownsAttendanceInference } from '../schema-pack/link-inference.ts';
+import { withoutGuestSources } from '../guests/derived.ts';
+import { isQuarantined } from '../quarantine.ts';
 import { isValidSourceId } from '../source-id.ts';
 import {
   listBackfillSources,
   loadAttendanceOriginBatch,
   loadExistingAttendedPairs,
+  loadLivePersonEndpointKeys,
   loadSourcePeopleForBackfill,
+  loadUnchangedOriginKeys,
   type BackfillOriginRow,
 } from '../engine-sql/attendance-backfill.ts';
 
@@ -285,7 +289,8 @@ export async function runBackfillAttended(
 ): Promise<BackfillAttendedResult> {
   const { batchSize, after, limit } = validateBackfillOpts(opts);
   const apply = opts.apply === true;
-  const sourceIds = await listBackfillSources(engine, opts.sourceId);
+  const rawSourceIds = await listBackfillSources(engine, opts.sourceId);
+  const sourceIds = await withoutGuestSources(engine, 'extract', rawSourceIds, id => id);
 
   const sourceContexts = new Map<string, SourceBackfillContext>();
   const packPreservedSources = new Set<string>();
@@ -352,9 +357,11 @@ export async function runBackfillAttended(
     }
 
     const batchInserts: LinkBatchInput[] = [];
+    const batchOrigins = new Map<string, { sourceId: string; slug: string; revision: string }>();
 
     for (const row of batch) {
       pagesScanned++;
+      if (isQuarantined(row.frontmatter)) continue;
       const ctx = await getContext(row.source_id);
       if (ctx.packOwnsAttendance) continue;
 
@@ -384,6 +391,8 @@ export async function runBackfillAttended(
         missingForPage++;
         edgesToInsert++;
         batchInserts.push(linkRow);
+        const snapRev = inlineSnapshots.get(pageSnapshotKey(row.source_id, row.slug))?.revision ?? row.knowledge_revision;
+        batchOrigins.set(`${row.source_id}\0${row.slug}`, { sourceId: row.source_id, slug: row.slug, revision: snapRev });
         if (sampleEdges.length < MAX_SAMPLES) {
           sampleEdges.push({
             source_id: row.source_id,
@@ -398,9 +407,20 @@ export async function runBackfillAttended(
     }
 
     if (apply && batchInserts.length > 0) {
-      const inserted = await engine.transaction(async tx =>
-        tx.addLinksBatch(batchInserts, { auditSite: 'addLinksBatch' }),
-      );
+      const inserted = await engine.transaction(async tx => {
+        const unchangedOrigins = await loadUnchangedOriginKeys(tx, [...batchOrigins.values()]);
+        const personKeys = [...new Map(batchInserts.map(r => [
+          `${r.from_source_id ?? 'default'}\0${r.from_slug}`,
+          { sourceId: r.from_source_id ?? 'default', slug: r.from_slug },
+        ])).values()];
+        const livePeople = await loadLivePersonEndpointKeys(tx, personKeys);
+        const verified = batchInserts.filter(r =>
+          unchangedOrigins.has(`${r.origin_source_id ?? 'default'}\0${r.origin_slug ?? r.to_slug}`)
+          && livePeople.has(`${r.from_source_id ?? 'default'}\0${r.from_slug}`),
+        );
+        if (verified.length === 0) return 0;
+        return tx.addLinksBatch(verified, { auditSite: 'addLinksBatch' });
+      });
       edgesInserted += inserted;
     }
 

@@ -875,6 +875,7 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
   let pass = 0;
   const candidates = { push: (candidate: LinkCandidate, idx: number) => links.push({ pass, index: idx + shift, candidate }) };
 
+  const isAttendancePage = isAttendanceOriginPage({ type: pageType, slug, frontmatter: opts.frontmatter });
   const attendancePending = new Set<number>();
   const attendanceResolved = new Set<number>();
   const attendanceAmbiguous = new Set<number>();
@@ -987,7 +988,7 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
       const personTargets = targets.filter(target => opts.targetType
         ? opts.targetType(target) === 'person' : target.startsWith('people/'));
       const uniquePerson = personTargets.length === 1;
-      if (pageType === 'meeting' && opts.targetType && !uniquePerson
+      if (isAttendancePage && opts.targetType && !uniquePerson
         && targets.filter(target => opts.targetType!(target) !== undefined).length > 1) attendanceAmbiguous.add(idx);
       const authoredRef = wikilinkAuthoredRef(ref.slug, idx + shift);
       for (const target of bareDirect) {
@@ -1078,7 +1079,7 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
       linkSource: 'markdown',
     }, m.index);
   }
-  if (isAttendanceOriginPage({ type: pageType, slug, frontmatter: opts.frontmatter }) && resolver.resolveAttendance && !ownsAttendanceInference(opts.pack ?? null)) {
+  if (isAttendancePage && resolver.resolveAttendance && !ownsAttendanceInference(opts.pack ?? null)) {
     pass = 6;
     const isTranscriptLike = isTranscriptLikeOrigin({ type: pageType, slug, frontmatter: opts.frontmatter });
     for (const item of extractPlainTextBodyAttendees(content, { isTranscriptLike })) {
@@ -1822,6 +1823,7 @@ export function makeResolver(
               OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'emails')='array'
                 THEN frontmatter->'emails' ELSE '[]'::jsonb END) em WHERE lower(em)=$4)))
             OR ($5::text <> '' AND lower(title) LIKE $5 ESCAPE '\\'))
+        ORDER BY by_email DESC, exact DESC, slug ASC
         LIMIT 4`,
       [opts.sourceId ?? 'default', slugs, lookupName, email, firstPrefix, aliasNorm]);
       const emailHits = matches.filter(r => r.by_email === true);

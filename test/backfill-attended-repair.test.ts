@@ -10,12 +10,17 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { REPAIR_HELP, parseRepairArgs, runRepairCommand } from '../src/commands/repair.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { importFromContent } from '../src/core/import-file.ts';
+import { randomUUID } from 'node:crypto';
+import { initGuestSource } from '../src/core/guests/sources.ts';
+import { withWriteAttribution } from '../src/core/persistence/context.ts';
+import { runBackfillAttended } from '../src/core/repair/backfill-attended.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 interface BackfillJsonResult {
   kind: 'backfill-attended';
   mode: 'dry_run' | 'apply';
+  source_ids: string[];
   batch_size: number;
   after: number;
   limit: number | null;
@@ -275,6 +280,67 @@ describe('gbrain repair backfill-attended', () => {
       expect(readFileSync(filePath, 'utf8')).toBe(originalContent);
     } finally {
       rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test('skips guest sources, quarantined pages, held-extraction pages, and concurrently edited origins', async () => {
+    await seedCorpus();
+    const guestWriter = { kind: 'oauth_client' as const, id: 'guest-a' };
+    await initGuestSource(engine, 'guest-source', [`${guestWriter.kind}:${guestWriter.id}`]);
+    const reqId = randomUUID();
+    await engine.transaction(tx => withWriteAttribution(tx, {
+      requestId: reqId, principal: guestWriter, trust: { tier: 'external_untrusted', origin: { channel: 'test' } },
+    }, async () => {
+      await tx.executeRaw("SELECT set_config('gbrain.guest_note', $1, true)", [reqId]);
+      await tx.putPage('people/guest-alice', {
+        type: 'person', title: 'Alice Guest', compiled_truth: 'Guest Alice.', timeline: '',
+        frontmatter: { type: 'person', title: 'Alice Guest' },
+      }, { sourceId: 'guest-source' });
+      await tx.putPage('meetings/2026-06-07-guest', {
+        type: 'meeting', title: 'Guest Meeting', compiled_truth: 'Attendees: Alice Guest', timeline: '',
+        frontmatter: { type: 'meeting', title: 'Guest Meeting', attendees: ['Alice Guest'] },
+      }, { sourceId: 'guest-source' });
+    }));
+
+    await engine.putPage('meetings/2026-06-08-quarantined', {
+      type: 'meeting', title: 'Quarantined Meeting', compiled_truth: 'Attendees: Alice Example', timeline: '',
+      frontmatter: { type: 'meeting', title: 'Quarantined Meeting', quarantine: { reason: 'junk', at: '2026-06-08T00:00:00Z' } },
+    });
+    await engine.putPage('meetings/2026-06-09-held', {
+      type: 'meeting', title: 'Held Meeting', compiled_truth: 'Attendees: Alice Example', timeline: '',
+      frontmatter: { type: 'meeting', title: 'Held Meeting' },
+    });
+    await engine.executeRaw(
+      "UPDATE pages SET links_extract_failure = '{\"state\":\"held\",\"code\":\"test\"}'::jsonb WHERE source_id = 'default' AND slug = 'meetings/2026-06-09-held'",
+    );
+
+    const dry = await runCli([]);
+    expect(dry.source_ids).not.toContain('guest-source');
+    expect(dry.pages_scanned).toBe(4);
+
+    const origBatch = engine.readPageSnapshotsBatch.bind(engine);
+    let mutated = false;
+    engine.readPageSnapshotsBatch = (async (...args: Parameters<typeof engine.readPageSnapshotsBatch>) => {
+      const res = await origBatch(...args);
+      if (!mutated && res.snapshots.has('default\0meetings/2026-06-01-kickoff')) {
+        mutated = true;
+        await engine.putPage('meetings/2026-06-01-kickoff', {
+          type: 'meeting', title: 'Kickoff', compiled_truth: 'Attendees removed.', timeline: '',
+          frontmatter: { type: 'meeting', title: 'Kickoff' },
+        });
+      }
+      return res;
+    }) as typeof engine.readPageSnapshotsBatch;
+
+    try {
+      const applied = await runBackfillAttended(engine, { apply: true });
+      expect(applied.edges_inserted).toBe(4);
+      expect(await engine.getBacklinks('meetings/2026-06-01-kickoff')).toEqual([]);
+      expect(await engine.getBacklinks('meetings/2026-06-07-guest', { sourceId: 'guest-source' })).toEqual([]);
+      expect(await engine.getBacklinks('meetings/2026-06-08-quarantined')).toEqual([]);
+      expect(await engine.getBacklinks('meetings/2026-06-09-held')).toEqual([]);
+    } finally {
+      engine.readPageSnapshotsBatch = origBatch;
     }
   });
 });

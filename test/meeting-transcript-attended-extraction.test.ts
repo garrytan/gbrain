@@ -308,4 +308,33 @@ describe('deterministic meeting & transcript attended extraction', () => {
     );
     expect(result.candidates.some(c => c.canonicalAttendance && c.targetSlug === 'people/jose-example')).toBe(true);
   });
+
+  test('duplicate email behind many first-name prefix matches refuses deterministically, and ambiguous transcript wikilink blocks attendanceComplete', async () => {
+    await seedPerson('people/sam-a', 'Sam Alpha', { email: 'sam@acme-example.com' });
+    await seedPerson('people/sam-b', 'Sam Beta', { email: 'sam@acme-example.com' });
+    await seedPerson('people/sam-c', 'Sam Gamma');
+    await seedPerson('people/sam-d', 'Sam Delta');
+    await seedPerson('people/sam-e', 'Sam Epsilon');
+    await seedPerson('people/sam-f', 'Sam Zeta');
+
+    const live = makeResolver(engine, { mode: 'live' });
+    expect(await live.resolveAttendance!('Sam <sam@acme-example.com>', 'people')).toBeNull();
+    expect(await live.resolveAttendance!('sam@acme-example.com', 'people')).toBeNull();
+
+    const twoPeople = ['people/alice-one', 'people/alice-two'];
+    const basenameResolver = {
+      async resolve() { return null; },
+      async resolveBasenameMatches() { return twoPeople; },
+    };
+    const r = await extractPageLinks(
+      'transcripts/2026-06-15-ambig',
+      'Attendees: [[alice]]',
+      { type: 'transcript' },
+      'transcript' as never,
+      basenameResolver,
+      { globalBasename: true, targetType: s => (twoPeople.includes(s) ? 'person' : undefined) },
+    );
+    expect(r.attendanceComplete).toBe(false);
+    expect(r.candidates.filter(c => c.canonicalAttendance)).toEqual([]);
+  });
 });

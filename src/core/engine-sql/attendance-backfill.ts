@@ -117,6 +117,8 @@ export async function loadAttendanceOriginBatch(
     WHERE p.deleted_at IS NULL
       AND p.source_id = ANY(${opts.sourceIds}::text[])
       AND p.id > ${opts.afterId}
+      AND (p.frontmatter IS NULL OR NOT (p.frontmatter ? 'quarantine'))
+      AND COALESCE(p.links_extract_failure->>'state', '') <> 'held'
       AND (
         lower(p.type) IN ('meeting', 'transcript', 'conversation', 'call')
         OR (
@@ -162,4 +164,52 @@ export async function loadExistingAttendedPairs(
   `);
   const rows = await engine.executeRaw<ExistingAttendedRow>(q.text, q.params);
   return new Set(rows.map(row => `${Number(row.to_page_id)}\0${row.from_slug}`));
+}
+
+/**
+ * Inside the apply transaction, confirm which origins still hold the exact
+ * knowledge_revision that was read before extracting attendance candidates.
+ */
+export async function loadUnchangedOriginKeys(
+  tx: Pick<BrainEngine, 'executeRaw'>,
+  origins: ReadonlyArray<{ sourceId: string; slug: string; revision: string }>,
+): Promise<Set<string>> {
+  if (origins.length === 0) return new Set();
+  const sourceIds = origins.map(o => o.sourceId);
+  const slugs = origins.map(o => o.slug);
+  const revisions = origins.map(o => o.revision);
+  const q = renderFragment(sqlFragment`
+    SELECT p.source_id, p.slug
+    FROM unnest(${sourceIds}::text[], ${slugs}::text[], ${revisions}::text[]) AS v(source_id, slug, expected_rev)
+    JOIN pages p
+      ON p.source_id = v.source_id
+     AND p.slug = v.slug
+    WHERE p.deleted_at IS NULL
+      AND p.knowledge_revision::text = v.expected_rev
+      AND (p.frontmatter IS NULL OR NOT (p.frontmatter ? 'quarantine'))
+      AND COALESCE(p.links_extract_failure->>'state', '') <> 'held'
+  `);
+  const rows = await tx.executeRaw<{ source_id: string; slug: string }>(q.text, q.params);
+  return new Set(rows.map(row => `${row.source_id}\0${row.slug}`));
+}
+
+/** Inside the apply transaction, confirm which person endpoints are still live type='person' pages. */
+export async function loadLivePersonEndpointKeys(
+  tx: Pick<BrainEngine, 'executeRaw'>,
+  people: ReadonlyArray<{ sourceId: string; slug: string }>,
+): Promise<Set<string>> {
+  if (people.length === 0) return new Set();
+  const sourceIds = people.map(p => p.sourceId);
+  const slugs = people.map(p => p.slug);
+  const q = renderFragment(sqlFragment`
+    SELECT p.source_id, p.slug
+    FROM unnest(${sourceIds}::text[], ${slugs}::text[]) AS v(source_id, slug)
+    JOIN pages p
+      ON p.source_id = v.source_id
+     AND p.slug = v.slug
+    WHERE p.deleted_at IS NULL
+      AND p.type = 'person'
+  `);
+  const rows = await tx.executeRaw<{ source_id: string; slug: string }>(q.text, q.params);
+  return new Set(rows.map(row => `${row.source_id}\0${row.slug}`));
 }
