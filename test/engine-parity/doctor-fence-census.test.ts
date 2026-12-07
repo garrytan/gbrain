@@ -159,11 +159,13 @@ describe('fence census reads and writes', () => {
       const empty = await engine.countSegmentedFencePages(['default'], []);
       await engine.createSegmentedPageShell('notes/seg-a', { type: 'note', title: 'a' } as never, { sourceId: 'default' });
       await engine.createSegmentedPageShell('notes/seg-b', { type: 'note', title: 'b' } as never, { sourceId: 'default' });
+      // A segmented page with a file: it counts only while its source's checkout was not walked.
+      await engine.createSegmentedPageShell('notes/seg-c', { type: 'note', title: 'c', source_path: 'notes/seg-c.md' } as never, { sourceId: 'default' });
       await put(engine, 'notes/whole', 'a whole body');
       const unwalked = await engine.countSegmentedFencePages(['default'], []);
       const walked = await engine.countSegmentedFencePages(['default'], ['default']);
       const elsewhere = await engine.countSegmentedFencePages(['other'], []);
-      expect({ empty, unwalked, walked, elsewhere }).toEqual({ empty: 0, unwalked: 2, walked: 2, elsewhere: 0 });
+      expect({ empty, unwalked, walked, elsewhere }).toEqual({ empty: 0, unwalked: 3, walked: 2, elsewhere: 0 });
       return { empty, unwalked, walked, elsewhere };
     },
   );
