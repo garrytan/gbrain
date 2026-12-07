@@ -13,7 +13,7 @@
  */
 import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { SYNC_ADMISSION_KEY, SYNC_ADMISSION_SETTING_PARAMS } from '../../src/core/persistence/sync-admission.ts';
+import { SYNC_ADMISSION_KEY, SYNC_ADMISSION_SETTING_PARAMS, readSyncAdmissionSetting, syncAdmissionStatus, writeSyncAdmission } from '../../src/core/persistence/sync-admission.ts';
 import { CREDENTIAL_RESEAL_PRODUCER } from '../../src/core/page-state/credential-reseal.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -137,6 +137,34 @@ describe('doctor checkpoint reads', () => {
         stored: { stored: 'open', row_value: null, set_at: null },
       });
       return { unset, stored };
+    },
+  );
+
+  parityTest(
+    'a local sync-admission write dates the setting: the row, the setting and the status agree on every engine, and a value set another way reads undated',
+    { methods: ['setConfig', 'transaction', 'writeSyncAdmissionStamp', 'readSyncAdmissionSettingRow', 'readSyncAdmissionEffects', 'listLiveSourceIncarnations'] },
+    async (engine) => {
+      const [{ incarnation }] = await engine.listLiveSourceIncarnations(['default']);
+      const setAt = await writeSyncAdmission(engine, 'imports_only');
+      const row = await engine.readSyncAdmissionSettingRow(...(SYNC_ADMISSION_SETTING_PARAMS as [string, string, string]));
+      const setting = await readSyncAdmissionSetting(engine);
+      const status = await syncAdmissionStatus(engine, 'default', String(incarnation));
+      // The write returns the stamp; every read of it names the same instant, as the database clock stored it.
+      expect(Number.isNaN(Date.parse(setAt))).toBe(false);
+      expect(row.stored).toBe('imports_only');
+      expect(row.row_value).toBe('imports_only');
+      expect(new Date(row.set_at!).toISOString()).toBe(setAt);
+      expect(setting).toEqual({ value: 'imports_only', stored: 'imports_only', set_at: setAt });
+      expect(status).toEqual({ value: 'imports_only', set_at: setAt, effective: true });
+      // A value written any other way no longer matches the dating row: it reads undated.
+      await engine.setConfig(SYNC_ADMISSION_KEY, 'classify_only');
+      const other = await readSyncAdmissionSetting(engine);
+      expect(other).toEqual({ value: 'classify_only', stored: 'classify_only', set_at: null });
+      return {
+        row: { stored: row.stored, row_value: row.row_value, dated: row.set_at !== null },
+        setting: { ...setting, set_at: setting.set_at === setAt },
+        status: { ...status, set_at: status.set_at === setAt }, other,
+      };
     },
   );
 });
