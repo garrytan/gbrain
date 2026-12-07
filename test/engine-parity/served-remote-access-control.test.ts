@@ -125,7 +125,7 @@ parityTest('a remote caller bound to a member reads the folder rules its own ide
   const dana = (await engine.insertAccessToken(TOKEN('dana', 'dana-member'))).id;
   const bound = <T>(clientId: string, identity: string[], owner: boolean, fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess(
     { identity, audience: null, audienceIdentities: [], hidePrivate: true, ...(owner ? { owner: true } : {}) } as never,
-    () => withMemberClaim(memberClaimOf({ auth: { clientId, allowedSources: ['default', 'work'] }, sourceId: 'default' }), fn)));
+    () => withMemberClaim(memberClaimOf({ auth: { clientId, principal: { kind: 'legacy_token', id: clientId }, allowedSources: ['default', 'work'] }, sourceId: 'default' }), fn)));
   const access = async (as: <T>(fn: () => Promise<T>) => Promise<T>, readers: string[]) => {
     const rows = await as(() => engine.readFolderAccess(readers));
     return {
