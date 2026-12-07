@@ -143,6 +143,36 @@ function loadDataUri(input: string, maxBytes: number): LoadedImage {
   }
   const declaredMime = match[1].toLowerCase();
   const b64 = match[2];
+  // Pre-allocation base64 byte-length guard (GST-5463): estimate decoded bytes
+  // BEFORE calling Buffer.from so an oversized data: URI never allocates huge
+  // intermediate buffers.
+  const maxB64Chars = Math.ceil(maxBytes / 3) * 4;
+  let nonWsChars = 0;
+  let paddingChars = 0;
+  for (let i = 0; i < b64.length; i++) {
+    const c = b64.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) continue;
+    nonWsChars++;
+    if (c === 61) paddingChars++;
+    else paddingChars = 0;
+    if (nonWsChars > maxB64Chars + 4) {
+      throw new ImageLoadError(
+        'OVERSIZED',
+        `Base64 image payload exceeds ${maxBytes}-byte cap before decode`,
+      );
+    }
+  }
+  const rem = nonWsChars % 4;
+  const estimatedBytes =
+    Math.floor(nonWsChars / 4) * 3 -
+    Math.min(paddingChars, 2) +
+    (rem === 3 ? 2 : rem === 2 ? 1 : 0);
+  if (estimatedBytes > maxBytes) {
+    throw new ImageLoadError(
+      'OVERSIZED',
+      `Decoded image is ~${estimatedBytes} bytes; cap is ${maxBytes}`,
+    );
+  }
   let bytes: Buffer;
   try {
     bytes = Buffer.from(b64, 'base64');
