@@ -355,4 +355,48 @@ describe('InboxFolderSource — file ingestion', () => {
     expect(h.status).toBe('ok');
     await harness.stop();
   });
+
+  test('unrecognized extensions (.docx/.xlsx/.pptx/.csv/.svg/.yaml/.xml/.env/no-extension) are refused in place and never emit raw paths', async () => {
+    const stub = makeStubWatcher();
+    const source = createInboxFolderSource({
+      inboxDir,
+      debounceMs: 20,
+      _watchFactory: () => stub.watcher,
+    });
+    const harness = new IngestionTestHarness();
+    const startPromise = harness.run(source);
+    stub.fireReady();
+    await startPromise;
+
+    const zipMagic = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+    const cases: Array<[string, Buffer | string]> = [
+      ['report.docx', zipMagic],
+      ['budget.xlsx', zipMagic],
+      ['deck.pptx', zipMagic],
+      ['metrics.csv', 'company,arr\nacme-example,1000\n'],
+      ['diagram.svg', '<svg xmlns="http://www.w3.org/2000/svg"><title>Flow</title></svg>'],
+      ['config.yaml', 'owner: alice-example\n'],
+      ['feed.xml', '<root><item>ok</item></root>'],
+      ['.env', 'SYNTHETIC_TOKEN=placeholder-value\n'],
+      ['plain-note', 'extensionless body'],
+    ];
+
+    const files = cases.map(([name, body]) => {
+      const f = path.join(inboxDir, name);
+      fs.writeFileSync(f, body);
+      stub.fireAdd(f);
+      return f;
+    });
+
+    await waitFor(
+      () => harness.logs.filter((l) => l.level === 'warn' && l.msg.includes('refused unsupported file')).length === files.length,
+      2000,
+    );
+
+    expect(harness.events).toHaveLength(0);
+    for (const f of files) {
+      expect(fs.existsSync(f)).toBe(true);
+    }
+    await harness.stop();
+  });
 });

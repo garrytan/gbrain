@@ -122,6 +122,8 @@ describe('magic-byte binary guard (detectBinarySignature)', () => {
     expect(detectBinarySignature(webp)).toBe('WebP');
     const wav = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0, 0, 0, 0]), Buffer.from('WAVE')]);
     expect(detectBinarySignature(wav)).toBe('WAV');
+    const avi = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0, 0, 0, 0]), Buffer.from('AVI ')]);
+    expect(detectBinarySignature(avi)).toBe('AVI');
   });
 
   test('passes real text through, including the shapes that look risky', () => {
@@ -136,6 +138,12 @@ describe('magic-byte binary guard (detectBinarySignature)', () => {
       'BM is another one.',                       // deliberately-omitted weak magic
       'ID3 tags are metadata containers.',        // deliberately-omitted weak magic
       '%!PS-Adobe-3.0 is PostScript, which is text.',
+      'Convert AVI files to mp4',
+      'Release WAVE 3 notes',
+      'Project WEBP export',
+      'RIFF vs WAVE differences',
+      'SQLite format 3 uses B-trees.',
+      'testftyp note without binary box size',
     ];
     for (const t of texts) {
       expect(detectBinarySignature(Buffer.from(t))).toBeNull();
