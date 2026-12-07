@@ -74,6 +74,11 @@ pub struct CarryStored {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CarryCleared {
+    pub cleared: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CarryDeleted {
     pub deleted: u64,
 }
@@ -409,6 +414,35 @@ impl Store {
         Ok(CarryDeleted { deleted })
     }
 
+    /// `carryManagedClear({ seedId, runId, relation })`: removes every native record the run carried for `relation`
+    /// and every digest entry of it, in one write, so the run can start that relation's pre-copy again (the primary
+    /// truncated it, or change tracking was lost). `cleared` counts the entries removed. A relation with none clears
+    /// nothing and succeeds.
+    pub fn carry_managed_clear(
+        &self,
+        seed_id: &str,
+        run_id: &str,
+        relation: &str,
+    ) -> Result<CarryCleared> {
+        let spec = spec(relation)?;
+        let cleared = self.write_as(seed_trust(), |tx| {
+            carry_claim(tx, seed_id)?;
+            claim_run(tx, run_id)?;
+            let mut held: Vec<(Vec<u8>, SeedRow)> = Vec::new();
+            for_each_entry(&*tx, relation, &mut |sort, entry| {
+                held.push((sort.to_vec(), entry.row));
+                Ok(())
+            })?;
+            for (sort, row) in &held {
+                (spec.remove)(tx, row)?;
+                tx.delete(&entry_key(relation, sort))?;
+            }
+            Ok(held.len() as u64)
+        })?;
+        self.publish_seeded_format()?;
+        Ok(CarryCleared { cleared })
+    }
+
     /// `carryManagedEntries({ seedId, relation, sorts })`: the digest of each sort key (hex), in the order asked;
     /// `digest` is null where the store holds none. Read only.
     pub fn carry_managed_entries(
@@ -525,7 +559,7 @@ fn check_unique_credentials(read: &dyn KvRead) -> Result<()> {
 
 /// `persistence_effects_request_id_fkey`: every effect names a carried request.
 fn check_effects_name_requests(read: &dyn KvRead) -> Result<()> {
-    let mut missing = None;
+    let mut requests = BTreeSet::new();
     crate::kv::scan_prefix(read, &[keys::PERSISTENCE, 0x05], false, &mut |_, v| {
         let request = serde_json::from_slice::<serde_json::Value>(v)
             .ok()
@@ -534,24 +568,21 @@ fn check_effects_name_requests(read: &dyn KvRead) -> Result<()> {
                     .and_then(|r| r.as_str().map(str::to_owned))
             })
             .unwrap_or_default();
-        match read.get(&keys::request(&request)) {
-            Ok(Some(_)) => true,
-            Ok(None) => {
-                missing = Some(StoreError::new(
-                    CONSTRAINT_VIOLATION,
-                    format!(
-                        "persistence_effects_request_id_fkey: an effect names request {request}, which was not carried"
-                    ),
-                ));
-                false
-            }
-            Err(e) => {
-                missing = Some(e);
-                false
-            }
-        }
+        requests.insert(request);
+        true
     })?;
-    missing.map_or(Ok(()), Err)
+    // Looked up after the scan: a read inside a scan callback would open the table twice.
+    for request in requests {
+        if read.get(&keys::request(&request))?.is_none() {
+            return Err(StoreError::new(
+                CONSTRAINT_VIOLATION,
+                format!(
+                    "persistence_effects_request_id_fkey: an effect names request {request}, which was not carried"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn text<'a>(row: &'a SeedRow, col: &str) -> Option<&'a str> {

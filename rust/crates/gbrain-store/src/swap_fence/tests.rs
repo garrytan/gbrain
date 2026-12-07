@@ -183,3 +183,85 @@ fn an_explicit_transaction_open_before_the_install_finishes_first_and_every_late
         let _ = std::fs::remove_dir_all(&d);
     }
 }
+
+fn seed_config(store: &Store) -> Result<()> {
+    let row = [
+        ("key".to_owned(), Some("k".to_owned())),
+        ("value".to_owned(), Some("v".to_owned())),
+    ]
+    .into_iter()
+    .collect();
+    store
+        .import_relation("seed-release", "config", vec![row])
+        .map(|_| ())
+}
+
+#[test]
+fn release_lifts_a_fenced_marker_of_the_run_and_a_seed_trust_import_goes_through_again() {
+    let store = crate::test_support::store();
+    store.install_swap_fence("run-a").unwrap();
+    fenced(seed_config(&store));
+    store.release_swap_fence("run-a").unwrap();
+    assert_eq!(
+        store.swap_fence().unwrap(),
+        None,
+        "the marker is deleted, not marked accepted"
+    );
+    seed_config(&store).unwrap();
+    put(&store, "notes/after-release").unwrap();
+    // The run can fence the store again (a resume that finds no switch happened).
+    assert_eq!(
+        store.install_swap_fence("run-a").unwrap().state,
+        SwapFenceState::Fenced
+    );
+    fenced(put(&store, "notes/fenced-again"));
+}
+
+#[test]
+fn release_is_a_no_op_with_no_marker() {
+    let store = crate::test_support::store();
+    store.release_swap_fence("run-a").unwrap();
+    store.release_swap_fence("run-a").unwrap();
+    assert_eq!(store.swap_fence().unwrap(), None);
+    put(&store, "notes/untouched").unwrap();
+}
+
+#[test]
+fn release_refuses_another_runs_marker_in_either_state_and_leaves_it() {
+    let store = crate::test_support::store();
+    store.install_swap_fence("run-a").unwrap();
+    let e = store.release_swap_fence("run-b").unwrap_err();
+    assert_eq!(e.code, error::INVALID_STATE, "{}", e.message);
+    assert_eq!(
+        store.swap_fence().unwrap().unwrap().state,
+        SwapFenceState::Fenced
+    );
+    fenced(put(&store, "notes/still-fenced"));
+    store.accept_swap_fence("run-a").unwrap();
+    let e = store.release_swap_fence("run-b").unwrap_err();
+    assert_eq!(e.code, error::INVALID_STATE, "{}", e.message);
+    assert_eq!(store.swap_fence().unwrap().unwrap().run_id, "run-a");
+}
+
+#[test]
+fn release_refuses_an_accepted_marker_of_the_run() {
+    let store = crate::test_support::store();
+    store.install_swap_fence("run-a").unwrap();
+    store.accept_swap_fence("run-a").unwrap();
+    let e = store.release_swap_fence("run-a").unwrap_err();
+    assert_eq!(e.code, error::INVALID_STATE, "{}", e.message);
+    let kept = store.swap_fence().unwrap().unwrap();
+    assert_eq!(
+        (kept.run_id.as_str(), kept.state),
+        ("run-a", SwapFenceState::Accepted)
+    );
+}
+
+#[test]
+fn release_refuses_a_bad_run_id() {
+    let store = crate::test_support::store();
+    assert_eq!(
+        store.release_swap_fence("bad id").unwrap_err().code,
+        error::INVALID_ARGUMENT
+    );
+}

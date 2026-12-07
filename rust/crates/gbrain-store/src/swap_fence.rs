@@ -9,6 +9,9 @@
 //!   except the swap run's own calls here (they carry the run on the thread for the one write).
 //! - `accepted`: the probe passed and the run recorded it; writes go through again. The record stays as
 //!   proof that the probe passed, so a resume after a kill finishes the run and never rolls it back.
+//! - released: a `fenced` marker of the run is deleted when the run ends before the switch took effect (nothing to
+//!   switch, or the run stops before the route probe), so the store is as it was before the install. An `accepted`
+//!   marker is never released.
 //!
 //! The check reads the marker inside the write transaction (the first thing [`check`] does in
 //! `write_chain`), so the read joins the transaction's read set: an optimistic write that read "no
@@ -175,6 +178,29 @@ impl Store {
                 INVALID_STATE,
                 "no swap fence is installed on this store",
             )),
+        })
+    }
+
+    /// Lifts the fence of `run_id` before the authority switch ever took effect: deletes a `fenced` marker of this
+    /// run (the run found no engine switch to make, or its route probe never ran) so writes go through and the store
+    /// is as before the install. Idempotent when no marker is stored. Refuses `invalid_state` for another run's
+    /// marker (whatever its state) and for this run's `accepted` marker: a passed probe is never taken back.
+    pub fn release_swap_fence(&self, run_id: &str) -> Result<()> {
+        valid_run(run_id)?;
+        // Another run's fence refuses this write in `check` before the closure runs: name it here first.
+        self.refuse_other_fence(run_id)?;
+        let _run = RunScope::open(run_id);
+        self.write(|tx| match read(&*tx)? {
+            None => Ok(()),
+            Some(f) if f.run_id != run_id => Err(StoreError::new(
+                INVALID_STATE,
+                format!("the swap fence names run {}, not {run_id}", f.run_id),
+            )),
+            Some(f) if f.state == SwapFenceState::Accepted => Err(StoreError::new(
+                INVALID_STATE,
+                format!("run {run_id}'s route probe passed; its swap fence is accepted and stays"),
+            )),
+            Some(_) => tx.delete(&keys::meta(SWAP_FENCE_RECORD)),
         })
     }
 }
