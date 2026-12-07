@@ -102,16 +102,20 @@ async function countInScope(raw: CountRead, scope: ProjectionReadinessScope, rel
   join: SqlFragment, where: SqlFragment, classed = false, orderBy: SqlFragment = sqlFragment``): Promise<ScopedCount | null> {
   const could = couldAffectFilter(relevance);
   const top = relevance.exactTopPageId;
-  const capped = (filter: SqlFragment) => sqlFragment`(SELECT count(*) FROM (SELECT 1 FROM pages p JOIN sources s ON s.id = p.source_id ${join}
-        WHERE p.deleted_at IS NULL AND ${where} AND ${scopeFilter(scope)} AND ${filter} ${orderBy}LIMIT ${COVERAGE_COUNT_CAP}) c)::int`;
-  // The two image classes are image pages only, so this count reads image pages, not the whole scope.
+  // Master's rule (b93a1a938b): one bounded window of the first COVERAGE_COUNT_CAP pages in scope (in `orderBy`), and the
+  // could-affect pages counted inside that window only. A capped window with no could-affect page reports a capped zero,
+  // which the callers treat as uncounted (`projection_pending` with no count), not as "1 of 1000+".
+  const cls = classed ? sqlFragment`, ${trustedSql(projectionClassSql('p', 's'))} AS class` : sqlFragment``;
+  const window = sqlFragment`(SELECT (${could}) AS could${cls} FROM pages p JOIN sources s ON s.id = p.source_id ${join}
+        WHERE p.deleted_at IS NULL AND ${where} AND ${scopeFilter(scope)} ${orderBy}LIMIT ${COVERAGE_COUNT_CAP}) x`;
   const images = classed ? sqlFragment`,
-        ${capped(sqlFragment`p.page_kind = 'image' AND ${could} AND ${trustedSql(projectionClassSql('p', 's'))} IN ('sealable','reimport')`)} AS could_affect_images` : sqlFragment``;
+        count(*) FILTER (WHERE x.could AND x.class IN ('sealable','reimport'))::int AS could_affect_images` : sqlFragment``;
   const topCounted = top === null ? sqlFragment`` : sqlFragment`,
         EXISTS (SELECT 1 FROM pages p JOIN sources s ON s.id = p.source_id ${join} WHERE p.id = ${top}::int AND p.deleted_at IS NULL AND ${where}) AS top_counted`;
   try {
-    const { text, params } = renderFragment(sqlFragment`SELECT ${capped(sqlFragment`TRUE`)} AS total,
-        ${capped(could)} AS could_affect${images}${topCounted}`);
+    const { text, params } = renderFragment(sqlFragment`SELECT count(*)::int AS total,
+        count(*) FILTER (WHERE x.could)::int AS could_affect${images}${topCounted}
+      FROM ${window}`);
     const [row] = await raw<{ total: number | string; could_affect: number | string; could_affect_images?: number | string; top_counted?: boolean | null }>(text, params, { timeoutMs: COVERAGE_COUNT_TIMEOUT_MS, prepare: false, ...(classed ? { jitOff: true } : {}) });
     const total = Number(row?.total), couldAffect = Number(row?.could_affect);
     if (!Number.isFinite(total) || !Number.isFinite(couldAffect)) return null;

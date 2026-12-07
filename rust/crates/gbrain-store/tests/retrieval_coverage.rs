@@ -1,7 +1,8 @@
-//! `countPendingProjectionPages` at its cap (link_queries::retrieval_coverage). Each count is
-//! min(every match in scope, 1000), as src/core/engine-sql/retrieval-coverage.ts counts on PGLite
-//! and Postgres, so the answer does not depend on the order pages were written in, and a walk past
-//! its time limit gives no count.
+//! `countPendingProjectionPages` at its cap (link_queries::retrieval_coverage). The window is the
+//! first 1000 pending pages in (source_id, page_kind, slug) order and could-affect pages are counted
+//! inside it, as src/core/engine-sql/retrieval-coverage.ts counts on PGLite and Postgres (master's
+//! rule), so the answer does not depend on the order pages were written in, and a walk past its
+//! time limit gives no count.
 
 mod memory_env;
 
@@ -36,7 +37,7 @@ fn count(brain: &memory_env::Brain, input: Value) -> Value {
 }
 
 #[test]
-fn a_capped_count_counts_every_match_in_scope() {
+fn a_capped_count_counts_the_matches_in_its_window() {
     let brain = memory_env::brain("coverage-capped");
     note(&brain, "zeta/widget-3", "Widget 3");
     note(&brain, "zeta/widget-4", "Widget 4");
@@ -46,8 +47,9 @@ fn a_capped_count_counts_every_match_in_scope() {
     for i in 0..3 {
         note(&brain, &format!("alpha/widget-{i}"), &format!("Widget {i}"));
     }
+    // The window is alpha/widget-0..2 and mid/other-0000..0996; the zeta widgets sort past it.
     let expected =
-        json!({"total": 1000, "could_affect": 5, "capped": true, "could_affect_images": 0});
+        json!({"total": 1000, "could_affect": 3, "capped": true, "could_affect_images": 0});
     assert_eq!(count(&brain, widget_count(Some(2000))), expected);
     assert_eq!(count(&brain, widget_count(None)), expected);
 }

@@ -66,11 +66,12 @@ for (const kind of testBackends()) {
       await close?.();
     });
 
-    test('could_affect counts every match among 10,000 waiting pages, not the matches among the first 1000 read', async () => {
-      expect(await engine.countPendingProjectionPages({}, WORDS)).toEqual({ total: 1000, could_affect: 3, capped: true, could_affect_images: 0 });
+    test('could_affect counts the matches among the first 1000 waiting pages by slug (the master window rule)', async () => {
+      // notes/page-00001..01000 hold one widget (7); 9999 and 10000 sort past the window.
+      expect(await engine.countPendingProjectionPages({}, WORDS)).toEqual({ total: 1000, could_affect: 1, capped: true, could_affect_images: 0 });
     });
 
-    test('on Postgres the word test reads the waiting-pages trigram index', async () => {
+    test('on Postgres the window count walks the waiting-pages index, not every page', async () => {
       if (kind !== 'postgres') return;
       let statement: { sql: string; params: unknown[] } | null = null;
       await countPendingProjectionPages(async (sql, params) => {
@@ -79,7 +80,9 @@ for (const kind of testBackends()) {
       }, {}, WORDS);
       const plan = (await engine.executeRaw<Record<string, string>>('EXPLAIN ' + statement!.sql, statement!.params))
         .map(row => Object.values(row)[0]).join('\n');
-      expect(plan).toContain('idx_pages_projection_waiting_words');
+      // Master's window reads the first 1000 waiting pages in idx_pages_projection_waiting order and tests the words on
+      // those rows only, so the trunk's word index (idx_pages_projection_waiting_words) no longer serves this count.
+      expect(plan).toMatch(/idx_pages_projection_waiting(?!_words)/);
     });
   });
 }

@@ -144,17 +144,14 @@ for (const kind of testBackends()) {
         expect(c.meta.retrieval.degraded).toContainEqual({ stage: 'projection_pending' });
         expect(c.meta.retrieval.coverage.pending_projection).toBe(1000);
         expect(c.meta.retrieval.coverage.capped).toBe(true);
-        // The trunk counts what could affect the search in its own bounded scan of the matching pages (engine-sql/retrieval-coverage.ts
-        // `countInScope`), not in the first COVERAGE_COUNT_CAP rows of the ordered pending scan, so the one markdown page behind the
-        // images is found and the notice below is not a capped zero.
-        expect(c.meta.retrieval.coverage.could_affect.pending_projection).toBe(1);
+        expect(c.meta.retrieval.coverage.could_affect.pending_projection).toBeUndefined();
         expect(c.meta.retrieval.hint).toBeTruthy();
         expect(degradedStampFor('search', results, c.meta)?.reasons).toContain('projection_pending');
         const notice = degradedRecallNotice(c.meta.retrieval.degraded, { transport: 'stdio', coverage: c.meta.retrieval.coverage });
         expect(notice?.code).toBe('degraded_recall');
         expect(notice?.why).toContain('projection_pending');
         expect(notice?.why).not.toContain('0 of 1000+');
-        expect(retrievalIncompleteLine(c.meta.retrieval)).toBe('Retrieval incomplete: projection_pending. 1 of 1000+ pending page(s) could match this query.\n');
+        expect(retrievalIncompleteLine(c.meta.retrieval)).toBe('Retrieval incomplete: projection_pending.\n');
       } finally {
         await engine.executeRaw("DELETE FROM pages WHERE slug LIKE 'media/cap-img-%' OR slug = 'notes/capped-markdown-after-images'");
       }
