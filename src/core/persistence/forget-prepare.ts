@@ -203,9 +203,10 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       if (held) await held.apply(tx, preimage ?? null);
       // Even an expired legacy fact acquires a ledger row (forget_fact then finishes failed), so a stale import cannot reactivate it.
       const publication = { withdrawnAt, expectedSlugs: plan.slugs };
+      const commitMeta: { subject?: string; visibility?: string } = {};
       const commit = await recordFactWithdrawal(tx, id, sourceId, worldOnly, ownPage
-        ? { requestId: row.id, semanticReview: false, memberPage: ownPage, publication }
-        : { requestId: row.id, semanticReview: p.semantic_review !== false, excludePrivate, publication });
+        ? { requestId: row.id, semanticReview: false, memberPage: ownPage, publication, commitMeta }
+        : { requestId: row.id, semanticReview: p.semantic_review !== false, excludePrivate, publication, commitMeta });
       pages = commit.pages.map(page => page.slug);
       // #9739: the reason annotates the withdrawal and authors no claim, so the fact keeps its stored trust tier.
       if (reason) await withTrustKeep(tx, ['facts'], () => tx.executeRaw(`UPDATE facts SET context=concat_ws(' | ',NULLIF(context,''),$3::text)
@@ -214,9 +215,9 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       // receiptFor() strips _affected_withdrawal unconditionally so remote/public receipts never see it.
       // Pages are capped at 32 slugs (~2 KiB max) to stay strictly inside the 16 KiB journal outcome reservation.
       const MAX_AFFECTED_PAGES = 32;
-      const affectedWithdrawal = commit.withdrawn && !remote && commit.visibility === 'world'
+      const affectedWithdrawal = commit.withdrawn && !remote && commitMeta.visibility === 'world'
         ? {
-            subject: commit.subject ?? '*',
+            subject: commitMeta.subject ?? '*',
             visibility: 'world' as const,
             pages: pages.slice(0, MAX_AFFECTED_PAGES),
             ...(pages.length > MAX_AFFECTED_PAGES ? { pages_truncated: true as const } : {}),

@@ -16,8 +16,6 @@ import { dropWithdrawnLabels } from '../people/purge.ts';
 
 export interface WithdrawalCommit {
   withdrawn: boolean;
-  subject?: string;
-  visibility?: string;
   pages: Array<{ sourceId: string; slug: string; revision: string }>;
 }
 
@@ -100,7 +98,7 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
 
 export async function recordFactWithdrawal(
   engine: BrainEngine, id: number, sourceId: string, worldOnly = false,
-  opts: { requestId?: string; publicationId?: string; semanticReview?: boolean; excludePrivate?: boolean; beliefReport?: { appended: number }; memberPage?: string;
+  opts: { requestId?: string; publicationId?: string; semanticReview?: boolean; excludePrivate?: boolean; beliefReport?: { appended: number }; commitMeta?: { subject?: string; visibility?: string }; memberPage?: string;
     /**
      * GBRA-190 G4: the withdrawal is the database half of a coordinated publication (forget-prepare.ts) whose page
      * files the coordinator already published and committed, under page keys and a belief batch the publication holds.
@@ -183,7 +181,11 @@ export async function recordFactWithdrawal(
       }
       const committed = pages.map(page => ({ sourceId, slug: page.slug, revision: page.knowledge_revision }));
       for (const invalidate of withdrawalInvalidations) await invalidate(tx, { sourceId, factId: id, subject: row.subject, pages: committed });
-      return { withdrawn: true, subject: row.subject, visibility: row.visibility, pages: committed };
+      if (opts.commitMeta) {
+        opts.commitMeta.subject = row.subject;
+        opts.commitMeta.visibility = row.visibility;
+      }
+      return { withdrawn: true, pages: committed };
     });
   });
 }

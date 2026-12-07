@@ -832,10 +832,11 @@ for (const kind of testBackends()) describe(`sb2-01 compiled summary withdrawal 
     }
 
     // After unregister, the hook no longer runs and withdrawal succeeds
-    const commit = await recordFactWithdrawal(engine, factId, 'default', false);
-    expect(commit.withdrawn).toBe(true);
-    expect(commit.subject).toBe('people/alice-example');
-    expect(commit.visibility).toBe('world');
+    const commitMeta: { subject?: string; visibility?: string } = {};
+    const commit = await recordFactWithdrawal(engine, factId, 'default', false, { commitMeta });
+    expect(commit).toEqual({ withdrawn: true, pages: commit.pages });
+    expect(commitMeta.subject).toBe('people/alice-example');
+    expect(commitMeta.visibility).toBe('world');
     expect(calls).toBe(1);
   });
 
