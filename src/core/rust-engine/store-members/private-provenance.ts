@@ -182,6 +182,18 @@ const FACT_FORMS = [
 ] as const;
 
 /**
+ * Refuses a caller record on a restricted brain when the store is a shadow seed's copy: the seed copies no folder rules or
+ * folder-rule stamps, so the store would show a member a row the primary hides (`folder_rules_unseeded`). It judges the
+ * caller as it arrived, before any text comparison, whatever opts the member sends; a read with no caller record (the CLI, a
+ * callerless shadow sample) and a brain that never named readers (`restricted` false) are not refused.
+ */
+export function refuseUnseededFolderRules(member: string): void {
+  if (onSeededStore() && callerAccessRecord() !== null && currentCallerAccess().restricted !== false) {
+    refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
+  }
+}
+
+/**
  * The store policy for a read under `excludePrivate`, or undefined when the read does not ask for it. `rendered` is
  * the fragment PGLite would add in the current context: privateProvenanceFilterUnderPolicy('facts'), or
  * privateFactFilterForReader('facts'), which is privateFactFilterForCaller('facts') for a caller that is not the owner.
@@ -201,6 +213,7 @@ export function storePrivacyPolicy(
   opts: { callerReaders?: boolean; audience?: boolean } = {},
 ): StorePrivacyPolicy | undefined {
   if (excludePrivate !== true) return undefined;
+  refuseUnseededFolderRules(member);
   const openFlag = currentCallerAccess().restricted === false ? { open: true } : {};
   const policy = judgeWidenedCaller<StorePrivacyPolicy>(readers => {
     const open = currentCallerAccess().restricted === false;
@@ -396,14 +409,12 @@ export function storePageTextPolicy(
 ): StorePrivacyPolicy {
   const openFlag = currentCallerAccess().restricted === false ? { open: true } : {};
   const outerAccess = currentCallerAccess();
-  // On a seeded store, a caller record on a restricted brain refuses before the no-caller comparison below: an unbound
-  // remote record renders that same text under its remote policy, yet the primary judges it by folder rules and
-  // folder-rule stamps the seed never copies. A read with no caller record (the CLI, a callerless shadow sample) still
-  // compares.
+  // On a seeded store, a caller record on a restricted brain refuses before the no-caller comparison below, for every family
+  // (not only those that opt in with `callerRecord`): an unbound remote record renders that same text under its remote
+  // policy, yet the primary judges it by folder rules and folder-rule stamps the seed never copies. A read with no caller
+  // record (the CLI, a callerless shadow sample) still compares.
+  refuseUnseededFolderRules(member);
   const seeded = opts.callerRecord === true && onSeededStore();
-  if (seeded && callerAccessRecord() !== null && outerAccess.restricted !== false) {
-    refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
-  }
   const policy = judgeWidenedCaller<StorePrivacyPolicy>(callerReaders => {
     const access = currentCallerAccess();
     const open = access.restricted === false;
@@ -415,9 +426,6 @@ export function storePageTextPolicy(
     // caller's record, and never serves an answer the primary would hide. The check reads the caller as it arrived, not
     // the restricted retry's rendering of it. Off a seeded store the read goes on to the judgement below.
     if (seeded) {
-      if (outerAccess.restricted !== false) {
-        refuseMember(member, 'excludePrivate for a caller on a restricted brain: the store holds no folder rules', 'folder_rules_unseeded');
-      }
       if (opts.pageRows && outerAccess.privateReadableSources.length > 0) {
         refuseMember(member, 'excludePrivate for a caller with a private-readable grant: the shadow reads its private pages as a leak', 'private_grant');
       }

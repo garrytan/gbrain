@@ -714,3 +714,53 @@ describe('caller records the store cannot judge refuse by name (no addon)', () =
     });
   }
 });
+
+describe('fact reads and the page reads without a caller record refuse a restricted-brain caller on a seeded store', () => {
+  // The fact policy (storePrivacyPolicy), the widened visibility list (storeVisibility) and the page reads that opt in to no
+  // caller record all judge the caller by folder rules the seed never copies, so on a seeded store each refuses by name
+  // (folder_rules_unseeded) before the store is read. PGLite and a store that holds its brain are not seeded and serve them.
+  const recording = () => {
+    const calls: string[] = [];
+    const brain = new Proxy({}, { get: (_t, prop) => async () => { calls.push(String(prop)); return []; } });
+    return { brain: brain as never, calls };
+  };
+  const members = STORE_MEMBERS as unknown as Record<string, (b: never, ...a: unknown[]) => Promise<unknown>>;
+  const refusalOf = async (fn: () => Promise<unknown>) => {
+    const { namedRefusalOf } = await import('../src/core/rust-engine/errors.ts');
+    return Promise.resolve().then(fn).then(() => 'served', (e: unknown) => `${(e as { code?: string }).code}:${namedRefusalOf(e) ?? 'unnamed'}`);
+  };
+  const RECORD = { identity: ['member:bob-example'], hidePrivate: true, applyRemoteReadPolicy: true };
+  const ENTITY = 'people/alice-example';
+  const CALLS: Array<[string, unknown[]]> = [
+    ['listFactsByEntity', ['default', ENTITY, { excludePrivate: true }]],
+    ['listFactsByEntity', ['default', ENTITY, { visibility: ['world'] }]],
+    ['listFactsSince', ['default', new Date(0), { excludePrivate: true }]],
+    ['listSupersessions', ['default', { visibility: ['world'] }]],
+    ['findTrajectory', [{ entitySlug: ENTITY, remote: true }]],
+    ['getRecentSalience', [{ excludePrivate: true }]],
+    ['listWantedPages', [{ excludePrivate: true, limit: 10, offset: 0 }]],
+    ['resolveAliases', [['acme-example'], { excludePrivate: true }]],
+  ];
+  for (const [member, args] of CALLS) {
+    const label = `${member}(${Object.keys((args[args.length - 1] ?? {}) as object).join(',')})`;
+    test(`${label}: a member's record on a restricted brain refuses on a seeded store (folder_rules_unseeded)`, async () => {
+      const seeded = recording();
+      expect(await refusalOf(() => withSeededStore(() => withCallerAccess({ ...RECORD, restricted: true }, () => members[member]!(seeded.brain, ...args)))))
+        .toBe('engine_capability_missing:folder_rules_unseeded');
+      expect(seeded.calls).toEqual([]);
+      // Off a seeded store, and on a seeded store with no caller record or on an unrestricted brain, it is not this refusal.
+      for (const run of [
+        () => withCallerAccess({ ...RECORD, restricted: true }, () => members[member]!(recording().brain, ...args)),
+        () => withSeededStore(() => members[member]!(recording().brain, ...args)),
+        () => withSeededStore(() => withCallerAccess({ ...RECORD, restricted: false }, () => members[member]!(recording().brain, ...args))),
+      ]) {
+        expect(await refusalOf(run)).not.toBe('engine_capability_missing:folder_rules_unseeded');
+      }
+    });
+  }
+  withAddon('listFactsByEntity on a seeded Rust store rejects engine_capability_missing:folder_rules_unseeded for a caller on a restricted brain', async () => {
+    const read = () => rust.listFactsByEntity('default', ENTITY, { excludePrivate: true });
+    expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: true }, read))).toBe('engine_capability_missing:folder_rules_unseeded');
+    expect(await refusalOf(() => withCallerAccess({ ...RECORD, restricted: false }, read))).toBe('served');
+  });
+});

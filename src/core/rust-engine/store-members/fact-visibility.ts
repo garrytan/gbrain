@@ -16,7 +16,7 @@
 import { callerMember, factVisibilitySql } from '../../access/member-facts.ts';
 import { currentCallerAccess, privateFactSources } from '../../search/private-visibility.ts';
 import { refuseMember } from './common.ts';
-import { callerFolders, callerFoldersPagePolicy, callerReference, judgeWidenedCaller, ownerMemberRecords, renderForStoreCaller, type StorePrivacyPolicy } from './private-provenance.ts';
+import { callerFolders, callerFoldersPagePolicy, callerReference, judgeWidenedCaller, ownerMemberRecords, refuseUnseededFolderRules, renderForStoreCaller, type StorePrivacyPolicy } from './private-provenance.ts';
 
 /** What the store reads to widen a visibility list without 'private' (`VisibilityWidening` in widen.rs). */
 export interface StoreVisibilityWidening {
@@ -42,6 +42,8 @@ export function storeVisibility(member: string, visibility: readonly string[] | 
   const known = (['world', 'private'] as const).filter((v) => visibility.includes(v));
   const listed = known.length ? `facts.visibility IN (${known.map((v) => `'${v}'`).join(', ')})` : 'FALSE';
   if (factVisibilitySql('facts', visibility) === listed) return { visibility: [...visibility] };
+  // A widened list is judged through the caller's member page, which a folder rule may hide: a seeded store holds no rules.
+  refuseUnseededFolderRules(member);
   // A caller on a brain that never named readers renders the member page's policy in the short form, which hides
   // every page that names readers (storePrivacyPolicy); its member page policy carries `open` to match.
   const openFlag = currentCallerAccess().restricted === false ? { open: true } : {};
