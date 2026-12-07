@@ -78,6 +78,7 @@ export interface StubWrite {
  * check (stubWriterReaders) and for a source that is missing now (the write refuses that itself).
  */
 export async function stubPlanSource(engine: BrainEngine, ctx: OperationContext | undefined, sourceId: string): Promise<string | null> {
+  if (uncheckedRemoteCaller(ctx)) throw uncheckedRefusal('planning the stub');
   if (!checksWriter(ctx)) return null;
   return (await engine.readSourceIncarnationArchived(sourceId))?.incarnation ?? null;
 }
@@ -89,6 +90,18 @@ export async function stubPlanSource(engine: BrainEngine, ctx: OperationContext 
  */
 const checksWriter = (ctx: OperationContext | undefined): ctx is OperationContext =>
   !!ctx && ctx.remote !== false && (!!ctx.auth?.principal || ctx.transport === 'stdio');
+
+/**
+ * A remote caller with neither a verified credential principal nor a stdio transport is one the stub write's checks
+ * cannot run for: it fails closed (the write is refused) instead of being left unchecked, which would store a stub
+ * with no write authority and no reader limit. A local caller (ctx.remote === false) is left as before.
+ */
+const uncheckedRemoteCaller = (ctx: OperationContext | undefined): boolean =>
+  !!ctx && ctx.remote !== false && !ctx.auth?.principal && ctx.transport !== 'stdio';
+
+const uncheckedRefusal = (at: string): OperationError =>
+  opError('permission_denied', `extract_entities could not verify this connection's write authority, so it stored nothing (${at}).`,
+    'Run extract_entities through a connection that carries a credential (or the local CLI).');
 
 /** The operator's junk refusal as the content_rejected code put_page answers it with, never an internal error. */
 function junkRefusal(error: ContentSanityBlockError): OperationError {
@@ -115,6 +128,7 @@ export interface WrittenStub { sourceId: string; slug: string; id: number; revis
  */
 export async function existingEntityTarget(engine: BrainEngine, ctx: OperationContext | undefined, sourceId: string, slug: string,
   id: number, title: string | undefined, plannedIncarnation: string | null): Promise<WrittenStub | 'missing' | null> {
+  if (uncheckedRemoteCaller(ctx)) throw uncheckedRefusal('reading the existing page');
   if (!checksWriter(ctx)) return null;
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
   if (!snapshot || Number(snapshot.page.id) !== id || (snapshot.page.title ?? '') !== (title ?? '')) return 'missing';
@@ -144,6 +158,7 @@ export async function stubWriteAuthorityRead(ctx: OperationContext | undefined, 
  * refused the page.
  */
 export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promise<WrittenStub> {
+  if (uncheckedRemoteCaller(w.ctx)) throw uncheckedRefusal('writing the stub');
   const { slug, sourceId, scope, derivation } = w;
   const { frontmatter, content, type, title } = w.stub;
   // The base this create may replace: none, or a soft-deleted page at its revision. The storage write re-checks it

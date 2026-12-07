@@ -303,3 +303,24 @@ describe('engine parity: F9, a retirement whose live target vanished mid-call is
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
 });
+
+describe('engine parity: should-fix, a remote caller the stub write cannot check fails closed', () => {
+  // checksWriter treats a caller with no principal and no stdio transport as "leave unchecked" (the local caller's
+  // case), so a remote context without a credential wrote its stub with no write authority and no reader stamp.
+  test('a remote extract_entities with neither a credential nor stdio is refused and stores nothing, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      const ctx = { engine: arm.engine, config: { engine: arm.engine.kind }, sourceId: SRC, remote: true, dryRun: false,
+        logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;
+      const outcome = await (operations.find(o => o.name === 'extract_entities')!.handler(ctx,
+        { text: 'Lunch with Kim Example went well.', source_slug: 'notes/lunch' }) as Promise<{ entities: Array<{ action: string }> }>)
+        .then((out: { entities: Array<{ action: string }> }) => ({ ok: true, actions: out.entities.map(e => e.action) } as const),
+          (e: { code?: string }) => ({ ok: false, code: String(e.code) } as const));
+      expect({ backend: arm.backend, outcome, stub: await arm.engine.getPage(STUB, { sourceId: SRC } as never),
+        ...await mentionWrites(arm.engine, STUB) })
+        .toEqual({ backend: arm.backend, outcome: { ok: false, code: 'permission_denied' }, stub: null, timeline: 0, links: 0 });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+});
