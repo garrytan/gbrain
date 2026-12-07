@@ -40,7 +40,7 @@ impl Brain {
         })
     }
 
-    /// `upsertFileRow(lane, spec)`: `lane` is `command` or `operation`; resolves null.
+    /// `upsertFileRow(lane, spec)`: `lane` is `command`, `sync` or `operation`; resolves null.
     #[napi]
     pub fn upsert_file_row<'env>(
         &self,

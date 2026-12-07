@@ -37,6 +37,9 @@ enum Lane {
     /// The command upserts: a repeat of a path takes the hash, size, type and merged metadata, and the live page
     /// at the slug in the row's source (its id and slug) when there is one.
     Command,
+    /// `upsertSyncFileRow`: the same hash, size, type and merged metadata on a repeat, but no page: a new row names
+    /// its slug and no page id, and a repeat keeps the row's page id, slug and source.
+    Sync,
     /// `upsertOpFileRow`: also the source, page and the page's current slug, when the new row names a page.
     Operation,
     /// `registerFileRow`: the same, only when the page slug, name, source and page id all match.
@@ -204,7 +207,7 @@ impl Store {
         const TABLE: &str = "files";
         no_nul(op, &spec_texts(spec))?;
         // The command lanes name no page id: their page is bound inside the write, by slug.
-        let page_id = if lane == Lane::Command {
+        let page_id = if matches!(lane, Lane::Command | Lane::Sync) {
             None
         } else {
             spec_page_id(op, spec)?
@@ -232,7 +235,7 @@ impl Store {
         }
         let source_id = match (spec.source_id.as_deref(), lane) {
             (Some(id), _) => id,
-            (None, Lane::Command) => DEFAULT_SOURCE,
+            (None, Lane::Command | Lane::Sync) => DEFAULT_SOURCE,
             (None, _) => return Err(not_null(TABLE, "source_id")),
         };
         let filename = spec
@@ -265,6 +268,7 @@ impl Store {
                     };
                     (bound, spec.page_slug.clone())
                 }
+                Lane::Sync => (None, spec.page_slug.clone()),
                 Lane::Operation => {
                     let current = match page_id {
                         Some(id) if id > 0 => {
@@ -279,6 +283,8 @@ impl Store {
             match read_file(&*tx, &storage_path)? {
                 Some(mut file) => {
                     match lane {
+                        // A sync repeat binds no page, so it keeps the row's page id, slug and source.
+                        Lane::Sync => {}
                         Lane::Command | Lane::Operation => {
                             if page_id.is_some() {
                                 // A conflict that binds a page takes its id and slug together; one that binds none
@@ -346,13 +352,14 @@ impl Store {
         })
     }
 
-    /// `upsertCliFileRow`, `upsertRawFileRow`, `upsertSyncFileRow` (`lane` `command`, the raw one naming its
-    /// `source_id`) and `upsertOpFileRow` (`operation`): inserts the row, or on its storage path takes the new hash,
+    /// `upsertCliFileRow`, `upsertRawFileRow` (`lane` `command`, the raw one naming its `source_id`),
+    /// `upsertSyncFileRow` (`sync`) and `upsertOpFileRow` (`operation`): inserts the row, or on its storage path takes the new hash,
     /// size and type and merges the metadata. The operation lane also takes the new source and page when the row
     /// names a page. `spec.metadata` is the JSON text of the metadata object.
     pub fn upsert_file_row(&self, lane: &str, spec: &FileSpec) -> Result<()> {
         let (op, lane) = match lane {
             "command" => ("upsertFileRow", Lane::Command),
+            "sync" => ("upsertSyncFileRow", Lane::Sync),
             "operation" => ("upsertOpFileRow", Lane::Operation),
             other => {
                 return Err(StoreError::invalid(format!(
