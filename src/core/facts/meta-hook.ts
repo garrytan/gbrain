@@ -43,7 +43,7 @@ import { collapseHotFacts, type CollapsedHotFact } from './capture-dedup.ts';
 import { proactiveEligibility } from '../eligibility/registry.ts';
 import { partitionForActivation, suppressionSummary, type ActivationPartition, type SuppressionSummary } from '../eligibility/activation.ts';
 import { trustFields } from '../eligibility/labels.ts';
-import { factsFromQuotedPages, isQuotedFactSource, quoteFacts } from '../search/transcript-quote.ts';
+import { factsFromQuotedPages, fenceTranscriptText, isQuotedFactSource, quoteFacts } from '../search/transcript-quote.ts';
 import { eligibilityCacheField, readTrustGeneration } from '../eligibility/generation.ts';
 import { callerRelaxesPrivacy, privateFactSources, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { isConfigTruthy } from '../config.ts';
@@ -53,6 +53,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { admitsTrust, OWNER_TIER_FLOOR } from '../trust/tier.ts';
 import {
   canCorroborateCluster,
+  canEnterRecencyHead,
   DEFAULT_LOOKBACK_DAYS,
   effectiveRecencyAnchor,
   HOT_MEMORY_RANKING_KEY,
@@ -207,8 +208,23 @@ type RankedHotRow = CollapsedHotFact<FactRow> & {
   _lane: HotMemoryLane;
   _reinforcedDays: number;
   _unconfirmed: boolean;
+  _quotedProvenance: boolean;
   quoted?: 'fact' | 'transcript';
 };
+
+/** Quote ranked hot rows, preserving source-only transcript provenance from any collapsed cluster member. */
+async function quoteRankedRows<T extends { id: number; fact: string; source?: string | null; collapsed_ids?: number[]; _quotedProvenance?: boolean }>(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  rows: T[],
+  untrusted: boolean,
+): Promise<Array<T & { quoted?: 'transcript' }>> {
+  const quoted = await quoteFacts(engine, rows, untrusted);
+  return quoted.map((r) =>
+    r._quotedProvenance && !r.quoted
+      ? { ...r, fact: fenceTranscriptText(r.fact, `fact ${r.id}`), quoted: 'transcript' as const }
+      : r,
+  );
+}
 
 function pickNewestAdmitted(list: readonly AdmittedFact[]): AdmittedFact {
   return list.reduce((a, b) =>
@@ -357,13 +373,15 @@ async function selectRankedHotFacts(
   type CandidateFact = CollapsedHotFact<FactRow> & {
     collapsed_ids: number[];
     _unconfirmed: boolean;
+    _quotedProvenance: boolean;
     quoted?: 'fact' | 'transcript';
   };
 
   let candidates: HotMemoryCandidate<CandidateFact>[] = collapsedClusters.map(({ rep, members }) => {
     // Never let a newer untrusted, flagged, or lower-tier duplicate displace an owner-backed representative
     // or escape provenance checks: when owner-tier members exist, pick the representative from that owner scope,
-    // and always include repMember.item.id in collapsedIds and quoted-origin checks.
+    // rebuild entity_slugs representative-first from scopeMembers, and always include repMember.item.id in
+    // collapsedIds and quoted-origin checks.
     const cleanMembers = members.filter((m) => !m.unconfirmed && m.tier !== 'external_untrusted');
     const ownerMembers = cleanMembers.filter((m) => admitsTrust(m.tier, OWNER_TIER_FLOOR));
     const ownerBacked = ownerMembers.length > 0;
@@ -376,20 +394,48 @@ async function selectRankedHotFacts(
           : rawRep);
 
     const collapsedIds = [...new Set([repMember.item.id, ...scopeMembers.map((m) => m.item.id)])].sort((a, b) => a - b);
-    const slugs = rep.entity_slugs;
+    const scopeSlugs: string[] = [];
+    const seenSlugs = new Set<string>();
+    for (const slug of [repMember.item.entity_slug, ...scopeMembers.map((m) => m.item.entity_slug)]) {
+      if (slug && !seenSlugs.has(slug)) {
+        seenSlugs.add(slug);
+        scopeSlugs.push(slug);
+      }
+    }
+    const slugs = scopeSlugs.length > 1 ? scopeSlugs : undefined;
+
+    const isQuotedMember = (m: AdmittedFact) =>
+      isQuotedFactSource(m.item.source) || quotedPageIds.has(m.item.id);
+    const quotedProvenance = isQuotedMember(repMember) || scopeMembers.some(isQuotedMember);
+
     const repRow: CandidateFact = {
       ...repMember.item,
       ...(slugs ? { entity_slugs: slugs } : {}),
       collapsed_ids: collapsedIds,
       _unconfirmed: repMember.unconfirmed,
+      _quotedProvenance: quotedProvenance,
     };
 
-    const isQuotedMember = (m: AdmittedFact) =>
-      isQuotedFactSource(m.item.source) || quotedPageIds.has(m.item.id);
-    const quotedProvenance = isQuotedMember(repMember) || scopeMembers.some(isQuotedMember);
+    // Derive session priority only from head-eligible observations when the representative
+    // is head-eligible, so an untrusted/unconfirmed/quoted duplicate in the current session
+    // cannot promote an older clean fact into the protected session head.
+    const repHeadEligible = canEnterRecencyHead({
+      trustTier: repMember.tier,
+      unconfirmed: repMember.unconfirmed,
+      quotedProvenance,
+    });
+    const sessionPool = repHeadEligible
+      ? scopeMembers.filter((m) =>
+          canEnterRecencyHead({
+            trustTier: m.tier,
+            unconfirmed: m.unconfirmed,
+            quotedProvenance: isQuotedMember(m),
+          }),
+        )
+      : scopeMembers;
     const inSession =
       sessionId !== null &&
-      (repMember.item.source_session === sessionId || scopeMembers.some((m) => m.item.source_session === sessionId));
+      (repMember.item.source_session === sessionId || sessionPool.some((m) => m.item.source_session === sessionId));
     const repAnchor = effectiveRecencyAnchor({ ...repMember.item, fenced: repMember.fenced });
 
     const corroborators = members.filter((m) =>
@@ -426,7 +472,7 @@ async function selectRankedHotFacts(
 
   let alreadyQuoted = false;
   if (excludeFact) {
-    const quotedFacts = await quoteFacts(ctx.engine, candidates.map((c) => c.fact), untrusted);
+    const quotedFacts = await quoteRankedRows(ctx.engine, candidates.map((c) => c.fact), untrusted);
     alreadyQuoted = true;
     candidates = candidates
       .map((c, idx) => ({ ...c, fact: quotedFacts[idx]! }))
@@ -603,7 +649,7 @@ export async function getBrainHotMemoryMeta(
       store({ expiresAt: Date.now() + ttl, payload: undefined });
       return undefined;
     }
-    const quotedRows = alreadyQuoted ? rankedRows : await quoteFacts(ctx.engine, rankedRows, untrusted);
+    const quotedRows = alreadyQuoted ? rankedRows : await quoteRankedRows(ctx.engine, rankedRows, untrusted);
     const payload = {
       brain_hot_memory: {
         source_id: sourceId,

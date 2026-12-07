@@ -7,5 +7,5 @@
 
 ### Fixed
 - Partitioned raw hot-memory candidates through activation control before duplicate collapsing in ranked mode so a withheld newer copy never hides an eligible older duplicate, while preserving transcript quote provenance across collapsed cluster members.
-- Anchored fenced markdown facts with a past `valid_from` to `valid_from` rather than re-parsed `created_at`, blocking fence-sync re-parses, untrusted external rows, unconfirmed flagged rows, and quoted chat rows from hijacking the protected recency head.
+- Anchored dated fenced markdown facts with a past `valid_from` to `valid_from` rather than re-parsed `created_at`, blocking dated fence-sync re-parses within the bounded candidate pool, untrusted external rows, unconfirmed flagged rows, and quoted chat rows from hijacking the protected recency head (undated fenced rows and store-level anchor ordering remain in Step 2).
 - Hardened the hot-memory cache key with collision-free JSON serialization across session identity, ranking mode, `topK`, widened fallback, and source identity, over-fetched past `priorContextText` on turn-context assembly, mapped kept `context_pack` fact IDs across local and remote outputs, and preserved pinned recency-head facts during token-budget trimming.

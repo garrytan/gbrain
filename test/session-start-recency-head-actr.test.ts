@@ -20,9 +20,11 @@ import {
 } from '../src/core/context/turn-context.ts';
 import { composeSessionStart } from '../src/core/context/session-start-output.ts';
 import { makeContextPackIpcHandler } from '../src/mcp/context-pack-handler.ts';
+import { turnContextWithBrief } from '../src/mcp/resolve-ipc-binding.ts';
 import { withTrustPromotion, withWriteTrust } from '../src/core/persistence/context.ts';
 import type { TrustTier } from '../src/core/trust/tier.ts';
 import { operationsByName } from '../src/core/operations.ts';
+import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../src/core/facts/audit-sources.ts';
 
 const RANKING_KEY = 'context.hot_memory.ranking';
 const SESSION_ONLY_KEY = 'context.hot_memory.session_only';
@@ -684,6 +686,25 @@ describe('sb2-03 Step 1: cross-turn non-starvation, context_pack ID parity, & ca
       { allowWidenedFallback: true },
     );
     expect(failedReadMeta).toBeUndefined();
+
+    // Both shipped IPC hooks (context-pack-handler + turnContextWithBrief) also delegate strictly and fail closed.
+    const ipcPack = await makeContextPackIpcHandler(failingEngine, 'default')({
+      kind: 'context_pack', protocol: 2, secret: TEST_IPC_SIG, sessionId: 'sess-empty', trigger: 'session-start:startup',
+    });
+    expect(ipcPack).not.toBeNull();
+    expect(ipcPack!.factsCount).toBe(0);
+
+    const ipcTurn = await turnContextWithBrief(failingEngine, 'default', {
+      kind: 'turn_context', protocol: 2, secret: TEST_IPC_SIG, sessionId: 'sess-empty',
+      window: [{ role: 'user', text: 'check session isolation' }],
+    });
+    expect(ipcTurn.factsCount).toBe(0);
+
+    // MCP metadata ctx.sessionId reaches public context_pack even when explicit p.session_id arg is omitted.
+    const metaSessOut = await op.handler(makeCtx({ remote: true, sessionId: 'sess-current' }), {
+      entities: ['alice-example'],
+    }) as { facts: Array<{ fact: string }> };
+    expect(metaSessOut.facts.map((f) => f.fact)).toEqual([expect.stringContaining('Own-session note for sess-current')]);
   });
 
   test('review fix #2: owner-backed cluster with newer quoted agent_written duplicate keeps owner rep and never bypasses quote checks', async () => {
@@ -811,5 +832,80 @@ describe('sb2-03 Step 1: cross-turn non-starvation, context_pack ID parity, & ca
     expect(flagged!.lane).toBe('reinforced');
     expect(flagged!.unconfirmed).toBe(true);
     expect(flagged!.reinforced_days).toBeUndefined();
+  });
+
+  test('waiver fixes #2-#4: source-only transcript quote renders fenced, untrusted session dup cannot steal session priority, and owner entity_slugs stay owner-scoped', async () => {
+    const now = new Date();
+    await engine.setConfig(RANKING_KEY, 'recency_head');
+
+    // #2: Source-only transcript provenance (no page row) on older member + ordinary newer copy
+    // must STILL render fenced with quoted='transcript' on local (untrusted: false) packs.
+    await seedFact('Conversation-extracted decision with no page row', {
+      kind: 'fact', tier: 'agent_written', source: `${CONVERSATION_FACTS_SOURCE_PREFIX}:chat-1`,
+      createdAt: daysAgo(8, now), validFrom: daysAgo(8, now),
+    });
+    await seedFact('Conversation-extracted decision with no page row', {
+      kind: 'fact', tier: 'agent_written', source: 'hook:writeback',
+      createdAt: daysAgo(1, now), validFrom: daysAgo(1, now),
+    });
+
+    // #3: Older clean agent_written fact + current-session external_untrusted duplicate must NOT
+    // promote the older clean fact into lane='session' ahead of a genuine 1h trusted fact.
+    await seedFact('Old clean agent note duplicated by untrusted webhook', {
+      kind: 'fact', tier: 'agent_written', sourceSession: 'sess-old',
+      createdAt: daysAgo(15, now), validFrom: daysAgo(15, now),
+    });
+    await seedFact('Old clean agent note duplicated by untrusted webhook', {
+      kind: 'fact', tier: 'external_untrusted', sourceSession: 'sess-live',
+      createdAt: hoursAgo(0.2, now), validFrom: hoursAgo(0.2, now),
+    });
+    await seedFact('Genuine fresh 1h trusted event', {
+      kind: 'event', tier: 'user_confirmed', sourceSession: 'sess-other',
+      createdAt: hoursAgo(1, now), validFrom: hoursAgo(1, now),
+    });
+
+    // #4: Owner-backed cluster where a newer lower-tier duplicate names a different entity
+    // must keep entity_slugs strictly within owner scope (never leaking the discarded lower-tier entity).
+    await engine.executeRaw(
+      `INSERT INTO pages (slug, source_id, type, title, compiled_truth, timeline)
+       VALUES
+         ('people/alice-example', 'default', 'person', 'Alice Example', 'Founder', ''),
+         ('companies/acme-example', 'default', 'company', 'Acme Example', 'Company', ''),
+         ('companies/other-co', 'default', 'company', 'Other Co', 'Other', '')
+       ON CONFLICT (source_id, slug) DO NOTHING`,
+    );
+    await seedFact('Alice Example prefers quarterly roadmap reviews', {
+      kind: 'preference', tier: 'user_confirmed', entity: 'people/alice-example',
+      createdAt: daysAgo(20, now), validFrom: daysAgo(20, now),
+    });
+    await seedFact('Alice Example prefers quarterly roadmap reviews', {
+      kind: 'preference', tier: 'agent_written', entity: 'companies/other-co',
+      createdAt: hoursAgo(0.3, now), validFrom: hoursAgo(0.3, now),
+    });
+
+    const localMeta = await getBrainHotMemoryMeta('turn_context', makeCtx({ remote: false, sessionId: 'sess-live' }), {
+      topK: 8, allowWidenedFallback: true, untrusted: false,
+    });
+    const facts = (localMeta?.brain_hot_memory as {
+      facts: Array<TurnContextFact & { lane?: string; entity_slugs?: string[] }>;
+    }).facts;
+
+    // #2 check: fenced transcript quote preserved even on local read with no page link.
+    const convFact = facts.find((f) => f.fact.includes('Conversation-extracted decision with no page row'));
+    expect(convFact).toBeDefined();
+    expect(convFact!.quoted).toBe('transcript');
+    expect(convFact!.fact).toContain('[quoted conversation excerpt');
+
+    // #3 check: untrusted current-session duplicate did NOT grant session priority.
+    const dupFact = facts.find((f) => f.fact === 'Old clean agent note duplicated by untrusted webhook');
+    expect(dupFact).toBeDefined();
+    expect(dupFact!.lane).not.toBe('session');
+    expect(facts[0]!.fact).toBe('Genuine fresh 1h trusted event');
+
+    // #4 check: owner-backed cluster keeps only owner entity_slug (no lower-tier 'companies/other-co' leak).
+    const ownerFact = facts.find((f) => f.fact === 'Alice Example prefers quarterly roadmap reviews');
+    expect(ownerFact).toBeDefined();
+    expect(ownerFact!.entity_slug).toBe('people/alice-example');
+    expect(ownerFact!.entity_slugs).toBeUndefined();
   });
 });

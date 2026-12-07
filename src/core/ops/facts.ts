@@ -797,7 +797,7 @@ const context_pack: Operation = {
         entities: names,
         sources: walk.sources,
         entityRefs: refs,
-        sessionId: typeof p.session_id === 'string' ? p.session_id : undefined,
+        sessionId: typeof p.session_id === 'string' ? p.session_id : ctx.sessionId,
         includePrivate,
         maxEntities: PACK_DEFAULT_MAX_ENTITIES,
         eligibility,
