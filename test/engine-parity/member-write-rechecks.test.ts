@@ -80,13 +80,15 @@
  *    Pending page projections are rebuilt first, so a rebuild that waits on the change's source locks cannot hide the
  *    race. The multi-user Rust cases park the policy change after its config write and the page write after its first
  *    policy read, then release: a real new attempt sees the changed policy and the first attempt leaves no residue.
+ *    The opposite commit order (the page commits first) is pinned as legal success, never a refusal.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { createSource, parityArms, resetArm, type ParityArm, type ParityBackend } from './harness.ts';
+import { createSource, parityArms, resetArm, rustArmMultiuser, type ParityArm, type ParityBackend } from './harness.ts';
+import { RUST_ARM_FLAG } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { addMember, bindCredential } from '../../src/core/access/members.ts';
@@ -1170,9 +1172,6 @@ describe('engine parity: F2, a member\'s page on a source registered while defau
 });
 
 describe('engine parity: F3, a former owner\'s write on an owner-only source registered while the owner changes waits for that change', () => {
-  /** Registers the isolated owner-only source `fresh` as a typed row (insertSource, never the createSource fixture). */
-  const registerOwnerOnlyFresh = (engine: BrainEngine): Promise<void> => engine.insertSource({ id: 'fresh', name: 'fresh', local_path: null, config: normalizeSourceConfig({ owner_only: true, federated: true }) });
-
   /**
    * Pauses a real owner change right after its owner write (setConfig for setOwner, unsetConfig for clearOwner),
    * until released. The change holds every source row it found and has written the owner key, uncommitted, when paused.
@@ -1331,6 +1330,233 @@ describe('engine parity: F3, a former owner\'s write on an owner-only source reg
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
+});
+
+/** Registers the isolated owner-only source `fresh` as a typed row (insertSource, never the createSource fixture). */
+const registerOwnerOnlyFresh = (engine: BrainEngine): Promise<void> => engine.insertSource({ id: 'fresh', name: 'fresh', local_path: null, config: normalizeSourceConfig({ owner_only: true, federated: true }) });
+
+/**
+ * Parks `engine` at its `n`th call to `method` (counting only calls that match `match`, and only once `armed` has
+ * resolved, when given) until released; the hook fires once. Root method wrappers propagate to transaction engines
+ * (Object.create), so the wrapper answers with `original.apply(this, args)` and never binds to the root.
+ */
+function parkCall(engine: BrainEngine, method: string, n: number, opts: { match?: (args: unknown[]) => boolean; armed?: Promise<unknown> } = {}):
+  { paused: Promise<void>; release: () => void; restore: () => void } {
+  const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const original = target[method]!;
+  let release!: () => void, paused!: () => void;
+  const held = new Promise<void>(r => { release = r; }), isPaused = new Promise<void>(r => { paused = r; });
+  let seen = 0, stopped = false, go = !opts.armed;
+  if (opts.armed) opts.armed.then(() => { go = true; }, () => { go = true; });
+  target[method] = async function (this: unknown, ...args: unknown[]) {
+    const result = await original.apply(this, args);
+    if (go && (!opts.match || opts.match(args))) seen++;
+    if (!stopped && seen === n) { stopped = true; paused(); await held; }
+    return result;
+  };
+  return { paused: isPaused, release, restore: () => { target[method] = original; } };
+}
+
+/** bob's bound-token auth on `engine` for source `fresh`, built before any policy change is parked. */
+async function bobAuth(engine: BrainEngine): Promise<AuthInfo> {
+  const minted = await mintLegacyToken(engine, { name: `k-bob-mu-${Math.random().toString(36).slice(2)}`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: ['fresh'] });
+  await bindCredential(engine, { kind: 'token', id: minted.id }, { member: 'bob-example' });
+  return await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(minted.token) as unknown as AuthInfo;
+}
+
+/** The member write `auth` dispatches on source `fresh` through `engine`: 'written', or the error code it was refused with. */
+const dispatchWith = (engine: BrainEngine, tool: 'put_page' | 'extract_entities', auth: AuthInfo, slug = 'notes/by-bob'): Promise<string> =>
+  dispatchToolCall(engine, tool, tool === 'put_page' ? { slug, content: '---\ntitle: Note\n---\nHarbor notes.' } : { text: 'Lunch with Kim Example went well.', source_slug: 'notes/lunch' },
+    { remote: true, transport: 'http', auth, sourceId: 'fresh', takesHoldersAllowList: ['world'] })
+    .then(out => out.isError ? String((JSON.parse(out.content.map(c => c.text).join('')) as { code?: unknown }).code) : 'written',
+      (e: { code?: string }) => String(e.code));
+
+describe('engine parity: multi-user Rust, a policy change and a member page write validate each other', () => {
+  // The rust arm of this process with the multi-user switch resolved on: the cases below are OCC races (two writers,
+  // one brain), which only that arm runs. The page write is parked after the read its commit check just made, the
+  // policy change commits under it, and the write's first attempt is refused at validation and run again: the new
+  // attempt sees the changed policy and refuses, and the first attempt leaves no residue. The opposite commit order
+  // (the page commits first) is pinned as legal success, never a refusal.
+  const muArms = () => arms().filter(arm => arm.backend === 'rust' && rustArmMultiuser() !== 'off');
+  const runsMuRust = process.env[RUST_ARM_FLAG] === '1' && rustArmMultiuser() !== 'off';
+
+  // ov#5 (F2): a change to default's federation against a member page write on a federated source.
+  test.skipIf(!runsMuRust)('a member put_page parked after its federated-set read waits out a default federation change that committed under it, and stores nothing (multi-user Rust)', async () => {
+    for (const arm of muArms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await runSources(arm.engine, ['unfederate', 'default']);
+      await registerFresh(arm.engine);
+        const auth = await bobAuth(arm.engine);
+        // The change and the write both run on the owner engine, as two of its transactions: the write's reads are
+        // answered from committed rows, never from the change's uncommitted ones, and its commit is validated against
+        // whatever committed under it.
+        const gate = parkCall(arm.engine, 'replaceSourceConfig', 1, { match: args => args[0] === 'default' });
+        let change: Promise<unknown> = Promise.resolve(), outcome = 'not run';
+        try {
+          change = runSources(arm.engine, ['federate', 'default']);
+          const writeGate = parkCall(arm.engine, 'listActiveSourceConfigs', 2, { armed: gate.paused });
+          try {
+            const put = dispatchWith(arm.engine, 'put_page', auth);
+            await writeGate.paused;
+            gate.release();
+            await change;
+            writeGate.release();
+            outcome = await put;
+          } finally { writeGate.release(); writeGate.restore(); }
+        } finally { gate.release(); gate.restore(); await change.catch(() => undefined); }
+        const page = await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' });
+        expect({ outcome, page: page?.slug ?? null }).toEqual({ outcome: 'revision_conflict', page: null });
+        // The opposite commit order is legal: with the change committed first, the same write is stamped.
+        expect(await dispatchWith(arm.engine, 'put_page', await bobAuth(arm.engine), 'notes/by-bob-2')).toBe('written');
+        expect((await arm.engine.getPage('notes/by-bob-2', { sourceId: 'fresh' }))?.frontmatter?.readable_by).toEqual(['member:bob-example']);
+    }
+  }, 120_000);
+
+  // p2#12: an owner change against a member page write on a federated source.
+  test.skipIf(!runsMuRust)('a member put_page parked after its owner read waits out an owner change that committed under it, and stores nothing (multi-user Rust)', async () => {
+    for (const arm of muArms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await addMember(arm.engine, 'alice-example');
+      await setOwner(arm.engine, 'bob-example');
+      await registerFresh(arm.engine);
+        const auth = await bobAuth(arm.engine);
+        const gate = parkCall(arm.engine, 'setConfig', 1, { match: args => args[0] === 'access.owner_member' });
+        let change: Promise<unknown> = Promise.resolve(), outcome = 'not run';
+        try {
+          change = setOwner(arm.engine, 'alice-example');
+          await gate.paused;
+          const writeGate = parkCall(arm.engine, 'getConfigValues', 1, { match: args => (args[0] as string[]).includes('access.owner_member') && (args[1] as { forShare?: boolean } | undefined)?.forShare === true, armed: gate.paused });
+          try {
+            const put = dispatchWith(arm.engine, 'put_page', auth);
+            await writeGate.paused;
+            gate.release();
+            await change;
+            writeGate.release();
+            outcome = await put;
+          } finally { writeGate.release(); writeGate.restore(); }
+        } finally { gate.release(); gate.restore(); await change.catch(() => undefined); }
+        const page = await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' });
+        expect({ outcome, page: page?.slug ?? null, owner: await arm.engine.getConfig('access.owner_member') })
+          .toEqual({ outcome: 'revision_conflict', page: null, owner: 'alice-example' });
+        // The opposite commit order is legal: an owner page write that commits first lands with no reader limit.
+        expect(await dispatchWith(arm.engine, 'put_page', await bobAuth(arm.engine), 'notes/by-bob-2')).toBe('written');
+    }
+  }, 120_000);
+
+  // F3: an owner change against a former owner's write on an owner-only source.
+  test.skipIf(!runsMuRust)('a former owner\'s extract_entities parked after its owner read waits out an owner change that committed under it, and stores nothing (multi-user Rust)', async () => {
+    for (const arm of muArms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await addMember(arm.engine, 'alice-example');
+      await setOwner(arm.engine, 'bob-example');
+      await registerOwnerOnlyFresh(arm.engine);
+      // The opposite commit order is legal and runs first: the owner's own write that commits before the change lands.
+      expect(await dispatchWith(arm.engine, 'put_page', await bobAuth(arm.engine), 'notes/by-owner')).toBe('written');
+      const auth = await bobAuth(arm.engine);
+      const gate = parkCall(arm.engine, 'setConfig', 1, { match: args => args[0] === 'access.owner_member' });
+      let change: Promise<unknown> = Promise.resolve(), outcome = 'not run';
+      try {
+        change = setOwner(arm.engine, 'alice-example');
+        await gate.paused;
+        const writeGate = parkCall(arm.engine, 'getConfigValues', 1, { match: args => (args[0] as string[]).includes('access.owner_member') && (args[1] as { forShare?: boolean } | undefined)?.forShare === true, armed: gate.paused });
+        try {
+          const stub = dispatchWith(arm.engine, 'extract_entities', auth);
+          await writeGate.paused;
+          gate.release();
+          await change;
+          writeGate.release();
+          outcome = await stub;
+        } finally { writeGate.release(); writeGate.restore(); }
+      } finally { gate.release(); gate.restore(); await change.catch(() => undefined); }
+      const page = await arm.engine.getPage(STUB, { sourceId: 'fresh' });
+      expect({ outcome, page: page?.slug ?? null, owner: await arm.engine.getConfig('access.owner_member') })
+        .toEqual({ outcome: 'page_not_found', page: null, owner: 'alice-example' });
+    }
+  }, 120_000);
+
+  // ov#4: gbrain config set and unset of access.owner_member (the real command routing) against a member page write,
+  // in both commit orders; and an owner change against a labelled-only grant for the same member, where the rerun
+  // refuses the second change so the two never both succeed.
+  test.skipIf(!runsMuRust)('gbrain config set and unset of access.owner_member parked after their write wait out a member page write parked after its owner read, both commit orders legal (multi-user Rust)', async () => {
+    for (const arm of muArms()) {
+      for (const args of [['set', 'access.owner_member', 'alice-example'], ['unset', 'access.owner_member']] as const) {
+        await resetArm(arm);
+        await seed(arm.engine, arm.backend);
+        await addMember(arm.engine, 'alice-example');
+        await setOwner(arm.engine, 'bob-example');
+        await registerFresh(arm.engine);
+        const auth = await bobAuth(arm.engine);
+        const gate = parkCall(arm.engine, 'setConfig', 1, { match: a => a[0] === 'access.owner_member' });
+        const unsetGate = parkCall(arm.engine, 'unsetConfig', 1, { match: a => a[0] === 'access.owner_member' });
+        let change: Promise<unknown> = Promise.resolve(), outcome = 'not run';
+        try {
+          change = runConfig(arm.engine, [...args]).then(() => 'ok', (e: { code?: string }) => String(e.code));
+          await Promise.race([gate.paused, unsetGate.paused]);
+          const writeGate = parkCall(arm.engine, 'getConfigValues', 1, { match: a => (a[0] as string[]).includes('access.owner_member') && (a[1] as { forShare?: boolean } | undefined)?.forShare === true, armed: Promise.race([gate.paused, unsetGate.paused]) });
+          try {
+            const put = dispatchWith(arm.engine, 'put_page', auth);
+            await writeGate.paused;
+            gate.release();
+            unsetGate.release();
+            await change;
+            writeGate.release();
+            outcome = await put;
+          } finally { writeGate.release(); writeGate.restore(); }
+          const page = await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' });
+          expect({ args: args[0], outcome, page: page?.slug ?? null, owner: await arm.engine.getConfig('access.owner_member') ?? null })
+            .toEqual({ args: args[0], outcome: 'revision_conflict', page: null, owner: args[0] === 'set' ? 'alice-example' : null });
+          // The opposite commit order is legal: the page that commits first keeps the readers it was given.
+          expect(await dispatchWith(arm.engine, 'put_page', await bobAuth(arm.engine), 'notes/by-bob-2')).toBe('written');
+        } finally { gate.release(); unsetGate.release(); gate.restore(); unsetGate.restore(); await change.catch(() => undefined); }
+      }
+    }
+  }, 180_000);
+
+  // The two changes conflict through each other's read set: whichever commits second is rerun against the committed
+  // first and refuses, so the two never both succeed, whichever order they start in.
+  test.skipIf(!runsMuRust)('an owner change and a labelled-only grant for the same member never both succeed, whichever commits first (multi-user Rust)', async () => {
+    for (const arm of muArms()) {
+      for (const first of ['owner', 'grant'] as const) {
+        await resetArm(arm);
+        await seed(arm.engine, arm.backend);
+        await addMember(arm.engine, 'alice-example');
+        await setOwner(arm.engine, 'bob-example');
+        const settle = (p: Promise<unknown>) => p.then(() => 'ok', (e: { code?: string }) => e?.code ?? String(e));
+        if (first === 'owner') {
+          const gate = parkCall(arm.engine, 'setConfig', 1, { match: a => a[0] === 'access.owner_member' });
+          let owner: Promise<string> = Promise.resolve('not run'), grant: Promise<string> = Promise.resolve('not run');
+          try {
+            owner = settle(setOwner(arm.engine, 'alice-example'));
+            await gate.paused;
+            grant = settle(setMemberLabelledOnly(arm.engine, 'alice-example', true, { remote: false }));
+            const grantOutcome = await grant;
+            gate.release();
+            const ownerOutcome = await owner;
+            const [member] = await arm.engine.readAccessMembers({ id: 'alice-example' });
+            expect({ first, ownerOutcome, grantOutcome, owner: await arm.engine.getConfig('access.owner_member') ?? null, labelledOnly: member?.labelled_only === true })
+              .toEqual({ first, ownerOutcome: 'access_labelled_only_owner', grantOutcome: 'ok', owner: 'bob-example', labelledOnly: true });
+          } finally { gate.release(); gate.restore(); await owner.catch(() => undefined); await grant.catch(() => undefined); }
+        } else {
+          const gate = parkCall(arm.engine, 'setAccessMemberLabelledOnly', 1);
+          let owner: Promise<string> = Promise.resolve('not run'), grant: Promise<string> = Promise.resolve('not run');
+          try {
+            grant = settle(setMemberLabelledOnly(arm.engine, 'alice-example', true, { remote: false }));
+            await gate.paused;
+            owner = settle(setOwner(arm.engine, 'alice-example'));
+            const ownerOutcome = await owner;
+            gate.release();
+            const grantOutcome = await grant;
+            const [member] = await arm.engine.readAccessMembers({ id: 'alice-example' });
+            expect({ first, ownerOutcome, grantOutcome, owner: await arm.engine.getConfig('access.owner_member') ?? null, labelledOnly: member?.labelled_only === true })
+              .toEqual({ first, ownerOutcome: 'ok', grantOutcome: 'access_labelled_only_owner', owner: 'alice-example', labelledOnly: false });
+          } finally { gate.release(); gate.restore(); await owner.catch(() => undefined); await grant.catch(() => undefined); }
+        }
+      }
+    }
+  }, 180_000);
 });
 
 describe('engine parity: gbrain config names or clears the brain owner only as gbrain access owner does', () => {
