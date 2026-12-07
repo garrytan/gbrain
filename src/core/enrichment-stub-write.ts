@@ -350,8 +350,14 @@ async function authorityStillHolds(tx: BrainEngine, writer: StubWriter, slug: st
 /**
  * The source is still the one the caller was granted, the caller's grant still allows this write, and an owner-only
  * source still takes it (ownerOnlyWriteStillAllowed, as put_page's publish checks page visibility), read under lock.
+ * The registered-source lock (F2) comes first, so default's row and this source's are held before the membership read
+ * below takes this source's again: a change to default's federation that started before this write (runFederate holds
+ * every source row its scan found, missing a source registered after) then commits first, and the live sharing read in
+ * folderReadersStillHold sees its result and refuses the page unstamped, instead of the write passing against default's
+ * old sharing. Share locks only, taken first: neither side waits on a lock the other takes after, so no new cycle.
  */
 async function grantStillHolds(tx: BrainEngine, authority: WriteAuthority, slug: string): Promise<void> {
+  await tx.lockRegisteredSourceIds([...new Set(['default', authority.sourceId])]);
   const source = await tx.readSourceMembership(authority.sourceId, { lock: true });
   if (!source || source.archived || source.incarnation !== authority.sourceIncarnation) {
     throw opError('source_changed', `The source ${authority.sourceId} was archived or replaced while extract_entities ran, so it wrote no stub page ${slug}.`,

@@ -385,6 +385,16 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
       timed.apply?.end(rows.length);
       if (lane) timed.apply = laneApplyBegin(lane);
       const tx = groupReads(opened);
+      // F2: a remote member's page takes the readers source default's sharing gives it, decided at this transaction's
+      // commit check (folderReadersStillHold through noGrantFloorReads). A change to default's federation
+      // (commands/sources.ts runFederate) holds every source row its scan found and then writes default's config —
+      // a source registered after the scan is not held. Lock default and every member's source FOR SHARE first, before
+      // the page keys and the locked membership reads below: this publication then waits for such a change to commit
+      // and its fresh sharing check refuses the page unstamped, while a change that starts later waits for it. Share
+      // locks only, taken first, so neither side waits on a lock the other takes after: no new cycle.
+      if (rows.some(row => row.authority.remote)) {
+        await tx.lockRegisteredSourceIds([...new Set(['default', ...rows.map(row => row.source_id)])]);
+      }
       // #5984: the transaction's guards, locks and the members' shared authorization reads (answered from the memo
       // below) go out as one pipeline in the order they always took; they are judged in order, and any failure rolls
       // the whole transaction back.

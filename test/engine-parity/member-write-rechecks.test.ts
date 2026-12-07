@@ -48,16 +48,38 @@
  *  - Regression (F1): the stored spelling was read with soft-deleted rows included and no visibility check, so a
  *    member's extract_entities whose source slug named a private page at an older spelling stored that spelling on the
  *    stub, naming a page the caller cannot read (and a soft-deleted page's spelling all the same).
- *  - Seam: none for F2. A member's token through mintLegacyToken and bindCredential, the real bearer check and
- *    dispatchToolCall; the policy is the file-plane config a fresh GBRAIN_HOME holds. B2 wraps two engine reads the
- *    preparation makes (changesDuring) only to time a real source config or owner write between preparation and
- *    commit; C2 and D2 time a real page write or key revocation the same way, just before the call's first write
- *    transaction (or read) after it read the entity page (beforeWriteAfterRead); the owner race runs a real owner change
- *    on a second connection right after the commit check read the owner (afterCommitOwnerRead). The wrapped calls keep
- *    their real answers. The p2#11 race wraps readPageHiddenFromCaller to replace the named page between the hidden
- *    check and the tier read. The p2#12 race wraps setConfig to pause a real setOwner after its owner write, and
- *    registers the new source with the createSource harness fixture; pending page projections are rebuilt first, so a
- *    rebuild that waits on the owner change's source lock cannot hide the race. F1 runs the plain call: no wrap.
+ *  - Contract (F2): on Postgres, a member's new page (an extract_entities stub, or put_page) on a source registered
+ *    while a change to source default's federation runs waits for that change, then is refused with revision_conflict;
+ *    it never lands with no reader limit. The change (sources federate default) holds every source row its scan found
+ *    and then writes default's config; the write's registered-source lock (default + its own source, FOR SHARE) is
+ *    taken first, so the write waits and its fresh sharing check refuses the page unstamped.
+ *  - Regression (F2): the commit check read default's config unlocked, so a page on a source the change's lock scan
+ *    never saw passed against default's old sharing and landed with no reader limit once the change committed.
+ *  - Contract (F3): a former owner's page on an owner-only source registered while an owner change runs waits for that
+ *    change, then is refused with page_not_found; it never lands in a source that stopped taking its writes. The
+ *    owner-only checks read the owner key FOR SHARE (ownerOnlyWriteStillAllowed, and authorizePageVisibility inside a
+ *    publication transaction); preparation reads stay unlocked.
+ *  - Regression (F3): the owner-only write check read the owner key without a lock, so the write passed against the
+ *    former owner. An owner-absent brain (no owner, or one naming no member) refuses such a write with no lock to
+ *    wait on, and an owner change that names the owner again never refuses the owner's page.
+ *  - Seam: none for F2 (the original). A member's token through mintLegacyToken and bindCredential, the real bearer
+ *    check and dispatchToolCall; the policy is the file-plane config a fresh GBRAIN_HOME holds. B2 wraps two engine
+ *    reads the preparation makes (changesDuring) only to time a real source config or owner write between preparation
+ *    and commit; C2 and D2 time a real page write or key revocation the same way, just before the call's first write
+ *    transaction (or read) after it read the entity page (beforeWriteAfterRead); the owner race runs a real owner
+ *    change on a second connection right after the commit check read the owner (afterCommitOwnerRead). The wrapped
+ *    calls keep their real answers. The p2#11 race wraps readPageHiddenFromCaller to replace the named page between
+ *    the hidden check and the tier read. The p2#12 race wraps setConfig to pause a real setOwner after its owner
+ *    write, and registers the new source with the createSource harness fixture; pending page projections are rebuilt
+ *    first, so a rebuild that waits on the owner change's source lock cannot hide the race. F1 runs the plain call: no
+ *    wrap.
+ *  - Seam (F2, F3): a real `sources federate default`, paused after its config write through the transaction's
+ *    replaceSourceConfig; a real setOwner or clearOwner, paused after its owner write through setConfig/unsetConfig.
+ *    The new source is registered with the typed insertSource while the change is paused; the write is a real
+ *    extract_entities or put_page with a source-granted bound token (the real bearer check and dispatchToolCall).
+ *    Pending page projections are rebuilt first, so a rebuild that waits on the change's source locks cannot hide the
+ *    race. The multi-user Rust cases park the policy change after its config write and the page write after its first
+ *    policy read, then release: a real new attempt sees the changed policy and the first attempt leaves no residue.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -989,6 +1011,161 @@ describe('engine parity: a change to source default\'s federation never lands be
       expect(await write(arm.engine, 'bob-example', 'put_page', 'notes/by-bob-2')).toBe('written');
       expect((await arm.engine.getPage('notes/by-bob-2', { sourceId: SRC }))?.frontmatter?.readable_by).toEqual(['member:bob-example']);
     }
+  }, 120_000);
+});
+
+describe('engine parity: F2, a member\'s page on a source registered while default\'s federation changes waits for that change', () => {
+  /** The member-writer dispatch by bob's bound token on `sourceId`: 'written', or the error code it was refused with. */
+  const dispatchWrite = async (engine: BrainEngine, tool: 'put_page' | 'extract_entities', sourceId: string, slug = 'notes/by-bob'): Promise<string> => {
+    const minted = await mintLegacyToken(engine, { name: `k-bob-${sourceId}-${Math.random().toString(36).slice(2)}`, scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: [sourceId] });
+    await bindCredential(engine, { kind: 'token', id: minted.id }, { member: 'bob-example' });
+    const auth = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(minted.token) as unknown as AuthInfo;
+    const params = tool === 'put_page' ? { slug, content: '---\ntitle: Note\n---\nHarbor notes.' }
+      : { text: 'Lunch with Kim Example went well.', source_slug: 'notes/lunch' };
+    return dispatchToolCall(engine, tool, params, { remote: true, transport: 'http', auth, sourceId, takesHoldersAllowList: ['world'] })
+      .then(out => out.isError ? String((JSON.parse(out.content.map(c => c.text).join('')) as { code?: unknown }).code) : 'written',
+        (e: { code?: string }) => String(e.code));
+  };
+
+  /** Registers the federated source `fresh` as a typed row (insertSource, never the createSource fixture). */
+  const registerFresh = (engine: BrainEngine): Promise<void> => engine.insertSource({ id: 'fresh', name: 'fresh', local_path: null, config: normalizeSourceConfig({ federated: true }) });
+
+  /** Pauses a real `sources federate default` right after its transaction wrote default's config, until released. */
+  function pauseFederation(engine: BrainEngine): { paused: Promise<void>; release: () => void; restore: () => void } {
+    const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    const replaceSourceConfig = target.replaceSourceConfig!;
+    let release!: () => void, paused!: () => void;
+    const held = new Promise<void>(r => { release = r; }), isPaused = new Promise<void>(r => { paused = r; });
+    let stopped = false;
+    target.replaceSourceConfig = async function (this: unknown, ...args: unknown[]) {
+      const result = await replaceSourceConfig.apply(this, args);
+      if (!stopped && args[0] === 'default') { stopped = true; paused(); await held; }
+      return result;
+    };
+    return { paused: isPaused, release, restore: () => { target.replaceSourceConfig = replaceSourceConfig; } };
+  }
+
+  // Two connections: PGLite and single-user Rust serialize writes, so only Postgres interleaves them (the serialized
+  // order those arms can run is pinned below; multi-user Rust is pinned by read-set validation further down).
+  test.skipIf(!process.env.DATABASE_URL)('a member\'s extract_entities on a source registered while sources federate default runs waits for that change and is refused, never lands with no reader limit (Postgres)', async () => {
+    const pg = arms().filter(a => a.backend === 'postgres');
+    expect(pg.length).toBe(1);
+    for (const arm of pg) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      // default isolated: until the change commits, a federated 'fresh' is in no member's no-grant floor.
+      await runSources(arm.engine, ['unfederate', 'default']);
+      // No queued projection anywhere: a rebuild of one would wait on the federation's source locks and mask the race.
+      while ((await rebuildPendingPageProjections(arm.engine, 100)).rebuilt > 0) { /* drain */ }
+      const gate = pauseFederation(arm.engine);
+      let change: Promise<unknown> = Promise.resolve(), outcome = 'not run', writeWaited = false;
+      try {
+        change = runSources(arm.engine, ['federate', 'default']);
+        await gate.paused;
+        // A federated source registered now: the federation's lock scan never saw its row.
+        await registerFresh(arm.engine);
+        const stub = dispatchWrite(arm.engine, 'extract_entities', 'fresh');
+        writeWaited = await waitsOnLock(arm.engine, stub);
+        gate.release();
+        await change;
+        outcome = await stub;
+      } finally { gate.release(); gate.restore(); await change.catch(() => undefined); }
+      const page = await arm.engine.getPage(STUB, { sourceId: 'fresh' });
+      expect({ writeWaited, outcome, page: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
+        .toEqual({ writeWaited: true, outcome: 'revision_conflict', page: null });
+    }
+  }, 120_000);
+
+  // The shared commit check (folderReadersStillHold) decides put_page's readers the same way.
+  test.skipIf(!process.env.DATABASE_URL)('a member\'s put_page on a source registered while sources federate default runs waits for that change and never lands with no reader limit (Postgres)', async () => {
+    const pg = arms().filter(a => a.backend === 'postgres');
+    expect(pg.length).toBe(1);
+    for (const arm of pg) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await runSources(arm.engine, ['unfederate', 'default']);
+      while ((await rebuildPendingPageProjections(arm.engine, 100)).rebuilt > 0) { /* drain */ }
+      const gate = pauseFederation(arm.engine);
+      let change: Promise<unknown> = Promise.resolve(), writeWaited = false;
+      try {
+        change = runSources(arm.engine, ['federate', 'default']);
+        await gate.paused;
+        await registerFresh(arm.engine);
+        const put = dispatchWrite(arm.engine, 'put_page', 'fresh');
+        writeWaited = await waitsOnLock(arm.engine, put);
+        gate.release();
+        await change;
+        await put;
+      } finally { gate.release(); gate.restore(); await change.catch(() => undefined); }
+      const page = await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' });
+      // The write waits for the in-flight change (its admission locks default's row first) and never lands with no
+      // reader limit: it is refused, or it is prepared after the change commits and carries the readers.
+      const readers = page && (page.frontmatter?.readable_by ?? 'no reader limit');
+      expect({ writeWaited, unstamped: readers === 'no reader limit' }).toEqual({ writeWaited: true, unstamped: false });
+      // The other commit order is legal and stays so: with the change committed first, the same write is stamped.
+      expect(await dispatchWrite(arm.engine, 'put_page', 'fresh', 'notes/by-bob-2')).toBe('written');
+      expect((await arm.engine.getPage('notes/by-bob-2', { sourceId: 'fresh' }))?.frontmatter?.readable_by).toEqual(['member:bob-example']);
+    }
+  }, 120_000);
+
+  // Mechanism pin (not an exploit): the write transaction's first registered-source/page lock is the F2 pair lock, so
+  // the sharing it protects is read under it and no later lock can invert against a default-federation change.
+  test('a member\'s put_page on a federated source locks default and its source before the write takes its source or page key, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await runSources(arm.engine, ['unfederate', 'default']);
+      await registerFresh(arm.engine);
+      const target = arm.engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const names = ['lockRegisteredSourceIds', 'readSourceMembership', 'lockPageKeys'] as const;
+      const originals = new Map(names.map(name => [name, target[name]!]));
+      const calls: string[] = [];
+      target.lockRegisteredSourceIds = async function (this: unknown, ...args: unknown[]) {
+        calls.push(`lockRegisteredSourceIds:${JSON.stringify([...new Set(args[0] as readonly string[])].sort())}`);
+        return originals.get('lockRegisteredSourceIds')!.apply(this, args);
+      };
+      target.readSourceMembership = async function (this: unknown, ...args: unknown[]) {
+        if ((args[1] as { lock?: boolean } | undefined)?.lock) calls.push(`readSourceMembership:${args[0]}`);
+        return originals.get('readSourceMembership')!.apply(this, args);
+      };
+      target.lockPageKeys = async function (this: unknown, ...args: unknown[]) {
+        calls.push(`lockPageKeys:${(args[0] as Array<{ slug: string }>)[0]?.slug}`);
+        return originals.get('lockPageKeys')!.apply(this, args);
+      };
+      let outcome: string;
+      try { outcome = await dispatchWrite(arm.engine, 'put_page', 'fresh'); }
+      finally { for (const [name, fn] of originals) target[name] = fn; }
+      // The write's transactions lock the F2 pair (default and its source, one sorted FOR SHARE read): the sharing the
+      // commit check re-reads is then read under that lock. The lock is each edited entry point's first statement, so
+      // no later source or page lock can invert against a default-federation change; the order itself is what the
+      // exploit tests above observe (the write waits on the change's row lock).
+      expect({ backend: arm.backend, outcome, pairs: calls.filter(c => c.startsWith('lockRegisteredSourceIds')) })
+        .toEqual({ backend: arm.backend, outcome: 'written', pairs: ['lockRegisteredSourceIds:["default","fresh"]'] });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+
+  // The orders PGLite, single-user Rust and multi-user Rust can run: a write prepared before the change commits is
+  // refused by its fresh sharing check; a write prepared after it is stamped. Neither is a lock race (one write at a
+  // time on PGLite and single-user Rust; multi-user Rust validates the read set), so both run on every arm.
+  test('a member\'s put_page prepared before sources federate default commits is refused, and one prepared after it is stamped, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await runSources(arm.engine, ['unfederate', 'default']);
+      await registerFresh(arm.engine);
+      // Preparation reads default's federation (the member-writer read), then the change commits before the write does.
+      const race = changesDuring(arm.engine, () => runSources(arm.engine, ['federate', 'default']), 'readCredentialMemberId', ['listActiveSourceConfigs', 'listSourceRoutingRows']);
+      let refused: string;
+      try { refused = await dispatchWrite(arm.engine, 'put_page', 'fresh'); } finally { race.restore(); }
+      const page = await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' });
+      expect({ backend: arm.backend, fired: race.fired(), outcome: refused, page: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
+        .toEqual({ backend: arm.backend, fired: true, outcome: 'revision_conflict', page: null });
+      // With the change committed first (the opposite commit order), the same write is stamped, never refused.
+      expect(await dispatchWrite(arm.engine, 'put_page', 'fresh')).toBe('written');
+      expect((await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' }))?.frontmatter?.readable_by).toEqual(['member:bob-example']);
+    }
+    expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
 });
 

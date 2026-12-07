@@ -663,6 +663,13 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       await declarePublication(tx);
       const journal = await tx.publicationJournalStore();
       const liveBinding = await guardOwnership(tx, journal, row, hostId);
+      // F2: a remote member's page takes the readers source default's sharing gives it, decided at this transaction's
+      // commit check (folderReadersStillHold through noGrantFloorReads). Lock default and this source FOR SHARE before
+      // the locked membership read below and the page keys: a change to default's federation that started before this
+      // write (runFederate holds every source row its scan found, missing a source registered after) then commits
+      // first and the fresh sharing check refuses the page unstamped, while a change that starts later waits for this
+      // write. Share locks only, taken first, so neither side waits on a lock the other takes after: no new cycle.
+      if (row.authority.remote) await tx.lockRegisteredSourceIds([...new Set(['default', row.source_id])]);
       if (prepared.sourceExclusive && !prepared.exclusiveSources?.length) await tx.lockSourceForUpdate(row.source_id);
       if (prepared.exclusiveSources?.length) await lockCoreSources(tx, prepared.sourceExclusive ? [row.source_id, ...prepared.exclusiveSources] : prepared.exclusiveSources);
       if (binding && String(liveBinding?.owner_epoch) !== String(binding.owner_epoch)) throw opError('owner_unavailable', 'Owner epoch changed before publication.',
