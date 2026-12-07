@@ -37,7 +37,8 @@ import type { OperationContext } from '../ops/contract.ts';
 import { OperationError } from '../ops/contract.ts';
 import { digest } from '../persistence/digest.ts';
 import { readJournalLimits, journalLimitKey } from '../persistence/limits.ts';
-import { isTerminal, principalKey, type RequestState } from '../persistence/model.ts';
+import { isTerminal, principalKey } from '../persistence/model.ts';
+import { getWriteRequest } from '../persistence/journal.ts';
 import { initializeLocalPersistence, requestPrincipalForContext } from '../persistence/page-mutations.ts';
 import { lookupEmbeddingPrice, estimateCostFromChars } from '../embedding-pricing.ts';
 import { shellQuote, type Action } from '../agent-output.ts';
@@ -345,8 +346,6 @@ export interface RepairRequestIdOptions {
   advanceOnCommitted?: boolean;
 }
 
-const REPAIR_REQUEST_PROBE_BATCH = 16;
-
 function repairAttemptId(
   kind: RepairKind,
   item: Pick<RepairItem, 'source_id' | 'slug'> & { cursor?: RepairCursor },
@@ -363,9 +362,9 @@ function repairAttemptId(
  * admission while it is pending (or committed by default), and advances to a
  * new attempt id after a terminal failure (`failed`, `conflict`, `cancelled`),
  * or after `committed` when `opts.advanceOnCommitted` is true (#11105).
- * Probes attempt ids in lightweight `(request_id, state)` batches without
- * loading receipt `intent` payloads, preserving first-missing-or-reusable
- * attempt order. An item's cursor is part of the id, so two items that write
+ * Probes attempt ids in order through the typed `readWriteRequest` member (the Rust engine serves no raw SQL; #11105's
+ * `(request_id, state)` batch probe needs a typed state-only member first), returning the first missing-or-reusable
+ * attempt. An item's cursor is part of the id, so two items that write
  * the same page at the same revision (two facts of one page) never share one.
  */
 export async function repairRequestId(
@@ -378,17 +377,10 @@ export async function repairRequestId(
   await initializeLocalPersistence(ctx);
   const principal = await requestPrincipalForContext(ctx);
   const advanceOnCommitted = opts?.advanceOnCommitted === true;
-  for (let base = 0; ; base += REPAIR_REQUEST_PROBE_BATCH) {
-    const ids = Array.from({ length: REPAIR_REQUEST_PROBE_BATCH }, (_, offset) => repairAttemptId(kind, item, revision, base + offset));
-    const rows = await ctx.engine.executeRaw<{ request_id: string; state: RequestState }>(
-      'SELECT request_id::text AS request_id, state FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND request_id=ANY($3::uuid[])',
-      [principal.kind, principal.id, ids],
-    );
-    const stateById = new Map(rows.map(row => [row.request_id, row.state]));
-    for (const id of ids) {
-      const state = stateById.get(id);
-      if (!state || !isTerminal({ state }) || (!advanceOnCommitted && state === 'committed')) return id;
-    }
+  for (let attempt = 0; ; attempt++) {
+    const id = repairAttemptId(kind, item, revision, attempt);
+    const prior = await getWriteRequest(ctx.engine, principal, id);
+    if (!prior || !isTerminal(prior) || (!advanceOnCommitted && prior.state === 'committed')) return id;
   }
 }
 
