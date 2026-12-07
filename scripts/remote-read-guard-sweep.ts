@@ -29,6 +29,14 @@ export const TEXT_ONLY_READS: ReadonlyMap<string, string> = new Map([
   ['normalizeFenceLines', 'a pure fence-line normalization of the bodies and timelines it is given (served-remote-g1-body)'],
 ]);
 
+/** Session setup reads are the guard itself, never client-forwarded remote reads. */
+export const ADMISSION_READS: ReadonlyMap<string, string> = new Map([
+  ['mintScope', 'admission reads (the guard itself): principal-session.ts:81 mints the server-side session handle'],
+  ['scopeGrant', 'admission reads (the guard itself): principal-session.ts:82 loads the grant bound to that handle'],
+  ['checkScope', 'admission reads (the guard itself): principal-session.ts:89 revalidates the stored handle before every call'],
+  ['scopeCallerRecord', 'admission reads (the guard itself): principal-session.ts:105 derives caller access for the admitted call'],
+]);
+
 const PIN_FILE = 'test/fixtures/served-member-lists/a1-arg-guards.tsv';
 const HAND_FILE = 'test/fixtures/served-member-lists/a1-hand-reads.tsv';
 const GUARD_DIR = 'src/core/rust-engine/served';
@@ -68,12 +76,22 @@ const asString = (node: ts.Node): string | undefined => (ts.isStringLiteral(node
 /** The guard files by name (as dispatch imports them, such as `remote-arg-scope.ts`) and their source; a lone source is one file. */
 export type GuardSources = string | Readonly<Record<string, string>>;
 
-interface TableFacts { keys: Set<string>; spreads: string[] }
+interface TableFacts { keys: Set<string>; spreads: ts.Expression[] }
+interface Binding {
+  id: string;
+  file: string;
+  name: string;
+  table?: TableFacts;
+  fn?: TableFacts;
+  imported?: { from: string; name: string };
+}
+interface Scope { parent?: Scope; bindings: Map<string, Binding> }
+interface ExportRef { binding?: Binding; from?: string; name?: string }
 interface FileFacts {
-  tables: Map<string, TableFacts>;
-  functions: Map<string, Set<string>>;
-  imports: Map<string, { from: string; name: string }>;
-  looked: Set<string>;
+  tree: ts.SourceFile;
+  root: Scope;
+  scopeAt: Map<ts.Node, Scope>;
+  exports: Map<string, ExportRef>;
 }
 
 /**
@@ -82,92 +100,188 @@ interface FileFacts {
  * `Record` to a scope or a guard: a declaration's value, or the return of a function typed so. A declared table is consumed when its own
  * file, or a file that imports it, looks `member` up in it (`TABLE[member]` or `Object.hasOwn(TABLE, member)`: the member is the
  * operand, so `TABLE[0]`, `TABLE['name']` and `Object.hasOwn(TABLE, 'name')` look up nothing); a function's table is consumed when a
- * consumed table spreads a call of the function (`...fn(kit)`), the function being one that the table's file declares or imports. A
- * reference is resolved to its declaration, in the file or through its import, never by a bare name across files. A name in a comment, a
- * string, a call argument, a string-literal union (the key type of a table), a type reference (`BrainEngine['name']`), a key of a nested
- * object, or a key of a table that nothing looks a member up in is no guard.
+ * consumed table spreads a call of the function (`...fn(kit)`). Every name is resolved to its lexical declaration at that use site;
+ * imports follow named and default re-exports only when their declaration resolves, so an unresolved cycle is no guard. A reference is
+ * never resolved by a bare name across files. A name in a comment, a string, a call argument, a string-literal union (the key type of a
+ * table), a type reference (`BrainEngine['name']`), a key of a nested object, or a key of a table that nothing looks a member up in is no guard.
  */
 export function guardedNames(sources: GuardSources, members: readonly string[]): Set<string> {
   const named = new Set<string>();
+  const sourceMap = typeof sources === 'string' ? { 'guard.ts': sources } : sources;
   const files = new Map<string, FileFacts>();
-  const keysOf = (table: ts.Expression | undefined): TableFacts => {
+  let serial = 0;
+
+  const strip = (expression: ts.Expression | undefined): ts.Expression | undefined => {
+    while (expression && (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression) || ts.isSatisfiesExpression(expression))) expression = expression.expression;
+    return expression;
+  };
+  const keysOf = (expression: ts.Expression | undefined): TableFacts => {
     const found: TableFacts = { keys: new Set<string>(), spreads: [] };
-    while (table && (ts.isParenthesizedExpression(table) || ts.isAsExpression(table) || ts.isSatisfiesExpression(table))) table = table.expression;
+    const table = strip(expression);
     if (!table || !ts.isObjectLiteralExpression(table)) return found;
     for (const prop of table.properties) {
-      if (ts.isSpreadAssignment(prop)) {
-        if (ts.isCallExpression(prop.expression) && ts.isIdentifier(prop.expression.expression)) found.spreads.push(prop.expression.expression.text);
-        continue;
-      }
+      if (ts.isSpreadAssignment(prop)) { found.spreads.push(prop.expression); continue; }
       if (!prop.name) continue;
       if (ts.isIdentifier(prop.name)) found.keys.add(prop.name.text);
       else { const text = asString(prop.name); if (text !== undefined) found.keys.add(text); }
     }
     return found;
   };
-  const isMember = (node: ts.Node): boolean => ts.isIdentifier(node) && node.text === 'member';
-  const sourceMap = typeof sources === 'string' ? { 'guard.ts': sources } : sources;
-  for (const [name, source] of Object.entries(sourceMap)) {
-    const tree = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true);
-    const facts: FileFacts = { tables: new Map(), functions: new Map(), imports: new Map(), looked: new Set() };
-    files.set(posix.normalize(name), facts);
-    const visit = (node: ts.Node): void => {
-      if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && node.importClause?.namedBindings && ts.isNamedImports(node.importClause.namedBindings)) {
-        for (const spec of node.importClause.namedBindings.elements) {
-          facts.imports.set(spec.name.text, { from: posix.normalize(posix.join(posix.dirname(name), node.moduleSpecifier.text)), name: (spec.propertyName ?? spec.name).text });
+  const addBinding = (scope: Scope, file: string, name: string, facts: Omit<Binding, 'id' | 'file' | 'name'>): Binding => {
+    const binding: Binding = { id: `${file}:${serial++}`, file, name, ...facts };
+    scope.bindings.set(name, binding);
+    return binding;
+  };
+  const resolveLocal = (scope: Scope | undefined, name: string): Binding | undefined => {
+    for (let here = scope; here; here = here.parent) { const found = here.bindings.get(name); if (found) return found; }
+    return undefined;
+  };
+  const modulePath = (file: string, specifier: string): string | undefined => {
+    const from = posix.normalize(posix.join(posix.dirname(file), specifier));
+    return [from, `${from}.ts`, from.replace(/\.js$/, '.ts')].find(candidate => files.has(candidate));
+  };
+
+  for (const [rawName, source] of Object.entries(sourceMap)) {
+    const file = posix.normalize(rawName);
+    const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+    const root: Scope = { bindings: new Map() };
+    const scopeAt = new Map<ts.Node, Scope>();
+    const facts: FileFacts = { tree, root, scopeAt, exports: new Map() };
+    files.set(file, facts);
+
+    const predeclare = (node: ts.SourceFile | ts.Block, scope: Scope): void => {
+      for (const statement of node.statements) {
+        if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier) && statement.importClause) {
+          const from = posix.normalize(posix.join(posix.dirname(file), statement.moduleSpecifier.text));
+          if (statement.importClause.name) addBinding(scope, file, statement.importClause.name.text, { imported: { from, name: 'default' } });
+          const bindings = statement.importClause.namedBindings;
+          if (bindings && ts.isNamespaceImport(bindings)) addBinding(scope, file, bindings.name.text, {});
+          if (bindings && ts.isNamedImports(bindings)) for (const spec of bindings.elements) {
+            addBinding(scope, file, spec.name.text, { imported: { from, name: (spec.propertyName ?? spec.name).text } });
+          }
+        }
+        if (ts.isFunctionDeclaration(statement) && (statement.name || ts.getModifiers(statement)?.some(modifier => modifier.kind === ts.SyntaxKind.DefaultKeyword))) {
+          const name = statement.name?.text ?? 'default';
+          addBinding(scope, file, name, { fn: isGuardTable(statement.type) ? { keys: new Set(), spreads: [] } : undefined });
+        }
+        if (ts.isVariableStatement(statement)) for (const declaration of statement.declarationList.declarations) {
+          if (ts.isIdentifier(declaration.name)) addBinding(scope, file, declaration.name.text, { table: isGuardTable(declaration.type) ? keysOf(declaration.initializer) : undefined });
         }
       }
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && isGuardTable(node.type)) facts.tables.set(node.name.text, keysOf(node.initializer));
-      if (ts.isFunctionDeclaration(node) && node.name && isGuardTable(node.type) && node.body) {
-        const keys = facts.functions.get(node.name.text) ?? new Set<string>();
-        const returns = (n: ts.Node): void => { if (ts.isReturnStatement(n)) for (const k of keysOf(n.expression).keys) keys.add(k); else if (!ts.isFunctionLike(n) || n === node) ts.forEachChild(n, returns); };
-        returns(node);
-        facts.functions.set(node.name.text, keys);
+    };
+    const visit = (node: ts.Node, scope: Scope): void => {
+      scopeAt.set(node, scope);
+      if (ts.isSourceFile(node)) { predeclare(node, scope); ts.forEachChild(node, child => visit(child, scope)); return; }
+      if (ts.isBlock(node)) {
+        const child: Scope = { parent: scope, bindings: new Map() };
+        predeclare(node, child);
+        scopeAt.set(node, child);
+        ts.forEachChild(node, descendant => visit(descendant, child));
+        return;
       }
-      if (ts.isElementAccessExpression(node) && ts.isIdentifier(node.expression) && isMember(node.argumentExpression)) facts.looked.add(node.expression.text);
-      if (ts.isCallExpression(node) && node.expression.getText() === 'Object.hasOwn' && node.arguments[0] && ts.isIdentifier(node.arguments[0]) && node.arguments[1] && isMember(node.arguments[1])) facts.looked.add(node.arguments[0].text);
+      if (ts.isFunctionLike(node)) {
+        const child: Scope = { parent: scope, bindings: new Map() };
+        for (const parameter of node.parameters) if (ts.isIdentifier(parameter.name)) addBinding(child, file, parameter.name.text, {});
+        if (node.body) visit(node.body, child);
+        return;
+      }
+      ts.forEachChild(node, child => visit(child, scope));
+    };
+    visit(tree, root);
+
+    const returnsOf = (node: ts.Node, scope: Scope, found: TableFacts): void => {
+      if (node !== tree && ts.isFunctionLike(node)) return;
+      if (ts.isReturnStatement(node)) {
+        const returned = keysOf(node.expression);
+        for (const key of returned.keys) found.keys.add(key);
+        found.spreads.push(...returned.spreads);
+        return;
+      }
+      ts.forEachChild(node, child => returnsOf(child, scopeAt.get(child) ?? scope, found));
+    };
+    const recordFunctions = (node: ts.Node): void => {
+      if (ts.isFunctionDeclaration(node) && (node.name || ts.getModifiers(node)?.some(modifier => modifier.kind === ts.SyntaxKind.DefaultKeyword)) && isGuardTable(node.type) && node.body) {
+        const binding = resolveLocal(scopeAt.get(node) ?? root, node.name?.text ?? 'default');
+        if (binding?.fn) returnsOf(node.body, scopeAt.get(node.body) ?? root, binding.fn);
+      }
+      ts.forEachChild(node, recordFunctions);
+    };
+    recordFunctions(tree);
+
+    for (const statement of tree.statements) {
+      const exported = ts.canHaveModifiers(statement) && ts.getModifiers(statement)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword);
+      const defaulted = ts.canHaveModifiers(statement) && ts.getModifiers(statement)?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword);
+      if (exported && ts.isFunctionDeclaration(statement) && (statement.name || defaulted)) facts.exports.set(defaulted ? 'default' : statement.name!.text, { binding: resolveLocal(root, statement.name?.text ?? 'default') });
+      if (exported && ts.isVariableStatement(statement)) for (const declaration of statement.declarationList.declarations) if (ts.isIdentifier(declaration.name)) facts.exports.set(declaration.name.text, { binding: resolveLocal(root, declaration.name.text) });
+      if (ts.isExportAssignment(statement)) facts.exports.set('default', { binding: undefined });
+      if (ts.isExportDeclaration(statement) && statement.exportClause && ts.isNamedExports(statement.exportClause)) for (const spec of statement.exportClause.elements) {
+        const name = spec.name.text;
+        const original = (spec.propertyName ?? spec.name).text;
+        if (statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier)) facts.exports.set(name, { from: posix.normalize(posix.join(posix.dirname(file), statement.moduleSpecifier.text)), name: original });
+        else facts.exports.set(name, { binding: resolveLocal(root, original) });
+      }
+    }
+  }
+
+  const resolveExport = (file: string, name: string, seen = new Set<string>()): Binding | undefined => {
+    const target = modulePath(file, '') ?? file;
+    const id = `${target}#${name}`;
+    if (seen.has(id)) return undefined;
+    seen.add(id);
+    const ref = files.get(target)?.exports.get(name);
+    if (!ref) return undefined;
+    if (ref.binding) return resolveBinding(ref.binding, seen);
+    const next = ref.from && ref.name && modulePath(target, ref.from);
+    return next && ref.name ? resolveExport(next, ref.name, seen) : undefined;
+  };
+  const resolveBinding = (binding: Binding | undefined, seen = new Set<string>()): Binding | undefined => {
+    if (!binding?.imported) return binding;
+    const file = modulePath(binding.file, binding.imported.from);
+    return file ? resolveExport(file, binding.imported.name, seen) : undefined;
+  };
+  const isMember = (node: ts.Node): boolean => ts.isIdentifier(node) && node.text === 'member';
+  const consumedTables = new Map<string, Binding>();
+
+  for (const [file, facts] of files) {
+    const tree = facts.tree;
+    const visit = (node: ts.Node): void => {
+      const scope = facts.scopeAt.get(node) ?? facts.root;
+      if (ts.isElementAccessExpression(node) && ts.isIdentifier(node.expression) && isMember(node.argumentExpression)) {
+        const table = resolveBinding(resolveLocal(scope, node.expression.text));
+        if (table?.table) consumedTables.set(table.id, table);
+      }
+      if (ts.isCallExpression(node) && node.expression.getText() === 'Object.hasOwn' && node.arguments[0] && ts.isIdentifier(node.arguments[0]) && node.arguments[1] && isMember(node.arguments[1])) {
+        const table = resolveBinding(resolveLocal(scope, node.arguments[0].text));
+        if (table?.table) consumedTables.set(table.id, table);
+      }
       if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken)) {
         const text = isMember(node.left) ? asString(node.right) : isMember(node.right) ? asString(node.left) : undefined;
         if (text !== undefined) named.add(text);
       }
-      if (ts.isSwitchStatement(node) && isMember(node.expression)) {
-        for (const clause of node.caseBlock.clauses) if (ts.isCaseClause(clause)) { const text = asString(clause.expression); if (text !== undefined) named.add(text); }
-      }
+      if (ts.isSwitchStatement(node) && isMember(node.expression)) for (const clause of node.caseBlock.clauses) if (ts.isCaseClause(clause)) { const text = asString(clause.expression); if (text !== undefined) named.add(text); }
       ts.forEachChild(node, visit);
     };
     visit(tree);
   }
-  /** The file and name that `local`, as `file` refers to it, is declared under (a declaration of the file, or through its import). */
-  const declaredAs = (file: string, local: string, kind: 'tables' | 'functions'): { file: string; name: string } | undefined => {
-    const here = files.get(file);
-    if (!here) return undefined;
-    if (here[kind].has(local)) return { file, name: local };
-    const imported = here.imports.get(local);
-    if (!imported) return undefined;
-    const target = [imported.from, `${imported.from}.ts`, imported.from.replace(/\.js$/, '.ts')].find(path => files.get(path)?.[kind].has(imported.name));
-    return target ? { file: target, name: imported.name } : undefined;
-  };
-  const consumedFunctions = new Set<string>();
-  const consumedTables = new Set<string>();
-  for (const [file, facts] of files) {
-    for (const local of facts.looked) {
-      const table = declaredAs(file, local, 'tables');
-      const id = table && `${table.file}#${table.name}`;
-      if (!table || consumedTables.has(id!)) continue;
-      consumedTables.add(id!);
-      const found = files.get(table.file)!.tables.get(table.name)!;
-      for (const key of found.keys) named.add(key);
-      for (const spread of found.spreads) {
-        const fn = declaredAs(table.file, spread, 'functions');
-        if (fn) consumedFunctions.add(`${fn.file}#${fn.name}`);
-      }
+
+  const consumedFunctions = new Map<string, Binding>();
+  const addFacts = (binding: Binding, facts: TableFacts): void => {
+    for (const key of facts.keys) named.add(key);
+    for (const spread of facts.spreads) {
+      const expression = strip(spread);
+      if (!expression || !ts.isCallExpression(expression) || !ts.isIdentifier(expression.expression)) continue;
+      const scope = files.get(binding.file)?.scopeAt.get(spread) ?? files.get(binding.file)?.root;
+      const fn = resolveBinding(resolveLocal(scope, expression.expression.text));
+      if (fn?.fn) consumedFunctions.set(fn.id, fn);
     }
+  };
+  const seenTables = new Set<string>();
+  const seenFunctions = new Set<string>();
+  while ([...consumedTables].some(([id, binding]) => !seenTables.has(id)) || [...consumedFunctions].some(([id, binding]) => !seenFunctions.has(id))) {
+    for (const [id, table] of consumedTables) if (!seenTables.has(id)) { seenTables.add(id); addFacts(table, table.table!); }
+    for (const [id, fn] of consumedFunctions) if (!seenFunctions.has(id)) { seenFunctions.add(id); addFacts(fn, fn.fn!); }
   }
-  for (const id of consumedFunctions) {
-    const [file, name] = id.split('#') as [string, string];
-    for (const key of files.get(file)!.functions.get(name) ?? []) named.add(key);
-  }
-  return new Set(members.filter(m => named.has(m)));
+  return new Set(members.filter(member => named.has(member)));
 }
 
 const tsvMembers = (text: string): Set<string> => new Set(text.split('\n').filter(line => line !== '' && !line.startsWith('#')).slice(1).map(line => line.split('\t')[0]!));
@@ -195,7 +309,7 @@ export function loadSweepInputs(root: string): SweepInputs {
   return {
     remote,
     pins: tsvMembers(readFileSync(join(root, PIN_FILE), 'utf8')),
-    classed: tsvMembers(readFileSync(join(root, HAND_FILE), 'utf8')),
+    classed: new Set([...tsvMembers(readFileSync(join(root, HAND_FILE), 'utf8')), ...ADMISSION_READS.keys()]),
     guarded,
     params: declaredParams(root),
     textOnly: TEXT_ONLY_READS,

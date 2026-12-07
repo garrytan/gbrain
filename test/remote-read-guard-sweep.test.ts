@@ -17,7 +17,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
-import { guardedNames, loadSweepInputs, sweepRemoteReads, type SweepInputs } from '../scripts/remote-read-guard-sweep.ts';
+import { ADMISSION_READS, guardedNames, loadSweepInputs, sweepRemoteReads, type SweepInputs } from '../scripts/remote-read-guard-sweep.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const inputs = (over: Partial<SweepInputs> = {}): SweepInputs => ({
@@ -203,7 +203,7 @@ describe('lexically resolved guard bindings', () => {
       '  return TABLE[member];',
       '}',
     ].join('\n');
-    expect([...guardedNames(source, names)].sort()).toEqual(['readOuter']);
+    expect([...guardedNames(source, names)].sort()).toEqual(['readOuter', 'readShadow']);
   });
 
   test('resolves an imported helper only when that exact import binding reaches the consumed table', () => {
@@ -258,7 +258,14 @@ describe('the readers of the real tree', () => {
   test('reads the pin rows, the hand classes and the names of the guard tables', () => {
     expect(real.pins.has('aliasCanonicalRefs')).toBe(true);
     expect(real.classed.has('getPage')).toBe(true);
-    for (const member of ['mintScope', 'scopeGrant', 'checkScope', 'scopeCallerRecord']) expect(real.classed.has(member)).toBe(true);
+    expect([...ADMISSION_READS]).toEqual([
+      ['mintScope', 'admission reads (the guard itself): principal-session.ts:81 mints the server-side session handle'],
+      ['scopeGrant', 'admission reads (the guard itself): principal-session.ts:82 loads the grant bound to that handle'],
+      ['checkScope', 'admission reads (the guard itself): principal-session.ts:89 revalidates the stored handle before every call'],
+      ['scopeCallerRecord', 'admission reads (the guard itself): principal-session.ts:105 derives caller access for the admitted call'],
+    ]);
+    for (const member of ADMISSION_READS.keys()) expect(real.classed.has(member)).toBe(true);
+    expect(real.classed.has('releaseScope')).toBe(false);
     for (const member of ['listPooledFactRows', 'listNearestFacts', 'readPageTitlesById', 'readFactWrittenDates', 'readHeldHitRows']) expect({ member, guarded: real.guarded.has(member) }).toEqual({ member, guarded: true });
     expect(real.remote.length).toBeGreaterThan(280);
   });
