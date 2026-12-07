@@ -147,6 +147,6 @@ Two pieces cover that:
 ## Troubleshooting
 
 `gbrain doctor` runs a `core_memory` check: core over budget, out-of-range
-settings, core pages that are deleted or withheld, compiled files carrying an
-old core revision, and writers that predate the core guard. Each finding names
-its fix.
+settings, core pages that are deleted or withheld, session-start hooks that
+omitted core over the harness hook cap, compiled files carrying an old core
+revision, and writers that predate the core guard. Each finding names its fix.
