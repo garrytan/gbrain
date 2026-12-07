@@ -213,5 +213,5 @@ parityTest('g5 readMemoryProposal refuses foreign or absent claims before inject
   expect(proposal).toEqual(row);
   await expect(invokeCandidate(engine, 'readMemoryProposal', candidate, ['legacy_token', f.bobToken, requestId], f.alice)).rejects.toMatchObject({ code: 'permission_denied', reason: 'principal_not_caller' });
   await expect(invokeCandidate(engine, 'readMemoryProposal', candidate, ['legacy_token', f.aliceToken, requestId], f.none)).rejects.toMatchObject({ code: 'permission_denied', reason: 'principal_not_caller' });
-  return { proposal, foreign: 'permission_denied:principal_not_caller', absent: 'permission_denied:principal_not_caller' };
+  return { proposal: { principal_kind: proposal!.principal_kind, source_id: proposal!.source_id, content: proposal!.content, ownRequest: proposal!.request_id === requestId, ownPrincipal: proposal!.principal_id === f.aliceToken }, foreign: 'permission_denied:principal_not_caller', absent: 'permission_denied:principal_not_caller' };
 });

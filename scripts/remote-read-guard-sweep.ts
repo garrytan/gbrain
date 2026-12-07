@@ -137,7 +137,7 @@ export function guardedNames(sources: GuardSources, members: readonly string[]):
     }
     return found;
   };
-  const addBinding = (scope: Scope, file: string, name: string, facts: Omit<Binding, 'id' | 'file' | 'name'>): Binding => {
+  const addBinding = (scope: Scope, file: string, name: string, facts: Omit<Binding, 'id' | 'file' | 'name' | 'scope'>): Binding => {
     const binding: Binding = { id: `${file}:${serial++}`, file, name, scope, ...facts };
     scope.bindings.set(name, binding);
     return binding;
@@ -262,7 +262,7 @@ export function guardedNames(sources: GuardSources, members: readonly string[]):
   const exactMemberComparison = (facts: FileFacts, node: ts.Expression): string | undefined => {
     if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.EqualsEqualsEqualsToken) return undefined;
     const literal = asString(node.right);
-    return literal !== undefined && isMember(node.left) && memberParameter(facts, node.left) ? literal : undefined;
+    return literal !== undefined && ts.isIdentifier(node.left) && isMember(node.left) && memberParameter(facts, node.left) ? literal : undefined;
   };
   const guardValue = (node: ts.Expression): boolean => ts.isCallExpression(node) || ts.isArrowFunction(node) || ts.isFunctionExpression(node);
   const directGuardedBranch = (facts: FileFacts, node: ts.IfStatement): string | undefined => {

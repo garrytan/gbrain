@@ -254,7 +254,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
       ['readOAuthClientWriteGrant', [tokenIds.alice!, { lock: true }], 'oauth_client_grant_lock_refused'],
     ] as const;
     for (const [member, args, reason] of locked) {
-      expect(await both(member, args, lockClaim(member), answer)).toEqual(twice(`permission_denied:${reason}`));
+      expect(await both(member, [...args], lockClaim(member), answer)).toEqual(twice(`permission_denied:${reason}`));
     }
     const sourceRead = RustEngine.prototype.readSourceMembership;
     const tokenRead = RustEngine.prototype.readAccessTokenWriteGrant;
@@ -271,7 +271,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     });
     try {
       for (const [member, args, reason] of locked) {
-        expect(await both(member, args, lockClaim(member), answer)).toEqual(twice(`permission_denied:${reason}`));
+        expect(await both(member, [...args], lockClaim(member), answer)).toEqual(twice(`permission_denied:${reason}`));
       }
       expect(storeCalls).toBe(0);
     } finally {
