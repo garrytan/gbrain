@@ -610,7 +610,7 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
         // An engine-free --only run stops at the database gate by design: only a failed or skipped connect stopped the database checks early.
         return ctx.only ? onlyResult(checks, ctx.only, unrun, ctx.connectError !== undefined || ctx.connectionFailed === true || ctx.fastMode) : checks;
       }
-      if (unrun.size) {
+      if (unrun.size && !(entry.scopeAllOnly && ctx.scope !== 'all')) {
         for (const name of emitted) {
           if (ctx.engine || !entry.engineChecks?.includes(name)) unrun.delete(name);
         }
