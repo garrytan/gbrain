@@ -186,6 +186,7 @@ const PROVEN_NOT_A_SKIP: Readonly<Record<string, { reason: string; test: string 
 
 /** Files that state the single-writer model or name a SQL lock, and hold no skip of their own: why. */
 const NOT_A_SKIP: Readonly<Record<string, string>> = {
+  'rust/crates/gbrain-store/src/transactions/exclusive_panic_tests.rs': 'panic rollback-only tests take the exclusive transaction lock; the serialized case names the mode under test, not a skipped lock',
   'rust/crates/gbrain-store/src/facts/page_purges.rs': 'deletePagePurgeTombstones is one store write: it reads and deletes the tombstones in the same write transaction, atomic in both store modes; the doc names the caller\'s source write lock, it takes and skips no lock',
   'src/core/rust-engine/served/remote-arg-scope.ts': 'the served arg scope refuses a remote caller\'s locked readScopeSourceConfigs (scope_source_lock_refused); "row locks" names what it refuses, it takes and skips no lock',
   'src/core/rust-engine/served/remote-member-policy.ts': 'doc of the served member policy: "row locks" names arguments the server sets from the frame; it takes and skips no lock',
