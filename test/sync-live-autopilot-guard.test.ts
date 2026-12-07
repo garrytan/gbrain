@@ -213,7 +213,8 @@ describe('bare gbrain sync under live autopilot', () => {
 
     // 2. Worker-backed Postgres autopilot: enqueues a single-flight sync job and coalesces repeats.
     const pgFacade = Object.create(engine, { kind: { value: 'postgres', enumerable: true } });
-    const first = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], { ...liveDeps, minionMode: 'pain_triggered' }));
+    const liveWorkerDeps = { ...liveDeps, readWorkers: () => [{ queue: 'default' }] };
+    const first = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], liveWorkerDeps));
     expect(first.value).toBe(true);
     const firstJson = JSON.parse(first.stdout.trim());
     expect(firstJson).toMatchObject({
@@ -224,7 +225,7 @@ describe('bare gbrain sync under live autopilot', () => {
     });
     expect(typeof firstJson.job_id).toBe('number');
 
-    const second = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, [], { ...liveDeps, minionMode: 'pain_triggered' }));
+    const second = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, [], liveWorkerDeps));
     expect(second.value).toBe(true);
     expect(second.stdout).toContain('Autopilot is already running');
     expect(second.stdout).toContain('--foreground --source default');
@@ -527,7 +528,7 @@ describe('bare gbrain sync under live autopilot', () => {
             next_tick_at: null,
           }),
           readNotifier: async () => null,
-          minionMode: 'pain_triggered',
+          readWorkers: () => [{ queue: 'default' }],
         }));
         expect(value).toBe(true);
         const parsed = JSON.parse(stdout.trim());
@@ -882,7 +883,7 @@ describe('bare gbrain sync under live autopilot', () => {
             next_tick_at: null,
           }),
           readNotifier: async () => null,
-          minionMode: 'pain_triggered',
+          readWorkers: () => [{ queue: 'default' }],
         }));
         expect(value).toBe(true);
         const parsed = JSON.parse(stdout.trim());
@@ -894,7 +895,8 @@ describe('bare gbrain sync under live autopilot', () => {
         );
         expect(queuedRows[0]?.data.noPull).toBe(true);
 
-        // Switching to minion_mode=off clears the previously attached job_id so readOwedMarkers drains the marker.
+        // Without a live worker (e.g. minion_mode=off or --inline), clear the previously attached job_id
+        // so readOwedMarkers drains the marker instead of skipping it behind a waiting job.
         const offRun = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
           probeLocal: () => ({
             live: true,
@@ -905,7 +907,7 @@ describe('bare gbrain sync under live autopilot', () => {
             next_tick_at: null,
           }),
           readNotifier: async () => null,
-          minionMode: 'off',
+          readWorkers: () => [],
         }));
         expect(offRun.value).toBe(true);
         expect(JSON.parse(offRun.stdout.trim()).action).toBe('nudged');
@@ -913,23 +915,6 @@ describe('bare gbrain sync under live autopilot', () => {
           `SELECT job_id FROM sync_wanted_markers WHERE source_id = 'nopull-src' AND intent = 'freshness'`,
         );
         expect(clearedMarker[0]?.job_id).toBeNull();
-
-        // Postgres autopilot started with --inline has no worker and must also nudge without queueing a job.
-        const inlineRun = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
-          probeLocal: () => ({
-            live: true,
-            pid: 51515,
-            heartbeat_age_seconds: 5,
-            stale_after_seconds: 900,
-            phase: 'sleep',
-            next_tick_at: null,
-          }),
-          lockProbeDeps: { readProcessCommand: () => 'gbrain autopilot --inline' },
-          readNotifier: async () => null,
-          minionMode: 'pain_triggered',
-        }));
-        expect(inlineRun.value).toBe(true);
-        expect(JSON.parse(inlineRun.stdout.trim()).action).toBe('nudged');
       });
     } finally {
       await engine.executeRaw(`DELETE FROM sources WHERE id = 'nopull-src'`);
@@ -1031,7 +1016,8 @@ describe('bare gbrain sync under live autopilot', () => {
 
     // Obsolete chunker_version: worker-backed Postgres queues reindex; non-worker PGLite fails open (cannot use equal-HEAD marker)
     await writeChunkerVersion(engine, 'default', '0;stale=1');
-    const obsoletePg = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], { ...liveDeps, minionMode: 'pain_triggered' }));
+    const liveWorkerDeps = { ...liveDeps, readWorkers: () => [{ queue: 'default' }] };
+    const obsoletePg = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], liveWorkerDeps));
     expect(obsoletePg.value).toBe(true);
     expect(JSON.parse(obsoletePg.stdout.trim()).action).toBe('queued');
     expect(JSON.parse(obsoletePg.stdout.trim()).freshness.up_to_date).toBe(false);
@@ -1041,7 +1027,7 @@ describe('bare gbrain sync under live autopilot', () => {
     await engine.executeRaw('DELETE FROM minion_jobs');
     await writeChunkerVersion(engine, 'default', chunkerStamp());
     await engine.setConfig('sync.include_working_tree', 'true');
-    const wtPg = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], { ...liveDeps, minionMode: 'pain_triggered' }));
+    const wtPg = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], liveWorkerDeps));
     expect(wtPg.value).toBe(true);
     expect(JSON.parse(wtPg.stdout.trim()).action).toBe('queued');
     expect(JSON.parse(wtPg.stdout.trim()).freshness.up_to_date).toBe(false);
@@ -1057,13 +1043,15 @@ describe('bare gbrain sync under live autopilot', () => {
       stale_after_seconds: 900,
       phase: 'sleep' as const,
       next_tick_at: null,
+      repo_path: repoDir,
     });
 
-    // When live autopilot owns the PGLite lock -> fast non-blocking return
+    // When live autopilot owns the PGLite lock and covers cwd -> fast non-blocking return
     const hit = await captureRun(() => maybeHandlePreconnectLiveAutopilotBareSync(pgliteCfg, ['--json'], {
       probeLocal: liveAutopilot,
       inspectPgliteHolder: () => ({ held: true, pid: 71717, live: true, startedAt: null, command: 'gbrain autopilot' } as any),
       brainId: 'host',
+      cwd: repoDir,
       env: {},
     }));
     expect(hit.value).toBe(true);
@@ -1170,4 +1158,213 @@ describe('bare gbrain sync under live autopilot', () => {
     expect(explicitHost.value).toBe(true);
     expect(JSON.parse(explicitHost.stdout.trim()).next.foreground_command).toBe('gbrain --brain host sync --foreground --source default');
   }));
+
+  test('Capy review #1: managed Postgres serve-only notifier never claims a queue worker for equal-HEAD or behind-HEAD work', async () => withEnv({
+    GBRAIN_HOME: gbrainHome,
+  }, async () => {
+    const head = git(repoDir, 'rev-parse', 'HEAD');
+    await writeSyncAnchor(engine, 'default', 'last_commit', head);
+    await writeChunkerVersion(engine, 'default', chunkerStamp());
+    await engine.executeRaw('DELETE FROM minion_jobs');
+    await engine.executeRaw('DELETE FROM sync_wanted_markers');
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    const pgFacade = Object.create(engine, { kind: { value: 'postgres', enumerable: true } });
+    const serveOnlyNotifier = async () => ({
+      resident: { kind: 'serve', pid: 88888, host_id: 'remote-host', live: true },
+      state: 'idle' as const,
+      reason: null,
+      detection_mode: 'watch' as const,
+      first_due_at: null,
+      attempts: 0,
+      next_retry_at: null,
+      last_error: null,
+      observed_head: head,
+      observed_at: new Date().toISOString(),
+      pending_markers: [],
+      stalled: false,
+      drain_holder: null,
+      recorded_resident: null,
+      fix: null,
+    });
+
+    try {
+      // 1. Equal-HEAD + sync.include_working_tree=true with ONLY serve notifier (no worker):
+      // must fail open so uncommitted edits are imported synchronously instead of orphaned in minion_jobs.
+      await engine.setConfig('sync.include_working_tree', 'true');
+      const equalHeadServeOnly = await maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
+        probeLocal: () => ({ live: false, reason: 'not_running' }),
+        readNotifier: serveOnlyNotifier,
+      });
+      expect(equalHeadServeOnly).toBe(false);
+      expect(await new MinionQueue(engine).getJobs({ name: 'sync', limit: 10 })).toHaveLength(0);
+
+      // 2. Behind-HEAD with ONLY serve notifier (no worker): must nudge with job_id IS NULL
+      // so serve's readOwedMarkers drains it (never attaching a waiting job_id that readOwedMarkers skips).
+      await engine.setConfig('sync.include_working_tree', 'false');
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await writeSyncAnchor(engine, 'default', 'last_commit', '0000000000000000000000000000000000000000');
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      const behindServeOnly = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
+        probeLocal: () => ({ live: false, reason: 'not_running' }),
+        readNotifier: serveOnlyNotifier,
+      }));
+      expect(behindServeOnly.value).toBe(true);
+      expect(JSON.parse(behindServeOnly.stdout.trim()).action).toBe('nudged');
+      expect(await new MinionQueue(engine).getJobs({ name: 'sync', limit: 10 })).toHaveLength(0);
+      const serveMarker = await engine.executeRaw<{ job_id: number | null }>(
+        `SELECT job_id FROM sync_wanted_markers WHERE source_id = 'default' AND intent = 'freshness'`,
+      );
+      expect(serveMarker[0]?.job_id).toBeNull();
+
+      // 3. When a real jobs-worker IS live (resident_kind === 'jobs-worker'), equal-HEAD working-tree
+      // work queues a MinionQueue sync job and attaches job_id.
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await writeSyncAnchor(engine, 'default', 'last_commit', head);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      await engine.setConfig('sync.include_working_tree', 'true');
+      const withJobsWorker = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
+        probeLocal: () => ({ live: false, reason: 'not_running' }),
+        readNotifier: async () => ({
+          ...(await serveOnlyNotifier()),
+          resident: { kind: 'jobs-worker', pid: 88889, host_id: 'remote-host', live: true },
+        }),
+      }));
+      expect(withJobsWorker.value).toBe(true);
+      expect(JSON.parse(withJobsWorker.stdout.trim()).action).toBe('queued');
+
+      // 4. Remote multi-host worker evidence via active_healthy job lock on queue 'default' also qualifies
+      // even when the notifier resident on this source is 'serve'.
+      await engine.executeRaw('DELETE FROM minion_jobs');
+      const q = new MinionQueue(engine);
+      await q.add('embed', {});
+      const claimed = await q.claim('worker-test-1', 300_000, 'default', ['embed']);
+      expect(claimed).not.toBeNull();
+      const withActiveDbWorker = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'], {
+        probeLocal: () => ({ live: false, reason: 'not_running' }),
+        readNotifier: serveOnlyNotifier,
+      }));
+      expect(withActiveDbWorker.value).toBe(true);
+      expect(JSON.parse(withActiveDbWorker.stdout.trim()).action).toBe('queued');
+    } finally {
+      await engine.setConfig('sync.include_working_tree', 'false');
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.executeRaw('DELETE FROM minion_jobs');
+      await engine.executeRaw('DELETE FROM sync_wanted_markers');
+    }
+  }));
+
+  test('Capy review #2: pre-connect PGLite shortcut fails open for uncovered checkout B, nested repo, or unknown daemon repo', async () => {
+    const pgliteCfg = { engine: 'pglite' as const, database_path: dbPath };
+    const checkoutB = mkdtempSync(join(tmpdir(), 'gbrain-preconnect-other-'));
+    const subInA = join(repoDir, 'notes-sub');
+    const nestedGitInA = join(repoDir, 'nested-repo');
+    mkdirSync(subInA, { recursive: true });
+    mkdirSync(nestedGitInA, { recursive: true });
+    git(nestedGitInA, 'init', '-q');
+
+    try {
+      const liveWithRepoA = () => ({
+        live: true as const,
+        pid: 71717,
+        heartbeat_age_seconds: 4,
+        stale_after_seconds: 900,
+        phase: 'sleep' as const,
+        next_tick_at: null,
+        repo_path: repoDir,
+      });
+      const lockHeldByAutopilot = () => ({ held: true, pid: 71717, live: true, startedAt: null, command: 'gbrain autopilot' } as any);
+
+      // 1. Checkout B (different directory from autopilot's checkout A) -> MUST fail open!
+      expect(await maybeHandlePreconnectLiveAutopilotBareSync(pgliteCfg, ['--json'], {
+        probeLocal: liveWithRepoA,
+        inspectPgliteHolder: lockHeldByAutopilot,
+        brainId: 'host',
+        cwd: checkoutB,
+        env: {},
+      })).toBe(false);
+
+      // 2. Nested git repository inside checkout A -> MUST fail open!
+      expect(await maybeHandlePreconnectLiveAutopilotBareSync(pgliteCfg, ['--json'], {
+        probeLocal: liveWithRepoA,
+        inspectPgliteHolder: lockHeldByAutopilot,
+        brainId: 'host',
+        cwd: nestedGitInA,
+        env: {},
+      })).toBe(false);
+
+      // 3. Unknown daemon repo (neither heartbeat repo_path nor --repo arg) -> MUST fail open!
+      expect(await maybeHandlePreconnectLiveAutopilotBareSync(pgliteCfg, ['--json'], {
+        probeLocal: () => ({
+          live: true as const,
+          pid: 71717,
+          heartbeat_age_seconds: 4,
+          stale_after_seconds: 900,
+          phase: 'sleep' as const,
+          next_tick_at: null,
+        }),
+        inspectPgliteHolder: lockHeldByAutopilot,
+        lockProbeDeps: { readProcessCommand: () => 'gbrain autopilot' },
+        brainId: 'host',
+        cwd: repoDir,
+        env: {},
+      })).toBe(false);
+
+      // 4. Checkout A root itself -> covered, returns fast!
+      const hitRoot = await captureRun(() => maybeHandlePreconnectLiveAutopilotBareSync(pgliteCfg, ['--json'], {
+        probeLocal: liveWithRepoA,
+        inspectPgliteHolder: lockHeldByAutopilot,
+        brainId: 'host',
+        cwd: repoDir,
+        env: {},
+      }));
+      expect(hitRoot.value).toBe(true);
+
+      // 5. Subdirectory inside git checkout A (same git toplevel) -> covered, returns fast!
+      const hitSub = await captureRun(() => maybeHandlePreconnectLiveAutopilotBareSync(pgliteCfg, ['--json'], {
+        probeLocal: liveWithRepoA,
+        inspectPgliteHolder: lockHeldByAutopilot,
+        brainId: 'host',
+        cwd: subInA,
+        env: {},
+      }));
+      expect(hitSub.value).toBe(true);
+
+      // 6. Legacy daemon without heartbeat repo_path, proven via --repo in cmdline -> covered for A, fails open for B!
+      const hitLegacyCmd = await captureRun(() => maybeHandlePreconnectLiveAutopilotBareSync(pgliteCfg, ['--json'], {
+        probeLocal: () => ({
+          live: true as const,
+          pid: 71717,
+          heartbeat_age_seconds: 4,
+          stale_after_seconds: 900,
+          phase: 'sleep' as const,
+          next_tick_at: null,
+        }),
+        inspectPgliteHolder: lockHeldByAutopilot,
+        lockProbeDeps: { readProcessCommand: () => `gbrain autopilot --repo ${repoDir}` },
+        brainId: 'host',
+        cwd: repoDir,
+        env: {},
+      }));
+      expect(hitLegacyCmd.value).toBe(true);
+      expect(await maybeHandlePreconnectLiveAutopilotBareSync(pgliteCfg, ['--json'], {
+        probeLocal: () => ({
+          live: true as const,
+          pid: 71717,
+          heartbeat_age_seconds: 4,
+          stale_after_seconds: 900,
+          phase: 'sleep' as const,
+          next_tick_at: null,
+        }),
+        inspectPgliteHolder: lockHeldByAutopilot,
+        lockProbeDeps: { readProcessCommand: () => `gbrain autopilot --repo ${repoDir}` },
+        brainId: 'host',
+        cwd: checkoutB,
+        env: {},
+      })).toBe(false);
+    } finally {
+      rmSync(checkoutB, { recursive: true, force: true });
+      rmSync(subInA, { recursive: true, force: true });
+      rmSync(nestedGitInA, { recursive: true, force: true });
+    }
+  });
 });

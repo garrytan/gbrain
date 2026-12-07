@@ -38,6 +38,7 @@ export type LiveAutopilotStatus =
       stale_after_seconds: number;
       phase: 'cycle' | 'sleep' | null;
       next_tick_at: string | null;
+      repo_path?: string | null;
     }
   | {
       live: false;
@@ -115,6 +116,7 @@ export function probeLiveAutopilot(deps: ProbeLiveAutopilotDeps = {}): LiveAutop
     };
   }
 
+  const repoPath = daemonThreshold && heartbeat?.repo_path ? heartbeat.repo_path : null;
   return {
     live: true,
     pid,
@@ -122,5 +124,6 @@ export function probeLiveAutopilot(deps: ProbeLiveAutopilotDeps = {}): LiveAutop
     stale_after_seconds: staleAfter,
     phase: daemonThreshold ? (heartbeat?.phase ?? null) : null,
     next_tick_at: daemonThreshold?.nextTickAt ?? null,
+    ...(repoPath ? { repo_path: repoPath } : {}),
   };
 }

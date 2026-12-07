@@ -254,4 +254,49 @@ describe('probeLiveAutopilot', () => {
       nowMs,
     })).toEqual({ live: false, reason: 'invalid_lock', pid: null });
   });
+
+  test('propagates repo_path from a PID-matched fresh heartbeat sidecar', () => {
+    const dir = makeTempHome();
+    const lockPath = join(dir, 'autopilot.lock');
+    const heartbeatPath = join(dir, 'autopilot.heartbeat.json');
+    const nowMs = Date.parse('2026-12-07T19:00:00.000Z');
+    const lockTime = new Date(nowMs - 15_000);
+    writeFileSync(lockPath, '42424\n');
+    utimesSync(lockPath, lockTime, lockTime);
+    writeFileSync(
+      heartbeatPath,
+      JSON.stringify({
+        pid: 42424,
+        written_at: new Date(nowMs - 14_000).toISOString(),
+        phase: 'sleep',
+        interval_s: 300,
+        base_interval_s: 300,
+        next_tick_at: new Date(nowMs + 285_000).toISOString(),
+        repo_path: '/tmp/acme-example-brain',
+      }) + '\n',
+    );
+
+    const res = probeLiveAutopilot({
+      lockPath,
+      heartbeatPath,
+      disabledPath: join(dir, 'autopilot-disabled'),
+      isPaused: () => false,
+      nowMs,
+      currentPid: 99999,
+      lockProbeDeps: {
+        isPidAlive: (pid) => pid === 42424,
+        readProcessCommand: () => 'gbrain autopilot --interval 300',
+      },
+    });
+
+    expect(res).toEqual({
+      live: true,
+      pid: 42424,
+      heartbeat_age_seconds: 15,
+      stale_after_seconds: 600,
+      phase: 'sleep',
+      next_tick_at: new Date(nowMs + 285_000).toISOString(),
+      repo_path: '/tmp/acme-example-brain',
+    });
+  });
 });

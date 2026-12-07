@@ -11,6 +11,7 @@
  * overrides keep their existing synchronous behavior unchanged.
  */
 import { existsSync } from 'node:fs';
+import { isAbsolute, sep } from 'node:path';
 import type { BrainEngine, SourceDetailRow } from '../../core/engine.ts';
 import type { Capability } from '../../core/engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
@@ -25,7 +26,6 @@ import {
   type AutopilotLockProbeDeps,
 } from '../../core/autopilot-lock.ts';
 import { loadConfig, loadConfigFileOnly, type GBrainConfig } from '../../core/config.ts';
-import { loadPreferences } from '../../core/preferences.ts';
 import { resolveBrainId } from '../../core/brain-resolver.ts';
 import { getCliOptions } from '../../core/cli-options.ts';
 import { serr } from '../../core/console-prefix.ts';
@@ -61,6 +61,7 @@ import { git, revParseHead } from '../../core/notifier/detect.ts';
 import { recordTriggerMarker } from '../../core/notifier/nudge.ts';
 import { attachMarkerJob } from '../../core/notifier/store.ts';
 import { MinionQueue } from '../../core/minions/queue.ts';
+import { readWorkers } from '../../core/minions/worker-registry.ts';
 import { endSyncDispatchRead } from '../../core/sync-dispatch-read.ts';
 import { isConnectorSourceKind } from '../../core/persistence/connector-kinds.ts';
 
@@ -129,13 +130,15 @@ export interface LiveAutopilotGuardDeps {
   explicitBrain?: string | null;
   hostConfig?: { engine?: string; database_url?: string } | null;
   hostFileConfig?: { engine?: string; database_url?: string } | null;
-  minionMode?: string;
+  readWorkers?: () => Array<{ queue: string }>;
   isInMemoryEngine?: (engine: BrainEngine) => boolean;
 }
 
 export interface PreconnectGuardDeps {
   probeLocal?: () => LiveAutopilotStatus;
   inspectPgliteHolder?: (databasePath: string) => LockHolderInfo;
+  lockProbeDeps?: AutopilotLockProbeDeps;
+  resolveGitToplevel?: (dir: string) => Promise<string | null>;
   brainId?: string;
   explicitBrain?: string | null;
   cwd?: string;
@@ -413,6 +416,47 @@ export async function detectLiveAutopilotForSync(
  * bare `gbrain sync` returns immediately instead of blocking in `runDrain` or
  * failing on the exclusive PGLite file lock.
  */
+function extractAutopilotRepoFromCommand(command: string | null): string | null {
+  if (!command) return null;
+  const tokens = command.trim().split(/\s+/);
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]!;
+    let candidate: string | null = null;
+    if (tok.startsWith('--repo=')) {
+      candidate = tok.slice('--repo='.length);
+    } else if (tok === '--repo' && i + 1 < tokens.length && !tokens[i + 1]!.startsWith('-')) {
+      candidate = tokens[i + 1]!;
+    }
+    if (!candidate) continue;
+    const unquoted = candidate.replace(/^['"]|['"]$/g, '');
+    const native = msysToNativePath(unquoted);
+    if (isAbsolute(native) && existsSync(native)) return native;
+  }
+  return null;
+}
+
+async function cwdCoveredByAutopilotRepo(
+  cwd: string,
+  repoPath: string,
+  resolveGitToplevel?: (dir: string) => Promise<string | null>,
+): Promise<boolean> {
+  let canonicalCwd: string;
+  let canonicalRepo: string;
+  try {
+    canonicalCwd = canonicalFilesystemPath(msysToNativePath(cwd));
+    canonicalRepo = canonicalFilesystemPath(msysToNativePath(repoPath));
+  } catch { // silent-read-ok: fail closed to false when path cannot be canonicalized
+    return false;
+  }
+  if (canonicalCwd === canonicalRepo) return true;
+  const prefix = canonicalRepo.endsWith(sep) ? canonicalRepo : canonicalRepo + sep;
+  if (!canonicalCwd.startsWith(prefix)) return false;
+  const toplevel = resolveGitToplevel
+    ? await resolveGitToplevel(canonicalCwd)
+    : await boundedGitProbe(canonicalCwd, (p) => git(p, ['rev-parse', '--show-toplevel']));
+  return typeof toplevel === 'string' && toplevel.trim().length > 0 && sameLocalPath(toplevel.trim(), canonicalRepo);
+}
+
 export async function maybeHandlePreconnectLiveAutopilotBareSync(
   hostConfig: GBrainConfig | null,
   args: string[],
@@ -421,8 +465,9 @@ export async function maybeHandlePreconnectLiveAutopilotBareSync(
   if (!isBareSyncArgs(args)) return false;
   const env = deps.env ?? process.env;
   if (env.GBRAIN_SOURCE) return false;
+  const cwd = deps.cwd ?? process.cwd();
   try {
-    const engineFreeSource = resolveSourceIdEngineFree(null, deps.cwd ?? process.cwd(), { env: env.GBRAIN_SOURCE });
+    const engineFreeSource = resolveSourceIdEngineFree(null, cwd, { env: env.GBRAIN_SOURCE });
     if (engineFreeSource) return false;
   } catch { // silent-read-ok: fail open to normal CLI path so invalid source env/dotfile surfaces its refusal
     return false;
@@ -437,6 +482,14 @@ export async function maybeHandlePreconnectLiveAutopilotBareSync(
 
   const holder = (deps.inspectPgliteHolder ?? inspectLockHolder)(hostConfig.database_path);
   if (!holder.held || holder.pid !== local.pid) return false;
+
+  // Confirm cwd belongs to the repo checkout this PGLite autopilot actually syncs.
+  // Without coverage proof (e.g. a second registered checkout B when GBRAIN_NOTIFIER=0,
+  // or a legacy daemon with no recorded repo_path/--repo), fail open instead of exiting 0.
+  const autopilotRepoPath = local.repo_path
+    ?? extractAutopilotRepoFromCommand((deps.lockProbeDeps?.readProcessCommand ?? readProcessCommand)(local.pid));
+  if (!autopilotRepoPath) return false;
+  if (!(await cwdCoveredByAutopilotRepo(cwd, autopilotRepoPath, deps.resolveGitToplevel))) return false;
 
   const jsonOut = args.includes('--json');
   const autopilotDesc = `PID ${local.pid}, heartbeat ${local.heartbeat_age_seconds}s ago`;
@@ -513,20 +566,47 @@ function sameLocalPath(a: string, b: string): boolean {
   }
 }
 
-function hasQueueWorkerForAutopilot(
+async function hasQueueWorkerForAutopilot(
   engine: BrainEngine,
   detected: { autopilot: DetectedLiveAutopilot },
   deps: LiveAutopilotGuardDeps,
-): boolean {
+): Promise<boolean> {
   if (!hasCapability(engine, 'minion_queue')) return false;
   if (isSingleOwnerKind(engine.kind)) return false;
-  if (detected.autopilot.resident_kind === 'jobs') return true;
-  if (detected.autopilot.source === 'local_daemon' && detected.autopilot.pid !== null) {
-    const cmd = (deps.lockProbeDeps?.readProcessCommand ?? readProcessCommand)(detected.autopilot.pid);
-    if (cmd && /(^|\s)--inline(\s|$)/.test(cmd)) return false;
+
+  // 1. A live `jobs-worker` resident notifier IS a Minion queue worker.
+  if (detected.autopilot.resident_kind === 'jobs-worker' || detected.autopilot.resident_kind === 'jobs') {
+    return true;
   }
-  const mode = deps.minionMode ?? loadPreferences().minion_mode ?? 'pain_triggered';
-  return mode !== 'off';
+
+  // 2. Local worker registry confirms a live `gbrain jobs work` process on queue 'default'
+  //    for this brain (covers standalone, supervised, and autopilot-spawned workers).
+  if (deps.readWorkers !== undefined || localAutopilotAppliesToEngine(engine, deps)) {
+    const readW = deps.readWorkers ?? (() => readWorkers(() => null));
+    try {
+      if (readW().some((w) => w.queue === 'default')) return true;
+    } catch { // silent-read-ok: unreadable worker registry means worker liveness is unproven; fall through to DB checks
+    }
+  }
+
+  // 3. DB-level worker evidence for multi-host Postgres where the worker runs on another host:
+  //    a live `jobs-worker` notifier lease on any source, or an actively locked healthy job
+  //    on queue 'default' (`wedge.active_healthy > 0`).
+  if (hasCapability(engine, 'raw_sql')) {
+    const rowsProbe = await probeRead(() => engine.readNotifierStatusRows(null));
+    if (
+      rowsProbe.ok
+      && rowsProbe.value.some((r) => (r.owner_kind === 'jobs-worker' || r.owner_kind === 'jobs') && truthy(r.lease_live))
+    ) {
+      return true;
+    }
+    const statsProbe = await probeRead(() => new MinionQueue(engine).getStats({ queue: 'default' }));
+    if (statsProbe.ok && (statsProbe.value.wedge?.active_healthy ?? 0) > 0) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 const toIso = (v: Date | string | null | undefined): string | null => {
@@ -672,7 +752,7 @@ export async function maybeHandleLiveAutopilotBareSync(
     action = 'already_up_to_date';
   } else if (sourceRow && (sourceRow.local_path || isConnector)) {
     if (!hasCapability(engine, 'raw_sql')) return false;
-    const workerBacked = hasQueueWorkerForAutopilot(engine, detected, deps);
+    const workerBacked = await hasQueueWorkerForAutopilot(engine, detected, deps);
     const markerIntent = allowPull ? 'pull' : 'freshness';
 
     // Without a Minion worker, a freshness marker whose wanted_head equals last_commit
