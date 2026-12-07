@@ -2458,6 +2458,7 @@
     "facts.absorb_warn_threshold",
     "facts.attribution",
     "facts.candidate_fusion",
+    "facts.dedup_veto",
     "facts.default_visibility",
     "facts.drain_budget_usd",
     "facts.drain_daily_budget_usd",

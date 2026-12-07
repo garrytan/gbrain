@@ -10,6 +10,7 @@ import type { BrainEngine, FactAttribution, FactVisibility } from '../engine.ts'
 import { cosineSimilarity } from './classify.ts';
 import { listSupersessionCandidates } from './single-prepare.ts';
 import { wouldDedupSamePage } from './capture-dedup.ts';
+import { readDedupVetoMode, type DedupVetoMode, type DedupVetoResult } from './idf-veto.ts';
 
 export interface SamePageShadowFact {
   entity_slug: string | null;
@@ -28,16 +29,24 @@ export interface SamePageShadowFact {
  * `decideSingleFact`'s cosine pass; the fence-page check it adds is for
  * supersession and does not apply to a measurement.
  */
-export async function samePageRewording(engine: BrainEngine, sourceId: string, fact: SamePageShadowFact, embedding: Float32Array | null): Promise<{ id: number; score: number } | null> {
+export async function samePageRewording(
+  engine: BrainEngine,
+  sourceId: string,
+  fact: SamePageShadowFact,
+  embedding: Float32Array | null,
+  opts?: { vetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void },
+): Promise<{ id: number; score: number } | null> {
   if (!embedding || !fact.entity_slug || !fact.source_session) return null;
-  const candidates = await listSupersessionCandidates(engine, sourceId, fact.entity_slug, fact.fact, embedding, fact.embedding_model, undefined, fact.attributed_to ?? null);
+  const candidates = await listSupersessionCandidates(engine, sourceId, fact.entity_slug, fact.fact, embedding, fact.embedding_model, undefined, fact.attributed_to ?? null, { excludeMemberPages: true });
   let top: { row: typeof candidates[number]; score: number } | null = null;
   for (const row of candidates) {
     if (!row.embedding || row.expired_at || row.visibility !== fact.visibility) continue;
     const score = cosineSimilarity(embedding, row.embedding);
     if (!top || score > top.score) top = { row, score };
   }
-  if (!top || !wouldDedupSamePage({ source: fact.source, sessionId: fact.source_session, visibility: fact.visibility }, top.row, top.score, fact.fact)) return null;
+  if (!top) return null;
+  const mode = opts?.vetoMode ?? await readDedupVetoMode(engine);
+  if (!wouldDedupSamePage({ source: fact.source, sessionId: fact.source_session, visibility: fact.visibility }, top.row, top.score, fact.fact, { mode, onVeto: opts?.onVeto })) return null;
   return { id: top.row.id, score: top.score };
 }
 
