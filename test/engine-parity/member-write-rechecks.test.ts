@@ -350,7 +350,11 @@ describe('engine parity: B2, a member\'s new page takes the source\'s sharing as
 
   // Two connections: PGLite and single-user Rust serialize writes; multi-user Rust uses OCC read-set validation and retries. This two-connection lock test runs on Postgres only; multi-user Rust is not covered.
   test.skipIf(!process.env.DATABASE_URL)('an owner change waits for a member\'s page write whose commit check already read the owner, so the page never lands with a former owner\'s readers (Postgres)', async () => {
-    for (const arm of arms().filter(a => a.backend === 'postgres')) {
+    // testBackends selects exactly one Postgres arm when DATABASE_URL is set, and this test runs only then: the loop
+    // below runs that arm, never a silent no-op with zero arms.
+    const pg = arms().filter(a => a.backend === 'postgres');
+    expect(pg.length).toBe(1);
+    for (const arm of pg) {
       await resetArm(arm);
       await seed(arm.engine, arm.backend);
       await setSourceFlag(arm.engine, SRC, 'federated');
@@ -1390,25 +1394,33 @@ describe('engine parity: F3, a former owner\'s write on an owner-only source reg
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
 
-  // The orders PGLite, single-user Rust and multi-user Rust can run: a write prepared before the change commits is
-  // refused by its fresh sharing check; a write prepared after it is stamped. Neither is a lock race (one write at a
-  // time on PGLite and single-user Rust; multi-user Rust validates the read set), so both run on every arm.
-  test('a member\'s put_page prepared before sources federate default commits is refused, and one prepared after it is stamped, on every arm', async () => {
+  // The serialized analogue of the two-connection races above, run on every arm (no Postgres-only skip): the owner
+  // change commits between the write's preparation reads and its write transaction — the only order PGLite,
+  // single-user Rust and the serialized multi-user Rust contexts can run, and the order Postgres runs when the change
+  // wins the commit race — so the write's owner-only check answers from the committed change. The F3 contract's final
+  // state: the former owner's page on the owner-only source is refused with page_not_found and nothing is stored.
+  test('a former owner\'s put_page prepared before an owner change commits is refused with page_not_found and stores nothing, on every arm', async () => {
     for (const arm of arms()) {
-      await resetArm(arm);
-      await seed(arm.engine, arm.backend);
-      await runSources(arm.engine, ['unfederate', 'default']);
-      await registerFresh(arm.engine);
-      // Preparation reads default's federation (the member-writer read), then the change commits before the write does.
-      const race = changesDuring(arm.engine, () => runSources(arm.engine, ['federate', 'default']), 'readCredentialMemberId', ['listActiveSourceConfigs', 'listSourceRoutingRows']);
-      let refused: string;
-      try { refused = await dispatchWrite(arm.engine, 'put_page', 'fresh'); } finally { race.restore(); }
-      const page = await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' });
-      expect({ backend: arm.backend, fired: race.fired(), outcome: refused, page: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
-        .toEqual({ backend: arm.backend, fired: true, outcome: 'revision_conflict', page: null });
-      // With the change committed first (the opposite commit order), the same write is stamped, never refused.
-      expect(await dispatchWrite(arm.engine, 'put_page', 'fresh')).toBe('written');
-      expect((await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' }))?.frontmatter?.readable_by).toEqual(['member:bob-example']);
+      for (const change of ['setOwner', 'clearOwner'] as const) {
+        await resetArm(arm);
+        await seed(arm.engine, arm.backend);
+        await addMember(arm.engine, 'alice-example');
+        await setOwner(arm.engine, 'bob-example');
+        await registerOwnerOnlyFresh(arm.engine);
+        // The change runs while the write sits between its preparation reads (the same seam the owner-change race
+        // above lands at), so it commits whole before the write transaction's locked owner-only check runs.
+        const runChange = change === 'setOwner'
+          ? () => setOwner(arm.engine, 'alice-example').then(() => undefined)
+          : () => clearOwner(arm.engine).then(() => undefined);
+        const race = changesDuring(arm.engine, runChange, 'readCredentialMemberId', ['readLiveMember']);
+        let outcome: string;
+        try { outcome = await dispatchWrite(arm.engine, 'put_page', 'fresh'); } finally { race.restore(); }
+        const page = await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' });
+        expect({ backend: arm.backend, change, fired: race.fired(), outcome, stored: page?.slug ?? null,
+          owner: await arm.engine.getConfig('access.owner_member') ?? null })
+          .toEqual({ backend: arm.backend, change, fired: true, outcome: 'page_not_found', stored: null,
+            owner: change === 'setOwner' ? 'alice-example' : null });
+      }
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);
@@ -1464,6 +1476,9 @@ describe('engine parity: multi-user Rust, a policy change and a member page writ
 
   // ov#5 (F2): a change to default's federation against a member page write on a federated source.
   test.skipIf(!runsMuRust)('a member put_page parked after its federated-set read waits out a default federation change that committed under it, and stores nothing (multi-user Rust)', async () => {
+    // The OCC races below need the multi-user Rust arm: arms() carries exactly one rust arm and this test runs only
+    // when the multi-user switch is on, so the filtered list is that one arm — never a silent no-op with zero arms.
+    expect(muArms().length).toBe(1);
     for (const arm of muArms()) {
       await resetArm(arm);
       await seed(arm.engine, arm.backend);
@@ -1497,6 +1512,8 @@ describe('engine parity: multi-user Rust, a policy change and a member page writ
 
   // p2#12: an owner change against a member page write on a federated source.
   test.skipIf(!runsMuRust)('a member put_page parked after its owner read waits out an owner change that committed under it, and stores nothing (multi-user Rust)', async () => {
+    // One multi-user Rust arm (see the race above), never a silent no-op with zero arms.
+    expect(muArms().length).toBe(1);
     for (const arm of muArms()) {
       await resetArm(arm);
       await seed(arm.engine, arm.backend);
@@ -1529,6 +1546,8 @@ describe('engine parity: multi-user Rust, a policy change and a member page writ
 
   // F3: an owner change against a former owner's write on an owner-only source.
   test.skipIf(!runsMuRust)('a former owner\'s extract_entities parked after its owner read waits out an owner change that committed under it, and stores nothing (multi-user Rust)', async () => {
+    // One multi-user Rust arm (see the races above), never a silent no-op with zero arms.
+    expect(muArms().length).toBe(1);
     for (const arm of muArms()) {
       await resetArm(arm);
       await seed(arm.engine, arm.backend);
@@ -1563,6 +1582,8 @@ describe('engine parity: multi-user Rust, a policy change and a member page writ
   // in both commit orders; and an owner change against a labelled-only grant for the same member, where the rerun
   // refuses the second change so the two never both succeed.
   test.skipIf(!runsMuRust)('gbrain config set and unset of access.owner_member parked after their write wait out a member page write parked after its owner read, both commit orders legal (multi-user Rust)', async () => {
+    // One multi-user Rust arm (see the races above), never a silent no-op with zero arms.
+    expect(muArms().length).toBe(1);
     for (const arm of muArms()) {
       for (const args of [['set', 'access.owner_member', 'alice-example'], ['unset', 'access.owner_member']] as const) {
         await resetArm(arm);
@@ -1600,6 +1621,8 @@ describe('engine parity: multi-user Rust, a policy change and a member page writ
   // The two changes conflict through each other's read set: whichever commits second is rerun against the committed
   // first and refuses, so the two never both succeed, whichever order they start in.
   test.skipIf(!runsMuRust)('an owner change and a labelled-only grant for the same member never both succeed, whichever commits first (multi-user Rust)', async () => {
+    // One multi-user Rust arm (see the races above), never a silent no-op with zero arms.
+    expect(muArms().length).toBe(1);
     for (const arm of muArms()) {
       for (const first of ['owner', 'grant'] as const) {
         await resetArm(arm);
