@@ -80,6 +80,10 @@ export interface CredentialMetaFields {
   label?: string;
   /** Best-effort inference of the consent screen's publish state. */
   consent_publish_state?: 'unknown' | 'testing' | 'production';
+  /** Whether the credential's upstream capability can mutate external state. */
+  mutating?: boolean;
+  /** Explicit opt-in indicating the credential is eligible for offline-capable use. */
+  offline_capable?: boolean;
 }
 
 export interface CredentialEntry {
@@ -107,6 +111,11 @@ export interface CredentialMeta {
   consent_publish_state?: string;
   client_mode?: ClientMode;
   grant_generation?: number;
+  label?: string;
+  mutating?: boolean;
+  offline_capable?: boolean;
+  /** True for OAuth2 grants that carry a stored refresh capability (never exposes secret bytes). */
+  refreshable?: boolean;
 }
 
 /**
@@ -140,24 +149,32 @@ export function credentialId(provider: string, account: string): string {
 }
 
 export function redactEntry(e: CredentialEntry): CredentialMeta {
+  const refreshable =
+    e.kind === 'oauth2' &&
+    typeof e.secret.refresh_token === 'string' &&
+    e.secret.refresh_token.trim().length > 0;
   return {
     id: e.id,
     provider: e.provider,
     kind: e.kind,
     client_ref: e.client_ref,
     ...(e.meta.account !== undefined ? { account: e.meta.account } : {}),
-    ...(e.meta.scopes !== undefined ? { scopes: e.meta.scopes } : {}),
+    ...(e.meta.scopes !== undefined ? { scopes: [...e.meta.scopes] } : {}),
     ...(e.secret.expiry !== undefined ? { expiry: e.secret.expiry } : {}),
     connected_at: e.meta.connected_at,
     ...(e.meta.last_refresh_ok_at !== undefined
       ? { last_refresh_ok_at: e.meta.last_refresh_ok_at }
       : {}),
-    ...(e.meta.sendas_aliases !== undefined ? { sendas_aliases: e.meta.sendas_aliases } : {}),
+    ...(e.meta.sendas_aliases !== undefined ? { sendas_aliases: [...e.meta.sendas_aliases] } : {}),
     ...(e.meta.consent_publish_state !== undefined
       ? { consent_publish_state: e.meta.consent_publish_state }
       : {}),
     ...(e.meta.client_mode !== undefined ? { client_mode: e.meta.client_mode } : {}),
     ...(e.meta.grant_generation !== undefined ? { grant_generation: e.meta.grant_generation } : {}),
+    ...(e.meta.label !== undefined ? { label: e.meta.label } : {}),
+    ...(e.meta.mutating !== undefined ? { mutating: e.meta.mutating } : {}),
+    ...(e.meta.offline_capable !== undefined ? { offline_capable: e.meta.offline_capable } : {}),
+    ...(refreshable ? { refreshable: true } : {}),
   };
 }
 
