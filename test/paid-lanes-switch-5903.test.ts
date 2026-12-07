@@ -139,6 +139,9 @@ describe('#5903 e2e-status accepts a skipped tier2 only under GBRAIN_PAID_LANES=
     expect(r.stdout).not.toContain('all required e2e jobs succeeded');
     expect(aggregate!.run).not.toContain('TIER2="success"');
     expect(r.summary).toContain('not green coverage of Tier 2');
+    expect(r.stdout).not.toContain('keys withheld');
+    expect(r.stdout).not.toContain('no paid coverage');
+    expect(r.summary).not.toContain('no paid lane ran');
   });
 
   test("tier2 skipped outside the nightly passes and says keys were withheld (GBRA-135 L6)", () => {

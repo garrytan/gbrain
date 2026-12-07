@@ -400,7 +400,14 @@ describe('baseline sample and report endpoint', () => {
   test('a written baseline records the exact gbrain-evals source commit', () => {
     const sha = 'a'.repeat(40);
     const baseline = nextBaseline(undefined, { gbrain_commit: 'b'.repeat(40) }, {}, {}, sha);
-    expect(baseline.recorded.gbrain_evals_commit).toBe(sha);
+    expect((baseline as any).evaluator_sources.pglite).toBeUndefined();
+    const old = nextBaseline(undefined, {}, {}, { postgres: { keyword: { p_at_5: 1, r_at_5: 1, mrr: 1, ndcg_at_5: 1 } } }, 'b'.repeat(40));
+    const refreshed = nextBaseline(old, {}, {}, { pglite: {} }, sha) as any;
+    expect(refreshed.evaluator_sources.postgres.commit).toBe('b'.repeat(40));
+    expect(refreshed.evaluator_sources.pglite.commit).toBe(sha);
+    expect(refreshed.recorded.gbrain_evals_commit).toBeUndefined();
+    const legacy = nextBaseline({ ...old, evaluator_sources: undefined } as any, {}, {}, { pglite: {} }, sha) as any;
+    expect(legacy.evaluator_sources.postgres.commit).toBe('unknown');
     expect(() => nextBaseline(undefined, {}, {}, {}, 'unknown')).toThrow('verified gbrain-evals commit');
   });
 

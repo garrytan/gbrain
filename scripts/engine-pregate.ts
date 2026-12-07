@@ -35,6 +35,7 @@
  *   bun scripts/engine-pregate.ts --evals <gbrain-evals checkout> [--pg-url <admin url>] [--dataset <path>]
  *     [--out <dir>] [--cache <path>] [--per-type 8] [--engines pglite,postgres,rust] [--write-baseline]
  */
+import { evaluatorSource, verifyEvaluatorSource, type EvaluatorSource } from './lib/evaluator-source.ts';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -1084,7 +1085,7 @@ export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike, model?
 
 // ─── Baseline and report ───────────────────────────────────────────
 
-export type BaselineFile = { schema: string; recorded: Record<string, unknown>; sample: Record<string, unknown>; engines: Partial<Record<EngineKind, Partial<Record<Arm, Metrics>>>> };
+export type BaselineFile = { evaluator_sources?: Partial<Record<EngineKind, EvaluatorSource>>; schema: string; recorded: Record<string, unknown>; sample: Record<string, unknown>; engines: Partial<Record<EngineKind, Partial<Record<Arm, Metrics>>>> };
 
 /**
  * Where the scratch brains go: outside any Git worktree. gbrain init refuses to create a content directory inside
@@ -1127,10 +1128,18 @@ export function baselineFor(file: BaselineFile | undefined, sample: Record<strin
 }
 
 /** A new baseline keeps the engines this run did not measure, when the old one has the same sample. */
-export function nextBaseline(old: BaselineFile | undefined, recorded: Record<string, unknown>, sample: Record<string, unknown>, measured: BaselineFile['engines'], evalsCommit?: string): BaselineFile {
+export function nextBaseline(old: BaselineFile | undefined, recorded: Record<string, unknown>, sample: Record<string, unknown>, measured: BaselineFile['engines'], evalsCommit?: string, evaluatorHash = 'unknown'): BaselineFile {
   if (evalsCommit !== undefined && !/^[0-9a-f]{40}$/.test(evalsCommit)) throw new Error('Cannot write a baseline without a verified gbrain-evals commit');
-  const provenance = evalsCommit === undefined ? recorded : { ...recorded, gbrain_evals_commit: evalsCommit };
-  return { schema: 'engine-pregate-baseline/1', recorded: provenance, sample, engines: { ...(old && sameSample(old.sample, sample) ? old.engines : {}), ...measured } };
+  const retained = old && sameSample(old.sample, sample) ? old.engines : {};
+  const engines = { ...retained, ...measured };
+  const sources: NonNullable<BaselineFile['evaluator_sources']> = {};
+  for (const engine of Object.keys(engines) as EngineKind[]) {
+    sources[engine] = Object.hasOwn(measured, engine)
+      ? { commit: evalsCommit ?? 'unknown', content_sha256: evaluatorHash }
+      : old?.evaluator_sources?.[engine] ?? { commit: 'unknown', content_sha256: 'unknown' };
+  }
+  const { gbrain_evals_commit: _legacyGlobal, ...metadata } = recorded;
+  return { schema: 'engine-pregate-baseline/1', recorded: metadata, sample, engines, evaluator_sources: sources };
 }
 
 type Completeness = { questions: number; answered: number; errors: number; stopped_early?: string; degraded?: Partial<Record<Arm, number>>; arms: Partial<Record<Arm, Metrics>> };
@@ -1389,10 +1398,12 @@ async function runInWork(o: Options, work: string, started: Date, t0: number, lo
   // Random enough that two runs on one Postgres server never share a database name.
   const tag = randomUUID().replace(/-/g, '').slice(0, 16);
 
+  const sourceBefore = evaluatorSource(o.evals);
   const mods: EvalsModules = {
     metrics: await import(join(o.evals, 'eval/runner/metrics.ts')),
     cache: await import(join(o.evals, 'eval/runner/longmemeval-cache.ts')),
   };
+  verifyEvaluatorSource(o.evals, sourceBefore);
   const ollamaUpstream = o.ollamaUrl;
   const modelName = EMBED_MODEL.replace(/^ollama:/, '');
   // Read before the proxy starts: the cache and the baseline are keyed on the weights, not on the movable tag.
@@ -1465,11 +1476,12 @@ async function runInWork(o: Options, work: string, started: Date, t0: number, lo
     proxy.stop();
   }
 
+  verifyEvaluatorSource(o.evals, sourceBefore);
   const report = {
     schema: 'engine-pregate/1',
     started_at: started.toISOString(),
     gbrain: { version: readFileSync(join(REPO, 'VERSION'), 'utf8').trim(), commit: git(['rev-parse', 'HEAD']) },
-    gbrain_evals: { commit: Bun.spawnSync(['git', 'rev-parse', 'HEAD'], { cwd: o.evals }).stdout.toString().trim() || 'unknown', files: ['eval/runner/metrics.ts', 'eval/runner/longmemeval-cache.ts'] },
+    gbrain_evals: { ...sourceBefore, files: ['eval/runner/metrics.ts', 'eval/runner/longmemeval-cache.ts'] },
     addon: { present: !!o.addon, path: o.addon, target: detectAddonTarget() },
     embedding: { model: EMBED_MODEL, digest: embedDigest, dimensions: EMBED_DIMS, endpoint: `local Ollama at ${endpointLabel(ollamaUpstream)}`, cost: '$0 (local model, cached)', cache: { path: o.cache, ...cache.stats, sent_to_ollama: proxy.misses() }, dimensions_seen: proxy.dims() },
     sample,
@@ -1487,7 +1499,7 @@ async function runInWork(o: Options, work: string, started: Date, t0: number, lo
     const baseline = nextBaseline(baselineFile,
       { at: report.started_at, gbrain_version: report.gbrain.version, gbrain_commit: report.gbrain.commit },
       report.sample,
-      Object.fromEntries(complete.map(e => [e.engine, e.lme!.arms])), report.gbrain_evals.commit);
+      Object.fromEntries(complete.map(e => [e.engine, e.lme!.arms])), report.gbrain_evals.commit, report.gbrain_evals.content_sha256);
     writeFileSync(BASELINE, JSON.stringify(baseline, null, 2) + '\n');
   }
   log(`report: ${join(o.out, 'report.md')} (${(report.ms / 60000).toFixed(1)} min)`);

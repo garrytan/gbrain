@@ -1597,11 +1597,10 @@ jobs:
             echo "::notice::Tier 2 (LLM Skills) skipped: paid lanes disabled by GBRAIN_PAID_LANES='0'"
             {
               echo "## Tier 2 (LLM Skills): skipped, paid lanes disabled"
-              echo "The repository variable \`GBRAIN_PAID_LANES\` is \`0\`, so no paid lane ran. This is not green coverage of Tier 2; unset the variable (or set it to \`1\`) to run it."
+              echo "The repository variable \`GBRAIN_PAID_LANES\` is \`0\`, so Tier 2 did not run. This is not green coverage of Tier 2; unset the variable (or set it to \`1\`) to run it."
             } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
             tier2_optional=true
-          fi
-          if [ "$TIER2" = "skipped" ] && [ "$FULL_CORPUS" != "true" ]; then
+          elif [ "$TIER2" = "skipped" ] && [ "$FULL_CORPUS" != "true" ]; then
             echo "tier2 not run: provider keys are withheld outside the nightly E2E schedule (not green coverage of Tier 2)"
             echo "::notice::Tier 2 (LLM Skills) not run: keys withheld; it runs keyed on the nightly E2E schedule"
             {
@@ -1630,7 +1629,7 @@ jobs:
             done
           fi
           if [ "$TIER2" = "skipped" ]; then
-            echo "Required non-paid E2E jobs succeeded; tier2=skipped (no paid coverage)"
+            echo "Required non-paid E2E jobs succeeded; tier2=skipped (no Tier 2 coverage)"
           else
             echo "✓ all required e2e jobs succeeded"
           fi
