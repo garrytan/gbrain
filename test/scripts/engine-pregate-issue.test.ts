@@ -42,7 +42,8 @@ const cleanEngine = (engine: string) => ({
 
 const rustCases = (n: number) => [
   ...Array.from({ length: n }, (_, i) => ({ case: `c${i}`, verb: 'recall', status: 'pass', detail: '' })),
-  { case: 'remember', verb: 'remember', status: 'refuse', detail: 'unavailable: needs the raw_sql capability' },
+  { case: 'remember', verb: 'remember', status: 'refuse', detail: "unavailable: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran." },
+  { case: 'forget', verb: 'forget', status: 'refuse', detail: 'not_found: No fact with id "MISSING-ID-fact2".' },
   { case: 'entity', verb: 'entity', status: 'skip', detail: 'entity seed is unavailable' },
 ];
 const rustVerbs = () => ({ cli: { seeded: true, ms: 1, cases: rustCases(16) }, mcp: { seeded: true, ms: 1, cases: rustCases(8) } });
@@ -121,13 +122,17 @@ describe('engine pre-gate issue routing', () => {
     await expectNewIssueEachTime('postgres cli suite missing', knownRun(withEngine('postgres', e => { delete (e.verbs as Partial<typeof e.verbs>).cli; return e; })), /postgres cli verb suite did not run/);
   });
 
-  test('a Rust verb check that gives a wrong answer next to the known refusal opens a new issue', async () => {
+  test('a Rust verb check that gives a wrong answer, refuses for another reason or runs nothing next to the known refusal opens a new issue', async () => {
     const withRust = (change: (v: ReturnType<typeof rustVerbs>) => void) => {
       const r = knownReport();
       return { ...r, engines: r.engines.map(e => (e.engine === 'rust' ? { ...e, verbs: (() => { const v = rustVerbs(); change(v); return v; })() } : e)) };
     };
     await expectNewIssueEachTime('rust mcp check differs', knownRun(withRust(v => { v.mcp.cases[2]!.status = 'differ'; })), /rust mcp verb suite: 1 check\(s\) gave a wrong answer/);
     await expectNewIssueEachTime('rust cli check with no known status', knownRun(withRust(v => { v.cli.cases[0]!.status = 'crashed'; })), /rust cli verb suite: 1 check\(s\) gave a wrong answer/);
+    await expectNewIssueEachTime('rust mcp refusal that is a tool error', knownRun(withRust(v => { v.mcp.cases[8]!.detail = 'internal_error: recall threw TypeError'; })), /rust mcp verb suite: 1 check\(s\) refused for a reason other than a missing capability/);
+    await expectNewIssueEachTime('rust cli suite with no checks', knownRun(withRust(v => { v.cli.cases = []; })), /rust cli verb suite reported no passing check \(0 check\(s\)\)/);
+    await expectNewIssueEachTime('rust mcp suite with a malformed check list', knownRun(withRust(v => { (v.mcp as { cases: unknown }).cases = 'oops'; })), /rust mcp verb suite reported no passing check \(no check list\)/);
+    await expectNewIssueEachTime('rust cli suite error', knownRun(withRust(v => { (v.cli as { error?: string }).error = 'transport closed'; })), /rust cli verb suite error: transport closed/);
     await expectNewIssueEachTime('rust cli suite missing', knownRun(withRust(v => { delete (v as Partial<typeof v>).cli; })), /rust cli verb suite did not run/);
   });
 

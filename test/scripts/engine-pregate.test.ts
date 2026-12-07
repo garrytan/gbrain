@@ -655,7 +655,16 @@ describe('cancelling questions and bounded cleanup', () => {
       expect(Date.now() - t).toBeLessThan(5_000);
       expect(err).toMatch(/^restore_timeout: /);
       const pid = Number(readFileSync(pidFile, 'utf8').trim());
-      const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+      // Running, as opposed to gone or a zombie: the killed worker is an orphan zombie until init reaps it, and a
+      // zero signal still answers for a zombie, so on Linux the state field of /proc/<pid>/stat decides (Z and X are dead).
+      const alive = () => {
+        try {
+          const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+          return !['Z', 'X'].includes(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0]!);
+        } catch {
+          try { process.kill(pid, 0); return true; } catch { return false; }
+        }
+      };
       for (let i = 0; i < 50 && alive(); i++) await Bun.sleep(20);
       expect(alive()).toBe(false);
       await snap.dispose();
