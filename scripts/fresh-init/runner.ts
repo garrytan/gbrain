@@ -88,7 +88,8 @@ export async function runReport(out: string): Promise<ProbeRow[]> {
                 while (Date.now() < deadline) {
                   const receipt = await client.callTool({ name: step.verb === 'import' ? 'put_pages' : 'get_write_request', arguments: { request_id: id } }, undefined, { timeout: Math.max(1, deadline - Date.now()) });
                   if (receipt.isError) { code = 1; output = JSON.stringify(receipt); break; }
-                  const body = JSON.parse((receipt.content as Array<{ text?: string }>).map(c => c.text ?? '').join('\n'));
+                  output = JSON.stringify(receipt);
+                  const body = JSON.parse((receipt.content as Array<{ text?: string }>)[0].text!);
                   if (['failed', 'rejected', 'refused'].includes(body.state)) { code = 1; output = JSON.stringify(receipt); break; }
                   if (step.verb === 'import') {
                     output = JSON.stringify(receipt);

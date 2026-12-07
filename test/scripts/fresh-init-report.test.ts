@@ -1,5 +1,8 @@
 /** Protects report-only fresh-init evidence: refusals and common-mode failures never read as passes. */
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, test, spyOn } from 'bun:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { runReport } from '../../scripts/fresh-init/runner.ts';
 import { readFileSync } from 'node:fs';
 import { YAML } from 'bun';
 import { classify, compareRows, renderReport, importCommitted, hasSavedFact, type ProbeRow } from '../../scripts/fresh-init/report.ts';
@@ -8,6 +11,34 @@ const row = (arm: string, patch: Partial<ProbeRow> = {}): ProbeRow => ({
   arm, surface: 'cli', verb: 'get', status: 'pass', code: '0', output: 'Bicycle chain care', ms: 1, ...patch,
 });
 describe('fresh-init diagnostic report', () => {
+  test('committed import and remember polls keep separate notice blocks', async () => {
+    const out = mkdtempSync('/var/tmp/fresh-init-notice-test-');
+    const notice = { type: 'text', text: 'Informational notice: fixture receipt settled' };
+    const wire = (body: unknown) => ({ content: [{ type: 'text', text: JSON.stringify(body, null, 2) }, notice] });
+    const spawn = spyOn(Bun, 'spawn').mockImplementation(((_args: unknown, opts: any) => ({
+      stdout: new Response(JSON.stringify({ status: 'success', facts: [{ fact: 'Alice Example prefers green tea', entity_slug: 'people/alice-example', source: 'fresh-init diagnostic' }], text: 'notes/tides notes/bicycle Bicycle chain care' })).body,
+      stderr: new Response('').body, exited: Promise.resolve(0),
+    })) as any);
+    const connect = spyOn(Client.prototype, 'connect').mockResolvedValue(undefined);
+    const close = spyOn(Client.prototype, 'close').mockResolvedValue(undefined);
+    let admitted = false;
+    const call = spyOn(Client.prototype, 'callTool').mockImplementation((async (request: any) => {
+      if (request.name === 'put_pages' && request.arguments.pages) { admitted = true; return { content: [{ type: 'text', text: JSON.stringify({ state: 'queued' }) }] }; }
+      if (request.name === 'put_pages') return wire({ state: 'committed', terminal: true, counts: { total: 7, committed: 7, failed: 0 }, links: { state: 'committed' }, pages: Array.from({ length: 7 }, () => ({ state: 'committed' })) });
+      if (request.name === 'remember') return { content: [{ type: 'text', text: JSON.stringify({ request_id: 'remember-one', state: 'queued' }) }] };
+      if (request.name === 'get_write_request') return wire({ state: 'committed', effects: [{ state: 'committed' }] });
+      return { content: [{ type: 'text', text: JSON.stringify({ text: 'notes/tides notes/bicycle Bicycle chain care', facts: [{ fact: 'Alice Example prefers green tea', entity_slug: 'people/alice-example', source: 'fresh-init diagnostic' }] }) }] };
+    }) as any);
+    try {
+      const rows = await runReport(out);
+      expect(admitted).toBe(true);
+      for (const arm of ['pglite', 'rust']) for (const verb of ['import', 'remember']) {
+        const result = rows.find(r => r.arm === arm && r.surface === 'mcp' && r.verb === verb)!;
+        expect(result.status).toBe('pass');
+        expect(JSON.parse(result.output).content).toContainEqual(notice);
+      }
+    } finally { spawn.mockRestore(); connect.mockRestore(); close.mockRestore(); call.mockRestore(); rmSync(out, { recursive: true, force: true }); }
+  });
   test('nightly keeps the diagnostic nonblocking and publishes its evidence', () => {
     const workflow = YAML.parse(readFileSync(new URL('../../.github/workflows/engine-pregate-nightly.yml', import.meta.url), 'utf8')) as { jobs: { pregate: { steps: Array<{ id?: string; run?: string; 'continue-on-error'?: boolean; with?: Record<string, string> }> } } };
     const steps = workflow.jobs.pregate.steps;
