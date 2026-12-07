@@ -1,6 +1,6 @@
 export interface ProbeRow {
   arm: string; surface: 'cli' | 'mcp' | 'setup'; verb: string;
-  status: 'pass' | 'fail' | 'refused'; code: string; output: string; ms: number;
+  status: 'pass' | 'fail' | 'refused' | 'not_run'; code: string; output: string; ms: number;
   comparison?: string;
 }
 export function classify(exit: number, output: string): Pick<ProbeRow, 'status' | 'code'> {
@@ -52,6 +52,7 @@ function normalise(value: unknown, ids = new Map<string, string>()): unknown {
 }
 export function compareRows(rows: ProbeRow[]): void {
   for (const row of rows) {
+    if (row.surface === 'setup') { row.comparison = 'engine_specific_setup'; continue; }
     const ref = rows.find(r => r.arm === 'pglite' && r.surface === row.surface && r.verb === row.verb);
     if (!ref || ref.status !== 'pass') { row.comparison = 'reference_failed'; continue; }
     if (row.status !== 'pass') { row.comparison = 'not_comparable'; continue; }
@@ -64,5 +65,5 @@ export function renderReport(rows: ProbeRow[], ms: number): string {
   const safe = (s: string) => s.replace(/[|\r\n]/g, ' ');
   return `## Fresh-init diagnostic\n\nReport only. No gate or threshold changes. Runtime: ${(ms / 1000).toFixed(2)} seconds.\n\n` +
     '| Arm | Surface | Verb | Outcome | Comparison | Seconds |\n|---|---|---|---|---|---|\n' +
-    rows.map(r => `| ${safe(r.arm)} | ${r.surface} | ${safe(r.verb)} | ${r.status === 'pass' ? 'pass' : `${r.status}(${safe(r.code)})`} | ${r.comparison ?? 'not compared'} | ${(r.ms / 1000).toFixed(2)} |`).join('\n') + '\n';
+    rows.map(r => `| ${safe(r.arm)} | ${r.surface} | ${safe(r.verb)} | ${r.status === 'not_run' ? (r.code === 'init_refused' ? 'not run (init refused)' : 'not run (init failed)') : r.status === 'pass' ? 'pass' : `${r.status}(${safe(r.code)})`} | ${r.comparison ?? 'not compared'} | ${(r.ms / 1000).toFixed(2)} |`).join('\n') + '\n';
 }

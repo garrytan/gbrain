@@ -193,9 +193,11 @@ jobs:
         timeout-minutes: 12
         run: bun --no-env-file scripts/fresh-init-report.ts .context/fresh-init
       - name: Write fresh-init outcomes to the step summary
+        continue-on-error: true
         if: always()
         run: cat .context/fresh-init/report.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "Fresh-init report unavailable; see the diagnostic step." >> "$GITHUB_STEP_SUMMARY"
       - name: Upload fresh-init outcomes
+        continue-on-error: true
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
