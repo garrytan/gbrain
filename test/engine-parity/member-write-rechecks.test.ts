@@ -40,6 +40,14 @@
  *    runs waits for that change, then is refused with revision_conflict; it never lands with no reader limit.
  *  - Regression (p2#12): the owner change locked only the source rows it found, and the commit check read the owner
  *    key without a lock, so the page on the new source passed against the former owner.
+ *  - Contract (F1): the stored spelling extract_entities restates (the new stub's frontmatter `source` and its timeline
+ *    entry's source) names only a page the caller may read and that is live. A source page hidden from the caller, or a
+ *    soft-deleted one, answers as a missing one, so the stub takes the normal spelling of the caller's slug — the same
+ *    spelling an empty brain would store — and no timeline entry names the page's own stored bytes. A redacted slug
+ *    keeps its redacted form, and a stored spelling the caller may read is still the one used.
+ *  - Regression (F1): the stored spelling was read with soft-deleted rows included and no visibility check, so a
+ *    member's extract_entities whose source slug named a private page at an older spelling stored that spelling on the
+ *    stub, naming a page the caller cannot read (and a soft-deleted page's spelling all the same).
  *  - Seam: none for F2. A member's token through mintLegacyToken and bindCredential, the real bearer check and
  *    dispatchToolCall; the policy is the file-plane config a fresh GBRAIN_HOME holds. B2 wraps two engine reads the
  *    preparation makes (changesDuring) only to time a real source config or owner write between preparation and
@@ -49,7 +57,7 @@
  *    their real answers. The p2#11 race wraps readPageHiddenFromCaller to replace the named page between the hidden
  *    check and the tier read. The p2#12 race wraps setConfig to pause a real setOwner after its owner write, and
  *    registers the new source with the createSource harness fixture; pending page projections are rebuilt first, so a
- *    rebuild that waits on the owner change's source lock cannot hide the race.
+ *    rebuild that waits on the owner change's source lock cannot hide the race. F1 runs the plain call: no wrap.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -73,6 +81,7 @@ import { deriveTrust } from '../../src/core/trust/taint.ts';
 import { runSources } from '../../src/commands/sources.ts';
 import { runConfig } from '../../src/commands/config.ts';
 import { rebuildPendingPageProjections } from '../../src/core/page-state/projections.ts';
+import { withStoredSlug } from '../../src/core/utils.ts';
 
 const { arms } = parityArms(testBackends());
 const SRC = 'work';
@@ -895,6 +904,46 @@ describe('engine parity: p2#11, a redacted source slug never takes the trust of 
       finally { target.readPageHiddenFromCaller = hidden; }
       const tier = (await arm.engine.readPageTrustRows({ keys: [{ source_id: SRC, slug: STUB }] }))[0]?.trust_tier;
       expect({ backend: arm.backend, swapped, outcome, tookPrivateTier: tier === 'external_untrusted' }).toEqual({ backend: arm.backend, swapped: true, outcome: 'written', tookPrivateTier: false });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+});
+
+describe('engine parity: F1, a source page the caller may not read never lends its stored spelling', () => {
+  // The stored spelling a source slug resolves to is restated on the stub (frontmatter `source`) and in its timeline
+  // entry. A page the caller cannot read, or a soft-deleted one, answers as a missing one, so the restated spelling is
+  // the caller's slug in normal form — the same spelling an empty brain would store — never the page's own bytes.
+  const storedSpellingOf = async (engine: BrainEngine): Promise<{ source: string; privateSpelling: boolean }> => {
+    const source = String((await engine.getPage(STUB, { sourceId: SRC }))?.frontmatter?.source ?? '');
+    const entries = await engine.getTimeline(STUB, { limit: 100, sourceId: SRC } as never);
+    const restated = [source, ...entries.map(e => `${e.summary} ${e.source ?? ''}`)];
+    return { source, privateSpelling: restated.some(s => s.includes('Notes/Secret-Clip')) };
+  };
+
+  test('a member whose source slug names a private page at an older spelling stores the normal spelling, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await addMember(arm.engine, 'alice-example');
+      await withStoredSlug('Notes/Secret-Clip', () => arm.engine.putPage('Notes/Secret-Clip',
+        { type: 'note', title: 'Secret clip', compiled_truth: 'Private clip.', timeline: '', frontmatter: { readable_by: ['member:alice-example'] } } as never, { sourceId: SRC }));
+      const { outcome } = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', 'Notes/Secret-Clip');
+      expect({ backend: arm.backend, outcome, ...(await storedSpellingOf(arm.engine)) })
+        .toEqual({ backend: arm.backend, outcome: 'written', source: 'notes/secret-clip', privateSpelling: false });
+    }
+    expect(arms().length).toBeGreaterThan(0);
+  }, 120_000);
+
+  test('a soft-deleted source page at an older spelling is absent: the stub stores the normal spelling, on every arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await withStoredSlug('Notes/Secret-Clip', () => arm.engine.putPage('Notes/Secret-Clip',
+        { type: 'note', title: 'Old clip', compiled_truth: 'Clipped notes.', timeline: '', frontmatter: {} } as never, { sourceId: SRC }));
+      await withStoredSlug('Notes/Secret-Clip', () => arm.engine.softDeletePage('Notes/Secret-Clip', { sourceId: SRC }));
+      const { outcome } = await extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', 'Notes/Secret-Clip');
+      expect({ backend: arm.backend, outcome, ...(await storedSpellingOf(arm.engine)) })
+        .toEqual({ backend: arm.backend, outcome: 'written', source: 'notes/secret-clip', privateSpelling: false });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);

@@ -345,16 +345,27 @@ export const extractionOperations: Operation[] = [
   extract_entities, extraction_pending, extraction_review,
 ];
 
-/** The spelling a stored page has for the slug `raw`: its exact bytes or their lower case when a page holds them, else its normal form (`raw` when it has none). */
+/**
+ * The spelling a stored page has for the slug `raw`: its exact bytes or their lower case when a page holds them, else its
+ * normal form (`raw` when it has none). A stored spelling is restated only when the caller may read the page it names and
+ * that page is live: a page hidden from the caller, or a soft-deleted one, answers as a missing one (F1), so its spelling
+ * is never stored on the stub or in a timeline entry — the normal form is used, the spelling an empty brain would store.
+ * The existing-page write lookup (storedWriteSlug) is unchanged: it keeps soft-deleted rows so a write can revive them.
+ */
 async function storedSourceSlug(ctx: OperationContext, sourceId: string, raw: string): Promise<string> {
   let slug: string;
   try { slug = normalizeSlug(raw); } catch { return raw; }
-  return await storedWriteSlug(ctx.engine, sourceId, raw, slug) ?? slug;
+  const stored = await storedWriteSlug(ctx.engine, sourceId, raw, slug);
+  if (stored === null) return slug;
+  const snapshot = await ctx.engine.readPageSnapshot(stored, { sourceId, includeDeleted: true });
+  if (!snapshot || snapshot.page.deleted_at != null) return slug;
+  return await remoteTargetHidden(ctx.engine, ctx.remote, sourceId, stored) ? slug : stored;
 }
 
 /**
- * The id of the page the caller's `raw` slug names in `sourceId` (soft-deleted included, as a trust read takes it), or
- * null when the caller may not read it or no row holds it. The id is read before and after the visibility check and
+ * The id of the page the caller's `raw` slug names in `sourceId` (its stored spelling only when the caller may read that
+ * page and it is live, as storedSourceSlug answers: a soft-deleted page answers as absent, F1), or null when the caller
+ * may not read it or no row holds it. The id is read before and after the visibility check and
  * must not change, so a page put at the slug during the check (one the check never judged) never gives its id; a slug
  * whose page keeps changing answers as hidden.
  */
