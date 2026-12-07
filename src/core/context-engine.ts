@@ -1442,6 +1442,7 @@ export function createGBrainContextEngine(ctx: {
         records: [params?.runtimeContext as Record<string, unknown> | undefined, params?.sessionTarget as Record<string, unknown> | undefined, params as Record<string, unknown> | undefined],
         policy: ctx.sessionScopePolicy,
       });
+      if (compactScope.reason === 'agent_excluded') return { ok: true, compacted: false, reason: 'gbrain_context_disabled' };
       let gbrainCheckpoint: Record<string, unknown>;
       const checkpointStart = Date.now();
       if (!compactScope.ownerBrainAllowed) {

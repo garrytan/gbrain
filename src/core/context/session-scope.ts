@@ -257,7 +257,7 @@ export function parseOpenClawAgentId(sessionKey?: string | null, explicitAgentId
  */
 export function classifyOpenClawSessionKeyClass(sessionKey?: string | null): OpenClawSessionClass {
   if (typeof sessionKey !== 'string' || !sessionKey.trim()) return 'unknown';
-  const parts = sessionKey.trim().toLowerCase().split(':');
+  const parts = sessionKey.trim().toLowerCase().split(':').map((s) => s.trim());
   if (parts[0] === 'hook' || parts[0] === 'webhook') return 'webhook';
   const hasAgentPrefix = parts[0] === 'agent' && parts.length >= 3 && Boolean(parts[1]);
   const rest = parts[0] === 'agent' ? parts.slice(2) : parts;
@@ -472,7 +472,16 @@ function classifyInternal(input: SessionScopeInput, depth: number): SessionScope
     return { ownerBrainAllowed: true, sessionClass: 'owner', agentId: effectiveAgentId, reason: 'audience_owner_private' };
   }
 
-  const hasExplicitOwnerAttestation = input.senderIsOwner === true || matchedOwnerPattern;
+  // Host-attested sender/audience verification (never satisfied by a pattern
+  // match on a shared key like agent:main:main under dmScope: main).
+  const hasHostOwnerAttestation = input.senderIsOwner === true;
+  const hasExplicitOwnerAttestation = hasHostOwnerAttestation || matchedOwnerPattern;
+  const hasChannelChatContext = Boolean(
+    input.channelContext &&
+    typeof input.channelContext === 'object' &&
+    input.channelContext.chat &&
+    typeof input.channelContext.chat === 'object',
+  );
 
   if (keyClass === 'direct') {
     if (hasExplicitOwnerAttestation) {
@@ -488,20 +497,14 @@ function classifyInternal(input: SessionScopeInput, depth: number): SessionScope
     return { ownerBrainAllowed: false, sessionClass: 'conversation', agentId: effectiveAgentId, reason: 'session_key_conversation' };
   }
 
-  const hasChannelChatContext = Boolean(
-    input.channelContext &&
-    typeof input.channelContext === 'object' &&
-    input.channelContext.chat &&
-    typeof input.channelContext.chat === 'object',
-  );
+  // Any channel-backed chat turn arriving on main, local named sessions, cron,
+  // or legacy keyless routes requires host sender/audience attestation (a glob
+  // pattern on agent:main:main never authenticates an external DM peer).
+  if (hasChannelChatContext && !hasHostOwnerAttestation) {
+    return { ownerBrainAllowed: false, sessionClass: 'direct', agentId: effectiveAgentId, reason: 'unverified_dm_on_main' };
+  }
 
   if (keyClass === 'main') {
-    // OpenClaw's default dmScope: main routes external DMs onto agent:main:main
-    // carrying channelContext.chat (type: private/direct/dm). Require explicit
-    // owner attestation before emitting owner bytes on any channel-backed main turn.
-    if (hasChannelChatContext && !hasExplicitOwnerAttestation) {
-      return { ownerBrainAllowed: false, sessionClass: 'direct', agentId: effectiveAgentId, reason: 'unverified_dm_on_main' };
-    }
     return { ownerBrainAllowed: true, sessionClass: 'main', agentId: effectiveAgentId, reason: 'session_key_main' };
   }
 

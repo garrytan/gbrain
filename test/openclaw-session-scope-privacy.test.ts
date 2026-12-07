@@ -222,13 +222,30 @@ describe('P0 fail-closed session/room scope classifier', () => {
     expect(mergedConflict.memoryAudience).toEqual({ kind: 'conversation' });
     expect(classifySessionOwnerScope({ sessionKey: parentMain, ...mergedConflict }).ownerBrainAllowed).toBe(false);
 
-    // Unattested external DM routed onto agent:main:main (dmScope=main) fails closed!
+    // Unattested external DM routed onto agent:main:main (even when allowlisted via ownerSessionPatterns!),
+    // keyless legacy calls, local 3-segment sessions, or whitespace-padded group keys ALL fail closed!
     expect(
       classifySessionOwnerScope({
         sessionKey: parentMain,
         channelContext: { chat: { type: 'private' } },
+        policy: { ownerSessionPatterns: [parentMain] },
       }).ownerBrainAllowed,
     ).toBe(false);
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: undefined,
+        channelContext: { chat: { type: 'private' } },
+      }).ownerBrainAllowed,
+    ).toBe(false);
+    const localWorkSession = 'agent:main:work';
+    expect(
+      classifySessionOwnerScope({
+        sessionKey: localWorkSession,
+        channelContext: { chat: { type: 'private' } },
+      }).ownerBrainAllowed,
+    ).toBe(false);
+    const paddedGroupKey = 'agent:main: group';
+    expect(classifySessionOwnerScope({ sessionKey: paddedGroupKey }).ownerBrainAllowed).toBe(false);
     expect(
       classifySessionOwnerScope({
         sessionKey: parentMain,
@@ -482,6 +499,15 @@ describe('P0 privacy enforcement in ContextEngine.assemble(), compact(), unfold(
       );
       expect(blockedAudience).toBeUndefined();
 
+      // Contradictory event sessionKey vs hookCtx sessionKey MUST fail closed!
+      const sharedEventKey = 'agent:main:telegram:group:-100999';
+      await engine.assemble({ sessionId: 's-conflict', sessionKey: ownerMain, messages: [], prompt: 'Hello' });
+      const blockedConflict = hooks.before_model_request(
+        { runtime: 'embedded', requestKind: 'turn', provider: 'anthropic', sessionKey: sharedEventKey, payload: { system: 'Base', messages: [{ role: 'user', content: 'Hello' }] }, messages: [] },
+        { sessionId: 's-conflict', sessionKey: ownerMain, runId: 'r-conflict' },
+      );
+      expect(blockedConflict).toBeUndefined();
+
       // compact() ALSO enforces runtimeContext senderIsOwner/memoryAudience/spawn lineage on agent:main:main
       const compactBlocked = await engine.compact({
         sessionId: 's-dm',
@@ -717,6 +743,28 @@ describe('Gateway-wide gbrain-context-engine opt-out (excludedAgentIds + .gbrain
       expect(registeredTools[0]!({ agentId: 'isolated-sentinel-agent', sessionId: 'sentinel-s1' })).toBeNull();
       expect(existsSync(isolatedFoldDir)).toBe(false);
 
+      // Zero-arg factory with configured workspaceDir + late-bound excludedAgentId MUST NOT touch fold store!
+      const lateFoldDir = join(activeWs, 'late-excluded-fold-dir');
+      let lateFactory!: (ctx?: Record<string, unknown>) => ReturnType<typeof createGBrainContextEngine>;
+      pluginEntry.register({
+        pluginConfig: { workspaceDir: activeWs, excludedAgentIds: ['isolated-kid-agent'], contextFolding: true, contextFoldingDir: lateFoldDir },
+        registerContextEngine: (id, fn) => { if (id === 'gbrain-context-engine') lateFactory = fn; },
+        registerTool: () => {},
+      });
+      const lateEngine = lateFactory();
+      const kidLateKey = 'agent:isolated-kid-agent:main';
+      const lateMsgs = [
+        { role: 'user', content: 'Hi' },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'lt1', name: 'bash', input: {} }] },
+        { role: 'toolResult', toolCallId: 'lt1', toolName: 'bash', content: [{ type: 'text', text: 'Z'.repeat(3000) }] },
+      ];
+      const lateOut = await lateEngine.assemble({ sessionId: 'late-s1', sessionKey: kidLateKey, messages: lateMsgs, tokenBudget: 50 });
+      expect(lateOut.messages).toEqual(lateMsgs);
+      expect(lateOut.systemPromptAddition).toBeUndefined();
+      const lateCompact = await lateEngine.compact({ sessionId: 'late-s1', sessionKey: kidLateKey });
+      expect(lateCompact).toEqual({ ok: true, compacted: false, reason: 'gbrain_context_disabled' });
+      expect(existsSync(lateFoldDir)).toBe(false);
+
       // Non-disabled workspace on the same gateway registration still works normally!
       const activeEngine = engineFactory({ workspaceDir: activeWs, agentId: 'main' });
       expect(activeEngine.info.ownsCompaction).toBe(true);
@@ -773,12 +821,18 @@ describe('Gateway-wide gbrain-context-engine opt-out (excludedAgentIds + .gbrain
       mkdirSync(join(tmp, 'home', 'policy'), { recursive: true });
       writeFileSync(join(tmp, 'home', 'policy', 'prefilter.tsv'), 'bash\t\n');
 
-      // Operator-configured excludedAgentIds skips hooks without invoking gbrain IPC
+      // Operator-configured excludedAgentIds skips before_prompt_build (context/skills)
+      // while KEEPING before_tool_call (policyGuard/sendGuard) strictly independent and enforced!
+      const promptSkippedByAgent = await handlers.before_prompt_build(
+        { prompt: 'help me with skills' },
+        { agentId: 'isolated-kid-agent', sessionId: 'kid-1' },
+      );
+      expect(promptSkippedByAgent).toBeUndefined();
       const resByAgent = await handlers.before_tool_call(
         { toolName: 'bash', params: { command: 'echo hi' } },
         { agentId: 'isolated-kid-agent', sessionId: 'kid-1' },
       );
-      expect(resByAgent).toBeUndefined();
+      expect(resByAgent).toMatchObject({ block: true });
 
       // Workspace-writable .gbrain-context-disabled skips before_prompt_build context/skills
       // while KEEPING before_tool_call (policyGuard/sendGuard) strictly enforced!

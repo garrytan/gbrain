@@ -104,7 +104,7 @@ ride ephemerally in a `<gbrain_turn_context>` tail:
   `before_prompt_build` `{ appendContext }`.
 - **Legacy fallback:** on older hosts without either hook, or if neither hook
   fires for a turn, the session degrades automatically to `legacy` delivery so
-  context is never silently dropped.
+  delivery automatically degrades to Layout B or `legacy` starting from the next turn.
 
 Stateful server-side thread requests (OpenAI Responses without `store: false`
 or with `previous_response_id` / `conversation`, or Google Interactions without

@@ -243,14 +243,19 @@ function hookScopeAllowed(
   ctx: PluginHookAgentContext | undefined,
   policy: SessionScopePolicy,
 ): { allowed: boolean; sessionId?: string; sessionKey?: string } {
-  const sessionKey =
-    (typeof ctx?.sessionKey === 'string' && ctx.sessionKey.trim()) ||
-    (typeof event?.sessionKey === 'string' && event.sessionKey.trim()) ||
-    undefined;
-  const sessionId =
-    (typeof ctx?.sessionId === 'string' && ctx.sessionId.trim()) ||
-    (typeof event?.sessionId === 'string' && event.sessionId.trim()) ||
-    undefined;
+  const ctxKey = typeof ctx?.sessionKey === 'string' && ctx.sessionKey.trim() ? ctx.sessionKey.trim() : undefined;
+  const eventKey = typeof event?.sessionKey === 'string' && event.sessionKey.trim() ? event.sessionKey.trim() : undefined;
+  const ctxSid = typeof ctx?.sessionId === 'string' && ctx.sessionId.trim() ? ctx.sessionId.trim() : undefined;
+  const eventSid = typeof event?.sessionId === 'string' && event.sessionId.trim() ? event.sessionId.trim() : undefined;
+  // Fail closed when event and hook context disagree on session target identity.
+  if (ctxKey && eventKey && ctxKey.toLowerCase() !== eventKey.toLowerCase()) {
+    return { allowed: false, sessionId: ctxSid ?? eventSid, sessionKey: ctxKey };
+  }
+  if (ctxSid && eventSid && ctxSid !== eventSid) {
+    return { allowed: false, sessionId: ctxSid, sessionKey: ctxKey ?? eventKey };
+  }
+  const sessionKey = ctxKey ?? eventKey;
+  const sessionId = ctxSid ?? eventSid;
   const decision = classifySessionOwnerScope({
     sessionKey,
     sessionId,
@@ -388,9 +393,9 @@ export function register(api: PluginApi) {
       if (typeof rec.sessionKey === 'string' && rec.sessionKey.trim()) sessionTokens.push(rec.sessionKey.trim());
       if (typeof rec.sessionId === 'string' && rec.sessionId.trim()) sessionTokens.push(rec.sessionId.trim());
     }
-    const workspaceDir = (typeof explicitWorkspace === 'string' && explicitWorkspace.trim() ? explicitWorkspace : undefined) ?? configuredWorkspace;
-    if (typeof workspaceDir === 'string' && workspaceDir.trim() && isAbsolute(workspaceDir)) {
-      if (hasDisabledSentinel(workspaceDir)) {
+    const hasExplicitWs = typeof explicitWorkspace === 'string' && explicitWorkspace.trim().length > 0 && isAbsolute(explicitWorkspace);
+    if (hasExplicitWs) {
+      if (hasDisabledSentinel(explicitWorkspace)) {
         for (const id of agentIds) addBounded(sentinelDisabledAgents, id);
         for (const tok of sessionTokens) addBounded(sentinelDisabledSessions, tok);
         return true;
@@ -399,8 +404,16 @@ export function register(api: PluginApi) {
       for (const tok of sessionTokens) sentinelDisabledSessions.delete(tok);
       return false;
     }
-    return agentIds.some((id) => sentinelDisabledAgents.has(id))
-      || sessionTokens.some((tok) => sentinelDisabledSessions.has(tok));
+    // When no explicit workspaceDir was supplied on this callback, preserve any
+    // previously observed sentinel denial rather than letting a sentinel-free
+    // gateway default workspace erase it.
+    if (
+      agentIds.some((id) => sentinelDisabledAgents.has(id)) ||
+      sessionTokens.some((tok) => sentinelDisabledSessions.has(tok))
+    ) {
+      return true;
+    }
+    return typeof configuredWorkspace === 'string' && isAbsolute(configuredWorkspace) && hasDisabledSentinel(configuredWorkspace);
   };
 
   const sessionScopePolicy = sessionScopePolicyFromPluginConfig(api.pluginConfig);

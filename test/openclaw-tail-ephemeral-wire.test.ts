@@ -1027,6 +1027,16 @@ describe('Same-turn TurnMemory memoization and pre-folding budget accounting', (
       expect(r6.applied).toBe(false);
       expect(r6.reason).toBe('stateful_server_thread');
     }
+
+    // OpenAI Chat Completions with explicit store: true MUST skip!
+    const ccStored = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'openai',
+      payload: { model: 'gpt-6.2-astra', store: true, messages: [{ role: 'user', content: 'Hi' }] },
+      dynamicTail: '## Live Context\n- Ephemeral only',
+    });
+    expect(ccStored.applied).toBe(false);
+    expect(ccStored.reason).toBe('stateful_server_thread');
   });
 
   test('quoting <gbrain_turn_context> in user text does not suppress real tail injection; absent plugin entries default to legacy; rotated sessions & cross-namespace turn IDs are handled cleanly', async () => {

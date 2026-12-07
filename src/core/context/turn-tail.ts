@@ -377,7 +377,7 @@ export class TurnTailCoordinator {
   /**
    * Self-healing hook-liveness check at the start of a new turn.
    * If the previous turn staged a non-empty tail expecting hook delivery and
-   * neither hook ever fired, degrade one tier so memory is never silently dropped.
+   * neither hook ever fired, degrade one tier starting on the next turn.
    */
   checkPreviousTurnLiveness(ref: SessionRef, nextTurnId?: string | null): EphemeralDeliveryMode {
     const existing = this.findEntry(ref);

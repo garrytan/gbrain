@@ -287,6 +287,9 @@ function injectOpenAiResponses(
 }
 
 function injectOpenAiCompletions(payload: PlainRecord, wrappedTail: string): InjectDynamicTailResult {
+  if (payload.store === true) {
+    return { applied: false, format: 'openai-completions', payload, reason: 'stateful_server_thread' };
+  }
   const messages = payload.messages as unknown[];
   const last = messages.length > 0 ? messages[messages.length - 1] : undefined;
   const nextMessages = messages.slice();

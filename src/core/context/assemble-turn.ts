@@ -215,9 +215,17 @@ async function assembleTailEphemeral(
   const assembledMessages = params.foldMessages(params.messages, foldingBudget);
 
   // If a same-process fact withdrawal/purge committed mid-assembly, rebuild
-  // once under the new withdrawalVersion so no withdrawn prefix escapes.
-  if (currentWithdrawalVersion() !== withdrawalVersion && attempt < 1) {
-    return assembleTailEphemeral(params, scope, deliveryMode, attempt + 1);
+  // once under the new withdrawalVersion; if it races a second time, fail closed
+  // by omitting private additions and not staging stale content.
+  if (currentWithdrawalVersion() !== withdrawalVersion) {
+    if (attempt < 1) {
+      return assembleTailEphemeral(params, scope, deliveryMode, attempt + 1);
+    }
+    coordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
+    return {
+      messages: assembledMessages,
+      estimatedTokens: estimateMessageTokens(assembledMessages),
+    };
   }
 
   const frozenPrefix = buildFrozenPrefix({
@@ -273,6 +281,12 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
 
   if (!scope.ownerBrainAllowed) {
     params.tailCoordinator?.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
+    if (scope.reason === 'agent_excluded') {
+      return {
+        messages: params.messages,
+        estimatedTokens: estimateMessageTokens(params.messages),
+      };
+    }
     const assembledMessages = params.foldMessages(params.messages, params.tokenBudget);
     return {
       messages: assembledMessages,
@@ -316,8 +330,12 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
     const reflexRes = await params.buildReflex(params.effectiveMessages);
     const assembledMessages = params.foldMessages(params.messages, params.tokenBudget);
     const coreParts = await params.buildCoreParts(assembledMessages, params.tokenBudget);
-    if (currentWithdrawalVersion() !== wdVer && attempt < 1) {
-      return buildLegacy(attempt + 1);
+    if (currentWithdrawalVersion() !== wdVer) {
+      if (attempt < 1) return buildLegacy(attempt + 1);
+      return {
+        messages: assembledMessages,
+        estimatedTokens: estimateMessageTokens(assembledMessages),
+      };
     }
     const parts = [
       contextBlock,
