@@ -6,7 +6,7 @@ name: Rust engine
 # Jobs:
 #   checks     the store boundary check, formatting, clippy, unit tests, and cargo-deny (licenses, sources,
 #              advisories). The advisory check downloads the RustSec database, so it needs network access.
-#              The boundary check (rust/scripts/check-store-boundaries.mjs, plain Node, under a second, no Rust
+#              The boundary check (rust/scripts/check-store-boundaries.mjs, plain Node, no Rust
 #              needed) fails when a gbrain-store file adds an import across the planned crate boundaries that
 #              rust/scripts/store-boundaries/allowlist.tsv does not list (docs/designs/RUST_STORE_CRATE_BOUNDARIES.md).
 #   linux-addon  builds the Linux x64 addon once per run (`bun run rust:build`) and hands it to every Linux job
@@ -212,6 +212,14 @@ jobs:
         run: |
           node rust/scripts/check-store-boundaries.mjs --self-test
           node rust/scripts/check-store-boundaries.mjs
+      - name: Install Bun for boundary regression tests
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Install boundary test dependencies
+        run: bun install --frozen-lockfile
+      - name: Store boundary bypass regression tests
+        run: bun test test/rust-engine-store-boundaries.test.ts
       # rustup reads the pinned version from rust/rust-toolchain.toml. Every runner this workflow
       # uses ships rustup; a runner without it fails here rather than piping an installer into sh.
       - name: Install the pinned Rust toolchain

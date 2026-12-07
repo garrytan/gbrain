@@ -8,13 +8,10 @@
 // unless the module pair is listed in rust/scripts/store-boundaries/allowlist.tsv. Imports into
 // the `core` domain are always allowed: every crate after the split depends on core.
 //
-// What counts as an import: `use` declarations and `crate::` / `super::` paths in code (comments
-// and strings are skipped), plus bare `module::` paths in lib.rs, where top-level modules are in
-// scope by name; a renamed re-export in lib.rs (`pub use facts::X as Y;`) is followed to its module.
-// Names a glob re-export (`pub use facts::*;`) brings in are not tracked. Calls to methods that
-// another domain's `impl Store` block defines are NOT imports and are not checked (the design doc
-// names this limit).
-//
+// Resolves use trees, namespace aliases, explicit/glob re-exports, literal $crate paths,
+// attribute paths, and literal module/include loading through logical lexical scopes.
+// Test code is checked under its enclosing domain. Root test modules remain facade code.
+// This is not rustc: generated macro paths and type-directed method dispatch are not resolved.
 // Usage:
 //   node rust/scripts/check-store-boundaries.mjs                 check the store crate of this repo
 //   node rust/scripts/check-store-boundaries.mjs --root <dir>    check <dir>/rust/crates/gbrain-store
@@ -24,7 +21,7 @@
 //   node rust/scripts/check-store-boundaries.mjs --self-test     run the good and bad fixtures
 // The root can also come from GBRAIN_GUARD_ROOT. Exit: 0 clean, 1 violations, 2 usage or setup error.
 
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -40,9 +37,10 @@ const ROOT_MODULE = '(root)';
 // Lexing: blank out comments, string and char literals (newlines kept, so offsets and line
 // numbers stay the same), then split into identifier and punctuation tokens.
 
-const isIdentChar = (ch) => ch !== undefined && /[A-Za-z0-9_]/.test(ch);
+const isIdentChar = (ch) => ch !== undefined && /[\p{ID_Continue}]/u.test(ch);
+const isIdent = (text) => text !== undefined && /^[\p{ID_Start}_][\p{ID_Continue}]*$/u.test(text);
 
-export function stripRust(src) {
+export function stripRust(src, literals = []) {
   const out = src.split('');
   const n = src.length;
   const blank = (a, b) => {
@@ -79,6 +77,7 @@ export function stripRust(src) {
         const close = '"' + '#'.repeat(hashes);
         const end = src.indexOf(close, j + 1);
         const stop = end < 0 ? n : end + close.length;
+        literals.push({ t: 'STRING', value: src.slice(j + 1, end < 0 ? n : end), pos: i });
         blank(i, stop);
         i = stop;
         continue;
@@ -87,6 +86,9 @@ export function stripRust(src) {
     if (c === '"') {
       let j = i + 1;
       while (j < n && src[j] !== '"') j += src[j] === '\\' ? 2 : 1;
+      let value;
+      try { value = JSON.parse(src.slice(i, j + 1)); } catch { value = src.slice(i + 1, j); }
+      literals.push({ t: 'STRING', value, pos: i });
       blank(i, j + 1);
       i = j + 1;
       continue;
@@ -117,7 +119,7 @@ export function stripRust(src) {
 function tokenize(stripped) {
   const tokens = [];
   // `r#facts` is the identifier `facts`: drop the raw prefix so paths resolve like the plain spelling.
-  const re = /(?:r#)?[A-Za-z_][A-Za-z0-9_]*|::|[{}();#\[\]$*,]|\S/g;
+  const re = /(?:r#)?[\p{ID_Start}_][\p{ID_Continue}]*|::|[{}();#\[\]$*,]|\S/gu;
   let m;
   while ((m = re.exec(stripped)) !== null) tokens.push({ t: m[0].replace(/^r#/, ''), pos: m.index });
   return tokens;
@@ -160,7 +162,7 @@ function parseUseTree(toks, start) {
       i++;
       return { paths: [{ segs: prefix, alias: null }], end: i };
     }
-    if (tok !== undefined && /^[A-Za-z_]/.test(tok)) {
+    if (tok !== undefined && isIdent(tok)) {
       prefix.push(tok);
       i++;
       if (toks[i]?.t === '::') { i++; continue; }
@@ -193,273 +195,273 @@ function isTestCfg(expr) {
   return parts.some(isTestCfg);
 }
 
-// ---------------------------------------------------------------------------------------------
-// One file: its module path, inline module scopes, test scopes, `mod` declarations and imports.
-
-function scanFile(src, fileModPath, isRoot, topModules) {
-  const stripped = stripRust(src);
-  const toks = tokenize(stripped);
-  const imports = []; // { segs, scope, test, pos }
-  const modDecls = []; // { name, scope, test, pathAttr }: `mod name;`
-  const inlineMods = []; // { name, scope, test }: `mod name { ... }`
-  const stack = [{ mod: fileModPath, test: false, block: false }];
-  let pendingTest = false;
-  let pendingPath = null;
-  let pendingMod = null;
-  const top = () => stack[stack.length - 1];
-
-  const collectPath = (i) => {
-    const segs = [toks[i].t];
-    let j = i + 1;
-    while (toks[j]?.t === '::' && toks[j + 1] && /^[A-Za-z_]/.test(toks[j + 1].t)) {
-      segs.push(toks[j + 1].t);
-      j += 2;
-    }
-    return { segs, end: j };
-  };
-
-  for (let i = 0; i < toks.length; i++) {
-    const tok = toks[i].t;
-    const prev = toks[i - 1]?.t;
-    if (tok === '#' && (toks[i + 1]?.t === '[' || (toks[i + 1]?.t === '!' && toks[i + 2]?.t === '['))) {
-      const open = toks[i + 1].t === '[' ? i + 1 : i + 2;
-      let depth = 0;
-      let j = open;
-      for (; j < toks.length; j++) {
-        if (toks[j].t === '[') depth++;
-        else if (toks[j].t === ']' && --depth === 0) break;
-      }
-      const raw = src.slice(toks[open].pos, (toks[j]?.pos ?? src.length) + 1).replace(/\s+/g, '');
-      // Paths inside attribute strings are real dependencies, e.g. serde's
-      // `deserialize_with = "crate::jsonb::de_opt_value"`.
-      // A `doc = "..."` string is documentation text, not a dependency: drop only that value, so a
-      // sibling `serde(...)` in the same `cfg_attr` is still read.
-      const noDoc = raw.replace(/(?<![A-Za-z0-9_])doc="(?:[^"\\]|\\.)*"/g, '');
-      for (const m of noDoc.matchAll(/"((?:crate|super|self)(?:::[A-Za-z_][A-Za-z0-9_]*)+)"/g)) {
-        imports.push({ segs: m[1].split('::'), attr: true, scope: top().mod, test: pendingTest || top().test, pos: toks[i].pos });
-      }
-      if (toks[i + 1].t === '[') {
-        if (raw === '[test]' || isTestCfg(/^\[cfg\((.*)\)\]$/.exec(raw)?.[1])) pendingTest = true;
-        const pm = /^\[path="([^"]+)"\]$/.exec(raw);
-        if (pm) pendingPath = pm[1];
-      }
-      i = j;
-      continue;
-    }
-    if (tok === '{') {
-      // Any brace that is not a `mod` body is a block (fn body, impl, ...); a `mod` inside a block stays block-local.
-      stack.push({ mod: pendingMod ?? top().mod, test: pendingTest || top().test, block: pendingMod ? top().block : true });
-      pendingMod = null;
-      pendingTest = false;
-      pendingPath = null;
-      continue;
-    }
-    if (tok === '}') {
-      if (stack.length > 1) stack.pop();
-      pendingTest = false;
-      pendingPath = null;
-      continue;
-    }
-    if (tok === ';') {
-      pendingTest = false;
-      pendingPath = null;
-      continue;
-    }
-    if (tok === 'mod' && toks[i + 1] && /^[A-Za-z_]/.test(toks[i + 1].t) && prev !== '::') {
-      const name = toks[i + 1].t;
-      if (toks[i + 2]?.t === '{') {
-        inlineMods.push({ name, scope: top().mod, test: pendingTest || top().test, local: top().block });
-        pendingMod = top().mod.concat(name);
-      } else if (toks[i + 2]?.t === ';') {
-        modDecls.push({ name, scope: top().mod, test: pendingTest || top().test, pathAttr: pendingPath });
-      }
-      i += 1;
-      continue;
-    }
-    if (tok === 'use' && prev !== '::' && prev !== '.') {
-      const test = pendingTest || top().test;
-      const tree = parseUseTree(toks, i + 1);
-      for (const { segs, alias } of tree.paths) {
-        // In lib.rs the top-level modules are in scope by bare name: `use facts::X;` is `use crate::facts::X;`.
-        const bare = isRoot && top().mod.length === 0 && topModules.has(segs[0]);
-        imports.push({ segs: bare ? ['crate', ...segs] : segs, alias, isUse: true, local: top().block, scope: top().mod, test, pos: toks[i].pos });
-      }
-      i = tree.end - 1;
-      continue;
-    }
-    if ((tok === 'crate' || tok === 'super' || tok === 'self') && toks[i + 1]?.t === '::') {
-      if (prev === '$' || prev === '::' || (prev === 'in' && toks[i - 2]?.t === '(')) continue; // `pub(in crate::x)` is not an import
-      const { segs, end } = collectPath(i);
-      imports.push({ segs, scope: top().mod, test: pendingTest || top().test, pos: toks[i].pos });
-      i = end - 1;
-      continue;
-    }
-    // Only the crate root module sees top-level modules by bare name; a nested inline module in lib.rs does not.
-    if (isRoot && top().mod.length === 0 && toks[i + 1]?.t === '::' && topModules.has(tok) && prev !== '::' && prev !== '.') {
-      const { segs, end } = collectPath(i);
-      imports.push({ segs: ['crate', ...segs], scope: top().mod, test: pendingTest || top().test, pos: toks[i].pos });
-      i = end - 1;
-      continue;
-    }
-  }
-  return { imports, modDecls, inlineMods };
-}
-
-// ---------------------------------------------------------------------------------------------
-// Crate model: every .rs file under src/, its module path, and which top-level module it is in.
-
-function listRs(dir) {
-  const out = [];
-  for (const name of readdirSync(dir).sort()) {
-    const p = join(dir, name);
-    if (statSync(p).isDirectory()) out.push(...listRs(p));
-    else if (name.endsWith('.rs')) out.push(p);
-  }
-  return out;
-}
-
-function defaultModPath(srcDir, file) {
-  const rel = relative(srcDir, file).split(/[\\/]/);
-  const last = rel.pop().replace(/\.rs$/, '');
-  if (rel.length === 0 && (last === 'lib' || last === 'main')) return [];
-  if (last === 'mod') return rel;
-  return rel.concat(last);
-}
-
+// Logical scopes are separate from physical sources: #[path] and include! can load one
+// file more than once. Resolution follows bindings before selecting a domain owner.
 export function analyzeCrate(crateDir) {
+  crateDir = resolve(crateDir);
   const srcDir = join(crateDir, 'src');
-  const files = listRs(srcDir);
-  const sources = new Map(files.map((f) => [f, readFileSync(f, 'utf8')]));
-  const lib = join(srcDir, 'lib.rs');
-  const modPath = new Map(files.map((f) => [f, defaultModPath(srcDir, f)]));
-  // The top-level modules are the modules lib.rs declares at its top level: file modules (`mod x;`) and
-  // inline modules (`mod x { ... }`) that are not under `#[cfg(test)]`. Inline test modules count as the
-  // crate root, and a `mod x;` nested inside another module belongs to that module.
   const topModules = new Set();
-  if (sources.has(lib)) {
-    const declared = scanFile(sources.get(lib), [], true, new Set());
-    for (const d of declared.modDecls) if (d.scope.length === 0) topModules.add(d.name);
-    for (const m of declared.inlineMods) if (m.scope.length === 0 && !m.test && !m.local) topModules.add(m.name);
-  }
-
-  // First pass: `mod` declarations give #[path] targets and file-level test modules.
-  const scans = new Map();
-  const testFiles = new Set();
-  const scanOrder = files.slice().sort((a, b) => modPath.get(a).length - modPath.get(b).length);
-  for (const f of scanOrder) {
-    const scan = scanFile(sources.get(f), modPath.get(f), f === lib, topModules);
-    scans.set(f, scan);
-    for (const decl of scan.modDecls) {
-      const childPath = decl.scope.concat(decl.name);
-      let target = null;
-      if (decl.pathAttr) {
-        target = resolve(dirname(f), decl.pathAttr);
-        if (sources.has(target)) {
-          modPath.set(target, childPath);
-          // Re-scan the target with its real module path when it was already scanned.
-          if (scans.has(target)) scans.set(target, scanFile(sources.get(target), childPath, false, topModules));
-        }
-      } else {
-        const base = join(srcDir, ...childPath);
-        target = [`${base}.rs`, join(base, 'mod.rs')].find((p) => sources.has(p)) ?? null;
-      }
-      // A `#[path]` target outside src/ is not scanned, so it has no module path to inherit from.
-      if (target && decl.test && sources.has(target)) testFiles.add(target);
-    }
-  }
-  // Test-ness is inherited by the files below a test module.
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const f of files) {
-      if (testFiles.has(f)) continue;
-      const mp = modPath.get(f);
-      for (const t of testFiles) {
-        const tp = modPath.get(t);
-        if (tp.length < mp.length && tp.every((s, k) => s === mp[k])) { testFiles.add(f); grew = true; break; }
-      }
-    }
-  }
-
-  // Names lib.rs brings into the crate root with `use` (private ones are visible to children too), under
-  // the name the declaration binds: `pub use facts::FactRecord as SharedFact;` binds `SharedFact`.
-  // Names a glob re-export brings in (`pub use facts::*;`) are not tracked.
-  // A function-local `use` is not a root binding, and a `#[cfg(test)]` one binds only in test builds, so
-  // test aliases are kept apart from production ones.
-  const rootAlias = new Map();
-  const testAlias = new Map();
-  const libScan = scans.get(lib);
-  if (libScan) {
-    // A re-export can name an earlier one (`pub use crate::SharedFact as OtherFact;`), in any order, so
-    // repeat until no new binding appears. Each pass adds at least one binding or stops.
-    let added = true;
-    while (added) {
-      added = false;
-      for (const imp of libScan.imports) {
-        if (!imp.isUse || imp.local || imp.scope.length !== 0) continue;
-        // In the root module `self::x` and `crate::x` name the same item.
-        const segs = imp.segs[0] === 'crate' || imp.segs[0] === 'self' ? imp.segs.slice(1) : imp.segs;
-        const last = segs[segs.length - 1];
-        const binding = imp.alias ?? last;
-        if (last === '*' || binding === '_' || segs.length === 0) continue;
-        const map = imp.test ? testAlias : rootAlias;
-        if (map.has(binding)) continue;
-        let target;
-        if (topModules.has(segs[0])) {
-          if (segs.length < 2 && !imp.alias) continue;
-          target = segs[0];
-        } else {
-          // A root name bound by another re-export; a test re-export may name a production one.
-          target = (imp.test ? testAlias.get(segs[0]) : undefined) ?? rootAlias.get(segs[0]);
-          if (target === undefined || (segs.length < 2 && !imp.alias && binding === segs[0])) continue;
-        }
-        map.set(binding, target);
-        added = true;
-      }
-    }
-  }
-
-  const resolveTarget = (segs, scope, test) => {
-    let abs;
-    if (segs[0] === 'crate') abs = segs.slice(1);
-    else if (segs[0] === 'self') abs = scope.concat(segs.slice(1));
-    else if (segs[0] === 'super') {
-      let base = scope.slice();
-      let k = 0;
-      while (segs[k] === 'super') {
-        if (base.length === 0) return null;
-        base = base.slice(0, -1);
-        k++;
-      }
-      abs = base.concat(segs.slice(k));
-    } else return null; // an external crate, std, or a local name
-    if (abs.length === 0 || abs[0] === '*') return ROOT_MODULE;
-    if (topModules.has(abs[0])) return abs[0];
-    return (test ? testAlias.get(abs[0]) : undefined) ?? rootAlias.get(abs[0]) ?? ROOT_MODULE;
+  const edges = [];
+  const diagnostics = [];
+  const files = new Set();
+  const cache = new Map();
+  const scopes = [];
+  const references = [];
+  const activeFiles = new Set();
+  let work = 0;
+  const MAX_WORK = 2_000_000;
+  const makeScope = (parent, module, owner, test, directory) => {
+    const scope = { id: scopes.length, parent, module: null, moduleParent: null, owner, test,
+      directory, bindings: new Map(), globs: [] };
+    scope.module = module ?? scope;
+    scopes.push(scope);
+    return scope;
   };
+  const root = makeScope(null, null, ROOT_MODULE, false, srcDir);
+  const diagnostic = (file, pos, code, message) => {
+    diagnostics.push({ file: relative(crateDir, file), line: lineAt(readFileSync(file, 'utf8'), pos), code, message });
+  };
+  const bind = (scope, name, entry) => {
+    if (!name || name === '_') return;
+    const entries = scope.bindings.get(name) ?? [];
+    entries.push(entry);
+    scope.bindings.set(name, entries);
+  };
+  const tokensFor = (file) => {
+    if (cache.has(file)) return cache.get(file);
+    const src = readFileSync(file, 'utf8');
+    const strings = [];
+    const toks = tokenize(stripRust(src, strings)).concat(strings).sort((a, b) => a.pos - b.pos);
+    const data = { src, toks };
+    cache.set(file, data);
+    return data;
+  };
+  const addRef = (scope, segs, file, pos, test, extra = {}) => {
+    references.push({ scope, segs, file, pos, test, ...extra });
+  };
+  const load = (file, scope, directory, inheritedTest = scope.test) => {
+    if (!existsSync(file)) {
+      // A missing target cannot silently remove production or test dependencies.
+      diagnostics.push({ file: relative(crateDir, file), line: 1, code: 'missing_source', message: 'literal source target does not exist' });
+      return;
+    }
+    const physical = realpathSync(file);
+    if (activeFiles.has(physical)) {
+      diagnostics.push({ file: relative(crateDir, file), line: 1, code: 'recursive_source', message: 'recursive module or include loading' });
+      return;
+    }
+    if (scopes.length > 200_000 || activeFiles.size >= 128) {
+      diagnostics.push({ file: relative(crateDir, file), line: 1, code: 'source_limit', message: 'module instance or nesting limit exceeded' });
+      return;
+    }
+    activeFiles.add(physical);
+    files.add(file);
+    const { src, toks } = tokensFor(file);
+    const matching = (start, open, close) => {
+      let depth = 0;
+      for (let j = start; j < toks.length; j++) {
+        if (toks[j].t === open) depth++;
+        else if (toks[j].t === close && --depth === 0) return j;
+      }
+      return toks.length - 1;
+    };
+    const walk = (start, stop, current, dir, testContext) => {
+      let pendingTest = false;
+      let pathAttrs = [];
+      const test = () => testContext || pendingTest;
+      for (let i = start; i < stop; i++) {
+        const tok = toks[i].t;
+        const prev = toks[i - 1]?.t;
+        if (tok === '#' && (toks[i + 1]?.t === '[' || (toks[i + 1]?.t === '!' && toks[i + 2]?.t === '['))) {
+          const open = toks[i + 1].t === '[' ? i + 1 : i + 2;
+          const end = matching(open, '[', ']');
+          const attr = toks.slice(open + 1, end);
+          const compact = attr.filter(t => t.t !== 'STRING').map(t => t.t).join('');
+          if (compact === 'test' || isTestCfg(/^cfg\((.*)\)$/.exec(compact)?.[1])) pendingTest = true;
+          for (let k = 0; k < attr.length; k++) {
+            const value = attr[k];
+            if (value.t !== 'STRING') continue;
+            const key = attr[k - 2]?.t;
+            if (attr[k - 1]?.t === '=' && key === 'path') {
+              pathAttrs.push(value.value);
+              continue;
+            }
+            if (attr[k - 1]?.t === '=' && key === 'doc') continue;
+            // Only literal contents in a real attribute are examined. Comments and raw
+            // documentation strings cannot mask an adjacent serde attribute.
+            const parts = tokenize(value.value);
+            for (let n = 0; n < parts.length; n++) {
+              if (!isIdent(parts[n].t) || parts[n + 1]?.t !== '::' || parts[n - 1]?.t === '::') continue;
+              const segs = [parts[n].t];
+              let j = n + 1;
+              while (parts[j]?.t === '::' && isIdent(parts[j + 1]?.t)) { segs.push(parts[j + 1].t); j += 2; }
+              addRef(current, segs, file, value.pos, test(), { attr: true });
+              n = j - 1;
+            }
+          }
+          i = end;
+          continue;
+        }
+        if (tok === 'mod' && isIdent(toks[i + 1]?.t) && prev !== '::') {
+          const name = toks[i + 1].t;
+          const form = toks[i + 2]?.t;
+          if (form !== '{' && form !== ';') continue;
+          const topLevel = current === root && !test();
+          if (topLevel || (current === root && form === ';')) topModules.add(name);
+          const owner = topLevel || (current === root && form === ';') ? name : current.owner;
+          const child = makeScope(null, null, owner, test(), join(dir, name));
+          child.moduleParent = current.module;
+          bind(current, name, { kind: 'module', value: child, test: test() });
+          if (form === '{') {
+            const end = matching(i + 2, '{', '}');
+            walk(i + 3, end, child, join(dir, name), test());
+            i = end;
+          } else {
+            const targets = pathAttrs.length ? pathAttrs.map(p => resolve(current.module === scope.module ? dirname(file) : dir, p))
+              : [join(dir, name + '.rs'), join(dir, name, 'mod.rs')].filter(existsSync);
+            if (!targets.length) targets.push(join(dir, name + '.rs'));
+            for (const target of new Set(targets)) {
+              // External #[path] follows its physical containing directory. Ordinary
+              // foo.rs children live below foo/, and mod.rs children beside mod.rs.
+              const childDir = pathAttrs.length ? dirname(target)
+                : target.endsWith('/mod.rs') ? dirname(target) : target.replace(/\.rs$/, '');
+              load(target, child, childDir, test());
+            }
+            i += 2;
+          }
+          pendingTest = false;
+          pathAttrs = [];
+          continue;
+        }
+        if (tok === 'include' && toks[i + 1]?.t === '!' && toks[i + 2]?.t === '(') {
+          const end = matching(i + 2, '(', ')');
+          const arg = toks.slice(i + 3, end).filter(t => t.t !== ',');
+          if (arg.length === 1 && arg[0].t === 'STRING') load(resolve(dirname(file), arg[0].value), current, dir, test());
+          else diagnostic(file, toks[i].pos, 'computed_include', 'include! requires a literal path for boundary analysis');
+          i = end;
+          continue;
+        }
+        if (tok === 'extern' && toks[i + 1]?.t === 'crate' && toks[i + 2]?.t === 'self' && toks[i + 3]?.t === 'as') {
+          bind(current, toks[i + 4]?.t, { kind: 'module', value: root, test: test() });
+          i += 4;
+          continue;
+        }
+        if (tok === 'use' && prev !== '::' && prev !== '.') {
+          const tree = parseUseTree(toks, i + 1);
+          for (const { segs, alias } of tree.paths) {
+            const ref = { scope: current, segs, file, pos: toks[i].pos, test: test(), isUse: true };
+            references.push(ref);
+            if (segs.at(-1) === '*') current.globs.push(ref);
+            else {
+              const name = alias ?? (segs.at(-1) === 'self' ? segs.at(-2) : segs.at(-1));
+              bind(current, name, { kind: 'import', ref, test: test() });
+            }
+          }
+          i = tree.end - 1;
+          continue;
+        }
+        if (['struct', 'enum', 'type', 'trait', 'fn', 'const', 'static', 'union'].includes(tok) && isIdent(toks[i + 1]?.t)) {
+          bind(current, toks[i + 1].t, { kind: 'item', owner: current.owner, test: test() });
+        }
+        if (isIdent(tok) && toks[i + 1]?.t === '::' && prev !== '::' && prev !== '.' && !(prev === 'in' && toks[i - 2]?.t === '(')) {
+          const segs = [tok];
+          let j = i + 1;
+          while (toks[j]?.t === '::' && isIdent(toks[j + 1]?.t)) { segs.push(toks[j + 1].t); j += 2; }
+          addRef(current, segs, file, toks[i].pos, test());
+          i = j - 1;
+          continue;
+        }
+        if (tok === '{') {
+          const end = matching(i, '{', '}');
+          const block = makeScope(current, current.module, current.owner, test(), dir);
+          walk(i + 1, end, block, dir, test());
+          i = end;
+          pendingTest = false;
+          pathAttrs = [];
+        } else if (tok === ';') {
+          pendingTest = false;
+          pathAttrs = [];
+        }
+      }
+    };
+    walk(0, toks.length, scope, directory, inheritedTest);
+    activeFiles.delete(physical);
+  };
+  load(join(srcDir, 'lib.rs'), root, srcDir);
 
-  const edges = []; // { from, to, file, line, test, item }
-  for (const f of files) {
-    const scan = scans.get(f);
-    const src = sources.get(f);
-    const fileTest = testFiles.has(f);
-    for (const imp of scan.imports) {
-      const to = resolveTarget(imp.segs, imp.scope, fileTest || imp.test);
-      if (to === null) continue;
-      const from = topModules.has(imp.scope[0]) ? imp.scope[0] : ROOT_MODULE;
-      if (from === to) continue;
-      edges.push({
-        from,
-        to,
-        file: relative(crateDir, f).split(/[\\/]/).join('/'),
-        line: lineAt(src, imp.pos),
-        test: fileTest || imp.test,
-        item: imp.segs.join('::'),
+  const unique = values => [...new Map(values.map(v => [v.kind === 'module' ? 'm' + v.value.id : 'i' + v.owner, v])).values()];
+  const terminal = owner => ({ kind: 'item', owner });
+  const seenResolution = new Set();
+  const lookup = (scope, name, test, trail, lexical = true) => {
+    const key = `${scope.id}:${name}:${test}:${lexical}`;
+    if (trail.has(key)) return [];
+    if (++work > MAX_WORK) throw new Error('resolution_limit: boundary resolver work limit exceeded');
+    const next = new Set(trail).add(key);
+    const entries = (scope.bindings.get(name) ?? []).filter(e => !e.test || test);
+    // A test-only binding does not replace a production binding during production analysis.
+    if (entries.length) return unique(entries.flatMap(entry => {
+      if (entry.kind === 'import') return resolvePath(entry.ref.segs, entry.ref.scope, test, next);
+      return [entry];
+    }));
+    const found = [];
+    for (const glob of scope.globs) {
+      if (glob.test && !test) continue;
+      for (const target of resolvePath(glob.segs.slice(0, -1), glob.scope, test, next)) {
+        if (target.kind === 'module') found.push(...lookup(target.value, name, test, next, false));
+      }
+    }
+    if (found.length) return unique(found);
+    return lexical && scope.parent ? lookup(scope.parent, name, test, next, true) : [];
+  };
+  const resolvePath = (segments, scope, test, trail = new Set()) => {
+    let segs = segments.slice();
+    if (segs[0] === '::') return [];
+    let candidates;
+    if (segs[0] === 'crate') { candidates = [{ kind: 'module', value: root }]; segs.shift(); }
+    else if (segs[0] === 'self' || segs[0] === 'super') candidates = [{ kind: 'module', value: scope.module }];
+    else {
+      candidates = lookup(scope, segs.shift(), test, trail);
+      // Unresolved bare names are external crates or type parameters, not root aliases.
+    }
+    for (const name of segs) {
+      if (name === '*') break;
+      candidates = unique(candidates.flatMap(candidate => {
+        if (candidate.kind !== 'module') return [candidate]; // associated item keeps the defining owner
+        const module = candidate.value;
+        if (name === 'self') return [candidate];
+        if (name === 'super') return module.moduleParent ? [{ kind: 'module', value: module.moduleParent }] : [];
+        const found = lookup(module, name, test, trail, false);
+        // Unknown items in an explicit local module still belong to that module.
+        return found.length ? found : [terminal(module.owner)];
+      }));
+    }
+    return candidates;
+  };
+  for (const ref of references) {
+    const key = `${ref.scope.id}:${ref.segs.join('::')}:${ref.test}:${ref.file}:${ref.pos}`;
+    if (seenResolution.has(key)) continue;
+    seenResolution.add(key);
+    let targets = resolvePath(ref.segs, ref.scope, ref.test);
+    if (ref.segs.at(-1) === '*') {
+      // Importing the root namespace does not import every item eagerly. Its names
+      // resolve at each consumer. A domain glob also exposes re-exported owners.
+      targets = targets.flatMap(target => {
+        if (target.kind !== 'module' || target.value === root) return [];
+        const all = [target];
+        for (const name of target.value.bindings.keys()) all.push(...lookup(target.value, name, ref.test, new Set(), false));
+        return all;
       });
     }
+    for (const target of unique(targets)) {
+      const to = target.kind === 'module' ? target.value.owner : target.owner;
+      if (to === ref.scope.owner) continue;
+      edges.push({ from: ref.scope.owner, to, file: relative(crateDir, ref.file).split(/[\\/]/).join('/'),
+        line: lineAt(cache.get(ref.file).src, ref.pos), test: ref.test, item: ref.segs.join('::') });
+    }
   }
-  return { topModules, edges, files: files.map((f) => relative(crateDir, f).split(/[\\/]/).join('/')) };
+  return { topModules, edges, diagnostics, files: [...files].map(f => relative(crateDir, f).split(/[\\/]/).join('/')) };
 }
+
 
 // ---------------------------------------------------------------------------------------------
 // Data files.
@@ -505,7 +507,9 @@ export function check(root) {
   const data = loadData(root);
   if (!data) return { setupError: `missing ${DATA_REL}/domains.tsv or allowlist.tsv under ${root}` };
   if (data.error) return { setupError: data.error };
-  const analysis = analyzeCrate(crateDir);
+  let analysis;
+  try { analysis = analyzeCrate(crateDir); }
+  catch (error) { return { setupError: `source_analysis_failed: ${error.message}` }; }
   const unmapped = [...analysis.topModules].filter((m) => !data.domainOf.has(m)).sort();
   const violations = crossDomainEdges(analysis, data.domainOf).filter((e) => !data.allowed.has(`${e.from}\t${e.to}`));
   return { analysis, data, unmapped, violations };
@@ -602,6 +606,10 @@ function main() {
     return 0;
   }
   let status = 0;
+  for (const d of analysis.diagnostics ?? []) {
+    status = 1;
+    process.stdout.write(`FAIL  ${CRATE_REL}/${d.file}:${d.line} [${d.code}] ${d.message}\n`);
+  }
   if (unmapped.length) {
     status = 1;
     for (const m of unmapped) {

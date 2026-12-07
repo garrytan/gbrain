@@ -1,0 +1,7 @@
+**The Rust store dependency check follows indirect imports instead of letting them bypass the planned crate boundaries.**
+
+### Fixed
+- Resolve namespace aliases, glob imports, chained re-exports, literal macro paths, Unicode identifiers, and paths inside attributes to their defining storage domain.
+- Check source loaded through literal module paths and include targets, including files outside the source directory.
+- Run fail-first boundary regression tests in Rust CI and keep test modules under the dependency check.
+- Correct the existing dependency count from 680 to 685. Five pre-existing edges were hidden by the old resolver. Known loss: the shrink-only ratchet starts five higher than the old file claimed; no runtime dependencies change.

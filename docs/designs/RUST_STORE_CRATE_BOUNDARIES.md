@@ -86,9 +86,10 @@ graph TD
 ## 4. Today's cross-domain imports
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
-allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **680 module pairs** with
-**3,356 import sites**. Counts of module pairs per domain pair (row imports column; **bold**
-means against the target order):
+allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **685 module pairs** with
+**4,507 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+means against the target order). Resolution now counts use-site references and glob bindings, so
+import-site totals differ from the old lexical count without a runtime dependency change:
 
 | From \ to | pages | access | links | search | facts | sync | ops |
 |---|---|---|---|---|---|---|---|
@@ -96,8 +97,8 @@ means against the target order):
 | pages | · | **33** | **21** | **20** | **30** | **2** | **20** |
 | access | 35 | · | **7** | **3** | **22** | **2** | **17** |
 | links | 27 | 1 | · | **5** | **13** | **1** | **6** |
-| search | 29 | 5 | **3** | · | **10** | **1** | **1** |
-| facts | 44 | 31 | 16 | 9 | · | **1** | **21** |
+| search | 29 | 6 | **3** | · | **10** | **1** | **1** |
+| facts | 46 | 33 | 16 | 9 | · | **1** | **21** |
 | sync | 23 | 14 | 6 | 8 | 8 | · | **11** |
 | ops | 50 | 16 | 19 | 11 | 27 | 1 | · |
 
@@ -148,7 +149,7 @@ It does not see:
 - **Imports inside a module pair already on the allowlist.** The check works on module
   pairs, not items, so a new item imported along an existing pair passes. This keeps the
   Rust engine PRs green; a finer check would fail them.
-- **Macro-generated paths** other than `$crate`, which is skipped.
+- **Macro-generated paths** other than literal `$crate` paths, which are checked. General macro expansion and type-directed method calls require compiler analysis.
 
 ## 5. Keeping `impl Store` working
 
@@ -196,17 +197,27 @@ is still in `gbrain-store`. After step 7 the check retires.
 ## 7. The check
 
 `rust/scripts/check-store-boundaries.mjs` runs first in the `checks` job of
-`.github/workflows/rust-engine.yml`, the path-filtered Rust workflow, in under a second with
+`.github/workflows/rust-engine.yml`, the path-filtered Rust workflow, with
 the runner's Node and no Rust toolchain. It:
 
-1. reads every `.rs` file of `rust/crates/gbrain-store/src`, blanks comments, strings and
-   char literals, and finds each import and the top-level module it comes from (inline
-   `mod` blocks, `#[path]`, `#[cfg(test)]`, bare paths and renamed re-exports in `lib.rs`, and
-   `r#` identifiers are followed; names a glob re-export brings in are not tracked);
-2. maps both ends to domains with `domains.tsv`;
-3. fails on a cross-domain import whose module pair is not in `allowlist.tsv`, and on a
-   top-level module with no domain. The failure names the file, line, item and both
-   domains.
+1. tokenizes the crate's declared modules and literal `include!` targets, including files outside
+   `src/` and files without a `.rs` extension. Literal ordinary/raw `#[path]` and `cfg_attr`
+   path attributes retain the declaring module's owner. Comments and ordinary/raw documentation
+   strings do not create dependencies;
+2. resolves lexical module aliases, `extern crate self` aliases, explicit and glob imports,
+   non-root re-exports, raw/Unicode identifiers, attribute string paths including turbofish,
+   and literal `$crate` paths before choosing the true owner domain;
+3. checks test modules too. A nested test module keeps its enclosing domain. Root test modules
+   belong to the root facade, but importing the root namespace does not hide a referenced owner;
+4. fails on new cross-domain pairs absent from `allowlist.tsv`, on an unmapped top-level module,
+   and on missing or recursive literal source loads or computed `include!` paths. Explicit imports
+   take precedence over globs. Lexical sibling blocks do not share their private bindings.
+
+The Node checker is a bounded lexical resolver, not a compiler. It does not expand macros,
+resolve type-directed method calls, or prove arbitrary configuration predicates. Its limits are
+128 nested source loads, 200,000 logical scopes, and 2,000,000 name-resolution steps. A source
+loading limit or cycle fails closed. Configuration path alternatives are scanned conservatively.
+Full compiler-backed analysis remains the route for dependencies that require macro expansion.
 
 `--self-test` runs the fixtures under `rust/scripts/store-boundaries/fixtures`: `good` must
 pass, and each `bad-*` fixture must fail with exactly the findings in its `EXPECTED` file
@@ -228,6 +239,23 @@ on each tree (a directory holding `rust/crates/gbrain-store` and
 `rust/scripts/store-boundaries/*.tsv`), then sort and merge the outputs. The check prints a
 note, not a failure, for allowlist rows no import uses, so a PR that removes an import never
 fails.
+
+**Allowance ratchet.** CI checks at most 685 rows, every row in use, and exact pair-set equality
+with Appendix A. The ceiling can decrease, not increase. The baseline corrects the old count
+from 680 to 685; five dependencies already existed but the old resolver hid their owners.
+Known loss: the ratchet starts five higher than the old file claimed. No runtime dependency
+changes belong to this guard fix.
+
+### Named inputs for the crate split
+
+- `chunk_queries` → `owner_only`: `facts::OwnerOnlySources` re-exports `owner_only::OwnerOnlySources`; search needs the access-owned filter snapshot.
+- `memory_mutation_reads` → `generations`: `facts::hidden_by_rederive` re-exports `generations::fact_hidden_by_rederive`; fact reads need the pages-owned generation check.
+- `question_reads` → `generations`: the same `facts::hidden_by_rederive` re-export supplies the generation visibility check.
+- `timeline_queries` → `trust`: `timeline::TimelineTrust` passes through `timeline::tier` to `trust::RowTrust`; timeline reads need access-owned trust metadata.
+- `timeline_queries` → `write_receipt`: `timeline::TimelineReceipt` re-exports `write_receipt::WriteReceipt`; timeline reads need access-owned receipt metadata.
+
+Each pair is pre-existing, hidden by the old resolver. The crate split must assign an explicit
+access or pages dependency or move the relevant shared contract, rather than hide the pair again.
 
 **Adding a pair.** If a change needs a new cross-domain import, first try to move the code
 into the domain that owns it or take the item from `core`. If the plan agrees with the new
@@ -1165,3 +1193,13 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `jobs` | `seed` | 1 | `seed::MANIFEST` | dep ops → sync |
+
+### Corrected pre-existing owner pairs
+
+| From module | To module | Sites | Imported items | Lands in |
+|---|---|---|---|---|
+| `chunk_queries` | `owner_only` | pre-existing | `facts::OwnerOnlySources` | dep search → access; hidden by the old resolver |
+| `memory_mutation_reads` | `generations` | pre-existing | `facts::hidden_by_rederive` | dep facts → pages; hidden by the old resolver |
+| `question_reads` | `generations` | pre-existing | `facts::hidden_by_rederive` | dep facts → pages; hidden by the old resolver |
+| `timeline_queries` | `trust` | pre-existing | `timeline::TimelineTrust` | dep facts → access; hidden by the old resolver |
+| `timeline_queries` | `write_receipt` | pre-existing | `timeline::TimelineReceipt` | dep facts → access; hidden by the old resolver |
