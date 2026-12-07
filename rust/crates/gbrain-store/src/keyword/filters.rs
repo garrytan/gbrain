@@ -13,7 +13,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::cjk::CjkTerm;
+use super::cjk::{CjkGroup, CjkTerm};
 use super::tsearch::{TsVector, Weight, concat, fts_input, setweight, to_tsvector};
 use super::vector_cache::{VectorKind, cached};
 use crate::chunks::{ChunkRecord, SAFE_FENCE_CHUNKER_VERSION};
@@ -111,6 +111,9 @@ pub struct KeywordOptions {
     /// (`cjkMatchTerms`), matched with `LIKE` / `ILIKE` in place of the text search, with no
     /// handle arm (`keyword/cjk.rs`).
     pub cjk_terms: Option<Vec<CjkTerm>>,
+    /// The OR alternatives over `cjkTerms` (`cjkMatchGroups`); absent is one alternative holding every term.
+    #[serde(default)]
+    pub cjk_groups: Vec<CjkGroup>,
 }
 
 /// A parsed date bound.

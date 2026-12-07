@@ -13,10 +13,11 @@
  * index.ts spreads the whole module into STORE_MEMBERS, so every export is served. Row decoders and other helpers stay
  * unexported.
  */
-import { cjkMatchTerms, hasCJK, splitCJKQueryTerms } from '../../cjk.ts';
+import { cjkMatchAlternatives, cjkMatchGroups, cjkMatchTerms, hasCJK } from '../../cjk.ts';
 import { clampSearchLimit } from '../../engine.ts';
 import { CJK_CANDIDATE_CAP, PGLITE_CJK_CAPPED_CHUNKS, type CjkKeywordMeta } from '../../engine-sql/cjk-search.ts';
 import { rankByRarity } from '../../engine-sql/titles.ts';
+import { markKeywordTier } from '../../search/cjk-keyword-sql.ts';
 import { normalizeAlias } from '../../search/alias-normalize.ts';
 import { getFtsLanguage } from '../../fts-language.ts';
 import { searchLimitCap } from '../../search/eval-pool-depth.ts';
@@ -148,7 +149,8 @@ function cjkTerms(query: string): { text: string; ilike: boolean }[] {
 }
 
 /**
- * engine-sql/cjk-search.ts `searchKeywordCJK` as PGLite runs it, over the raw query: strict AND, the OR fallback when
+ * engine-sql/cjk-search.ts `searchKeywordCJK` as PGLite runs it, over the raw query: the strict match (the OR alternatives of
+ * `cjkMatchAlternatives`, each an AND of its terms, with `markKeywordTier` on the rows), the OR fallback when
  * `orFallback` applies and the strict rows fall short, and with `cjkKeyword` the bounded arm (bounded by work: the
  * store compares its chunk count with `pgliteCappedChunks`) and its `onMeta` report. `dedup` is searchKeyword.
  */
@@ -161,7 +163,7 @@ async function searchCjk(
   const started = performance.now();
   const bounded = opts?.cjkKeyword;
   const run = {
-    terms, dedup, orFallback: opts?.orFallback === true && splitCJKQueryTerms(query).length > 1,
+    terms, groups: cjkMatchAlternatives(query), dedup, orFallback: opts?.orFallback === true && terms.length > 1,
     ...(bounded ? {
       bounded: {
         cap: bounded.candidateCap ?? CJK_CANDIDATE_CAP, cappedChunks: bounded.pgliteCappedChunks ?? PGLITE_CJK_CAPPED_CHUNKS,
@@ -174,7 +176,7 @@ async function searchCjk(
       : out.capHit ? { incomplete: true, reason: 'candidate_budget', capped: true } : { incomplete: false, capped: true };
     bounded.onMeta?.({ ...meta, arm_ms: Math.round(performance.now() - started) });
   }
-  return out.rows.map(rowToSearchResult);
+  return out.rows.map(row => markKeywordTier(rowToSearchResult(row), row.match_tier));
 }
 
 export const searchKeywordChunks: StoreMember<[query: string, opts?: SearchOpts], SearchResult[]> = async (brain, query, opts) => {
@@ -205,9 +207,10 @@ export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & 
   const options = keywordOptions('countKeywordPages', query, opts);
   if (query.trim() === '') return 0;
   if (hasCJK(query)) {
-    // buildKeywordMatch's CJK arm: the terms ANDed, no handle arm; no terms match nothing.
+    // buildKeywordMatch's CJK arm: the alternatives ORed, the terms of each ANDed, no handle arm; no terms match nothing.
     options.cjkTerms = cjkTerms(query);
     if ((options.cjkTerms as unknown[]).length === 0) return 0;
+    options.cjkGroups = cjkMatchGroups(query).map(terms => ({ terms }));
   } else {
     options.handles = slugHandles(query, true) ?? [];
   }
@@ -221,6 +224,7 @@ export const searchKeywordPages: StoreMember<[query: string, opts: SearchOpts | 
     if (hasCJK(query)) {
       options.cjkTerms = cjkTerms(query);
       if ((options.cjkTerms as unknown[]).length === 0) return [];
+      options.cjkGroups = cjkMatchGroups(query).map(terms => ({ terms }));
     } else {
       options.handles = slugHandles(query, true) ?? [];
     }
