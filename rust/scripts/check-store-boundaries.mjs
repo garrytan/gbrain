@@ -201,6 +201,7 @@ function isTestCfg(expr) {
 export function analyzeCrate(crateDir) {
   crateDir = resolve(crateDir);
   const srcDir = join(crateDir, 'src');
+  const domainOf = loadData(resolve(crateDir, '../../..'))?.domainOf ?? new Map();
   const topModules = new Set();
   const edges = [];
   const diagnostics = [];
@@ -289,6 +290,7 @@ export function analyzeCrate(crateDir) {
           const open = toks[i + 1].t === '[' ? i + 1 : i + 2;
           const end = matching(open, '[', ']');
           const attr = toks.slice(open + 1, end), text = attr.filter(t => t.t !== 'STRING').map(t => t.t).join('');
+          if (attr.some(t => t.t === 'path')) diagnostic(file, toks[i].pos, 'banned_macro_path_attribute', 'path attributes inside macro tokens are not supported');
           if (attr.some(t => t.t === 'macro_use')) diagnostic(file, toks[i].pos, 'banned_macro_use', 'macro_use attributes are not supported');
           if (attr.some(t => t.t === 'macro_export')) diagnostic(file, toks[i].pos, 'banned_macro_export', 'macro_export attributes are not supported');
           if (['cfg', 'cfg_attr'].includes(attr[0]?.t) && /\b(?:any|all)\(\)/.test(text)) diagnostic(file, toks[i].pos, 'empty_cfg_predicate', 'empty any()/all() predicates are not supported');
@@ -336,7 +338,7 @@ export function analyzeCrate(crateDir) {
           const attr = toks.slice(open + 1, end);
           const compact = attr.filter(t => t.t !== 'STRING').map(t => t.t).join('');
           if (compact === 'test' || isTestCfg(/^cfg\((.*)\)$/.exec(compact)?.[1])) pendingTest = true;
-          const attrName = attr[0]?.t;
+          const attrName = attr.some(t => t.t === 'serde') ? 'serde' : attr[0]?.t;
           if (['cfg', 'cfg_attr'].includes(attrName)) {
             if (/\b(?:any|all)\(\)/.test(compact)) diagnostic(file, toks[i].pos, 'empty_cfg_predicate', 'empty any()/all() predicates are not supported');
             if (!pendingTest) conditionalBinding = true;
@@ -483,7 +485,18 @@ export function analyzeCrate(crateDir) {
               if (body[k].t === 'include' || (body[k].t === '$' && isIdent(body[k + 1]?.t) && body[k + 2]?.t === '!')) {
                 diagnostic(file, body[k].pos, 'banned_macro_loader', 'macro bodies cannot name include or invoke a metavariable');
               }
-              if (['struct', 'enum', 'type', 'trait', 'fn', 'const', 'static', 'mod', 'union'].includes(body[k].t) && isIdent(body[k + 1]?.t)) generated.push(body[k + 1].t);
+              if (body[k].t === 'use') {
+                const endUse = body.findIndex((t, n) => n > k && t.t === ';');
+                if (body.slice(k, endUse < 0 ? body.length : endUse).some((t, n, a) => t.t === '$' && a[n + 1]?.t !== 'crate')) diagnostic(file, body[k].pos, 'banned_macro_metavariable_path', 'macro use trees cannot contain metavariable segments');
+              }
+              if (body[k].t === '$' && isIdent(body[k + 1]?.t) && body[k + 1].t !== 'crate' &&
+                  (body[k - 1]?.t === '::' || body[k + 2]?.t === '::' || body[k - 1]?.t === 'use')) {
+                diagnostic(file, body[k].pos, 'banned_macro_metavariable_path', 'macro use/path tokens cannot contain metavariable segments');
+              }
+              if (['struct', 'enum', 'type', 'trait', 'fn', 'const', 'static', 'mod', 'union'].includes(body[k].t)) {
+                if (isIdent(body[k + 1]?.t)) generated.push(body[k + 1].t);
+                else if (body[k + 1]?.t === '$') generated.push('*');
+              }
             }
             macroDefinitions.push({ name, owner: current.owner, file, pos: toks[i].pos, generated });
             scanPaths(i + 4, end, current, test(), { macroBody: true });
@@ -618,7 +631,7 @@ export function analyzeCrate(crateDir) {
         if (name === 'super') return module.moduleParent ? [{ kind: 'module', value: module.moduleParent }] : [];
         const found = lookup(module, name, test, trail, false, index < segs.length - 1 ? 'type' : namespace);
         // Unknown items in an explicit local module still belong to that module.
-        return found.length ? found : namespace === 'exact' ? [] : [terminal(module.owner)];
+        return found.length ? found : namespace === 'exact' ? [] : [{ ...terminal(module.owner), unknown: true }];
       }));
     }
     return candidates;
@@ -655,8 +668,9 @@ export function analyzeCrate(crateDir) {
   }
   for (const ref of references.filter(r => r.isUse)) {
     const name = ref.segs.at(-1);
+    const importTargets = resolvePath(ref.segs, ref.scope, ref.test);
     for (const def of macroDefinitions) {
-      if (def.generated.includes(name)) diagnostic(ref.file, ref.pos, 'banned_generated_item_import', 'items defined by macro_rules cannot be imported or aliased');
+      if (importTargets.some(t => t.unknown && t.owner === def.owner) && (def.generated.includes(name) || def.generated.includes('*'))) diagnostic(ref.file, ref.pos, 'banned_generated_item_import', 'items defined by macro_rules cannot be imported or aliased');
     }
     const macroTarget = resolvePath(ref.segs, ref.scope, ref.test).some(t => t.macroOnly);
     if (ref.publicUse && (macroTarget || macroDefinitions.some(d => d.name === name))) {
@@ -687,7 +701,7 @@ export function analyzeCrate(crateDir) {
     for (const target of new Map(unique(targets).map(t => [t.kind === 'module' ? t.value.owner : t.owner, t])).values()) {
       const to = target.kind === 'module' ? target.value.owner : target.owner;
       if (to === ref.scope.owner) continue;
-      if (ref.macroBody && ['crate', '::'].includes(ref.segs[0])) diagnostic(ref.file, ref.pos, 'banned_macro_domain_path', 'macro_rules body names a path owned by another module');
+      if (ref.macroBody && ['crate', '::'].includes(ref.segs[0]) && domainOf.get(to) !== domainOf.get(ref.scope.owner)) diagnostic(ref.file, ref.pos, 'banned_macro_domain_path', 'macro_rules body names a path owned by another domain');
       edges.push({ from: ref.scope.owner, to, file: relative(crateDir, ref.file).split(/[\\/]/).join('/'),
         line: lineAt(cache.get(ref.file).src, ref.pos), test: ref.test, item: ref.segs[0] === '::' ? '::' + ref.segs.slice(1).join('::') : ref.segs.join('::') });
     }

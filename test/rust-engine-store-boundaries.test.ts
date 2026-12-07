@@ -1335,4 +1335,54 @@ for (const c of banRegressionCases) {
     const r = run('--root', root); expect(r.code).toBe(1); expect(r.stdout).toContain('[conditional_binding_shadow]');
   });
 
+  const finalCases = (() => {
+    const SRC = STORE_SRC;
+type FinalCase = { id: string; title: string; files: Record<string, string>; domains?: Record<string, string>; allow?: string[][]; serde?: boolean; want: number; diagnostic?: string; baseline?: number };
+const file = (name: string) => `${SRC}/${name}.rs`;
+const generated = 'macro_rules! make_type { ($n:ident) => { pub struct $n; } }\nmake_type!(Generated);\n';
+const loader = 'macro_rules! load { () => { #[path = "../external.rs"] mod external; }; }\nload!();\n';
+const derive = (attr: string, _target: string) => `#[derive(serde::Serialize)]\npub struct Record {\n    ${attr}\n    value: u32,\n}\npub fn skip(_: &u32) -> bool { false }\npub fn make() -> Record { Record { value: 1 } }\n`;
+
+const finalFiveCases: FinalCase[] = [
+  { id: 'F1-original-core', title: 'Generated identifier imported from core is forbidden', files: { [file('kv')]: generated, [file('pages')]: 'use crate::kv::Generated;\npub fn take(_: Generated) {}\n' }, want: 1, diagnostic: 'banned_generated_item_import' },
+  { id: 'F1-same-domain', title: 'Generated identifier imported from a same-domain sibling is forbidden', domains: { pages_helper: 'pages' }, files: { [file('pages_helper')]: generated, [file('pages')]: 'use crate::pages_helper::Generated;\npub fn take(_: Generated) {}\n' }, want: 1, diagnostic: 'banned_generated_item_import' },
+  { id: 'F1-cross-allowed', title: 'Generated identifier prohibition is not bypassed by a valid allowance', domains: { pages_helper: 'facts' }, allow: [['pages', 'pages_helper']], files: { [file('pages_helper')]: generated, [file('pages')]: 'use crate::pages_helper::Generated;\npub fn take(_: Generated) {}\n' }, want: 1, diagnostic: 'banned_generated_item_import' },
+  { id: 'F2-cross-ordinary', title: 'An unrelated uninvoked macro does not taint an allowed ordinary import', allow: [['facts', 'pages']], files: { [file('kv')]: 'macro_rules! unused { () => { struct PageRecord; }; }\n', [file('pages')]: 'pub struct PageRecord;\n', [file('facts')]: 'use crate::pages::PageRecord;\npub fn take(_: PageRecord) {}\n' }, want: 0 },
+  { id: 'F2-same-ordinary', title: 'An unrelated uninvoked macro does not taint an ordinary same-domain import', domains: { pages_helper: 'pages' }, files: { [file('kv')]: 'macro_rules! unused { () => { struct PageRecord; }; }\n', [file('pages_helper')]: 'pub struct PageRecord;\n', [file('pages')]: 'use crate::pages_helper::PageRecord;\npub fn take(_: PageRecord) {}\n' }, want: 0 },
+  { id: 'F2-invoked-unrelated', title: 'A generated namesake in a different module does not taint an ordinary import', allow: [['facts', 'pages']], files: { [file('kv')]: 'macro_rules! unrelated { () => { pub struct PageRecord; }; }\nunrelated!();\n', [file('pages')]: 'pub struct PageRecord;\n', [file('facts')]: 'use crate::pages::PageRecord;\npub fn take(_: PageRecord) {}\n' }, want: 0 },
+  { id: 'F2-actual-generated', title: 'A literal generated definition still cannot be imported', files: { [file('kv')]: 'macro_rules! generated { () => { pub struct Made; }; }\ngenerated!();\n', [file('pages')]: 'use crate::kv::Made;\npub fn take(_: Made) {}\n' }, want: 1, diagnostic: 'banned_generated_item_import' },
+  ...['pages', 'facts', 'core'].map(domain => ({ id: `F3-${domain}`, title: `${domain === 'pages' ? 'Allow' : 'Reject'} macro trait path with helper mapped to ${domain}`, domains: { pages_helper: domain }, allow: domain === 'facts' ? [['pages', 'pages_helper']] : [], files: { [file('pages_helper')]: 'pub trait Helper {}\n', [file('pages')]: 'pub struct PageRecord;\nmacro_rules! impl_helper { () => { impl $crate::pages_helper::Helper for PageRecord {} }; }\nimpl_helper!();\n' }, want: domain === 'pages' ? 0 : 1, ...(domain === 'pages' ? {} : { diagnostic: 'banned_macro_domain_path' }) })),
+  { id: 'F4-macro-parent', title: 'Reject parent-relative module loading emitted by a macro', files: { [file('pages')]: loader, 'rust/crates/gbrain-store/external.rs': 'pub fn harmless() {}\n' }, want: 1, diagnostic: 'banned_module_path' },
+  { id: 'F4-macro-hidden-cross', title: 'Reject loader even when its unseen target imports another domain', files: { [file('pages')]: loader, [file('facts')]: 'pub struct FactRecord;\n', 'rust/crates/gbrain-store/external.rs': 'use crate::facts::FactRecord;\npub fn take(_: FactRecord) {}\n' }, want: 1, diagnostic: 'banned_module_path' },
+  { id: 'F4-macro-hidden-same', title: 'Loader syntax prohibition does not depend on target domain', files: { [file('pages')]: 'pub struct PageRecord;\n' + loader, 'rust/crates/gbrain-store/external.rs': 'use crate::pages::PageRecord;\npub fn take(_: PageRecord) {}\n' }, want: 1, diagnostic: 'banned_module_path' },
+  { id: 'F4-direct-parent', title: 'Existing control rejects the same parent-relative loader outside a macro', files: { [file('pages')]: '#[path = "../external.rs"] mod external;\n', 'rust/crates/gbrain-store/external.rs': 'pub fn harmless() {}\n' }, want: 1, diagnostic: 'banned_module_path' },
+  { id: 'F4-direct-sibling', title: 'A direct same-directory module loader remains supported', files: { [file('pages')]: '#[path = "external.rs"] mod external;\n', [file('external')]: 'pub fn harmless() {}\n' }, want: 0 },
+  { id: 'F5-cross-escaped', title: 'Reject escaped serde skip_serializing_if nested in cfg_attr', serde: true, files: { [file('pages')]: derive('#[cfg_attr(unix, serde(skip_serializing_if = "crate::f\\x61cts::skip"))]', 'facts'), [file('facts')]: 'pub fn skip(_: &u32) -> bool { false }\n' }, want: 1, diagnostic: 'escaped_path_string' },
+  { id: 'F5-same-escaped', title: 'Nested serde escaped-path ban also holds for same-domain targets', serde: true, files: { [file('pages')]: derive('#[cfg_attr(unix, serde(skip_serializing_if = "crate::p\\x61ges::skip"))]', 'pages') }, want: 1, diagnostic: 'escaped_path_string' },
+  { id: 'F5-direct-escaped', title: 'Existing control rejects the direct escaped serde spelling', serde: true, files: { [file('pages')]: derive('#[serde(skip_serializing_if = "crate::f\\x61cts::skip")]', 'facts'), [file('facts')]: 'pub fn skip(_: &u32) -> bool { false }\n' }, want: 1, diagnostic: 'escaped_path_string' },
+  { id: 'F5-same-plain', title: 'Allow ordinary nested serde same-domain paths', serde: true, files: { [file('pages')]: derive('#[cfg_attr(unix, serde(skip_serializing_if = "crate::pages::skip"))]', 'pages') }, want: 0 },
+  { id: 'F5-cross-plain', title: 'Ordinary nested serde cross-domain path still creates an edge', serde: true, files: { [file('pages')]: derive('#[cfg_attr(unix, serde(skip_serializing_if = "crate::facts::skip"))]', 'facts'), [file('facts')]: 'pub fn skip(_: &u32) -> bool { false }\n' }, want: 1, diagnostic: 'crosses a domain boundary' },
+  { id: 'META-use-leading-cross', title: 'Reject an import whose macro metavariable supplies the path root across domains', files: { [file('facts')]: 'pub struct FactRecord;\n', [file('pages')]: 'macro_rules! import_type { ($m:ident) => { use $m::facts::FactRecord; }; }\nimport_type!(crate);\npub fn take(_: FactRecord) {}\n' }, want: 1 },
+  { id: 'META-use-leading-same', title: 'Macro computed-import syntax ban also applies within one domain', domains: { pages_helper: 'pages' }, files: { [file('pages_helper')]: 'pub struct Record;\n', [file('pages')]: 'macro_rules! import_type { ($m:ident) => { use $m::pages_helper::Record; }; }\nimport_type!(crate);\npub fn take(_: Record) {}\n' }, want: 1 },
+  { id: 'META-path-leading-cross', title: 'Reject a type path whose macro metavariable supplies the path root', files: { [file('facts')]: 'pub struct FactRecord;\n', [file('pages')]: 'macro_rules! take_type { ($m:ident) => { pub fn take(_: $m::facts::FactRecord) {} }; }\ntake_type!(crate);\n' }, want: 1 },
+  { id: 'META-path-leading-same', title: 'Macro computed-path syntax ban also applies within one domain', domains: { pages_helper: 'pages' }, files: { [file('pages_helper')]: 'pub struct Record;\n', [file('pages')]: 'macro_rules! take_type { ($m:ident) => { pub fn take(_: $m::pages_helper::Record) {} }; }\ntake_type!(crate);\n' }, want: 1 },
+  { id: 'META-use-root-segment', title: 'Investigate existing handling of a metavariable in a macro use path', files: { [file('facts')]: 'pub struct FactRecord;\n', [file('pages')]: 'macro_rules! import_type { ($m:ident, $n:ident) => { use crate::$m::$n; }; }\nimport_type!(facts, FactRecord);\npub fn take(_: FactRecord) {}\n' }, want: 1 },
+  { id: 'META-path-segment', title: 'Reject a macro-computed path made from identifier segments', files: { [file('kv')]: 'pub struct Record;\n', [file('pages')]: 'use crate::kv;\nmacro_rules! take_type { ($m:ident, $n:ident) => { pub fn take(_: $m::$n) {} }; }\ntake_type!(kv, Record);\n' }, want: 1 },
+];
+
+return finalFiveCases;
+})();
+  for (const c of finalCases) it(`final ${c.id}: ${c.title}`, () => {
+    const root = mkdtempSync(join(tmpdir(), 'store-final-five-')); tempDirs.push(root);
+    const domains: Record<string, string> = { kv: 'core', pages: 'pages', facts: 'facts', ...c.domains };
+    const files = { [`${STORE_SRC}/lib.rs`]: Object.keys(domains).map(n => `pub mod ${n};`).join('\n'), [`${STORE_SRC}/kv.rs`]: '', [`${STORE_SRC}/pages.rs`]: '', [`${STORE_SRC}/facts.rs`]: '', ...c.files };
+    for (const [name, text] of Object.entries(files)) { const path = join(root, name); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); }
+    const data = join(root, 'rust/scripts/store-boundaries'); mkdirSync(data, { recursive: true });
+    writeFileSync(join(data, 'domains.tsv'), Object.entries(domains).map(r => r.join('\t')).join('\n') + '\n');
+    for (const name of ['allowlist.tsv', 'baseline.tsv']) writeFileSync(join(data, name), (c.allow ?? []).map(r => r.join('\t')).join('\n') + '\n');
+    const result = run('--root', root); expect(result.code).toBe(c.want);
+    if (c.diagnostic) expect(result.stdout).toContain(c.id.startsWith('F4-macro') ? 'banned_macro_path_attribute' : c.diagnostic);
+    if (c.id.startsWith('META-') && c.id.includes('leading')) expect(result.stdout).toContain('banned_macro_metavariable_path');
+  });
+
 });
