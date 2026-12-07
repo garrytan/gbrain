@@ -403,8 +403,11 @@ export class RustEngine implements BrainEngine {
     } catch (error) {
       this._claiming = false;
       const failure = storeFailure as { error: unknown } | null;
-      if (failure && this._owner?.role === 'client') {
-        // A takeover whose store would not open: the engine ends disconnected, as an open that fails does, and its calls
+      // A takeover that found the store directory gone is refused before this process holds the lock (electOwner's guard), so no
+      // store open failed and `failure` is null; the owner it had went away all the same, so it ends the same way.
+      const storeGone = (error as { code?: unknown } | null)?.code === 'brain_missing';
+      if ((failure || storeGone) && this._owner?.role === 'client') {
+        // A takeover whose store would not open or is gone: the engine ends disconnected, as an open that fails does, and its calls
         // see the store's own error.
         this._owner = null;
         this._connected = false;
