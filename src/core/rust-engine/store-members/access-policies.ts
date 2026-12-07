@@ -67,6 +67,13 @@ function unlabelledWriterPolicyRendered(policy: WriterReadPolicy, member = 'read
   const fragment = (record: Parameters<typeof renderForStoreCaller>[0]) =>
     `(${renderForStoreCaller(record, () => callerAccessAllowedSql('p'))} AND TRUE)`;
   if (text === fragment({})) return off;
+  // MF8/C-L4-2: on a brain whose config holds no member-access restriction the writer's policy is the short
+  // member-access form (the store's `open`), with the owner-only test the policy's own owner flag decides — the
+  // owner speaking for itself renders no owner-only test, every other writer (a demoted owner, a slug-fenced
+  // owner credential, an on_behalf_of owner audience, a subagent namespace) renders it. Without this form the
+  // store refused such a writer's read as an unmodelled widening.
+  if (currentCallerAccess().restricted === false
+    && text === fragment({ restricted: false, ...(policy.owner ? { owner: true } : {}) })) return { ...off, open: true };
   // A writer with no identity (an unbound or anonymous writer): its policy renders in a record of its own folder
   // coverage, so the store reads that coverage instead of the live pending prefixes (callerRecord).
   const folderCoverage = policy.folderCoverage.map(c => ({ source_id: c.source_id, prefix: c.prefix }));

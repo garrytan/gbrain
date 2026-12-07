@@ -55,6 +55,15 @@ export async function excludesPrivateWritesAtAdmission(engine: SqlEngine, remote
  */
 export async function authorizePageVisibility(engine: VisibilityEngine, authority: WriteAuthority, page: string, opts: { lock?: boolean } = {}): Promise<void> {
   if (!authority.remote) return;
+  // MF8/C-L4-2: the owner-only tests apply to a write's visibility reads for every caller that is not the live
+  // owner speaking for itself. A caller whose credential IS the owner's but that does not speak for itself — a
+  // demoted owner, a slug-fenced owner credential, an on_behalf_of owner audience, a subagent namespace — reads
+  // as the owner by its record, so a probe or policy read keyed on the record's owner flag alone is served with
+  // the owner-only test off and the owner-only-lineage page is not hidden from it. The judgement is the live one
+  // the owner-only source check below makes (storedOwnerSpeaksForItself); read it at most once per check.
+  const speaksForItself = (): Promise<boolean> => currentCallerAccess().owner
+    ? storedOwnerSpeaksForItself(engine, authority)
+    : Promise.resolve(false);
   const slug = authorizedSlug(authority, page);
   // GBRA-108 design 1: a labelled-only writer reads only pages that name it, so the empty-identity shortcut (a page every
   // caller reads) does not apply to it.
@@ -92,13 +101,25 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
     // or member lookup. An unreadable probe skips the shortcut: the typed policy read below decides the page alone, with
     // the same answers (a page any caller reads passes, one no identity opens is the owner's live page or refused).
     if (probe) {
-      if (probe.identity_may_open == null) return;
-      if (!probe.identity_may_open && !(owner = await ownerOnLivePage())) throw pageNotVisibleError();
+      if (probe.identity_may_open == null) {
+        // MF8/C-L4-2: a null answer says the strictest empty-identity policy hides no row of the page. A caller
+        // that reads as the owner by its record without speaking for itself is served the probe with the
+        // owner-only test off, so the null answer is not the strictest reading for it: judge the page by the
+        // typed policy read below, whose owner-only test applies to every caller that is not the live owner
+        // speaking for itself. The true owner (and every caller whose record does not read as the owner) takes
+        // the shortcut as before.
+        if (!(currentCallerAccess().owner && !await speaksForItself())) return;
+      } else if (!probe.identity_may_open && !(owner = await ownerOnLivePage())) throw pageNotVisibleError();
     }
   }
   const policy = await readRemotePolicyNow(engine);
   const hidePrivate = excludePrivate || !policy.privacyRelaxed;
-  if (!hidePrivate && !policy.restricted && !labelled) return;
+  if (!hidePrivate && !policy.restricted && !labelled) {
+    // MF8/C-L4-2: the owner-only lineage test survives every operator relaxation (writerReadPolicy applies it
+    // for every caller that is not the live owner speaking for itself), so this shortcut is the owner's alone on
+    // a brain that may hold owner-only rows; every other caller is judged by the typed policy read below.
+    if (currentCallerAccess().owner ? await speaksForItself() : !await ownerOnlySourcesPresent(engine)) return;
+  }
   // A live page is hidden when the writer's member-access policy fails it, or, when `hide`, its privacy part does. A
   // soft-deleted row (no live one) is judged by the same policy (readPageHiddenFromWriter), so a write never republishes it.
   const hiddenUnder = async (hide: boolean) => {

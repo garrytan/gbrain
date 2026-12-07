@@ -60,7 +60,11 @@ export interface WriterReadPolicy {
 
 /** The SQL text of `policy` over page alias `pageAlias`: member access, then privacy when `hidePrivate`. */
 export function renderWriterReadPolicy(policy: WriterReadPolicy, pageAlias: string, hidePrivate: boolean): string {
-  const fragment = withCallerAccess({ folderCoverage: policy.folderCoverage, ...(policy.owner ? { owner: true } : {}) },
+  // MF8/C-L4-2: the policy's own owner flag decides the owner-only test, never the ambient caller record. The flag
+  // is the live judgement (the owner speaking for itself, writerReadPolicy); a caller whose credential IS the
+  // owner's but that does not speak for itself (a demoted owner, a slug-fenced owner credential, an on_behalf_of
+  // owner audience, a subagent namespace) renders with the flag false, so the owner-only test applies to it.
+  const fragment = withCallerAccess({ folderCoverage: policy.folderCoverage, owner: policy.owner },
     () => readPolicyFragment(pageAlias, { all: policy.identities }, hidePrivate, policy.satisfiedRuleIds));
   return policy.labelledOnly ? `(${fragment} AND ${labelledOnlyForSql(pageAlias, policy.identities, policy.satisfiedRuleIds)})` : fragment;
 }

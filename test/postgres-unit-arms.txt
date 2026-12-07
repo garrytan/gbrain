@@ -303,7 +303,6 @@ test/engine-parity/embedding-install.test.ts
 test/engine-parity/enclosed-plain-root.test.ts
 test/engine-parity/enforced-member-reads.test.ts
 test/engine-parity/entity-anchor-reads.test.ts
-test/engine-parity/extract-entities-review-fixes.test.ts
 test/engine-parity/entity-basename.test.ts
 test/engine-parity/entity-card-option-reads.test.ts
 test/engine-parity/entity-card-references.test.ts
@@ -317,6 +316,7 @@ test/engine-parity/eval-harness-reads.test.ts
 test/engine-parity/export-bytes.test.ts
 test/engine-parity/extract-all-segmented.test.ts
 test/engine-parity/extract-bookkeeping.test.ts
+test/engine-parity/extract-entities-review-fixes.test.ts
 test/engine-parity/extract-takes-reads.test.ts
 test/engine-parity/extract-takes.test.ts
 test/engine-parity/extraction.test.ts
@@ -462,9 +462,9 @@ test/engine-parity/mcp-get-tags.test.ts
 test/engine-parity/meeting-pages.test.ts
 test/engine-parity/meetings-connector-sync-end-to-end.test.ts
 test/engine-parity/meetings-sync.test.ts
+test/engine-parity/member-write-rechecks.test.ts
 test/engine-parity/member-writes-hidden-entities.test.ts
 test/engine-parity/member-writes-on-hidden-pages.test.ts
-test/engine-parity/member-write-rechecks.test.ts
 test/engine-parity/memory-mutation-reads.test.ts
 test/engine-parity/memory-proposal-reads.test.ts
 test/engine-parity/memory-recall-dates.test.ts
@@ -808,6 +808,7 @@ test/engine-parity/write-outcome-order.test.ts
 test/engine-parity/write-request-cancel.test.ts
 test/engine-parity/write-request-reads.test.ts
 test/engine-parity/writer-admin.test.ts
+test/engine-parity/writer-read-owner-only.test.ts
 test/engine-parity/writer-registration.test.ts
 test/engine-parity/writer-release.test.ts
 test/engine-parity/writer-status.test.ts
