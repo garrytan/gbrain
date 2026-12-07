@@ -11,6 +11,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { noteBelief } from '../belief/ledger.ts';
 
 /** A row reference: `table` is the owning table name, `id` its primary key (stringified). */
 export interface DerivationRef { table: string; id: string | number }
@@ -119,6 +120,7 @@ export async function hideDerivedRows(tx: BrainEngine, rows: readonly DerivedRow
         SELECT id, true AS now FROM hid UNION ALL SELECT id, false AS now FROM gone`, [numeric, mark.sourceId]);
       hiddenNow = pages.filter(row => row.now).map(row => String(row.id));
       count = pages.length;
+      if (hiddenNow.length) noteBelief({ kind: 'derived_hidden', table: 'pages', ids: hiddenNow.map(Number) });
     }
     if (count) hidden[table] = count;
     if (count < ids.length) markedOnly[table] = ids.length - count;

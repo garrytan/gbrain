@@ -30,6 +30,7 @@ export type BeliefNote =
   | { kind: 'withdrawn'; factIds: number[] }
   | { kind: 'superseded'; oldId: number; newId: number | null }
   | { kind: 'purged'; table: 'facts' | 'takes' | 'pages'; ids: number[]; request: string; derivedWalk?: 'truncated' }
+  | { kind: 'derived_hidden'; table: 'pages'; ids: number[] }
   | { kind: 'transferred'; fromSlug: string; table: 'facts' | 'takes' | 'links'; ids: number[] }
   /** A tier change another writer caused (derived propagation): the batch's own `trust.retiered` for the row carries this cause. */
   | { kind: 'retier_cause'; table: 'facts' | 'takes' | 'pages'; rowId: number; cause: Record<string, unknown> }
@@ -347,7 +348,10 @@ function pageDrafts(d: DiffContext, stream: Stream, lifetime: string, after: Sub
   }
   let silenced = false;
   if (p0!.slug !== p1!.slug) emit('page.renamed', { old_slug: p0!.slug, new_slug: p1!.slug }, p1!.tier);
-  if (!p0!.deleted && p1!.deleted) { emit('page.deleted', { revision_before: p0!.revision, revision_after: p1!.revision }, p0!.tier); silenced = true; }
+  if (!p0!.deleted && p1!.deleted) {
+    if (d.batch.notes.some(n => n.kind === 'derived_hidden' && n.table === 'pages' && n.ids.includes(p1!.id))) return true;
+    emit('page.deleted', { revision_before: p0!.revision, revision_after: p1!.revision }, p0!.tier); silenced = true;
+  }
   else if (p0!.deleted && !p1!.deleted) { emit('page.restored', { revision_before: p0!.revision, revision_after: p1!.revision }, p1!.tier); silenced = true; }
   else if (p0!.revision !== p1!.revision) emit(d.opts.pageEventType ?? 'page.published', { revision_before: p0!.revision, revision_after: p1!.revision }, p1!.tier);
   else if (p0!.visible !== p1!.visible) emit('page.visibility_changed', { visible: p1!.visible }, p1!.tier);
@@ -439,7 +443,8 @@ export async function finalizeBeliefEvents(tx: BrainEngine, batch: Batch): Promi
     }
   }
   if (preimageInvariantEnforced()) {
-    const needs = streams.flatMap(s => s.pre && s.post && s.pre.id === s.post.id && s.pre.revision !== s.post.revision && !s.pre.large && !s.post.large
+    const hiddenPages = new Set(batch.notes.flatMap(n => n.kind === 'derived_hidden' && n.table === 'pages' ? n.ids : []));
+    const needs = streams.flatMap(s => s.pre && s.post && s.pre.id === s.post.id && s.pre.revision !== s.post.revision && !s.pre.large && !s.post.large && !hiddenPages.has(s.post.id)
       ? [{ pageId: s.post.id, slug: s.pre.slug, revision: s.pre.revision }] : []);
     const missing = await missingPreimages(tx, needs);
     if (missing.length) {
