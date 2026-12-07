@@ -296,12 +296,15 @@ export function analyzeCrate(crateDir) {
           if (attr.some(t => t.t === 'macro_export')) diagnostic(file, toks[i].pos, 'banned_macro_export', 'macro_export attributes are not supported');
           if (['cfg', 'cfg_attr'].includes(attr[0]?.t) && /\b(?:any|all)\(\)/.test(text)) diagnostic(file, toks[i].pos, 'empty_cfg_predicate', 'empty any()/all() predicates are not supported');
         }
-        // Macro definitions and macro arguments can both emit an out-of-line module.
-        if (toks[i].t === 'mod' && isIdent(toks[i + 1]?.t) && toks[i + 2]?.t === ';') diagnostic(file, toks[i].pos, 'banned_macro_file_module', 'file module declarations inside macros are not supported');
+        // Macro definitions and macro arguments can both emit a module, named directly or by a metavariable.
+        const modName = toks[i].t === 'mod' ? (toks[i + 1]?.t === '$' ? i + 2 : i + 1) : -1;
+        if (modName > 0 && isIdent(toks[modName]?.t) && toks[modName + 1]?.t === ';') diagnostic(file, toks[i].pos, 'banned_macro_file_module', 'file module declarations inside macros are not supported');
+        // Macro tokens are scanned in the caller's scope, so an inline module would resolve super:: wrongly.
+        if (modName > 0 && isIdent(toks[modName]?.t) && toks[modName + 1]?.t === '{') diagnostic(file, toks[i].pos, 'banned_macro_inline_module', 'inline module declarations inside macros are not supported');
         if (toks[i].t === 'include' && toks[i + 1]?.t === '!') diagnostic(file, toks[i].pos, 'banned_include', 'include! source loading is not supported');
         if (toks[i].t === 'use') {
           const tree = parseUseTree(toks, i + 1);
-          for (const p of tree.paths) addRef(current, p.segs, file, toks[i].pos, test, extra);
+          for (const p of tree.paths) addRef(current, p.segs, file, toks[i].pos, test, { ...extra, mention: true });
           if (extra.macroBody && tree.paths.some(p => p.segs[0] === 'crate' && (p.segs.length === 1 || p.segs[1] === '*'))) diagnostic(file, toks[i].pos, 'banned_macro_domain_path', 'macro body root aliases and globs cannot prove a single domain');
           if (tree.paths.some(p => p.segs.includes('include'))) diagnostic(file, toks[i].pos, 'aliased_include', 'include imports are not supported');
         }
@@ -311,7 +314,7 @@ export function analyzeCrate(crateDir) {
         if (!absolute && toks[first + 1]?.t !== '::') {
           if (toks[first - 1]?.t !== '::' && toks[first - 1]?.t !== '.' && toks[first + 1]?.t !== ':' &&
               !['mod', 'fn', 'struct', 'enum', 'type', 'trait', 'const', 'static', 'union', 'let', 'as', 'extern', 'crate'].includes(toks[first - 1]?.t)) {
-            addRef(current, [toks[first].t], file, toks[first].pos, test, { bare: true, ...extra });
+            addRef(current, [toks[first].t], file, toks[first].pos, test, { bare: true, ...extra, mention: toks[first + 1]?.t === '!' });
           }
           continue;
         }
@@ -320,7 +323,7 @@ export function analyzeCrate(crateDir) {
         let j = first + 1;
         while (j < stop && toks[j]?.t === '::' && isIdent(toks[j + 1]?.t)) { segs.push(toks[j + 1].t); j += 2; }
         if (segs.at(-1) === 'include' && toks[j]?.t === '!') diagnostic(file, toks[first].pos, 'banned_include', 'include! source loading is not supported');
-        addRef(current, segs, file, toks[first].pos, test, extra);
+        addRef(current, segs, file, toks[first].pos, test, { ...extra, mention: toks[j]?.t === '!' });
         i = j - 1;
       }
     };
@@ -332,6 +335,8 @@ export function analyzeCrate(crateDir) {
       let pathAttrs = [];
       let conditionalPath = false;
       const test = () => testContext || pendingTest;
+      // Attributes apply to one item; a skipped macro body or invocation ends that item.
+      const resetItem = () => { pendingTest = false; conditionalBinding = false; pathAttrs = []; conditionalPath = false; macroExport = false; macroUse = false; };
       for (let i = start; i < stop; i++) {
         const tok = toks[i].t;
         const prev = toks[i - 1]?.t;
@@ -499,6 +504,7 @@ export function analyzeCrate(crateDir) {
                 diagnostic(file, body[k].pos, 'banned_macro_loader', 'macro bodies cannot name include or invoke a metavariable');
               }
               if (body[k].t === 'use') {
+                for (const p of parseUseTree(toks, i + 4 + k + 1).paths) generated.push(p.segs.at(-1) === '*' ? '*' : p.alias ?? (p.segs.at(-1) === 'self' ? p.segs.at(-2) : p.segs.at(-1)));
                 const endUse = body.findIndex((t, n) => n > k && t.t === ';');
                 if (body.slice(k, endUse < 0 ? body.length : endUse).some((t, n, a) => t.t === '$' && a[n + 1]?.t !== 'crate')) diagnostic(file, body[k].pos, 'banned_macro_metavariable_path', 'macro use trees cannot contain metavariable segments');
               }
@@ -514,6 +520,7 @@ export function analyzeCrate(crateDir) {
             macroDefinitions.push({ name, module: current.module, owner: current.owner, file, pos: toks[i].pos, generated });
             scanPaths(i + 4, end, current, test(), { macroBody: true });
             i = end;
+            resetItem();
             continue;
           }
         }
@@ -524,6 +531,7 @@ export function analyzeCrate(crateDir) {
           // Macro arguments never create lexical bindings, even if they resemble items.
           scanPaths(i + 3, end, current, test());
           i = end;
+          resetItem();
           continue;
         }
         if (['struct', 'enum', 'type', 'trait', 'fn', 'const', 'static', 'union'].includes(tok) && isIdent(toks[i + 1]?.t)) {
@@ -540,6 +548,7 @@ export function analyzeCrate(crateDir) {
             const end = matching(j + 1, open, { '(': ')', '[': ']', '{': '}' }[open]);
             scanPaths(j + 2, end, current, test());
             i = end;
+            resetItem();
           } else i = j - 1;
           continue;
         }
@@ -555,6 +564,7 @@ export function analyzeCrate(crateDir) {
             const end = matching(j + 1, open, { '(': ')', '[': ']', '{': '}' }[open]);
             scanPaths(j + 2, end, current, test());
             i = end;
+            resetItem();
           } else i = j - 1;
           continue;
         }
@@ -680,7 +690,7 @@ export function analyzeCrate(crateDir) {
     }
   }
   // A macro whose name is never invoked or mentioned cannot generate the item an import names.
-  const mentioned = new Set([...macroCalls.map(c => c.name), ...references.flatMap(r => r.segs)]);
+  const mentioned = new Set([...macroCalls.map(c => c.name), ...references.filter(r => r.isUse || r.mention).flatMap(r => r.segs)]);
   for (const ref of references.filter(r => r.isUse)) {
     const name = ref.segs.at(-1);
     const importTargets = resolvePath(ref.segs, ref.scope, ref.test);

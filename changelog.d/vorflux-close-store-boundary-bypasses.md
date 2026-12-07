@@ -10,4 +10,4 @@ The store dependency guard now rejects unsupported source-loading and macro form
 
 Macro policy checks now compare domains, preserve ordinary names beside generated names, and validate nested conditional serde paths.
 
-File modules passed through macro arguments are now refused, mixed `cfg_attr` module paths are checked, serde `borrow` lifetimes no longer cause false rejections, and a macro that is never used no longer blocks an unrelated import.
+File modules passed through macro arguments are now refused, mixed `cfg_attr` module paths are checked, serde `borrow` lifetimes no longer cause false rejections, and a macro that is never used no longer blocks an unrelated import. Modules that a macro declares through a variable or inside its arguments are now refused, a name that a macro re-exports can no longer hide its owner, a test-only attribute on a macro no longer marks the next module as test-only, and a plain function call no longer counts as a use of a macro with the same name.
