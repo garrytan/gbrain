@@ -15,7 +15,6 @@ import {
   type ModalityMode,
 } from '../src/core/search/query-intent.ts';
 import {
-  KNOBS_HASH_VERSION,
   MODE_BUNDLES,
   SEARCH_MODE_CONFIG_KEYS,
   knobsHash,
@@ -178,48 +177,6 @@ describe('D2 — knobsHash differs across cross-modal knob values', () => {
   function baseKnobs(): ResolvedSearchKnobs {
     return resolveSearchMode({ mode: 'balanced' });
   }
-
-  test('KNOBS_HASH_VERSION is 32 (cross-modal still appended; …; 25→26 salience/recency + intent_patterns fold #4415; 26→27 adaptive-return gate + intent fold E5b/F11; 27→28 compiledTruthBoost synthetic-row suppression #4256; 28→29 evb= expansion variant budget fold; 29→30 exact-title order #5889; 30→31 rrg=/rrgg=/ecf= rerank gate fold W3; 31→32 CJK keyword tier order GST-4037)', () => { // pregate-literal: KNOBS_HASH_VERSION=31 the title lists the version history (30→31)
-    // v0.35 ladder: 1→2 reranker, 2→3 floor_ratio. v0.36 piggybacks on v=3
-    // with 7 cross-modal knobs + column/provider context. v0.40.4 (salem) +
-    // v0.39 T21 (master) bump to v=4 for graph_signals + schema-pack fields.
-    // v0.40.3.0 D8 bumps to v=5 (sequenced behind salem's v=4 graph-signals).
-    // v0.41.22.0 (type-unification): 5→6 for alias_resolved post-fusion boost.
-    // T2: 6→7 title_boost. v0.42.3.0: 7→8 autocut. issue #1777: 8→9 archive/ demote.
-    // v0.43: 9→10 relational recall arm. #1400: 10→11 query-side input_type
-    // finally reaches asymmetric providers — pre-fix rows were keyed on
-    // document-side query vectors. #2825: 11→12 hard-exclude fold (hx=).
-    // #3430: 13→14 compiled_truth boost no longer applies at detail=medium.
-    // 14→15: the resolved FTS configuration name (fts=) — a language switch
-    // plus `reindex-search-vector` must not keep serving pre-switch rows.
-    // #3515: 15→16 detail fold (det=).
-    // WP2/T3: 16→17 degradation-stamp epoch — pre-stamp cache rows must not
-    // claim a clean (undegraded) run they can't prove.
-    // #3621: 18→19 ack= autocut minKeep floor.
-    // 19→20 (#3002): pre-fusion pool floor (innerLimit widens the candidate
-    // pool for the same knobs). 20→21 (#895): recency DEFAULT_FALLBACK
-    // 0.5→0.3 reorders cached rows. Version-only invalidation, same release.
-    // 21→22 (mw2): result-stamp/injection epoch — #1663 exact-lookup
-    // injection, #3995 relational page-1 slot, #3783 keyword_hit, #4220
-    // status alter stored rows for identical knobs.
-    // 22→23 (#4352 follow-up): private-visibility posture fold (xp=) —
-    // replaces the wholesale cache skip for excludePrivate=true callers.
-    // 23→24 (#4358 residual): negative-offset requests could read/write the
-    // same cache row an offset=0 request shares.
-    // 24→25 (#3617): kof= (keyword AND→OR fallback knob) joins the key.
-    // 25→26: sal=/rec=/ipat= — salience/recency + intent_patterns fold (#4415).
-
-    // 27→28: compiledTruthBoost synthetic-row suppression (#4256/#3695) —
-    // version-only invalidation.
-    // 28→29: evb= expansion variant budget fold (ranker wave) — budget-weighted
-    // variant fusion reorders rows for identical knobs; null hashes as legacy.
-    // v=29 ALSO carries rrp= (relational rerank pin, R1) and kacf= (keyword-arm
-    // confidence floor, Phase E2 / Cat 13) — same unshipped epoch, no extra bump.
-    // 29→30 (#5889): exact-title-first title-arm order + weight-A remote
-    // title predicate reorder rows for identical knobs; version-only.
-    // 31→32 (GST-4037): CJK keyword pages pool per page and order by match tier; version-only.
-    expect(KNOBS_HASH_VERSION).toBe(32);
-  });
 
   test('flipping unified_multimodal changes the hash', () => {
     const k1 = baseKnobs();

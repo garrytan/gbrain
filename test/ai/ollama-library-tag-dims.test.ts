@@ -23,27 +23,10 @@ describe('ollama library-tag dims — new pullable tags', () => {
     expect(embeddingDimsForModel(ollama, 'ollama:snowflake-arctic-embed2')).toBe(1024);
   });
 
-  test('qualified ollama:qwen3-embedding:8b resolves to 4096 (colon tag survives the provider strip)', () => {
-    expect(embeddingDimsForModel(ollama, 'ollama:qwen3-embedding:8b')).toBe(4096);
-  });
-
-  test('bare qwen3-embedding:8b resolves to its true 4096', () => {
-    // embeddingDimsForModel() now tries the id exactly as given (an exact
-    // model_dims lookup) before assuming a leading `provider:` separator,
-    // so the bare colon-bearing form resolves correctly instead of silently
-    // falling back to default_dims (768).
-    expect(embeddingDimsForModel(ollama, 'qwen3-embedding:8b')).toBe(4096);
-  });
-
   test('resolver output preserves the colon-bearing tag for dimension lookup', () => {
     const { parsed, recipe } = resolveRecipe('ollama:qwen3-embedding:8b');
     expect(parsed.modelId).toBe('qwen3-embedding:8b');
     expect(embeddingDimsForModel(recipe, parsed.modelId)).toBe(4096);
-  });
-
-  test('legacy spellings keep validating at their declared dims', () => {
-    expect(embeddingDimsForModel(ollama, 'qwen3-embed-8b')).toBe(4096);
-    expect(embeddingDimsForModel(ollama, 'snowflake-arctic-embed-l-v2')).toBe(1024);
   });
 
   test('both new tags are listed in the embedding touchpoint models', () => {

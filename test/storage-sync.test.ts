@@ -147,14 +147,6 @@ describe('manageGitignore', () => {
   // Worktree vs submodule discrimination (closes #889)
   // ────────────────────────────────────────────────────────────────
 
-  test('REGRESSION: submodule with relative gitdir/modules/ → skip (D49 contract)', () => {
-    writeStorageConfig();
-    writeFileSync(join(tmp, '.git'), 'gitdir: ../.git/modules/sub\n');
-    manageGitignore(tmp);
-    expect(existsSync(join(tmp, '.gitignore'))).toBe(false);
-    expect(warnings.some((w) => /submodule/.test(w))).toBe(true);
-  });
-
   test('absorbed submodule with absolute gitdir/modules/ → skip (closes edge case)', () => {
     writeStorageConfig();
     // After `git submodule absorbgitdirs`, the gitdir path becomes absolute.

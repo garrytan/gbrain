@@ -212,6 +212,12 @@ export function leanRetrievalMeta(raw: unknown): Record<string, unknown> | undef
   if (shouldKeepDeliveryMeta(r.delivery)) out.delivery = r.delivery;
   if (Array.isArray(r.other_names) && r.other_names.length > 0) out.other_names = r.other_names;
   if (typeof r.type_filter_notice === 'string' && r.type_filter_notice.length > 0) out.type_filter_notice = r.type_filter_notice;
+  if (r.term_evidence && typeof r.term_evidence === 'object') {
+    const te = r.term_evidence as { missing_from_results?: unknown; query_terms?: unknown };
+    if ((Array.isArray(te.missing_from_results) && te.missing_from_results.length > 0) || Array.isArray(te.query_terms)) {
+      out.term_evidence = r.term_evidence;
+    }
+  }
 
   return Object.keys(out).length > 0 ? out : undefined;
 }
