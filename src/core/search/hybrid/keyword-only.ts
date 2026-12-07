@@ -19,7 +19,7 @@ import { isTimeoutError, pushDegraded, stampBudgetStage } from './degraded.ts';
 import { markKeywordHits, stampEvidence } from '../evidence.ts';
 import { applyEvidenceGate, gateFillRows } from '../decide-stage.ts';
 import { isKeywordSkippedAfterTimeout } from '../../postgres-engine/keyword-timeout-cache.ts';
-import { collapsePool, prioritize } from './rank.ts';
+import { collapsePool, prioritize, prioritizePostCollapse } from './rank.ts';
 import { readGeneratedPages } from '../provenance-demotion.ts';
 import { warnOncePerProcess } from '../../utils.ts';
 import { hasCJK } from '../../cjk.ts';
@@ -132,7 +132,7 @@ async function keylessRowStages(
   const noEmbedPreExact = await applyAliasHop(engine, noEmbedDeduped, query, aliasHopOpts);
   // #1663 — structural exact-lookup tier (slug / exact-title identity).
   const noEmbedExact = own(await applyExactLookupTier(engine, noEmbedPreExact, query, exactLookupOpts));
-  const noEmbedHopped = inBlocks(own(await collapsePool(req, held.length ? [...held, ...noEmbedExact] : noEmbedExact)));
+  const noEmbedHopped = prioritizePostCollapse(req, inBlocks(own(await collapsePool(req, held.length ? [...held, ...noEmbedExact] : noEmbedExact))));
   stampEvidence(noEmbedHopped, { cosineFloor: resolvedMode.evidence_cosine_floor });
   return noEmbedHopped;
 }
@@ -353,7 +353,7 @@ export async function searchVectorFallback(
   trace?.observe('deduped', kwDeduped);
   const kwPreExact = await applyAliasHop(engine, kwDeduped, query, aliasHopOpts);
   // #1663 — structural exact-lookup tier (slug / exact-title identity).
-  const kwHopped = await collapsePool(req, await applyExactLookupTier(engine, kwPreExact, query, exactLookupOpts));
+  const kwHopped = prioritizePostCollapse(req, await collapsePool(req, await applyExactLookupTier(engine, kwPreExact, query, exactLookupOpts)));
   stampEvidence(kwHopped, { cosineFloor: resolvedMode.evidence_cosine_floor });
   // System One S3 evidence gate (no-op when the slot is off), at the fused path's position.
   const kwGated = await applyEvidenceGate(req.decide, query, kwHopped);

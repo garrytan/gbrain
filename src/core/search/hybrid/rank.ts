@@ -20,7 +20,7 @@ import { applyFeedbackStage } from '../feedback-boost.ts';
 import { capPerSession } from '../diverse-pool.ts';
 import { collapseResults, prefetchPageFacts } from '../collapse.ts';
 import { readGeneratedPages } from '../provenance-demotion.ts';
-import { applyRankPriors } from '../rank-priors.ts';
+import { applyPostCollapseStubPriors, applyRankPriors } from '../rank-priors.ts';
 import { type RerankFailedReason, type RerankPassThroughReason, type RerankSkipReason, applyReranker } from '../rerank.ts';
 import type { RerankMeta } from '../../ai/gateway.ts';
 import { applyEvidenceGate, recordRerankReceipts, startRerankShadow } from '../decide-stage.ts';
@@ -311,9 +311,18 @@ export async function collapsePool(req: HybridRequest, rows: SearchResult[]): Pr
   });
 }
 
+function rankPriorsCtx(req: HybridRequest) {
+  return { facts: req.collapseFacts, type: req.opts?.type, types: req.opts?.types };
+}
+
 /** Rank priors (search.rank_priors, rank-priors.ts) on the reranked (or fused) order. */
 export function prioritize(req: HybridRequest, rows: SearchResult[]): SearchResult[] {
-  return req.resolvedMode.rank_priors ? applyRankPriors(rows, req.query) : rows;
+  return req.resolvedMode.rank_priors ? applyRankPriors(rows, req.query, rankPriorsCtx(req)) : rows;
+}
+
+/** Post-identity-tier stub hygiene (GST-5496): demotes stubs injected/re-promoted after pass-1 rank priors. */
+export function prioritizePostCollapse(req: HybridRequest, rows: SearchResult[]): SearchResult[] {
+  return req.resolvedMode.rank_priors ? applyPostCollapseStubPriors(rows, req.query, rankPriorsCtx(req)) : rows;
 }
 
 /** Cross-encoder rerank (fail-open), then the relational-row pin; the W3 rerank gate grades the same candidates. */
@@ -429,7 +438,7 @@ export async function sizeReturnPool(
   // the already-fetched title arm (no extra queries); pure no-op for
   // non-lookup-shaped queries. Runs after the alias hop so all three
   // identity surfaces (alias, slug, title) share the same injection shape.
-  const aliasHopped = await collapsePool(req, applyExactLookupHits(preExact, identityLookups.exactHits));
+  const aliasHopped = prioritizePostCollapse(req, await collapsePool(req, applyExactLookupHits(preExact, identityLookups.exactHits)));
 
   // T4 — stamp evidence + create_safety so the agent's don't-duplicate
   // decision keys off WHY a page matched, not a raw blended score. Stamp on

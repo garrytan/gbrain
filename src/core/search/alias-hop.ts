@@ -12,6 +12,11 @@ import { normalizeAlias } from './alias-normalize.ts';
 import { isPrivatePageForCaller } from './private-visibility.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { contentTokenCount } from './title-match.ts';
+import {
+  isPersonOnlyTypeFilter,
+  isThinContactStubText,
+  isTopicalQueryForPersonRow,
+} from './stub-hygiene.ts';
 
 // T3 — free-text alias hop tuning.
 const ALIAS_HOP_PRESENT_BOOST = 1.10; // bounded boost when canonical already in results
@@ -170,7 +175,7 @@ export async function applyAliasHopLookup(
   if (!refs || refs.length === 0) {
     const led = await applyQualifiedAliasHop(engine, results, lookup, opts);
     if (led) return led;
-    return lookup.tokens.length > 0 ? applyAliasTokenHop(engine, results, lookup.tokens, lookup.aliasMap, opts) : results;
+    return lookup.tokens.length > 0 ? applyAliasTokenHop(engine, results, lookup.tokens, lookup.aliasMap, opts, lookup.qNorm) : results;
   }
 
   // Deterministic + capped. Source-scoped: each canonical is a (source_id, slug)
@@ -242,6 +247,15 @@ async function applyQualifiedAliasHop(
   }
   const page = await fetchAliasCanonical(engine, ref, opts);
   if (!page) return null;
+  if (
+    results.length > 0
+    && page.type === 'person'
+    && !isPersonOnlyTypeFilter(opts)
+    && isTopicalQueryForPersonRow(lookup.qNorm, page)
+    && isThinContactStubText(page.compiled_truth ?? '', page.title, page.slug, page.source_id)
+  ) {
+    return null;
+  }
   return [await aliasInjectedRow(engine, page, ref, score, 'qualified_alias_hit'), ...results];
 }
 
@@ -261,6 +275,7 @@ async function applyAliasTokenHop(
   tokens: string[],
   aliasMap: Map<string, Array<{ slug: string; source_id: string }>>,
   opts: IdentityTierOpts,
+  qNorm = '',
 ): Promise<SearchResult[]> {
   const out = [...results];
   let injectScore = topOrganicScore(out);
@@ -284,6 +299,16 @@ async function applyAliasTokenHop(
     }
     const page = await fetchAliasCanonical(engine, ref, opts);
     if (!page || !isIdentityEntity(page.slug, page.type)) continue;
+    if (
+      results.length > 0
+      && page.type === 'person'
+      && qNorm
+      && !isPersonOnlyTypeFilter(opts)
+      && isTopicalQueryForPersonRow(qNorm, page)
+      && isThinContactStubText(page.compiled_truth ?? '', page.title, page.slug, page.source_id)
+    ) {
+      continue;
+    }
     out.unshift(await aliasInjectedRow(engine, page, ref, injectScore));
     hopped.add(key);
   }
