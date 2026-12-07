@@ -110,15 +110,15 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     const paths = undone.get(commit) ?? new Set<string>(); paths.add(path); undone.set(commit, paths);
   };
   // Read master history once; per-path git log calls make large cuts quadratic.
-  const histories = new Map<string, { commit: string; blob: string }[]>();
+  const histories = new Map<string, { commit: string; blob: string; mode: string }[]>();
   const tokens = git(root, 'log', '--first-parent', '--diff-merges=first-parent', '--format=COMMIT:%H', '--raw', '-z', '--no-abbrev', '--no-renames', master).split('\0');
   let commit = '';
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]!.trim();
     if (token.startsWith('COMMIT:')) { commit = token.slice(7); continue; }
     if (!token.startsWith(':')) continue;
-    const path = tokens[++i]!; const blob = token.split(' ')[3]!;
-    const rows = histories.get(path) ?? []; rows.push({ commit, blob }); histories.set(path, rows);
+    const path = tokens[++i]!; const fields = token.split(' '); const blob = fields[3]!; const mode = fields[1]!;
+    const rows = histories.get(path) ?? []; rows.push({ commit, blob, mode }); histories.set(path, rows);
   }
   for (const path of differences) {
     const current = masterTree.get(path); const candidate = headTree.get(path);
@@ -129,10 +129,10 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
       continue;
     }
     if (!candidate || candidate === current) continue;
-    const blob = candidate.split(' ')[2];
+    const [mode, , blob] = candidate.split(' ');
     const newer: string[] = [];
     for (const revision of history) {
-      if (revision.blob === blob) {
+      if (revision.blob === blob && revision.mode === mode) {
         const denied = newer.filter(commit => !(allow.get(path) ?? []).some(row => row.masterCommit === commit));
         if (denied.length) { staleCopies.push(path); for (const commit of denied) record(commit, path); }
         break;

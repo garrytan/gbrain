@@ -180,3 +180,26 @@ test('stale exception must name every undone master commit', () => {
   f.git('switch', '-q', 'part'); f.commit('scripts/master-preserved-allowlist.json', full);
   expect(f.run().exitCode).toBe(0);
 });
+test('reverting a master chmod with the same blob fails and names the chmod commit', () => {
+  const f = fixture(); f.git('switch', '-q', 'master'); chmodSync(join(f.root, 'keep.txt'), 0o755);
+  f.git('add', '--', 'keep.txt'); f.git('commit', '-qm', 'master chmod'); const chmod = f.git('rev-parse', 'HEAD');
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master');
+  chmodSync(join(f.root, 'keep.txt'), 0o644); f.git('add', '--', 'keep.txt'); f.git('commit', '-qm', 'old mode');
+  const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain(chmod);
+});
+test('a novel Rust mode on an unchanged master blob passes', () => {
+  const f = fixture(); f.git('merge', '--ff-only', 'master'); chmodSync(join(f.root, 'keep.txt'), 0o755);
+  f.git('add', '--', 'keep.txt'); f.git('commit', '-qm', 'new Rust mode'); expect(f.run().exitCode).toBe(0);
+});
+test('a master-added file absent from the candidate is an unlisted deletion', () => {
+  const f = fixture(); f.git('switch', '-q', 'master'); const added = f.commit('added.txt', 'master addition');
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); f.commit('keep.txt', 'master two');
+  const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('UNLISTED_DELETION "added.txt"');
+  expect(r.stdout.toString()).toContain(added);
+});
+test('an exact deletion exception reactivates if master restores its bound mode and blob', () => {
+  const f = fixture(); f.git('rm', 'keep.txt'); f.git('commit', '-qm', 'delete'); trustedPolicy(f, null);
+  expect(f.run().exitCode).toBe(0); f.git('switch', '-q', 'master'); f.commit('keep.txt', 'temporary');
+  f.commit('keep.txt', 'master two'); f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part');
+  expect(f.run().exitCode).toBe(0);
+});
