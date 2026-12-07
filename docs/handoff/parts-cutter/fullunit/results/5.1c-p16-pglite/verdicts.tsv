@@ -1,0 +1,4 @@
+test/agent-register-guards.test.ts	1	cut=1/1/1	gcopy=-	G=0/2/0	master=1/1/1
+test/cli-reference.test.ts	2	cut=1/4/2	gcopy=-	G=0/6/0	master=0/6/0
+test/postgres-engine-gauge-golden.test.ts	1	cut=1/1/1	gcopy=1/0/2	G=0/2/0	master=0/2/0
+test/scripts/classify-tests.test.ts	1	cut=1/10/1	gcopy=-	G=0/11/0	master=0/11/0

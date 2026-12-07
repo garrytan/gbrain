@@ -1,0 +1,4 @@
+test/agent-register-guards.test.ts	1
+test/cli-reference.test.ts	2
+test/postgres-engine-gauge-golden.test.ts	1
+test/scripts/classify-tests.test.ts	1

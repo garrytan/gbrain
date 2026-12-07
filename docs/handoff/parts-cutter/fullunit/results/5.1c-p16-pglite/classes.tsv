@@ -1,0 +1,5 @@
+file	fails	class	note
+test/agent-register-guards.test.ts	1	known-red	parts-cutter README known-red row; fails on master (1/1/1), passes on G (0/2/0)
+test/cli-reference.test.ts	2	cut-caused	docs/CLI_REFERENCE.md says 962 registered error codes, the cut registers 961; G and master 6/0
+test/postgres-engine-gauge-golden.test.ts	1	cut-caused	EO9 checkoutGauge golden: cut gives 16 extra W1 gauge lines; gcopy fails 0/2; G and master 2/0
+test/scripts/classify-tests.test.ts	1	cut-caused	scripts/structural-suites.tsv lists 4 readFileSync uses in sql-move-check, the cut copy has 3; G and master 11/0

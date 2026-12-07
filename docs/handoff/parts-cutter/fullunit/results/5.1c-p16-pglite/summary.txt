@@ -1,0 +1,17 @@
+Sun 23:27:30 start 5.1c arm pglite plan fa62a8ed7d repo 4a1f0fe211 bun 1.4.5 git 2.51.0
+Sun 23:27:38 cut: blob check 5.1c: 2150 of 2150 copied files match their source blob; 95 rebuilt hub files; 1540 absent
+Sun 23:27:38 addition addb2fe8c0 (src/shadow/child.ts,test/rust-engine-private-reads.test.ts) applied
+Sun 23:27:38 addition 4fb868192f covered by the cut (4 markers)
+Sun 23:27:38 cut committed in its worktree: e5a9e0f1ac
+Sun 23:31:16 addon 5.1c built ca01c84b9456e1eb
+Sun 23:31:16 addon 5.1c ca01c84b9456e1eb
+Mon 00:52:00 shards done in 4844s; rc!=0: 4
+Mon 00:52:00 suite: 67698 pass / 5 fail / 353 skip / 0 errors; failing files 4
+Mon 00:52:00 parse check: failing.tsv holds 5 (shards: 5 fail, 0 errors)
+Mon 00:55:54 addon G built 5ff4162efe18f279
+Mon 00:55:54 addon G 5ff4162efe18f279
+Mon 00:59:48 addon master built 45c1a800c89a0f0e
+Mon 00:59:48 addon master 45c1a800c89a0f0e
+Mon 00:59:56 solo: 4 files, 6 at once, 8s
+Mon 00:59:56 solo done
+Mon 00:59:56 done 5.1c
