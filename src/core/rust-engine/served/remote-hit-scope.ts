@@ -23,7 +23,7 @@ const PAGE_ID_TEXT = /^[0-9]{1,15}$/;
 const safeInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v);
 
 /** The scopes of this module, built over the helpers of remote-arg-scope.ts. */
-export function hitScopes(kit: ScopeKit): Record<'readHeldHitRows' | 'readSegmentRegions', ArgScope> {
+export function hitScopes(kit: ScopeKit): Record<'readHeldHitRows' | 'readSegmentRegions' | 'readLinkContextOriginPages', ArgScope> {
   const { obj, strings, readableIds, run, empty } = kit;
 
   const readHeldHitRows: ArgScope = async (engine, grant, [query, ...rest]) => {
@@ -43,5 +43,10 @@ export function hitScopes(kit: ScopeKit): Record<'readHeldHitRows' | 'readSegmen
     return kept.length > 0 ? run(kept, ...rest) : empty([]);
   };
 
-  return { readHeldHitRows, readSegmentRegions };
+  const readLinkContextOriginPages: ArgScope = async (engine, grant, [ids]) => {
+    const readable = await readableIds(engine, grant, ids);
+    return readable.size > 0 ? run([...readable]) : empty([]);
+  };
+
+  return { readHeldHitRows, readSegmentRegions, readLinkContextOriginPages };
 }

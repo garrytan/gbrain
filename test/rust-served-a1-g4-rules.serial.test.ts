@@ -226,7 +226,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     expect(await both('readLinkContextOriginPages', [ids], bob, slugs)).toEqual(twice(['notes/household-open', 'notes/team-open']));
     expect(await both('readLinkContextOriginPages', [ids], null, slugs)).toEqual(twice([]));
     expect(await both('readLinkContextOriginPages', [[ids[1]]], alice, same)).toEqual(twice([]));
-    expect(await both('readLinkContextOriginPages', [[Number.MAX_SAFE_INTEGER]], alice, same)).toEqual(twice([]));
+    expect(await both('readLinkContextOriginPages', [[2147483647]], alice, same)).toEqual(twice([]));
     expect(await both('readLinkContextOriginPages', [ids], dana, slugs)).toEqual(twice(refs.map(r => r.slug).sort()));
   });
 

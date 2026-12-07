@@ -139,7 +139,6 @@ readHeldPageRows	Client picks pageIds; returns held-write records and revision f
 readIdentitySiblingCandidates	Client picks sourceId and query; no served code applies a grant under this name. The slice g2 comment at remote-arg-scope.ts:44 says identity candidates are read in granted sources, so either the comment is stale or the scope is missing; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readLedgerSource	ledger source internals; no remote need
 readLinkContextMatches	Client picks asks with fromSourceId and toSourceId; returns link rows and origin page ids for links in any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
-readLinkContextOriginPages	Client picks page ids; returns compiled_truth and timeline (full text) of any non-segmented page by id, with no source or privacy check; severity: high; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readLocalWriterRow	returns credential hash to remote
 readManagedModeRows	host configuration; no remote need
 readManifest	client picks page id; the server does not check that the caller may read those pages
