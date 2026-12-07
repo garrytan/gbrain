@@ -27,9 +27,10 @@ name: Rust engine
 #              test files that need the addon (taken from linux-addon): one job on PGLite, one against PostgreSQL
 #              service containers, side by side (Linux only; a missing addon, a skipped test or a run that executed
 #              no test fails the job).
-#   owner-swap  runs the engine swap, owner client, export, init, migrate, register-client, put and owner-cleanup
-#              test files that need the addon (taken from linux-addon) and a PostgreSQL service container, each in its own
-#              Bun process (Linux only; a missing addon, a skipped test or a run that executed no test fails the job).
+#   owner-swap  runs the addon-gated test files no other job runs (engine swap, owner client, export, init, migrate, put,
+#              owner cleanup, generation, refusal, receipt, migration adoption and shadow files) in three shards against the
+#              addon (taken from linux-addon) and a PostgreSQL service container, each file in its own Bun process (Linux
+#              only; a missing addon, a skipped test or a run that executed no test fails the job).
 #   without-rust  no Rust on PATH: bun install, bun run build, ./bin/gbrain --version.
 #   keyword-goldens  proves the generated and golden keyword-search files are what PostgreSQL 18.6
 #              says: parser/actions.rs and parser/charclass.rs are regenerated and compared, and the
@@ -107,13 +108,19 @@ on:
       - 'test/e2e/shadow-serve*.test.ts'
       - 'test/e2e/shadow-write*.test.ts'
       - 'test/engine-swap-*.test.ts'
-      - 'test/rust-owner-client*.test.ts'
-      - 'test/rust-export.serial.test.ts'
-      - 'test/rust-init-db-only.serial.test.ts'
-      - 'test/rust-brain-migrate-commands.serial.test.ts'
-      - 'test/rust-cli-register-client.serial.test.ts'
-      - 'test/rust-cli-put.test.ts'
+      - 'test/rust-*.test.ts'
       - 'test/bench-rust-owner-cleanup.test.ts'
+      - 'test/apply-migrations-rust-*.test.ts'
+      - 'test/refusal-swallow-*.test.ts'
+      - 'test/minions/refusal-swallow-*.test.ts'
+      - 'test/doctor-missing-brain-rust.test.ts'
+      - 'test/extract-mentions-engines.serial.test.ts'
+      - 'test/managed-commands-over-owner-socket.serial.test.ts'
+      - 'test/page-purge-rust-refusal.test.ts'
+      - 'test/serve-transport-application-name.test.ts'
+      - 'test/shadow-rechunk-chunk-ids.test.ts'
+      - 'test/single-consumer-second-process.serial.test.ts'
+      - 'test/engine-status.test.ts'
       - 'test/helpers/shadow-*.ts'
       - 'test/helpers/follow-*.ts'
       - '.github/workflows/rust-engine.yml'
@@ -1057,19 +1064,26 @@ jobs:
         shell: bash
         run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" shadow-follow-pg
 
-  # The engine swap, owner client, export, init and cleanup test files that need the built addon. Until now no job
-  # ran them, so each skipped itself everywhere and a break in them showed nowhere. The two swap and init files with
-  # a PostgreSQL arm (and rust-cli-put's PostgreSQL arm) need a database as well, which the addon job does not have,
-  # so all twelve run here, each in its own Bun process (the serial files hold global state), with the addon required
-  # and the receipt lane read afterwards: a missing addon, a skipped test or a lane that ran no test fails the job.
+  # The addon-gated test files that no other job runs: the engine swap, owner client, export, init, migrate, put,
+  # owner cleanup, generation, refusal, receipt, migration-adoption and shadow files that need the built addon. Each
+  # skips itself without it, so until now they skipped everywhere and a break in them showed nowhere. Some also need a
+  # PostgreSQL server, which the addon job does not have, so they all run here, in three shards, each file in its own
+  # Bun process (the serial files hold global state), with the addon required and the receipt lane read afterwards: a
+  # missing addon, a skipped test or a lane that ran no test fails the job.
+  # test/scripts/rust-engine-owner-swap-workflow.test.ts keeps this list complete: an addon-gated file outside
+  # test/engine-parity that is neither here, nor in another lane of this workflow, nor on that test's allowlist fails it.
   # The pg_dump and pg_restore the swap checkpoint uses come from the runner image (the checkpoint needs the server's
   # major version or newer, and the service is pg16). Linux only: it does not depend on the scope job.
   owner-swap:
-    name: Engine swap, owner client, export and init tests with the Rust addon and PostgreSQL
+    name: Addon-gated engine, owner client and swap tests with PostgreSQL (shard ${{ matrix.shard }} of 3)
     needs: linux-addon
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -1124,7 +1138,7 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
-      - name: Engine swap, owner client, export and init tests (PostgreSQL primary)
+      - name: Addon-gated engine, owner client and swap tests (PostgreSQL primary)
         timeout-minutes: 30
         shell: bash
         env:
@@ -1132,38 +1146,92 @@ jobs:
           GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
           GBRAIN_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          SHARD: ${{ matrix.shard }}
+          SHARDS: '3'
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
         run: |
           set -euo pipefail
           command -v pg_dump pg_restore
           # Only the files with a PostgreSQL arm see DATABASE_URL. The other files run their own PGLite brains, and a
           # DATABASE_URL in their environment sends the CLI child they resume through to that database instead (the four
-          # --resume cases in engine-swap-kill fail with "No swap run of this brain is recorded").
-          pg_files=" test/engine-swap-run-postgres.serial.test.ts test/rust-init-db-only.serial.test.ts test/rust-cli-put.test.ts "
+          # --resume cases in engine-swap-kill fail with "No swap run of this brain is recorded"). The receipt-compaction
+          # file runs its Rust cases only with the Rust arm switched on.
+          pg_files=" test/engine-swap-run-postgres.serial.test.ts test/rust-init-db-only.serial.test.ts test/rust-cli-put.test.ts test/rust-derived-generations.test.ts test/rust-fence-generations.test.ts test/rust-generation-fence-evidence.test.ts test/rust-generation-fence-restore.test.ts test/rust-generation-managed.test.ts test/rust-generation-publish.test.ts test/rust-generation-repair.test.ts test/rust-generation-scrub.test.ts test/rust-init-embedding-width.serial.test.ts test/rust-init-first-run-migrations.serial.test.ts test/rust-remember-embedding-config.serial.test.ts test/single-consumer-second-process.serial.test.ts "
+          arm_files=" test/rust-receipt-compaction-refusal.test.ts "
           files=(
+            test/shadow-seed-pieces.test.ts
             test/engine-swap-run.serial.test.ts
-            test/engine-swap-kill.serial.test.ts
-            test/engine-swap-run-postgres.serial.test.ts
-            test/engine-swap-store-fence-owner.test.ts
             test/rust-owner-client-writes.serial.test.ts
-            test/rust-owner-clients.test.ts
+            test/engine-swap-kill.serial.test.ts
+            test/rust-owner-ipc.test.ts
+            test/rust-remember-embedding-config.serial.test.ts
+            test/extract-mentions-engines.serial.test.ts
+            test/managed-commands-over-owner-socket.serial.test.ts
+            test/rust-init-first-run-migrations.serial.test.ts
+            test/rust-writer-failures-source-check.serial.test.ts
+            test/rust-init-embedding-width.serial.test.ts
+            test/single-consumer-second-process.serial.test.ts
+            test/apply-migrations-rust-skill-adoption.serial.test.ts
+            test/apply-migrations-rust-client-conflict.serial.test.ts
+            test/rust-owner-notsent-rerun.serial.test.ts
+            test/apply-migrations-rust-swap.serial.test.ts
+            test/rust-raw-read-refusal.serial.test.ts
+            test/engine-swap-run-postgres.serial.test.ts
+            test/apply-migrations-rust-owner.serial.test.ts
             test/rust-export.serial.test.ts
-            test/rust-init-db-only.serial.test.ts
-            test/rust-brain-migrate-commands.serial.test.ts
             test/rust-cli-register-client.serial.test.ts
+            test/doctor-missing-brain-rust.test.ts
+            test/rust-init-db-only.serial.test.ts
             test/rust-cli-put.test.ts
+            test/rust-owner-clients.test.ts
+            test/rust-engine-shadow.test.ts
+            test/rust-brain-migrate-commands.serial.test.ts
+            test/rust-generation-scrub.test.ts
+            test/rust-generation-publish.test.ts
+            test/rust-mcp-receipts.serial.test.ts
+            test/minions/refusal-swallow-oneshot.test.ts
+            test/refusal-swallow-ops.test.ts
+            test/rust-derived-generations.test.ts
+            test/rust-generation-managed.test.ts
+            test/rust-generation-repair.test.ts
+            test/rust-vector-search-cli.serial.test.ts
+            test/rust-withdrawal-effects.test.ts
+            test/engine-status.test.ts
+            test/minions/refusal-swallow-worker.test.ts
+            test/rust-embedding-effect.test.ts
+            test/rust-fence-generations.test.ts
+            test/rust-generation-fence-restore.test.ts
+            test/rust-seed-gap-gate-rederive-guest.test.ts
+            test/refusal-swallow-autopilot.test.ts
+            test/rust-engine-derived-links-on-clone.test.ts
+            test/rust-generation-fence-evidence.test.ts
+            test/rust-init-embedding-config.test.ts
+            test/serve-transport-application-name.test.ts
+            test/engine-swap-store-fence-owner.test.ts
             test/bench-rust-owner-cleanup.test.ts
+            test/page-purge-rust-refusal.test.ts
+            test/shadow-rechunk-chunk-ids.test.ts
+            test/rust-engine-snapshot-overlay.test.ts
+            test/rust-owner-failover.test.ts
+            test/rust-receipt-compaction-refusal.test.ts
+            test/rust-store-newer-format-refusal.test.ts
           )
+          # The list is longest file first and the shards take every third file, so the three jobs finish together.
           failed=0
+          index=0
           for file in "${files[@]}"; do
-            if [[ "$pg_files" == *" $file "* ]]; then db=(env "DATABASE_URL=$GBRAIN_TEST_PG_URL"); else db=(env -u DATABASE_URL); fi
+            index=$((index + 1))
+            [ $(( (index - 1) % SHARDS + 1 )) = "$SHARD" ] || continue
+            if [[ "$pg_files" == *" $file "* ]]; then db=(env "DATABASE_URL=$GBRAIN_TEST_PG_URL")
+            elif [[ "$arm_files" == *" $file "* ]]; then db=(env -u DATABASE_URL GBRAIN_TEST_RUST_ARM=1)
+            else db=(env -u DATABASE_URL); fi
             if ! "${db[@]}" bash scripts/run-with-receipt.sh rust-owner-swap "$(basename "$file" .test.ts)" -- bun test --timeout=240000 "$file"; then
               echo "::error::$file failed"
               failed=1
             fi
           done
           exit "$failed"
-      - name: Fail the engine swap lane when no test ran
+      - name: Fail the addon-gated lane when no test ran
         shell: bash
         run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-owner-swap
 
