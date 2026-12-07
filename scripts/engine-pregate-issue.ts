@@ -9,9 +9,9 @@
  * An allow-list, two paths, nothing else:
  * - The standing `Nightly known-red` issue is updated (or opened, when none is open) ONLY when the report proves the
  *   run is otherwise fully clean: the report exists and parses, the one Rust failure is exactly the known
- *   persistence_journal import refusal, both Rust verb suites ran with at least one passing check and no wrong
- *   answer (skips, and refusals that name a missing capability, are the gap's own consequence; any other refusal is
- *   not), and PGLite and Postgres each ran with no error, a passing import smoke test,
+ *   persistence_journal import refusal, both Rust verb suites ran and passed at least as many checks as today (16
+ *   CLI, 8 MCP) with no wrong answer (skips, and refusals that name raw_sql, facts, pages or access_control, are the
+ *   gap's own consequence; any other refusal is not), and PGLite and Postgres each ran with no error, a passing import smoke test,
  *   both verb suites run with every check passing, and every search arm present, scored on every question and never
  *   degraded. See `knownOnlyProblems`.
  * - Anything else, a missing or unreadable report included, opens a NEW issue every time. No adoption of an older
@@ -31,13 +31,21 @@ export const ARMS = ['keyword', 'vector', 'hybrid'] as const;
 const CLEAN_VERB = new Set(['pass', 'expected-difference']);
 /** What a Rust verb check may report beside the known gap: anything but a wrong answer (`differ`) or an unknown status. */
 const RUST_VERB = new Set(['pass', 'expected-difference', 'refuse', 'skip']);
-/** A Rust refusal belongs to the known gap only when it names a capability the engine lacks, or when it is the
- * not-found that follows because a refused seed step never produced the id (`MISSING-ID-` is the conformance
- * placeholder for an id no earlier step returned). Any other refusal, such as a tool error, is a new failure. */
-const GAP_REFUSE = [/does not support .+ yet \(it needs the [\w-]+ capability\)/, /^not_found: No fact with id "MISSING-ID-[\w-]+"/];
+/** The capabilities the Rust engine lacks today. A Rust refusal belongs to the known gap only when it names one of
+ * them, or when it is the not-found that follows because a refused seed step never produced the id (`MISSING-ID-` is
+ * the conformance placeholder for an id no earlier step returned). Any other refusal, a tool error or a newly missing
+ * capability included, is a new failure. */
+const GAP_CAPABILITIES = ['raw_sql', 'facts', 'pages', 'access_control'];
+const GAP_REFUSE = [new RegExp(`does not support .+ yet \\(it needs the (${GAP_CAPABILITIES.join('|')}) capability\\)`), /^not_found: No fact with id "MISSING-ID-[\w-]+"/];
+/** The checks each Rust verb suite passes today; fewer is a regression hidden behind the refusals. */
+const RUST_MIN_PASS: Record<string, number> = { cli: 16, mcp: 8 };
+/** A check's status, read only when it is a string: a malformed report must open an issue, not stop the job. */
+const statusOf = (c: Obj | null): string | null => (typeof c?.status === 'string' ? c.status : null);
+const REFUSED_OUTSIDE = `refused for a reason outside the known gap (${GAP_CAPABILITIES.join(', ')})`;
 const rustCaseProblem = (c: Obj | null): string | null => {
-  if (!c || !RUST_VERB.has(String(c.status))) return 'gave a wrong answer';
-  if (c.status === 'refuse' && !GAP_REFUSE.some(re => re.test(typeof c.detail === 'string' ? c.detail : ''))) return 'refused for a reason other than a missing capability';
+  const status = statusOf(c);
+  if (!status || !RUST_VERB.has(status)) return 'gave a wrong answer';
+  if (status === 'refuse' && !GAP_REFUSE.some(re => re.test(typeof c?.detail === 'string' ? c.detail : ''))) return REFUSED_OUTSIDE;
   return null;
 };
 
@@ -67,7 +75,7 @@ function engineProblems(kind: string, e: Obj | null): string[] {
     if (v.error) out.push(`${kind} ${surface} verb suite error: ${text(v.error)}`);
     const cases = Array.isArray(v.cases) ? v.cases.map(obj) : [];
     if (cases.length === 0) out.push(`${kind} ${surface} verb suite reported no check`);
-    const bad = cases.filter(c => !c || !CLEAN_VERB.has(String(c.status)));
+    const bad = cases.filter(c => !CLEAN_VERB.has(statusOf(c) ?? ''));
     if (bad.length) out.push(`${kind} ${surface} verb suite: ${bad.length} check(s) not passing (${bad.slice(0, 3).map(c => `${text(c?.case, 80)}: ${text(c?.status, 30)}`).join('; ')})`);
   }
   const l = obj(e.lme);
@@ -110,9 +118,11 @@ export function knownOnlyProblems(f: RunFacts): string[] {
     if (!v) { out.push(`rust ${surface} verb suite did not run`); continue; }
     if (v.error) out.push(`rust ${surface} verb suite error: ${text(v.error)}`);
     const cases = Array.isArray(v.cases) ? v.cases.map(obj) : [];
-    // An empty or malformed suite is no evidence that anything ran; at least one check must have passed.
-    if (!cases.some(c => c?.status === 'pass')) out.push(`rust ${surface} verb suite reported no passing check (${Array.isArray(v.cases) ? `${cases.length} check(s)` : 'no check list'})`);
-    for (const why of ['gave a wrong answer', 'refused for a reason other than a missing capability']) {
+    // An empty or malformed suite is no evidence that anything ran, and a check that stopped passing can hide among
+    // the refusals: each suite must pass at least as many checks as it passes today.
+    const passed = cases.filter(c => statusOf(c) === 'pass').length;
+    if (passed < RUST_MIN_PASS[surface]!) out.push(`rust ${surface} verb suite passed ${passed} check(s), fewer than the ${RUST_MIN_PASS[surface]} it passes today${Array.isArray(v.cases) ? '' : ' (no check list)'}`);
+    for (const why of ['gave a wrong answer', REFUSED_OUTSIDE]) {
       const bad = cases.filter(c => rustCaseProblem(c) === why);
       if (bad.length) out.push(`rust ${surface} verb suite: ${bad.length} check(s) ${why} (${bad.slice(0, 3).map(c => `${text(c?.case, 80)}: ${text(c?.status, 30)} ${text(c?.detail, 120)}`).join('; ')})`);
     }

@@ -250,8 +250,10 @@ jobs:
         with:
           bun-version: '1.4.4'
       - name: Download the report
-        # A missing report is not a reason to skip the issue: the script opens a new issue without one.
+        # A missing report is not a reason to skip the issue: the script opens a new issue without one. The step's own
+        # limit keeps a stalled download from using the job's whole time, so the filing step still runs.
         continue-on-error: true
+        timeout-minutes: 3
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: engine-pregate

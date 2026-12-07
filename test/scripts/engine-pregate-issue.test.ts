@@ -129,11 +129,32 @@ describe('engine pre-gate issue routing', () => {
     };
     await expectNewIssueEachTime('rust mcp check differs', knownRun(withRust(v => { v.mcp.cases[2]!.status = 'differ'; })), /rust mcp verb suite: 1 check\(s\) gave a wrong answer/);
     await expectNewIssueEachTime('rust cli check with no known status', knownRun(withRust(v => { v.cli.cases[0]!.status = 'crashed'; })), /rust cli verb suite: 1 check\(s\) gave a wrong answer/);
-    await expectNewIssueEachTime('rust mcp refusal that is a tool error', knownRun(withRust(v => { v.mcp.cases[8]!.detail = 'internal_error: recall threw TypeError'; })), /rust mcp verb suite: 1 check\(s\) refused for a reason other than a missing capability/);
-    await expectNewIssueEachTime('rust cli suite with no checks', knownRun(withRust(v => { v.cli.cases = []; })), /rust cli verb suite reported no passing check \(0 check\(s\)\)/);
-    await expectNewIssueEachTime('rust mcp suite with a malformed check list', knownRun(withRust(v => { (v.mcp as { cases: unknown }).cases = 'oops'; })), /rust mcp verb suite reported no passing check \(no check list\)/);
+    await expectNewIssueEachTime('rust mcp refusal that is a tool error', knownRun(withRust(v => { v.mcp.cases[8]!.detail = 'internal_error: recall threw TypeError'; })), /rust mcp verb suite: 1 check\(s\) refused for a reason outside the known gap/);
+    await expectNewIssueEachTime('rust cli suite with no checks', knownRun(withRust(v => { v.cli.cases = []; })), /rust cli verb suite passed 0 check\(s\), fewer than the 16 it passes today/);
+    await expectNewIssueEachTime('rust mcp suite with a malformed check list', knownRun(withRust(v => { (v.mcp as { cases: unknown }).cases = 'oops'; })), /rust mcp verb suite passed 0 check\(s\), fewer than the 8 it passes today \(no check list\)/);
     await expectNewIssueEachTime('rust cli suite error', knownRun(withRust(v => { (v.cli as { error?: string }).error = 'transport closed'; })), /rust cli verb suite error: transport closed/);
     await expectNewIssueEachTime('rust cli suite missing', knownRun(withRust(v => { delete (v as Partial<typeof v>).cli; })), /rust cli verb suite did not run/);
+  });
+
+  test('a Rust refusal for a capability outside the known four, or fewer Rust passes than today, opens a new issue', async () => {
+    const withRust = (change: (v: ReturnType<typeof rustVerbs>) => void) => {
+      const r = knownReport();
+      return { ...r, engines: r.engines.map(e => (e.engine === 'rust' ? { ...e, verbs: (() => { const v = rustVerbs(); change(v); return v; })() } : e)) };
+    };
+    // The capabilities the Rust engine lacks today are raw_sql, facts, pages and access_control. A passing verb that
+    // starts to refuse for any other missing capability is a new regression, not the known gap.
+    await expectNewIssueEachTime('rust mcp refusal for another capability', knownRun(withRust(v => { v.mcp.cases[3]!.status = 'refuse'; v.mcp.cases[3]!.detail = "engine_capability_missing: This brain's engine does not support recall yet (it needs the embeddings capability), so nothing ran."; })), /rust mcp verb suite: 1 check\(s\) refused for a reason outside the known gap/);
+    // Today the Rust engine passes 16 CLI and 8 MCP checks; one fewer is a regression even when every other check refuses cleanly.
+    await expectNewIssueEachTime('rust cli one pass fewer', knownRun(withRust(v => { v.cli.cases.shift(); })), /rust cli verb suite passed 15 check\(s\), fewer than the 16 it passes today/);
+    await expectNewIssueEachTime('rust mcp one pass fewer', knownRun(withRust(v => { v.mcp.cases.shift(); })), /rust mcp verb suite passed 7 check\(s\), fewer than the 8 it passes today/);
+  });
+
+  test('a verb check whose status is not a string opens a new issue instead of stopping the job', async () => {
+    const odd = { toString: null } as unknown as string;
+    await expectNewIssueEachTime('pglite check with an object status', knownRun(withEngine('pglite', e => { e.verbs.cli.cases[0]!.status = odd; return e; })), /pglite cli verb suite: 1 check\(s\) not passing/);
+    const r = knownReport();
+    const rust = { ...r, engines: r.engines.map(e => (e.engine === 'rust' ? { ...e, verbs: (() => { const v = rustVerbs(); v.mcp.cases[0]!.status = odd; return v; })() } : e)) };
+    await expectNewIssueEachTime('rust check with an object status', knownRun(rust), /rust mcp verb suite: 1 check\(s\) gave a wrong answer/);
   });
 
   test('a degraded, missing or partly scored PGLite or Postgres search arm opens a new issue', async () => {
