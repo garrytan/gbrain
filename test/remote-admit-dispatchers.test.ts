@@ -492,6 +492,7 @@ describe('(d) the admission predicates: owner side, local versus remote, and eve
       "if (frame.t === 'fn') return servedWire && remoteWholeOperationCall('fn', member, frame.args) ? null : ownerIpcRefusal(member, 'a remote caller\\'s whole operation is not run by the brain owner');",
       // The scope-checked usage stamp, served wire only.
       'if (servedWire && OWNER_IPC_REMOTE_SIDE_WRITES.has(member)) return null;',
+      "if (!servedWire && (member === 'readCredentialMemberId' || member === 'readLiveMember')) return null;",
       "if (!OWNER_IPC_REMOTE_READS.has(member)) return ownerIpcRefusal(member, 'a remote caller\\'s write is not run by the brain owner');",
       'return null;',
     ]);
