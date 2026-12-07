@@ -628,7 +628,7 @@ export function loadData(root) {
     if (baselineRows.some(row => row.length !== 2 || row.some(cell => !cell.trim())) || baseline.size !== baselineRows.length || baselineRows.length > 685) {
       policy.push('invalid_baseline: baseline.tsv must contain unique two-field rows within the frozen ceiling');
     }
-    for (const pair of allowed) if (!baseline.has(pair)) policy.push(`outside_baseline: ${pair.replace('\t', ' -> ')}`);
+    for (const pair of allowed) if (!baseline.has(pair)) policy.push(`outside_baseline: ${pair.replaceAll('\t', ' -> ')}`);
   }
   const appendix = join(root, 'docs/designs/RUST_STORE_CRATE_BOUNDARIES.md');
   if (existsSync(appendix)) {
@@ -664,7 +664,7 @@ export function check(root) {
   const unmapped = [...analysis.topModules].filter((m) => !data.domainOf.has(m)).sort();
   const violations = crossDomainEdges(analysis, data.domainOf).filter((e) => !data.allowed.has(`${e.from}\t${e.to}`));
   const used = new Set(crossDomainEdges(analysis, data.domainOf).map(e => `${e.from}\t${e.to}`));
-  for (const pair of data.allowed) if (!used.has(pair)) data.policy.push(`unused_allowance: ${pair.replace('\t', ' -> ')}`);
+  for (const pair of data.allowed) if (!used.has(pair)) data.policy.push(`unused_allowance: ${pair.replaceAll('\t', ' -> ')}`);
   return { analysis, data, unmapped, violations };
 }
 
