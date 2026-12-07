@@ -104,49 +104,44 @@ export interface DanglingLinksAdvisory {
 /** Lifecycle-owned mutable sidecar for per-call advisory metadata (never mutates engine or returned objects; zero module state). */
 interface ResponseAdvisoryMarkers { replayed?: true; skipped?: true; }
 interface AdvisoryInternalMeta { fullFindings: readonly DanglingLinkFinding[]; canReadSource?: (sourceId: string) => boolean; }
-export interface AdvisoryCallSidecar {
-  responses: WeakMap<object, ResponseAdvisoryMarkers>;
-  advisories: WeakMap<object, AdvisoryInternalMeta>;
-}
-export function createAdvisoryCallSidecar(): AdvisoryCallSidecar {
-  return { responses: new WeakMap(), advisories: new WeakMap() };
-}
+export interface AdvisoryCallSidecar { responses: WeakMap<object, ResponseAdvisoryMarkers>; advisories: WeakMap<object, AdvisoryInternalMeta>; }
+const CTX_ADVISORY_SIDECAR_SYMBOL = Symbol('gbrain.ctx_advisory_sidecar');
 const ENGINE_ADVISORY_INFLIGHT_SYMBOL = Symbol('gbrain.advisory_inflight');
 export const MAX_INFLIGHT_ADVISORIES_PER_ENGINE = 4;
-
-function setResponseMarker(sidecar: AdvisoryCallSidecar | undefined, target: object, patch: ResponseAdvisoryMarkers): void {
-  if (!sidecar) return;
-  sidecar.responses.set(target, { ...sidecar.responses.get(target), ...patch });
+export function createAdvisoryCallSidecar(): AdvisoryCallSidecar { return { responses: new WeakMap(), advisories: new WeakMap() }; }
+/** Attach a lifecycle-owned sidecar on a dispatch-owned OperationContext (enumerable symbol so { ...ctx } copies it by reference without changing Object.keys or .d.ts). */
+export function attachAdvisoryCallSidecar(ctx: OperationContext): AdvisoryCallSidecar {
+  const sidecar = createAdvisoryCallSidecar();
+  (ctx as unknown as Record<symbol, unknown>)[CTX_ADVISORY_SIDECAR_SYMBOL] = sidecar;
+  return sidecar;
 }
-
+function readAdvisoryCallSidecar(ctx: OperationContext): AdvisoryCallSidecar | undefined {
+  return (ctx as unknown as Record<symbol, unknown>)[CTX_ADVISORY_SIDECAR_SYMBOL] as AdvisoryCallSidecar | undefined;
+}
+function setResponseMarker(sidecar: AdvisoryCallSidecar | undefined, target: object, patch: ResponseAdvisoryMarkers): void {
+  if (sidecar) sidecar.responses.set(target, { ...sidecar.responses.get(target), ...patch });
+}
 /** Mark a write response (and its attached advisory, if any) as an idempotent replay of an earlier request_id. */
 export function markReplayedWriteResponse<T extends Record<string, unknown>>(sidecar: AdvisoryCallSidecar | undefined, response: T): T {
   setResponseMarker(sidecar, response, { replayed: true });
   if (isPlainObject(response.dangling_links)) setResponseMarker(sidecar, response.dangling_links, { replayed: true });
   return response;
 }
-
 function markSkippedAdvisoryScan<T extends Record<string, unknown>>(sidecar: AdvisoryCallSidecar | undefined, response: T): T {
   setResponseMarker(sidecar, response, { skipped: true });
   return response;
 }
-
 function hasMarker(sidecar: AdvisoryCallSidecar | undefined, value: unknown, key: keyof ResponseAdvisoryMarkers): boolean {
   return sidecar !== undefined && isPlainObject(value) && sidecar.responses.get(value)?.[key] === true;
 }
-
 function isSkippedAdvisoryScanResponse(response: Record<string, unknown>, sidecar?: AdvisoryCallSidecar): boolean {
-  if (hasMarker(sidecar, response, 'skipped')) return true;
-  if (isPlainObject(response.receipt) && hasMarker(sidecar, response.receipt, 'skipped')) return true;
-  return false;
+  return hasMarker(sidecar, response, 'skipped') || (isPlainObject(response.receipt) && hasMarker(sidecar, response.receipt, 'skipped'));
 }
-
 /** Preserve write advisory markers (replay + skipped-scan) across response wrappers without mutating returned objects. */
-export function copyWriteAdvisoryMarkers<T extends Record<string, unknown>>(sidecar: AdvisoryCallSidecar | undefined, from: unknown, to: T): T {
+export function copyWriteAdvisoryMarkers<T extends Record<string, unknown>>(holder: AdvisoryCallSidecar | OperationContext | undefined, from: unknown, to: T): T {
+  const sidecar = !holder ? undefined : 'responses' in holder ? holder : readAdvisoryCallSidecar(holder);
   if (!sidecar || !isPlainObject(from) || from === to) return to;
-  if (hasMarker(sidecar, from, 'replayed') || (isPlainObject(from.dangling_links) && hasMarker(sidecar, from.dangling_links, 'replayed'))) {
-    markReplayedWriteResponse(sidecar, to);
-  }
+  if (hasMarker(sidecar, from, 'replayed') || (isPlainObject(from.dangling_links) && hasMarker(sidecar, from.dangling_links, 'replayed'))) markReplayedWriteResponse(sidecar, to);
   if (hasMarker(sidecar, from, 'skipped')) markSkippedAdvisoryScan(sidecar, to);
   return to;
 }
@@ -1045,7 +1040,7 @@ async function scanDanglingLinksForCommittedWrite(
           targetsChecked: extracted.targets.length,
           targetsCapped: extracted.targetsCapped,
           canReadSource,
-          sidecar: ctx.advisorySidecar,
+          sidecar: readAdvisoryCallSidecar(ctx),
         });
         return advisory ? { status: 'advisory', advisory } : { status: 'skipped' };
       });
@@ -1103,17 +1098,18 @@ export async function withLiveDanglingLinks(
   response: Record<string, unknown>,
   opts: { internal?: boolean; replayed?: boolean } = {},
 ): Promise<Record<string, unknown>> {
+  const sidecar = readAdvisoryCallSidecar(ctx);
   if (opts.internal || row.state !== 'committed') {
-    const skipped = markSkippedAdvisoryScan(ctx.advisorySidecar, { ...response });
-    return opts.replayed ? markReplayedWriteResponse(ctx.advisorySidecar, skipped) : skipped;
+    const skipped = markSkippedAdvisoryScan(sidecar, { ...response });
+    return opts.replayed ? markReplayedWriteResponse(sidecar, skipped) : skipped;
   }
   const scan = await scanDanglingLinksForCommittedWrite(ctx, row);
   const next = scan.status === 'advisory'
     ? attachDanglingLinksToResponse(response, scan.advisory)
     : scan.status === 'skipped'
-      ? markSkippedAdvisoryScan(ctx.advisorySidecar, { ...response })
+      ? markSkippedAdvisoryScan(sidecar, { ...response })
       : response;
-  return opts.replayed ? markReplayedWriteResponse(ctx.advisorySidecar, next) : next;
+  return opts.replayed ? markReplayedWriteResponse(sidecar, next) : next;
 }
 
 const SESSION_DEDUP_MAX_KEYS = 2_000;

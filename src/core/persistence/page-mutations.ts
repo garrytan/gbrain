@@ -310,7 +310,7 @@ export async function submitPageMutation(ctx: OperationContext,
   }
   const merged = { ...response, ...(prepared.typeWarning ? { type_warning: prepared.typeWarning } : {}), ...(prepared.slugAdvisory ? { slug_advisory: prepared.slugAdvisory } : {}),
     ...(prepared.secretsRedacted ? { secrets_redacted: prepared.secretsRedacted } : {}) };
-  return input.includeDanglingLinks ? copyWriteAdvisoryMarkers(ctx.advisorySidecar, response, merged) : merged;
+  return input.includeDanglingLinks ? copyWriteAdvisoryMarkers(ctx, response, merged) : merged;
 }
 
 /**

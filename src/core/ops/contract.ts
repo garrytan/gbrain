@@ -837,8 +837,6 @@ export interface OperationContext {
    * explicit per-call `source_id` inside `sourceIds`.
    */
   explicitReadBinding?: ExplicitReadBinding;
-  /** Per-call mutable sidecar for post-commit advisory/replay metadata (set by MCP dispatch; never mutates engine or responses). */
-  advisorySidecar?: import('../persistence/page-advisories.ts').AdvisoryCallSidecar;
 }
 
 /**

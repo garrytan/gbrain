@@ -34,7 +34,7 @@ import { cliRenderContext, orderNotices, redactForTransport, renderAction, rende
 import { cliOnlyRefusal, isCallable } from '../core/ops/callable.ts';
 import { hostFix, scopeDeniedError } from '../core/ops/op-fix.ts';
 import { mutedNoticeCodes, processNoticeLedger, __resetProcessNoticeLedgerForTests, type NoticeLedger, type NoticeAudience } from '../core/notice-ledger.ts';
-import { applySessionAdvisoryDedup, createAdvisoryCallSidecar, type SessionAdvisoryDedup } from '../core/persistence/page-advisories.ts';
+import { applySessionAdvisoryDedup, attachAdvisoryCallSidecar, type SessionAdvisoryDedup } from '../core/persistence/page-advisories.ts';
 import { logVerbUsage, recordsFiring, type RecordsFiring } from '../core/verbs/usage-log.ts';
 import { searchCountLine } from '../core/search/keyword-paging.ts';
 import { pageCapLine } from '../core/search/remote-page-cap.ts';
@@ -1375,7 +1375,7 @@ async function dispatchResolvedCall(
   // failure renders the envelope's `notices` key (one block).
   const notices: Notice[] = [];
   ctx.emitNotice = (n) => { if (n) notices.push(n); };
-  let tail: ToolTail | undefined; ctx.emitToolTail = (t) => { tail = t; }; const advisorySidecar = createAdvisoryCallSidecar(); ctx.advisorySidecar = advisorySidecar;
+  let tail: ToolTail | undefined; ctx.emitToolTail = (t) => { tail = t; }; const advisorySidecar = attachAdvisoryCallSidecar(ctx);
 
   try {
     if (ctx.remote !== false && op.requiredScopes?.length) {
