@@ -11,7 +11,7 @@
  * and rebuild a Postgres catalog index (`pg_index`, `pg_get_indexdef`), which a store brain does not have.
  */
 import type { BrainEngine } from '../../engine.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { storeCall, transactionStatement, type StoreMember } from './common.ts';
 import { readWriteRequest } from './persistence.ts';
 import { storePageTextPolicy } from './private-provenance.ts';
 import { privatePagesFilterFragment, withoutCallerAccess } from '../../search/private-visibility.ts';
@@ -92,4 +92,4 @@ export const readPendingWriteReceipt: Member<'readPendingWriteReceipt'> = async 
 };
 
 /** See the module note: the writer gate already serializes writes against the source. */
-export const lockSourceShared: Member<'lockSourceShared'> = async () => undefined;
+export const lockSourceShared: Member<'lockSourceShared'> = transactionStatement('lockSourceShared', undefined);

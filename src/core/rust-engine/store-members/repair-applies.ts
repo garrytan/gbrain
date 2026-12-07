@@ -11,7 +11,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { privacyAliasSql, privateSnapshotFilterFragment } from '../../search/private-visibility.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, transactionStatement, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -57,9 +57,7 @@ export const moveFactClaimDates: Member<'moveFactClaimDates'> = (brain, sourceId
     brain.moveFactClaimDates({ sourceId, rows: rows.map(({ id, valid_from, date }) => ({ id, valid_from, date })) }));
 
 /** No store call: a store write transaction holds the whole store until it ends, as the SQL's `FOR UPDATE` holds the rows. */
-export const lockApprovedFacts: Member<'lockApprovedFacts'> = async (_brain, _sourceId, ids) => {
-  wholeIds('lockApprovedFacts', ids);
-};
+export const lockApprovedFacts: Member<'lockApprovedFacts'> = transactionStatement('lockApprovedFacts', undefined, (_sourceId, ids) => { wholeIds('lockApprovedFacts', ids); });
 
 export const expireApprovedFacts: Member<'expireApprovedFacts'> = (brain, sourceId, ids) =>
   storeCall({ member: 'expireApprovedFacts' }, () => brain.expireApprovedFacts({ sourceId, ids: wholeIds('expireApprovedFacts', ids) }));

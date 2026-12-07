@@ -6,7 +6,7 @@
  */
 import type { OriginIndexState, OriginTwinCount, PageRef, TornPages } from '../../engine-sql/repair-page-reads.ts';
 import { pageChildTarget } from '../../engine-sql/repair-page-reads.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, transactionStatement, type StoreMember } from './common.ts';
 
 const isChunks = (target: { table: string; col: string }) => target.table === 'content_chunks' && target.col === 'page_id';
 
@@ -39,7 +39,7 @@ export const probeTornPages: StoreMember<[], TornPages> = async () => ({ count: 
  */
 export const listAccessReaderDrift: StoreMember<[sourceIds: readonly string[], afterId: number], PageRef[]> = async () => [];
 export const countAccessReaderDrift: StoreMember<[], number> = async () => 0;
-export const deriveAccessReaders: StoreMember<[pageId: number], boolean> = async () => false;
+export const deriveAccessReaders: StoreMember<[pageId: number], boolean> = transactionStatement('deriveAccessReaders', false);
 
 /**
  * The store refuses a second live page of one source recording one source path (ORIGIN_CLAIMED, keys::page_origin), the

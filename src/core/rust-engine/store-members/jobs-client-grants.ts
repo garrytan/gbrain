@@ -6,7 +6,7 @@
  */
 import type { OauthClientGrantPersist, OauthGrantAuditRow } from '../../engine-sql/client-grants.ts';
 import { normalizeOauthClientRow, type OauthClientRow } from '../../engine-sql/oauth-clients.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { storeCall, transactionStatement, type StoreMember } from './common.ts';
 import { refusing } from './constraint-errors.ts';
 import { readOauthClient } from './jobs-oauth-clients.ts';
 
@@ -33,7 +33,7 @@ export const listAccessTokenRows: StoreMember<[], Record<string, unknown>[]> = a
 };
 
 /** The store has one writer at a time, so a same-name registration already serializes (see the module comment). */
-export const lockOauthClientName: StoreMember<[lockKey: string], void> = async () => {};
+export const lockOauthClientName: StoreMember<[lockKey: string], void> = transactionStatement('lockOauthClientName', undefined);
 
 /** Whether the client holds an OAuth token or an authorization code (expired ones count), as the SQL engines' EXISTS pair. */
 export const oauthClientHoldsAuthorization: StoreMember<[clientId: string], boolean> = async (brain, clientId) =>

@@ -5,7 +5,7 @@
  * write transaction holds the store's one writer, so they resolve at once.
  */
 import type { BrainEngine } from '../../engine.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { storeCall, transactionStatement, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -15,7 +15,7 @@ const call = <T>(member: string, run: () => Promise<unknown>): Promise<T> => sto
 
 export const listMentionSourceIds: Member<'listMentionSourceIds'> = (brain) => call('listMentionSourceIds', () => brain.listMentionSourceIds());
 export const writeMentionIndexStatus: Member<'writeMentionIndexStatus'> = async (brain, sourceId, patch) => { await call('writeMentionIndexStatus', () => brain.writeMentionIndexStatus(sourceId, patch)); };
-export const lockMentionSources: Member<'lockMentionSources'> = async () => {};
+export const lockMentionSources: Member<'lockMentionSources'> = transactionStatement('lockMentionSources', undefined);
 export const listMentionLinkOrigins: Member<'listMentionLinkOrigins'> = (brain, sourceId) => call('listMentionLinkOrigins', () => brain.listMentionLinkOrigins(sourceId));
 export const deleteSourceMentionLinks: Member<'deleteSourceMentionLinks'> = (brain, sourceId, origins) => call('deleteSourceMentionLinks', () => brain.deleteSourceMentionLinks(sourceId, origins === null ? null : [...origins]));
 export const clearMentionSourceIndex: Member<'clearMentionSourceIndex'> = async (brain, sourceId) => { await call('clearMentionSourceIndex', () => brain.clearMentionSourceIndex(sourceId)); };
@@ -29,7 +29,7 @@ export const upsertPageAliasState: Member<'upsertPageAliasState'> = async (brain
 export const listMentionCandidatePages: Member<'listMentionCandidatePages'> = (brain, sourceIds, after, limit, patterns) => call('listMentionCandidatePages', () => brain.listMentionCandidatePages([...sourceIds], after, limit, patterns === null ? null : [...patterns]));
 export const listGazetteerEntryKeys: Member<'listGazetteerEntryKeys'> = (brain, sourceId) => call('listGazetteerEntryKeys', () => brain.listGazetteerEntryKeys(sourceId));
 export const listMentionLinkersOfTargets: Member<'listMentionLinkersOfTargets'> = (brain, sourceId, slugs) => call('listMentionLinkersOfTargets', () => brain.listMentionLinkersOfTargets(sourceId, [...slugs]));
-export const lockMentionEntries: Member<'lockMentionEntries'> = async () => {};
+export const lockMentionEntries: Member<'lockMentionEntries'> = transactionStatement('lockMentionEntries', undefined);
 export const applyGazetteerEntryChanges: Member<'applyGazetteerEntryChanges'> = async (brain, sourceId, removed, added) => { await call('applyGazetteerEntryChanges', () => brain.applyGazetteerEntryChanges(sourceId, [...removed], [...added])); };
 export const resetMentionRevisions: Member<'resetMentionRevisions'> = async (brain, by) => { await call('resetMentionRevisions', () => 'afterPageId' in by ? brain.resetMentionRevisions([...by.sourceIds], [...by.pageIds], by.afterPageId) : 'sourceIds' in by ? brain.resetMentionRevisions([...by.sourceIds], null, null) : brain.resetMentionRevisions(null, [...by.pageIds], null)); };
 export const readMentionGenerations: Member<'readMentionGenerations'> = (brain, sourceIds) => call('readMentionGenerations', () => brain.readMentionGenerations([...sourceIds]));

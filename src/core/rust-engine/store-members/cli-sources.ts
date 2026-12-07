@@ -18,7 +18,7 @@
 import type { SourceRecordRow } from '../../engine.ts';
 import type { ActiveSourceConfigRow, DefaultSourceSplit, LiveIdentityHolderRow, LocalPathSourceRow, PageIdentityRow, PageSizeRow, ReasonPurgeTombstone, RenameIdentityRow, SourceCheckRow, SourceDeleteImpact, SourceDeleteResult, SourceInsert, SourceRoutingRow, SourceUpstreamObservation } from '../../engine-sql/sources.ts';
 import type { StoreBrain } from '../store.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { storeCall, transactionStatement, type StoreMember } from './common.ts';
 import { refusing } from './constraint-errors.ts';
 
 export const listLocalPathSources: StoreMember<[], LocalPathSourceRow[]> = async (brain) =>
@@ -54,7 +54,7 @@ export const readSoleSourceId: StoreMember<[], string | null> = async (brain) =>
 };
 
 /** Takes no lock: the store's source records do not lock rows (like lockSourceRow). */
-export const lockAllSourceRows: StoreMember<[mode: 'update' | 'share'], void> = async () => {};
+export const lockAllSourceRows: StoreMember<[mode: 'update' | 'share'], void> = transactionStatement('lockAllSourceRows', undefined);
 
 async function sourceCheckRow(brain: StoreBrain, member: string, sourceId: string): Promise<SourceCheckRow | null> {
   const rows = (await storeCall({ member, sourceId }, () => brain.listSourceRecords())) as SourceRecordRow[];
@@ -76,7 +76,7 @@ export const listActiveSourceConfigs: StoreMember<[], ActiveSourceConfigRow[]> =
  * calls no store function: the store admits one write transaction at a time, as `lockSourceRow` notes, so the publication
  * transaction already holds the source against every other writer.
  */
-export const lockSourceForUpdate: StoreMember<[sourceId: string], void> = async () => {};
+export const lockSourceForUpdate: StoreMember<[sourceId: string], void> = transactionStatement('lockSourceForUpdate', undefined);
 
 export const countSourcePages: StoreMember<[sourceId: string, opts?: { includeDeleted?: boolean }], number> = async (brain, sourceId, opts) =>
   Number(await storeCall({ member: 'countSourcePages', sourceId }, () => brain.countSourcePages(sourceId, opts?.includeDeleted === true)));

@@ -94,6 +94,33 @@ export async function storeCall<T>(ctx: StoreErrorContext, run: () => Promise<T>
   }
 }
 
+/** The engine a member runs on, as far as the transaction check reads it. */
+interface TransactionHost { readonly _txScope?: unknown }
+
+/**
+ * Refuses a statement made on a transaction a panic left rollback-only, with the store's aborted error (PGLite and
+ * Postgres fail the same statement with 25P02). Outside a transaction it asks the store nothing. A member that sends
+ * its own store call needs no check: the store refuses that call itself.
+ */
+export async function refuseIfRollbackOnly(host: TransactionHost, brain: StoreBrain, member: string): Promise<void> {
+  if (!host._txScope) return;
+  await storeCall({ member }, () => brain.checkTransaction());
+}
+
+/**
+ * A member that has no store statement to send (a lock the one writer already holds, a delete of rows the store never
+ * keeps, a setting with nothing to set) and resolves with `result`. The SQL engines run a statement for it, so inside a
+ * transaction it still refuses what a statement refuses: its arguments first (`validate` throws), then a
+ * rollback-only transaction.
+ */
+export function transactionStatement<Args extends unknown[], R>(member: string, result: R, validate?: (...args: Args) => void): StoreMember<Args, R> {
+  return async function (this: TransactionHost, brain: StoreBrain, ...args: Args): Promise<R> {
+    validate?.(...args);
+    await refuseIfRollbackOnly(this, brain, member);
+    return result;
+  } as StoreMember<Args, R>;
+}
+
 /**
  * A batch write that was cancelled before it started does nothing and throws `RetryAbortError`, as PGLite's retry
  * wrapper does (it checks the signal before every attempt). A call already inside the store is not interrupted:

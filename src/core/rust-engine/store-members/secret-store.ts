@@ -16,7 +16,7 @@ import type {
   RestorePageHit, SecretAllowedMac, SecretBackupEntryRow, SecretBackupOccurrenceRow, SecretEntryConflict, SecretEntryInsert, SecretEntryRow,
   SecretEntrySummaryRow, SecretHoldingPageRow, SecretKeyInUse, SecretOccurrenceInsert, SecretOccurrenceRow,
 } from '../../engine-sql/secret-store.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, transactionStatement, type StoreMember } from './common.ts';
 
 const wholeNumber = (member: string, name: string, value: number): number => {
   if (!Number.isInteger(value)) refuseMember(member, `${name} is not an integer`);
@@ -136,4 +136,4 @@ export const setRedactedRowText: StoreMember<[pageId: number, store: RedactedRow
  * every rewrite): the store keeps no cached read-view digests, so there is nothing to delete, as on a SQL brain whose
  * pages have none.
  */
-export const deletePageViewDigests: StoreMember<[pageIds: number[]], void> = async () => undefined;
+export const deletePageViewDigests: StoreMember<[pageIds: number[]], void> = transactionStatement('deletePageViewDigests', undefined);

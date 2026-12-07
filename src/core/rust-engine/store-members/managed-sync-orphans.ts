@@ -12,7 +12,7 @@ import type {
 import type { ContentReceiptBinding } from '../../engine-sql/owned-content.ts';
 import { CHECKPOINT_MOVED_MESSAGE } from '../../persistence/sync-slug-mode.ts';
 import type { StoreBrain } from '../store.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { storeCall, transactionStatement, type StoreMember } from './common.ts';
 
 /** A SQL boolean: true, false or unknown (null). */
 type Bool3 = boolean | null;
@@ -324,7 +324,7 @@ export const listManagedSyncFailureKeys: StoreMember<[keys: readonly string[]], 
 };
 
 /** The store's writes are durable when they return and take no lock that can wait, so there is nothing to set. */
-export const applyManagedSyncRetireLimits: StoreMember<[], void> = async () => {};
+export const applyManagedSyncRetireLimits: StoreMember<[], void> = transactionStatement('applyManagedSyncRetireLimits', undefined);
 
 /** Removes the pass row's `slug_mode` obligation while the refusal still holds and no pass holds the drain lease. */
 export const retireManagedSyncPassSlugMode: StoreMember<[target: ManagedSyncRetireTarget, lockId: string], boolean> =
