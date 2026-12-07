@@ -33,7 +33,7 @@ export type Tier = 'off' | 'anonymous' | 'community';
 export type Transport = 'none' | 'stdio' | 'http';
 type Row = Record<string, unknown>;
 type CountMap = Record<string, number>;
-interface Bucket { command_counts?: CountMap; operation_counts?: CountMap; error_code_counts?: CountMap; crash_counts?: CountMap }
+interface Bucket { consent_epoch?: number; command_counts?: CountMap; operation_counts?: CountMap; error_code_counts?: CountMap; crash_counts?: CountMap }
 /** Keyed by transport|version|source, the build and traffic source that counted them. */
 type DayCounts = Record<string, Bucket>;
 
@@ -142,6 +142,7 @@ export function currentTier(): Tier {
 }
 
 const epochOf = (s: Settings) => s.epoch ?? 0;
+const rowEpoch = (r: Row | Bucket): number => (typeof r.consent_epoch === 'number' && Number.isInteger(r.consent_epoch) ? r.consent_epoch : 0);
 /** Whether data captured at `epoch` may still be written or sent: the tier is on and no consent change or forget came since. */
 const stillConsented = (epoch: number) => {
   const s = readSettings();
@@ -174,15 +175,18 @@ export function setTier(tier: Tier): Settings {
     const n: Settings = { ...s, tier, answered_at: new Date().toISOString() };
     if (tier === 'community' && !n.installation_id) n.installation_id = randomUUID();
     if (tier !== 'off') n.last_run_version ??= VERSION;
-    if (tier === 'off' || (s.tier !== 'off' && s.tier !== tier)) n.epoch = epochOf(s) + 1;
+    if (tier === 'off' || (s.tier !== tier && (s.tier !== 'off' || !!s.answered_at))) n.epoch = epochOf(s) + 1;
     return n;
   }, true, (prev, n) => {
     if (epochOf(n) !== epochOf(prev)) clearFiles(tier === 'off' ? [...SENDABLE_FILES, 'pending.jsonl'] : SENDABLE_FILES);
     if (tier === 'off' || forcedOff() || !telemetryEndpoint()) return;
     const now = Date.now();
+    const activeEpoch = epochOf(n);
     const consent = sanitize({ ...environmentFields(), event_type: 'consent', answer: tier });
-    const queued = [...readQueue().filter(freshAt(now)), ...(prev.answered_at ? [] : readHeld(now))];
-    if (consent) queued.push({ qid: randomUUID(), ts: hourStamp(now), ...consent });
+    const existing = readQueue().filter(e => freshAt(now)(e) && rowEpoch(e) === activeEpoch);
+    const released = prev.answered_at ? [] : readHeld(now).map(e => ({ ...e, consent_epoch: activeEpoch }));
+    const queued = [...existing, ...released];
+    if (consent) queued.push({ qid: randomUUID(), ts: hourStamp(now), consent_epoch: activeEpoch, ...consent });
     writeQueue(queued.slice(-MAX_QUEUED_EVENTS));
     rmSync(file('pending.jsonl'), { force: true });
   })!;
@@ -318,10 +322,11 @@ export function recordEvent(fields: Row): void {
     const clean = sanitize({ ...environmentFields(), ...fields });
     if (!clean) return;
     const now = Date.now();
+    const activeEpoch = epochOf(settings);
     withQueueLock(() => {
-      if (!stillConsented(epochOf(settings))) return;
-      const kept = readQueue().filter(freshAt(now)).slice(-(MAX_QUEUED_EVENTS - 1));
-      writeQueue([...kept, { qid: randomUUID(), ts: hourStamp(now), ...clean }]);
+      if (!stillConsented(activeEpoch)) return;
+      const kept = readQueue().filter(e => freshAt(now)(e) && rowEpoch(e) === activeEpoch).slice(-(MAX_QUEUED_EVENTS - 1));
+      writeQueue([...kept, { qid: randomUUID(), ts: hourStamp(now), consent_epoch: activeEpoch, ...clean }]);
     });
   } catch { /* silent-read-ok: telemetry never breaks a command, and a failed read sends nothing */ }
 }
@@ -409,8 +414,12 @@ export function flushCounts(): void {
     withQueueLock(() => {
       if (!stillConsented(epoch)) return;
       const stored = readJsonAt<DayCounts>(path, {});
+      for (const [k, b] of Object.entries(stored)) {
+        if (rowEpoch(b) !== epoch) delete stored[k];
+      }
       for (const [bucketKey, add] of Object.entries(batch)) {
-        const into = (stored[bucketKey] ??= {});
+        const into = (stored[bucketKey] ??= { consent_epoch: epoch });
+        into.consent_epoch = epoch;
         for (const key of COUNT_KEYS) {
           for (const [name, n] of Object.entries(add[key] ?? {})) {
             const counts = (into[key] ??= {});
@@ -433,25 +442,52 @@ function countDays(): string[] {
 
 export interface Batch { events: Row[]; qids: string[]; buckets: Array<[string, string]>; bytes: number }
 
+function makeStamper(settings: Settings): (ts: unknown, row: Row) => Row {
+  const id = settings.tier === 'community' && settings.installation_id && UUID_RE.test(settings.installation_id) ? settings.installation_id : undefined;
+  return (ts: unknown, row: Row): Row => ({ v: 1, ts, ...row, tier: settings.tier, ...(id ? { installation_id: id } : {}) });
+}
+
+function rowFitsBatch(row: Row): boolean {
+  return 2 + Buffer.byteLength(JSON.stringify(row)) + 1 <= MAX_BATCH_BYTES;
+}
+
+function buildRollupRow(day: string, bucketKey: string, counts: Bucket, settings: Settings, stamp: (ts: unknown, row: Row) => Row): Row | null {
+  if (!counts || typeof counts !== 'object' || Array.isArray(counts)) return null;
+  if (rowEpoch(counts) !== epochOf(settings)) return null;
+  const parts = bucketKey.split('|');
+  if (parts.length !== 3) return null;
+  const [transport, version, source] = parts as [Transport, string, string];
+  if (!TRANSPORTS.includes(transport) || !version || !source) return null;
+  const clean = sanitize({ ...environmentFields(transport), gbrain_version: version, source, ...counts, event_type: 'daily_rollup', rollup_day: day, transport });
+  if (!clean || clean.gbrain_version !== version || clean.source !== source || !COUNT_KEYS.some(k => clean[k])) return null;
+  const stamped = stamp(`${day}T12:00:00.000Z`, clean);
+  return rowFitsBatch(stamped) ? stamped : null;
+}
+
+function buildEventRow(e: Row, now: number, activeEpoch: number, stamp: (ts: unknown, row: Row) => Row): Row | null {
+  if (!freshAt(now)(e) || rowEpoch(e) !== activeEpoch) return null;
+  const clean = sanitize(e);
+  if (!clean) return null;
+  const stamped = stamp(e.ts, clean);
+  return rowFitsBatch(stamped) ? stamped : null;
+}
+
 /** The exact JSON array the next send would post: queued events first, then finished days' rollups. */
 export function buildBatch(settings: Settings = readSettings(), now = Date.now()): Batch {
   const today = dayOf(now);
   const oldest = dayOf(now - EVENT_TTL_MS);
-  const id = settings.tier === 'community' && settings.installation_id && UUID_RE.test(settings.installation_id) ? settings.installation_id : undefined;
-  const stamp = (ts: unknown, row: Row): Row => ({ v: 1, ts, ...row, tier: settings.tier, ...(id ? { installation_id: id } : {}) });
+  const activeEpoch = epochOf(settings);
+  const stamp = makeStamper(settings);
   const candidates: Array<{ row: Row; qid?: string; bucket?: [string, string] }> = [];
-  for (const e of readQueue().filter(freshAt(now))) {
-    const clean = sanitize(e);
-    if (clean) candidates.push({ row: stamp(e.ts, clean), qid: String(e.qid) });
+  for (const e of readQueue()) {
+    const row = buildEventRow(e, now, activeEpoch, stamp);
+    if (row) candidates.push({ row, qid: String(e.qid) });
   }
   for (const day of countDays().filter(d => d < today && d > oldest)) {
     const stored = readJsonAt<DayCounts>(join(file('counts'), `${day}.json`), {});
     for (const [bucketKey, counts] of Object.entries(stored)) {
-      const [transport, version, source] = bucketKey.split('|') as [Transport, string, string];
-      if (!TRANSPORTS.includes(transport) || !version || !source) continue;
-      const clean = sanitize({ ...environmentFields(transport), gbrain_version: version, source, ...counts, event_type: 'daily_rollup', rollup_day: day, transport });
-      if (!clean || clean.gbrain_version !== version || clean.source !== source || !COUNT_KEYS.some(k => clean[k])) continue;
-      candidates.push({ row: stamp(`${day}T12:00:00.000Z`, clean), bucket: [day, bucketKey] });
+      const row = buildRollupRow(day, bucketKey, counts, settings, stamp);
+      if (row) candidates.push({ row, bucket: [day, bucketKey] });
     }
   }
   const batch: Batch = { events: [], qids: [], buckets: [], bytes: 2 };
@@ -466,21 +502,36 @@ export function buildBatch(settings: Settings = readSettings(), now = Date.now()
   return batch;
 }
 
-/** Under queue.lock: what a send settled leaves the queue, unless a consent change or forget came during the send. */
-function removeSent(batch: Batch, now: number, epoch: number, sentWith?: number): void {
+/** Under queue.lock: remove what a send settled and prune rows/buckets that can never be sent, unless consent changed. */
+function removeSent(batch: Batch, now: number, settings: Settings, sentWith?: number): void {
+  const epoch = epochOf(settings);
+  const stamp = makeStamper(settings);
   withQueueLock(() => {
     if (!stillConsented(epoch)) return;
     if (sentWith) recordSent(batch.events, sentWith, now);
     const sent = new Set(batch.qids);
-    writeQueue(readQueue().filter(e => !sent.has(String(e.qid)) && freshAt(now)(e)));
+    const keptEvents = readQueue().filter(e => !sent.has(String(e.qid)) && buildEventRow(e, now, epoch, stamp) !== null);
+    if (existsSync(file('events.jsonl')) || keptEvents.length > 0) writeQueue(keptEvents);
+    const today = dayOf(now);
     const oldest = dayOf(now - EVENT_TTL_MS);
     for (const day of countDays()) {
       const path = join(file('counts'), `${day}.json`);
       if (day <= oldest) { rmSync(path, { force: true }); continue; }
-      const gone = batch.buckets.filter(([d]) => d === day).map(([, t]) => t);
-      if (!gone.length) continue;
       const stored = readJsonAt<DayCounts>(path, {});
-      for (const t of gone) delete stored[t];
+      if (day >= today) {
+        let changed = false;
+        for (const [k, b] of Object.entries(stored)) {
+          if (rowEpoch(b) !== epoch) { delete stored[k]; changed = true; }
+        }
+        if (!changed) continue;
+        if (Object.keys(stored).length) writeAtomic(path, JSON.stringify(stored));
+        else rmSync(path, { force: true });
+        continue;
+      }
+      const gone = new Set(batch.buckets.filter(([d]) => d === day).map(([, t]) => t));
+      for (const [k, b] of Object.entries(stored)) {
+        if (gone.has(k) || buildRollupRow(day, k, b, settings, stamp) === null) delete stored[k];
+      }
       if (Object.keys(stored).length) writeAtomic(path, JSON.stringify(stored));
       else rmSync(path, { force: true });
     }
@@ -553,39 +604,60 @@ export async function syncTelemetry(opts: { force?: boolean; now?: number } = {}
     }
     const epoch = epochOf(settings);
     if (!batch.events.length) {
-      removeSent(batch, now, epoch);
+      removeSent(batch, now, settings);
+      if (stillConsented(epoch)) {
+        writeJson('state.json', { ...readJson<State>('state.json', {}), last_attempt_at: new Date(now).toISOString() });
+      }
       return { status: 'empty' };
     }
-    const state = readJson<State>('state.json', {});
-    writeJson('state.json', { ...state, last_attempt_at: new Date(now).toISOString() });
-    let http = 0;
+    const payload = JSON.stringify(batch.events);
+    let reqPromise: Promise<Response> | null = null;
+    const sendLock = acquire('queue.lock', 50);
+    if (!sendLock) return { status: 'busy' };
     try {
-      const res = await fetch(`${endpoint.url}/functions/v1/gbrain-telemetry-ingest`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', apikey: endpoint.key },
-        body: JSON.stringify(batch.events),
-        signal: AbortSignal.timeout(10_000),
-      });
-      http = res.status;
-      await res.arrayBuffer().catch(() => undefined);
-    } catch { /* silent-read-ok: offline or timed out keeps the batch for the next window */ }
+      const latest = readSettings();
+      if (forcedOff() || latest.tier === 'off') return { status: 'off' };
+      if (epochOf(latest) !== epoch || latest.tier !== settings.tier) return { status: 'busy' };
+      const state = readJson<State>('state.json', {});
+      writeJson('state.json', { ...state, last_attempt_at: new Date(now).toISOString() });
+      try {
+        reqPromise = fetch(`${endpoint.url}/functions/v1/gbrain-telemetry-ingest`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', apikey: endpoint.key },
+          body: payload,
+          signal: AbortSignal.timeout(10_000),
+        });
+      } catch { // silent-read-ok: synchronous fetch failure is treated as offline and keeps the batch for the next window
+        reqPromise = null;
+      }
+    } finally {
+      release(sendLock);
+    }
+    let http = 0;
+    if (reqPromise) {
+      try {
+        const res = await reqPromise;
+        http = res.status;
+        await res.arrayBuffer().catch(() => undefined);
+      } catch { /* silent-read-ok: offline or timed out keeps the batch for the next window */ }
+    }
     const base = { ...readJson<State>('state.json', {}), last_attempt_at: new Date(now).toISOString(), last_status: http || ('offline' as const) };
     if (http >= 200 && http < 300) {
-      removeSent(batch, now, epoch, http);
-      writeJson('state.json', { ...base, last_sent_at: new Date(now).toISOString(), client_errors: 0 });
+      removeSent(batch, now, settings, http);
+      if (stillConsented(epoch)) writeJson('state.json', { ...base, last_sent_at: new Date(now).toISOString(), client_errors: 0 });
       return { status: 'sent', http, events: batch.events.length };
     }
     if (http >= 400 && http < 500 && http !== 429) {
       const errors = (base.client_errors ?? 0) + 1;
       if (errors >= DROP_AFTER_CLIENT_ERRORS) {
-        removeSent(batch, now, epoch);
-        writeJson('state.json', { ...base, client_errors: 0 });
+        removeSent(batch, now, settings);
+        if (stillConsented(epoch)) writeJson('state.json', { ...base, client_errors: 0 });
         return { status: 'dropped', http, events: batch.events.length };
       }
-      writeJson('state.json', { ...base, client_errors: errors });
+      if (stillConsented(epoch)) writeJson('state.json', { ...base, client_errors: errors });
       return { status: 'kept', http, events: batch.events.length };
     }
-    writeJson('state.json', base);
+    if (stillConsented(epoch)) writeJson('state.json', base);
     return { status: 'kept', ...(http ? { http } : {}), events: batch.events.length };
   } finally {
     release(lock);
@@ -631,10 +703,33 @@ export async function forgetInstallation(): Promise<{ status: ForgetStatus; http
   }
 }
 
+export const PULSE_MAX_AGE_MS = 2 * 3_600_000;
+const PULSE_MAX_FUTURE_SKEW_MS = 5 * 60_000;
+const PULSE_NUMERIC_FIELDS = ['window_days', 'events', 'community_installs', 'ceiling_refusals'] as const;
+const PULSE_ARRAY_FIELDS = ['setup', 'upgrades', 'error_codes', 'commands', 'doctor_bands', 'doctor_by_size'] as const;
+
 export type PulseResult = { ok: true; stale: boolean; data: Row } | { ok: false; reason: 'blocked' | 'offline' | 'unavailable'; http?: number };
 
-/** The public aggregate. Any answer that is not a fresh "ok" is reported as such, never as zeros. */
-export async function fetchPulse(): Promise<PulseResult> {
+function parseValidPulse(data: unknown, now: number): { refreshedMs: number } | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const d = data as Row;
+  if (d.status !== 'ok') return null;
+  if (typeof d.max_version !== 'string' || !VERSION_RE.test(d.max_version)) return null;
+  for (const k of PULSE_NUMERIC_FIELDS) {
+    const v = d[k];
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || (k === 'window_days' && v <= 0)) return null;
+  }
+  for (const k of PULSE_ARRAY_FIELDS) {
+    if (!Array.isArray(d[k])) return null;
+  }
+  if (typeof d.refreshed_at !== 'string') return null;
+  const refreshedMs = Date.parse(d.refreshed_at);
+  if (!Number.isFinite(refreshedMs) || refreshedMs > now + PULSE_MAX_FUTURE_SKEW_MS) return null;
+  return { refreshedMs };
+}
+
+/** The public aggregate. Requires valid aggregate fields and a fresh refreshed_at; anything else is stale or unavailable, never zeros. */
+export async function fetchPulse(now = Date.now()): Promise<PulseResult> {
   const endpoint = telemetryEndpoint();
   if (!endpoint) return { ok: false, reason: 'blocked' };
   let res: Response;
@@ -644,8 +739,11 @@ export async function fetchPulse(): Promise<PulseResult> {
     return { ok: false, reason: 'offline' };
   }
   const data = (await res.json().catch(() => null)) as Row | null;
-  if (!res.ok || !data || data.status !== 'ok') return { ok: false, reason: 'unavailable', http: res.status };
-  return { ok: true, stale: data.stale === true, data };
+  if (!res.ok) return { ok: false, reason: 'unavailable', http: res.status };
+  const parsed = parseValidPulse(data, now);
+  if (!parsed || !data) return { ok: false, reason: 'unavailable', http: res.status };
+  const expired = now - parsed.refreshedMs > PULSE_MAX_AGE_MS;
+  return { ok: true, stale: data.stale === true || expired, data };
 }
 
 /**
@@ -729,9 +827,12 @@ export function telemetryStatus(now = Date.now()): TelemetryStatus {
     forced_off_by_env: forcedOff(),
     answered: !!settings.answered_at,
     installation_id: settings.installation_id ?? null,
-    queued_events: readQueue().filter(freshAt(now)).length,
+    queued_events: currentTier() === 'off' ? 0 : readQueue().filter(e => freshAt(now)(e) && rowEpoch(e) === epochOf(settings)).length,
     held_events: heldEvents(now).length,
-    count_days: countDays().length,
+    count_days: currentTier() === 'off' ? 0 : countDays().filter((day) => {
+      const stored = readJsonAt<DayCounts>(join(file('counts'), `${day}.json`), {});
+      return Object.values(stored).some((b) => b && typeof b === 'object' && rowEpoch(b) === epochOf(settings));
+    }).length,
     last_attempt_at: state.last_attempt_at ?? null,
     last_sent_at: state.last_sent_at ?? null,
     last_status: state.last_status ?? null,

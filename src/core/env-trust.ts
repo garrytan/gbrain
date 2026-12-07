@@ -368,7 +368,11 @@ export function quarantineCwdDotenv(
     if (seen.has(key)) continue;
     seen.add(key);
     if (env[key] === undefined || !isCwdDotenvProtectedKey(key)) continue;
-    delete env[key];
+    // GBRAIN_TELEMETRY=off is the operator's kill switch: Bun merges a cwd .env
+    // before JS runs so an exported =off cannot be told apart from a planted
+    // value; fail closed to 'off' rather than deleting it back to a saved tier.
+    if (key === 'GBRAIN_TELEMETRY') env[key] = 'off';
+    else delete env[key];
     dropped.push(key);
   }
   dropped.sort();

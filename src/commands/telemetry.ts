@@ -107,7 +107,7 @@ async function pulse(json: boolean): Promise<void> {
     return;
   }
   const why = r.ok ? `the server answered from a stale cache (refreshed ${String(r.data.refreshed_at ?? 'unknown')})`
-    : r.reason === 'blocked' ? 'no endpoint is set in this environment' : r.reason === 'offline' ? 'there is no connection' : `the server answered ${r.http ?? 'without a usable answer'}`;
+    : r.reason === 'blocked' ? 'no endpoint is set in this environment' : r.reason === 'offline' ? 'there is no connection' : r.http && r.http >= 400 ? `the server answered HTTP ${r.http}` : 'the server answered without valid pulse data';
   fail(opError('telemetry_pulse_unavailable', `The telemetry pulse is not current: ${why}. An outage is not the same as no problems.`,
     'Retry gbrain telemetry pulse later; do not read this run as zero failures.', { retryable: true }), { stale: r.ok, ...(r.ok ? { pulse: r.data } : {}) });
 }
