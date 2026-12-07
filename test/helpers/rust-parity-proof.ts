@@ -45,6 +45,8 @@ export interface PathMark { path: string; mark: string }
 export interface ArmOutput { exitCode: number; stdout: Buffer | Uint8Array | string; stderr?: Buffer | Uint8Array | string }
 
 export type Verdict = 'equal' | 'refused' | 'diverged' | 'unproven';
+/** A refusal matched exactly by the CLI-only checked-in approval fixture. */
+export type ApprovedRefusal = 'approved-refusal';
 
 export interface ByteDiff {
   /** Offset in the masked output (a byte offset: the text is latin1). */
@@ -58,7 +60,8 @@ export interface ByteDiff {
 
 export interface CaseVerdict {
   verdict: Verdict;
-  /** The refusing member when `refused`. `unproven`: both runs failed with the same exit code (`exit`). */
+  /** The refusal code and member when `refused`. `unproven`: both runs failed with the same exit code (`exit`). */
+  code?: string;
   member?: string;
   /** Why it is not equal: the exit codes, or the first differing byte of the masked stdout. */
   exit?: { want: number; got: number };
@@ -140,13 +143,13 @@ export function describeDiff(d: ByteDiff): string {
 }
 
 /**
- * The verdict for one case. `refusal` is the member a typed `engine_capability_missing` refusal named, or null.
+ * The verdict for one case. `refusal` is the code and member a Rust error named, or null.
  * `want`/`got` are the masked stdout texts. Equal means: no refusal, both exit 0, and the same bytes. Two runs that
  * fail with the same exit code are `unproven` whatever their stdout: the failure is told on stderr, which the proof does
  * not compare, so a Rust failure of another kind (a refusal the parser misses, another error) would look the same.
  */
-export function verdictFor(want: { exitCode: number; text: string }, got: { exitCode: number; text: string }, refusal: string | null): CaseVerdict {
-  if (refusal !== null) return { verdict: 'refused', member: refusal };
+export function verdictFor(want: { exitCode: number; text: string }, got: { exitCode: number; text: string }, refusal: Refusal | string | null): CaseVerdict {
+  if (refusal !== null) return { verdict: 'refused', member: typeof refusal === 'string' ? refusal : refusal.member, ...(typeof refusal === 'string' ? {} : { code: refusal.code }) };
   const diff = firstByteDiff(want.text, got.text);
   const exit = { want: want.exitCode, got: got.exitCode };
   if (want.exitCode !== got.exitCode) return { verdict: 'diverged', exit, ...(diff ? { diff } : {}) };
@@ -154,21 +157,21 @@ export function verdictFor(want: { exitCode: number; text: string }, got: { exit
   return diff ? { verdict: 'diverged', diff } : { verdict: 'equal' };
 }
 
-/** A case proves parity only when it is `equal`: a refusal is reported and proves nothing (failsRun decides the run). */
+/** A case proves parity only when it is `equal`: an approved refusal proves nothing (failsRun decides the run). */
 export function passes(v: CaseVerdict): boolean {
   return v.verdict === 'equal';
 }
 
 /** Every state a case can end in: a verdict, or `no-engine` when the CLI cannot select the Rust engine. */
-export type CaseState = Verdict | 'no-engine';
+export type CaseState = Verdict | ApprovedRefusal | 'no-engine';
 
 /**
- * Whether a case in this state fails the run (the ratchet). `diverged`, `unproven` and `no-engine` fail. `equal`
- * passes. `refused` is reported by name with its member and does not fail: it proves nothing, never counts toward the
- * equal floor (checkEqualFloor), and a brain still needs every command `equal` before it may switch to Rust.
+ * Whether a case in this state fails the run (the ratchet). Only `equal` and a refusal matched exactly by the
+ * checked-in CLI approval fixture pass. An unapproved `refused` state fails: it proves nothing, never counts toward
+ * the equal floor (checkEqualFloor), and a brain still needs every command `equal` before it may switch to Rust.
  */
 export function failsRun(state: CaseState): boolean {
-  return state === 'diverged' || state === 'unproven' || state === 'no-engine';
+  return state !== 'equal' && state !== 'approved-refusal';
 }
 
 /** The floor check: at least `floor` cases are byte-equal. */
@@ -181,27 +184,60 @@ export function checkEqualFloor(verdicts: readonly CaseVerdict[], floor: number)
 const MEMBER = String.raw`\S+(?: \(option [^)]*\))?(?: for a remote caller)?`;
 /** The human line a typed refusal prints where there is no JSON body (`get` without `--json`, `export`). */
 const REFUSAL_LINE = new RegExp(String.raw`engine does not support (${MEMBER}) yet \(it needs the \S+ capability\)`);
-/** The typed code in a human error line (`Error [engine_capability_missing]: ...`), whatever its wording. */
-const REFUSAL_CODE = /\[engine_capability_missing\]/;
+/** A machine-readable or human-line failure code, with a member when the engine named one. */
+export interface Refusal { code: string; member?: string }
 
-/**
- * The member a typed `engine_capability_missing` refusal names: in a JSON body (CLI stdout or an MCP tool result), or
- * in the refusal's human line.
- */
-export function refusedMemberIn(text: string): string | null {
+/** One explicit CLI parity refusal approval. Every field except `member` must be present and exact. */
+export interface RefusalApproval {
+  arm: string;
+  surface: Surface | 'setup';
+  case: string;
+  code: string;
+  member?: string;
+  reason: string;
+}
+
+/** The exact identity of a refusal row: used to detect stale fixture rows as well as unapproved live refusals. */
+export function refusalKey(refusal: Pick<RefusalApproval, 'arm' | 'surface' | 'case' | 'code' | 'member'>): string {
+  return JSON.stringify([refusal.arm, refusal.surface, refusal.case, refusal.code, refusal.member ?? null]);
+}
+
+/** A refusal is allowed only by an exact checked-in row with an explanatory reason. */
+export function approvedRefusal(approvals: readonly RefusalApproval[], refusal: Omit<RefusalApproval, 'reason'>): RefusalApproval | null {
+  return approvals.find((approval) =>
+    approval.reason.trim().length > 0 && refusalKey(approval) === refusalKey(refusal)) ?? null;
+}
+
+/** Fixture rows that no live refusal used are stale and must be removed. */
+export function staleRefusalApprovals(approvals: readonly RefusalApproval[], observed: ReadonlySet<string>): string[] {
+  return approvals.filter((approval) => !observed.has(refusalKey(approval))).map(refusalKey);
+}
+
+/** The refusal code and named member in a CLI/MCP output, or null when it is not a known refusal envelope. */
+export function refusalIn(text: string): Refusal | null {
   let body: unknown;
   try { body = JSON.parse(text); } catch {
-    return REFUSAL_LINE.exec(text)?.[1] ?? (REFUSAL_CODE.test(text) ? 'unknown member' : null);
+    const member = REFUSAL_LINE.exec(text)?.[1];
+    if (member) return { code: 'engine_capability_missing', member };
+    const code = /\[([a-z][a-z0-9_]*)\]/.exec(text)?.[1];
+    return code ? { code, ...(code === 'engine_capability_missing' ? { member: 'unknown member' } : {}) } : null;
   }
   const holders = [body, (body as { error?: unknown } | null)?.error].filter((h): h is Record<string, unknown> => typeof h === 'object' && h !== null);
   for (const h of holders) {
     const code = h.code ?? (typeof h.error === 'string' ? h.error : undefined);
-    if (code !== 'engine_capability_missing') continue;
+    if (typeof code !== 'string') continue;
+    if (code !== 'engine_capability_missing') return { code };
     const fromDetail = new RegExp(String.raw`member=(${MEMBER})`).exec(String(h.detail ?? ''))?.[1];
     const fromMessage = new RegExp(String.raw`does not support (${MEMBER}) yet`).exec(String(h.message ?? ''))?.[1];
-    return fromDetail ?? fromMessage ?? 'unknown member';
+    return { code, member: fromDetail ?? fromMessage ?? 'unknown member' };
   }
   return null;
+}
+
+/** The member a typed `engine_capability_missing` refusal names, or null for every other error. */
+export function refusedMemberIn(text: string): string | null {
+  const refusal = refusalIn(text);
+  return refusal?.code === 'engine_capability_missing' ? refusal.member ?? 'unknown member' : null;
 }
 
 // ---- the named masks -----------------------------------------------------------------------------------------------

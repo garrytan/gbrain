@@ -25,9 +25,9 @@
  *
  * Each case ends in one state:
  *  - `equal`: the Rust brain printed the same bytes (after the masks) and exit code as the reference.
- *  - `refused`: the Rust brain answered with the typed `engine_capability_missing` refusal. A refusal proves nothing
- *    and never counts as equal: the row names the member, and the case is reported and does not fail the run (the
- *    ratchet). A brain still switches to Rust only when every one of its commands is `equal`.
+ *  - `refused`: the Rust brain answered with a refusal. It fails unless its Rust arm, exact case, code and member
+ *    exactly match the CLI-only checked-in approval fixture and include its reason. An approved refusal still proves
+ *    nothing and never counts as equal. A brain still switches to Rust only when every command is `equal`.
  *  - `diverged`: anything else. The row names the first differing byte and the case fails.
  *  - `unproven`: the reference and its control differ after the masks (a missing mask), or both runs failed (their
  *    failure is told on stderr, which is not compared). The case fails.
@@ -42,7 +42,7 @@
  *    end to end (flag parsing, operation dispatch, engine members, rendering), on a Rust brain.
  * 2. Fails when: a Rust member answers differently from PGLite by one byte (or from the mirror when a setup write
  *    was refused), a case is unproven, or the proof itself weakens (a missing or stale mask, fewer equal cases than
- *    the floor). A refusal is reported, not failed.
+ *    the floor). Every unapproved refusal fails.
  * 3. Existing coverage: the engine parity suite (test/engine-parity/) compares single members in process; nothing
  *    compares whole CLI commands, rendered markdown or MCP responses, where several members and the operation layer
  *    combine.
@@ -60,9 +60,11 @@ import { openRustStore } from '../src/core/rust-engine/store.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { OWNER_MEMBER_KEY } from '../src/core/search/private-visibility.ts';
 import {
-  applyMasks, checkEqualFloor, describeDiff, failsRun, firstByteDiff, latin1, mcpExchange, PARITY_MASKS, refusedMemberIn, verdictFor, whoamiBytes,
-  type CaseState, type CaseVerdict, type PathMark, type Surface,
+  applyMasks, approvedRefusal, checkEqualFloor, describeDiff, failsRun, firstByteDiff, latin1, mcpExchange, PARITY_MASKS, refusalIn, refusalKey,
+  staleRefusalApprovals, verdictFor, whoamiBytes,
+  type CaseState, type CaseVerdict, type PathMark, type Refusal, type RefusalApproval, type Surface,
 } from './helpers/rust-parity-proof.ts';
+import approvalFixture from './fixtures/rust-cli-parity-expected-refusals.json';
 
 const ROOT = resolve(import.meta.dir, '..');
 const CLI = join(ROOT, 'src', 'cli.ts');
@@ -94,6 +96,10 @@ type Backend = 'pglite' | 'rust';
 interface Brain { backend: Backend; name: BrainName; home: string; db: string }
 type BrainName = 'pglite' | 'control' | 'rust' | 'mirror' | 'mirror-control';
 interface Run { exitCode: number; stdout: Buffer; stderr: string }
+interface RefusalFixture { version: number; refusals: RefusalApproval[] }
+const refusalFixture = approvalFixture as RefusalFixture;
+if (refusalFixture.version !== 1 || !Array.isArray(refusalFixture.refusals)) throw new Error('rust CLI refusal fixture must be version 1 with a refusals array');
+const REFUSAL_APPROVALS = refusalFixture.refusals;
 
 let root = '';
 const brains = {} as Record<BrainName, Brain>;
@@ -146,10 +152,10 @@ function parseJson(text: string): unknown {
   try { return JSON.parse(text); } catch { return undefined; }
 }
 
-/** The member a typed `engine_capability_missing` refusal names, or null when the run is not that refusal. */
-function refusedMember(run: Run): string | null {
+/** A refusal reported by either CLI stream, or null when the run is successful or its error is not a refusal envelope. */
+function refusal(run: Run): Refusal | null {
   if (run.exitCode === 0) return null;
-  return refusedMemberIn(run.stdout.toString('utf8')) ?? refusedMemberIn(run.stderr);
+  return refusalIn(run.stdout.toString('utf8')) ?? refusalIn(run.stderr);
 }
 
 /** The CLI of this build cannot select the Rust engine (no `rust` engine value yet). */
@@ -258,9 +264,9 @@ const label = (args: string[]) => args.map((a) => (a === FIXTURE ? '<fixture>' :
 const mcpLabel = ([tool, args]: [string, Record<string, unknown>]) => `tools/call ${tool} ${JSON.stringify(args)}`;
 
 /** One case's output on one brain, as the compare sees it. */
-interface Out { exitCode: number; text: string; refusal: string | null; raw: Buffer; stderr: string }
+interface Out { exitCode: number; text: string; refusal: Refusal | null; raw: Buffer; stderr: string }
 
-const fromRun = (run: Run): Out => ({ exitCode: run.exitCode, text: latin1(run.stdout), refusal: refusedMember(run), raw: run.stdout, stderr: run.stderr });
+const fromRun = (run: Run): Out => ({ exitCode: run.exitCode, text: latin1(run.stdout), refusal: refusal(run), raw: run.stdout, stderr: run.stderr });
 
 /** Every file under `dir` as `== <path> (<bytes> bytes)` and its bytes, in path order: the export as one output. */
 function treeBytes(dir: string): Buffer {
@@ -285,7 +291,7 @@ async function markdownRun(brain: Brain, args: string[], i: number): Promise<Out
   const run = await cli(brain, args.map((a) => (a === '<export>' ? dir : a)));
   const files = treeBytes(dir);
   const raw = Buffer.concat([run.stdout, Buffer.from('\n== files ==\n'), files]);
-  return { exitCode: run.exitCode, text: latin1(raw), refusal: refusedMember(run), raw, stderr: run.stderr };
+  return { exitCode: run.exitCode, text: latin1(raw), refusal: refusal(run), raw, stderr: run.stderr };
 }
 
 // ---- MCP over stdio --------------------------------------------------------------------------------------------
@@ -307,15 +313,26 @@ async function mcpSession(brain: Brain): Promise<Map<string, Out>> {
   const replies = await mcpExchange(proc, mcpRequests(), { timeoutMs: 300_000, who: `the ${brain.name} brain`, stderr });
   servePids.set(brain.name, proc.pid);
   const out = new Map<string, Out>();
-  for (const [name, r] of replies) out.set(name, { exitCode: r.exitCode, text: latin1(r.raw), refusal: refusedMemberIn(r.text), raw: r.raw, stderr: r.note });
+  for (const [name, r] of replies) out.set(name, { exitCode: r.exitCode, text: latin1(r.raw), refusal: refusalIn(r.text), raw: r.raw, stderr: r.note });
   return out;
 }
 
 // ---- the report ----------------------------------------------------------------------------------------------------
 
 type State = CaseState;
+type RefusalArm = 'rust';
 interface Row { surface: Surface | 'setup'; command: string; state: State; note: string }
 const table: Row[] = [];
+const observedRefusalKeys = new Set<string>();
+
+function refusalState(surface: Surface | 'setup', command: string, found: Refusal): { state: State; note: string } {
+  const row = { arm: 'rust' as RefusalArm, surface, case: command, code: found.code, ...(found.member === undefined ? {} : { member: found.member }) };
+  observedRefusalKeys.add(refusalKey(row));
+  const approval = approvedRefusal(REFUSAL_APPROVALS, row);
+  return approval
+    ? { state: 'approved-refusal', note: `approved ${found.code}${found.member ? ` member ${found.member}` : ''}: ${approval.reason}` }
+    : { state: 'refused', note: `${found.code}${found.member ? ` member ${found.member}` : ''}` };
+}
 const setupRows: Row[] = [];
 const verdicts: CaseVerdict[] = [];
 let rustArm: 'on' | 'no-engine' = 'on';
@@ -331,8 +348,11 @@ function printTable(): void {
   lines.push('[rust parity] masks (values replaced: reference+control / Rust):',
     ...MASKS.map((m) => `  ${m.id}: ${maskHits.reference.get(m.id) ?? 0} / ${maskHits.rust.get(m.id) ?? 0} (${m.reason})`));
   const refused = [...setupRows, ...table].filter((r) => r.state === 'refused');
-  lines.push(`[rust parity] refused (reported, not failing): ${refused.length}`, ...refused.map((r) => `  ${r.surface} | ${r.command} | ${r.note}`));
-  lines.push(`[rust parity] ${count('equal')} equal (floor ${EQUAL_FLOOR}), ${count('refused')} refused, ${count('diverged')} diverged, ${count('unproven')} unproven, ${count('no-engine')} without a Rust engine, of ${CASE_COUNT} cases`);
+  const approved = [...setupRows, ...table].filter((r) => r.state === 'approved-refusal');
+  lines.push(`[rust parity] checked-in refusal approvals by arm: rust ${REFUSAL_APPROVALS.filter((r) => r.arm === 'rust').length}`);
+  lines.push(`[rust parity] unapproved refusals (failing): ${refused.length}`, ...refused.map((r) => `  ${r.surface} | ${r.command} | ${r.note}`));
+  lines.push(`[rust parity] approved exact refusals (reported, not equal): ${approved.length}`, ...approved.map((r) => `  ${r.surface} | ${r.command} | ${r.note}`));
+  lines.push(`[rust parity] ${count('equal')} equal (floor ${EQUAL_FLOOR}), ${count('approved-refusal')} approved refusals, ${count('refused')} unapproved refusals, ${count('diverged')} diverged, ${count('unproven')} unproven, ${count('no-engine')} without a Rust engine, of ${CASE_COUNT} cases`);
   console.log(lines.join('\n'));
 }
 
@@ -369,10 +389,11 @@ function judge(surface: Surface, name: string, i: number, outs: { ref: Out; cont
   }
   const got = { exitCode: outs.rust.exitCode, text: mask(outs.rust, brains.rust, maskHits.rust) };
   const verdict = verdictFor(want, got, outs.rust.refusal);
-  const note = verdict.verdict === 'refused' ? `member ${verdict.member}`
-    : verdict.verdict === 'diverged' ? [verdict.exit ? `exit ${verdict.exit.got}, PGLite exit ${verdict.exit.want}` : '', verdict.diff ? describeDiff(verdict.diff) : ''].filter(Boolean).join('; ')
-      : verdict.verdict === 'unproven' ? `both exit ${want.exitCode}; a failure is told on stderr, which is not compared` : '';
-  const row: Row = { surface, command: name, state: verdict.verdict, note: [vsMirror, note].filter(Boolean).join(', ') };
+  const refusal = verdict.verdict === 'refused' && outs.rust.refusal ? refusalState(surface, name, outs.rust.refusal) : null;
+  const note = refusal?.note
+    ?? (verdict.verdict === 'diverged' ? [verdict.exit ? `exit ${verdict.exit.got}, PGLite exit ${verdict.exit.want}` : '', verdict.diff ? describeDiff(verdict.diff) : ''].filter(Boolean).join('; ')
+      : verdict.verdict === 'unproven' ? `both exit ${want.exitCode}; a failure is told on stderr, which is not compared` : '');
+  const row: Row = { surface, command: name, state: refusal?.state ?? verdict.verdict, note: [vsMirror, note].filter(Boolean).join(', ') };
   table.push(row);
   verdicts.push(verdict);
   return row;
@@ -405,10 +426,11 @@ describe.skipIf(!HAVE_ADDON)('a Rust brain prints the same bytes as a PGLite bra
       } else {
         useMirror = true;
       }
-      const member = refusedMember(rust);
+      const found = refusal(rust);
+      const refusalRow = found ? refusalState('setup', label(args), found) : null;
       setupRows.push({
-        surface: 'setup', command: label(args), state: rust.exitCode === 0 ? 'equal' : member ? 'refused' : 'diverged',
-        note: rust.exitCode === 0 ? 'ran' : member ? `member ${member}` : rust.stdout.toString('utf8').slice(0, 300) + rust.stderr.slice(0, 300),
+        surface: 'setup', command: label(args), state: rust.exitCode === 0 ? 'equal' : refusalRow?.state ?? 'diverged',
+        note: rust.exitCode === 0 ? 'ran' : refusalRow?.note ?? rust.stdout.toString('utf8').slice(0, 300) + rust.stderr.slice(0, 300),
       });
     }
   }, 600_000);
@@ -422,7 +444,7 @@ describe.skipIf(!HAVE_ADDON)('a Rust brain prints the same bytes as a PGLite bra
     expect(setupRows.filter((r) => r.state === 'diverged')).toEqual([]);
   });
 
-  test('no setup write fails the run (a refused write is reported, and the reads are compared with the mirror)', () => {
+  test('no setup write fails the run (only an exact approved refusal may use the mirror)', () => {
     expect(setupRows.filter((r) => failsRun(r.state))).toEqual([]);
   });
 
@@ -502,6 +524,10 @@ describe.skipIf(!HAVE_ADDON)('a Rust brain prints the same bytes as a PGLite bra
   test('every mask replaced at least one value (a mask that matches nothing is stale and must go)', () => {
     const stale = MASKS.filter((m) => (maskHits.reference.get(m.id) ?? 0) + (maskHits.rust.get(m.id) ?? 0) === 0).map((m) => m.id);
     expect(stale).toEqual([]);
+  });
+
+  test('every checked-in refusal approval was exercised (stale approvals must go)', () => {
+    expect(staleRefusalApprovals(REFUSAL_APPROVALS, observedRefusalKeys)).toEqual([]);
   });
 });
 

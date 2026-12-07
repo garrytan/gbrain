@@ -14,8 +14,8 @@
  */
 import { describe, expect, test } from 'bun:test';
 import {
-  applyMasks, checkEqualFloor, describeDiff, failsRun, firstByteDiff, latin1, mcpExchange, PARITY_MASKS, passes, refusedMemberIn, verdictFor,
-  whoamiBytes, type ByteMask, type McpProcess, type Surface,
+  applyMasks, approvedRefusal, checkEqualFloor, describeDiff, failsRun, firstByteDiff, latin1, mcpExchange, PARITY_MASKS, passes, refusalIn,
+  refusalKey, refusedMemberIn, staleRefusalApprovals, verdictFor, whoamiBytes, type ByteMask, type McpProcess, type RefusalApproval, type Surface,
 } from './helpers/rust-parity-proof.ts';
 
 const ok = (text: string) => ({ exitCode: 0, text });
@@ -134,15 +134,15 @@ describe('refusals and the floor', () => {
   const REFUSAL = JSON.stringify({ error: 'engine_capability_missing', code: 'engine_capability_missing', detail: 'member=listPages capability=pages outcome=none' });
 
   test('a typed refusal is refused, names its member, and does not pass', () => {
-    const member = refusedMemberIn(REFUSAL);
-    expect(member).toBe('listPages');
-    const v = verdictFor(ok('[]'), { exitCode: 1, text: REFUSAL }, member);
-    expect(v).toEqual({ verdict: 'refused', member: 'listPages' });
+    const found = refusalIn(REFUSAL);
+    expect(found).toEqual({ code: 'engine_capability_missing', member: 'listPages' });
+    const v = verdictFor(ok('[]'), { exitCode: 1, text: REFUSAL }, found);
+    expect(v).toEqual({ verdict: 'refused', code: 'engine_capability_missing', member: 'listPages' });
     expect(passes(v)).toBe(false);
   });
 
   test('a refusal on both sides is still refused, not equal', () => {
-    expect(passes(verdictFor({ exitCode: 1, text: REFUSAL }, { exitCode: 1, text: REFUSAL }, 'listPages'))).toBe(false);
+    expect(passes(verdictFor({ exitCode: 1, text: REFUSAL }, { exitCode: 1, text: REFUSAL }, refusalIn(REFUSAL)))).toBe(false);
   });
 
   test('the refusal of an MCP tool and the human refusal line name their member', () => {
@@ -172,19 +172,37 @@ describe('refusals and the floor', () => {
     expect(verdictFor({ exitCode: 1, text: '' }, { exitCode: 0, text: '' }, null)).toEqual({ verdict: 'diverged', exit: { want: 1, got: 0 } });
   });
 
-  test('RATCHET: a refused case is reported and does not fail the run', () => {
-    const v = verdictFor(ok('[]'), { exitCode: 1, text: REFUSAL }, refusedMemberIn(REFUSAL));
+  test('RATCHET: a refused case fails unless the caller has changed it to an approved exact refusal', () => {
+    const v = verdictFor(ok('[]'), { exitCode: 1, text: REFUSAL }, refusalIn(REFUSAL));
     expect(v.verdict).toBe('refused');
-    expect(failsRun(v.verdict)).toBe(false);
+    expect(failsRun(v.verdict)).toBe(true);
     // ... and it never counts toward the floor
     expect(checkEqualFloor([v], 1)).toEqual({ ok: false, equal: 0, floor: 1 });
   });
 
-  test('RATCHET: a diverged, unproven or no-engine case still fails the run; only equal and refused do not', () => {
+  test('RATCHET: only equal and an approved exact refusal can pass the run gate', () => {
     expect(failsRun(verdictFor(ok('{"a":1}'), ok('{"a":2}'), null).verdict)).toBe(true);
     expect(failsRun(verdictFor({ exitCode: 1, text: '' }, { exitCode: 1, text: '' }, null).verdict)).toBe(true);
     expect(failsRun('no-engine')).toBe(true);
     expect(failsRun('equal')).toBe(false);
+    expect(failsRun('approved-refusal')).toBe(false);
+  });
+
+  test('an approval must exactly match arm, surface, case, code and member, and stale rows fail', () => {
+    const approval: RefusalApproval = {
+      arm: 'rust', surface: 'cli-json', case: 'list --json', code: 'engine_capability_missing', member: 'listPages', reason: 'verified CLI refusal',
+    };
+    const observed = { arm: 'rust', surface: 'cli-json' as const, case: 'list --json', code: 'engine_capability_missing', member: 'listPages' };
+    expect(approvedRefusal([approval], observed)).toEqual(approval);
+    expect(approvedRefusal([approval], { ...observed, member: 'getPage' })).toBeNull();
+    expect(approvedRefusal([{ ...approval, reason: '  ' }], observed)).toBeNull();
+    expect(staleRefusalApprovals([approval], new Set([refusalKey(observed)]))).toEqual([]);
+    expect(staleRefusalApprovals([approval], new Set())).toEqual([refusalKey(approval)]);
+  });
+
+  test('unknown_flag and raw_sql failures are refusal records too, never silently approved', () => {
+    expect(refusalIn(JSON.stringify({ code: 'unknown_flag', detail: '--wrong' }))).toEqual({ code: 'unknown_flag' });
+    expect(refusalIn('Error [raw_sql]: no raw SQL')).toEqual({ code: 'raw_sql' });
   });
 
   test('RATCHET: equal below the floor fails the run whatever the refused count', () => {

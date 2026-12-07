@@ -567,14 +567,10 @@ GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; 
 - The flag must be exactly `1`. With it set and no addon, the run fails instead of skipping. Point
   `GBRAIN_TEST_RUST_ENGINE_ADDON` at another addon file to use one you built elsewhere (`bunfig.toml` strips
   `GBRAIN_RUST_ENGINE_ADDON` from a test run, so that name does nothing here).
-- A case that reaches a member or an option the Rust engine refuses must end on the typed `engine_capability_missing`
-  refusal after its target ran: every declared member was called, or a declared member was called and raised the
-  refusal itself. Such a case is counted refused, printed by name with its member and does not fail. A refusal from an
-  earlier step (a setup write, an undeclared helper) while a declared member has not run is "setup refused". It passes
-  only when `test/rust-setup-refused.tsv` lists the case by file, name and refusing call, and the list holds at most
-  `UNPROVEN_SETUP_CEILING` rows (`test/engine-parity/rust-arm.ts`, 13 today, only lowered). It is printed by name and
-  counted in the job summary, and never counts as equal. An unlisted setup refusal fails as unproven, and a listed case
-  that stops refusing in setup fails until its row is removed. Every other case must return what PGLite returns, after calling every declared member.
+- Any unlisted refusal fails, including a refusal raised by a declared target. The exact setup-refusal list
+  `test/rust-setup-refused.tsv` names each permitted Rust case, refusing call and reason. It holds 13 rows;
+  PGLite and PostgreSQL have no permitted-refusal rows. A listed case that no longer refuses at that setup call
+  fails until its row is removed. Expected refusals never count as equal. No broad capability permission applies.
 - A case that differs on purpose gets a row in `test/rust-expected-divergence/<family>.tsv` (parity file, case name,
   normaliser from `DIVERGENCE_NORMALIZERS` in `test/engine-parity/rust-arm.ts`, reason). Rust must still return a value, both
   answers must be equal after the normaliser, and when the case starts to match PGLite the run fails until the row is
@@ -589,8 +585,8 @@ GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; 
   mask that replaces nothing fails). A `<` already in the output is doubled first, so a literal placeholder never
   matches a masked value. A second PGLite brain must give the same bytes, so a missing mask shows as `unproven`. Only
   `equal` proves parity: both runs must succeed with the same bytes. A typed `engine_capability_missing` refusal is
-  `refused`: it is printed by name with its member and counted in the job summary, and it does not fail the run (the
-  ratchet). `diverged` fails, and two runs that both fail are `unproven` and fail, since stderr is not compared. A brain
+  `refused`: it fails unless an exact arm/surface/case/code/member row with a reason appears in
+  `test/fixtures/rust-cli-parity-expected-refusals.json`. That list is empty today; stale rows also fail. `diverged` fails, and two runs that both fail are `unproven` and fail, since stderr is not compared. A brain
   switches to Rust only when every one of its commands is `equal`. An MCP case compares every
   stdout line up to its reply (and the last case what follows it), and a serve that exits nonzero, on a signal or by
   the watchdog fails every case. Every case is judged in one fixed order before the tests assert, and the run fails

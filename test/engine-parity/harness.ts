@@ -327,7 +327,7 @@ function recordingEngine(engine: BrainEngine, calls: Set<string>, refusals: unkn
         if (!(result instanceof Promise)) return result;
         // Keep every typed refusal a member raised: a case may catch one and carry on (the Rust arm reads them).
         return result.catch((error: unknown) => {
-          if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') refusals.push(error);
+          if (refusalHolders(error).some(h => typeof h.code === 'string' && /refus|capability|raw_sql|unknown_flag|unsupported/.test(h.code))) refusals.push(error);
           if (refusalHolders(error).some((h) => h.code === 'engine_capability_missing') && !refusalMembers.has(error as object)) {
             refusalMembers.set(error as object, prop);
           }
@@ -409,16 +409,8 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
         }
         let value: T;
         try {
-          if (!runs) {
-            // The arm lacks a `refuses` capability: the scenario must stop on the typed refusal.
-            const refusal = await scenario(recordingEngine(arm.engine, calls), arm.backend, ctx).then(() => null, (e: unknown) => e);
-            // The target ran before the refusal is accepted, as on the Rust arm (checkRustArm).
-            const notCalled = opts.methods.filter((m) => !calls.has(m));
-            expect({ backend: arm.backend, refused: isCapabilityRefusal(refusal, opts.requires!), declaredButNotCalled: notCalled })
-              .toEqual({ backend: arm.backend, refused: true, declaredButNotCalled: [] });
-            continue;
-          }
-          value = await scenario(recordingEngine(arm.engine, calls), arm.backend, ctx);
+          if (!runs) throw new Error(`[${arm.backend}] "${name}" requires an unlisted refusal; this arm has no expected-refusal rows`);
+          value = await scenario(recordingEngine(arm.engine, calls, refusals), arm.backend, ctx);
         } catch (error) {
           if (error instanceof Error) error.message = `[${arm.backend}] ${error.message}`;
           throw error;
@@ -426,6 +418,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
           // A case may already have disconnected it; a second disconnect is harmless or refused.
           for (const engine of extra) await engine.disconnect().catch(() => undefined);
         }
+        if (refusals.length) throw new Error(`[${arm.backend}] ${name}: caught unlisted refusal`);
         const missing = opts.methods.filter((m) => !calls.has(m));
         expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
         results.push({ backend: arm.backend, value });
@@ -468,19 +461,9 @@ export interface RustCase<T> {
 }
 
 /**
- * The Rust arm's check for one case (rust-arm.ts). A case has exactly four acceptable outcomes on Rust:
- *  - it ends on the typed refusal of a capability it reaches (a member Rust does not serve, or an option a served
- *    member declines) after its target ran (every declared member was called, or a declared member that was called
- *    raised it): counted as refused, printed by name and not failing (a refusal proves nothing, never counts as equal);
- *  - it ends on such a refusal from a setup step before its target ran, and test/rust-setup-refused.tsv lists the case
- *    with that refusing call, within UNPROVEN_SETUP_CEILING rows: counted as setup refused, printed by name and not
- *    failing (it never counts as equal; an unlisted case, or a listed case that ends any other way, fails);
- *  - it returns the value the reference arm returned: counted as equal;
- *  - it returns a value that differs from the reference in exactly the way its row in test/rust-expected-divergence/
- *    names (a named normaliser maps both sides to one value, and the raw values must still differ so a stale row
- *    fails): counted as diverged.
- * Anything else fails: a refusal the case caught on its way to some other failure, or to a value, does not make it pass,
- * and a divergence row never excuses a thrown error.
+ * The Rust arm accepts equal values, exact expected divergences, and exact checked-in setup refusals only.
+ * A target-member refusal is not parity evidence and fails unless an exact expected-refusal row permits it.
+ * The current list permits only named setup refusals; each row must still refuse at the named call.
  */
 export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise<void> {
   let outcome: { value: T } | { error: unknown };
@@ -496,7 +479,7 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   const capabilities = new Set(reached.map((m) => rustMemberCapability(m)).filter((x): x is string => x !== null));
   if (c.opts.requires !== undefined && !armHas('rust', c.opts.requires)) capabilities.add(c.opts.requires);
   const refusedBy = (e: unknown) => [...capabilities].some((capability) => isCapabilityRefusal(e, capability as EngineCapability));
-  const caught = c.refusals.filter(refusedBy).length;
+  const caught = c.refusals.length;
 
   // Only the terminal outcome counts: a refusal caught earlier does not excuse a different failure.
   if ('error' in outcome && !refusedBy(outcome.error)) {
@@ -540,11 +523,7 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
     if (c.divergence) {
       throw new Error(`[rust] "${c.name}" has a row in test/rust-expected-divergence/ (${c.divergence.reason}) but now stops on a typed refusal; remove the row`);
     }
-    tally.refused++;
-    const capability = refusalCapability(outcome.error);
-    console.log(`[rust arm] refused (reported, not failing): "${c.name}": ${by ?? 'an unrecorded call'} refused${capability ? ` (${capability})` : ''}`
-      + `${missing.length > 0 ? `; declared members not reached: ${missing.join(', ')}` : ''}`);
-    return;
+    throw new Error(`[rust] "${c.name}" has an unlisted refusal from ${by ?? 'an unrecorded call'}; every expected refusal needs an exact checked-in case row and reason`);
   }
   if (listed) throw staleListing();
   // It returned: every declared method must have been called on the engine.

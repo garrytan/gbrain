@@ -34,6 +34,13 @@ function rustCase<T>(over: Partial<RustCase<T>> & { run: () => Promise<T> }): Ru
 const row = (normalizer: string) => ({ file: 'f', name: 'case', normalizer, reason: 'why' });
 
 describe('the Rust arm check', () => {
+  test('unlisted target refusals fail even after the declared target ran', async () => {
+    await expect(checkRustArm(rustCase({ opts: { methods: [REFUSED] as never }, calls: new Set([REFUSED]), raisedBy: () => REFUSED,
+      run: async () => { throw refusal(rustMemberCapability(REFUSED)!); } }), tally())).rejects.toThrow('unlisted refusal');
+  });
+  test('unknown_flag and raw_sql refusals cannot pass', async () => {
+    for (const code of ['unknown_flag', 'raw_sql']) await expect(checkRustArm(rustCase({ run: async () => { throw Object.assign(new Error(code), { code }); } }), tally())).rejects.toThrow();
+  });
   test('the capability names the tests rely on exist', () => {
     expect(rustRefusal(SERVED)).toBeNull();
     expect(rustRefusal(REFUSED)).not.toBeNull();
@@ -49,25 +56,9 @@ describe('the Rust arm check', () => {
     await expect(checkRustArm(rustCase({ run: async () => ({ a: 2 }), reference: { backend: 'pglite', value: { a: 1 } } }), tally())).rejects.toThrow();
   });
 
-  test('ending on the typed refusal of a reached capability passes and is counted refused', async () => {
-    const capability = rustMemberCapability(REFUSED)!;
-    const t = tally();
-    await checkRustArm(rustCase({
-      opts: { methods: [REFUSED] as never }, calls: new Set([REFUSED]), raisedBy: () => REFUSED,
-      run: async () => { throw refusal(capability); },
-    }), t);
-    expect(t).toEqual({ compared: 0, refused: 1, setupRefused: 0, diverged: 0 });
-  });
-
-  test('RATCHET: a refusal the declared target raised is counted refused, even when later declared members never ran', async () => {
-    // The case declares REFUSED then SERVED. REFUSED ran and refused, so the case ended before SERVED: the refusal is
-    // reported (counted refused) and does not fail the run.
-    const t = tally();
-    await checkRustArm(rustCase({
-      opts: { methods: [REFUSED, SERVED] as never }, calls: new Set([REFUSED]), raisedBy: () => REFUSED,
-      run: async () => { throw refusal(rustMemberCapability(REFUSED)!); },
-    }), t);
-    expect(t).toEqual({ compared: 0, refused: 1, setupRefused: 0, diverged: 0 });
+  test('target refusal is not excused by declaring more methods', async () => {
+    await expect(checkRustArm(rustCase({ opts: { methods: [REFUSED, SERVED] as never }, calls: new Set([REFUSED]), raisedBy: () => REFUSED,
+      run: async () => { throw refusal(rustMemberCapability(REFUSED)!); } }), tally())).rejects.toThrow('unlisted refusal');
   });
 
   test('RATCHET: a refusal raised before the target ran stays unproven and fails', async () => {
@@ -80,19 +71,9 @@ describe('the Rust arm check', () => {
     expect(t).toEqual({ compared: 0, refused: 0, setupRefused: 0, diverged: 0 });
   });
 
-  test('a refusal after every declared member ran is counted refused, whichever member raised it', async () => {
-    const t = tally();
-    // An undeclared helper (REFUSED) refused after the declared SERVED ran.
-    await checkRustArm(rustCase({
-      opts: { methods: [SERVED] as never }, calls: new Set([SERVED, REFUSED]), raisedBy: () => REFUSED,
-      run: async () => { throw refusal(rustMemberCapability(REFUSED)!); },
-    }), t);
-    // No recorded engine call raised it, but the declared REFUSED ran.
-    await checkRustArm(rustCase({
-      opts: { methods: [REFUSED] as never }, calls: new Set([REFUSED]),
-      run: async () => { throw refusal(rustMemberCapability(REFUSED)!); },
-    }), t);
-    expect(t).toEqual({ compared: 0, refused: 2, setupRefused: 0, diverged: 0 });
+  test('an undeclared helper refusal after the target is still unlisted', async () => {
+    await expect(checkRustArm(rustCase({ calls: new Set([SERVED, REFUSED]), raisedBy: () => REFUSED,
+      run: async () => { throw refusal(rustMemberCapability(REFUSED)!); } }), tally())).rejects.toThrow('unlisted refusal');
   });
 
   test('an undeclared member that refuses while a declared member has not run leaves the case unproven', async () => {
@@ -233,6 +214,9 @@ describe('setup refused: the second ratchet', () => {
     const rows = readSetupRefused();
     expect(rows.length).toBeLessThanOrEqual(UNPROVEN_SETUP_CEILING);
     expect(new Set(rows.map((r) => `${r.file}\t${r.name}`)).size).toBe(rows.length);
-    for (const r of rows) expect({ file: r.file, exists: existsSync(r.file) }).toEqual({ file: r.file, exists: true });
+    for (const r of rows) {
+      expect({ file: r.file, exists: existsSync(r.file) }).toEqual({ file: r.file, exists: true });
+      expect(require('node:fs').readFileSync(r.file, 'utf8')).toContain(JSON.stringify(r.name).slice(1, -1));
+    }
   });
 });
