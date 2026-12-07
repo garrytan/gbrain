@@ -12,6 +12,7 @@ import { normalizeAlias } from './alias-normalize.ts';
 import { isPrivatePageForCaller } from './private-visibility.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { contentTokenCount } from './title-match.ts';
 import {
   THIN_CONTACT_MAX_BODY_CHARS,
@@ -359,7 +360,8 @@ async function isSkippedThinContactHop(
       if (chunks.some(c => c.chunk_source === 'timeline' || (c.chunk_text.trim().length > 0 && !isThinContactStubText(c.chunk_text, page.title, page.slug, page.source_id)))) {
         return { skip: false, lead };
       }
-    } catch {
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
       // fail-open to the bounded-lead stub check when chunks cannot be inspected
     }
   }
