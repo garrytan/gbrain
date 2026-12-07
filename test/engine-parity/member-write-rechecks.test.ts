@@ -36,6 +36,10 @@
  *  - Regression (p2#11): the source page was read with the caller's raw slug, so a mixed-case slug found no page and the
  *    stub took the unknown tier; and the hidden check and the tier read were two reads, so a page swapped between them
  *    gave its tier to the stub.
+ *  - Contract (p2#12): on Postgres, a former owner's new page on a federated source registered while an owner change
+ *    runs waits for that change, then is refused with revision_conflict; it never lands with no reader limit.
+ *  - Regression (p2#12): the owner change locked only the source rows it found, and the commit check read the owner
+ *    key without a lock, so the page on the new source passed against the former owner.
  *  - Seam: none for F2. A member's token through mintLegacyToken and bindCredential, the real bearer check and
  *    dispatchToolCall; the policy is the file-plane config a fresh GBRAIN_HOME holds. B2 wraps two engine reads the
  *    preparation makes (changesDuring) only to time a real source config or owner write between preparation and
@@ -43,7 +47,9 @@
  *    transaction (or read) after it read the entity page (beforeWriteAfterRead); the owner race runs a real owner change
  *    on a second connection right after the commit check read the owner (afterCommitOwnerRead). The wrapped calls keep
  *    their real answers. The p2#11 race wraps readPageHiddenFromCaller to replace the named page between the hidden
- *    check and the tier read.
+ *    check and the tier read. The p2#12 race wraps setConfig to pause a real setOwner after its owner write, and
+ *    registers the new source with the createSource harness fixture; pending page projections are rebuilt first, so a
+ *    rebuild that waits on the owner change's source lock cannot hide the race.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -66,6 +72,7 @@ import { writeEntityStub } from '../../src/core/enrichment-stub-write.ts';
 import { deriveTrust } from '../../src/core/trust/taint.ts';
 import { runSources } from '../../src/commands/sources.ts';
 import { runConfig } from '../../src/commands/config.ts';
+import { rebuildPendingPageProjections } from '../../src/core/page-state/projections.ts';
 
 const { arms } = parityArms(testBackends());
 const SRC = 'work';
@@ -297,6 +304,51 @@ describe('engine parity: B2, a member\'s new page takes the source\'s sharing as
       expect({ fired: race.fired(), outcome, ownerChangeWaited, readers: page && (page.frontmatter?.readable_by ?? 'no reader limit'),
         owner: await arm.engine.getConfig('access.owner_member') })
         .toEqual({ fired: true, outcome: 'written', ownerChangeWaited: true, readers: 'no reader limit', owner: 'alice-example' });
+    }
+  }, 120_000);
+
+  // p2#12. Two connections: PGLite and the Rust store take one write at a time, so only Postgres can interleave them.
+  test.skipIf(!process.env.DATABASE_URL)('a former owner\'s page on a source registered while the owner change runs waits for that change and is refused, never lands with no reader limit (Postgres)', async () => {
+    const pg = arms().filter(a => a.backend === 'postgres');
+    expect(pg.length).toBe(1);
+    for (const arm of pg) {
+      await resetArm(arm);
+      await seed(arm.engine, arm.backend);
+      await addMember(arm.engine, 'alice-example');
+      await setOwner(arm.engine, 'bob-example');
+      // No queued projection on SRC: a rebuild of one would wait for the owner change's lock on SRC, not for the owner.
+      while ((await rebuildPendingPageProjections(arm.engine, 100)).rebuilt > 0) { /* drain */ }
+      // The owner change (the only owner write while this wrapper is in place) holds every source row it found and has
+      // written the new owner, uncommitted, when it pauses.
+      const target = arm.engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const setConfig = target.setConfig!;
+      let release!: () => void, paused!: () => void;
+      const held = new Promise<void>(r => { release = r; }), isPaused = new Promise<void>(r => { paused = r; });
+      let stopped = false;
+      target.setConfig = async function (this: unknown, ...args: unknown[]) {
+        const result = await setConfig.apply(this, args);
+        if (!stopped && args[0] === 'access.owner_member') { stopped = true; paused(); await held; }
+        return result;
+      };
+      let change: Promise<unknown> = Promise.resolve(), outcome = 'not run', writeWaited = false;
+      try {
+        change = setOwner(arm.engine, 'alice-example');
+        await isPaused;
+        // A federated source registered now: the owner change's lock scan never saw its row.
+        await createSource(arm.engine, arm.backend, 'fresh', { federated: true });
+        const minted = await mintLegacyToken(arm.engine, { name: 'k-bob-fresh', scopes: ['read', 'write'], takesHolders: ['world'], sourceGrant: ['fresh'] });
+        await bindCredential(arm.engine, { kind: 'token', id: minted.id }, { member: 'bob-example' });
+        const auth = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(arm.engine), engine: arm.engine }).verifyAccessToken(minted.token) as unknown as AuthInfo;
+        const put = dispatchToolCall(arm.engine, 'put_page', { slug: 'notes/by-bob', content: '---\ntitle: Note\n---\nHarbor notes.' }, { remote: true, transport: 'http', auth, sourceId: 'fresh', takesHoldersAllowList: ['world'] })
+          .then(out => out.isError ? String((JSON.parse(out.content.map(c => c.text).join('')) as { code?: unknown }).code) : 'written', (e: { code?: string }) => String(e.code));
+        writeWaited = await waitsOnLock(arm.engine, put);
+        release();
+        await change;
+        outcome = await put;
+      } finally { release(); target.setConfig = setConfig; await change.catch(() => undefined); }
+      const page = await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' });
+      expect({ writeWaited, outcome, page: page && (page.frontmatter?.readable_by ?? 'no reader limit'), owner: await arm.engine.getConfig('access.owner_member') })
+        .toEqual({ writeWaited: true, outcome: 'revision_conflict', page: null, owner: 'alice-example' });
     }
   }, 120_000);
 

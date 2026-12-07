@@ -231,7 +231,8 @@ export async function remoteLabelsChecked<T extends { parsedPage: { frontmatter:
  * (defaultSourceMemberWriter: an unbound credential, or a source that is neither default nor federated), the writer the
  * folder rules list, or the owner. The caller holds the source row lock `sources federate`, a binding's source and an
  * owner change (access/owner.ts setOwner, clearOwner) take, so a source federated, or an owner changed, while the call
- * ran refuses here instead of publishing the page shared. A change to source default's federation, which this check
+ * ran refuses here instead of publishing the page shared. The owner is read FOR SHARE, so an owner change still running
+ * on a source registered after it locked the source rows also refuses here once it commits (p2#12). A change to source default's federation, which this check
  * also reads for another source (noGrantFloorReads), takes every source row (commands/sources.ts runFederate), so it
  * waits for this page.
  */
@@ -244,7 +245,7 @@ export async function folderReadersStillHold(tx: BrainEngine, authority: WriteAu
   }
   if (writerStamp && unstampedCreate) {
     const writer = await withLiveConfigRead(() => defaultSourceMemberWriter(tx, authority));
-    if (writer && writer !== folderWriter && !await defaultSourceWriterIsOwner(tx, writer)) {
+    if (writer && writer !== folderWriter && !await defaultSourceWriterIsOwner(tx, writer, { lock: true })) {
       throw opError('revision_conflict', `The sharing of source ${authority.sourceId} changed while ${what} ran (it was federated, or its owner changed), so it wrote nothing at ${slug}.`,
         `Run ${what} again: the page then takes the readers the source's sharing gives it now.`);
     }
@@ -424,11 +425,13 @@ export async function defaultSourceMemberWriter(engine: BrainEngine, authority: 
  * GST-2059: whether a default-source member writer is the brain owner (config access.owner_member, an enabled member),
  * whose new pages stay shared. A disabled or removed owner member is not the owner here, so its pages keep the stamp.
  */
-export async function defaultSourceWriterIsOwner(engine: Pick<BrainEngine, 'getConfigValues' | 'readLiveMember'>, writer: string | null): Promise<boolean> {
+export async function defaultSourceWriterIsOwner(engine: Pick<BrainEngine, 'getConfigValues' | 'readLiveMember'>, writer: string | null, opts?: { lock?: boolean }): Promise<boolean> {
   if (!writer) return false;
   // The config table itself through the keyed typed read, never `getConfig`: a batch's config snapshot would keep a former
   // owner exempt from the member-only reader labels (master's P-0 fix, test/owner-writer-fresh-read.test.ts).
-  const owner = (await engine.getConfigValues([OWNER_MEMBER_KEY])).find(row => row.key === OWNER_MEMBER_KEY)?.value?.trim();
+  // `lock` (a write's commit check) reads the owner row FOR SHARE: an owner change writes that row, so the check waits
+  // for the change to commit and reads the new owner, on a source the change's lock scan never saw too.
+  const owner = (await engine.getConfigValues([OWNER_MEMBER_KEY], opts?.lock ? { forShare: true } : undefined)).find(row => row.key === OWNER_MEMBER_KEY)?.value?.trim();
   if (!owner || !ACCESS_ID_RE.test(owner) || writer !== `member:${owner}`) return false;
   return (await engine.readLiveMember('member', owner)) !== null;
 }
