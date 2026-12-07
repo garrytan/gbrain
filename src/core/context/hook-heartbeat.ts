@@ -65,6 +65,8 @@ export interface HookHeartbeatEntry {
   superseded?: number;
   /** #5888 — `writeback_dedup` shadow count: near duplicates kept, never dropped (counts only). */
   near_duplicate?: number;
+  /** sb2-02 (GST-5459) — `writeback_dedup` count of near-duplicate candidates vetoed by the discriminator guard (counts only). */
+  dedup_vetoed?: number;
   /**
    * Cathedral 5 — the compact hook's harvest-schedule ACK code
    * (`scheduled` / `skip_queue_full` / `skip_not_found` / `skip_bad_basename`
@@ -86,7 +88,7 @@ export interface HookHeartbeatEntry {
 /** The FULL key allowlist — CI greps the fixture against this [S3#7]. */
 export const HEARTBEAT_ALLOWED_KEYS = [
   'ts', 'event', 'outcome', 'reason', 'duration_ms', 'turns', 'bytes', 'redactions',
-  'segment', 'inserted', 'duplicate', 'superseded', 'near_duplicate', 'links', 'flush',
+  'segment', 'inserted', 'duplicate', 'superseded', 'near_duplicate', 'dedup_vetoed', 'links', 'flush',
   'pattern', 'fingerprint', 'hint', 'core_chars', 'core_revision', 'pressure_pct',
   'shadow_would_skip', 'trimmed', 'shed_blocks', 'shed_items', 'brief_shed', 'core_omitted',
 ] as const;
@@ -180,6 +182,7 @@ export async function writeHeartbeat(
       ...(entry.duplicate !== undefined ? { duplicate: entry.duplicate } : {}),
       ...(entry.superseded !== undefined ? { superseded: entry.superseded } : {}),
       ...(entry.near_duplicate !== undefined ? { near_duplicate: entry.near_duplicate } : {}),
+      ...(entry.dedup_vetoed !== undefined ? { dedup_vetoed: entry.dedup_vetoed } : {}),
       ...(entry.links !== undefined ? { links: entry.links } : {}),
       ...(entry.flush !== undefined ? { flush: entry.flush } : {}),
       ...(entry.pattern !== undefined ? { pattern: entry.pattern } : {}),

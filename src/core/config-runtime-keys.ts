@@ -21,6 +21,7 @@ export const RUNTIME_READER_CONFIG_KEYS: readonly string[] = [
   'embed.content_drift.pass_interval_hours', // content-drift-sweep.ts: hours between completed content-drift passes, default 24 (0 = every run)
   'facts.absorb_warn_threshold', // doctor facts_extraction_health absorb-refusal warn threshold, default 10 per 24 h
   'facts.agent_noise_scrubber', 'facts.extract_cron_jobs', // facts/noise-scrubber-config.ts (GST-5464): dual-plane 4-layer agent noise scrubber mode (on|off|shadow, default on) and cron archive extraction policy (none|all|<slug,...>, default none)
+  'facts.dedup_veto', // facts/idf-veto.ts (sb2-02, GST-5459): near-duplicate discriminator guard on|shadow|off, default on
   'think.trajectory_enabled', // think/index.ts: trajectory substrate on temporal intents, default on
   'think.remote_models', // ops/takes.ts (GBRA-437): comma-separated models a remote think may pick; default empty, so remote callers get the host think model
   'cycle.propose_takes.budget_usd', 'cycle.grade_takes.budget_usd', 'cycle.calibration_profile.budget_usd', // cycle/base-phase.ts: per-run USD caps of the calibration phases, 0 spends nothing (GST-3490)
@@ -32,6 +33,7 @@ export const RUNTIME_READER_CONFIG_KEYS: readonly string[] = [
   'entity_identity.union', // entity-identity.ts: links/backlinks union across identity co-members, default off
   'writer.lint_on_put_page', // output/post-write.ts lint after put_page, default off
   'context.hot_memory.session_only', // facts/meta-hook.ts, read by the turn_context and context_pack IPC handlers: hot memory never falls back to other sessions' facts, default off
+  'context.hot_memory.ranking', // facts/reinforcement.ts (GST-5461): hot-memory ranking mode recent (default) | recency_head | reinforced
   'serve.cli_socket', // config.ts loadConfigWithEngine (snapshot only) → serve.ts: a Postgres serve answers CLI reads over a private Unix socket, default off
   'sources.refresh_fetch_timeout_ms', 'sources.refresh_drain_wait_ms', // persistence/worktree-refresh.ts: refresh fetch bound (default 120 s) and drain wait (default 60 s), in ms
   'sources.refresh_publish_diverged', // persistence/worktree-refresh.ts (#7686): refresh publishes a diverged checkout's local commits merged with the upstream before fast-forwarding; unset = on when Git durability is on
