@@ -398,7 +398,7 @@ describe('gbrain repair backfill-attended', () => {
     const plainOrigin = repairPreview.origins.find(o => o.page.slug === 'meetings/2026-06-13-plain');
     expect(plainOrigin).toBeDefined();
     expect(plainOrigin!.remove).toEqual([]);
-    expect(plainOrigin!.unchanged).toBe(1);
+    expect(plainOrigin!.skipped).toBe(1);
 
     // Frontmatter bare wikilink resolves person outside people/ when globalBasename is enabled
     await engine.putPage('team/erin-example', {
@@ -443,7 +443,7 @@ describe('gbrain repair backfill-attended', () => {
     const subTrOrigin = repairPreview2.origins.find(o => o.page.slug === 'meetings/2026-06-15-sub-tr');
     expect(subTrOrigin).toBeDefined();
     expect(subTrOrigin!.remove).toEqual([]);
-    expect(subTrOrigin!.unchanged).toBe(2);
+    expect(subTrOrigin!.skipped).toBe(2);
 
     // Relational recall finds both Unique Sync Title (despite same-titled note) and slug-prefix source calls/2026-06-16-call
     await installFixtureChunks(engine, 'people/alice-example', [{ chunk_index: 0, chunk_source: 'compiled_truth', chunk_text: 'Alice Example.' }]);

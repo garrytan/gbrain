@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine, LinkBatchInput } from './engine.ts';
+import { extractPlainTextBodyAttendees } from './attendance-extraction.ts';
 import { extractPageLinks, extractEntityRefs, attendanceEvidenceRanges, hasAttendanceEvidence,
-  makeResolver, resolvedLinkCandidate, normalizeBasename, LINK_EXTRACTOR_VERSION_TS,
+  resolvedLinkCandidate, normalizeBasename, LINK_EXTRACTOR_VERSION_TS,
   type LinkExtractionPack, type SlugResolver } from './link-extraction.ts';
 import { slugifyPath } from './sync.ts';
 import { isValidSourceId } from './source-id.ts';
@@ -33,7 +34,6 @@ interface ScanPage extends PagePin { deleted: boolean }
 interface OriginPage extends PagePin {
   compiled_truth: string | null;
   timeline: string | null;
-  frontmatter: Record<string, unknown>;
   bytes: number;
 }
 export interface AttendanceEdge {
@@ -129,8 +129,7 @@ async function readOrigin(engine: BrainEngine, sourceId: string, id: string): Pr
   const rows = await engine.executeRaw<OriginPage>(`SELECT ${PAGE_PIN_SQL},
     octet_length(compiled_truth)+octet_length(COALESCE(timeline,'')) AS bytes,
     CASE WHEN octet_length(compiled_truth)+octet_length(COALESCE(timeline,''))<=$3 THEN compiled_truth END AS compiled_truth,
-    CASE WHEN octet_length(compiled_truth)+octet_length(COALESCE(timeline,''))<=$3 THEN timeline END AS timeline,
-    COALESCE(frontmatter, '{}'::jsonb) AS frontmatter
+    CASE WHEN octet_length(compiled_truth)+octet_length(COALESCE(timeline,''))<=$3 THEN timeline END AS timeline
     FROM pages WHERE source_id=$1 AND id=$2::bigint AND deleted_at IS NULL`, [sourceId, id, MAX_BYTES]);
   if (!rows.length) throw new Error('Attendance repair origin changed or was deleted');
   return rows[0];
@@ -170,10 +169,10 @@ async function prepareOrigin(engine: BrainEngine, page: OriginPage, pack: LinkEx
   if (adjacent.count > MAX_EDGES) return stop('edge_limit');
   if (result.before.some(edge => edge.row_hash === null)) return stop('edge_size_limit');
   const needed = new Set<string>(pinnedSlugs);
-  const liveAttendance = makeResolver(engine, { mode: 'live', sourceId: page.source_id }).resolveAttendance;
-  const resolver: SlugResolver = { async resolve() { return null; }, resolveAttendance: liveAttendance };
+  const resolver: SlugResolver = { async resolve() { return null; } };
   const content = `${page.compiled_truth}\n${page.timeline ?? ''}`;
-  const first = await extractPageLinks(page.slug, content, page.frontmatter ?? {}, page.type, resolver,
+  const hasPlainTextAttendance = extractPlainTextBodyAttendees(content, { isTranscriptLike: true }).length > 0;
+  const first = await extractPageLinks(page.slug, content, {}, page.type, resolver,
     { pack, skipFrontmatter: true, targetType: () => 'person' });
   for (const candidate of first.candidates) {
     if (!candidate.targetSourceId || candidate.targetSourceId === page.source_id) needed.add(candidate.targetSlug);
@@ -200,7 +199,7 @@ async function prepareOrigin(engine: BrainEngine, page: OriginPage, pack: LinkEx
     result.ambiguous = unresolvedBody.length + ambiguousBare.length;
     return stop('unresolved_attendees');
   }
-  const extracted = await extractPageLinks(page.slug, content, page.frontmatter ?? {}, page.type, resolver,
+  const extracted = await extractPageLinks(page.slug, content, {}, page.type, resolver,
     { pack, skipFrontmatter: true, targetType: (slug, source) => !source || source === page.source_id ? index.get(slug)?.type : undefined });
   const desired = new Map<string, LinkBatchInput>();
   for (const candidate of extracted.candidates) {
@@ -221,6 +220,7 @@ async function prepareOrigin(engine: BrainEngine, page: OriginPage, pack: LinkEx
       && endpoint.type === 'person')) return stop('endpoint_unavailable');
     if (owned) {
       if (desired.has(canonicalKey)) { retained.add(canonicalKey); result.unchanged++; }
+      else if (hasPlainTextAttendance) result.skipped++;
       else result.remove.push(edge.id);
     } else if (legacy) {
       if (!desired.has(`${edge.to_page_id}:markdown`)) return stop('legacy_evidence_unproven');
