@@ -19,7 +19,9 @@ import { installOwnerClient, type OwnerConnection } from '../src/core/rust-engin
 import { forwardWholeOperation, type WholeOperationName } from '../src/core/rust-engine/owner-ipc/whole-op.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 
-const JOURNALED: readonly WholeOperationName[] = ['importFromContent', 'importFromFile', 'importImageFile', 'importManagedFiles', 'snapshotStore', 'snapshotStatus'];
+const JOURNALED: readonly WholeOperationName[] = ['importFromContent', 'importFromFile', 'importImageFile', 'importManagedFiles'];
+/** The whole operations that write nothing through the journal (whole-op.ts NO_JOURNAL). */
+const UNJOURNALED: readonly WholeOperationName[] = ['engineSwapFence', 'snapshotStore', 'snapshotStatus'];
 
 /** An owner connection that answers `fn` with `answer` and counts what it was asked. */
 function scripted(capabilities: string[], pid: number): OwnerConnection & { requests: Array<[string, string, unknown[]]>; shut(): void } {
@@ -81,7 +83,7 @@ describe('a whole operation sent to an owner without persistence_journal', () =>
   // Value: protects=the check refuses only what it should; fails_when=an owner with persistence_journal is refused, or the
   // swap fence (which writes no journal record) is refused by one without it; why_new=negative control for the two tests
   // above; seam=a scripted OwnerConnection; no_claim=the result of the operation
-  test('an owner with persistence_journal is sent the operation, and engineSwapFence needs no journal', async () => {
+  test('an owner with persistence_journal is sent the operation', async () => {
     const engine = bareEngine();
     const journaled = scripted(['pages', 'persistence_journal'], 4104);
     const undo = installOwnerClient(engine, journaled);
@@ -89,12 +91,19 @@ describe('a whole operation sent to an owner without persistence_journal', () =>
       expect(await forwardWholeOperation(engine, 'importFromContent', [engine, 'notes/a', 'body', {}])).toBe('sent');
       expect(journaled.requests.map(([kind, member]) => `${kind}:${member}`)).toEqual(['fn:importFromContent']);
     } finally { undo(); }
-    const plain = bareEngine();
-    const unjournaled = scripted(['pages'], 4105);
-    const undoPlain = installOwnerClient(plain, unjournaled);
+  });
+
+  // Value: protects=an owner without persistence_journal still serves the operations that write no journal record;
+  // fails_when=the engine swap fence or a snapshot call is refused by an owner without the capability; why_new=NO_JOURNAL
+  // listed only the swap fence, so a snapshot (shadow drill, gbrain backup) on such an owner would be refused; seam=a
+  // scripted OwnerConnection; no_claim=the snapshot itself
+  test.each(UNJOURNALED)('%s is sent to an owner without persistence_journal', async name => {
+    const engine = bareEngine();
+    const owner = scripted(['pages'], 4105);
+    const undo = installOwnerClient(engine, owner);
     try {
-      expect(await forwardWholeOperation(plain, 'engineSwapFence', [])).toBe('sent');
-      expect(unjournaled.requests.map(([, member]) => member)).toEqual(['engineSwapFence']);
-    } finally { undoPlain(); }
+      expect(await forwardWholeOperation(engine, name, ['x'])).toBe('sent');
+      expect(owner.requests.map(([kind, member]) => `${kind}:${member}`)).toEqual([`fn:${name}`]);
+    } finally { undo(); }
   });
 });
