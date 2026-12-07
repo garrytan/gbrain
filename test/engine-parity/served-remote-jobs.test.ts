@@ -42,7 +42,7 @@ import { rustServedRequested } from './rust-arm.ts';
 import { servedConnectionOf } from '../../src/core/rust-engine/served/store-returning.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { STDIO } from './served-remote-read-fixtures.ts';
-import { addMember, bindCredential, getMember } from '../../src/core/access/members.ts';
+import { addMember, bindCredential, disableMember, getMember } from '../../src/core/access/members.ts';
 import { setOwner } from '../../src/core/access/owner.ts';
 import { mintLegacyToken, revokeLegacyTokenById } from '../../src/core/token-mint.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
@@ -266,6 +266,34 @@ describe('remote admin job reads', () => {
       expect((out.projected as Array<Record<string, unknown>>).find(j => j.name === 'member-waiting')?.private_queue_owner_token).toBe('[redacted]');
       expect(out.bad.code).toBe('invalid_params');
       return out;
+    });
+
+  parityTest('N6 a fenced admin get_job_stats counts only its own jobs, names and queues',
+    { methods: ['admitJob', 'claimNextJob', 'completeJob'], timeout: 240_000 }, async (engine) => {
+      await ensureOwner(engine);
+      await addMember(engine, 'bob-example');
+      const minted = await mintLegacyToken(engine, { name: 'n6-admin', scopes: ['read', 'write', 'admin'], sourceGrant: ['default'], takesHolders: ['world'] });
+      await bindCredential(engine, { kind: 'token', id: minted.id }, { member: 'bob-example' });
+      const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine });
+      const bob = await provider.verifyAccessToken(minted.token) as unknown as Record<string, unknown>;
+      const authority = { ...REMOTE_AUTHORITY, principal: { kind: 'legacy_token', id: minted.id } } as SubmissionAuthority;
+      const ownWaiting = await add(engine, 'own-waiting', { queue: 'default', submission_authority: authority });
+      const ownDone = await add(engine, 'own-done', { queue: 'own-queue', submission_authority: authority });
+      expect(Number((await engine.claimNextJob(claimSpec('n6:tok', 'own-done', 'own-queue')))?.id)).toBe(ownDone);
+      await engine.completeJob(ownDone, 'n6:tok');
+      await add(engine, 'foreign-job');
+      const stats = await call(engine, 'get_job_stats', { queue: 'default', since_hours: 1 }, bob);
+      const st = stats.ok ? stats.body as Record<string, unknown> : null;
+      const out = { ok: stats.ok, code: stats.code,
+        by_status: st?.by_status, names: (st?.by_type as Array<Record<string, unknown>> | undefined)?.map(t => t.name),
+        queues: (st?.by_queue as Array<Record<string, unknown>> | undefined)?.map(q => q.queue),
+        health: st?.queue_health, wedge: st?.wedge };
+      console.log(`N6 ${JSON.stringify(out)}`);
+      expect(out).toEqual({ ok: true, code: null, by_status: { waiting: 1, completed: 1 },
+        names: ['own-done', 'own-waiting'], queues: ['default', 'own-queue'],
+        health: { waiting: 1, active: 0, stalled: 0 },
+        wedge: { queue: 'default', active_healthy: 0, waiting: 1, last_completed_at: null, minutes_since_completion: null } });
+      return { fenced: true };
     });
 
   parityTest('a remote get_job_stats answers the queue state and shows no queue token or authority',

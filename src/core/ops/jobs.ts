@@ -1023,13 +1023,15 @@ const get_job_stats: Operation = {
     const { withRelationGuard } = await import('./contract.ts');
     return withRelationGuard(async () => {
       const { MinionQueue, deriveWedgeSignal } = await import('../minions/queue.ts');
-      const queue = new MinionQueue(ctx.engine);
       const rawHours = typeof p.since_hours === 'number' && Number.isFinite(p.since_hours) ? p.since_hours : 24;
       const hours = Math.max(1, Math.min(720, rawHours));
-      const stats = await queue.getStats({
-        since: new Date(Date.now() - hours * 3_600_000),
-        queue: typeof p.queue === 'string' && p.queue.length > 0 ? p.queue : 'default',
-      });
+      // N6: a fenced admin reads only its own counts, names and queues (job-stats-fence.ts folds the
+      // same statistics from the owner-scoped reads); the unfenced caller keeps the global rollup.
+      const owner = agentOwnerFence(ctx, 'get_job_stats');
+      const queueName = typeof p.queue === 'string' && p.queue.length > 0 ? p.queue : 'default';
+      const stats = owner === null
+        ? await new MinionQueue(ctx.engine).getStats({ since: new Date(Date.now() - hours * 3_600_000), queue: queueName })
+        : await (await import('./job-stats-fence.ts')).fencedJobStats(ctx.engine, owner, new Date(Date.now() - hours * 3_600_000), queueName);
       const { queueWorkerAlive } = await import('../minions/no-worker.ts');
       const { wedged, no_worker, wedge_threshold_minutes, private_queue } = deriveWedgeSignal(stats.wedge, { workerAlive: queueWorkerAlive(stats.wedge.queue) });
       if (no_worker) await emitNoWorkerNotice(ctx, stats.wedge.queue);
