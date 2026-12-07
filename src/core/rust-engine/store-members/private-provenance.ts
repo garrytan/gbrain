@@ -798,6 +798,7 @@ export function renderForStoreCaller<T>(record: Partial<CallerAccess>, render: (
  * test/engine-parity/reads-privacy.test.ts holds getTimeline to PGLite on a brain with an owner-only source. The closed form hides every page
  * while the guard is on, the store included, so it needs neither. The state is one read before the member's own read:
  * a mark or owner-only source added between the two can only make the primary hide more, a diff, never a false match.
+ * The keyword count does not call it: the store's keyword filter applies the closed form itself (keyword/filters.rs, owner_only.rs).
  */
 export async function refuseUnmodelledLineage(
   brain: StoreBrain,

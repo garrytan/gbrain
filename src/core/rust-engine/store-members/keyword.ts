@@ -38,7 +38,7 @@ import type { SearchOpts, SearchResult } from '../../types.ts';
 import { rowToSearchResult } from '../../utils.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import type { StoreBrain } from '../store.ts';
-import { CALLER_RECORD, refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
+import { CALLER_RECORD, storePagePolicy } from './private-provenance.ts';
 import { dateMicros, whereFields } from './search-filters.ts';
 
 type Row = Record<string, unknown>;
@@ -211,7 +211,6 @@ export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & 
   } else {
     options.handles = slugHandles(query, true) ?? [];
   }
-  await refuseUnmodelledLineage(brain, 'countKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
   return Number(await storeCall({ member: 'countKeywordPages' }, () => brain.countKeywordPages(query, options)));
 };
 

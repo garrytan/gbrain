@@ -566,10 +566,12 @@ describe('a page with a withdrawal or a purge: the Rust brain does not overlay t
 
 describe('owner-only marks the store does not judge: a private read under the lineage form refuses, never serves', () => {
   // The SQL reads every derived row and synthesized concept or question as owner-only while a global ('*', 'unguarded') or
-  // ('*', 'row_security') mark stands, and a timeline row by its own recorded marks. The store follows neither: the seed
-  // carries the global marks and the primary's held flag (owner_only_marks.rs), and the members refuse.
+  // ('*', 'row_security') mark stands, and a timeline row by its own recorded marks. The store follows neither in the page, link and
+  // timeline reads: the seed carries the global marks and the primary's held flag (owner_only_marks.rs), and those members refuse.
+  // The keyword count reads the global marks through the same page test as the SQL (owner_only.rs `closed`), so it is served.
   const PAGE = 'notes/plain';
   const OTHER = 'notes/plain-two';
+  const CONCEPT = 'concepts/synthesized';
   type Brain = { dir: string; primary: PGLiteEngine; rust: RustEngine };
   const brains = new Map<string, Brain>();
   const MARKS: Record<string, Array<[string, string]>> = {
@@ -588,6 +590,8 @@ describe('owner-only marks the store does not judge: a private read under the li
       await seedPage(p, { slug, input: { type: 'note', title: slug, compiled_truth: `${slug} ${Q} ledger`, timeline: '', frontmatter: {} }, chunks: [chunk(0, `${slug} ${Q} ledger`)] });
       await p.addTimelineEntry(slug, { date: '2026-03-01', source: 'meeting', summary: `event of ${slug}` });
     }
+    // A synthesized concept: the SQL reads it as owner-only while a global mark stands, so a keyword count must leave it out there.
+    await seedPage(p, { slug: CONCEPT, input: { type: 'concept', title: CONCEPT, compiled_truth: `${CONCEPT} ${Q} ledger`, timeline: '', frontmatter: {} }, chunks: [chunk(0, `${CONCEPT} ${Q} ledger`)] });
     await p.addLink(PAGE, OTHER, 'plain to two', 'mentions');
     for (const [table, id] of marks) await p.executeRaw('INSERT INTO owner_only_marks (row_table, row_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [table, id]);
     // SQL's own mark writers set the held flag with every mark; a raw insert does not, so the fixture sets it as they do.
@@ -625,13 +629,26 @@ describe('owner-only marks the store does not judge: a private read under the li
   ];
 
   for (const global of ['unguarded', 'row_security']) {
-    for (const [op, run] of MARK_READS) {
+    for (const [op, run] of MARK_READS.filter(([name]) => name !== 'countKeywordPages')) {
       withAddon(`${op}: a global ('*', '${global}') mark refuses the callerless sample under its own name (owner_only_closed)`, async () => {
         const b = brains.get(global)!;
         const row = await sample(b, op, run);
         expect(row).toMatchObject({ op, outcome: 'capability_missing', private_read: true, reason: expect.stringMatching(/:owner_only_closed$/) });
       });
     }
+  }
+
+  // The store reads the global marks as the SQL does (owner_only.rs `closed`, applied by the keyword filter), so the count is
+  // served and equals PGLite's, with the synthesized concept left out; refusing it was a false stop of the sample.
+  for (const global of ['unguarded', 'row_security']) {
+    withAddon(`countKeywordPages: a global ('*', '${global}') mark does not refuse the callerless sample; it matches PGLite's count`, async () => {
+      const b = brains.get(global)!;
+      const row = await sample(b, 'countKeywordPages', MARK_READS[4]![1]);
+      expect(row).toMatchObject({ op: 'countKeywordPages', outcome: 'match', private_read: true });
+      const viaSql = await withEngineScope(b.primary, () => b.primary.countKeywordPages(Q, { excludePrivate: true }));
+      const viaRust = await withEngineScope(b.primary, () => b.rust.countKeywordPages(Q, { excludePrivate: true }));
+      expect({ viaSql, viaRust }).toEqual({ viaSql: 2, viaRust: 2 });
+    });
   }
 
   withAddon('getTimeline: a timeline-row mark the seed drops leaves the held flag on, so the guard holds, so the sample refuses (owner_only_lineage); a page read still compares', async () => {
