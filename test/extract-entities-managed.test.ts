@@ -841,3 +841,38 @@ describe('extract_entities on a managed brain: F9, a retirement whose target van
     }, { databaseUrl, setup: ({ engine }) => seed(engine) });
   }, 240_000);
 });
+
+describe('extract_entities on a managed brain: the backlink reply also covers the page that holds the backlink', () => {
+  // The reply's backlinkCreated read checked the caller's read of the SOURCE page (the edge's target) but not of the
+  // page that HOLDS the edge (the entity page, the link's origin). A holding page made private while the call ran
+  // still answered true, telling the caller their mention edge exists on a page they can no longer read.
+  for (const databaseUrl of [undefined, ...(process.env.DATABASE_URL ? [process.env.DATABASE_URL] : [])])
+  test(`a member key's reply never says a backlink exists on an entity page made private while the reply is built (${databaseUrl ? 'postgres' : 'pglite'})`, async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      await seedEntity(ctx);
+      await memberKey(engine);
+      const putPage = operations.find(o => o.name === 'put_page')!.handler;
+      let privatized = 0;
+      const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const raw = target.executeRaw!;
+      target.executeRaw = async function (this: unknown, ...args: unknown[]) {
+        const params = args[1] as unknown[] | undefined;
+        if (privatized === 0 && String(args[0]).includes('FROM links l') && params?.[2] === 'meetings/notes') {
+          privatized++;
+          // The owner makes the holding page private right after the edge was written, before the reply's check runs.
+          // The private body keeps an equivalent origin edge (its own body link), so the check still finds the row and
+          // only the caller's read of the holding page can answer it.
+          await putPage(ctx, { slug: 'people/alice-example', expected_revision: (await engine.readPageSnapshot('people/alice-example'))!.revision,
+            content: '---\ntype: person\ntitle: Alice Example\nreadable_by: [member:alice-example]\n---\n\nA person. See [notes](meetings/notes).\n' });
+        }
+        return raw.apply(this, args);
+      };
+      const live = await startServeHttp(engine, { surface: 'full' });
+      try {
+        const reply = await rawCall(live.base, 'extract_entities', { text: ALICE_TEXT, source_slug: 'meetings/notes' });
+        expect({ privatized: privatized > 0, entities: (reply.body?.entities ?? []).map((e: any) => [e.slug, e.action, e.timelineAdded, e.backlinkCreated]) })
+          .toEqual({ privatized: true, entities: [['people/alice-example', 'updated', true, false]] });
+      } finally { target.executeRaw = raw; await live.close(); }
+    }, { databaseUrl, setup: ({ engine }) => seed(engine) });
+  }, 180_000);
+});

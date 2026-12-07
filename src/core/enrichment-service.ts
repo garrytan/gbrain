@@ -717,7 +717,10 @@ async function writeManagedEntities(engine: BrainEngine, steps: ManagedEntity[])
       // entity page's own edge counts (no origin, or the entity page itself): an edge another page made, such as a
       // private page's frontmatter, is never reported — and one whose origin page was purged (origin_page_id SET NULL)
       // is still a frontmatter edge, so the no-origin arm counts markdown and wikilink edges only.
-      const readable = ctx.remote === false ? 'TRUE' : await remoteReadPolicySql(engine, 't');
+      // The holding page (f, the entity page the edge lives on) is judged with the caller's read policy too: an edge on
+      // a page the caller cannot read is never reported, as one to a source page it cannot read is not.
+      const readable = ctx.remote === false ? 'TRUE'
+        : `(${await remoteReadPolicySql(engine, 'f')} AND ${await remoteReadPolicySql(engine, 't')})`;
       const backlinkCreated = (await engine.executeRaw(`SELECT 1 FROM links l JOIN pages f ON f.id=l.from_page_id JOIN pages t ON t.id=l.to_page_id
         WHERE f.source_id=$1 AND f.slug=$2 AND t.source_id=$1 AND t.slug=$3 AND f.deleted_at IS NULL AND t.deleted_at IS NULL
           AND ((l.origin_page_id IS NULL AND l.link_source IN ('markdown','wikilink-resolved')) OR l.origin_page_id=f.id) AND (${readable}) LIMIT 1`,
