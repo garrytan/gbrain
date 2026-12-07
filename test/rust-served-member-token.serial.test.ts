@@ -72,13 +72,13 @@ const bodyOf = async (slug: string) => (await owner.getPage(slug))?.compiled_tru
 const textOf = (page: unknown) => (page as { compiled_truth?: string } | null)?.compiled_truth ?? 'null';
 
 /** A raw v3 peer that says hello with `token` and sends frames as given. */
-async function rawPeer(token: string) {
+async function rawPeer(token: string, caps: string[] = []) {
   const socket = await new Promise<net.Socket>(resolve => { const s = net.createConnection({ host: '127.0.0.1', port: listener.port }, () => resolve(s)); s.on('error', () => {}); });
   const queue: Record<string, unknown>[] = [];
   const waiters: Array<(f: Record<string, unknown>) => void> = [];
   readLengthFrames(socket, { maxFrameBytes: () => 1 << 26, budget: byteBudget(1 << 30), onFrame: f => { const w = waiters.shift(); if (w) w(f); else queue.push(f); }, onBad: () => {} });
   const next = () => queue.length ? Promise.resolve(queue.shift()!) : new Promise<Record<string, unknown>>(r => waiters.push(r));
-  socket.write(encodeLengthFrame({ t: 'hello', v: 3, version: 3, caps: [], auth: { scheme: 'bearer', token } })!);
+  socket.write(encodeLengthFrame({ t: 'hello', v: 3, version: 3, caps, auth: { scheme: 'bearer', token } })!);
   const hello = await next();
   let id = 0;
   const call = async (member: string, args: unknown[], extra: Record<string, unknown> = {}) => {
@@ -88,7 +88,11 @@ async function rawPeer(token: string) {
     const error = decodeError(result.error as never) as Failure;
     return { ok: false as const, code: error.code, reason: error.reason };
   };
-  return { hello, call, close: () => socket.destroy() };
+  const send = async (frame: Record<string, unknown>) => {
+    socket.write(encodeLengthFrame({ id: ++id, remote: true, ...frame })!);
+    return next();
+  };
+  return { hello, call, send, close: () => socket.destroy() };
 }
 
 describeAddon('a member key on the protocol v3 wire', () => {
@@ -221,6 +225,23 @@ describeAddon('a member key on the protocol v3 wire', () => {
       expect(await put('notes/bob-cli', 'From the CLI.')).toBeNull();
       expect(await bodyOf('notes/bob-cli')).toBe('From the CLI.');
     } finally { await client.disconnect().catch(() => undefined); }
+  });
+
+  test('M13: a member gets no positions capability or write position and cannot send min_position', async () => {
+    wireOpen = true;
+    const raw = await rawPeer(keys.bob, ['positions']);
+    try {
+      const write = await raw.send({ t: 'fn', name: OWNER_RUN_OPERATION, args: encodeValue([
+        'put_page', { slug: 'notes/bob-position', content: `---\ntitle: Note\nreadable_by: [${MEMBER}]\n---\nWritten.` },
+        { transport: 'http', sourceId: 'default' }, {},
+      ]) });
+      expect(write.ok).toBe(true);
+      expect(await bodyOf('notes/bob-position')).toBe('Written.');
+      expect({ caps: raw.hello.caps, position: write.position }).toEqual({ caps: [], position: undefined });
+      const read = await raw.send({ t: 'call', member: 'getPage', args: encodeValue(['notes/bob-position', {}]), min_position: '0:0' });
+      expect(read.ok).toBe(false);
+      expect((decodeError(read.error as never) as Failure).reason).toBe('position_unsupported');
+    } finally { raw.close(); }
   });
 
   test('a revoked member key stops new work within the recheck interval', async () => {
