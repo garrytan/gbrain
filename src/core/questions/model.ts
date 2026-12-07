@@ -58,14 +58,16 @@ export async function resolveQuestionModelWithSource(
   });
   const model = normalizeModelId(resolved.model);
   const embedded = (engine && isEmbeddedEngine(engine) ? engine : undefined) ?? embeddedEngineInScope();
-  const pinnedByFileOrEngine = opts.env
-    ? false
-    : embedded
-      ? Boolean(embeddedSettingsRecord(embedded)?.ai?.models?.chat?.trim())
-      : Boolean(resolved.from_file_pin);
+  if (!opts.env && embedded && (resolved.source === 'tier_default' || resolved.source === 'fallback')) {
+    const embeddedChat = embeddedSettingsRecord(embedded)?.ai?.models?.chat?.trim();
+    if (embeddedChat) {
+      return { model: normalizeModelId(embeddedChat), source: resolved.source };
+    }
+  }
+  const pinnedByFile = !opts.env && !embedded && Boolean(resolved.from_file_pin);
   if (
     opts.mode === 'full'
-    && !pinnedByFileOrEngine
+    && !pinnedByFile
     && (resolved.source === 'tier_default' || resolved.source === 'fallback')
   ) {
     if (isChatProviderKeyReady(STANDING_QUESTIONS_FULL_MEASURED_DEFAULT, opts.env, engine)) {

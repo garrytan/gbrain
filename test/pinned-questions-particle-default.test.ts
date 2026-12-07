@@ -750,4 +750,94 @@ describe('standing-questions mode:full particle-1 default (integration)', () => 
       await particleEngine.disconnect();
     }
   });
+
+  test('embedded engine with explicit settings.ai.models.chat returns that pinned model instead of host tier default', async () => {
+    const particlePinned = await openEngine({
+      embedded_core: true,
+      engine: 'pglite',
+      database: {},
+      host: { id: randomUUID() },
+      ai: {
+        providers: { particle: { apiKey: TEST_KEY } },
+        models: { chat: 'particle:particle-1' },
+      },
+    });
+    const ollamaPinned = await openEngine({
+      embedded_core: true,
+      engine: 'pglite',
+      database: {},
+      host: { id: randomUUID() },
+      ai: {
+        providers: { ollama: {}, particle: { apiKey: TEST_KEY } },
+        models: { chat: 'ollama:llama3' },
+      },
+    });
+    try {
+      await particlePinned.initSchema();
+      await ollamaPinned.initSchema();
+      await withEnv({ ...CLEAN_ENV }, async () => {
+        const pFull = await withEngineScope(particlePinned, () =>
+          resolveQuestionModelWithSource(particlePinned, { model: null }, { mode: 'full' }),
+        );
+        expect(pFull.model).toBe('particle:particle-1');
+
+        const oFull = await withEngineScope(ollamaPinned, () =>
+          resolveQuestionModelWithSource(ollamaPinned, { model: null }, { mode: 'full' }),
+        );
+        expect(oFull.model).toBe('ollama:llama3');
+      });
+    } finally {
+      await particlePinned.disconnect();
+      await ollamaPinned.disconnect();
+    }
+  });
+
+  test('standing_questions cycle skips subsequent unaffordable pins without stamping cooldown while still running affordable full pins', async () => {
+    const s = await seedBrain(engine);
+    await withEnv(integrationEnv({
+      ANTHROPIC_API_KEY: TEST_KEY,
+      PARTICLE_API_KEY: TEST_KEY,
+    }), async () => {
+      await pinQuestion(localCtx(engine, s.sourceId), { question: QUESTION, scope: { entity: ENTITY } }, { chat: recordingChat().fn });
+      await pinQuestion(localCtx(engine, s.sourceId), { question: 'Where does acme-example store spare parts?', scope: { entity: ENTITY } }, { chat: recordingChat().fn });
+      await pinQuestion(localCtx(engine, s.sourceId), { question: 'Who currently oversees acme-example quality?', scope: { entity: ENTITY } }, { chat: recordingChat().fn });
+    });
+
+    const pins = await engine.executeRaw<{ id: number; question: string }>(
+      'SELECT id, question FROM pinned_questions WHERE source_id = $1 ORDER BY id',
+      [s.sourceId],
+    );
+    const inc1 = pins.find(p => p.question === QUESTION)!;
+    const inc2 = pins.find(p => p.question.includes('spare parts'))!;
+    const full3 = pins.find(p => p.question.includes('currently oversees'))!;
+
+    const oldDate2 = new Date(Date.now() - 4 * 86_400_000);
+    await engine.executeRaw("UPDATE pinned_questions SET last_attempt_at = now() - interval '5 days', watermark_generation = 0 WHERE id = $1", [inc1.id]);
+    await engine.executeRaw('UPDATE pinned_questions SET last_attempt_at = $1, watermark_generation = 0 WHERE id = $2', [oldDate2, inc2.id]);
+    await engine.executeRaw("UPDATE pinned_questions SET last_attempt_at = now() - interval '2 days', watermark_generation = 0 WHERE id = $1", [full3.id]);
+
+    // $0.05 cap: inc1 hits budget_exhausted, inc2 is unaffordable and must NOT have last_attempt_at stamped, full3 (Particle ~$0.01) still publishes
+    await engine.setConfig('cycle.standing_questions.budget_usd', '0.05');
+    await withEnv(integrationEnv({
+      ANTHROPIC_API_KEY: TEST_KEY,
+      PARTICLE_API_KEY: TEST_KEY,
+    }), async () => {
+      const chat = recordingChat();
+      const phase = await runPhaseStandingQuestions(engine, { dryRun: false, chat: chat.fn });
+      const details = phase.details as { refreshed: number; blocked: number; outcomes: Array<{ id: string; status: string }> };
+      const ownOutcomes = details.outcomes.filter(o => o.id.startsWith(`${s.sourceId}:`));
+      expect(details.refreshed).toBe(1);
+      expect(ownOutcomes.filter(o => o.status === 'blocked:budget_exhausted')).toHaveLength(1);
+      expect(ownOutcomes.filter(o => o.status === 'published')).toHaveLength(1);
+      expect(chat.requests).toHaveLength(1);
+      expect(chat.requests[0]!.model).toBe('particle:particle-1');
+
+      const [inc2After] = await engine.executeRaw<{ last_attempt_at: Date; last_error: string | null }>(
+        'SELECT last_attempt_at, last_error FROM pinned_questions WHERE id = $1',
+        [inc2.id],
+      );
+      expect(inc2After!.last_attempt_at.getTime()).toBe(oldDate2.getTime());
+      expect(inc2After!.last_error).toBeNull();
+    });
+  });
 });
