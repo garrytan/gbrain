@@ -204,6 +204,19 @@ function hasActiveTurnScopedSystemBeforeTail(messages: unknown[], tailStart: num
   return false;
 }
 
+function isPausedAssistantServerToolTurn(message: unknown): boolean {
+  if (!isPlainRecord(message) || message.role !== 'assistant' || !Array.isArray(message.content)) {
+    return false;
+  }
+  return message.content.some(
+    (block) =>
+      isPlainRecord(block) &&
+      (block.type === 'server_tool_use' ||
+        block.type === 'mcp_tool_use' ||
+        (typeof block.type === 'string' && block.type.endsWith('_tool_result'))),
+  );
+}
+
 function injectAnthropicMessages(payload: PlainRecord, wrappedTail: string): InjectDynamicTailResult {
   const messages = payload.messages as unknown[];
   const nextMessages = messages.slice();
@@ -247,6 +260,9 @@ function injectAnthropicMessages(payload: PlainRecord, wrappedTail: string): Inj
   }
   if (hasActiveTurnScopedSystemBeforeTail(nextMessages, tailStart)) {
     return { applied: false, format: 'anthropic-messages', payload, reason: 'anthropic_active_clear_at_boundary' };
+  }
+  if (isPausedAssistantServerToolTurn(target)) {
+    return { applied: false, format: 'anthropic-messages', payload, reason: 'anthropic_paused_assistant_turn' };
   }
   nextMessages.splice(tailStart, 0, { role: 'user', content: [{ type: 'text', text: wrappedTail }] });
   return { applied: true, format: 'anthropic-messages', payload: { ...payload, messages: nextMessages } };
@@ -387,8 +403,11 @@ function messagesContainAnthropicBlocks(messages: unknown[]): boolean {
       if (
         block.type === 'tool_result' ||
         block.type === 'tool_use' ||
+        block.type === 'server_tool_use' ||
+        block.type === 'mcp_tool_use' ||
         block.type === 'tool_addition' ||
         block.type === 'tool_removal' ||
+        (typeof block.type === 'string' && block.type.endsWith('_tool_result')) ||
         'cache_control' in block
       ) {
         return true;

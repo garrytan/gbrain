@@ -658,6 +658,35 @@ describe('3-provider wire payload injection (model-request-tail)', () => {
     expect(resPaused.payload).toBe(pausedTurnPayload);
     expect(JSON.stringify(pausedTurnPayload)).toBe(pausedSnap);
 
+    // 11b. Paused assistant turn carrying server_tool_use/web_search_tool_result WITHOUT a prior clear_at also skips safely (including providerless)
+    for (const providerHint of ['anthropic', undefined] as const) {
+      const pausedNoClearPayload = {
+        model: 'claude-opus-5-5',
+        messages: [
+          { role: 'user', content: 'Search docs' },
+          {
+            role: 'assistant',
+            content: [
+              { type: 'server_tool_use', id: 'stu_2', name: 'web_search', input: { query: 'test' } },
+              { type: 'web_search_tool_result', tool_use_id: 'stu_2', content: [] },
+            ],
+          },
+        ],
+      };
+      const pausedNoClearSnap = JSON.stringify(pausedNoClearPayload);
+      const resPausedNoClear = injectDynamicTailIntoModelRequest({
+        runtime: 'embedded',
+        provider: providerHint,
+        payload: pausedNoClearPayload,
+        dynamicTail: tailText,
+      });
+      expect(resPausedNoClear.applied).toBe(false);
+      expect(resPausedNoClear.format).toBe('anthropic-messages');
+      expect(resPausedNoClear.reason).toBe('anthropic_paused_assistant_turn');
+      expect(resPausedNoClear.payload).toBe(pausedNoClearPayload);
+      expect(JSON.stringify(pausedNoClearPayload)).toBe(pausedNoClearSnap);
+    }
+
     // An earlier clear_at: 'next_user_message' already cleared by a subsequent user turn does NOT block insertion after a later assistant turn
     const clearedEarlierPayload = {
       model: 'claude-opus-5-5',

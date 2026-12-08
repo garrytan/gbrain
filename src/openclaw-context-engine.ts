@@ -340,7 +340,10 @@ function registerTailEphemeralHooks(
           dynamicTail,
         });
         if (!injected.applied) {
-          if (injected.reason === 'anthropic_active_clear_at_boundary') {
+          if (
+            injected.reason === 'anthropic_active_clear_at_boundary' ||
+            injected.reason === 'anthropic_paused_assistant_turn'
+          ) {
             return undefined;
           }
           const isStateful = injected.reason === 'stateful_server_thread';
