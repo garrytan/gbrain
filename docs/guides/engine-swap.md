@@ -191,12 +191,16 @@ run with `managed_storage`. An unmanaged brain's run is unchanged: its seed plan
    the run record, so `--resume` continues where a stopped copy left off.
 2. **Delta** (behind the fence). Each key that changed since the tracking went on is read again and copied, or deleted
    when the row is gone. A truncated table, or tracking that is no longer intact, is copied again in full.
-3. **Verify.** Every table's row count and every changed row's digest must equal the primary's. The brain's mode record
+3. **Verify.** Every table's row count and every changed row's digest must equal the primary's, and no record the
+   Rust store built from a carried row may have changed since it was carried. The brain's mode record
    is held back from the Rust store during the final reconcile, so its writer guard does not refuse the reconcile's
    repairs, and it is copied last, after that reconcile. Any difference refuses the swap with the fence kept, and the old
    engine keeps authority.
 
-The tracking is dropped when the run ends. Known loss: a tracking trigger that the table owner or a superuser disables
+Tracking that was dropped and installed again, hidden by row security, or changed in any other way reads as lost,
+and the run copies every table again behind the fence. A brain that turns on shared publication keeps it only when every source
+with a local path has an owner; otherwise the run refuses with `carry_shared_publication_not_adopted`. The tracking is
+dropped when the run ends. Known loss: a tracking trigger that the table owner or a superuser disables
 and enables again inside one transaction leaves no trace in the catalog, so the writes made while it was off are not in
 the delta.
 
