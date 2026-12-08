@@ -100,6 +100,8 @@ export interface CarryDeps {
   primary: BrainEngine;
   rpc: Rpc;
   runId: string;
+  /** The seed of the Rust store (its seed record's id), null when it has none: the pre-copy is kept only for the store it went into. */
+  seedId?: string | null;
   /** Persists the record after each step (the cursor of the pre-copy). */
   save: () => void;
   now: () => Date;
@@ -165,11 +167,13 @@ export async function precopyManaged(d: CarryDeps, record: SwapRecord, plan: Man
     ({ installId } = await installCarryTracking(d.primary, d.runId).catch((e: unknown) => { throw trackingError(e); }));
     carry = undefined;
   }
-  // A cursor from another carry plan (another build's) points into relations that may not match, and one recorded under another
-  // installation of the tracking (replaced, even by the same run) covers changes this installation never saw: start over.
-  if (!carry || carry.plan_digest !== digest || carry.install_id !== installId) {
+  // A cursor from another carry plan (another build's) points into relations that may not match, one recorded under another
+  // installation of the tracking (replaced, even by the same run) covers changes this installation never saw, and a copy made into
+  // a store since seeded again is not in the store any more: start over.
+  if (!carry || carry.plan_digest !== digest || carry.install_id !== installId || seedChanged(d, carry)) {
     carry = fresh();
     carry.install_id = installId;
+    if (d.seedId) carry.seed_id = d.seedId;
     record.managed_carry = carry;
     d.save();
   }
@@ -185,6 +189,9 @@ export async function precopyManaged(d: CarryDeps, record: SwapRecord, plan: Man
   carry.precopy = { ...carry.precopy, relation: null, after: null, done: true, at: d.now().toISOString() };
   d.save();
 }
+
+/** Whether the Rust store was seeded again since the pre-copy in `carry` went into it. */
+const seedChanged = (d: CarryDeps, carry: ManagedCarryRecord): boolean => (carry.seed_id ?? null) !== (d.seedId ?? null);
 
 function trackingError(error: unknown): CarryError {
   if (error instanceof CarryError) return error;
@@ -240,7 +247,7 @@ export async function carryAndVerifyManaged(d: CarryDeps, record: SwapRecord, pl
   const digest = managedCarryPlanDigest(plan);
   // A run fenced before its pre-copy finished (an earlier build, or a pre-copy for another carry plan) copies it here,
   // behind the fence: with every writer fenced the copy is complete without the tracking, and the delta after it is empty.
-  if (!record.managed_carry?.precopy.done || record.managed_carry.plan_digest !== digest) await precopyManaged(d, record, plan);
+  if (!record.managed_carry?.precopy.done || record.managed_carry.plan_digest !== digest || seedChanged(d, record.managed_carry)) await precopyManaged(d, record, plan);
   const carry = record.managed_carry!;
   const relations = relationsOf(plan);
   // The carry reads each relation without its children; a child or partition now would have rows it cannot see.

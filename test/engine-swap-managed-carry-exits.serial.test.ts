@@ -20,7 +20,10 @@ import { unadoptedPublicationOwners } from '../src/core/engine-swap/managed-carr
 import { readGraduationRow } from '../src/core/persistence/graduation-schema.ts';
 import { fencePrimary, primaryFenceState } from '../src/core/engine-swap/fence.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
-import { HAVE_ADDON, WT, closeWorlds, managedRows, open, runManaged, storePlan } from './helpers/managed-carry-world.ts';
+import { REAL_FS, type SwapFs, type SwapRecord } from '../src/core/engine-swap/record.ts';
+import { openFollowRig } from './helpers/follow-rig.ts';
+import { readFileSync, rmSync } from 'node:fs';
+import { HAVE_ADDON, configEngine, resume, WT, closeWorlds, managedRows, open, runManaged, storePlan } from './helpers/managed-carry-world.ts';
 
 (HAVE_ADDON ? describe : describe.skip)('the managed carry refuses before the fence what it can see before the fence', () => {
   afterEach(closeWorlds);
@@ -79,5 +82,30 @@ import { HAVE_ADDON, WT, closeWorlds, managedRows, open, runManaged, storePlan }
     const refused = await runManaged(w);
     expect((refused as OperationError).reason).toBe('verification_incomplete');
     expect(readSwapRecord(w.deps.recordPath)!.state).toBe('planned');
+  }, 240_000);
+  test('a Rust store seeded again after the pre-copy gets the managed copy again, and the run finishes instead of refusing behind the fence for good', async () => {
+    let armed = true;
+    const fs: SwapFs = { ...REAL_FS, rename: (from, to) => {
+      const stop = armed && to.endsWith('run.json') && (JSON.parse(readFileSync(from, 'utf8')) as SwapRecord).managed_carry?.precopy.done === true;
+      REAL_FS.rename(from, to);
+      if (stop) { armed = false; throw new Error('killed'); }
+    } };
+    const w = await open({ managedSwapEnv: '1', fs });
+    await managedRows(w.primary, { publication: 'registered' });
+    expect((await runManaged(w) as OperationError).reason).toBe('verification_incomplete');
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect(stopped.state).toBe('checkpointed');
+    expect(stopped.managed_carry!.precopy.done).toBe(true);
+    // The shadow store is seeded again (a reseed after a failed follow, a restored backup): none of the copy is in it.
+    const dir = w.deps.shadowDir;
+    await w.rig.close();
+    rmSync(dir, { recursive: true, force: true });
+    w.rig = await openFollowRig(w.primary, w.addon, dir, 'pglite');
+    const refused = await resume(w);
+    expect(refused).toBeNull();
+    const done = readSwapRecord(w.deps.recordPath)!;
+    expect(done.state).toBe('succeeded');
+    expect(configEngine(w)).toBe('rust');
+    expect(done.managed_carry!.seed_id).toBe(w.rig.seedId);
   }, 240_000);
 });

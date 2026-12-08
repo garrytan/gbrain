@@ -43,6 +43,7 @@ import {
 import type { SwapFenceMarker } from '../rust-engine/store.ts';
 import { SwapVerifyError, verifyEngines, type Rpc } from './verify.ts';
 import type { ReadSource } from '../../shadow/read-pool.ts';
+import { readSeedRecord } from '../../shadow/seed.ts';
 
 /** The Rust side of state 3: the shadow store's RPC and a read source on the primary. */
 export interface RustSide { rpc: Rpc; reads: ReadSource; close(): Promise<void> }
@@ -224,7 +225,7 @@ async function carryStep(record: SwapRecord, deps: SwapRunDeps, gate: ManagedRun
     }
     try {
       await step({
-        primary: deps.primary, rpc: rust.rpc, runId: record.run_id, now: () => deps.now?.() ?? new Date(), progress: deps.progress,
+        primary: deps.primary, rpc: rust.rpc, runId: record.run_id, seedId: readSeedRecord(deps.shadowDir)?.seed_id ?? null, now: () => deps.now?.() ?? new Date(), progress: deps.progress,
         save: () => { record.updated_at = (deps.now?.() ?? new Date()).toISOString(); writeSwapRecord(deps.recordPath, record, deps.fs ?? REAL_FS); },
       }, plan);
     } catch (error) {
