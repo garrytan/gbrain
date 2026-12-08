@@ -1020,13 +1020,15 @@ Which relations are `rows` and which are `derived`:
   `git_canonical_brain` (`strict_sources` must equal the number of sources whose `config.canonical` is `git`; an absent
   row is accepted), `persistence_consumers` (a row is validated and its digest entry kept; finish refuses a live consumer, see "Consumers").
 
-`carryManagedFinish` rebuilds what derives from the carried records and refuses what it cannot rebuild:
+`carryManagedFinish` requires exactly one carried `persistence_brain` singleton. It refuses an explicit transaction
+before any identity publication. It rebuilds what derives from the carried records and refuses what it cannot rebuild:
 
 - the request-id index (`j`), the `journal_outstanding` counters (brain and per principal, non-terminal requests only)
   and `next_sequence`, which it raises above the largest carried sequence and above the primary's sequence floor
   (below); duplicate sequences or request keys refuse;
 - the effect order index (`d 0x06`); duplicate effect ids refuse, and each effect's `request_id` must be a stored
-  request. Effect id gaps are not kept: the next id is the largest plus 1;
+  request. Effect id gaps are not kept: the next id is the largest plus 1. Negative effect ids and JSON-null effect recovery
+  refuse the whole input batch with `invalid_argument`;
 - local writers must have unique `credential_hash` values;
 - every `rows` relation's native records match its digest entries: each entry's record exists, and the relation holds no
   other record under its prefix, so the counts are equal. A mismatch refuses with `invalid_state` and a message that
@@ -1046,8 +1048,8 @@ primary's digest. The run therefore checks the finish result in two ways: for a 
 (the mode record, a relation whose tracking was lost or that was truncated), it hashes the entries as it sends them and
 requires the store's `digest` to equal that hash; for every other relation it checks the row count and the entry of each
 key that changed since the pre-copy, and does not compare the store's whole-relation `digest` with a digest of the primary.
-Foreign keys other than the ones named above
-(request to worktree, binding to worktree) are not checked.
+Finish checks worktree references from source bindings, host bindings, requests, effects and refreshes, plus
+request deferred-refresh references. It rejects two active refreshes for one worktree. Other foreign keys are not checked.
 
 ### Entries are derived
 
@@ -1071,20 +1073,27 @@ carry, so no native write lands between the checks and the fence, and none follo
 delete, clear, finish) open the run's scope and go on behind it; another run's fence refuses them with
 `engine_swap_write_fenced`. A finish that finds another run's `fenced` marker refuses the same way.
 
-When the fence is accepted, the same transaction writes the `carry_seal` record (when the store holds a carry). From then
+Acceptance requires a current finish receipt when the store holds a carry. A later carry write invalidates that receipt,
+so the run must finish again before acceptance. Every acceptance writes the `carry_seal` record, including a seed-only store. From then
 on the carry is sealed: rows, delete and clear refuse with `invalid_state` and a message that starts `carry_sealed:`, so a
 replayed pre-copy batch cannot overwrite what a native writer has moved on. The seal is its own record, so a later run
 that installs, replaces or releases the fence marker does not unseal it. Finish stores its answer as the `carry_finish`
 receipt at the end of its transaction. On a sealed carry a finish retry returns that receipt; with no receipt it refuses
 with `carry_sealed`. Any rows, delete or clear write deletes the receipt.
 
-Every finish, a retry and a sealed one included, then compares the format record committed in the store with the open
+Every finish, a retry and a sealed one included, holds the shared seed/finish publication lock and compares the format record committed in the store with the open
 handle's brain id and with `FORMAT`, and rewrites whichever is behind. A finish whose `FORMAT` rename failed therefore
 fails again until `FORMAT` is repaired, instead of reporting success on the retry. A `FORMAT` that is missing from a
 disk-backed store's directory is `store_io` (`FORMAT is missing from the brain directory ... reopen the store to rebuild
 it`), as it is for the seeded-format publish: a store without it would not carry the committed identity.
 
 ### The sequence floor, restore and compaction after a carry
+
+Native admission accounting keeps separate internal charge provenance; completing a carried nonterminal request releases
+its rebuilt admission charge without changing the copied request bytes. Sync claim `seen_sequence` reads the largest
+extant request sequence, not the allocation floor. A carried SQL-null writer cutoff remains null in writer-version reads.
+Publication checks on a carried brain revalidate the live source binding, active worktree, current owner host/epoch and
+protocol-2 registration. Native brains without a copied persistence-brain row retain their existing publication behavior.
 
 - **Sequence floor.** The primary's request sequence can be ahead of its largest stored sequence (the newest request was
   deleted). `carryManagedFinish` takes a fourth argument, the primary's sequence as text (`carry_managed_finish_with_floor`), and raises `next_sequence` to it when it is above the carried maximum, so a number
@@ -1099,12 +1108,15 @@ it`), as it is for the seeded-format publish: a store without it would not carry
   (`d 0x10`) records are known persistence families, as in the TypeScript restore census. A carried worktree that was
   `recovering` and a carried refresh in `recovery_required` count as recovery records, so the restore refuses with
   `recovery_required`. A carried store that holds an active local writer refuses restore as `archived_authority`; that
-  refusal is deliberate and is not changed here.
+  refusal is deliberate. A permitted restore archives the old topology, removes its host/source bindings, clears owner,
+  manifest and heartbeat, increments owner epoch and topology generation, and leaves worktrees draining. Missing, malformed
+  or overflowing topology counters refuse atomically.
 - **Receipt compaction.** The listing `listCompactableReceipts` and the preview `listReceiptCompactionCandidates` keep
   the receipts of a managed-sync run whose cursor is open or a pass whose outcome is `open`, and the newest committed
   managed-sync receipt of each carried worktree, as the SQL does (`persistence-housekeeping.ts`). The two SQL statements
   differ and so do these: the preview keeps the newest receipt whatever it names, the listing keeps it only when it names
-  a `runId` or `passId`. The listing orders by completion time, then sequence, and takes at most 100 receipts.
+  a `runId` or `passId`. Newest-receipt selection uses SQL LIKE wildcards and descending NULLS FIRST completion ordering.
+  The listing orders by completion time, then sequence, and takes at most 100 receipts.
 
 ### The shared-skill flag
 
