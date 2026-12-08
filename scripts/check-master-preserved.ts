@@ -152,7 +152,8 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     for (const source of sources) for (const old of renamed.get(source) ?? []) sources.add(old);
     const history = [...sources].flatMap(source => histories.get(source) ?? []);
     const exactHistory = histories.get(path) ?? [];
-    const latest = exactHistory[0];
+    // Master's effective last change is its newest mainline row; a side re-add that a later merge discarded is not one.
+    const latest = exactHistory.find(row => mainline().has(row.commit));
     const rows = allow.get(path) ?? [];
     const names = (undone: string) => rows.some(row => row.masterCommit === undone);
     // Bound to master as of masterCommit: any later change to the path, even a restore, expires it.
@@ -175,6 +176,16 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     const combinedRollback = history.find(row => row.oldBlob !== row.blob && row.oldMode !== row.mode
       && ((blob === row.oldBlob && mode === row.mode) || (mode === row.oldMode && blob === row.blob)));
     if (combinedRollback && !names(combinedRollback.commit)) { staleCopies.push(path); record(combinedRollback.commit, path); }
+    // Content and mode also roll back alone: a later chmod must not hide a restored old body, nor a later edit a restored old mode.
+    const [currentMode, , currentBlob] = (current ?? '').split(' ');
+    if (current && !history.some(row => row.blob === blob && row.mode === mode)) {
+      for (const [held, changed] of [[(row: typeof history[number]) => row.blob === blob && blob !== currentBlob, (row: typeof history[number]) => row.oldBlob !== row.blob],
+        [(row: typeof history[number]) => row.mode === mode && mode !== currentMode, (row: typeof history[number]) => row.oldMode !== row.mode]] as const) {
+        const at = history.findIndex(held);
+        const denied = at < 0 ? [] : history.slice(0, at).filter(changed).map(row => row.commit).filter(undone => !names(undone));
+        if (denied.length) { if (!staleCopies.includes(path)) staleCopies.push(path); for (const undone of denied) record(undone, path); }
+      }
+    }
     // First-parent rows omit a merge that kept its first parent over a side carrying this revision; it discarded it.
     const ancestor = (a: string, b: string) => spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd: root }).status === 0;
     const same = (a: string, b: string) => spawnSync('git', ['--literal-pathspecs', 'diff', '--quiet', a, b, '--', path], { cwd: root }).status === 0;
@@ -265,9 +276,11 @@ function hasChangedAddonImporter(root: string, ref: string, changed: string[]): 
   return changed.some(path => {
     if (!/\.[cm]?[jt]sx?$/.test(path) || !/^100(644|755) blob /.test(entries.get(path) ?? '')) return false;
     const source = git(root, 'show', `${ref}:${path}`);
-    const imports = source.matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?|require(?:\.resolve)?\s*\(\s*)["'`]([^"'`\r\n]+)["'`]/g);
+    const imports = source.matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?|require(?:\.resolve)?\s*\(\s*)["'`]((?:[^"'`\\\r\n]|\\(?:\r\n|[\s\S]))+)["'`]/g);
     for (const match of imports) {
       const specifier = match[1]!;
+      // An escape or line continuation can spell the loader path; this text match does not decode them, so it selects inspection.
+      if (specifier.includes('\\')) return true;
       const resolved = specifier.startsWith('.') ? posix.normalize(posix.join(posix.dirname(path), specifier)) : specifier;
       if (isLoader(resolved)) return true;
       for (const [pattern, targets] of aliases) {

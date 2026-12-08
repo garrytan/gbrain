@@ -25,6 +25,8 @@ function fixture() {
   const run = (...args: string[]) => Bun.spawnSync([process.execPath, script, '--no-fetch', ...args], { cwd: root });
   return { root, git, commit, base, first, second, run };
 }
+// A routed fixture must reach inspection: no skip line, and no crash (exit 2) hiding behind an absent skip line.
+const inspected = (r: { exitCode: number | null; stdout: Buffer }) => { expect([0, 1]).toContain(r.exitCode); expect(r.stdout.toString()).not.toContain('not a Rust PR'); };
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 test('reports both commits against current master content, not intermediate content', () => {
@@ -254,6 +256,32 @@ test('a master file the stale branch merely lacks cannot excuse restoring a mast
   f.git('switch', '-q', 'part'); f.commit('keep.txt', 'master two');
   const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('STALE_COPY "keep.txt"');
 });
+test('a side re-add that master discarded does not hide the master deletion from a modified resurrection', () => {
+  const f = fixture(); f.git('switch', '-q', 'master'); f.git('rm', '-q', 'keep.txt'); f.git('commit', '-qm', 'delete');
+  f.git('switch', '-q', '-c', 'side'); f.commit('keep.txt', 'discarded side content');
+  f.git('switch', '-q', 'master'); f.git('merge', '-q', '-s', 'ours', '--no-ff', '--no-edit', 'side'); f.git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+  f.git('switch', '-q', 'part'); f.git('merge', '-q', '--ff-only', 'master'); f.commit('keep.txt', 'novel resurrection');
+  const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('STALE_COPY "keep.txt"');
+});
+test('an escaped import specifier selects inspection instead of skipping', () => {
+  const f = fixture(); f.commit('src/eval/example/probe.ts', "import '../../core/rust-engine/addon\\x2dloader.ts';");
+  inspected(f.run('--branch', 'fix/plain'));
+});
+test('a line-continued import specifier selects inspection instead of skipping', () => {
+  for (const eol of ['\n', '\r\n']) {
+    const f = fixture(); f.commit('src/eval/example/probe.ts', `import '../../core/rust-engine/addon-\\${eol}loader.ts';`);
+    inspected(f.run('--branch', 'fix/plain'));
+  }
+});
+test('a later chmod on master does not hide a restored old body, nor a later edit a restored old mode', () => {
+  const chmod = (f: ReturnType<typeof fixture>, mode: number, message: string) => { chmodSync(join(f.root, 'keep.txt'), mode); f.git('add', '--', 'keep.txt'); f.git('commit', '-qm', message); return f.git('rev-parse', 'HEAD'); };
+  let f = fixture(); f.git('switch', '-q', 'master'); chmod(f, 0o755, 'executable'); f.git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+  f.git('switch', '-q', 'part'); writeFileSync(join(f.root, 'keep.txt'), 'master one'); chmod(f, 0o755, 'old body');
+  let r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain(f.second);
+  f = fixture(); f.git('switch', '-q', 'master'); const executable = chmod(f, 0o755, 'executable'); f.commit('keep.txt', 'master three'); f.git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+  f.git('switch', '-q', 'part'); f.commit('keep.txt', 'master three');
+  r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain(executable);
+});
 test('a non-ancestor allowlist row is reported and ignored, not an abort', () => {
   const f = fixture(); f.git('rm', 'keep.txt'); const stray = f.commit('stray.txt', 'not on master'); trustedPolicy(f, null);
   f.git('switch', '-q', 'master'); const row = JSON.parse(f.git('show', 'HEAD:scripts/master-preserved-allowlist.json'))[0];
@@ -328,7 +356,7 @@ test('behind-only PR with no overlapping changes passes', () => {
 });
 test('plain branch changing only sql-engine-kind is selected', () => {
   const f = fixture(); f.commit('src/core/sql-engine-kind.ts', '// wiring');
-  const r = f.run('--branch', 'fix/foo'); expect(r.stdout.toString()).not.toContain('not a Rust PR');
+  const r = f.run('--branch', 'fix/foo'); inspected(r);
 });
 test('unrelated merge keeps an exact trusted deletion exception valid', () => {
   const f = fixture(); f.git('rm', 'keep.txt'); f.git('commit', '-qm', 'delete'); trustedPolicy(f, null);
@@ -345,7 +373,7 @@ test('unrelated merge preserves approved resurrection of a deleted master path',
 });
 test('plain branch with Rust bootstrap work is selected', () => {
   const f = fixture(); f.commit('scripts/dev/rust-engine-bootstrap.sh', '# bootstrap');
-  expect(f.run('--branch', 'fix/bootstrap').stdout.toString()).not.toContain('not a Rust PR');
+  inspected(f.run('--branch', 'fix/bootstrap'));
 });
 test('unrelated merge preserves exact trusted stale-copy approval', () => {
   const f = fixture(); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'base'); trustedPolicy(f, f.git('rev-parse', 'HEAD:keep.txt'));
@@ -384,11 +412,11 @@ test('criss-cross merges choosing opposite Rust versions still select a plain br
 });
 test('a whitespace-prefixed addon importer path still selects a plain branch', () => {
   const f = fixture(); f.commit(' src/eval/x.ts', "import '../../src/core/rust-engine/addon-loader.ts';");
-  expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
+  inspected(f.run('--branch', 'fix/plain'));
 });
 test('plain branch capability contract change is selected', () => {
   const f = fixture(); f.commit('src/core/engine-capabilities.ts', '// engine contract');
-  expect(f.run('--branch', 'fix/capabilities').stdout.toString()).not.toContain('not a Rust PR');
+  inspected(f.run('--branch', 'fix/capabilities'));
 });
 
 for (const [path, before, after] of [
@@ -400,7 +428,7 @@ for (const [path, before, after] of [
   f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master'); f.commit(path, before);
   const r = f.run('--branch', 'fix/plain');
   expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain(fixed);
-  expect(r.stdout.toString()).not.toContain('not a Rust PR');
+  inspected(r);
 });
 
 for (const statement of [
@@ -412,7 +440,7 @@ for (const statement of [
   const f = fixture(); f.commit('src/eval/example/probe.ts', statement);
   // Working-tree content must not decide routing for a committed candidate.
   writeFileSync(join(f.root, 'src/eval/example/probe.ts'), '// no import');
-  expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
+  inspected(f.run('--branch', 'fix/plain'));
 });
 
 test('transitive-only addon importer remains a named routing limit', () => {
@@ -433,7 +461,7 @@ for (const operation of ['delete', 'rename', 'remove-import']) test(`base-side d
   else { writeFileSync(join(f.root, path), '// removed import'); f.git('add', path); }
   f.git('commit', '-qm', operation);
   const r = f.run('--branch', 'fix/plain');
-  expect(r.stdout.toString()).not.toContain('not a Rust PR');
+  inspected(r);
   if (operation !== 'remove-import') expect(r.exitCode).toBe(1);
 });
 
@@ -447,13 +475,13 @@ for (const [alias, specifier, target] of [
   f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master');
   f.commit('src/eval/example/alias.ts', `import '${specifier}';`);
   writeFileSync(join(f.root, 'tsconfig.json'), '{}');
-  expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
+  inspected(f.run('--branch', 'fix/plain'));
 });
 
 for (const suffix of ['', '.js', '/index', '/index.js', '/index.ts']) test(`direct loader importer with ${suffix || 'no extension'} is selected`, () => {
   const f = fixture();
   f.commit('src/eval/example/resolution.ts', `import '../../core/rust-engine/addon-loader${suffix}';`);
-  expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
+  inspected(f.run('--branch', 'fix/plain'));
 });
 
 for (const [options, reason] of [
@@ -488,7 +516,7 @@ for (const capture of ['$&', '$1']) test(`alias capture ${capture} remains liter
   // A supported single wildcard can capture slash-separated dollar-bearing path segments.
   f.commit('tsconfig.json', JSON.stringify({ compilerOptions: { paths: { '@*': ['src/*'] } } }));
   f.commit('src/eval/example/capture.ts', `import '@${capture}/../core/rust-engine/addon-loader.ts';`);
-  expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
+  inspected(f.run('--branch', 'fix/plain'));
 });
 
 test('combined rollback approval must name the combined commit, not a newer one', () => {
@@ -515,7 +543,7 @@ test('JSONC tsconfig with comments and trailing commas routes instead of failing
   f.commit('tsconfig.json', '\uFEFF{\n  // line comment, "//" inside a string stays\n  "compilerOptions": { /* block */ "baseUrl": "./", "paths": { "@x/*": ["src/*",], }, },\n}\n');
   let r = f.run('--branch', 'fix/plain'); expect(r.exitCode).toBe(0); expect(r.stdout.toString()).toContain('not a Rust PR');
   f.commit('src/eval/example/jsonc.ts', "import '@x/core/rust-engine/addon-loader.ts';");
-  expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
+  inspected(f.run('--branch', 'fix/plain'));
   f.commit('tsconfig.json', '{ /* unterminated "compilerOptions": {} }');
   r = f.run('--branch', 'fix/plain'); expect(r.exitCode).toBe(2);
 });
@@ -525,7 +553,7 @@ test('CR-terminated JSONC line comments keep the next line', () => {
   f.commit('tsconfig.json', '{\r// note\r"compilerOptions":{"paths":{"@loader":["src/core/rust-engine/addon-loader.ts"]}},\r\n"include":[]\r}');
   expect(f.run('--branch', 'fix/plain').stdout.toString()).toContain('not a Rust PR');
   f.commit('src/eval/example/cr.ts', "import '@loader';");
-  expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
+  inspected(f.run('--branch', 'fix/plain'));
 });
 
 test('U+2028 and U+2029 end JSONC line comments and parse as whitespace', () => {
@@ -534,7 +562,7 @@ test('U+2028 and U+2029 end JSONC line comments and parse as whitespace', () => 
     expect(f.run('--branch', 'fix/plain').exitCode).toBe(0);
     f.commit('tsconfig.json', `{\n// note${sep}"compilerOptions":{"paths":{"@loader":["src/core/rust-engine/addon-loader.ts"]}}\n}`);
     f.commit('src/eval/example/sep.ts', "import '@loader';");
-    expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
+    inspected(f.run('--branch', 'fix/plain'));
   }
 });
 
@@ -545,7 +573,7 @@ test('baseUrl dot-slash is equivalent to dot', () => {
 
 for (const call of ['require', 'require.resolve']) test(`${call} literal loader call selects a plain branch`, () => {
   const f = fixture(); f.commit('src/eval/example/common.ts', `${call}('../../core/rust-engine/addon-loader.ts');`);
-  expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
+  inspected(f.run('--branch', 'fix/plain'));
 });
 
 test('alias expansion never interprets JavaScript replacement tokens', () => {
