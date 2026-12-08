@@ -1,0 +1,14 @@
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/trust-review-write-gate.test.ts:
+  Setting up brain schema (v355)...
+(pass) engine parity: trust review, explain and owner actions read the write gate > trust review lists a quarantined hold and a flagged standing preference [198.87ms]
+(pass) engine parity: trust review, explain and owner actions read the write gate > trust explain h<id> reads the hold, and drop and release decide it with the same results [196.03ms]
+(pass) engine parity: trust review, explain and owner actions read the write gate > trust explain t<id> reads a flagged take and its receipts [151.92ms]
+(pass) engine parity: trust review, explain and owner actions read the write gate > trust review lists the flagged pages: live, unquarantined, suppressed, with no pending proposal [204.94ms]
+(pass) engine parity: trust review, explain and owner actions read the write gate > trust review marks a pending proposal flagged when its page is suppressed [186.38ms]
+
+ 5 pass
+ 0 fail
+ 27 expect() calls
+Ran 5 tests across 1 file. [3.66s]

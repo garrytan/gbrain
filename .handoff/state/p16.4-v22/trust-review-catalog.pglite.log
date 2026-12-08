@@ -1,0 +1,10 @@
+bun test v1.3.14 (0d9b296a)
+
+test/engine-parity/trust-review-catalog.test.ts:
+  Setting up brain schema (v355)...
+(pass) engine parity: the review queue sees the write gate tables > a recorded hold and a flagged preference make both write gate tables present and show in the review queue [205.55ms]
+
+ 1 pass
+ 0 fail
+ 8 expect() calls
+Ran 1 test across 1 file. [2.95s]

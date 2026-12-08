@@ -1,0 +1,3 @@
+coverage_exit=0
+catalog_exit=0
+gate_exit=0
