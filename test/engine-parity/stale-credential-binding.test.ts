@@ -1,0 +1,70 @@
+/**
+ * A verifier's member snapshot must not remain authoritative after a credential
+ * is disabled or rebound before dispatch.
+ */
+import { expect } from 'bun:test';
+import type { AuthInfo } from '../../src/core/ops/contract.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { addMember, bindCredential, disableMember } from '../../src/core/access/members.ts';
+import { mintLegacyToken } from '../../src/core/token-mint.ts';
+import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
+import { createSource, parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+const SOURCE = 'work';
+const ALICE = 'alice-example';
+const BOB = 'bob-example';
+const TOKEN = 'stale-binding-token';
+const CANARY = 'canarystalecredentialbinding';
+
+type StaleAuth = AuthInfo & { principal: { kind: 'legacy_token'; id: string } };
+
+async function staleAuth(engine: BrainEngine): Promise<StaleAuth> {
+  await createSource(engine, engine.kind as never, SOURCE);
+  await addMember(engine, ALICE);
+  await addMember(engine, BOB);
+  const minted = await mintLegacyToken(engine, { name: TOKEN, scopes: ['read', 'write'], sourceGrant: [SOURCE], takesHolders: ['world'] });
+  await bindCredential(engine, { kind: 'token', id: minted.id }, { member: ALICE });
+  return { token: '', clientId: TOKEN, principal: { kind: 'legacy_token', id: minted.id }, member: { id: ALICE, groups: [] }, sourceId: SOURCE,
+    allowedSources: [SOURCE], scopes: ['read', 'write'], readsUnscoped: false, createdAt: Math.floor(Date.now() / 1000) + 60 } as StaleAuth;
+}
+
+async function call(engine: BrainEngine, name: string, params: Record<string, unknown>, auth: StaleAuth) {
+  const out = await dispatchToolCall(engine, name, params, { remote: true, transport: 'http', auth, sourceId: SOURCE, takesHoldersAllowList: ['world'] });
+  return { isError: out.isError === true, text: out.content.map(c => c.text).join('\n') };
+}
+
+parityTest('a disabled credential snapshot is still requester-scoped before an open read runs', {
+  methods: ['readLiveMember', 'setAccessMemberDisabled'],
+}, async engine => {
+  const auth = await staleAuth(engine);
+  await engine.putPage('notes/open', { type: 'note', title: 'Open', compiled_truth: CANARY, timeline: '', frontmatter: {} } as never, { sourceId: SOURCE });
+  await engine.setConfig('access.serves', 'several');
+  await engine.setConfig('access.serves_since', new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString());
+  await disableMember(engine, ALICE);
+  const out = await call(engine, 'get_page', { slug: 'notes/open' }, auth);
+  expect(out).toEqual({ isError: true, text: expect.stringContaining('requester_scope_required') });
+  return { code: JSON.parse(out.text).code };
+});
+
+parityTest('a rebound credential snapshot cannot read as its former member', {
+  methods: ['readLiveMember', 'writeCredentialBinding'],
+}, async engine => {
+  const auth = await staleAuth(engine);
+  await engine.putPage('notes/alice', { type: 'note', title: 'Alice', compiled_truth: CANARY, timeline: '', frontmatter: { readable_by: [ALICE] } } as never, { sourceId: SOURCE });
+  await bindCredential(engine, { kind: 'token', id: auth.principal.id }, { member: BOB });
+  const out = await call(engine, 'get_page', { slug: 'notes/alice' }, auth);
+  expect(out.text).not.toContain(CANARY);
+  return { hidden: !out.text.includes(CANARY) };
+});
+
+parityTest('a rebound credential snapshot cannot validate readers as its replacement member', {
+  methods: ['readLiveMember', 'writeCredentialBinding'],
+}, async engine => {
+  const auth = await staleAuth(engine);
+  await bindCredential(engine, { kind: 'token', id: auth.principal.id }, { member: BOB });
+  const out = await call(engine, 'put_page', { slug: 'notes/for-bob', content: '---\ntitle: Bob\nreadable_by: [bob-example]\n---\nBody.' }, auth);
+  expect(out).toEqual({ isError: true, text: expect.not.stringContaining(BOB) });
+  return { refused: out.isError };
+});
