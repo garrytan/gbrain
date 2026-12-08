@@ -1,38 +1,25 @@
-/**
- * Shadow follow, carrying a clean follower from one serving process to the next (follow-child.ts "Sealing", seal.ts),
- * without the Rust addon: the follow child against a fake store, and seal.ts against a fake read source. The settings
- * check also reads a real Rust store's settings when the addon is built (skipped without it).
- *
- * Protects: a short serve session that closed cleanly hands its obligations to the next one, and that next session is
- * valid only once its serving process confirms nobody else wrote. Every doubt leaves the watermark invalid until a full
- * pass: no seal, a seal rewritten or used twice, another seed, evidence epoch or state.json start, a seal without a
- * continuity, an invalidation line left after the seal (a lost write), a seal written while a line was unread, a
- * writer or coverage gap recorded after the mark, an unreadable mark or follower.json, a broken hook, a failed read.
- * Regression it catches: a restart trusted on its own word. The real-database path: test/e2e/shadow-serve-short-sessions.test.ts.
- */
-import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+
+import { FollowChild, lostWriteRecorder, noteLostWrite, type FollowStore } from '../src/shadow/follow-child.ts';
+import * as followChild from '../src/shadow/follow-child.ts';
+import * as followStatus from '../src/shadow/follow-status.ts';
+import { appendPass, buildFollowStatus, lagP99, readFollowerFile, readPasses } from '../src/shadow/follow-status.ts';
 import type { ReadSource } from '../src/shadow/read-pool.ts';
 import { ShadowFollower } from '../src/shadow/follower.ts';
 import { Reconciler } from '../src/shadow/reconcile.ts';
 import { confirmSeal as sealConfirm, quietSince as sealQuietSince, readBasis, sealMark as sealMarkWith } from '../src/shadow/seal.ts';
+import { heldConfig, STORE_OPENED_CONFIG } from '../src/shadow/config-held.ts';
 import { intervalDigest, rowDigest, sortKey } from '../src/shadow/follow-digest.ts';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustStore, type RustStore } from '../src/core/rust-engine/store.ts';
 import { mapStoreError } from '../src/core/rust-engine/store-errors.ts';
 import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
+import { SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
 import { WRITER_HOOK_TRIGGER, writerHooksManifestPath } from '../src/shadow/writer-hooks.ts';
-import { FollowChild, lostWriteRecorder, noteLostWrite } from '../src/shadow/follow-child.ts';
-import type { FollowStore } from '../src/shadow/follow-child.ts';
-import * as followChild from '../src/shadow/follow-child.ts';
-import * as followStatus from '../src/shadow/follow-status.ts';
-import { appendPass, buildFollowStatus, lagP99, readFollowerFile, readPasses } from '../src/shadow/follow-status.ts';
-import { heldConfig, STORE_OPENED_CONFIG } from '../src/shadow/config-held.ts';
-import { SHADOW_STATE_VERSION, writeShadowState } from '../src/shadow/state.ts';
-import type { ShadowState } from '../src/shadow/state.ts';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -44,7 +31,7 @@ const STATE = { version: SHADOW_STATE_VERSION, enabled: true, started_at: 'state
 const RESULT = { upserted: 1, deleted: 0, skipped_older: 0, displaced: 0, dropped: 0, unmapped_columns: [], losses: {} };
 const store = (): FollowStore => ({
   replaceRelationRows: async () => RESULT, replaceInterval: async () => RESULT, relationDigest: async () => ({ rows: 0, digest: '' }),
-  relationEntries: async () => [], allocatorCheck: async () => [], holdOwnerOnly: async () => false, factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
+  relationEntries: async () => [], allocatorCheck: async () => [], allocatorAdvance: async () => [], holdOwnerOnly: async () => false, factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
   seedPlan: async () => ({ relations: [], carried: [], not_copied: [], gap_columns: [] }) as never,
   // A store that holds no settings: the commit compares them with the digest the serving process's check read (`NO_HELD`).
   brain: { listConfigKeys: async () => [], getConfigValues: async () => [] } as never,
@@ -539,11 +526,13 @@ function fakeReads(o: FakeOptions = {}): ReadSource & { sql: string[]; activityP
   let reads = 0;
   const tables = o.tables ?? ['pages', 'tags'];
   const tx = {
+    // The writer evidence read is the one statement that names uncovered_roles (writer-observations.ts EVIDENCE_SQL).
     executeRaw: async (q: string, params: unknown[]) => params?.[0] === 'config'
       ? [{ name: 'key', type: 'text', category: 'S', collatable: true, generated: false }, { name: 'value', type: 'text', category: 'S', collatable: true, generated: false }] // the settings table's columns
       : q.includes('FROM "config"') ? (o.config ?? []).map(([key, value]) => ({ k0: key, c0: key, c1: value })) // the settings rows (none unless given)
-      : params?.length === 5
-      ? [{ hosts: 0, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: o.uncovered ?? 0, legacy_write_writers: 0 }]
+      : q.includes('AS uncovered_roles')
+      ? [{ hosts: 0, unresolved: 0, gaps: 0, unhooked: 0, uncovered_roles: o.uncovered ?? 0, legacy_write_writers: 0,
+        old_counter_last_seen: null, unclaimed_writer_last_seen: null, coverage_gap_last_seen: null }]
       : (params?.[0] === WRITER_HOOK_TRIGGER ? (o.hooked ?? tables) : tables).map((name) => ({ name })),
   };
   const answer = (q: string, p: unknown[] = []): Rows[] => {
