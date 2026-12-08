@@ -1,3 +1,4 @@
+import type { GraduationGateRow } from '../../engine-sql/connect-gate.ts';
 import type { RemirrorEffectState } from '../../engine-sql/segmented-mirror-effects.ts';
 import { withdrawalEffectsData, type WithdrawalEffectsSpec } from '../../engine-sql/persistence-journal.ts';
 import type { TopologyChangeInsert } from '../../engine-sql/persistence-claims.ts';
@@ -201,3 +202,5 @@ export const insertRemirrorEffects: StoreMember<[requestId: string, sourceId: st
 
 export const readRemirrorEffects: StoreMember<[requestId: string], RemirrorEffectState[]> = (brain, requestId) =>
   storeCall({ member: 'readRemirrorEffects' }, () => brain.readRemirrorEffects(requestId)) as Promise<RemirrorEffectState[]>;
+
+export const readGraduationGateRow: StoreMember<[opts?: { withRunSetting?: boolean }], GraduationGateRow | null> = async () => null;
