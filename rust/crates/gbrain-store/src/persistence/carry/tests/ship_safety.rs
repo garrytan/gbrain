@@ -132,3 +132,19 @@ fn ship_accept_refuses_a_carry_batch_that_invalidated_finish() {
         crate::swap_fence::SwapFenceState::Fenced
     );
 }
+
+#[test]
+fn ship_typed_completion_releases_carried_native_admission_capacity() {
+    let s = store();
+    put_one(&s, "persistence_requests", request(&s, U3, U4, "1", "queued"));
+    finish(&s);
+    s.accept_swap_fence(RUN).unwrap();
+    assert_eq!(s.journal_outstanding().unwrap()["brain"], 1);
+    let completion = serde_json::from_value(json!({
+        "id":U3, "state":"cancelled", "consumerVersion":"test",
+        "resultBytes":0, "counterKeys":[], "intentBytes":0,
+        "retainedBytes":0, "terminalReservation":0
+    })).unwrap();
+    assert!(s.complete_write_row(&completion).unwrap().is_some());
+    assert_eq!(s.journal_outstanding().unwrap()["brain"], 0);
+}
