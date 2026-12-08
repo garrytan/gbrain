@@ -40,6 +40,10 @@ export interface GovernanceMembers {
   moveFactWithdrawalSubject(sourceId: string, oldSlug: string, newSlug: string): Promise<void>;
   /** The source's withdrawal keys by visibility, fingerprint and subject, at most `limit`. */
   listFactWithdrawalKeys(sourceId: string, limit: number): Promise<TrustWithdrawalsSql.WithdrawalKeyRow[]>;
+  /** The hot-memory cache watermark of the source: withdrawal count, newest withdrawal (UTC ISO) and the folder access rules digest. It changes on any forget or rulebook install. */
+  readFactCacheWatermark(sourceId: string): Promise<TrustWithdrawalsSql.FactCacheWatermarkRow>;
+  /** The trust policy generation as decimal text; it moves whenever cached proactive content could turn wrong. Throws when it cannot be read. */
+  readTrustGeneration(): Promise<string>;
   /** Whether the source has any fact purge tombstone (`facts`) and any take purge tombstone (`takes`). */
   readSourcePurgeFlags(sourceId: string): Promise<{ facts: boolean; takes: boolean }>;
   /** The row numbers of `takes` whose claim fingerprint a take purge tombstone of the source names, under subject '*' or `subject` (any subject when null), each once. No set order. Reads take_purges. */
@@ -75,8 +79,16 @@ export interface GovernanceMembers {
   // and the unmanaged source delete of source-delete.ts.
   /** Archives the active source now, expiring `ttlHours` later, with `config.federated` false; null when missing or already archived. */
   archiveSource(sourceId: string, ttlHours: number): Promise<SourceArchiveSql.ArchivedSourceRow | null>;
+  /** Un-archives the archived source, clears both archive times and sets `config.federated`; whether one was restored. */
+  restoreArchivedSource(sourceId: string, federated: boolean): Promise<boolean>;
   /** Every archived source with its page count (soft-deleted pages included), newest archive first. */
   listArchivedSourceRows(): Promise<SourceArchiveSql.ArchivedSourceListRow[]>;
+  /** The archives past their recovery window (both times real, expiry passed), by id. */
+  listExpiredArchivedSources(): Promise<SourceArchiveSql.ExpiredArchivedSourceRow[]>;
+  /** The archives whose times are missing or at or before 1970-01-02, by id. */
+  listUnverifiedArchivedSourceIds(): Promise<string[]>;
+  /** The OAuth clients that name the source, revoked ones included, by client id. */
+  listSourceOAuthClients(sourceId: string): Promise<SourceArchiveSql.SourceOAuthClientRow[]>;
 
   // Entity identities: cross-source identity groups (engine-sql/entity-identities.ts; entity-identity.ts validates first).
   /** Links the live page (sourceId, slug) into the group: re-linking moves it; canonical true demotes the old canonical in the same write. Throws the identity page-not-found error with no live page. */

@@ -29,5 +29,13 @@ export const registerPurgeRedaction: Member<'registerPurgeRedaction'> = async (b
 export const releasePurgeRedactionsForField: Member<'releasePurgeRedactionsForField'> = (brain, row) =>
   storeCall({ member: 'releasePurgeRedactionsForField', sourceId: row.sourceId }, () => brain.releasePurgeRedactionsForField(row));
 
+export const replayPagePurges: Member<'replayPagePurges'> = async (brain, row) => {
+  await storeCall({ member: 'replayPagePurges', sourceId: row.sourceId }, () => brain.replayPagePurges(row));
+};
+
 export const countPagePurgeTombstones: Member<'countPagePurgeTombstones'> = (brain, sourceId, slug) =>
   storeCall({ member: 'countPagePurgeTombstones', sourceId }, () => brain.countPagePurgeTombstones(sourceId, slug));
+
+export const readPurgeReplaySchema: Member<'readPurgeReplaySchema'> = async (_brain, stores) => ({
+  stores: [...stores], changeReason: true, persistenceBrain: true, derivationInputs: true, beliefEvents: true,
+});

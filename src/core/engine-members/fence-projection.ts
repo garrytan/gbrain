@@ -25,6 +25,9 @@ export interface FenceProjectionMembers {
   listTrustedPrivateCopies(sourceId: string, slug: string, restated: readonly import('../engine-sql/trust-fence.ts').FenceRestatement[]): Promise<import('../engine-sql/trust-fence.ts').TrustedPrivateCopy[]>;
   readLiveFenceFactAt(sourceId: string, slug: string, rowNum: number): Promise<{ id: number; trust_tier: string } | null>;
   listFactsAboveWriter(sourceId: string, slug: string): Promise<Array<{ id: number; trust_tier: string }>>;
+  /** A tier-only change of one row and the page its chunks render (trust/page-handlers.ts setRowTier, trust/page-write.ts; engine-sql/row-tier.ts). */
+  readRowTrustTier(table: import('../engine-sql/row-tier.ts').RowTierTable, id: number): Promise<{ trust_tier: string } | null>;
+  setRowTrustTier(table: import('../engine-sql/row-tier.ts').RowTierTable, id: number, tier: string, decision: string): Promise<number[]>;
   readTierProjectionPage(table: import('../engine-sql/row-tier.ts').RowTierTable, id: number): Promise<{ source_id: string; slug: string } | null>;
   /** repair unwithdrawn-facts: a candidate's page body by id (engine-sql/unwithdrawn-restore.ts). */
   readPageInlineBody(pageId: number | string): Promise<import('../engine-sql/unwithdrawn-restore.ts').PageInlineBody | null>;
