@@ -71,8 +71,9 @@ pub(crate) fn pg_space(c: char) -> bool {
 const FINGERPRINT_PUNCTUATION: &str = "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~\u{2018}\u{2019}\u{201a}\u{201c}\u{201d}\u{201e}\u{00ab}\u{00bb}\u{2039}\u{203a}\u{2013}\u{2014}\u{2015}\u{2026}\u{00b7}\u{2022}\u{00a1}\u{00bf}";
 
 /// `gbrain_fact_normalize(text)`: lower-case, punctuation and whitespace runs to one space, a
-/// sentence-ending dot dropped, trimmed.
-pub(crate) fn fact_normalize(text: &str) -> String {
+/// sentence-ending dot dropped, trimmed. Private: store code folds a claim only through
+/// [`WithdrawalMatcher`], so a seeded store never mixes folds.
+fn fact_normalize(text: &str) -> String {
     normalize_with(text, pg_space, pg_lower_char)
 }
 
@@ -163,13 +164,25 @@ impl WithdrawalMatcher {
         }
     }
 
-    /// A caller-supplied digest permits a lookup, never a backing-text identity proof.
+    /// The ledger keys of a lookup: the claim's own hashes, or the caller's digest only when it
+    /// gives no claim text. A digest from another fold never joins this fold's keys.
     pub(crate) fn lookup_hashes(&self, text: &str, supplied: &str) -> Vec<String> {
-        let mut hashes = self.hashes(text);
-        if !hashes.iter().any(|hash| hash == supplied) {
-            hashes.push(supplied.to_owned());
+        if text.is_empty() {
+            return vec![supplied.to_owned()];
         }
-        hashes
+        self.hashes(text)
+    }
+
+    /// `lower(text)` in this store's fold: the text a discovery `LIKE` pattern is matched against.
+    pub(crate) fn lower(&self, text: &str) -> String {
+        match self.context {
+            crate::withdrawal_context::SeedFingerprintContext::Native => {
+                text.chars().map(pg_lower_char).collect()
+            }
+            crate::withdrawal_context::SeedFingerprintContext::EnUs => {
+                text.chars().map(en_us_lower_char).collect()
+            }
+        }
     }
 
     pub(crate) fn same_claim(&self, a: &str, b: &str) -> bool {
@@ -221,14 +234,15 @@ fn normalize_with(text: &str, space: fn(char) -> bool, lower: fn(char) -> char) 
 }
 
 /// `gbrain_fact_fingerprint(text)`: the sha256 hex of `gbrain_fact_normalize(text)`.
-pub(crate) fn fact_fingerprint(text: &str) -> String {
+#[cfg(test)]
+fn fact_fingerprint(text: &str) -> String {
     hex(&fact_normalize(text))
 }
 
 /// `gbrain_fact_fingerprint_v1(text)`: the sha256 hex of
 /// `regexp_replace(lower(btrim(claim)), '[[:space:]]+', ' ', 'g')`. `btrim` trims only `' '`, and
 /// nothing is trimmed after the collapse.
-pub(crate) fn fact_fingerprint_v1(text: &str) -> String {
+fn fact_fingerprint_v1(text: &str) -> String {
     hex(&collapse_with(text, pg_space, pg_lower_char))
 }
 
@@ -255,6 +269,20 @@ fn hex(text: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// The native fold, for tests that pin the SQL functions. Production code has no route to it.
+#[cfg(test)]
+pub(crate) mod native {
+    pub(crate) fn fact_normalize(text: &str) -> String {
+        super::fact_normalize(text)
+    }
+    pub(crate) fn fact_fingerprint(text: &str) -> String {
+        super::fact_fingerprint(text)
+    }
+    pub(crate) fn fact_fingerprint_v1(text: &str) -> String {
+        super::fact_fingerprint_v1(text)
+    }
 }
 
 #[cfg(test)]

@@ -53,7 +53,7 @@ pub(crate) use follow::relation_digest_stream_until;
 pub(crate) use follow::row_mark_dropped;
 pub use follow::{
     AllocatorCheck, DigestInput, EntryInfo, FactFingerprints, FollowResult, IntervalDigest,
-    KeyInput, MAX_ENTRIES, UNSUPPORTED, fact_fingerprints, relation_digest_stream,
+    KeyInput, MAX_ENTRIES, UNSUPPORTED, relation_digest_stream,
 };
 pub use not_copied::{GapRows, LossKind, NOT_COPIED, NotCopied};
 

@@ -19,7 +19,7 @@
 //! zone, and the `to_char` microsecond text of `expired_at`.
 
 use super::extractor_classify::withdrawn;
-use super::{FactRecord, fact_fingerprint, source_rows};
+use super::{FactRecord, source_rows};
 use crate::Store;
 use crate::cli_reads::pg_text::timestamptz_text;
 use crate::env::iso;
@@ -235,6 +235,7 @@ impl Store {
     /// `created_at`, id).
     pub fn list_duplicate_fact_rows(&self, a: &DuplicateRowsArgs) -> Result<Vec<Value>> {
         let now = self.env.now_micros();
+        let matcher = WithdrawalMatcher::load(&*self.read()?)?;
         let mut out = Vec::new();
         for (_, rows) in by_source(self, "listDuplicateFactRows", &a.source_ids)? {
             // The partition (visibility, speaker, fingerprint) of each candidate row.
@@ -253,7 +254,7 @@ impl Store {
                 let key = (
                     f.visibility.clone(),
                     f.attributed_to.clone().unwrap_or_default(),
-                    fact_fingerprint(&f.fact),
+                    matcher.current(&f.fact),
                 );
                 groups.entry(key).or_default().push((f, fenced));
             }

@@ -309,7 +309,7 @@ impl Store {
             if let Some(f) =
                 read_fact(&*read, id)?.filter(|f| args.source_ids.contains(&f.source_id))
             {
-                out.push(f.to_json(false, false));
+                out.push(f.to_json(None, false));
             }
         }
         Ok(out)
@@ -499,7 +499,7 @@ impl Store {
                 break;
             }
         }
-        let mut row = f.to_json(false, false);
+        let mut row = f.to_json(None, false);
         if let Value::Object(map) = &mut row {
             // The SQL read `f.*`, so the row carries the columns `rowToFact` leaves out.
             map.insert("row_num".into(), json!(f.row_num));
@@ -642,11 +642,15 @@ impl Store {
             withdrawal_time(&*read, &args.source_id, &args.visibility, subject, hash)
         };
         // The rows a withdrawal may have withdrawn (expired, this visibility), each with its two fingerprints.
-        let rows: Vec<FactRecord> = match &args.exclude_private {
+        let rows: Vec<(FactRecord, Vec<String>)> = match &args.exclude_private {
             None => Vec::new(),
             Some(_) => source_rows(&*read, &args.source_id)?
                 .into_iter()
                 .filter(|f| f.visibility == args.visibility && f.expired_at_us.is_some())
+                .map(|f| {
+                    let hashes = matcher.hashes(&f.fact);
+                    (f, hashes)
+                })
                 .collect(),
         };
         let mut owner_only = OwnerOnlyCache::default();
@@ -658,13 +662,10 @@ impl Store {
         };
         if let Some(policy) = &args.exclude_private {
             let (mut visible, mut hidden) = (false, false);
-            for f in rows
-                .iter()
-                .filter(|f| matcher.same_claim(&args.fact, &f.fact))
-            {
+            for (f, hashes) in rows.iter().filter(|(_, h)| h[0] == claim[0]) {
                 let mut reached = false;
                 for subject in &subjects {
-                    for hash in &claim {
+                    for hash in hashes {
                         if at(subject, hash)?.is_some() && withdrawal_covers(&*read, f, subject)? {
                             reached = true;
                         }
@@ -682,25 +683,26 @@ impl Store {
                 return Ok(json!({ "hidden": true, "row": null }));
             }
         }
-        let mut groups: Vec<(&str, i64)> = Vec::new();
+        let mut groups: Vec<(&str, i64, Vec<&String>)> = Vec::new();
         for subject in &subjects {
             for hash in &claim {
                 let Some(when) = at(subject, hash)? else {
                     continue;
                 };
-                if !groups.iter().any(|g| g.0 == *subject && g.1 == when) {
-                    groups.push((subject, when));
+                match groups.iter_mut().find(|g| g.0 == *subject && g.1 == when) {
+                    Some(group) => group.2.push(hash),
+                    None => groups.push((subject, when, vec![hash])),
                 }
             }
         }
         let mut kept: Vec<(&str, i64)> = Vec::new();
-        for (subject, when) in groups {
+        for (subject, when, ledger) in groups {
             let counts = match &args.exclude_private {
                 None => true,
                 Some(policy) => {
                     let (mut backed, mut shown) = (false, false);
-                    for f in &rows {
-                        if matcher.same_claim(&args.fact, &f.fact)
+                    for (f, hashes) in &rows {
+                        if ledger.iter().any(|h| hashes.contains(h))
                             && withdrawal_covers(&*read, f, subject)?
                         {
                             backed = true;

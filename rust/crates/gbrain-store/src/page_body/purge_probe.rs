@@ -15,13 +15,13 @@ use super::{
 use crate::Store;
 use crate::cli_reads::pg_text::jsonb_text;
 use crate::cli_reads::pg_text::pg_lower;
-use crate::facts::fact_normalize;
 use crate::facts::purge_plan::derivation_fold;
 use crate::facts::purge_probe::{EachRow, ProbeCell, ProbeRow, each_json};
 use crate::kv::KvRead;
 use crate::kv::for_each_prefix_paged_from;
 use crate::links::no_nul;
 use crate::pages::{PageRecord, read_page_by_id};
+use crate::trust::fingerprint::WithdrawalMatcher;
 use crate::{Result, StoreError};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -331,13 +331,18 @@ fn strings_of(value: &Value, out: &mut Vec<String>) {
 }
 
 /// `derivationHoldsClaimSql`: the row's output or receipt holds a claim as whole words of one string value or object key.
-pub(super) fn holds_claim(d: &DerivationRecord, needles: &[String], patterns: &[String]) -> bool {
+pub(super) fn holds_claim(
+    matcher: &WithdrawalMatcher,
+    d: &DerivationRecord,
+    needles: &[String],
+    patterns: &[String],
+) -> bool {
     let mut strings = Vec::new();
     strings_of(&d.output, &mut strings);
     strings_of(&d.receipt, &mut strings);
     strings.iter().any(|t| {
         has_words(t, patterns) && {
-            let form = format!(" {} ", derivation_fold(&fact_normalize(t)));
+            let form = format!(" {} ", derivation_fold(&matcher.normalize(t)));
             needles.iter().any(|n| form.contains(n.as_str()))
         }
     })
@@ -404,6 +409,7 @@ impl Store {
         };
         let rewritten: HashSet<i64> = q.page_ids.iter().copied().collect();
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let (mut scanned, mut normalized, mut swept_hits, mut kept) = (0, 0, 0, 0);
         let mut last: Option<(u64, String, i64)> = None;
         if rows > 0 {
@@ -430,7 +436,7 @@ impl Store {
                 let text = format!("{} {}", sql_text(&d.output), sql_text(&d.receipt));
                 if has_words(&text, &q.patterns) {
                     normalized += 1;
-                    if holds_claim(&d, &q.needles, &q.patterns) {
+                    if holds_claim(&matcher, &d, &q.needles, &q.patterns) {
                         if swept(&*read, &d, &page, occurrence, &rewritten)? {
                             swept_hits += 1;
                         } else {

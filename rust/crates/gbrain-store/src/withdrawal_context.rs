@@ -42,11 +42,20 @@ struct ManifestContext {
     fingerprint_context: Option<String>,
 }
 
-/// An unseeded store is native. A seeded store missing validated metadata
-/// refuses without mutation.
+#[derive(Deserialize)]
+struct FormatNumber {
+    format_version: u32,
+}
+
+/// An unseeded store is native. A seeded store missing validated metadata, or a store at a seeded
+/// format number with no seed record at all, refuses without mutation.
 pub(crate) fn context(read: &dyn KvRead) -> Result<SeedFingerprintContext> {
     let manifest = get_json::<ManifestContext>(read, &keys::meta(MANIFEST_KEY))?;
     let Some(manifest) = manifest else {
+        let format = get_json::<FormatNumber>(read, &keys::meta("format"))?;
+        if format.is_some_and(|f| crate::format::is_seeded(f.format_version)) {
+            return Err(reseed_required("(no seed record)", "missing"));
+        }
         return Ok(SeedFingerprintContext::Native);
     };
     let Some(value) = manifest.fingerprint_context.as_deref() else {
@@ -59,7 +68,7 @@ pub(crate) fn reseed_required(seed_id: &str, found: &str) -> StoreError {
     StoreError::new(
         SHADOW_RESEED_REQUIRED,
         format!(
-            "shadow_reseed_required: seed {seed_id:?} has fingerprint context {found:?}, which this store cannot validate. Nothing was read or changed. For a shadow store, confirm the primary is authoritative, then run gbrain engine shadow reseed --plan and the --yes --expect <plan_hash> step it prints; this keeps the old copy under retired/. For a backup, keep the archive unchanged and make a new backup after a verified non-destructive reseed; do not delete an authoritative Rust brain. See rust/docs/store/seed.md#shadow_reseed_required"
+            "shadow_reseed_required: seed {seed_id:?} has fingerprint context {found:?}, which this store cannot validate. Nothing was read or changed, except that a record file a crash left open first gets redb's own recovery, which rewrites its housekeeping pages. For a shadow store, confirm the primary is authoritative, then run gbrain engine shadow reseed --plan and the --yes --expect <plan_hash> step it prints; this keeps the old copy under retired/. For a backup, keep the archive unchanged and make a new backup after a verified non-destructive reseed; do not delete an authoritative Rust brain. See rust/docs/store/seed.md#shadow_reseed_required"
         ),
     )
 }

@@ -127,8 +127,11 @@ fn locale_reader_member_page_uses_en_us_v1_for_punctuation_backing() {
     assert!(store.read_member_page_withdrawal(&query).unwrap().is_some());
 }
 
+/// SQL matches the ledger against each backing fact's own two hashes (`fact_hash IN (fp, fp_v1)`): the ledger holds the
+/// v1 hash of the claim with its period, the backing fact has no period, so neither of its hashes matches and the row
+/// stays readable, as on Postgres and PGLite.
 #[test]
-fn locale_reader_claim_withdrawal_hides_en_us_v1_private_backing() {
+fn locale_reader_claim_withdrawal_matches_each_backing_fact_by_its_own_hashes() {
     let store = crate::test_support::store();
     start_seed(&store, "en-us-v1");
     page(
@@ -153,7 +156,8 @@ fn locale_reader_claim_withdrawal_hides_en_us_v1_private_backing() {
     }));
     assert_eq!(
         store.read_claim_withdrawal(&query).unwrap(),
-        json!({ "hidden": true, "row": null })
+        json!({ "hidden": false, "row": { "subject": "*", "visibility": "private",
+            "withdrawn_at": "2026-03-04 05:06:07+00" } })
     );
 }
 
@@ -650,4 +654,190 @@ fn locale_reader_claim_ledger_checks_the_seed_fold() {
         })))
         .unwrap();
     assert!(!row["row"].is_null());
+}
+
+// ---- Fix round A1: one test per withdrawal MUST that reached a native fold on an en-US seed. ----
+
+const CLAIM_CIRCLED: &str = "\u{24b6}lpha Beta.";
+
+fn sha(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn page_text(store: &Store, slug: &str, truth: &str, frontmatter: Value) {
+    let input: PageInput = args(json!({
+        "type": "note",
+        "title": slug,
+        "compiled_truth": truth,
+        "frontmatter": frontmatter,
+    }));
+    store
+        .put_page(slug, &input, &args::<PutPageOptions>(json!({})))
+        .unwrap();
+}
+
+/// MUST 1: the purge target and its ledger row carry the seed's hash, so the purged claim stays purged.
+#[test]
+fn locale_must_purge_target_hash_blocks_the_purged_claim() {
+    let store = crate::test_support::store();
+    start_seed(&store, "en-us-v1");
+    let id = fact(&store, CLAIM_CIRCLED, "mcp:put_page", None);
+    let target = store
+        .load_purge_target(&args(json!({ "id": id, "sourceId": "default" })))
+        .unwrap();
+    let hash = target["fact_hash"].as_str().unwrap().to_owned();
+    assert_eq!(hash, sha("\u{24d0}lpha beta"));
+    store
+        .insert_fact_purge(&args(json!({
+            "sourceId": "default",
+            "visibility": "private",
+            "subject": "*",
+            "factHash": hash,
+        })))
+        .unwrap();
+    assert!(
+        store
+            .is_fact_purged("default", "private", CLAIM_CIRCLED, None)
+            .unwrap()
+    );
+}
+
+/// MUST 3: SQL matches the ledger against each fact's own hashes. Only the hidden "Example." carries the ledger's v1
+/// hash, so the readable "Example" neither discloses the withdrawal nor counts as visible backing.
+#[test]
+fn locale_must_withdrawn_row_follows_each_facts_own_hashes() {
+    let store = crate::test_support::store();
+    start_seed(&store, "en-us-v1");
+    page(&store, "notes/private-backing", json!({ "visibility": "private" }));
+    page(&store, "notes/public-backing", json!({}));
+    let hidden = fact(&store, "Example.", "mcp:put_page", Some("notes/private-backing"));
+    let readable = fact(&store, "Example", "mcp:put_page", Some("notes/public-backing"));
+    expire(&store, hidden);
+    expire(&store, readable);
+    ledger(&store, &sha("example."), "*");
+
+    let q = args(json!({
+        "sourceId": "default",
+        "visibility": "private",
+        "fact": "Example.",
+        "remoteFloor": remote_floor(),
+    }));
+    assert_eq!(store.read_fact_withdrawn_row(&q).unwrap(), None);
+    let backing = args(json!({
+        "sourceId": "default",
+        "visibility": "private",
+        "fact": "Example.",
+        "entitySlug": null,
+        "ownedPage": null,
+        "remoteFloor": remote_floor(),
+    }));
+    assert_eq!(store.read_fact_withdrawn_backing(&backing).unwrap()["visible"], json!(false));
+}
+
+/// MUST 6: fence and chunk discovery lower text with the seed's fold, so the en-US key finds the circled claim.
+#[test]
+fn locale_must_fence_and_chunk_discovery_use_the_seed_fold() {
+    let store = crate::test_support::store();
+    start_seed(&store, "en-us-v1");
+    let truth = format!("<!-- gbrain:facts:begin -->\n{CLAIM_CIRCLED}\n<!-- gbrain:facts:end -->");
+    page_text(&store, "notes/fence", &truth, json!({}));
+    let key = json!({
+        "visibility": "private",
+        "fact_hash": sha("\u{24d0}lpha beta"),
+        "subject": "*",
+        "norm": "\u{24d0}lpha beta",
+        "patterns": ["%\u{24d0}lpha beta%"],
+    });
+    let pages = store
+        .read_withdrawal_discovery(&args::<DiscoveryRead>(json!({
+            "kind": "inline_fence_pages",
+            "sourceId": "default",
+            "keys": [key],
+            "after": 0,
+            "limit": 10,
+            "subjects": null,
+        })))
+        .unwrap();
+    assert_eq!(pages.len(), 1);
+
+    store
+        .upsert_chunks(
+            "notes/fence",
+            &[args(json!({ "chunk_index": 0, "chunk_text": CLAIM_CIRCLED }))],
+            &args(json!({})),
+        )
+        .unwrap();
+    let chunks = store
+        .list_withdrawal_chunks(&args(json!({
+            "sourceId": "default",
+            "keys": [{ "subject": "*", "patterns": ["%\u{24d0}lpha beta%"] }],
+            "after": 0,
+            "limit": 10,
+        })))
+        .unwrap();
+    assert_eq!(chunks.len(), 1);
+}
+
+/// MUST 7: the claim read returns the seed's hash, and a claim with text is covered only by its own hashes.
+#[test]
+fn locale_must_claim_read_and_cover_use_the_seed_hash() {
+    let store = crate::test_support::store();
+    start_seed(&store, "en-us-v1");
+    assert_eq!(sha("alpha beta"), EN_US_CURRENT_ASCII);
+    let id = fact(&store, CLAIM_U85, "mcp:put_page", None);
+    let row = store
+        .read_fact_withdrawal_claim(&args(json!({
+            "id": id,
+            "sourceId": "default",
+            "worldOnly": false,
+            "memberPage": null,
+            "remoteFloor": null,
+        })))
+        .unwrap()
+        .unwrap();
+    assert_eq!(row["fact_hash"], json!(EN_US_CURRENT_U85));
+    ledger(&store, EN_US_CURRENT_ASCII, "*");
+    assert!(
+        !store
+            .has_covering_fact_withdrawal("default", "private", EN_US_CURRENT_ASCII, CLAIM_U85, "*")
+            .unwrap()
+    );
+}
+
+/// MUST 8: withdrawal expiry and the slug list compare the seed's hash, not the native one.
+#[test]
+fn locale_must_expiry_and_slug_list_use_the_seed_hash() {
+    let store = crate::test_support::store();
+    start_seed(&store, "en-us-v1");
+    page(&store, "notes/p1680", json!({}));
+    let space = fact(&store, CLAIM_U1680, "mcp:put_page", Some("notes/p1680"));
+    let _distinct = fact(&store, CLAIM_U85, "mcp:put_page", None);
+    let circled = fact(&store, CLAIM_CIRCLED, "mcp:put_page", None);
+
+    let slugs = store
+        .list_withdrawal_slugs(&args(json!({
+            "sourceId": "default",
+            "visibility": "private",
+            "factHash": sha("alpha beta"),
+            "subject": "*",
+        })))
+        .unwrap();
+    assert_eq!(slugs, vec![json!({ "slug": "notes/p1680" })]);
+
+    let expire_claim = |claim: &str| {
+        store
+            .expire_facts_by_withdrawal(&args(json!({
+                "sourceId": "default",
+                "visibility": "private",
+                "fact": claim,
+                "subject": "*",
+            })))
+            .unwrap()
+    };
+    assert_eq!(expire_claim("Alpha Beta."), vec![json!({ "id": space })]);
+    assert_eq!(expire_claim("\u{24d0}lpha beta"), vec![json!({ "id": circled })]);
 }

@@ -25,7 +25,7 @@
 
 use crate::Store;
 use crate::error::{Result, StoreError};
-use crate::facts::{FactRecord, like, pg_lower_char, source_rows};
+use crate::facts::{FactRecord, like, source_rows};
 use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::page_body::live_facts_slot_rows;
@@ -129,13 +129,13 @@ fn take(limit: u64) -> usize {
     usize::try_from(limit).unwrap_or(usize::MAX)
 }
 
-/// `lower(text) LIKE ALL(patterns)`: true for no patterns, whatever the text.
-fn like_all(text: Option<&str>, patterns: &[String]) -> Result<bool> {
+/// `lower(text) LIKE ALL(patterns)` in the store's fold: true for no patterns, whatever the text.
+fn like_all(m: &WithdrawalMatcher, text: Option<&str>, patterns: &[String]) -> Result<bool> {
     if patterns.is_empty() {
         return Ok(true);
     }
     let Some(text) = text else { return Ok(false) };
-    let lowered: String = text.chars().map(pg_lower_char).collect();
+    let lowered = m.lower(text);
     for pattern in patterns {
         if !like(&lowered, pattern, false)? {
             return Ok(false);
@@ -340,6 +340,7 @@ fn inline_fence_pages(
     limit: u64,
     subjects: Option<&Vec<String>>,
 ) -> Result<Vec<Value>> {
+    let matcher = WithdrawalMatcher::load(read)?;
     let mut out = Vec::new();
     for page in source_pages(read, source_id)? {
         if out.len() >= take(limit) {
@@ -356,7 +357,9 @@ fn inline_fence_pages(
         }
         let mut hit = false;
         for key in subject_keys(keys, &page.slug) {
-            if like_all(truth, &key.patterns)? || like_all(timeline, &key.patterns)? {
+            if like_all(&matcher, truth, &key.patterns)?
+                || like_all(&matcher, timeline, &key.patterns)?
+            {
                 hit = true;
                 break;
             }
@@ -376,6 +379,7 @@ fn segment_fence_rows(
     limit: u64,
     subjects: Option<&Vec<String>>,
 ) -> Result<Vec<Value>> {
+    let matcher = WithdrawalMatcher::load(read)?;
     let mut hits: Vec<((i64, i64), Value)> = Vec::new();
     for page in source_pages(read, source_id)? {
         if !in_subjects(subjects, &page.slug) {
@@ -400,7 +404,7 @@ fn segment_fence_rows(
             let mut hit = false;
             'keys: for key in &page_keys {
                 for fence in &fences {
-                    if like_all(fence.as_deref(), &key.patterns)? {
+                    if like_all(&matcher, fence.as_deref(), &key.patterns)? {
                         hit = true;
                         break 'keys;
                     }

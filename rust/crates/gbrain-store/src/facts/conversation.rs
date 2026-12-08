@@ -37,7 +37,7 @@
 //! them; a delete clears `superseded_by` on the rows that named the row.
 
 use super::{
-    AUDIT_ROW_SOURCES, FactRecord, bigint, delete_fact, fact_fingerprint, page_rows, read_fact,
+    AUDIT_ROW_SOURCES, FactRecord, bigint, delete_fact, page_rows, read_fact,
     write_fact,
 };
 use crate::Store;
@@ -405,17 +405,18 @@ impl Store {
     pub fn narrow_conversation_expired_copies(&self, a: &NarrowCopiesArgs) -> Result<()> {
         const OP: &str = "narrowConversationExpiredCopies";
         no_nul(OP, &[("sourceId", &a.source_id), ("slug", &a.slug)])?;
-        let wanted: std::collections::BTreeSet<String> =
-            a.facts.iter().map(|f| fact_fingerprint(f)).collect();
         let trust = &self.write_trust()?;
         self.write(|tx| {
+            let matcher = crate::trust::fingerprint::WithdrawalMatcher::load(&*tx)?;
+            let wanted: std::collections::BTreeSet<String> =
+                a.facts.iter().map(|f| matcher.current(f)).collect();
             let picked: Vec<u64> = page_rows(&*tx, &a.source_id, &a.slug)?
                 .into_iter()
                 .filter(|r| {
                     r.source.starts_with("cli:extract-conversation-facts")
                         && r.expired_at_us.is_some()
                         && r.visibility != "private"
-                        && wanted.contains(&fact_fingerprint(&r.fact))
+                        && wanted.contains(&matcher.current(&r.fact))
                 })
                 .map(|r| r.id)
                 .collect();

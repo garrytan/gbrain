@@ -1359,6 +1359,8 @@ fn upgrade_format_to(kv: &dyn Kv, target: u32) -> Result<StoredFormat> {
     let stored: StoredFormat = get_json(&*tx, &keys::meta("format"))?
         .ok_or_else(|| StoreError::new(error::STORE_CORRUPT, "the format record went missing"))?;
     format::check_version(stored.format_version)?;
+    // A seeded number without a validated seed record is refused before any step writes.
+    withdrawal_context::context(&*tx)?;
     // A seeded store holds the records of a native format (`format::records_format`): an older seeded number takes the
     // native steps from there and moves to `SEEDED_FORMAT_VERSION`; this build's seeded number has nothing to do.
     let seeded = format::is_seeded(stored.format_version);

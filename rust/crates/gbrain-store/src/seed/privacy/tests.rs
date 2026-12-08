@@ -431,11 +431,11 @@ fn fact_withdrawals_keep_the_primary_hash_and_time() {
         .unwrap()
     );
     assert!(
-        s.has_covering_fact_withdrawal("default", "world", "legacy-hash", "x", "people/alice")
+        s.has_covering_fact_withdrawal("default", "world", "legacy-hash", "", "people/alice")
             .unwrap()
     );
     assert!(
-        !s.has_covering_fact_withdrawal("default", "world", "legacy-hash", "x", "people/bob")
+        !s.has_covering_fact_withdrawal("default", "world", "legacy-hash", "", "people/bob")
             .unwrap()
     );
     let again = import(&s, "fact_withdrawals", rows());
@@ -1682,8 +1682,10 @@ fn locale_private_backing_store(claim: &str, hash: &str) -> Store {
     s
 }
 
+/// The backing check matches each fact by its own hashes, as SQL's `fact_hash IN (fp, fp_v1)` does: the ledger's v1
+/// hash is the claim's with its period, the stored fact has none, so the backing is not hidden.
 #[test]
-fn locale_regression_seeded_backing_checks_en_us_v1_punctuation_variant() {
+fn locale_regression_seeded_backing_matches_each_fact_by_its_own_hashes() {
     let s = locale_private_backing_store(
         "Alpha\u{85}Beta",
         "1307b1a4c5c4075976f02e9a9e958d15637aef9411454ed9b48008db1507d28d",
@@ -1695,9 +1697,10 @@ fn locale_regression_seeded_backing_checks_en_us_v1_punctuation_variant() {
     .unwrap();
     assert_eq!(
         s.read_fact_withdrawn_backing(&q).unwrap(),
-        json!({"visible":false,"hidden":true})
+        json!({"visible":false,"hidden":false})
     );
-    assert!(s.read_fact_withdrawn_row(&q).unwrap().is_none());
+    // No backing fact matches the ledger row, so the withdrawal itself stays in force, as SQL reads it.
+    assert_eq!(s.read_fact_withdrawn_row(&q).unwrap().unwrap()["subject"], "*");
 }
 
 #[test]

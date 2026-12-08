@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use crate::binding::Pool;
 use crate::store_binding::{Brain, required};
 use gbrain_store::error::StoreError;
-use gbrain_store::seed::{DigestInput, KeyInput, SeedRow, fact_fingerprints};
+use gbrain_store::seed::{DigestInput, KeyInput, SeedRow};
 
 /// A non-negative whole number from JS that a double holds exactly.
 fn whole_number(value: f64, what: &str) -> Result<u64, StoreError> {
@@ -166,7 +166,7 @@ impl Brain {
         env: &'env Env,
         texts: Vec<String>,
     ) -> napi::Result<Object<'env>> {
-        self.run(env, move |_| Ok(fact_fingerprints(&texts)))
+        self.run(env, move |s| s.fact_fingerprints(&texts))
     }
 
     /// `storedSeedId()`: resolves the id of the seed that owns the open store, or `null` when no seed has written to it.

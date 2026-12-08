@@ -20,7 +20,7 @@ use super::embedding::{cosine_distance, float4_out};
 use super::privacy::PrivacyPolicy;
 use super::{
     AUDIT_ROW_SOURCES, FactRecord, OwnerOnlyCache, ROW, bigint, count_arg, fact_by_number,
-    fact_fingerprint, hidden_by_policy, invalid, opt_time, page_rows, real, rows_under,
+    hidden_by_policy, invalid, opt_time, page_rows, real, rows_under,
     source_rows, write_fact,
 };
 use crate::Store;
@@ -30,6 +30,7 @@ use crate::keys;
 use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::pages::read_page;
+use crate::trust::fingerprint::WithdrawalMatcher;
 use crate::trust::withdrawals::withdrawals_of;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -246,10 +247,11 @@ impl Store {
     pub fn count_fact_fingerprint_leftovers(&self, q: &FactScopeArgs) -> Result<u64> {
         q.check("countFactFingerprintLeftovers")?;
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let all = q.subject == "*";
         let mut n = 0;
         for row in source_rows(&*read, &q.source_id)? {
-            if fact_fingerprint(&row.fact) != q.fact_hash || outcome_marker(&row) {
+            if matcher.current(&row.fact) != q.fact_hash || outcome_marker(&row) {
                 continue;
             }
             let other_subject = !all && row.entity_slug.as_deref().is_some_and(|e| e != q.subject);
@@ -298,7 +300,7 @@ impl Store {
             "fact": row.fact,
             "entity_slug": row.entity_slug,
             "source_markdown_slug": row.source_markdown_slug,
-            "fact_hash": fact_fingerprint(&row.fact),
+            "fact_hash": WithdrawalMatcher::load(&*read)?.current(&row.fact),
             "embedding": row.embedding.as_deref().map(vector_text),
             "embedding_model": row.embedding_model,
         }))
@@ -310,10 +312,11 @@ impl Store {
     pub fn plan_fact_purge_ids(&self, q: &FactScopeArgs) -> Result<Vec<Value>> {
         q.check("planFactPurgeIds")?;
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let mut ids = Vec::new();
         for row in source_rows(&*read, &q.source_id)? {
             if row.visibility != q.visibility
-                || fact_fingerprint(&row.fact) != q.fact_hash
+                || matcher.current(&row.fact) != q.fact_hash
                 || outcome_marker(&row)
             {
                 continue;
@@ -475,7 +478,8 @@ impl Store {
         no_nul(OP, &[("sourceId", &q.source_id), ("fact", &q.fact)])?;
         let read = self.read()?;
         let now = self.env.now_micros();
-        let hash = fact_fingerprint(&q.fact);
+        let matcher = WithdrawalMatcher::load(&*read)?;
+        let hash = matcher.current(&q.fact);
         let page = q.page_slug.as_deref();
         let mut found: Option<FactRecord> = None;
         let mut owner_only = OwnerOnlyCache::default();
@@ -492,7 +496,7 @@ impl Store {
                     .as_ref()
                     .is_none_or(|who| row.attributed_to.as_ref().is_none_or(|a| a == who))
                 && fits_page
-                && fact_fingerprint(&row.fact) == hash
+                && matcher.current(&row.fact) == hash
                 && found.as_ref().is_none_or(|best| {
                     if q.newest {
                         row.id > best.id
@@ -584,10 +588,11 @@ impl Store {
     pub fn list_withdrawal_slugs(&self, q: &FactScopeArgs) -> Result<Vec<Value>> {
         q.check("listWithdrawalSlugs")?;
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let mut slugs = BTreeSet::new();
         for row in source_rows(&*read, &q.source_id)? {
             if row.visibility != q.visibility
-                || fact_fingerprint(&row.fact) != q.fact_hash
+                || matcher.current(&row.fact) != q.fact_hash
                 || row.expired_at_us.is_some()
             {
                 continue;
@@ -624,14 +629,15 @@ impl Store {
             ],
         )?;
         let now = self.env.now_micros();
-        let hash = fact_fingerprint(&q.fact);
         let trust = &self.write_trust()?;
         self.write(|tx| {
+            let matcher = WithdrawalMatcher::load(tx)?;
+            let hash = matcher.current(&q.fact);
             let mut expired = Vec::new();
             for old in source_rows(tx, &q.source_id)? {
                 if old.visibility != q.visibility
                     || old.expired_at_us.is_some()
-                    || fact_fingerprint(&old.fact) != hash
+                    || matcher.current(&old.fact) != hash
                     || !withdrawal_covers(tx, &old, &q.subject)?
                 {
                     continue;

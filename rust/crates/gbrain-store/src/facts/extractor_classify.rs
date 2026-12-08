@@ -30,7 +30,7 @@ use crate::keys;
 use crate::kv::{KvRead, scan_prefix};
 use crate::links::no_nul;
 use crate::pages::read_page;
-use crate::trust::fingerprint::{WithdrawalMatcher, fact_fingerprint};
+use crate::trust::fingerprint::WithdrawalMatcher;
 use crate::trust::withdrawals::withdrawal_hash_under;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -160,7 +160,7 @@ impl Store {
         let mut out = Vec::with_capacity(cand.len());
         for (row, slug, expired) in cand {
             let page = read_page(&*read, &row.source_id, &slug)?;
-            let fingerprint = fact_fingerprint(&row.fact);
+            let fingerprint = matcher.current(&row.fact);
             let rows = by_source
                 .get(row.source_id.as_str())
                 .map(Vec::as_slice)
@@ -171,7 +171,7 @@ impl Store {
                 a.visibility == row.visibility
                     && a.expired_at_us.is_none()
                     && a.entity_slug == row.entity_slug
-                    && fact_fingerprint(&a.fact) == fingerprint
+                    && matcher.current(&a.fact) == fingerprint
             });
             let fence_history = rows
                 .iter()

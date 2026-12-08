@@ -116,3 +116,24 @@ fn verified_master_format26_resume_publishes27_on_first_seed_write() {
         serde_json::from_slice(&fs::read(dir.join("FORMAT")).unwrap()).unwrap();
     assert_eq!(format["format_version"], 27);
 }
+
+#[test]
+fn a_seeded_format_without_its_seed_record_refuses_every_open() {
+    let temp = TempDir::new("master26-no-seed-record");
+    let dir = copy_fixture(&temp);
+    {
+        let kv = RedbKv::open_path(&dir.join("records.redb")).unwrap();
+        let mut tx = kv.begin_write().unwrap();
+        tx.delete(&keys::meta("shadow_seed")).unwrap();
+        tx.commit().unwrap();
+    }
+    for readonly in [true, false] {
+        let result = if readonly {
+            Store::open_dir_read_only(&dir)
+        } else {
+            Store::open_dir(&dir, OpenOptions::default())
+        };
+        let error = result.err().expect("a seeded format without its seed record must refuse");
+        assert_eq!(error.code, "shadow_reseed_required", "{}", error.message);
+    }
+}

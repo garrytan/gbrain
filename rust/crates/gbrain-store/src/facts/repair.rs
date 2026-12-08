@@ -26,7 +26,7 @@
 use super::loops::loop_fact_ids;
 use super::page_purges::source_purges;
 use super::privacy::stamped_rules;
-use super::{FactRecord, fact_fingerprint, ids_under, refs_prefix, source_rows};
+use super::{FactRecord, ids_under, refs_prefix, source_rows};
 use crate::Store;
 use crate::access_rules::pending_covers;
 use crate::error::Result;
@@ -220,15 +220,17 @@ fn check_scope(op: &str, source_ids: &[String], lanes: &[String]) -> Result<()> 
 /// A source's rows with their fingerprints, read once per source.
 struct SourceIndex<'a> {
     read: &'a dyn crate::kv::KvRead,
+    matcher: WithdrawalMatcher,
     sources: HashMap<String, Vec<(FactRecord, String)>>,
 }
 
 impl<'a> SourceIndex<'a> {
-    fn new(read: &'a dyn crate::kv::KvRead) -> Self {
-        Self {
+    fn new(read: &'a dyn crate::kv::KvRead) -> Result<Self> {
+        Ok(Self {
             read,
+            matcher: WithdrawalMatcher::load(read)?,
             sources: HashMap::new(),
-        }
+        })
     }
 
     fn rows(&mut self, source_id: &str) -> Result<&Vec<(FactRecord, String)>> {
@@ -236,7 +238,7 @@ impl<'a> SourceIndex<'a> {
             let rows = source_rows(self.read, source_id)?
                 .into_iter()
                 .map(|row| {
-                    let fingerprint = fact_fingerprint(&row.fact);
+                    let fingerprint = self.matcher.current(&row.fact);
                     (row, fingerprint)
                 })
                 .collect();
@@ -284,7 +286,7 @@ impl Store {
     pub fn list_session_fact_twins(&self, args: &TwinArgs) -> Result<Vec<Value>> {
         check_scope("listSessionFactTwins", &[], &args.lanes)?;
         let read = self.read()?;
-        let mut index = SourceIndex::new(&*read);
+        let mut index = SourceIndex::new(&*read)?;
         let ids: BTreeSet<u64> = args
             .ids
             .iter()
@@ -295,7 +297,7 @@ impl Store {
             let Some(row) = super::read_fact(&*read, id)? else {
                 continue;
             };
-            let fingerprint = fact_fingerprint(&row.fact);
+            let fingerprint = index.matcher.current(&row.fact);
             let mut owner_twin = false;
             let mut sessions = BTreeSet::new();
             for (a, a_fingerprint) in index.rows(&row.source_id)? {
@@ -338,10 +340,10 @@ impl Store {
             &args.lanes,
         )?;
         let read = self.read()?;
-        let mut index = SourceIndex::new(&*read);
+        let mut index = SourceIndex::new(&*read)?;
         let mut out = Vec::new();
         for r in lane_rows(&*read, args)? {
-            let fingerprint = fact_fingerprint(&r.fact);
+            let fingerprint = index.matcher.current(&r.fact);
             let legit_twin = index.rows(&r.source_id)?.iter().any(|(a, a_fingerprint)| {
                 a.id != r.id
                     && a.expired_at_us.is_none()

@@ -7,7 +7,7 @@
 //! only reads it, through `generations::source_generation_views`.
 
 use super::purge::withdrawal_covers;
-use super::{FactRecord, fact_fingerprint, read_fact, source_rows};
+use super::{FactRecord, read_fact, source_rows};
 use crate::Store;
 use crate::env::iso;
 use crate::error::{Result, StoreError};
@@ -134,7 +134,7 @@ impl Store {
                 withdrawals.insert(source, self.withdrawal_keys(source)?);
             }
             // The ledger matches the current and v1 fingerprint under the store's validated fold.
-            let fingerprint = fact_fingerprint(&f.fact);
+            let fingerprint = matcher.current(&f.fact);
             let prints = matcher.hashes(&f.fact);
             let mut withdrawn = false;
             for (visibility, hash, subject) in &withdrawals[source] {
@@ -159,7 +159,7 @@ impl Store {
                     && (x.attributed_to.is_none()
                         || f.attributed_to.is_none()
                         || x.attributed_to == f.attributed_to)
-                    && fact_fingerprint(&x.fact) == fingerprint
+                    && matcher.current(&x.fact) == fingerprint
             });
             let page = read_page(&*read, source, r.slug)?;
             rows.push((

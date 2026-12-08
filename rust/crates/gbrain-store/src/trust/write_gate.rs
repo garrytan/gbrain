@@ -373,6 +373,7 @@ pub(crate) fn purge_holds(
     source_id: &str,
     fact_hash: &str,
 ) -> Result<Vec<String>> {
+    let matcher = super::fingerprint::WithdrawalMatcher::load(&*tx)?;
     let mut deleted = Vec::new();
     for h in all_holds(tx)? {
         if h.source_id != source_id {
@@ -380,7 +381,7 @@ pub(crate) fn purge_holds(
         }
         let field = |name: &str| h.payload.get(name).and_then(jsonb_field_text);
         let text = field("fact").or_else(|| field("claim")).unwrap_or_default();
-        if crate::facts::fact_fingerprint(&text) != fact_hash {
+        if matcher.current(&text) != fact_hash {
             continue;
         }
         let version = h.detector_version.to_string();

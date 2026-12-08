@@ -10,7 +10,8 @@
 
 use super::fingerprint::WithdrawalMatcher;
 #[cfg(test)]
-use super::fingerprint::{fact_fingerprint, fact_fingerprint_v1};
+#[cfg(test)]
+use super::fingerprint::native::{fact_fingerprint, fact_fingerprint_v1};
 use crate::access_rules::{AccessRuleRecord, COVERAGE, PendingCoverageRecord, RULE, each};
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
