@@ -1,3 +1,4 @@
+import * as clientGrants from './engine-sql/client-grants.ts';
 import type {OauthCodeInsert} from './engine-sql/access-credentials.ts';
 import * as accessSetupImpl from './engine-sql/access-setup.ts';
 import * as repairPlanScansImpl from './engine-sql/repair-plan-scans.ts';
@@ -1975,6 +1976,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   insertOauthCode(row: OauthCodeInsert) { return accessCredentials.insertOauthCode(this, row); }
   readOauthCodeForUpdate(codeHash: string, clientId: string) { return accessCredentials.readOauthCodeForUpdate(this, codeHash, clientId); }
   deleteOauthCode(codeHash: string, clientId: string) { return accessCredentials.deleteOauthCode(this, codeHash, clientId); }
+  readSourceArchivedForShare(id: string) { return clientGrants.readSourceArchivedForShare(this, id); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this); }

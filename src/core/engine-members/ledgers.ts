@@ -14,6 +14,7 @@ import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 
 export interface LedgerMembers {
+  readSourceArchivedForShare(id: string): Promise<boolean | null>;
   deleteOauthCode(codeHash: string, clientId: string): Promise<void>;
   readOauthCodeForUpdate(codeHash: string, clientId: string): Promise<OauthCodeRow | null>;
   insertOauthCode(row: OauthCodeInsert): Promise<void>;

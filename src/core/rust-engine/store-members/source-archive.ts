@@ -11,3 +11,8 @@ export const listArchivedSourceRows: Member<'listArchivedSourceRows'> = async (b
   const rows = await storeCall<Array<Omit<ArchivedSourceListRow, 'name'> & { name: string | null }>>({ member: 'listArchivedSourceRows' }, () => brain.listArchivedSourceRows());
   return rows.map((r) => ({ ...r, name: r.name ?? r.id }));
 };
+
+export const readSourceArchivedForShare: StoreMember<[id: string], boolean | null> = async (brain, id) => {
+  const state = await storeCall({ member: 'readSourceArchivedForShare', sourceId: id }, () => brain.readSourceGrantState(id)) as { archived: boolean } | null;
+  return state ? state.archived === true : null;
+};
