@@ -312,3 +312,25 @@ fn ship_two_finish_publications_share_one_complete_format() {
     assert_eq!(Store::open_dir(&root,Default::default()).unwrap().brain_id(),U5);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn ship_json_null_request_recovery_refuses_atomically() {
+    let s=store();
+    let mut held=request(&s,U3,U4,"2","committed");
+    held.insert("recovery".into(),Some("null".into()));
+    let error=put(&s,"persistence_requests",vec![request(&s,U1,U2,"1","committed"),held]).unwrap_err();
+    assert!(error.message.contains("persistence_requests.recovery"),"{error:?}");
+    assert_eq!(native_count(&s,"persistence_requests"),0);
+    assert!(s.read().unwrap().get(&keys::meta(STATE)).unwrap().is_none());
+}
+
+#[test]
+fn ship_json_null_topology_recovery_refuses_atomically() {
+    let s=store();
+    let mut held=change(&s,U2,U3);
+    held.insert("recovery".into(),Some("null".into()));
+    let error=put(&s,"persistence_topology_changes",vec![held]).unwrap_err();
+    assert!(error.message.contains("persistence_topology_changes.recovery"),"{error:?}");
+    assert_eq!(native_count(&s,"persistence_topology_changes"),0);
+    assert!(s.read().unwrap().get(&keys::meta(STATE)).unwrap().is_none());
+}
