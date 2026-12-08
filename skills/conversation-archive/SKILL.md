@@ -232,13 +232,12 @@ Materialize **only the approved wave** in its own subdirectory (`wave-01/` of
 fidelity (roles, timestamps, turn counts) are verified between waves:
 
 ```bash
-# Local CLI bulk wave import (non-canonical staging root, defer embedding)
+# Wave import (defer embedding until waves finish):
 gbrain import ./staging/wave-01 --allow-noncanonical-root --no-embed
-# Verify committed count, then run embedding paced once waves finish:
 gbrain find conversations/<provider>/ --limit 20
 gbrain embed --stale --pace
-# Alternative when staged directly under $BRAIN_DIR/conversations/<provider>/:
-gbrain sync --no-pull --pace
+# Repo-staged (or `gbrain sync trigger --source <id>` on live autopilot):
+gbrain sync --source <id> --no-pull --pace
 ```
 
 ### Manual Lane Secret Verification (Mandatory)

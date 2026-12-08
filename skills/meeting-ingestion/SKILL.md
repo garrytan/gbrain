@@ -252,8 +252,11 @@ Commit strictly in **referential order**:
    only) with `content_origin: "tool_output"` on MCP.
 3. **Write meeting page** (`meetings/...`) and read `facts_backstop` /
    `chronicle_backstop` from the receipt.
-4. **V6 Post-Save Read-Back:** read back the saved meeting page (and sidecar)
-   via `gbrain get` / `get_page` to confirm persistence and intact links.
+4. **V6 Post-Save Read-Back & Sync:** read back the saved meeting page (and
+   sidecar) via `gbrain get` / `get_page` to confirm persistence and intact
+   links. On local git-backed CLI brains, verify via `gbrain sync status --source <id>`
+   (nudge with `gbrain sync trigger --source <id>` when autopilot is live;
+   otherwise run `gbrain sync --source <id> --no-pull`).
 5. **Propagate approved facts onto existing entity pages** (only after Step 4
    confirms the meeting page exists, and only if approved).
 6. **Add approved timeline entry** (`gbrain timeline-add` /

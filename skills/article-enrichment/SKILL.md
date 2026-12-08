@@ -148,7 +148,7 @@ PY
 5. **Save with revision guard:**
    - Update frontmatter: set `needs_enrichment: false` and `enrichment: done`.
    - **MCP host:** save via `edit_page` / `put_page` passing the revision captured in step 1; on `revision_conflict`, re-read and merge rather than overwriting blind.
-   - **Local CLI host:** re-check `AFTER_SHA == BEFORE_SHA` before replacing `$FILE` (if changed concurrently, re-read and merge!), commit ONLY the modified article + approved back-linked entity files, and run `gbrain sync --no-pull --no-embed`.
+   - **Local CLI host:** re-check `AFTER_SHA == BEFORE_SHA` before replacing `$FILE` (if changed concurrently, re-read and merge!), commit ONLY the modified article + approved back-linked entity files, and run `gbrain sync --source <id> --no-pull --no-embed` (or `gbrain sync trigger --source <id>` when autopilot is live).
 6. **Cross-link existing entities (opt-in):** only append back-links to already-existing, audience-compatible `people/` and `companies/` pages confirmed via `get_page`.
 
 ## Contract

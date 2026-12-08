@@ -86,7 +86,7 @@ after every phase so you can pause and resume cleanly.
    - `0` matches -> create a new `people/<slug>.md` page.
    - `1` match with `!ambiguous` -> reuse that existing slug.
    - `>= 2` matches or `ambiguous: true` -> stop/skip and flag for disambiguation.
-   Run `gbrain sync` and update state after every mutating phase.
+   Sync (`gbrain sync --source <id> --no-pull`, or `gbrain sync trigger --source <id>` on live autopilot) and update state per phase.
 6. **Handling `write_pending` (exit `10`):** Record the returned `request_id`,
    poll `gbrain write-request <request_id>`, and never replay duplicate slugs.
 

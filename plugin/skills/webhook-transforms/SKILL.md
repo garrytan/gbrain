@@ -79,7 +79,7 @@ traversal, or duplicate redeliveries.
    `${GBRAIN_HOME:-$HOME/.gbrain}/webhook-transforms/` (mode `0700`/`0600`).
    Acquire an exclusive per-event lock (expiring stale locks >10 min old),
    track `page_written`, `write_pending` (with `request_id`), per-entity
-   `timeline_done`, and mark `complete` **only after** `gbrain sync` succeeds.
+   `timeline_done`, and mark `complete` **only after** `gbrain sync --source <id> --no-pull` (or `gbrain sync trigger --source <id>` when autopilot is live) succeeds.
 6. **Private metadata-only dead-letter queue (outside synced brain repo):**
    Failed authenticated deliveries record ONLY a closed-set `error_code` (never
    raw `err.message`, stderr, tokens, or contact PII) to `dead-letter/<source>/`
@@ -237,7 +237,7 @@ Read [RUNNER.md](RUNNER.md) in full and write `$WT_DIR/runner.mjs`. The
 reference runner enforces every Phase 1–5 contract invariant:
 - Auto-creates `0700` `locks/`, `ledger/`, `dead-letter/`, and `pending/` under `$WT_DIR`.
 - Enforces route allowlist, streaming `<= 1 MiB` cap (`413` flushed before socket destroy), `req.on("error")`, and `try/catch` around `req.on("end")`.
-- Uses per-event exclusive locks (10 min stale expiry), `WEBHOOK_GBRAIN_TIMEOUT_MS` (default 15s), `gbrain put <slug> --file ... --json`, exact-match `gbrain whois` with per-`personSlug` deduplication before `gbrain timeline-add`, and `gbrain sync` before marking `complete`.
+- Uses per-event exclusive locks (10 min stale expiry), `WEBHOOK_GBRAIN_TIMEOUT_MS` (default 15s), `gbrain put <slug> --file ... --json`, exact-match `gbrain whois` with per-`personSlug` deduplication before `gbrain timeline-add`, and `gbrain sync --source <id> --no-pull` (or `gbrain sync trigger --source <id>` when autopilot is live) before marking `complete`.
 - Handles `write_pending` (exit `10`): persists private `pending/<source>-<eventId>.json` continuation metadata and drains pending writes via `node "$WT_DIR/runner.mjs" --reconcile` reading `st.state` (`queued|running|recovering|committed|conflict|failed|cancelled`), dead-lettering terminal failures with closed-set `error_code` only.
 
 ### Phase 4: Start Listener & Register Ingress Route

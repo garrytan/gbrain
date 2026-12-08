@@ -175,7 +175,11 @@ function finishPageAndSync(doc, prev) {
   }
 
   // 3. Sync BEFORE marking complete so sync failure retries cleanly on redelivery
-  execFileSync("gbrain", ["sync"], { timeout: GBRAIN_TIMEOUT_MS, stdio: "pipe" });
+  const syncSource = process.env.GBRAIN_SYNC_SOURCE;
+  const syncArgs = process.env.GBRAIN_AUTOPILOT_LIVE === "1"
+    ? (syncSource ? ["sync", "trigger", "--source", syncSource] : ["sync", "trigger"])
+    : (syncSource ? ["sync", "--source", syncSource, "--no-pull"] : ["sync", "--no-pull"]);
+  execFileSync("gbrain", syncArgs, { timeout: GBRAIN_TIMEOUT_MS, stdio: "pipe" });
   fs.rmSync(path.join(BASE, "pending", `${doc.source}-${doc.eventId}.json`), { force: true });
   appendLedger(doc.source, { ...prev, status: "complete" });
   return { http: 200, status: "complete", slug: doc.slug };

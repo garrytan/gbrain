@@ -99,7 +99,7 @@ decides):
 - **Private personal life & PII:** health/medical notes, family details, home
   addresses, personal phone numbers, credentials, private diary entries.
 - **Never use `gbrain forget` for sanitization:** it leaves Markdown intact.
-  Delete the underlying Markdown row/section and run `gbrain sync && gbrain sweep --once`.
+  Delete the underlying Markdown row/section and run `gbrain sync --source <id> --no-pull` (or `gbrain sync trigger --source <id>` when autopilot is live) then `gbrain sweep --once`.
 
 ## Run Setup (Persisted via Fixed Pointer for Stateless Shells)
 

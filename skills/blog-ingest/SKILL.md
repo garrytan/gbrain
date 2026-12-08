@@ -114,7 +114,7 @@ needs_enrichment: true
 ### Write routes (pick the host's route)
 
 - **MCP host:** check `get_page` before writing; if absent, write via `put_page` (if present with a different `canonical_url`, append the 8-char URL hash suffix to the slug) and verify with read-back.
-- **Local GBrain CLI host:** verify `[ -n "$BRAIN_DIR" ] && [ -d "$BRAIN_DIR" ] || exit 1`, create `mkdir -p "$BRAIN_DIR/sources/articles/$PUB_SLUG"` first, confirm `realpath "$BRAIN_DIR/sources/articles/$PUB_SLUG"` stays strictly inside `realpath "$BRAIN_DIR/sources/articles"`, refuse symlink targets, check BOTH base and hash-suffixed slugs during dedup before writing new files exclusively (`set -o noclobber`), commit **only** the newly written files (`git -C "$BRAIN_DIR" add -- ...`), and run `gbrain sync --no-pull --no-embed`.
+- **Local GBrain CLI host:** verify `[ -n "$BRAIN_DIR" ] && [ -d "$BRAIN_DIR" ] || exit 1`, create `mkdir -p "$BRAIN_DIR/sources/articles/$PUB_SLUG"` first, confirm `realpath "$BRAIN_DIR/sources/articles/$PUB_SLUG"` stays strictly inside `realpath "$BRAIN_DIR/sources/articles"`, refuse symlink targets, check BOTH base and hash-suffixed slugs during dedup before writing new files exclusively (`set -o noclobber`), commit **only** the newly written files (`git -C "$BRAIN_DIR" add -- ...`), and run `gbrain sync --source <id> --no-pull --no-embed` (or `gbrain sync trigger --source <id>` when autopilot is live).
 
 ## Contract
 
