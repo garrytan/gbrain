@@ -23,7 +23,7 @@ import { quoteIdent, readKeysetRows, withDigestSession, type DigestPlan, type Ke
 import { relationRead } from '../../shadow/seed.ts';
 import { rowDigest, sortKey, sortKeyUnsupported } from '../../shadow/follow-digest.ts';
 import {
-  CarryTrackingError, installCarryTracking, MANAGED_CARRY_KEYS, MANAGED_CARRY_RELATIONS, readCarryDelta,
+  carryLayoutProblems, CarryTrackingError, installCarryTracking, MANAGED_CARRY_KEYS, MANAGED_CARRY_RELATIONS, readCarryDelta,
   dropCarryTracking, type CarryChange,
 } from '../engine-sql/managed-carry-tracking.ts';
 import type { ManagedCarryRecord, SwapRecord } from './record.ts';
@@ -106,8 +106,11 @@ export interface CarryDeps {
   progress?: (line: string) => void;
 }
 
+/** The carry reads the relation itself and never its inheritance children (a child's rows are not the relation's: the install refuses a layout that has one). */
+const onlyRelation = (relation: string): string => `ONLY ${quoteIdent(relation)}`;
+
 async function readPlan(primary: BrainEngine, r: ManagedCarryRelationPlan): Promise<DigestPlan> {
-  const plan = await withDigestSession(primary, tx => relationRead(tx, r.relation, r.key));
+  const plan = await withDigestSession(primary, tx => relationRead(tx, r.relation, r.key, [], onlyRelation));
   const unsupported = sortKeyUnsupported(plan.key);
   if (unsupported) throw new CarryError('carry_key_unsupported', `${r.relation}: ${unsupported}`);
   return plan;
@@ -151,18 +154,21 @@ export async function precopyManaged(d: CarryDeps, record: SwapRecord, plan: Man
   const digest = managedCarryPlanDigest(plan);
   const fresh = (): ManagedCarryRecord => ({ plan_digest: digest, precopy: { relation: null, after: null, rows: 0, done: false, at: d.now().toISOString() } });
   let carry = record.managed_carry;
+  let installId: string;
   try {
-    await installCarryTracking(d.primary, d.runId);
+    ({ installId } = await installCarryTracking(d.primary, d.runId));
   } catch (error) {
     if (!(error instanceof CarryTrackingError) || error.code !== 'carry_tracking_lost') throw trackingError(error);
     d.progress?.(`engine swap: the change tracking of run ${d.runId} is no longer intact; the managed pre-copy starts over`);
     await dropCarryTracking(d.primary, d.runId).catch((e: unknown) => { throw trackingError(e); });
-    await installCarryTracking(d.primary, d.runId).catch((e: unknown) => { throw trackingError(e); });
+    ({ installId } = await installCarryTracking(d.primary, d.runId).catch((e: unknown) => { throw trackingError(e); }));
     carry = undefined;
   }
-  // A cursor from another carry plan (another build's) points into relations that may not match: start over.
-  if (!carry || carry.plan_digest !== digest) {
+  // A cursor from another carry plan (another build's) points into relations that may not match, and one recorded under another
+  // installation of the tracking (replaced, even by the same run) covers changes this installation never saw: start over.
+  if (!carry || carry.plan_digest !== digest || carry.install_id !== installId) {
     carry = fresh();
+    carry.install_id = installId;
     record.managed_carry = carry;
     d.save();
   }
@@ -220,7 +226,7 @@ async function primaryNow(primary: BrainEngine): Promise<string> {
 }
 
 async function primaryCount(primary: BrainEngine, relation: string): Promise<number> {
-  const [row] = await primary.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM ${quoteIdent(relation)}`);
+  const [row] = await primary.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM ${onlyRelation(relation)}`);
   return Number(row?.n ?? 0);
 }
 
@@ -236,9 +242,13 @@ export async function carryAndVerifyManaged(d: CarryDeps, record: SwapRecord, pl
   if (!record.managed_carry?.precopy.done || record.managed_carry.plan_digest !== digest) await precopyManaged(d, record, plan);
   const carry = record.managed_carry!;
   const relations = relationsOf(plan);
+  // The carry reads each relation without its children; a child or partition now would have rows it cannot see.
+  const layout = await carryLayoutProblems(d.primary).catch((e: unknown) => { throw trackingError(e); });
+  if (layout.length) throw new CarryError('carry_tracking_unsupported_layout', `the managed carry needs ordinary tables with no inheritance or partitions and the expected primary key; not met by: ${layout.join(', ')}`);
   // One read under the tracking's shared lock: the integrity check, every change and their count see one state, so a
-  // drop and reinstall on another connection cannot fall between them. A read that fails copies every relation again.
-  const delta = await readCarryDelta(d.primary, d.runId, CHANGE_PAGE).catch(() => ({ intact: false, changes: [] as CarryChange[], count: 0 }));
+  // drop and reinstall on another connection cannot fall between them. It names the installation the pre-copy ran under, so a
+  // replacement (even by this run) reads as lost; a record with no installation id too. A read that fails copies every relation again.
+  const delta = await readCarryDelta(d.primary, d.runId, carry.install_id ?? null, CHANGE_PAGE).catch(() => ({ intact: false, changes: [] as CarryChange[], count: 0 }));
   const intact = delta.intact;
   // The mode record is always copied whole here: the pre-copy left it out (MODE_RELATION).
   const recopy = new Set<string>(intact ? [MODE_RELATION] : relations.map(r => r.relation));

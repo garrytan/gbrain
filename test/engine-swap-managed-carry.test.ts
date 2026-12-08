@@ -15,9 +15,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { CARRY_SCHEMA, CARRY_ROW_TRIGGER, MANAGED_CARRY_KEYS, MANAGED_CARRY_RELATIONS } from '../src/core/engine-sql/managed-carry-tracking.ts';
+import { CARRY_SCHEMA, CARRY_ROW_TRIGGER, MANAGED_CARRY_KEYS, MANAGED_CARRY_RELATIONS, installCarryTracking } from '../src/core/engine-sql/managed-carry-tracking.ts';
 import {
-  CarryError, MODE_RELATION, carryAndVerifyManaged, managedCarryPlanDigest, planCarriesManagedMode, precopyManaged, type CarryDeps, type ManagedCarryPlan,
+  CarryError, MODE_RELATION, carryAndVerifyManaged, dropManagedTracking, managedCarryPlanDigest, planCarriesManagedMode, precopyManaged, type CarryDeps, type ManagedCarryPlan,
 } from '../src/core/engine-swap/managed-carry.ts';
 import type { SwapRecord } from '../src/core/engine-swap/record.ts';
 import { carryingPlan } from './helpers/managed-carry-plan.ts';
@@ -223,6 +223,99 @@ describe('managed carry (PGLite primary, fake store)', () => {
     await carryAndVerifyManaged(deps(store2), fenced, carryingPlan());
     expect(fenced.managed_carry!.precopy.done).toBe(true);
     expect(fenced.managed_carry!.verified!.relations.find(x => x.relation === 'persistence_worktrees')!.rows).toBe(5);
+  });
+
+  test('a drop and a reinstall of the same run between the pre-copy and the fence: the carry copies every relation again and the store matches the primary', async () => {
+    await worktrees(1, 4);
+    const store = fakeStore();
+    const r = record();
+    await precopyManaged(deps(store), r, carryingPlan());
+    const first = r.managed_carry!.install_id;
+    expect(first).toMatch(/^[0-9a-f-]{36}$/);
+    // A write lands, then the tracking is replaced by another installation of the same run (empty evidence, every check passes).
+    await engine.executeRaw(`INSERT INTO sync_wanted_markers (source_id, intent, requested_by) VALUES ('default', 'pull', 'late')`);
+    await engine.executeRaw(`DELETE FROM persistence_worktrees WHERE id = '${WT(2)}'`);
+    await dropManagedTracking(engine, RUN);
+    expect((await installCarryTracking(engine, RUN)).installed).toBe(true);
+    await carryAndVerifyManaged(deps(store), r, carryingPlan());
+    expect(r.managed_carry!.delta!.recopied).toEqual([...MANAGED_CARRY_RELATIONS].sort());
+    expect([...store.rel.get('persistence_worktrees')!.keys()]).toHaveLength(3);
+    expect(store.rel.get('sync_wanted_markers')!.size).toBe(1);
+    expect(r.managed_carry!.verified).toBeTruthy();
+  });
+
+  test('a changed row that no tracking recorded is still carried when the installation was replaced: its new value reaches the store', async () => {
+    await worktrees(1, 3);
+    await engine.executeRaw(`INSERT INTO sync_wanted_markers (source_id, intent, requested_by) VALUES ('default', 'pull', 'before')`);
+    const store = fakeStore();
+    const r = record();
+    await precopyManaged(deps(store), r, carryingPlan());
+    const before = [...store.rel.get('sync_wanted_markers')!.values()];
+    await engine.executeRaw(`UPDATE sync_wanted_markers SET requested_by = 'after' WHERE source_id = 'default'`);
+    await dropManagedTracking(engine, RUN);
+    await installCarryTracking(engine, RUN);
+    await carryAndVerifyManaged(deps(store), r, carryingPlan());
+    expect([...store.rel.get('sync_wanted_markers')!.values()]).not.toEqual(before);
+    expect(r.managed_carry!.verified!.relations.find(x => x.relation === 'sync_wanted_markers')).toMatchObject({ rows: 1 });
+  });
+
+  test('a pre-copy resumed after its installation was replaced starts over, and a record with no installation id copies every relation again behind the fence', async () => {
+    await worktrees(1, 10);
+    const store = fakeStore();
+    const r = record();
+    store.failAt('carryManagedRows', 'persistence_worktrees', 3);
+    await precopyManaged(deps(store), r, carryingPlan()).then(() => null, (e: unknown) => e);
+    expect(r.managed_carry!.precopy.after).toEqual([WT(6)]);
+    const killedUnder = r.managed_carry!.install_id;
+    // A copied row changes while no tracking is installed, then the run installs again (the same run, another installation).
+    await dropManagedTracking(engine, RUN);
+    await engine.executeRaw(`DELETE FROM persistence_worktrees WHERE id = '${WT(1)}'`);
+    store.clearFault();
+    const before = store.calls.length;
+    await precopyManaged(deps(store), r, carryingPlan());
+    expect(r.managed_carry!.install_id).not.toBe(killedUnder);
+    expect(store.calls.slice(before).some(c => c.method === 'carryManagedClear' && c.relation === 'persistence_worktrees')).toBe(true);
+    expect(store.rel.get('persistence_worktrees')!.size).toBe(9);
+    await carryAndVerifyManaged(deps(store), r, carryingPlan());
+    expect(r.managed_carry!.delta!.recopied).toEqual([MODE_RELATION]);
+    // A record from a build that kept no installation id cannot say which installation its pre-copy covered.
+    const legacy = record();
+    const store2 = fakeStore();
+    await precopyManaged(deps(store2), legacy, carryingPlan());
+    delete (legacy.managed_carry as { install_id?: string }).install_id;
+    await carryAndVerifyManaged(deps(store2), legacy, carryingPlan());
+    expect(legacy.managed_carry!.delta!.recopied).toEqual([...MANAGED_CARRY_RELATIONS].sort());
+  });
+
+  test('rows of an inheritance child that existed only while the pre-copy ran never reach the store, and a child still present behind the fence refuses', async () => {
+    await worktrees(1, 4);
+    const store = fakeStore();
+    const rpc = store.rpc;
+    let planted = false;
+    const planting: CarryDeps = { ...deps(store), rpc: async <T,>(m: string, a?: Record<string, unknown>) => {
+      const result = await rpc<T>(m, a);
+      if (!planted && m === 'carryManagedRows' && a?.relation === 'persistence_worktrees') {
+        planted = true;
+        await engine.executeRaw(`CREATE TABLE persistence_worktrees_kid () INHERITS (persistence_worktrees)`);
+        await engine.executeRaw(`INSERT INTO persistence_worktrees_kid (id) VALUES ('${WT(99)}')`);
+      }
+      return result;
+    } };
+    const r = record();
+    try {
+      await precopyManaged(planting, r, carryingPlan());
+      expect(planted).toBe(true);
+      // The child (and its row) is gone before the fence: the layout passes again and nothing records the row it held.
+      await engine.executeRaw(`DROP TABLE persistence_worktrees_kid`);
+      await carryAndVerifyManaged(deps(store), r, carryingPlan());
+      expect([...store.rel.get('persistence_worktrees')!.keys()]).toHaveLength(4);
+      expect(r.managed_carry!.verified).toBeTruthy();
+      // A child that is still there behind the fence holds rows this carry does not move.
+      await engine.executeRaw(`CREATE TABLE persistence_worktrees_kid () INHERITS (persistence_worktrees)`);
+      const again = await carryAndVerifyManaged(deps(store), r, carryingPlan()).then(() => null, (e: unknown) => e);
+      expect(again).toBeInstanceOf(CarryError);
+      expect((again as CarryError).code).toBe('carry_tracking_unsupported_layout');
+    } finally { await engine.executeRaw(`DROP TABLE IF EXISTS persistence_worktrees_kid`); }
   });
 
   test('every carried relation has the key the tracking records', () => {
