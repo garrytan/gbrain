@@ -27,7 +27,7 @@ test/engine-parity/collate-engine-sql.test.ts	28	1
 test/engine-parity/collate-ontology-config.test.ts	4	1
 test/engine-parity/collate-persistence-b.test.ts	2	1
 test/engine-parity/collate-referrer-ties.test.ts	3	0
-test/engine-parity/collate-repair-scans.test.ts	0	1
+test/engine-parity/collate-repair-scans.test.ts	4	0
 test/engine-parity/collate-schema-pack-samples.test.ts	4	0
 test/engine-parity/collate-slug-sources.test.ts	0	0
 test/engine-parity/collate-ties.test.ts	2	0
@@ -61,6 +61,7 @@ test/engine-parity/entity-fuzzy.test.ts	3	0
 test/engine-parity/entity-names-siblings.test.ts	1	0
 test/engine-parity/entity-variants.test.ts	4	0
 test/engine-parity/extraction.test.ts	7	0
+test/engine-parity/fact-relink-attempts.test.ts	3	0
 test/engine-parity/fact-visibility-widening.test.ts	4	1
 test/engine-parity/facts.test.ts	34	0
 test/engine-parity/family-tail-sites.test.ts	4	0
@@ -85,6 +86,7 @@ test/engine-parity/jobs-subagent.test.ts	16	0
 test/engine-parity/jobs-wake.test.ts	20	0
 test/engine-parity/jobs-worker-liveness.test.ts	5	1
 test/engine-parity/jobs.test.ts	16	0
+test/engine-parity/journal-horizon-callers.test.ts	1	1	Forecast journal explicitly refuses SQL-only coverage before any raw SQL; named loss, not full Rust parity.
 test/engine-parity/journal-purge-terminal.test.ts	2	0
 test/engine-parity/journal-upkeep-steps.test.ts	5	0
 test/engine-parity/known-names.test.ts	0	1
@@ -135,6 +137,7 @@ test/engine-parity/private-page-reads.test.ts	3	0
 test/engine-parity/put-source-fork.test.ts	3	0
 test/engine-parity/raw-sql.test.ts	0	5
 test/engine-parity/read-shared-revision.test.ts	3	0
+test/engine-parity/readable-fact-pages.test.ts	1	0
 test/engine-parity/reads-privacy.test.ts	79	0
 test/engine-parity/referrer-reads.test.ts	5	0
 test/engine-parity/repair-frontmatter-holds.test.ts	0	1
@@ -167,6 +170,7 @@ test/engine-parity/sync-import-provenance.test.ts	4	0
 test/engine-parity/sync-pass-row-first-lease.test.ts	1	0
 test/engine-parity/sync-restored-file-holds.test.ts	0	1
 test/engine-parity/sync-stamp.test.ts	1	1
+test/engine-parity/take-horizon-foundation.test.ts	1	0
 test/engine-parity/takes-prepare.test.ts	5	0
 test/engine-parity/takes.test.ts	24	2
 test/engine-parity/timeline-reads.test.ts	4	0

@@ -22,6 +22,7 @@ import { batchSlugCuts, coverageIntervals, finishCoverageAt, resolveCoverageInte
 import { takeClaimHash } from './belief/keys.ts';
 import { gradeJudgeMeasured } from './cycle/grade-takes-measured.ts';
 import { readTakeHorizons, type HorizonBasis } from './takes-horizon.ts';
+import { requireRawSql } from './rust-engine/errors.ts';
 
 export type JournalState = 'resolved' | 'overdue' | 'open' | 'undated';
 export interface PredictionTime { at: string | null; basis: 'recorded' | 'since_date' | null; certified: boolean }
@@ -163,6 +164,9 @@ async function readForecastJournalInternal(
     };
   }
   const takeIds = rows.map(r => Number(r.id));
+  // Coverage intervals still need drift, truncated-walk and baseline scans not exposed as typed reads.
+  // Refuse before raw SQL rather than return an uncertified or incomplete journal on a keyspace engine.
+  requireRawSql(engine, 'forecast journal coverage');
   const horizons = await readTakeHorizons(engine, takeIds);
   const recorded = await recordedPredictionTimes(engine, rows);
   const grades = q.includeGrades === false

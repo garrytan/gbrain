@@ -428,6 +428,41 @@ describe('engine parity: salience + enrich + anomalies', () => {
 });
 
 describe('engine parity: salience and code-edge reads (group D)', () => {
+  parityTest(
+    'countZeroWeightWithTakes counts pages with an active take and no emotional weight beside the weighed pages',
+    { methods: ['putPage', 'addTakesBatch', 'setEmotionalWeightBatch', 'countZeroWeightWithTakes'] },
+    async (engine) => {
+      const mk = (slug: string) => engine.putPage(slug, { type: 'note', title: slug, compiled_truth: `Page ${slug}.`, timeline: '' });
+      const empty = await engine.countZeroWeightWithTakes();
+      const lagging = await mk('notes/zw-lagging');
+      const twice = await mk('notes/zw-twice');
+      const weighed = await mk('notes/zw-weighed');
+      const zeroed = await mk('notes/zw-zeroed');
+      const retired = await mk('notes/zw-retired');
+      await mk('notes/zw-bare');
+      const t = (page_id: number, row_num: number, claim: string, active = true) => ({ page_id, row_num, claim, kind: 'take' as const, holder: 'garry', weight: 0.5, active });
+      await engine.addTakesBatch([
+        t(lagging.id, 1, 'a'), t(twice.id, 1, 'b'), t(twice.id, 2, 'c'), t(weighed.id, 1, 'd'), t(zeroed.id, 1, 'e'), t(retired.id, 1, 'f', false),
+      ]);
+      await engine.setEmotionalWeightBatch([
+        { slug: 'notes/zw-weighed', source_id: 'default', weight: 0.4 },
+        { slug: 'notes/zw-zeroed', source_id: 'default', weight: 0.3 },
+      ]);
+      // weighed, then set back to 0: the page keeps a stored weight of 0, which is no weight
+      await engine.setEmotionalWeightBatch([{ slug: 'notes/zw-zeroed', source_id: 'default', weight: 0 }]);
+      // a page counts once however many active takes it has; an inactive take counts for nothing; a weight of 0 is no weight
+      const lag = await engine.countZeroWeightWithTakes();
+      await engine.setEmotionalWeightBatch([
+        { slug: 'notes/zw-lagging', source_id: 'default', weight: 0.2 },
+        { slug: 'notes/zw-bare', source_id: 'default', weight: 0.9 },
+      ]);
+      const caught = await engine.countZeroWeightWithTakes();
+      expect(empty).toEqual({ zero_weight_with_takes: 0, nonzero_weight: 0 });
+      expect(lag).toEqual({ zero_weight_with_takes: 3, nonzero_weight: 1 });
+      expect(caught).toEqual({ zero_weight_with_takes: 2, nonzero_weight: 3 });
+      return { empty, lag, caught };
+    },
+  );
 
   parityTest(
     'hasCodeEdgesSymbol is true only for a source that owns an unresolved edge',

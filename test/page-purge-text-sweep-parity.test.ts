@@ -3,7 +3,7 @@
  *
  * 1. Protects: the claim sweep (`sweepPageTextsForClaims`) and the purged page's text delete (`deletePageSegmentTexts`)
  *    return the same chunks (`last`, `deleted`), delete the same texts and leave the same stored bytes as the statements
- *    in src/core/persistence/page-purge.ts, on a source that holds published pages, an open upload's recorded texts and
+ *    in src/core/engine-sql/page-purge-sweep.ts, on a source that holds published pages, an open upload's recorded texts and
  *    loose texts. (A closed upload a queued write request still holds is not in this file; the Rust side covers it in
  *    rust/crates/gbrain-store/src/page_body/purge_sweep.rs: `a_closed_staging_a_queued_request_holds_keeps_its_text_from_the_sweep_and_the_delete`
  *    and `a_retention_purge_keeps_a_text_a_queued_request_still_holds`.)
@@ -12,7 +12,7 @@
  * 3. Existing coverage: rust/crates/gbrain-store/tests/page_purge_sweep.rs and page_body/purge_sweep.rs check the Rust
  *    side against a model of the SQL; no case ran the SQL itself beside the Rust members (the BrainEngine members that
  *    call them land later).
- * 4. Seam: none. Real engines. The statements are page-purge.ts's own text (pinned below, so a change there fails this
+ * 4. Seam: none. Real engines. The statements are page-purge-sweep.ts's own text (pinned below, so a change there fails this
  *    file until it is copied again); the fixture uses typed members only.
  *
  * Engines: PGLite always; Postgres too when DATABASE_URL is set (listed in test/postgres-unit-arms.txt); the Rust store
@@ -30,13 +30,13 @@ import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { createSource } from './engine-parity/harness.ts';
 import { openRustBrain, removeBrainDir, rustArmRequested } from './engine-parity/rust-arm.ts';
 
-// ---------------------------------------------------------------- page-purge.ts's statements
+// ---------------------------------------------------------------- page-purge-sweep.ts's statements
 
-/** src/core/persistence/page-purge.ts, the purged page's text delete (`$1` source, `$2` the page's shas). */
+/** src/core/engine-sql/page-purge-sweep.ts, the purged page's text delete (`$1` source, `$2` the page's shas). */
 const DELETE_PAGE_TEXTS = `DELETE FROM page_segment_texts t WHERE t.source_id=$1 AND t.sha256=ANY(SELECT decode(h,'hex') FROM unnest($2::text[]) AS h)
     AND NOT EXISTS (SELECT 1 FROM page_body_manifest m WHERE m.source_id=t.source_id AND m.sha256=t.sha256) AND NOT ${stagingNeedsTextSql('t')} RETURNING 1`;
 
-/** src/core/persistence/page-purge.ts (#9743), one claim-sweep statement (`$1` source, `$2` cursor, `$3` forms, `$4` bytes). */
+/** src/core/engine-sql/page-purge-sweep.ts (#9743), one claim-sweep statement (`$1` source, `$2` cursor, `$3` forms, `$4` bytes). */
 const CLAIM_SWEEP = `WITH chunk AS MATERIALIZED (
           SELECT u.sha256 FROM (SELECT t.sha256, sum(t.byte_len) OVER (ORDER BY t.sha256) - t.byte_len AS before
             FROM (SELECT t.sha256, t.byte_len FROM page_segment_texts t WHERE t.source_id=$1 AND t.sha256 > decode($2,'hex')
@@ -52,11 +52,13 @@ const CLAIM_SWEEP = `WITH chunk AS MATERIALIZED (
 
 const squash = (s: string) => s.replace(/\s+/g, ' ');
 
-test('the statements are page-purge.ts\'s own text', () => {
-  // test-reads-source-ok[structural]: the Postgres arm runs these copies, so this pins them to the statements page-purge.ts runs.
-  const source = squash(readFileSync(new URL('../src/core/persistence/page-purge.ts', import.meta.url), 'utf8')
-    .replaceAll('${stagingNeedsTextSql(\'t\')}', stagingNeedsTextSql('t'))
-    .replaceAll('${stagingNeedsTextSql(\'d\')}', stagingNeedsTextSql('d')));
+test('the statements are page-purge-sweep.ts\'s own text', () => {
+  // test-reads-source-ok[structural]: the Postgres arm runs these copies, so this pins them to the statements the typed sweep members run (src/core/engine-sql/page-purge-sweep.ts; the branch moved them out of page-purge.ts).
+  const source = squash(readFileSync(new URL('../src/core/engine-sql/page-purge-sweep.ts', import.meta.url), 'utf8')
+    .replaceAll('${trustedSql(stagingNeedsTextSql(\'t\'))}', stagingNeedsTextSql('t'))
+    .replaceAll('${trustedSql(stagingNeedsTextSql(\'d\'))}', stagingNeedsTextSql('d'))
+    // The members render the numbered parameters from `P` (`${trustedSql(P.p1)}`); the copies above write `$1`.
+    .replace(/\$\{trustedSql\(P\.p(\d)\)\}/g, '$$$1'));
   // A plain boolean, so a failure names the statement instead of printing the whole file.
   expect(source.includes(squash(CLAIM_SWEEP))).toBe(true);
   expect(source.includes(squash(DELETE_PAGE_TEXTS))).toBe(true);

@@ -17,6 +17,9 @@ import type { AbandonedTakeRow, HeldFenceTakeRow, HeldFenceTakeSpec, HolderResol
 import { storedTrustTier } from '../../trust/tier.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
+export const countOffGridTakeWeights: StoreMember<[], { off_grid: number; total: number }> = (brain) =>
+  storeCall({ member: 'countOffGridTakeWeights' }, () => brain.countOffGridTakeWeights());
+
 export const planFactPurgeTakes: StoreMember<[spec: PurgeTakesSpec], Array<{ id: number; page_id: number }>> = (brain, spec) =>
   storeCall({ member: 'planFactPurgeTakes' }, () => brain.planFactPurgeTakes({
     sourceId: spec.sourceId, factIds: [...spec.factIds], factHash: spec.factHash, subject: spec.subject,
@@ -49,6 +52,9 @@ export const readTakeRowTrust: StoreMember<[pageId: number, rowNum: number], { i
 
 export const readTakeTrustRef: StoreMember<[id: number], TakeTrustRef | null> = (brain, id) =>
   storeCall({ member: 'readTakeTrustRef' }, () => brain.readTakeTrustRef(id));
+
+export const countZeroWeightWithTakes: StoreMember<[], { zero_weight_with_takes: number; nonzero_weight: number }> = (brain) =>
+  storeCall({ member: 'countZeroWeightWithTakes' }, () => brain.countZeroWeightWithTakes());
 
 export const hasCodeEdgesSymbol: StoreMember<[sourceId: string], boolean> = (brain, sourceId) =>
   storeCall({ member: 'hasCodeEdgesSymbol' }, () => brain.hasCodeEdgesSymbol(sourceId));
