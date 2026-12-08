@@ -389,3 +389,36 @@ fn no_swap_fence_state_refuses_an_export_and_an_export_changes_neither_the_fence
     assert_eq!(s.swap_fence().unwrap(), accepted);
     assert_ne!(accepted, fenced);
 }
+
+#[test]
+fn a_json_null_in_a_not_null_jsonb_column_exports_as_json_null_not_sql_null() {
+    // `'null'::jsonb` in a NOT NULL column is a value: exported as SQL NULL, the old primary's upsert fails 23502.
+    let s = store();
+    let mut rows = fixture(&s);
+    for (relation, row) in &mut rows {
+        let column = match *relation {
+            "persistence_local_writers" => "grant_ceiling",
+            "persistence_requests" => "authority",
+            "persistence_effects" => "data",
+            _ => continue,
+        };
+        row.insert(column.into(), Some("null".into()));
+    }
+    for (relation, row) in &rows {
+        put_one(&s, relation, row.clone());
+    }
+    finish(&s);
+    for (relation, column) in [
+        ("persistence_local_writers", "grant_ceiling"),
+        ("persistence_requests", "authority"),
+        ("persistence_effects", "data"),
+    ] {
+        assert_eq!(
+            col(&export(&s, relation).rows[0], column),
+            Some("null"),
+            "{relation}.{column}"
+        );
+    }
+    // A nullable jsonb column that holds SQL NULL still exports SQL NULL.
+    assert_eq!(col(&export(&s, "persistence_requests").rows[0], "outcome"), None);
+}

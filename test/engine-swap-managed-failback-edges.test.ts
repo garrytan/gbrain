@@ -252,6 +252,14 @@ for (const arm of arms) {
       });
       expect(isoTimestamp(text.writer_version_cutoff!)).toBe('2026-01-02T03:04:05.123456Z');
     });
+    scenario(arm, 'N3: an old primary with no writer version cutoff is not refused for the Rust store\'s cutoff', async w => {
+      await withGraduationRun(w.primary, RUN, async tx => {
+        await tx.executeRaw("SET LOCAL session_replication_role = 'replica'");
+        await tx.executeRaw('UPDATE persistence_brain SET writer_version_cutoff = NULL WHERE singleton = 1');
+      });
+      await rustManaged(w.rust);
+      expect((await runPlanned(w)).failback!.state).toBe('succeeded');
+    });
 
     // N8: the switch is checked before failback reads either engine's content.
     scenario(arm, 'N8: with the switch off, failback refuses managed_storage before it reads the content', async w => {
@@ -281,7 +289,8 @@ for (const arm of arms) {
     }, () => ({ fs: stopBeforeSwitched(stranded) }));
     scenario(arm, 'N10: a stranded run refuses a plan hash it was not given', async w => {
       await strand(w);
-      expect((await rejection(inHome(w, () => runFailback(w.deps, 'not-the-plan')))).reason).toBe('preview_changed');
+      expect((await rejection(inHome(w, () => runFailback(w.deps, 'not-the-plan')))).code).toBe('preview_changed');
+      expect(configEngine(w)).toBe('rust');
       expect(await primaryFenced(w.primary, RUN)).toBe(true);
     }, () => ({ fs: stopBeforeSwitched(stranded) }));
   });
@@ -302,6 +311,11 @@ if (URL_) {
         await w.primary.executeRaw(`CREATE ROLE ${role} LOGIN PASSWORD 'failback-rls' NOSUPERUSER NOBYPASSRLS`);
         for (const sql of [`GRANT USAGE ON SCHEMA public TO ${role}`, `GRANT ALL ON ALL TABLES IN SCHEMA public TO ${role}`,
           `GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO ${role}`, `GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO ${role}`,
+          // The schema turns row security on for many tables (the graduation row among them), so this login would stop
+          // at the graduation check. Only the one policy below may hide anything.
+          `DO $$ DECLARE t text; BEGIN FOR t IN SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND c.relrowsecurity LOOP
+            EXECUTE format('ALTER TABLE %I DISABLE ROW LEVEL SECURITY', t); END LOOP; END $$`,
           'ALTER TABLE sync_wanted_markers ENABLE ROW LEVEL SECURITY', `CREATE POLICY hide_default ON sync_wanted_markers USING (source_id <> 'default')`]) {
           await w.primary.executeRaw(sql);
         }
@@ -312,7 +326,9 @@ if (URL_) {
         w.deps.primary = login;
         await writeManagedAfterSwap(w.rust);
         await rustManaged(w.rust);
-        await rejection(runPlanned(w));
+        const error = await rejection(runPlanned(w));
+        // The stop is the policy itself (row security off on a role without BYPASSRLS), not a later difference.
+        expect(String((error as Error).message)).toContain('row-level security');
         expect(configEngine(w)).toBe('rust');
         expect(await primaryFenced(w.primary, RUN)).toBe(true);
       } finally {
