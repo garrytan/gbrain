@@ -11,6 +11,7 @@ import type { GBrainConfig } from '../src/core/config.ts';
 import { KNOWN_CONFIG_KEYS } from '../src/core/config.ts';
 import {
   getBrainHotMemoryMeta,
+  readHotMemoryRanking,
   __resetHotMemoryCacheForTests,
 } from '../src/core/facts/meta-hook.ts';
 import {
@@ -142,7 +143,7 @@ describe('sb2-03 Step 1: config registration & quiet-weekend recovery', () => {
     expect(KNOWN_CONFIG_KEYS).toContain(RANKING_KEY);
   });
 
-  test('quiet weekend: default recent mode stays blank (legacy parity), recency_head recovers standing preferences', async () => {
+  test('quiet weekend: unset default recency_head recovers standing preferences; explicit recent restores legacy 24h-only blank board', async () => {
     const now = new Date();
     await seedFact('Alice prefers concise bullet agendas', { createdAt: daysAgo(3, now), validFrom: daysAgo(3, now) });
     await seedFact('Acme-example ships on Tuesdays', { createdAt: daysAgo(14, now), validFrom: daysAgo(14, now) });
@@ -150,22 +151,13 @@ describe('sb2-03 Step 1: config registration & quiet-weekend recovery', () => {
 
     const packHandler = makeContextPackIpcHandler(engine, 'default');
 
-    // Legacy default ('recent'): quiet-weekend blank board (0 hot facts).
-    const legacyPack = await packHandler({
+    // GST-5786 default (unset -> 'recency_head'): recovers all 3 standing preferences with lanes.
+    const defaultPack = await packHandler({
       kind: 'context_pack', protocol: 2, secret: TEST_IPC_SIG, sessionId: 'sess-monday', trigger: 'session-start:startup',
     });
-    expect(legacyPack).not.toBeNull();
-    expect(legacyPack!.factsCount).toBe(0);
-    expect(legacyPack!.facts ?? []).toHaveLength(0);
-
-    // Opt-in Step 1 ('recency_head'): recovers all 3 standing preferences with lanes.
-    await engine.setConfig(RANKING_KEY, 'recency_head');
-    const step1Pack = await packHandler({
-      kind: 'context_pack', protocol: 2, secret: TEST_IPC_SIG, sessionId: 'sess-monday', trigger: 'session-start:startup',
-    });
-    expect(step1Pack).not.toBeNull();
-    expect(step1Pack!.factsCount).toBe(3);
-    const facts = step1Pack!.facts as Array<TurnContextFact & { lane?: string }>;
+    expect(defaultPack).not.toBeNull();
+    expect(defaultPack!.factsCount).toBe(3);
+    const facts = defaultPack!.facts as Array<TurnContextFact & { lane?: string }>;
     expect(facts[0]!.fact).toContain('Alice prefers concise bullet agendas');
     expect(facts[0]!.lane).toBe('recent_head');
     expect(facts.map((f) => f.fact)).toEqual(expect.arrayContaining([
@@ -175,12 +167,29 @@ describe('sb2-03 Step 1: config registration & quiet-weekend recovery', () => {
     ]));
 
     // Surface scope discipline (Opus Medium #5): passive MCP _meta without allowWidenedFallback
-    // does NOT inflate idle brains with 90d backfill.
+    // does NOT inflate idle brains with 90d backfill even under default recency_head.
     const passiveMeta = await getBrainHotMemoryMeta('get_stats', makeCtx({ sessionId: 'sess-monday' }));
     expect(passiveMeta).toBeUndefined();
+
+    // Explicit opt-out ('recent'): restores legacy 24h-only blank board (0 hot facts).
+    await engine.setConfig(RANKING_KEY, 'recent');
+    const legacyPack = await packHandler({
+      kind: 'context_pack', protocol: 2, secret: TEST_IPC_SIG, sessionId: 'sess-monday', trigger: 'session-start:startup',
+    });
+    expect(legacyPack).not.toBeNull();
+    expect(legacyPack!.factsCount).toBe(0);
+    expect(legacyPack!.facts ?? []).toHaveLength(0);
+
+    // Unsetting the key returns to default recency_head.
+    await engine.unsetConfig(RANKING_KEY);
+    const restoredPack = await packHandler({
+      kind: 'context_pack', protocol: 2, secret: TEST_IPC_SIG, sessionId: 'sess-monday', trigger: 'session-start:startup',
+    });
+    expect(restoredPack).not.toBeNull();
+    expect(restoredPack!.factsCount).toBe(3);
   });
 
-  test('Choice D1: saving 1 session fact keeps it first and backfills open spots from 90d history, unless session_only is on', async () => {
+  test('Choice D1: unset default recency_head keeps 1 session fact first and backfills open spots from 90d history, unless session_only is on or recent opts out', async () => {
     const now = new Date();
     for (let i = 1; i <= 6; i++) {
       await seedFact(`Historical standing note ${i} for acme-example`, {
@@ -197,13 +206,7 @@ describe('sb2-03 Step 1: config registration & quiet-weekend recovery', () => {
 
     const packHandler = makeContextPackIpcHandler(engine, 'default');
 
-    // Legacy mode collapses to 1 row when session has 1 fact.
-    const legacy = await packHandler({ kind: 'context_pack', protocol: 2, secret: TEST_IPC_SIG, sessionId: 'sess-now', trigger: 'session-start:startup' });
-    expect(legacy).not.toBeNull();
-    expect(legacy!.factsCount).toBe(1);
-
-    // Step 1 D1 keeps session fact first and backfills the remaining 6 spots.
-    await engine.setConfig(RANKING_KEY, 'recency_head');
+    // Default (unset -> recency_head) keeps session fact first and backfills the remaining 6 spots.
     const d1 = await packHandler({ kind: 'context_pack', protocol: 2, secret: TEST_IPC_SIG, sessionId: 'sess-now', trigger: 'session-start:startup' });
     expect(d1).not.toBeNull();
     expect(d1!.factsCount).toBe(7);
@@ -214,7 +217,15 @@ describe('sb2-03 Step 1: config registration & quiet-weekend recovery', () => {
     expect(facts[2]!.lane).toBe('recent_head');
     expect(facts[3]!.lane).toBe('reinforced');
 
-    // Strict single-session mode still honored.
+    // Explicit legacy 'recent' opt-out collapses to 1 row without lane metadata when session has 1 fact.
+    await engine.setConfig(RANKING_KEY, 'recent');
+    const legacy = await packHandler({ kind: 'context_pack', protocol: 2, secret: TEST_IPC_SIG, sessionId: 'sess-now', trigger: 'session-start:startup' });
+    expect(legacy).not.toBeNull();
+    expect(legacy!.factsCount).toBe(1);
+    expect((legacy!.facts![0] as TurnContextFact & { lane?: string }).lane).toBeUndefined();
+
+    // Strict single-session mode still honored under default recency_head.
+    await engine.unsetConfig(RANKING_KEY);
     await engine.setConfig(SESSION_ONLY_KEY, 'true');
     const strict = await packHandler({ kind: 'context_pack', protocol: 2, secret: TEST_IPC_SIG, sessionId: 'sess-now', trigger: 'session-start:startup' });
     expect(strict).not.toBeNull();
@@ -224,9 +235,8 @@ describe('sb2-03 Step 1: config registration & quiet-weekend recovery', () => {
 });
 
 describe('sb2-03 Step 1: protected 25% recency head & budget trimmer harmony', () => {
-  test('fresh 1h events stay pinned in top 25% head above older high-confidence facts and survive turn-context budget trimming', async () => {
+  test('fresh 1h events stay pinned in top 25% head above older high-confidence facts and survive turn-context budget trimming (default unset)', async () => {
     const now = new Date();
-    await engine.setConfig(RANKING_KEY, 'recency_head');
 
     // 8 older high-confidence confirmed preferences (20..55d ago).
     for (let i = 1; i <= 8; i++) {
@@ -585,11 +595,16 @@ describe('sb2-03 Step 1: cross-turn non-starvation, context_pack ID parity, & ca
     expect((k2?.brain_hot_memory as { facts: TurnContextFact[] }).facts.length).toBe(2);
 
     // Distinct ranking modes & allowWidenedFallback must NOT share a cached entry.
-    await engine.setConfig(RANKING_KEY, 'recency_head');
     const narrow = await getBrainHotMemoryMeta('turn_context', makeCtx({ remote: false, sessionId: 'empty-sess' }), { topK: 5, allowWidenedFallback: false });
     const wide = await getBrainHotMemoryMeta('turn_context', makeCtx({ remote: false, sessionId: 'empty-sess' }), { topK: 5, allowWidenedFallback: true });
     expect((narrow?.brain_hot_memory as { facts: TurnContextFact[] }).facts.length).toBe(2);
     expect((wide?.brain_hot_memory as { facts: TurnContextFact[] }).facts.length).toBe(3);
+    await engine.setConfig(RANKING_KEY, 'recent');
+    const wideLegacy = await getBrainHotMemoryMeta('turn_context', makeCtx({ remote: false, sessionId: 'empty-sess' }), { topK: 5, allowWidenedFallback: true });
+    const wideLegacyFacts = (wideLegacy?.brain_hot_memory as { facts: Array<TurnContextFact & { lane?: string }> }).facts;
+    expect(wideLegacyFacts.length).toBe(2);
+    expect(wideLegacyFacts.every((f) => f.lane === undefined)).toBe(true);
+    await engine.unsetConfig(RANKING_KEY);
 
     // Special characters (':' and '%') in sourceId never collide across sources.
     await engine.executeRaw(
@@ -603,7 +618,7 @@ describe('sb2-03 Step 1: cross-turn non-starvation, context_pack ID parity, & ca
     expect((srcPct?.brain_hot_memory as { facts: TurnContextFact[] }).facts.map((f) => f.fact)).toEqual(['Fact in source a%3Ab']);
   });
 
-  test('reinforced Step-1 fail-open, unknown config fail-safe, and multibyte UTF-8 trimming work cleanly', async () => {
+  test('explicit recent opt-out, unknown/unreadable config default, reinforced Step-1 fail-open, and multibyte UTF-8 trimming work cleanly', async () => {
     const now = new Date();
     const idA = await seedFact('🚀 Multibyte 日本語 preference A for acme-example', {
       kind: 'preference', tier: 'user_confirmed', createdAt: daysAgo(12, now), validFrom: daysAgo(12, now),
@@ -615,14 +630,27 @@ describe('sb2-03 Step 1: cross-turn non-starvation, context_pack ID parity, & ca
       kind: 'event', tier: 'user_confirmed', createdAt: hoursAgo(1, now), validFrom: hoursAgo(1, now),
     });
 
-    // Unknown ranking value fails safe to legacy 'recent' (no widened fallback, no lane metadata).
+    // Explicit 'recent' opt-out restores legacy 24h-only fallback and omits lane metadata.
+    await engine.setConfig(RANKING_KEY, 'recent');
+    const legacyMeta = await getBrainHotMemoryMeta('turn_context', makeCtx({ remote: false }), {
+      topK: 10, allowWidenedFallback: true, untrusted: false,
+    });
+    const legacyFacts = (legacyMeta?.brain_hot_memory as { facts: Array<TurnContextFact & { lane?: string }> }).facts;
+    expect(legacyFacts.length).toBe(1);
+    expect(legacyFacts[0]!.lane).toBeUndefined();
+
+    // Unknown ranking value defaults to 'recency_head' (widened 90d fallback + lane metadata).
     await engine.setConfig(RANKING_KEY, 'not_a_real_mode');
     const fallbackMeta = await getBrainHotMemoryMeta('turn_context', makeCtx({ remote: false }), {
       topK: 10, allowWidenedFallback: true, untrusted: false,
     });
     const fallbackFacts = (fallbackMeta?.brain_hot_memory as { facts: Array<TurnContextFact & { lane?: string }> }).facts;
-    expect(fallbackFacts.length).toBe(1);
-    expect(fallbackFacts[0]!.lane).toBeUndefined();
+    expect(fallbackFacts.length).toBe(3);
+    expect(fallbackFacts[0]!.lane).toBe('recent_head');
+
+    // Missing or throwing getConfig defaults cleanly to 'recency_head'.
+    expect(await readHotMemoryRanking({})).toBe('recency_head');
+    expect(await readHotMemoryRanking({ getConfig: async () => { throw new Error('db busy'); } })).toBe('recency_head');
 
     // 'reinforced' fails open to Step 1 ranked path (recovers older preferences + emits lane).
     await engine.setConfig(RANKING_KEY, 'reinforced');
@@ -668,10 +696,13 @@ describe('sb2-03 Step 1: cross-turn non-starvation, context_pack ID parity, & ca
     }) as { facts: Array<{ fact: string }> };
     expect(ownSess.facts.map((f) => f.fact)).toEqual([expect.stringContaining('Own-session note for sess-current')]);
 
-    // Passive MCP _meta (allowWidenedFallback: false) stays unchanged by session_only.
+    // Passive MCP _meta (allowWidenedFallback: false) stays unchanged by session_only and
+    // keeps its 24h fallback window and legacy wire shape (no 10d note, no lane/reinforced_days).
     const passiveMeta = await getBrainHotMemoryMeta('get_stats', makeCtx({ remote: true, sessionId: 'sess-empty' }));
-    const passiveFacts = (passiveMeta?.brain_hot_memory as { facts: TurnContextFact[] }).facts;
-    expect(passiveFacts.length).toBeGreaterThanOrEqual(1);
+    const passiveFacts = (passiveMeta?.brain_hot_memory as { facts: Array<TurnContextFact & { lane?: string; reinforced_days?: number }> }).facts;
+    expect(passiveFacts.length).toBe(2);
+    expect(passiveFacts.some((f) => f.fact.includes('10d ago'))).toBe(false);
+    expect(passiveFacts.every((f) => f.lane === undefined && f.reinforced_days === undefined)).toBe(true);
 
     // Fail-closed: if reading context.hot_memory.session_only throws, active surfaces suppress hot facts
     // rather than falling open to cross-session 90d backfill.

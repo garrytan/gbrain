@@ -37,10 +37,11 @@ export const DEFAULT_LOOKBACK_DAYS = 90;
 /** Fraction of topK reserved for the protected newest-first recency head. */
 export const RECENCY_HEAD_RATIO = 0.25;
 
-/** DB-plane runtime switch (default 'recent' — 100% byte-identical legacy). */
+/** DB-plane runtime switch (default 'recency_head' — GST-5786; 'recent' opts out to legacy 24h-only). */
 export const HOT_MEMORY_RANKING_KEY = 'context.hot_memory.ranking';
 export const HOT_MEMORY_RANKING_MODES = ['recent', 'recency_head', 'reinforced'] as const;
 export type HotMemoryRankingMode = typeof HOT_MEMORY_RANKING_MODES[number];
+export const DEFAULT_HOT_MEMORY_RANKING: HotMemoryRankingMode = 'recency_head';
 export type HotMemoryLane = 'session' | 'recent_head' | 'reinforced';
 export type HotMemoryTailScoring = 'actr' | 'effective_confidence';
 
@@ -91,12 +92,13 @@ export interface SelectHotMemoryOpts {
   tailScoring?: HotMemoryTailScoring;
 }
 
-/** Parse `context.hot_memory.ranking`; unset or unknown values fail safe to legacy 'recent'. */
+/** Parse `context.hot_memory.ranking`; unset or unknown values default to 'recency_head'. */
 export function parseHotMemoryRanking(raw: string | null | undefined): HotMemoryRankingMode {
   const norm = raw?.trim().toLowerCase();
+  if (norm === 'recent') return 'recent';
   if (norm === 'recency_head') return 'recency_head';
   if (norm === 'reinforced') return 'reinforced';
-  return 'recent';
+  return DEFAULT_HOT_MEMORY_RANKING;
 }
 
 /** Protected recency-head slot count: ceil(topK / 4), at least 1 when topK >= 1. */

@@ -7,6 +7,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   ACT_R_DECAY,
   DEFAULT_ALPHA,
+  DEFAULT_HOT_MEMORY_RANKING,
   MAX_REINFORCEMENT_HISTORY,
   REINFORCE_SUM_CAP,
   canCorroborateCluster,
@@ -53,12 +54,14 @@ function mkFact(overrides: Partial<HotMemoryRankableFact> = {}): HotMemoryRankab
 }
 
 describe('parseHotMemoryRanking & recencyHeadSize', () => {
-  test('unset or unknown config values fail safe to legacy recent', () => {
-    expect(parseHotMemoryRanking(undefined)).toBe('recent');
-    expect(parseHotMemoryRanking(null)).toBe('recent');
-    expect(parseHotMemoryRanking('')).toBe('recent');
-    expect(parseHotMemoryRanking('bogus_mode')).toBe('recent');
+  test('unset or unknown config values default to recency_head; explicit recent opts out', () => {
+    expect(DEFAULT_HOT_MEMORY_RANKING).toBe('recency_head');
+    expect(parseHotMemoryRanking(undefined)).toBe('recency_head');
+    expect(parseHotMemoryRanking(null)).toBe('recency_head');
+    expect(parseHotMemoryRanking('')).toBe('recency_head');
+    expect(parseHotMemoryRanking('bogus_mode')).toBe('recency_head');
     expect(parseHotMemoryRanking('RECENT')).toBe('recent');
+    expect(parseHotMemoryRanking('  recent  ')).toBe('recent');
     expect(parseHotMemoryRanking('  recency_head  ')).toBe('recency_head');
     expect(parseHotMemoryRanking('reinforced')).toBe('reinforced');
   });
