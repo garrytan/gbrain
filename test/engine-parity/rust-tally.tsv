@@ -86,6 +86,7 @@ test/engine-parity/jobs-subagent.test.ts	16	0
 test/engine-parity/jobs-wake.test.ts	20	0
 test/engine-parity/jobs-worker-liveness.test.ts	5	1
 test/engine-parity/jobs.test.ts	16	0
+test/engine-parity/journal-horizon-callers.test.ts	1	1	Forecast journal still stops in belief coverage raw SQL; not full Rust parity.
 test/engine-parity/journal-purge-terminal.test.ts	2	0
 test/engine-parity/journal-upkeep-steps.test.ts	5	0
 test/engine-parity/known-names.test.ts	0	1
