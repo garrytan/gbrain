@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 527/769
+# covered: 528/770
+# effect_claim_stamp_direct: 1/1
 # exact_scan_direct: 1/1
 # git_hold_retry_direct: 1/1
 # purge_takes_plan_direct: 1/1
@@ -131,6 +132,7 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+stampEffectClaim	effect_claim_stamp_direct	yes	2	no	yes	yes	serves
 scanExactBatch	exact_scan_direct	yes	2	no	yes	yes	serves
 requestGitHoldRetry	git_hold_retry_direct	yes	2	no	yes	yes	serves
 planFactPurgeTakes	purge_takes_plan_direct	yes	2	no	yes	yes	serves
@@ -165,7 +167,7 @@ expireFactRows	fact_preimages_direct	yes	2	no	yes	yes	serves
 expireFactSuperseded	fact_expiry_direct	yes	1	no	yes	yes	serves
 expireFactAtDate	fact_expiry_direct	yes	4	no	yes	yes	serves
 insertWithdrawalEffects	remirror_effects_direct	yes	2	no	yes	yes	serves
-insertRemirrorEffects	remirror_effects_direct	yes	2	no	yes	yes	serves
+insertRemirrorEffects	remirror_effects_direct	yes	3	no	yes	yes	serves
 readRemirrorEffects	remirror_effects_direct	yes	2	no	yes	yes	serves
 readTopologyChangeDigest	topology_receipts_direct	yes	2	no	yes	yes	serves
 insertTopologyChange	topology_receipts_direct	yes	2	no	yes	yes	serves
@@ -230,7 +232,7 @@ writerReleaseStore	writer_release_direct	yes	2	no	yes	yes	serves
 groupPublishStore	group_publish_direct	yes	2	no	yes	yes	serves
 listWriteRequestsByRequestIds	journal_group_direct	yes	3	no	yes	yes	serves
 listWriteRequestRows	journal_group_direct	yes	1	no	yes	yes	serves
-insertWriteRequestGroup	journal_group_direct	yes	8	no	yes	yes	serves
+insertWriteRequestGroup	journal_group_direct	yes	9	no	yes	yes	serves
 cancelWriteRow	journal_group_direct	yes	1	no	yes	yes	serves
 persistenceUpkeepStore	persistence_upkeep_direct	yes	2	no	yes	yes	serves
 listDerivedStreamSlugs	belief_purge_ledger_direct	yes	1	no	yes	yes	serves

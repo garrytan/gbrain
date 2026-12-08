@@ -105,6 +105,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  stampEffectClaim: 'readRequestEffects for the same request before another attempt',
   requestGitHoldRetry: 'readOpCheckpointRecord for the same source and incarnation before another attempt',
   recordDerivationPurgeRow: 'readDerivationPurgeState for the same request before another attempt',
   setLocalStatementTimeout: 'transaction-local only; start a new transaction before another attempt',

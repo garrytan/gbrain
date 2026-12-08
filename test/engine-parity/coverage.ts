@@ -46,6 +46,7 @@ export const COVERAGE_FILE = join(PARITY_DIR, 'coverage.tsv');
  * method forces a visible family assignment here.
  */
 export const FAMILIES: Record<string, readonly string[]> = {
+  effect_claim_stamp_direct: ['stampEffectClaim'],
   exact_scan_direct: ['scanExactBatch'],
   git_hold_retry_direct: ['requestGitHoldRetry'],
   purge_takes_plan_direct: ['planFactPurgeTakes'],

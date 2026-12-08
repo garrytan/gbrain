@@ -183,6 +183,7 @@ test/engine-parity/derivation-claim-forms-direct.test.ts
 test/engine-parity/derivation-record-direct.test.ts
 test/engine-parity/doctor-fence-census.test.ts
 test/engine-parity/duplicate-import.test.ts
+test/engine-parity/effect-claim-stamp-direct.test.ts
 test/engine-parity/exact-scan-direct.test.ts
 test/engine-parity/extraction.test.ts
 test/engine-parity/fact-activity-direct.test.ts
