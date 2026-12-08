@@ -267,10 +267,14 @@ export class LocalStorage implements StorageBackend {
         const code = (err as NodeJS.ErrnoException).code;
         if (code === 'EEXIST') throw new StorageAlreadyExistsError(path);
         if (code === 'EPERM' || code === 'ENOTSUP' || code === 'ENOSYS') {
+          let reserved = false;
           try {
-            writeFileSync(full, data, this.privateMode ? { flag: 'wx', mode: 0o600 } : { flag: 'wx' });
-            if (this.privateMode && process.platform !== 'win32') chmodSync(full, 0o600);
+            const fd = openSync(full, 'wx', this.privateMode ? 0o600 : 0o666);
+            closeSync(fd);
+            reserved = true;
+            renameSync(partial, full);
           } catch (wxErr) {
+            if (reserved) rmSync(full, { force: true });
             if ((wxErr as NodeJS.ErrnoException).code === 'EEXIST') throw new StorageAlreadyExistsError(path);
             throw wxErr;
           }

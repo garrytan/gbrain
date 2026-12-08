@@ -2,6 +2,7 @@ import { open } from 'fs/promises';
 import {
   abortStreamBody,
   FileDigest,
+  isStorageAlreadyExistsError,
   readBoundedStream,
   StorageAlreadyExistsError,
   StorageObjectTooLargeError,
@@ -231,6 +232,9 @@ export class SupabaseStorage implements StorageBackend {
 
           if (!patchRes.ok) {
             const body = await patchRes.text();
+            if (!upsert && isSupabaseConflict(patchRes.status, body)) {
+              throw new StorageAlreadyExistsError(path, body || undefined);
+            }
             throw new Error(`TUS PATCH failed: ${patchRes.status} ${body}`);
           }
 
@@ -238,6 +242,7 @@ export class SupabaseStorage implements StorageBackend {
           offset = newOffset ? parseInt(newOffset, 10) : end;
           break; // Success, move to next chunk
         } catch (err) {
+          if (isStorageAlreadyExistsError(err)) throw err;
           attempt++;
           if (attempt >= maxAttempts) throw err;
           // Exponential backoff: 1s, 2s, 4s

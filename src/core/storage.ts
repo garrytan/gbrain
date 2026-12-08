@@ -26,6 +26,10 @@ export interface StorageBackend {
   /**
    * Create a new object only if `path` does not already exist; fails with `StorageAlreadyExistsError`
    * (`code: 'storage_already_exists'`) when the destination already exists or a concurrent writer won.
+   * On S3-compatible providers that silently ignore `IfNoneMatch: '*'`, read-back verification provides
+   * best-effort conflict detection (and requires read permission on the written key). A non-conflict
+   * transport error leaves creation outcome indeterminate; callers should inspect the key or use
+   * incarnation-unique paths before retrying.
    */
   uploadExclusive?(path: string, data: Buffer | Uint8Array, contentType?: string): Promise<void>;
   download(path: string): Promise<Buffer>;

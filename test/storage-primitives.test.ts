@@ -507,6 +507,30 @@ describe('S3Storage uploadExclusive, downloadBounded, listWithMeta', () => {
     await new S3Storage(S3_CONFIG, matchClient).uploadExclusive('leases/claim', Buffer.from('MINE!'));
   });
 
+  test('uploadExclusive proceeds to conditional PutObject when pre-flight HeadObject returns 403 (no ListBucket)', async () => {
+    let storedNonce: string | undefined;
+    let headCount = 0;
+    const { client, sent } = stubS3Client(async cmd => {
+      if (cmd instanceof HeadObjectCommand) {
+        headCount++;
+        if (headCount === 1) throw awsError('Forbidden', 403);
+        return { Metadata: { 'gbrain-write-nonce': storedNonce! }, ETag: '"ok"', ContentLength: 2 };
+      }
+      if (cmd instanceof PutObjectCommand) {
+        expect(cmd.input.IfNoneMatch).toBe('*');
+        storedNonce = cmd.input.Metadata?.['gbrain-write-nonce'];
+        return { ETag: '"ok"' };
+      }
+      throw new Error('Unexpected command');
+    });
+    await new S3Storage(S3_CONFIG, client).uploadExclusive('traces/v1/ns-1/new.zst', Buffer.from('ok'));
+    expect(sent.map(s => s.command.constructor.name)).toEqual([
+      'HeadObjectCommand',
+      'PutObjectCommand',
+      'HeadObjectCommand',
+    ]);
+  });
+
   test('uploadExclusive rethrows non-conflict errors (403, 500)', async () => {
     const { client } = stubS3Client(async () => {
       throw awsError('AccessDenied', 403);
@@ -701,6 +725,19 @@ describe('SupabaseStorage uploadExclusive, downloadBounded, listWithMeta', () =>
       .rejects.toBeInstanceOf(StorageAlreadyExistsError);
     expect(tusCalls.length).toBe(1);
     expect((tusCalls[0]!.init.headers as Record<string, string>)['x-upsert']).toBe('false');
+
+    // TUS PATCH 409 conflict throws StorageAlreadyExistsError immediately without retrying
+    const patchCalls: Array<{ url: string; init: RequestInit }> = [];
+    const tusPatchStorage = new SupabaseStorage(SUPABASE_CONFIG, async (url, init) => {
+      patchCalls.push({ url, init });
+      if (init.method === 'POST') {
+        return new Response(null, { status: 201, headers: { Location: `${SUPABASE_URL}/storage/v1/upload/resumable/s-conflict` } });
+      }
+      return new Response(JSON.stringify({ message: 'The resource already exists' }), { status: 409 });
+    });
+    await expect(tusPatchStorage.uploadExclusive('traces/huge-race.bin', new Uint8Array(100 * 1024 * 1024)))
+      .rejects.toBeInstanceOf(StorageAlreadyExistsError);
+    expect(patchCalls.map(c => c.init.method)).toEqual(['POST', 'PATCH']);
   });
 
   test('downloadBounded aborts on Content-Length > maxBytes and mid-stream without buffering full payload', async () => {
