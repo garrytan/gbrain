@@ -20,3 +20,15 @@ export const oauthClientHoldsAuthorization: StoreMember<[clientId: string], bool
   (await storeCall({ member: 'oauthClientHoldsAuthorization' }, () => brain.oauthClientHoldsAuthorization(clientId))) === true;
 
 export const readOAuthClientReceiptGrant:StoreMember<[clientId:string,opts?:{lock?:boolean}],ReceiptClientGrant|undefined>=async(brain,clientId)=>{const raw=await storeCall({member:'readOAuthClientReceiptGrant'},()=>brain.readOauthClient(clientId)) as Record<string,unknown>|null;if(!raw)return undefined;const row=normalizeOauthClientRow(raw);return {scope:row.scope as string,deleted_at:row.deleted_at,allowed_operations:row.allowed_operations,source_id:row.source_id,bound_slug_prefixes:row.bound_slug_prefixes};};
+
+export const deleteOauthTokenByHash: StoreMember<[hash: string, clientId: string], void> = async (brain, hash, clientId) => {
+  await storeCall({ member: 'deleteOauthTokenByHash' }, () => brain.deleteOauthTokenByHash(hash, clientId));
+};
+
+export const deleteOauthClientTokens: StoreMember<[clientId: string], void> = async (brain, clientId) => {
+  await storeCall({ member: 'deleteOauthClientTokens' }, () => brain.deleteOauthClientTokens(clientId));
+};
+
+export const deleteOauthClientCodes: StoreMember<[clientId: string], void> = async (brain, clientId) => {
+  await storeCall({ member: 'deleteOauthClientCodes' }, () => brain.deleteOauthClientCodes(clientId));
+};
