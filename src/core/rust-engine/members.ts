@@ -32,6 +32,8 @@ export const RUST_ENGINE_MEMBERS = {
   searchKeywordChunks: 'keyword_search',
   searchVector: 'vector_search',
   searchTakesVector: 'takes',
+  searchTakes: 'takes',
+  getScorecard: 'takes',
   getRawData: 'raw_data',
   ...FOUNDATION_MEMBERS,
   ...PAGES_MEMBERS,

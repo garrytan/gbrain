@@ -148,6 +148,7 @@ import type { SourceDeleteImpact, SourceDeleteResult, SourceSyncStampOptions, So
 import type { IgnoredLabelPageRow } from './engine-sql/entity-reads.ts';
 import type { SyncAdmissionEffectsInput } from './engine-sql/sync-admission.ts';
 import type { SyncImportPageQuery, SyncImportPageRow, SyncImportPageWindow } from './engine-sql/sync-pass-pages.ts';
+import type { SeedTitleOptions } from './engine-sql/relational-reads.ts';
 
 export type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions, PageMutationPrecondition, PageWithdrawal } from './page-state/types.ts';
 
@@ -2102,7 +2103,7 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   hasSegmentedHistory(pageId: number): Promise<boolean>;
   /** The live page of a source holding the meeting (frontmatter `meeting_id`), lowest id first; null when none (SQL in engine-sql/meeting-pages.ts). */
   readMeetingPage(sourceId: string, meetingId: string): Promise<import('./engine-sql/meeting-pages.ts').MeetingPageRow | null>;
-  /** Ranked live person pages of a source an attendee can mean (SQL in engine-sql/attendance-pages.ts). */
+  /** At most two live person pages of a source an attendee name can mean: by slug, lower(title) or a lower(alias) (SQL in engine-sql/attendance-pages.ts). */
   listAttendanceMatches(
     sourceId: string,
     query: import('./engine-sql/attendance-pages.ts').AttendanceMatchQuery,
@@ -3510,6 +3511,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   listLiveChunksByIds(ids: number[], policy: PageReadPolicy, floor: import('./trust/tier.ts').TrustTier | undefined): Promise<ContradictionsCycleSql.LiveChunkRow[]>;
   /** The active takes with these ids that the caller's read policy (holder allow-list, trust floor) admits. Reads takes, pages. */
   listLiveTakesByIds(ids: number[], policy: PageReadPolicy, floor: import('./trust/tier.ts').TrustTier | undefined): Promise<ContradictionsCycleSql.LiveTakeRow[]>;
+  /** The newest captured queries, at most `limit`. Reads eval_candidates. */
+  listEvalCandidateQueries(limit: number): Promise<string[]>;
 
   // ============================================================
   // v0.31 Hot memory — facts table operations
@@ -4122,7 +4125,7 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   /** The refs' pages that `policy` admits and the search visibility clause shows, with the bounded body prefix as `synopsis`; in no set order. */
   readPageSynopses(refs: readonly PageRefRow[], policy?: PageReadPolicy): Promise<RelationalPageRow[]>;
   /** At most two slugs of live, unretired pages of `sourceId` whose type is in `types` and whose title matches `title` case-insensitively; in no set order. */
-  readSeedTitleSlugs(sourceId: string, types: readonly string[], title: string): Promise<string[]>;
+  readSeedTitleSlugs(sourceId: string, types: readonly string[], title: string, opts?: SeedTitleOptions): Promise<string[]>;
   /** Page `pageId`'s body and truth sizes (deleted or not), append_page's read after its write, or null (engine-sql/large-page.ts). */
   readPageBodySizes(pageId: number): Promise<PageBodySizes | null>;
   /**

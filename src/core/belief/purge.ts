@@ -287,10 +287,8 @@ export async function derivedStreamRows(tx: Pick<BrainEngine, 'executeRaw'>, row
 }
 
 /** The stream slug of each derived row in `sourceId` (fact: its fence page or entity; take: its page; page: itself). */
-export async function derivedStreamSlugs(tx: Pick<BrainEngine, 'listDerivedStreamSlugs'>, sourceId: string, rows: readonly DerivedRow[]): Promise<Map<string, string>> {
-  const ids = (table: string) => rows.filter(r => r.table === table && /^\d+$/.test(r.id)).map(r => Number(r.id));
-  const found = await tx.listDerivedStreamSlugs(sourceId, ids('facts'), ids('takes'), ids('pages'));
-  return new Map(found.map(r => [r.ref, r.slug]));
+export async function derivedStreamSlugs(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, rows: readonly DerivedRow[]): Promise<Map<string, string>> {
+  return new Map((await derivedStreamRows(tx, rows, sourceId)).map(r => [r.ref, r.slug]));
 }
 
 export interface DerivedTarget { ref: string; slug: string; draft: Omit<BeliefEventDraft, 'eventType' | 'cause' | 'value'> }
