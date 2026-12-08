@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 363/606
+# covered: 366/609
+# fence_checkpoint_writes: 3/3
 # fence_census: 12/12
 # mention_pass: 0/1
 # belief_purge: 0/2
@@ -76,6 +77,9 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+listSourceCheckpointRecords	fence_checkpoint_writes	yes	1	no	yes	yes	serves
+insertOpCheckpointIfAbsent	fence_checkpoint_writes	yes	1	no	yes	yes	serves
+upsertFenceTrendRunRecord	fence_checkpoint_writes	yes	1	no	yes	yes	serves
 listFenceCandidateRecords	fence_census	yes	2	no	yes	yes	serves
 listDerivedOriginParks	fence_census	yes	1	no	yes	yes	serves
 listFenceCensusSources	fence_census	yes	3	no	yes	yes	serves
@@ -87,7 +91,7 @@ readFenceScanRecord	fence_census	yes	1	no	yes	yes	serves
 writeFenceScanRecord	fence_census	yes	1	no	yes	yes	serves
 upsertFenceCandidatePart	fence_census	yes	2	no	yes	yes	serves
 clearFenceCandidateParts	fence_census	yes	1	no	yes	yes	serves
-readFenceTrendRecords	fence_census	yes	1	no	yes	yes	serves
+readFenceTrendRecords	fence_census	yes	2	no	yes	yes	serves
 storeSegmentDerivationsIfLive	mention_pass	no	0	no	-	-	-
 bumpSourcePurgeEpoch	belief_purge	no	0	no	-	-	-
 hasBeliefEvents	belief_purge	no	0	no	-	-	-
@@ -140,7 +144,7 @@ appendOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
 deleteOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
 readOpCheckpointRecords	persistence_journal	yes	2	no	yes	yes	serves
 writeOpCheckpointRecords	persistence_journal	yes	4	no	yes	yes	serves
-readOpCheckpointRecord	persistence_journal	yes	2	no	yes	yes	serves
+readOpCheckpointRecord	persistence_journal	yes	4	no	yes	yes	serves
 declarePersistence	persistence_journal	no	0	no	-	-	-
 requireSynchronousCommit	persistence_journal	no	0	no	-	-	-
 claimHousekeepingTurn	persistence_journal	yes	1	no	yes	yes	serves

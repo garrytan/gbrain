@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'listSourceCheckpointRecords',
   'listFenceCandidateRecords', 'listDerivedOriginParks', 'listFenceCensusSources', 'readFencePassHorizon', 'listFenceCensusPagesById', 'listFenceCensusPagesUpdated', 'listLiveFencePageIds', 'readFenceScanRecord', 'readFenceTrendRecords',
   'readOpCheckpointRecord', 'readOpCheckpointRecords',
   // The import path's source, resolver, guest, privacy-label and writer-state reads: SELECTs only.
@@ -60,6 +61,8 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  insertOpCheckpointIfAbsent: 'readOpCheckpointRecord for that operation and fingerprint',
+  upsertFenceTrendRunRecord: 'readOpCheckpointRecord for that operation and fingerprint',
   writeFenceScanRecord: 'readFenceScanRecord for that operation and fingerprint',
   upsertFenceCandidatePart: 'listFenceCandidateRecords for that operation',
   clearFenceCandidateParts: 'listFenceCandidateRecords for that operation',

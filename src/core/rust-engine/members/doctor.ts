@@ -3,6 +3,10 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const DOCTOR_MEMBERS = {
+  listSourceCheckpointRecords: 'persistence_journal',
+  insertOpCheckpointIfAbsent: 'persistence_journal',
+  upsertFenceTrendRunRecord: 'persistence_journal',
+
 
   // doctor checkpoint reads (engine-sql/doctor-checkpoints.ts)
   listFenceCandidateRecords: 'persistence_journal',
