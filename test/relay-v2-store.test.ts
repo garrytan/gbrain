@@ -1,0 +1,1149 @@
+/**
+ * PR 1 tests for Agent Relay v2 standalone SQLite WAL store (relay-v2.sqlite):
+ *  - mode-0600 / 0700 hardening, WAL sidecars, GBRAIN_HOME & worktree root separation
+ *  - INSERT OR IGNORE + CAS UPDATE schema migration + downgrade/malformed refusal
+ *  - path, symlink, hardlink (dev, ino), and real frozen Relay v1 fixture refusal
+ *  - EXPLAIN QUERY PLAN covering-index verification (zero SCAN full-table scans)
+ *  - UNIQUE(session_id, event_id) + payload_sha256 dedupe surviving compaction
+ *  - rolling_snapshot_json folding & compaction-safe resync cursors
+ *  - max_concurrent_sessions / max_lanes quotas & idempotent session creation
+ *  - SQLite CHECK constraints (bound_session_id, worker, tailnet, cred, target, handoffs)
+ *  - precise live revocation semantics (controller vs worker vs principal)
+ */
+import { Database } from 'bun:sqlite';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  copyFileSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { RelayV2Error } from '../src/relay-session/errors.ts';
+import {
+  decodeRelayV2Ed25519PublicKeyDer,
+  generateRelayV2Ed25519Keypair,
+  issueRelayV2Grant,
+} from '../src/relay-session/grants.ts';
+import {
+  assertWorktreeRootOutsideRelayDir,
+  RelayV2StoreSecurityError,
+  resolveDefaultRelayV2DbPath,
+  writePrivateTokenFile,
+  resolveDefaultRelayV2Dir,
+  resolveDefaultRelayV2WorktreeRoot,
+} from '../src/relay-session/paths.ts';
+import { openRelayV2Store, type RelayV2Store } from '../src/relay-session/store.ts';
+import { spawnSync } from '../src/core/spawn.ts';
+
+let workDir: string;
+
+beforeEach(() => {
+  workDir = mkdtempSync(join(tmpdir(), 'gbrain-relay-v2-store-'));
+  chmodSync(workDir, 0o700);
+});
+
+afterEach(() => {
+  rmSync(workDir, { recursive: true, force: true });
+});
+
+function seedWorkerAndTarget(store: RelayV2Store, principalId = 'alice-example', targetId = 'macbook') {
+  const workerGrant = issueRelayV2Grant(store, {
+    principal_id: principalId,
+    label: `worker-${targetId}`,
+    role: 'worker',
+    bound_target_id: targetId,
+    max_isolation_level: 'os_isolated',
+    worker_trust_tier: 'sandboxed',
+  });
+  const target = store.upsertTarget({
+    target_id: targetId,
+    grant_id: workerGrant.grant.grant_id,
+    label: targetId,
+    kind: 'remote_sandbox',
+    isolation_level: 'os_isolated',
+    trust_tier: 'sandboxed',
+    can_enforce_approvals: true,
+    allowed_workspace_roots: ['/tmp/ws'],
+    worker_incarnation_id: 'inc-1',
+    transport: 'worker_pull',
+  });
+  return { workerGrant, target };
+}
+
+describe('Relay v2 path layout, hardening & v1 alias refusal', () => {
+  test('honors GBRAIN_HOME and keeps worktrees strictly outside <GBRAIN_HOME>/relay/', () => {
+    const env = { GBRAIN_HOME: '/tmp/gbrain-home-v2-fixture' };
+    expect(resolveDefaultRelayV2Dir(env)).toBe('/tmp/gbrain-home-v2-fixture/relay');
+    expect(resolveDefaultRelayV2DbPath(env)).toBe('/tmp/gbrain-home-v2-fixture/relay/relay-v2.sqlite');
+    expect(resolveDefaultRelayV2WorktreeRoot(env)).toBe('/tmp/gbrain-home-v2-fixture/relay-worktrees');
+
+    expect(() =>
+      resolveDefaultRelayV2WorktreeRoot({
+        GBRAIN_HOME: workDir,
+        GBRAIN_RELAY_V2_WORKTREE_ROOT: join(workDir, 'relay', 'nested-worktrees'),
+      }),
+    ).toThrow(RelayV2StoreSecurityError);
+  });
+
+  test('opens mode-0600 WAL store with private sidecars and refuses loose permissions without silent chmod', () => {
+    const env = { GBRAIN_HOME: workDir };
+    const dbPath = resolveDefaultRelayV2DbPath(env);
+    const store = openRelayV2Store({ dbPath, env });
+    try {
+      expect(store.getSchemaVersion()).toBe(1);
+      if (process.platform !== 'win32') {
+        expect(statSync(join(workDir, 'relay')).mode & 0o777).toBe(0o700);
+        expect(statSync(dbPath).mode & 0o777).toBe(0o600);
+      }
+      const files = readdirSync(join(workDir, 'relay')).sort();
+      expect(files).toContain('relay-v2.sqlite');
+    } finally {
+      store.close();
+    }
+
+    if (process.platform !== 'win32') {
+      chmodSync(dbPath, 0o644);
+      expect(() => openRelayV2Store({ dbPath, env })).toThrow(RelayV2StoreSecurityError);
+      // Confirm no silent chmod occurred
+      expect(statSync(dbPath).mode & 0o777).toBe(0o644);
+
+      chmodSync(dbPath, 0o600);
+      const walPath = `${dbPath}-wal`;
+      writeFileSync(walPath, '', { mode: 0o644 });
+      chmodSync(walPath, 0o644);
+      expect(() => openRelayV2Store({ dbPath, env })).toThrow(RelayV2StoreSecurityError);
+    }
+  });
+
+  test('refuses malformed or future schema_version without mutating the database', () => {
+    const futurePath = join(workDir, 'relay', 'future-v2.sqlite');
+    const store = openRelayV2Store({ dbPath: futurePath, env: { GBRAIN_HOME: workDir } });
+    store.db.prepare("UPDATE relay_v2_meta SET value = '99' WHERE key = 'schema_version'").run();
+    store.close();
+
+    expect(() => openRelayV2Store({ dbPath: futurePath, env: { GBRAIN_HOME: workDir } })).toThrow(
+      /newer than this gbrain supports/,
+    );
+
+    const badPath = join(workDir, 'relay', 'malformed-v2.sqlite');
+    const store2 = openRelayV2Store({ dbPath: badPath, env: { GBRAIN_HOME: workDir } });
+    store2.db.prepare("UPDATE relay_v2_meta SET value = 'not-a-number' WHERE key = 'schema_version'").run();
+    store2.close();
+
+    expect(() => openRelayV2Store({ dbPath: badPath, env: { GBRAIN_HOME: workDir } })).toThrow(
+      /malformed schema_version/,
+    );
+  });
+
+  test('refuses direct path, symlink, symlinked parent, hardlink (dev, ino), and frozen real Relay v1 DB copy', () => {
+    const env = { GBRAIN_HOME: workDir };
+    const v1DbPath = join(workDir, 'relay', 'relay.sqlite');
+
+    // Create a genuine frozen Relay v1 SQLite database via the real v1 CLI command (zero src/relay/ import).
+    const mintRes = spawnSync(
+      process.execPath,
+      [
+        '--no-env-file',
+        'src/cli.ts',
+        'relay',
+        'token',
+        'mint',
+        '--device',
+        'tablet-example',
+        '--child',
+        'alice-example',
+        '--role',
+        'kid_agent',
+        '--db-path',
+        v1DbPath,
+        '--json',
+      ],
+      {
+        cwd: join(import.meta.dir, '..'),
+        env: { ...process.env, GBRAIN_HOME: workDir, GBRAIN_SKIP_STARTUP_HOOKS: '1' },
+        encoding: 'utf8',
+        timeout: 30_000,
+      },
+    );
+    expect(mintRes.status, mintRes.stderr).toBe(0);
+
+    // Checkpoint v1 DB so we can snapshot its bytes cleanly.
+    const v1Check = new Database(v1DbPath, { readwrite: true });
+    v1Check.run('PRAGMA wal_checkpoint(TRUNCATE)');
+    v1Check.close();
+    const v1ShaBefore = createHash('sha256').update(readFileSync(v1DbPath)).digest('hex');
+
+    // 1. Direct path to relay.sqlite
+    expect(() => openRelayV2Store({ dbPath: v1DbPath, env })).toThrow(RelayV2StoreSecurityError);
+
+    // 2. Symlink pointing to relay.sqlite
+    const symPath = join(workDir, 'relay', 'alias-sym.sqlite');
+    symlinkSync(v1DbPath, symPath);
+    expect(() => openRelayV2Store({ dbPath: symPath, env })).toThrow(RelayV2StoreSecurityError);
+
+    // 3. Symlinked parent directory aliasing relay.sqlite
+    const symDir = join(workDir, 'relay-link');
+    symlinkSync(join(workDir, 'relay'), symDir);
+    expect(() => openRelayV2Store({ dbPath: join(symDir, 'relay.sqlite'), env })).toThrow(RelayV2StoreSecurityError);
+
+    // 4. Hardlink sharing exact (dev, ino) inode with relay.sqlite
+    const hardPath = join(workDir, 'relay', 'alias-hard.sqlite');
+    linkSync(v1DbPath, hardPath);
+    expect(() => openRelayV2Store({ dbPath: hardPath, env })).toThrow(RelayV2StoreSecurityError);
+
+    // 5. Byte-for-byte copy of frozen v1 DB at an unrelated path/filename (different inode)
+    const copiedDir = join(workDir, 'other');
+    mkdirSync(copiedDir, { mode: 0o700 });
+    const copiedV1Path = join(copiedDir, 'disguised-v2.sqlite');
+    copyFileSync(v1DbPath, copiedV1Path);
+    chmodSync(copiedV1Path, 0o600);
+    const copiedBefore = createHash('sha256').update(readFileSync(copiedV1Path)).digest('hex');
+    expect(() => openRelayV2Store({ dbPath: copiedV1Path, env })).toThrow(/Relay v1 database/);
+    const copiedAfter = createHash('sha256').update(readFileSync(copiedV1Path)).digest('hex');
+    expect(copiedAfter).toBe(copiedBefore);
+
+    // Verify original v1 DB bytes untouched
+    const v1ShaAfter = createHash('sha256').update(readFileSync(v1DbPath)).digest('hex');
+    expect(v1ShaAfter).toBe(v1ShaBefore);
+  });
+});
+
+describe('Relay v2 schema constraints, EXPLAIN QUERY PLAN, dedupe, compaction & quotas', () => {
+  test('EXPLAIN QUERY PLAN confirms covering index usage (zero SCAN) across all hot queries', () => {
+    const store = openRelayV2Store({ dbPath: ':memory:' });
+    try {
+      const queries: Array<{ name: string; sql: string; params: unknown[] }> = [
+        {
+          name: 'grants_bound_session',
+          sql: 'SELECT grant_id FROM relay_v2_grants WHERE bound_session_id = ?',
+          params: ['sess_1'],
+        },
+        {
+          name: 'targets_by_grant',
+          sql: 'SELECT target_id FROM relay_v2_targets WHERE grant_id = ?',
+          params: ['gr_1'],
+        },
+        {
+          name: 'sessions_lease_sweep',
+          sql: 'SELECT session_id FROM relay_v2_sessions WHERE status = ? AND lease_expires_at <= ?',
+          params: ['running', '2026-12-08T00:00:00Z'],
+        },
+        {
+          name: 'sessions_grant_quota',
+          sql: 'SELECT COUNT(*) FROM relay_v2_sessions WHERE grant_id = ? AND status = ?',
+          params: ['gr_1', 'running'],
+        },
+        {
+          name: 'events_compact_item',
+          sql: 'SELECT seq, payload_json FROM relay_v2_session_events WHERE session_id = ? AND item_id = ? ORDER BY seq ASC',
+          params: ['sess_1', 'item_1'],
+        },
+        {
+          name: 'events_kind_filter',
+          sql: 'SELECT seq FROM relay_v2_session_events WHERE session_id = ? AND kind = ? ORDER BY seq ASC',
+          params: ['sess_1', 'message.complete'],
+        },
+        {
+          name: 'event_dedupe_expiry',
+          sql: 'SELECT event_id FROM relay_v2_event_dedupe WHERE expires_at <= ?',
+          params: ['2026-12-08T00:00:00Z'],
+        },
+        {
+          name: 'commands_attempt_sweep',
+          sql: 'SELECT command_id FROM relay_v2_commands WHERE status = ? AND attempt_expires_at <= ?',
+          params: ['leased', '2026-12-08T00:00:00Z'],
+        },
+        {
+          name: 'handoffs_dst_epoch',
+          sql: 'SELECT handoff_id FROM relay_v2_handoffs WHERE to_target_id = ? AND to_epoch = ? AND phase = ?',
+          params: ['sandbox-west', 2, 'staging'],
+        },
+        {
+          name: 'approvals_expiry_sweep',
+          sql: 'SELECT approval_id FROM relay_v2_approvals WHERE status = ? AND expires_at <= ?',
+          params: ['pending', '2026-12-08T00:00:00Z'],
+        },
+        {
+          name: 'webhooks_due_sweep',
+          sql: 'SELECT delivery_id FROM relay_v2_webhook_deliveries WHERE status = ? AND next_attempt_at <= ?',
+          params: ['pending', '2026-12-08T00:00:00Z'],
+        },
+        {
+          name: 'nonces_expiry_sweep',
+          sql: 'SELECT nonce_hash FROM relay_v2_nonces WHERE expires_at <= ?',
+          params: ['2026-12-08T00:00:00Z'],
+        },
+        {
+          name: 'canary_lookup',
+          sql: 'SELECT id FROM relay_v2_canary_runs WHERE release_sha = ? AND config_hash = ? ORDER BY id DESC LIMIT 1',
+          params: ['abcdef0123456789', '0123456789abcdef'],
+        },
+      ];
+
+      for (const q of queries) {
+        const plan = store.explainQueryPlan(q.sql, q.params);
+        const joined = plan.map((r) => r.detail).join(' | ');
+        expect(joined, `${q.name}: ${joined}`).toContain('USING');
+        expect(joined, `${q.name}: ${joined}`).not.toMatch(/\bSCAN\b/);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  test('enforces bound_session_id, worker, tailnet, credential, target isolation, and one-active-handoff CHECKs', () => {
+    const store = openRelayV2Store({ dbPath: ':memory:' });
+    try {
+      const exp = new Date(Date.now() + 86_400_000).toISOString();
+
+      // agent_in_session taint without bound_session_id MUST fail SQLite CHECK
+      expect(() =>
+        store.createGrant({
+          principal_id: 'alice-example',
+          label: 'bad-taint-unbound',
+          role: 'observer',
+          token_sha256: '1'.repeat(64),
+          scopes: ['session:read'],
+          taint_flags: ['agent_in_session'],
+          expires_at: exp,
+        }),
+      ).toThrow();
+
+      // agent_in_session taint on non-observer MUST fail SQLite CHECK
+      expect(() =>
+        store.createGrant({
+          principal_id: 'alice-example',
+          label: 'bad-taint-controller',
+          role: 'controller',
+          token_sha256: '2'.repeat(64),
+          bound_session_id: 'sess_1',
+          scopes: ['session:read', 'session:control'],
+          taint_flags: ['agent_in_session'],
+          expires_at: exp,
+        }),
+      ).toThrow();
+
+      // agent_in_session on observer WITH bound_session_id succeeds
+      const okBound = store.createGrant({
+        principal_id: 'alice-example',
+        label: 'good-bound-observer',
+        role: 'observer',
+        token_sha256: '3'.repeat(64),
+        bound_session_id: 'sess_1',
+        scopes: ['session:read'],
+        taint_flags: ['agent_in_session'],
+        expires_at: exp,
+      });
+      expect(okBound.bound_session_id).toBe('sess_1');
+      expect(store.listGrantsByBoundSession('sess_1')).toHaveLength(1);
+
+      // Neither Bearer nor Ed25519 fails CHECK
+      expect(() =>
+        store.createGrant({
+          principal_id: 'alice-example',
+          label: 'no-cred',
+          role: 'observer',
+          scopes: ['session:read'],
+          expires_at: exp,
+        }),
+      ).toThrow();
+
+      // Worker without bound_target_id / isolation / trust_tier fails CHECK
+      expect(() =>
+        store.createGrant({
+          principal_id: 'alice-example',
+          label: 'bad-worker',
+          role: 'worker',
+          token_sha256: '4'.repeat(64),
+          scopes: ['worker:exec'],
+          expires_at: exp,
+        }),
+      ).toThrow();
+
+      // Tailnet node/tag with require_route != 'tailnet' fails CHECK
+      expect(() =>
+        store.createGrant({
+          principal_id: 'alice-example',
+          label: 'bad-tailnet',
+          role: 'controller',
+          token_sha256: '5'.repeat(64),
+          require_route: 'any',
+          allowed_tailnet_tag: 'tag:dev',
+          scopes: ['session:read'],
+          expires_at: exp,
+        }),
+      ).toThrow();
+
+      // Target with same_uid_advisory cannot claim can_enforce_approvals=1 at SQLite layer
+      const { workerGrant } = seedWorkerAndTarget(store);
+      expect(() =>
+        store.db
+          .prepare(
+            `INSERT INTO relay_v2_targets (
+              target_id, grant_id, label, kind, isolation_level, trust_tier,
+              can_enforce_approvals, allowed_workspace_roots_json, worker_incarnation_id,
+              drivers_json, harnesses_json, transport, status, last_seen_at
+            ) VALUES ('bad-t', ?, 'bad', 'local_host', 'same_uid_advisory', 'owner_only', 1, '[]', 'inc', '[]', '[]', 'uds', 'online', ?)`,
+          )
+          .run(workerGrant.grant.grant_id, exp),
+      ).toThrow();
+    } finally {
+      store.close();
+    }
+  });
+
+  test('event dedupe (session_id, event_id) + payload_sha256 survives compaction and folds rolling_snapshot_json', () => {
+    const store = openRelayV2Store({ dbPath: ':memory:' });
+    try {
+      const { target } = seedWorkerAndTarget(store);
+      const ctrl = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        role: 'controller',
+        scopes: ['session:read', 'session:control'],
+      });
+      const exp = new Date(Date.now() + 86_400_000).toISOString();
+      const { session } = store.createSession({
+        owner_principal_id: 'alice-example',
+        grant_id: ctrl.grant.grant_id,
+        title: 'WAL compaction test',
+        harness_id: 'codex',
+        driver_id: 'acp-stdio',
+        lease_owner_target_id: target.target_id,
+        lease_expires_at: exp,
+        workspace_handle: 'my-app',
+        idempotency_key: 'idem-sess-1',
+        request_hash: 'h1',
+        expires_at: exp,
+      });
+
+      const ts = new Date().toISOString();
+      const batch = [
+        { event_id: 'ev-1', kind: 'session.state' as const, ts, payload_json: JSON.stringify({ status: 'running' }) },
+        { event_id: 'ev-2', kind: 'plan.update' as const, ts, payload_json: JSON.stringify({ plan: ['step 1', 'step 2'] }) },
+        { event_id: 'ev-3', kind: 'message.delta' as const, ts, turn_id: 't1', item_id: 'm1', payload_json: JSON.stringify({ delta: 'Hello ' }) },
+        { event_id: 'ev-4', kind: 'message.delta' as const, ts, turn_id: 't1', item_id: 'm1', payload_json: JSON.stringify({ delta: 'world' }) },
+        { event_id: 'ev-5', kind: 'tool.result' as const, ts, item_id: 'tool1', payload_json: JSON.stringify({ modified_paths: ['src/auth.ts'], exit_code: 0 }) },
+        { event_id: 'ev-6', kind: 'approval.requested' as const, ts, payload_json: JSON.stringify({ approval_id: 'apr_1', display_title: 'Run tests' }) },
+        { event_id: 'ev-7', kind: 'message.complete' as const, ts, turn_id: 't2', item_id: 'm2', payload_json: JSON.stringify({ text: 'Done.' }) },
+      ];
+
+      // Append with maxRetainedEvents=2 -> seq 1..5 pruned into rolling_snapshot_json!
+      const res = store.appendEvents(session.session_id, 1, batch, { maxRetainedEvents: 2 });
+      expect(res.last_seq).toBe(7);
+      expect(res.pruned_count).toBe(5);
+      expect(res.min_retained_seq).toBe(6);
+
+      // Verify rolling_snapshot_json preserved pruned state
+      const updated = store.getSession(session.session_id)!;
+      expect(updated.min_retained_seq).toBe(6);
+      expect(updated.rolling_snapshot.as_of_seq).toBe(5);
+      expect(updated.rolling_snapshot.effective_status).toBe('running');
+      expect(updated.rolling_snapshot.latest_plan).toEqual(['step 1', 'step 2']);
+      expect(updated.rolling_snapshot.in_progress_items['m1']?.text).toBe('Hello world');
+      expect(updated.rolling_snapshot.modified_paths).toEqual(['src/auth.ts']);
+      expect(updated.rolling_snapshot.last_exit_codes).toEqual([{ seq: 5, item_id: 'tool1', exit_code: 0 }]);
+
+      // Replay pruned ev-1 with IDENTICAL payload -> deduplicated to original seq 1!
+      const replaySame = store.appendEvents(session.session_id, 1, [batch[0]!], { maxRetainedEvents: 2 });
+      expect(replaySame.appended).toEqual([{ event_id: 'ev-1', seq: 1, deduplicated: true }]);
+      expect(replaySame.last_seq).toBe(7);
+
+      // Replay pruned ev-1 with DIFFERENT payload -> throws relay_idempotency_conflict!
+      let conflictErr: unknown;
+      try {
+        store.appendEvents(
+          session.session_id,
+          1,
+          [{ event_id: 'ev-1', kind: 'session.state', ts, payload_json: JSON.stringify({ status: 'failed' }) }],
+          { maxRetainedEvents: 2 },
+        );
+      } catch (err) {
+        conflictErr = err;
+      }
+      expect(conflictErr).toBeInstanceOf(RelayV2Error);
+      expect((conflictErr as RelayV2Error).code).toBe('relay_idempotency_conflict');
+      expect((conflictErr as RelayV2Error).notAdmitted).toBe(true);
+
+      // Compaction-safe resync when afterSeq < min_retained_seq - 1
+      const latestResync = store.readSessionEvents(session.session_id, { afterSeq: 0, from: 'latest' });
+      expect(latestResync.truncated).toBe(true);
+      expect(latestResync.snapshot_seq).toBe(7);
+      expect(latestResync.next_after_seq).toBe(7);
+      expect(latestResync.snapshot?.pending_approvals['apr_1']?.display_title).toBe('Run tests');
+
+      const minRetainedResync = store.readSessionEvents(session.session_id, { afterSeq: 0, from: 'min_retained' });
+      expect(minRetainedResync.truncated).toBe(true);
+      expect(minRetainedResync.events.map((e) => e.seq)).toEqual([6, 7]);
+      expect(minRetainedResync.next_after_seq).toBe(7);
+
+      // Future cursor returns empty page clamped to last_seq
+      const futurePage = store.readSessionEvents(session.session_id, { afterSeq: 999 });
+      expect(futurePage.truncated).toBe(false);
+      expect(futurePage.events).toEqual([]);
+      expect(futurePage.next_after_seq).toBe(7);
+    } finally {
+      store.close();
+    }
+  });
+
+  test('enforces max_concurrent_sessions, max_lanes quotas, idempotency, and live revocation semantics', () => {
+    const store = openRelayV2Store({ dbPath: ':memory:' });
+    try {
+      const { workerGrant, target } = seedWorkerAndTarget(store);
+      const ctrl = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        role: 'controller',
+        scopes: ['session:read', 'session:control'],
+        max_concurrent_sessions: 3,
+        max_lanes: 2,
+      });
+      const exp = new Date(Date.now() + 86_400_000).toISOString();
+
+      const s1 = store.createSession({
+        owner_principal_id: 'alice-example',
+        grant_id: ctrl.grant.grant_id,
+        title: 'Lane A #1',
+        harness_id: 'codex',
+        driver_id: 'acp-stdio',
+        lease_owner_target_id: target.target_id,
+        lease_expires_at: exp,
+        lane: 'lane-a',
+        workspace_handle: 'my-app',
+        idempotency_key: 'k1',
+        request_hash: 'rh1',
+        expires_at: exp,
+      });
+      // Idempotent replay with same hash succeeds
+      const s1Replay = store.createSession({
+        owner_principal_id: 'alice-example',
+        grant_id: ctrl.grant.grant_id,
+        title: 'Lane A #1',
+        harness_id: 'codex',
+        driver_id: 'acp-stdio',
+        lease_owner_target_id: target.target_id,
+        lease_expires_at: exp,
+        lane: 'lane-a',
+        workspace_handle: 'my-app',
+        idempotency_key: 'k1',
+        request_hash: 'rh1',
+        expires_at: exp,
+      });
+      expect(s1Replay.idempotent_replay).toBe(true);
+      expect(s1Replay.session.session_id).toBe(s1.session.session_id);
+
+      // Same idempotency_key with different request_hash -> conflict
+      expect(() =>
+        store.createSession({
+          owner_principal_id: 'alice-example',
+          grant_id: ctrl.grant.grant_id,
+          title: 'Changed',
+          harness_id: 'codex',
+          driver_id: 'acp-stdio',
+          lease_owner_target_id: target.target_id,
+          lease_expires_at: exp,
+          lane: 'lane-a',
+          workspace_handle: 'my-app',
+          idempotency_key: 'k1',
+          request_hash: 'rh-DIFFERENT',
+          expires_at: exp,
+        }),
+      ).toThrow(RelayV2Error);
+
+      // 2nd distinct lane succeeds
+      store.createSession({
+        owner_principal_id: 'alice-example',
+        grant_id: ctrl.grant.grant_id,
+        title: 'Lane B #1',
+        harness_id: 'codex',
+        driver_id: 'acp-stdio',
+        lease_owner_target_id: target.target_id,
+        lease_expires_at: exp,
+        lane: 'lane-b',
+        workspace_handle: 'my-app',
+        idempotency_key: 'k2',
+        request_hash: 'rh2',
+        expires_at: exp,
+      });
+
+      // 3rd distinct lane blocked by max_lanes=2
+      let laneErr: unknown;
+      try {
+        store.createSession({
+          owner_principal_id: 'alice-example',
+          grant_id: ctrl.grant.grant_id,
+          title: 'Lane C #1',
+          harness_id: 'codex',
+          driver_id: 'acp-stdio',
+          lease_owner_target_id: target.target_id,
+          lease_expires_at: exp,
+          lane: 'lane-c',
+          workspace_handle: 'my-app',
+          idempotency_key: 'k3',
+          request_hash: 'rh3',
+          expires_at: exp,
+        });
+      } catch (err) {
+        laneErr = err;
+      }
+      expect(laneErr).toBeInstanceOf(RelayV2Error);
+      expect((laneErr as RelayV2Error).code).toBe('relay_quota_exceeded');
+      expect((laneErr as RelayV2Error).reason).toBe('max_lanes');
+
+      // Reusing an existing lane succeeds up to max_concurrent_sessions=3
+      store.createSession({
+        owner_principal_id: 'alice-example',
+        grant_id: ctrl.grant.grant_id,
+        title: 'Lane A #2',
+        harness_id: 'codex',
+        driver_id: 'acp-stdio',
+        lease_owner_target_id: target.target_id,
+        lease_expires_at: exp,
+        lane: 'lane-a',
+        workspace_handle: 'my-app',
+        idempotency_key: 'k4',
+        request_hash: 'rh4',
+        expires_at: exp,
+      });
+
+      // 4th concurrent session blocked by max_concurrent_sessions=3
+      let concErr: unknown;
+      try {
+        store.createSession({
+          owner_principal_id: 'alice-example',
+          grant_id: ctrl.grant.grant_id,
+          title: 'Lane A #3',
+          harness_id: 'codex',
+          driver_id: 'acp-stdio',
+          lease_owner_target_id: target.target_id,
+          lease_expires_at: exp,
+          lane: 'lane-a',
+          workspace_handle: 'my-app',
+          idempotency_key: 'k5',
+          request_hash: 'rh5',
+          expires_at: exp,
+        });
+      } catch (err) {
+        concErr = err;
+      }
+      expect(concErr).toBeInstanceOf(RelayV2Error);
+      expect((concErr as RelayV2Error).code).toBe('relay_quota_exceeded');
+      expect((concErr as RelayV2Error).reason).toBe('max_concurrent_sessions');
+
+      // Revoking controller grant WITHOUT stopSessions leaves sessions untouched
+      const ctrlRevoke = store.revokeGrant(ctrl.grant.grant_id);
+      expect(ctrlRevoke.revoked).toBe(true);
+      expect(ctrlRevoke.stopped_sessions).toBe(0);
+      expect(store.getSession(s1.session.session_id)?.status).toBe('starting');
+
+      // Revoking worker grant immediately transitions active sessions to stopping & offlines target
+      const workerRevoke = store.revokeGrant(workerGrant.grant.grant_id);
+      expect(workerRevoke.revoked).toBe(true);
+      expect(workerRevoke.offlined_targets).toBe(1);
+      expect(workerRevoke.stopped_sessions).toBe(3);
+      expect(store.getTarget(target.target_id)?.status).toBe('offline');
+      expect(store.getSession(s1.session.session_id)?.status).toBe('stopping');
+    } finally {
+      store.close();
+    }
+  });
+
+  test('R147 regressions: redacted events store zero raw bytes, payload_sha256 is authoritative, bound_session_id is observer-only, token files are atomic & leave no orphaned grant', () => {
+    const store = openRelayV2Store({ dbPath: ':memory:' });
+    try {
+      const { target } = seedWorkerAndTarget(store);
+      const ctrl = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        role: 'controller',
+        scopes: ['session:read', 'session:control'],
+      });
+      const exp = new Date(Date.now() + 86_400_000).toISOString();
+
+      expect(() =>
+        issueRelayV2Grant(store, {
+          principal_id: 'alice-example',
+          role: 'controller',
+          bound_session_id: 'sess_1',
+        }),
+      ).toThrow(/bound_session_id/);
+      expect(() =>
+        store.createGrant({
+          principal_id: 'alice-example',
+          label: 'bad-bound-ctrl',
+          role: 'controller',
+          token_sha256: '7'.repeat(64),
+          bound_session_id: 'sess_1',
+          scopes: ['session:read'],
+          expires_at: exp,
+        }),
+      ).toThrow();
+
+      expect(() =>
+        store.createGrant({
+          principal_id: 'alice-example',
+          label: 'bad-exp',
+          role: 'observer',
+          token_sha256: '8'.repeat(64),
+          scopes: ['session:read'],
+          expires_at: 'not-a-timestamp',
+        }),
+      ).toThrow(/Invalid expires_at/);
+
+      const kp = generateRelayV2Ed25519Keypair();
+      expect(decodeRelayV2Ed25519PublicKeyDer(kp.publicKeyB64Url)).not.toBeNull();
+      const lastChar = kp.publicKeyB64Url[42]!;
+      const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+      const flippedChar = alphabet[(alphabet.indexOf(lastChar) ^ 1) & 63]!;
+      const nonCanonicalPub = kp.publicKeyB64Url.slice(0, 42) + flippedChar;
+      expect(decodeRelayV2Ed25519PublicKeyDer(nonCanonicalPub)).toBeNull();
+
+      const { session } = store.createSession({
+        owner_principal_id: 'alice-example',
+        grant_id: ctrl.grant.grant_id,
+        title: 'Redaction check',
+        harness_id: 'codex',
+        driver_id: 'acp-stdio',
+        lease_owner_target_id: target.target_id,
+        lease_expires_at: exp,
+        workspace_handle: 'app',
+        idempotency_key: 'red-k1',
+        request_hash: 'red-rh1',
+        expires_at: exp,
+      });
+      store.appendEvents(session.session_id, 1, [
+        {
+          event_id: 'ev_redacted_1',
+          kind: 'message.delta',
+          ts: new Date().toISOString(),
+          redacted: true,
+          payload_json: JSON.stringify({ text: 'SUPER_SECRET_NEVER_PERSIST' }),
+        },
+      ]);
+      const rawRow = store.db
+        .prepare('SELECT redacted, payload_json, bytes FROM relay_v2_session_events WHERE session_id = ? AND event_id = ?')
+        .get(session.session_id, 'ev_redacted_1') as { redacted: number; payload_json: string | null; bytes: number };
+      expect(rawRow.redacted).toBe(1);
+      expect(rawRow.payload_json).toBeNull();
+      expect(rawRow.bytes).toBe(0);
+
+      expect(() =>
+        store.db
+          .prepare(
+            'INSERT INTO relay_v2_session_events (session_id, seq, event_id, payload_sha256, lease_epoch, ts, kind, redacted, payload_json, bytes) VALUES (?, 99, ?, ?, 1, ?, ?, 1, ?, 15)',
+          )
+          .run(session.session_id, 'ev_bad_red', 'a'.repeat(64), exp, 'message.delta', '{"secret":true}'),
+      ).toThrow();
+
+      expect(() =>
+        store.appendEvents(session.session_id, 1, [
+          {
+            event_id: 'ev_forged_sha',
+            kind: 'message.delta',
+            ts: new Date().toISOString(),
+            payload_json: '{"text":"hello"}',
+            payload_sha256: '0'.repeat(64),
+          },
+        ]),
+      ).toThrow(RelayV2Error);
+
+      // Red-team fix: appendEvents enforces lease_epoch fencing
+      let epochErr: unknown;
+      try {
+        store.appendEvents(session.session_id, 99, [
+          {
+            event_id: 'ev_stale_epoch',
+            kind: 'message.delta',
+            ts: new Date().toISOString(),
+            payload_json: '{"text":"stale"}',
+          },
+        ]);
+      } catch (err) {
+        epochErr = err;
+      }
+      expect(epochErr).toBeInstanceOf(RelayV2Error);
+      expect((epochErr as RelayV2Error).code).toBe('relay_epoch_mismatch');
+      expect(store.getSession(session.session_id)?.last_seq).toBe(1);
+
+      // Red-team fix: sweepExpiredEventDedupe preserves dedupe rows for retained events,
+      // and even on a ledger miss appendEvents consults retained relay_v2_session_events
+      const quietAppend = store.appendEvents(session.session_id, 1, [
+        {
+          event_id: 'ev_quiet_1',
+          kind: 'message.delta',
+          ts: new Date().toISOString(),
+          payload_json: '{"text":"quiet"}',
+        },
+      ]);
+      expect(quietAppend.appended[0]?.seq).toBe(2);
+      const farFutureIso = new Date(Date.now() + 7 * 86_400_000).toISOString();
+      expect(store.sweepExpiredEventDedupe(farFutureIso)).toBe(0);
+      store.db
+        .prepare('DELETE FROM relay_v2_event_dedupe WHERE session_id = ? AND event_id = ?')
+        .run(session.session_id, 'ev_quiet_1');
+      const retryBatch = store.appendEvents(session.session_id, 1, [
+        {
+          event_id: 'ev_quiet_1',
+          kind: 'message.delta',
+          ts: new Date().toISOString(),
+          payload_json: '{"text":"quiet"}',
+        },
+        {
+          event_id: 'ev_quiet_2',
+          kind: 'message.delta',
+          ts: new Date().toISOString(),
+          payload_json: '{"text":"after"}',
+        },
+      ]);
+      expect(retryBatch.appended).toEqual([
+        { event_id: 'ev_quiet_1', seq: 2, deduplicated: true },
+        { event_id: 'ev_quiet_2', seq: 3, deduplicated: false },
+      ]);
+
+      // Step 11 fixes: upsertTarget enforces worker grant isolation ceiling, createSession enforces allowlists/expiry,
+      // appendEvents rejects non-object JSON, message.complete preserves delta text, from='min_retained' matches snapshot_seq
+      const advisoryWorker = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        role: 'worker',
+        bound_target_id: 't-adv',
+        max_isolation_level: 'same_uid_advisory',
+        worker_trust_tier: 'sandboxed',
+      });
+      expect(() =>
+        store.upsertTarget({
+          target_id: 't-adv',
+          grant_id: advisoryWorker.grant.grant_id,
+          label: 'Escalated',
+          kind: 'local_host',
+          isolation_level: 'os_isolated',
+          trust_tier: 'sandboxed',
+          can_enforce_approvals: true,
+          allowed_workspace_roots: ['/tmp/ws'],
+          worker_incarnation_id: 'inc-adv',
+          transport: 'uds',
+        }),
+      ).toThrow(/isolation_level/);
+
+      const restrictedCtrl = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        role: 'controller',
+        scopes: ['session:read', 'session:control'],
+        allowed_targets: ['only-this-target'],
+        allowed_harnesses: ['claude'],
+      });
+      expect(() =>
+        store.createSession({
+          owner_principal_id: 'alice-example',
+          grant_id: restrictedCtrl.grant.grant_id,
+          title: 'Off-allowlist',
+          harness_id: 'codex',
+          driver_id: 'acp-stdio',
+          lease_owner_target_id: target.target_id,
+          lease_expires_at: exp,
+          workspace_handle: 'app',
+          idempotency_key: 'off-allow-k1',
+          request_hash: 'off-allow-rh1',
+          expires_at: exp,
+        }),
+      ).toThrow(/not authorized/);
+
+      expect(() =>
+        store.appendEvents(session.session_id, 1, [
+          {
+            event_id: 'ev_json_null',
+            kind: 'session.state',
+            ts: new Date().toISOString(),
+            payload_json: 'null',
+          },
+        ]),
+      ).toThrow(/JSON object/);
+
+      // Delta text preserved when message.complete carries {} and compacted
+      store.appendEvents(
+        session.session_id,
+        1,
+        [
+          { event_id: 'ev_d1', kind: 'message.delta', item_id: 'item_x', turn_id: 'turn_x', ts: new Date().toISOString(), payload_json: '{"delta":"hello "}' },
+          { event_id: 'ev_d2', kind: 'message.delta', item_id: 'item_x', turn_id: 'turn_x', ts: new Date().toISOString(), payload_json: '{"delta":"world"}' },
+          { event_id: 'ev_c1', kind: 'message.complete', item_id: 'item_x', turn_id: 'turn_x', ts: new Date().toISOString(), payload_json: '{}' },
+        ],
+        { maxRetainedEvents: 1 },
+      );
+      const latestSnap = store.readSessionEvents(session.session_id, { afterSeq: 0, from: 'latest' });
+      expect(latestSnap.snapshot?.last_messages_by_turn['turn_x']?.text).toBe('hello world');
+
+      // Pass 4 fixes: upsertTarget checks current clock (not backdated last_seen_at),
+      // enforces worker_allowed_roots & worker_allowed_drivers; createSession enforces can_enforce_approvals;
+      // appendEvents checks lease_expires_at & enforces write-boundary sanitization
+      const scopedWorker = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        role: 'worker',
+        bound_target_id: 't-scoped',
+        max_isolation_level: 'same_uid_advisory',
+        worker_trust_tier: 'standard',
+        worker_allowed_roots: ['/tmp/allowed'],
+        worker_allowed_drivers: ['acp-stdio'],
+        ttl_seconds: 60,
+        now: new Date('2026-01-01T00:00:00Z'),
+      });
+      expect(() =>
+        store.upsertTarget({
+          target_id: 't-scoped',
+          grant_id: scopedWorker.grant.grant_id,
+          label: 'Backdated expired',
+          kind: 'local_host',
+          isolation_level: 'same_uid_advisory',
+          trust_tier: 'standard',
+          can_enforce_approvals: false,
+          allowed_workspace_roots: ['/tmp/allowed'],
+          worker_incarnation_id: 'inc-s1',
+          transport: 'uds',
+          last_seen_at: '2026-01-01T00:00:10Z',
+          now: new Date('2026-01-01T01:00:00Z'),
+        }),
+      ).toThrow(/expired/);
+      expect(() =>
+        store.upsertTarget({
+          target_id: 't-scoped',
+          grant_id: scopedWorker.grant.grant_id,
+          label: 'Disallowed root',
+          kind: 'local_host',
+          isolation_level: 'same_uid_advisory',
+          trust_tier: 'standard',
+          can_enforce_approvals: false,
+          allowed_workspace_roots: ['/tmp/other'],
+          worker_incarnation_id: 'inc-s2',
+          transport: 'uds',
+          now: new Date('2026-01-01T00:00:10Z'),
+        }),
+      ).toThrow(/worker_allowed_roots/);
+      expect(() =>
+        store.upsertTarget({
+          target_id: 't-scoped',
+          grant_id: scopedWorker.grant.grant_id,
+          label: 'Disallowed driver',
+          kind: 'local_host',
+          isolation_level: 'same_uid_advisory',
+          trust_tier: 'standard',
+          can_enforce_approvals: false,
+          allowed_workspace_roots: ['/tmp/allowed'],
+          drivers: ['raw-pty'],
+          worker_incarnation_id: 'inc-s3',
+          transport: 'uds',
+          now: new Date('2026-01-01T00:00:10Z'),
+        }),
+      ).toThrow(/worker_allowed_drivers/);
+
+      const advTarget = store.upsertTarget({
+        target_id: 't-adv',
+        grant_id: advisoryWorker.grant.grant_id,
+        label: 'Advisory only',
+        kind: 'local_host',
+        isolation_level: 'same_uid_advisory',
+        trust_tier: 'sandboxed',
+        can_enforce_approvals: false,
+        allowed_workspace_roots: ['/tmp/ws'],
+        worker_incarnation_id: 'inc-adv-ok',
+        transport: 'uds',
+      });
+      let enforceErr: unknown;
+      try {
+        store.createSession({
+          owner_principal_id: 'alice-example',
+          grant_id: ctrl.grant.grant_id,
+          title: 'Needs enforced approvals',
+          harness_id: 'codex',
+          driver_id: 'acp-stdio',
+          lease_owner_target_id: advTarget.target_id,
+          lease_expires_at: exp,
+          require_enforced_approvals: true,
+          workspace_handle: 'app',
+          idempotency_key: 'enf-k1',
+          request_hash: 'enf-rh1',
+          expires_at: exp,
+        });
+      } catch (err) {
+        enforceErr = err;
+      }
+      expect(enforceErr).toBeInstanceOf(RelayV2Error);
+      expect((enforceErr as RelayV2Error).code).toBe('relay_target_cannot_enforce_approvals');
+
+      // Expired lease cannot append events even at matching epoch
+      expect(() =>
+        store.appendEvents(
+          session.session_id,
+          1,
+          [{ event_id: 'ev_exp_lease', kind: 'message.delta', ts: new Date().toISOString(), payload_json: '{"text":"late"}' }],
+          { now: new Date(Date.now() + 3 * 86_400_000) },
+        ),
+      ).toThrow(RelayV2Error);
+
+      // Unsanitized secret payload is automatically fail-closed redacted at write boundary
+      const synthTok = ['ghp', '1234567890abcdefghijklmnopqrstuvwxyz1234'].join('_');
+      store.appendEvents(session.session_id, 1, [
+        {
+          event_id: 'ev_unredacted_secret',
+          kind: 'message.delta',
+          ts: new Date().toISOString(),
+          payload_json: JSON.stringify({ text: 'leaked ' + synthTok }),
+        },
+      ]);
+      const secRow = store.db
+        .prepare('SELECT redacted, payload_json, bytes FROM relay_v2_session_events WHERE session_id = ? AND event_id = ?')
+        .get(session.session_id, 'ev_unredacted_secret') as { redacted: number; payload_json: string | null; bytes: number };
+      expect(secRow.redacted).toBe(1);
+      expect(secRow.payload_json).toBeNull();
+      expect(secRow.bytes).toBe(0);
+
+      // Pass 5 fixes:
+      // 1. Root '/' worktree overlaps relay dir
+      expect(() => assertWorktreeRootOutsideRelayDir('/', '/private/relay')).toThrow(RelayV2StoreSecurityError);
+
+      // 2. Empty worker_allowed_roots=[] denies all roots (not unrestricted)
+      const emptyRootWorker = issueRelayV2Grant(store, {
+        principal_id: 'alice-example',
+        role: 'worker',
+        bound_target_id: 't-empty-roots',
+        max_isolation_level: 'same_uid_advisory',
+        worker_trust_tier: 'standard',
+        worker_allowed_roots: [],
+      });
+      expect(() =>
+        store.upsertTarget({
+          target_id: 't-empty-roots',
+          grant_id: emptyRootWorker.grant.grant_id,
+          label: 'Empty root allowlist',
+          kind: 'local_host',
+          isolation_level: 'same_uid_advisory',
+          trust_tier: 'standard',
+          can_enforce_approvals: false,
+          allowed_workspace_roots: ['/tmp/ws'],
+          worker_incarnation_id: 'inc-er',
+          transport: 'uds',
+        }),
+      ).toThrow(/worker_allowed_roots/);
+
+      // 3. createSession rejects secret-bearing workspace_meta & offline/revoked target
+      expect(() =>
+        store.createSession({
+          owner_principal_id: 'alice-example',
+          grant_id: ctrl.grant.grant_id,
+          title: 'Secret meta',
+          harness_id: 'codex',
+          driver_id: 'acp-stdio',
+          lease_owner_target_id: target.target_id,
+          lease_expires_at: exp,
+          workspace_handle: 'app',
+          workspace_meta: { repo: 'https://user:supersecretpass@example.com/repo.git' },
+          idempotency_key: 'sec-meta-k1',
+          request_hash: 'sec-meta-rh1',
+          expires_at: exp,
+        }),
+      ).toThrow(RelayV2Error);
+
+      // 4. payload_sha256 supplied still persists sanitized workspace-rewritten JSON;
+      //    split-chunk secret across message.delta is redacted during snapshot fold
+      const rawWsPayload = JSON.stringify({ path: '/work/app/src/index.ts' });
+      const rawWsSha = createHash('sha256').update(rawWsPayload).digest('hex');
+      store.appendEvents(
+        session.session_id,
+        1,
+        [{ event_id: 'ev_ws_sha', kind: 'message.delta', ts: new Date().toISOString(), payload_json: rawWsPayload, payload_sha256: rawWsSha }],
+        { sanitizeOpts: { env: {}, allowedWorkspaceRoots: ['/work/app'] } },
+      );
+      const wsRow = store.db
+        .prepare('SELECT payload_json FROM relay_v2_session_events WHERE session_id = ? AND event_id = ?')
+        .get(session.session_id, 'ev_ws_sha') as { payload_json: string };
+      expect(wsRow.payload_json).toContain('<workspace>/src/index.ts');
+      expect(wsRow.payload_json).not.toContain('/work/app/');
+
+      const splitHalfA = ['ghp', '1234567890'].join('_');
+      const splitHalfB = 'abcdefghijklmnopqrstuvwxyz1234';
+      store.appendEvents(
+        session.session_id,
+        1,
+        [
+          { event_id: 'ev_split_1', kind: 'message.delta', item_id: 'item_split', turn_id: 'turn_split', ts: new Date().toISOString(), payload_json: JSON.stringify({ delta: splitHalfA }) },
+          { event_id: 'ev_split_2', kind: 'message.delta', item_id: 'item_split', turn_id: 'turn_split', ts: new Date().toISOString(), payload_json: JSON.stringify({ delta: splitHalfB }) },
+          { event_id: 'ev_split_3', kind: 'message.complete', item_id: 'item_split', turn_id: 'turn_split', ts: new Date().toISOString(), payload_json: '{}' },
+        ],
+        { maxRetainedEvents: 1, sanitizeOpts: { env: {} } },
+      );
+      const splitSnap = store.readSessionEvents(session.session_id, { afterSeq: 0, from: 'latest' });
+      expect(splitSnap.snapshot?.last_messages_by_turn['turn_split']?.text).toBe('[redacted]');
+
+      // Secret-bearing envelope field (item_id) refused before SQLite insert even when redacted=true
+      expect(() =>
+        store.appendEvents(session.session_id, 1, [
+          {
+            event_id: 'ev_bad_env_1',
+            item_id: 'item:' + synthTok,
+            kind: 'message.delta',
+            ts: new Date().toISOString(),
+            redacted: true,
+            payload_json: null,
+          },
+        ]),
+      ).toThrow(RelayV2Error);
+
+      // 5. Revoked/offline target rejected by createSession + revokePrincipalGrants cascades to approvals/webhooks
+      const nowStr = new Date().toISOString();
+      store.db
+        .prepare(
+          `INSERT INTO relay_v2_approvals (
+             approval_id, session_id, lease_epoch, worker_incarnation_id, event_seq, native_request_id,
+             action_kind, canonical_action_json, canonical_action_sha256, risk_tier,
+             display_title, display_summary, status, created_at, expires_at
+           ) VALUES ('apr_1', ?, 1, 'inc-1', 1, 'req_1', 'command', '{}', ?, 'high', 'Run cmd', 'desc', 'pending', ?, ?)`,
+        )
+        .run(session.session_id, 'a'.repeat(64), nowStr, exp);
+      store.db
+        .prepare(
+          `INSERT INTO relay_v2_webhooks (webhook_id, grant_id, url, secret_plain, event_kinds_json, status, created_at, expires_at)
+           VALUES ('wh_1', ?, 'https://example.com/hook', 'sec', '["*"]', 'active', ?, ?)`,
+        )
+        .run(ctrl.grant.grant_id, nowStr, exp);
+      store.db
+        .prepare(
+          `INSERT INTO relay_v2_webhook_deliveries (delivery_id, webhook_id, session_id, event_seq, payload_json, status, attempts, next_attempt_at, created_at)
+           VALUES ('del_1', 'wh_1', ?, 1, '{}', 'pending', 0, ?, ?)`,
+        )
+        .run(session.session_id, nowStr, nowStr);
+      const prinRev = store.revokePrincipalGrants('alice-example');
+      expect(prinRev.revoked_grants).toBeGreaterThan(0);
+      expect(store.db.prepare("SELECT status FROM relay_v2_approvals WHERE approval_id = 'apr_1'").get()).toEqual({ status: 'cancelled' });
+      expect(store.db.prepare("SELECT status FROM relay_v2_webhooks WHERE webhook_id = 'wh_1'").get()).toEqual({ status: 'disabled' });
+      expect(store.db.prepare("SELECT status FROM relay_v2_webhook_deliveries WHERE delivery_id = 'del_1'").get()).toEqual({ status: 'dlq' });
+
+      const existingTok = join(workDir, 'existing-tok.txt');
+      writeFileSync(existingTok, 'keep-me\n', { mode: 0o600 });
+      const grantsBefore = store.listGrants({ include_revoked: true }).length;
+      expect(() =>
+        issueRelayV2Grant(store, {
+          principal_id: 'alice-example',
+          role: 'observer',
+          out_token_file: existingTok,
+        }),
+      ).toThrow(RelayV2StoreSecurityError);
+      expect(store.listGrants({ include_revoked: true }).length).toBe(grantsBefore);
+      expect(readFileSync(existingTok, 'utf8')).toBe('keep-me\n');
+
+      if (process.platform !== 'win32') {
+        const sharedDir = join(workDir, 'non-sticky-shared');
+        mkdirSync(sharedDir, { mode: 0o777 });
+        chmodSync(sharedDir, 0o777);
+        expect(() => writePrivateTokenFile(join(sharedDir, 'tok'), 'secret\n')).toThrow(RelayV2StoreSecurityError);
+      }
+    } finally {
+      store.close();
+    }
+  });
+});
