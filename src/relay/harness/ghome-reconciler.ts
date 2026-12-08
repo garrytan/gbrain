@@ -478,6 +478,7 @@ export interface ReconcilerBackend {
     reply_message: string | null;
     pin_verified?: boolean;
     override_op_id?: string | null;
+    override_resolved_at?: string | null;
     nowMs?: number;
   }): Promise<{ applied: boolean; reason?: string; audit?: RelayVideoPermissionAuditRecord }> | { applied: boolean; reason?: string; audit?: RelayVideoPermissionAuditRecord };
 }
@@ -978,7 +979,7 @@ export async function reconcileResolvedEntries(opts: {
     const recencyCutoffMs = nowMs - (defaultUndoWindowMs + 60_000);
     for (const [queueId, entry] of byQueueId.entries()) {
       if (awaitingByQueueId.has(queueId) || entry.source === 'external' || isAiAuthoredEntry(entry)) continue;
-      const entryTs = parseIsoMs(entry.resolved_at);
+      const entryTs = parseIsoMs(entry.undone_at) ?? parseIsoMs(entry.resolved_at);
       const entryUndoUntil = parseIsoMs(entry.undoable_until);
       const isRecentTs = entryTs !== null && entryTs >= recencyCutoffMs;
       const hasFutureUndo = entryUndoUntil !== null && entryUndoUntil >= nowMs;
@@ -997,6 +998,8 @@ export async function reconcileResolvedEntries(opts: {
             op_id: opId,
             decision: 'undo',
             reply_message: null,
+            override_op_id: entry.op_id ?? null,
+            override_resolved_at: maxIsoTimestamp(entry.undone_at, entry.resolved_at),
             nowMs,
           });
           if (undone.applied) summary.undone++;
@@ -1011,6 +1014,7 @@ export async function reconcileResolvedEntries(opts: {
           reply_message: replyMsg,
           pin_verified: entry.pin_verified === true,
           override_op_id: entry.op_id ?? null,
+          override_resolved_at: normalizeIsoTimestamp(entry.resolved_at),
           nowMs,
         });
         if (applied.applied) summary.finalized++;
@@ -1087,15 +1091,11 @@ export async function reconcileSingleSyncEntry(opts: {
       if (!fileEntry || fileEntry.source === 'external' || isAiAuthoredEntry(fileEntry)) {
         return 'ignored';
       }
+      if (fileEntry.op_id && entry.op_id && fileEntry.op_id !== entry.op_id) return 'ignored';
       if (isUndone) {
         if (!entryIsExplicitlyUndone(fileEntry)) return 'ignored';
-      } else {
-        if (entryIsExplicitlyUndone(fileEntry) || normalizeGHomeDecision(fileEntry) !== decision) {
-          return 'ignored';
-        }
-        if (fileEntry.op_id && entry.op_id && fileEntry.op_id !== entry.op_id) {
-          return 'ignored';
-        }
+      } else if (entryIsExplicitlyUndone(fileEntry) || normalizeGHomeDecision(fileEntry) !== decision) {
+        return 'ignored';
       }
       authoritativeEntry = fileEntry;
     }
@@ -1105,6 +1105,8 @@ export async function reconcileSingleSyncEntry(opts: {
         op_id: work.op_id,
         decision: 'undo',
         reply_message: null,
+        override_op_id: authoritativeEntry.op_id ?? null,
+        override_resolved_at: maxIsoTimestamp(authoritativeEntry.undone_at, authoritativeEntry.resolved_at),
         nowMs,
       });
       return undone.applied ? 'undone' : 'ignored';
@@ -1121,6 +1123,7 @@ export async function reconcileSingleSyncEntry(opts: {
       reply_message: replyMsg,
       pin_verified: authoritativeEntry.pin_verified === true,
       override_op_id: authoritativeEntry.op_id ?? null,
+      override_resolved_at: normalizeIsoTimestamp(authoritativeEntry.resolved_at),
       nowMs,
     });
     return applied.applied ? 'finalized' : 'ignored';
@@ -1248,9 +1251,12 @@ async function verifyPushAgainstAuthoritativeFile(opts: {
   const authDecision = normalizeGHomeDecision(authMatch);
   const authResolvedAt = normalizeIsoTimestamp(authMatch.resolved_at);
   const authMismatch =
+    authMatch.source === 'external' ||
+    isAiAuthoredEntry(authMatch) ||
     entryIsExplicitlyUndone(authMatch) ||
     authDecision !== decision ||
-    (resolvedAt !== null && authResolvedAt !== resolvedAt);
+    (resolvedAt !== null && authResolvedAt !== resolvedAt) ||
+    (ghomeOpId !== null && authMatch.op_id != null && authMatch.op_id !== ghomeOpId);
   if (authMismatch) {
     return markUndone();
   }

@@ -259,6 +259,8 @@ const SCHEMA_STATEMENTS: readonly string[] = [
      override_reply_message TEXT,
      overridden_at TEXT,
      override_op_id TEXT,
+     override_resolved_at TEXT,
+     undone_override_op_ids_json TEXT NOT NULL DEFAULT '[]',
      created_at TEXT NOT NULL,
      updated_at TEXT NOT NULL
    )`,
@@ -331,6 +333,12 @@ function applySchema(db: Database): void {
     }
     if (!vpAuditCols.some((c) => c.name === 'override_op_id')) {
       db.run('ALTER TABLE relay_video_permission_audit ADD COLUMN override_op_id TEXT');
+    }
+    if (!vpAuditCols.some((c) => c.name === 'override_resolved_at')) {
+      db.run('ALTER TABLE relay_video_permission_audit ADD COLUMN override_resolved_at TEXT');
+    }
+    if (!vpAuditCols.some((c) => c.name === 'undone_override_op_ids_json')) {
+      db.run("ALTER TABLE relay_video_permission_audit ADD COLUMN undone_override_op_ids_json TEXT NOT NULL DEFAULT '[]'");
     }
     const row = db.prepare('SELECT value FROM relay_meta WHERE key = ?').get('schema_version') as { value: string } | null;
     if (!row) {

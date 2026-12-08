@@ -2056,4 +2056,417 @@ describe('Pass-1 review hardening: rollback safety, state-machine cells, bounded
       await mcp.stop();
     }
   });
+
+  test('video permission override fencing: monotonic resolved_at, target op_id undo binding, and post-undo replay fence', async () => {
+    const adapter = new OpenClawAdapter({ ghomeDir });
+    const listener = new RelayListener({ transport: createStoreBackedTransport(store), adapter });
+    await listener.register();
+
+    const sent = okOutput(
+      await executeRelayTool(
+        'relay_send',
+        {
+          kind: 'workflow',
+          intent: 'bobochang.youtube.video_permission.v1',
+          payload: validVideoPermissionReq({ request_id: '01940000-0000-7000-8000-000000000081' }),
+          idempotency_key: 'idem-0032',
+        },
+        ctxFor(childA, BASE_NOW),
+      ),
+    );
+    await listener.runOnce(BASE_NOW);
+    const msg = store.getMessageForChild('child-a', sent.message_id as string, BASE_NOW)!;
+    expect(msg.status).toBe('answered');
+
+    let fakeNow = BASE_NOW + 10_000;
+    const ipc = await startUpstreamIpcServer({ store, dir: relayDir, env: ENV, now: () => fakeNow });
+    const client = createUpstreamIpcClient({ socketPath: ipc.socketPath, secretPath: ipc.secretPath });
+    const ipcBackend = createIpcBackedTransport(client);
+    try {
+      const tA = BASE_NOW + 10_000;
+      const tB = BASE_NOW + 20_000;
+      const tUndoA = BASE_NOW + 15_000;
+      const tUndoB = BASE_NOW + 25_000;
+      const tOldAfterUndo = BASE_NOW + 22_000;
+      const tC = BASE_NOW + 30_000;
+
+      // 1. Push override A (approved_by_dad) without resolvedPath (default push mode)
+      const resA = await reconcileSingleSyncEntry({
+        backend: ipcBackend,
+        entry: {
+          queue_id: `bobochang:${msg.op_id}`,
+          op_id: 'gh-ov-a',
+          action: 'approve',
+          decision: 'yes',
+          reply_message: 'Approved A',
+          resolved_at: new Date(tA).toISOString(),
+        },
+        nowMs: tA,
+      });
+      expect(resA).toBe('finalized');
+      expect(store.getVideoPermissionAudit(msg.op_id)?.override_decision).toBe('approved_by_dad');
+
+      // 2. Push newer override B (declined_by_dad) -> supersedes A
+      const resB = await reconcileSingleSyncEntry({
+        backend: ipcBackend,
+        entry: {
+          queue_id: `bobochang:${msg.op_id}`,
+          op_id: 'gh-ov-b',
+          action: 'pass',
+          decision: 'no',
+          reply_message: 'Declined B',
+          resolved_at: new Date(tB).toISOString(),
+        },
+        nowMs: tB,
+      });
+      expect(resB).toBe('finalized');
+      expect(store.getVideoPermissionAudit(msg.op_id)?.override_decision).toBe('declined_by_dad');
+      expect(store.getVideoPermissionAudit(msg.op_id)?.override_reply_message).toBe('Declined B');
+
+      // 3. Delayed replay of earlier approval A MUST NOT overwrite denial B
+      const replayA = await reconcileSingleSyncEntry({
+        backend: ipcBackend,
+        entry: {
+          queue_id: `bobochang:${msg.op_id}`,
+          op_id: 'gh-ov-a',
+          action: 'approve',
+          decision: 'yes',
+          reply_message: 'Approved A',
+          resolved_at: new Date(tA).toISOString(),
+        },
+        nowMs: tB + 1_000,
+      });
+      expect(replayA).toBe('ignored');
+      expect(store.getVideoPermissionAudit(msg.op_id)?.override_decision).toBe('declined_by_dad');
+
+      // 4. Delayed undo targeting A MUST NOT clear current override B
+      const staleUndoA = await reconcileSingleSyncEntry({
+        backend: ipcBackend,
+        entry: {
+          queue_id: `bobochang:${msg.op_id}`,
+          op_id: 'gh-ov-a',
+          status: 'undone',
+          undone_at: new Date(tUndoA).toISOString(),
+          resolved_at: new Date(tUndoA).toISOString(),
+        },
+        nowMs: tB + 2_000,
+      });
+      expect(staleUndoA).toBe('ignored');
+      expect(store.getVideoPermissionAudit(msg.op_id)?.override_decision).toBe('declined_by_dad');
+
+      // 5. Undo targeting B clears B cleanly
+      const undoB = await reconcileSingleSyncEntry({
+        backend: ipcBackend,
+        entry: {
+          queue_id: `bobochang:${msg.op_id}`,
+          op_id: 'gh-ov-b',
+          status: 'undone',
+          undone_at: new Date(tUndoB).toISOString(),
+          resolved_at: new Date(tUndoB).toISOString(),
+        },
+        nowMs: tUndoB,
+      });
+      expect(undoB).toBe('undone');
+      expect(store.getVideoPermissionAudit(msg.op_id)?.override_decision).toBeNull();
+
+      // 6. Post-undo replay of B or any older timestamped override is fenced off
+      const replayB = await reconcileSingleSyncEntry({
+        backend: ipcBackend,
+        entry: {
+          queue_id: `bobochang:${msg.op_id}`,
+          op_id: 'gh-ov-b',
+          action: 'pass',
+          decision: 'no',
+          reply_message: 'Declined B',
+          resolved_at: new Date(tB).toISOString(),
+        },
+        nowMs: tUndoB + 1_000,
+      });
+      expect(replayB).toBe('ignored');
+      const staleNew = await reconcileSingleSyncEntry({
+        backend: ipcBackend,
+        entry: {
+          queue_id: `bobochang:${msg.op_id}`,
+          op_id: 'gh-ov-old',
+          action: 'approve',
+          decision: 'yes',
+          reply_message: 'Stale after undo',
+          resolved_at: new Date(tOldAfterUndo).toISOString(),
+        },
+        nowMs: tUndoB + 2_000,
+      });
+      expect(staleNew).toBe('ignored');
+      expect(store.getVideoPermissionAudit(msg.op_id)?.override_decision).toBeNull();
+
+      // 7. A genuinely newer override C after the undo succeeds
+      const resC = await reconcileSingleSyncEntry({
+        backend: ipcBackend,
+        entry: {
+          queue_id: `bobochang:${msg.op_id}`,
+          op_id: 'gh-ov-c',
+          action: 'pass',
+          decision: 'no',
+          reply_message: 'Fresh decline C',
+          resolved_at: new Date(tC).toISOString(),
+        },
+        nowMs: tC,
+      });
+      expect(resC).toBe('finalized');
+      expect(store.getVideoPermissionAudit(msg.op_id)?.override_decision).toBe('declined_by_dad');
+      expect(store.getVideoPermissionAudit(msg.op_id)?.override_reply_message).toBe('Fresh decline C');
+    } finally {
+      await ipc.stop();
+    }
+  });
+
+  test('authoritative AI-authored or external resolved.json entry cannot corroborate a legacy parent approval push', async () => {
+    const adapter = new OpenClawAdapter({ ghomeDir });
+    const listener = new RelayListener({
+      transport: createStoreBackedTransport(store),
+      adapter,
+      policyProvider: { allowAiVideoPermission: () => false },
+    });
+    await listener.register();
+
+    const sent = okOutput(
+      await executeRelayTool(
+        'relay_send',
+        {
+          kind: 'workflow',
+          intent: 'bobochang.youtube.video_permission.v1',
+          payload: validVideoPermissionReq({ request_id: '01940000-0000-7000-8000-000000000082' }),
+          idempotency_key: 'idem-0033',
+        },
+        ctxFor(childA, BASE_NOW),
+      ),
+    );
+    await listener.runOnce(BASE_NOW);
+    const msg = store.getMessageForChild('child-a', sent.message_id as string, BASE_NOW)!;
+    expect(msg.status).toBe('awaiting_parent');
+
+    const resolvedPath = join(ghomeDir, 'resolved.json');
+    const tResolved = BASE_NOW + 10_000;
+    const tAfterDeadline = BASE_NOW + 12 * 60_000;
+
+    // 1. Authoritative file holds an AI-authored entry matching timestamp & decision
+    writeFileSync(
+      resolvedPath,
+      JSON.stringify({
+        entries: {
+          [`bobochang:${msg.op_id}`]: {
+            queue_id: `bobochang:${msg.op_id}`,
+            op_id: 'gh-ai-1',
+            bobochang_decision: 'approved_by_ai',
+            decision: 'yes',
+            resolved_at: new Date(tResolved).toISOString(),
+            undoable_until: new Date(tResolved + 60_000).toISOString(),
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    const aiCorroborated = await reconcileSingleSyncEntry({
+      backend: createStoreBackedTransport(store),
+      resolvedPath,
+      entry: {
+        queue_id: `bobochang:${msg.op_id}`,
+        op_id: 'gh-ai-1',
+        decision: 'yes',
+        resolved_at: new Date(tResolved).toISOString(),
+        undoable_until: new Date(tResolved + 60_000).toISOString(),
+      },
+      nowMs: tAfterDeadline,
+    });
+    expect(aiCorroborated).toBe('undone');
+    expect(store.getMessageForChild('child-a', sent.message_id as string, tAfterDeadline)?.status).toBe('awaiting_parent');
+
+    // 2. Authoritative file holds a source:'external' entry with newer timestamp
+    const tExt = BASE_NOW + 20_000;
+    writeFileSync(
+      resolvedPath,
+      JSON.stringify({
+        entries: {
+          [`bobochang:${msg.op_id}`]: {
+            queue_id: `bobochang:${msg.op_id}`,
+            op_id: 'gh-ext-1',
+            source: 'external',
+            decision: 'yes',
+            resolved_at: new Date(tExt).toISOString(),
+            undoable_until: new Date(tExt + 60_000).toISOString(),
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    const extCorroborated = await reconcileSingleSyncEntry({
+      backend: createStoreBackedTransport(store),
+      resolvedPath,
+      entry: {
+        queue_id: `bobochang:${msg.op_id}`,
+        op_id: 'gh-ext-1',
+        decision: 'yes',
+        resolved_at: new Date(tExt).toISOString(),
+        undoable_until: new Date(tExt + 60_000).toISOString(),
+      },
+      nowMs: tAfterDeadline,
+    });
+    expect(extCorroborated).toBe('undone');
+    expect(store.getMessageForChild('child-a', sent.message_id as string, tAfterDeadline)?.status).toBe('awaiting_parent');
+
+    // 3. Mismatched op_id between push and authoritative parent entry is also rejected
+    const tMismatch = BASE_NOW + 30_000;
+    writeFileSync(
+      resolvedPath,
+      JSON.stringify({
+        entries: {
+          [`bobochang:${msg.op_id}`]: {
+            queue_id: `bobochang:${msg.op_id}`,
+            op_id: 'gh-real-parent',
+            decision: 'yes',
+            resolved_at: new Date(tMismatch).toISOString(),
+            undoable_until: new Date(tMismatch + 60_000).toISOString(),
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    const mismatchOp = await reconcileSingleSyncEntry({
+      backend: createStoreBackedTransport(store),
+      resolvedPath,
+      entry: {
+        queue_id: `bobochang:${msg.op_id}`,
+        op_id: 'gh-other-push',
+        decision: 'yes',
+        resolved_at: new Date(tMismatch).toISOString(),
+        undoable_until: new Date(tMismatch + 60_000).toISOString(),
+      },
+      nowMs: tAfterDeadline,
+    });
+    expect(mismatchOp).toBe('undone');
+    expect(store.getMessageForChild('child-a', sent.message_id as string, tAfterDeadline)?.status).toBe('awaiting_parent');
+  });
+
+  test('video permission audit rejects missing message, mismatched child, non-video intent, or mismatched video/request id', async () => {
+    const vpSent = okOutput(
+      await executeRelayTool(
+        'relay_send',
+        {
+          kind: 'workflow',
+          intent: 'bobochang.youtube.video_permission.v1',
+          payload: validVideoPermissionReq({ request_id: '01940000-0000-7000-8000-000000000083' }),
+          idempotency_key: 'idem-0034',
+        },
+        ctxFor(childA, BASE_NOW),
+      ),
+    );
+    const vpMsg = store.getMessageForChild('child-a', vpSent.message_id as string, BASE_NOW)!;
+
+    const choreSent = okOutput(
+      await executeRelayTool(
+        'relay_send',
+        {
+          kind: 'workflow',
+          intent: 'bobochang.chore.list.v1',
+          idempotency_key: 'idem-0035',
+        },
+        ctxFor(childA, BASE_NOW),
+      ),
+    );
+    const choreMsg = store.getMessageForChild('child-a', choreSent.message_id as string, BASE_NOW)!;
+
+    const baseAudit = {
+      op_id: vpMsg.op_id,
+      queue_id: `bobochang:${vpMsg.op_id}`,
+      request_id: '01940000-0000-7000-8000-000000000083',
+      child_id: 'child-a',
+      video_id: VIDEO_ID,
+      decision: 'approved_by_ai' as const,
+      decided_by: 'ai_policy' as const,
+      reply_message: 'ok',
+      risk_level: 'low' as const,
+      intelligibility_score: 0.9,
+      undoable_until: new Date(BASE_NOW + 600_000).toISOString(),
+    };
+
+    const ipc = await startUpstreamIpcServer({ store, dir: relayDir, env: ENV });
+    const client = createUpstreamIpcClient({ socketPath: ipc.socketPath, secretPath: ipc.secretPath });
+    try {
+      // Missing relay_messages row
+      const missingOp = 'f'.repeat(32);
+      await expect(
+        client.recordVideoPermissionAudit({ ...baseAudit, op_id: missingOp, queue_id: `bobochang:${missingOp}` }),
+      ).rejects.toThrow(/400 audit_message_mismatch/);
+
+      // Child mismatch (child-b audit targeting child-a's op_id)
+      await expect(
+        client.recordVideoPermissionAudit({ ...baseAudit, child_id: 'child-b' }),
+      ).rejects.toThrow(/400 audit_message_mismatch/);
+
+      // Non-video intent message
+      await expect(
+        client.recordVideoPermissionAudit({ ...baseAudit, op_id: choreMsg.op_id, queue_id: `bobochang:${choreMsg.op_id}` }),
+      ).rejects.toThrow(/400 audit_message_mismatch/);
+
+      // Mismatched video_id
+      await expect(
+        client.recordVideoPermissionAudit({ ...baseAudit, video_id: 'zzzzzzzzzzz' }),
+      ).rejects.toThrow(/400 audit_message_mismatch/);
+
+      // Mismatched request_id
+      await expect(
+        client.recordVideoPermissionAudit({ ...baseAudit, request_id: '01940000-0000-7000-8000-000000000099' }),
+      ).rejects.toThrow(/400 audit_message_mismatch/);
+
+      expect(store.getVideoPermissionAudit(vpMsg.op_id)).toBeNull();
+      expect(store.getVideoPermissionAudit(choreMsg.op_id)).toBeNull();
+    } finally {
+      await ipc.stop();
+    }
+  });
+
+  test('post-normalization digest scan rejects zero-width-split host path or credential before storage', () => {
+    const sneakyPath = ['/', '\u200B', 'Users/alice-example/private'].join('');
+    const sneakyDigest = validDetailedDigest({
+      digest_id: '01940000-0000-7000-8000-000000000084',
+      watched_items: [
+        {
+          video_id: VIDEO_ID,
+          title: `Watched ${sneakyPath}`,
+          channel_title: 'Channel A',
+          watched_seconds: 120,
+          duration_seconds: 180,
+          completion_ratio: 0.67,
+          topics: ['science'],
+        },
+      ],
+    }) as unknown as ActivityDetailedDigestRequest;
+
+    expect(() => store.putActivityDigest('child-a', sneakyDigest, BASE_NOW)).toThrow(/secret- or path-bearing/);
+    expect(store.getActivityDigest('child-a', '01940000-0000-7000-8000-000000000084')).toBeNull();
+  });
+
+  test('homework-push and sync-decision CLI do not echo malformed JSON contents to stderr', () => {
+    const badPath = join(root, 'malformed-export.json');
+    const cliDb = join(relayDir, 'cli-malformed.sqlite');
+    const marker = 'UNQUOTED_PRIVATE_SCHOOL_NOTE_991';
+    writeFileSync(badPath, `{ "title": ${marker} }`, { mode: 0o600 });
+
+    const runCli = (args: string[]) =>
+      spawnSync(process.execPath, ['--no-env-file', 'src/cli.ts', ...args], {
+        cwd: REPO,
+        env: { ...process.env, GBRAIN_HOME: root, GBRAIN_SKIP_STARTUP_HOOKS: '1' },
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+
+    const hwRes = runCli(['relay', 'homework-push', '--file', badPath, '--direct', '--db-path', cliDb]);
+    expect(hwRes.status).not.toBe(0);
+    expect(hwRes.stderr).toContain('Invalid JSON in --file');
+    expect(hwRes.stderr).not.toContain(marker);
+
+    const sdRes = runCli(['relay', 'sync-decision', '--file', badPath, '--direct', '--db-path', cliDb]);
+    expect(sdRes.status).not.toBe(0);
+    expect(sdRes.stderr).toContain('Invalid JSON in --file');
+    expect(sdRes.stderr).not.toContain(marker);
+  });
 });

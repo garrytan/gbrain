@@ -7,13 +7,13 @@ export const RELAY_FORBIDDEN_IMPORTS_CLEAN: boolean = true;
 export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["canary.ts", "de66e00cb45c9008c4cfbf8d4c119540183238628707880290b784d69a503b61"],
 
-  ["harness/ghome-reconciler.ts", "e880412bf7efc79e6113b5e91892bfeeb67584095c0bdbddee5e6645d04b7cfb"],
+  ["harness/ghome-reconciler.ts", "83e3ebc9577ed86e7e033497c7cc5cae757d11d0a58558b51a8fd5200f33b9ab"],
 
   ["harness/openclaw-adapter.ts", "3e8df763f5b91e8424b66884098225c3dbb380951d21b259f8cbe074416ea377"],
 
   ["harness/types.ts", "9483bfc9b5ad100ff737c255b61aa36ad067db3d66fbe5084670c11139d7ad77"],
 
-  ["listener.ts", "3119899f322a5c6f165be6639da14b6605ecbd2fbc998e07f0ece4cb92949a8e"],
+  ["listener.ts", "2458ca0a5c1d4dff3727c90d88a75f667c834538636f00c4b6839db4b5452ff4"],
 
   ["mcp-server.ts", "9479f26eb16e6bcf29e0c7ec9a4ea454b96eeaf1856f155a76474d1aa3853ffb"],
 
@@ -31,15 +31,17 @@ export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-sqlite-messages.ts", "196414e3eae97b8b5e86398773a742c709064303e45a42e16511c3a8d7ccce32"],
 
-  ["store-sqlite-open.ts", "145e5afaef5d079af61529f53662c78dab853be917dd4206eb049847cb5f7854"],
+  ["store-sqlite-open.ts", "ed8217f9610927a08101a4f0f082c6f6497129bedd1e92a9a52f1b9cbc77b721"],
 
-  ["store-sqlite.ts", "b5b4c060e297713e98531f4ac183dc628a273ed960cb43d880e430c3ef4de5fc"],
+  ["store-sqlite-v1-1.ts", "151146d65f7b856391896170d711f23dcc48f4259f54e749afc9003486ba25ce"],
+
+  ["store-sqlite.ts", "c0c65ffd13007ed23921bdb0daa4e39e74f7858c2bb22db7d62a74af75119205"],
 
   ["store.ts", "b32fb769b963be53b3a4985389acc20375755823f7aefa9c791833edb2eea7d1"],
 
-  ["types.ts", "a41c87b312cb9e10825e708bba9004b949ab89156575a17a0ad4c3414b824cba"],
+  ["types.ts", "bd9bd687c2eea0613338b95c296c7a72a8cc22324a32232c84a224938196f312"],
 
-  ["upstream-ipc.ts", "41e3c27e062d7ec4be978038dd6c621a42d6f5b766ad83d15c5d6d2effdf6606"],
+  ["upstream-ipc.ts", "953af500d7b6af468a5c8360636423fc96b3c9c992d1817f58a75d02ece1bdf6"],
 
   ["video-permission-policy.ts", "7572557c10c283b81945c09d9eebdc149e36c243f70c959a8b093e8c3de6de21"],
 

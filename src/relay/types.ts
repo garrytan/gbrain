@@ -423,6 +423,8 @@ export interface RelayVideoPermissionAuditRecord {
   override_reply_message: string | null;
   overridden_at: string | null;
   override_op_id: string | null;
+  override_resolved_at: string | null;
+  undone_override_op_ids: string[];
   created_at: string;
   updated_at: string;
 }
@@ -434,7 +436,8 @@ export type VideoPermissionOverrideReason =
   | 'window_expired'
   | 'already_overridden'
   | 'not_overridden'
-  | 'parent_pin_required';
+  | 'parent_pin_required'
+  | 'stale_override';
 
 export type ActivityDetailedDigestAgeBand = 'age_6_8' | 'age_9_12';
 
@@ -991,6 +994,7 @@ export interface RelayStore {
     reply_message: string | null;
     pin_verified?: boolean;
     override_op_id?: string | null;
+    override_resolved_at?: string | null;
     nowMs?: number;
   }): { applied: boolean; reason?: VideoPermissionOverrideReason; audit?: RelayVideoPermissionAuditRecord };
 

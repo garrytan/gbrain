@@ -177,6 +177,7 @@ export function createIpcBackedTransport(client: UpstreamIpcClient): RelayUpstre
         reply_message: input.reply_message,
         pin_verified: input.pin_verified,
         override_op_id: input.override_op_id,
+        override_resolved_at: input.override_resolved_at,
       }),
   };
 }

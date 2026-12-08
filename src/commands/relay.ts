@@ -497,13 +497,7 @@ async function runSyncDecision(args: string[]): Promise<void> {
   let entry: GHomeResolvedEntry;
 
   if (filePath) {
-    let rawParsed: unknown;
-    try {
-      rawParsed = JSON.parse(readFileSync(filePath, 'utf8'));
-    } catch (err) {
-      throw new Error(`Invalid JSON in --file ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    entry = parseStrictPushDecisionEntry(rawParsed);
+    entry = parseStrictPushDecisionEntry(readJsonFileOrThrow(filePath));
   } else {
     const queueId = readFlagValue(args, '--queue-id');
     if (!queueId) {
@@ -569,6 +563,21 @@ async function runSyncDecision(args: string[]): Promise<void> {
   }
 }
 
+function readJsonFileOrThrow(filePath: string): unknown {
+  let rawText: string;
+  try {
+    rawText = readFileSync(filePath, 'utf8');
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : 'read_error';
+    throw new Error(`Unable to read --file ${filePath} (${code})`);
+  }
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    throw new Error(`Invalid JSON in --file ${filePath}`);
+  }
+}
+
 async function runHomeworkPush(args: string[]): Promise<void> {
   const jsonMode = isJsonMode(args);
   const direct = hasFlag(args, '--direct');
@@ -576,12 +585,7 @@ async function runHomeworkPush(args: string[]): Promise<void> {
   if (!filePath) {
     throw new Error('gbrain relay homework-push requires --file <json>');
   }
-  let rawParsed: unknown;
-  try {
-    rawParsed = JSON.parse(readFileSync(filePath, 'utf8'));
-  } catch (err) {
-    throw new Error(`Invalid JSON in --file ${filePath}: ${err instanceof Error ? err.message : String(err)}`);
-  }
+  const rawParsed = readJsonFileOrThrow(filePath);
   const valid = validateIntentPayload('bobochang.homework.sync.v1', 'response', rawParsed);
   if (!valid.ok) {
     throw new Error(`Invalid homework snapshot: ${valid.message}`);

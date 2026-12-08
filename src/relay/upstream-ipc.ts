@@ -531,24 +531,34 @@ class UpstreamIpcRoutes {
             return { status: 422, body: { error: 'audit_record_rejected' } };
           }
         }
-        const audit = store.recordVideoPermissionAudit(
-          {
-            op_id: rec.op_id,
-            queue_id: rec.queue_id,
-            request_id: rec.request_id,
-            child_id: rec.child_id,
-            video_id: rec.video_id,
-            decision: rec.decision as VideoPermissionDecision,
-            decided_by: rec.decided_by,
-            reply_message: (rec.reply_message as string | null | undefined) ?? null,
-            risk_level: rec.risk_level as VideoPermissionRiskLevel,
-            intelligibility_score: rec.intelligibility_score,
-            requires_parent_pin: Boolean(rec.requires_parent_pin),
-            undoable_until: (rec.undoable_until as string | null | undefined) ?? null,
-          },
-          this.now(),
-        );
-        return ok({ audit });
+        try {
+          const audit = store.recordVideoPermissionAudit(
+            {
+              op_id: rec.op_id,
+              queue_id: rec.queue_id,
+              request_id: rec.request_id,
+              child_id: rec.child_id,
+              video_id: rec.video_id,
+              decision: rec.decision as VideoPermissionDecision,
+              decided_by: rec.decided_by,
+              reply_message: (rec.reply_message as string | null | undefined) ?? null,
+              risk_level: rec.risk_level as VideoPermissionRiskLevel,
+              intelligibility_score: rec.intelligibility_score,
+              requires_parent_pin: Boolean(rec.requires_parent_pin),
+              undoable_until: (rec.undoable_until as string | null | undefined) ?? null,
+            },
+            this.now(),
+          );
+          return ok({ audit });
+        } catch (err) {
+          if (err instanceof RelayStoreSecurityError) {
+            return { status: 422, body: { error: 'audit_record_rejected' } };
+          }
+          if (err instanceof RangeError) {
+            return bad('audit_message_mismatch');
+          }
+          throw err;
+        }
       }
       case 'POST /video-permission-override': {
         if (
@@ -557,7 +567,8 @@ class UpstreamIpcRoutes {
           (body.decision !== 'approved_by_dad' && body.decision !== 'declined_by_dad' && body.decision !== 'undo') ||
           !optional(body.reply_message, (x): x is string => isShort(x, 300)) ||
           !optional(body.pin_verified, (x): x is boolean => typeof x === 'boolean') ||
-          !optional(body.override_op_id, (x): x is string => isShort(x, 128))
+          !optional(body.override_op_id, (x): x is string => isShort(x, 128)) ||
+          !optional(body.override_resolved_at, isTime)
         ) {
           return bad();
         }
@@ -566,16 +577,27 @@ class UpstreamIpcRoutes {
             return { status: 422, body: { error: 'override_rejected' } };
           }
         }
-        return ok(
-          store.overrideVideoPermissionAudit({
-            op_id: body.op_id,
-            decision: body.decision,
-            reply_message: (body.reply_message as string | null | undefined) ?? null,
-            pin_verified: body.pin_verified === true,
-            override_op_id: (body.override_op_id as string | null | undefined) ?? null,
-            nowMs: this.now(),
-          }),
-        );
+        try {
+          return ok(
+            store.overrideVideoPermissionAudit({
+              op_id: body.op_id,
+              decision: body.decision,
+              reply_message: (body.reply_message as string | null | undefined) ?? null,
+              pin_verified: body.pin_verified === true,
+              override_op_id: (body.override_op_id as string | null | undefined) ?? null,
+              override_resolved_at: (body.override_resolved_at as string | null | undefined) ?? null,
+              nowMs: this.now(),
+            }),
+          );
+        } catch (err) {
+          if (err instanceof RelayStoreSecurityError) {
+            return { status: 422, body: { error: 'override_rejected' } };
+          }
+          if (err instanceof RangeError) {
+            return bad('invalid_override');
+          }
+          throw err;
+        }
       }
       case 'POST /homework-snapshot': {
         const snapshot = body.snapshot;
@@ -821,6 +843,7 @@ export interface UpstreamIpcClient {
     reply_message: string | null;
     pin_verified?: boolean;
     override_op_id?: string | null;
+    override_resolved_at?: string | null;
   }): Promise<{ applied: boolean; reason?: string; audit?: RelayVideoPermissionAuditRecord }>;
   listActivityDigests(opts: { child_id: string; since_iso?: string; until_iso?: string; limit?: number }): Promise<RelayStoredActivityDigest[]>;
   putHomeworkSnapshot(snapshot: HomeworkSyncEnvelope): Promise<HomeworkSyncEnvelope>;
