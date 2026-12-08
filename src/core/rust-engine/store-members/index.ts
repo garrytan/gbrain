@@ -1,3 +1,4 @@
+import * as catalogHoldTriple from './catalog-hold-triple.ts';
 import * as poolPairs from './pool-pairs.ts';
 import * as originPurgeReads from './origin-purge-reads.ts';
 import * as tokenGrantWrites from './token-grant-writes.ts';
@@ -128,6 +129,7 @@ import * as doctorCheckpoints from './doctor-checkpoints.ts';
 const initSchema: StoreMember<[], void> = async () => undefined;
 
 export const STORE_MEMBERS = {
+  ...catalogHoldTriple,
   initSchema,
   ...config, ...sources, ...tags, ...versions, ...chunks, ...search, ...links, ...graph, ...timeline,
   getPage: pages.getPage, readPageSnapshot: pages.readPageSnapshot, putPage: pages.putPage, deletePage: pages.deletePage,

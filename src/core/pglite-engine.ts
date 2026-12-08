@@ -1,3 +1,5 @@
+import * as catalogIdentityImpl from './engine-sql/shared-catalog-identity.ts';
+import * as originHoldDeleteImpl from './engine-sql/origin-hold-delete.ts';
 import * as staleOriginRelease from './engine-sql/stale-origin-release.ts';
 import * as originPurgeReads from './engine-sql/origin-purge-reads.ts';
 import type {McpRequestLogRow} from './engine-sql/telemetry.ts';
@@ -2118,6 +2120,9 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   addAccessGroupMembers(groupId: string, memberIds: readonly string[]) { return accessMembersImpl.addAccessGroupMembers(this.engineSql, groupId, memberIds); }
   removeAccessGroupMembers(groupId: string, memberIds: readonly string[]) { return accessMembersImpl.removeAccessGroupMembers(this.engineSql, groupId, memberIds); }
   deleteAccessGroup(id: string) { return accessMembersImpl.deleteAccessGroup(this.engineSql, id); }
+  readSharedSkillCatalogIdentity() { return catalogIdentityImpl.readSharedSkillCatalogIdentity(this.engineSql); }
+  deleteOriginHoldRows(op: 'derived-origin-park' | 'owed-page-purge', pageIds: readonly number[]) { return originHoldDeleteImpl.deleteOriginHoldRows(this, op, pageIds); }
+  deletePurgedPageHolds(sourceId: string, slug: string, pageId?: number | null) { return pagePurgeSweepImpl.deletePurgedPageHolds(this, sourceId, slug, pageId ?? null); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this); }

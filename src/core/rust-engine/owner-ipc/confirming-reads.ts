@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readSharedSkillCatalogIdentity',
   'listNearestFacts',
   'listCallOffCueFacts',
   'listPooledFactRows',
@@ -211,6 +212,8 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  deletePurgedPageHolds: 'ask the operator to inspect exact hold rows before another attempt',
+  deleteOriginHoldRows: 'ask the operator to inspect exact hold rows before another attempt',
   setAccessMemberDisabled: 'ask the operator to inspect the exact member and group rows before another attempt',
   setAccessMemberEmail: 'ask the operator to inspect the exact member and group rows before another attempt',
   setAccessMemberKind: 'ask the operator to inspect the exact member and group rows before another attempt',

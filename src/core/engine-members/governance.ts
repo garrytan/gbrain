@@ -4,6 +4,7 @@ import type * as TrustWithdrawalsSql from '../engine-sql/trust-withdrawals.ts';
 import type * as TrustWriteGateSql from '../engine-sql/trust-write-gate.ts';
 
 export interface GovernanceMembers {
+  readSharedSkillCatalogIdentity(): Promise<import('../engine-sql/shared-catalog-identity.ts').SharedSkillCatalogIdentity | undefined>;
   listArchivedSourceRows(): Promise<SourceArchiveSql.ArchivedSourceListRow[]>;
   archiveSource(sourceId: string, ttlHours: number): Promise<SourceArchiveSql.ArchivedSourceRow | null>;
   moveFactWithdrawalSubject(sourceId: string, oldSlug: string, newSlug: string): Promise<void>;
