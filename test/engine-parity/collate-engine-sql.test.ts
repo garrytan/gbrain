@@ -1,29 +1,12 @@
-/**
- * BrainEngine parity — the engine-sql reads list text keys in byte order on every engine and locale.
- *
- * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: the reads below return rows in byte order of their text keys on every engine arm (PGLite always;
- *    Postgres with DATABASE_URL; the Rust arm with GBRAIN_TEST_RUST_ARM=1), as PGLite and the Rust store sort:
- *    a member's bound credentials, config values, entity alias rows, a page's tags, takes sorted by since_date,
- *    the files listing, the code-symbol reads, the wanted-pages list, the entity identity list, the resolver
- *    candidate reads, the fact health, bulk-day and repair reads, the link, graph and path reads, the page
- *    listings and their keysets, salience and enrich candidates, and the notifier, hold and withdrawal reads.
- *  - Regression: an en_US Postgres sorted these keys by its locale, which skips punctuation (`ab` before `a-z`),
- *    so a LIMIT kept other rows, a keyset page skipped or repeated pages, and lists came back in another order
- *    than on PGLite and Rust brains.
- *  - Why existing coverage misses it: the cases used keys that sort the same in every locale, and CI's Postgres
- *    runs in C.UTF-8. Every case here mixes `a-z`, `a/z` and `ab`; run it against an en_US Postgres to see it fail.
- *  - Seam: none. Cases that need tied times (updated_at, deleted_at, first_due_at) write the rows in one transaction,
- *    whose start time every engine stamps on each row.
- */
-import { describe, expect } from 'bun:test';
-import { createSource, parityArms } from './harness.ts';
+
+import { createSource, parityArms, recordFenceRetirement } from './harness.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { BYTE_SLUGS, MIXED_SLUGS, byteOrder } from '../helpers/byte-order.ts';
 import type { ChunkInput, PageInput } from '../../src/core/types.ts';
 import { chunk } from './chunk-fixtures.ts';
 import type { NewFact, TakeBatchInput } from '../../src/core/engine.ts';
+import { describe, expect } from 'bun:test';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -480,6 +463,65 @@ describe('entity, graph, salience and enrich reads sort by byte', () => {
     const spellings = TEXT.map((k) => `shared/${k}.md`);
     const out = (await engine.listOriginClaims('default', spellings, { lockKeys: spellings })).map((r) => r.slug);
     expect(out).toEqual(BYTES.map((k) => `o/${k}`));
+    return out;
+  });
+});
+
+describe('hold, notifier and withdrawal reads sort by byte', () => {
+  parityTest('listSourceWantedMarkers keeps its order for markers of one due time', {
+    methods: ['transaction', 'upsertWantedMarker', 'listSourceWantedMarkers'],
+  }, async (engine) => {
+    // One transaction stamps every marker with its start time (now()), so the due times tie.
+    await engine.transaction(async (tx) => {
+      for (const intent of ['full', 'pull', 'freshness'] as const) {
+        await tx.upsertWantedMarker({ sourceId: 'default', intent, wantedHead: intent === 'freshness' ? 'abc' : null, requestedBy: 'webhook' });
+      }
+    });
+    const out = (await engine.listSourceWantedMarkers('default')).map((m) => m.intent);
+    expect(out).toEqual(['freshness', 'full', 'pull']);
+    return out;
+  });
+
+  parityTest('readGitHoldRecords and readHeldPageRows list hold rows by byte source id then fingerprint', {
+    methods: ['putPage', 'getPage', 'readSourceState', 'writeGitHoldRow', 'readGitHoldRecords', 'readHeldPageRows'],
+  }, async (engine, backend) => {
+    for (const source of SOURCES) await createSource(engine, backend, source);
+    const pageIds: string[] = [];
+    for (const source of SOURCES) {
+      await engine.putPage('h/page', note('held'), { sourceId: source });
+      const page = (await engine.getPage('h/page', { sourceId: source }))!;
+      pageIds.push(String(page.id));
+      const { incarnation } = (await engine.readSourceState(source))!;
+      // The hold's fingerprint is source:incarnation:path, so within one source the path orders the rows.
+      for (const fp of TEXT) {
+        const record = { source_id: source, incarnation, page_id: String(page.id), run_id: 'run-1', tag: `${source}|${fp}` };
+        await engine.writeGitHoldRow(source, incarnation, fp, record);
+      }
+    }
+    const records = (await engine.readGitHoldRecords<{ tag: string }>({ sourceIds: SOURCES })).map((r) => r.record.tag);
+    const held = (await engine.readHeldPageRows<{ tag: string }>(pageIds)).map((r) => r.record.tag);
+    const want = byteOrder(SOURCES.flatMap((s) => TEXT.map((k) => `${s}|${k}`)));
+    expect({ records, held }).toEqual({ records: want, held: want });
+    return { records, held };
+  });
+
+  parityTest('listUnwithdrawnFacts lists retired facts by byte source id then page slug', {
+    methods: ['putPage', 'insertFact', 'expireFact', 'transaction', 'readLiveGenerationRow', 'activateGenerationRows', 'listUnwithdrawnFacts'],
+  }, async (engine, backend) => {
+    for (const source of SOURCES) await createSource(engine, backend, source);
+    for (const source of SOURCES) {
+      for (const k of TEXT) {
+        const slug = `u/${k}`;
+        await engine.putPage(slug, note(slug), { sourceId: source });
+        const fact = `retired in ${source} ${k}`;
+        const out = await engine.insertFact({ fact, entity_slug: null, visibility: 'private', source: 'fence', embedding: null } as NewFact, { source_id: source });
+        expect(await engine.expireFact(Number(out.id))).toBe(true);
+        await recordFenceRetirement(engine, source, slug, Number(out.id), { fact, visibility: 'private' });
+      }
+    }
+    const rows = await engine.listUnwithdrawnFacts(SOURCES, null, 'fact_fence');
+    const out = rows.map((r) => `${r.source_id}:${r.slug}`);
+    expect(out).toEqual(['a-z', 'ab'].flatMap((s) => BYTES.map((k) => `${s}:u/${k}`)));
     return out;
   });
 });

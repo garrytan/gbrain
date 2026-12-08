@@ -11,8 +11,13 @@ import type {
 } from '../../engine-sql/derived-generations.ts';
 import { checkGenerationJsonNumbers, checkHeldGenerationRow } from '../../engine-sql/derived-generations.ts';
 import type { LedgerScrubCounts } from '../../engine-sql/generation-ledger.ts';
-import { checkedRepairFilter } from '../../engine-sql/generation-repair.ts';
-import type { GenerationRepairFilter, GenerationRepairItemRow, HeldGenerationListRow, HeldGenerationProposalRow, RestorableGenerationRow, UnmatchedGenerationRow } from '../../engine-sql/generation-repair.ts';
+import {
+  checkActivationId, type GenerationActivationRecord, type GenerationActivationState, type GenerationOrphanRow, type PendingGenerationMemberRow,
+} from '../../engine-sql/generation-activations.ts';
+import {
+  checkedRepairFilter, type GenerationRepairFilter, type GenerationRepairItemRow, type HeldGenerationListRow, type HeldGenerationProposalRow, type RestorableGenerationRow,
+  type SourceIncarnationListRow, type UnmatchedGenerationRow,
+} from '../../engine-sql/generation-repair.ts';
 import type { FenceVersionBodyRow } from '../../engine-sql/generation-fence-evidence.ts';
 import { checkGenerationPageRowsQuery, type GenerationPageRow, type GenerationPageRowsQuery } from '../../engine-sql/generation-page-rows.ts';
 import { checkGenerationVersionProducer, type AtomOriginInputRow, type AtomWriteReceiptRow, type GenerationVersionProducer, type ProducerVersionRow }
@@ -87,6 +92,39 @@ export const scrubGenerationPageRows: StoreMember<[sourceId: string, fenceKinds:
 export const scrubGenerationTextRows: StoreMember<[sourceId: string, needles: readonly string[]], LedgerScrubCounts> = async (brain, sourceId, needles) =>
   storeCall({ member: 'scrubGenerationTextRows', sourceId }, () => brain.scrubGenerationTextRows(sourceId, [...needles]));
 
+/** Inserts the pending activation row of `key` unless a row with its id exists. `members` crosses as JSON text. Refuses an id that is not a uuid. */
+export const recordGenerationActivation: StoreMember<[key: GenerationRowKey, row: GenerationActivationRecord], void> = async (brain, key, row) => {
+  checkActivationId(row.activationId);
+  const members = JSON.stringify(row.members.map(member => ({ slug: member.slug, action: member.action, identity: member.identity, before: member.before })));
+  await storeCall({ member: 'recordGenerationActivation', sourceId: key.sourceId }, () => brain.recordGenerationActivation(key,
+    { activationId: row.activationId, expectedGeneration: row.expectedGeneration, inputPin: row.inputPin, setHash: row.setHash, members }));
+};
+
+/** Marks the activation `activationId` activated with the generation it made. */
+export const markGenerationActivated: StoreMember<[activationId: string, generationId: number], void> = async (brain, activationId, generationId) => {
+  await storeCall({ member: 'markGenerationActivated' }, () => brain.markGenerationActivated(activationId, generationId));
+};
+
+/** The activation `activationId` of `sourceId` with its generation's state and `slug`'s pending mark, or null. */
+export const readGenerationActivationState: StoreMember<[activationId: string, slug: string, sourceId: string], GenerationActivationState | null> =
+  async (brain, activationId, slug, sourceId) =>
+    storeCall({ member: 'readGenerationActivationState', sourceId }, () => brain.readGenerationActivationState(activationId, slug, sourceId));
+
+/** Clears `slug`'s pending mark on the generation the activation made. */
+export const settleGenerationMember: StoreMember<[activationId: string, slug: string], void> = async (brain, activationId, slug) => {
+  await storeCall({ member: 'settleGenerationMember' }, () => brain.settleGenerationMember(activationId, slug));
+};
+
+/** The pending items of the live generations of `sourceIds` (one kind when given). */
+export const listPendingGenerationMembers: StoreMember<[sourceIds: readonly string[], kind: string | null], PendingGenerationMemberRow[]> =
+  async (brain, sourceIds, kind) =>
+    storeCall({ member: 'listPendingGenerationMembers' }, () => brain.listPendingGenerationMembers([...sourceIds], kind));
+
+/** The orphan candidates of the pending activations of `sourceIds` (one kind when given). */
+export const listGenerationOrphanCandidates: StoreMember<[sourceIds: readonly string[], kind: string | null], GenerationOrphanRow[]> =
+  async (brain, sourceIds, kind) =>
+    storeCall({ member: 'listGenerationOrphanCandidates' }, () => brain.listGenerationOrphanCandidates([...sourceIds], kind));
+
 /** The ledger items of the generations `generationIds`. */
 export const readGenerationItemsByIds: StoreMember<[generationIds: readonly number[]], GenerationRepairItemRow[]> = async (brain, generationIds) =>
   storeCall({ member: 'readGenerationItemsByIds' }, () => brain.readGenerationItemsByIds([...generationIds]));
@@ -115,6 +153,16 @@ export const listHeldGenerationRows: StoreMember<[sourceIds: readonly string[], 
 /** The proposal and hold id of the held row `id`, or null. */
 export const readHeldGenerationProposal: StoreMember<[id: number], HeldGenerationProposalRow | null> = async (brain, id) =>
   storeCall({ member: 'readHeldGenerationProposal' }, () => brain.readHeldGenerationProposal(id));
+
+/** The incarnation of each known source of `sourceIds`, in id order: one `readSourceIncarnation` per distinct id. */
+export const listGenerationSourceIncarnations: StoreMember<[sourceIds: readonly string[]], SourceIncarnationListRow[]> = async (brain, sourceIds) => {
+  const rows: SourceIncarnationListRow[] = [];
+  for (const id of [...new Set(sourceIds)].sort()) {
+    const row = await storeCall<{ incarnation: string } | null>({ member: 'listGenerationSourceIncarnations', sourceId: id }, () => brain.readSourceIncarnation(id));
+    if (row) rows.push({ id, incarnation: row.incarnation });
+  }
+  return rows;
+};
 
 /** The item keys of `itemKeys` that a generation of `key` not held records without retiring them. */
 export const listRecordedFenceItemKeys: StoreMember<[key: GenerationRowKey, itemKeys: readonly string[]], Array<{ item_key: string }>> =

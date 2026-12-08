@@ -53,6 +53,17 @@ export const readTakeRowTrust: StoreMember<[pageId: number, rowNum: number], { i
 export const readTakeTrustRef: StoreMember<[id: number], TakeTrustRef | null> = (brain, id) =>
   storeCall({ member: 'readTakeTrustRef' }, () => brain.readTakeTrustRef(id));
 
+export const listTakePointers: StoreMember<[pageId: number], Array<{ row_num: number; superseded_by: number | null }>> = (brain, pageId) => {
+  if (!Number.isSafeInteger(pageId)) refuseMember('listTakePointers', 'a page id that is not an integer');
+  return storeCall({ member: 'listTakePointers' }, () => brain.listTakePointers(pageId));
+};
+
+export const listTakeSupersedeReceipts: StoreMember<[sourceId: string, pageId: number, slug: string], Array<{ old_row: string | null; new_row: string | null }>> =
+  (brain, sourceId, pageId, slug) => {
+    if (!Number.isSafeInteger(pageId)) refuseMember('listTakeSupersedeReceipts', 'a page id that is not an integer');
+    return storeCall({ member: 'listTakeSupersedeReceipts' }, () => brain.listTakeSupersedeReceipts(sourceId, pageId, slug));
+  };
+
 export const countZeroWeightWithTakes: StoreMember<[], { zero_weight_with_takes: number; nonzero_weight: number }> = (brain) =>
   storeCall({ member: 'countZeroWeightWithTakes' }, () => brain.countZeroWeightWithTakes());
 
