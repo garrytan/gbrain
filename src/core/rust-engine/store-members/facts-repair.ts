@@ -45,3 +45,9 @@ export const listWorldFactsFromPrivateSources: Member<'listWorldFactsFromPrivate
   const honorAliases = privateSnapshotFilterFragment('h').includes(privacyAliasSql('h'));
   return storeCall({ member: 'listWorldFactsFromPrivateSources' }, () => brain.listWorldFactsFromPrivateSources({ sourceIds, ids, honorAliases }));
 };
+
+export const readFactSnapshots: Member<'readFactSnapshots'> = (brain, sourceId, ids, lock) => {
+  if (lock) refuseMember('readFactSnapshots', 'a row lock (FOR UPDATE)');
+  wholeIds('readFactSnapshots', ids);
+  return storeCall({ member: 'readFactSnapshots' }, () => brain.readFactSnapshots({ sourceId, ids }));
+};

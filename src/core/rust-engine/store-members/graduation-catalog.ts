@@ -6,9 +6,8 @@
  *
  * Export only BrainEngine members from this file.
  */
-import type { CatalogKeyspace, CatalogRelations } from '../../engine-sql/graduation-catalog.ts';
-import { storeCall } from './common.ts';
-import type { StoreMember } from './common.ts';
+import type { CatalogForeignKey, CatalogKeyspace, CatalogRelations } from '../../engine-sql/graduation-catalog.ts';
+import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
 interface StoreKeyspaceCatalog { format_version: number; keyspaces: CatalogKeyspace[] }
 
@@ -16,3 +15,11 @@ export const listCatalogRelations: StoreMember<[], CatalogRelations> = async (br
   const catalog = await storeCall({ member: 'listCatalogRelations' }, () => brain.keyspaces()) as StoreKeyspaceCatalog;
   return { store: 'keyspaces', formatVersion: catalog.format_version, keyspaces: catalog.keyspaces };
 };
+
+export const readCatalogSchemaVersion: StoreMember<[], number | null> = async (brain) => {
+  const info = await storeCall({ member: 'readCatalogSchemaVersion' }, () => brain.info()) as { schema_version?: number | null };
+  return typeof info.schema_version === 'number' ? info.schema_version : null;
+};
+
+export const listCatalogForeignKeys: StoreMember<[], CatalogForeignKey[]> = async () =>
+  refuseMember('listCatalogForeignKeys', 'the store checks each family\'s references in code and keeps no list of them');

@@ -1,6 +1,19 @@
-
+/**
+ * The count and list reads of takes, salience and code edges (engine-sql/takes-reads.ts), served by the store
+ * (rust/docs/store/takes-reads.md).
+ *
+ * `countMcpResolvedTakes` reads the caller's source and holder scope. Under `excludePrivate` the SQL adds the page
+ * policy of the caller in context (`privatePagesFilterForCaller('p')`): `storePagePolicy` sends the flags the store
+ * applies, with the caller's reader identity and private-readable grant (the same caller the scorecard it decorates
+ * serves), and refuses with `engine_capability_missing` for a caller whose folder rules, audience or lineage widen
+ * the policy.
+ *
+ * The reads and the delete of `gbrain extract takes` (readLivePageIdBySlug through findTakeId) and stampTakeResolvedAt refuse a page, take or
+ * row id that is not an integer, as the SQL's integer casts refuse it.
+ */
+import type { HorizonBasis, HorizonScanRow, TakeHorizonRow } from '../../engine-sql/takes-reads.ts';
 import { checkTakePreimageRead } from '../../engine-sql/takes-reads.ts';
-import type { AbandonedTakeRow, HolderResolvedTakeRow, PageTierRef, PurgeTakesSpec, TakePreimage, TakePreimageRead, TakesLeavingFence, TakeTrustRef } from '../../engine-sql/takes-reads.ts';
+import type { AbandonedTakeRow, HeldFenceTakeRow, HeldFenceTakeSpec, HolderResolvedTakeRow, PageTierRef, PurgeTakesSpec, TakePreimage, TakePreimageRead, TakesLeavingFence, TakeTrustRef } from '../../engine-sql/takes-reads.ts';
 import { storedTrustTier } from '../../trust/tier.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
@@ -8,6 +21,9 @@ export const planFactPurgeTakes: StoreMember<[spec: PurgeTakesSpec], Array<{ id:
   storeCall({ member: 'planFactPurgeTakes' }, () => brain.planFactPurgeTakes({
     sourceId: spec.sourceId, factIds: [...spec.factIds], factHash: spec.factHash, subject: spec.subject,
   }));
+
+export const listTakeRowsForPage: StoreMember<[pageId: number], Array<{ row_num: number; claim: string }>> = (brain, pageId) =>
+  storeCall({ member: 'listTakeRowsForPage' }, () => brain.listTakeRowsForPage(pageId));
 
 /** The store reads the page's takes by row number and joins the incoming rows as the SQL does; the arguments are checked first. */
 export const readTakePreimages: StoreMember<[read: TakePreimageRead], Array<{ preimage: TakePreimage; gone: boolean }>> = async (brain, read) => {
@@ -17,6 +33,19 @@ export const readTakePreimages: StoreMember<[read: TakePreimageRead], Array<{ pr
     pageId: read.pageId, by: read.by, gone: [...read.gone], incoming: read.incoming.map(take => ({ ...take })),
   }));
 };
+
+/**
+ * The page's takes by row number while its take_fence generation is held `fence_absent` in the store's generation
+ * ledger (`derived_generations`), none otherwise. `resolved_at` comes back as a Date, as the SQL engines read it.
+ */
+export const listHeldFenceTakeRows: StoreMember<[spec: HeldFenceTakeSpec], HeldFenceTakeRow[]> = async (brain, spec) => {
+  const rows = await storeCall<HeldFenceTakeRow[]>({ member: 'listHeldFenceTakeRows', sourceId: spec.sourceId }, () => brain.listHeldFenceTakeRows({
+    sourceId: spec.sourceId, kind: spec.kind, ownerKey: spec.ownerKey, pageId: spec.pageId }));
+  return rows.map(row => ({ ...row, resolved_at: row.resolved_at == null ? null : new Date(row.resolved_at) }));
+};
+
+export const readTakeRowTrust: StoreMember<[pageId: number, rowNum: number], { id: number; claim: string; trust_tier: string } | null> =
+  (brain, pageId, rowNum) => storeCall({ member: 'readTakeRowTrust' }, () => brain.readTakeRowTrust(pageId, rowNum));
 
 export const readTakeTrustRef: StoreMember<[id: number], TakeTrustRef | null> = (brain, id) =>
   storeCall({ member: 'readTakeTrustRef' }, () => brain.readTakeTrustRef(id));
@@ -101,4 +130,52 @@ export const findTakeId: StoreMember<[pageId: number, rowNum: number], number | 
 export const listTakeHoldersAtRows: StoreMember<[pageId: number, rowNums: readonly number[]], string[]> = async (brain, pageId, rowNums) => {
   ints('listTakeHoldersAtRows', [pageId, ...rowNums]);
   return await storeCall({ member: 'listTakeHoldersAtRows' }, () => brain.listTakeHoldersAtRows(pageId, [...rowNums])) as string[];
+};
+
+/** The takes publication's prepare step: `resolved_at` of the take at a row number (carried from 098c048ad6). */
+export const stampTakeResolvedAt: StoreMember<[pageId: number, rowNum: number, resolvedAt: string], void> =
+  async (brain, pageId, rowNum, resolvedAt) => {
+    ints('stampTakeResolvedAt', [pageId, rowNum]);
+    await storeCall({ member: 'stampTakeResolvedAt' }, () => brain.stampTakeResolvedAt(pageId, rowNum, resolvedAt));
+  };
+
+/** The takes publication's prepare step: the holders a request used, kept in its authority. */
+export const recordTakeHoldersUsed: StoreMember<[requestId: string, holders: readonly string[]], void> = async (brain, requestId, holders) => {
+  await storeCall({ member: 'recordTakeHoldersUsed' }, () => brain.recordTakeHoldersUsed(requestId, [...holders]));
+};
+
+// take_horizons (store A 0x06, takes/horizons.rs): `gbrain takes horizon` and the forecast journal.
+export const readTakeClaim: StoreMember<[takeId: number], string | null> = async (brain, takeId) => {
+  ints('readTakeClaim', [takeId]);
+  const claim = await storeCall({ member: 'readTakeClaim' }, () => brain.readTakeClaim(takeId)) as string | null;
+  return claim ?? null;
+};
+
+export const upsertTakeHorizon: StoreMember<[h: { takeId: number; claimSha256: string; horizonDate: string; basis: HorizonBasis }], void> =
+  async (brain, h) => {
+    ints('upsertTakeHorizon', [h.takeId]);
+    await storeCall({ member: 'upsertTakeHorizon' }, () =>
+      brain.upsertTakeHorizon({ takeId: h.takeId, claimSha256: h.claimSha256, horizonDate: h.horizonDate, basis: h.basis }));
+  };
+
+export const deleteTakeHorizon: StoreMember<[takeId: number], boolean> = async (brain, takeId) => {
+  ints('deleteTakeHorizon', [takeId]);
+  return (await storeCall({ member: 'deleteTakeHorizon' }, () => brain.deleteTakeHorizon(takeId))) === true;
+};
+
+export const listTakeHorizons: StoreMember<[takeIds: readonly number[] | null], TakeHorizonRow[]> = async (brain, takeIds) => {
+  const ids = takeIds === null ? null : ints('listTakeHorizons', takeIds);
+  const rows = await storeCall({ member: 'listTakeHorizons' }, () => brain.listTakeHorizons(ids)) as TakeHorizonRow[];
+  return rows.map(r => ({
+    take_id: Number(r.take_id), horizon_date: r.horizon_date, basis: r.basis, set_at: new Date(r.set_at).toISOString(),
+    claim_sha256: r.claim_sha256, claim: r.claim,
+  }));
+};
+
+export const listHorizonScanRows: StoreMember<[sourceId: string | null], HorizonScanRow[]> = async (brain, sourceId) => {
+  const rows = await storeCall({ member: 'listHorizonScanRows' }, () => brain.listHorizonScanRows(sourceId)) as HorizonScanRow[];
+  return rows.map(r => ({
+    id: Number(r.id), claim: r.claim, since_date: r.since_date ?? null, basis: r.basis ?? null,
+    claim_sha256: r.claim_sha256 ?? null, horizon_date: r.horizon_date ?? null,
+  }));
 };

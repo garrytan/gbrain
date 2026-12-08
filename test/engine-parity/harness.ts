@@ -44,7 +44,6 @@ import {
   archiveRustSource, createRustSource, newRustBrain, putRustOpCheckpointRow, rustPageDeletedAt, rustAccessBrain, openRustBrain, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal, type DivergenceRow, createRustMember, type MemberSeed,
 } from './rust-arm.ts';
 import { isEngineMember, readStopPins, refusalFacts, rustServes, rustServesCapability, setupRefusalStep, setupStep, today, type StopPin } from './rust-refusals.ts';
-import { refreshRustPageOrigin } from './rust-arm.ts';
 
 /** The backends a parity arm can run on: the SQL ones every suite selects, and the opt-in Rust engine. */
 export type ParityBackend = TestBackend | 'rust';
@@ -335,15 +334,6 @@ export async function stampUpdatedAt(engine: BrainEngine, backend: ParityBackend
     default:
       return assertNever(backend);
   }
-}
-
-/**
- * Fixture: record a live page's file origin, as an importer does. The SQL arms use the typed `refreshPageOrigin`; the Rust
- * engine does not serve that member yet, so its arm writes the same record through the store.
- */
-export async function setPageOrigin(engine: BrainEngine, backend: ParityBackend, slug: string, refresh: { sourceId: string; sourcePath: string; sourceUri?: string | null }): Promise<void> {
-  if (backend === 'rust') return refreshRustPageOrigin(engine, slug, refresh);
-  await engine.refreshPageOrigin(slug, refresh);
 }
 
 /**

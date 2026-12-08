@@ -58,6 +58,8 @@ export const PAGES_MEMBERS = {
   readSeedTitleSlugs: 'pages',
   readPageBodySizes: 'pages',
   getPage: 'pages',
+  moveTwinPageChildren: 'pages',
+  movePageVersions: 'pages',
   recordRenameAlias: 'pages',
   readPageSnapshot: 'pages',
   // the chronicle decision's stored truth lead and a page write's pre-admission reads (engine-sql/page-mutation-reads.ts)
@@ -170,11 +172,13 @@ export const PAGES_MEMBERS = {
   listStaleSyncSourceIds: 'sources',
   listSourceIds: 'sources',
   readSoleSourceId: 'sources',
+  lockAllSourceRows: 'sources',
   readSourceRow: 'sources',
   lockSourceRow: 'sources',
   lockSourceForUpdate: 'sources',
   countSourcePages: 'sources',
   readPageIdentity: 'sources',
+  writeSourceUpstreamObservation: 'sources',
   insertSource: 'sources',
   deleteSourceRecord: 'sources',
   advanceSourceCommit: 'sources',
@@ -269,6 +273,7 @@ export const PAGES_MEMBERS = {
   deleteOpCheckpoint: 'persistence_journal',
   deleteOpCheckpointPaths: 'persistence_journal',
   readOpCheckpointRecords: 'persistence_journal',
+  listPreviewHashCheckpoints: 'persistence_journal',
   writeOpCheckpointRecords: 'persistence_journal',
   readAtomGeneration: 'persistence_journal',
   recordAtomGenerationBump: 'persistence_journal',
@@ -276,6 +281,8 @@ export const PAGES_MEMBERS = {
   // A managed sync run's journal reads and the sync.admission stamp and probes (sync-admitted.ts, sync-concurrent-write.ts,
   // sync-admission.ts): persistence_journal's request, page receipt, checkpoint and cycle-lock rows.
   readAdmittedWriteRequests: 'persistence_journal',
+  readPageRevisionWriter: 'persistence_journal',
+  readRevisionWriterRequest: 'persistence_journal',
   writeSyncAdmissionStamp: 'persistence_journal',
   readSyncAdmissionEffects: 'persistence_journal',
   // Postgres's whole-source sync pass cursor (persistence/sync-pass.ts readPages). The store has no cursor; a Rust sync
@@ -287,6 +294,14 @@ export const PAGES_MEMBERS = {
   // Repair bookkeeping (engine-sql/repair-bookkeeping.ts): source incarnations, writer bindings and connector
   // checkpoints are persistence_journal's; a loop's fact row and its expiry are facts'.
   listSourceIncarnations: 'persistence_journal',
+  listOrphanBindings: 'persistence_journal',
+  deleteOrphanBinding: 'persistence_journal',
+  readLoopFactState: 'facts',
+  expireSourceFactNow: 'facts',
+  listConnectorSources: 'persistence_journal',
+  listOrphanConnectorCheckpoints: 'persistence_journal',
+  countConnectorCheckpointsKeyed: 'persistence_journal',
+  deleteOrphanConnectorCheckpoint: 'persistence_journal',
   // Managed-sync orphans and owned content (engine-sql/managed-sync-orphans.ts, engine-sql/owned-content.ts): the op
   // checkpoints, requests and writer bindings are persistence_journal's; a config row is config's.
   listManagedSyncOrphanRows: 'persistence_journal',
@@ -302,15 +317,25 @@ export const PAGES_MEMBERS = {
   listOwnedContentRows: 'persistence_journal',
   readContentReceiptBinding: 'persistence_journal',
   readConfigForUpdate: 'config',
+  // The page repair reads (engine-sql/repair-page-reads.ts): answered from the store's page invariants.
+  countPageChildOrphans: 'pages',
+  readOriginIndexState: 'pages',
+  listOriginTwinCounts: 'pages',
   // The alias targets of repair aliases and doctor dangling_aliases (engine-sql/alias-orphans.ts).
   listAliasTargets: 'pages',
   deleteOrphanedAliases: 'pages',
   // The page scans of repair safe-chunks, origin-twins, ghost-pages and legacy-twins (engine-sql/repair-page-scans.ts).
   listSafeChunksPending: 'pages',
+  listLiveOriginPages: 'pages',
+  listOriginClaimants: 'pages',
   listRepairScanPages: 'pages',
   listUnreviewedSyncTombstones: 'pages',
+  listTwinMergeLosers: 'pages',
   // The plan reads of repair frontmatter and segmented-tiling and the source hold listing (engine-sql/repair-plan-scans.ts).
   listPagesByOriginPath: 'pages',
+  readDriftConflictBounds: 'pages',
+  listDriftConflictGroups: 'pages',
+  readDriftConflictDetails: 'pages',
   listUntiledSegmentedPages: 'pages',
   listSourceHoldRecords: 'pages',
   // The Git sync hold writes and reads (engine-sql/git-holds.ts): hold rows are op checkpoints.
