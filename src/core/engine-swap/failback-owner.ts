@@ -2,6 +2,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { callerAccessRecord } from '../search/private-visibility.ts';
+import { callerIsRemote } from '../rust-engine/owner-ipc/client.ts';
 import { failbackDatabaseIdentity, verifyFailbackDatabaseOwner } from '../engine-sql/managed-failback-sql.ts';
 
 export interface OwnerPrimary { engine: BrainEngine; close(): Promise<void> }
@@ -15,7 +16,7 @@ export interface FailbackOwnerDeps {
 /** No caller record means the trusted local CLI; a remote/member scope never inherits that authority. */
 export function assertFailbackOwner(): void {
   const caller = callerAccessRecord();
-  if (caller && (!caller.owner || caller.audience !== null || caller.actor || caller.applyRemoteReadPolicy)) {
+  if (callerIsRemote() || (caller && (!caller.owner || caller.audience !== null || caller.actor || caller.applyRemoteReadPolicy))) {
     throw opError('permission_denied', 'Only the brain owner on the brain host can start failback. Nothing was read.',
       'Run failback from the brain owner’s local CLI.');
   }
