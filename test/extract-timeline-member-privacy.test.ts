@@ -3,10 +3,11 @@
  * Regression: unmanaged extraction linked hidden sources; timeline reads checked the entity, not the reference.
  * Existing managed tests cover stored markup only. These cases use real access-member HTTP calls on all three engines.
  */
-import { expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { rmSync } from 'node:fs';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { operations } from '../src/core/operations.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { openRustBrain, closeRustBrain } from './engine-parity/rust-arm.ts';
@@ -23,15 +24,21 @@ const SUMMARY = 'zqc11summary';
 const TEXT = `Cedar Example discussed ${TITLE} and ${SUMMARY}.`;
 const MARKUP_SECRET = 'zqmanaged-markup-private-excerpt';
 const arms = ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : []), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])];
+// One PGLite engine for the file, wiped before each case that takes it (test/helpers/reset-pglite.ts).
+let pglite: PGLiteEngine;
+beforeAll(async () => {
+  pglite = new PGLiteEngine();
+  await pglite.connect({}); await pglite.initSchema();
+}, 120_000);
+afterAll(async () => { await pglite.disconnect(); });
 async function open(arm: string): Promise<{ engine: BrainEngine; close(): Promise<void> }> {
   if (arm === 'postgres') return isolatedPersistencePostgres(process.env.DATABASE_URL!);
   if (arm === 'rust') {
     const { engine, dir } = await openRustBrain();
     return { engine: engine as unknown as BrainEngine, close: async () => { await closeRustBrain(engine); rmSync(dir, { recursive: true, force: true }); } };
   }
-  const engine = new PGLiteEngine();
-  await engine.connect({}); await engine.initSchema();
-  return { engine, close: () => engine.disconnect() };
+  await resetPgliteState(pglite);
+  return { engine: pglite, close: async () => {} };
 }
 for (const arm of arms) for (const extractor of ['operator', 'member'] as const) {
   test(`${arm}: ${extractor} extraction keeps hidden source out of member timeline`, async () => {

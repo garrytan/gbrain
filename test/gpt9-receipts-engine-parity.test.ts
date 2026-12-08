@@ -2,10 +2,11 @@
  * GPT finding 7 runs through real PGLite, isolated Postgres, and the Rust
  * addon. Finding 9 runs where memory_proposals exists (PGLite and Postgres).
  */
-import { expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { rmSync } from 'node:fs';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
@@ -28,15 +29,21 @@ const ATTEST_OPS = [...RECEIPT_OPS, 'memory_propose'];
 const ALICE = 'alice@receipt.test';
 const BOB = 'bob@receipt.test';
 
+// One PGLite engine for the file, wiped before each case that takes it (test/helpers/reset-pglite.ts).
+let pglite: PGLiteEngine;
+beforeAll(async () => {
+  pglite = new PGLiteEngine();
+  await pglite.connect({}); await pglite.initSchema();
+}, 120_000);
+afterAll(async () => { await pglite.disconnect(); });
 async function open(arm: Arm): Promise<{ engine: BrainEngine; close(): Promise<void> }> {
   if (arm === 'postgres') return isolatedPersistencePostgres(process.env.GBRAIN_TEST_DATABASE_URL!);
   if (arm === 'rust') {
     const { engine, dir } = await openRustBrain();
     return { engine: engine as unknown as BrainEngine, close: async () => { await closeRustBrain(engine); rmSync(dir, { recursive: true, force: true }); } };
   }
-  const engine = new PGLiteEngine();
-  await engine.connect({}); await engine.initSchema();
-  return { engine, close: () => engine.disconnect() };
+  await resetPgliteState(pglite);
+  return { engine: pglite, close: async () => {} };
 }
 
 const reader = <T>(claim: object, fn: () => Promise<T>) => withRemoteCaller(true, () =>
