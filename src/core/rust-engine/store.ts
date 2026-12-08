@@ -372,6 +372,38 @@ export async function storedSeedIdAt(addon: object, dir: string): Promise<Stored
   }
 }
 
+/**
+ * The retire-only exclusive open of the brain directory `dir` (`Pool.holdToRetire`): no format upgrade, no seed or
+ * fingerprint-context check and no read or write, so a reseed or restart can move or delete a store every normal open refuses
+ * (`shadow_reseed_required`) while it holds the store's own lock. A record file a crash left open gets redb's recovery first,
+ * which rewrites its housekeeping pages. `seedId` is the seed the store records, or null. Rejects as the open does
+ * (`rust_store_locked` while another handle holds it, `rust_store_unreadable`); `close` releases the lock.
+ */
+export interface RetireHold { seedId: string | null; close(): Promise<void> }
+export async function holdStoreToRetire(addon: object, dir: string): Promise<RetireHold> {
+  type HoldPool = StorePool & { holdToRetire?: (dir: string) => Promise<unknown>; releaseRetireHold?: (id: string) => Promise<unknown> };
+  const { Pool } = addon as { Pool: new (threads: number) => HoldPool };
+  const pool = new Pool(1);
+  const shutdown = (): Promise<void> => pool.shutdown(STORE_SHUTDOWN_WAIT_MS).then(() => undefined, () => undefined);
+  let held: { holdId: string; seedId: string | null };
+  try {
+    if (typeof pool.holdToRetire !== 'function' || typeof pool.releaseRetireHold !== 'function') throw new Error('this addon has no holdToRetire');
+    held = await pool.holdToRetire(dir) as { holdId: string; seedId: string | null };
+  } catch (error) {
+    await shutdown();
+    throw mapStoreError(error, { member: 'holdToRetire' });
+  }
+  let released = false;
+  return {
+    seedId: typeof held.seedId === 'string' ? held.seedId : null,
+    async close() {
+      if (released) return;
+      released = true;
+      try { await pool.releaseRetireHold!(held.holdId); } finally { await shutdown(); }
+    },
+  };
+}
+
 export async function verifyStoreDir(addon: object, dir: string, expected?: StoreSnapshotManifest): Promise<StoreVerifyReport> {
   const { Pool } = addon as { Pool: new (threads: number) => StorePool & { verifyStoreDir?: (dir: string, options: object) => Promise<unknown> } };
   const pool = new Pool(1);

@@ -6,8 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
-import { openRustStore } from '../src/core/rust-engine/store.ts';
+import { holdStoreToRetire, openRustStore } from '../src/core/rust-engine/store.ts';
 import { runEngineShadow, type EngineShadowDeps } from '../src/commands/engine-shadow.ts';
+import { clearPartialStore } from '../src/commands/engine-shadow-seed.ts';
 import { SEED_RECORD_VERSION, writeSeedRecord } from '../src/shadow/seed.ts';
 import { shadowBrainKey, shadowDirFor } from '../src/shadow/state.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -124,5 +125,73 @@ describe('a reseed refused before it changes anything (second-model review)', ()
       expect(err.join('\n')).toContain('Nothing was changed');
       expect(listing()).toEqual(before);
     });
+  });
+});
+
+describe('a reseed retires a store every normal open refuses (shadow_reseed_required)', () => {
+  withAddon('reseed --plan then --yes --expect moves the old store under retired/ through the retire-only hold', async () => {
+    addon ??= await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const real = addon;
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-reseed-retire-'));
+    dirs.push(home);
+    await withEnv({ GBRAIN_HOME: home, GBRAIN_SHADOW_SEED_BUDGET_MINUTES: undefined }, async () => {
+      const config = { engine: 'pglite' as const, database_path: join(home, 'brain.pglite') };
+      const dir = shadowDirFor(shadowBrainKey(config)!);
+      mkdirSync(join(dir, 'store'), { recursive: true });
+      copyFileSync(OLD_SEED, join(dir, 'store', 'records.redb'));
+      writeSeedRecord(dir, {
+        version: SEED_RECORD_VERSION, seed_id: 'old-seed', started_at: '2026-11-01T00:00:00.000Z', finished_at: '2026-11-01T00:05:00.000Z', primary_engine: 'pglite',
+        relations: {}, losses: { values: {}, not_copied: [], gaps: {} }, unseeded_gap_rows: {}, unseeded_gap_rows_total: 0, non_terminal_jobs: 0, segmented_pages: 0, digests: true,
+      });
+      const oldBytes = readFileSync(join(dir, 'store', 'records.redb')).length;
+      // The store itself refuses every normal open.
+      expectRecovery(await openRustStore(real, join(dir, 'store')).then(async s => { await s.close(); return null; }, e => e));
+      const out: string[] = [];
+      const err: string[] = [];
+      const deps: EngineShadowDeps = {
+        config: () => config, loadAddon: async () => ({ ok: true as const, addon: real as never }),
+        openStore: (a, p) => openRustStore(a as RustAddon, p) as never,
+        holdToRetire: (a, p) => holdStoreToRetire(a, p),
+        openPrimary: async () => ({ capabilities: new Set(), disconnect: async () => undefined, executeRaw: async () => [] }) as never,
+        out: l => out.push(l), err: l => err.push(l), now: () => new Date('2026-11-29T10:20:30.000Z'), statfs: () => ({ bavail: 10_000_000, bsize: 4096 }),
+      };
+      expect(await runEngineShadow(['reseed', '--plan', '--json'], deps), err.join('\n')).toBe(0);
+      const hash = (JSON.parse(out.join('\n')) as { plan_hash: string }).plan_hash;
+      err.length = 0;
+      await runEngineShadow(['reseed', '--yes', '--expect', hash], deps);
+      const text = err.join('\n');
+      expect(text).not.toContain('store_unreadable');
+      expect(text).not.toContain('cannot open the Rust store');
+      const retired = readdirSync(join(dir, 'retired'));
+      expect(retired.length).toBe(1);
+      const moved = join(dir, 'retired', retired[0], 'store', 'records.redb');
+      expect(existsSync(moved), text).toBe(true);
+      expect(readFileSync(moved).length).toBeGreaterThan(0);
+      expect(oldBytes).toBeGreaterThan(0);
+    });
+  });
+
+  withAddon('seed --restart clears a partial store every normal open refuses, through the retire-only hold', async () => {
+    addon ??= await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-restart-retire-'));
+    dirs.push(home);
+    mkdirSync(join(home, 'store'), { recursive: true });
+    copyFileSync(OLD_SEED, join(home, 'store', 'records.redb'));
+    const err: string[] = [];
+    const cleared = await clearPartialStore(home, addon, (a, p) => holdStoreToRetire(a as RustAddon, p), l => err.push(l));
+    expect(cleared, err.join('\n')).toBe(true);
+    expect(existsSync(join(home, 'store'))).toBe(false);
+  });
+
+  withAddon('the retire hold is exclusive and names the seed the store records', async () => {
+    addon ??= await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const dir = oldSeedDir();
+    const hold = await holdStoreToRetire(addon, dir);
+    try {
+      expect(typeof hold.seedId).toBe('string');
+      const second = await holdStoreToRetire(addon, dir).then(async h => { await h.close(); return null; }, e => e);
+      expect((second as { code?: string }).code).toBe('rust_store_locked');
+    } finally { await hold.close(); }
+    await (await holdStoreToRetire(addon, dir)).close();
   });
 });

@@ -50,6 +50,7 @@ mod page_withdrawals;
 pub mod pages;
 pub mod read_shared;
 pub mod redb_kv;
+pub mod retire_hold;
 pub mod retrieval_feedback;
 pub mod search;
 pub mod seed;

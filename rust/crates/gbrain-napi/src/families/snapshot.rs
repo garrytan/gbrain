@@ -60,6 +60,13 @@ fn check_version(v: u32) -> Result<(), StoreError> {
     )))
 }
 
+/// The retire holds this process took (`holdToRetire`), by id: the last id given and the holds.
+type RetireHolds = (u64, HashMap<u64, gbrain_store::retire_hold::RetireHold>);
+fn retire_holds() -> &'static Mutex<RetireHolds> {
+    static HOLDS: OnceLock<Mutex<RetireHolds>> = OnceLock::new();
+    HOLDS.get_or_init(Mutex::default)
+}
+
 /// The snapshots running in this process, by caller-chosen operation id.
 fn running() -> &'static Mutex<HashMap<String, Arc<SnapshotOp>>> {
     static RUNNING: OnceLock<Mutex<HashMap<String, Arc<SnapshotOp>>>> = OnceLock::new();
@@ -207,6 +214,40 @@ impl Pool {
         spawn(env, &self.pool, move || {
             let seed_id = Store::stored_seed_id_at(&PathBuf::from(dir)).map_err(task_error)?;
             Ok(seed_id.map_or(Value::Null, Value::String))
+        })
+    }
+
+    /// `holdToRetire(dir)`: takes the retire-only exclusive open of the brain directory `dir`
+    /// (`Store::hold_to_retire`): no upgrade, no seed or fingerprint-context check, no read or write.
+    /// Resolves `{ holdId, seedId }`; the lock stays until `releaseRetireHold(holdId)`. Rejects
+    /// `store_locked` while another handle holds the store, `store_missing`, `format_unknown`,
+    /// `store_io` and `store_corrupt`.
+    #[napi]
+    pub fn hold_to_retire<'env>(&self, env: &'env Env, dir: String) -> napi::Result<Object<'env>> {
+        spawn(env, &self.pool, move || {
+            let hold = Store::hold_to_retire(&PathBuf::from(dir)).map_err(task_error)?;
+            let seed_id = hold.seed_id().map_or(Value::Null, |id| Value::String(id.to_string()));
+            let mut holds = retire_holds().lock().unwrap_or_else(|e| e.into_inner());
+            holds.0 += 1;
+            let id = holds.0;
+            holds.1.insert(id, hold);
+            Ok(serde_json::json!({ "holdId": id.to_string(), "seedId": seed_id }))
+        })
+    }
+
+    /// `releaseRetireHold(holdId)`: drops a hold `holdToRetire` took. An unknown id resolves too.
+    #[napi]
+    pub fn release_retire_hold<'env>(
+        &self,
+        env: &'env Env,
+        hold_id: String,
+    ) -> napi::Result<Object<'env>> {
+        spawn(env, &self.pool, move || {
+            let hold = hold_id.parse::<u64>().ok().and_then(|id| {
+                retire_holds().lock().unwrap_or_else(|e| e.into_inner()).1.remove(&id)
+            });
+            drop(hold);
+            Ok(())
         })
     }
 }

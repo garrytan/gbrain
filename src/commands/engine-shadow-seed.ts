@@ -40,6 +40,12 @@ export interface SeedCommandDeps {
   loadAddon: () => Promise<RustEngineAddonLoad>;
   /** Opens the Rust store at `storePath`; the seed itself passes `keepSeedFormat` (see `OpenRustStoreOptions`). */
   openStore: (addon: object, storePath: string, options?: { keepSeedFormat?: boolean }) => Promise<SeedStore>;
+  /**
+   * The retire-only exclusive open `--reseed` and `--restart` take before they move or delete the store (`holdStoreToRetire`):
+   * it runs no upgrade or seed check, so a store every normal open refuses (`shadow_reseed_required`) can still be retired under
+   * its own lock. Default: `openStore` when a test replaced it, else the addon's retire hold.
+   */
+  holdToRetire?: (addon: object, storePath: string) => Promise<{ close(): Promise<void> }>;
   out: (line: string) => void;
   err: (line: string) => void;
   now: () => Date;
@@ -375,7 +381,7 @@ class SeedRun {
     if (check.skipped) this.warn(`${SKIP_DISK_CHECK_FLAG}: the disk check was skipped on request; the 1 GiB floor between pieces still applies`);
     if (this.a.reseed && !(await this.retireFinished(load.addon, seedRecordEntryExists(this.brain.dir) ? null : this.interruptedRetirement()))) return this.refuse('reseed_refused', 'Read the message, fix what it names, then run gbrain engine shadow seed --reseed --yes again.');
     if (this.a.restart) {
-      if (!(await clearPartialStore(this.brain.dir, load.addon, this.deps.openStore, l => this.err(l)))) return this.refuse('restart_refused', 'Read the message, fix what it names, then run gbrain engine shadow seed --restart again.');
+      if (!(await clearPartialStore(this.brain.dir, load.addon, retireHoldOf(this.deps), l => this.err(l)))) return this.refuse('restart_refused', 'Read the message, fix what it names, then run gbrain engine shadow seed --restart again.');
       removeSeedProgress(this.brain.dir);
       removeSeedIncomplete(this.brain.dir);
     }
@@ -395,7 +401,7 @@ class SeedRun {
       if ((e as { code?: unknown }).code === 'shadow_reseed_required') {
         return this.stopFailure(new SeedStop('seed_progress_mismatch',
           'the partial Rust store has no verified fingerprint context, so this build did not resume it and wrote no record to it',
-          'Keep the old store. Reseed into a new store, or ask the owner whether to delete only this partial copy with gbrain engine shadow seed --restart.',
+          'Ask the owner, then run gbrain engine shadow seed --restart: it deletes only this partial copy under the store\'s own lock (nothing in the brain changes) and the seed starts again.',
           {}, 'fingerprint_context_missing'));
       }
       if ((e as { code?: unknown }).code === 'format_upgrade_refused') {
@@ -609,9 +615,9 @@ class SeedRun {
         this.err('engine shadow: --reseed moved nothing: the Rust store path is a symbolic link. Move the link aside yourself, then run --reseed --yes again.');
         return false;
       }
-      let probe: SeedStore;
+      let probe: { close(): Promise<void> };
       try {
-        probe = await this.deps.openStore(addon, this.storePath);
+        probe = await retireHoldOf(this.deps)(addon, this.storePath);
       } catch (e) {
         const code = (e as { code?: unknown } | null)?.code;
         this.err(code === 'rust_store_locked'
@@ -643,6 +649,11 @@ class SeedRun {
     this.err(`engine shadow: --reseed moved the finished store, seed.json and any progress file or marker left beside them to ${to}/ and deleted nothing. To free that space later: ${shellQuote(['rm', '-r', to])}`);
     return true;
   }
+}
+
+/** The open `--reseed` and `--restart` hold while they retire the store (`SeedCommandDeps.holdToRetire`). */
+export function retireHoldOf(deps: Pick<SeedCommandDeps, 'holdToRetire' | 'openStore'>): (addon: object, storePath: string) => Promise<{ close(): Promise<void> }> {
+  return deps.holdToRetire ?? ((addon, storePath) => deps.openStore(addon, storePath));
 }
 
 /** The addon refusal by reason, never the loader's text (it can carry an override path or a loader message). */

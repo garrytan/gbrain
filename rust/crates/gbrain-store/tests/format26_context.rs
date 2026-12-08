@@ -137,3 +137,21 @@ fn a_seeded_format_without_its_seed_record_refuses_every_open() {
         assert_eq!(error.code, "shadow_reseed_required", "{}", error.message);
     }
 }
+
+#[test]
+fn the_retire_hold_opens_a_store_every_open_refuses_and_holds_it_alone() {
+    let temp = TempDir::new("master26-retire-hold");
+    let dir = copy_fixture(&temp);
+    let refused = Store::open_dir(&dir, OpenOptions::default()).err().unwrap();
+    assert_eq!(refused.code, "shadow_reseed_required");
+    {
+        let hold = Store::hold_to_retire(&dir).unwrap();
+        assert!(hold.seed_id().is_some_and(|id| !id.is_empty()));
+        assert_eq!(Store::hold_to_retire(&dir).err().unwrap().code, "store_locked");
+        assert_eq!(Store::open_dir(&dir, OpenOptions::default()).err().unwrap().code, "store_locked");
+    }
+    drop(Store::hold_to_retire(&dir).unwrap());
+    let missing = temp.path().join("nothing");
+    std::fs::create_dir_all(&missing).unwrap();
+    assert!(Store::hold_to_retire(&missing).is_err());
+}
