@@ -35,7 +35,7 @@ import { declarePersistenceProtocol } from './protocol.ts';
 import { readGitHold } from './sync-holds.ts';
 import { writeSwitchOn } from './switches.ts';
 import { adoptLocalEditsOn } from './local-edit-adoption.ts';
-import { fileMatchesSnapshot } from './page-prepare.ts';
+import { fileMatchesSnapshot, frontmatterDriftWrite } from './page-prepare.ts';
 import { classifyFileDrift, inspectGitPathAsync, readBoundedRegularFile } from './drift-classify.ts';
 import { clearDirtyHorizon, readUncommittedMaxAgeMs, readUncommittedProbeMs, recordDirtyHorizon } from './dirty-horizon.ts';
 import type { ClaimPhaseClock } from './claim-phase.ts';
@@ -44,6 +44,7 @@ const PRECHECK_EXCLUDED_OPS: ReadonlySet<string> = new Set([
   'delete_page', 'restore_page', 'revert_version', 'purge_deleted_pages', 'put_pages', 'fast_import_head',
 ]);
 const ADOPTING_OPS: ReadonlySet<string> = new Set(['remember', 'capture', 'add_timeline_entry', 'append_page']);
+const FRONTMATTER_PRESERVING_OPS: ReadonlySet<string> = new Set(['remember', 'capture', 'append_page', 'edit_page', 'add_timeline_entry']);
 const DEFAULT_POLL_INTERVAL_MS = 250;
 
 export interface UncommittedEditSignal {
@@ -131,6 +132,8 @@ export interface PrecheckUncommittedInput {
  * retry admitted `(principal, request_id)` during the probe, or throws `uncommittedWaitRefusal` (`not_admitted: true`).
  */
 export async function precheckUncommittedLocalEdit(engine: BrainEngine, input: PrecheckUncommittedInput): Promise<PrecheckOutcome> {
+  const enteredAt = Date.now();
+  if (input.signal?.aborted || (input.remainingWaitMs !== undefined && input.remainingWaitMs <= 0)) return { status: 'proceed' };
   if (lacksRawSql(engine) || PRECHECK_EXCLUDED_OPS.has(input.operation) || input.multiPageTargets === true) return { status: 'proceed' };
   const { binding, snapshot } = input;
   if (!binding?.worktree_id || !binding.local_path || binding.owner_host_id !== hostIdFor(engine)) return { status: 'proceed' };
@@ -141,76 +144,131 @@ export async function precheckUncommittedLocalEdit(engine: BrainEngine, input: P
   if (ADOPTING_OPS.has(input.operation) && await adoptLocalEditsOn(engine, input.sourceId)) return { status: 'proceed' };
   if (!insideGitCheckout(binding.local_path) || (binding.canonical_git !== true && !(await gitDurabilityPolicy(binding, binding.local_path)).durable)) return { status: 'proceed' };
 
+  const probeCapMs = await readUncommittedProbeMs(engine);
+  const callerAbsDeadline = input.remainingWaitMs !== undefined ? enteredAt + input.remainingWaitMs : null;
+  const budgetMs = input.remainingWaitMs !== undefined ? Math.min(probeCapMs, Math.max(0, input.remainingWaitMs)) : probeCapMs;
+  const pollMs = uncommittedPrecheckSeams.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  const deadline = callerAbsDeadline !== null ? Math.min(enteredAt + budgetMs, callerAbsDeadline) : enteredAt + budgetMs;
+  const hardAbsDeadline = probeCapMs > 0
+    ? deadline
+    : (callerAbsDeadline !== null ? Math.min(enteredAt + 1_000, callerAbsDeadline) : enteredAt + 1_000);
+  if (hardAbsDeadline <= Date.now()) return { status: 'proceed' };
+
   const root = join(binding.local_path, binding.relative_path);
   const mode = await scannerSlugRootMode(engine, input.sourceId, root);
   const path = resolveSourceLocalFilePath(root, snapshot.page.source_path, input.slug, mode);
   if (!path || !existsSync(path) || !isWriteTargetContained(path, root)) return { status: 'proceed' };
   const relPath = relative(root, path).split(sep).join('/');
 
-  const initialFile = await readBoundedRegularFile(root, path, PAGE_MAX_BYTES, input.signal);
-  if (!initialFile.ok) return { status: 'proceed' };
-  // silent-read-ok: missing schema pack falls back to untyped markdown match
-  const pack = await loadActivePackForEngine(engine, { remote: input.remote, sourceId: input.sourceId }).catch(err => { rethrowCapabilityRefusal(err); return null; });
-  const activePack = pack?.manifest;
-  if (await fileMatchesSnapshot(engine, input.slug, initialFile.text, snapshot, snapshot.page.source_path, activePack)) {
-    return { status: 'proceed' };
+  const remainingHardMs = hardAbsDeadline - Date.now();
+  if (remainingHardMs <= 0) return { status: 'proceed' };
+  // Single absolute deadline + abort controller bounding setup, initial Git classification, and the poll loop.
+  const budgetCtrl = new AbortController();
+  const onParentAbort = () => budgetCtrl.abort(input.signal?.reason);
+  input.signal?.addEventListener('abort', onParentAbort, { once: true });
+  const budgetTimer = setTimeout(() => budgetCtrl.abort(new Error('uncommitted_precheck_budget')), remainingHardMs);
+  budgetTimer.unref?.();
+
+  try {
+    // Phase 1: initial read, clean fast-path, and drift classification bounded by the single deadline.
+    let initialMtimeMs: number;
+    let activePack: Awaited<ReturnType<typeof loadActivePackForEngine>> extends infer P ? P extends { manifest?: infer M } ? M : undefined : undefined;
+    let verdict: Awaited<ReturnType<typeof classifyFileDrift>>;
+    try {
+      const initialFile = await readBoundedRegularFile(root, path, PAGE_MAX_BYTES, budgetCtrl.signal);
+      if (!initialFile.ok) return { status: 'proceed' };
+      initialMtimeMs = initialFile.mtimeMs;
+      // silent-read-ok: missing schema pack falls back to untyped markdown match
+      const pack = await loadActivePackForEngine(engine, { remote: input.remote, sourceId: input.sourceId }).catch(err => { rethrowCapabilityRefusal(err); return null; });
+      activePack = pack?.manifest as typeof activePack;
+      if (await fileMatchesSnapshot(engine, input.slug, initialFile.text, snapshot, snapshot.page.source_path, activePack)) {
+        await clearDirtyHorizon(engine, { sourceId: input.sourceId, incarnation: input.sourceIncarnation, relPath })
+          .catch(err => { rethrowCapabilityRefusal(err); });
+        return { status: 'proceed' };
+      }
+      if (await readGitHold(engine, input.sourceId, input.sourceIncarnation, relPath)) return { status: 'proceed' };
+
+      verdict = await classifyFileDrift(engine, {
+        sourceId: input.sourceId, sourceIncarnation: input.sourceIncarnation, worktreeId: binding.worktree_id, binding,
+        root, path, slug: input.slug, operation: input.operation, snapshot,
+        expectedRevisionSet: input.expectedRevisionSet, multiPageTargets: input.multiPageTargets,
+        fastImportEnabled: false, activePack,
+        frontmatterSpliceCandidate: FRONTMATTER_PRESERVING_OPS.has(input.operation)
+          ? async () => (await frontmatterDriftWrite(engine, input.slug, initialFile.text, snapshot, null, activePack)) !== null
+          : undefined,
+        signal: budgetCtrl.signal,
+      });
+    } catch (err) {
+      // Budget expiry during inconclusive initial classification yields safely to normal admission.
+      if (budgetCtrl.signal.aborted && !input.signal?.aborted) return { status: 'proceed' };
+      throw err;
+    }
+    if (verdict.kind !== 'uncommitted_local_edit') {
+      if (verdict.kind === 'sync_lag_file_ahead' || verdict.kind === 'pending_import' || verdict.kind === 'frontmatter_only_drift') {
+        await clearDirtyHorizon(engine, { sourceId: input.sourceId, incarnation: input.sourceIncarnation, relPath })
+          .catch(err => { rethrowCapabilityRefusal(err); });
+      }
+      return { status: 'proceed' };
+    }
+
+    // Phase 2: dirty verdict confirmed. Record horizon and poll until deadline; budget expiry exits polling
+    // and continues into Phase 3 so the retryable not_admitted refusal is NEVER swallowed!
+    const now = () => uncommittedPrecheckSeams.now?.() ?? Date.now();
+    const maxAgeMs = await readUncommittedMaxAgeMs(engine);
+    const firstHorizon = await recordDirtyHorizon(engine, {
+      sourceId: input.sourceId, incarnation: input.sourceIncarnation, relPath: verdict.relPath,
+      mtimeMs: verdict.mtimeMs, maxAgeMs, nowMs: now(),
+    });
+    if (!firstHorizon.withinHorizon) return { status: 'proceed' };
+
+    let latestMtime = initialMtimeMs;
+    try {
+      while (Date.now() < deadline && !budgetCtrl.signal.aborted) {
+        await boundedSleep(Math.min(pollMs, Math.max(0, deadline - Date.now())), budgetCtrl.signal);
+        if (budgetCtrl.signal.aborted) break;
+        const current = await readBoundedRegularFile(root, path, PAGE_MAX_BYTES, budgetCtrl.signal);
+        if (!current.ok) {
+          if (current.reason === 'aborted' && budgetCtrl.signal.aborted && !input.signal?.aborted) break;
+          return { status: 'proceed' };
+        }
+        latestMtime = current.mtimeMs;
+        if (await fileMatchesSnapshot(engine, input.slug, current.text, snapshot, snapshot.page.source_path, activePack)) {
+          await clearDirtyHorizon(engine, { sourceId: input.sourceId, incarnation: input.sourceIncarnation, relPath, expectedFirstDirtyAt: firstHorizon.firstDirtyAtIso })
+            .catch(err => { rethrowCapabilityRefusal(err); });
+          return { status: 'proceed' };
+        }
+        const inspected = await inspectGitPathAsync(root, relPath, current.bytes, current.localExec, budgetCtrl.signal);
+        if (inspected.kind === 'clean_committed') {
+          await clearDirtyHorizon(engine, { sourceId: input.sourceId, incarnation: input.sourceIncarnation, relPath, expectedFirstDirtyAt: firstHorizon.firstDirtyAtIso })
+            .catch(err => { rethrowCapabilityRefusal(err); });
+          return { status: 'proceed' };
+        }
+        if (inspected.kind !== 'dirty_unstaged' && inspected.kind !== 'dirty_staged_equal') {
+          return { status: 'proceed' };
+        }
+      }
+    } catch (err) {
+      if (!(budgetCtrl.signal.aborted && !input.signal?.aborted)) throw err;
+    }
+    if (input.signal?.aborted) return { status: 'proceed' };
+
+    // Phase 3: probe budget elapsed while file remained dirty — reconcile concurrent admission and throw retryable refusal.
+    await uncommittedPrecheckSeams.beforeNotAdmittedThrow?.({ sourceId: input.sourceId, requestId: input.requestId });
+    // Loop 3 #10 + outside-voice#1: if a concurrent call already admitted (principal, request_id), return proceed
+    // so normal admitWrite validates intent digest, acting-for, and stored authority (returning the receipt or idempotency_conflict).
+    const prior = await getWriteRequest(engine, input.principal, input.requestId);
+    if (prior) return { status: 'proceed' };
+
+    const postHorizon = await recordDirtyHorizon(engine, {
+      sourceId: input.sourceId, incarnation: input.sourceIncarnation, relPath,
+      mtimeMs: latestMtime, maxAgeMs, nowMs: now(),
+    });
+    if (!postHorizon.withinHorizon) return { status: 'proceed' };
+    throw uncommittedWaitRefusal({ sourceId: input.sourceId, slug: input.slug, requestId: input.requestId, delayMs: postHorizon.retryAfterMs, remote: input.remote });
+  } finally {
+    clearTimeout(budgetTimer);
+    input.signal?.removeEventListener('abort', onParentAbort);
   }
-  if (await readGitHold(engine, input.sourceId, input.sourceIncarnation, relPath)) return { status: 'proceed' };
-
-  const verdict = await classifyFileDrift(engine, {
-    sourceId: input.sourceId, sourceIncarnation: input.sourceIncarnation, worktreeId: binding.worktree_id, binding,
-    root, path, slug: input.slug, operation: input.operation, snapshot,
-    expectedRevisionSet: input.expectedRevisionSet, multiPageTargets: input.multiPageTargets,
-    fastImportEnabled: false, activePack, signal: input.signal,
-  });
-  if (verdict.kind !== 'uncommitted_local_edit') return { status: 'proceed' };
-
-  const now = () => uncommittedPrecheckSeams.now?.() ?? Date.now();
-  const maxAgeMs = await readUncommittedMaxAgeMs(engine);
-  const firstHorizon = await recordDirtyHorizon(engine, {
-    sourceId: input.sourceId, incarnation: input.sourceIncarnation, relPath: verdict.relPath,
-    mtimeMs: verdict.mtimeMs, maxAgeMs, nowMs: now(),
-  });
-  if (!firstHorizon.withinHorizon) return { status: 'proceed' };
-
-  const probeCapMs = await readUncommittedProbeMs(engine);
-  const budgetMs = input.remainingWaitMs !== undefined ? Math.min(probeCapMs, Math.max(0, input.remainingWaitMs)) : probeCapMs;
-  const pollMs = uncommittedPrecheckSeams.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
-  const deadline = Date.now() + budgetMs;
-  let latestMtime = initialFile.mtimeMs;
-
-  while (Date.now() < deadline && !input.signal?.aborted) {
-    await boundedSleep(Math.min(pollMs, Math.max(0, deadline - Date.now())), input.signal);
-    if (input.signal?.aborted) break;
-    const current = await readBoundedRegularFile(root, path, PAGE_MAX_BYTES, input.signal);
-    if (!current.ok) return { status: 'proceed' };
-    latestMtime = current.mtimeMs;
-    if (await fileMatchesSnapshot(engine, input.slug, current.text, snapshot, snapshot.page.source_path, activePack)) {
-      void clearDirtyHorizon(engine, { sourceId: input.sourceId, incarnation: input.sourceIncarnation, relPath, expectedFirstDirtyAt: firstHorizon.firstDirtyAtIso }).catch(() => undefined);
-      return { status: 'proceed' };
-    }
-    const inspected = await inspectGitPathAsync(root, relPath, current.bytes, current.localExec, input.signal);
-    if (inspected.kind === 'clean_committed') {
-      void clearDirtyHorizon(engine, { sourceId: input.sourceId, incarnation: input.sourceIncarnation, relPath, expectedFirstDirtyAt: firstHorizon.firstDirtyAtIso }).catch(() => undefined);
-      return { status: 'proceed' };
-    }
-    if (inspected.kind !== 'dirty_unstaged' && inspected.kind !== 'dirty_staged_equal') {
-      return { status: 'proceed' };
-    }
-  }
-
-  await uncommittedPrecheckSeams.beforeNotAdmittedThrow?.({ sourceId: input.sourceId, requestId: input.requestId });
-  // Loop 3 #10 + outside-voice#1: if a concurrent call already admitted (principal, request_id), return proceed
-  // so normal admitWrite validates intent digest, acting-for, and stored authority (returning the receipt or idempotency_conflict).
-  const prior = await getWriteRequest(engine, input.principal, input.requestId);
-  if (prior) return { status: 'proceed' };
-
-  const postHorizon = await recordDirtyHorizon(engine, {
-    sourceId: input.sourceId, incarnation: input.sourceIncarnation, relPath,
-    mtimeMs: latestMtime, maxAgeMs, nowMs: now(),
-  });
-  if (!postHorizon.withinHorizon) return { status: 'proceed' };
-  throw uncommittedWaitRefusal({ sourceId: input.sourceId, slug: input.slug, requestId: input.requestId, delayMs: postHorizon.retryAfterMs, remote: input.remote });
 }
 
 /**

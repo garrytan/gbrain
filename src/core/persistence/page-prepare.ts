@@ -328,7 +328,7 @@ function storedReadings<T extends Pick<Page, 'compiled_truth' | 'timeline'>>(pag
  * takes the write's body, so neither side's frontmatter is lost; the drift stays for reconcile.
  */
 const SPLICE_REFUSED_KEYS = new Set([...PROTECTED_FRONTMATTER_KEYS, 'trust_tier', 'transcript_import', 'source_url', 'clipped_at', 'clipper', 'dream_generated']);
-async function frontmatterDriftWrite(engine: BrainEngine, slug: string, fileText: string, snapshot: PageSnapshot, content: string,
+export async function frontmatterDriftWrite(engine: BrainEngine, slug: string, fileText: string, snapshot: PageSnapshot, content: string | null,
   activePack?: ParseOpts['activePack']): Promise<string | null> {
   snapshot = (await materializedSnapshot(engine, snapshot))!;
   const file = parseMarkdown(fileText, slug, { activePack });
@@ -341,11 +341,13 @@ async function frontmatterDriftWrite(engine: BrainEngine, slug: string, fileText
   const stored = comparableFrontmatter(withoutSafetyAssessments(snapshot.page.frontmatter ?? {}));
   const drifted = [...new Set([...Object.keys(fileFrontmatter), ...Object.keys(stored)])].filter(key => digest(fileFrontmatter[key] ?? null) !== digest(stored[key] ?? null));
   if (!drifted.length || drifted.some(key => POLICY_KEYS.has(key) || protectedReconcileKey(key) || SPLICE_REFUSED_KEYS.has(key))) return null;
+  const head = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*\r?\n/;
+  const fileHead = head.exec(fileText);
+  if (content === null) return fileHead ? '' : null;
   const incoming = parseMarkdown(content, slug, { activePack });
   if (digest(comparableFrontmatter(withoutSafetyAssessments(incoming.frontmatter))) !== digest(stored)
     || bare({ ...incoming, compiled_truth: '', timeline: '' }, incoming.tags) !== bare({ ...snapshot.page, compiled_truth: '', timeline: '' }, snapshot.tags)) return null;
-  const head = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*\r?\n/;
-  const fileHead = head.exec(fileText), contentHead = head.exec(content);
+  const contentHead = head.exec(content);
   if (!fileHead || !contentHead) return null;
   const spliced = fileHead[0] + content.slice(contentHead[0].length);
   const check = parseMarkdown(spliced, slug, { activePack });
@@ -634,9 +636,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     const landed = !matches && !staleCache && content !== null && beforeHash() === fileContentHash(content)
       && await sourceCanonicalGit(engine, row.source_id) && await committedBlob(root, path) !== null;
     if (landed) return { path, root, content, expectedBeforeHash: beforeHash() };
-    const expectedHeadPin = matches && before
-      ? await assertMatchedFileHeadFence(engine, { row, binding, root, path, snapshot, diskBytes: before instanceof Buffer && !bodyUnread(snapshot.page) ? before : null, localExec: (statSync(path).mode & 0o111) !== 0, clock: options.clock })
-      : undefined;
+    const expectedHeadPin = matches && before ? await assertMatchedFileHeadFence(engine, { row, binding, root, path, snapshot, diskBytes: before instanceof Buffer && !bodyUnread(snapshot.page) ? before : null, clock: options.clock }) : undefined;
     if (!matches && !staleCache) {
       const held = await heldFileRefusal(engine, row, root, path, 'drift', options.remote === true);
       if (held) throw held;
@@ -648,14 +648,8 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
           { argv: ['gbrain', 'sources', 'reconcile', row.source_id, row.slug, '--brain', 'host', '--preview', ...adopt] }) }),
         withLocalEdit && !adopt.length && options.deleting !== true ? { localEdit: { root, path } } : {});
 
-      // GST-5715: switch-gated precedence-ordered three-way drift classifier (and observe-only shadow mode).
       if (!adopt.length && options.deleting !== true && row.worktree_id) {
-        const classified = await resolveClassifiedFileDrift(engine, {
-          row, binding, root, path, snapshot, remote: options.remote === true, multiPageTargets: options.multiPageTargets,
-          activePack: options.activePack, clock: options.clock, driftRefusal,
-          computeSplice: () => typeof content === 'string' && before instanceof Buffer && !bodyUnread(snapshot.page) && before.length <= PUSH_SCAN_MAX_FILE_BYTES
-            ? frontmatterDriftWrite(engine, row.slug, before.toString('utf8'), snapshot, content, options.activePack) : Promise.resolve(null),
-        });
+        const classified = await resolveClassifiedFileDrift(engine, { row, binding, root, path, snapshot, remote: options.remote === true, multiPageTargets: options.multiPageTargets, activePack: options.activePack, clock: options.clock, driftRefusal, computeSplice: () => typeof content === 'string' && before instanceof Buffer && !bodyUnread(snapshot.page) && before.length <= PUSH_SCAN_MAX_FILE_BYTES ? frontmatterDriftWrite(engine, row.slug, before.toString('utf8'), snapshot, content, options.activePack) : Promise.resolve(null) });
         if (classified) return { path, root, content: classified.splice, expectedBeforeHash: beforeHash() };
       }
 
@@ -681,9 +675,7 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     throw await heldFileRefusal(engine, row, root, path, 'occupied', options.remote === true)
       ?? new OperationError('source_changed', 'An unindexed file already occupies the canonical page path.', 'Import the file before replacing it.');
   }
-  const newFileHeadPin = !before && content !== null && row.worktree_id
-    ? await assertNewFileHeadFence(engine, { row, binding, root, path, clock: options.clock })
-    : undefined;
+  const newFileHeadPin = !before && content !== null && row.worktree_id ? await assertNewFileHeadFence(engine, { row, binding, root, path, clock: options.clock }) : undefined;
   return { path, root, content, expectedBeforeHash: before ? beforeHash() : null, ...(newFileHeadPin ? { expectedHeadPin: newFileHeadPin } : {}) };
 }
 

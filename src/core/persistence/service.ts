@@ -88,7 +88,7 @@ export function registerMutationPreparer(operation: string, prepare: PrepareMuta
  */
 export async function preparePersistedMutation(e: BrainEngine, row: WriteRequest, cfg: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock) {
   // GST-1601 / GST-5715: a write prepared again after local-edit adoption or inline fast-import names it on its receipt.
-  return withFastImportedHead(row, withAdoptedLocalEdit(row, await prepareByOperation(e, row, cfg, signal, clock)));
+  return await withFastImportedHead(e, row, withAdoptedLocalEdit(row, await prepareByOperation(e, row, cfg, signal, clock)));
 }
 async function prepareByOperation(e: BrainEngine, row: WriteRequest, cfg: GBrainConfig, signal?: AbortSignal, clock?: ClaimPhaseClock) {
   assertMutationProtocol(row);

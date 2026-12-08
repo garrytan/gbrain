@@ -16,7 +16,8 @@ import { submitRememberMutation } from '../src/core/persistence/memory-mutations
 import { admitWrite } from '../src/core/persistence/journal.ts';
 import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { withRegisteredLocalWriter } from '../src/core/persistence/identity.ts';
-import { uncommittedPrecheckSeams } from '../src/core/persistence/uncommitted-precheck.ts';
+import { precheckUncommittedLocalEdit, uncommittedPrecheckSeams } from '../src/core/persistence/uncommitted-precheck.ts';
+import { DIRTY_HORIZON_OP, dirtyHorizonFingerprint } from '../src/core/persistence/dirty-horizon.ts';
 import { localEditAdoptionSeams } from '../src/core/persistence/local-edit-adoption.ts';
 import { writeErrorExitCode } from '../src/core/persistence/write-wait.ts';
 import { resetWriteSwitches } from '../src/core/persistence/switches.ts';
@@ -229,6 +230,61 @@ for (const backend of testBackends()) {
       } finally {
         localEditAdoptionSeams.maxWaitMs = undefined;
       }
+    }, { setup, databaseUrl }), 120_000);
+
+    test('Pass 3 regressions (#6b, #6c, #6d): harmless #8109 frontmatter-only drift bypasses precheck, remainingWaitMs<=0 proceeds immediately, and clean fast-path clears dirty horizon', () => managedBrain(async ({ engine, ctx, root }) => {
+      await seedAndSync(engine, ctx, root);
+      await engine.setConfig('persistence.uncommitted_precheck', 'true');
+      await engine.setConfig('persistence.uncommitted_edit_probe_ms', '0'); resetWriteSwitches();
+      const [src] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation FROM sources WHERE id='default'");
+      const binding = (await getWorktreeBinding(engine, 'default'))!;
+
+      // #6c: remainingWaitMs <= 0 proceeds immediately without throwing not_admitted even when dirty.
+      const cleanBase = readFileSync(file(root), 'utf8');
+      const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      writeFileSync(file(root), `${cleanBase}\nUnsaved draft line.\n`);
+      const zeroBudget = await withRegisteredLocalWriter(engine, 'cli', writer => precheckUncommittedLocalEdit(engine, {
+        operation: 'remember', sourceId: 'default', sourceIncarnation: src.incarnation, slug,
+        principal: writer.principal, requestId: randomUUID(), snapshot: snap, binding, remote: false,
+        remainingWaitMs: 0,
+      }));
+      expect(zeroBudget.status).toBe('proceed');
+
+      // #6d + positive-probe expiry: positive probe_ms (600ms) timing out on a continuously dirty file MUST still throw retryable not_admitted (never swallowed by budget abort!).
+      await engine.setConfig('persistence.uncommitted_edit_probe_ms', '600'); resetWriteSwitches();
+      uncommittedPrecheckSeams.pollIntervalMs = 50;
+      let posErr: unknown = null;
+      try {
+        await withRegisteredLocalWriter(engine, 'cli', writer => precheckUncommittedLocalEdit(engine, {
+          operation: 'remember', sourceId: 'default', sourceIncarnation: src.incarnation, slug,
+          principal: writer.principal, requestId: randomUUID(), snapshot: snap, binding, remote: false,
+          remainingWaitMs: 5_000,
+        }));
+      } catch (err) { posErr = err; }
+      finally { uncommittedPrecheckSeams.pollIntervalMs = undefined; }
+      expect(posErr).toMatchObject({ code: 'source_changed', reason: 'uncommitted_local_edit', retryable: true });
+      expect(provesNotAdmitted(posErr)).toBe(true);
+      await engine.setConfig('persistence.uncommitted_edit_probe_ms', '0'); resetWriteSwitches();
+      const fp = dirtyHorizonFingerprint('default', src.incarnation, `${slug}.md`);
+      const countHorizon = async () => (await engine.executeRaw<{ c: number }>('SELECT COUNT(*)::int AS c FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [DIRTY_HORIZON_OP, fp]))[0]?.c ?? 0;
+      expect(await countHorizon()).toBe(1);
+
+      // Revert file to exact DB copy, then hit the clean fast-path.
+      writeFileSync(file(root), cleanBase);
+      const cleanPass = await withRegisteredLocalWriter(engine, 'cli', writer => precheckUncommittedLocalEdit(engine, {
+        operation: 'remember', sourceId: 'default', sourceIncarnation: src.incarnation, slug,
+        principal: writer.principal, requestId: randomUUID(), snapshot: snap, binding, remote: false,
+      }));
+      expect(cleanPass.status).toBe('proceed');
+      expect(await countHorizon()).toBe(0);
+
+      // #6b: adding an ordinary custom frontmatter key on disk (LF checkout) is NOT blocked by uncommitted_precheck; #8109 splices cleanly.
+      const fmEdited = cleanBase.replace('title: Alice Example\n', 'title: Alice Example\nmood: focused\n');
+      expect(fmEdited).not.toBe(cleanBase);
+      writeFileSync(file(root), fmEdited);
+      const splicedRes = await submitRememberMutation(ctx, { fact: 'Remembered alongside custom frontmatter', entity: slug, provenance: 'test', visibility: 'world' });
+      expect(splicedRes.status).toBe('inserted');
+      expect(readFileSync(file(root), 'utf8')).toContain('mood: focused');
     }, { setup, databaseUrl }), 120_000);
   });
 }

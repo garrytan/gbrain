@@ -1218,14 +1218,12 @@ An adopt or import apply whose plan changed since its preview refuses `preview_c
 
 Four persistence switches ship **off by default** so operators can enable and soak transient drift recovery per brain without changing legacy behavior:
 
-- `persistence.drift_classifier_shadow` — observe-only telemetry classifying canonical file mismatches without altering any write outcome.
-- `persistence.three_way_head_fence` — verifies matched files against Git `HEAD` (catching stale worktree reverts) and pins `HEAD` across async Git commits.
+- `persistence.drift_classifier_shadow` (env `GBRAIN_DRIFT_CLASSIFIER_SHADOW`) — observe-only telemetry classifying canonical file mismatches without altering any write outcome.
+- `persistence.three_way_head_fence` (env `GBRAIN_THREE_WAY_HEAD_FENCE`) — verifies matched and new files against Git `HEAD` (catching stale worktree reverts and staged index edits) and pins `HEAD` across async Git commits.
 - `persistence.fast_import_ahead` (env `GBRAIN_FAST_IMPORT_AHEAD`) — admits one DB-only `fast_import_head` import when a single-page write encounters a clean committed `HEAD` change that managed sync has not yet imported, then replays the caller on top (never clears sync holds, never rewrites files on disk, always queues embeddings).
 - `persistence.uncommitted_precheck` (env `GBRAIN_UNCOMMITTED_PRECHECK`) — probes recent uncommitted edits on the owner host for up to `persistence.uncommitted_edit_probe_ms` (default 2,500 ms) and returns a retryable `not_admitted: true` wait within a durable 120 s dirty horizon (`persistence.uncommitted_edit_max_age_ms`, default 120,000 ms) before degrading to non-retryable `uncommitted_local_edit`.
-- `persistence.three_way_head_fence` (env `GBRAIN_THREE_WAY_HEAD_FENCE`) — fences disk-matches-DB writes against Git `HEAD` when a prior Git commit pin exists.
-- `persistence.drift_classifier_shadow` (env `GBRAIN_DRIFT_CLASSIFIER_SHADOW`) — observe-only telemetry mode that classifies drift without changing refusal behavior.
 
-To roll back `persistence.fast_import_ahead` cleanly before downgrading a host binary, disable the switches (`gbrain config set persistence.fast_import_ahead false && gbrain config set persistence.uncommitted_precheck false && gbrain config set persistence.three_way_head_fence false`), check `gbrain config get` / `gbrain doctor` for env-var overrides such as `GBRAIN_FAST_IMPORT_AHEAD`, and confirm `fast_import_active_count` is `0` in `gbrain sources writer status --json`.
+To roll back cleanly before downgrading a host binary, disable the switches (`gbrain config set persistence.fast_import_ahead false && gbrain config set persistence.uncommitted_precheck false && gbrain config set persistence.three_way_head_fence false`), check `gbrain config get` / `gbrain doctor` for env-var overrides such as `GBRAIN_FAST_IMPORT_AHEAD` or `GBRAIN_THREE_WAY_HEAD_FENCE`, and confirm both `fast_import_active_count` and `pinned_git_effects_active_count` are `0` in `gbrain sources writer status --json` so no queued `fast_import_head` requests or HEAD-pinned Git effects remain for an older binary to execute.
 
 ## Related
 

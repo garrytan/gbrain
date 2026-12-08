@@ -85,7 +85,7 @@ export function gitBytes(root: string, args: string[], signal?: AbortSignal, inp
       stdout.push(chunk);
     });
     child.on('error', error => settle(error));
-    child.on('close', code => settle(code === 0 ? undefined : new Error(`git ${args[0]} exited ${code}`), Buffer.concat(stdout)));
+    child.on('close', code => settle(code === 0 ? undefined : Object.assign(new Error(`git ${args[0]} exited ${code}`), { exitCode: code }), Buffer.concat(stdout)));
     if (input !== undefined && child.stdin) {
       child.stdin.on('error', () => { /* child closed stdin early */ });
       child.stdin.end(input);
@@ -202,6 +202,42 @@ export async function fileAtCommit(root: string, commit: string, path: string, s
 /** The commit HEAD names in `root`, or null on an unborn branch or when Git cannot read it. */
 export async function headCommit(root: string, signal?: AbortSignal): Promise<string | null> {
   return quiet(gitRead(root, ['rev-parse', '--verify', '--quiet', 'HEAD'], signal), signal);
+}
+
+/**
+ * GST-5715: distinguishes a live HEAD commit, a verified unborn branch (`symbolic-ref HEAD` succeeds while
+ * `HEAD^{commit}` does not), and a Git inspection error so new-file fencing fails closed on unreadable HEAD.
+ */
+export async function headCommitStatus(
+  root: string,
+  signal?: AbortSignal,
+): Promise<{ status: 'commit'; sha: string } | { status: 'unborn' } | { status: 'error' }> {
+  const sha = await quiet(gitRead(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], signal), signal);
+  if (sha) return { status: 'commit', sha };
+  const sym = await quiet(gitRead(root, ['symbolic-ref', '--quiet', 'HEAD'], signal), signal);
+  if (sym) {
+    try {
+      // `git show-ref --exists -- <sym>` exits 0 when the ref exists, 2 ONLY when proven missing,
+      // and non-2 (e.g. 1/128/129) on any ref-store error or unsupported Git (all fail closed).
+      await gitBytes(root, ['show-ref', '--exists', '--', sym], signal);
+      return { status: 'error' };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return (error as { exitCode?: number })?.exitCode === 2 ? { status: 'unborn' } : { status: 'error' };
+    }
+  }
+  return { status: 'error' };
+}
+
+/** GST-5715: reads repo `core.fileMode` (default true); returns false only when explicitly disabled. */
+export async function readCoreFileMode(root: string, signal?: AbortSignal): Promise<boolean> {
+  try {
+    const out = (await gitBytes(root, ['config', '--type=bool', '--default=true', 'core.fileMode'], signal)).toString('utf8').trim();
+    return out !== 'false';
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return true;
+  }
 }
 
 /** GST-5715: whether `ancestor` is an ancestor commit of `descendant` (`git merge-base --is-ancestor`). */

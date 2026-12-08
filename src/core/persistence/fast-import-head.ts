@@ -22,6 +22,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { VERSION } from '../../version.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { insideGitCheckout } from '../hardened-git.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { PAGE_MAX_BYTES } from '../page-size-policy.ts';
@@ -52,7 +53,7 @@ import { lockSummary, readGitHold, recordSyncImportProvenance, syncDiskProvenanc
 import { filterOwnedRefusal, nullBytesRefusal } from './sync-entry-fault.ts';
 import { assertSyncPageOrigin } from './sync-origin.ts';
 import { loadRepairBusySet, repairBusy } from './repair-busy.ts';
-import { isPrivacyClass, strictPageClass } from './git-declared.ts';
+import { strictPageClass } from './git-declared.ts';
 import { prepareRepairPublication, repairScreenConfig } from './file-repair.ts';
 import { writeSwitchOn } from './switches.ts';
 import { conflictOrOperation } from './local-edit-adoption.ts';
@@ -250,8 +251,10 @@ export async function prepareFastImportHeadMutation(
       if (await getCompanyBrainProfile(tx, row.source_id) !== null) {
         throw fastImportRefusal(row.source_id, p.path, 'company-brain profile active');
       }
-      if (current.canonical_git === true && isPrivacyClass(await strictPageClass(tx, row.source_id, root, snapshot.page, snapshot.page))) {
-        throw fastImportRefusal(row.source_id, p.path, 'strict private page');
+      const incomingPage = { id: snapshot.page.id, slug: row.slug, type: ready.parsedPage.type, frontmatter: ready.parsedPage.frontmatter };
+      if (await strictPageClass(tx, row.source_id, root, snapshot.page, snapshot.page) !== null
+        || await strictPageClass(tx, row.source_id, root, incomingPage, snapshot.page) !== null) {
+        throw fastImportRefusal(row.source_id, p.path, 'declared database-only or private page');
       }
       await assertSyncPageOrigin(tx, row.source_id, p.sourcePath, snapshot.page.id, true);
       if (await conflictOrOperation(root, target, signal)) {
@@ -384,9 +387,13 @@ export async function tryFastImportHead(
     || (row.target_kind ?? 'page') !== 'page' || !row.worktree_id
     || row.operation === FAST_IMPORT_OPERATION || FAST_IMPORT_EXCLUDED_OPERATIONS.has(row.operation)
     || row.intent?.fast_imported_head || publicationGroupKey(row) !== null
-    || lacksRawSql(engine) || !await writeSwitchOn(engine, 'fast_import_ahead').catch(() => false)) {
+    || lacksRawSql(engine)
+    // silent-read-ok: switch fallback defaults off
+    || !await writeSwitchOn(engine, 'fast_import_ahead').catch(err => { rethrowCapabilityRefusal(err); return false; })) {
     return null;
   }
+  // At most one fast_import_head per caller request, even after a crash between child commit and parent stamp.
+  if (await findCommittedFastImportForCaller(engine, row.id, row.source_id, row.source_incarnation)) return null;
   if (!await deferralRoom(engine, row.worktree_id, FAST_IMPORT_CAPABILITY)) return null;
   const binding = await getWorktreeBinding(engine, row.source_id);
   if (!binding?.local_path || binding.worktree_id !== row.worktree_id || !insideGitCheckout(binding.local_path)) return null;
@@ -461,9 +468,34 @@ export async function tryFastImportHead(
   return null;
 }
 
+/**
+ * GST-5715 (Loop 3 #3): recovers a committed `fast_import_head` child record for `callerId` even if the host crashed
+ * after the child committed and before `releaseCallerAfterFastImport` stamped `caller.intent.fast_imported_head`.
+ */
+async function findCommittedFastImportForCaller(
+  engine: BrainEngine,
+  callerId: string,
+  sourceId: string,
+  sourceIncarnation: string,
+): Promise<FastImportHeadRecord | null> {
+  if (lacksRawSql(engine)) return null;
+  const [hit] = await engine.executeRaw<{ rec: FastImportHeadRecord | null }>(
+    `SELECT outcome->'fast_imported_head' AS rec FROM persistence_requests
+     WHERE source_id=$1 AND source_incarnation=$2::uuid AND operation=$3 AND state='committed'
+       AND intent->'caller'->>'id'=$4
+     ORDER BY sequence DESC LIMIT 1`,
+    [sourceId, sourceIncarnation, FAST_IMPORT_OPERATION, callerId],
+  );
+  return hit?.rec ?? null;
+}
+
 /** Decorates a caller's outcome when its claim was re-prepared after `fast_import_head`. */
-export function withFastImportedHead(row: WriteRequest, prepared: PreparedMutation): PreparedMutation {
-  const rec = row.intent?.fast_imported_head as FastImportHeadRecord | undefined;
+export async function withFastImportedHead(engine: BrainEngine, row: WriteRequest, prepared: PreparedMutation): Promise<PreparedMutation> {
+  let rec = row.intent?.fast_imported_head as FastImportHeadRecord | undefined;
+  if (!rec && row.worktree_id && row.source_incarnation && (row.target_kind ?? 'page') === 'page'
+    && row.operation !== FAST_IMPORT_OPERATION && !FAST_IMPORT_EXCLUDED_OPERATIONS.has(row.operation) && !lacksRawSql(engine)) {
+    rec = (await findCommittedFastImportForCaller(engine, row.id, row.source_id, row.source_incarnation)) ?? undefined;
+  }
   if (!rec) return prepared;
   const apply = prepared.apply.bind(prepared);
   prepared.apply = async (tx, preimage) => ({ ...await apply(tx, preimage) as Record<string, unknown>, fast_imported_head: rec });

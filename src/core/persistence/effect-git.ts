@@ -376,15 +376,29 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
       }
     }
     const pinFailed = new Set<string>();
+    let pinnedTreeEntries: Map<string, { mode: string; type: string; oid: string }> | null = null;
+    let pinnedObjectFormat = 'sha1';
+    let pinnedFileModeTrusted = true;
     if (normalizedPins.size) {
       const pinnedPaths = [...normalizedPins.keys()];
+      let unbornHead = false;
+      if (baselineSha === null && baseline !== null) {
+        const sym = await git(session, ['symbolic-ref', '--quiet', 'HEAD']);
+        const symRef = sym.code === 0 ? sym.stdout.trim() : '';
+        if (symRef) {
+          const exists = await git(session, ['show-ref', '--exists', '--', symRef]);
+          unbornHead = exists.code === 2;
+        }
+      }
       const [treeEntries, fmt, fm] = await Promise.all([
-        readExactTreeEntries(session, baselineSha, prefix, pinnedPaths),
+        baselineSha !== null ? readExactTreeEntries(session, baselineSha, prefix, pinnedPaths) : (unbornHead ? Promise.resolve(new Map<string, { mode: string; type: string; oid: string }>()) : Promise.resolve(null)),
         git(session, ['rev-parse', '--show-object-format']),
         git(session, ['config', '--type=bool', '--default=true', 'core.fileMode']),
       ]);
-      const objectFormat = fmt.code === 0 ? fmt.stdout.trim() : 'sha1';
+      pinnedTreeEntries = treeEntries;
+      pinnedObjectFormat = fmt.code === 0 ? fmt.stdout.trim() : 'sha1';
       const fileModeTrusted = fm.stdout.trim() !== 'false';
+      pinnedFileModeTrusted = fileModeTrusted;
       for (const [requested, path] of normalized) {
         const pin = normalizedPins.get(path);
         if (!pin) continue;
@@ -406,7 +420,7 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
         const alreadyLanded = wantedHash === null
           ? (!entry && !existsSync(fullPath))
           : (typeof wantedHash === 'string' && wantedHash.length > 0 && entry?.type === 'blob' && existsSync(fullPath)
-            && fileDigests(fullPath, objectFormat) === `${wantedHash} ${entry.oid}`
+            && fileDigests(fullPath, pinnedObjectFormat) === `${wantedHash} ${entry.oid}`
             && (!fileModeTrusted || ((statSync(fullPath).mode & 0o111) !== 0) === (entry.mode === '100755')));
         if (!alreadyLanded) {
           results.set(requested, gitPinMismatch(path, 'Another commit modified this path in HEAD after publication prepared its baseline.'));
@@ -416,6 +430,32 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
     }
     const indexBefore = await indexSnapshot(session, paths);
     session.undoStaging = () => restoreIndex(session, prefix, paths, indexBefore);
+    // GST-5715 (p3/outside-voice#3): refuse to overwrite uncoordinated staged index edits on pinned paths.
+    if (normalizedPins.size && pinnedTreeEntries) {
+      for (const [requested, path] of normalized) {
+        if (!normalizedPins.has(path) || pinFailed.has(path)) continue;
+        const idxEntry = indexBefore.entries.get(`${prefix}${path}`);
+        const headEntry = pinnedTreeEntries.get(path);
+        const expectedIdx = headEntry && headEntry.type === 'blob' ? `${headEntry.mode} ${headEntry.oid} 0` : undefined;
+        if (idxEntry === expectedIdx) continue;
+        const wantedHash = expected?.get(requested);
+        const fullPath = join(root, path);
+        const idxParts = idxEntry?.split(' ');
+        const expectedMode = pinnedFileModeTrusted
+          ? (existsSync(fullPath) && (statSync(fullPath).mode & 0o111) !== 0 ? '100755' : '100644')
+          : (headEntry?.type === 'blob' ? headEntry.mode : '100644');
+        const matchesPlanned = wantedHash === null
+          ? (idxEntry === undefined && !existsSync(fullPath))
+          : (idxParts?.length === 3 && idxParts[2] === '0'
+            && idxParts[0] === expectedMode
+            && typeof wantedHash === 'string' && wantedHash.length > 0 && existsSync(fullPath)
+            && fileDigests(fullPath, pinnedObjectFormat) === `${wantedHash} ${idxParts[1]}`);
+        if (!matchesPlanned) {
+          results.set(requested, gitPinMismatch(path, 'The Git index contains staged changes that differ from the prepared HEAD baseline.'));
+          pinFailed.add(path);
+        }
+      }
+    }
     const tracked = new Set((await list(['ls-files', '-z'])).split('\0').filter(Boolean));
     const dirty = new Set((await list(['status', '--porcelain', '-z', '--no-renames', '--untracked-files=all'])).split('\0').filter(Boolean)
       .map(entry => entry.slice(3)).map(path => path.startsWith(prefix) ? path.slice(prefix.length) : path));

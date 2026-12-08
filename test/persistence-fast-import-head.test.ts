@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -20,7 +20,15 @@ import { cancelWriteRequest } from '../src/core/persistence/control.ts';
 import { writeGitHold, readGitHold, clearGitHold } from '../src/core/persistence/sync-holds.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
-import { FAST_IMPORT_CHANGE_REASON, FAST_IMPORT_OPERATION, fastImportRequestId, fastImportSeams } from '../src/core/persistence/fast-import-head.ts';
+import {
+  FAST_IMPORT_CHANGE_REASON, FAST_IMPORT_OPERATION, fastImportRequestId, fastImportSeams, tryFastImportHead,
+} from '../src/core/persistence/fast-import-head.ts';
+import { CONSUMER_CAPABILITIES } from '../src/core/persistence/consumer-heartbeat.ts';
+import { admitWrite, claimNextWrite } from '../src/core/persistence/journal.ts';
+import { publishMutation } from '../src/core/persistence/coordinator.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { localHostId, withRegisteredLocalWriter } from '../src/core/persistence/identity.ts';
+import { classifyFileDrift } from '../src/core/persistence/drift-classify.ts';
 import { listOverwriteCandidates } from '../src/core/engine-sql/doctor-persistence.ts';
 import { resetWriteSwitches } from '../src/core/persistence/switches.ts';
 import { requestPrincipal, type WriteRequest } from '../src/core/persistence/model.ts';
@@ -261,6 +269,105 @@ for (const backend of testBackends()) {
       } finally {
         fastImportSeams.afterChildCommitBeforeRelease = undefined;
       }
+    }, { setup, databaseUrl }), 120_000);
+
+    test('Pass 3 regressions (#1, #2, #6e, #7): privacy/db_only exclusion, db_only fence exemption, crash-before-parent-stamp recovery, and pinned_git_effects_active_count', () => managedBrain(async ({ engine, ctx, root }) => {
+      await seedAndSync(engine, ctx, root);
+      await engine.setConfig('persistence.fast_import_ahead', 'true');
+      await engine.setConfig('persistence.three_way_head_fence', 'true');
+      resetWriteSwitches();
+      const [src] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation FROM sources WHERE id='default'");
+      const binding = (await getWorktreeBinding(engine, 'default'))!;
+
+      // #7: capability advertisement includes head_pin_1, and diagnostics tracks queued HEAD-pinned Git effects.
+      expect(CONSUMER_CAPABILITIES).toContain('head_pin_1');
+      await disposePersistenceConsumer(engine);
+      await submitRememberMutation(ctx, { fact: 'Pinned effect count check', entity: slug, provenance: 'test', visibility: 'world' });
+      const diagBefore = await readWriterDiagnostics(engine);
+      expect(diagBefore.pinned_git_effects_active_count).toBeGreaterThanOrEqual(1);
+      await settleManagedGitEffects(engine);
+      const diagAfter = await readWriterDiagnostics(engine);
+      expect(diagAfter.pinned_git_effects_active_count).toBe(0);
+      await performSync(engine, { repoPath: root, sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 });
+
+      // #1: privacy page AND declared storage.db_only page are excluded from fast_import_head even on non-strict sources!
+      const privSlug = 'people/private-example';
+      const privFile = join(root, `${privSlug}.md`);
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: { slug: privSlug, request_id: randomUUID(), content: '---\ntype: person\ntitle: Private Example\nvisibility: private\n---\n\nPrivate base.\n' },
+      });
+      await settleManagedGitEffects(engine);
+      await performSync(engine, { repoPath: root, sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 });
+      writeFileSync(privFile, `${readFileSync(privFile, 'utf8')}\nCommitted private line.\n`);
+      git(root, 'add', '--', `${privSlug}.md`);
+      git(root, 'commit', '-q', '-m', 'external private commit');
+      const privSnap = (await engine.readPageSnapshot(privSlug, { sourceId: 'default' }))!;
+      const privVerdict = await classifyFileDrift(engine, {
+        sourceId: 'default', sourceIncarnation: src.incarnation, worktreeId: binding.worktree_id, binding,
+        root, path: privFile, slug: privSlug, operation: 'remember', snapshot: privSnap, fastImportEnabled: true,
+      });
+      expect(privVerdict.kind).toBe('pending_import');
+
+      // #2: declared storage.db_only page whose cache file matches DB (untracked / absent in Git HEAD) succeeds with three_way_head_fence ON.
+      writeFileSync(join(root, 'gbrain.yml'), 'storage:\n  db_only:\n    - scratch/\n');
+      git(root, 'add', '--', 'gbrain.yml');
+      git(root, 'commit', '-q', '-m', 'declare db_only prefix');
+      const dbOnlySlug = 'scratch/cache-note';
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: { slug: dbOnlySlug, request_id: randomUUID(), content: '---\ntype: note\ntitle: Cache Note\n---\n\nInitial cache body.\n' },
+      });
+      mkdirSync(join(root, 'scratch'), { recursive: true });
+      const dbOnlySnap = (await engine.readPageSnapshot(dbOnlySlug, { sourceId: 'default' }))!;
+      // Ensure local cache file exists (matching DB, absent from Git HEAD) and update succeeds cleanly.
+      const dbOnlyUpdate = await submitRememberMutation(ctx, { fact: 'Cache note fact with fence ON', entity: dbOnlySlug, provenance: 'test', visibility: 'world' });
+      expect(dbOnlyUpdate.status).toBe('inserted');
+      expect(dbOnlySnap.page.id).toBeGreaterThan(0);
+
+      // #6e: crash after child commit BEFORE parent intent stamp recovers fast_imported_head on caller receipt AND blocks admitting a 2nd child!
+      commitExternalLine(root, 'Crash-before-stamp committed line.');
+      await disposePersistenceConsumer(engine);
+      const snapBeforeCrash = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      const reqId = randomUUID();
+      const admitted = await withRegisteredLocalWriter(engine, 'cli', writer => admitWrite(engine, {
+        principal: writer.principal, operation: 'append_page', sourceId: 'default', sourceIncarnation: src.incarnation,
+        slug, pageId: snapBeforeCrash.page.id, requestId: reqId,
+        callerIntent: { text: 'Caller text after crash recovery' },
+        intent: { text: 'Caller text after crash recovery' },
+        authority: { version: 1, principal: writer.principal, remote: false, scopes: ['write'], operations: null, slugPrefixes: null, sourceId: 'default', sourceIncarnation: src.incarnation },
+        worktreeId: binding.worktree_id, topologyGeneration: binding.topology_generation,
+      }));
+      const claimed = (await claimNextWrite(engine, localHostId(), 60_000))!;
+      expect(claimed.id).toBe(admitted.id);
+
+      let syncLagErr: unknown = null;
+      try {
+        await preparePersistedMutation(engine, claimed, { engine: engine.kind });
+      } catch (err) {
+        syncLagErr = err;
+      }
+      expect(syncLagErr).not.toBeNull();
+      fastImportSeams.afterChildCommitBeforeRelease = () => { throw new Error('simulated_crash_before_parent_stamp'); };
+      try {
+        await expect(tryFastImportHead(engine, claimed, syncLagErr)).rejects.toThrow('simulated_crash_before_parent_stamp');
+      } finally {
+        fastImportSeams.afterChildCommitBeforeRelease = undefined;
+      }
+
+      // Caller row was NOT stamped with intent.fast_imported_head, yet child IS committed in DB.
+      const [unstampedCaller] = await engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=$1::uuid', [claimed.id]);
+      expect(unstampedCaller!.intent?.fast_imported_head).toBeUndefined();
+
+      // At-most-once guard: even if another external commit lands, tryFastImportHead MUST refuse a 2nd child!
+      expect(await tryFastImportHead(engine, unstampedCaller!, syncLagErr)).toBeNull();
+
+      // Disable fast_import_ahead (simulating rollback/toggle off between child commit and restart): outcome STILL carries fast_imported_head!
+      await engine.setConfig('persistence.fast_import_ahead', 'false'); resetWriteSwitches();
+      const prepared = await preparePersistedMutation(engine, unstampedCaller!, { engine: engine.kind });
+      const finished = await publishMutation(engine, unstampedCaller!, prepared);
+      expect(finished.state).toBe('committed');
+      expect((finished.outcome as Record<string, unknown>)?.fast_imported_head).toBeDefined();
     }, { setup, databaseUrl }), 120_000);
   });
 }

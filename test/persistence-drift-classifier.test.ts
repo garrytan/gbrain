@@ -5,7 +5,8 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -20,8 +21,11 @@ import { localHostId, withRegisteredLocalWriter } from '../src/core/persistence/
 import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import {
-  checkMatchedFileHeadFence, classifyFileDrift, hasUnexportedDbMutation, inspectGitPathAsync, stackedEditDropsProse,
+  BOUNDED_FILE_READ_ERRORS, assertNewFileHeadFence, checkMatchedFileHeadFence, classifyFileDrift,
+  hasUnexportedDbMutation, inspectGitPathAsync, isHardSafetyDivergence, refreshExpectedHeadPinUnderLock,
+  stackedEditDropsProse,
 } from '../src/core/persistence/drift-classify.ts';
+import { sha256 } from '../src/core/persistence/digest.ts';
 import { __setAsyncCheckAttrSourceForTests, checkAttrs } from '../src/core/persistence/pending-import.ts';
 import { commitGitTargets } from '../src/core/persistence/effect-git.ts';
 import { resetWriteSwitches } from '../src/core/persistence/switches.ts';
@@ -445,5 +449,145 @@ for (const backend of testBackends()) {
       // Sanity check zero-LLM import path: commitGitTargets returns empty map on empty targets.
       expect((await commitGitTargets('/tmp', [])).size).toBe(0);
     });
+
+    test('Pass 3 regressions (#3, #4, #5, #6a): staged index guard, core.fileMode=false, hard-safety reason sync, and unborn-vs-unreadable HEAD fence', () => managedBrain(async ({ engine, ctx, root }) => {
+      await seedAndSync(engine, ctx, root);
+      await engine.setConfig('persistence.three_way_head_fence', 'true'); resetWriteSwitches();
+      const binding = (await getWorktreeBinding(engine, 'default'))!;
+      const rel = `${slug}.md`;
+
+      // #5: HARD_SAFETY_DIVERGENCE_REASONS stays synced with BOUNDED_FILE_READ_ERRORS while absent_in_head/index allow fallthrough.
+      for (const reason of BOUNDED_FILE_READ_ERRORS) {
+        expect(isHardSafetyDivergence(reason)).toBe(true);
+      }
+      expect(isHardSafetyDivergence('unsafe_git_state:staged_only_diff')).toBe(true);
+      expect(isHardSafetyDivergence('unsafe_git_state:absent_in_head')).toBe(false);
+      expect(isHardSafetyDivergence('unsafe_git_state:absent_in_index')).toBe(false);
+
+      // #4: core.fileMode=false skips only the working-tree exec-bit mismatch check in inspectGitPathAsync.
+      const baseBytes = readFileSync(file(root));
+      chmodSync(file(root), 0o755);
+      git(root, 'config', 'core.fileMode', 'true');
+      const strictMode = await inspectGitPathAsync(root, rel, baseBytes, true);
+      expect(strictMode.kind).toBe('unsafe_git_state');
+      expect(strictMode.reason).toBe('mode_mismatch');
+      git(root, 'config', 'core.fileMode', 'false');
+      const ignoredMode = await inspectGitPathAsync(root, rel, baseBytes, true);
+      expect(ignoredMode.kind).toBe('clean_committed');
+      git(root, 'config', 'core.fileMode', 'true');
+      chmodSync(file(root), 0o644);
+
+      // #3a: refreshExpectedHeadPinUnderLock rejects staged_only_diff even when HEAD and disk still match the prepared pin.
+      const cleanBefore = await inspectGitPathAsync(root, rel, baseBytes, false);
+      expect(cleanBefore.kind).toBe('clean_committed');
+      const headPin = { mode: cleanBefore.headMode!, head_blob_before: cleanBefore.headBlobOid! };
+      writeFileSync(file(root), `${baseBytes.toString('utf8')}\nStaged edit only.\n`);
+      git(root, 'add', '--', rel);
+      writeFileSync(file(root), baseBytes); // HEAD === disk === baseBytes, index === staged edit!
+      const refreshed = await refreshExpectedHeadPinUnderLock({
+        root, path: file(root), expectedHeadPin: headPin, expectedBeforeHash: sha256(baseBytes),
+      });
+      expect(refreshed.ok).toBe(false);
+      if (!refreshed.ok) expect(refreshed.reason).toBe('head_changed_before_publish:staged_only_diff');
+
+      // #3b: commitGitTargets refuses to overwrite uncoordinated staged index edits on pinned paths.
+      const plannedText = `${baseBytes.toString('utf8')}\nPlanned gbrain write.\n`;
+      writeFileSync(file(root), plannedText);
+      const gitResults = await commitGitTargets(
+        root, [rel], undefined, undefined, undefined,
+        new Map([[rel, sha256(Buffer.from(plannedText, 'utf8'))]]),
+        undefined,
+        new Map([[rel, headPin]]),
+      );
+      const targetRes = gitResults.get(rel);
+      expect(targetRes).toBeInstanceOf(Error);
+      expect((targetRes as { code?: string; detail?: string }).code).toBe('git_target_changed');
+      expect((targetRes as { detail?: string }).detail).toBe('head_pin_mismatch');
+      // Index still holds the staged edit (not overwritten by git add).
+      expect(git(root, 'diff', '--cached', '--', rel)).toContain('Staged edit only.');
+      git(root, 'reset', '-q', 'HEAD', '--', rel);
+      git(root, 'checkout', 'HEAD', '--', rel);
+
+      // #3c (Astra catch): staged 100755 entry with same bytes as 100644 planned file is rejected (not overwritten by git add -u).
+      writeFileSync(file(root), plannedText);
+      chmodSync(file(root), 0o755);
+      git(root, 'add', '--', rel);
+      chmodSync(file(root), 0o644);
+      const modeConflictRes = await commitGitTargets(
+        root, [rel], undefined, undefined, undefined,
+        new Map([[rel, sha256(Buffer.from(plannedText, 'utf8'))]]),
+        undefined,
+        new Map([[rel, headPin]]),
+      );
+      expect(modeConflictRes.get(rel)).toBeInstanceOf(Error);
+      expect((modeConflictRes.get(rel) as { code?: string; detail?: string }).code).toBe('git_target_changed');
+      expect((modeConflictRes.get(rel) as { detail?: string }).detail).toBe('head_pin_mismatch');
+      expect(git(root, 'ls-files', '-s', '--', rel)).toContain('100755 ');
+      // Even with core.fileMode=false, an explicit staged +x mode differing from HEAD (100644) MUST still refuse.
+      git(root, 'config', 'core.fileMode', 'false');
+      const modeConflictNoFileMode = await commitGitTargets(
+        root, [rel], undefined, undefined, undefined,
+        new Map([[rel, sha256(Buffer.from(plannedText, 'utf8'))]]),
+        undefined,
+        new Map([[rel, headPin]]),
+      );
+      expect(modeConflictNoFileMode.get(rel)).toBeInstanceOf(Error);
+      expect((modeConflictNoFileMode.get(rel) as { code?: string; detail?: string }).code).toBe('git_target_changed');
+      expect((modeConflictNoFileMode.get(rel) as { detail?: string }).detail).toBe('head_pin_mismatch');
+      git(root, 'config', 'core.fileMode', 'true');
+      git(root, 'reset', '-q', 'HEAD', '--', rel);
+      git(root, 'checkout', 'HEAD', '--', rel);
+
+      // #6a: assertNewFileHeadFence fences unborn branches with absent pin, and fails closed on unreadable HEAD.
+      const unbornDir = mkdtempSync(join(tmpdir(), 'gbrain-unborn-'));
+      try {
+        git(unbornDir, 'init', '-q', '-b', 'main');
+        const unbornPin = await assertNewFileHeadFence(engine, {
+          row: { source_id: 'default', worktree_id: binding.worktree_id, slug: 'notes/fresh' },
+          binding: { ...binding, local_path: unbornDir, relative_path: '', canonical_git: true },
+          root: unbornDir,
+          path: join(unbornDir, 'notes/fresh.md'),
+        });
+        expect(unbornPin).toEqual({ mode: 'absent', head_blob_before: 'absent' });
+
+        // Existing branch ref pointing at a missing/corrupt commit object (symbolic-ref succeeds while HEAD^{commit} fails) -> MUST fail closed!
+        const corruptDir = mkdtempSync(join(tmpdir(), 'gbrain-corrupt-obj-'));
+        try {
+          git(corruptDir, 'init', '-q', '-b', 'main');
+          git(corruptDir, 'config', 'user.email', 'test@example.com');
+          git(corruptDir, 'config', 'user.name', 'Test');
+          writeFileSync(join(corruptDir, 'seed.md'), 'seed\n');
+          git(corruptDir, 'add', 'seed.md');
+          git(corruptDir, 'commit', '-q', '-m', 'seed');
+          rmSync(join(corruptDir, '.git', 'objects'), { recursive: true, force: true });
+          await expect(assertNewFileHeadFence(engine, {
+            row: { source_id: 'default', worktree_id: binding.worktree_id, slug: 'notes/fresh' },
+            binding: { ...binding, local_path: corruptDir, relative_path: '', canonical_git: true },
+            root: corruptDir,
+            path: join(corruptDir, 'notes/fresh.md'),
+          })).rejects.toMatchObject({ code: 'source_changed' });
+        } finally {
+          rmSync(corruptDir, { recursive: true, force: true });
+        }
+
+        // Corrupt .git/HEAD so rev-parse & symbolic-ref both fail -> must throw source_changed (fail-closed).
+        writeFileSync(join(unbornDir, '.git', 'HEAD'), 'not-a-ref-or-oid\n');
+        await expect(assertNewFileHeadFence(engine, {
+          row: { source_id: 'default', worktree_id: binding.worktree_id, slug: 'notes/fresh' },
+          binding: { ...binding, local_path: unbornDir, relative_path: '', canonical_git: true },
+          root: unbornDir,
+          path: join(unbornDir, 'notes/fresh.md'),
+        })).rejects.toMatchObject({ code: 'source_changed' });
+
+        // Default-off regression guard: malformed gbrain.yml on non-strict source with switches OFF must NOT fail clean writes.
+        await engine.setConfig('persistence.three_way_head_fence', 'false'); resetWriteSwitches();
+        writeFileSync(join(root, 'gbrain.yml'), 'storage: [malformed\n');
+        const cleanWriteWithBadYml = await submitRememberMutation(ctx, { fact: 'Clean write with switches off and malformed gbrain.yml', entity: slug, provenance: 'test', visibility: 'world' });
+        expect(cleanWriteWithBadYml.status).toBe('inserted');
+        unlinkSync(join(root, 'gbrain.yml'));
+      } finally {
+        rmSync(unbornDir, { recursive: true, force: true });
+      }
+    }, { setup, databaseUrl }), 120_000);
   });
 }
