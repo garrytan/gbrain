@@ -13,95 +13,22 @@
  * Needs the addon `bun run rust:build` writes; skips without it (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes it an error).
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
-import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustEngine } from '../src/core/rust-engine.ts';
-import { openReadSource } from '../src/shadow/read-pool.ts';
 import { runSwapStates, startRecord, type SwapRunDeps } from '../src/core/engine-swap/run.ts';
-import { readSwapRecord, REAL_FS, swapRecordPath, type SwapFs, type SwapRecord, type SwapState } from '../src/core/engine-swap/record.ts';
+import { readSwapRecord, REAL_FS, type SwapFs, type SwapRecord, type SwapState } from '../src/core/engine-swap/record.ts';
 import { primaryFenced } from '../src/core/engine-swap/fence.ts';
 import { managedCarryPlanDigest, type ManagedCarryPlan } from '../src/core/engine-swap/managed-carry.ts';
 import { withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
 import { readManagedMode } from '../src/core/persistence/managed-mode.ts';
 import { defaultStoreFence, runEngineSwap } from '../src/commands/engine-swap.ts';
 import { renderCliError } from '../src/core/agent-output.ts';
-import { shadowBrainKey, shadowDirFor } from '../src/shadow/state.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
-import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
-import { openFollowRig, type FollowRig } from './helpers/follow-rig.ts';
 import { assertNoCarryTracking } from './helpers/carry-tracking.ts';
 import { withEnv } from './helpers/with-env.ts';
-
-const TARGET = detectAddonTarget();
-const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
-const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
-if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
-  throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
-}
-
-interface World { home: string; primary: PGLiteEngine; rig: FollowRig; addon: RustAddon; dbPath: string; deps: SwapRunDeps }
-const dirs: string[] = [];
-let world: World | null = null;
-
-/** A world whose config file lives where the CLI looks for it, so `runEngineSwap --resume` finds the run. */
-async function open(over: Partial<SwapRunDeps> = {}): Promise<World> {
-  const home = mkdtempSync(join(tmpdir(), 'gbrain-swap-carry-'));
-  dirs.push(home);
-  const dbPath = join(home, '.gbrain', 'brain.pglite');
-  mkdirSync(join(home, '.gbrain'), { recursive: true });
-  writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: dbPath }));
-  const primary = new PGLiteEngine();
-  await primary.connect({ engine: 'pglite', database_path: dbPath });
-  await primary.initSchema();
-  await fillSeedFixture(primary);
-  const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
-  const config = { engine: 'pglite' as const, database_path: dbPath };
-  const brainKey = shadowBrainKey(config as never)!;
-  const shadowDir = await withEnv({ GBRAIN_HOME: home }, async () => shadowDirFor(brainKey));
-  const rig = await openFollowRig(primary, addon, shadowDir, 'pglite');
-  const reads = openReadSource(primary, { pauseMs: 0 });
-  const deps: SwapRunDeps = {
-    primary, config: config as never, brainKey, shadowDir,
-    rustStore: join(shadowDir, 'store'), hostId: '00000000-0000-4000-8000-000000000001',
-    openRust: async () => ({ rpc: rig.rpc, reads, close: async () => undefined }),
-    prober: async () => ({ effective_engine: 'rust', database_path: join(shadowDir, 'store'), ok: true }),
-    routeCheck: () => null,
-    recordPath: await withEnv({ GBRAIN_HOME: home }, async () => swapRecordPath(brainKey)),
-    intervalRows: 2,
-    ...over,
-  };
-  world = { home, primary, rig, addon, dbPath, deps };
-  return world;
-}
-
-function inHome<T>(w: World, fn: () => Promise<T>): Promise<T> {
-  return withEnv({ GBRAIN_HOME: w.home }, fn);
-}
-
-const configEngine = (w: World): string => JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8')).engine;
-const WT = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-
-/** Managed-mode rows a managed brain holds: worktrees, a claimed source, a queued request and a sync marker. */
-/** Managed rows the drain does not block on: a committed request, a binding with no host binding. */
-async function managedRows(primary: PGLiteEngine): Promise<void> {
-  await primary.executeRaw(`INSERT INTO sources (id, name) VALUES ('work-example', 'work-example')`);
-  await primary.executeRaw(`INSERT INTO persistence_worktrees (id, owner_host_id, state) VALUES ($1::uuid, gen_random_uuid(), 'active')`, [WT(1)]);
-  await primary.executeRaw(`INSERT INTO persistence_worktrees (id, owner_host_id) VALUES ($1::uuid, gen_random_uuid())`, [WT(2)]);
-  await primary.executeRaw(`INSERT INTO persistence_source_bindings (source_id, source_incarnation, worktree_id)
-    SELECT id, incarnation, $1::uuid FROM sources WHERE id = 'work-example'`, [WT(1)]);
-  await primary.transaction(async tx => {
-    await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
-    await tx.executeRaw(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, intent, worktree_id, state, outcome, completed_at)
-      VALUES ('local_cli', 'carry', gen_random_uuid(), 'put_page', 'work-example', (SELECT incarnation FROM sources WHERE id = 'work-example'), 'notes/carry-example', gen_random_uuid()::text, '{}'::jsonb, 0, 0, '{}'::jsonb, $1::uuid, 'committed', '{}'::jsonb, now())`, [WT(1)]);
-  });
-  await primary.executeRaw(`INSERT INTO sync_wanted_markers (source_id, intent, requested_by) VALUES ('default', 'pull', 'carry-test')`);
-  await primary.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
-}
+import { BUILT, carry, configEngine, HAVE_ADDON, inHome, killOnce, managedRows, open, resume, runManaged, WT, type World } from './helpers/managed-carry-run.ts';
 
 async function primaryCount(primary: PGLiteEngine, relation: string): Promise<number> {
   const [row] = await primary.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM ${relation}`);
@@ -132,15 +59,6 @@ async function primaryBrainId(primary: PGLiteEngine): Promise<string> {
   return row!.id;
 }
 
-/** Runs `deps` from a fresh managed record; returns the refusal, or null. */
-function runManaged(w: World, deps: SwapRunDeps = w.deps): Promise<unknown> {
-  return inHome(w, async () => runSwapStates(startRecord(deps, 'planhash', 'policyhash', true), deps).then(() => null, (e: unknown) => e));
-}
-
-function resume(w: World, deps: SwapRunDeps = w.deps): Promise<unknown> {
-  return inHome(w, async () => runSwapStates(readSwapRecord(deps.recordPath)!, deps).then(() => null, (e: unknown) => e));
-}
-
 /** Rewrites the stored record with `edit`. */
 function editRecord(w: World, edit: (r: Record<string, any>) => void): void {
   const r = JSON.parse(readFileSync(w.deps.recordPath, 'utf8'));
@@ -148,17 +66,11 @@ function editRecord(w: World, edit: (r: Record<string, any>) => void): void {
   writeFileSync(w.deps.recordPath, JSON.stringify(r));
 }
 
-/** A dep that throws `killed` the first time `when` holds. */
-function killOnce<A extends unknown[]>(when: (...a: A) => boolean): (...a: A) => void {
-  let armed = true;
-  return (...a: A) => { if (armed && when(...a)) { armed = false; throw new Error('killed'); } };
-}
-
 (HAVE_ADDON ? describe : describe.skip)('the managed carry through the engine swap on PGLite', () => {
-  beforeEach(() => { world = null; });
+  beforeEach(() => { carry.world = null; });
   afterEach(async () => {
-    if (world) { await world.rig.close().catch(() => undefined); await world.primary.disconnect().catch(() => undefined); }
-    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    if (carry.world) { await carry.world.rig.close().catch(() => undefined); await carry.world.primary.disconnect().catch(() => undefined); }
+    for (const dir of carry.dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
   test('a managed brain swaps to Rust: a run killed after its pre-copy resumes, writes since reach the store, and the Rust brain reads as managed', async () => {
@@ -411,7 +323,7 @@ function killOnce<A extends unknown[]>(when: (...a: A) => boolean): (...a: A) =>
     expect(readSwapRecord(stale.deps.recordPath)!.state).toBe('succeeded');
     await stale.rig.close().catch(() => undefined);
     await stale.primary.disconnect().catch(() => undefined);
-    world = null;
+    carry.world = null;
     const live = await open({ managedSwapEnv: '1' });
     await managedRows(live.primary);
     await live.primary.executeRaw(consumer('now()'));
