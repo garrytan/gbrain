@@ -5,19 +5,23 @@
 //! text is `meetingId`, the lowest id first, as `{ slug, source_path }`; null when none. Like the
 //! statement, it applies no read policy: the connector reads its own source.
 //!
-//! `listAttendanceMatches(sourceId, slugs, query)`: the statement of `src/core/engine-sql/attendance-pages.ts`
-//! (GST-5469), the attendance lookup of frontmatter link extraction. The live `person` pages of the source one
-//! attendee entry can mean — by slug, by folded or `lower()` title/alias, by a `page_aliases` alias_norm, by a
-//! frontmatter `email`/`emails` address, or, for a single-word name, by a folded-title prefix. Each row
-//! `{ slug, by_email, exact, has_email }`, best matches first (by email, then exact, then slug), at most four.
+//! `listAttendanceMatches(sourceId, slugs, name, email, firstPrefix, foldedName)`: the statement of
+//! `src/core/engine-sql/attendance-pages.ts`, the attendance lookup of frontmatter link extraction. Up to four live
+//! `person` pages of the source, as `{ slug, by_email, exact, has_email }` ordered by `by_email DESC, exact DESC, slug`
+//! (byte order). A page is a candidate when it is `exact` (its slug is one of `slugs`, or `name` is not empty and is its
+//! title under `lower()`, its folded title, a frontmatter `aliases` entry under `lower()` or fold, or `foldedName` is a
+//! `page_aliases.alias_norm` of the page), carries `email` in frontmatter `email`/`emails` (`by_email`, after `trim`, a
+//! leading `mailto:` removed case-insensitively, and `lower()`), or `firstPrefix` is not empty and is a `LIKE ... ESCAPE
+//! '\'` pattern its folded title matches. The fold is `lower(normalize(x, NFKD))`, the U+0300..U+036F marks removed,
+//! `đðøłħŧı` as `ddolhti`, `ß` `æ` `œ` `þ` as `ss` `ae` `oe` `th`, `[[:space:]]+` as one space, then `trim`.
+//! `lower()` is `pg_lower` (PGLite's table); NFKD is the `unicode-normalization` crate's Unicode tables.
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::Store;
-use crate::aliases::page_alias_rows;
-use crate::cli_reads::pg_text::{fm_text, is_pg_space, jsonb_text, pg_lower};
+use crate::aliases::alias_row_slugs;
+use crate::cli_reads::pg_text::{btrim, fm_text, is_pg_space, pg_lower, regex_char_matches};
 use crate::error::Result;
 use crate::links::no_nul;
 use crate::pages::all_pages;
@@ -43,182 +47,205 @@ impl Store {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn list_attendance_matches(
         &self,
         source_id: &str,
         slugs: &[String],
-        q: &AttendanceMatchQuery,
-    ) -> Result<Vec<AttendanceMatchRow>> {
+        name: &str,
+        email: &str,
+        first_prefix: &str,
+        folded_name: &str,
+    ) -> Result<Vec<Value>> {
         let op = "listAttendanceMatches";
         no_nul(
             op,
             &[
                 ("sourceId", source_id),
-                ("name", &q.name),
-                ("email", &q.email),
-                ("foldedName", &q.folded_name),
-                ("firstPrefix", &q.first_prefix),
+                ("name", name),
+                ("email", email),
+                ("firstPrefix", first_prefix),
+                ("foldedName", folded_name),
             ],
         )?;
         for slug in slugs {
             no_nul(op, &[("slugs", slug)])?;
         }
+        if first_prefix
+            .chars()
+            .rev()
+            .take_while(|c| *c == '\\')
+            .count()
+            % 2
+            == 1
+        {
+            return Err(crate::error::StoreError::invalid(
+                "listAttendanceMatches: LIKE pattern must not end with escape character",
+            ));
+        }
+        let lowered_name = pg_lower(name);
         let read = self.read()?;
-        let lowered_name = pg_lower(&q.name);
-        let name_nonempty = !q.name.is_empty();
-        let email_nonempty = !q.email.is_empty();
-        let folded_nonempty = !q.folded_name.is_empty();
-        let prefix = like_prefix(&q.first_prefix);
-        let mut found: Vec<AttendanceMatchRow> = Vec::new();
+        let alias_slugs = if !name.is_empty() && !folded_name.is_empty() {
+            alias_row_slugs(&*read, source_id, folded_name)?
+        } else {
+            Default::default()
+        };
+        let mut found: Vec<(bool, bool, bool, String)> = Vec::new();
         for p in all_pages(&*read)? {
             if p.source_id != source_id || p.deleted_at_us.is_some() || p.page_type != "person" {
                 continue;
             }
-            let email_field = jb_array(&p.frontmatter, "email");
-            let emails_field = jb_array(&p.frontmatter, "emails");
-            let by_email = email_nonempty
-                && email_field.iter().chain(&emails_field).any(|em| {
-                    element_text(em).is_some_and(|t| pg_lower(&mailto_strip(&t)) == q.email)
-                });
-            let has_email = email_field
-                .iter()
-                .chain(&emails_field)
-                .any(|em| element_text(em).is_some_and(|t| t.trim_matches(' ').contains('@')));
-            let aliases_field = jb_array(&p.frontmatter, "aliases");
+            let emails: Vec<Option<String>> = jb_array(&p.frontmatter, "email")
+                .into_iter()
+                .chain(jb_array(&p.frontmatter, "emails"))
+                .collect();
+            let by_email = !email.is_empty()
+                && emails
+                    .iter()
+                    .flatten()
+                    .any(|em| pg_lower(&strip_mailto(btrim(em))) == email);
+            let has_email = emails.iter().flatten().any(|em| btrim(em).contains('@'));
             let exact = slugs.contains(&p.slug)
-                || (name_nonempty
-                    && (fold_sql(&p.title) == q.folded_name
+                || (!name.is_empty()
+                    && (fold(&p.title) == folded_name
                         || pg_lower(&p.title) == lowered_name
-                        || aliases_field.iter().any(|al| {
-                            element_text(al).is_some_and(|t| {
-                                pg_lower(&t) == lowered_name || fold_sql(&t) == q.folded_name
-                            })
-                        })
-                        || (folded_nonempty
-                            && page_alias_rows(&*read, &p.source_id, &p.slug)?
-                                .iter()
-                                .any(|(norm, _)| norm == &q.folded_name))));
-            let prefix_hit = prefix
-                .as_deref()
-                .is_some_and(|literal| fold_sql(&p.title).starts_with(&format!("{literal} ")));
-            if exact || by_email || prefix_hit {
-                found.push(AttendanceMatchRow {
-                    slug: p.slug,
-                    by_email,
-                    exact,
-                    has_email,
-                });
+                        || jb_array(&p.frontmatter, "aliases")
+                            .iter()
+                            .flatten()
+                            .any(|al| pg_lower(al) == lowered_name || fold(al) == folded_name)
+                        || (!folded_name.is_empty() && alias_slugs.contains(&p.slug))));
+            let by_prefix = !first_prefix.is_empty() && like(&fold(&p.title), first_prefix);
+            if exact || by_email || by_prefix {
+                found.push((by_email, exact, has_email, p.slug));
             }
         }
         found.sort_by(|a, b| {
-            b.by_email
-                .cmp(&a.by_email)
-                .then_with(|| b.exact.cmp(&a.exact))
-                .then_with(|| a.slug.as_bytes().cmp(b.slug.as_bytes()))
+            b.0.cmp(&a.0)
+                .then(b.1.cmp(&a.1))
+                .then_with(|| a.3.as_bytes().cmp(b.3.as_bytes()))
         });
-        found.truncate(4);
-        Ok(found)
+        Ok(found
+            .into_iter()
+            .take(4)
+            .map(|(by_email, exact, has_email, slug)| {
+                json!({ "slug": slug, "by_email": by_email, "exact": exact, "has_email": has_email })
+            })
+            .collect())
     }
 }
 
-/// One candidate page (`AttendanceMatchRow`): its slug and how the attendee entry matched it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct AttendanceMatchRow {
-    pub slug: String,
-    pub by_email: bool,
-    pub exact: bool,
-    pub has_email: bool,
-}
-
-/// What `resolveAttendance` asks about one attendee entry (`AttendanceMatchQuery`).
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
-pub struct AttendanceMatchQuery {
-    /// The entry's lookup name (an explicit slug or the parsed name); '' when only an email is known.
-    pub name: String,
-    /// The entry's email address, lowercased with a `mailto:` prefix removed; '' when the entry gave none.
-    pub email: String,
-    /// The name folded by `attendanceNameKey` when `name` has no `/` (a slug needs no folding), else ''.
-    pub folded_name: String,
-    /// `escapeSqlLike(foldedName) + ' %'` for a single-word name (a folded-title prefix), else ''.
-    pub first_prefix: String,
-}
-
-/// `foldSql` (attendance-pages.ts): `lower()` of the NFKD form, the combining marks `U+0300..U+036F`
-/// removed, the non-decomposing latin letters translated (`đðøłħŧı` to `ddolhti`, `ß` to `ss`,
-/// `æ` to `ae`, `œ` to `oe`, `þ` to `th`), whitespace runs to one space, trimmed.
-fn fold_sql(expr: &str) -> String {
-    let lowered = pg_lower(&expr.nfkd().collect::<String>());
-    let mut out = String::with_capacity(lowered.len());
-    for c in lowered.chars() {
-        match c {
-            '\u{0300}'..='\u{036f}' => {}
-            '\u{0111}' | '\u{00f0}' => out.push('d'),
-            '\u{00f8}' => out.push('o'),
-            '\u{0142}' => out.push('l'),
-            '\u{0127}' => out.push('h'),
-            '\u{0167}' => out.push('t'),
-            '\u{0131}' => out.push('i'),
-            '\u{00df}' => out.push_str("ss"),
-            '\u{00e6}' => out.push_str("ae"),
-            '\u{0153}' => out.push_str("oe"),
-            '\u{00fe}' => out.push_str("th"),
-            other => out.push(other),
-        }
-    }
-    let mut spaced = String::with_capacity(out.len());
-    let mut in_space = false;
-    for c in out.chars() {
-        if is_pg_space(c) {
-            if !in_space {
-                spaced.push(' ');
-                in_space = true;
-            }
-        } else {
-            spaced.push(c);
-            in_space = false;
-        }
-    }
-    spaced.trim_matches(' ').to_string()
-}
-
-/// `jbArr(f)`: the frontmatter field as a text-element list — an array's elements, a string as a
-/// one-element list, anything else (including a missing key) empty.
-fn jb_array(fm: &Map<String, Value>, key: &str) -> Vec<Value> {
-    match fm.get(key) {
-        Some(Value::Array(list)) => list.clone(),
-        Some(Value::String(s)) => vec![Value::String(s.clone())],
+/// `jbArr(field)` of the statement: the frontmatter field's `jsonb_array_elements_text` (a JSON null element is SQL
+/// NULL, so `None`): an array's elements, a string as the one element, anything else none.
+fn jb_array(
+    frontmatter: &crate::jsonb_exact::Exact<serde_json::Map<String, Value>>,
+    field: &str,
+) -> Vec<Option<String>> {
+    match frontmatter.get(field) {
+        Some(Value::Array(list)) => list.iter().map(alias_text).collect(),
+        Some(Value::String(s)) => vec![Some(s.clone())],
         _ => Vec::new(),
     }
 }
 
-/// `jsonb_array_elements_text`: a string element as itself, JSON null as SQL NULL (it matches
-/// nothing), any other element as its jsonb text.
-fn element_text(value: &Value) -> Option<String> {
+/// `regexp_replace(x, '^mailto:', '', 'i')`: the prefix removed, each letter in either case as the regex engine matches it.
+fn strip_mailto(text: &str) -> String {
+    let mut rest = text.chars();
+    for p in "mailto:".chars() {
+        match rest.next() {
+            Some(t) if regex_char_matches(p, t, false) => {}
+            _ => return text.to_owned(),
+        }
+    }
+    rest.collect()
+}
+
+/// `foldSql(x)` of `attendance-pages.ts`.
+pub(crate) fn fold(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_space = false;
+    for c in pg_lower(&text.nfkd().collect::<String>()).chars() {
+        if ('\u{300}'..='\u{36f}').contains(&c) {
+            continue;
+        }
+        if is_pg_space(c) {
+            if !in_space {
+                out.push(' ');
+            }
+            in_space = true;
+            continue;
+        }
+        in_space = false;
+        match c {
+            'đ' | 'ð' => out.push('d'),
+            'ø' => out.push('o'),
+            'ł' => out.push('l'),
+            'ħ' => out.push('h'),
+            'ŧ' => out.push('t'),
+            'ı' => out.push('i'),
+            'ß' => out.push_str("ss"),
+            'æ' => out.push_str("ae"),
+            'œ' => out.push_str("oe"),
+            'þ' => out.push_str("th"),
+            c => out.push(c),
+        }
+    }
+    btrim(&out).to_owned()
+}
+
+/// `text LIKE pattern ESCAPE '\'`: `%` any run, `_` any one character, a backslash takes the next character literally.
+fn like(text: &str, pattern: &str) -> bool {
+    #[derive(Clone, Copy)]
+    enum Tok {
+        Any,
+        One,
+        Lit(char),
+    }
+    let mut toks = Vec::new();
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        toks.push(match c {
+            '%' => Tok::Any,
+            '_' => Tok::One,
+            '\\' => Tok::Lit(chars.next().unwrap_or('\\')),
+            c => Tok::Lit(c),
+        });
+    }
+    let text: Vec<char> = text.chars().collect();
+    let (mut t, mut p) = (0, 0);
+    let mut back: Option<(usize, usize)> = None;
+    while t < text.len() {
+        match toks.get(p) {
+            Some(Tok::Any) => {
+                back = Some((p, t));
+                p += 1;
+            }
+            Some(Tok::One) => {
+                t += 1;
+                p += 1;
+            }
+            Some(Tok::Lit(c)) if *c == text[t] => {
+                t += 1;
+                p += 1;
+            }
+            _ => match back {
+                Some((bp, bt)) => {
+                    back = Some((bp, bt + 1));
+                    p = bp + 1;
+                    t = bt + 1;
+                }
+                None => return false,
+            },
+        }
+    }
+    toks[p..].iter().all(|tok| matches!(tok, Tok::Any))
+}
+
+/// `jsonb_array_elements_text`: a string element as itself, JSON null as SQL NULL (it matches nothing), any other
+/// element as its jsonb text.
+fn alias_text(value: &Value) -> Option<String> {
     match value {
         Value::Null => None,
         Value::String(s) => Some(s.clone()),
-        other => Some(jsonb_text(other)),
+        other => Some(crate::cli_reads::pg_text::jsonb_text(other)),
     }
-}
-
-/// `regexp_replace(trim(em), '^mailto:', '', 'i')`: one leading `mailto:` of any case removed.
-fn mailto_strip(em: &str) -> &str {
-    let t = em.trim_matches(' ');
-    match t.get(..7) {
-        Some(head) if head.eq_ignore_ascii_case("mailto:") => &t[7..],
-        _ => t,
-    }
-}
-
-/// The literal head of the LIKE pattern `firstPrefix` (a folded title prefix): everything before its
-/// trailing ` %` wildcard, backslash escapes removed (`escapeSqlLike` escaped `\`, `%` and `_`).
-fn like_prefix(first_prefix: &str) -> Option<String> {
-    let pattern = first_prefix.strip_suffix(" %").unwrap_or(first_prefix);
-    let mut out = String::with_capacity(pattern.len());
-    let mut chars = pattern.chars();
-    while let Some(c) = chars.next() {
-        out.push(if c == '\\' { chars.next()? } else { c });
-    }
-    Some(out)
 }

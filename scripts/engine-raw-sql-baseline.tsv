@@ -456,6 +456,11 @@ src/core/persistence/write-applied.ts	execute_raw	1
 src/core/pglite-statements.ts	driver_call	1
 src/core/planner-stats.ts	execute_raw	14
 src/core/post-upgrade-reembed.ts	execute_raw	1
+src/core/published-works/import-archive.ts	execute_raw	2	GST-5495: published-works connector SQL queries (gated pre-work by assertPublishedWorksSqlCapability -> engine_capability_missing on non-SQL engines until published-works moves behind typed engine methods)
+src/core/published-works/linker.ts	execute_raw	4	GST-5495: published-works connector SQL queries (gated pre-work by assertPublishedWorksSqlCapability -> engine_capability_missing on non-SQL engines until published-works moves behind typed engine methods)
+src/core/published-works/lock.ts	execute_raw	4	GST-5495: published-works connector SQL queries (gated pre-work by assertPublishedWorksSqlCapability -> engine_capability_missing on non-SQL engines until published-works moves behind typed engine methods)
+src/core/published-works/sync.ts	execute_raw	5	GST-5495: published-works connector SQL queries (gated pre-work by assertPublishedWorksSqlCapability -> engine_capability_missing on non-SQL engines until published-works moves behind typed engine methods)
+src/core/published-works/works-ops.ts	execute_raw	2	GST-5495: published-works connector SQL queries (gated pre-work by assertPublishedWorksSqlCapability -> engine_capability_missing on non-SQL engines until published-works moves behind typed engine methods)
 src/core/quarantine-override.ts	execute_raw	1
 src/core/questions/auto-think-migration.ts	execute_raw	1
 src/core/questions/contradictions.ts	execute_raw	3	GST-4444: pinned-answer contradiction reads (entity names, pages changed after the watermark, newer facts); pinned questions have no typed engine methods yet

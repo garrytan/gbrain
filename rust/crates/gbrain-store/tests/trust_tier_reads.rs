@@ -186,6 +186,45 @@ fn a_source_wide_withdrawal_marks_every_core_page_of_that_source() {
     );
 }
 
+#[test]
+fn a_purge_tombstone_marks_the_core_pages_it_covers_and_every_row_carries_its_revision() {
+    let b = brain("tier-reads-core-purge");
+    other_source(&b);
+    core(&b, "default", "core/a", None, json!({}));
+    core(&b, "default", "core/purged", None, json!({}));
+    core(&b, "other", "core/b", None, json!({}));
+    core(&b, "other", "core/c", None, json!({}));
+    let tombstone = |source: &str, subject: &str| gbrain_store::facts::purge_ledger::FactPurgeInsert {
+        source_id: source.into(),
+        visibility: "world".into(),
+        subject: subject.into(),
+        fact_hash: format!("hash-{source}-{subject}"),
+        request_id: None,
+        actor: None,
+        reason: None,
+    };
+    assert!(b.insert_fact_purge(&tombstone("default", "core/purged")).unwrap());
+    assert!(b.insert_fact_purge(&tombstone("other", "*")).unwrap());
+    let rows = core_rows(&b, json!({}));
+    let marks: Vec<(String, bool)> = rows
+        .iter()
+        .map(|r| (r["slug"].as_str().unwrap().to_owned(), r["withdrawn"] == json!(true)))
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            ("core/a".to_owned(), false),
+            ("core/purged".to_owned(), true),
+            ("core/b".to_owned(), true),
+            ("core/c".to_owned(), true)
+        ]
+    );
+    for row in &rows {
+        let revision = row["revision"].as_str().expect("a knowledge revision");
+        assert_eq!(revision.len(), 36, "{revision}");
+    }
+}
+
 fn core_rows(b: &Brain, q: Value) -> Vec<Value> {
     let mut spec = json!({ "sourceIds": null, "exclude": null, "excludePrivate": null, "eligible": false,
         "minTrust": null, "suppressFlagged": false, "limit": 50 });

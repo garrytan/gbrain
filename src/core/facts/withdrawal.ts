@@ -9,6 +9,7 @@ import { coverageActive, noteBelief, readLedgerSource, withBeliefBatch } from '.
 import { createPageVersion } from '../page-state/versions.ts';
 import { validateSlug } from '../utils.ts';
 import { dropWithdrawnLabels } from '../people/purge.ts';
+import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 
 export interface WithdrawalCommit {
   withdrawn: boolean;
@@ -157,6 +158,9 @@ export async function recordFactWithdrawal(
       }
       return { withdrawn: true, pages: committed };
     });
+  }).then((res) => {
+    if (res.withdrawn) bumpWithdrawalVersion();
+    return res;
   });
 }
 

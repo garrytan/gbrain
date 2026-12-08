@@ -103,7 +103,7 @@ import { isQuarantined, quarantinedSlugs } from '../core/quarantine.ts';
 import { runSlidingPool } from '../core/worker-pool.ts';
 import { isAborted } from '../core/abort-check.ts';
 import { parseWorkers, resolveWorkersWithClamp } from '../core/sync-concurrency.ts';
-import { loadAllSources } from '../core/sources-load.ts';
+import { isSourceFederated, loadAllSources, parseSourceConfig } from '../core/sources-load.ts';
 import { plannerStatsForLinkDrain } from '../core/planner-stats.ts';
 import { isSegmentedPage, withoutBody } from '../core/page-body/page-shape.ts';
 import { extractSegmentedPageLinks } from '../core/page-body/segment-links.ts';
@@ -1927,9 +1927,9 @@ async function extractLinksFromDB(
   // #3478: the 'default' fallback in resolveCandidateSources is a federation
   // feature — an isolated source must not regrow cross-source edges on every
   // sweep. Sources absent from the table (or archived) fail closed to isolated.
-  const federatedSourceIds = new Set(
-    (await loadAllSources(engine, { federatedOnly: true })).map(source => source.id),
-  );
+  const allSourcesForExtract = await loadAllSources(engine);
+  const federatedSourceIds = new Set(allSourcesForExtract.filter(s => isSourceFederated(s.config)).map(s => s.id));
+  const publishedWorksSourceIds = new Set(allSourcesForExtract.filter(s => parseSourceConfig(s.config).kind === 'published-works').map(s => s.id));
   const targetMetadata = new Map((await loadLinkPageMetadata(engine)).map(p => [`${p.source_id}\0${p.slug}`, p]));
   await loadSourceLinkPacks(engine, walkRefs.filter(ref => !typeFilter
     || targetMetadata.get(`${ref.source_id}\0${ref.slug}`)?.type === typeFilter).map(ref => ref.source_id), packs);
@@ -1999,7 +1999,7 @@ async function extractLinksFromDB(
     // user-invoked `gbrain extract links` stays outgoing-only.
     // Issue #972: globalBasename routes bare `[[name]]` wikilinks through
     // basename lookup; off by default for back-compat.
-    const linkOpts = { skipFrontmatter: !includeFrontmatter, globalBasename, pack, lineGrammar, targetType: (targetSlug: string, targetSourceId?: string) => {
+    const linkOpts = { skipFrontmatter: !includeFrontmatter, ...(publishedWorksSourceIds.has(source_id) ? { skipBodyLinks: true } : {}), globalBasename, pack, lineGrammar, targetType: (targetSlug: string, targetSourceId?: string) => {
       const resolved = resolveCandidateSources({ targetSlug, targetSourceId, linkType: '', context: '' }, slug,
         source_id, allSlugs, slugToSources, federatedSourceIds.has(source_id), { crossSource, defaultSourceId: linkDefaultSourceId });
       return !resolved.ok ? undefined : targetSlug === slug && resolved.toSourceId === source_id ? page.type : targetMetadata.get(`${resolved.toSourceId}\0${targetSlug}`)?.type;
@@ -2212,9 +2212,9 @@ export async function extractStaleFromDB(
   }
   // #3478: mirrors extractLinksFromDB — only federated sources keep the
   // cross-source 'default' fallback; absent/archived rows fail closed.
-  const federatedSourceIds = new Set(
-    (await loadAllSources(engine, { federatedOnly: true })).map(source => source.id),
-  );
+  const allSourcesStale = await loadAllSources(engine);
+  const federatedSourceIds = new Set(allSourcesStale.filter(s => isSourceFederated(s.config)).map(s => s.id));
+  const publishedWorksSourceIdsStale = new Set(allSourcesStale.filter(s => parseSourceConfig(s.config).kind === 'published-works').map(s => s.id));
   const targetMetadata = new Map((hasWork ? await loadLinkPageMetadata(engine) : []).map(p => [`${p.source_id}\0${p.slug}`, p]));
 
   const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
@@ -2264,7 +2264,7 @@ export async function extractStaleFromDB(
         const linkRows: LinkBatchInput[] = [];
         if (!resolvers.has(page.source_id)) resolvers.set(page.source_id, makeResolver(engine, { mode: 'batch', sourceId: page.source_id }));
         const resolver = resolvers.get(page.source_id)!;
-        const pageLinkOpts = { skipFrontmatter: !includeFrontmatter, globalBasename, pack, lineGrammar, targetType: (targetSlug: string, targetSourceId?: string) => {
+        const pageLinkOpts = { skipFrontmatter: !includeFrontmatter, ...(publishedWorksSourceIdsStale.has(page.source_id) ? { skipBodyLinks: true } : {}), globalBasename, pack, lineGrammar, targetType: (targetSlug: string, targetSourceId?: string) => {
           const resolved = resolveCandidateSources({ targetSlug, targetSourceId, linkType: '', context: '' }, page.slug,
             page.source_id, allSlugs, slugToSources, federatedSourceIds.has(page.source_id), { crossSource, defaultSourceId: linkDefaultSourceId });
           return !resolved.ok ? undefined : targetSlug === page.slug && resolved.toSourceId === page.source_id ? snapshot.page.type : targetMetadata.get(`${resolved.toSourceId}\0${targetSlug}`)?.type;

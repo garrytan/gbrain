@@ -6,6 +6,7 @@
 //! ordered by `updated_at` newest first, then by id newest first; the SQL leaves a tie in no set order.
 
 use crate::Store;
+use crate::cli_reads::pg_text::fm_text;
 use crate::env::{iso, parse_iso, transaction_clock};
 use crate::error::{INVALID_ARGUMENT, Result, StoreError};
 use crate::extraction::links_extracted_at_us;
@@ -117,7 +118,8 @@ impl Store {
     }
 
     /// `listSweepStalePages`: recent live pages of the source whose links watermark is absent or older than the page,
-    /// less `exclude`, newest first, at most `limit`; `read_at` is the transaction clock in full-µs UTC.
+    /// less `exclude`, newest first, at most `limit`; `read_at` is the transaction clock in full-µs UTC and
+    /// `source_kind` the source's `config ->> 'kind'` (null with none).
     pub fn list_sweep_stale_pages(&self, spec: &SweepStalePagesSpec) -> Result<Vec<Value>> {
         let op = "listSweepStalePages";
         no_nul(op, &[("sourceId", &spec.source_id)])?;
@@ -127,6 +129,9 @@ impl Store {
         let read_at =
             iso(transaction_clock::transaction_now().unwrap_or_else(|| self.env.now_micros()));
         let read = self.read()?;
+        // `LEFT JOIN sources`: the source's `config ->> 'kind'`, null for a source with no row or no kind.
+        let source_kind = crate::sources::read_source(&*read, &spec.source_id)?
+            .and_then(|source| fm_text(&source.config, "kind"));
         let mut out = Vec::new();
         for page in recent_pages(&*read, &spec.source_id, since)? {
             if out.len() >= keep {
@@ -142,6 +147,7 @@ impl Store {
                 "updated_at_iso": iso(page.updated_at_us),
                 "body_storage": body_storage,
                 "body_bytes": body_bytes,
+                "source_kind": source_kind,
             }));
         }
         Ok(out)

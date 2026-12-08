@@ -735,6 +735,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
+| `chunk_queries` | `owner_only` | 1 | `OwnerOnlySources` | dep search → access |
 | `chunk_queries` | `trust` | 2 | `trust::TrustPolicy`, `trust::TrustTier` | dep search → access |
 | `keyword` | `owner_only` | 1 (test) | `owner_only::OwnerOnlyForm::Closed` | dev-dep search → access |
 | `keyword` | `trust` | 2 | `trust::TrustTier`, `trust::activation_suppressed` | dep search → access |
@@ -807,9 +808,11 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `handover_reads` | `pages` | 2 | `pages::PageRecord`, `pages::all_pages` | dep facts → pages |
 | `memory_mutation_reads` | `pages` | 2 | `pages::PageInput`, `pages::read_page` | dep facts → pages |
 | `memory_mutation_reads` | `sources` | 1 | `sources::read_source` | dep facts → pages |
+| `memory_mutation_reads` | `generations` | 1 | `outcome_marker` | dep facts → pages |
 | `ontology` | `generations` | 1 | `generations::fact_hidden_by_rederive` | dep facts → pages |
 | `ontology` | `pages` | 3 | `pages::next_id`, `pages::read_page_by_id` | dep facts → pages |
 | `ontology` | `sources` | 1 | `sources::all_sources` | dep facts → pages |
+| `question_reads` | `generations` | 1 | `ranked_time` | dep facts → pages |
 | `question_reads` | `pages` | 2 | `pages::PageRecord`, `pages::read_page` | dep facts → pages |
 | `tail_reads` | `generations` | 2 | `generations::needs_rederive::is_marked` | dep facts → pages |
 | `tail_reads` | `pages` | 5 | `pages::PageRecord`, `pages::all_pages`, `pages::read_page`, `pages::read_page_by_id`, +1 | dep facts → pages |
@@ -853,6 +856,8 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `takes` | `owner_only_marks` | 1 | `owner_only_marks::mark_row_before_delete` | dep facts → access |
 | `takes` | `trust` | 8 | `trust::RowTrust`, `trust::TrustPolicy`, `trust::TrustTable`, `trust::TrustTier`, +3 | dep facts → access |
 | `takes` | `write_receipt` | 3 | `write_receipt::WriteReceipt`, `write_receipt::float_distinct` | dep facts → access |
+| `timeline_queries` | `trust` | 1 | `TimelineTrust` | dep facts → access |
+| `timeline_queries` | `write_receipt` | 1 | `TimelineReceipt` | dep facts → access |
 | `timeline_queries` | `owner_only` | 1 | `owner_only::row_owner_only` | dep facts → access |
 | `timeline` | `guest_sources` | 9 | `guest_sources::GuardOp::Insert`, `guest_sources::GuardOp::Update`, `guest_sources::GuardTable::TimelineEntries`, `guest_sources::guard_row`, +1 | dep facts → access |
 | `timeline` | `owner_only` | 2 | `owner_only::OwnerOnlyForm`, `owner_only::row_owner_only` | dep facts → access |
@@ -1116,9 +1121,8 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `eval_capture` | `links` | 6 | `links::no_nul` | dep ops → links |
 | `eval_harness_reads` | `links` | 1 | `links::no_nul` | dep ops → links |
 | `jobs` | `links` | 1 | `links::no_nul` | dep ops → links |
-| `persistence` | `entity_identities` | 2 | `entity_identities::IdentityLink`, `entity_identities::all_records` | dep ops → links; multi-user: the managed Apple connector reads the identity records |
 | `persistence` | `link_queries` | 6 | `link_queries::CoverageScope`, `link_queries::CoverageScope::default`, `link_queries::retrieval_coverage::token_match` | dep ops → links |
-| `persistence` | `links` | 6 | `links::in_links`, `links::no_nul`, `links::out_links` | dep ops → links |
+| `persistence` | `links` | 7 | `links::apple_connector_card_people`, `links::in_links`, `links::no_nul`, `links::out_links` | dep ops → links |
 | `repair_scans` | `link_queries` | 2 | `link_queries::link_temporal::TransitionRecord`, `link_queries::link_temporal::all_transitions` | dep ops → links |
 | `repair_scans` | `links` | 4 | `links::LinkRecord`, `links::in_links`, `links::origin_page_links`, `links::out_links` | dep ops → links |
 | `repair_secret_spans` | `links` | 3 | `links::LinkRecord`, `links::out_links`, `links::put_link` | dep ops → links |

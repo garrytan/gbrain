@@ -3127,7 +3127,7 @@ export class PGLiteEngine implements BrainEngine {
     return notifierImpl.upsertWantedMarker(this.engineSql, marker);
   }
 
-  async attachWantedMarkerJob(sourceId: string, intent: notifierImpl.MarkerIntent, generation: number, jobId: number): Promise<void> {
+  async attachWantedMarkerJob(sourceId: string, intent: notifierImpl.MarkerIntent, generation: number, jobId: number | null): Promise<void> {
     return notifierImpl.attachWantedMarkerJob(this.engineSql, sourceId, intent, generation, jobId);
   }
 
@@ -3213,7 +3213,9 @@ export class PGLiteEngine implements BrainEngine {
   readBeliefCoverageEvents(sourceId: string) { return beliefLedgerImpl.readBeliefCoverageEvents(this, sourceId); }
   hasCompanyBrainReceipt(sourceId: string) { return cliReadsImpl.hasCompanyBrainReceipt(this.cliReads, sourceId); }
   readGuestSourceRow(sourceId: string) { return cliReadsImpl.readGuestSourceRow(this.cliReads, sourceId); }
-  readGuestDeleteRow(sourceId: string, slug: string) { return cliReadsImpl.readGuestDeleteRow(this.cliReads, sourceId, slug); }
+  async readGuestDeleteRow(sourceId: string, slug: string) {
+    return await guestNotesImpl.readGuestDeleteCheck(this.rawRead, sourceId, slug) ?? { hidden: false, guest: false, kept: false, writer: null };
+  }
   hasGuestSourceRow(sourceId: string) { return cliReadsImpl.hasGuestSourceRow(this.cliReads, sourceId); }
   upsertGuestSource(sourceId: string, writers: readonly string[], trustCeiling: string) { return collateGuestSourcesImpl.upsertGuestSource(this.rawRead, sourceId, writers, trustCeiling); }
   listGuestNotes(slug: string, guestSource?: string) { return collateGuestSourcesImpl.listGuestNotes(this.rawRead, slug, guestSource); }

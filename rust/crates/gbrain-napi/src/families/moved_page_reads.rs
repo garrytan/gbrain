@@ -74,11 +74,16 @@ impl Brain {
         query: Value,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            let q = required::<gbrain_store::meeting_pages::AttendanceMatchQuery>(
-                query,
-                "listAttendanceMatches query",
-            )?;
-            s.list_attendance_matches(&source_id, &slugs, &q)
+            let q: gbrain_store::meeting_pages::AttendanceMatchQuery =
+                required(query, "listAttendanceMatches query")?;
+            s.list_attendance_matches(
+                &source_id,
+                &slugs,
+                &q.name,
+                &q.email,
+                &q.first_prefix,
+                &q.folded_name,
+            )
         })
     }
 

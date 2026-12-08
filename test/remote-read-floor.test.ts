@@ -44,6 +44,10 @@ const PLAIN: Record<string, string> = {
   'src/core/rust-engine/store-members/private-provenance.ts PAGE_FRAGMENTS privatePagesFilterFragment': 'classification: the access self-check label for the plain fragment; checkFragment only compares its text with the call site\'s own, and no read uses it',
   'src/core/rust-engine/store-members/private-provenance.ts checkFragment privatePagesFilterFragment': 'not a call: the doc comment above plainPageFlags names the fragment it reads (the scan takes checkFragment as the enclosing declaration)',
   'src/core/rust-engine/store-members/private-provenance.ts plainPageFlags privatePagesFilterFragment': 'classification: the no-caller page policy flags the listed write-side and maintenance members pass to the store (belief ledger, purge versions, identity members, link origins, origin claimants, held concepts); no remote read uses it',
+  'src/core/published-works/linker.ts loadLinkableEntities privatePagesFilterFragment': 'write-side: filters candidate link targets for public catalog Markdown to world-visible pages only',
+  'src/core/published-works/linker.ts validateOwnerSlug privatePagesFilterFragment': 'write-side: validates that the configured catalog owner entity is world-visible before writing catalog frontmatter',
+  'src/core/published-works/sync.ts findExistingUrlCollision privatePagesFilterFragment': 'write-side: detects public URL collisions and validates stored alias targets before emitting catalog related links',
+  'src/core/published-works/works-ops.ts worksAdopt privatePagesFilterFragment': 'write-side: verifies the adoption target page is world-visible before copying metadata into a public catalog entry',
 };
 
 const DECL = /^(?:export )?(?:async )?function\*?\s+(\w+)|^(?:export )?(?:const|let)\s+(\w+)\s*[=:]/;

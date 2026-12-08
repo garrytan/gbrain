@@ -426,9 +426,10 @@ export const listLivePagesByFileName: StoreMember<[sourceId: string, excludeId: 
 export const readMeetingPage: StoreMember<[sourceId: string, meetingId: string], MeetingPageRow | null> = (brain, sourceId, meetingId) =>
   storeCall({ member: 'readMeetingPage', sourceId }, () => brain.readMeetingPage(sourceId, meetingId)) as Promise<MeetingPageRow | null>;
 
-/** The live person pages of the source one attendee entry can mean, best matches first (engine-sql/attendance-pages.ts; meeting_pages.rs). */
+/** Up to four live person pages of the source an attendee can mean, best first (engine-sql/attendance-pages.ts; meeting_pages.rs). */
 export const listAttendanceMatches: StoreMember<[sourceId: string, slugs: readonly string[], query: AttendanceMatchQuery], AttendanceMatchRow[]> = (brain, sourceId, slugs, query) =>
-  storeCall({ member: 'listAttendanceMatches', sourceId }, () => brain.listAttendanceMatches(sourceId, [...slugs], query)) as Promise<AttendanceMatchRow[]>;
+  storeCall({ member: 'listAttendanceMatches', sourceId }, () =>
+    brain.listAttendanceMatches(sourceId, [...slugs], query)) as Promise<AttendanceMatchRow[]>;
 
 export const listLivePagesSharingFrontmatterId: StoreMember<[sourceId: string, pageId: number], string[]> = (brain, sourceId, pageId) => {
   wholeNumber('listLivePagesSharingFrontmatterId', 'a page id', pageId);

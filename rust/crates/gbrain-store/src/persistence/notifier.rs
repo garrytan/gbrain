@@ -802,13 +802,13 @@ pub(crate) fn upsert_wanted_marker_in(
     })))
 }
 
-/// The UPDATE of `attachWantedMarkerJob`: `job_id` only while the marker is at `generation`.
+/// The UPDATE of `attachWantedMarkerJob`: `job_id` (NULL clears it) only while the marker is at `generation`.
 pub(crate) fn attach_wanted_marker_job_in(
     tx: &mut dyn KvWrite,
     source_id: &str,
     intent: &str,
     generation: i64,
-    job_id: i64,
+    job_id: Option<i64>,
 ) -> Result<()> {
     let Some(key) = marker_key(source_id, intent) else {
         return Ok(());
@@ -816,7 +816,7 @@ pub(crate) fn attach_wanted_marker_job_in(
     if let Some(mut r) = get_json::<WantedMarkerRecord>(&*tx, &key)?
         && r.generation == generation
     {
-        r.job_id = Some(job_id);
+        r.job_id = job_id;
         put_json(tx, &key, &r)?;
     }
     Ok(())
@@ -1159,7 +1159,7 @@ impl Store {
         source_id: &str,
         intent: &str,
         generation: i64,
-        job_id: i64,
+        job_id: Option<i64>,
     ) -> Result<()> {
         self.write(|tx| attach_wanted_marker_job_in(tx, source_id, intent, generation, job_id))
     }

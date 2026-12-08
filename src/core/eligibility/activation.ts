@@ -50,7 +50,10 @@ export interface ActivationVerdict {
 /** The typed trust reads activationVerdicts runs: each row's tier and its `activationSuppressedSql` flag. */
 type VerdictExec = Pick<BrainEngine, 'readRowTrustRows' | 'readPageTrustRows'>;
 
-/** One table's rows by id: pages through readPageTrustRows, the projection tables through readRowTrustRows. */
+/**
+ * One table's rows by id: pages through readPageTrustRows, the projection tables through readRowTrustRows. A fact row also
+ * carries `fenced` and `source_markdown_slug` (GST-5461).
+ */
 async function trustRowsById(engine: VerdictExec, table: EligibilityTable, ids: number[]): Promise<Array<{ id: number; trust_tier: string; flagged: boolean; fenced?: boolean; source_markdown_slug?: string | null }>> {
   return table === 'pages' ? engine.readPageTrustRows({ ids }) : engine.readRowTrustRows({ table, ids });
 }

@@ -161,7 +161,7 @@ export async function extractSegmentedPageLinks(engine: BrainEngine, page: Segme
   opts: ExtractPageLinksOptions & BodyBlockOptions & { temporal?: boolean; onBlock?: (block: BodyBlock) => void } = {}): Promise<PageLinksResult & { temporalBody?: TemporalBody }> {
   const roleText = opts.roleText ?? await segmentedRoleText(engine, page, opts);
   let plainColonMinSpeakers = opts.plainColonMinSpeakers;
-  if (plainColonMinSpeakers === undefined && resolver.resolveAttendance
+  if (!opts.skipBodyLinks && plainColonMinSpeakers === undefined && resolver.resolveAttendance
     && isAttendanceOriginPage({ type: page.type, slug: page.slug, frontmatter: page.frontmatter })) {
     const isTranscriptLike = isTranscriptLikeOrigin({ type: page.type, slug: page.slug, frontmatter: page.frontmatter });
     const speakers = new Set<string>();
@@ -177,17 +177,21 @@ export async function extractSegmentedPageLinks(engine: BrainEngine, page: Segme
   const temporalBody: TemporalBody = { lines: [], narrative: [], ranged: [] };
   let seq = 0;
   let attendanceComplete = true;
-  for await (const w of bodyWindows(engine, page, opts)) {
-    const body = await extractBodyLinks(page.slug, w.text, page.type, resolver,
-      { ...opts, frontmatter: page.frontmatter, plainColonMinSpeakers, roleText, regexBudget, window: { start: w.start, end: w.end, offset: w.offset } });
-    attendanceComplete &&= body.attendanceComplete;
-    opts.onBlock?.(w.block);
-    for (const link of body.links) {
-      const key = candidateKey(link.candidate);
-      const prior = kept.get(key);
-      if (!prior || link.pass < prior.pass || (link.pass === prior.pass && link.index < prior.index)) kept.set(key, { ...detachedValue(link), seq: seq++ });
+  if (!opts.skipBodyLinks || opts.onBlock || opts.temporal) {
+    for await (const w of bodyWindows(engine, page, opts)) {
+      if (!opts.skipBodyLinks) {
+        const body = await extractBodyLinks(page.slug, w.text, page.type, resolver,
+          { ...opts, frontmatter: page.frontmatter, plainColonMinSpeakers, roleText, regexBudget, window: { start: w.start, end: w.end, offset: w.offset } });
+        attendanceComplete &&= body.attendanceComplete;
+        for (const link of body.links) {
+          const key = candidateKey(link.candidate);
+          const prior = kept.get(key);
+          if (!prior || link.pass < prior.pass || (link.pass === prior.pass && link.index < prior.index)) kept.set(key, { ...detachedValue(link), seq: seq++ });
+        }
+      }
+      opts.onBlock?.(w.block);
+      if (opts.temporal) addWindowTemporal(temporalBody, w);
     }
-    if (opts.temporal) addWindowTemporal(temporalBody, w);
   }
   const fm = await frontmatterLinks(page.slug, page.frontmatter, page.type, resolver, opts);
   const body = [...kept.values()].sort((a, b) => a.pass - b.pass || a.index - b.index || a.seq - b.seq).map(link => link.candidate);

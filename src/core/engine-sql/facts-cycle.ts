@@ -31,7 +31,7 @@ export async function listActiveFactsForEntity(raw: EngineRawRead, sourceId: str
   );
 }
 
-/** One unexpired audit row of a page: which audit source wrote it, the session that names the page version, and the row's scrubber context. */
+/** One unexpired audit row of a page: which audit source wrote it and the session that names the page version. */
 export interface ExtractionOutcomeRow { slug: string; source: string; source_session: string | null; context: string | null }
 
 /**

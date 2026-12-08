@@ -150,9 +150,13 @@ const extraction_pending: Operation = {
     const limit = Math.min(Math.max(Number(p.limit ?? 100) || 100, 1), 500);
     const offset = Math.max(Number(p.offset ?? 0) || 0, 0);
     // Read-side source isolation: route through sourceScopeOpts (federated
-    // array > scalar > nothing), applied in SQL below.
+    // array > scalar > nothing), applied in SQL. A remote caller reads only the
+    // pages its page-read policy allows (private, folder rules, readable_by,
+    // owner-only), as the sibling lists below.
     const scope = sourceScopeOpts(ctx);
-    const rows = await ctx.engine.listExtractionPendingPages({ ...(scope.sourceIds ? { sourceIds: scope.sourceIds } : {}), ...(scope.sourceId ? { sourceId: scope.sourceId } : {}), limit, offset });
+    const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
+    const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
+    const rows = await ctx.engine.listExtractionPendingPages({ ...(scope.sourceIds ? { sourceIds: scope.sourceIds } : {}), ...(scope.sourceId ? { sourceId: scope.sourceId } : {}), limit, offset, excludePrivate });
     const out: Record<string, unknown> = { count: rows.length, pending: include.has('pending') ? rows : [], include: [...include] };
     const lists = await import('../review-lists.ts');
     const listLimit = Math.min(Math.max(Number(p.limit ?? lists.UNATTRIBUTED_DEFAULT_LIMIT) || lists.UNATTRIBUTED_DEFAULT_LIMIT, 1), lists.REVIEW_LIST_MAX_LIMIT);
@@ -162,11 +166,10 @@ const extraction_pending: Operation = {
         { limit: listLimit, offset: Math.max(Number(p.unattributed_offset ?? 0) || 0, 0) });
     }
     if (include.has('possible_duplicates')) {
-      const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
       out.possible_duplicates = await lists.listPossibleDuplicates(ctx.engine, ctx, sourceIds[0]!, {
         limit: listLimit, cursor: p.possible_duplicates_cursor,
         sinceDays: Math.max(Number(p.since_days ?? lists.POSSIBLE_DUPLICATES_DEFAULT_DAYS) || lists.POSSIBLE_DUPLICATES_DEFAULT_DAYS, 1),
-        excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote),
+        excludePrivate,
       });
     }
     return out;

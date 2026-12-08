@@ -1101,16 +1101,11 @@ describe('delivery-time line_start / line_end', () => {
     let pinQueries = 0;
     const mutatedEngine = new Proxy(engine, {
       get(target, prop, receiver) {
-        if (prop === 'executeRaw') {
-          return async (sql: string, params?: unknown[]) => {
-            const rows = await target.executeRaw(sql, params);
-            if (typeof sql === 'string' && sql.startsWith('SELECT slug, body_generation, knowledge_revision')) {
-              pinQueries++;
-              if (Array.isArray(rows) && rows.length > 0) {
-                return rows.map((r: Record<string, unknown>) => ({ ...r, revision: '00000000-0000-0000-0000-000000000000' }));
-              }
-            }
-            return rows;
+        if (prop === 'readSegmentedPageHead') {
+          return async (pageId: number) => {
+            const head = await target.readSegmentedPageHead(pageId);
+            pinQueries++;
+            return head ? { ...head, revision: '00000000-0000-0000-0000-000000000000' } : head;
           };
         }
         const val = Reflect.get(target, prop, receiver);

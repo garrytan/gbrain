@@ -86,7 +86,8 @@ text, and a page-keyed record joins its page only when its fingerprint is the pa
   and is not archived, under the identity-downgrade hold (an open record: no `disposition`, `old_deleted_at` the page's
   `deleted_at`; text the timestamptz cast refuses, refuses here), the atom and derived retirement holds (`PurgeHolds`,
   page_ops.md) and the origin park unless the id is in `release`, minus `hold`. Ordered by `deleted_at`, then source and slug
-  in byte order; `cutoff` is the cutoff as `timestamptz::text` in UTC.
+  in byte order; `cutoff` is the cutoff as `timestamptz::text` in UTC. Each row carries `store_pages`, the count of every
+  page row (live and tombstones), the same on each row; the bulk-purge breaker (GST-5399) measures the purge against it.
 - `listReleasedPurgeOrigins(release, excludeIds, hours)`: the tombstones among `release`, minus `excludeIds`, deleted before
   the cutoff, under the identity-downgrade and retirement holds, by id (the statement has no order; the caller sorts).
   `deleted_at` is ISO text; the TypeScript member hands it back as a Date, as the SQL engines do.

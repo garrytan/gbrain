@@ -37,10 +37,11 @@
  */
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { SQL } from 'bun';
+import { Database } from 'bun:sqlite';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { EngineConfig } from '../src/core/types.ts';
 import { createEngine } from '../src/core/engine-factory.ts';
@@ -1018,12 +1019,45 @@ export function embedResponseProblem(got: unknown, count: number, width?: number
 }
 
 /**
+ * The cached vector for `text`, or null (a miss, embedded again and stored over the bad row) when the cache cannot
+ * read it or it is not `width` finite numbers. A restored cache is checked before the run, so this is the last guard.
+ */
+export function cachedVector(cache: EmbedCacheLike, text: string, width?: number): number[] | null {
+  let v: number[] | null;
+  try { v = cache.get(text, 'document'); } catch { return null; }
+  if (!v || v.length === 0 || (width !== undefined && v.length !== width)) return null;
+  return v.every(x => Number.isFinite(x)) ? v : null;
+}
+
+/**
+ * How many rows the embedding cache at `path` holds, read while the pre-gate's writer is still open so the count takes
+ * the writer's WAL index and not SQLite's recovery scan, or null when it cannot be read. The count goes to the step
+ * output `cache_rows`, and the save step refuses a cache that reads fewer: a damaged frame in the live WAL makes SQLite
+ * drop it and every later frame without an error, and the save check cannot tell it from an old frame.
+ */
+export function recordCacheRows(path: string, outputFile = process.env.GITHUB_OUTPUT): number | null {
+  let db: Database | null = null;
+  let rows: number | null = null;
+  try {
+    db = new Database(path, { readonly: true });
+    rows = (db.query('SELECT count(*) AS n FROM embeddings').get() as { n: number }).n;
+  } catch {
+    rows = null;
+  } finally {
+    db?.close();
+  }
+  if (rows !== null && outputFile) appendFileSync(outputFile, `cache_rows=${rows}\n`);
+  return rows;
+}
+
+/**
  * An OpenAI-compatible /v1/embeddings endpoint on loopback that answers from the shared embedding cache and sends
  * only misses to the local Ollama. Every gbrain child (init's embedding check, import, serve) and the in-process
  * query embedding go through it as OLLAMA_BASE_URL, so a text is embedded once across engines and nights.
  * Given the model's digest, it checks that digest before and after each miss batch and refuses the batch, caching
  * nothing, when the local model changed during the run: the cache namespace names that digest. It checks the whole
- * upstream response before it caches any vector (embedResponseProblem); a malformed response caches nothing.
+ * upstream response before it caches any vector (embedResponseProblem); a malformed response caches nothing. A cached
+ * vector that is the wrong width or not finite is a miss (cachedVector).
  */
 export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike, model?: string, digest?: string, width?: number): { url: string; stop(): void; misses(): number; dims(): number[] } {
   const upstream = ollamaUrl.replace(/\/+$/, '');
@@ -1055,7 +1089,7 @@ export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike, model?
         return Response.json({ error: { message: `this proxy serves only ${model}, not ${body.model}` } }, { status: 400 });
       }
       const inputs = Array.isArray(body.input) ? body.input : [body.input];
-      const vectors = inputs.map(text => cache.get(text, 'document'));
+      const vectors = inputs.map(text => cachedVector(cache, text, width));
       const missing = inputs.map((_, i) => i).filter(i => vectors[i] === null);
       if (missing.length > 0) {
         misses += missing.length;
@@ -1462,6 +1496,7 @@ async function runInWork(o: Options, work: string, started: Date, t0: number, lo
     if (admin) { const err = await cleanup('close the admin connection', () => admin.close({ timeout: 5 })); if (err) log(err); }
     proxy.stop();
   }
+  const cacheRows = recordCacheRows(o.cache);
 
   const report = {
     schema: 'engine-pregate/1',
@@ -1469,7 +1504,7 @@ async function runInWork(o: Options, work: string, started: Date, t0: number, lo
     gbrain: { version: readFileSync(join(REPO, 'VERSION'), 'utf8').trim(), commit: git(['rev-parse', 'HEAD']) },
     gbrain_evals: { commit: Bun.spawnSync(['git', 'rev-parse', 'HEAD'], { cwd: o.evals }).stdout.toString().trim() || 'unknown', files: ['eval/runner/metrics.ts', 'eval/runner/longmemeval-cache.ts'] },
     addon: { present: !!o.addon, path: o.addon, target: detectAddonTarget() },
-    embedding: { model: EMBED_MODEL, digest: embedDigest, dimensions: EMBED_DIMS, endpoint: `local Ollama at ${endpointLabel(ollamaUpstream)}`, cost: '$0 (local model, cached)', cache: { path: o.cache, ...cache.stats, sent_to_ollama: proxy.misses() }, dimensions_seen: proxy.dims() },
+    embedding: { model: EMBED_MODEL, digest: embedDigest, dimensions: EMBED_DIMS, endpoint: `local Ollama at ${endpointLabel(ollamaUpstream)}`, cost: '$0 (local model, cached)', cache: { path: o.cache, ...cache.stats, sent_to_ollama: proxy.misses(), rows: cacheRows }, dimensions_seen: proxy.dims() },
     sample,
     baseline: { path: 'scripts/engine-pregate-baseline.json', comparable: baselineRefused === null, ...(baselineRefused ? { refused: baselineRefused } : {}) },
     engines,

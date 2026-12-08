@@ -361,7 +361,7 @@ async function runLinksTimelinePass(
   const deferred = await liveDeferredPages(engine, sourceId, cutoffIso);
   skip('segmented_page_deferred', deferred.length);
   const recent = await engine.listSweepStalePages({ sourceId, since: cutoffIso, limit: batchLimit, exclude: deferred });
-  const readAt = recent[0]?.read_at; if (!readAt) return;
+  const readAt = recent[0]?.read_at; if (!readAt) return; const skipBodyLinks = recent[0]?.source_kind === 'published-works';
 
   // resolveCandidateSources + stampExtracted are the shared helpers the
   // extract command exports precisely so sibling walkers can't drift from
@@ -369,10 +369,9 @@ async function runLinksTimelinePass(
   const { resolveCandidateSources, stampExtracted, resolveLinkFallbackDefault } = await import('../commands/extract.ts');
 
   const resolver = makeResolver(engine, { mode: 'batch', sourceId });
-  const globalBasename = await isGlobalBasenameEnabled(engine);
+  const [globalBasename, { loadActivePackForLocalEngine }] = await Promise.all([isGlobalBasenameEnabled(engine), import('./schema-pack/best-effort.ts')]);
   // #3190: pack-aware verbs — the sweep must type edges the same way the
   // extract command does or reconciliation flip-flops the link_type.
-  const { loadActivePackForLocalEngine } = await import('./schema-pack/best-effort.ts');
   const pack = (await loadActivePackForLocalEngine(engine, { sourceId }))?.manifest ?? null;
   if (linksEnabled && !pack) throw new Error('Cannot extract links: active schema pack is unavailable.');
 
@@ -428,7 +427,7 @@ async function runLinksTimelinePass(
       if (linksEnabled) {
         // skipFrontmatter matches user-invoked `gbrain extract links`
         // (frontmatter backfill stays a migration-orchestrator concern).
-        const extracted = await linksOf(snapshot, { skipFrontmatter: true, globalBasename, pack, temporal: segmented,
+        const extracted = await linksOf(snapshot, { skipFrontmatter: true, ...(skipBodyLinks ? { skipBodyLinks: true } : {}), globalBasename, pack, temporal: segmented,
           ...(segmented && timelineEnabled ? { onBlock: timelineOf } : {}) });
         if (extracted.temporalBody) temporalBodies.set(slug, extracted.temporalBody);
         if (extracted.candidates.length > 0) {

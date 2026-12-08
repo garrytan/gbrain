@@ -31,8 +31,11 @@ export type OriginParkOp = string;
 /** One owed-purge record as stored (`completed_keys -> 0`): the source, the page id, its tombstone and the owner's request. */
 export interface OwedPurgeRecord { source_id: string; page_id: number | string; deleted_us: string; request_id: string }
 
-/** One managed purge candidate: an expired tombstone no hold keeps, with the cutoff and its tombstone time as text. */
-export interface ManagedPurgeCandidate { id: number | string; source_id: string; slug: string; cutoff: string; deleted_us: string; store_pages?: number | string }
+/**
+ * One managed purge candidate: an expired tombstone no hold keeps, with the cutoff and its tombstone time as text, and
+ * `store_pages`, the count of every row in `pages` (live and tombstones) the bulk-purge breaker measures against (GST-5399).
+ */
+export interface ManagedPurgeCandidate { id: number | string; source_id: string; slug: string; cutoff: string; deleted_us: string; store_pages: number }
 
 /** One parked origin a manual purge's preview counts as released. */
 export interface ReleasedPurgeOrigin { slug: string; source_id: string; deleted_at: Date | string }

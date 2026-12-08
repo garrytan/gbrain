@@ -35,7 +35,6 @@ import { corpusFileSessionId } from '../context/corpus-segments.ts';
 import { writeHeartbeat } from '../context/hook-heartbeat.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { cosineSimilarity } from './classify.ts';
-import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import {
   evaluateDedupVeto, readDedupVetoMode,
   type DedupVetoContext, type DedupVetoMode, type DedupVetoResult,

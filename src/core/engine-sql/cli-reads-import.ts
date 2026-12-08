@@ -5,7 +5,7 @@
  * brain answers from its store (rust/crates/gbrain-store/src/cli_reads/import.rs).
  */
 import type {
-  GuestDeleteRow, GuestSourceLookupRow, LinkPageMetadataRow, PageAtRevisionRef, PageTrustLookup, PageTrustRow, RowTrustLookup, RowTrustRow,
+  GuestSourceLookupRow, LinkPageMetadataRow, PageAtRevisionRef, PageTrustLookup, PageTrustRow, RowTrustLookup, RowTrustRow,
   SourceIncarnationRow, SourceRecordRow, StoredTimelineRow,
 } from '../engine.ts';
 import { GUEST_SOURCES_HIDDEN_SQL, guestSourceSql } from '../guests/note.ts';
@@ -95,23 +95,6 @@ export async function readGuestSourceRow(exec: RawQuery, sourceId: string): Prom
 }
 
 /**
- * One page's guest records for a remote delete (guests/admission.ts refuseRemoteGuestDelete): whether row-level security
- * hides guest_sources, whether a guest_sources row lists the page's source, whether a guest_promotions row kept it and the
- * `<kind>:<id>` writer of its guest mark. A page that does not exist answers all false with no writer. A schema behind the
- * guest-notes migration throws the missing-table error.
- */
-export async function readGuestDeleteRow(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<GuestDeleteRow> {
-  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(GUEST_SOURCES_HIDDEN_SQL)} AS hidden,
-      EXISTS (SELECT 1 FROM guest_sources g WHERE g.source_id = p.source_id) AS guest,
-      EXISTS (SELECT 1 FROM guest_promotions g WHERE g.guest_page_id = p.id) AS kept,
-      (SELECT m.writer_kind || ':' || m.writer_id FROM guest_marks m WHERE m.page_id = p.id) AS writer
-    FROM pages p WHERE p.source_id = ${sourceId} AND p.slug = ${slug} LIMIT 1`);
-  const [row] = await exec.executeRaw<GuestDeleteRow>(text, params);
-  return row ? { hidden: row.hidden === true, guest: row.guest === true, kept: row.kept === true, writer: row.writer ?? null }
-    : { hidden: false, guest: false, kept: false, writer: null };
-}
-
-/**
  * Whether guest_sources holds a row for `sourceId` (guests grant-owner-clients: the source must be set up by `guests
  * init`). The row alone, not guestSourceSql: a source whose config says guest but has no row is not a guest source here.
  */
@@ -164,8 +147,8 @@ export async function readRowTrustRows(exec: LegacyUnscopedRead, lookup: RowTrus
     const { text, params } = renderFragment(table === 'facts'
       ? sqlFragment`SELECT r.id, r.trust_tier, r.write_origin, ${trustedSql(activationSuppressedSql(table, 'r'))} AS flagged,
         ${trustedSql(contestedRefSql(table, 'r'))} AS contested,
-        (r.row_num IS NOT NULL) AS fenced, r.source_markdown_slug,
-        ${trustedSql(precedenceSql({ source: 'rs', sourceId: 'r.source_id', guest, page: 'rp' }))} AS precedence
+        ${trustedSql(precedenceSql({ source: 'rs', sourceId: 'r.source_id', guest, page: 'rp' }))} AS precedence,
+        (r.row_num IS NOT NULL) AS fenced, r.source_markdown_slug
         FROM facts r LEFT JOIN sources rs ON rs.id = r.source_id
         LEFT JOIN pages rp ON rp.source_id = r.source_id AND rp.slug = r.source_markdown_slug AND rp.deleted_at IS NULL
         WHERE r.id = ANY(${[...lookup.ids]}::bigint[])`
@@ -214,26 +197,32 @@ export async function readDatabaseClock(exec: LegacyUnscopedRead): Promise<strin
   return row!.at;
 }
 
-/** The link-page metadata columns beyond the base four: frontmatter aliases, the page_aliases rows, the person identity frontmatter (email, emails, subtype, legacy_type) and classification frontmatter (category, source_type, tags), plus knowledge_revision. */
-const LINK_PAGE_METADATA_COLUMNS = `slug, source_id, type, title, frontmatter->'aliases' AS aliases,
-  pa.page_aliases, frontmatter->>'email' AS email, frontmatter->'emails' AS emails,
-  frontmatter->>'subtype' AS subtype, frontmatter->>'legacy_type' AS legacy_type,
-  frontmatter->>'category' AS category, frontmatter->>'source_type' AS source_type,
-  frontmatter->'tags' AS tags, knowledge_revision`;
+/**
+ * The columns of a link page metadata row: the frontmatter fields attendance and alias resolution read, and the
+ * `page_aliases` rows of the page as an `alias_norm` array (null when it has none), in alias then origin byte order.
+ */
+const LINK_PAGE_METADATA_COLUMNS = `p.slug, p.source_id, p.type, p.title, p.frontmatter->'aliases' AS aliases,
+  pa.page_aliases, p.frontmatter->>'email' AS email, p.frontmatter->'emails' AS emails,
+  p.frontmatter->>'subtype' AS subtype, p.frontmatter->>'legacy_type' AS legacy_type,
+  p.frontmatter->>'category' AS category, p.frontmatter->>'source_type' AS source_type,
+  p.frontmatter->'tags' AS tags, p.knowledge_revision`;
 
-const PAGE_ALIASES_JOIN = `LEFT JOIN LATERAL (SELECT jsonb_agg(alias_norm) AS page_aliases FROM page_aliases pa
-  WHERE pa.source_id = pages.source_id AND pa.slug = pages.slug) pa ON true`;
+const LINK_PAGE_ALIASES_JOIN = `LEFT JOIN LATERAL (SELECT jsonb_agg(alias_norm ORDER BY alias_norm COLLATE "C", origin COLLATE "C") AS page_aliases
+  FROM page_aliases pa WHERE pa.source_id = p.source_id AND pa.slug = p.slug) pa ON true`;
 
 /** Every live page (of one source when given) with its aliases and knowledge revision, by source then slug. */
 export async function listLinkPageMetadata(exec: LegacyUnscopedRead, sourceId?: string): Promise<LinkPageMetadataRow[]> {
-  return exec.executeRaw<LinkPageMetadataRow>(`SELECT ${LINK_PAGE_METADATA_COLUMNS} FROM pages ${PAGE_ALIASES_JOIN}
-    WHERE deleted_at IS NULL${sourceId ? ' AND source_id=$1' : ''} ORDER BY source_id COLLATE "C", slug COLLATE "C"`, sourceId ? [sourceId] : []);
+  const scoped = sourceId ? sqlFragment` AND p.source_id=${sourceId}` : sqlFragment``;
+  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(LINK_PAGE_METADATA_COLUMNS)} FROM pages p ${trustedSql(LINK_PAGE_ALIASES_JOIN)}
+    WHERE p.deleted_at IS NULL${scoped} ORDER BY p.source_id COLLATE "C", p.slug COLLATE "C"`);
+  return exec.executeRaw<LinkPageMetadataRow>(text, params);
 }
 
 /** The live pages of one source whose slug is in `slugs`, by slug (a sync's link extraction). */
 export async function listLinkPageMetadataForSlugs(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[]): Promise<LinkPageMetadataRow[]> {
-  return exec.executeRaw<LinkPageMetadataRow>(`SELECT ${LINK_PAGE_METADATA_COLUMNS}
-        FROM pages ${PAGE_ALIASES_JOIN} WHERE deleted_at IS NULL AND source_id = $1 AND slug = ANY($2::text[]) ORDER BY slug COLLATE "C"`, [sourceId, [...slugs]]);
+  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(LINK_PAGE_METADATA_COLUMNS)}
+        FROM pages p ${trustedSql(LINK_PAGE_ALIASES_JOIN)} WHERE p.deleted_at IS NULL AND p.source_id = ${sourceId} AND p.slug = ANY(${[...slugs]}::text[]) ORDER BY p.slug COLLATE "C"`);
+  return exec.executeRaw<LinkPageMetadataRow>(text, params);
 }
 
 /**

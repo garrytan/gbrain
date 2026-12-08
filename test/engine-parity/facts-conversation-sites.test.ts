@@ -444,6 +444,46 @@ describe('engine parity: group 5 facts conversation publication and relink state
     return out;
   });
 
+  parityTest('countConversationPagesToExtract leaves out OpenClaw cron pages when told to, except the jobs it allows (GST-5464)', {
+    methods: ['putPage', 'insertFacts', 'countConversationPagesToExtract'],
+  }, async (engine) => {
+    const archive = (extra: Record<string, unknown> = {}) => ({ transcript_archive: { harness: 'openclaw', ...extra } });
+    const day = 'conversations/openclaw/2026-05-01';
+    const pages: Array<[string, Record<string, unknown>]> = [
+      [`${day}/cron-nightly-sync-0123abcd`, archive()],
+      [`${day}/cron-weekly-report-89abcdef-p2`, archive()],
+      [`${day}/chat-1`, archive()],
+      ['conversations/c4', archive({ cron_job: ' Daily  Digest!! ' })],
+      [`${day}/cron-claude-job-0123abcd`, { transcript_archive: { harness: 'claude' } }],
+      [`${day}/cron-abcdefghijklmnopqrstuvwxyz-0123abcd`, archive()],
+      ['conversations/c7', archive({ cron_job: 7 })],
+      [`${day}/cron-nightly-sync-4567abcd`, archive({ cron_job: 'other' })],
+      ['conversations/c9', archive({ cron_job: null })],
+    ];
+    for (const [slug, frontmatter] of pages) await engine.putPage(slug, note(slug, 'body', frontmatter));
+    await derived(engine, `${day}/chat-1`, 'EXTRACTION_COMPLETE', { source: TERMINAL });
+    await derived(engine, `${day}/cron-weekly-report-89abcdef-p2`, 'EXTRACTION_COMPLETE', { source: TERMINAL });
+    const count = (force: boolean, exclude: boolean, allow: string[] = []) => engine.countConversationPagesToExtract(SRC, ['note'], force, exclude, allow);
+    const out = {
+      notTold: await count(true, false),
+      omitted: await engine.countConversationPagesToExtract(SRC, ['note'], true),
+      excluded: await count(true, true),
+      pendingExcluded: await count(false, true),
+      pendingAllowed: await count(false, true, ['weekly-report']),
+      nightly: await count(true, true, ['nightly-sync']),
+      weekly: await count(true, true, ['weekly-report']),
+      digest: await count(true, true, ['daily-digest']),
+      number: await count(true, true, ['7']),
+      other: await count(true, true, ['other']),
+      tooLong: await count(true, true, ['abcdefghijklmnopqrstuvwxyz']),
+      upper: await count(true, true, ['Nightly-Sync']),
+      everyJob: await count(true, true, ['nightly-sync', 'weekly-report', 'daily-digest', '7', 'other']),
+    };
+    // c3 (not a cron page), c5 (another harness) and c9 (no cron_job, no cron slug) always stay; a cron_job outranks the slug label.
+    expect(out).toEqual({ notTold: 9, omitted: 9, excluded: 3, pendingExcluded: 2, pendingAllowed: 2, nightly: 4, weekly: 4, digest: 4, number: 4, other: 4, tooLong: 3, upper: 3, everyJob: 8 });
+    return out;
+  });
+
   parityTest('findSameClaimFenceRow finds the oldest active fence row of the same claim and source, any visibility', {
     methods: ['putPage', 'insertFacts', 'expireFact', 'findSameClaimFenceRow'],
   }, async (engine) => {
@@ -686,7 +726,7 @@ describe('engine parity: group 5 facts conversation publication and relink state
     return out;
   });
 
-  parityTest('narrowConversationExpiredCopies makes the page\'s wider expired extractor copies of the named claims private and leaves every other row', {
+  parityTest('narrowConversationExpiredCopies makes every wider extractor copy of the named claims on the page private, expired or active, and leaves every other row', {
     methods: ['putPage', 'insertFacts', 'expireFact', 'narrowConversationExpiredCopies', 'listFactsSince'],
   }, async (engine) => {
     await engine.putPage(PAGE, note('Chat'));
@@ -715,7 +755,8 @@ describe('engine parity: group 5 facts conversation publication and relink state
     const out = { before, untouched, after, again };
     expect(before).toEqual({ expiredCopy: 'world', active: 'world', remembered: 'world', unnamed: 'world', otherPage: 'world' });
     expect(untouched).toEqual(before);
-    expect(after).toEqual({ expiredCopy: 'private', active: 'world', remembered: 'world', unnamed: 'world', otherPage: 'world' });
+    // GST-5464: master dropped the `expired_at IS NOT NULL` filter, so the active copy narrows with the expired one.
+    expect(after).toEqual({ expiredCopy: 'private', active: 'private', remembered: 'world', unnamed: 'world', otherPage: 'world' });
     expect(again).toEqual(after);
     return out;
   });

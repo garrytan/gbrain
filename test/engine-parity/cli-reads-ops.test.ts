@@ -485,6 +485,33 @@ describe('engine parity: read-command statements', () => {
     return sorted(rows.map(({ created_at: _at, ...r }) => r), r => r.slug);
   });
 
+  parityTest('listExtractionPendingPages for a remote caller with excludePrivate leaves out private and reader-named pages before the limit, and an explicit empty source list reads no rows', { methods: ['listExtractionPendingPages'] }, async (engine, backend) => {
+    await createSource(engine, backend, 'other');
+    const pending = { [EXTRACTION_PROVENANCE_KEY]: PROVENANCE_AUTO_EXTRACTED, [EXTRACTION_STATUS_KEY]: STATUS_UNVERIFIED };
+    const sealedPage = (slug: string, fm: Record<string, unknown>, opts?: { sourceId?: string }) =>
+      seedPage(engine, { slug, input: note(slug, 'body', fm, 'person'), chunks: [chunk(0, 'body')] }, opts);
+    await sealedPage('people/open-example', pending);
+    await sealedPage('people/private-example', { ...pending, visibility: 'private' });
+    await sealedPage('people/readers-example', { ...pending, readable_by: ['bob-example'] }, { sourceId: 'other' });
+    await sealedPage('people/other-example', pending, { sourceId: 'other' });
+    const read = (extra: { sourceIds?: string[]; sourceId?: string; excludePrivate?: boolean } = {}, limit = 10, offset = 0) =>
+      engine.listExtractionPendingPages({ ...extra, limit, offset }).then(rows => rows.map(r => `${r.source_id}:${r.slug}`).sort());
+    const local = await read();
+    const hidden = await read({ excludePrivate: true });
+    // The policy filter runs before the page limit: the newest page is hidden, so the one left still comes back.
+    const limited = await engine.listExtractionPendingPages({ excludePrivate: true, sourceId: 'default', limit: 1, offset: 0 }).then(rows => rows.map(r => r.slug));
+    const bob = await withCallerAccess({ identity: ['member:bob-example'], hidePrivate: true }, () => read({ excludePrivate: true }));
+    const none = await read({ sourceIds: [], sourceId: 'default' });
+    const wins = await read({ sourceIds: ['other'], sourceId: 'default' });
+    expect(local).toEqual(['default:people/open-example', 'default:people/private-example', 'other:people/other-example', 'other:people/readers-example']);
+    expect(hidden).toEqual(['default:people/open-example', 'other:people/other-example']);
+    expect(limited).toEqual(['people/open-example']);
+    expect(bob).toEqual(['default:people/open-example', 'other:people/other-example', 'other:people/readers-example']);
+    expect(none).toEqual([]);
+    expect(wins).toEqual(['other:people/other-example', 'other:people/readers-example']);
+    return { local, hidden, limited, bob, none, wins };
+  });
+
   parityTest('listUnattributedFacts lists active facts with no entity, newest id first; worldOnly keeps world facts', { methods: ['listUnattributedFacts'] }, async (engine) => {
     for (const [fact, visibility] of [['first loose fact', 'world'], ['second loose fact', 'private'], ['third loose fact', 'world']] as const) {
       await engine.insertFact({ fact, entity_slug: null, visibility, source: 'mcp:remember', embedding: null }, { source_id: 'default' });

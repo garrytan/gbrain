@@ -100,7 +100,7 @@
           "archiveSource: (sourceId: string, ttlHours: number) => Promise<ArchivedSourceRow | null>",
           "assertCycleLease: (lockId: string, acquisitionToken: string, opts?: FenceOpts) => Promise<boolean>",
           "attachSourcePath: (sourceId: string, localPath: string, opts?: AttachSourcePathOptions) => Promise<void>",
-          "attachWantedMarkerJob: (sourceId: string, intent: MarkerIntent, generation: number, jobId: number) => Promise<void>",
+          "attachWantedMarkerJob: (sourceId: string, intent: MarkerIntent, generation: number, jobId: number | null) => Promise<void>",
           "backfillSearchVectors: (target: \"pages\" | \"chunks\", opts: Pick<VectorBackfillOpts, \"lang\" | \"checkpoint\" | \"tick\">) => Promise<number>",
           "batchLoadEmotionalInputs: (slugs?: string[]) => Promise<EmotionalWeightInputRow[]>",
           "beginSnapshotRead: (opts?: { readOnly?: boolean; }) => Promise<void>",
@@ -938,7 +938,7 @@
           "listExportPageKeys: (q: ExportPageKeyQuery) => Promise<ExportPageKey[]>",
           "listExportWithdrawals: (sourceId: string) => Promise<ExportWithdrawalRow[]>",
           "listExtractionInputReceipts: () => Promise<ExtractionReceiptRow[]>",
-          "listExtractionPendingPages: (opts: { sourceIds?: string[]; sourceId?: string; limit: number; offset: number; }) => Promise<ExtractionPendingRow[]>",
+          "listExtractionPendingPages: (opts: { sourceIds?: string[]; sourceId?: string; limit: number; offset: number; excludePrivate?: boolean; }) => Promise<ExtractionPendingRow[]>",
           "listExtractorFactsForClassification: (sourceIds: string[], slug: string | null) => Promise<ExtractorFactRow[]>",
           "listFactContextsForPurgeProbe: (sourceId: string, after: number) => Promise<Array<{ id: number; context: string; }>>",
           "listFactHoldingRefs: (ids: readonly number[]) => Promise<FactHoldingRefRow[]>",
@@ -3570,7 +3570,7 @@
           "archiveSource: (sourceId: string, ttlHours: number) => Promise<ArchivedSourceRow | null>",
           "assertCycleLease: (lockId: string, acquisitionToken: string) => Promise<boolean>",
           "attachSourcePath: (sourceId: string, localPath: string, opts?: AttachSourcePathOptions) => Promise<void>",
-          "attachWantedMarkerJob: (sourceId: string, intent: MarkerIntent, generation: number, jobId: number) => Promise<void>",
+          "attachWantedMarkerJob: (sourceId: string, intent: MarkerIntent, generation: number, jobId: number | null) => Promise<void>",
           "backfillSearchVectors: (target: \"pages\" | \"chunks\", opts: Pick<VectorBackfillOpts, \"lang\" | \"checkpoint\" | \"tick\">) => Promise<number>",
           "batchLoadEmotionalInputs: (slugs?: string[]) => Promise<EmotionalWeightInputRow[]>",
           "beginSnapshotRead: (opts?: { readOnly?: boolean; }) => Promise<void>",
@@ -4412,7 +4412,7 @@
           "listExportPageKeys: (q: ExportPageKeyQuery) => Promise<ExportPageKey[]>",
           "listExportWithdrawals: (sourceId: string) => Promise<ExportWithdrawalRow[]>",
           "listExtractionInputReceipts: () => Promise<ExtractionReceiptRow[]>",
-          "listExtractionPendingPages: (opts: { sourceIds?: string[]; sourceId?: string; limit: number; offset: number; }) => Promise<ExtractionPendingRow[]>",
+          "listExtractionPendingPages: (opts: { sourceIds?: string[]; sourceId?: string; limit: number; offset: number; excludePrivate?: boolean; }) => Promise<ExtractionPendingRow[]>",
           "listExtractorFactsForClassification: (sourceIds: string[], slug: string | null) => Promise<ExtractorFactRow[]>",
           "listFactContextsForPurgeProbe: (sourceId: string, after: number) => Promise<{ id: number; context: string; }[]>",
           "listFactHoldingRefs: (ids: readonly number[]) => Promise<FactHoldingRefRow[]>",
@@ -6878,10 +6878,28 @@
       {
         "kind": "interface",
         "members": [
+          "observe: (call: { turnIdx: number; messageIdx: number; ordinal: number; toolName: string; input: unknown; output: unknown; isError: boolean; }) => ToolLoopDoomDecision",
+          "skipMessage?: string | undefined"
+        ],
+        "name": "ToolLoopDoomController"
+      },
+      {
+        "kind": "interface",
+        "members": [
+          "action: \"none\" | \"warn\" | \"stop\"",
+          "annotatedOutput?: unknown",
+          "stop?: Record<string, unknown> | undefined"
+        ],
+        "name": "ToolLoopDoomDecision"
+      },
+      {
+        "kind": "interface",
+        "members": [
           "abortSignal?: AbortSignal | undefined",
           "acquireTurnPermit?: (() => Promise<TurnPermit>) | undefined",
           "allowFallback?: boolean | undefined",
           "cacheSystem?: boolean | undefined",
+          "doomLoop?: ToolLoopDoomController | undefined",
           "initialMessages: ChatMessage[]",
           "maxTokens?: number | undefined",
           "maxTurns?: number | undefined",
@@ -6891,7 +6909,7 @@
           "onToolCallComplete?: ((gbrainToolUseId: string, output: unknown) => Promise<void>) | undefined",
           "onToolCallFailed?: ((gbrainToolUseId: string, error: string) => Promise<void>) | undefined",
           "onToolCallStart?: ((turnIdx: number, messageIdx: number, ordinal: number, toolName: string, input: unknown, providerToolCallId: string) => Promise<{ gbrainToolUseId: string; }>) | undefined",
-          "onToolResultTurn?: ((turnIdx: number, messageIdx: number, blocks: ChatBlock[]) => Promise<void>) | undefined",
+          "onToolResultTurn?: ((turnIdx: number, messageIdx: number, blocks: ChatBlock[], meta?: { doomStop?: Record<string, unknown>; }) => Promise<void>) | undefined",
           "purpose?: string | undefined",
           "replayState?: ToolLoopReplayState | undefined",
           "system?: string | undefined",
@@ -6914,6 +6932,7 @@
       {
         "kind": "interface",
         "members": [
+          "doomStop?: Record<string, unknown> | undefined",
           "finalText: string",
           "messages: ChatMessage[]",
           "stopReason: ToolLoopStopReason",
@@ -6926,7 +6945,7 @@
         "kind": "type",
         "name": "ToolLoopStopReason",
         "signature": [
-          "\"aborted\" | \"length\" | \"end\" | \"unrecoverable\" | \"refusal\" | \"content_filter\" | \"max_turns\" | \"empty_response\""
+          "\"aborted\" | \"length\" | \"end\" | \"unrecoverable\" | \"refusal\" | \"content_filter\" | \"max_turns\" | \"empty_response\" | \"doom_loop\""
         ]
       },
       {
@@ -7732,6 +7751,7 @@
           "chat_model?: string | undefined",
           "consent?: { preapprove?: { paid?: { max_usd_per_run?: number; }; persistent_install?: boolean; }; } | undefined",
           "content_sanity?: { bytes_warn?: number; bytes_block?: number; junk_patterns_enabled?: boolean; disabled_patterns?: string[]; disabled?: boolean; junk_disposition?: \"quarantine\" | \"reject\"; max_markup_ratio?: number; prose_check_enabled?: boolean; } | undefined",
+          "context?: { prompt_cache_mode?: \"legacy\" | \"tail_ephemeral\"; } | undefined",
           "context_folding?: boolean | { enabled?: boolean; target_ratio?: number; keep_steps?: number; min_chars?: number; unfold_cap?: number; dir?: string; } | undefined",
           "cycle?: Record<string, string> | undefined",
           "dashscope_api_key?: string | undefined",
@@ -8660,7 +8680,7 @@
           "archiveSource: (sourceId: string, ttlHours: number) => Promise<ArchivedSourceRow | null>",
           "assertCycleLease: (lockId: string, acquisitionToken: string, opts?: FenceOpts) => Promise<boolean>",
           "attachSourcePath: (sourceId: string, localPath: string, opts?: AttachSourcePathOptions) => Promise<void>",
-          "attachWantedMarkerJob: (sourceId: string, intent: MarkerIntent, generation: number, jobId: number) => Promise<void>",
+          "attachWantedMarkerJob: (sourceId: string, intent: MarkerIntent, generation: number, jobId: number | null) => Promise<void>",
           "backfillSearchVectors: (target: \"pages\" | \"chunks\", opts: Pick<VectorBackfillOpts, \"lang\" | \"checkpoint\" | \"tick\">) => Promise<number>",
           "batchLoadEmotionalInputs: (slugs?: string[]) => Promise<EmotionalWeightInputRow[]>",
           "beginSnapshotRead: (opts?: { readOnly?: boolean; }) => Promise<void>",
@@ -9498,7 +9518,7 @@
           "listExportPageKeys: (q: ExportPageKeyQuery) => Promise<ExportPageKey[]>",
           "listExportWithdrawals: (sourceId: string) => Promise<ExportWithdrawalRow[]>",
           "listExtractionInputReceipts: () => Promise<DoctorDerivedSql.ExtractionReceiptRow[]>",
-          "listExtractionPendingPages: (opts: { sourceIds?: string[]; sourceId?: string; limit: number; offset: number; }) => Promise<ExtractionPendingRow[]>",
+          "listExtractionPendingPages: (opts: { sourceIds?: string[]; sourceId?: string; limit: number; offset: number; excludePrivate?: boolean; }) => Promise<ExtractionPendingRow[]>",
           "listExtractorFactsForClassification: (sourceIds: string[], slug: string | null) => Promise<ExtractorFactRow[]>",
           "listFactContextsForPurgeProbe: (sourceId: string, after: number) => Promise<Array<{ id: number; context: string; }>>",
           "listFactHoldingRefs: (ids: readonly number[]) => Promise<FactHoldingRefRow[]>",
@@ -13106,11 +13126,12 @@
           "frontmatter?: Record<string, unknown> | undefined",
           "globalBasename?: boolean | undefined",
           "lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean; } | undefined",
-          "onResolvedFrontmatterTarget?: ((slug: string) => void) | undefined",
+          "onResolvedFrontmatterTarget?: ((slug: string, sourceId?: string) => void) | undefined",
           "pack?: LinkExtractionPack | null | undefined",
           "plainColonMinSpeakers?: number | undefined",
           "regexBudget?: PageRegexBudget | undefined",
           "roleText?: string | undefined",
+          "skipBodyLinks?: boolean | undefined",
           "skipFrontmatter?: boolean | undefined",
           "targetType?: ((slug: string, sourceId?: string) => string | undefined) | undefined",
           "window?: { start: number; end: number; offset: number; } | undefined"
@@ -13253,7 +13274,8 @@
         "members": [
           "resolve: (name: string, dirHint?: string | string[], opts?: ResolveOptions) => Promise<string | null>",
           "resolveAttendance?: ((name: string, dirHint?: string | string[]) => Promise<string | null>) | undefined",
-          "resolveBasenameMatches?: ((name: string) => Promise<string[]>) | undefined"
+          "resolveBasenameMatches?: ((name: string) => Promise<string[]>) | undefined",
+          "resolveQualified?: ((sourceId: string, slug: string) => Promise<string | null>) | undefined"
         ],
         "name": "SlugResolver"
       },
@@ -13289,7 +13311,7 @@
         "members": [
           "field: string",
           "name: string",
-          "reason?: \"target_type_mismatch\" | undefined"
+          "reason?: \"target_type_mismatch\" | \"missing_target\" | undefined"
         ],
         "name": "UnresolvedFrontmatterRef"
       },
@@ -13381,7 +13403,7 @@
         "kind": "function",
         "name": "extractFrontmatterLinks",
         "signature": [
-          "(slug: string, pageType: PageType, frontmatter: Record<string, unknown>, resolver: SlugResolver, globalBasename?: boolean, pack?: LinkExtractionPack | null, targetType?: (slug: string) => string | undefined, onResolvedTarget?: (slug: string) => void) => Promise<FrontmatterExtractResult>"
+          "(slug: string, pageType: PageType, frontmatter: Record<string, unknown>, resolver: SlugResolver, globalBasename?: boolean, pack?: LinkExtractionPack | null, targetType?: (slug: string, sourceId?: string) => string | undefined, onResolvedTarget?: (slug: string, sourceId?: string) => void) => Promise<FrontmatterExtractResult>"
         ]
       },
       {
@@ -14873,7 +14895,7 @@
           "archiveSource: (sourceId: string, ttlHours: number) => Promise<sourceArchiveImpl.ArchivedSourceRow | null>",
           "assertCycleLease: (lockId: string, acquisitionToken: string) => Promise<boolean>",
           "attachSourcePath: (sourceId: string, localPath: string, opts?: writeMiscImpl.AttachSourcePathOptions) => Promise<void>",
-          "attachWantedMarkerJob: (sourceId: string, intent: notifierImpl.MarkerIntent, generation: number, jobId: number) => Promise<void>",
+          "attachWantedMarkerJob: (sourceId: string, intent: notifierImpl.MarkerIntent, generation: number, jobId: number | null) => Promise<void>",
           "backfillSearchVectors: (target: \"pages\" | \"chunks\", opts: Pick<VectorBackfillOpts, \"lang\" | \"checkpoint\" | \"tick\">) => Promise<number>",
           "batchLoadEmotionalInputs: (slugs?: string[]) => Promise<EmotionalWeightInputRow[]>",
           "beginSnapshotRead: (opts?: { readOnly?: boolean; }) => Promise<void>",
@@ -15715,7 +15737,7 @@
           "listExportPageKeys: (q: exportReadsImpl.ExportPageKeyQuery) => Promise<exportReadsImpl.ExportPageKey[]>",
           "listExportWithdrawals: (sourceId: string) => Promise<exportReadsImpl.ExportWithdrawalRow[]>",
           "listExtractionInputReceipts: () => Promise<doctorDerivedImpl.ExtractionReceiptRow[]>",
-          "listExtractionPendingPages: (opts: { sourceIds?: string[]; sourceId?: string; limit: number; offset: number; }) => Promise<cliReadsOpsImpl.ExtractionPendingRow[]>",
+          "listExtractionPendingPages: (opts: { sourceIds?: string[]; sourceId?: string; limit: number; offset: number; excludePrivate?: boolean; }) => Promise<cliReadsOpsImpl.ExtractionPendingRow[]>",
           "listExtractorFactsForClassification: (sourceIds: string[], slug: string | null) => Promise<factsRepairImpl.ExtractorFactRow[]>",
           "listFactContextsForPurgeProbe: (sourceId: string, after: number) => Promise<{ id: number; context: string; }[]>",
           "listFactHoldingRefs: (ids: readonly number[]) => Promise<factsRecallImpl.FactHoldingRefRow[]>",

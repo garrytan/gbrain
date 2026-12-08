@@ -75,7 +75,7 @@ import { printRouterHelp } from './router-help.ts';
 import { strictArgsRefusal, strictSpecFor } from './strict-args.ts';
 import { migrationCliArgumentError } from '../core/embedding-migration-cli.ts';
 import { VERSION } from '../version.ts';
-import { telemetryAfterCli } from './telemetry-hook.ts';
+import { armCliTelemetryExitHook, recordCliExitOnce } from './telemetry-hook.ts';
 import { bigintToStringReplacer } from '../core/utils.ts';
 import {
   CLI_ONLY,
@@ -176,7 +176,7 @@ const SELF_HELP_WITHOUT_ENGINE: Record<string, true | (() => Promise<(engine: ne
   founder: true, profile: true, 'graph-query': true, orphans: true, salience: true, think: true,
   brainstorm: true, lsd: true, migrate: true, pages: true, pricing: true, 'retrieval-upgrade': true, whoknows: true, core: true, trust: true, wakeshift: true,
   secrets: true,
-  dedupe: true, identity: true, 'apple-contacts': true, onboarding: true, value: true, propose: true,
+  dedupe: true, identity: true, 'apple-contacts': true, works: true, onboarding: true, value: true, propose: true,
 };
 
 /** Returns true when the command's own help was printed. */
@@ -293,8 +293,8 @@ function maybeEmitUpdateMarker(command: string, args: readonly string[]): void {
 }
 
 async function main() {
-  // cwd-.env quarantine → ~/.gbrain/.env → #3688 guardrails loader (fail-closed).
-  await runCliPreflight();
+  // cwd-.env quarantine → ~/.gbrain/.env → #3688 guardrails loader (fail-closed), then canonical exit seam.
+  await runCliPreflight(); armCliTelemetryExitHook();
 
   // Parse global flags (--quiet / --progress-json / --progress-interval)
   // BEFORE command dispatch, so `gbrain --progress-json doctor` works.
@@ -1817,6 +1817,7 @@ const THIN_CLIENT_REFUSE_HINTS: Record<string, string> = {
   export: 'export dumps the host brain to disk and has no MCP equivalent. Run `gbrain export` on the host, or read pages with the `get_page` MCP tool.',
   wakeshift: '`wakeshift watch job|write|cron` and `wakeshift accept-terms` route to the brain host automatically (watch_job / watch_write_request / watch_cron / accept_wakeshift_terms MCP tools). enable, disable, status and test read or change the brain host\'s Wakeshift key and settings: run those on the brain host.',
   recall: '`recall --query`/`--budget-tokens` without `--budget-policy` runs the recall op locally. Add `--budget-policy facts_first` to send it to the brain host (`recall` MCP op).',
+  works: 'Published-works registration and sync run on the brain host; remote agents read published works via search and get_page.',
 };
 
 /**
@@ -2876,7 +2877,7 @@ export function runCli(): void {
   main().then(
     () => {
       if (!shouldForceExitAfterMain()) return;
-      telemetryAfterCli(currentExitCode());
+      recordCliExitOnce(currentExitCode());
       flushThenExit(currentExitCode());
     },
     exitOnFatalCliError,
@@ -2896,6 +2897,6 @@ export function exitOnFatalCliError(e: any): void {
   } catch {
     console.error(e?.message || e);
   }
-  telemetryAfterCli(exitCode, e);
+  recordCliExitOnce(exitCode, e);
   flushThenExit(exitCode);
 }

@@ -189,12 +189,12 @@ fn stale_pages_read_the_links_watermark_the_exclusions_and_the_body_columns() {
     assert_eq!(
         rows[0],
         json!({ "slug": "n/seg", "read_at": read_at, "updated_at_iso": "2027-01-15T08:00:03.000000Z",
-                "body_storage": "segmented", "body_bytes": 4 })
+                "body_storage": "segmented", "body_bytes": 4, "source_kind": null })
     );
     assert_eq!(
         rows[1],
         json!({ "slug": "n/a", "read_at": read_at, "updated_at_iso": "2027-01-15T08:00:00.000000Z",
-                "body_storage": "inline", "body_bytes": null })
+                "body_storage": "inline", "body_bytes": null, "source_kind": null })
     );
     // `exclude` defaults to none; `limit` keeps the newest.
     assert_eq!(
@@ -204,6 +204,32 @@ fn stale_pages_read_the_links_watermark_the_exclusions_and_the_body_columns() {
         )),
         ["n/seg", "n/c"]
     );
+}
+
+#[test]
+fn stale_pages_read_the_kind_of_their_source() {
+    let b = brain("sweep-source-kind");
+    for (id, config) in [
+        ("works", json!({ "kind": "published-works" })),
+        ("numbered", json!({ "kind": 7 })),
+        ("plain", json!({ "federated": true })),
+    ] {
+        let source: SourceInput = args(json!({ "id": id, "name": id, "config": config }));
+        b.upsert_source(&source).unwrap();
+        put(&b, "n/a", Some(id), "a");
+    }
+    let kind = |source: &str| {
+        let rows = stale(
+            &b,
+            json!({ "sourceId": source, "since": SINCE, "limit": 8 }),
+        );
+        assert_eq!(rows.len(), 1, "{source}");
+        rows[0]["source_kind"].clone()
+    };
+    assert_eq!(kind("works"), json!("published-works"));
+    // `->>` reads a non-string as its jsonb text.
+    assert_eq!(kind("numbered"), json!("7"));
+    assert_eq!(kind("plain"), Value::Null);
 }
 
 #[test]

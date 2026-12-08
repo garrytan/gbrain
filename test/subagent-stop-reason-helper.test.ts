@@ -34,6 +34,7 @@ describe('subagent-stop-reason', () => {
     expect(gatewayStopReason('end')).toBe('end_turn');
     expect(gatewayStopReason('length')).toBe('max_tokens');
     expect(gatewayStopReason('max_turns')).toBe('max_turns');
+    expect(gatewayStopReason('doom_loop')).toBe('doom_loop');
     expect(gatewayStopReason('refusal')).toBe('refusal');
     expect(gatewayStopReason('content_filter')).toBe('refusal');
     expect(gatewayStopReason('empty_response')).toBe('error');

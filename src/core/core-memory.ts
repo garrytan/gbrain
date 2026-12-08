@@ -279,6 +279,7 @@ export async function listCorePages(exec: RawExec, opts: ListCorePagesOpts = {})
     pages.push(toCorePage({
       source_id: r.source_id, slug: r.slug, title: r.title ?? r.slug, compiled_truth: compiled, ...(omitRows?.size ? { omitRows } : {}),
       frontmatter: r.frontmatter,
+      revision: r.revision ?? null,
       ...(policy ? trustFields(r.trust_tier, r.write_origin) : {}),
     }));
   }

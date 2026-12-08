@@ -67,13 +67,15 @@ describe('engine parity: facts command, cycle and fence reads', () => {
     await engine.putPage('chat/b', note('B'));
     await fenced(engine, [
       { fact: 'x', source: 'audit:other', source_session: 's1', source_markdown_slug: 'chat/b', row_num: 1 },
-      { fact: 'x', source: 'audit:terminal', source_session: 's2', source_markdown_slug: 'chat/b', row_num: 2 },
+      { fact: 'x', source: 'audit:terminal', source_session: 's2', source_markdown_slug: 'chat/b', row_num: 2, context: 'agent_noise_only:nsv=1' },
       { fact: 'x', source: 'audit:other', source_session: 's3', source_markdown_slug: 'chat/a', row_num: 1 },
       { fact: 'x', source: 'audit:terminal', source_session: 'gone', source_markdown_slug: 'chat/a', row_num: 2, expired_at: LONG_AGO },
       { fact: 'x', source: 'chat', source_session: 'ignored', source_markdown_slug: 'chat/a', row_num: 3 },
     ]);
     const rows = await engine.listFreshExtractionOutcomes('default', ['chat/b', 'chat/a', 'chat/a', 'chat/none'], ['audit:terminal', 'audit:other'], 'audit:terminal');
     expect(rows.map((r) => `${r.slug}:${r.source_session}`)).toEqual(['chat/a:s3', 'chat/b:s2', 'chat/b:s1']);
+    // `context` is how a noise-scrubber outcome reopens (shouldReopenNoiseOutcome); null when the row has none.
+    expect(rows.map((r) => r.context)).toEqual([null, 'agent_noise_only:nsv=1', null]);
     const nothing = await engine.listFreshExtractionOutcomes('default', [], ['audit:terminal'], 'audit:terminal');
     expect(nothing).toEqual([]);
     return { rows, nothing };

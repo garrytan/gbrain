@@ -20,7 +20,7 @@ The store answers from its page, chunk, link, extraction, wanted-link and source
 | `brain.readRankCoverage({ sourceId, versionTs, mentionTypes, excludePrivate })` | over the pages of the source the caller may read: `{ link_behind, mention_due }` | `readRankCoverage` |
 | `brain.readExactSnippetChunks({ keys, excludePrivate })` | per `{ pageId, chunkIndex, snippet }` key, its visible chunk when the chunk holds the snippet, in key order: `{ i, chunk_text }` (`i` from 1) | `readExactSnippetChunks` |
 | `brain.listExactRescanChunks({ pageIds, excludePrivate })` | the visible chunks of the safe-fenced pages, by page id then chunk index: `{ page_id, chunk_index, chunk_source, chunk_text }` | `listExactRescanChunks` |
-| `brain.listExtractionPendingPages({ sourceIds, sourceId, limit, offset })` | unverified auto-extracted pages in scope, newest first: `{ slug, title, type, source_id, extracted_from, created_at }` | `listExtractionPendingPages` |
+| `brain.listExtractionPendingPages({ sourceIds, sourceId, limit, offset, excludePrivate })` | unverified auto-extracted pages in scope (a set `sourceIds` wins over `sourceId`; an explicit empty `sourceIds` reads no page), newest first; `excludePrivate` sends the caller's page policy, which hides the pages `privatePagesFilterForCaller` hides before `limit` and `offset` apply: `{ slug, title, type, source_id, extracted_from, created_at }` | `listExtractionPendingPages` |
 
 The TypeScript member of `scanExactBatch` splits the phrase into words as `phrasePattern` does (JavaScript `trim` and
 `\s+`) and passes the longest word. The store matches the words joined by one or more `[[:space:]]` characters. A

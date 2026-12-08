@@ -136,7 +136,7 @@ impl Brain {
         })
     }
 
-    /// `listManagedPurgeCandidates(hours, release, hold)`: resolves `[{ id, source_id, slug, cutoff, deleted_us }]`.
+    /// `listManagedPurgeCandidates(hours, release, hold)`: resolves `[{ id, source_id, slug, cutoff, deleted_us, store_pages }]`.
     #[napi]
     pub fn list_managed_purge_candidates<'env>(
         &self,

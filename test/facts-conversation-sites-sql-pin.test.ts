@@ -20,6 +20,7 @@ import { unbackedEntitySql } from '../src/core/facts/withdrawal-schema.ts';
 import { CONVERSATION_SLOT_SQL } from '../src/core/chronicle/ontology.ts';
 import { retiredPageSql } from '../src/core/entities/resolve.ts';
 import { folderRestrictedSql } from '../src/core/search/private-visibility.ts';
+import { cronExcludedPageSql } from '../src/core/facts/noise-scrubber-config.ts';
 import { LABEL_RETIRED_MARKER, RELINKED_DERIVED_ROW } from '../src/core/engine-sql/facts-conversation.ts';
 
 const SRC = 'src-a';
@@ -62,7 +63,9 @@ const CASES: Case[] = [
   { name: 'readPrincipalCounters', rows: [{ outstanding_count: 1, terminal_bytes: 2, lifetime_ids: 3 }], run: e => e.readPrincipalCounters('principal:local_cli:writer-1'),
     sends: [{ text: BASE_SQL.readPrincipalCounters!, params: ['principal:local_cli:writer-1'] }], returns: { outstanding_count: 1, terminal_bytes: 2, lifetime_ids: 3 } },
   { name: 'countConversationPagesToExtract', rows: [{ n: '4' }], run: e => e.countConversationPagesToExtract(SRC, ['note', 'meeting'], false),
-    sends: [{ text: BASE_SQL.countConversationPagesToExtract!, params: [SRC, ['note', 'meeting'], false, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE] }], returns: 4 },
+    sends: [{ text: BASE_SQL.countConversationPagesToExtract!, params: [SRC, ['note', 'meeting'], false, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE, false, []] }], returns: 4 },
+  { name: 'countConversationPagesToExtract with cron exclusion', rows: [{ n: '2' }], run: e => e.countConversationPagesToExtract(SRC, ['note'], true, true, ['nightly-sync']),
+    sends: [{ text: BASE_SQL.countConversationPagesToExtract!, params: [SRC, ['note'], true, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE, true, ['nightly-sync']] }], returns: 2 },
   { name: 'listMergedEntityAliases', rows: [{ alias_slug: 'people/a', canonical_slug: 'people/b' }], run: e => e.listMergedEntityAliases(SRC, ['people/a', 'people/a', 'people/c']),
     sends: [{ text: BASE_SQL.listMergedEntityAliases!, params: [SRC, ['people/a', 'people/c']] }], returns: [{ alias_slug: 'people/a', canonical_slug: 'people/b' }] },
   { name: 'moveConversationSourceWindows', rows: [], run: e => e.moveConversationSourceWindows(SRC, SLUG, [{ from: 'o:1:x', to: { occurrence_id: 'o', window_ordinal: 2 } }]),
@@ -203,6 +206,10 @@ describe('the members that spell a helper out still carry the helper\'s text', (
     expect(LABEL_RETIRED_MARKER).toBe('retired: conversation-labels');
     // #10443: a clear expires every active extractor row (the relinked and the retired ones too), so only the carry read names the predicate.
     expect(BASE_SQL.listClearedRelinkedFacts).toContain(RELINKED_DERIVED_ROW);
+  });
+
+  test('the cron-page exclusion the page-count member spells out (GST-5464)', () => {
+    expect(BASE_SQL.countConversationPagesToExtract).toContain(`AND ${cronExcludedPageSql('p', '$6', '$7')}\n`);
   });
 
   test('the retired-page and folder-restricted tests of the entity-hint member', () => {

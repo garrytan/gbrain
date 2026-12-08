@@ -175,6 +175,8 @@ describe('engine parity: the retention purge bookkeeping', () => {
       .map(row => ({ slug: row.slug, source_id: row.source_id, deleted_at: row.deleted_at instanceof Date ? '<Date>' : typeof row.deleted_at }))
       .sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
     expect(managed.map(row => row.slug)).toEqual(['c/plain', 'c/released']);
+    // Every row carries the count of all page rows (live, held, parked and archived tombstones too), as a number (GST-5399).
+    expect(managed.map(row => row.store_pages)).toEqual([7, 7]);
     expect(released.map(row => row.slug)).toEqual(['c/parked', 'c/released']);
     return { managed, young, released };
   });
@@ -300,6 +302,34 @@ describe('engine parity: the retention purge bookkeeping', () => {
       const pages = Object.fromEntries(await Promise.all(['p/plain', 'p/parked', 'p/downgrade', 'p/live'].map(async slug => [slug, await present(slug)])));
       expect(pages).toEqual({ 'p/plain': 'gone', 'p/parked': 'tombstone', 'p/downgrade': 'tombstone', 'p/live': 'live' });
       return { slugs: result.slugs, count: result.count, failed: result.failed, pages };
+    } finally {
+      await disposePersistenceConsumer(engine).catch(() => undefined);
+    }
+  });
+
+  parityTest('the bulk-purge breaker refuses an expiry of more than half the pages before it deletes, and allowBulkPurge runs it (GST-5399)', {
+    methods: ['putPage', 'softDeletePage', 'purgeDeletedPages', 'listExpiredPageIds', 'getPage'],
+  }, async (engine) => {
+    const slugs = Array.from({ length: 12 }, (_, i) => `b/p${String(i).padStart(2, '0')}`);
+    for (const slug of slugs) await put(engine, slug);
+    for (const slug of slugs.slice(0, 8)) await engine.softDeletePage(slug);
+    const state = async () => {
+      const found = await Promise.all(slugs.map(async slug => {
+        const page = await engine.getPage(slug, { sourceId: SRC, includeDeleted: true } as never) as { deleted_at?: unknown } | null;
+        return page === null ? 'gone' : page.deleted_at ? 'tombstone' : 'live';
+      }));
+      return { gone: found.filter(f => f === 'gone').length, tombstone: found.filter(f => f === 'tombstone').length, live: found.filter(f => f === 'live').length };
+    };
+    try {
+      let abort: string | null = null;
+      try { await purgeDeletedPagesCoordinated(engine, 0, { automatic: true }); } catch (e) { abort = (e as { code?: string }).code ?? String(e); }
+      const afterAbort = await state();
+      const allowed = await purgeDeletedPagesCoordinated(engine, 0, { automatic: true, allowBulkPurge: true });
+      const afterAllowed = await state();
+      expect(abort).toBe('bulk_purge_aborted');
+      expect(afterAbort).toEqual({ gone: 0, tombstone: 8, live: 4 });
+      expect(afterAllowed).toEqual({ gone: 8, tombstone: 0, live: 4 });
+      return { abort, afterAbort, purged: allowed.count, failed: allowed.failed, afterAllowed };
     } finally {
       await disposePersistenceConsumer(engine).catch(() => undefined);
     }

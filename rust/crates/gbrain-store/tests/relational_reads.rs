@@ -280,6 +280,51 @@ fn the_title_seed_names_at_most_two_live_unretired_typed_pages() {
 }
 
 #[test]
+fn a_meeting_title_seed_also_names_the_attendance_meta_pages() {
+    let dir = TempDir::new("relational-title-seed-meeting");
+    let store = open(&dir);
+    // Each page has its own title so one read names one page (the statement returns two rows at most).
+    let pages = [
+        ("events/typed", "meeting", json!({}), true),
+        ("misc/by-subtype", "source", json!({ "subtype": "Transcript" }), true),
+        ("misc/by-legacy", "source", json!({ "legacy_type": "CALL" }), true),
+        ("meetings/by-slug", "source", json!({}), true),
+        ("calls/by-slug", "source", json!({}), true),
+        ("misc/note-legacy", "note", json!({ "legacy_type": "meeting" }), true),
+        ("misc/note-plain", "note", json!({}), false),
+        ("misc/note-subtype", "note", json!({ "subtype": "meeting" }), false),
+        ("misc/source-plain", "source", json!({ "subtype": "article" }), false),
+        ("other/meetings/nested", "source", json!({}), false),
+        ("misc/concept-legacy", "concept", json!({ "legacy_type": "meeting" }), false),
+    ];
+    for (slug, page_type, frontmatter, _) in &pages {
+        let input: PageInput = serde_json::from_value(json!({
+            "type": page_type, "title": format!("T {slug}"), "compiled_truth": "body", "frontmatter": frontmatter
+        }))
+        .unwrap();
+        store
+            .put_page(slug, &input, &PutPageOptions::default())
+            .unwrap();
+    }
+    for (slug, _, _, named) in &pages {
+        let title = format!("t {slug}");
+        let by_meeting = store
+            .read_seed_title_slugs("default", &["meeting".to_string()], &title)
+            .unwrap();
+        assert_eq!(
+            by_meeting,
+            if *named { vec![slug.to_string()] } else { Vec::new() },
+            "{slug}"
+        );
+        // Without `meeting` among the types only the listed types match.
+        let by_company = store
+            .read_seed_title_slugs("default", &["company".to_string()], &title)
+            .unwrap();
+        assert!(by_company.is_empty(), "{slug}");
+    }
+}
+
+#[test]
 fn the_date_field_read_admits_what_the_ref_read_admits_and_carries_frontmatter() {
     let dir = TempDir::new("relational-date-fields");
     let store = seeded(&dir);

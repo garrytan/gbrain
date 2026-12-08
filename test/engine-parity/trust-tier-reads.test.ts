@@ -108,8 +108,10 @@ describe('engine parity: typed trust tier reads', () => {
     async (engine, backend) => {
       await seedCore(engine, backend);
       const read = async (spec: Parameters<BrainEngine['listCorePageRows']>[0]) => (await engine.listCorePageRows(spec)).map(r => {
-        const { id, ...rest } = r;
+        // The knowledge revision is a generated uuid, so it reads as its type only.
+        const { id, revision, ...rest } = r;
         expect(typeof id).toBe('number');
+        expect(typeof revision).toBe('string');
         return rest;
       });
       const slugs = (rows: Array<{ source_id: string; slug: string }>) => rows.map(r => `${r.source_id}:${r.slug}`);
@@ -144,6 +146,39 @@ describe('engine parity: typed trust tier reads', () => {
       expect(plainEligible.find(r => r.slug === 'core/unknown')).toMatchObject({ trust_tier: 'unknown', write_origin: null });
       expect(slugs(narrow)).toEqual(['default:core/agent', 'default:core/agent-flagged']);
       return { all, scoped, excluded, floor, caller, agent, curated, suppressed, plainEligible, narrow };
+    },
+  );
+
+  parityTest(
+    'listCorePageRows carries the knowledge revision and marks a page a fact purge tombstone covers as withdrawn',
+    { methods: ['putPage', 'insertFactPurge', 'insertFactWithdrawal', 'listCorePageRows'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'other');
+      await createSource(engine, backend, 'third');
+      const core = (slug: string, sourceId: string) => engine.putPage(slug, {
+        type: 'note', title: `T ${slug}`, compiled_truth: `body ${slug}`, timeline: '', frontmatter: { always_load: true },
+      }, { sourceId });
+      await core('core/a', 'default');
+      await core('core/purged', 'default');
+      await core('core/b', 'other');
+      await core('core/c', 'other');
+      await core('core/d', 'third');
+      await core('core/withdrawn', 'third');
+      const tombstone = (sourceId: string, subject: string) => engine.insertFactPurge({
+        sourceId, visibility: 'world', subject, factHash: `hash-${sourceId}-${subject}`, requestId: null, actor: null, reason: null,
+      });
+      await tombstone('default', 'core/purged');
+      await tombstone('other', '*');
+      await engine.insertFactWithdrawal('third', 'world', 'a claim', 'core/withdrawn', null);
+      const rows = (await engine.listCorePageRows({ limit: 50 })).map(r => {
+        const { id, revision, ...rest } = r;
+        expect(typeof id).toBe('number');
+        expect(String(revision)).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+        return rest;
+      });
+      expect(rows.filter(r => r.withdrawn).map(r => `${r.source_id}:${r.slug}`))
+        .toEqual(['default:core/purged', 'other:core/b', 'other:core/c', 'third:core/withdrawn']);
+      return rows;
     },
   );
 

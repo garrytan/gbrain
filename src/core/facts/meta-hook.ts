@@ -362,7 +362,7 @@ async function selectRankedHotFacts(
     }
   }
   const quotedPageIds =
-    idsForQuoteCheck.length > 0 && typeof ctx.engine.executeRaw === 'function'
+    idsForQuoteCheck.length > 0 && typeof ctx.engine.listFactQuotedPageMatches === 'function'
       ? await factsFromQuotedPages(ctx.engine, idsForQuoteCheck)
       : new Set<number>();
 

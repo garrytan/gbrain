@@ -598,6 +598,7 @@ describe('trust scan and core pages', () => {
     expect(all[0]).toEqual({
       id: a.id, source_id: 'default', slug: 'core/a', title: 'core/a', compiled_truth: 'Core page a.', frontmatter: core,
       segmented: false, body_bytes: null, withdrawn: false,
+      revision: (await raw<{ rev: string }>('SELECT knowledge_revision::text AS rev FROM pages WHERE id = $1', [a.id]))[0]!.rev,
     });
     const seg = all.find((r) => r.slug === 'core/segmented')!;
     expect(seg.segmented).toBe(true);

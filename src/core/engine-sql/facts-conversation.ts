@@ -94,16 +94,31 @@ export async function readPrincipalCounters(raw: EngineRawRead, key: string): Pr
   return counter ?? null;
 }
 
-/** Live pages of the given types in a source that a run would extract: all of them with `force`, else those with no active outcome row. */
+/**
+ * The statement of `countConversationPagesToExtract`, master's caller text byte for byte, with the GST-5464 cron-page
+ * exclusion `cronExcludedPageSql('p', '$6', '$7')` written out (test/facts-conversation-sites-sql-pin.test.ts pins that it
+ * still equals the helper's text). One constant because engine-sql may hand-number placeholders only in constant text.
+ */
+const CONVERSATION_PAGES_TO_EXTRACT_SQL = `SELECT count(*)::int AS n FROM pages p
+    WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.type=ANY($2::text[])
+      AND (NOT $6::boolean OR NOT (
+    p.frontmatter->'transcript_archive'->>'harness' = 'openclaw'
+    AND (p.frontmatter->'transcript_archive'->>'cron_job' IS NOT NULL OR p.slug ~ '^conversations/openclaw/[0-9]{4}-[0-9]{2}-[0-9]{2}/cron-[^/]+-[0-9a-f]{8}(-p[0-9]+)?$')
+    AND NOT (
+      (trim(both '-' from regexp_replace(regexp_replace(lower(trim(coalesce(p.frontmatter->'transcript_archive'->>'cron_job', ''))), '[^a-z0-9._-]+', '-', 'g'), '-+', '-', 'g')) <> '' AND trim(both '-' from regexp_replace(regexp_replace(lower(trim(coalesce(p.frontmatter->'transcript_archive'->>'cron_job', ''))), '[^a-z0-9._-]+', '-', 'g'), '-+', '-', 'g')) = ANY($7::text[]))
+      OR (p.frontmatter->'transcript_archive'->>'cron_job' IS NULL AND char_length(coalesce(lower((regexp_match(p.slug, '^conversations/openclaw/[0-9]{4}-[0-9]{2}-[0-9]{2}/cron-([^/]+?)-[0-9a-f]{8}(?:-p[0-9]+)?$'))[1]), '')) BETWEEN 1 AND 22 AND coalesce(lower((regexp_match(p.slug, '^conversations/openclaw/[0-9]{4}-[0-9]{2}-[0-9]{2}/cron-([^/]+?)-[0-9a-f]{8}(?:-p[0-9]+)?$'))[1]), '') = ANY($7::text[]))
+    )
+  ))
+      AND ($3::boolean OR NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=p.source_id AND f.source_markdown_slug=p.slug
+        AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source IN ($4,$5) AND f.expired_at IS NULL))`;
+
+/**
+ * Live pages of the given types in a source that a run would extract: all of them with `force`, else those with no active outcome row.
+ * GST-5464: with `excludeCron`, an OpenClaw cron page (`cronExcludedPageSql`) is left out unless its job is one of `allowJobs`.
+ */
 export async function countConversationPagesToExtract(raw: EngineRawRead, sourceId: string, pageTypes: string[], force: boolean,
   cron: { exclude: boolean; allowedJobs: readonly string[] } = { exclude: false, allowedJobs: [] }): Promise<number> {
-  // GST-5464: with `exclude` on, cron-run pages are left out of the backlog unless their normalized cron job is allowed.
-  const { cronExcludedPageSql } = await import('../facts/noise-scrubber-config.ts');
-  const [row] = await raw<{ n: number | string }>(`SELECT count(*)::int AS n FROM pages p
-    WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.type=ANY($2::text[])
-      AND ${cronExcludedPageSql('p', '$6', '$7')}
-      AND ($3::boolean OR NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=p.source_id AND f.source_markdown_slug=p.slug
-        AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source IN ($4,$5) AND f.expired_at IS NULL))`,
+  const [row] = await raw<{ n: number | string }>(CONVERSATION_PAGES_TO_EXTRACT_SQL,
   [sourceId, pageTypes, force, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE, cron.exclude, [...cron.allowedJobs]]);
   return Number(row?.n ?? 0);
 }
@@ -211,12 +226,13 @@ export async function countConversationFactsOutsideWindows(raw: EngineRawRead, s
 }
 
 /**
- * #10443: narrows the page's expired extractor copies of the claims `facts` to private, matched by claim fingerprint, so history
- * never shows a claim wider than the active row that replaced it.
+ * #10443 + GST-5464: narrows every copy of the claims `facts` on the page, expired or still active, to private, matched by claim
+ * fingerprint, so history never shows a claim wider than the active row that replaced it and an active world copy retained by a
+ * window or mixed-noise publication cannot outlive a private claim. (The name predates master dropping the `expired_at IS NOT NULL` filter.)
  */
 export async function narrowConversationExpiredCopies(raw: EngineRawRead, sourceId: string, slug: string, facts: string[]): Promise<void> {
   await raw(`UPDATE facts SET visibility='private' WHERE source_id=$1 AND source_markdown_slug=$2
-    AND source LIKE 'cli:extract-conversation-facts%' AND expired_at IS NOT NULL AND visibility <> 'private'
+    AND source LIKE 'cli:extract-conversation-facts%' AND visibility <> 'private'
     AND gbrain_fact_fingerprint(fact) IN (SELECT gbrain_fact_fingerprint(n) FROM unnest($3::text[]) AS n)`, [sourceId, slug, facts]);
 }
 

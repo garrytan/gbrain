@@ -24,6 +24,7 @@ import { clearDerivedOriginParks, DERIVED_ORIGIN_PARKED_CODE, derivedOriginPurge
 import type { CarryForecast } from '../repair/origin-carry.ts';
 import { writerOnboardingPreflight } from './onboarding.ts';
 import { requirePurgePathServed } from './purge-path-members.ts';
+import { servesRawSql } from '../rust-engine/errors.ts';
 import { clearPurgePark, isParked, notePurgeSourceWriter, PURGE_PARK_LIMIT, purgeParkKey, prunePurgeParks, readPurgeParks, recordPurgeFailure, type PurgePark } from './purge-parks.ts';
 import { ItemRun, type ItemFailure } from '../item-failure.ts';
 import { readUnreviewedSyncTombstones, syncDeleteHeld } from './sync-delete-tombstones.ts';
@@ -245,16 +246,25 @@ export async function guardPurgeReplay(engine: BrainEngine, job: { name: string;
     'Submit the purge again with gbrain jobs submit purge (or the submit_job op), which asks the owner to approve the pages it would purge.');
 }
 
-/** The engine preview's pages carry their soft-delete time to the millisecond; an approval binds the microsecond the row stores. */
-async function withDeletedUs(engine: BrainEngine, pages: Array<{ slug: string; source_id: string; deleted_at: Date }>): Promise<{ pages: Array<{ slug: string; source_id: string; deleted_at: Date; deleted_us?: string }>; store_pages?: number }> {
-  // A Rust brain refuses raw SQL, so its preview pages keep the millisecond only (no `deleted_us`, no `store_pages`).
-  if (!pages.length || lacksRawSql(engine)) return { pages };
-  const rows = await engine.executeRaw<{ source_id: string; slug: string; deleted_us: string; store_pages?: number | string }>(`SELECT p.source_id, p.slug, floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us,
+/**
+ * The engine preview's pages carry their soft-delete time to the millisecond; an approval binds the microsecond the row stores.
+ * `store_pages` (every row in pages, tombstones too) is what the bulk-purge breaker measures against (GST-5399). An engine
+ * without raw SQL (the Rust engine) reads the microseconds from `listExpiredPages` (every tombstone past `hours`, which
+ * holds each previewed page) and leaves `store_pages` unset, so the breaker falls back to `getStats` plus the preview count.
+ */
+async function withDeletedUs(engine: BrainEngine, pages: Array<{ slug: string; source_id: string; deleted_at: Date }>, hours: string): Promise<{ pages: Array<{ slug: string; source_id: string; deleted_at: Date; deleted_us?: string }>; store_pages?: number }> {
+  if (!pages.length) return { pages };
+  let us: Map<string, string>, storePages: number | undefined;
+  if (servesRawSql(engine)) {
+    const rows = await engine.executeRaw<{ source_id: string; slug: string; deleted_us: string; store_pages?: number | string }>(`SELECT p.source_id, p.slug, floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us,
       (SELECT COUNT(*)::int FROM pages) AS store_pages
     FROM pages p WHERE p.deleted_at IS NOT NULL AND (p.source_id || '/' || p.slug) = ANY($1::text[])`, [pages.map(p => `${p.source_id}/${p.slug}`)]);
-  const us = new Map(rows.map(r => [`${r.source_id}/${r.slug}`, r.deleted_us]));
-  const rawTotal = rows[0]?.store_pages;
-  const storePages = rawTotal !== undefined && rawTotal !== null && Number.isFinite(Number(rawTotal)) ? Number(rawTotal) : undefined;
+    us = new Map(rows.map(r => [`${r.source_id}/${r.slug}`, r.deleted_us]));
+    const rawTotal = rows[0]?.store_pages;
+    storePages = rawTotal !== undefined && rawTotal !== null && Number.isFinite(Number(rawTotal)) ? Number(rawTotal) : undefined;
+  } else {
+    us = new Map((await engine.listExpiredPages(hours)).map(r => [`${r.source_id}/${r.slug}`, r.deleted_us]));
+  }
   return {
     pages: pages.map(p => {
       const exact = us.get(`${p.source_id}/${p.slug}`);
@@ -424,7 +434,7 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
     // The engine's preview keeps every parked origin; the ones the run frees are read here under the purge's other holds.
     const released = release.length ? (await engine.listReleasedPurgeOrigins(release, excludeIds, String(Math.max(0, Math.floor(olderThanHours))))).map(row => ({ slug: row.slug, source_id: row.source_id, deleted_at: new Date(row.deleted_at) }))
       .filter(row => !(preview.pages ?? []).some(page => page.source_id === row.source_id && page.slug === row.slug)) : [];
-    const enriched = await withDeletedUs(engine, [...(preview.pages ?? []), ...released].sort((a, b) => a.deleted_at.getTime() - b.deleted_at.getTime() || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)));
+    const enriched = await withDeletedUs(engine, [...(preview.pages ?? []), ...released].sort((a, b) => a.deleted_at.getTime() - b.deleted_at.getTime() || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)), String(Math.max(0, Math.floor(olderThanHours))));
     const pages = enriched.pages;
     const held = kept.filter(row => row.expired);
     return { managed: false, count: pages.length, slugs: pages.map(page => page.slug), pages, ...(enriched.store_pages !== undefined ? { store_pages: enriched.store_pages } : {}), candidates: [], released_origins: released.map(({ source_id, slug }) => ({ source_id, slug })),
@@ -537,7 +547,8 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
   // though the engine purge itself refuses it (engine-errors.ts PurgeAgeError).
   assertPurgeAge(olderThanHours);
   const { release = [], allowBulkPurge = false, ...purge } = opts;
-  // An engine missing a member or raw-SQL site the purge reaches refuses here by name, before it reads or writes anything.
+  // An engine missing a member or raw-SQL site the purge reaches refuses here by name, before it reads or writes anything
+  // (the breaker's preview below included).
   await requirePurgePathServed(engine, 'retention');
   let breakerAllowed: ReadonlySet<string> | undefined;
   if (!allowBulkPurge) {

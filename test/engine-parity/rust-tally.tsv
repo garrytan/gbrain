@@ -16,7 +16,7 @@ test/engine-parity/admin-unowned-http.test.ts	8	0
 test/engine-parity/alias-fanout-reads.test.ts	11	0
 test/engine-parity/alias-trust.test.ts	6	0
 test/engine-parity/apple-contacts-connector-sync-end-to-end.test.ts	2	0
-test/engine-parity/attendance-pages.test.ts	1	0
+test/engine-parity/attendance-pages.test.ts	2	0
 test/engine-parity/attest-rights.test.ts	1	0
 test/engine-parity/attested-actor-link.test.ts	1	0
 test/engine-parity/backlinks-hidden-target.test.ts	3	0
@@ -54,7 +54,7 @@ test/engine-parity/chunks.test.ts	21	0
 test/engine-parity/cli-capabilities.test.ts	2	0
 test/engine-parity/cli-reads-export.test.ts	18	0
 test/engine-parity/cli-reads-import.test.ts	22	0
-test/engine-parity/cli-reads-ops.test.ts	24	0
+test/engine-parity/cli-reads-ops.test.ts	25	0
 test/engine-parity/code-eval-salience.test.ts	13	0
 test/engine-parity/collate-aggregated-lists.test.ts	5	0
 test/engine-parity/collate-belief-cycle-walks.test.ts	6	0
@@ -170,7 +170,7 @@ test/engine-parity/fact-trajectory-widening.test.ts	3	0
 test/engine-parity/fact-update-guard.test.ts	5	0
 test/engine-parity/fact-visibility-widening.test.ts	5	0
 test/engine-parity/facts-arm-query-strict.test.ts	3	0
-test/engine-parity/facts-conversation-sites.test.ts	24	0
+test/engine-parity/facts-conversation-sites.test.ts	25	0
 test/engine-parity/facts-cycle-sites.test.ts	16	0
 test/engine-parity/facts-cycle.test.ts	15	0
 test/engine-parity/facts-doctor.test.ts	17	0
@@ -398,7 +398,7 @@ test/engine-parity/refusal-swallow-paths.test.ts	6	0
 test/engine-parity/refusal-swallow-sites.test.ts	9	0
 test/engine-parity/refusal-swallow-sources.test.ts	4	0
 test/engine-parity/refusal-swallows-lane4.test.ts	2	0
-test/engine-parity/relational-reads.test.ts	4	0
+test/engine-parity/relational-reads.test.ts	5	0
 test/engine-parity/relationship-note-origin-dates.test.ts	4	0
 test/engine-parity/relationship-note-origin-source.test.ts	1	0
 test/engine-parity/remember-members.test.ts	9	0
@@ -438,7 +438,7 @@ test/engine-parity/request-tools-persist.test.ts	2	0
 test/engine-parity/resident-projection.test.ts	2	0
 test/engine-parity/resolve-reads.test.ts	8	0
 test/engine-parity/restriction-flag-reads.test.ts	3	0
-test/engine-parity/retention-purge.test.ts	10	0
+test/engine-parity/retention-purge.test.ts	11	0
 test/engine-parity/retrieval-coverage.test.ts	17	0
 test/engine-parity/retrieval-reflex.test.ts	5	0
 test/engine-parity/schema-detect.test.ts	4	0
@@ -549,7 +549,7 @@ test/engine-parity/stats-vectors.test.ts	3	0
 test/engine-parity/stats.test.ts	10	0
 test/engine-parity/stored-slug-spellings.test.ts	1	0
 test/engine-parity/surfaced-reads.test.ts	6	0
-test/engine-parity/sweep-reads.test.ts	3	0
+test/engine-parity/sweep-reads.test.ts	4	0
 test/engine-parity/sync-admission-effects.test.ts	7	0
 test/engine-parity/sync-admission.test.ts	3	0
 test/engine-parity/sync-aliases.test.ts	11	0
@@ -601,7 +601,7 @@ test/engine-parity/trust-floor-refusal.test.ts	1	0
 test/engine-parity/trust-keep-ports-sync20.test.ts	3	1
 test/engine-parity/trust-proposals.test.ts	5	0
 test/engine-parity/trust-reads.test.ts	13	0
-test/engine-parity/trust-tier-reads.test.ts	29	0
+test/engine-parity/trust-tier-reads.test.ts	30	0
 test/engine-parity/trust-withdrawals.test.ts	8	0
 test/engine-parity/trust-write-gate.test.ts	7	0
 test/engine-parity/twin-merge-rows.test.ts	3	0

@@ -60,8 +60,18 @@ export const rankEntities: StoreMember<[opts: RankEntitiesStatementOpts, timeout
   return storeCall({ member: 'rankEntities' }, () => brain.rankEntities(sent));
 };
 
-export const listExtractionPendingPages: StoreMember<[opts: { sourceIds?: string[]; sourceId?: string; limit: number; offset: number }], ExtractionPendingRow[]> =
-  (brain, opts) => storeCall({ member: 'listExtractionPendingPages' }, () => brain.listExtractionPendingPages(opts));
+/**
+ * Unverified auto-extracted pages in scope. `sourceIds` wins over `sourceId`, and an explicit empty list reads no rows.
+ * `excludePrivate` sends the caller's page policy, which judges each page as `privatePagesFilterForCaller` does.
+ */
+export const listExtractionPendingPages: StoreMember<[opts: { sourceIds?: string[]; sourceId?: string; limit: number; offset: number; excludePrivate?: boolean }], ExtractionPendingRow[]> =
+  (brain, opts) => {
+    const taken = takeOptions('listExtractionPendingPages', opts, ['sourceIds', 'sourceId', 'limit', 'offset', 'excludePrivate']) as typeof opts;
+    const excludePrivate = storePagePolicy('listExtractionPendingPages', taken.excludePrivate, { callerReaders: true });
+    return storeCall({ member: 'listExtractionPendingPages' }, () => brain.listExtractionPendingPages({
+      sourceIds: taken.sourceIds, sourceId: taken.sourceId, limit: taken.limit, offset: taken.offset, excludePrivate: excludePrivate ?? null,
+    }));
+  };
 
 /**
  * rank_entities' remote coverage for one source. `excludePrivate` sends the caller's page policy, so a page the caller

@@ -84,6 +84,76 @@ comes first, vCPU-minutes second.
 `test/scripts/ci-runner-routing.test.ts` pins capacity and platform routing;
 `.github/actionlint.yaml` declares the exact custom runner labels.
 
+### Rust master preservation
+
+`rust-master-preserved-base.yml` runs `Rust master preserved (base)` on
+`pull_request_target` to master. Its YAML and checker come from master. The job
+fetches candidate objects as data and never checks out or executes candidate code.
+It uses only read-only contents permission and no secrets or package installation.
+
+`rust-master-preserved.yml` keeps `Rust master preserved (advisory)` on
+`pull_request`. Candidate YAML controls this extra signal, so it is not the
+required-check candidate. The base-branch check takes effect only after this PR is
+merged; until then the in-PR job is the only signal.
+
+Both workflows select matching Rust branches or the checker's explicit Rust paths and engine-wiring set.
+For addon code, selection covers files matching `src/commands/rust-*` or directly importing
+`src/core/rust-engine/addon-loader.ts`. The checker computes direct literal importers from committed
+candidate, merge-base and current-master blobs, including type imports, dynamic imports, re-exports, `require` and `require.resolve` calls; it never executes them.
+Scanning master also selects deleted or renamed importers and removed imports. Each side's committed
+`tsconfig.json` supplies `compilerOptions.paths` and `baseUrl`, including `@/*` to `src/*`.
+Exact and single-wildcard aliases resolve before loader matching. Only absent, `.` or `./` baseUrl is supported; other values and unsupported paths shapes fail closed with named errors. Non-object config or compilerOptions also fails closed. `tsconfig.json` is read as JSONC (comments and trailing commas allowed); invalid JSONC/config fails closed.
+Named limit: tsconfig `extends` is not resolved. Nonliteral imports and transitive-only importers are outside this bounded rule.
+Quoted and backtick literal paths count. Literal loader spellings normalize `.ts`, `.js`, no extension and `/index` forms before matching.
+Named limit: the `$&` and `$1` alias fixtures run end to end, but path normalization drops the affected segment, so they cannot tell split/join expansion from `String.replace` token expansion.
+Named limit: a single- or double-quoted path that contains a backtick is cut at the backtick, so an alias importer of that form can skip selection. Backtick path support added this gap.
+Named limit: a template path with an interpolated segment before `/../` can normalize to the loader and select an unrelated PR (fails safe).
+An import path that holds a backslash escape or a line continuation selects inspection, because this text match does not decode escapes.
+Named limit: comments between `import`/`from` and the quoted path can bypass this text-based selector.
+Named limit: a byte-identical move (same mode and blob at a path the other tree lacks) is not an undo and passes. Moves match one to one among paths the PR touched, so one new copy cannot excuse two removed paths, and a master file the branch merely lacks is no move source. A split into several files, an edited move, a deleted duplicate, an empty file and a deliberate delete stay flagged as `UNLISTED_DELETION`. To record an intended delete, land a row in master's `scripts/master-preserved-allowlist.json` first (candidate rows are ignored after rollout): `{"path":"<path>","masterBlob":"<git rev-parse origin/master:<path>>","masterMode":"100644","headBlob":null,"headMode":null,"masterCommit":"<a master commit at or after the path's last change>","reason":"<why>"}`. The row expires once master changes the path again.
+Old content or an old mode restored alone is reported against the commits that changed it.
+Named limit: moves are not judged by destination, so a byte-identical move of `package.json` or a workflow passes; review must catch it.
+Named limit: a master change does not rerun the check on an unchanged PR head; merging current master before landing reruns it.
+Named limit: master history is read into one 128 MiB buffer; past that, selected PRs fail closed until the cap is raised.
+The checker compares the merge-base-to-head file list for plain branch names. With criss-cross history (several best merge bases) it routes on what merging the candidate would change in master (`git merge-tree`, every conflicted path included), so an unselected PR still passes; a selected one fails closed with `multiple_merge_bases`.
+Other files, including transitive-only addon importers, are outside scope. This is a named limit unless another selector matches.
+Conservative import text matches can select comments or strings; this can cause extra inspection, not execution.
+Unselected PRs report success without content inspection. Making the base check required is a separate repository setting.
+
+`bun scripts/check-master-preserved.ts` fetches master and inspects committed Git
+trees. It validates merge-base and cut-plan history, then compares differing paths
+against all master history, including merged branches and rename sources. Only paths changed by the candidate after its merge-base are inspected. Untouched
+files pass even when the branch is behind master. A real new Rust edit to a shared file
+passes without requiring exact equality with master. A stale copy of an older
+master blob fails, and the output names the undone master commits and paths.
+
+The base workflow reads the checker from `origin/master` and treats the PR tree
+only as Git data. It executes the checker outside the checkout with environment-file
+loading disabled. Only the advisory initial-guard run can use candidate code when master has no
+checker. The base workflow has no bootstrap route and fails if its checker is absent.
+
+Exceptions come from master's `scripts/master-preserved-allowlist.json`, not from
+the candidate. Each entry names `path`, `masterBlob`, `masterMode`, `headBlob`,
+`headMode` and `reason`. Both committed entries must match. An exception is inactive
+when master changes its bound path entry. Every exception names a `masterCommit`; a row whose commit is not
+an ancestor of master approves nothing and prints `IGNORED_EXCEPTION`. A stale-copy exception covers only the
+undone master commits its rows name, one row per `REVERTED` commit. A deletion or modified-resurrection exception
+lasts only while master leaves the path unchanged after its `masterCommit`; a later restore of the same pair
+does not reactivate it, even when a later merge picks a side that hid the change. Expiry counts every commit
+that changed the path after `masterCommit` and merges only where they differ from every parent; an older side
+commit that touched the path also expires it. Merges count only for what they change against their first parent, so unrelated merges
+keep approvals valid. A merge that kept its first parent over side content still counts as undone when a candidate copies that side content. A deletion needs explicit null `headBlob` and `headMode` values. Reason-only exceptions
+and wildcard paths are invalid.
+Known limit: reusing a renamed source can reject novel destination content.
+Use the existing exact exception mechanism or merge master plainly to clear it.
+
+Unlisted missing files fail as `UNLISTED_DELETION`; stale copies print `STALE_COPY`.
+Missing history, failed fetches and invalid trusted policies fail closed.
+
+Run the focused tests with
+`bun test test/scripts/check-master-preserved.test.ts test/scripts/rust-master-preserved-workflow.test.ts`.
+The script header documents the shared entry point for cut tools.
+
 ### Event parity
 
 Every test file and Bun cell runs on each push to master, nightly, on manual
@@ -293,61 +363,6 @@ file), the [race hunt](#race-hunt) and the lane guard.
 and on a bad list row. An arm deliberately left out is an `ALLOWLIST` row in
 `scripts/check-postgres-lane-coverage.ts` naming its reason and TODO; a row
 for a file that is laned, has no arm or is gone fails.
-
-#### Engine parity arms
-
-`test/engine-parity/` runs each case on PGLite, then on Postgres when
-`DATABASE_URL` is set, then on Rust when `GBRAIN_TEST_RUST_ARM=1`. The harness
-creates each Postgres arm database from `template0` with the `en_US.utf8`
-locale, whatever the server's default is, because a C-locale database hides
-text-order differences. A server without that locale fails the file with one
-line naming it; there is no fall back to C. The CI image has it:
-
-```bash
-docker run -d --name parity-pg -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:55432:5432 pgvector/pgvector:pg16
-docker exec parity-pg pg_isready -U postgres
-docker exec parity-pg psql -U postgres -c 'CREATE DATABASE gbrain_test'
-docker exec parity-pg psql -U postgres -d gbrain_test -c 'CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm'
-DATABASE_URL=postgresql://postgres:postgres@localhost:55432/gbrain_test GBRAIN_TEST_ALLOW_DATABASE_URL=1 \
-  bun test --timeout=60000 ./test/engine-parity/
-docker rm -f parity-pg
-```
-
-The database name must contain `test`, or the guard refuses it. The harness
-creates one fresh en_US database per file from that URL and empties it between
-cases without restarting its sequences. A case must not compare or pass raw
-generated ids: count them from the case's first row, or compare by name.
-For the Rust arm, run `bun run rust:build`, then add
-`GBRAIN_TEST_RUST_ARM=1 GBRAIN_RUST_ENGINE_ADDON=$PWD/rust/target/addon/gbrain_engine.linux-x64-glibc.node`.
-`test/engine-parity/rust-tally.tsv` pins, for each parity file, how many cases
-the Rust arm answers equal to PGLite and how many stop on a typed refusal. A
-file with fewer equal or more stopped cases than its pin fails, so a member
-that falls back to a refusal cannot pass. A file that does better prints the
-new counts. After a change to Rust coverage, or at each merge, regenerate the
-pin with `bun test/engine-parity/rust-tally.ts --write` and commit it. A row can end in a
-one-line reason its stopped cases stop by design; the regenerate keeps it while
-the file still has stopped cases.
-
-With the same `DATABASE_URL` set, also run the Postgres SQL goldens:
-
-```bash
-bun test ./test/engine-sql-sql-text.test.ts ./test/postgres-rls-scope-inventory.test.ts
-```
-
-These goldens record the Postgres engine's SQL on a recording fake. A change
-to Postgres SQL (for example a `COLLATE "C"`) moves them, so run them with
-every Postgres arm. Regenerate them with `GBRAIN_TEST_UPDATE_GOLDENS=1` and
-commit the changed files.
-
-Two more goldens read a real Postgres database, so they also need
-`DATABASE_URL`:
-
-```bash
-bun test ./test/e2e/schema-catalog-golden.test.ts ./test/e2e/doctor-json-golden.test.ts
-```
-
-Commit first: the doctor golden's `eval_drift` check fails on uncommitted
-retrieval files.
 
 ### Stress gate
 
@@ -617,7 +632,7 @@ Without the flag the suite runs as before, on PGLite and (with `DATABASE_URL`) P
 
 ```bash
 bun run rust:build                                              # writes the addon under rust/target/addon
-GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; CI runs the small ones about eleven to a Bun process, the slow ones alone
+GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; CI batches small files, slow ones alone
 ```
 
 - The flag must be exactly `1`. With it set and no addon, the run fails instead of skipping. Point
@@ -625,12 +640,7 @@ GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; 
   `GBRAIN_RUST_ENGINE_ADDON` from a test run, so that name does nothing here).
 - A case that reaches a member or an option the Rust engine refuses must end on the typed `engine_capability_missing`
   refusal. Every other case must return what PGLite returns.
-- A known Rust stop takes one of two forms; there is no third. A capability refusal uses the in-test pin: the case
-  catches the error, asserts that its code is `engine_capability_missing` on the Rust arm, and rethrows it. Any other
-  refusal code uses `rustStop: { code, pin }`: the Rust run must throw an Error with that code whose message carries
-  the pin (why, the owner, how to unpin), after it calls every member in `methods`. It counts as stopped. With a pin,
-  that stop is the only Rust outcome accepted: a case that returns, or ends on a capability refusal, fails until the
-  pin is removed.
+- Setup, tally pin, SQL goldens, Rust stops: `test/engine-parity/README.md`.
 - A case that differs on purpose gets a row in `test/rust-expected-divergence/<family>.tsv` (parity file, case name,
   normaliser from `DIVERGENCE_NORMALIZERS` in `test/engine-parity/rust-arm.ts`, reason). Rust must still return a value, both
   answers must be equal after the normaliser, and when the case starts to match PGLite the run fails until the row is

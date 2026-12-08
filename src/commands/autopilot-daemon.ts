@@ -16,6 +16,7 @@ import { dispatchAutopilotTick, sleepWatchingHeads } from './autopilot-dispatch.
 import { readTickHealth } from './autopilot-health.ts';
 import type { BrainHealth } from '../core/types.ts';
 import { writeAutopilotHeartbeat } from '../core/autopilot-heartbeat.ts';
+import { canonicalFilesystemPath } from '../core/persistence/root-registry.ts';
 import { runNightlyQualityProbeStep, runParserProbeStep } from './autopilot-probes.ts';
 import { resolveChildCliInvocation } from '../core/minions/job-isolation.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
@@ -258,7 +259,8 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
     // Refresh the lock mtime so another cron-fired autopilot doesn't
     // declare the instance stale after 10 minutes (Codex C).
     try { utimesSync(lockPath, new Date(), new Date()); } catch { /* best-effort */ }
-    writeAutopilotHeartbeat({ phase: 'cycle', interval_s: null, base_interval_s: baseInterval, next_tick_at: null });
+    const canonicalRepoPath = (() => { try { return canonicalFilesystemPath(repoPath); } catch { return repoPath; } })();
+    writeAutopilotHeartbeat({ phase: 'cycle', interval_s: null, base_interval_s: baseInterval, next_tick_at: null, repo_path: canonicalRepoPath });
 
     if (processingState && !processingState.snapshot.processing_ready) {
       await new Promise(r => setTimeout(r, 250));
@@ -371,7 +373,7 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
     await runParserProbeStep(engine, cfg);
 
     // Wait for next cycle; #7003: --status grades staleness from this daemon's own next tick.
-    writeAutopilotHeartbeat({ phase: 'sleep', interval_s: interval, base_interval_s: baseInterval, next_tick_at: new Date(Date.now() + interval * 1000).toISOString() });
+    writeAutopilotHeartbeat({ phase: 'sleep', interval_s: interval, base_interval_s: baseInterval, next_tick_at: new Date(Date.now() + interval * 1000).toISOString(), repo_path: canonicalRepoPath });
     if (useMinionsDispatch) await sleepWatchingHeads(engine, state, { sleepMs: interval * 1000, baseInterval, jsonMode }, { notifierActive: () => notifier !== null });
     else await new Promise(r => setTimeout(r, interval * 1000));
   }

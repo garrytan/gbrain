@@ -1,6 +1,7 @@
 import type { LeaseToken } from '../engine-sql/lease-token.ts';
 import { parseSubmissionAuthority, type SubmissionAuthority } from './submission-authority.ts';
 import { parseSpendAuthorization, type JobSpendContext, type SpendAuthorization } from './spend-record.ts';
+import type { DoomLoopConfigSnapshot, DoomLoopDiagnostic } from './doom-loop.ts';
 /**
  * Minions — BullMQ-inspired Postgres-native job queue for GBrain.
  *
@@ -708,6 +709,12 @@ export interface SubagentHandlerData {
    * Read by audit + diagnostic surfaces (jobs get / dashboard).
    */
   self_fix_cluster?: string;
+  /**
+   * GST-5462 (sb2-07): per-job doom-loop config override. Trusted local jobs
+   * may configure thresholds; remote submit_agent callers are clamped so they
+   * can never disable or loosen operator thresholds.
+   */
+  doom_loop?: Partial<DoomLoopConfigSnapshot>;
 }
 
 /**
@@ -791,6 +798,7 @@ export type SubagentStopReason =
   | 'max_turns'   // hit max_turns budget before end_turn
   | 'max_tokens'  // final turn hit the output-token cap — result text is TRUNCATED (#2778)
   | 'refusal'     // detected via stop_reason + content shape
+  | 'doom_loop'   // stopped after repeated identical tool outcomes (GST-5462)
   | 'error';      // unrecoverable (empty response retry exhausted, etc.)
 
 /**
@@ -849,6 +857,8 @@ export interface SubagentResult {
    * completion that `require_writes` must not dead-letter.
    */
   oneshot_skipped?: boolean;
+  /** GST-5462: diagnostic summary when stop_reason === 'doom_loop'. */
+  doom_loop?: DoomLoopDiagnostic;
 }
 
 /**

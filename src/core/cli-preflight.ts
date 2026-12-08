@@ -493,8 +493,9 @@ async function reexecSanitized(originalCwd: string, dropped: readonly string[]):
   const argv = selfArgv(originalCwd);
   if (!argv) return; // in-process view is clean; nothing re-runnable for the descendants' sake
   const neutral = makeNeutralDir();
-  // The quarantine already deleted the dropped keys from process.env; they are
-  // NOT added back (not even empty — see "Why the re-run") …
+  // The quarantine already deleted dropped keys from process.env (except
+  // fail-closed telemetry kill switches, which intentionally stay set to
+  // 'off' / '' / '1'); deleted keys are NOT added back (see "Why the re-run") …
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (v !== undefined) env[k] = v;

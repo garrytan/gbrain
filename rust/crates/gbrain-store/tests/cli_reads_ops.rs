@@ -161,6 +161,64 @@ fn extraction_queue_reads_unverified_auto_extracted_pages_as_text() {
 }
 
 #[test]
+fn extraction_queue_hides_the_pages_the_caller_may_not_read_before_the_page_limit() {
+    let dir = TempDir::new("cli-reads-ops-pending-privacy");
+    let store = open(&dir);
+    source(&store, "other");
+    let pending = json!({ "provenance": "auto-extracted", "status": "unverified" });
+    let private = json!({ "provenance": "auto-extracted", "status": "unverified", "visibility": "private" });
+    page(&store, "default", "people/open-one", "person", pending.clone());
+    page(&store, "default", "people/secret", "person", private);
+    page(&store, "default", "people/open-two", "person", pending.clone());
+    page(&store, "other", "people/other", "person", pending);
+    let rows = |input: ExtractionPendingInput| {
+        store
+            .list_extraction_pending_pages(&input)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.slug)
+            .collect::<Vec<_>>()
+    };
+    let all = ExtractionPendingInput {
+        limit: 10,
+        ..ExtractionPendingInput::default()
+    };
+    // A trusted read lists every page, newest first.
+    assert_eq!(
+        rows(all.clone()),
+        ["people/other", "people/open-two", "people/secret", "people/open-one"]
+    );
+    // The caller's page policy drops the private page before `limit` and `offset` apply.
+    let hidden = ExtractionPendingInput {
+        exclude_private: Some(hide_labels()),
+        ..all.clone()
+    };
+    assert_eq!(
+        rows(hidden.clone()),
+        ["people/other", "people/open-two", "people/open-one"]
+    );
+    assert_eq!(
+        rows(ExtractionPendingInput {
+            limit: 1,
+            offset: 2,
+            ..hidden
+        }),
+        ["people/open-one"]
+    );
+    // A set `sourceIds` wins over `sourceId`; an explicit empty list reads no rows.
+    let scoped = |ids: Vec<&str>, source_id: Option<&str>| {
+        rows(ExtractionPendingInput {
+            source_ids: Some(ids.into_iter().map(String::from).collect()),
+            source_id: source_id.map(String::from),
+            ..all.clone()
+        })
+    };
+    assert_eq!(scoped(vec!["other"], Some("default")), ["people/other"]);
+    assert!(scoped(vec![], Some("default")).is_empty());
+    assert!(scoped(vec![], None).is_empty());
+}
+
+#[test]
 fn identity_finds_a_live_page_by_its_alias_rows_in_the_named_sources_and_refuses_nul() {
     let dir = TempDir::new("cli-reads-ops-alias");
     let store = open(&dir);

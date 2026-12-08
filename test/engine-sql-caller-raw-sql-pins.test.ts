@@ -1465,16 +1465,17 @@ const PINS: Pin[] = [
   {
     from: 'src/core/sweep.ts:381 runLinksTimelinePass (the link-stale recent pages, at c231d6c992)',
     case: { method: 'listSweepStalePages', variant: 'default', run: e => e.listSweepStalePages({ sourceId: 'default', since: '2026-01-01T00:00:00.000Z', limit: 8, exclude: ['a'] }) },
-    texts: [`SELECT slug, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS read_at,
-            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso,
-            body_storage, body_bytes
-       FROM pages
-      WHERE source_id = $1
-        AND deleted_at IS NULL
-        AND updated_at >= $2::timestamptz
-        AND (links_extracted_at IS NULL OR updated_at > links_extracted_at)
-        AND NOT (slug = ANY($4::text[]))
-      ORDER BY updated_at DESC
+    // Master's published-works body-link skip reads the source kind in the same statement (the source join and kind column are the one change).
+    texts: [`SELECT p.slug, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS read_at,
+            to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso,
+            p.body_storage, p.body_bytes, s.config->>'kind' AS source_kind
+       FROM pages p LEFT JOIN sources s ON s.id = p.source_id
+      WHERE p.source_id = $1
+        AND p.deleted_at IS NULL
+        AND p.updated_at >= $2::timestamptz
+        AND (p.links_extracted_at IS NULL OR p.updated_at > p.links_extracted_at)
+        AND NOT (p.slug = ANY($4::text[]))
+      ORDER BY p.updated_at DESC
       LIMIT $3`],
   },
   {
@@ -4440,14 +4441,14 @@ const PINS: Pin[] = [
   {
     from: 'src/core/link-reconciliation.ts:220 fileLinkOwnership scoped metadata (at 3c72fae727)',
     case: { method: 'listLinkPageMetadataForSlugs', variant: 'default', run: e => e.listLinkPageMetadataForSlugs('default', ['a']) },
-    // LINK_PAGE_METADATA_COLUMNS and PAGE_ALIASES_JOIN (src/core/engine-sql/cli-reads-import.ts) as the member sends them now, spelled in.
-    texts: [`SELECT slug, source_id, type, title, frontmatter->'aliases' AS aliases,
-  pa.page_aliases, frontmatter->>'email' AS email, frontmatter->'emails' AS emails,
-  frontmatter->>'subtype' AS subtype, frontmatter->>'legacy_type' AS legacy_type,
-  frontmatter->>'category' AS category, frontmatter->>'source_type' AS source_type,
-  frontmatter->'tags' AS tags, knowledge_revision
-        FROM pages LEFT JOIN LATERAL (SELECT jsonb_agg(alias_norm) AS page_aliases FROM page_aliases pa
-  WHERE pa.source_id = pages.source_id AND pa.slug = pages.slug) pa ON true WHERE deleted_at IS NULL AND source_id = $1 AND slug = ANY($2::text[]) ORDER BY slug COLLATE "C"`],
+    // Master's attendance reads add the page alias rows and the attendance frontmatter fields to the same statement.
+    texts: [`SELECT p.slug, p.source_id, p.type, p.title, p.frontmatter->'aliases' AS aliases,
+  pa.page_aliases, p.frontmatter->>'email' AS email, p.frontmatter->'emails' AS emails,
+  p.frontmatter->>'subtype' AS subtype, p.frontmatter->>'legacy_type' AS legacy_type,
+  p.frontmatter->>'category' AS category, p.frontmatter->>'source_type' AS source_type,
+  p.frontmatter->'tags' AS tags, p.knowledge_revision
+        FROM pages p LEFT JOIN LATERAL (SELECT jsonb_agg(alias_norm ORDER BY alias_norm COLLATE "C", origin COLLATE "C") AS page_aliases
+  FROM page_aliases pa WHERE pa.source_id = p.source_id AND pa.slug = p.slug) pa ON true WHERE p.deleted_at IS NULL AND p.source_id = $1 AND p.slug = ANY($2::text[]) ORDER BY p.slug COLLATE "C"`],
   },
   {
     from: 'src/core/link-reconciliation.ts:229 fileLinkOwnership attendance origins (at 3c72fae727)',
