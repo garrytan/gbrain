@@ -1,3 +1,4 @@
+import type {AccessRevisionInsert} from '../engine-sql/access-policy.ts';
 import type {AccessRuleRow,AccessRevisionQuery,AccessRevisionRow,AccessCoverageRow,AccessPolicyMarks} from '../engine-sql/access-policy.ts';
 import type {PeopleFolderCount} from '../engine-sql/access-setup.ts';
 import type {OauthClientGrantPersist} from '../engine-sql/client-grants.ts';
@@ -20,6 +21,9 @@ import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 
 export interface LedgerMembers {
+  approveAccessPolicyRevision(sourceId: string, revision: number, actor: string): Promise<void>;
+  markAccessRevisionsApplied(sourceId: string, upTo?: number): Promise<void>;
+  insertAccessPolicyRevision(row: AccessRevisionInsert): Promise<void>;
   lockAccessPolicy(sourceId: string): Promise<void>;
   ensureAccessPolicyState(sourceId: string): Promise<void>;
   writeAccessStoreConfig(sourceId: string, store: string): Promise<void>;

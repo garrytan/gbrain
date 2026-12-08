@@ -118,3 +118,39 @@ export async function lockAccessPolicy(exec: AccessPolicyExec, sourceId: string)
   await exec.executeRaw(LOCK_SOURCE_SQL, [sourceId]);
   await exec.executeRaw(LOCK_POLICY_STATE_SQL, [sourceId]);
 }
+
+export interface AccessRevisionInsert {
+  source_id: string;
+  revision: number;
+  rules: unknown;
+  digest: string;
+  change_kind: string;
+  origin: string;
+  operation_id: string | null;
+  proposed_by: string | null;
+  approved_by: string | null;
+  approved: boolean;
+}
+
+export const MARK_APPLIED_SQL = 'UPDATE access_policy_revisions SET applied_at = now() WHERE source_id = $1 AND applied_at IS NULL';
+
+export const MARK_APPLIED_UP_TO_SQL = 'UPDATE access_policy_revisions SET applied_at = now() WHERE source_id = $1 AND applied_at IS NULL AND revision <= $2';
+
+export const INSERT_REVISION_SQL = `INSERT INTO access_policy_revisions (source_id, revision, rules, digest, change_kind, origin, operation_id, proposed_by, approved_by, approved_at)
+      VALUES ($1, $2, $3::text::jsonb, $4, $5, $6, $7, $8, $9, CASE WHEN $10::boolean THEN now() END)`;
+
+export const APPROVE_REVISION_SQL = 'UPDATE access_policy_revisions SET approved_by = $3, approved_at = now() WHERE source_id = $1 AND revision = $2';
+
+export async function insertAccessPolicyRevision(exec: AccessPolicyExec, row: AccessRevisionInsert): Promise<void> {
+  await exec.executeRaw(INSERT_REVISION_SQL, [row.source_id, row.revision, JSON.stringify(row.rules), row.digest, row.change_kind, row.origin,
+    row.operation_id, row.proposed_by, row.approved_by, row.approved]);
+}
+
+export async function markAccessRevisionsApplied(exec: AccessPolicyExec, sourceId: string, upTo?: number): Promise<void> {
+  if (upTo === undefined) await exec.executeRaw(MARK_APPLIED_SQL, [sourceId]);
+  else await exec.executeRaw(MARK_APPLIED_UP_TO_SQL, [sourceId, upTo]);
+}
+
+export async function approveAccessPolicyRevision(exec: AccessPolicyExec, sourceId: string, revision: number, actor: string): Promise<void> {
+  await exec.executeRaw(APPROVE_REVISION_SQL, [sourceId, revision, actor]);
+}

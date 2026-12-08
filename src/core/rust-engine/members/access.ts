@@ -3,6 +3,9 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const ACCESS_MEMBERS = {
+  approveAccessPolicyRevision: 'access_control',
+  markAccessRevisionsApplied: 'access_control',
+  insertAccessPolicyRevision: 'access_control',
   lockAccessPolicy: 'access_control',
   ensureAccessPolicyState: 'access_control',
   writeAccessStoreConfig: 'access_control',

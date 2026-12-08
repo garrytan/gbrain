@@ -182,6 +182,9 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  'approveAccessPolicyRevision',
+  'markAccessRevisionsApplied',
+  'insertAccessPolicyRevision',
   'lockAccessPolicy',
   'ensureAccessPolicyState',
   'writeAccessStoreConfig',
