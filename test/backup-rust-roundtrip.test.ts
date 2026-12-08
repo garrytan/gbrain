@@ -87,8 +87,13 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
     const after = await verifyStoreDir(addon, brainDir(into));
     expect(after.verdict).toBe('ok');
     const moved = Object.keys({ ...archived.tags, ...after.tags }).filter(tag => archived.tags[tag]?.sha256 !== after.tags[tag]?.sha256).sort();
-    // Only the records a restore step owns changed: config, the meta record (new brain id, rotated_from), pages (origins), sources, jobs, the commit sequence.
-    expect(moved).toEqual(['43', '4d', '50', '53', '6d', '6f']);
+    // Only the records a restore step owns changed: config, the meta record (new brain id, rotated_from), pages (origins), sources, jobs, the commit sequence,
+    // and the keyword index ('52'): the origin rewrite is a page write, so it runs the index's write upkeep (keyword/index_writer.rs flush ->
+    // keyword/prefold.rs step), which moves the seeded brain's still-pending 'Beta note' record into the postings. That moves records, never
+    // results: the index must still match the pages, and the fresh process below finds the moved page by its title.
+    expect(moved).toEqual(['43', '4d', '50', '52', '53', '6d', '6f']);
+    expect(after.keyword_index).toMatchObject({ state: 'complete', ok: true });
+    expect(after.mismatches).toEqual([]);
     expect(JSON.parse(readFileSync(join(into, '.gbrain', 'config.json'), 'utf8'))).toMatchObject({ engine: 'rust', database_path: brainDir(into) });
     expect(readFileSync(join(into, 'memory', 'note.md'), 'utf8')).toContain('Preserve this file');
     // A fresh process reads the restored brain while the original tree cannot be read.
@@ -97,7 +102,7 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
       const child = Bun.spawn(['bun', 'run', join(import.meta.dir, 'helpers', 'rust-reopen.ts'), BUILT, brainDir(into), 'notes/a', 'zebra'], { cwd: join(import.meta.dir, '..'), stdout: 'pipe', stderr: 'pipe' });
       const out = await new Response(child.stdout).text();
       expect(await child.exited).toBe(0);
-      expect(JSON.parse(out)).toEqual({ title: 'Alpha note', hits: ['notes/a'], role: 'owner' });
+      expect(JSON.parse(out)).toEqual({ title: 'Alpha note', hits: ['notes/a'], titles: ['notes/b'], role: 'owner' });
     } finally { chmodSync(join(root, '.gbrain'), 0o700); }
   }, 120_000);
 

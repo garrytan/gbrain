@@ -170,7 +170,9 @@ async function catalog(engine: PGLiteEngine): Promise<string> {
       (SELECT FROM pg_constraint k WHERE k.conindid=c.oid AND k.contype IN ('p','u','x')) ORDER BY c.relname`)) {
     let ddl = i.ddl;
     if (i.name === 'idx_facts_fts') ddl = ddl.replaceAll("'english'", () => "'__FTS_LANGUAGE__'");
-    if (i.name === 'idx_pages_projection_waiting') ddl = ddl.replace(literal(ACTIVATION_SERVED_REVISION), () => "'__ACTIVATION_SERVED_REVISION__'");
+    if (i.name === 'idx_pages_projection_waiting' || i.name === 'idx_pages_projection_waiting_words') {
+      ddl = ddl.replaceAll(literal(ACTIVATION_SERVED_REVISION), () => "'__ACTIVATION_SERVED_REVISION__'");
+    }
     statements.push(ddl);
   }
   for (const c of constraints) if (c.kind === 'f') statements.push(c.ddl);

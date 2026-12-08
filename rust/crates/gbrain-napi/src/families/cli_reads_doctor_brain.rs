@@ -55,6 +55,20 @@ impl Brain {
         self.run(env, move |s| s.list_content_blocked_receipts())
     }
 
+    /// `listPassAdmittedReceipts(sourceId, passId)`: the failed, conflicted or cancelled requests of
+    /// the source whose intent names the pass.
+    #[napi]
+    pub fn list_pass_admitted_receipts<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+        pass_id: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.list_pass_admitted_receipts(&source_id, &pass_id)
+        })
+    }
+
     /// `countVisibilityNoncanonicalHolds` / `countReadersNoncanonicalHolds`: the holds of `holdOp`
     /// recording `code` for an unarchived source at its incarnation.
     #[napi]

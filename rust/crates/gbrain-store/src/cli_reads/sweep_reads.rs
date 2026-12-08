@@ -13,6 +13,7 @@ use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::page_body::{body_storage_columns, has_published_facts_slot};
 use crate::pages::{PageRecord, all_pages};
+use crate::sources::read_source;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -117,7 +118,8 @@ impl Store {
     }
 
     /// `listSweepStalePages`: recent live pages of the source whose links watermark is absent or older than the page,
-    /// less `exclude`, newest first, at most `limit`; `read_at` is the transaction clock in full-µs UTC.
+    /// less `exclude`, newest first, at most `limit`; `read_at` is the transaction clock in full-µs UTC and
+    /// `source_kind` is the source config's `kind` as text (`config->>'kind'`), null when unset.
     pub fn list_sweep_stale_pages(&self, spec: &SweepStalePagesSpec) -> Result<Vec<Value>> {
         let op = "listSweepStalePages";
         no_nul(op, &[("sourceId", &spec.source_id)])?;
@@ -127,6 +129,13 @@ impl Store {
         let read_at =
             iso(transaction_clock::transaction_now().unwrap_or_else(|| self.env.now_micros()));
         let read = self.read()?;
+        let source_kind = read_source(&*read, &spec.source_id)?.and_then(|s| {
+            match s.config.into_inner().remove("kind") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(kind)) => Some(kind),
+                Some(other) => Some(other.to_string()),
+            }
+        });
         let mut out = Vec::new();
         for page in recent_pages(&*read, &spec.source_id, since)? {
             if out.len() >= keep {
@@ -142,6 +151,7 @@ impl Store {
                 "updated_at_iso": iso(page.updated_at_us),
                 "body_storage": body_storage,
                 "body_bytes": body_bytes,
+                "source_kind": source_kind,
             }));
         }
         Ok(out)

@@ -83,6 +83,25 @@ fn en_us_space(c: char) -> bool {
     (c != '\u{85}' && pg_space(c)) || c == '\u{1680}'
 }
 
+/// [`en_us_space`] without U+1680, for a claim that holds no U+0085. The locale's hash of `X\u{1680}Y` is the current
+/// hash of `X Y`, so a ledger row under it may be that spelling's, and matching it would withdraw a claim the PGLite and
+/// Postgres guards leave alone (the trunk's v353, test/engine-parity/fact-fingerprint-ambiguous.test.ts). A claim that
+/// holds U+0085 keeps it in the locale's hash, which no current fingerprint equals, so there U+1680 folds as the locale does.
+fn en_us_space_keeping_ogham(c: char) -> bool {
+    c != '\u{85}' && pg_space(c)
+}
+
+/// `gbrain_fact_fingerprint_v2(text)` of a Postgres brain on glibc `en_US.utf8`, the oracle the embedding-scan tests pin to a
+/// Postgres 16 hash: the fingerprint before v353, which folded whitespace and `lower()` by the locale, where it differs from every
+/// current fingerprint (the claim keeps U+0085, which the current fold always folds); `None` otherwise, as on PGLite.
+/// The store matches it through [`withdrawal_fingerprints`] (the same hash is its first `en_US.utf8` entry for such a
+/// claim), so only the tests call this.
+#[cfg(test)]
+pub(crate) fn fact_fingerprint_v2(text: &str) -> Option<String> {
+    text.contains('\u{85}')
+        .then(|| hex(&normalize_with(text, en_us_space, en_us_lower_char)))
+}
+
 /// Code points in [`LOWER_KEEP`] that `lower()` on glibc `en_US.utf8` still maps, as Rust's `char::to_lowercase` does
 /// (probed on Postgres 16, glibc 2.39: 69 code points, for example U+24B6 to U+24D0).
 const EN_US_LOWERED: [(u32, u32); 13] = [
@@ -117,10 +136,10 @@ fn en_us_lower_char(c: char) -> char {
 }
 
 /// Whether a Postgres brain on glibc `en_US.utf8` can fingerprint `text` differently from this store: the text holds a
-/// code point the two folds treat apart (U+0085, U+1680, or one of [`EN_US_LOWERED`]).
+/// code point the two folds treat apart (U+0085, or one of [`EN_US_LOWERED`]; U+1680 alone does not count, see
+/// [`en_us_space_keeping_ogham`]).
 fn en_us_differs(text: &str) -> bool {
-    text.chars()
-        .any(|c| c == '\u{85}' || c == '\u{1680}' || en_us_lowered(c))
+    text.chars().any(|c| c == '\u{85}' || en_us_lowered(c))
 }
 
 /// The fingerprints a Postgres brain on glibc `en_US.utf8` computes for `text` where they differ from `own`, the
@@ -131,10 +150,15 @@ fn en_us_beyond(text: &str, own: &[String]) -> Vec<String> {
     if !en_us_differs(text) {
         return Vec::new();
     }
+    let space: fn(char) -> bool = if text.contains('\u{85}') {
+        en_us_space
+    } else {
+        en_us_space_keeping_ogham
+    };
     let mut out: Vec<String> = Vec::with_capacity(2);
     for h in [
-        hex(&normalize_with(text, en_us_space, en_us_lower_char)),
-        hex(&collapse_with(text, en_us_space, en_us_lower_char)),
+        hex(&normalize_with(text, space, en_us_lower_char)),
+        hex(&collapse_with(text, space, en_us_lower_char)),
     ] {
         if !own.contains(&h) && !out.contains(&h) {
             out.push(h);
@@ -267,15 +291,18 @@ mod tests {
 
     #[test]
     fn en_us_fingerprints_follow_the_locale_and_skip_the_stores_own_hashes() {
-        // U+0085 folds here and stays on en_US; U+1680 stays here and folds on en_US.
+        // U+0085 folds here and stays on en_US. U+1680 stays here and folds on en_US, which the store does not follow.
         assert_eq!(
             en_us_fingerprints("Alpha\u{85}Beta."),
             vec![hex("alpha\u{85}beta"), hex("alpha\u{85}beta."),]
         );
-        assert_eq!(
-            en_us_fingerprints("Alpha\u{1680}Beta."),
-            vec![hex("alpha beta"), hex("alpha beta.")]
-        );
+        assert!(en_us_fingerprints("Alpha\u{1680}Beta.").is_empty());
+        let mut own = vec![
+            fact_fingerprint("Alpha\u{1680}Beta."),
+            fact_fingerprint_v1("Alpha\u{1680}Beta."),
+        ];
+        own.dedup();
+        assert_eq!(withdrawal_fingerprints("Alpha\u{1680}Beta."), own);
         assert_eq!(en_us_lower_char('\u{24B6}'), '\u{24D0}');
         assert_eq!(pg_lower_char('\u{24B6}'), '\u{24B6}');
         assert_eq!(en_us_lower_char('\u{1C89}'), '\u{1C89}');
@@ -283,5 +310,20 @@ mod tests {
         let all = withdrawal_fingerprints("Alpha\u{85}Beta.");
         assert_eq!(all.len(), 4);
         assert_eq!(all[0], fact_fingerprint("Alpha\u{85}Beta."));
+    }
+
+    #[test]
+    fn the_v2_fingerprint_is_one_of_the_withdrawal_fingerprints() {
+        // The store matches the pre-v353 hash through `withdrawal_fingerprints`, so the test-only oracle must be inside it.
+        for text in [
+            "Alpha\u{85}Beta.",
+            "  Acme\u{85}RAISED 5M.  ",
+            "\u{85}",
+            "Alpha\u{85}\u{24B6}Beta",
+        ] {
+            let v2 = fact_fingerprint_v2(text).expect(text);
+            assert!(withdrawal_fingerprints(text).contains(&v2), "{text:?}");
+        }
+        assert_eq!(fact_fingerprint_v2("Acme raised 5M."), None);
     }
 }

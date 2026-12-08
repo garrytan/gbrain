@@ -74,6 +74,7 @@ pub(crate) mod derivation_inputs;
 mod doctor_reads;
 mod fence_evidence;
 mod fence_restore;
+pub(crate) mod held_fence;
 mod lost_fence;
 pub mod needs_rederive;
 mod page_rows;

@@ -1,0 +1,14 @@
+{
+  "archives": [
+    {
+      "file": "format-7.gbrain-backup",
+      "engine_format_version": 7,
+      "schema_version": 347,
+      "gbrain_version": "0.60.791.0",
+      "engine_build": "e22c087d8b4fb39e3b6bf631d8b0018ba2406d4f8470eb94d1b80204a3ad16ea",
+      "size": 66597,
+      "sha256": "15c1391cdd6b0215e50ae80c0098fb9cd5e3bcd4240f4b5a3469ed0fee40ab6e",
+      "build_command": "bun scripts/rust/build-older-format-backup-fixture.ts"
+    }
+  ]
+}
