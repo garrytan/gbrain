@@ -22,6 +22,7 @@ import type { TerminalIntentCompaction } from '../engine-sql/persistence-journal
 import type { WriteRequestGroupInsert, WriteCancellation, WriteCancelResult, WriteRequestListFilter } from '../engine-sql/persistence-journal.ts';
 
 export interface PersistenceMembers {
+  groupPublishStore(): Promise<import('../engine-sql/group-publish-store.ts').GroupPublishStore>;
   listWriteRequestsByRequestIds(requestIds: readonly string[]): Promise<WriteRequest[]>;
   listWriteRequestRows(principalKind: string, principalId: string, sourceId: string, filter: WriteRequestListFilter): Promise<WriteRequest[]>;
   insertWriteRequestGroup(group: WriteRequestGroupInsert): Promise<WriteRequest[]>;

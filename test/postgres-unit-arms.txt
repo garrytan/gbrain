@@ -179,6 +179,7 @@ test/engine-parity/facts.test.ts
 test/engine-parity/fence-checkpoint-writes.test.ts
 test/engine-parity/field-usage.test.ts
 test/engine-parity/git-durability-store-direct.test.ts
+test/engine-parity/group-publish-direct.test.ts
 test/engine-parity/hidden-exact-identity.test.ts
 test/engine-parity/ignored-privacy-label-reads.test.ts
 test/engine-parity/import-command.test.ts

@@ -1,3 +1,4 @@
+import * as groupPublishStoreImpl from './engine-sql/group-publish-store.ts';
 import * as persistenceUpkeepImpl from './engine-sql/persistence-upkeep.ts';
 import * as beliefPurgeLedgerImpl from './engine-sql/belief-purge-ledger.ts';
 import type { GitHoldRecordsQuery } from './engine-sql/sync-hold-reads.ts';
@@ -1479,6 +1480,7 @@ export class PostgresEngine implements BrainEngine {
   hasDeferralRoom(worktreeId: string, capability: string, liveMs: number) { return this.ownRawRead(exec => persistenceAdmissionImpl.hasDeferralRoom(exec, worktreeId, capability, liveMs)); }
   readRefreshTiming(refreshId: string) { return this.ownRawRead(exec => persistenceAdmissionImpl.readRefreshTiming(exec, refreshId)); }
   countHeldBehindImport(sourceId: string, principal: { kind: string; id: string } | null) { return this.ownRawRead(exec => persistenceAdmissionImpl.countHeldBehindImport(exec, sourceId, principal)); }
+  groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this, { executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => this.executeRawDirect<T>(sql, params) }); }
   gitDurabilityStore() { return gitDurabilityImpl.gitDurabilityStore(this); }
   topologyStore() { return topologyStoreImpl.topologyStore(this); }
