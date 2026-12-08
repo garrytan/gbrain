@@ -138,8 +138,9 @@ jobs:
               # silent 10k + 20k would also drop a promoted 50k nightly for five nights.
               plan=$(bun scripts/scale/trend.ts --json)
               echo "trend: $plan"
-              if ! pages=$(printf '%s' "$plan" | jq -ce '.tiers | select(type == "array" and length > 0 and all(.[]; type == "number" and . > 0 and . == floor))'); then
-                echo "::error::the scale planner gave no usable sizes (want a non-empty .tiers array of positive integers), got: '$plan'"
+              # Exactly one plan object; sizes are whole numbers the runner accepts (>= 20 pages).
+              if ! pages=$(printf '%s' "$plan" | jq -cse 'if length == 1 then .[0].tiers | select(type == "array" and length > 0 and all(.[]; type == "number" and . >= 20 and . == floor)) else empty end'); then
+                echo "::error::the scale planner gave no usable sizes (want one plan with a non-empty .tiers array of whole numbers >= 20), got: '$plan'"
                 exit 1
               fi
               ;;

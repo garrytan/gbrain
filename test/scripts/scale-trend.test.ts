@@ -138,7 +138,9 @@ test('the nightly plan writes the planner\'s sizes when the planner answers', ()
 
 test('the nightly plan fails, and writes no sizes, when the planner crashes or gives no usable sizes', () => {
   // A silent fallback to 10k + 20k would drop a sticky 50k nightly for five nights.
-  for (const bun of ['exit 1', 'echo "{}"', 'true', `echo '{"tiers":null}'`, `echo '{"tiers":[]}'`, `echo '{"tiers":["50000"]}'`, `echo '{"tiers":[0]}'`, 'echo not-json']) {
+  for (const bun of ['exit 1', 'echo "{}"', 'true', `echo '{"tiers":null}'`, `echo '{"tiers":[]}'`, `echo '{"tiers":["50000"]}'`, `echo '{"tiers":[0]}'`, 'echo not-json',
+    // Below the runner's 20-page minimum, fractional, or more than one plan.
+    `echo '{"tiers":[1]}'`, `echo '{"tiers":[50000.5]}'`, `echo '{"tiers":[10000,20000]}'; echo '{"tiers":[]}'`]) {
     const r = runNightlyPlan({ bun });
     expect({ bun, exitCode: r.exitCode === 0 ? 0 : 'nonzero' }).toEqual({ bun, exitCode: 'nonzero' });
     expect({ bun, output: r.output }).toEqual({ bun, output: '' });
@@ -177,4 +179,78 @@ test('ceilings are not called stable when no ceiling or budget was checked', () 
   expect(verdict.stable).toBe(false);
   expect(verdict.lines.join('\n')).not.toContain('GBRAIN_SCALE_ENFORCE_CEILINGS=1');
   expect(verdict.lines.find(l => l.startsWith('pglite:50000'))).toContain('no ceiling or budget');
+});
+
+/** A stub gh: `run list` names the given runs; `run download` runs the given body. */
+function trendWithGh(listJson: string, downloadBody: string): { exitCode: number; stdout: string; stderr: string } {
+  const tree = mkdtempSync(join(tmpdir(), 'gbrain-scale-gh-'));
+  try {
+    writeFileSync(join(tree, 'gh'), `#!/usr/bin/env bash\nif [ "$2" = list ]; then echo '${listJson}'; exit 0; fi\n${downloadBody}\n`);
+    chmodSync(join(tree, 'gh'), 0o755);
+    const r = Bun.spawnSync([process.execPath, join(workflowRoot, 'scripts/scale/trend.ts'), '--json'], {
+      stdout: 'pipe', stderr: 'pipe', env: { ...process.env, PATH: `${tree}:${process.env.PATH}` },
+    });
+    return { exitCode: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
+  } finally {
+    rmSync(tree, { recursive: true, force: true });
+  }
+}
+
+test('a failed artifact download fails the planner; a run with no matching artifacts counts as empty', () => {
+  const failed = trendWithGh('[{"databaseId":7}]', 'echo "HTTP 502: Bad Gateway" >&2; exit 1');
+  expect(failed.exitCode).not.toBe(0);
+  expect(failed.stdout).not.toContain('"tiers"');
+  expect(failed.stderr).toContain('Bad Gateway');
+  for (const message of ['no artifact matches any of the names or patterns provided', 'no valid artifacts found to download']) {
+    const empty = trendWithGh('[{"databaseId":7}]', `echo "${message}" >&2; exit 1`);
+    expect({ message, exitCode: empty.exitCode }).toEqual({ message, exitCode: 0 });
+    expect(JSON.parse(empty.stdout)).toMatchObject({ runs: [{ id: '7', reports: 0 }], tiers: [10_000, 20_000] });
+  }
+});
+
+test('an unreadable or truncated scale report fails the planner instead of reading as absent', () => {
+  const tree = mkdtempSync(join(tmpdir(), 'gbrain-scale-dir-'));
+  try {
+    mkdirSync(join(tree, '9', 'scale-report-pglite-50000'), { recursive: true });
+    writeFileSync(join(tree, '9', 'scale-report-pglite-50000', 'report-pglite-50000-seed1.json'), '{"harness":"gbrain-scale","engine":"pglite","pa');
+    writeFileSync(join(tree, '9', 'scale-report-pglite-50000', 'notes.json'), 'not a report');
+    const r = Bun.spawnSync([process.execPath, join(workflowRoot, 'scripts/scale/trend.ts'), '--json', '--dir', tree], { stdout: 'pipe', stderr: 'pipe' });
+    expect(r.exitCode).not.toBe(0);
+    expect(r.stdout.toString()).not.toContain('"tiers"');
+    expect(r.stderr.toString()).toContain('report-pglite-50000-seed1.json');
+  } finally {
+    rmSync(tree, { recursive: true, force: true });
+  }
+});
+
+test('a night with no reports (a failed plan, a cancelled run) does not drop a promoted 50k nightly', () => {
+  const promoted = runs(5, () => [report('pglite', 50_000, 1, 1), report('postgres', 50_000, 1, 1)]);
+  const empty = (id: string): TrendRun => ({ id, reports: [] });
+  expect(nightlyTiers([empty('200'), ...promoted]).tiers).toEqual([50_000]);
+  expect(nightlyTiers([empty('201'), empty('200'), ...promoted]).tiers).toEqual([50_000]);
+  // A reportless night still counts as a failed 20k night for the first promotion.
+  const passing = runs(4, () => [report('pglite', 20_000, 1, 1), report('postgres', 20_000, 1, 1)]);
+  expect(nightlyTiers([empty('200'), ...passing]).tiers).toEqual([10_000, 20_000]);
+});
+
+test('an engine with no reports at a size the other engine ran is not stable', () => {
+  const verdict = assessCeilings(runs(5, () => [report('pglite', 10_000, 200, 400)]));
+  expect(verdict.stable).toBe(false);
+  expect(verdict.lines.join('\n')).not.toContain('GBRAIN_SCALE_ENFORCE_CEILINGS=1');
+  expect(verdict.lines.find(l => l.startsWith('postgres:10000'))).toContain('missing from 5 of the last 5');
+});
+
+test('a null, negative or non-numeric timing or budget is not a measurement', () => {
+  const nulls = (): TrendReport[] => ['pglite', 'postgres'].map(engine => ({
+    engine, pages: 10_000, ops: [{ op: 'search (MCP path, remote)', p50_ms: null as unknown as number }, { op: 'get_health', p50_ms: null as unknown as number }],
+  }));
+  const verdict = assessCeilings(runs(5, nulls));
+  expect(verdict.stable).toBe(false);
+  expect(verdict.lines.join('\n')).not.toContain('GBRAIN_SCALE_ENFORCE_CEILINGS=1');
+  expect(verdict.lines.find(l => l.startsWith('pglite:10000 search'))).toContain('not a usable timing');
+  const negative = assessCeilings(runs(5, () => [report('pglite', 10_000, -5, 400), report('postgres', 10_000, 100, 300)]));
+  expect(negative.stable).toBe(false);
+  const badBudget = assessCeilings(runs(5, () => [{ ...report('pglite', 10_000, 200, 400), budgets_ms: { get_health: null as unknown as number } }, report('postgres', 10_000, 100, 300)]));
+  expect(badBudget.stable).toBe(false);
+  expect(badBudget.lines.join('\n')).toContain('not a usable budget');
 });
