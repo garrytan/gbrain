@@ -197,7 +197,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listPageBeliefLifetimes', 'listPageChangeReasons', 'listPageContentHashes', 'listPageFenceFactCells',
   'listPageGitEffectsForStrip', 'listPageLinkStreams', 'listPageMirrorFacts',
   'listPageMirrorTakeHashes', 'listPageOutLinks', 'listPageProseHits', 'listPagePurgeLiveClaims', 'listPagePurgeRows',
-  'listPagePurgeTombstones', 'listPageQuoteTiers', 'listPageRefsForSlugs',
+  'listPagePurgeTombstones', 'listPageQuoteTiers', 'listPageRefsByIds', 'listFlaggedPages', 'listActivationSuppressedPageIds', 'listPageRefsForSlugs',
   'listPageSecretOccurrences', 'listPageSegmentShas', 'listPageSourcePathsForPurge', 'listPageStates',
   'listPageStatusByRef', 'listPageTakeRowNums', 'listPageTimelineReceipts',
   'listPageTruths', 'listPageTypePairs', 'listPageVersionBodiesForPurge', 'listPageVersionFenceBodies',
@@ -585,7 +585,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'writeAccessStoreConfig', 'writeAccessTokenGrant', 'writeAccessTokenPrivateGrant', 'writeCheckpointManifest', 'writeConnectorDbCursor', 'writeContradictionsRun', 'writeCredentialBinding',
   'writeCredentialReadsUnscoped', 'writeDoctorLastKnown', 'writeDrainLeaseHolder', 'writeDreamMapConfigRow',
   'writeFenceScanRecord', 'writeFenceTakeResolutions', 'writeGitHoldRow', 'writeLinkRelationshipState',
-  'writeManualLinkTransitions', 'writeMentionIndexStatus', 'writeNotifierCoverage', 'writeNotifierState', 'writeOpCheckpointKeys', 'writeOpCheckpointRecord', 'writeOpCheckpointRecords', 'writePageLabelGuard', 'writeReasonPurgeTombstones', 'writeSharedSkillPolicy',
+  'writeManualLinkTransitions', 'writeMentionIndexStatus', 'writeNotifierCoverage', 'writeNotifierState', 'writeOpCheckpointDoc', 'writeOpCheckpointKeys', 'writeOpCheckpointRecord', 'writeOpCheckpointRecords', 'writePageLabelGuard', 'writeReasonPurgeTombstones', 'writeSharedSkillPolicy',
   'writeSharedSkillRevision', 'writeSourceUpstreamObservation', 'writeSyncAdmissionStamp',
   'writeSyncPassRow', 'writeTextProjectionSeal', 'writerAdminStore', 'writerReleaseStore',
   // Batch 17 folds after the writer gate: members that write or refresh store state.
