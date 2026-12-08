@@ -552,7 +552,8 @@ async function txnGrantRefusal(engine: BrainEngine, token: string, held: Authent
  * one catches every move at once; a failed recheck is a moved grant.
  */
 async function grantMoved(engine: BrainEngine, token: string, prepared: AuthenticatedPrincipal, verify: VerifyDeps | undefined, member: string): Promise<boolean> {
-  const shape = (p: AuthenticatedPrincipal) => JSON.stringify([p.record ?? null, p.claim ?? null, p.grant ?? null, p.ownerMember ?? null]);
+  // Not the expiry stamp: a legacy key's is now plus a year at each verify, and a real expiry refuses on its own (the recheck).
+  const shape = (p: AuthenticatedPrincipal) => JSON.stringify([p.record ?? null, p.claim ?? null, p.grant ? { ...p.grant, expiresAt: undefined } : null, p.ownerMember ?? null]);
   try {
     const now = await recheckToken(engine, token, prepared, verify);
     return !sameGrantFence(prepared.grant, now.grant) || shape(now) !== shape(prepared); // a skipped conversion is no move

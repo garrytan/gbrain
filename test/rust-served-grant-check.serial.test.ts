@@ -8,6 +8,7 @@
  *      revision 1, the same grant). That move is not a moved grant: every later call, a held call, a begin and a commit
  *      run (MUST-2);
  *    - a real narrowing after such a skipped conversion still refuses grant_moved;
+ *    - a check in a later second than the hello is not a moved grant (a legacy key's expiry stamp is now plus a year);
  *    - a begin and a commit refuse grant_moved once the key's grant really moved, and run while it has not (MUST-1); a
  *      rollback always runs.
  * 2. Fails on: a check that compares the stored revision alone (a skipped conversion reads as moved), or a begin or
@@ -159,6 +160,23 @@ describe('a member key\'s grant check on the served wire', () => {
       await narrow(token);
       expect(outcome(await p.send(read(1)))).toBe('error:grant_moved');
     } finally { p.close(); }
+  }, 30_000);
+
+  test('a recheck in a later second never reads as a moved grant: a legacy key\'s expiry is stamped at each verify', async () => {
+    // The provider stamps a legacy key, which never expires, with now plus one year, in whole seconds. A call checked in
+    // a later second than the hello saw a different stamp and was refused grant_moved (the flake in the member-token file).
+    const token = await legacyKey('m2-second');
+    const p = await peer(token);
+    const realNow = Date.now;
+    try {
+      Date.now = function () { return realNow() + 1_500; };
+      const call = await p.send(read(1));
+      const begin = await p.send({ t: 'txn', id: 2, op: 'begin', read_only: true });
+      const held = await p.send(read(3, begin.value));
+      const commit = await p.send({ t: 'txn', id: 4, op: 'commit', txn: begin.value });
+      expect({ call: slugOf(call), begin: outcome(begin), held: slugOf(held), commit: outcome(commit) })
+        .toEqual({ call: 'notes/secret', begin: 'ok', held: 'notes/secret', commit: 'ok' });
+    } finally { Date.now = realNow; p.close(); }
   }, 30_000);
 
   test('a begin runs while the grant holds and refuses grant_moved once it moved; a rollback still runs (MUST-1)', async () => {
