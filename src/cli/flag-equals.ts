@@ -102,6 +102,14 @@ export const COMMAND_SWITCHES: Readonly<Record<string, readonly string[]>> = {
 /** Value flags of a command with no curated help that every path reads as `--flag <value>` (migrate-engine.ts parseArgs, migrate-graduation.ts flagValue and routesToGraduation); their `=` form splits. */
 export const COMMAND_VALUES: Readonly<Record<string, readonly string[]>> = {
   migrate: ['--to', '--url'],
+  relay: [
+    '--host', '--port', '--db-path', '--socket', '--secret-path', '--allowed-host', '--harness',
+    '--tls-cert', '--tls-key', '--release-sha', '--ghome-dir', '--resolved-path', '--triage-inbox-dir',
+    '--openclaw-bin', '--poll-ms', '--reconcile-ms', '--device', '--child', '--role', '--ttl-days',
+    '--token-id', '--age-band', '--channels', '--blocked-channels', '--blocked-keywords', '--daily-limit',
+    '--key-path', '--out', '--version', '--ttl-hours', '--min-duration', '--file', '--queue-id',
+    '--op-id', '--action', '--decision', '--resolved-at', '--undoable-until', '--parent-note',
+  ],
 };
 
 /**
