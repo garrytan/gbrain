@@ -212,6 +212,26 @@ jobs:
         id: embedcheck
         timeout-minutes: 5
         run: bun --no-env-file scripts/engine-pregate-cache-check.ts restore "$HOME/.cache/gbrain-engine-pregate" --dims 384
+      - name: Report fresh-init CLI and MCP outcomes
+        id: freshinit
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 12
+        run: bun --no-env-file scripts/fresh-init-report.ts .context/fresh-init
+      - name: Write fresh-init outcomes to the step summary
+        continue-on-error: true
+        if: always()
+        run: cat .context/fresh-init/report.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "Fresh-init report unavailable; see the diagnostic step." >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload fresh-init outcomes
+        continue-on-error: true
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fresh-init-diagnostic
+          include-hidden-files: true
+          path: .context/fresh-init/
+          if-no-files-found: warn
+          retention-days: 7
       - name: Run the engine pre-gate
         id: pregate
         timeout-minutes: 90
