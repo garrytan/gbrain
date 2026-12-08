@@ -194,6 +194,7 @@ test/engine-parity/jobs-health.test.ts
 test/engine-parity/journal-group-direct.test.ts
 test/engine-parity/journal-receipt-reads-direct.test.ts
 test/engine-parity/known-names.test.ts
+test/engine-parity/lane-claim-direct.test.ts
 test/engine-parity/large-page.test.ts
 test/engine-parity/ledger-reads.test.ts
 test/engine-parity/lifecycle.test.ts

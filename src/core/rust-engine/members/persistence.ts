@@ -3,6 +3,10 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PERSISTENCE_MEMBERS = {
+  selectClaimableLaneHead: 'managed_persistence',
+  stampLaneHeadClaim: 'managed_persistence',
+  reclaimReleasedWrite: 'managed_persistence',
+  chargeTransientInterruption: 'managed_persistence',
   readWriteWatermarkRow: 'persistence_journal',
   readSourceCheckoutRoot: 'persistence_journal',
   readUnembeddedPageSummary: 'persistence_journal',

@@ -1,3 +1,5 @@
+import type { RustEngine } from '../../rust-engine.ts';
+import { managedServed, heldRefusal } from './managed-hold.ts';
 import type { WriteWatermarkRow, SourceCheckoutRoot, UnembeddedPageSummary } from '../../engine-sql/applied-watermark-reads.ts';
 import type { SourceStateRow } from '../../engine-sql/write-misc.ts';
 import type { SourceDetailRow } from '../../engine.ts';
@@ -153,4 +155,28 @@ export const readUnembeddedPageSummary: StoreMember<[sourceId: string, column: s
   await requireTextColumn(brain, 'readUnembeddedPageSummary');
   const row: UnembeddedPageSummary = await storeCall({ member: 'readUnembeddedPageSummary', sourceId }, () => brain.readUnembeddedPageSummary(sourceId));
   return { ...row, oldest: row.oldest == null ? null : new Date(String(row.oldest)) };
+};
+
+import type { LaneHeadSpec, LaneHeadStamp, TransientCharge } from '../../engine-sql/persistence-claims.ts';
+export const selectClaimableLaneHead = async function selectClaimableLaneHead(this: RustEngine, brain: StoreBrain, spec: LaneHeadSpec): Promise<WriteRequest | null> {
+  if (!managedServed(this)) return heldRefusal(this);
+  return requestRow<WriteRequest>(await storeCall({ member: 'selectClaimableLaneHead' }, () => brain.selectClaimableLaneHead({
+    hostId: spec.hostId, worktreeId: spec.worktreeId, run: spec.run, seenSequence: spec.seenSequence, nonce: spec.nonce, priority: spec.priority })));
+};
+
+export const stampLaneHeadClaim = async function stampLaneHeadClaim(this: RustEngine, brain: StoreBrain, stamp: LaneHeadStamp): Promise<(WriteRequest & { seen_sequence: string }) | null> {
+  if (!managedServed(this)) return heldRefusal(this);
+  return requestRow<WriteRequest & { seen_sequence: string }>(await storeCall({ member: 'stampLaneHeadClaim' }, () => brain.stampLaneHeadClaim({
+    id: stamp.id, token: stamp.token, leaseMs: stamp.leaseMs, phaseJson: stamp.phaseJson })));
+};
+
+export const reclaimReleasedWrite = async function reclaimReleasedWrite(this: RustEngine, brain: StoreBrain, stamp: LaneHeadStamp): Promise<WriteRequest | null> {
+  if (!managedServed(this)) return heldRefusal(this);
+  return requestRow<WriteRequest>(await storeCall({ member: 'reclaimReleasedWrite' }, () => brain.reclaimReleasedWrite({
+    id: stamp.id, token: stamp.token, leaseMs: stamp.leaseMs, phaseJson: stamp.phaseJson })));
+};
+
+export const chargeTransientInterruption = async function chargeTransientInterruption(this: RustEngine, brain: StoreBrain, charge: TransientCharge): Promise<{ transient_interruptions: number } | null> {
+  if (!managedServed(this)) return heldRefusal(this);
+  return storeCall({ member: 'chargeTransientInterruption' }, () => brain.chargeTransientInterruption({ id: charge.id, token: charge.token, baseMs: charge.baseMs, maxMs: charge.maxMs })) as Promise<{ transient_interruptions: number } | null>;
 };
