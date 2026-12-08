@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 629/871
+# covered: 632/874
+# access_policy_state_direct: 3/3
 # access_policy_reads_direct: 6/6
 # take_fence_direct: 2/2
 # page_metadata_direct: 2/2
@@ -196,6 +197,9 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+lockAccessPolicy	access_policy_state_direct	yes	1	no	yes	yes	serves
+ensureAccessPolicyState	access_policy_state_direct	yes	1	no	yes	yes	serves
+writeAccessStoreConfig	access_policy_state_direct	yes	1	no	yes	yes	serves
 readAccessPolicyMarks	access_policy_reads_direct	yes	1	no	yes	yes	serves
 hasAccessPolicyState	access_policy_reads_direct	yes	2	no	yes	yes	serves
 readAccessStateUnreadable	access_policy_reads_direct	yes	1	no	yes	yes	serves

@@ -179,6 +179,9 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  lockAccessPolicy: 'ask the operator to inspect the source policy state before another attempt; a lost transaction lock needs transaction recovery',
+  ensureAccessPolicyState: 'ask the operator to inspect the source policy state before another attempt; a lost transaction lock needs transaction recovery',
+  writeAccessStoreConfig: 'ask the operator to inspect the source policy state before another attempt; a lost transaction lock needs transaction recovery',
   deleteTakesByIds: 'ask the operator to inspect the selected take IDs before another attempt; page reads alone do not confirm deletion',
   deletePurgedSlugHolds: 'ask the operator to inspect the purge receipt before another attempt; page reads alone cannot confirm auxiliary-store deletion',
   deletePurgedSlugStoreRows: 'ask the operator to inspect the purge receipt before another attempt; page reads alone cannot confirm auxiliary-store deletion',

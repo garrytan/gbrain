@@ -20,6 +20,9 @@ import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 
 export interface LedgerMembers {
+  lockAccessPolicy(sourceId: string): Promise<void>;
+  ensureAccessPolicyState(sourceId: string): Promise<void>;
+  writeAccessStoreConfig(sourceId: string, store: string): Promise<void>;
   readAccessPolicyMarks(sourceId: string, operationId?: string): Promise<AccessPolicyMarks>;
   hasAccessPolicyState(sourceId: string): Promise<boolean>;
   readAccessStateUnreadable(): Promise<boolean>;

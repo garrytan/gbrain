@@ -97,3 +97,24 @@ export async function readAccessPolicyMarks(exec: AccessPolicyExec, sourceId: st
   }
   return out;
 }
+
+export const WRITE_ACCESS_STORE_SQL = `UPDATE sources SET config = jsonb_set(COALESCE(config, '{}'::jsonb), '{access_store}', to_jsonb($2::text)) WHERE id = $1`;
+
+export const ENSURE_POLICY_STATE_SQL = 'INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING';
+
+export const LOCK_SOURCE_SQL = 'SELECT 1 FROM sources WHERE id = $1 FOR NO KEY UPDATE';
+
+export const LOCK_POLICY_STATE_SQL = 'SELECT 1 FROM access_policy_state WHERE source_id = $1 FOR UPDATE';
+
+export async function writeAccessStoreConfig(exec: AccessPolicyExec, sourceId: string, store: string): Promise<void> {
+  await exec.executeRaw(WRITE_ACCESS_STORE_SQL, [sourceId, store]);
+}
+
+export async function ensureAccessPolicyState(exec: AccessPolicyExec, sourceId: string): Promise<void> {
+  await exec.executeRaw(ENSURE_POLICY_STATE_SQL, [sourceId]);
+}
+
+export async function lockAccessPolicy(exec: AccessPolicyExec, sourceId: string): Promise<void> {
+  await exec.executeRaw(LOCK_SOURCE_SQL, [sourceId]);
+  await exec.executeRaw(LOCK_POLICY_STATE_SQL, [sourceId]);
+}
