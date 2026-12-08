@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 524/766
+# covered: 525/767
+# purge_takes_plan_direct: 1/1
 # pack_presence_direct: 1/1
 # chain_anchors_direct: 1/1
 # request_index_direct: 1/1
@@ -128,6 +129,7 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+planFactPurgeTakes	purge_takes_plan_direct	yes	2	no	yes	yes	serves
 hasSharedSkillPack	pack_presence_direct	yes	2	no	yes	yes	serves
 resolveChainAnchorRows	chain_anchors_direct	yes	2	no	yes	yes	serves
 readRequestIndexStates	request_index_direct	yes	2	no	yes	yes	serves
@@ -472,11 +474,11 @@ transaction	lifecycle	yes	26	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	66	yes	yes	yes	serves
+getPage	pages	yes	67	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	247	yes	yes	yes	serves
+putPage	pages	yes	248	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
@@ -632,7 +634,7 @@ upsertFile	raw_files	yes	5	no	yes	yes	serves
 getFile	raw_files	yes	5	no	yes	yes	serves
 listFilesForPage	raw_files	yes	1	no	yes	yes	serves
 listFiles	raw_files	no	0	no	-	-	-
-addTakesBatch	takes	yes	27	yes	yes	yes	serves
+addTakesBatch	takes	yes	28	yes	yes	yes	serves
 updateTakeEmbeddings	takes	yes	3	no	yes	yes	serves
 listTakes	takes	yes	16	no	yes	yes	serves
 searchTakes	takes	yes	2	no	yes	yes	serves

@@ -231,6 +231,7 @@ test/engine-parity/pages.test.ts
 test/engine-parity/persistence-upkeep-direct.test.ts
 test/engine-parity/private-page-reads.test.ts
 test/engine-parity/purge-plan-reads-direct.test.ts
+test/engine-parity/purge-takes-plan-direct.test.ts
 test/engine-parity/put-source-fork.test.ts
 test/engine-parity/raw-sql.test.ts
 test/engine-parity/reads-privacy.test.ts
