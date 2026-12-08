@@ -48,6 +48,7 @@ import { TargetTrace, diagnoseProbe, diagnoseTrace, probeTarget, type ExplainTar
 import { assembleEvidenceForHits, capDeliveredSnippets, capEvidenceToBudget, countEvidenceTokens, deliverEvidence, pagePlanHits, queryBudgetUsesAuto, resolveEvidencePlan, selectLongPages, unsupportedDelivery, withLongPagePolicy, type DeliveryMeta, type DeliveryScope, type EvidencePlan, type FrozenHit, type ReturnUnit } from '../search/evidence-delivery.ts';
 import { resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, chunkManifestReads } from '../search/safe-chunks.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { expandEngineTypeFilters } from '../schema-pack/query-types.ts';
 import { reconcileTypeFilter } from './search-type-filter.ts';
 import { probeProjectionReadiness } from '../search/projection-readiness.ts';
@@ -607,7 +608,7 @@ function parseExplainTarget(raw: string): { slug: string; sourceId?: string } {
  * uses). Returns the trace to thread into the search, or an early diagnosis
  * (not visible / ambiguous) that needs no trace.
  */
-async function prepareExplainTarget(
+export async function prepareExplainTarget(
   ctx: OperationContext, p: Record<string, unknown>, scope: SourceScope, excludePrivate: boolean, tool: 'search' | 'query',
 ): Promise<{ trace?: TargetTrace; early?: ExplainTargetDiagnosis } | null> {
   if (typeof p.explain_target !== 'string' || p.explain_target.trim() === '') return null;
@@ -615,9 +616,10 @@ async function prepareExplainTarget(
   const retry = { tool, arguments: explainRetryArgs(p) };
   let probe;
   try {
-    probe = await probeTarget((sql, params) => ctx.engine.executeRaw(sql, params), slug,
+    probe = await probeTarget(ctx.engine, slug,
       { ...scope, excludePrivate, requireSafeChunks: ctx.remote !== false }, await chunkManifestReads(ctx.engine));
-  } catch {
+  } catch (e) {
+    rethrowCapabilityRefusal(e);
     return { trace: new TargetTrace({ slug, sourceId }) };
   }
   const early = diagnoseProbe({ slug, sourceId }, probe, { requireSafeChunks: ctx.remote !== false, retry });
