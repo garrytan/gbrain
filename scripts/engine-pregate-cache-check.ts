@@ -10,10 +10,12 @@
  *     a cache that shrank would replace a fuller one, and one with no new rows would store a duplicate.
  *
  * A cache is sound when its write-ahead log (the -wal file) is a whole SQLite WAL whose current frames all pass their
- * checksums, PRAGMA quick_check is ok, and every row of gbrain-evals' `embeddings` table is `dims` finite float32
- * values. quick_check alone passes a vector cut short (a later cache hit throws) or one holding NaN, and SQLite quietly
- * drops a WAL with a damaged frame. A sound cache's WAL is folded into the database file, so the saved cache is one
- * file. Both modes exit 0 on a damaged cache: only a crash of this script fails the step.
+ * checksums, PRAGMA integrity_check is ok, and every row of gbrain-evals' `embeddings` table is `dims` finite float32
+ * values. integrity_check alone passes a vector cut short (a later cache hit throws) or one holding NaN, and SQLite
+ * quietly drops a WAL with a damaged frame. quick_check is not enough: it passes an index that points a lookup at
+ * another row's vector. A sound cache's WAL is folded into the database file, so the saved cache is one file, and a
+ * restored cache with any WAL is damaged: a WAL cut just after a commit passes every frame check but has lost rows.
+ * Both modes exit 0 on a damaged cache, an unreadable file included: only a crash of this script fails the step.
  */
 import { Database } from 'bun:sqlite';
 import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -35,13 +37,15 @@ function walChecksum(buf: Buffer, start: number, end: number, big: boolean, s: [
 }
 
 /**
- * Why the write-ahead log at `path` is damaged, or null when it is whole (or there is none). `strict` treats a frame
- * with other salts as damage: a cache this workflow saved has an empty WAL, so a restored one has no stale frames.
+ * Why the write-ahead log at `path` is damaged, or null when it is whole (or there is none). `strict` treats any WAL
+ * content as damage: a cache this workflow saved has its WAL folded in, so a restored one has none, and a WAL cut at a
+ * frame boundary after an earlier commit passes every frame check while it has lost the later commits.
  */
 export function walProblem(path: string, strict = false): string | null {
   if (!existsSync(path)) return null;
   const buf = readFileSync(path);
   if (buf.length === 0) return null;
+  if (strict) return `a restored cache keeps no WAL, but this one has ${buf.length} bytes`;
   if (buf.length < WAL_HEADER) return `the WAL is ${buf.length} bytes, shorter than its header`;
   const magic = buf.readUInt32BE(0);
   if (magic !== 0x377f0682 && magic !== 0x377f0683) return 'the WAL header has no SQLite WAL magic number';
@@ -55,10 +59,7 @@ export function walProblem(path: string, strict = false): string | null {
   const salt1 = buf.readUInt32BE(16), salt2 = buf.readUInt32BE(20);
   for (let at = WAL_HEADER, n = 1; at < buf.length; at += frame, n++) {
     // A live writer's WAL keeps frames with other salts from an earlier pass through the log, and SQLite ignores them.
-    if (buf.readUInt32BE(at + 8) !== salt1 || buf.readUInt32BE(at + 12) !== salt2) {
-      if (strict) return `WAL frame ${n} has salts that differ from the WAL header`;
-      break;
-    }
+    if (buf.readUInt32BE(at + 8) !== salt1 || buf.readUInt32BE(at + 12) !== salt2) break;
     sum = walChecksum(buf, at, at + 8, big, sum);
     sum = walChecksum(buf, at + FRAME_HEADER, at + frame, big, sum);
     if (sum[0] !== buf.readUInt32BE(at + 16) || sum[1] !== buf.readUInt32BE(at + 20)) return `WAL frame ${n} fails its checksum`;
@@ -68,8 +69,8 @@ export function walProblem(path: string, strict = false): string | null {
 
 /** Why the cache database `db` is damaged, or null with its row count. */
 export function contentProblem(db: Database, dims: number): { problem: string | null; rows: number } {
-  const check = db.query('PRAGMA quick_check').get() as Record<string, unknown> | null;
-  if (!check || Object.values(check)[0] !== 'ok') return { problem: 'PRAGMA quick_check failed', rows: 0 };
+  const check = db.query('PRAGMA integrity_check').get() as Record<string, unknown> | null;
+  if (!check || Object.values(check)[0] !== 'ok') return { problem: `PRAGMA integrity_check failed (${check ? String(Object.values(check)[0]) : 'no result'})`, rows: 0 };
   const table = db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'embeddings'").get();
   if (!table) return { problem: null, rows: 0 };
   const bad = db.query('SELECT count(*) AS n FROM embeddings WHERE dims IS NOT ? OR length(vector) IS NOT ? * 4').get(dims, dims) as { n: number };
@@ -89,10 +90,10 @@ export function checkCacheDir(dir: string, dims: number, strict = false): { prob
   let rows = 0;
   for (const name of files) {
     const f = join(dir, name);
-    const wal = walProblem(`${f}-wal`, strict);
-    if (wal) return { problem: `${name}: ${wal}`, rows: 0, files: files.length };
     let db: Database | null = null;
     try {
+      const wal = walProblem(`${f}-wal`, strict);
+      if (wal) return { problem: `${name}: ${wal}`, rows: 0, files: files.length };
       db = new Database(f);
       const r = contentProblem(db, dims);
       if (r.problem) return { problem: `${name}: ${r.problem}`, rows: 0, files: files.length };

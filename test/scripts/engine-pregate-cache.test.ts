@@ -414,10 +414,67 @@ describe('engine pre-gate embedding cache check', () => {
     expect(runStep('embedready', liveWal, { RESTORED: '0', WRITTEN: '200' })).toMatchObject({ code: 0, wal: false, rows: 200, outputs: { save: 'true', rows: '200' } });
   });
 
-  test('a good cache is kept with its row count, a whole WAL is folded into the file, and no restored cache is fine', () => {
+  test('a good cache is kept with its row count, and no restored cache is fine', () => {
     expect(check(goodCache(5))).toMatchObject({ code: 0, kept: true, rows: 5, outputs: { rows: '5' } });
-    expect(check(walCache())).toMatchObject({ code: 0, kept: true, rows: 2, wal: false, outputs: { rows: '2' } });
     expect(check(null)).toMatchObject({ code: 0, outputs: { rows: '0' } });
+  });
+
+  test('any WAL left in a restored cache is damage, even a whole one cut at a frame boundary that lost committed rows', () => {
+    // The save folds the WAL into the file, so a restored cache has none. A WAL cut just after a commit frame passes
+    // every checksum and salt check, and SQLite reads it as the earlier, smaller cache.
+    const cutAtCommit = (f: string) => {
+      const src = mkdtempSync(join(tmpdir(), 'pregate-wal-'));
+      try {
+        const db = openCache(join(src, 'c.sqlite'));
+        db.exec('PRAGMA wal_autocheckpoint = 0');
+        db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+        for (let i = 0; i < 5; i++) put(db, `a${i}`, vec(j => i + j / 1000));
+        const firstCommits = readFileSync(join(src, 'c.sqlite-wal')).length;
+        for (let i = 0; i < 5; i++) put(db, `b${i}`, vec(j => -i - j / 1000));
+        writeFileSync(f, readFileSync(join(src, 'c.sqlite')));
+        writeFileSync(`${f}-wal`, readFileSync(join(src, 'c.sqlite-wal')).subarray(0, firstCommits));
+        db.close();
+      } finally {
+        rmSync(src, { recursive: true, force: true });
+      }
+    };
+    for (const file of [cutAtCommit, walCache()]) {
+      const r = check(file);
+      expect(r).toMatchObject({ code: 0, kept: false, outputs: { rows: '0' } });
+      expect(r.stdout).toContain('::warning::The restored embedding cache is damaged');
+    }
+  });
+
+  test('a primary-key index that points a lookup at the wrong row is damage, though quick_check passes it', () => {
+    // Change one key in the (model, text_hash) index only: the table is untouched, so quick_check and the vector scan
+    // pass, and a lookup for the changed key returns another text's vector.
+    const badIndex = (f: string) => {
+      const db = openCache(f);
+      put(db, 'hashAAAAAAAA', vec(j => j));
+      put(db, 'hashBBBBBBBB', vec(j => -j));
+      const page = (db.query('PRAGMA page_size').get() as { page_size: number }).page_size;
+      const root = (db.query("SELECT rootpage FROM sqlite_master WHERE name = 'sqlite_autoindex_embeddings_1'").get() as { rootpage: number }).rootpage;
+      db.close();
+      const buf = readFileSync(f);
+      const at = buf.indexOf(Buffer.from('hashAAAAAAAA'), (root - 1) * page);
+      expect(at).toBeGreaterThanOrEqual((root - 1) * page);
+      expect(at).toBeLessThan(root * page);
+      Buffer.from('hashZZZZZZZZ').copy(buf, at);
+      writeFileSync(f, buf);
+      const ro = new Database(f, { readonly: true });
+      expect(ro.query('PRAGMA quick_check').get()).toEqual({ quick_check: 'ok' });
+      expect(ro.query("SELECT count(*) AS n FROM embeddings WHERE model = 'm' AND text_hash = 'hashZZZZZZZZ'").get()).toEqual({ n: 1 });
+      ro.close();
+    };
+    const r = check(badIndex);
+    expect(r).toMatchObject({ code: 0, kept: false, outputs: { rows: '0' } });
+    expect(r.stdout).toContain('integrity_check');
+  });
+
+  test('a WAL path the check cannot read is damage, not a crash of the step', () => {
+    const r = check(f => { goodCache(3)(f); mkdirSync(`${f}-wal`); });
+    expect(r).toMatchObject({ code: 0, kept: false, outputs: { rows: '0' } });
+    expect(r.stdout).toContain('::warning::The restored embedding cache is damaged');
   });
 
   test('the check runs after the restore and before the pre-gate opens the cache', () => {
