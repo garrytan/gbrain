@@ -169,7 +169,6 @@ import * as conceptRebuild from './concept-rebuild.ts';
 import * as largePage from './large-page.ts';
 import * as trustFence from './trust-fence.ts';
 import * as trustProposals from './trust-proposals.ts';
-import * as factRelinkAttempts from './fact-relink-attempts.ts';
 import * as connectGate from './connect-gate.ts';
 import * as telemetry from './telemetry.ts';
 import * as importMembers from './import-members.ts';

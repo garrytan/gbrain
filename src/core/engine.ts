@@ -1877,6 +1877,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   listOriginTwinCounts(limit: number): Promise<OriginTwinCount[]>;
   /** Alias targets of `sourceIds` (every source when null) whose page is missing or soft-deleted, by source then slug in byte order (engine-sql/alias-orphans.ts). */
   listAliasTargets(sourceIds: readonly string[] | null): Promise<AliasTarget[]>;
+  /** Missing alias targets in source/slug byte order. */
+  listOrphanedAliases(sourceIds: readonly string[]): Promise<Array<Omit<AliasTarget, 'page'>>>;
   /** Deletes both alias tables' rows that resolve to `(sourceId, slug)` when it has no page row; how many rows went. */
   deleteOrphanedAliases(sourceId: string, slug: string): Promise<number>;
   /** Live pages of `sourceIds` `gbrain repair safe-chunks` re-seals or reports, by id (engine-sql/repair-page-scans.ts). */

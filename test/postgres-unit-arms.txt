@@ -198,6 +198,7 @@ test/engine-parity/collate-engine-sql.test.ts
 test/engine-parity/collate-ontology-config.test.ts
 test/engine-parity/collate-persistence-b.test.ts
 test/engine-parity/collate-referrer-ties.test.ts
+test/engine-parity/collate-repair-scans.test.ts
 test/engine-parity/collate-schema-pack-samples.test.ts
 test/engine-parity/collate-slug-sources.test.ts
 test/engine-parity/collate-ties.test.ts
@@ -365,6 +366,7 @@ test/engine-parity/write-request-cancel.test.ts
 test/engine-parity/writer-admin.test.ts
 test/engine-parity/writer-registration.test.ts
 test/engine-parity/writer-status.test.ts
+test/engine-sql-fact-relink-attempts.test.ts
 test/engine-sql-facts-keyset.test.ts
 test/engine-swap-managed-storage.test.ts
 test/engine-swap-refresh-drain.test.ts

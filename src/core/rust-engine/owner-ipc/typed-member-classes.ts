@@ -16,6 +16,10 @@
 
 /** Typed members that only read (lookups, counts, listings, probes, and the planning reads of a purge or a relink). */
 export const OWNER_IPC_TYPED_READS: readonly string[] = [
+  'listDuplicateFactRows',
+  'listPagelessEntityFacts',
+  'listClosedConsolidationTies',
+  'listOrphanedAliases',
   'listReadablePageSlugs',
   'listFactRelinkOutcomes',
   // repair-rust batches 6b and 6c: the segmented-write reads, the embed and provenance reads, the secret store reads and the secret-spans page reads
@@ -594,8 +598,6 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   deleteChunksForPages: 'getChunks for that page', deletePurgedChunks: 'getChunks for that page',
   deleteConsumerRow: 'listHostConsumerRows', renewConsumerRow: 'listHostConsumerRows',
   stampWorktreeHeartbeats: 'listHostConsumerRows',
-  deleteFactRelinkMemos: 'listFactRelinkOutcomes for that source',
-  upsertFactRelinkAttempt: 'listFactRelinkOutcomes for that source',
   deleteJobAttachment: 'listJobAttachments for that job', insertJobAttachment: 'listJobAttachments for that job',
   deleteStalePageWriteGateReceipts: 'listWriteGateReceiptsFor that page',
   deleteStaleWriteGateReceipts: 'listWriteGateReceiptsFor that page',

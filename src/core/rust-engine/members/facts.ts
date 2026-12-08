@@ -3,6 +3,10 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const FACTS_MEMBERS = {
+  listDuplicateFactRows: 'facts',
+  listPagelessEntityFacts: 'facts',
+  listClosedConsolidationTies: 'facts',
+  listOrphanedAliases: 'facts',
   listReadablePageSlugs: 'facts',
   upsertFactRelinkAttempt: 'facts',
   listFactRelinkOutcomes: 'facts',
@@ -64,9 +68,6 @@ export const FACTS_MEMBERS = {
   readFactTableCatalog: 'facts',
 
   // facts: relink attempts (engine-sql/fact-relink-attempts.ts)
-  upsertFactRelinkAttempt: 'facts',
-  listFactRelinkOutcomes: 'facts',
-  deleteFactRelinkMemos: 'facts',
 
   // facts: command, cycle and fence reads (engine-sql/facts-cycle.ts)
   listActiveFactsForEntity: 'facts',

@@ -11,3 +11,6 @@ export const listAliasTargets: StoreMember<[sourceIds: readonly string[] | null]
 
 export const deleteOrphanedAliases: StoreMember<[sourceId: string, slug: string], number> = async (brain, sourceId, slug) =>
   Number(await storeCall({ member: 'deleteOrphanedAliases', slug, sourceId }, () => brain.deleteOrphanedAliases(sourceId, slug)));
+
+export const listOrphanedAliases: StoreMember<[sourceIds: readonly string[]], Array<Omit<AliasTarget, 'page'>>> = async (brain, sourceIds) =>
+  (await listAliasTargets(brain, sourceIds)).filter(row => row.page === 'missing').map(({ page: _page, ...row }) => row);

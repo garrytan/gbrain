@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 994/2254
+# covered: 998/2258
 # lifecycle: 9/12
 # pages: 94/139
 # search: 7/8
@@ -55,7 +55,7 @@
 # facts_purge: 4/84
 # purge_plan: 0/4
 # projection_rebuild: 0/34
-# facts_repair: 1/24
+# facts_repair: 4/28
 # facts_trust: 3/36
 # facts_recall: 1/9
 # facts_conversation: 0/3
@@ -113,7 +113,7 @@
 # doctor_derived: 0/30
 # doctor_persistence: 5/37
 # doctor_pages: 19/19
-# doctor_search: 0/11
+# doctor_search: 1/11
 # doctor_reads_acc: 25/29
 # doctor_checkpoints: 18/18
 # doctor_sync: 3/3
@@ -141,10 +141,10 @@ getPage	pages	yes	122	yes	yes	yes	serves
 readPageSnapshot	pages	yes	68	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	5	no	yes	yes	serves
 lockPageKeys	pages	yes	3	no	yes	yes	serves
-putPage	pages	yes	525	yes	yes	yes	serves
+putPage	pages	yes	526	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
-deletePage	pages	yes	30	yes	yes	yes	serves
+deletePage	pages	yes	31	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
 softDeletePage	pages	yes	162	yes	yes	yes	serves
@@ -575,7 +575,7 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	yes	1	no	yes	yes	serves
 insertFact	facts	yes	49	yes	yes	yes	serves
-insertFacts	facts	yes	36	no	yes	yes	serves
+insertFacts	facts	yes	39	no	yes	yes	serves
 deleteFactsForPage	facts	yes	3	no	yes	yes	serves
 expireFact	facts	yes	12	no	yes	yes	serves
 listFactsByEntity	facts	yes	23	yes	yes	yes	serves
@@ -590,7 +590,7 @@ restoreFactPreimage	facts	no	0	no	-	-	-
 listFactIdsBySourcePrefix	facts	no	0	no	-	-	-
 expireFactRows	facts	no	0	no	-	-	-
 findCandidateDuplicates	facts	yes	6	yes	yes	yes	serves
-consolidateFact	facts	yes	4	no	yes	yes	serves
+consolidateFact	facts	yes	5	no	yes	yes	serves
 findTrajectory	facts	yes	4	yes	yes	yes	serves
 getFactsHealth	facts	yes	3	yes	yes	yes	serves
 listQuotedTakeRows	facts	no	0	no	-	-	-
@@ -681,7 +681,7 @@ readPagesForVersionHistory	stats_ingest	yes	1	no	yes	yes	serves
 readVersionHistoryPageRows	stats_ingest	yes	1	no	yes	yes	serves
 logIngest	stats_ingest	yes	4	no	yes	yes	serves
 getIngestLog	stats_ingest	yes	2	no	yes	yes	serves
-updateSlug	sync_aliases	yes	34	no	yes	yes	serves
+updateSlug	sync_aliases	yes	35	no	yes	yes	serves
 rewriteLinks	sync_aliases	yes	1	no	yes	yes	serves
 resolveSlugWithAlias	sync_aliases	yes	1	yes	yes	yes	serves
 resolveSlugWithAliasDetailed	sync_aliases	yes	1	yes	yes	yes	serves
@@ -1530,6 +1530,10 @@ stampDeferredProjectionJob	projection_rebuild	no	0	no	-	-	-
 touchUnclaimedProjectionJob	projection_rebuild	no	0	no	-	-	-
 deferProjectionJob	projection_rebuild	no	0	no	-	-	-
 readProjectionBacklog	projection_rebuild	no	0	no	-	-	-
+listOrphanedAliases	facts_repair	no	0	no	-	-	-
+listDuplicateFactRows	facts_repair	yes	1	no	yes	yes	serves
+listPagelessEntityFacts	facts_repair	yes	1	no	yes	yes	serves
+listClosedConsolidationTies	facts_repair	yes	1	no	yes	yes	serves
 loopFactDrift	facts_repair	no	0	no	-	-	-
 closedLoopWithActiveFact	facts_repair	no	0	no	-	-	-
 readFactSnapshots	facts_repair	no	0	no	-	-	-
@@ -2274,7 +2278,7 @@ countSegmentedMarkdownBodies	doctor_search	no	0	no	-	-	-
 listRecentPageBodies	doctor_search	no	0	no	-	-	-
 countSegmentedRecentPages	doctor_search	no	0	no	-	-	-
 countPagesHiddenByPrefix	doctor_search	no	0	no	-	-	-
-listOrphanedAliasCounts	doctor_search	no	0	no	-	-	-
+listOrphanedAliasCounts	doctor_search	yes	1	no	yes	yes	serves
 readSoftDeletedAliasCounts	doctor_search	no	0	no	-	-	-
 listPageTypePairs	doctor_search	no	0	no	-	-	-
 countAccessFolderDrift	doctor_reads_acc	no	0	no	-	-	-
