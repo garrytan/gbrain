@@ -230,7 +230,7 @@ Deliver the chat delta first. Save to GBrain only if the user asks:
    <delta markdown>
    MD
    ```
-   (Via MCP: on the `full` surface, pass `put_page({ slug: "research/<slug>", content, content_origin: "tool_output" })`. On narrow `starter`/`core` MCP surfaces, `put_page.content_origin` is `fullSurfaceOnly` and returns `param_not_on_surface` — widen to `full` via `request_tools` when permitted before passing `content_origin`, or omit `content_origin` on `put_page` (or save via CLI `--content-origin tool_output`) and report the resulting trust tier honestly. If `write_pending` is returned, poll `get_write_request` or CLI `gbrain write-request -- <request_id>` before reporting saved.)
+   (Via MCP: on the `full` surface, pass `put_page({ slug: "research/<slug>", content, content_origin: "tool_output" })`. On narrow `starter`/`core` MCP surfaces where `put_page.content_origin` is `fullSurfaceOnly` (`param_not_on_surface`), widen to `full` via `request_tools` when permitted before saving; if widening is not permitted, save via CLI `--content-origin tool_output` or stop and report the save as blocked — never omit `content_origin: "tool_output"`, which would store untrusted output as `agent_written`. If `write_pending` is returned, poll `get_write_request` or CLI `gbrain write-request -- <request_id>` before reporting saved, and verify the page's trust tier is `external_untrusted`.)
 
 ## Output Format
 

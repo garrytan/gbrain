@@ -213,8 +213,9 @@ facts_backstop: false
     `put_page` replacement only on Hosted MCP or when earlier turns changed.
     For heading-scoped updates on a page, read with `get_page` `section:` and
     write back with `edit_page` `section:`.
-- Pass `--content-origin tool_output` on CLI, or `content_origin: "tool_output"`
-  on `full` MCP `put_page` (on narrow surfaces widen via `request_tools` or omit).
+- Use CLI `--content-origin tool_output` or `full` MCP `put_page`
+  `content_origin: "tool_output"` (narrow MCP: widen via `request_tools`,
+  use CLI, or stop blocked; never omit).
 
 **Don't split a conversation for size.** One page per conversation is fine up
 to the 24 MiB page ceiling: it is chunked and keyword-searchable at any size

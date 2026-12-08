@@ -70,7 +70,7 @@ fidelity, redaction hygiene, exact deduplication, and verified read-back.
 | Brain visibility check | `gbrain status` | `whoami` |
 | Dedup lookup (`source_id`) | `gbrain list --where source_id=<id>` / `gbrain search-exact "<id>"` | `list_pages { where: { source_id: "<id>" } }` / `search { query: "<id>", match: "keyword" }` |
 | Entity lookup (Routes 4–5 & backlinks) | `gbrain whois <name> --json` | `entity { name: "<name>" }` (verify exact match; `variants: false` is `full`-surface only) |
-| Create page (Branch A) | `gbrain put <slug> --file <path> --content-origin tool_output` | `put_page` (omit `content_origin` on `core` surface; pass `content_origin: "tool_output"` on `full` surface only) |
+| Create page (Branch A) | `gbrain put <slug> --file <path> --content-origin tool_output` | `put_page` with `content_origin: "tool_output"` on `full` surface (on narrow `core`/`starter` surfaces, widen via `request_tools`, use CLI, or stop blocked — never omit `tool_output`) |
 | Append to existing page (Branch B) | `gbrain append <slug> --file <path>` | `edit_page` |
 | Timeline entry | `gbrain timeline-add <slug> <YYYY-MM-DD> "<summary>"` | `add_timeline_entry` |
 | Read-back verification | `gbrain get <slug>` | `get_page` |
@@ -187,11 +187,12 @@ Show the user one compact preview before writing:
 ## Step 5: Write Page First (Branch A or Branch B)
 
 - **Branch A (New Page):** write via `gbrain put <slug> --file <path> --content-origin tool_output` or
-  `put_page` (with deterministic `request_id`; pass
-  `content_origin: "tool_output"` on the `full` MCP surface only — on narrow
-  `starter`/`core` surfaces where `put_page.content_origin` returns
-  `param_not_on_surface`, widen via `request_tools` when permitted or omit
-  `content_origin`), including `source_id` in frontmatter and the sanitized
+  `put_page` (with deterministic `request_id` and `content_origin: "tool_output"`
+  on the `full` MCP surface — on narrow `starter`/`core` surfaces where
+  `put_page.content_origin` returns `param_not_on_surface`, widen via
+  `request_tools` when permitted, save via CLI `--content-origin tool_output`,
+  or stop and report blocked rather than omitting `content_origin`), including
+  `source_id` in frontmatter and the sanitized
   verbatim quote block.
 - **Branch B (Append to Existing Page):** include an explicit marker
   `<!-- source_id: <id> -->` inside the appended dated block so future dedup

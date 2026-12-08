@@ -73,7 +73,7 @@ timeline links.
 | Brain visibility check | `gbrain status` | `whoami` |
 | Dedup lookup (`source_id`) | `gbrain list --slug-prefix meetings/ --where source_id=<id>` (repeat for `sources/meetings/`) | `list_pages { slug_prefix: "meetings/", where: { source_id: "<id>" } }` (or `search { query: "<id>", match: "keyword" }`) |
 | Attendee / company lookup | `gbrain whois <email> --json` (email first, then display name) | `entity { name: "<email or name>" }` (verify exact match; `variants: false` is `full`-surface only) |
-| Create / replace page | `gbrain put <slug> --file <path> --content-origin tool_output` | `put_page` (omit `content_origin` on `core` surface; pass `content_origin: "tool_output"` on `full` surface only) |
+| Create / replace page | `gbrain put <slug> --file <path> --content-origin tool_output` | `put_page` with `content_origin: "tool_output"` on `full` surface (on narrow `core`/`starter` surfaces, widen via `request_tools`, use CLI, or stop blocked — never omit `tool_output` for external transcripts) |
 | Update existing entity page | `gbrain append <slug> --file <path>` or `gbrain put <slug> --file <path>` | `edit_page` |
 | Timeline entry | `gbrain timeline-add <slug> <YYYY-MM-DD> "<summary>"` | `add_timeline_entry` |
 | Read-back verification | `gbrain get <slug>` | `get_page` |
@@ -259,7 +259,7 @@ Commit strictly in **referential order**:
    no meeting citations yet).
 2. **Write transcript sidecar** (`sources/meetings/...`, transcript branch
    only) carrying `subtype: transcript` and `facts_backstop: false` in the sidecar's frontmatter
-   (pass `--content-origin tool_output` on CLI or `full` MCP surface; omit `content_origin` on `CORE_OPS`).
+   (pass `--content-origin tool_output` on CLI or `content_origin: "tool_output"` on `full` MCP surface; on narrow `CORE_OPS` surfaces widen via `request_tools`, use CLI, or stop blocked — never omit `tool_output`).
 3. **Write meeting page** (`meetings/...`) and read `facts_backstop` /
    `chronicle_backstop` from the receipt.
 4. **V6 Post-Save Read-Back & Sync:** read back the saved meeting page (and
