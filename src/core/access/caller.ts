@@ -133,14 +133,17 @@ export async function boundMemberNotLive(engine: Pick<BrainEngine, 'readCredenti
 }
 
 /**
- * The member identity bound to `auth`: the verifier's join when present, else a lookup from its principal (a local
- * stdio principal reads the member its serve was started with, stamped as `stdioMember` on a stored write, else
- * config mcp.stdio_member, as stdio reads do); empty when unbound or the member is unknown or not enabled; a lookup
- * that fails throws (liveIdentity: a transient database failure unchanged, else access_identity_unavailable). A write's publication passes only its stored
- * principal, so a member disabled or a binding removed after submission takes effect.
+ * The member identity bound to `auth`: the member the verifier's join names, read live (one lookup: its groups and
+ * enabled state as the store holds them now, so a member disabled after the credential was verified reads as nobody, as
+ * an unbound credential does), else a lookup from its principal (a local stdio principal reads the member its serve was
+ * started with, stamped as `stdioMember` on a stored write, else config mcp.stdio_member, as stdio reads do); empty when
+ * unbound or the member is unknown or not enabled; a lookup that fails throws (liveIdentity: a transient database
+ * failure unchanged, else access_identity_unavailable). A verifier join naming no member is unbound without a lookup.
+ * A write's publication passes only its stored principal, so a member disabled or a binding removed after submission
+ * takes effect.
  */
 export async function memberIdentityFor(engine: LiveMemberEngine, auth: Pick<AuthInfo, 'member'> & { principal?: { kind: string; id: string }; stdioMember?: string } | undefined): Promise<string[]> {
-  if (auth?.member !== undefined) return auth.member ? identityFor(auth.member.id, auth.member.groups) : [];
+  if (auth?.member !== undefined) return auth.member ? liveIdentity(engine, 'member', auth.member.id) : [];
   const principal = auth?.principal;
   if (principal?.kind === 'local_stdio') return auth?.stdioMember !== undefined ? liveIdentity(engine, 'member', auth.stdioMember)
     : liveIdentity(engine, 'stdio_config', STDIO_MEMBER_KEY);
