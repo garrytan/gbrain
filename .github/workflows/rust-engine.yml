@@ -404,10 +404,14 @@ jobs:
         run: cargo test --locked
       # The same store suite on the optimistic record file: the plain openers read this variable, and
       # the tests that name a mode (`_single`, `_optimistic`) run in both modes either way.
+      # The same no-debug-info setting as the step above, so this step reuses the test binaries that step built. Without it
+      # cargo rebuilt every store test binary with debug info, which filled the runner disk (run 48119563351, job 147669442274:
+      # "No space left on device" 4 minutes into this step).
       - name: Unit tests, optimistic store
         working-directory: rust
         env:
           GBRAIN_RUST_CONCURRENT_WRITES: "1"
+          CARGO_PROFILE_TEST_DEBUG: '0'
         run: cargo test --locked -p gbrain-store
       - name: Disk after the unit tests
         if: always()
