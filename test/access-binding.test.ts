@@ -149,7 +149,7 @@ for (const kind of testBackends()) {
       // The lookup goes to the typed member; executeRaw refuses (a read through it is a query dispatch must not make).
       const refuse = async () => { throw new Error('dispatch must not query through executeRaw'); };
       const lookups: string[] = [];
-      const live = (row: unknown) => ({ executeRaw: refuse, readCredentialMemberId: async () => 'alice-example', readLiveMember: async (_via: string, key: string) => { lookups.push(key); return row; } }) as unknown as BrainEngine;
+      const live = (row: unknown) => ({ executeRaw: refuse, readAccessTokenMemberGrant: async () => ({ member_id: 'alice-example' }), readLiveMember: async (_via: string, key: string) => { lookups.push(key); return row; } }) as unknown as BrainEngine;
       const joined = { token: '', clientId: 'x', scopes: ['read'], principal: { kind: 'legacy_token' as const, id: tokens.alice!.id } };
       expect(await memberIdentityFor(live({ id: 'alice-example', groups: ['team-a'] }), { ...joined, member: { id: 'alice-example', groups: ['team-a'] } })).toEqual(['group:team-a', 'member:alice-example']);
       expect(lookups).toEqual(['alice-example']);

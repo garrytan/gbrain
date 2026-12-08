@@ -36,7 +36,7 @@ async function call(engine: BrainEngine, name: string, params: Record<string, un
 }
 
 parityTest('a disabled credential snapshot is still requester-scoped before an open read runs', {
-  methods: ['readCredentialMemberId', 'readAccessMembers', 'setAccessMemberDisabled'],
+  methods: ['readAccessTokenMemberGrant', 'readAccessMembers', 'setAccessMemberDisabled'],
 }, async engine => {
   const auth = await staleAuth(engine);
   await engine.putPage('notes/open', { type: 'note', title: 'Open', compiled_truth: CANARY, timeline: '', frontmatter: {} } as never, { sourceId: SOURCE });
@@ -49,7 +49,7 @@ parityTest('a disabled credential snapshot is still requester-scoped before an o
 });
 
 parityTest('a rebound credential snapshot cannot read as its former member', {
-  methods: ['readCredentialMemberId', 'readAccessMembers', 'writeCredentialBinding'],
+  methods: ['readAccessTokenMemberGrant', 'readAccessMembers', 'writeCredentialBinding'],
 }, async engine => {
   const auth = await staleAuth(engine);
   await engine.putPage('notes/alice', { type: 'note', title: 'Alice', compiled_truth: CANARY, timeline: '', frontmatter: { readable_by: [ALICE] } } as never, { sourceId: SOURCE });
@@ -60,7 +60,7 @@ parityTest('a rebound credential snapshot cannot read as its former member', {
 });
 
 parityTest('a rebound credential snapshot cannot validate readers as its replacement member', {
-  methods: ['readCredentialMemberId', 'readAccessMembers', 'writeCredentialBinding'],
+  methods: ['readAccessTokenMemberGrant', 'readAccessMembers', 'writeCredentialBinding'],
 }, async engine => {
   const auth = await staleAuth(engine);
   await bindCredential(engine, { kind: 'token', id: auth.principal.id }, { member: BOB });

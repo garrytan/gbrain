@@ -17,9 +17,9 @@ export interface ReceiptClientGrant { scope: string; deleted_at: unknown; allowe
 /** The access token columns a receipt operation re-checks. */
 export interface ReceiptTokenGrant { scopes: unknown; revoked_at: unknown }
 /** The live OAuth client columns membership authority reads (a deleted client has no row). */
-export interface MemberClientGrant { scope: string; source_id: string; federated_read: string[] | null; allowed_operations: string[] | null; grant_revision: number }
+export interface MemberClientGrant { member_id: string | null; scope: string; source_id: string; federated_read: string[] | null; allowed_operations: string[] | null; grant_revision: number }
 /** The access token grant columns membership authority reads (those this brain's access_tokens has). */
-export type MemberTokenGrant = TokenGrantRow;
+export type MemberTokenGrant = TokenGrantRow & { member_id: string | null };
 /** The local writer columns membership authority reads. */
 export interface MemberLocalWriterGrant { grant_ceiling: LocalGrant; revoked_at: unknown }
 
@@ -45,8 +45,8 @@ export async function readAccessTokenReceiptGrant(exec: LegacyUnscopedRead, toke
  */
 export async function readOAuthClientMemberGrant(exec: LegacyUnscopedRead, clientId: string, opts: { lock?: boolean } = {}): Promise<MemberClientGrant | undefined> {
   const sql = opts.lock === false
-    ? 'SELECT scope,source_id,federated_read,allowed_operations,grant_revision FROM oauth_clients WHERE client_id=$1 AND deleted_at IS NULL'
-    : 'SELECT scope,source_id,federated_read,allowed_operations,grant_revision FROM oauth_clients WHERE client_id=$1 AND deleted_at IS NULL FOR SHARE';
+    ? 'SELECT member_id,scope,source_id,federated_read,allowed_operations,grant_revision FROM oauth_clients WHERE client_id=$1 AND deleted_at IS NULL'
+    : 'SELECT member_id,scope,source_id,federated_read,allowed_operations,grant_revision FROM oauth_clients WHERE client_id=$1 AND deleted_at IS NULL FOR SHARE';
   const [row] = await exec.executeRaw<MemberClientGrant>(sql, [clientId]);
   return row;
 }
@@ -59,7 +59,7 @@ export async function readOAuthClientMemberGrant(exec: LegacyUnscopedRead, clien
 export async function readAccessTokenMemberGrant(exec: LegacyUnscopedRead, tokenId: string, opts: { lock?: boolean } = {}): Promise<MemberTokenGrant | undefined> {
   const present = new Set((await exec.executeRaw<{ attname: string }>(TOKEN_GRANT_COLUMNS_SQL)).map(c => c.attname));
   const { rows: [row] } = await exec.run<MemberTokenGrant>(
-    sqlFragment`SELECT ${trustedSql(tokenGrantColumnList(present))} FROM access_tokens WHERE id=${tokenId} AND revoked_at IS NULL${lockSuffix(opts.lock !== false)}`);
+    sqlFragment`SELECT ${trustedSql(tokenGrantColumnList(present))},${trustedSql(present.has('member_id') ? 'member_id' : 'NULL AS member_id')} FROM access_tokens WHERE id=${tokenId} AND revoked_at IS NULL${lockSuffix(opts.lock !== false)}`);
   return row;
 }
 

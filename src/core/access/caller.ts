@@ -83,7 +83,7 @@ export function identityLookupUnavailable(error: unknown): OperationError | null
 }
 
 /** An engine that reads a live member: a typed engine, or a narrow executeRaw caller (the same SQL over it). */
-export type LiveMemberEngine = (Pick<BrainEngine, 'readLiveMember'> | Pick<BrainEngine, 'executeRaw'>) & Partial<Pick<BrainEngine, 'readAccessMembers' | 'readCredentialMemberId'>>;
+export type LiveMemberEngine = (Pick<BrainEngine, 'readLiveMember'> | Pick<BrainEngine, 'executeRaw'>) & Partial<Pick<BrainEngine, 'readAccessMembers' | 'readAccessTokenMemberGrant' | 'readOAuthClientMemberGrant'>>;
 /** The typed-only form (a Rust brain without raw SQL, every persistence SqlEngine view): this line's name for what LiveMemberEngine accepts first. */
 export type MemberLookupEngine = Pick<BrainEngine, 'readLiveMember'>;
 
@@ -150,8 +150,11 @@ export async function memberIdentityFor(engine: LiveMemberEngine, auth: Pick<Aut
   const principal = auth?.principal;
   if (auth?.member !== undefined) {
     if (!auth.member) return [];
-    if ((principal?.kind === 'legacy_token' || principal?.kind === 'oauth_client') && engine.readCredentialMemberId
-      && await engine.readCredentialMemberId({ kind: principal.kind === 'legacy_token' ? 'token' : 'client', id: principal.id }) !== auth.member.id) return [];
+    // The current binding comes from the principal-keyed grant reads a served owner wire supports (readCredentialMemberId is not one).
+    if (principal?.kind === 'legacy_token' && engine.readAccessTokenMemberGrant
+      && (await engine.readAccessTokenMemberGrant(principal.id, { lock: false }))?.member_id !== auth.member.id) return [];
+    if (principal?.kind === 'oauth_client' && engine.readOAuthClientMemberGrant
+      && (await engine.readOAuthClientMemberGrant(principal.id, { lock: false }))?.member_id !== auth.member.id) return [];
     return liveIdentity(engine, 'member', auth.member.id);
   }
   if (principal?.kind === 'local_stdio') return auth?.stdioMember !== undefined ? liveIdentity(engine, 'member', auth.stdioMember)
