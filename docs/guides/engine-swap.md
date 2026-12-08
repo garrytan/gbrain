@@ -204,6 +204,14 @@ dropped when the run ends. Known loss: a tracking trigger that the table owner o
 and enables again inside one transaction leaves no trace in the catalog, so the writes made while it was off are not in
 the delta.
 
+Known limits of the carry. The finish step moves the Rust store's request counter past the primary's, so a request number
+the primary handed out is not reused; an addon built before that argument cannot do it, and the run refuses at the finish
+(`carry_floor_ignored`) with the fence kept and the old engine in charge, so update the addon and resume. The primary's
+counter is read from its sequence's `last_value`, which is exact for the schema's default of one value per cache. A backup
+of a carried store restores like any other, except that a store holding an active local writer is refused as
+`archived_authority`. When the run closes the new engine's child process, it waits for the exit for up to 10 seconds, then
+kills it and waits up to 2 more.
+
 <a id="fingerprint-rule"></a>
 ### The fingerprint rule
 
