@@ -230,22 +230,17 @@ tree!) and invoke `gbrain eval cross-modal` with required `--task` and bounded
 `--cycles`:
 
 ```bash
-TMP_JSON=$(mktemp /tmp/compendium-XXXXXX.json)
-TMP_COMP=$(mktemp /tmp/compendium-XXXXXX.md)
+set -euo pipefail
+: "${EXPECTED_REV:?set EXPECTED_REV from Phase 3 receipt}"
+TMP_JSON=$(mktemp /tmp/compendium-XXXXXX.json); TMP_COMP=$(mktemp /tmp/compendium-XXXXXX.md)
 trap 'rm -f "$TMP_JSON" "$TMP_COMP"' EXIT
 gbrain get research/<topic-slug>/compendium --body full --include-content --json > "$TMP_JSON"
-jq -e '.content | type == "string" and length > 0' "$TMP_JSON" >/dev/null
-jq -r '.revision' "$TMP_JSON" && jq -r '.content' "$TMP_JSON" > "$TMP_COMP"
-gbrain eval cross-modal \
-  --task "Synthesize a verified, multi-source research compendium on <Topic> (<level>)" \
-  --output "$TMP_COMP" \
-  --cycles 1 \
-  --json \
+jq -e --arg r "$EXPECTED_REV" '.revision == $r and (.content | type == "string" and length > 0)' "$TMP_JSON" >/dev/null
+jq -r '.content' "$TMP_JSON" > "$TMP_COMP"
+gbrain eval cross-modal --task "Synthesize verified compendium on <Topic> (<level>)" --output "$TMP_COMP" --cycles 1 --json \
   --dimensions "STORY_SURFACING,EVIDENCE_GROUNDING,COUNTER_CANON,SYNTHESIS_DEPTH,ACTIONABILITY"
 ```
-*(Pass explicit pinned slot flags matching Consent Gate 3's approved models;
-verify the exported revision and byte digest match Phase 3 before recording the
-JSON receipt on `research/<topic-slug>/index`.)*
+*(Pass Gate 3's pinned model flags; bind receipt to `EXPECTED_REV` in `index`.)*
 
 - **Exit codes & strict verdict gate:**
   - `0` (`PASS`): every dimension mean `>= 7` AND zero judge scores `< 5`.

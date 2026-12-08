@@ -200,9 +200,9 @@ if [ "$MODE" = "new-export" ]; then
     fi
   done
 else
-  # 1b. Existing shared repo: inventory ALL tracked Markdown files across the ENTIRE repo + flag non-MD files
-  git ls-files '*.md' > "$SCOPE_FILE"
-  git ls-files | grep -vE '\.md$' > "$RUN_DIR/meta/non-md-files.txt" || true
+  # 1b. Existing shared repo: inventory ALL tracked Markdown files (quotePath=false preserves non-ASCII names) + flag non-MD files
+  git -c core.quotePath=false ls-files '*.md' > "$SCOPE_FILE"
+  git -c core.quotePath=false ls-files | grep -vE '\.md$' > "$RUN_DIR/meta/non-md-files.txt" || true
   if [ -s "$RUN_DIR/meta/non-md-files.txt" ]; then
     echo "WARNING: non-Markdown files exist in shared repo (must be explicitly audited or excluded):"
     cat "$RUN_DIR/meta/non-md-files.txt"
@@ -276,7 +276,12 @@ else
   (umask 077; grep -E '\.md$' "$SCOPE_FILE" | LC_ALL=C sort -u > "$EXPORT_LIST")
 fi
 [ -s "$EXPORT_LIST" ] || { echo "EXPORT_LIST empty — ABORT"; exit 1; }
-rsync -a --files-from="$EXPORT_LIST" "$SOURCE_REPO/" "$STAGING/"
+# Refuse symlinks or out-of-root paths before copying into $STAGING
+while IFS= read -r f; do
+  [ ! -L "$SOURCE_REPO/$f" ] || { echo "symlink refused in export list: $f — ABORT"; exit 1; }
+  case "$(realpath "$SOURCE_REPO/$f")" in "$SOURCE_REPO/"*) ;; *) echo "path escapes SOURCE_REPO: $f — ABORT"; exit 1 ;; esac
+done < "$EXPORT_LIST"
+rsync -a --no-links --files-from="$EXPORT_LIST" "$SOURCE_REPO/" "$STAGING/"
 cd "$STAGING"
 ```
 
@@ -392,22 +397,26 @@ Read and follow [HISTORY-PURGE.md](HISTORY-PURGE.md) in full before Step 1.
 
 ### Rebuild Serving Index & Stamp the TEAM Brain Shared (Never the Personal Brain)
 
-- **For `new-export`:** initialize a dedicated team profile pointing at a fresh
-  clone of `$TEAM_REPO_URL` (`GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain init --pglite --non-interactive`
-  and `GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain config set sync.repo_path "$TEAM_CLONE_DIR"`).
+- **For `new-export`:** initialize a dedicated team profile, bind its source to
+  a fresh clone `$TEAM_CLONE_DIR` (`gbrain sources add team --path "$TEAM_CLONE_DIR"`
+  plus `sync.repo_path`), import/sync, and verify a known exported slug via
+  `gbrain get <exported-slug>`.
 - **For `remediate-existing`:** keep the team endpoint out of service until
-  `TEAM_BRAIN_HOME` points at a **fresh clone** of the purged `$SHARED_REPO_URL`
-  and its database/facts index is **rebuilt from scratch** from that clean tree
-  (a clean Git remote does NOT clean an existing serving DB!). Re-run the Phase 4
-  positive control + negative leak queries against that exact rebuilt serving
-  profile BEFORE stamping `brain.audience shared`:
+  `TEAM_BRAIN_HOME`'s registered source (`gbrain sources list --json`) points at
+  a **fresh clone** of the purged `$SHARED_REPO_URL`, its database/facts index
+  is **rebuilt from scratch** from that clean tree, and Phase 4 positive
+  control + negative leak queries pass against that exact serving profile:
 
 ```bash
 set -euo pipefail
 source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
 : "${TEAM_BRAIN_HOME:?export TEAM_BRAIN_HOME to the team brain GBrain home}"
+: "${EXPECTED_TEAM_SLUG:?set EXPECTED_TEAM_SLUG to a known exported page slug}"
 TEAM_REPO="$(realpath "$(GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain config get sync.repo_path)")"
 [ "$TEAM_REPO" != "$PERSONAL_REAL" ] || { echo "refusing to stamp personal brain shared — ABORT"; exit 1; }
+GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain sources list --json | grep -Fq "$TEAM_REPO" \
+  || { echo "team profile sources.local_path does not bind $TEAM_REPO — run gbrain sources add team --path $TEAM_REPO first"; exit 1; }
+GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain get "$EXPECTED_TEAM_SLUG" >/dev/null
 GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain config set brain.audience shared
 ```
 

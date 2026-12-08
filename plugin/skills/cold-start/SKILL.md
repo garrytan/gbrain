@@ -179,11 +179,15 @@ set -euo pipefail
 STATE_DIR="${GBRAIN_HOME:-$HOME}/.gbrain"
 STAGE_ROOT="$STATE_DIR/cold-start-staging"
 (umask 077; mkdir -p "$STAGE_ROOT")
+SUBPREFIX="${SUBPREFIX:-sources}"
+case "$SUBPREFIX" in sources|meetings|daily|notes) ;; *) echo "invalid SUBPREFIX: $SUBPREFIX"; exit 1 ;; esac
 STAGE_P1="$STAGE_ROOT/phase1"
 rm -rf "$STAGE_P1" && (umask 077; mkdir -p "$STAGE_P1")
-python3 - "<approved-dir>" "$STAGE_P1" "${SUBPREFIX:-sources}" <<'PY'
+python3 - "<approved-dir>" "$STAGE_P1" "$SUBPREFIX" <<'PY'
 import json, os, pathlib, re, sys
-src, dst, sub = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]) / sys.argv[3], sys.argv[3]
+src, root, sub = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve(), sys.argv[3]
+dst = (root / sub).resolve()
+assert dst.is_relative_to(root), "SUBPREFIX escapes staging root"
 dst.mkdir(parents=True, exist_ok=True)
 secret_re = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"
@@ -200,7 +204,8 @@ for p in sorted(src.rglob("*.md")):
     text = p.read_text(encoding="utf-8", errors="replace")
     clean, n = secret_re.subn("[REDACTED]", text)
     if n: redacted_files += 1
-    out = dst / rel
+    out = (dst / rel).resolve()
+    if not out.is_relative_to(dst): continue
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(clean, encoding="utf-8")
     count += 1
@@ -286,33 +291,34 @@ emit = sys.argv[3] if len(sys.argv) > 3 and sys.argv[2] == "--emit" else None
 now = datetime.datetime.now(datetime.timezone.utc)
 today = now.strftime("%Y%m%d")
 cutoff = (now - datetime.timedelta(days=90)).strftime("%Y%m%d")
-kept, recurring_kept, sample, records = 0, 0, [], []
+kept, recurring_kept, recurring_skipped, sample, records = 0, 0, 0, [], []
 in_ev, buf = False, []
 def expand_dates(d0, rr, exdates):
-    if not rr: return [d0] if cutoff <= d0 <= today and d0 not in exdates else []
-    u = re.search(r"UNTIL=(\d{8})", rr); cnt = re.search(r"COUNT=(\d+)", rr)
-    fr = (re.search(r"FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)", rr) or [None, ""])[1]
-    iv = int((re.search(r"INTERVAL=(\d+)", rr) or [None, "1"])[1])
-    end = min(today, u.group(1)) if u else today
-    step = {"DAILY": 1, "WEEKLY": 7, "MONTHLY": 30, "YEARLY": 365}.get(fr)
-    if not step or d0 > end: return []
+    if not rr: return ([d0] if cutoff <= d0 <= today and d0 not in exdates else []), False
+    parts = dict(kv.split("=", 1) for kv in rr.strip().split(";") if "=" in kv)
+    fr, iv = parts.get("FREQ", ""), int(parts.get("INTERVAL", "1"))
+    if fr not in ("DAILY", "WEEKLY") or any(k.startswith("BY") for k in parts): return [], True
+    end = min(today, parts["UNTIL"][:8]) if "UNTIL" in parts else today
+    step = 1 if fr == "DAILY" else 7
+    if d0 > end: return [], False
     cur = datetime.datetime.strptime(d0, "%Y%m%d")
-    lim = int(cnt.group(1)) if cnt else 10000
+    lim = int(parts["COUNT"]) if "COUNT" in parts else 10000
     out, n = [], 0
     while n < lim:
         s = cur.strftime("%Y%m%d")
         if s > end: break
         if s >= cutoff and s not in exdates: out.append(s)
         cur += datetime.timedelta(days=step * iv); n += 1
-    return out
+    return out, False
 def flush(lines):
-    global kept, recurring_kept
+    global kept, recurring_kept, recurring_skipped
     blk = re.sub(r"\r?\n[ \t]", "", "\n".join(lines))
     dt = re.search(r"DTSTART[^:]*:(\d{8})", blk)
     rrule = re.search(r"^RRULE:(.*)$", blk, re.M)
     if not dt: return
-    exd = set(re.findall(r"EXDATE[^:]*:(\d{8})", blk))
-    dates = expand_dates(dt.group(1), rrule.group(1) if rrule else None, exd)
+    exd = {d for m in re.findall(r"^EXDATE[^:]*:(.*)$", blk, re.M) for d in re.findall(r"\d{8}", m)}
+    dates, skipped = expand_dates(dt.group(1), rrule.group(1) if rrule else None, exd)
+    if skipped: recurring_skipped += 1; return
     if not dates: return
     if rrule: recurring_kept += len(dates)
     title = (re.search(r"^SUMMARY[^:]*:(.*)$", blk, re.M) or [None, ""])[1].strip()
@@ -330,7 +336,7 @@ if emit:
     fd = os.open(emit, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as out:
         for r in records: out.write(json.dumps(r) + "\n")
-print(json.dumps({"events_in_window": kept, "recurring_active": recurring_kept, "emitted_jsonl": emit, "masked_sample": sample}, indent=2))
+print(json.dumps({"events_in_window": kept, "recurring_active": recurring_kept, "recurring_skipped_complex": recurring_skipped, "emitted_jsonl": emit, "masked_sample": sample}, indent=2))
 PY
 ```
 

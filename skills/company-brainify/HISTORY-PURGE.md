@@ -2,11 +2,11 @@
 
 Phase 5 Path B of [company-brainify](SKILL.md) for ONE case only: an existing
 shared team repository that already contains sensitive history. Read this whole
-file before Step 1. Step 1 loads the active run via
-`${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env` and emits an
-immutable per-run `PURGE_RUN_ENV` + `RUN_ID` + `MANIFEST_SHA256` that Step 3
-must verify explicitly (never relying on a mutable global pointer after
-approval).
+file before Step 1. Each Step 1 preflight allocates an **exclusive** directory
+`$WORK` (never overwriting an earlier preflight) and computes an immutable
+`PURGE_PLAN_SHA256` binding `RUN_ID`, `SHARED_REPO_URL`, `DEFAULT_BRANCH`,
+pinned `remote-refs.txt`, and `REVIEW_MANIFEST` that Step 3 verifies before
+touching any remote.
 
 **Prerequisites:** `gbrain`, `git` (2.30+ with `--atomic` and
 `--force-with-lease`), `python3`, `rsync`, `realpath`, `sha256sum` (or
@@ -40,16 +40,16 @@ fi
 (cd "$STAGING" && verify_manifest "$REVIEW_MANIFEST")
 MANIFEST_SHA256="$(hash_one "$REVIEW_MANIFEST" | awk '{print $1}')"
 
-WORK="$RUN_DIR/purge-work"
-(umask 077; mkdir -p "$WORK")
-rm -rf "$WORK/shared"
+# Allocate an EXCLUSIVE per-preflight directory (retries never overwrite an earlier card's env/refs)
+WORK="$RUN_DIR/purge-work-$(date -u +%Y%m%d-%H%M%SZ)-$$-$RANDOM"
+(umask 077; mkdir "$WORK")
 
 # 1. Pin live remote refs FIRST, reject custom refs that retain history, and verify mirror backup
 git ls-remote "$SHARED_REPO_URL" > "$WORK/remote-refs.txt"
 BAD_REFS="$(awk '$2 != "HEAD" && $2 !~ /^refs\/(heads|tags|pull)\//' "$WORK/remote-refs.txt")"
 [ -z "$BAD_REFS" ] || { printf 'unexpected custom remote refs could retain old history — delete/inspect them first, ABORT:\n%s\n' "$BAD_REFS"; exit 1; }
 
-BACKUP_PATH="$RUN_DIR/shared-history-backup-$(date -u +%Y%m%d-%H%M%SZ)-$$.git"
+BACKUP_PATH="$WORK/shared-history-backup.git"
 git clone --mirror "$SHARED_REPO_URL" "$BACKUP_PATH"
 chmod 700 "$BACKUP_PATH"
 git -C "$BACKUP_PATH" log -1 >/dev/null || { echo "backup unreadable — ABORT"; exit 1; }
@@ -86,11 +86,22 @@ tops = sorted({(p.split("/", 1)[0] + "/") if "/" in p else p for p in paths})
 open(sys.argv[4], "w", encoding="utf-8").write("\n".join(tops) + ("\n" if tops else ""))
 ' "$WORK/all-historical-paths.txt" "$WORK/outside-scan-dirs.txt" "$WORK/historical-non-md.txt" "$WORK/purge-paths.txt"
 
-# Non-Markdown files in HEAD: refuse silent deletion unless explicitly audited or kept in EXPORT_LIST
+# Non-Markdown files in HEAD not already audited/kept on EXPORT_LIST: refuse silent deletion unless explicitly approved
 if [ -s "$RUN_DIR/meta/non-md-files.txt" ] && [ "${ALLOW_NON_MD_PURGE:-0}" != "1" ]; then
-  echo "non-Markdown files exist in HEAD (listed in $RUN_DIR/meta/non-md-files.txt); add audited files to EXPORT_LIST or set ALLOW_NON_MD_PURGE=1 after user review — ABORT"
-  exit 1
+  UNAUDITED_NON_MD="$(LC_ALL=C comm -23 <(LC_ALL=C sort -u "$RUN_DIR/meta/non-md-files.txt") <(LC_ALL=C sort -u "$EXPORT_LIST"))"
+  if [ -n "$UNAUDITED_NON_MD" ]; then
+    printf 'unaudited non-Markdown files exist in HEAD (add audited files to EXPORT_LIST + re-stage/hash, or set ALLOW_NON_MD_PURGE=1 after user review) — ABORT:\n%s\n' "$UNAUDITED_NON_MD"
+    exit 1
+  fi
 fi
+
+# Compute immutable plan digest binding remote URL, default branch, pinned refs, and reviewed manifest
+(umask 077; {
+  printf 'RUN_ID=%s\nSHARED_REPO_URL=%s\nDEFAULT_BRANCH=%s\nLEASE=%s\nMANIFEST_SHA256=%s\n' \
+    "$RUN_ID" "$SHARED_REPO_URL" "$DEFAULT_BRANCH" "$LEASE" "$MANIFEST_SHA256"
+  cat "$WORK/remote-refs.txt"
+} > "$WORK/plan-binding.txt")
+PURGE_PLAN_SHA256="$(hash_one "$WORK/plan-binding.txt" | awk '{print $1}')"
 
 PURGE_RUN_ENV="$WORK/purge.env.sh"
 (umask 077; cat > "$PURGE_RUN_ENV" <<EOF
@@ -101,10 +112,11 @@ BACKUP_PATH=$(printf '%q' "$BACKUP_PATH")
 DEFAULT_BRANCH=$(printf '%q' "$DEFAULT_BRANCH")
 LEASE=$(printf '%q' "$LEASE")
 MANIFEST_SHA256=$(printf '%q' "$MANIFEST_SHA256")
+PURGE_PLAN_SHA256=$(printf '%q' "$PURGE_PLAN_SHA256")
 PURGE_PATHS_FILE=$(printf '%q' "$WORK/purge-paths.txt")
 EOF
 )
-echo "Step 1 complete (ZERO remote writes). Bind Step 3 with: PURGE_RUN_ENV=$PURGE_RUN_ENV EXPECTED_RUN_ID=$RUN_ID EXPECTED_MANIFEST_SHA=$MANIFEST_SHA256"
+echo "Step 1 complete (ZERO remote writes). Bind Step 3 with: PURGE_RUN_ENV=$PURGE_RUN_ENV EXPECTED_RUN_ID=$RUN_ID EXPECTED_PLAN_SHA=$PURGE_PLAN_SHA256"
 ```
 
 ## Step 2 — STOP. Present Confirmation Card and Wait for Typed "yes" or "do it"
@@ -116,9 +128,10 @@ Never rewrite or push without explicit typed confirmation ("yes" or "do it";
 DATA DELETION & REMOTE PUBLISH — Confirmation Required
 
 Run binding (immutable):
-  RUN_ID:          $RUN_ID
-  PURGE_RUN_ENV:   $PURGE_RUN_ENV
-  MANIFEST_SHA256: $MANIFEST_SHA256
+  RUN_ID:            $RUN_ID
+  PURGE_RUN_ENV:     $PURGE_RUN_ENV
+  MANIFEST_SHA256:   $MANIFEST_SHA256
+  PURGE_PLAN_SHA256: $PURGE_PLAN_SHA256
 What:  1) Rewrite git history locally across ALL historical top-level directories
           and root files listed in $PURGE_PATHS_FILE, recreating $DEFAULT_BRANCH
           as ONE clean orphan commit holding ONLY the SHA-256-verified tree.
@@ -142,17 +155,19 @@ Proceed? (yes/no)
 ## Step 3 — Local Rewrite, Pre-Push Verification, and Atomic Leased Push (Only After Typed "yes")
 
 Pass the exact `PURGE_RUN_ENV`, `EXPECTED_RUN_ID`, and
-`EXPECTED_MANIFEST_SHA` from the Step 2 confirmation card so concurrent runs
-can **never** cross-target another repository:
+`EXPECTED_PLAN_SHA` from the Step 2 confirmation card so neither concurrent runs
+nor a retried Step 1 preflight can ever redirect an earlier approval:
 
 ```bash
 set -euo pipefail
 : "${PURGE_RUN_ENV:?set PURGE_RUN_ENV from the approved Step 2 confirmation card}"
 : "${EXPECTED_RUN_ID:?set EXPECTED_RUN_ID from the approved Step 2 confirmation card}"
-: "${EXPECTED_MANIFEST_SHA:?set EXPECTED_MANIFEST_SHA from the approved Step 2 confirmation card}"
+: "${EXPECTED_PLAN_SHA:?set EXPECTED_PLAN_SHA from the approved Step 2 confirmation card}"
 source "$PURGE_RUN_ENV"
 [ "$RUN_ID" = "$EXPECTED_RUN_ID" ] || { echo "RUN_ID mismatch ($RUN_ID != $EXPECTED_RUN_ID) — ABORT"; exit 1; }
-[ "$MANIFEST_SHA256" = "$EXPECTED_MANIFEST_SHA" ] || { echo "MANIFEST_SHA256 mismatch — ABORT"; exit 1; }
+ACTUAL_PLAN_SHA="$( (printf 'RUN_ID=%s\nSHARED_REPO_URL=%s\nDEFAULT_BRANCH=%s\nLEASE=%s\nMANIFEST_SHA256=%s\n' \
+  "$RUN_ID" "$SHARED_REPO_URL" "$DEFAULT_BRANCH" "$LEASE" "$(hash_one "$REVIEW_MANIFEST" | awk '{print $1}')"; cat "$WORK/remote-refs.txt") | hash_one /dev/stdin | awk '{print $1}' )"
+[ "$ACTUAL_PLAN_SHA" = "$EXPECTED_PLAN_SHA" ] || { echo "PURGE_PLAN_SHA256 mismatch (target, refs, or manifest changed) — ABORT"; exit 1; }
 cd "$WORK/shared"
 
 [ -z "$PERSONAL_ORIGIN" ] || [ "$(norm_url "$(git remote get-url origin)")" != "$(norm_url "$PERSONAL_ORIGIN")" ] \
@@ -175,10 +190,8 @@ done
 # Preserve clean reviewed staging files in $WORK/clean
 CLEAN="$WORK/clean"
 rm -rf "$CLEAN" && (umask 077; mkdir -p "$CLEAN")
-rsync -a "$STAGING/" "$CLEAN/"
+rsync -a --no-links "$STAGING/" "$CLEAN/"
 (cd "$CLEAN" && verify_manifest "$REVIEW_MANIFEST")
-[ "$(hash_one "$REVIEW_MANIFEST" | awk '{print $1}')" = "$EXPECTED_MANIFEST_SHA" ] \
-  || { echo "REVIEW_MANIFEST changed after approval — ABORT"; exit 1; }
 
 # Strip ALL history of every directory AND root-level file recorded in $PURGE_PATHS_FILE
 [ -s "$PURGE_PATHS_FILE" ] || { echo "PURGE_PATHS_FILE empty — ABORT"; exit 1; }
@@ -191,7 +204,7 @@ git branch -D "$DEFAULT_BRANCH" 2>/dev/null || true
 git branch -m "$DEFAULT_BRANCH"
 
 # Re-add ONLY verified clean tree as ONE clean commit
-rsync -a --delete --exclude='.git' "$CLEAN/" "./"
+rsync -a --no-links --delete --exclude='.git' "$CLEAN/" "./"
 git add -A  # gbrain-allow-shared-tree-git: single-writer history-rewrite clone verified against $EXPORT_LIST
 tracked=$(git -c core.quotePath=false ls-files | LC_ALL=C sort)
 expected=$(LC_ALL=C sort -u "$EXPORT_LIST")
@@ -236,10 +249,10 @@ echo "Atomic leased push verified."
 ## Step 4 — Log Deletion to the PERSONAL Brain (Never the Shared Repo)
 
 Append under `## Data Deletions` in `$PERSONAL_REAL/daily/notes/YYYY-MM-DD.md`:
-UTC timestamp, `$RUN_ID`, purged paths, commit count, and `$BACKUP_PATH`
-(plus any earlier aborted-run mirror backups under `$RUN_DIR`). Keep
-`$BACKUP_PATH` for ~30 days until all collaborators have re-cloned, rebuilt
-their serving database/facts index, and confirmed `gbrain doctor` is green,
-then remove all mirror backups under `$RUN_DIR` only with user confirmation.
-Contact your Git host to purge host-retained refs (`refs/pull/*`, caches,
-forks).
+UTC timestamp, `$RUN_ID`, `$PURGE_PLAN_SHA256`, purged paths, commit count,
+and `$BACKUP_PATH` (plus any earlier aborted-run `purge-work-*` backups under
+`$RUN_DIR`). Keep `$BACKUP_PATH` for ~30 days until all collaborators have
+re-cloned, rebuilt their serving database/facts index, and confirmed
+`gbrain doctor` is green, then remove all `purge-work-*` backups under
+`$RUN_DIR` only with user confirmation. Contact your Git host to purge
+host-retained refs (`refs/pull/*`, caches, forks).

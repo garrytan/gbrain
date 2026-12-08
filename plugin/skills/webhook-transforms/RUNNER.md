@@ -12,6 +12,7 @@ listener on `127.0.0.1:8787` when invoked directly):
 
 ```js
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -20,18 +21,28 @@ import { fileURLToPath } from "node:url";
 import { ALLOWED_SOURCES, MAX_BYTES, verify, transform } from "./transforms/core.mjs";
 
 const BASE = process.env.WEBHOOK_STATE_DIR || path.join(process.env.GBRAIN_HOME || os.homedir(), ".gbrain", "webhook-transforms");
+const LOCK_STALE_MS = 10 * 60 * 1000;
+const GBRAIN_TIMEOUT_MS = Number(process.env.WEBHOOK_GBRAIN_TIMEOUT_MS || 15000);
+const SYNC_TIMEOUT_MS = Number(process.env.WEBHOOK_SYNC_TIMEOUT_MS || 60000);
+
+function eventKey(source, eventId) {
+  return crypto.createHash("sha256").update(`${source}:${eventId}`).digest("hex");
+}
 function resolveSyncSource() {
   const src = (process.env.GBRAIN_SYNC_SOURCE || "").trim();
-  if (process.env.GBRAIN_AUTOPILOT_LIVE === "1" && !src) throw new Error("GBRAIN_SYNC_SOURCE is required when GBRAIN_AUTOPILOT_LIVE=1");
+  if (process.env.GBRAIN_AUTOPILOT_LIVE === "1" && !src) {
+    throw new Error("GBRAIN_SYNC_SOURCE is required when GBRAIN_AUTOPILOT_LIVE=1");
+  }
   return src || null;
 }
+function gbrainEnv(syncSource) {
+  return syncSource ? { ...process.env, GBRAIN_SOURCE: syncSource } : process.env;
+}
 function writeFileAtomic(filePath, content) {
-  const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  const tmp = `${filePath}.tmp.${process.pid}.${crypto.randomUUID()}`;
   fs.writeFileSync(tmp, content, { mode: 0o600 });
   fs.renameSync(tmp, filePath);
 }
-const LOCK_STALE_MS = 10 * 60 * 1000;
-const GBRAIN_TIMEOUT_MS = Number(process.env.WEBHOOK_GBRAIN_TIMEOUT_MS || 15000);
 
 function ensureDirs() {
   for (const sub of ["", "locks", "ledger", "dead-letter", "pending"]) {
@@ -46,38 +57,40 @@ function readLedger(source) {
   if (!fs.existsSync(f)) return map;
   for (const line of fs.readFileSync(f, "utf8").split("\n")) {
     if (!line.trim()) continue;
-    try { const r = JSON.parse(line); map.set(r.eventId, r); } catch {}
+    try { const rec = JSON.parse(line); if (rec.eventId) map.set(rec.eventId, rec); } catch {}
   }
   return map;
 }
 
 function appendLedger(source, rec) {
   const f = path.join(BASE, "ledger", `${source}.jsonl`);
-  fs.appendFileSync(f, JSON.stringify({ at: new Date().toISOString(), ...rec }) + "\n", { mode: 0o600 });
+  fs.appendFileSync(f, JSON.stringify({ ...rec, updatedAt: new Date().toISOString() }) + "\n", { mode: 0o600 });
+}
+
+function writeDeadLetter(source, eventId, errorCode, extra = {}) {
+  const file = path.join(BASE, "dead-letter", `${Date.now()}-${eventKey(source, eventId).slice(0, 16)}.json`);
+  const body = { source, eventId, error_code: errorCode, failedAt: new Date().toISOString(), ...extra };
+  writeFileAtomic(file, JSON.stringify(body, null, 2) + "\n");
+  return file;
 }
 
 function classifyError(err) {
-  const out = String(err?.stdout || "") + " " + String(err?.stderr || "");
-  if (/source_binding_required|insufficient_scope/.test(out)) return { http: 403, code: "insufficient_scope" };
-  if (err?.status === 2) return { http: 503, code: "cli_usage" };
-  if (Number.isInteger(err?.status)) return { http: 503, code: "gbrain_exit_" + err.status };
-  return { http: 503, code: "ingest_error" };
-}
-
-function writeDeadLetter(source, eventId, code) {
-  const dir = path.join(BASE, "dead-letter", source);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const ts = new Date().toISOString().replace(/[:.]/g, "");
-  const safeId = String(eventId || "unknown").replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 80);
-  const out = path.join(dir, `${ts}-${safeId}.json`);
-  // Metadata-allowlist only: NEVER persist raw err.message, stderr, headers, tokens, or bodies
-  fs.writeFileSync(out, JSON.stringify({ source, eventId: safeId, error_code: code, at: new Date().toISOString() }) + "\n", { mode: 0o600 });
-  return out;
+  if (err?.code === "ETIMEDOUT") return { http: 503, code: "gbrain_timeout" };
+  const raw = `${err?.stdout || ""}\n${err?.stderr || ""}`;
+  if (/\b(confirmation_required|exit 3)\b/i.test(raw) || err?.status === 3) return { http: 422, code: "confirmation_required" };
+  if (/\b(permission_denied|forbidden|auth|unauthorized)\b/i.test(raw)) return { http: 403, code: "auth_or_scope_refused" };
+  if (/\b(invalid_|usage|unknown option)\b/i.test(raw) || err?.status === 2) return { http: 503, code: "cli_usage" };
+  return { http: 503, code: err?.status ? `gbrain_exit_${err.status}` : "internal_error" };
 }
 
 function acquireLock(lockPath) {
+  const owner = `${process.pid}:${crypto.randomUUID()}`;
   for (let attempt = 0; attempt < 2; attempt++) {
-    try { return fs.openSync(lockPath, "wx", 0o600); } catch (e) {
+    try {
+      const fd = fs.openSync(lockPath, "wx", 0o600);
+      fs.writeSync(fd, owner);
+      return { fd, owner };
+    } catch (e) {
       if (e.code !== "EEXIST") throw e;
       try {
         if (Date.now() - fs.statSync(lockPath).mtimeMs > LOCK_STALE_MS) fs.rmSync(lockPath, { force: true });
@@ -86,6 +99,13 @@ function acquireLock(lockPath) {
     }
   }
   return null;
+}
+
+function releaseLock(lockPath, lock) {
+  try { fs.closeSync(lock.fd); } catch {}
+  try {
+    if (fs.readFileSync(lockPath, "utf8") === lock.owner) fs.rmSync(lockPath, { force: true });
+  } catch {}
 }
 
 export function ingest(routeSource, rawBodyBuf, headers) {
@@ -101,10 +121,11 @@ export function ingest(routeSource, rawBodyBuf, headers) {
     return { http: e.httpStatus || 400, status: e.message || "invalid_payload" };
   }
 
-  const lockPath = path.join(BASE, "locks", `${doc.source}-${doc.eventId}.lock`);
-  const pendingPath = path.join(BASE, "pending", `${doc.source}-${doc.eventId}.json`);
-  const lockFd = acquireLock(lockPath);
-  if (lockFd === null) {
+  const key = eventKey(doc.source, doc.eventId);
+  const lockPath = path.join(BASE, "locks", `${key}.lock`);
+  const pendingPath = path.join(BASE, "pending", `${key}.json`);
+  const lock = acquireLock(lockPath);
+  if (lock === null) {
     const cur = readLedger(doc.source).get(doc.eventId);
     if (cur?.status === "complete") return { http: 200, status: "duplicate_noop", slug: doc.slug };
     if (cur?.status === "write_pending" && fs.existsSync(pendingPath)) return { http: 202, status: "write_pending", request_id: cur.request_id };
@@ -116,18 +137,34 @@ export function ingest(routeSource, rawBodyBuf, headers) {
     const prev = readLedger(doc.source).get(doc.eventId) || { eventId: doc.eventId, status: "new", timeline_done: [] };
     if (prev.status === "complete") return { http: 200, status: "duplicate_noop", slug: doc.slug };
 
-    // Handle prior write_pending: poll GBrain write-request state (queued|running|recovering|committed|conflict|failed|cancelled)
+    const syncSource = prev.sync_source ?? resolveSyncSource();
+    const env = gbrainEnv(syncSource);
+
+    // Handle prior write_pending: poll GBrain write-request state
     if (prev.status === "write_pending") {
       if (!prev.request_id) {
         const dl = writeDeadLetter(doc.source, doc.eventId, "write_request_missing_id");
         appendLedger(doc.source, { ...prev, status: "new", request_id: null });
         return { http: 503, status: "dead_lettered", error_code: "write_request_missing_id", dead_letter: dl };
       }
-      const stRaw = execFileSync("gbrain", ["write-request", String(prev.request_id), "--json"], { encoding: "utf8", timeout: GBRAIN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
-      const st = JSON.parse(stRaw || "{}");
+      let st;
+      try {
+        const stRaw = execFileSync("gbrain", ["write-request", String(prev.request_id), "--json"], { env, encoding: "utf8", timeout: GBRAIN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
+        st = JSON.parse(stRaw || "{}");
+      } catch (err) {
+        const raw = `${err?.stdout || ""}\n${err?.stderr || ""}`;
+        if (/not_found/i.test(raw)) {
+          const dl = writeDeadLetter(doc.source, doc.eventId, "write_request_not_found");
+          appendLedger(doc.source, { ...prev, status: "new", request_id: null });
+          fs.rmSync(pendingPath, { force: true });
+          return { http: 503, status: "dead_lettered", error_code: "write_request_not_found", dead_letter: dl };
+        }
+        throw err;
+      }
       if (st.state === "conflict" || st.state === "failed" || st.state === "cancelled") {
         const dl = writeDeadLetter(doc.source, doc.eventId, "write_request_" + st.state);
         appendLedger(doc.source, { ...prev, status: "new", request_id: null });
+        fs.rmSync(pendingPath, { force: true });
         return { http: 503, status: "dead_lettered", error_code: "write_request_" + st.state, dead_letter: dl };
       }
       if (st.state !== "committed") return { http: 202, status: "write_pending", request_id: prev.request_id };
@@ -135,14 +172,13 @@ export function ingest(routeSource, rawBodyBuf, headers) {
       appendLedger(doc.source, prev);
     }
 
-    const syncSource = resolveSyncSource();
-    // 1. Write brain page (bound to syncSource when set so put + sync target one source)
+    // 1. Write brain page (bound to syncSource when set so put, whois, timeline-add, and sync target one source)
     if (prev.status === "new") {
       const stageMd = path.join(tmpDir, "page.md");
       fs.writeFileSync(stageMd, doc.markdown, { mode: 0o600 });
       const putArgs = ["put", doc.slug, "--file", stageMd, "--content-origin", "tool_output", "--json", ...(syncSource ? ["--source-id", syncSource] : [])];
       try {
-        execFileSync("gbrain", putArgs, { encoding: "utf8", timeout: GBRAIN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
+        execFileSync("gbrain", putArgs, { env, encoding: "utf8", timeout: GBRAIN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
       } catch (err) {
         if (err.status === 10) {
           let reqId = null;
@@ -151,8 +187,8 @@ export function ingest(routeSource, rawBodyBuf, headers) {
             const dl = writeDeadLetter(doc.source, doc.eventId, "write_request_missing_id");
             return { http: 503, status: "dead_lettered", error_code: "write_request_missing_id", dead_letter: dl };
           }
-          // Persist minimal private continuation metadata atomically so --reconcile finishes timeline + sync
-          writeFileAtomic(pendingPath, JSON.stringify({ source: doc.source, eventId: doc.eventId, slug: doc.slug, contacts: doc.contacts, request_id: reqId, sync_source: syncSource }) + "\n");
+          // Persist private 0600 continuation + replay copy atomically until committed and synced
+          writeFileAtomic(pendingPath, JSON.stringify({ source: doc.source, eventId: doc.eventId, slug: doc.slug, contacts: doc.contacts, request_id: reqId, sync_source: syncSource, markdown: doc.markdown }) + "\n");
           appendLedger(doc.source, { ...prev, status: "write_pending", request_id: reqId, sync_source: syncSource });
           return { http: 202, status: "write_pending", request_id: reqId };
         }
@@ -163,32 +199,32 @@ export function ingest(routeSource, rawBodyBuf, headers) {
       appendLedger(doc.source, prev);
     }
 
-    return finishPageAndSync({ ...doc, sync_source: prev.sync_source ?? syncSource }, prev);
+    return finishPageAndSync({ ...doc, sync_source: syncSource }, prev, pendingPath);
   } catch (err) {
     const c = classifyError(err);
     const dl = writeDeadLetter(doc.source, doc.eventId, c.code);
     return { http: c.http, status: "dead_lettered", error_code: c.code, dead_letter: dl };
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
-    fs.closeSync(lockFd);
-    fs.rmSync(lockPath, { force: true });
+    releaseLock(lockPath, lock);
   }
 }
 
-function finishPageAndSync(doc, prev) {
+function finishPageAndSync(doc, prev, pendingPath) {
   const syncSource = doc.sync_source ?? resolveSyncSource();
-  // 2. Exact-match person resolution via gbrain whois -> verify source alignment + deduplicate by person slug
+  const env = gbrainEnv(syncSource);
+  // 2. Exact-match person resolution & timeline-add bound to the same GBRAIN_SOURCE
   const today = new Date().toISOString().slice(0, 10);
   const doneSlugs = new Set(prev.timeline_slugs || []);
   for (const contact of doc.contacts) {
     if (prev.timeline_done.includes(contact)) continue;
-    const whoRaw = execFileSync("gbrain", ["whois", "--", contact, "--json"], { encoding: "utf8", timeout: GBRAIN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
+    const whoRaw = execFileSync("gbrain", ["whois", "--", contact, "--json"], { env, encoding: "utf8", timeout: GBRAIN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
     const who = JSON.parse(whoRaw || "{}");
     const match = (Array.isArray(who.matches) && who.matches.length === 1 && !who.ambiguous) ? who.matches[0] : null;
     const sameSource = !syncSource || !match?.source_id || match.source_id === syncSource;
     const slug = (match?.slug && sameSource) ? match.slug : null;
     if (slug && !doneSlugs.has(slug)) {
-      execFileSync("gbrain", ["timeline-add", slug, today, `Inbound ${doc.source} (${doc.eventId}) -> ${doc.slug}`], { timeout: GBRAIN_TIMEOUT_MS, stdio: "pipe" });
+      execFileSync("gbrain", ["timeline-add", slug, today, `Inbound ${doc.source} (${doc.eventId}) -> ${doc.slug}`], { env, timeout: GBRAIN_TIMEOUT_MS, stdio: "pipe" });
       doneSlugs.add(slug);
     }
     prev.timeline_done.push(contact);
@@ -196,17 +232,22 @@ function finishPageAndSync(doc, prev) {
     appendLedger(doc.source, prev);
   }
 
-  // 3. Sync BEFORE marking complete (require GBRAIN_SYNC_SOURCE when autopilot is live)
+  // 3. Sync BEFORE marking complete (treat repo-less default brain's sync_not_applicable as already indexed)
   const syncArgs = process.env.GBRAIN_AUTOPILOT_LIVE === "1"
     ? ["sync", "trigger", "--source", syncSource]
     : (syncSource ? ["sync", "--source", syncSource, "--no-pull"] : ["sync", "--no-pull"]);
-  execFileSync("gbrain", syncArgs, { timeout: GBRAIN_TIMEOUT_MS, stdio: "pipe" });
-  fs.rmSync(path.join(BASE, "pending", `${doc.source}-${doc.eventId}.json`), { force: true });
+  try {
+    execFileSync("gbrain", syncArgs, { env, encoding: "utf8", timeout: SYNC_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
+  } catch (err) {
+    const raw = `${err?.stdout || ""}\n${err?.stderr || ""}`;
+    if (!/sync_not_applicable/i.test(raw)) throw err;
+  }
+  fs.rmSync(pendingPath, { force: true });
   appendLedger(doc.source, { ...prev, status: "complete" });
   return { http: 200, status: "complete", slug: doc.slug };
 }
 
-// Local reconciler for write_pending deliveries (isolated per file so one corrupt/expired record never blocks later ones)
+// Local reconciler for write_pending deliveries (isolated per file; not_found scoped ONLY to write-request)
 export function reconcilePending() {
   ensureDirs();
   const pendingDir = path.join(BASE, "pending");
@@ -223,41 +264,50 @@ export function reconcilePending() {
       results.push({ file, status: "dead_lettered", error_code: "corrupt_pending_record" });
       continue;
     }
-    const lockPath = path.join(BASE, "locks", `${meta.source}-${meta.eventId}.lock`);
-    const lockFd = acquireLock(lockPath);
-    if (lockFd === null) continue;
+    const key = eventKey(meta.source, meta.eventId);
+    const lockPath = path.join(BASE, "locks", `${key}.lock`);
+    const lock = acquireLock(lockPath);
+    if (lock === null) continue;
     try {
       const prev = readLedger(meta.source).get(meta.eventId) || { eventId: meta.eventId, status: "write_pending", request_id: meta.request_id, sync_source: meta.sync_source ?? null, timeline_done: [], timeline_slugs: [] };
       if (prev.status === "complete") { fs.rmSync(p, { force: true }); continue; }
-      const stRaw = execFileSync("gbrain", ["write-request", String(meta.request_id), "--json"], { encoding: "utf8", timeout: GBRAIN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
-      const st = JSON.parse(stRaw || "{}");
-      if (st.state === "conflict" || st.state === "failed" || st.state === "cancelled") {
-        writeDeadLetter(meta.source, meta.eventId, "write_request_" + st.state);
-        appendLedger(meta.source, { ...prev, status: "new", request_id: null });
-        fs.rmSync(p, { force: true });
-        results.push({ eventId: meta.eventId, status: "dead_lettered", state: st.state });
-      } else if (st.state === "committed") {
+      const env = gbrainEnv(meta.sync_source ?? prev.sync_source ?? resolveSyncSource());
+      if (prev.status === "write_pending") {
+        let st;
+        try {
+          const stRaw = execFileSync("gbrain", ["write-request", String(meta.request_id), "--json"], { env, encoding: "utf8", timeout: GBRAIN_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
+          st = JSON.parse(stRaw || "{}");
+        } catch (err) {
+          const raw = `${err?.stdout || ""}\n${err?.stderr || ""}`;
+          if (/not_found/i.test(raw)) {
+            writeDeadLetter(meta.source, meta.eventId, "write_request_not_found", { replay_path: p });
+            appendLedger(meta.source, { ...prev, status: "dead_lettered", request_id: null });
+            results.push({ eventId: meta.eventId, status: "dead_lettered", error_code: "write_request_not_found" });
+            continue;
+          }
+          throw err;
+        }
+        if (st.state === "conflict" || st.state === "failed" || st.state === "cancelled") {
+          writeDeadLetter(meta.source, meta.eventId, "write_request_" + st.state, { replay_path: p });
+          appendLedger(meta.source, { ...prev, status: "dead_lettered", request_id: null });
+          results.push({ eventId: meta.eventId, status: "dead_lettered", state: st.state });
+          continue;
+        }
+        if (st.state !== "committed") {
+          results.push({ eventId: meta.eventId, status: "write_pending", state: st.state || "queued" });
+          continue;
+        }
         prev.status = "page_written";
         appendLedger(meta.source, prev);
-        results.push(finishPageAndSync(meta, prev));
-      } else {
-        results.push({ eventId: meta.eventId, status: "write_pending", state: st.state || "queued" });
       }
+      // Downstream finishPageAndSync errors NEVER clear pending or reset page_written
+      results.push(finishPageAndSync(meta, prev, p));
     } catch (err) {
       const c = classifyError(err);
-      const raw = `${err?.stdout || ""}\n${err?.stderr || ""}`;
-      if (/not_found/i.test(raw)) {
-        writeDeadLetter(meta.source, meta.eventId, "write_request_not_found");
-        appendLedger(meta.source, { eventId: meta.eventId, status: "new", request_id: null, timeline_done: [] });
-        fs.rmSync(p, { force: true });
-        results.push({ eventId: meta.eventId, status: "dead_lettered", error_code: "write_request_not_found" });
-      } else {
-        writeDeadLetter(meta.source, meta.eventId, c.code);
-        results.push({ eventId: meta.eventId, status: "error", error_code: c.code });
-      }
+      writeDeadLetter(meta.source, meta.eventId, c.code);
+      results.push({ eventId: meta.eventId, status: "error", error_code: c.code });
     } finally {
-      fs.closeSync(lockFd);
-      fs.rmSync(lockPath, { force: true });
+      releaseLock(lockPath, lock);
     }
   }
   return results;
@@ -274,30 +324,25 @@ export function createServer() {
     const routeSource = m[1];
     const chunks = [];
     let bytes = 0, aborted = false;
-    req.on("error", () => { aborted = true; if (!res.writableEnded) res.end(); });
     req.on("data", (c) => {
-      if (aborted) return;
       bytes += c.length;
       if (bytes > MAX_BYTES) {
         aborted = true;
-        res.writeHead(413, { "content-type": "application/json", connection: "close" }).end('{"error":"payload_too_large"}\n', () => req.destroy());
+        res.writeHead(413, { "content-type": "application/json" }).end('{"error":"payload_too_large"}\n');
+        req.destroy();
         return;
       }
       chunks.push(c);
     });
     req.on("end", () => {
       if (aborted) return;
-      try {
-        const result = ingest(routeSource, Buffer.concat(chunks), req.headers);
-        res.writeHead(result.http, { "content-type": "application/json" }).end(JSON.stringify(result) + "\n");
-      } catch {
-        if (!res.writableEnded) res.writeHead(500, { "content-type": "application/json" }).end('{"error":"internal_error"}\n');
-      }
+      const out = ingest(routeSource, Buffer.concat(chunks), req.headers);
+      res.writeHead(out.http, { "content-type": "application/json" }).end(JSON.stringify(out) + "\n");
     });
   });
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.argv.includes("--reconcile")) {
     console.log(JSON.stringify(reconcilePending()));
   } else {

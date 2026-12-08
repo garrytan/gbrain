@@ -320,6 +320,7 @@ describe('company-brainify purge: zero remote writes in Step 1, root-file covera
     const card = fenceContaining('DATA DELETION & REMOTE PUBLISH — Confirmation Required');
     expect(card).toContain('$PURGE_RUN_ENV');
     expect(card).toContain('$MANIFEST_SHA256');
+    expect(card).toContain('$PURGE_PLAN_SHA256');
     expect(card).toContain('$WORK/remote-refs.txt');
     expect(card).toContain('$LEASE');
     expect(card).toContain('Risk while this card waits');
@@ -381,11 +382,25 @@ printf 'people/alice-example.md\\n' > "$SCOPE_FILE"`, dir, { PATH: pathEnv, GBRA
     const purgePaths = readFileSync(purgePathsFile, 'utf8').trim().split('\n').sort();
     expect(purgePaths).toEqual(['people/', 'root-secret.md']);
 
-    // Step 3 must abort if EXPECTED_RUN_ID does not match the bound run
+    const runIdMatch = okStep1.stdout.match(/EXPECTED_RUN_ID=(\S+)/);
+    const planShaMatch = okStep1.stdout.match(/EXPECTED_PLAN_SHA=(\S+)/);
+    expect(runIdMatch).not.toBeNull();
+    expect(planShaMatch).not.toBeNull();
+    // Retrying Step 1 writes an exclusive directory and does NOT overwrite the first preflight env
+    const okStep1Retry = bash(step1, dir, { PATH: pathEnv, GBRAIN_HOME: personalHome });
+    expect(okStep1Retry.status).toBe(0);
+    const purgeRunEnv2 = okStep1Retry.stdout.match(/PURGE_RUN_ENV=(\S+)/)![1];
+    expect(purgeRunEnv2).not.toBe(purgeRunEnv);
+    expect(existsSync(purgeRunEnv)).toBe(true);
+
+    // Step 3 must abort on RUN_ID mismatch or PURGE_PLAN_SHA256 mismatch
     const step3 = fenceContaining('--force-with-lease=$ref:$old');
-    const wrongRun = bash(step3, dir, { PATH: pathEnv, PURGE_RUN_ENV: purgeRunEnv, EXPECTED_RUN_ID: 'wrong-run-id', EXPECTED_MANIFEST_SHA: 'deadbeef' });
+    const wrongRun = bash(step3, dir, { PATH: pathEnv, PURGE_RUN_ENV: purgeRunEnv, EXPECTED_RUN_ID: 'wrong-run-id', EXPECTED_PLAN_SHA: planShaMatch![1] });
     expect(wrongRun.status).not.toBe(0);
     expect(wrongRun.stdout).toContain('RUN_ID mismatch');
+    const wrongPlan = bash(step3, dir, { PATH: pathEnv, PURGE_RUN_ENV: purgeRunEnv, EXPECTED_RUN_ID: runIdMatch![1], EXPECTED_PLAN_SHA: '0000deadbeef' });
+    expect(wrongPlan.status).not.toBe(0);
+    expect(wrongPlan.stdout).toContain('PURGE_PLAN_SHA256 mismatch');
 
     // Custom remote ref (refs/backup/leak) must abort Step 1 before approval
     git(seed, 'push', '-q', 'origin', 'main:refs/backup/leak');
