@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync, symlinkSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync, symlinkSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
@@ -679,4 +679,22 @@ test('a checker copied outside the checkout loads the compiler from --repo and f
   let r = runCopy(); expect(r.exitCode).toBe(2); expect(r.stderr.toString()).toContain('typescript_unavailable');
   symlinkSync(join(import.meta.dir, '../../node_modules'), join(f.root, 'node_modules'));
   r = runCopy(); expect(r.exitCode).toBe(0); expect(r.stdout.toString()).toContain('not a Rust PR');
+});
+
+test('a compiler committed in the candidate tree is never loaded', () => {
+  const f = fixture(); const outside = mkdtempSync(join('/var/tmp', 'master-preserved-copy-')); roots.push(outside);
+  const marker = join(outside, 'candidate-compiler-ran');
+  const planted = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran'); module.exports = {};`;
+  f.commit('node_modules/typescript/package.json', '{"name":"typescript","main":"lib/typescript.js"}');
+  f.commit('node_modules/typescript/lib/typescript.js', planted);
+  f.commit('scripts/node_modules/typescript/lib/typescript.js', planted);
+  f.commit('src/eval/example/plain.ts', 'export const x = 1;');
+  // CI layout: the working tree is trusted master; the candidate exists only as Git objects.
+  f.git('switch', '-q', 'master');
+  const copy = join(outside, 'master-preserved.ts'); writeFileSync(copy, readFileSync(script, 'utf8'));
+  const runCopy = () => Bun.spawnSync([process.execPath, '--no-env-file', copy, '--repo', f.root, '--head', 'part', '--no-fetch', '--branch', 'fix/plain'], { cwd: outside });
+  let r = runCopy(); expect(r.exitCode).toBe(2); expect(r.stderr.toString()).toContain('typescript_unavailable');
+  symlinkSync(join(import.meta.dir, '../../node_modules'), join(f.root, 'node_modules'));
+  r = runCopy(); expect(r.exitCode).toBe(0); expect(r.stdout.toString()).toContain('not a Rust PR');
+  expect(existsSync(marker)).toBe(false);
 });
