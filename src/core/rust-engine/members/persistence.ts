@@ -3,6 +3,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PERSISTENCE_MEMBERS = {
+  readAccessTokenMemberGrant: 'persistence_journal',
   readOAuthClientReceiptGrant: 'persistence_journal',
   readGraduationGateRow: 'persistence_journal',
   probeIdleWork: 'persistence_journal',

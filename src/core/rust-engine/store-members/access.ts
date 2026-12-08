@@ -1,3 +1,5 @@
+import type {MemberTokenGrant} from '../../engine-sql/access-grants.ts';
+import {TOKEN_GRANT_ROW_COLUMNS} from '../../grants/model.ts';
 import type {ReadSharedSourceRow} from '../../engine-sql/read-shared-sources.ts';
 import type {AccessGroupRow} from '../../engine-sql/access-control.ts';
 import type { AccessMemberInsert } from '../../engine-sql/access-members.ts';
@@ -51,3 +53,5 @@ export const listAccessPrefixSlugs: StoreMember<[sourceId: string, prefixes: str
 
 export const listUnboundTokenNames: StoreMember<[], string[]> = (brain) =>
   storeCall({ member: 'listUnboundTokenNames' }, () => brain.listUnboundTokenNames()) as Promise<string[]>;
+
+export const readAccessTokenMemberGrant:StoreMember<[tokenId:string,opts?:{lock?:boolean}],MemberTokenGrant|undefined>=async(brain,tokenId)=>{const row=await storeCall({member:'readAccessTokenMemberGrant'},()=>brain.readAccessToken(tokenId)) as Record<string,unknown>|null;if(!row||row.revoked_at!=null)return undefined;return Object.fromEntries(TOKEN_GRANT_ROW_COLUMNS.map(c=>[c,row[c]])) as MemberTokenGrant;};

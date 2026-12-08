@@ -231,6 +231,7 @@ test/engine-parity/links.test.ts
 test/engine-parity/live-slug-sources-direct.test.ts
 test/engine-parity/managed-sync-statements-direct.test.ts
 test/engine-parity/mcp-lifetime-direct.test.ts
+test/engine-parity/member-token-direct.test.ts
 test/engine-parity/needs-rederive-pages.test.ts
 test/engine-parity/next-live-page-direct.test.ts
 test/engine-parity/oauth-authorization-direct.test.ts
