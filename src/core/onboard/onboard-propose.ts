@@ -77,7 +77,7 @@ export async function googleCoverage(engine: BrainEngine, source: ConnectorSourc
 
 async function googleSources(engine: BrainEngine): Promise<ConnectorSourceRow[]> {
   const rows = await engine.executeRaw<{ id: string; incarnation: string; local_path: string | null; config: unknown }>(
-    'SELECT id, incarnation, local_path, config FROM sources WHERE archived IS NOT TRUE ORDER BY id', [],
+    'SELECT id, incarnation, local_path, config FROM sources WHERE archived IS NOT TRUE ORDER BY id COLLATE "C"', [],
   );
   const out: ConnectorSourceRow[] = [];
   for (const r of rows) {

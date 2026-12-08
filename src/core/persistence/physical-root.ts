@@ -3,14 +3,15 @@ import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { SqlEngine } from './model.ts';
+import type { WriterAdminStore } from '../engine-sql/writer-admin.ts';
 import { repairWedgedReservation, resolveCoordinationLock } from './coordination-lock.ts';
 import { canonicalFilesystemPath } from './root-registry.ts';
+import { requireManagedPersistence } from '../rust-engine/errors.ts';
 import type { OperationError } from '../ops/contract.ts';
 import { ownershipReservationMissingError } from './owner-marker.ts';
 import { adoptTransferredRootStamp, assertNoPhysicalRootOverlap, assertPhysicalRoot, assertPhysicalRootStamp, describeForeignPhysicalRoot, describeMovedPhysicalRoot, foreignPhysicalRootError, foreignPhysicalRootRefusal, lostReservationStamp, PHYSICAL_ROOT_MARKER, physicalRootDeviceChange, physicalRootError,
   physicalRootMovedError, physicalRootMovedRefusal, readPhysicalRootReservation, readPhysicalRootStamp, reservePhysicalRootRecord, restampPhysicalRootDevice, samePhysicalBirth, writePhysicalRootStamp,
   type MovedPhysicalRoot, type PhysicalRootReservation } from './physical-root-record.ts';
-import type { WriterAdminStore } from '../engine-sql/writer-admin.ts';
 
 export { assertPhysicalRoot, isPhysicalRootMetadata, readPhysicalRootReservation } from './physical-root-record.ts';
 export interface PhysicalRootClaim { hostId: string; worktreeId?: string; coordinationPath?: string; }
@@ -25,20 +26,12 @@ export interface PhysicalRootFacts {
   hostBinding(worktreeId: string, hostId: string): Promise<{ local_path: string; coordination_path: string } | null>;
 }
 function sqlPhysicalRootFacts(tx: SqlEngine): PhysicalRootFacts {
+  // The facts come from the topology store (engine-sql/topology-store.ts), so a Rust brain answers them from its records.
+  const store = () => (tx as unknown as Pick<BrainEngine, 'topologyStore'>).topologyStore();
   return {
-    async brainId() {
-      const [brain] = await tx.executeRaw<{ brain_id: string }>('SELECT brain_id FROM persistence_brain WHERE singleton=1');
-      return brain?.brain_id ?? null;
-    },
-    async worktree(id) {
-      const [row] = await tx.executeRaw<{ owner_host_id: string | null; state: string }>('SELECT owner_host_id,state FROM persistence_worktrees WHERE id=$1::uuid', [id]);
-      return row ?? null;
-    },
-    async hostBinding(worktreeId, hostId) {
-      const [row] = await tx.executeRaw<{ local_path: string; coordination_path: string }>(
-        'SELECT local_path,coordination_path FROM persistence_host_bindings WHERE worktree_id=$1::uuid AND host_id=$2::uuid', [worktreeId, hostId]);
-      return row ?? null;
-    },
+    brainId: async () => (await store()).brainId(),
+    worktree: async id => (await store()).worktreeOwner(id),
+    hostBinding: async (worktreeId, hostId) => (await store()).hostBinding(worktreeId, hostId),
   };
 }
 async function brainIdentity(facts: Pick<PhysicalRootFacts, 'brainId'>): Promise<string> {
@@ -91,13 +84,11 @@ export async function movedPhysicalRoot(tx: SqlEngine, path: string, hostId: str
   Promise<(MovedPhysicalRoot & { members: Array<{ sourceId: string; relativePath: string }> }) | null> {
   const moved = describeMovedPhysicalRoot(canonicalFilesystemPath(path));
   if (!moved || !hostId) return null;
-  const [row] = await tx.executeRaw<{ brain_id: string; owner_host_id: string | null; local_path: string | null }>(`SELECT brain_id::text AS brain_id,
-    (SELECT owner_host_id::text FROM persistence_worktrees WHERE id=$1::uuid) AS owner_host_id,
-    (SELECT local_path FROM persistence_host_bindings WHERE worktree_id=$1::uuid AND host_id=$2::uuid) AS local_path
-    FROM persistence_brain WHERE singleton=1`, [moved.worktreeId, hostId]);
+  requireManagedPersistence(tx, 'movedPhysicalRoot', 'it reads the managed worktree and source bindings a moved checkout belongs to');
+  const store = await (tx as unknown as Pick<BrainEngine, 'topologyStore'>).topologyStore();
+  const row = await store.movedRootRow(moved.worktreeId, hostId);
   if (row?.brain_id !== moved.brainId || row.owner_host_id !== hostId || row.local_path !== moved.recorded) return null;
-  const members = await tx.executeRaw<{ source_id: string; relative_path: string }>(
-    'SELECT source_id,relative_path FROM persistence_source_bindings WHERE worktree_id=$1::uuid ORDER BY source_id COLLATE "C"', [moved.worktreeId]);
+  const members = await store.worktreeMembers(moved.worktreeId);
   return { ...moved, members: members.map(member => ({ sourceId: member.source_id, relativePath: member.relative_path })) };
 }
 /** #8625: the full moved-checkout refusal for a trusted local caller (paths, worktree, exit); null when `root` is no moved checkout of this host, or not of `recorded`. */
@@ -133,7 +124,7 @@ export async function claimPhysicalRoot(tx: SqlEngine, path: string, opts: Physi
 export async function preparePhysicalRootReplacement(tx: SqlEngine, stage: string, target: string,
   opts: Required<PhysicalRootClaim>): Promise<void> {
   const reservation = await reservePhysicalRoot(tx, target, opts);
-  const [owner] = await tx.executeRaw<{ owner_host_id: string; state: string }>('SELECT owner_host_id,state FROM persistence_worktrees WHERE id=$1::uuid', [opts.worktreeId]);
+  const owner = await (await (tx as unknown as Pick<BrainEngine, 'topologyStore'>).topologyStore()).worktreeOwner(opts.worktreeId);
   if (owner?.owner_host_id !== opts.hostId || owner.state !== 'recovering') throw physicalRootError('A directory replacement requires durable source recovery.');
   if (existsSync(target)) assertPhysicalRoot(target, opts);
   writePhysicalRootStamp(stage, reservation);
@@ -178,27 +169,25 @@ export async function restampPhysicalRoot(engine: BrainEngine, binding: { worktr
   const change = physicalRootDeviceChange(stamp, reservation, statSync(root, { bigint: true }));
   if (!change) return null;
   const applied = await engine.transaction(async tx => {
-    await tx.executeRaw("SELECT set_config('synchronous_commit','on',true)");
-    const [owner] = await tx.executeRaw<{ owner_host_id: string | null; manifest: Record<string, any> | null }>(
-      'SELECT owner_host_id,manifest FROM persistence_worktrees WHERE id=$1::uuid FOR UPDATE', [binding.worktree_id]);
-    const [brain] = await tx.executeRaw<{ brain_id: string }>('SELECT brain_id FROM persistence_brain WHERE singleton=1');
-    const [bound] = await tx.executeRaw<{ local_path: string; coordination_path: string }>(
-      'SELECT local_path,coordination_path FROM persistence_host_bindings WHERE worktree_id=$1::uuid AND host_id=$2::uuid', [binding.worktree_id, hostId]);
-    if (!owner || owner.owner_host_id !== hostId || brain?.brain_id !== stamp.brainId
+    const store = await tx.topologyStore();
+    await store.synchronousCommit();
+    const owner = await store.lockWorktreeManifest(binding.worktree_id);
+    const brainId = await store.brainId();
+    const bound = await store.hostBinding(binding.worktree_id, hostId);
+    if (!owner || owner.owner_host_id !== hostId || brainId !== stamp.brainId
       || bound?.local_path !== root || bound.coordination_path !== binding.coordination_path) return false;
     const manifest = owner.manifest;
     if (manifest && restampRecovery(manifest.self_transfer, change)) {
-      await tx.executeRaw('UPDATE persistence_worktrees SET manifest=$2::text::jsonb WHERE id=$1::uuid', [binding.worktree_id, JSON.stringify(manifest)]);
+      await store.setWorktreeManifest(binding.worktree_id, manifest);
     }
-    const topology = await tx.executeRaw<{ id: string; recovery: Record<string, any> | null }>(
-      "SELECT id,recovery FROM persistence_topology_changes WHERE state='recovering' AND $1::uuid=ANY(worktree_ids) FOR UPDATE", [binding.worktree_id]);
+    const topology = await store.lockRecoveringChanges(binding.worktree_id);
     for (const row of topology) {
       const identity = row.recovery?.stageIdentity, stage = row.recovery?.stage;
       if (identity?.device !== change.from || typeof stage !== 'string' || !existsSync(stage)) continue;
       const info = lstatSync(stage, { bigint: true });
       if (!info.isDirectory() || info.ino.toString() !== identity.inode || info.birthtimeNs.toString() !== identity.birthNs || info.dev.toString() !== change.to) continue;
       identity.device = change.to;
-      await tx.executeRaw('UPDATE persistence_topology_changes SET recovery=$2::text::jsonb,updated_at=now() WHERE id=$1::uuid', [row.id, JSON.stringify(row.recovery)]);
+      await store.restampChangeRecovery(row.id, row.recovery!);
     }
     return true;
   });

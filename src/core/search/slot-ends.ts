@@ -19,7 +19,6 @@ import { readSlotRows, readUnslottedTransitionRows, type FactPoolScope } from '.
  */
 export async function applySlotEnds<T extends { id: number; source_id: string; entity_slug: string | null; valid_until?: Date | string | null; dimension?: string | null }>(
   engine: BrainEngine, scope: FactPoolScope, rows: T[], opts: { activeOnly: boolean; entities?: ReadonlyArray<{ source_id: string; slugs: readonly string[] }> }): Promise<T[]> {
-  if (lacksRawSql(engine)) return rows;
   const key = (source: string, slug: string) => source + '\u0000' + slug;
   const keyed = new Map<string, { source_id: string; entity_slug: string }>();
   const dimsByKey = new Map<string, Set<string>>();
@@ -84,7 +83,10 @@ export async function applySlotEnds<T extends { id: number; source_id: string; e
     const sk = key(sr.source_id, sr.entity_slug);
     activeCanonKeys.add(key(sr.source_id, canonical.get(sk) ?? sr.entity_slug));
   }
-  if (Number.isFinite(earliestMs) && activeCanonKeys.size > 0) {
+  // GST-5166's unslotted-transition read is raw SQL. An engine without raw SQL (the Rust addon) skips it by a typed
+  // capability check and keeps the slot ends its typed listSlotRows already gives: a slot does not close at a later
+  // unslotted transition there. Known gap, pinned by a parity case; it closes in part 8 before the opt-in swap.
+  if (!lacksRawSql(engine) && Number.isFinite(earliestMs) && activeCanonKeys.size > 0) {
     const activeEntities = [...keyed.entries()]
       .filter(([k, e]) => activeCanonKeys.has(key(e.source_id, canonical.get(k) ?? e.entity_slug)))
       .map(([, e]) => e);

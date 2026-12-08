@@ -49,13 +49,13 @@ import { searchFilterHint } from '../search/filter-hint.ts';
 import { TargetTrace, diagnoseProbe, diagnoseTrace, probeTarget, type ExplainTargetDiagnosis } from '../search/explain-target.ts';
 import { assembleEvidenceForHits, capDeliveredSnippets, capEvidenceToBudget, countEvidenceTokens, deliverEvidence, pagePlanHits, queryBudgetUsesAuto, resolveEvidencePlan, selectLongPages, unsupportedDelivery, withLongPagePolicy, type DeliveryMeta, type DeliveryScope, type EvidencePlan, type FrozenHit, type ReturnUnit } from '../search/evidence-delivery.ts';
 import { resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
-import { SAFE_FENCE_CHUNKER_VERSION, chunkManifestReads } from '../search/safe-chunks.ts';
+import { chunkManifestReads } from '../search/safe-chunks.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { expandEngineTypeFilters } from '../schema-pack/query-types.ts';
 import { reconcileTypeFilter } from './search-type-filter.ts';
 import { probeProjectionReadiness } from '../search/projection-readiness.ts';
 import { countEmbeddingHeld, countPendingProjections, countProjectionRebuild, coverageRelevance, type RetrievalCoverage } from '../search/retrieval-coverage.ts';
 import { resolveBoostMap, resolveHardExcludes } from '../search/source-boost.ts';
-import { pageReadFilter } from '../search/read-policy-sql.ts';
 import { QUERY_DESCRIPTION, SEARCH_DESCRIPTION, SEARCH_MATCH_DESCRIPTION } from '../operations-descriptions.ts';
 import { declaredNames, titleName } from '../mentions/aliases.ts';
 import { aliasPhrase, resolveQueryEntity, wholeQueryEntityNames, withAliasFanOut, type FanoutMeta, type ResolvedEntity } from '../search/alias-fanout.ts';
@@ -264,16 +264,15 @@ async function stampKeywordRows(ctx: OperationContext, results: SearchResult[], 
  * remote result on such a brain may be incomplete, not a clean or complete
  * answer. Same scope precedence as sourceScopeOpts (federated array > scalar
  * > brain-wide); one LIMIT 1 probe through the typed `hasUnsealedPages`
- * read (engine-sql/chunk-reads.ts), fail-open as master's raw probe was: any
- * failure, a refused capability included (an owner client refuses this read
- * for a remote caller), reads as no pending pages.
+ * read (engine-sql/chunk-reads.ts), fail-open except for a refused capability.
  */
 async function hasUnsealedPagesInScope(ctx: OperationContext, scope: SourceScope, excludePrivate: boolean,
   filters: { types?: string[]; excludeSlugPrefixes: string[] }): Promise<boolean> {
   // The same page filters the search itself applied: a withheld page it could never return is not a gap.
   try {
     return await ctx.engine.hasUnsealedPages({ ...scope, excludePrivate, types: filters.types, excludeSlugPrefixes: filters.excludeSlugPrefixes });
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err); // an engine that cannot read the fence refuses; it never reports a complete index
     return false;
   }
 }
@@ -346,9 +345,10 @@ export class DeclarationMemo {
  * Notices for an alias fan-out: the model-visible line when it stopped at its
  * cap (the skipped names can be searched directly), and the `mention_index`
  * notice when the resolved entity's source is not fully indexed yet (its
- * aliases may be incomplete until the catch-up sweep finishes).
+ * aliases may be incomplete until the catch-up sweep finishes), counted over
+ * the pages the caller may read (`excludePrivate`).
  */
-async function emitFanoutNotices(ctx: OperationContext, fanout: FanoutMeta | undefined, scope: SourceScope): Promise<void> {
+async function emitFanoutNotices(ctx: OperationContext, fanout: FanoutMeta | undefined, scope: SourceScope, excludePrivate: boolean): Promise<void> {
   if (!fanout) return;
   if (fanout.truncated) {
     const notice: Notice = { code: 'alias_fanout', kind: 'info',
@@ -356,7 +356,7 @@ async function emitFanoutNotices(ctx: OperationContext, fanout: FanoutMeta | und
     ctx.emitNotice?.(notice);
   }
   if (!fanout.resolved_entity) return;
-  const coverage = await readMentionCoverage(ctx.engine, scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? ctx.sourceId ?? 'default']).catch(() => null);
+  const coverage = await readMentionCoverage(ctx.engine, scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? ctx.sourceId ?? 'default'], { excludePrivate }).catch(() => null);
   const notice = coverage ? mentionCoverageNotice(coverage) : null;
   if (notice) ctx.emitNotice?.(notice);
 }
@@ -602,9 +602,9 @@ function parseExplainTarget(raw: string): { slug: string; sourceId?: string } {
  * explain_target, before the search: resolve the target among the pages this
  * caller can read (one probe under the same scope and visibility the search
  * uses). Returns the trace to thread into the search, or an early diagnosis
- * (not visible / ambiguous) that needs no trace.
+ * (not visible / ambiguous) that needs no trace. Exported for tests.
  */
-async function prepareExplainTarget(
+export async function prepareExplainTarget(
   ctx: OperationContext, p: Record<string, unknown>, scope: SourceScope, excludePrivate: boolean, tool: 'search' | 'query',
 ): Promise<{ trace?: TargetTrace; early?: ExplainTargetDiagnosis } | null> {
   if (typeof p.explain_target !== 'string' || p.explain_target.trim() === '') return null;
@@ -612,9 +612,11 @@ async function prepareExplainTarget(
   const retry = { tool, arguments: explainRetryArgs(p) };
   let probe;
   try {
-    probe = await probeTarget((sql, params) => ctx.engine.executeRaw(sql, params), slug,
+    probe = await probeTarget(ctx.engine, slug,
       { ...scope, excludePrivate, requireSafeChunks: ctx.remote !== false }, await chunkManifestReads(ctx.engine));
-  } catch {
+  } catch (e) {
+    // explain_target was asked for: an engine that cannot run the probe refuses instead of explaining nothing.
+    rethrowCapabilityRefusal(e);
     return { trace: new TargetTrace({ slug, sourceId }) };
   }
   const early = diagnoseProbe({ slug, sourceId }, probe, { requireSafeChunks: ctx.remote !== false, retry });
@@ -846,7 +848,7 @@ const search: Operation = {
           { excludePrivate, requireSafeChunks: ctx.remote !== false, ...(types ? { types } : {}), ...scope }, () => declarations.scan(primary, queryText), resolving))
         : { results: primary };
       let results = fanned.results.map(r => ({ ...r }));
-      if (first) await emitFanoutNotices(ctx, fanned.fanout, scope);
+      if (first) await emitFanoutNotices(ctx, fanned.fanout, scope, excludePrivate);
       results = await keepFrontmatterMatches(ctx.engine, await timings.stage('anchoring', () => anchorOpResults(ctx.engine, p, queryText, results, { ...scope, excludePrivate, requireSafeChunks: ctx.remote !== false, filtered: !!types || !!where, evidencePlan: !!plan })), where);
       stampDeepResearchIds(results);
       return { capped, declarations, fanned, results };
@@ -874,7 +876,7 @@ function queryOpStages(ctx: OperationContext, p: Record<string, unknown>, queryT
     const declarations = new DeclarationMemo();
     const fanned = await timings.stage('alias_fanout', () => withAliasFanOut(ctx.engine, primaryRows, queryText, { ...querySourceScope, excludePrivate },
       { excludePrivate, requireSafeChunks: ctx.remote !== false, ...(types ? { types } : {}), ...querySourceScope }, () => declarations.scan(primaryRows, queryText), resolving));
-    if (first) await emitFanoutNotices(ctx, fanned.fanout, querySourceScope);
+    if (first) await emitFanoutNotices(ctx, fanned.fanout, querySourceScope, excludePrivate);
     const results = await applyQueryArms(ctx.engine, p, queryText, fanned.results, { ...querySourceScope, excludePrivate, requireSafeChunks: ctx.remote !== false, filtered: !!types || !!where, evidencePlan: !!plan, evidenceBudget: plan?.budgetTokens, remote: ctx.remote !== false, queryEmbedding, rowCap: () => resolveEffectiveLimit(ctx, p), timer: timings });
     return { pageCapMeta, declarations, fanned, results, grade: gradeRetrievalConfidence(results, { query: queryText }) };
   };

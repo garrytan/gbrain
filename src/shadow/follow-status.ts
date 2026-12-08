@@ -20,6 +20,7 @@ import { readSeedRecord, RESEED_STEPS } from './seed.ts';
 import { writeSampleRate, type ShadowState } from './state.ts';
 import { readFaults } from './ledger.ts';
 import { outstandingReceipts, readWriteSnapshot } from './write-compare.ts';
+import { readQualifyingWrites, type QualifyingWrites } from './write-bar.ts';
 
 export interface ProbeRecord {
   state: 'pass' | 'fail' | 'not_run'; checked_at: string | null; server_version: string | null; collation: string | null; mismatches: number;
@@ -257,6 +258,8 @@ export interface FollowStatus {
   write_comparisons: {
     state: 'capability_missing' | 'measured'; sample_rate: number | null; comparable: number; unexplained_difference: number; uncomparable: number; capability_missing: number;
     unresolved_replays?: number; capability_missing_by_family?: Record<string, number>; uncomparable_by_reason?: Record<string, number>;
+    /** The brain's qualifying write calls by day (write-bar.ts), the source of criterion 5's bar; null when unreadable. */
+    qualifying_writes: QualifyingWrites | null;
     /** Sent counts (receipts) still on disk and counted in `unresolved_replays`, by file name (at most 8). One that names another epoch counts too. */
     outstanding_receipts?: string[];
     /** `write_samples_unrecorded` faults of this epoch that name a sample count no file holds (`sent_count n=`, `no_epoch n=`), counted in `unresolved_replays`: no evidence for the rest of the epoch. Only an older writer writes them. */
@@ -353,6 +356,7 @@ export function buildFollowStatus(dir: string, state: ShadowState | null, now: D
       ...(legacy ? { legacy_lines: legacy } : {}),
       ...(windowsLost ? { write_windows_lost: windowsLost } : {}),
       ...(writes ? { capability_missing_by_family: writes.capability_missing_by_family, uncomparable_by_reason: writes.uncomparable_by_reason } : {}),
+      qualifying_writes: readQualifyingWrites(dir, now),
     },
     fingerprints: {
       checked_rows: counted?.fingerprints.checked_rows ?? 0, mismatches: counted?.fingerprints.mismatches ?? 0,

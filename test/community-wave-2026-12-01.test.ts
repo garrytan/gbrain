@@ -379,6 +379,10 @@ describe('#10824 — subagent_health warns on non-42P01 lease-query errors and s
         if (sql.includes('minion_lease_pressure_log')) return [{ count: bounces }];
         throw connErr;
       }) as PGLiteEngine['executeRaw'];
+      // The lease-pressure count and the completed-jobs count are typed members, not executeRaw: the first answers the
+      // bounces, the second fails the same way.
+      failingJobsEngine.countLeasePressure = (async () => Number(bounces)) as PGLiteEngine['countLeasePressure'];
+      failingJobsEngine.countRecentCompletedJobs = (async () => { throw connErr; }) as PGLiteEngine['countRecentCompletedJobs'];
 
       const check = await checkSubagentHealth(failingJobsEngine);
       expect(check.status).toBe('warn');

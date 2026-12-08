@@ -16,16 +16,11 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { appendContextNote, CONTEXT_NOTE_SEPARATOR } from './subject-infer.ts';
-import { OWNER_FALLBACK_NOTE, OWNER_MOVE_NOTE, OWNER_RELINK_NOTE, SPEAKER_UNKNOWN_NOTE } from './conversation-owner-guard.ts';
+import { PROMOTE_NOTE, RELINKED_DERIVED_ROW, type RelinkCarryActiveScope } from '../engine-sql/facts-conversation.ts';
+import { OWNER_FALLBACK_NOTE, SPEAKER_UNKNOWN_NOTE } from './conversation-owner-guard.ts';
 
-/** The context note `gbrain people promote` puts on each row it links, followed by the candidate id (#9906). */
-export const PROMOTE_NOTE = 'entity promoted from candidate';
-
-/** The SQL predicate (on alias `f`) of a derived row the free conversation relink or a people promote linked (never owner relink/move). */
-export const RELINKED_DERIVED_ROW = `f.entity_slug IS NOT NULL AND (COALESCE(f.context, '') LIKE '%entity relinked from %'
-  OR COALESCE(f.context, '') LIKE '%${PROMOTE_NOTE} %')
-  AND COALESCE(f.context, '') NOT LIKE '%${OWNER_RELINK_NOTE}%'
-  AND COALESCE(f.context, '') NOT LIKE '%${OWNER_MOVE_NOTE}%'`;
+/** The SQL predicate (on alias `f`) of a derived row the free conversation relink or a people promote linked (defined with the statements that read it, engine-sql/facts-conversation.ts). */
+export { RELINKED_DERIVED_ROW, PROMOTE_NOTE };
 const NOTE = /entity relinked from ([a-z]+)/;
 const PROMOTED = new RegExp(`${PROMOTE_NOTE} [0-9a-f]+`);
 
@@ -35,17 +30,13 @@ function stripOwnerFallbackNote(context: string | null | undefined): string | nu
   return parts.length ? parts.join(CONTEXT_NOTE_SEPARATOR) : null;
 }
 
-const WINDOW_KEY_SQL = `(f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha')`;
-
 /**
  * Which active rows of the page are being retired by the enclosing publication (and may therefore transfer their free
  * relink onto replacement rows). Retained active rows never transfer relinks to newly appended windows, while newer
  * retained active non-relinked rows still veto stale older expired relinks when no active row is being retired.
+ * Defined with the statement that reads it (engine-sql/facts-conversation.ts).
  */
-export type RelinkCarryActiveScope =
-  | { kind: 'none' }
-  | { kind: 'all' }
-  | { kind: 'windows'; replace: readonly string[]; live: readonly string[] | null };
+export type { RelinkCarryActiveScope };
 
 const isRelinkCandidate = (row: { entity_slug?: string | null; context?: string | null }): boolean =>
   !row.context?.includes(SPEAKER_UNKNOWN_NOTE)
@@ -61,41 +52,8 @@ export async function inheritRelinkedEntities<T extends { fact: string; entity_s
   const candidates = [...new Set(rows.filter(isRelinkCandidate).map(row => row.fact))];
   if (!candidates.length) return rows;
   // #10443: expired rows are kept as history, so only each claim's newest prior row decides; an older relink never overrides a later entity.
-  const params: unknown[] = [sourceId, slug, candidates];
-  let expiryFilter = ' AND f.expired_at IS NOT NULL';
-  let retiringActiveSql = 'FALSE';
-  let carryEligibleSql = 'TRUE';
-  if (opts.activeScope) {
-    expiryFilter = '';
-    if (opts.activeScope.kind === 'all') {
-      retiringActiveSql = 'f.expired_at IS NULL';
-      carryEligibleSql = 'TRUE';
-    } else if (opts.activeScope.kind === 'none') {
-      retiringActiveSql = 'FALSE';
-      carryEligibleSql = 'f.expired_at IS NOT NULL';
-    } else {
-      const activeParts: string[] = [];
-      if (opts.activeScope.replace.length > 0) {
-        params.push([...opts.activeScope.replace]);
-        activeParts.push(`(f.source_window IS NOT NULL AND ${WINDOW_KEY_SQL} = ANY($${params.length}::text[]))`);
-      }
-      if (opts.activeScope.live !== null) {
-        params.push([...opts.activeScope.live]);
-        activeParts.push(`(f.source_window IS NULL OR NOT (${WINDOW_KEY_SQL} = ANY($${params.length}::text[])))`);
-      }
-      retiringActiveSql = activeParts.length > 0
-        ? `(f.expired_at IS NULL AND (${activeParts.join(' OR ')}))`
-        : 'FALSE';
-      carryEligibleSql = `(f.expired_at IS NOT NULL OR ${retiringActiveSql})`;
-    }
-  }
-  const prior = await db.executeRaw<{ fact: string; entity_slug: string; context: string; carried: boolean }>(
-    `SELECT f.fact, f.entity_slug, f.context, (${carryEligibleSql} AND ${RELINKED_DERIVED_ROW}
-        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried
-      FROM facts f
-      WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.fact = ANY($3::text[])
-        AND f.source LIKE 'cli:extract-conversation-facts%'${expiryFilter}
-      ORDER BY (CASE WHEN ${retiringActiveSql} THEN 0 ELSE 1 END), f.id DESC`, params);
+  // GST-5200: with an active scope the read also takes active rows; a retiring one sorts first and may be carried.
+  const prior = await db.listClearedRelinkedFacts(sourceId, slug, { candidates, ...(opts.activeScope ? { activeScope: opts.activeScope } : {}) });
   if (!prior.length) return rows;
   const byClaim = new Map<string, { entity_slug: string; context: string; carried: boolean }>();
   for (const p of prior) if (!byClaim.has(p.fact)) byClaim.set(p.fact, p);

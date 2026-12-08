@@ -60,7 +60,6 @@ import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { parseSinceParam } from '../facts/since-parse.ts';
 import { callerSessionKey } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
-import { lacksRawSql } from '../engine-capabilities.ts';
 import { groupFactsByEntity, parseQuestionParam, QUESTION_MAX_CHARS, questionRecallNotices, rankFactsByQuestion, namesakesOrMerge, unlinkedNamesakes, type EntityCandidate, type QuestionRecall } from '../facts/question-recall.ts';
 
 // ============================================================
@@ -427,8 +426,9 @@ const recall: Operation = {
     const queryText = typeof p.query === 'string' && p.query.trim().length > 0 ? p.query.trim() : null;
     // #10225: a query with no fact selector ranks facts by the query instead of returning the newest ones.
     const explicitQuestion = parseQuestionParam(p);
-    // An engine without raw SQL (Rust) cannot rank, so a plain query there keeps the newest-facts read.
-    const question = explicitQuestion ?? (queryText && !entityParam && !sessionParam && !since && p.supersessions !== true && !lacksRawSql(ctx.engine)
+    // Sync 21: master kept the newest-facts read on an engine without raw SQL (`lacksRawSql`, the Rust brain). The trunk's Rust store serves every
+    // read the ranking makes through typed members (remote-access-matrix 'recall query' answers the same on the Rust arm), so every engine ranks.
+    const question = explicitQuestion ?? (queryText && !entityParam && !sessionParam && !since && p.supersessions !== true
       ? queryText.slice(0, QUESTION_MAX_CHARS) : null);
     let ranking: QuestionRecall | null = null;
     // Shared per-source opts for the fact-list arms (visibility, grep and the
@@ -709,12 +709,11 @@ const dropAll = <T>(items: T[]) => ({ items: [] as T[], meta: { budget: 0, used:
  * wrote) of the facts a pack or delta delivers, in one batched read keyed by
  * the facts' own ids, so hot memory (and every MCP `_meta`) stays unchanged.
  * Fail-soft like the rest of the pack: a failed read leaves `provenance` null.
+ * Exported for test/engine-parity/fact-provenance.test.ts.
  */
-async function withProvenance<T extends { id: number }>(engine: BrainEngine, sourceId: string, facts: T[]): Promise<Array<T & { provenance: string | null }>> {
+export async function withProvenance<T extends { id: number }>(engine: BrainEngine, sourceId: string, facts: T[]): Promise<Array<T & { provenance: string | null }>> {
   if (facts.length === 0) return [];
-  const rows = await engine.executeRaw<{ id: number | string; source: string | null }>(
-    'SELECT id, source FROM facts WHERE source_id = $1 AND id = ANY($2::bigint[])', [sourceId, facts.map((f) => f.id)],
-  ).catch(() => []);
+  const rows = await engine.listFactProvenance(sourceId, facts.map((f) => f.id)).catch(() => []);
   const byId = new Map(rows.map((r) => [Number(r.id), r.source]));
   return facts.map((f) => ({ ...f, provenance: byId.get(f.id) ?? null }));
 }

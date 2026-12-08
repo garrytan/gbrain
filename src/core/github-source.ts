@@ -1,4 +1,5 @@
 import { withConnectorSync, rethrowConnectorWriteError, pendingConnectorResult, type ManagedConnectorSync } from './persistence/connector-sync.ts';
+import { syncRows } from './engine-sql/managed-sync-store.ts';
 import { resolveGitHubAccount } from './persistence/connector-account.ts';
 import { isValidRepoName } from './github-source-config.ts';
 import { connectorRender } from './connectors/connector-text.ts';
@@ -1008,10 +1009,8 @@ async function deleteStalePages(
   succeededRepos: ReadonlySet<string>,
 ): Promise<void> {
   const { planReconcileDeletes } = await import('../commands/sync.ts');
-  const allRows = await deps.engine.executeRaw<{ slug: string; source_path: string | null }>(
-    `SELECT slug, source_path FROM pages WHERE source_id = $1 AND deleted_at IS NULL`,
-    [deps.sourceId],
-  );
+  // The live pages that carry an origin path (pages without one never take part in the reconcile).
+  const allRows = await syncRows<{ slug: string; source_path: string | null }>(deps.engine, 'live_origin_slugs', [deps.sourceId]);
   // Data-loss guard: a repo that errored mid-sweep contributes no keepPaths,
   // so its pages must be EXCLUDED from the reconcile entirely, otherwise a
   // transient API failure would look like a bulk deletion.
@@ -1413,10 +1412,7 @@ async function refreshSingleItem(
   const filePath = itemPagePath(deps.cfg.dir, repo, item.number);
   const slug = slugifyPath(`gh/${repo}/${item.number}`);
   if (item.deleted) {
-    const rows = await deps.engine.executeRaw<{ slug: string }>(
-      `SELECT slug FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`,
-      [deps.sourceId, slug],
-    );
+    const rows = await syncRows<{ slug: string }>(deps.engine, 'live_slugs', [deps.sourceId, [slug]]);
     if (deps.managed) {
       for (const row of rows) if (await deps.managed.delete(row.slug, relative(deps.cfg.dir, filePath).replace(/\\/g, '/'))) summary.deleted++;
       return;
@@ -1496,10 +1492,7 @@ async function runExtractAndEmbed(
 
 async function touchSourceRow(deps: GitHubSyncDeps, newestContentAt: string): Promise<void> {
   try {
-    await deps.engine.executeRaw(
-      `UPDATE sources SET last_sync_at = now(), newest_content_at = $1::timestamptz WHERE id = $2`,
-      [newestContentAt, deps.sourceId],
-    );
+    await deps.engine.markSourceSynced(deps.sourceId, { newestContentAt });
   } catch { /* best-effort */ }
 }
 

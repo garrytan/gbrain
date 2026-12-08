@@ -50,6 +50,13 @@ const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   readLiveStoredBody: (e) => e.readLiveStoredBody('default', 'a'),
   readSourcePurgeFlags: (e) => e.readSourcePurgeFlags('default'),
   listPurgedTakeRows: (e) => e.listPurgedTakeRows('default', [{ row_num: 1, claim: 'c' }], null),
+  // The facts-backstop probes a metadata-only edit of an eligible page makes (persistence/effect-facts.ts).
+  hasPendingFactsExtraction: (e) => e.hasPendingFactsExtraction(1, ['waiting']),
+  hasCompletedFactsExtraction: (e) => e.hasCompletedFactsExtraction(1),
+  // A page write's origin guard (where the page's file lives).
+  readPageOrigin: (e) => e.readPageOrigin({ sourceId: 'default', slug: 'notes/a' }),
+  // The source row a page write's link preparation reads (link-reconciliation.ts loadLinkSourcePolicy → sources-load.ts fetchSource).
+  listSourceRecords: (e) => e.listSourceRecords(),
 };
 
 test('every typed preparation read this part adds is in TYPED_PREPARATION_READS and is a member of the Postgres engine', () => {

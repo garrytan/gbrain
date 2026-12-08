@@ -21,6 +21,10 @@
 import { describe, expect } from 'bun:test';
 import type { BrainEngine, Take, TakeBatchInput, TakeHit } from '../../src/core/engine.ts';
 import { basisEmbedding, createSource, parityArms, pick, sorted } from './harness.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { withEngineScope } from '../../src/core/engine-scope.ts';
+import { noteSchemaVersion } from '../../src/core/migrate-pending.ts';
+import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -641,6 +645,37 @@ describe('engine parity: takes', () => {
   );
 
   parityTest(
+    'inside a transaction a take vector read answers, and a rolled-back nested transaction takes its vectors out of the search',
+    { methods: ['putPage', 'addTakesBatch', 'listTakes', 'updateTakeEmbeddings', 'searchTakesVector', 'hasStoredVectors', 'transaction'] },
+    async (engine) => {
+      const a = await page(engine, 'people/alice-example');
+      await engine.addTakesBatch([take(a.id, 1, 'one take', { holder: 'garry', weight: 0.5 })]);
+      const id = (await takeIds(engine, a.id)).get('one take')!;
+      const embed = (on: BrainEngine, axis: number) =>
+        on.updateTakeEmbeddings([{ take_id: id, embedding: basisEmbedding(axis), claim: 'one take', model: 'embed-m1' }]);
+      const best = async (on: BrainEngine, axis: number) => round((await on.searchTakesVector(basisEmbedding(axis)))[0]?.score);
+      await embed(engine, 2);
+      const result = await engine.transaction(async (tx) => {
+        // A read that scans the take vectors and reads each take, with one take vector stored.
+        const stored = await tx.hasStoredVectors('takes');
+        // A nested transaction (a savepoint) writes another vector, searches it, then rolls back.
+        let seenInside = null as number | null | undefined;
+        try {
+          await tx.transaction(async (sp) => {
+            await embed(sp, 0);
+            seenInside = await best(sp, 0);
+            throw new Error('roll the savepoint back');
+          });
+        } catch { /* the savepoint rolled back */ }
+        await embed(tx, 1);
+        return { stored, seenInside, afterRollback: await best(tx, 1), rolledBack: await best(tx, 0) };
+      });
+      expect(result).toEqual({ stored: true, seenInside: 1, afterRollback: 1, rolledBack: 0 });
+      return result;
+    },
+  );
+
+  parityTest(
     'eligibility hides soft-deleted, quarantined, and needs_rederive pages and takes across listTakes, searchTakes, and searchTakesVector',
     {
       methods: [
@@ -803,6 +838,418 @@ describe('engine parity: dream verdict cache', () => {
       expect(swept).toBe(0);
       expect(afterSweep).not.toBeNull();
       return { miss, hit: strip(hit), replaced: strip(replaced), backoff: strip(backoff), otherHash, otherFile, swept, afterSweep: strip(afterSweep) };
+    },
+  );
+});
+
+describe('engine parity: takes reads (group D)', () => {
+  const NOTE = (slug: string) => ({ type: 'note' as const, title: slug, compiled_truth: `Page ${slug}.`, timeline: '' });
+
+  parityTest(
+    'countTakes and countOffGridTakeWeights count every take: inactive, resolved and soft-deleted-page takes included',
+    { methods: ['putPage', 'addTakesBatch', 'softDeletePage', 'countTakes', 'countOffGridTakeWeights'] },
+    async (engine) => {
+      const empty = { takes: await engine.countTakes(), grid: await engine.countOffGridTakeWeights() };
+      const a = await page(engine, 'notes/count-a');
+      const gone = await page(engine, 'notes/count-gone');
+      // every weight the typed API stores is on the 0.05 grid: it rounds them (the off-grid boundary is covered in
+      // test/engine-sql-takes-reads.test.ts and the Rust store's own test)
+      await engine.addTakesBatch([
+        take(a.id, 1, 'on grid low', { weight: 0.05 }),
+        take(a.id, 2, 'rounded down', { weight: 0.052 }),
+        take(a.id, 3, 'rounded up', { weight: 0.074 }),
+        take(a.id, 4, 'whole', { weight: 1 }),
+        take(a.id, 5, 'zero', { weight: 0 }),
+        take(a.id, 6, 'retired', { weight: 0.5, active: false }),
+        take(gone.id, 1, 'on a deleted page', { weight: 0.35 }),
+      ]);
+      const live = { takes: await engine.countTakes(), grid: await engine.countOffGridTakeWeights() };
+      await engine.softDeletePage('notes/count-gone');
+      const afterDelete = { takes: await engine.countTakes(), grid: await engine.countOffGridTakeWeights() };
+      expect(empty).toEqual({ takes: 0, grid: { off_grid: 0, total: 0 } });
+      expect(live).toEqual({ takes: 7, grid: { off_grid: 0, total: 7 } });
+      expect(afterDelete).toEqual(live);
+      return { empty, live, afterDelete };
+    },
+  );
+
+  parityTest(
+    'listTakeRowsForPage returns the page takes by row number, active or not, and nothing for another page or an unknown id',
+    { methods: ['putPage', 'addTakesBatch', 'listTakeRowsForPage'] },
+    async (engine) => {
+      const a = await page(engine, 'notes/rows-a');
+      const b = await page(engine, 'notes/rows-b');
+      await engine.addTakesBatch([
+        take(a.id, 3, 'third'),
+        take(a.id, 1, 'first', { active: false }),
+        take(a.id, 2, 'second'),
+        take(b.id, 1, 'elsewhere'),
+      ]);
+      const rows = await engine.listTakeRowsForPage(a.id);
+      const other = await engine.listTakeRowsForPage(b.id);
+      const unknown = await engine.listTakeRowsForPage(999_999);
+      expect(rows.map((r) => [r.row_num, r.claim])).toEqual([[1, 'first'], [2, 'second'], [3, 'third']]);
+      expect(other).toEqual([{ row_num: 1, claim: 'elsewhere' }]);
+      expect(unknown).toEqual([]);
+      return { rows, other, unknown };
+    },
+  );
+
+  parityTest(
+    'listHeldFenceTakeRows returns nothing for a page whose take fence generation is not held, takes or not',
+    { methods: ['putPage', 'addTakesBatch', 'listHeldFenceTakeRows'] },
+    async (engine) => {
+      const a = await page(engine, 'notes/held-a');
+      await engine.addTakesBatch([take(a.id, 1, 'first'), take(a.id, 2, 'second', { active: false })]);
+      const spec = { sourceId: 'default', kind: 'take_fence', ownerKey: 'page:notes/held-a' };
+      const withTakes = await engine.listHeldFenceTakeRows({ ...spec, pageId: a.id });
+      const unknown = await engine.listHeldFenceTakeRows({ ...spec, pageId: 999_999 });
+      expect(withTakes).toEqual([]);
+      expect(unknown).toEqual([]);
+      return { withTakes, unknown };
+    },
+  );
+
+  parityTest(
+    'listHeldFenceTakeRows returns the page takes by row number while its take fence generation is held fence_absent',
+    { methods: ['putPage', 'addTakesBatch', 'recordHeldGenerationRow', 'listHeldFenceTakeRows'] },
+    async (engine) => {
+      const a = await page(engine, 'notes/held-b');
+      await engine.addTakesBatch([take(a.id, 2, 'second', { active: false, weight: 0.25, since_date: '2026-01' }), take(a.id, 1, 'first', { source: 'a note' })]);
+      const spec = { sourceId: 'default', kind: 'take_fence', ownerKey: 'page:notes/held-b' };
+      const before = await engine.listHeldFenceTakeRows({ ...spec, pageId: a.id });
+      await engine.transaction(tx => tx.recordHeldGenerationRow(spec, { holdId: 'h-fence', runId: null, inputPin: 'h-fence', inputSize: 1, setHash: 'h',
+        reason: 'fence_absent', context: '{}', proposal: null, proposalBytes: 0 }));
+      const rows = await engine.listHeldFenceTakeRows({ ...spec, pageId: a.id });
+      const otherReason = { ...spec, ownerKey: 'page:notes/held-c' };
+      await engine.transaction(tx => tx.recordHeldGenerationRow(otherReason, { holdId: 'h-proof', runId: null, inputPin: 'h-proof', inputSize: 1, setHash: 'h',
+        reason: 'no_proof', context: '{}', proposal: null, proposalBytes: 0 }));
+      const noProof = await engine.listHeldFenceTakeRows({ ...otherReason, pageId: a.id });
+      const out = { before, rows: rows.map(r => ({ ...r, weight: Number(r.weight) })), noProof };
+      expect(out.before).toEqual([]);
+      expect(out.rows.map(r => [r.row_num, r.claim, r.active, r.weight, r.since_date, r.source])).toEqual([[1, 'first', true, 0.5, null, 'a note'], [2, 'second', false, 0.25, '2026-01', null]]);
+      expect(out.noProof).toEqual([]);
+      return out;
+    },
+  );
+
+  parityTest(
+    'planFactPurgeTakes plans the takes a purged fact consolidated into and the takes echoing its claim, within one source',
+    { methods: ['putPage', 'addTakesBatch', 'insertFact', 'loadPurgeTarget', 'consolidateFact', 'planFactPurgeTakes'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'purge-other');
+      const alice = await page(engine, 'people/purge-alice');
+      const bob = await page(engine, 'people/purge-bob');
+      const carol = await page(engine, 'people/purge-carol', { sourceId: 'purge-other' });
+      const claim = 'Alice moved to Berlin';
+      await engine.addTakesBatch([
+        take(alice.id, 1, claim),
+        take(alice.id, 2, 'Unrelated claim'),
+        take(bob.id, 1, 'alice  MOVED to berlin.'),
+        take(carol.id, 1, claim),
+      ]);
+      const fact = (text: string) => engine.insertFact({ fact: text, entity_slug: null, visibility: 'world', source: 'chat', embedding: null }, { source_id: 'default' });
+      const hash = (await engine.loadPurgeTarget((await fact(claim)).id, 'default'))!.fact_hash;
+      const none = (await engine.loadPurgeTarget((await fact('A claim no take makes')).id, 'default'))!.fact_hash;
+      const named = await fact('Consolidated fact');
+      const loose = await fact('Loose fact');
+      const ids = { a1: (await takeIds(engine, alice.id)).get(claim)!, a2: (await takeIds(engine, alice.id)).get('Unrelated claim')!,
+        b1: (await takeIds(engine, bob.id)).get('alice  MOVED to berlin.')!, c1: (await takeIds(engine, carol.id)).get(claim)! };
+      await engine.consolidateFact(named.id, ids.a2);
+      const label = new Map<number, string>([[ids.a1, 'alice#1'], [ids.a2, 'alice#2'], [ids.b1, 'bob#1'], [ids.c1, 'carol#1']]);
+      const plan = async (sourceId: string, factIds: number[], factHash: string, subject: string) =>
+        (await engine.planFactPurgeTakes({ sourceId, factIds, factHash, subject })).map((t) => `${label.get(t.id)}@${t.page_id === alice.id ? 'alice' : t.page_id === bob.id ? 'bob' : 'carol'}`);
+      const out = {
+        echoOnSubject: await plan('default', [], hash, 'people/purge-alice'),
+        echoEverywhere: await plan('default', [], hash, '*'),
+        echoOtherSource: await plan('purge-other', [], hash, '*'),
+        echoUnknownSubject: await plan('default', [], hash, 'people/nobody'),
+        noEcho: await plan('default', [], none, '*'),
+        consolidated: await plan('default', [named.id], none, '*'),
+        unconsolidated: await plan('default', [loose.id], none, '*'),
+        consolidatedOtherSource: await plan('purge-other', [named.id], none, '*'),
+        both: await plan('default', [named.id], hash, 'people/purge-alice'),
+      };
+      expect(out.echoOnSubject).toEqual(['alice#1@alice']);
+      expect(out.echoEverywhere).toEqual(['alice#1@alice', 'bob#1@bob']);
+      expect(out.echoOtherSource).toEqual(['carol#1@carol']);
+      expect(out.consolidated).toEqual(['alice#2@alice']);
+      expect(out.both).toEqual(['alice#1@alice', 'alice#2@alice']);
+      expect([out.echoUnknownSubject, out.noEcho, out.unconsolidated, out.consolidatedOtherSource]).toEqual([[], [], [], []]);
+      return out;
+    },
+  );
+
+  parityTest(
+    'countMcpResolvedTakes counts resolved takes stamped mcp: in the source and holder scope it is given',
+    { methods: ['putPage', 'addTakesBatch', 'resolveTake', 'countMcpResolvedTakes'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'mcp-other');
+      const a = await page(engine, 'notes/mcp-a');
+      const o = await page(engine, 'notes/mcp-o', { sourceId: 'mcp-other' });
+      await engine.addTakesBatch([
+        take(a.id, 1, 'mcp by garry'),
+        take(a.id, 2, 'mcp by alice', { holder: 'alice' }),
+        take(a.id, 3, 'human'),
+        take(a.id, 4, 'unresolved'),
+        take(a.id, 5, 'stamp mid-string'),
+        take(a.id, 6, 'capital stamp'),
+        take(o.id, 1, 'mcp elsewhere'),
+      ]);
+      const done = { quality: 'correct' as const, outcome: true };
+      await engine.resolveTake(a.id, 1, { ...done, resolvedBy: 'mcp:client-1' });
+      await engine.resolveTake(a.id, 2, { ...done, resolvedBy: 'mcp:client-2' });
+      await engine.resolveTake(a.id, 3, { ...done, resolvedBy: 'human:garry' });
+      await engine.resolveTake(a.id, 5, { ...done, resolvedBy: 'not-mcp:x' });
+      await engine.resolveTake(a.id, 6, { ...done, resolvedBy: 'MCP:client' });
+      await engine.resolveTake(o.id, 1, { ...done, resolvedBy: 'mcp:client-3' });
+      const count = (sourceIds: string[] | null, holders: string[] | null) => engine.countMcpResolvedTakes({ sourceIds, holders, excludePrivate: false });
+      const out = {
+        everything: await count(null, null),
+        defaultSource: await count(['default'], null),
+        otherSource: await count(['mcp-other'], null),
+        bothSources: await count(['default', 'mcp-other'], null),
+        noSuchSource: await count(['nowhere'], null),
+        emptySources: await count([], null),
+        garry: await count(null, ['garry']),
+        garryAndAlice: await count(null, ['alice', 'garry']),
+        emptyHolders: await count(null, []),
+        defaultGarry: await count(['default'], ['garry']),
+      };
+      expect(out).toEqual({ everything: 3, defaultSource: 2, otherSource: 1, bothSources: 3, noSuchSource: 0, emptySources: 0, garry: 2, garryAndAlice: 3, emptyHolders: 0, defaultGarry: 1 });
+      return out;
+    },
+  );
+
+  /** Pages that differ by privacy state, each with one resolved `mcp:` take; the soft-deleted ones keep their rows. */
+  async function mcpPrivacyFixture(engine: BrainEngine, backend: Parameters<typeof createSource>[1]) {
+    await createSource(engine, backend, 'mcp-priv-other');
+    const put = async (slug: string, frontmatter: Record<string, unknown>, sourceId?: string) =>
+      engine.putPage(slug, { type: 'note', title: slug, compiled_truth: `Page ${slug}.`, timeline: '', frontmatter }, sourceId ? { sourceId } : undefined);
+    const pages = {
+      open: await put('notes/mcp-open', {}),
+      private: await put('notes/mcp-private', { visibility: 'private' }),
+      readers: await put('notes/mcp-readers', { readable_by: ['alice-example'] }),
+      alias: await put('notes/mcp-alias', { access: 'restricted' }),
+      gone: await put('notes/mcp-gone', {}),
+      otherOpen: await put('notes/mcp-other-open', {}, 'mcp-priv-other'),
+      otherPrivate: await put('notes/mcp-other-private', { visibility: 'private' }, 'mcp-priv-other'),
+    };
+    await engine.softDeletePage('notes/mcp-gone');
+    const done = { quality: 'correct' as const, outcome: true };
+    let n = 0;
+    for (const p of Object.values(pages)) {
+      n += 1;
+      await engine.addTakesBatch([take(p.id, 1, `resolved ${n}`, { holder: n % 2 ? 'garry' : 'alice' }), take(p.id, 2, `open ${n}`)]);
+      await engine.resolveTake(p.id, 1, { ...done, resolvedBy: `mcp:client-${n}` });
+    }
+    return pages;
+  }
+
+  parityTest(
+    'countMcpResolvedTakes under excludePrivate drops the takes of pages the page policy hides, in every source and holder scope',
+    { methods: ['putPage', 'softDeletePage', 'addTakesBatch', 'resolveTake', 'countMcpResolvedTakes'] },
+    async (engine, backend) => {
+      await mcpPrivacyFixture(engine, backend);
+      const count = (sourceIds: string[] | null, holders: string[] | null, excludePrivate: boolean) =>
+        engine.countMcpResolvedTakes({ sourceIds, holders, excludePrivate });
+      const out = {
+        everythingOpen: await count(null, null, false),
+        everythingHidden: await count(null, null, true),
+        defaultOpen: await count(['default'], null, false),
+        defaultHidden: await count(['default'], null, true),
+        otherOpen: await count(['mcp-priv-other'], null, false),
+        otherHidden: await count(['mcp-priv-other'], null, true),
+        garryHidden: await count(null, ['garry'], true),
+        aliceHidden: await count(null, ['alice'], true),
+        noSourceHidden: await count([], null, true),
+        noHolderHidden: await count(null, [], true),
+      };
+      // open, private, readers, alias, gone (default) and open, private (other): the live policy hides private, readers, alias, other-private.
+      expect(out).toEqual({
+        everythingOpen: 7, everythingHidden: 3, defaultOpen: 5, defaultHidden: 2, otherOpen: 2, otherHidden: 1,
+        garryHidden: 2, aliceHidden: 1, noSourceHidden: 0, noHolderHidden: 0,
+      });
+      return out;
+    },
+  );
+
+  parityTest(
+    'countMcpResolvedTakes under excludePrivate applies the caller policy: a reader identity reads its readers page, a private-readable grant its source',
+    { methods: ['putPage', 'softDeletePage', 'addTakesBatch', 'resolveTake', 'countMcpResolvedTakes'] },
+    async (engine, backend) => {
+      await mcpPrivacyFixture(engine, backend);
+      const hidden = () => engine.countMcpResolvedTakes({ sourceIds: null, holders: null, excludePrivate: true });
+      const out = {
+        plain: await hidden(),
+        reader: await withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true }, hidden),
+        stranger: await withCallerAccess({ identity: ['member:bob-example'], hidePrivate: true }, hidden),
+        granted: await withCallerAccess({ privateReadableSources: ['mcp-priv-other'], hidePrivate: true }, hidden),
+        readerGranted: await withCallerAccess({ identity: ['member:alice-example'], privateReadableSources: ['mcp-priv-other'], hidePrivate: true }, hidden),
+      };
+      // plain sees open and other-open; the reader adds the readers page, the grant adds other-private.
+      expect(out).toEqual({ plain: 3, reader: 4, stranger: 3, granted: 4, readerGranted: 5 });
+      return out;
+    },
+  );
+
+  parityTest(
+    'countMcpResolvedTakes under excludePrivate drops the takes of an owner-only source: every take while one exists with no schema version, only that source\'s and its concept lineage under the function form',
+    { methods: ['putPage', 'addLink', 'addTakesBatch', 'resolveTake', 'countMcpResolvedTakes'] },
+    async (engine, backend) => {
+      const resolved = async (slug: string, type: 'note' | 'concept', sourceId: string, claim: string) => {
+        const p = await engine.putPage(slug, { type, title: slug, compiled_truth: `Page ${slug}.`, timeline: '' }, { sourceId });
+        await engine.addTakesBatch([take(p.id, 1, claim)]);
+        await engine.resolveTake(p.id, 1, { quality: 'correct', outcome: true, resolvedBy: `mcp:client-${claim}` });
+      };
+      const counts = async () => {
+        const count = (sourceIds: string[] | null) => engine.countMcpResolvedTakes({ sourceIds, holders: null, excludePrivate: true });
+        return {
+          everything: await count(null), default: await count(['default']), work: await count(['work']),
+          chat: await count(['chat']), vault: await count(['vault']),
+        };
+      };
+      await createSource(engine, backend, 'work');
+      await resolved('notes/open', 'note', 'default', 'default-open');
+      await resolved('concepts/from-chat', 'concept', 'default', 'default-concept');
+      await resolved('notes/work', 'note', 'work', 'work-open');
+      // Before any owner-only source exists every resolved take is counted: the case is not vacuous.
+      const before = await counts();
+      expect(before).toEqual({ everything: 3, default: 2, work: 1, chat: 0, vault: 0 });
+
+      await createSource(engine, backend, 'chat', { kind: 'imessage' });
+      await createSource(engine, backend, 'vault', { owner_only: true });
+      await resolved('chat/thread', 'note', 'chat', 'chat-thread');
+      await resolved('vault/notes', 'note', 'vault', 'vault-notes');
+      await engine.addLink('concepts/from-chat', 'chat/thread', '', 'synthesized_from', 'concept-provenance', undefined, undefined, { toSourceId: 'chat' });
+
+      // No schema version in context: while an owner-only source exists the non-owner policy hides every take.
+      const closed = await counts();
+      expect(closed).toEqual({ everything: 0, default: 0, work: 0, chat: 0, vault: 0 });
+
+      // Schema version 320 or later: only the owner-only sources' takes, and the concept synthesized from one, are hidden.
+      noteSchemaVersion(engine, LATEST_SCHEMA_VERSION);
+      const fn = await withEngineScope(engine, counts);
+      expect(fn).toEqual({ everything: 2, default: 1, work: 1, chat: 0, vault: 0 });
+      return { before, closed, fn };
+    },
+  );
+
+  parityTest(
+    'listTakeSupersessionCandidates lists the live pages of the given sources that hold an inactive or superseded-by take, by page',
+    { methods: ['putPage', 'addTakesBatch', 'softDeletePage', 'listTakeSupersessionCandidates'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'sup-other');
+      const mk = (slug: string, sourceId?: string) => engine.putPage(slug, NOTE(slug), sourceId ? { sourceId } : undefined);
+      const inactive = await mk('notes/sup-inactive');
+      const named = await mk('notes/sup-named');
+      const shouted = await mk('notes/sup-shouted');
+      const plain = await mk('notes/sup-plain');
+      const gone = await mk('notes/sup-gone');
+      const elsewhere = await mk('notes/sup-elsewhere', 'sup-other');
+      const blank = await mk('notes/sup-blank');
+      await engine.addTakesBatch([
+        take(inactive.id, 1, 'a', { active: false }),
+        take(named.id, 1, 'b', { source: 'meeting; superseded by #2' }),
+        take(shouted.id, 1, 'c', { source: 'SUPERSEDED BY #7' }),
+        take(plain.id, 1, 'd', { source: 'superseded by 2' }),
+        take(plain.id, 2, 'e'),
+        take(gone.id, 1, 'f', { active: false }),
+        take(elsewhere.id, 1, 'g', { active: false }),
+        take(blank.id, 1, 'h', { source: '' }),
+      ]);
+      await engine.softDeletePage('notes/sup-gone');
+      const view = (rows: Array<{ id: number; source_id: string; slug: string }>) => rows.map((r) => `${r.source_id}:${r.slug}`);
+      const out = {
+        defaultOnly: view(await engine.listTakeSupersessionCandidates(['default'])),
+        both: view(await engine.listTakeSupersessionCandidates(['sup-other', 'default'])),
+        none: view(await engine.listTakeSupersessionCandidates([])),
+        unknown: view(await engine.listTakeSupersessionCandidates(['nowhere'])),
+      };
+      expect(out.defaultOnly).toEqual(['default:notes/sup-inactive', 'default:notes/sup-named', 'default:notes/sup-shouted']);
+      expect(out.both).toHaveLength(4);
+      expect([out.none, out.unknown]).toEqual([[], []]);
+      return out;
+    },
+  );
+
+  parityTest(
+    'listTopResolvedTakesForHolder returns the holder\'s heaviest active resolved takes on any page, an undated take first within a weight',
+    { methods: ['putPage', 'softDeletePage', 'addTakesBatch', 'resolveTake', 'listTopResolvedTakesForHolder'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'top-other');
+      const a = await page(engine, 'notes/top-a');
+      const gone = await page(engine, 'notes/top-gone');
+      const o = await page(engine, 'notes/top-o', { sourceId: 'top-other' });
+      await engine.addTakesBatch([
+        take(a.id, 1, 'heavy dated', { holder: 'alice', weight: 0.9, since_date: '2024-03' }),
+        take(a.id, 2, 'heavy undated', { holder: 'alice', weight: 0.9 }),
+        take(a.id, 3, 'heavy newer', { holder: 'alice', weight: 0.9, since_date: '2025-06-01' }),
+        take(a.id, 4, 'lighter', { holder: 'alice', weight: 0.35 }),
+        take(a.id, 5, 'unresolved', { holder: 'alice', weight: 1 }),
+        take(a.id, 6, 'inactive', { holder: 'alice', weight: 1, active: false }),
+        take(a.id, 7, 'another holder', { holder: 'garry', weight: 1 }),
+      ]);
+      await engine.addTakesBatch([take(gone.id, 1, 'on a deleted page', { holder: 'alice', weight: 0.85 })]);
+      await engine.addTakesBatch([take(o.id, 1, 'in another source', { holder: 'alice', weight: 0.6 })]);
+      const done = { quality: 'correct' as const, resolvedBy: 'garry' };
+      for (const row of [1, 2, 3, 4, 6, 7]) await engine.resolveTake(a.id, row, row === 4 ? { ...done, quality: 'incorrect' } : done);
+      await engine.resolveTake(gone.id, 1, done);
+      await engine.resolveTake(o.id, 1, { ...done, quality: 'partial' });
+      await engine.softDeletePage('notes/top-gone');
+      const rows = await engine.listTopResolvedTakesForHolder('alice');
+      const ids = new Map<string, number>();
+      const out = {
+        alice: rows.map((r) => { ids.set(r.claim, Number(r.id)); return { ...r, id: typeof r.id }; }),
+        nobody: await engine.listTopResolvedTakesForHolder('nobody'),
+      };
+      expect(out.alice.map((r) => r.claim)).toEqual(['heavy undated', 'heavy newer', 'heavy dated', 'on a deleted page', 'in another source', 'lighter']);
+      expect(out.alice.map((r) => r.resolved_quality)).toEqual(['correct', 'correct', 'correct', 'correct', 'partial', 'incorrect']);
+      expect(ids.get('heavy undated')! > ids.get('heavy dated')!).toBe(true);
+      // The 25-row cap: 30 more resolved takes of one weight, each dated a day apart, keep the 25 newest.
+      const bulk = await page(engine, 'notes/top-bulk');
+      await engine.addTakesBatch(Array.from({ length: 30 }, (_, i) =>
+        take(bulk.id, i + 1, `bulk ${i + 1}`, { holder: 'bulk', weight: 0.5, since_date: `2024-01-${String(i + 1).padStart(2, '0')}` })));
+      for (let i = 1; i <= 30; i++) await engine.resolveTake(bulk.id, i, done);
+      const capped = (await engine.listTopResolvedTakesForHolder('bulk')).map((r) => r.claim);
+      expect(capped).toEqual(Array.from({ length: 25 }, (_, i) => `bulk ${30 - i}`));
+      return { ...out, capped };
+    },
+  );
+
+  parityTest(
+    'listAbandonedTakes returns the five oldest active unresolved unsuperseded takes of weight 0.7 or more dated over a year ago, on any page',
+    { methods: ['putPage', 'softDeletePage', 'addTakesBatch', 'resolveTake', 'listAbandonedTakes'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'abandon-other');
+      const a = await page(engine, 'notes/abandon-a');
+      const gone = await page(engine, 'notes/abandon-gone');
+      const o = await page(engine, 'notes/abandon-o', { sourceId: 'abandon-other' });
+      await engine.addTakesBatch([
+        take(a.id, 1, 'month precision', { weight: 0.75, since_date: '2020-01' }),
+        take(a.id, 2, 'day precision', { weight: 0.9, since_date: '2023-06-15' }),
+        take(a.id, 3, 'at the stored floor', { weight: 0.7, since_date: '2019-01' }),
+        take(a.id, 4, 'too light', { weight: 0.5, since_date: '2018-01' }),
+        take(a.id, 5, 'recent', { weight: 0.9, since_date: '2026-10' }),
+        take(a.id, 6, 'resolved', { weight: 0.9, since_date: '2018-02' }),
+        take(a.id, 7, 'superseded', { weight: 0.9, since_date: '2018-03', superseded_by: 1 }),
+        take(a.id, 8, 'inactive', { weight: 0.9, since_date: '2018-04', active: false }),
+        take(a.id, 9, 'undated', { weight: 0.9 }),
+      ]);
+      await engine.addTakesBatch([take(gone.id, 1, 'on a deleted page', { weight: 1, since_date: '2021-05' })]);
+      await engine.addTakesBatch([take(o.id, 1, 'in another source', { weight: 0.8, since_date: '2022-02-02' })]);
+      await engine.resolveTake(a.id, 6, { quality: 'correct', outcome: true, resolvedBy: 'garry' });
+      await engine.softDeletePage('notes/abandon-gone');
+      const shown = async () => (await engine.listAbandonedTakes()).map((r) => ({ ...r, id: typeof r.id }));
+      const first = await shown();
+      expect(first.map((r) => r.claim)).toEqual(['month precision', 'on a deleted page', 'in another source', 'day precision']);
+      await engine.addTakesBatch([
+        take(a.id, 10, 'oldest', { weight: 0.95, since_date: '2017-07' }),
+        take(a.id, 11, 'second oldest', { weight: 0.8, since_date: '2017-08-01' }),
+      ]);
+      const capped = await shown();
+      expect(capped.map((r) => r.since_date)).toEqual(['2017-07', '2017-08-01', '2020-01', '2021-05', '2022-02-02']);
+      return { first, capped };
     },
   );
 });

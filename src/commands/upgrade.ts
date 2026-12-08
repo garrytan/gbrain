@@ -1,3 +1,4 @@
+import { nullUnlessCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { execFileSync, spawnSync } from '../core/spawn.ts';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, realpathSync } from 'fs';
@@ -880,6 +881,15 @@ async function applySelfUpgradeSetup(noAutopilotInstall: boolean): Promise<void>
   }
 }
 
+/**
+ * The host label of the post-upgrade recovery banner: `host (<engine>, id <brain id>)`. A schema without
+ * persistence_brain has no id to show; a refused read is rethrown (the banner's caller says the checks were skipped).
+ */
+export async function recoveryBannerHost(engine: BrainEngine): Promise<string> {
+  const brainId = await engine.readPersistenceBrainIdText().catch(nullUnlessCapabilityRefusal);
+  return `host (${engine.kind}${brainId ? `, id ${brainId}` : ''})`;
+}
+
 export async function runPostUpgrade(args: string[] = []): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) {
     console.log('Usage: gbrain post-upgrade [--no-autopilot-install] [--json]');
@@ -1051,7 +1061,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
           const filePublication = loadConfigFileOnly()?.mcp?.publish_skills;
           const current = await engine.getConfig('mcp.publish_skills') ?? (filePublication == null ? null : String(filePublication));
           if (prompted !== 'true' && current == null) {
-            const sources = await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE NOT archived AND local_path IS NOT NULL');
+            const sources = (await engine.listAllSources()).filter(s => s.local_path !== null);
             const dirLine = sources.length
               ? `${sources.length} registered content source(s); shared skills require reviewed source-local publication.`
               : 'No registered content root: choose a canonical source and complete host content migration first.';
@@ -1116,8 +1126,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
         // preview-only recovery banner; applying stays the user's decision.
         try {
           const { postUpgradeRecoveryBanner } = await import('./doctor/upgrade-banner.ts');
-          const [brain] = await engine.executeRaw<{ brain_id: string }>('SELECT brain_id FROM persistence_brain WHERE singleton=1').catch(() => []);
-          for (const line of await postUpgradeRecoveryBanner(engine, `host (${engine.kind}${brain ? `, id ${brain.brain_id}` : ''})`, { human: json ? isHumanStderr() : isHumanStdout() })) console.log(line);
+          for (const line of await postUpgradeRecoveryBanner(engine, await recoveryBannerHost(engine), { human: json ? isHumanStderr() : isHumanStdout() })) console.log(line);
         } catch (be) {
           console.warn(`\nRecovery checks skipped: ${be instanceof Error ? be.message : String(be)}. Run \`gbrain doctor --remediation-plan\` to preview.`);
         }

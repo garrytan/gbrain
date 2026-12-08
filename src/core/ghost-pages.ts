@@ -54,6 +54,7 @@ import { slugPathFile } from './persistence/unbound-pages.ts';
 import { liveFileDrift } from './persistence/drift-conflicts.ts';
 import { isReservedSkillBundlePath } from './skill-reserved-paths.ts';
 import { sharedPackMember } from './shared-skills/knowledge-guard.ts';
+import { sortSourcesById } from './source-rows.ts';
 
 export interface GhostPage { source_id: string; slug: string; path: string; revision: string; page_id: number }
 /** #7736: a live page whose recorded non-Markdown path names no file inside its source; never a ghost, never removed. */
@@ -242,10 +243,9 @@ async function confirm(engine: BrainEngine, context: Extract<SourceContext, { ok
 /** #6910: a ghost on a reserved skillpack path that is a member of the source's adopted shared skillpack. */
 async function sharedPackMemberGhost(engine: BrainEngine, owner: GhostOwner, ghost: GhostPage): Promise<boolean> {
   if (!isReservedSkillBundlePath(ghost.path) && !isReservedSkillBundlePath(ghost.slug)) return false;
-  const [schema] = await engine.executeRaw<{ present: boolean }>(`SELECT to_regclass('shared_skill_packs') IS NOT NULL AS present`);
-  if (!schema?.present) return false;
-  const adopted = await engine.executeRaw('SELECT 1 FROM shared_skill_packs WHERE source_id=$1 AND source_incarnation=$2::uuid', [ghost.source_id, owner.source_incarnation]);
-  return adopted.length > 0 && sharedPackMember(engine, ghost.source_id, owner.source_incarnation, [ghost.path, `${ghost.slug}.md`]);
+  if (!await engine.sharedSkillPackTablePresent()) return false;
+  return await engine.hasSharedSkillPack(ghost.source_id, owner.source_incarnation)
+    && sharedPackMember(engine, ghost.source_id, owner.source_incarnation, [ghost.path, `${ghost.slug}.md`]);
 }
 
 /**
@@ -264,8 +264,7 @@ export async function scanGhostSource(engine: BrainEngine, sourceId: string, opt
   let unchecked = 0;
   for (;;) {
     opts.signal?.throwIfAborted();
-    const rows = await engine.executeRaw<PageRow>(`SELECT id, slug, source_path, source_uri, withheld_source_path FROM pages
-      WHERE source_id=$1 AND deleted_at IS NULL AND id > $2 ORDER BY id LIMIT ${BATCH}`, [sourceId, after]);
+    const rows: PageRow[] = await engine.listRepairScanPages(sourceId, { afterId: after, limit: BATCH });
     for (const row of rows) {
       if (scan.inspected >= scanLimit) { scan.truncated = true; break; }
       scan.inspected++;
@@ -312,7 +311,7 @@ export async function ghostPageNamed(engine: BrainEngine, sourceId: string, slug
 
 /** Every selected (default: every active) source's ghost count, bounded samples and coverage; the doctor and health reader. */
 export async function readGhostPages(engine: BrainEngine, opts: { sourceIds?: string[]; sampleLimit?: number }): Promise<GhostPagesSummary> {
-  const sourceIds = opts.sourceIds ?? (await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id')).map(row => row.id);
+  const sourceIds = opts.sourceIds ?? sortSourcesById(await engine.listAllSources()).map(row => row.id);
   const scans: GhostSourceScan[] = [];
   for (const sourceId of sourceIds) scans.push(await scanGhostSource(engine, sourceId));
   const unknown = scans.find(scan => scan.status === 'unknown');

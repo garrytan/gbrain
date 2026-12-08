@@ -374,6 +374,7 @@ src/core/engine-connect.ts	module_collection	1	W6: per-engine state, or mark as 
 src/core/engine-connect.ts	process_env	3	W6: settings plane out of the core (GST-5239 adds 1 default env parameter for CODEX_HOME/HOME on MCP-only no_brain detection)
 src/core/engine-open.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
 src/core/engine-scope-store.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
+src/core/engine-sql/eval-harness-reads.ts	module_collection	1	W6: per-engine state (the eval harness pause holder, a WeakSet keyed by engine object, so a nested pause is refused)
 src/core/entities/evidence/collapse.ts	fs_import	1	W7: filesystem boundary moves to the local app (the two person files a C7 collapse edits in a git source, read under the commit lock; same door as identity-decisions.ts)
 src/core/env-number.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/env-number.ts	process_env	1	W6: settings plane out of the core
@@ -501,6 +502,7 @@ src/core/google/loops-reciprocity.ts	module_collection	1	W6: per-engine state, o
 src/core/google/people-calendar-sweep.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/google/sweep-shared.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/guarded-http.ts	process_env	1	W6: settings plane out of the core
+src/core/guardrails.ts	fs_import	1	Guardrails: realpath and SHA-256 of the GBRAIN_GUARDRAILS_MODULE file as it loads, so the Rust owner compares the classifier each process loaded; the module file is a filesystem object, so this stays with the local app (W7)
 src/core/guardrails.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/guardrails.ts	process_env	2	W6: settings plane out of the core
 src/core/hardened-git.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -679,6 +681,7 @@ src/core/persistence/bounded-reads.ts	module_collection	1	W6: per-engine state, 
 src/core/persistence/bundle-files.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/bundle-files.ts	process_global	1	W7: process-wide effects move to src/cli
 src/core/persistence/canonical-projections.ts	module_collection	1	W6: per-engine state, or mark as a constant table
+src/core/persistence/capability-retry.ts	module_collection	1	Publication retry limit: the consumer's bounded count of capability refusals per write request; holds no setting or process state, and a durable column would need a schema migration
 src/core/persistence/capacity-snapshot.ts	module_collection	2	W6: per-engine state, or mark as a constant table
 src/core/persistence/checkout-state.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/persistence/compaction-pass.ts	module_collection	1	W6: per-engine state, or mark as a constant table
@@ -749,7 +752,7 @@ src/core/persistence/index-lock-reclaim.ts	fs_import	1	W5: repo-less persistence
 src/core/persistence/ipc.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/ipc.ts	process_env	1	W6: settings plane out of the core (G8: the serve advertises its read-affecting env so a CLI with other settings keeps its own read)
 src/core/persistence/journal.ts	module_collection	1	W6: per-engine state, or mark as a constant table
-src/core/persistence/journal.ts	process_env	2	W6: settings plane out of the core
+src/core/persistence/journal.ts	process_env	1	W6: settings plane out of the core
 src/core/persistence/large-file.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/limits.ts	module_collection	1	W6: per-engine state (the forecast rates recordForecastRates keeps per engine for a minute, GST-2107)
 src/core/persistence/links-preparation.ts	module_collection	1	W6: per-engine state, or mark as a constant table
@@ -972,11 +975,17 @@ src/core/rust-engine/addon-install.ts	fs_import	1	Rust engine addon install: sta
 src/core/rust-engine/addon-loader.ts	module_collection	1	Rust engine addon: the paths this process has dlopened and each file's identity at its first open; process-wide because loaded native code is; stays until the Rust engine's own storage settles (plan PR 8)
 src/core/rust-engine/addon-loader.ts	fs_import	1	Rust engine addon: reads the cached manifest and checks the cached addon file under GBRAIN_HOME/engines/rust (writes nothing); stays until the Rust engine's own storage settles (plan PR 8)
 src/core/rust-engine/addon-loader.ts	process_env	1	Rust engine addon: the default deps read GBRAIN_RUST_ENGINE_ADDON once; every other path takes env from the deps; stays until the Rust engine's own storage settles (plan PR 8)
+src/core/rust-engine/owned-brains.ts	fs_import	1	Rust owned brains: realpath of the store path, so readiness matches the open store through a symlink, like pglite-lock.ts; W7: filesystem boundary moves to the local app
+src/core/rust-engine/owned-brains.ts	module_collection	1	Rust owned brains: the stores this process owns, as pglite-lock.ts keeps its held locks; W6: per-engine state
 src/core/rust-engine/owner-ipc/client.ts	fs_import	1	Rust owner IPC: lstat of the owner socket file and its directory before connecting (socket owner and mode check); the socket is a filesystem object, so this stays with the local app (W7)
 src/core/rust-engine/owner-ipc/client.ts	module_collection	3	Rust owner IPC: WeakMaps keyed by engine object (its owner connection), by connection (its engine's election rerun after the owner exits) and by grouper function (its countPagesBy table); entries die with the engine, connection or call; stays until engine state moves per engine (W6)
 src/core/rust-engine/owner-ipc/election.ts	fs_import	1	Rust owner IPC: creates the parent directory of the owner lock (beside the store directory); filesystem boundary moves to the local app (W7)
+src/core/rust-engine/owner-ipc/forward-settings.ts	fs_import	1	Rust owner IPC: realpath and SHA-256 of the GBRAIN_GUARDRAILS_MODULE file this process's page write would load, so the owner refuses a forwarded write whose classifier file differs (reads only, writes nothing); filesystem boundary moves to the local app (W7)
+src/core/rust-engine/owner-ipc/forward-settings.ts	process_env	1	Rust owner IPC: reads GBRAIN_GUARDRAILS_MODULE, the classifier module this process's page write would load, so the owner refuses a forwarded write whose module differs; a process variable until the settings plane leaves the core (W6)
+src/core/rust-engine/owner-ipc/owner-ops.ts	load_config	1	Rust owner IPC: a journaled write sent whole runs with the config the CLI would load for it (storage, provider keys), as cli-socket/execute.ts does; the engine connect config holds none of them; settings plane out of the core (W6)
 src/core/rust-engine/owner-ipc/protocol.ts	fs_import	1	Rust owner IPC: resolves symlinks in the store path (realpath) so every alias of one brain names one owner lock and socket, as pglite-lock.ts does; filesystem boundary moves to the local app (W7)
 src/core/rust-engine/owner-ipc/server.ts	fs_import	1	Rust owner IPC: removes only a stale socket file and sets 0600 on the owner socket, like persistence/ipc.ts; filesystem boundary moves to the local app (W7)
+src/core/rust-engine/seeded-store.ts	als_store	1	Rust engine, seeded-store scope: RustEngine runs each served member of a store opened as a shadow seed inside this async context, so the members that read tables the seed never copies refuse by name; the flag comes from the engine's own open option, per call, not from the process or the machine; stays until engine scope (decision E) carries per-engine call context
 src/core/rust-engine/store-snapshot.ts	fs_import	1	Rust brain snapshot: reads the free space of the target's and the brain's filesystems (statfs) to stop a copy before it fills the disk; the disk is a local-app object (W7)
 src/core/rust-engine/store-snapshot.ts	module_collection	2	Rust brain snapshot: the owner's table of operation ids and what became of them (bounded to 32 finished entries) and a WeakMap of the store a snapshot is running on; entries die with the store; stays until engine state moves per engine (W6)
 src/core/schema-events.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -1299,6 +1308,16 @@ src/core/owned-folder/paths.ts	fs_import	1	W7: filesystem boundary moves to the 
 src/core/owned-folder/remove.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-3022 owned folders: checks OWNER.json and prunes the directories a source removal leaves empty, never following a symlink
 src/core/owned-folder/writer.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-3022 owned folders: the one writer of the folder: OWNER.json, the README and the day files, with lstat symlink checks
 src/core/remote-caller.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context; marks an MCP handler's caller remote so the Rust owner client keeps its writes off the owner socket
+src/core/engine-swap/checkpoint.ts	fs_import	1	the swap checkpoint writes, hashes and re-reads the PGLite dump file; a local recovery artifact by design
+src/core/engine-swap/gates.ts	fs_import	1	the folder-rule blocker checks for .gbrain/access.yml under each source local_path; stays until the Rust engine serves folder rules
+src/core/engine-swap/pg-checkpoint.ts	fs_import	1	the Postgres swap checkpoint creates the 0600 dump file under the gbrain home, hashes it and re-reads it; a local recovery artifact by design
+src/core/engine-swap/pg-checkpoint.ts	process_env	1	pg_dump runs with the parent environment plus PGPASSWORD for the child only, so the password never reaches argv
+src/core/engine-swap/pg-checkpoint.ts	spawn_import	1	the Postgres swap checkpoint runs pg_dump and pg_restore --list (through src/core/spawn.ts)
+src/core/engine-swap/record.ts	fs_import	1	the swap run record is a 0600 local file under the config dir, written atomically; the run must survive a kill
+src/core/engine-swap/route.ts	fs_import	1	the authority switch keeps the config file's database_url in a 0600 file beside the run record, never in the record
+src/core/engine-swap/route.ts	process_env	1	the route check refuses while GBRAIN_DATABASE_URL or DATABASE_URL would route the brain past the swapped config
+src/core/engine-swap/route.ts	spawn_import	1	the route probe runs a fresh gbrain process (engine status --json --probe) to prove the switched config opens Rust
+src/core/engine-swap/run.ts	fs_import	1	the run removes a checkpoint file it wrote but never recorded before writing a new one
 src/core/policy/authority.ts	process_env	1	W6: settings plane out of the core (GST-3824 L1: terminalAuthorityProblem reads the agent markers of this process)
 src/core/policy/authority.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-3824 L1: the owner proof of the running policy command)
 src/core/policy/hosted.ts	fs_import	1	W7: filesystem boundary moves to the local app (served.json and the fetch stamp on a thin client)

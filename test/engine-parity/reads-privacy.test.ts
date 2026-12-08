@@ -60,8 +60,8 @@ const SYNTH = { synthesized_by: 'dream', visibility: 'world' };
  * The main pages. Each carries the markers the page-marker reads look for, an effective date and an alias. The pages the
  * policy leaves visible are `notes/open`, `notes/open-moved`, `notes/other`, `concepts/from-open` and the three atoms
  * (written `visibility: world`; an atom with no visibility is private); every other main page is hidden for one rule.
- * No owner-only rule reads an atom's origin: the store keeps no `derivation_inputs`, and PGLite leaves these atoms visible
- * too. The store's `owner_only_marks` (a hard delete of an owner-only page) are read: see `markedCase`.
+ * No owner-only rule reads an atom's origin: these atoms have no recorded `derivation_inputs`, so every engine leaves
+ * them visible. The store's `owner_only_marks` (a hard delete of an owner-only page) are read: see `markedCase`.
  */
 const MAIN: readonly Fixture[] = [
   { source: 'default', slug: 'notes/open' },
@@ -476,7 +476,7 @@ describe('who-can-read and the open-page count on a brain that has, or once had,
   // the case ends on the raw_sql refusal. When the store serves those reads it must give these same readers and counts.
   parityTest(
     'who-can-read names the members get_page serves, and the open count counts every open page, with an iMessage source and after its removal',
-    { methods: ['executeRaw', 'putPage', 'setConfig'], requires: 'raw_sql' },
+    { methods: ['putPage', 'setConfig', 'readWhoCanReadRows', 'readPageAccessAllowed'] },
     async (engine, backend) => {
       // A real brain records its schema version in config; the arm reset empties config.
       await engine.setConfig('version', String(LATEST_SCHEMA_VERSION));
@@ -525,27 +525,14 @@ describe('the Rust arm serves each member and returns exactly the pages PGLite l
     for (const r of READERS) {
       const served = await inBrainScope('rust', () => r.run(engine, seeded, { excludePrivate: true }))
         .catch((e: unknown) => ({ refused: namedRefusalOf(e) ?? (e as Error).message }));
-      // This brain holds an owner-only source, so the lineage form of getTimeline needs the timeline-row lineage the store
-      // does not keep: the member refuses under its own name rather than serve a row the SQL would hide.
-      const expected = r.member === 'getTimeline' ? { refused: 'owner_only_lineage' } : visibleView(r);
-      expect({ member: r.member, served }).toEqual({ member: r.member, served: expected });
+      // This brain holds an owner-only source. Master's store kept no timeline-row lineage, so its getTimeline refused here
+      // (owner_only_lineage). This arm's store holds its brain and keeps that lineage (owner_only.rs, owner_only_marks.rs),
+      // so getTimeline serves the same view; only a seeded store refuses it (rust-engine/seeded-store.ts).
+      expect({ member: r.member, served }).toEqual({ member: r.member, served: visibleView(r) });
       const closed = await r.run(engine, seeded, { excludePrivate: true });
       expect({ member: r.member, closed }).toEqual({ member: r.member, closed: [] });
     }
   });
-
-  // The members whose SQL reads a page policy but that the store does not serve under excludePrivate refuse it, naming the option.
-  test('the members the store does not serve under excludePrivate refuse it', async () => {
-    const rust = arms().find((arm) => arm.backend === 'rust');
-    if (!rust) return;
-    const engine = rust.engine;
-    const calls: Array<[string, () => Promise<unknown>]> = [
-      ['getTags', () => engine.getTags('notes/open', { excludePrivate: true })],
-    ];
-    for (const [member, call] of calls) {
-      const error = await (async () => call())().then(() => null, (e: unknown) => e as { code?: string; message?: string });
-      expect({ member, code: error?.code, message: error?.message })
-        .toMatchObject({ code: 'engine_capability_missing', message: expect.stringContaining('excludePrivate') });
-    }
-  });
+  // getTags, the last member of this kind, serves excludePrivate on the Rust store now (test/engine-parity/private-page-reads.test.ts),
+  // so no member is left to refuse the option here.
 });
