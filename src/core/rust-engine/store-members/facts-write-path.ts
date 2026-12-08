@@ -25,6 +25,14 @@ export const computeFactFingerprints: Member<'computeFactFingerprints'> = async 
   return storeCall({ member: 'computeFactFingerprints' }, () => brain.computeFactFingerprints([...texts]));
 };
 
+export const listOversizedStaleFacts: Member<'listOversizedStaleFacts'> = (brain, opts) =>
+  storeCall({ member: 'listOversizedStaleFacts' }, () => brain.listOversizedStaleFacts({
+    ...(opts.sourceId === undefined ? {} : { sourceId: opts.sourceId }),
+    model: opts.model,
+    dims: opts.dims,
+    maxTokens: opts.maxTokens,
+  }));
+
 export const listFenceRowClaims: Member<'listFenceRowClaims'> = (brain, sourceId, slug) =>
   storeCall({ member: 'listFenceRowClaims' }, () => brain.listFenceRowClaims({ sourceId, slug }));
 

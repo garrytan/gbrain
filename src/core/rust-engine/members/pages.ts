@@ -319,6 +319,9 @@ export const PAGES_MEMBERS = {
   readConfigForUpdate: 'config',
   // The page repair reads (engine-sql/repair-page-reads.ts): answered from the store's page invariants.
   countPageChildOrphans: 'pages',
+  clearPageChildOrphans: 'pages',
+  probeTornPages: 'pages',
+  countAccessReaderDrift: 'pages',
   readOriginIndexState: 'pages',
   listOriginTwinCounts: 'pages',
   // The alias targets of repair aliases and doctor dangling_aliases (engine-sql/alias-orphans.ts).

@@ -44,6 +44,25 @@ export const FACTS_MEMBERS = {
   findTrajectory: 'facts',
   getFactsHealth: 'facts',
   migrateFactsToCanonical: 'facts',
+  // facts: doctor checks (engine-sql/facts-doctor.ts)
+  listConversationFactRows: 'facts',
+  countRedactedFacts: 'facts',
+  listOutsideContentFenceCounts: 'facts',
+  countAtomFacts: 'facts',
+  listUnpreviewedTrustFacts: 'facts',
+  countUnlinkedFactsByOrigin: 'facts',
+  countUnlinkedFactStats: 'facts',
+  countFactRelinkOutcomes: 'facts',
+  listUnlinkedConversationSlugs: 'facts',
+  countFactEmbeddingCoverage: 'facts',
+  countStaleFactEmbeddings: 'facts',
+  countSegmentedCensusPages: 'facts',
+  readFactTableCatalog: 'facts',
+
+  // facts: relink attempts (engine-sql/fact-relink-attempts.ts)
+  upsertFactRelinkAttempt: 'facts',
+  listFactRelinkOutcomes: 'facts',
+  deleteFactRelinkMemos: 'facts',
 
   // facts: command, cycle and fence reads (engine-sql/facts-cycle.ts)
   listActiveFactsForEntity: 'facts',
@@ -263,6 +282,12 @@ export const FACTS_MEMBERS = {
   readFactEntitySlugById: 'facts',
   listLivePageTitles: 'facts',
   computeFactFingerprints: 'facts',
+
+  // facts: conversation fact publication and relink (engine-sql/facts-conversation.ts)
+  readNewestConversationFactId: 'facts',
+  factRelinkAttemptsTableExists: 'facts',
+  readReextractOutcomeRow: 'facts',
+  listOversizedStaleFacts: 'facts',
   listContestedProposalPairs: 'facts',
   recordDerivationEdges: 'facts',
   expireDerivedFacts: 'facts',

@@ -6,17 +6,17 @@
  * `slugModeRefusedSql`, `passSlugModeRefusedSql`, `passStampSql`) are inlined, and test/doctor-sync-sql.test.ts pins
  * each inlined text against the text that module composes.
  *
- * The Rust engine answers each member in one of two ways (rust/docs/store/cli-reads-doctor-sync.md):
- *  - served from its store: the members that read pages, sources and facts the store keeps;
- *  - empty, no writer: managed-sync cursors, failure rows and pass rows are written only through `executeRaw`, which a
- *    Rust brain refuses, so no such row exists there. The Rust member answers the empty value (`[]`) in TypeScript
- *    without a store call, which is what the same read finds on a brain nothing has written to.
+ * The Rust engine serves every member from its store (rust/docs/store/cli-reads-doctor-sync.md): the members that read
+ * pages, sources and facts, and the managed-sync members, which read the cursor, failure and pass checkpoint rows and
+ * the write requests the store keeps, and answer the empty value on a brain nothing has written to.
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import type { ManagedSyncFailure } from '../persistence/sync-failures.ts';
 import type { SyncCursorOptions } from '../persistence/sync-prepare.ts';
 import type { SyncProcessingOptions } from '../persistence/sync-authority.ts';
 import type { WriteRequest } from '../persistence/model.ts';
+
+export type { EngineRawRead } from './cli-reads-ops.ts';
 
 /**
  * The members of this file. Each replaced a statement doctor ran through its deadline-bound executeRaw, so
@@ -189,3 +189,9 @@ const LIST_DURABLE_MANAGED_SYNC_FAILURE_KEYS_SQL = "SELECT fingerprint FROM op_c
 export async function listDurableManagedSyncFailureKeys(raw: EngineRawRead, keys: readonly string[]): Promise<string[]> {
   return (await raw<{ fingerprint: string }>(LIST_DURABLE_MANAGED_SYNC_FAILURE_KEYS_SQL, [[...keys]])).map(row => row.fingerprint);
 }
+
+/** The statements, for the test that pins them to the text `managed-sync-orphans.ts` and `sync-failures.ts` composed. */
+export const DOCTOR_SYNC_STATEMENTS = {
+  cursorFailureRows: LIST_MANAGED_SYNC_CURSOR_FAILURE_ROWS_SQL, orphanCursors: ORPHAN_CURSORS_SQL, orphanFailures: ORPHAN_FAILURES_SQL,
+  orphanPasses: ORPHAN_PASSES_SQL, orphanRetiredCursors: ORPHAN_RETIRED_CURSORS_SQL, orphanRetiredFailures: ORPHAN_RETIRED_FAILURES_SQL,
+} as const;
