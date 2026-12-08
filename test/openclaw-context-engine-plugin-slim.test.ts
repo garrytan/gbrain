@@ -16,6 +16,9 @@ import { stampOnly } from '../scripts/release-restamp.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const SLIM_DIR = join(ROOT, SLIM_PLUGIN_REL_DIR);
+const SLIM_INDEX_PATH = 'plugins/gbrain-context-engine/index.js';
+const SLIM_MANIFEST_PATH = 'plugins/gbrain-context-engine/openclaw.plugin.json';
+const SLIM_PACKAGE_PATH = 'plugins/gbrain-context-engine/package.json';
 const tempRoots: string[] = [];
 
 afterAll(() => {
@@ -51,7 +54,7 @@ describe('slim standalone plugins/gbrain-context-engine/ artifact', () => {
     expect(totalBytes).toBeGreaterThan(50_000);
     expect(totalBytes).toBeLessThan(SLIM_PLUGIN_MAX_BYTES);
 
-    const indexJs = readFileSync(join(SLIM_DIR, 'index.js'), 'utf8');
+    const indexJs = readFileSync(join(ROOT, SLIM_INDEX_PATH), 'utf8');
     const scanned = new Bun.Transpiler({ loader: 'js' }).scanImports(indexJs);
     const specs = [...new Set(scanned.map((s) => s.path))].sort();
     for (const spec of specs) {
@@ -67,8 +70,8 @@ describe('slim standalone plugins/gbrain-context-engine/ artifact', () => {
 
   it('keeps slim openclaw.plugin.json and package.json synced with root openclaw.plugin.json', () => {
     const rootManifest = JSON.parse(readFileSync(join(ROOT, 'openclaw.plugin.json'), 'utf8'));
-    const slimManifest = JSON.parse(readFileSync(join(SLIM_DIR, 'openclaw.plugin.json'), 'utf8'));
-    const slimPkg = JSON.parse(readFileSync(join(SLIM_DIR, 'package.json'), 'utf8'));
+    const slimManifest = JSON.parse(readFileSync(join(ROOT, SLIM_MANIFEST_PATH), 'utf8'));
+    const slimPkg = JSON.parse(readFileSync(join(ROOT, SLIM_PACKAGE_PATH), 'utf8'));
 
     expect(slimManifest.id).toBe(rootManifest.id);
     expect(slimManifest.version).toBe(rootManifest.version);
@@ -293,7 +296,9 @@ console.log(JSON.stringify({
     });
     const out = JSON.parse(raw.trim());
 
+    // gstack-timing-ok: GST-5882 slim plugin capture copy budget (<200ms vs 22-25s monorepo root)
     expect(out.copyMs).toBeLessThan(200);
+    // gstack-timing-ok: GST-5882 cold isolated capture + Node import ceiling (<2s in CI)
     expect(out.copyMs + out.importMs).toBeLessThan(2000);
     expect(out.pluginId).toBe('gbrain-context-engine');
     expect(out.engineIds).toEqual(['gbrain-context', 'gbrain-context-engine']);

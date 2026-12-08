@@ -98,9 +98,6 @@
     "plugin-variants/*/.codex-plugin/plugin.json": [
       "test/codex-plugin-manifest.test.ts"
     ],
-    "plugins/gbrain-context-engine/**": [
-      "test/openclaw-context-engine-plugin-slim.test.ts"
-    ],
     "test/migrations-v0_13_1-grandfather.test.ts": [
       "test/migrations-v0_13_1.test.ts"
     ],
