@@ -270,12 +270,6 @@ function route(input: TerminalInput): Partial_ {
           why: `The canonical file of ${input.slug} held an uncommitted local edit when this write ran. Commit or finish editing the file and retry with a new request id, or preview reconciliation first.`,
           verify: { argv: failuresArgv(source) }, docs: 'docs/guides/write-refusals.md#uncommitted_local_edit' } };
     }
-    if (known === 'pending_import') {
-      return { category: 'file_conflict', code, origin: 'pending_import', ...row('pending_import'),
-        action: { argv: ['gbrain', 'sync', 'status', '--source', source, '--json'], consent: [], actor: 'agent', requires_exclusive: false,
-          why: `The canonical file of ${input.slug} held a committed Git change sync had not imported yet. Check sync status; once the commit is imported, read the page and resubmit with a new request id (pinned remembers replay automatically).`,
-          verify: { argv: failuresArgv(source) }, docs: 'docs/guides/write-refusals.md#pending_import' } };
-    }
     if (known === 'sync_held') {
       return { category: 'file_conflict', code, origin: 'sync_held', class: 'page', safe_actions: ['repair'], needs_human: true,
         human_reason: 'Sync holds this canonical file because it cannot be imported; repair the held file on the brain host before resubmitting.',

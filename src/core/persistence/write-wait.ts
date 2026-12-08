@@ -164,6 +164,9 @@ export function retryableNotAdmittedDelayMs(error: unknown): number | null {
   if (!body || typeof body !== 'object') return null;
   const notAdmitted = provesNotAdmitted(error) || body.not_admitted === true;
   if (!notAdmitted || body.retryable !== true) return null;
+  const isUncommittedWait = (body.code === 'source_changed' || body.error === 'source_changed')
+    && body.reason === 'uncommitted_local_edit';
+  if (!isUncommittedWait) return null;
   const match = /^retry_after_ms=(\d+)$/.exec(String(body.detail ?? ''));
   if (!match) return null;
   const ms = Number(match[1]);
@@ -177,10 +180,15 @@ export async function replayWhilePending<T>(send: () => Promise<T>, waitMs: numb
     try { return await send(); }
     catch (error) {
       const receipt = pendingReceiptOf(error);
-      const retryDelay = receipt ? (receipt.retry_after_ms ?? 1000) : retryableNotAdmittedDelayMs(error);
       const remaining = deadline - Date.now();
-      if (retryDelay === null || remaining <= 0) throw error;
-      await sleep(Math.min(Math.max(retryDelay, 50), remaining));
+      if (receipt) {
+        if (remaining <= 0) throw error;
+        await sleep(Math.min(Math.max(receipt.retry_after_ms ?? 1000, 50), remaining));
+        continue;
+      }
+      const notAdmittedDelay = retryableNotAdmittedDelayMs(error);
+      if (notAdmittedDelay === null || remaining <= 0 || notAdmittedDelay > remaining) throw error;
+      await sleep(Math.max(notAdmittedDelay, 50));
     }
   }
 }

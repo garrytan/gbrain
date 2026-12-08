@@ -756,7 +756,10 @@ export async function resolveClassifiedFileDrift(
         uncommittedEdit: { root: input.root, path: input.path, relPath: verdict.relPath, mtimeMs: verdict.mtimeMs, headCommit: verdict.headCommit, headBlob: verdict.headBlob },
       });
     }
-    if (verdict.kind === 'true_divergence') throw input.driftRefusal(false);
+    if (verdict.kind === 'true_divergence') {
+      if (isHardSafetyDivergence(verdict.reason)) throw input.driftRefusal(false);
+      return null;
+    }
   } else if (shadowOn) {
     await waitingOnWhile(input.clock, 'git', () => observeShadowDriftClassification(engine, classifyInput));
   }
@@ -767,6 +770,53 @@ export async function resolveClassifiedFileDrift(
  * GST-5715: switch-gated three-way HEAD fence helper extracted from `page-prepare.ts`.
  * Verifies a disk-matches-DB file against Git HEAD when `persistence.three_way_head_fence` is enabled.
  */
+const HARD_SAFETY_DIVERGENCE_REASONS: ReadonlySet<string> = new Set([
+  'symlink', 'not_regular_file', 'file_too_large', 'invalid_utf8', 'file_read_error', 'file_missing',
+  'git_conflict_or_operation', 'pinned_blob_unreadable_or_oversized', 'pinned_blob_invalid_utf8',
+  'null_bytes', 'filter_owned', 'shared_or_ambiguous_origin',
+  'protected_or_stale_local_edit', 'stacked_head_unreadable', 'stacked_head_invalid_utf8', 'stacked_edit_drops_prose',
+]);
+
+function isHardSafetyDivergence(reason: string): boolean {
+  return HARD_SAFETY_DIVERGENCE_REASONS.has(reason) || reason.startsWith('unsafe_git_state:');
+}
+
+/**
+ * GST-5715: under the worktree lock (before writing new bytes to disk), refresh `file.expectedHeadPin`
+ * when a prior coordinated Git effect committed the exact `expectedBeforeHash` bytes between prepare and
+ * publish. Refuses if HEAD moved to different bytes (an external commit).
+ */
+export async function refreshExpectedHeadPinUnderLock(
+  file: { root: string; path: string; expectedHeadPin?: GitHeadPin; expectedBeforeHash?: string | null },
+  signal?: AbortSignal,
+): Promise<{ ok: true; pin: GitHeadPin } | { ok: false; reason: string }> {
+  const pin = file.expectedHeadPin;
+  if (!pin || !file.expectedBeforeHash) return { ok: true, pin: pin! };
+  const read = await readBoundedRegularFile(file.root, file.path, PAGE_MAX_BYTES, signal);
+  if (!read.ok) return { ok: false, reason: read.reason };
+  if (sha256(read.bytes) !== file.expectedBeforeHash) return { ok: false, reason: 'disk_changed_before_pin_refresh' };
+  const relToRoot = relative(file.root, file.path).split(sep).join('/');
+  const inspected = await inspectGitPathAsync(file.root, relToRoot, read.bytes, read.localExec, signal);
+  const matchesCurrentPin = pin.mode === 'absent'
+    ? inspected.headSha !== null && inspected.headEntry === null
+    : inspected.headMode === pin.mode && inspected.headBlobOid === pin.head_blob_before;
+  if (matchesCurrentPin) return { ok: true, pin };
+  if (inspected.kind === 'clean_committed' && inspected.headMode && inspected.headBlobOid) {
+    const refreshed: GitHeadPin = { mode: inspected.headMode, head_blob_before: inspected.headBlobOid };
+    file.expectedHeadPin = refreshed;
+    return { ok: true, pin: refreshed };
+  }
+  if (inspected.kind === 'conversion_or_crlf' && inspected.headMode && inspected.headBlobOid && inspected.indexBlobOid === inspected.headBlobOid) {
+    const cleanCommitted = inspected.diskBlobOid === inspected.headBlobOid || (await committedBlob(file.root, file.path, signal)) === inspected.headBlobOid;
+    if (cleanCommitted) {
+      const refreshed: GitHeadPin = { mode: inspected.headMode, head_blob_before: inspected.headBlobOid };
+      file.expectedHeadPin = refreshed;
+      return { ok: true, pin: refreshed };
+    }
+  }
+  return { ok: false, reason: `head_changed_before_publish:${inspected.reason ?? inspected.kind}` };
+}
+
 export async function assertMatchedFileHeadFence(
   engine: BrainEngine,
   input: {

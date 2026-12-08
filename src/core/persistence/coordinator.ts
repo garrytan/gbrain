@@ -36,6 +36,7 @@ import { holdForImport } from './import-deferral.ts';
 import { adoptionRecoveryEvidence, adoptLocalEdit } from './local-edit-adoption.ts';
 import { FAST_IMPORT_OPERATION, tryFastImportHead } from './fast-import-head.ts';
 import { probeUncommittedAtConsumer } from './uncommitted-precheck.ts';
+import { refreshExpectedHeadPinUnderLock } from './drift-classify.ts';
 import { timePublicationStep } from './publication-timing.ts';
 import type { AppendedRange, GitCommitNote, GitHeadPin } from './effect-model.ts';
 import { authorizePageVisibility } from './page-visibility.ts';
@@ -621,6 +622,16 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
           throw new OperationError('revision_conflict', PAGE_CHANGED_DURING_PREPARATION_MESSAGE, 'Read its current revision and submit the updated intent with a new request_id.');
         }
         throw localEditRefusal('The canonical file changed after preparation.', row, skill, 'after the write was prepared, at an unchanged page revision');
+      }
+      for (const { record, file, page } of built) {
+        const pageFile = file as PageMutationFile;
+        if (!pageFile.expectedHeadPin || record.beforeHash !== pageFile.expectedBeforeHash) continue;
+        const pinCheck = await refreshExpectedHeadPinUnderLock(pageFile);
+        if (!pinCheck.ok) {
+          throw opError('source_changed', 'Git HEAD moved before publication.',
+            `Git HEAD for ${page.slug} in source ${row.source_id} moved after preparation (${pinCheck.reason}), so nothing was written. Inspect git status or run gbrain sources sync ${row.source_id}, then retry with a new request_id.`,
+            { detail: 'file_database_drift' });
+        }
       }
       if (built.length > 1 && (built.length > PAGES_RECOVERY_MAX_FILES || built.some(({ record }) => record.root !== built[0]!.record.root))) {
         throw opError('storage_error', 'A multi-page publication must stay under one canonical root.',

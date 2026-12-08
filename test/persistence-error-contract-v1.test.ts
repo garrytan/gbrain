@@ -183,6 +183,30 @@ describe('GST-5715 error contract v1 across CLI, IPC, and remote MCP', () => {
       throw opError('source_changed', 'The canonical file has an uncommitted local edit.', 'Reconcile.', { reason: 'uncommitted_local_edit', retryable: false });
     }, 5_000, async () => {})).rejects.toThrow();
     expect(termAttempts).toBe(1);
+
+    // Never catches unrelated not_admitted retryable errors (e.g. worktree_refreshing / identityUnavailable).
+    const refreshErr = markNotAdmitted(opError('unavailable', 'Source is refreshing.', 'Retry after refresh.', {
+      reason: 'refresh_in_progress', detail: 'retry_after_ms=150000', retryable: true,
+    }));
+    expect(retryableNotAdmittedDelayMs(refreshErr)).toBeNull();
+    const refreshSleeps: number[] = [];
+    let refreshAttempts = 0;
+    await expect(replayWhilePending(async () => {
+      refreshAttempts++;
+      throw refreshErr;
+    }, 30_000, async ms => { refreshSleeps.push(ms); })).rejects.toThrow();
+    expect(refreshAttempts).toBe(1);
+    expect(refreshSleeps).toEqual([]);
+
+    // Throws immediately with zero sleep when retry_after_ms exceeds remaining wait budget.
+    const overBudgetSleeps: number[] = [];
+    let overBudgetAttempts = 0;
+    await expect(replayWhilePending(async () => {
+      overBudgetAttempts++;
+      throw uncommittedWaitRefusal({ sourceId: 'default', slug: 'people/alice-example', requestId: reqId, delayMs: 15_000, remote: false });
+    }, 5_000, async ms => { overBudgetSleeps.push(ms); })).rejects.toThrow();
+    expect(overBudgetAttempts).toBe(1);
+    expect(overBudgetSleeps).toEqual([]);
   });
 
   test('terminal-classify routes compacted origin receipts without diagnosis_required fallback and maps fast_import_head', () => {
@@ -197,8 +221,9 @@ describe('GST-5715 error contract v1 across CLI, IPC, and remote MCP', () => {
     expect(unc?.safe_actions).toEqual(['retry']);
 
     const pend = classifyTerminal({ ...base, error_detail: { origin: 'pending_import' } });
-    expect(pend?.category).toBe('file_conflict');
+    expect(pend?.category).toBe('sync_fault');
     expect(pend?.origin).toBe('pending_import');
+    expect(pend?.safe_actions).toEqual(['retry']);
 
     const held = classifyTerminal({ ...base, error_detail: { origin: 'sync_held' } });
     expect(held?.category).toBe('file_conflict');

@@ -11,8 +11,12 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { submitRememberMutation } from '../src/core/persistence/memory-mutations.ts';
+import { preparePageMutation } from '../src/core/persistence/page-prepare.ts';
+import { admitWrite, claimNextWrite } from '../src/core/persistence/journal.ts';
+import { publishMutation } from '../src/core/persistence/coordinator.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
-import { localHostId } from '../src/core/persistence/identity.ts';
+import { localHostId, withRegisteredLocalWriter } from '../src/core/persistence/identity.ts';
 import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import {
@@ -233,6 +237,97 @@ for (const backend of testBackends()) {
         sourceId: 'default', sourceIncarnation: src.incarnation, worktreeId: binding.worktree_id,
         slug, pageId: snap.page.id, sourcePath: snap.page.source_path!,
       })).toBe(false);
+    }, { setup, databaseUrl }), 120_000);
+
+    test('non-hard-safety true_divergence (e.g. * text=auto conversion_or_crlf) falls through to legacy #6693 pending_import and #8109 frontmatter splice', () => managedBrain(async ({ engine, ctx, root }) => {
+      await seedAndSync(engine, ctx, root);
+      writeFileSync(join(root, '.gitattributes'), '* text=auto\n');
+      git(root, 'add', '.gitattributes');
+      git(root, 'commit', '-q', '-m', 'enable text=auto');
+      await performSync(engine, { repoPath: root, sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 });
+
+      await engine.setConfig('persistence.fast_import_ahead', 'true');
+      await engine.setConfig('persistence.uncommitted_precheck', 'true');
+      resetWriteSwitches();
+
+      // 1. Frontmatter-only edit on * text=auto still splices via #8109 when classifier returns unclassified_fallback.
+      const beforeFm = readFileSync(file(root), 'utf8');
+      writeFileSync(file(root), beforeFm.replace('title: Alice Example\n', 'title: Alice Example\ncustom_note: preserved\n'));
+      const spliced = await submitRememberMutation(ctx, { fact: 'Alice writes Go', entity: slug, provenance: 'test', visibility: 'world' });
+      expect(spliced.status).toBe('inserted');
+      expect(readFileSync(file(root), 'utf8')).toContain('custom_note: preserved');
+      await settleManagedGitEffects(engine);
+      await performSync(engine, { repoPath: root, sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 });
+
+      // 2. Committed external edit on * text=auto falls through cleanly to legacy #6693 pending_import (NOT plain file_database_drift).
+      const beforeExt = readFileSync(file(root), 'utf8');
+      writeFileSync(file(root), `${beforeExt}\nExternal committed text-auto edit.\n`);
+      git(root, 'add', '--', `${slug}.md`);
+      git(root, 'commit', '-q', '-m', 'external edit under text=auto');
+      let err: any = null;
+      try {
+        await submitRememberMutation(ctx, { fact: 'Alice writes Zig', entity: slug, provenance: 'test', visibility: 'world' });
+      } catch (e) { err = e; }
+      expect(err?.code).toBe('source_changed');
+      expect(String(err?.message ?? '')).toContain('has not imported yet');
+    }, { setup, databaseUrl }), 120_000);
+
+    test('back-to-back write whose prior Git effect commits between write 2 prepare and publish refreshes expectedHeadPin without parking', () => managedBrain(async ({ engine, ctx, root }) => {
+      await seedAndSync(engine, ctx, root);
+      await engine.setConfig('persistence.three_way_head_fence', 'true'); resetWriteSwitches();
+
+      // Write 1 commits DB + writes disk (B1) and leaves Git effect E1 pending (HEAD is still B0).
+      const r1 = await submitRememberMutation(ctx, { fact: 'First back-to-back fact', entity: slug, provenance: 'test', visibility: 'world' });
+      expect(r1.status).toBe('inserted');
+
+      // Stop background consumer so this test deterministically interleaves prepare -> E1 -> publish.
+      await disposePersistenceConsumer(engine);
+      // Admit + claim + prepare Write 2 BEFORE E1 runs -> Write 2 pins expectedHeadPin = blob(B0) from open E1.
+      const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      const binding = (await getWorktreeBinding(engine, 'default'))!;
+      const [src] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation FROM sources WHERE id='default'");
+      const reqId2 = randomUUID();
+      const nextContent = `${readFileSync(file(root), 'utf8')}\nSecond back-to-back line.\n`;
+      const admitted = await withRegisteredLocalWriter(engine, 'cli', async writer => admitWrite(engine, {
+        principal: writer.principal,
+        operation: 'put_page',
+        sourceId: 'default',
+        sourceIncarnation: src.incarnation,
+        slug,
+        pageId: snap.page.id,
+        requestId: reqId2,
+        callerIntent: { slug, content: nextContent, expected_revision: snap.revision },
+        intent: { slug, content: nextContent, expected_revision: snap.revision },
+        authority: { version: 1, principal: writer.principal, remote: false, scopes: ['write'], operations: null, slugPrefixes: null, sourceId: 'default', sourceIncarnation: src.incarnation },
+        worktreeId: binding.worktree_id,
+        topologyGeneration: binding.topology_generation,
+        deferrable: false,
+      }));
+      const claimed = await claimNextWrite(engine, localHostId(), 60_000);
+      expect(claimed?.id).toBe(admitted.id);
+      const prepared2 = await preparePageMutation(engine, claimed!, ctx.config);
+      expect(prepared2.file?.expectedHeadPin).toBeDefined();
+      const pinBeforeEffect = prepared2.file!.expectedHeadPin!.head_blob_before;
+
+      // Now E1 runs and commits B1 to HEAD BEFORE Write 2 publishes!
+      await settleManagedGitEffects(engine);
+      const headAfterE1 = git(root, 'show', `HEAD:${slug}.md`);
+      expect(headAfterE1).toContain('First back-to-back fact');
+
+      // Publish Write 2: coordinator refreshes expectedHeadPin under worktree lock to blob(B1) and commits cleanly!
+      const published2 = await publishMutation(engine, claimed!, prepared2, localHostId());
+      expect(published2.state).toBe('committed');
+      expect(prepared2.file!.expectedHeadPin!.head_blob_before).not.toBe(pinBeforeEffect);
+
+      // Run effects for Write 2 -> commits B2 cleanly with ZERO parked Git effects!
+      await settleManagedGitEffects(engine);
+      const parked = await engine.executeRaw<{ id: string; state: string; error_code: string | null }>(
+        "SELECT id::text AS id, state, error_code FROM persistence_effects WHERE kind='git' AND (state='failed' OR error_code='git_target_changed')",
+      );
+      expect(parked).toHaveLength(0);
+      const headAfterE2 = git(root, 'show', `HEAD:${slug}.md`);
+      expect(headAfterE2).toContain('First back-to-back fact');
+      expect(headAfterE2).toContain('Second back-to-back line.');
     }, { setup, databaseUrl }), 120_000);
 
     test('!raw_sql capability arm returns excluded/ok without touching executeRaw, and commitGitTargets fails closed on wrong mode', async () => {

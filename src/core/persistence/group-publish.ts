@@ -58,6 +58,7 @@ import { timePublicationStep } from './publication-timing.ts';
 import { assertUnboundPublication, classifyUnboundPage } from './unbound-source.ts';
 import { boundPublication, declarePublication, publicationLeaseMs, publicationTransaction, type PublicationBound } from './publication-deadline.ts';
 import { classifyMirrorPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
+import { refreshExpectedHeadPinUnderLock } from './drift-classify.ts';
 import { commitThroughDoor, doorMarker, sourceCanonicalGit, strictChanged } from './git-door.ts';
 import { settleGroupCommitNotes } from './change-reason.ts';
 import { assertNoPrivateCommit, declareStrictPublication } from './git-declared.ts';
@@ -326,6 +327,7 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
       if (member.record.staging?.before) return none;
       // A file that moved since preparation takes the single path, which decides between reprepare and refusal.
       if (file.expectedBeforeHash !== undefined && member.record.beforeHash !== file.expectedBeforeHash) return none;
+      if (file.expectedHeadPin && !(await refreshExpectedHeadPinUnderLock(file)).ok) return none;
       files.set(i, member);
     }
     // G2 (git-door.ts): a strict source's members are committed together before the transaction commits.
