@@ -313,3 +313,41 @@ export async function selectClaimableWrite<R = Record<string, unknown>>(exec: Le
   const [row] = await exec.executeRaw<R>(sql, params);
   return row ?? null;
 }
+
+export const EXPIRE_CLAIMS_SQL = `WITH expired AS (
+        SELECT r.id FROM persistence_requests r WHERE r.state='running' AND r.recovery IS NULL
+        AND r.publication_started=false AND set_config('gbrain.persistence_protocol','2',true)='2'
+        AND (r.claim_expires_at<now() OR r.claim_phase->>'token'=r.execution_token::text
+          AND concat_ws(':',r.claim_phase->'owner'->>'pid',r.claim_phase->'owner'->>'nonce',r.claim_phase->'owner'->>'start')=ANY($3::text[]))
+        AND (r.worktree_id IS NULL OR EXISTS (SELECT 1 FROM persistence_worktrees w WHERE w.id=r.worktree_id AND w.owner_host_id=$1::uuid))
+        ORDER BY r.sequence LIMIT 100 FOR UPDATE OF r SKIP LOCKED)
+        UPDATE persistence_requests r SET state='queued',execution_token=NULL,claim_expires_at=NULL,
+          preparation_attempts=r.preparation_attempts+CASE WHEN $2::boolean THEN CASE WHEN r.claim_phase->>'phase'='preparing' AND r.claim_phase->>'token'=r.execution_token::text THEN 1 ELSE 0 END ELSE 0 END
+        FROM expired WHERE r.id=expired.id`;
+
+export interface ClaimExpiry { hostId: string; charge: boolean; deadOwners: string[] }
+
+export async function expireStaleWriteClaims(exec: SqlExecutor, expiry: ClaimExpiry, opts?: QueryOpts): Promise<void> {
+  await exec.executeRaw(EXPIRE_CLAIMS_SQL, [expiry.hostId, expiry.charge, expiry.deadOwners], opts);
+}
+
+export const STAMP_WORKTREE_HEARTBEATS_SQL = `UPDATE persistence_worktrees SET heartbeat_at=now() WHERE id IN
+        (SELECT id FROM persistence_worktrees WHERE owner_host_id=$1::uuid ORDER BY id FOR UPDATE SKIP LOCKED)`;
+
+export async function stampWorktreeHeartbeats(exec: SqlExecutor, hostId: string, opts?: QueryOpts): Promise<void> {
+  await exec.executeRaw(STAMP_WORKTREE_HEARTBEATS_SQL, [hostId], opts);
+}
+
+export const LIST_HOST_CONSUMERS_SQL = `SELECT host_id::text AS host_id,pid,nonce,pid_ns,kind,mode,started_at::text AS started_at,renewed_at::text AS renewed_at,restart_required,root_barrier_age_ms,pool,
+  host_json_path,persistence_home,minted_under,version,boot_id,process_start,(EXTRACT(EPOCH FROM (now()-renewed_at))*1000)::bigint::text AS renewed_age_ms,
+  (EXTRACT(EPOCH FROM (now()-started_at))*1000)::bigint::text AS age_ms FROM persistence_consumers WHERE host_id=$1::uuid ORDER BY started_at,pid`;
+
+export interface ConsumerRowRead {
+  host_id: string; pid: number; nonce: string; pid_ns: string | null; kind: string; mode: string; started_at: string; renewed_at: string;
+  restart_required: boolean; root_barrier_age_ms: number | null; pool: unknown; host_json_path: string; persistence_home: string;
+  minted_under: unknown; version: string; boot_id?: string | null; process_start?: string | null; renewed_age_ms: string; age_ms: string;
+}
+
+export function listHostConsumerRows(exec: LegacyUnscopedRead, hostId: string, opts?: QueryOpts): Promise<ConsumerRowRead[]> {
+  return exec.executeRaw<ConsumerRowRead>(LIST_HOST_CONSUMERS_SQL, [hostId], opts);
+}

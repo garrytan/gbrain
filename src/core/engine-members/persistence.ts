@@ -1,3 +1,5 @@
+import type { ConsumerRowRead } from '../engine-sql/persistence-claims.ts';
+import type { ClaimExpiry, ClaimHeadSpec } from '../engine-sql/persistence-claims.ts';
 import type { ReceiptBudget } from '../engine-sql/persistence-housekeeping.ts';
 import type { LocalWriterListRow } from '../engine-sql/persistence-state.ts';
 import type { WriteRequestProgress, OutstandingBySource } from '../engine-sql/persistence-journal.ts';
@@ -30,6 +32,11 @@ import type { GenerationRepairFilter, HeldGenerationListRow } from '../engine-sq
 import type { IncompleteSyncReceiptSpec, OpenPassWorkSpec, IncompleteSyncReceiptRow } from '../engine-sql/checkpoint-validation.ts';
 
 export interface PersistenceMembers {
+  expireStaleWriteClaims(expiry: ClaimExpiry, opts?: { signal?: AbortSignal; direct?: boolean }): Promise<void>;
+  hasClaimableWrite(hostId: string, excludeRoots: string[], opts?: { priority?: boolean | null; signal?: AbortSignal }): Promise<boolean>;
+  selectClaimableWrite<R = Record<string, unknown>>(spec: ClaimHeadSpec): Promise<R | null>;
+  listHostConsumerRows(hostId: string, opts?: { signal?: AbortSignal; direct?: boolean }): Promise<ConsumerRowRead[]>;
+  stampWorktreeHeartbeats(hostId: string, opts?: { signal?: AbortSignal }): Promise<void>;
   readReceiptBudget(retentionKey: string, floorDays: number): Promise<ReceiptBudget>;
   listCompactableReceipts<R = Record<string, unknown>>(retentionDays: number): Promise<R[]>;
   readIncompleteSyncReceipt(spec: IncompleteSyncReceiptSpec): Promise<string | null>;

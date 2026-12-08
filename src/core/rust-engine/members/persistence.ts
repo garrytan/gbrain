@@ -3,6 +3,11 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PERSISTENCE_MEMBERS = {
+  expireStaleWriteClaims: 'persistence_journal',
+  hasClaimableWrite: 'persistence_journal',
+  selectClaimableWrite: 'persistence_journal',
+  listHostConsumerRows: 'persistence_journal',
+  stampWorktreeHeartbeats: 'persistence_journal',
   readReceiptBudget: 'persistence_journal',
   listCompactableReceipts: 'persistence_journal',
   readLiveGenerationRow: 'persistence_journal',
