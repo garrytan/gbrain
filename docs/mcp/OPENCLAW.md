@@ -90,21 +90,50 @@ checkpoints stay byte-frozen in `systemPromptAddition`, while per-turn Live
 Context, Retrieval Reflex pointers, dynamic notices, and unsettled checkpoints
 ride ephemerally in a `<gbrain_turn_context>` tail:
 
-- **Layout A (`before_model_request`, primary):** enable
-  `plugins.entries.gbrain-context-engine.hooks.allowModelRequest: true` and
-  `allowConversationAccess: true` in `openclaw.json` (OpenClaw 2026.12.4+). The
-  plugin appends the dynamic tail to the outbound provider wire payload on every
-  turn and tool-loop step without mutating stored history or tool definitions,
-  supporting Google Gemini (`generateContent` and Interactions API), Anthropic
-  Messages (strictly after `cache_control`, `tool_result`, and media blocks),
-  and OpenAI (Responses API and Chat Completions).
+- **Layout A (`before_model_request`, primary, OpenClaw `>= 2026.12.4`):**
+  OpenClaw `>= 2026.12.4` marks `before_model_request` with
+  `conversationAccess: true`, so `openclaw.plugin.json` declares
+  `contracts.conversationAccess: ["read"]` and existing configs must enable
+  **both** `hooks.allowModelRequest: true` and
+  `hooks.allowConversationAccess: true` (setting only `allowModelRequest: true`
+  without an accepted conversation-access grant causes OpenClaw `2026.12.4+` to
+  silently drop `before_model_request` with `hookCount: 0`). Omit
+  `allowModelRequest` on older OpenClaw versions (`< 2026.12.4`) whose strict
+  `hooks` schema rejects that key.
+
+  ```json
+  {
+    "plugins": {
+      "entries": {
+        "gbrain-context-engine": {
+          "enabled": true,
+          "hooks": {
+            "allowModelRequest": true,
+            "allowConversationAccess": true
+          },
+          "config": {
+            "promptCacheMode": "tail_ephemeral"
+          }
+        }
+      }
+    }
+  }
+  ```
+
+  The plugin appends the dynamic tail to the outbound provider wire payload on
+  every turn and tool-loop step without mutating stored history or tool
+  definitions, supporting Google Gemini (`generateContent` and Interactions
+  API), Anthropic Messages (strictly after `cache_control`, `tool_result`, and
+  media blocks), and OpenAI (Responses API and Chat Completions).
 - **Layout B (`before_prompt_build`, fallback):** when `allowModelRequest` is
   not granted (or an unrecognized wire shape appears) and
   `allowConversationAccess` is enabled, the plugin falls back automatically to
-  `before_prompt_build` `{ appendContext }`.
+  `before_prompt_build` `{ appendContext }` while gating
+  `before_model_request` off so the two hooks never double-inject on the same
+  turn.
 - **Legacy fallback:** on older hosts without either hook, or if neither hook
-  fires for a turn, the session degrades automatically to `legacy` delivery so
-  delivery automatically degrades to Layout B or `legacy` starting from the next turn.
+  fires for a turn, the session degrades automatically to Layout B or `legacy`
+  starting from the next turn.
 
 Stateful server-side thread requests (OpenAI Responses without `store: false`
 or with `previous_response_id` / `conversation`, or Google Interactions without

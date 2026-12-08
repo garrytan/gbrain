@@ -6,12 +6,27 @@ background. The only connections it makes then are the ones you ask for with
 `gbrain telemetry pulse` and `gbrain telemetry forget`, and only when a telemetry
 address is set.
 
-**This release sends nothing by default.** It ships no telemetry address, so
-setup doesn't ask and any telemetry choice stays on your machine. To test a
-server, set `GBRAIN_TELEMETRY_URL` in your own environment and supply its
-publishable key in `GBRAIN_TELEMETRY_KEY` if it needs one. A `.env` file in the
-current directory cannot set either. The question appears when an address is
-configured and you haven't answered yet.
+**Usage telemetry stays off by default.** Nothing is sent until you explicitly
+choose `anonymous` or `community`. By default, opted-in telemetry and `gbrain
+telemetry pulse` talk to gbrain's shared Supabase project
+(`frugpmstpnojnhfyimgv.supabase.co`) using its public publishable key, which for
+gbrain can reach only the two validated telemetry edge functions and has no
+privileges on gbrain's telemetry tables, view, or RPCs. Consent and install ids bind strictly to the canonical endpoint URL in both
+directions, so an install bound to one server (or a pre-default build) will not
+silently send or forget against another unless you re-opt in or match
+`GBRAIN_TELEMETRY_URL`. Install ids are stored per endpoint (one id per server),
+so switching servers and returning reuses the same id and `gbrain telemetry
+forget` against any server withdraws that server's id without disturbing
+another server's queue; redirects on telemetry requests are refused. To target another
+server, set `GBRAIN_TELEMETRY_URL` in your own environment (or `~/.gbrain/.env`)
+and supply its publishable key in `GBRAIN_TELEMETRY_KEY` if it needs one; set
+`GBRAIN_TELEMETRY_URL=""` in either place to disable the endpoint altogether. A `.env` file in the current directory cannot
+set `GBRAIN_TELEMETRY_URL`, `GBRAIN_TELEMETRY_KEY`, `GBRAIN_TELEMETRY`,
+`GBRAIN_TELEMETRY_SOURCE` or `GBRAIN_TEST_BLOCK_LIVE_TELEMETRY` (quarantining
+`GBRAIN_TELEMETRY`, `GBRAIN_TELEMETRY_URL` or `GBRAIN_TEST_BLOCK_LIVE_TELEMETRY`
+fails closed).
+The opt-in question appears during `gbrain init` and `gbrain setup` when you
+haven't answered yet.
 
 ## The question
 
@@ -94,13 +109,6 @@ the queue so old events are never replayed under a replacement id. It leaves you
 configured server, and `forget` can too if a local install id exists. With no
 local id, `forget` returns `no_id` without a request. The human-readable
 `show` output summarizes recent sends; use `show --json` for their payloads.
-
-## Known limits
-
-This build still ships no default telemetry address. All pre-deploy client and
-backend blockers are fixed; once the Supabase migration and edge functions are
-deployed and pass `verify.sh`, a follow-up change sets the default project
-address and publishable key in `src/core/telemetry/endpoint.ts`.
 
 ## How sending works
 
