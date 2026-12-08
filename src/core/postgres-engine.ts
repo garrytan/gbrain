@@ -6213,4 +6213,9 @@ export class PostgresEngine implements BrainEngine {
   async listFlaggedPages(opts: { sourceId?: string; since?: Date }) { return trustTierReads.listFlaggedPages(this, opts); }
 
   async listActivationSuppressedPageIds(ids: readonly number[]) { return trustTierReads.listActivationSuppressedPageIds(this, ids); }
+
+
+  listStandingPreferences(opts: { sourceId?: string; since?: Date }) { return factsTrustImpl.listStandingPreferences(this.executeRaw.bind(this), opts); }
+
+  readPairFactRow(id: number, lock?: boolean) { return factsTrustImpl.readPairFactRow(this.executeRaw.bind(this), id, lock); }
 }

@@ -5977,4 +5977,9 @@ export class PGLiteEngine implements BrainEngine {
   async listFlaggedPages(opts: { sourceId?: string; since?: Date }) { return trustTierReads.listFlaggedPages(this, opts); }
 
   async listActivationSuppressedPageIds(ids: readonly number[]) { return trustTierReads.listActivationSuppressedPageIds(this, ids); }
+
+
+  listStandingPreferences(opts: { sourceId?: string; since?: Date }) { return factsTrustImpl.listStandingPreferences(this.rawRead, opts); }
+
+  readPairFactRow(id: number, lock?: boolean) { return factsTrustImpl.readPairFactRow(this.rawRead, id, lock); }
 }
