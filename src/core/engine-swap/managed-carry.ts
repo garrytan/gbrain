@@ -17,7 +17,7 @@
  *
  * Every failure is thrown as a `CarryError` with a refusal reason; run.ts records it and refuses with the fence kept.
  */
-import { createHash } from 'node:crypto';
+import { createHash, type Hash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { quoteIdent, readKeysetRows, withDigestSession, type DigestPlan, type KeysetRow } from '../persistence/graduation-digest.ts';
 import { relationRead } from '../../shadow/seed.ts';
@@ -136,8 +136,11 @@ async function sendRows(d: CarryDeps, plan: DigestPlan, rows: readonly KeysetRow
   await d.rpc('carryManagedRows', { runId: d.runId, relation: plan.relation, rows: rows.map(r => r.values), digests: digests(plan, rows) }, CALL_MS);
 }
 
-/** Copies `r` from after `after` to its end, saving the cursor after each batch. `clear` empties it in the store first. */
-async function copyRelation(d: CarryDeps, carry: ManagedCarryRecord, r: ManagedCarryRelationPlan, clear: boolean): Promise<number> {
+const u32be = (n: number): Buffer => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+
+/** Copies `r` from after `after` to its end, saving the cursor after each batch. `clear` empties it in the store first. `interval`, for a copy from the start, takes the interval digest of every row sent. */
+async function copyRelation(d: CarryDeps, carry: ManagedCarryRecord, r: ManagedCarryRelationPlan, clear: boolean,
+  interval?: Hash): Promise<number> {
   const plan = await readPlan(d.primary, r);
   if (clear) await d.rpc('carryManagedClear', { runId: d.runId, relation: r.relation }, CALL_MS);
   const batch = d.batchRows ?? CARRY_BATCH_ROWS;
@@ -146,6 +149,7 @@ async function copyRelation(d: CarryDeps, carry: ManagedCarryRecord, r: ManagedC
   for (;;) {
     const rows = await withCarrySession(d.primary, tx => readKeysetRows(tx, plan, after, batch));
     await sendRows(d, plan, rows);
+    if (interval) for (const e of digests(plan, rows)) { const sort = Buffer.from(e.sort, 'hex'); interval.update(u32be(sort.length)).update(sort).update(Buffer.from(e.digest, 'hex')); }
     copied += rows.length;
     if (rows.length) after = rows[rows.length - 1]!.key;
     if (!carry.precopy.done) {
@@ -285,9 +289,13 @@ export async function carryAndVerifyManaged(d: CarryDeps, record: SwapRecord, pl
   let carried = 0;
   let deleted = 0;
   const checked = new Map<string, Array<{ sort: string; digest: string | null }>>();
+  const recopied = new Map<string, string>();
   for (const r of relations) {
     if (recopy.has(r.relation)) {
-      await copyRelation(d, { ...carry, precopy: { ...carry.precopy, relation: null, after: null } }, r, true);
+      // Copied whole behind the fence: the digest of what was sent is the interval digest `intervalDigest` gives, so the store's own must equal it.
+      const sent = createHash('sha256');
+      await copyRelation(d, { ...carry, precopy: { ...carry.precopy, relation: null, after: null } }, r, true, sent);
+      recopied.set(r.relation, sent.digest('hex'));
       continue;
     }
     const list = changed.get(r.relation);
@@ -319,6 +327,8 @@ export async function carryAndVerifyManaged(d: CarryDeps, record: SwapRecord, pl
     if (!f) throw new CarryError('carry_verify_failed', `the Rust store did not report ${r.relation} after the managed carry`);
     const rows = await primaryCount(d.primary, r.relation);
     if (f.rows !== rows) throw new CarryError('carry_verify_failed', `${r.relation} has ${rows} row(s) on the primary and ${f.rows} in the Rust store after the managed carry`);
+    const sent = recopied.get(r.relation);
+    if (sent !== undefined && sent !== f.digest) throw new CarryError('carry_verify_failed', `${r.relation}: the rows copied from the primary and the Rust store's digest of them differ after the managed carry`);
     const want = checked.get(r.relation) ?? [];
     for (let i = 0; i < want.length; i += CARRY_BATCH_ROWS) {
       const part = want.slice(i, i + CARRY_BATCH_ROWS);
