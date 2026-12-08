@@ -342,3 +342,11 @@ export const expireFactRows: Member<'expireFactRows'> = async (brain, sourceId, 
 export const listFenceRetireCandidates: Member<'listFenceRetireCandidates'> = async (brain, target) =>
   preimageRows(await storeCall({ member: 'listFenceRetireCandidates', slug: target.slug, sourceId: target.sourceId },
     () => brain.listFenceRetireCandidates({ sourceId: target.sourceId, slug: target.slug, incoming: target.incoming })) as Row[]);
+
+export const listUnattributedFacts: Member<'listUnattributedFacts'> = (brain, opts) => {
+  const o = takeOptions('listUnattributedFacts', opts, ['sourceIds', 'worldOnly', 'excludePrivateProvenance', 'limit', 'offset']) as typeof opts;
+  return storeCall({ member: 'listUnattributedFacts' }, () => brain.listUnattributedFacts({
+    sourceIds: o.sourceIds, worldOnly: o.worldOnly === true, limit: o.limit, offset: o.offset,
+    excludePrivate: factPolicy('listUnattributedFacts', o.excludePrivateProvenance === true),
+  }));
+};

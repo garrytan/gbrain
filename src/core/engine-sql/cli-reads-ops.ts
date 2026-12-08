@@ -1,3 +1,5 @@
+import { privateProvenanceFilterUnderPolicy } from '../search/private-visibility.ts';
+import { deletedPageProjectionHiddenSql } from '../eligibility/sql.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 
 import { activationSuppressedSql } from '../eligibility/sql.ts';
@@ -97,4 +99,25 @@ export async function nextLivePageAfter(raw: EngineRawRead, afterPageId: number)
   const { text, params } = renderFragment(sqlFragment`SELECT id, slug, source_id FROM pages WHERE id > ${afterPageId}::int AND deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))} ORDER BY id LIMIT 1`);
   const [next] = await raw<{ id: number; slug: string; source_id: string }>(text, params);
   return next ?? null;
+}
+
+export interface UnattributedFactRow {
+  id: number | string;
+  fact: string;
+  kind: string | null;
+  visibility: string;
+  source_id: string;
+  created_at: string;
+  source: string | null;
+}
+
+export async function listUnattributedFacts(raw: EngineRawRead, opts: { sourceIds: string[]; worldOnly: boolean; excludePrivateProvenance: boolean; limit: number; offset: number }): Promise<UnattributedFactRow[]> {
+  const provenance = trustedSql(opts.excludePrivateProvenance ? ` AND ${privateProvenanceFilterUnderPolicy('facts')}` : '');
+  const { text, params } = renderFragment(sqlFragment`SELECT id, fact, kind, visibility, source_id, created_at::text AS created_at, source FROM facts
+      WHERE source_id = ANY(${opts.sourceIds}::text[]) AND entity_slug IS NULL AND expired_at IS NULL
+        AND (valid_until IS NULL OR valid_until > now())
+        AND (${opts.worldOnly}::boolean = false OR visibility = 'world')${provenance}
+        AND ${trustedSql(deletedPageProjectionHiddenSql('facts', 'facts'))} AND ${trustedSql(rederiveHiddenSql('facts', 'facts'))}
+      ORDER BY id DESC LIMIT ${opts.limit} OFFSET ${opts.offset}`);
+  return raw<UnattributedFactRow>(text, params);
 }
