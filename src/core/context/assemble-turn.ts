@@ -94,7 +94,7 @@ function resolveCurrentPromptText(params: AssembleTurnParams): string | null {
     const parts = last.content
       .map((part) => (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string' ? (part as { text: string }).text : ''))
       .filter(Boolean);
-    if (parts.length > 0) return parts.join('\n');
+    if (parts.length > 0) return parts.join(' ');
   }
   return null;
 }
@@ -218,6 +218,7 @@ async function assembleTailEphemeral(
     partitionKey: preBuildPartitionKey,
   });
   if (preserved) {
+    coordinator.armPreservedRetryRebind({ sessionId: params.sessionId, sessionKey: params.sessionKey });
     const foldingBudget =
       params.tokenBudget !== undefined ? Math.max(1, params.tokenBudget - preserved.estimatedTailTokens) : undefined;
     const assembledMessages = params.foldMessages(params.messages, foldingBudget);

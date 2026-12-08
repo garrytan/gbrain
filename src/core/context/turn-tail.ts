@@ -503,6 +503,14 @@ export class TurnTailCoordinator {
     return existing;
   }
 
+  /** Arm run-ID retry rebinding when a prompt-less reassemble reuses an already-delivered tail. */
+  armPreservedRetryRebind(ref: SessionRef): void {
+    const existing = this.findEntry(ref);
+    if (existing && (existing.deliveredByModelRequest || existing.deliveredByPromptBuild)) {
+      existing.provisionalRunRebind = true;
+    }
+  }
+
   /**
    * Return undelivered one-shot notices staged by an earlier assemble() on the
    * same turn, partition, and withdrawal version so a second pre-delivery
@@ -531,8 +539,6 @@ export class TurnTailCoordinator {
           : existing.boundTurnId !== null && turnNamespaceOf(existing.boundTurnId) === incomingNs);
       if (conflictsWithExisting) return false;
       // First-time ID learned on assemble #2: fall through to history + prompt boundary check.
-    } else if (existing.assembleTurnId) {
-      return false;
     }
     if (typeof incoming.messageCount !== 'number') {
       return false;

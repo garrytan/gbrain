@@ -2266,5 +2266,75 @@ describe('OpenClaw 2026.12.4 double-assemble() lifecycle regressions (GST-5785)'
     }
   });
 
+  test('wrapped prompt hiding prior msg: ID keeps Layout A, multi-block prompt canonicalization matches messageText(), and preserved prompt-less reassemble arms run-ID retry', async () => {
+    const ws = makeWorkspace(['Final polish task']);
+    try {
+      // 1. Assemble #1 derives msg: ID from in-band user message idempotencyKey; Assemble #2 wraps prompt (losing key in synthetic tail message) -> keeps Layout A & original binding!
+      let notices = 0;
+      const c1 = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const e1 = createGBrainContextEngine({
+        workspaceDir: ws,
+        contextFolding: false,
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: c1,
+        coreLane: createOpenClawCoreLane({
+          workspaceDir: ws,
+          timeoutMs: 500,
+          fetcher: async () => {
+            notices += 1;
+            return {
+              kind: 'fresh',
+              identity: 'v2/brain=b1/sources=default/g=1/wd=0',
+              value: {
+                text: '## Core Memory\nStable',
+                pressure: null,
+                learned: notices === 1 ? { run_id: 'lr-wrap-id', text: 'Kept across hidden msg ID.' } : null,
+                atRisk: null,
+              },
+            };
+          },
+        }),
+      });
+      const r1 = { sessionId: 's-hide-msg-id', sessionKey: 'agent:main:main' };
+      const msgsWithKey = [
+        { role: 'user', content: 'Earlier' },
+        { role: 'assistant', content: 'Reply' },
+        { role: 'user', content: 'Deploy now', idempotencyKey: 'ikey-77' } as never,
+      ];
+      await e1.assemble({ ...r1, messages: msgsWithKey, prompt: 'Deploy now' });
+      await e1.assemble({ ...r1, messages: msgsWithKey, prompt: '<ctx>meta</ctx>\n\nDeploy now' });
+      expect(c1.effectiveMode(r1)).toBe('model_request');
+      const t1 = c1.resolveForModelRequest({ ...r1, turnId: 'run:hm-1' });
+      expect(t1).toContain('Final polish task');
+      expect(t1).toContain('Kept across hidden msg ID.');
+
+      // 2. Multi-block structured user message matches explicit prompt canonicalized with spaces
+      const c2 = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const e2 = createGBrainContextEngine({ workspaceDir: ws, contextFolding: false, promptCacheMode: 'tail_ephemeral', tailCoordinator: c2 });
+      const r2 = { sessionId: 's-multiblock', sessionKey: 'agent:main:main' };
+      const structuredMsgs = [
+        { role: 'user', content: [{ type: 'text', text: 'Check' }, { type: 'text', text: 'status' }] },
+      ];
+      await e2.assemble({ ...r2, messages: structuredMsgs });
+      await e2.assemble({ ...r2, messages: structuredMsgs, prompt: 'Check status' });
+      expect(c2.effectiveMode(r2)).toBe('model_request');
+      expect(c2.resolveForModelRequest({ ...r2, turnId: 'run:mb-1' })).toContain('Final polish task');
+
+      // 3. Prompt-less preserved reassemble after delivered run:r1 arms retry rebinding for fresh run:r2
+      const c3 = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const e3 = createGBrainContextEngine({ workspaceDir: ws, contextFolding: false, promptCacheMode: 'tail_ephemeral', tailCoordinator: c3 });
+      const r3 = { sessionId: 's-preserved-retry', sessionKey: 'agent:main:main' };
+      const tx = [{ role: 'user', content: 'Run report' }];
+      await e3.assemble({ ...r3, messages: tx, prompt: 'Run report' });
+      expect(c3.resolveForModelRequest({ ...r3, turnId: 'run:pr-1' })).toContain('Final polish task');
+      c3.markModelRequestDelivered(r3);
+      // Prompt-less reassemble with identical transcript hits preserved path AND arms provisionalRunRebind
+      await e3.assemble({ ...r3, messages: tx });
+      expect(c3.resolveForModelRequest({ ...r3, turnId: 'run:pr-2' })).toContain('Final polish task');
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
 });
 
