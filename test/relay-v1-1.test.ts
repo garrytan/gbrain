@@ -243,7 +243,7 @@ afterEach(() => {
 
 describe('01M99H360Z07DMNXJYP54JBZ29: expected_reconciler_generation guard on finalized_reconciler_record', () => {
   test('IPC POST /respond, /respond-chore, and /respond-reward-redeem reject finalized_reconciler_record when expected_reconciler_generation is omitted or mismatched', async () => {
-    const ipc: UpstreamIpcServerHandle = await startUpstreamIpcServer({ store, dir: relayDir, env: ENV });
+    const ipc: UpstreamIpcServerHandle = await startUpstreamIpcServer({ store, dir: relayDir, env: ENV, now: () => BASE_NOW });
     const secret = readFileSync(ipc.secretPath, 'utf8').trim();
     const rawPost = async (path: string, body: Record<string, unknown>) => {
       const res = await fetch(`http://localhost${RELAY_UPSTREAM_PREFIX}${path}`, {
@@ -821,7 +821,7 @@ describe('Intent 1: bobochang.youtube.video_permission.v1 — isolated AI evalua
 
 describe('Intent 2: bobochang.activity.detailed_digest.v1 — storage, window query, isolation & inert digest card', () => {
   test('stores sanitized detailed digest in relay.sqlite, emits inert GHome card, queries by child/window, and blocks secrets', async () => {
-    const ipc = await startUpstreamIpcServer({ store, dir: relayDir, env: ENV });
+    const ipc = await startUpstreamIpcServer({ store, dir: relayDir, env: ENV, now: () => BASE_NOW });
     const client = createUpstreamIpcClient({ socketPath: ipc.socketPath, secretPath: ipc.secretPath });
     const adapter = new OpenClawAdapter({ ghomeDir });
     const listener = new RelayListener({ transport: createIpcBackedTransport(client), adapter });
@@ -902,7 +902,7 @@ describe('Intent 2: bobochang.activity.detailed_digest.v1 — storage, window qu
 
 describe('Intent 3: bobochang.homework.sync.v1 — Schoology snapshot push, per-child isolation & kid check-ins', () => {
   test('pushes sanitized per-child homework via IPC, answers kid sync with check-in merging, preserves verified_done, and blocks secrets/URLs', async () => {
-    const ipc = await startUpstreamIpcServer({ store, dir: relayDir, env: ENV });
+    const ipc = await startUpstreamIpcServer({ store, dir: relayDir, env: ENV, now: () => BASE_NOW });
     const client = createUpstreamIpcClient({ socketPath: ipc.socketPath, secretPath: ipc.secretPath });
 
     try {
@@ -989,7 +989,7 @@ describe('Intent 3: bobochang.homework.sync.v1 — Schoology snapshot push, per-
 
 describe('Intent 4: bobochang.karma.sync.v1 — conscientious citizen karma, bedtime bonus & zero meal photos', () => {
   test('syncs karma state atomically, blocks cross-child spoofing, rejects photos/secrets, and exposes read over Unix IPC', async () => {
-    const ipc = await startUpstreamIpcServer({ store, dir: relayDir, env: ENV });
+    const ipc = await startUpstreamIpcServer({ store, dir: relayDir, env: ENV, now: () => BASE_NOW });
     const client = createUpstreamIpcClient({ socketPath: ipc.socketPath, secretPath: ipc.secretPath });
 
     try {
@@ -2388,7 +2388,7 @@ describe('Pass-1 review hardening: rollback safety, state-machine cells, bounded
       undoable_until: new Date(BASE_NOW + 600_000).toISOString(),
     };
 
-    const ipc = await startUpstreamIpcServer({ store, dir: relayDir, env: ENV });
+    const ipc = await startUpstreamIpcServer({ store, dir: relayDir, env: ENV, now: () => BASE_NOW });
     const client = createUpstreamIpcClient({ socketPath: ipc.socketPath, secretPath: ipc.secretPath });
     try {
       // Missing relay_messages row
