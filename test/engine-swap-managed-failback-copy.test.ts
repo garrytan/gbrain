@@ -73,6 +73,27 @@ for (const arm of arms) {
       expect(await w.primary.executeRaw('SELECT mode_epoch::text AS e FROM persistence_brain')).toEqual([{ e: rustMode!.e }]);
     });
 
+    const paused = { armed: false };
+    scenario(arm, 'T3: a stop in the managed copy leaves the swap-time mode, and the rerun writes the paused mode of the Rust engine', async w => {
+      await writeManagedAfterSwap(w.rust);
+      await rustManaged(w.rust, false);
+      const modeSql = 'SELECT enabled, mode_epoch::text AS e FROM persistence_brain';
+      const swapTime = await w.primary.executeRaw<{ enabled: boolean; e: string }>(modeSql);
+      const [onRust] = await w.rust.executeRaw<{ enabled: boolean; e: string }>(modeSql);
+      expect(onRust!.enabled).toBe(false);
+      expect(swapTime).not.toEqual([onRust]);
+      paused.armed = true;
+      await rejection(runPlanned(w));
+      expect(paused.armed).toBe(false);
+      expect(await w.primary.executeRaw(modeSql)).toEqual(swapTime);
+      const done = await runPlanned(w);
+      expect(done.failback!.state).toBe('succeeded');
+      expect(await w.primary.executeRaw(modeSql)).toEqual([onRust]);
+      await expectManagedEqual(w.primary, w.rust);
+    }, () => ({ progress: line => {
+      if (paused.armed && line === `engine failback: managed ${COPY_ORDER[COPY_ORDER.length - 1]} copied`) { paused.armed = false; throw new Error('stopped'); }
+    } }));
+
     // T4: a stop at each step; a fresh plan and run (or --resume once switched) ends equal.
     const stops: Array<{ name: string; over: (st: { armed: boolean }, w: { primary: BrainEngine; rust: BrainEngine }) => Partial<FailbackDeps>; resume?: true }> = [
       { name: 'after save planned', over: st => ({ progress: line => { if (st.armed && line === 'engine failback: planned') { st.armed = false; throw new Error('stopped'); } } }) },
