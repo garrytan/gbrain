@@ -701,6 +701,26 @@ fn the_idle_probe_counts_worktree_work_only_for_the_owner() {
 }
 
 #[test]
+fn c5_unmanaged_native_skill_publication_needs_no_worktree_but_managed_work_does() {
+    let s = store();
+    let input = |n: u8| -> WriteRequestInsert {
+        serde_json::from_value(json!({
+            "principalKind": "local_cli", "principalId": "p1",
+            "requestId": format!("b0000000-0000-4000-8000-0000000000{n:02x}"),
+            "operation": "put_skill", "sourceId": "default", "sourceIncarnation": incarnation(&s),
+            "slug": "skills/example", "digest": "d", "intent": {}, "authority": {},
+            "intentBytes": 0, "terminalReservation": 0, "targetKind": "skill_bundle",
+            "protocolVersion": 2, "admitterVersion": "v", "counterKeys": [], "state": "queued",
+            "worktreeId": null,
+        })).unwrap()
+    };
+    let inserted = s.insert_write_request(&input(48)).unwrap();
+    edit(&s, inserted["id"].as_str().unwrap(), |r| r.state = "running".into());
+    s.set_brain_enabled(true).unwrap();
+    assert!(s.insert_write_request(&input(49)).is_err(), "managed work still needs its owner");
+}
+
+#[test]
 fn c5_terminal_skill_history_survives_draining_but_new_and_running_work_refuse() {
     let s = store();
     worktree(&s, WT, Some(HOST), "draining");
