@@ -101,7 +101,10 @@ fn ship_restore_does_not_leave_a_carried_owner_active() {
         "settings": []
     }))
     .unwrap();
+    let registration = keys::meta("shared_skill_owner_protocol/test-owner");
+    s.write(|tx| tx.put(&registration,b"{}" )).unwrap();
     s.restore_quarantine(&plan).unwrap();
+    assert!(s.read().unwrap().get(&registration).unwrap().is_none());
     let row: Value = get_json(
         &*s.read().unwrap(),
         &crate::persistence::worktrees::worktree_key(U1),
@@ -333,4 +336,36 @@ fn ship_json_null_topology_recovery_refuses_atomically() {
     assert!(error.message.contains("persistence_topology_changes.recovery"),"{error:?}");
     assert_eq!(native_count(&s,"persistence_topology_changes"),0);
     assert!(s.read().unwrap().get(&keys::meta(STATE)).unwrap().is_none());
+}
+
+#[test]
+fn ship_legacy_accepted_marker_stays_sealed_after_replacement() {
+    let s=store();s.import_relation(SEED,"config",vec![]).unwrap();
+    s.write(|tx| put_json(tx,&keys::meta("engine_swap.fence"),&json!({"run_id":"old","state":"accepted"}))).unwrap();
+    s.install_swap_fence("replacement").unwrap();s.release_swap_fence("replacement").unwrap();
+    assert!(put(&s,"persistence_worktrees",vec![worktree_row(&s,U1)]).is_err());
+}
+
+#[test]
+fn ship_later_fence_accepts_without_reopening_a_sealed_carry() {
+    let s=store();put_one(&s,"persistence_worktrees",worktree_row(&s,U1));finish(&s);s.accept_swap_fence(RUN).unwrap();
+    s.install_swap_fence("later").unwrap();s.accept_swap_fence("later").unwrap();
+    assert!(put(&s,"persistence_worktrees",vec![worktree_row(&s,U1)]).is_err());
+}
+
+#[test]
+fn ship_json_parse_failure_never_echoes_private_column_values() {
+    let s=store();let mut row=request(&s,U1,U2,"1","committed");
+    row.insert("intent".into(),Some(format!(r#"{{"private":"sentinel-do-not-echo","number":1{}}}"#,"0".repeat(400))));
+    let error=put(&s,"persistence_requests",vec![row]).unwrap_err();
+    assert!(!error.message.contains("sentinel-do-not-echo"),"{error:?}");
+}
+
+#[test]
+fn ship_required_request_columns_refuse_sql_null() {
+    for column in ["publication_started","recovery_bytes","intent_bytes","terminal_reservation","compacted","target_kind","protocol_version","preparation_attempts","transient_interruptions"] {
+        let s=store();let mut row=request(&s,U1,U2,"1","committed");row.insert(column.into(),None);
+        assert!(put(&s,"persistence_requests",vec![row]).is_err(),"NULL {column} accepted");
+        assert_eq!(native_count(&s,"persistence_requests"),0);
+    }
 }
