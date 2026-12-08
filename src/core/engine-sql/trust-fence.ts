@@ -82,3 +82,56 @@ export async function detachFenceFactRows(raw: Pick<BrainEngine, 'executeRaw'>, 
 export async function moveGuardedFenceRows(raw: Pick<BrainEngine, 'executeRaw'>, moves: readonly FenceRowMove[]): Promise<void> {
   await raw.executeRaw(MOVE_GUARDED_ROWS_SQL, [JSON.stringify(moves)]);
 }
+
+export type HeldTable = 'takes' | 'timeline_entries';
+
+const OPEN_CONTEST_TAKES_SQL = `EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.status = 'pending' AND tp.action = 'forget'
+  AND tp.target_table = 'takes' AND tp.target_id = x.id)`;
+
+const OPEN_CONTEST_TIMELINE_SQL = `EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.status = 'pending' AND tp.action = 'forget'
+  AND tp.target_table = 'timeline_entries' AND tp.target_id = x.id)`;
+
+export interface HeldRowsQuery { table: HeldTable; pageId: number; ids: readonly number[]; writer?: string; pending?: boolean }
+
+export async function listHeldRows(exec: LegacyUnscopedRead, q: HeldRowsQuery): Promise<Array<{ id: number; trust_tier: string }>> {
+  if (q.table !== 'takes' && q.table !== 'timeline_entries') throw new Error(`listHeldRows: unknown table ${String(q.table)}`);
+  if (!q.ids.length) return [];
+  const table = trustedSql(q.table === 'takes' ? 'takes' : 'timeline_entries');
+  const named = q.writer !== undefined;
+  const writerFrom = named ? sqlFragment` CROSS JOIN (SELECT ${q.writer}::text AS writer) w` : sqlFragment``;
+  const rank = trustedSql(trustRankSql('x.trust_tier'));
+  const writer = named ? trustedSql(trustRankSql('w.writer')) : trustedSql(WRITER_RANK_SQL);
+  const contest = !q.pending ? sqlFragment``
+    : q.table === 'takes' ? sqlFragment` OR ${trustedSql(OPEN_CONTEST_TAKES_SQL)}` : sqlFragment` OR ${trustedSql(OPEN_CONTEST_TIMELINE_SQL)}`;
+  const rows = (await exec.run<{ id: number | string; trust_tier: string }>(sqlFragment`SELECT x.id, x.trust_tier FROM ${table} x${writerFrom}
+      WHERE x.page_id = ${q.pageId} AND x.id = ANY(${[...q.ids]}::bigint[]) AND (${rank} > ${writer}${contest}) ORDER BY x.id FOR UPDATE OF x`)).rows;
+  return rows.map(r => ({ id: Number(r.id), trust_tier: r.trust_tier }));
+}
+
+export interface GuardedTakeRowsQuery {
+  incoming: ReadonlyArray<{ page_id: number; row_num: number; claim: string; kind: string; holder: string; active: boolean }>;
+  gone: ReadonlyArray<{ page_id: number; row_num: number }>;
+  pending?: boolean;
+}
+
+export interface GuardedTakeRow { id: number; page_id: number; row_num: number; trust_tier: string; change: 'removed' | 'replaced' | 'deactivated' }
+
+export async function listGuardedTakeRows(exec: LegacyUnscopedRead, q: GuardedTakeRowsQuery): Promise<GuardedTakeRow[]> {
+  if (!q.incoming.length && !q.gone.length) return [];
+  const rank = trustedSql(trustRankSql('x.trust_tier'));
+  const writer = trustedSql(WRITER_RANK_SQL);
+  const contest = q.pending ? sqlFragment` OR ${trustedSql(OPEN_CONTEST_TAKES_SQL)}` : sqlFragment``;
+  const pageIds = [...new Set([...q.incoming, ...q.gone].map(r => r.page_id))];
+  const rows = (await exec.run<{ id: number | string; page_id: number | string; row_num: number | string; trust_tier: string; change: GuardedTakeRow['change'] }>(sqlFragment`SELECT x.id, x.page_id, x.row_num, x.trust_tier,
+      CASE WHEN n.row_num IS NULL THEN 'removed' WHEN (x.claim, x.kind, x.holder) IS DISTINCT FROM (n.claim, n.kind, n.holder) THEN 'replaced'
+        ELSE 'deactivated' END AS change
+    FROM takes x
+    LEFT JOIN jsonb_to_recordset(${JSON.stringify(q.incoming)}::text::jsonb) AS n(page_id integer, row_num integer, claim text, kind text, holder text, active boolean)
+      ON n.page_id = x.page_id AND n.row_num = x.row_num
+    LEFT JOIN jsonb_to_recordset(${JSON.stringify(q.gone)}::text::jsonb) AS g(page_id integer, row_num integer) ON g.page_id = x.page_id AND g.row_num = x.row_num
+    WHERE x.page_id = ANY(${pageIds}::integer[]) AND (${rank} > ${writer}${contest})
+      AND (g.row_num IS NOT NULL OR (n.row_num IS NOT NULL
+        AND ((x.claim, x.kind, x.holder) IS DISTINCT FROM (n.claim, n.kind, n.holder) OR (x.active AND NOT n.active))))
+    ORDER BY x.page_id, x.row_num FOR UPDATE OF x`)).rows;
+  return rows.map(r => ({ id: Number(r.id), page_id: Number(r.page_id), row_num: Number(r.row_num), trust_tier: r.trust_tier, change: r.change }));
+}

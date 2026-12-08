@@ -1,3 +1,4 @@
+import type {HeldRowsQuery,GuardedTakeRowsQuery,GuardedTakeRow} from '../engine-sql/trust-fence.ts';
 import type {TakesLeavingFence} from '../engine-sql/takes-reads.ts';
 import type {InlinePageRegionsRow} from '../engine-sql/write-guards.ts';
 import type {PageTierRef} from '../engine-sql/takes-reads.ts';
@@ -26,6 +27,8 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  listGuardedTakeRows(q: GuardedTakeRowsQuery): Promise<GuardedTakeRow[]>;
+  listHeldRows(q: HeldRowsQuery): Promise<Array<{ id: number; trust_tier: string }>>;
   writeFenceTakeResolutions(pageId: number, resolutions: string): Promise<void>;
   clearChangedTakeResolutions(pageId: number, claims: string): Promise<void>;
   moveGuardedFenceRows(moves: readonly import('../engine-sql/trust-fence.ts').FenceRowMove[]): Promise<void>;
