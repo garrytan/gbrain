@@ -549,6 +549,15 @@ for (const arm of arms) {
       expect(await inHome(w, async () => failback.strandedAfterRestore(readSwapRecord(w.deps.recordPath)!))).toBe(false);
       expect(await primaryFenced(w.primary, RUN)).toBe(true);
     }, () => ({ fs: stopBeforeSwitched(stranded) }));
+    if (arm.previous.engine === 'postgres') scenario(arm, 'B: a fresh process proves the original Postgres destination', async w => {
+      w.deps.prober = subprocessProber([process.execPath, join(process.cwd(), 'src/cli.ts')], {
+        PATH: process.env.PATH, HOME: w.home, GBRAIN_HOME: w.home, TMPDIR: '/var/tmp',
+      });
+      const plan = await inHome(w, () => planFailback(w.deps));
+      const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+      expect(done.failback!.state).toBe('succeeded');
+      expect(done.failback!.probe!.brain_ref).toBe(await readBrainRef(w.primary));
+    });
     if (arm.previous.engine === 'postgres') scenario(arm, 'B: a fresh process connected to another Postgres brain cannot prove the failback destination', async w => {
       const other = await isolatedPersistencePostgres(URL_!, 'instance', 2, { collation: 'en_US' });
       try {

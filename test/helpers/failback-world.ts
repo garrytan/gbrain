@@ -15,6 +15,7 @@ import { fencePrimary, markPrimaryCutover } from '../../src/core/engine-swap/fen
 import { writeSwapRecord, type SwapRecord } from '../../src/core/engine-swap/record.ts';
 import { verifyFailback, type FailbackDeps } from '../../src/core/engine-swap/failback.ts';
 import { shadowBrainKey } from '../../src/shadow/state.ts';
+import { readBrainRef } from '../../src/core/brain-ref.ts';
 
 export const RUN = '00000000-0000-4000-8000-00000000fb01';
 export const HOST = '00000000-0000-4000-8000-00000000fb02';
@@ -136,7 +137,8 @@ export async function openFailbackWorld(arm: FailbackArm, over: (w: { primary: B
   const deps: FailbackDeps = {
     primary, rust, recordPath, brainKey: arm.previous.key, runDir: join(home, '.gbrain', 'engine-swap', arm.previous.key),
     writers: async () => null,
-    prober: async () => ({ effective_engine: arm.previous.engine, database_path: arm.previous.database_path || null, ok: true }),
+    prober: async () => ({ effective_engine: arm.previous.engine, database_path: arm.previous.database_path || null, ok: true,
+      ...(arm.previous.engine === 'postgres' ? { brain_ref: await readBrainRef(primary) } : {}) }),
     ...over({ primary, rust }),
   };
   return { home, primary, rust, deps, close: async () => {

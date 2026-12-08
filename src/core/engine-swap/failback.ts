@@ -35,6 +35,7 @@ import { copyManaged, failbackSourceIds, managedGate, managedMismatch, managedPa
 import { FACT_COLUMNS_WITHOUT_READ, failbackLosses, hashOf, MANAGED_FAILBACK_RELATIONS, isSegmented, refKey, UnboundedReadError, type FailbackLosses } from './failback-read.ts';
 import { withFailbackOwner, type FailbackOwnerDeps } from './failback-owner.ts';
 import { engineSwapFence } from '../rust-engine/swap-fence-op.ts';
+import { readBrainRef } from '../brain-ref.ts';
 
 /** The losses failback accepts and shows with counts before it writes; every other loss is named in `losses`. */
 export const FAILBACK_ACCEPTED_LOSSES = ['page_version_collapse', 'new_row_ids'] as const;
@@ -361,6 +362,8 @@ export async function runFailback(deps: FailbackDeps, expect: string): Promise<S
 async function runFailbackOwned(deps: FailbackDeps, expect: string): Promise<SwapRecord> {
   const record = await checkedRecord(deps);
   const previous = record.switch!.previous;
+  const destination = previous.engine === 'postgres' ? await readBrainRef(deps.primary) : null;
+  if (previous.engine === 'postgres' && !destination) throw unavailable('the recorded Postgres destination has no readable brain reference.');
   const saved = { runDir: deps.runDir, runId: record.run_id };
   if (record.failback?.state !== 'switched' && !strandedAfterRestore(record)) {
     const writer = await writerRefusal(deps);
@@ -441,7 +444,7 @@ async function runFailbackOwned(deps: FailbackDeps, expect: string): Promise<Swa
   await deps.beforeProbe?.();
   const probe = await deps.prober();
   record.failback!.probe = { ...probe, at: (deps.now?.() ?? new Date()).toISOString() };
-  if (!probeOk(probe, previous)) {
+  if (!probeOk(probe, previous) || (previous.engine === 'postgres' && probe.brain_ref !== destination)) {
     fail(record, deps, 'route_probe_failed', 'verification_incomplete');
     throw swapRefusal('verification_incomplete', `a fresh process did not open the ${previous.engine} engine (it saw ${probe.effective_engine ?? 'no engine'}${probe.ok ? '' : ', probe failed'}).`,
       'The old engine has authority and takes writes again; the Rust store is unchanged. Fix what the probe names, then check with gbrain engine status --probe.');

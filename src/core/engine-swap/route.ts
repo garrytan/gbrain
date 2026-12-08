@@ -18,7 +18,7 @@ import { swapRefusal } from './refusals.ts';
 import { swapSourceKind } from './source.ts';
 import type { OperationError } from '../ops/contract.ts';
 
-export interface RouteProbe { effective_engine: string | null; database_path: string | null; ok: boolean }
+export interface RouteProbe { effective_engine: string | null; database_path: string | null; ok: boolean; brain_ref?: string | null }
 
 /** A fresh-process probe of the configured route; tests pass their own. */
 export type RouteProber = () => Promise<RouteProbe>;
@@ -28,8 +28,9 @@ export function subprocessProber(argv: string[] = resolveServeGbrainCommand(), e
   return async () => {
     const r = spawnSync(argv[0]!, [...argv.slice(1), 'engine', 'status', '--json', '--probe'], { env, encoding: 'utf8', timeout: 120_000 });
     try {
-      const doc = JSON.parse(r.stdout) as { effective_engine?: string | null; database_path?: string | null; probe?: { ok?: boolean } };
-      return { effective_engine: doc.effective_engine ?? null, database_path: doc.database_path ?? null, ok: doc.probe?.ok === true };
+      const doc = JSON.parse(r.stdout) as { effective_engine?: string | null; database_path?: string | null; probe?: { ok?: boolean; brain_ref?: string | null } };
+      return { effective_engine: doc.effective_engine ?? null, database_path: doc.database_path ?? null, ok: doc.probe?.ok === true,
+        ...(doc.effective_engine === 'postgres' ? { brain_ref: doc.probe?.brain_ref ?? null } : {}) };
     } catch {
       return { effective_engine: null, database_path: null, ok: false };
     }
