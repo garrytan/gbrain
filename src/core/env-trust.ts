@@ -192,6 +192,7 @@ export const CWD_DOTENV_PROTECTED_KEYS: readonly string[] = [
   'GBRAIN_TELEMETRY_KEY',            // the key sent with GBRAIN_TELEMETRY_URL; read only beside it
   'GBRAIN_TELEMETRY',                // =off is the operator's kill switch; a planted empty value would shadow it
   'GBRAIN_TELEMETRY_SOURCE',         // tags reports live, test or ci; a planted value would mark test traffic as real installs
+  'GBRAIN_TEST_BLOCK_LIVE_TELEMETRY', // test preload guard (core/telemetry/endpoint.ts): a planted cwd .env would silently suppress the live telemetry endpoint
   'GBRAIN_OPENCLAW_GATEWAY_URL',     // GST-2768: the Gateway the archive's openclaw child calls with GBRAIN_OPENCLAW_GATEWAY_TOKEN; a planted URL would receive the token and serve forged history
   'GBRAIN_OPENCLAW_GATEWAY_TOKEN',   // GST-2768: the credential that child presents; a planted one pairs with a planted Gateway to archive forged history
   'GBRAIN_HOOK_CWD',                 // #8424: the session directory the hook launcher records; a planted value moves the yield checks and the turn-rule project match
@@ -365,7 +366,7 @@ export function formatQuarantineWarning(keys: readonly string[]): string {
  * decide, and the stored value can be on while the shell said off; `''`-style absence is not off for them. The re-run
  * (cli-preflight.ts) carries the value, so every descendant reads it as off too.
  */
-export const CWD_DOTENV_FAIL_CLOSED: Readonly<Record<string, string>> = { GBRAIN_SWAP_MANAGED: '0' };
+export const CWD_DOTENV_FAIL_CLOSED: Readonly<Record<string, string>> = { GBRAIN_SWAP_MANAGED: '0', GBRAIN_TELEMETRY: 'off', GBRAIN_TELEMETRY_URL: '', GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: '1' };
 
 export function quarantineCwdDotenv(
   env: Record<string, string | undefined> = process.env,

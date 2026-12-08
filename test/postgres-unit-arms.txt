@@ -198,7 +198,6 @@ test/engine-parity/collate-engine-sql.test.ts
 test/engine-parity/collate-ontology-config.test.ts
 test/engine-parity/collate-persistence-b.test.ts
 test/engine-parity/collate-referrer-ties.test.ts
-test/engine-parity/collate-repair-scans.test.ts
 test/engine-parity/collate-schema-pack-samples.test.ts
 test/engine-parity/collate-slug-sources.test.ts
 test/engine-parity/collate-ties.test.ts
@@ -384,6 +383,7 @@ test/extract-facts-fence-failure-health-8758.test.ts
 test/extract-stale-frontmatter-loop-9295.test.ts
 test/extract-stale-managed-signal-gbra438.test.ts
 test/extract-timeline-from-meetings-managed.test.ts
+test/extraction-pending-privacy.test.ts
 test/extraction-watermark-atoms.test.ts
 test/fact-embedding-oversized-7211.test.ts
 test/fact-fence-adoption-exits.test.ts
@@ -828,9 +828,11 @@ test/persistence-capacity-notices.test.ts
 test/persistence-commit-durability.test.ts
 test/persistence-deactivate.test.ts
 test/persistence-diagnostics.test.ts
+test/persistence-drift-classifier.test.ts
 test/persistence-edit-embedding-reuse.test.ts
 test/persistence-effect-claim-loss.test.ts
 test/persistence-embedding-noop-settle.test.ts
+test/persistence-fast-import-head.test.ts
 test/persistence-file-import.test.ts
 test/persistence-git-subdir-origin.test.ts
 test/persistence-graph-publication.test.ts
@@ -863,6 +865,7 @@ test/persistence-sync-holds.test.ts
 test/persistence-sync-lease.test.ts
 test/persistence-sync-metafile-pages.test.ts
 test/persistence-topology-recovery-unmanaged.test.ts
+test/persistence-uncommitted-precheck.test.ts
 test/persistence-write-interrupted.test.ts
 test/persistence-write-stall.test.ts
 test/persistence-writer-fences.test.ts

@@ -508,7 +508,7 @@ export async function readRevisionAttestations(exec: Exec, sourceId: string, inc
 }
 
 /** `U_db`: open requests of the worktree (the `persistence_requests_pending` index) and pending Git effects of the source. */
-async function readOpenWork(exec: Exec, sourceId: string, incarnation: string, worktreeId: string): Promise<{ pageIds: Set<number>; origins: Set<string>; writes: number; statements: number }> {
+export async function readOpenWork(exec: Exec, sourceId: string, incarnation: string, worktreeId: string): Promise<{ pageIds: Set<number>; origins: Set<string>; writes: number; statements: number }> {
   // A write admitted with sync.write_through=false carries no worktree (page-mutations.ts), so the incarnation's
   // worktree-less requests are open work too.
   const [requests, effects] = await Promise.all([syncRows<{ page_id: number | null; source_path: string | null; path: string | null }>(exec, 'open_requests', [worktreeId, sourceId, incarnation]),

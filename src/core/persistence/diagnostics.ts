@@ -172,6 +172,14 @@ export async function readWriterDiagnostics(engine: BrainEngine) {
     const stamped = Object.fromEntries(Object.entries(w).map(([key, value]) => [key === 'heartbeat_at' ? 'owner_stamped_at' : key, value]));
     return { ...stamped, owner_live: owner ? owner.live : null, owner_last_active: owner?.last_active ?? null };
   });
+  const [fastImportActive] = await engine.executeRaw<{ count: number | string }>(
+    `SELECT COUNT(*)::integer AS count FROM persistence_requests
+     WHERE operation='fast_import_head' AND (state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL)`,
+  );
+  const [pinnedGit] = await engine.executeRaw<{ count: number | string }>(
+    `SELECT COUNT(*)::integer AS count FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id
+     WHERE e.kind='git' AND e.state<>'committed' AND NOT (e.data ? 'settled') AND (e.data ? 'head_pin' OR e.data ? 'head_pins')`);
+  const pinned_git_effects_active_count = Number(pinnedGit?.count ?? 0);
   const limits = await readJournalLimits(engine);
   // #6278: the budgets, ceiling, attempt limit and switch in effect, next to every running blocker's step age.
   const snapshot = await readWriteSwitchSnapshot(engine).catch(() => null);
@@ -195,7 +203,7 @@ export async function readWriterDiagnostics(engine: BrainEngine) {
     ? 'The process that answered has no resident consumer (a one-shot CLI, for example); another process may own writes. See worktrees and bindings for ownership.'
     : 'The resident consumer of the process that answered this status.' };
   return { ...brain, sampled_at: new Date().toISOString(), publication_concurrency: publicationConcurrency(engine),
-    local_process_ingress, worktrees: worktreeRows, counters, queue, effects,
+    local_process_ingress, worktrees: worktreeRows, counters, queue, effects, fast_import_active_count: Number(fastImportActive?.count ?? 0), pinned_git_effects_active_count,
     limits: Object.fromEntries(Object.entries(limits).filter(([, value]) => Number.isFinite(value))), capacity: capacityDiagnostics(counters, limits), preparation_policy,
     recent_failures: failures.map(row => ({ ...row, next_action: recentFailureNextAction(row) })),
     backend_visibility: backends.visibility,

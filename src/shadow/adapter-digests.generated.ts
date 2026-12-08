@@ -15,7 +15,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/doctor.ts", "d0c9d431ead90f1eb7316df975c89f940a7f1fc893154f844ea031815c4bb1f4"],
 
-  ["members/facts.ts", "26197d8248e30fd10aa1a76122e8a62276fb7774c10f5fc066baca365221bccf"],
+  ["members/facts.ts", "139a0972632b85729ffeb378c977eee9493d5c0ab0d222fdb505120f0afe4074"],
 
   ["members/foundation.ts", "b40096dc48242456b5dfcb6c0eb695ffcaa5c943ae09e31314e8a4a8589bbd9e"],
 
@@ -23,7 +23,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/ledgers.ts", "ea5a7aba51fd5cae04c1e08c0e92da5055e221674fad63629515c8621185fc4b"],
 
-  ["members/pages.ts", "28bc094faefcedf3d371472eda651652a4d52422126f7a642926c1df9baf5a98"],
+  ["members/pages.ts", "49ef86d59c2b215f3738a52f5dd09af23f30fa96e4e83e9673448f1b787cd070"],
 
   ["members/persistence.ts", "9cdd896b59426e2f639b1ffab8c7f67b8e8b661f95c6154ace3e01a715e7d424"],
 
@@ -215,7 +215,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-remember.ts", "233ef413b959208ffdea59680687da503fd61721789c85b77d5ecbdedc254a6a"],
 
-  ["store-members/facts-repair.ts", "d69150b1a5c985ca8b0ce92b798005d181ebf705baee3e03f91a354d834486c6"],
+  ["store-members/facts-repair.ts", "86187a0f25df4c182f82502811af49afc8442f8e4f0f08646cf459c2bf9fd6d9"],
 
   ["store-members/facts-rest.ts", "c9710589642b741e04b1e5775f78dc487ed4ab1eea0fd9905961497e8c13256d"],
 
@@ -301,7 +301,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/jobs.ts", "5c6f5889332ed1b2012e4c71a7f7a2addf9c9ecc2a8efefa3a4f5e96e69195fa"],
 
-  ["store-members/keyword.ts", "e717b14648b7892c94f822c58f484512448733d7cb9c2df3919eca60963c6f17"],
+  ["store-members/keyword.ts", "6308a17c93a73c7f964bd19790434c1b677d2abb8d8e619b0c6e1f6c9fa06864"],
 
   ["store-members/label-door.ts", "f626b9b2678bcc3df670e47bce36b82c81c038a284376a242af36bdd391ffcff"],
 
@@ -323,7 +323,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/managed-hold.ts", "bcde09e26e2b818f13fb691c5b9a158bb6f4838a50bc10f0a449e3dcbe7be996"],
 
-  ["store-members/managed-sync-orphans.ts", "acaa455e95258ae81886ae41a9d8e258aaefe0049becf1e75c4d68e4756b41f2"],
+  ["store-members/managed-sync-orphans.ts", "90628d45ede8e28b785865ed955a0391a974b844b528426eb90cc296f92de2a4"],
 
   ["store-members/managed-sync-store.ts", "e4942a583becb4e22ae89a9b605c1c3324df733b7c0ae8fcde8a69ff83baeaa3"],
 
@@ -383,7 +383,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/persistence.ts", "42c89800541bb453585e53a42491e5ba718584bf8f841d82f87966566ad94ff7"],
 
-  ["store-members/private-provenance.ts", "bb967f6378aa15bf945af31316a5df58f3b890f460f8a40de249dfc42c07e4e8"],
+  ["store-members/private-provenance.ts", "0a03aa454add515d810bc07151b7f62da15100a8c602eac6f18a0c1a990c3045"],
 
   ["store-members/projection-rebuild.ts", "a25ce387aa405942ecc9641a6ae9bb977758e169ff3668b47b295225df0ab9f4"],
 
@@ -469,7 +469,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/takes-reads.ts", "2621d020e2fad689446ed371f4200ebe12cfc9dd5f1eef769bf4419baf2342cf"],
 
-  ["store-members/takes.ts", "488a26dde9054fb23fbb608ec0fdd775601e1483f0ddb26eb5b806c3b31db21e"],
+  ["store-members/takes.ts", "e868262cf339a2ad9105beb8826feed9b19d9c19bc016c22154adf373397fa61"],
 
   ["store-members/telemetry.ts", "22652fcc7fed74d3a5889cd2ab67b057d3e5baba72546f72345afa0f54b75266"],
 
@@ -495,7 +495,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/twin-merge.ts", "e6b902e623a6faa6f1c34357330490b212d676b8a829076b31f7ff72068903ef"],
 
-  ["store-members/vectors.ts", "954bfb5330e78921804cbc3a618cc82e8aafbdfcf8ee27dc10dc26fe4301ad31"],
+  ["store-members/vectors.ts", "7130f4497a0fd3324700640cd9185cb8ace56177cadbcd5d0dc25a62febd6fe0"],
 
   ["store-members/versions.ts", "c92fda642022ff5f447e02de0517f8da5d69d71b00934c149bbf004a9c10a0ae"],
 

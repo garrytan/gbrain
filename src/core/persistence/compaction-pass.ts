@@ -63,7 +63,7 @@ export async function runCompactionPass(engine: BrainEngine, opts: { hostId: str
  */
 const EARLY_SQL = (r: string) => `((${r}.state IN ('committed','cancelled') AND ${r}.operation<>'submit_job' AND COALESCE(${r}.intent->>'kind','') NOT LIKE 'connector_%'
         AND COALESCE(${r}.authority->>'restrictedNamespace','')<>'true')
-      OR (${r}.state IN ('failed','conflict') AND ((${r}.operation='put_page' AND (${r}.intent->>'kind' LIKE 'managed_sync_%'
+      OR (${r}.state IN ('failed','conflict') AND (${r}.operation='fast_import_head' OR (${r}.operation='put_page' AND (${r}.intent->>'kind' LIKE 'managed_sync_%'
         OR ${r}.intent->>'kind' IN ('managed_file_import','canonical_reconcile','managed_file_repair')))
         OR (${r}.operation='submit_job' AND ${r}.intent->>'kind'='managed_maintenance_page'))))`;
 /**

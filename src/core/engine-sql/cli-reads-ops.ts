@@ -21,7 +21,7 @@ import { buildVisibilityClause } from '../search/sql-ranking.ts';
 import { privatePagesFilterForCaller, privateProvenanceFilterUnderPolicy } from '../search/private-visibility.ts';
 import { activationSuppressedSql, contestedRefSql, deletedPageProjectionHiddenSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { heldRowSql } from '../eligibility/fence-overlay.ts';
-import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import { renderFragment, sourceScopeFragment, sqlFragment, trustedSql } from './fragment.ts';
 import { pageTypeProbeStatement } from '../search/page-type-probe.ts';
 import { longPageSizeStatement, type LongPageSizeRow } from '../search/long-page-sizes.ts';
 import type { PageReadScope } from '../types.ts';
@@ -212,28 +212,27 @@ export async function listFenceRowTrust(raw: EngineRawRead, keys: readonly Fence
   return rows.map(r => ({ source_id: r.source_id, slug: r.slug, row_num: Number(r.row_num), trust_tier: r.trust_tier, flagged: r.flagged === true, contested: r.contested ?? null }));
 }
 
-export interface ExtractionPendingRow {
-  slug: string;
-  title: string;
-  type: string;
-  source_id: string;
-  extracted_from: string | null;
-  created_at: string;
-}
+/** One unverified auto-extracted page waiting for review (the `extraction_pending` op's `pending` list). */
+export interface ExtractionPendingRow { slug: string; title: string; type: string; source_id: string; extracted_from: string | null; created_at: string }
 
-/** extraction_pending: unverified auto-extracted pages visible in the scope (sourceIds before sourceId), newest first. */
-export async function listExtractionPendingPages(raw: EngineRawRead, opts: { sourceIds?: string[]; sourceId?: string; limit: number; offset: number }): Promise<ExtractionPendingRow[]> {
-  const srcClause = opts.sourceIds && opts.sourceIds.length > 0 ? sqlFragment`AND p.source_id = ANY(${opts.sourceIds}::text[])`
-    : opts.sourceId ? sqlFragment`AND p.source_id = ${opts.sourceId}` : sqlFragment``;
+/**
+ * The unverified auto-extracted pages (extraction-review.ts `unverifiedExtractionFragment`) that are live, served, in
+ * an unarchived source and unquarantined (sql-ranking.ts `buildVisibilityClause`), newest first. `excludePrivate` adds
+ * the caller page-read policy list_pages applies (private-visibility.ts `privatePagesFilterForCaller`: private pages,
+ * folder rules, readable_by, owner-only sources). A set `sourceIds` wins over `sourceId`, and an explicit empty list
+ * reads no rows.
+ */
+export async function listExtractionPendingPages(raw: EngineRawRead, opts: { sourceIds?: readonly string[]; sourceId?: string; limit: number; offset: number; excludePrivate?: boolean }): Promise<ExtractionPendingRow[]> {
+  // The list_pages page-read policy (pages.ts listPages); a page list needs no safe-chunk filter.
+  const privacy = trustedSql(opts.excludePrivate === true ? ` AND ${privatePagesFilterForCaller('p')}` : '');
   const { text, params } = renderFragment(sqlFragment`SELECT p.slug, p.title, p.type, p.source_id,
               p.frontmatter ->> 'source' AS extracted_from,
               p.created_at::text AS created_at
        FROM pages p
        JOIN sources s ON s.id = p.source_id
        WHERE ${trustedSql(unverifiedExtractionFragment('p'))}
-         ${trustedSql(buildVisibilityClause('p', 's'))}
-         ${srcClause}
-       ORDER BY p.created_at DESC, p.id DESC
+         ${trustedSql(buildVisibilityClause('p', 's'))}${privacy}${sourceScopeFragment('p.source_id', opts)}
+       ORDER BY p.created_at DESC
        LIMIT ${opts.limit} OFFSET ${opts.offset}`);
   return raw<ExtractionPendingRow>(text, params);
 }

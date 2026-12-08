@@ -25,6 +25,7 @@ import {
 import {
   daemonStaleAfterSeconds,
   readAutopilotHeartbeat,
+  type AutopilotHeartbeatEngine,
 } from '../core/autopilot-heartbeat.ts';
 
 /** Fallback staleness threshold (6 x default 300s interval) when no matching heartbeat sidecar exists. */
@@ -39,6 +40,9 @@ export type LiveAutopilotStatus =
       phase: 'cycle' | 'sleep' | null;
       next_tick_at: string | null;
       repo_path?: string | null;
+      engine?: AutopilotHeartbeatEngine | null;
+      brain_id?: string | null;
+      db_url_sha256?: string | null;
     }
   | {
       live: false;
@@ -117,6 +121,9 @@ export function probeLiveAutopilot(deps: ProbeLiveAutopilotDeps = {}): LiveAutop
   }
 
   const repoPath = daemonThreshold && heartbeat?.repo_path ? heartbeat.repo_path : null;
+  const engine = daemonThreshold && heartbeat?.engine ? heartbeat.engine : null;
+  const brainId = daemonThreshold && heartbeat?.brain_id ? heartbeat.brain_id : null;
+  const dbUrlSha256 = daemonThreshold && heartbeat?.db_url_sha256 ? heartbeat.db_url_sha256 : null;
   return {
     live: true,
     pid,
@@ -125,5 +132,8 @@ export function probeLiveAutopilot(deps: ProbeLiveAutopilotDeps = {}): LiveAutop
     phase: daemonThreshold ? (heartbeat?.phase ?? null) : null,
     next_tick_at: daemonThreshold?.nextTickAt ?? null,
     ...(repoPath ? { repo_path: repoPath } : {}),
+    ...(engine ? { engine } : {}),
+    ...(brainId ? { brain_id: brainId } : {}),
+    ...(dbUrlSha256 ? { db_url_sha256: dbUrlSha256 } : {}),
   };
 }
