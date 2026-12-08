@@ -2323,7 +2323,7 @@ export class PGLiteEngine implements BrainEngine {
   listUnlinkedConversationRows(sourceId: string, slugs: string[]) { return factsConversationImpl.listUnlinkedConversationRows(this.rawRead, sourceId, slugs); }
   listEntityHintPages(sourceId: string, slugs: string[]) { return factsConversationImpl.listEntityHintPages(this.rawRead, sourceId, slugs); }
   lockPageById(pageId: number) { return factsConversationImpl.lockPageById(this.rawRead, pageId); }
-  listClearedRelinkedFacts(sourceId: string, slug: string) { return factsConversationImpl.listClearedRelinkedFacts(this.rawRead, sourceId, slug); }
+  listClearedRelinkedFacts(sourceId: string, slug: string, opts?: factsConversationImpl.ClearedRelinkedFactsOpts) { return factsConversationImpl.listClearedRelinkedFacts(this.rawRead, sourceId, slug, opts); }
   countEmbeddedFactsAmong(sourceId: string, ids: number[]) { return factsConversationImpl.countEmbeddedFactsAmong(this.rawRead, sourceId, ids); }
   // Facts statements, write path and recall pool reads (engine-sql/facts-trust.ts, facts-recall.ts)
   readPendingWriteReceipt(principalKind: string, principalId: string, requestId: string) { return factsTrustImpl.readPendingWriteReceipt(this.rawRead, principalKind, principalId, requestId); }

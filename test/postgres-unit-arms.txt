@@ -260,6 +260,7 @@ test/engine-parity/facts-cycle-sites.test.ts
 test/engine-parity/facts-cycle.test.ts
 test/engine-parity/facts-doctor.test.ts
 test/engine-parity/facts-purge.test.ts
+test/engine-parity/facts-relink-carry-options.test.ts
 test/engine-parity/facts-unique-violation.test.ts
 test/engine-parity/facts.test.ts
 test/engine-parity/family-tail-sites.test.ts

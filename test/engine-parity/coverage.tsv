@@ -258,7 +258,7 @@ getPage	pages	yes	145	yes	yes	yes	serves
 readPageSnapshot	pages	yes	72	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	5	no	yes	yes	serves
 lockPageKeys	pages	yes	3	no	yes	yes	serves
-putPage	pages	yes	666	yes	yes	yes	serves
+putPage	pages	yes	667	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	44	yes	yes	yes	serves
@@ -692,7 +692,7 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	yes	1	no	yes	yes	serves
 insertFact	facts	yes	74	yes	yes	yes	serves
-insertFacts	facts	yes	111	no	yes	yes	serves
+insertFacts	facts	yes	112	no	yes	yes	serves
 deleteFactsForPage	facts	yes	3	no	yes	yes	serves
 expireFact	facts	yes	30	no	yes	yes	serves
 listFactsByEntity	facts	yes	37	yes	yes	yes	serves
@@ -781,7 +781,7 @@ listUnbackedConversationRows	facts	yes	1	no	yes	yes	serves
 listUnlinkedConversationRows	facts	yes	1	no	yes	yes	serves
 listEntityHintPages	facts	yes	1	no	yes	yes	serves
 lockPageById	facts	yes	1	no	yes	yes	serves
-listClearedRelinkedFacts	facts	yes	1	no	yes	yes	serves
+listClearedRelinkedFacts	facts	yes	2	no	yes	yes	serves
 countEmbeddedFactsAmong	facts	yes	1	no	yes	yes	serves
 lockSourceShared	facts	no	0	no	-	-	-
 readLiveFactEntityPage	facts	no	0	no	-	-	-
