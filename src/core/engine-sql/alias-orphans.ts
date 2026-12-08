@@ -51,3 +51,8 @@ export async function deleteOrphanedAliases(exec: SqlExecutor, sourceId: string,
     SELECT (SELECT count(*) FROM pa)::int+(SELECT count(*) FROM sa)::int AS n`, [sourceId, slug]);
   return Number(row?.n ?? 0);
 }
+
+/** Missing alias targets only, in source/slug byte order, as the repair preview requires. */
+export async function listOrphanedAliases(exec: LegacyUnscopedRead, sourceIds: readonly string[]): Promise<Array<Omit<AliasTarget, 'page'>>> {
+  return (await listAliasTargets(exec, sourceIds)).filter(row => row.page === 'missing').map(({ page: _page, ...row }) => row);
+}

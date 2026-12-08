@@ -32,8 +32,15 @@ export const listManagedSyncPassStops: Member<'listManagedSyncPassStops'> = (bra
   storeCall({ member: 'listManagedSyncPassStops' }, () => brain.listManagedSyncPassStops(sourceIds ? [...sourceIds] : null)) as ReturnType<Member<'listManagedSyncPassStops'>>;
 export const listManagedSyncBacklogHeaders: Member<'listManagedSyncBacklogHeaders'> = (brain) =>
   storeCall({ member: 'listManagedSyncBacklogHeaders' }, () => brain.listManagedSyncBacklogHeaders()) as ReturnType<Member<'listManagedSyncBacklogHeaders'>>;
+export const readManagedSyncPassRow: Member<'readManagedSyncPassRow'> = async (brain, op, fingerprint) =>
+  (await storeCall({ member: 'readManagedSyncPassRow' }, () => brain.readManagedSyncPassRow(op, fingerprint))) ?? null;
+export const listLiveManagedSyncPassRows: Member<'listLiveManagedSyncPassRows'> = (brain, op, sourceIds) =>
+  storeCall({ member: 'listLiveManagedSyncPassRows' }, () => brain.listLiveManagedSyncPassRows(op, sourceIds ? [...sourceIds] : null)) as ReturnType<Member<'listLiveManagedSyncPassRows'>>;
 export const listCheckpointBlockedSources: Member<'listCheckpointBlockedSources'> = (brain, sourceIds) =>
   storeCall({ member: 'listCheckpointBlockedSources' }, () => brain.listCheckpointBlockedSources(sourceIds ? [...sourceIds] : null)) as ReturnType<Member<'listCheckpointBlockedSources'>>;
+/** The open identity-downgrade records with the live slugs at their new path (persistence/identity_downgrade.rs, the reader `gbrain sync status` uses). */
+export const listOpenIdentityDowngrades: Member<'listOpenIdentityDowngrades'> = (brain, op, sourceIds) =>
+  storeCall({ member: 'listOpenIdentityDowngrades' }, () => brain.readIdentityDowngradeRows({ op, sourceIds: sourceIds ? [...sourceIds] : null })) as ReturnType<Member<'listOpenIdentityDowngrades'>>;
 export const listHeldManagedAtomRows: Member<'listHeldManagedAtomRows'> = (brain, sourceIds, excludedRole) =>
   storeCall({ member: 'listHeldManagedAtomRows' }, () => brain.listHeldManagedAtomRows(sourceIds ? [...sourceIds] : null, excludedRole)) as ReturnType<Member<'listHeldManagedAtomRows'>>;
 export const listCredentialResealHoldRows: Member<'listCredentialResealHoldRows'> = (brain, producer, sourceIds) =>
@@ -42,6 +49,14 @@ export const listCredentialResealHoldRows: Member<'listCredentialResealHoldRows'
 /** The candidate parts the census wrote (`upsertFenceCandidatePart`), of live source incarnations, by fingerprint. */
 export const listFenceCandidateRecords: Member<'listFenceCandidateRecords'> = (brain, op, sourceIds) =>
   storeCall({ member: 'listFenceCandidateRecords' }, () => brain.listFenceCandidateRecords({ op, sourceIds: sourceIds ? [...sourceIds] : null }));
+
+export const readDoctorLastKnown: Member<'readDoctorLastKnown'> = (brain, op) =>
+  storeCall({ member: 'readDoctorLastKnown' }, () => brain.readDoctorLastKnown(op));
+
+export const writeDoctorLastKnown: Member<'writeDoctorLastKnown'> = async (brain, op, rows) => {
+  if (!rows.length) return;
+  await storeCall({ member: 'writeDoctorLastKnown' }, () => brain.writeDoctorLastKnown({ op, rows }));
+};
 
 /** `completed_keys->0->>name` of a checkpoint record: a string as stored, any other value as its JSON text, null when absent. */
 const recordText = (record: unknown, name: string): string | null => {
@@ -59,3 +74,9 @@ export const readSyncAdmissionSettingRow: Member<'readSyncAdmissionSettingRow'> 
   const [record] = (await storeCall({ member: 'readSyncAdmissionSettingRow' }, () => brain.readOpCheckpointRecords(op, [fingerprint]))) as unknown[];
   return { stored, row_value: recordText(record, 'value'), set_at: recordText(record, 'set_at') };
 };
+
+export const readLatestConnectorReceipt: Member<'readLatestConnectorReceipt'> = async (brain) =>
+  (await storeCall({ member: 'readLatestConnectorReceipt' }, () => brain.readLatestConnectorReceipt())) ?? null;
+
+export const listFactsAbsorbFailureGroups: Member<'listFactsAbsorbFailureGroups'> = (brain) =>
+  storeCall({ member: 'listFactsAbsorbFailureGroups' }, () => brain.listFactsAbsorbFailureGroups());
