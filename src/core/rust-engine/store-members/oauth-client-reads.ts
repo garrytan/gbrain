@@ -32,3 +32,11 @@ export const deleteOauthClientTokens: StoreMember<[clientId: string], void> = as
 export const deleteOauthClientCodes: StoreMember<[clientId: string], void> = async (brain, clientId) => {
   await storeCall({ member: 'deleteOauthClientCodes' }, () => brain.deleteOauthClientCodes(clientId));
 };
+
+const asDate = (v: unknown): Date | null => v == null ? null : new Date(String(v));
+
+export const listAccessTokenRows: StoreMember<[], Record<string, unknown>[]> = async brain => {
+  const raw = await storeCall({ member: 'listAccessTokenRows' }, () => brain.listAccessTokenRows()) as Record<string, unknown>[];
+  return raw.map(r => ({ ...r, created_at: new Date(String(r.created_at)), last_used_at: asDate(r.last_used_at),
+    revoked_at: asDate(r.revoked_at), reads_unscoped: asDate(r.reads_unscoped) }));
+};

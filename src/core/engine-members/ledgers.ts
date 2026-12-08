@@ -17,6 +17,7 @@ import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 
 export interface LedgerMembers {
+  listAccessTokenRows(): Promise<Record<string, unknown>[]>;
   deleteOauthTokenByHash(hash: string, clientId: string): Promise<void>;
   deleteOauthClientTokens(clientId: string): Promise<void>;
   deleteOauthClientCodes(clientId: string): Promise<void>;

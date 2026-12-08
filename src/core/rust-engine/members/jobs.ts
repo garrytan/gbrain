@@ -3,6 +3,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const JOBS_MEMBERS = {
+  listAccessTokenRows: 'minion_queue',
   deleteOauthTokenByHash: 'minion_queue',
   deleteOauthClientTokens: 'minion_queue',
   deleteOauthClientCodes: 'minion_queue',
