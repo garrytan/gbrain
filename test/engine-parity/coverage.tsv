@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 351/594
+# covered: 361/606
+# fence_census: 10/12
 # mention_pass: 0/1
 # belief_purge: 0/2
 # connect_gate: 0/2
@@ -75,6 +76,18 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+listFenceCandidateRecords	fence_census	yes	2	no	yes	yes	serves
+listDerivedOriginParks	fence_census	no	0	no	-	-	-
+listFenceCensusSources	fence_census	yes	3	no	yes	yes	serves
+readFencePassHorizon	fence_census	yes	1	no	yes	yes	serves
+listFenceCensusPagesById	fence_census	yes	1	no	yes	yes	serves
+listFenceCensusPagesUpdated	fence_census	yes	1	no	yes	yes	serves
+listLiveFencePageIds	fence_census	yes	1	no	yes	yes	serves
+readFenceScanRecord	fence_census	yes	1	no	yes	yes	serves
+writeFenceScanRecord	fence_census	yes	1	no	yes	yes	serves
+upsertFenceCandidatePart	fence_census	yes	2	no	yes	yes	serves
+clearFenceCandidateParts	fence_census	yes	1	no	yes	yes	serves
+readFenceTrendRecords	fence_census	no	0	no	-	-	-
 storeSegmentDerivationsIfLive	mention_pass	no	0	no	-	-	-
 bumpSourcePurgeEpoch	belief_purge	no	0	no	-	-	-
 hasBeliefEvents	belief_purge	no	0	no	-	-	-
@@ -251,13 +264,13 @@ getPage	pages	yes	59	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	229	yes	yes	yes	serves
+putPage	pages	yes	230	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	58	yes	yes	yes	serves
+softDeletePage	pages	yes	59	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	8	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves
