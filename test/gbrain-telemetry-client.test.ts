@@ -1158,5 +1158,24 @@ describe('gbrain telemetry client: a consent change is final for what came befor
     expect(existsSync(todayPath)).toBe(true);
     const saved = JSON.parse(readFileSync(todayPath, 'utf8')) as Record<string, { command_counts?: Record<string, number> }>;
     expect(Object.values(saved).reduce((n, b) => n + (b.command_counts?.doctor ?? 0), 0)).toBe(1);
+
+    // #5: non-EEXIST lock failure (e.g. EROFS on read-only fs) returns immediately without spinning
+    const realOpen = fs.openSync;
+    const openSpy = spyOn(fs, 'openSync').mockImplementation(((p: fs.PathLike, ...rest: unknown[]) => {
+      if (String(p).endsWith('.lock')) {
+        const err = new Error('EROFS: read-only file system') as NodeJS.ErrnoException;
+        err.code = 'EROFS';
+        throw err;
+      }
+      return (realOpen as (...a: unknown[]) => number)(p, ...rest);
+    }) as typeof fs.openSync);
+    const t0 = Date.now();
+    try {
+      const outcome = await syncTelemetry({ force: true });
+      expect(outcome.status).toBe('busy');
+    } finally {
+      openSpy.mockRestore();
+    }
+    expect(Date.now() - t0).toBeLessThan(500);
   });
 });

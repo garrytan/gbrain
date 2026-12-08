@@ -119,23 +119,26 @@ function lockHolderState(path: string): 'live' | 'gone' | 'dead' {
     return (e as NodeJS.ErrnoException)?.code === 'EPERM' ? 'live' : 'dead';
   }
 }
+const LIVE_LOCK_WAIT_MS = 5_000;
 function acquire(name: string, attempts: number, waitForLiveHolder = false): string | null {
   const path = file(name);
-  mkdirSync(telemetryDir(), { recursive: true, mode: 0o700 });
+  try { mkdirSync(telemetryDir(), { recursive: true, mode: 0o700 }); } catch { return null; } // silent-read-ok: unwritable telemetry dir skips lock rather than breaking the CLI
+  const liveDeadline = Date.now() + LIVE_LOCK_WAIT_MS;
   for (let i = 0; ; i++) {
     try {
       const fd = openSync(path, 'wx', 0o600);
       try { writeFileSync(fd, `${process.pid}\n`); } finally { closeSync(fd); }
       return path;
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') return null;
       const holder = lockHolderState(path);
-      if (holder === 'gone') continue;
+      if (holder === 'gone' && i + 1 < attempts + 5) continue;
       if (holder !== 'live') {
         try {
           if (Date.now() - statSync(path).mtimeMs > LOCK_STALE_MS) unlinkSync(path);
         } catch { /* gone already */ }
       }
-      const keepWaiting = i + 1 < attempts || (waitForLiveHolder && holder === 'live');
+      const keepWaiting = i + 1 < attempts || (waitForLiveHolder && holder === 'live' && Date.now() < liveDeadline);
       if (!keepWaiting) return null;
       sleepSync(20);
     }
