@@ -1,3 +1,4 @@
+import type {AccessMemberStatus} from '../../engine-sql/doctor-join.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { withDates } from '../store-codec.ts';
 import { storeCall,type StoreMember } from './common.ts';
@@ -23,4 +24,18 @@ export const readFeedbackStatus: Member<'readFeedbackStatus'> = async (brain) =>
     lowest: lowest.map(r => ({ source_id: r.source_id, slug: r.slug, weight: Number(r.weight), low_ratings: Number(r.low_ratings) })),
     highest: highest.map(r => ({ source_id: r.source_id, slug: r.slug, weight: Number(r.weight) })),
   };
+};
+
+const byBytes = <T>(key: (row: T) => string) => (a: T, b: T) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
+
+export const listAccessMemberStatuses: Member<'listAccessMemberStatuses'> = async (brain) => {
+  const rows = await storeCall({ member: 'listAccessMemberStatuses' }, () => brain.readAccessMembers({ includeRemoved: true })) as
+    Array<{ id: string; disabled_at: string | null; tombstoned_at: string | null }>;
+  return rows.map(r => ({ id: r.id, status: (r.tombstoned_at !== null ? 'removed' : r.disabled_at !== null ? 'disabled' : 'enabled') as AccessMemberStatus }))
+    .sort(byBytes(r => r.id));
+};
+
+export const listAccessGroupMemberships: Member<'listAccessGroupMemberships'> = async (brain) => {
+  const groups = await storeCall({ member: 'listAccessGroupMemberships' }, () => brain.readAccessGroups(null)) as Array<{ id: string; members: string[] }>;
+  return groups.flatMap(g => g.members.map(member_id => ({ group_id: g.id, member_id })));
 };

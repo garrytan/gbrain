@@ -1,3 +1,4 @@
+import type * as DoctorJoinSql from '../engine-sql/doctor-join.ts';
 import type * as DoctorAccSql from '../engine-sql/doctor-acc.ts';
 import type * as DoctorCheckpointsSql from '../engine-sql/doctor-checkpoints.ts';
 import type * as DoctorPersistenceSql from '../engine-sql/doctor-persistence.ts';
@@ -7,6 +8,8 @@ import type * as FenceCensusSql from '../engine-sql/fence-census.ts';
 import type { FileFinding, PageFinding, ScanRecord } from '../fence-repair/census-store.ts';
 
 export interface DoctorMembers {
+  listAccessGroupMemberships(): Promise<DoctorJoinSql.AccessGroupMembershipRow[]>;
+  listAccessMemberStatuses(): Promise<DoctorJoinSql.AccessMemberStatusRow[]>;
   readFeedbackStatus(): Promise<DoctorAccSql.FeedbackStatusRow>;
   listAccessMemberRows(includeRemoved: boolean): Promise<DoctorAccSql.Row[]>;
   isAccessStateUnreadable(): Promise<boolean>;
