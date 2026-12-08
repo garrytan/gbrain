@@ -10,6 +10,27 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.821.0] - 2026-12-08
+
+**Updated Trunk Dynamic CI in pull-request workflows to v0.1.13 while keeping workflow enforcement wiring unchanged, and allowlisted two synthetic redb fixture tokens in `.gitleaks.toml`.**
+
+**Fix bare `gbrain sync` bypassing the live-autopilot guard on env-configured Postgres hosts.**
+
+**The engine nightly now reports whether import, search, query, get, remember and recall work on brand-new PGLite and Rust brains, through both the CLI and MCP.**
+
+Add a report-only fresh-init diagnostic to the existing engine nightly. It uses public init and the C1 seven-page fixture to report import, search, query, get, remember and recall on CLI and MCP for PGLite and Rust. MCP import uses put_pages on a separate empty brain. The diagnostic publishes per-call outcomes and comparison results without changing existing gates or thresholds.
+
+### Changed
+- Bumped the pinned `trunk-io/dynamic-ci` action commit SHA from v0.1.12 (`09739668b8d766d05e3dbf6f3eb0159da6597aaf`) to v0.1.13 (`4b18b7fc95c1ebbdb6474c7268a62030538be8ef`) across `test.yml`, `persistence-validation.yml`, `tla-spec.yml`, and `scale-tier.yml`.
+- Documented the v0.1.13 pin, non-2xx API error diagnostics on fail-open, and updated Trunk API key permission wording in `docs/ci-event-parity.md`.
+
+### Fixed
+- Allowlisted the exact synthetic `shared_skill_state.token_secret` entries inside `test/fixtures/shadow-empty-store-format20/records.redb` and `test/fixtures/shadow-seed-without-format-record/records.redb` in `.gitleaks.toml` so full-worktree secret scans pass on Ubicloud CI gates.
+
+- Recorded non-secret engine kind, persistence brain UUID, and a credential-free SHA-256 database URL fingerprint on `autopilot.heartbeat.json` (written mode `0600`, refreshed per cycle) so `probeLiveAutopilot` can verify which database a live local autopilot daemon targets without reading credentials from disk.
+- Updated `src/commands/sync/autopilot-guard.ts` to match live local autopilot daemons and local `gbrain jobs work` workers on Postgres hosts configured through `~/.gbrain/.env` or container environment variables (`DATABASE_URL` / `GBRAIN_DATABASE_URL`), including pre-restart daemons via persisted `.env` values and PID-pinned database corroboration, while failing closed on cross-database, cross-engine, and unparseable target overrides and preserving same-host pause/disable checks.
+- Added regression coverage for `.env`-configured and pure container-env Postgres hosts, managed drain-lease follow skipping, local worker queue discovery, `GBRAIN_SYNC_NO_DELEGATE=1` and explicit flag opt-outs, and cross-database override isolation.
+
 ## [0.60.820.0] - 2026-12-08
 
 **Rust cuts expose stale master copies.** A base-owned CI check reports older master blobs and unlisted deletions in selected Rust pull requests. New shared-file edits pass. Exact change-bound exceptions become inactive when their bound master entry differs, cover only the undone master commits they name, and do not come back when master later restores a path. Commented `tsconfig.json` files, criss-cross history and byte-identical file moves no longer fail pull requests. Candidate checker and workflow edits cannot weaken the base check after rollout. Addon routing covers `src/commands/rust-*` and literal direct addon-loader imports, with the named limits in `docs/TESTING.md`.
