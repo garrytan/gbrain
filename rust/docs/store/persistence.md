@@ -1129,7 +1129,8 @@ rule: the primary refuses a publication for it. Otherwise it stores the
 flag off at the carried floor. `floors.shared_publication` says which: `adopted`, `not_adopted` or `off` (the row does
 not want skills). The swap run refuses a `not_adopted` answer (`carry_shared_publication_not_adopted`,
 `src/core/engine-swap/managed-carry-publication.ts`) and the old engine keeps authority. Owners can change after the
-cutover, and the flag then stays as the carry left it. A `persistence_writer_protocols` row with a protocol other than 2 is refused, as the table's check does.
+cutover, but publication checks revalidate each source's current owner, epoch and protocol registration before check or write.
+The stored flag alone does not authorize publication. A `persistence_writer_protocols` row with a protocol other than 2 is refused, as the table's check does.
 
 ### Consumers
 
