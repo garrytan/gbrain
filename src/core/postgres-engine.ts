@@ -1,6 +1,5 @@
 import * as sourceArchiveImpl from './engine-sql/source-archive.ts';
 import * as pagePurgeSweepImpl from './engine-sql/page-purge-sweep.ts';
-import * as accessMembersImpl from './engine-sql/access-members.ts';
 import type * as AccessMembersSql from './engine-sql/access-members.ts';
 import * as renameAliasRows from './engine-sql/rename-alias-rows.ts';
 import * as accessPolicyImpl from './engine-sql/access-policy.ts';
