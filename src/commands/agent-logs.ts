@@ -119,6 +119,9 @@ function formatAudit(e: SubagentAuditEvent): string {
   if (e.mode) parts.push(`mode=${e.mode}`);
   if (e.reason) parts.push(`reason=${e.reason}`);
   if (e.tool_name) parts.push(`tool=${e.tool_name}`);
+  if (e.kind) parts.push(`kind=${e.kind}`);
+  if (e.count != null) parts.push(e.window_size != null ? `count=${e.count}/${e.window_size}` : `count=${e.count}`);
+  if (e.burst !== undefined) parts.push(`burst=${e.burst}`);
   if (e.ms_elapsed != null) parts.push(`${e.ms_elapsed}ms`);
   if (e.tokens) {
     const t = e.tokens;
