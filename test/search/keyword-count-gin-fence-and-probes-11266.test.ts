@@ -123,6 +123,7 @@ describe('#11266: countKeywordMatches query-scoped timeout and requestSignal can
     expect(result).toEqual({ total: 7, capped: false });
     expect(observedSignal).toBeDefined();
     expect(observedSignal?.aborted).toBe(false);
+    // gstack-timing-ok: verifies the deadline timer was cleared on settlement and does not abort the signal after the grace window
     await new Promise(resolve => setTimeout(resolve, KEYWORD_COUNT_GRACE_MS + 60));
     expect(observedSignal?.aborted).toBe(false);
   });

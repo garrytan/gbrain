@@ -201,7 +201,9 @@ describe('Postgres countKeywordPages GIN fence + timeout cancel + probe decoupli
       const res = await startKeywordCount(engine, 'midterm', undefined, { sourceId: 'default', excludePrivate: true }, Promise.resolve());
       const elapsed = performance.now() - started;
       expect(res).toEqual({ unavailable: 'timeout' });
+      // gstack-timing-ok: verifies cancellation fires at KEYWORD_COUNT_TIMEOUT_MS rather than the 25 s operator statement_timeout
       expect(elapsed).toBeGreaterThanOrEqual(KEYWORD_COUNT_TIMEOUT_MS - 300);
+      // gstack-timing-ok: verifies cancellation fires at KEYWORD_COUNT_TIMEOUT_MS rather than the 25 s operator statement_timeout
       expect(elapsed).toBeLessThan(KEYWORD_COUNT_TIMEOUT_MS + 2000);
       // Lock is STILL held: an uncancelled query would remain active in pg_stat_activity for ~23 more seconds.
       expect(await waitForZeroActive(1500)).toBe(true);
@@ -218,12 +220,15 @@ describe('Postgres countKeywordPages GIN fence + timeout cancel + probe decoupli
       const res = await countKeywordMatches(engine, 'midterm', { sourceId: 'default', excludePrivate: true }, 600);
       const elapsed = performance.now() - started;
       expect(res).toEqual({ unavailable: 'timeout' });
+      // gstack-timing-ok: verifies fixed-deadline cancellation fires near 600 ms rather than the 25 s operator timeout
       expect(elapsed).toBeGreaterThanOrEqual(450);
+      // gstack-timing-ok: verifies fixed-deadline cancellation fires near 600 ms rather than the 25 s operator timeout
       expect(elapsed).toBeLessThan(2000);
       expect(await waitForZeroActive(1500)).toBe(true);
 
       const startedExplicit = performance.now();
       await expect(engine.countKeywordPages('midterm', { sourceId: 'default', excludePrivate: true, timeoutMs: 400 })).rejects.toThrow(/statement timeout|canceling statement/i);
+      // gstack-timing-ok: verifies explicit timeoutMs=400 cancels via SET LOCAL statement_timeout rather than waiting 25 s
       expect(performance.now() - startedExplicit).toBeLessThan(2000);
       expect(await waitForZeroActive(1500)).toBe(true);
     } finally {
