@@ -50,9 +50,9 @@ const ROUTING_URL_PARAMS = new Set([
 const VALID_ENGINES = new Set<AutopilotHeartbeatEngine>(['postgres', 'pglite', 'rust']);
 const SHA256_HEX = /^[0-9a-f]{64}$/i;
 
-function normalizePostgresHostPort(host: string, port: string): { host: string; port: string } {
+function normalizePostgresHostPort(host: string, port: string, defaultPort: string): { host: string; port: string } {
   const lower = host.toLowerCase();
-  const effectivePort = port || '5432';
+  const effectivePort = port || defaultPort;
   if (SUPAVISOR_POOLER_HOST.test(lower) && (effectivePort === '5432' || effectivePort === '6543')) {
     return { host: lower, port: 'pooler' };
   }
@@ -62,11 +62,15 @@ function normalizePostgresHostPort(host: string, port: string): { host: string; 
 /**
  * Credential-free SHA-256 fingerprint of a Postgres URL's effective target
  * (normalized scheme, single or multi-host entries with Supavisor pooler port
- * equivalence, effective database and user, and routing/session query params;
- * passwords and driver-only parameters are stripped). Returns null on any
- * unparseable or non-Postgres DSN so raw credentials are never hashed.
+ * equivalence, effective database and user including PGPORT/PGDATABASE/PGUSER
+ * defaults, and routing/session query params; passwords and driver-only
+ * parameters are stripped). Returns null on any unparseable or non-Postgres
+ * DSN so raw credentials are never hashed.
  */
-export function databaseUrlFingerprint(databaseUrl: string | null | undefined): string | null {
+export function databaseUrlFingerprint(
+  databaseUrl: string | null | undefined,
+  env: Record<string, string | undefined> = {},
+): string | null {
   const trimmed = typeof databaseUrl === 'string' ? databaseUrl.trim() : '';
   if (!trimmed) return null;
   const schemeIdx = trimmed.indexOf('://');
@@ -88,16 +92,17 @@ export function databaseUrlFingerprint(databaseUrl: string | null | undefined): 
     const rawUser = colonIdx === -1 ? userInfo : userInfo.slice(0, colonIdx);
     const decodedUser = decodeURIComponent(rawUser);
 
+    const defaultPort = env.PGPORT?.trim() || '5432';
     const hostEntries = rawHostList.length > 0 ? rawHostList.split(',') : [''];
     const hosts: Array<{ host: string; port: string }> = [];
     for (const rawEntry of hostEntries) {
       const entry = decodeURIComponent(rawEntry);
       if (entry === '') {
-        hosts.push({ host: '', port: '5432' });
+        hosts.push({ host: '', port: defaultPort });
         continue;
       }
       const probe = new URL(`postgresql://${entry}/`);
-      hosts.push(normalizePostgresHostPort(probe.hostname, probe.port));
+      hosts.push(normalizePostgresHostPort(probe.hostname, probe.port, defaultPort));
     }
 
     const tailUrl = new URL(`postgresql://placeholder.invalid${rest.startsWith('/') ? rest : '/' + rest}`);
@@ -105,9 +110,9 @@ export function databaseUrlFingerprint(databaseUrl: string | null | undefined): 
       ?? tailUrl.searchParams.get('dbname')
       ?? tailUrl.searchParams.get('db');
     const pathDb = decodeURIComponent(tailUrl.pathname).replace(/^\/+/, '');
-    const effectiveDb = queryDb !== null ? queryDb : pathDb;
+    const effectiveDb = (queryDb !== null ? queryDb : pathDb) || env.PGDATABASE?.trim() || '';
     const queryUser = tailUrl.searchParams.get('user');
-    const effectiveUser = queryUser !== null ? queryUser : decodedUser;
+    const effectiveUser = (queryUser !== null ? queryUser : decodedUser) || env.PGUSER?.trim() || '';
 
     const params = [...tailUrl.searchParams.entries()]
       .filter(([key]) => ROUTING_URL_PARAMS.has(key))

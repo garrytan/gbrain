@@ -8,8 +8,7 @@ import { ChildWorkerSupervisor } from '../core/minions/child-worker-supervisor.t
 import { MIGRATE_PAUSE_MARKER_PREFIX, autopilotLockPath, autopilotPaused, autopilotPausedMarkerPath, markerHolderAlive } from '../core/autopilot-paths.ts';
 import { OwnerProcessingState } from '../core/minions/processing-state.ts';
 import { mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from 'fs';
-import { configDir, gbrainPath as gbrainHomePath, loadConfig, loadConfigFileOnly } from '../core/config.ts';
-import { readGbrainEnvFileValues } from '../core/gbrain-env-file.ts';
+import { gbrainPath as gbrainHomePath, loadConfig, loadConfigFileOnly } from '../core/config.ts';
 import { join } from 'path';
 import { loadPreferences } from '../core/preferences.ts';
 import { registerCleanup } from '../core/process-cleanup.ts';
@@ -74,13 +73,6 @@ export interface AutopilotDaemonState {
   freshnessHeads: Map<string, string>;
 }
 
-function persistedAutopilotEngineIdentity(fileCfg: ReturnType<typeof loadConfigFileOnly>): string {
-  const envValues = readGbrainEnvFileValues(configDir);
-  const envUrl = envValues.GBRAIN_DATABASE_URL?.trim() || envValues.DATABASE_URL?.trim() || null;
-  if (!envUrl) return autopilotEngineIdentity(fileCfg);
-  return autopilotEngineIdentity({ ...fileCfg, engine: 'postgres', database_url: envUrl, database_path: undefined });
-}
-
 async function resolveHeartbeatTarget(
   engine: BrainEngine,
   cfg: ReturnType<typeof loadConfig>,
@@ -108,7 +100,7 @@ async function resolveHeartbeatTarget(
   return {
     engine: engine.kind,
     brain_id: brainId,
-    db_url_sha256: databaseUrlFingerprint(activeUrl),
+    db_url_sha256: databaseUrlFingerprint(activeUrl, process.env),
   };
 }
 
@@ -172,7 +164,7 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
   // preserved backup) and reconnect() deliberately restores the config
   // captured at connect() (#2034), never the new file. Same silent-divergence
   // class as the dead-daemon incident, moved to after the flip.
-  const engineIdentityAtBoot = persistedAutopilotEngineIdentity(loadConfigFileOnly());
+  const engineIdentityAtBoot = autopilotEngineIdentity(loadConfigFileOnly());
 
   // v0.42 self-upgrade: if a prior tick swapped the binary and exited for
   // relaunch, we're now the relaunched process — reconcile the breadcrumb so a
@@ -311,7 +303,7 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
     let identityNow: string | null = null;
     try {
       const fileCfg = loadConfigFileOnly();
-      identityNow = fileCfg ? persistedAutopilotEngineIdentity(fileCfg) : null;
+      identityNow = fileCfg ? autopilotEngineIdentity(fileCfg) : null;
     } catch { /* torn read mid-write; check again next tick */ }
     if (identityNow !== null && identityNow !== engineIdentityAtBoot) {
       console.log('[autopilot] engine config changed on disk (migration?) — exiting for relaunch on the new engine.');

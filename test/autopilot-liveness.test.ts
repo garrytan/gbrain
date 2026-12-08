@@ -324,8 +324,10 @@ describe('probeLiveAutopilot', () => {
     const fpMulti2 = databaseUrlFingerprint('postgresql://alice' + ':pw2@PRIMARY.ACME-EXAMPLE.INTERNAL,REPLICA.ACME-EXAMPLE.INTERNAL:5432/brain_main?target_session_attrs=read-write&sslmode=require');
     const fpSupavisorTx = databaseUrlFingerprint(buildPgUrl('postgresql://aws-0-us-west-2.pooler.supabase.com:6543/postgres', 'postgres.ref', 'pw-one'));
     const fpSupavisorSess = databaseUrlFingerprint(buildPgUrl('postgresql://aws-0-us-west-2.pooler.supabase.com:5432/postgres', 'postgres.ref', 'pw-two'));
-    const fpPlain5432 = databaseUrlFingerprint('postgres://db.acme-example.internal:5432/brain_main');
-    const fpPlain5433 = databaseUrlFingerprint('postgres://db.acme-example.internal:5433/brain_main');
+    const fpPlain5432 = databaseUrlFingerprint('postgres://db.acme-example.internal:5432/brain_main', {});
+    const fpPlain5433 = databaseUrlFingerprint('postgres://db.acme-example.internal:5433/brain_main', {});
+    const fpDefaultPort5432 = databaseUrlFingerprint('postgres://db.acme-example.internal/brain_main', {});
+    const fpPgPort5433 = databaseUrlFingerprint('postgres://db.acme-example.internal/brain_main', { PGPORT: '5433' });
 
     expect(fp1).toMatch(/^[0-9a-f]{64}$/);
     expect(fp1).toBe(fp2);
@@ -338,7 +340,9 @@ describe('probeLiveAutopilot', () => {
     expect(fpMulti1).toMatch(/^[0-9a-f]{64}$/);
     expect(fpMulti1).toBe(fpMulti2);
     expect(fpSupavisorTx).toBe(fpSupavisorSess);
+    expect(fpPlain5432).toBe(fpDefaultPort5432);
     expect(fpPlain5432).not.toBe(fpPlain5433);
+    expect(fpPgPort5433).toBe(fpPlain5433);
     // Unparseable/libpq DSNs return null rather than hashing raw credentials.
     expect(databaseUrlFingerprint('host=db.acme-example.internal dbname=brain user=alice password=secret')).toBeNull();
     expect(databaseUrlFingerprint('postgres://bad%ZZ@db.acme-example.internal:5432/brain')).toBeNull();

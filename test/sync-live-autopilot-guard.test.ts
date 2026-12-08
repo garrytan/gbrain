@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runSync } from '../src/commands/sync.ts';
 import {
+  detectLiveAutopilotForSync,
   isBareSyncArgs,
   maybeHandleAutopilotLeaseContention,
   maybeHandleLiveAutopilotBareSync,
@@ -1484,11 +1485,32 @@ describe('bare gbrain sync under live autopilot', () => {
           expect(await maybeHandleLiveAutopilotBareSync(otherPg, ['--json'])).toBe(false);
         });
 
-        // 7. If ~/.gbrain/.env is edited AFTER a legacy daemon started (no heartbeat target metadata),
-        //    do not blindly trust the edited .env without PID-pinned DB corroboration.
-        const future = new Date(Date.now() + 60_000);
-        utimesSync(join(gbrainDir, '.env'), future, future);
-        expect(await maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'])).toBe(false);
+        // 7. When no local autopilot is running and host.json does not exist yet, remote DB notifier
+        //    matching does not mint host.json via isRejectedLocalResident.
+        rmSync(join(gbrainDir, 'autopilot.lock'), { force: true });
+        rmSync(join(gbrainDir, 'persistence', 'host.json'), { force: true });
+        rmSync(join(gbrainDir, 'autopilot.heartbeat.json'), { force: true });
+        await engine.executeRaw(
+          `INSERT INTO sync_notifier_leases (host_id, owner_id, resident_kind, pid, renewed_at, expires_at)
+           VALUES ('remote-only-host', 'remote-ap', 'autopilot', $1, now(), now() + interval '5 minutes')
+           ON CONFLICT (host_id) DO UPDATE SET owner_id = EXCLUDED.owner_id, resident_kind = EXCLUDED.resident_kind, pid = EXCLUDED.pid, expires_at = EXCLUDED.expires_at`,
+          [sleeper.pid],
+        );
+        await engine.executeRaw(
+          `INSERT INTO sync_notifier_sources (source_id, owner_host_id, owner_kind, owner_pid, state, observed_head, observed_at, updated_at)
+           VALUES ('default', 'remote-only-host', 'autopilot', $1, 'idle', $2, now(), now())
+           ON CONFLICT (source_id) DO UPDATE SET owner_host_id = EXCLUDED.owner_host_id, owner_kind = EXCLUDED.owner_kind, owner_pid = EXCLUDED.owner_pid, state = EXCLUDED.state`,
+          [sleeper.pid, head],
+        );
+        try {
+          const remoteOnly = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json']));
+          expect(remoteOnly.value).toBe(true);
+          expect(JSON.parse(remoteOnly.stdout.trim()).autopilot.source).toBe('notifier_resident');
+          expect(await Bun.file(join(gbrainDir, 'persistence', 'host.json')).exists()).toBe(false);
+        } finally {
+          await engine.executeRaw("DELETE FROM sync_notifier_sources WHERE owner_host_id = 'remote-only-host'");
+          await engine.executeRaw("DELETE FROM sync_notifier_leases WHERE host_id = 'remote-only-host'");
+        }
       });
     } finally {
       sleeper.kill();
@@ -1544,7 +1566,8 @@ describe('bare gbrain sync under live autopilot', () => {
         //    even when repo_path matches (prevents cloned staging DB false matches).
         expect(await maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'])).toBe(false);
 
-        // 2. Unrelated live 'serve' consumer / notifier row on this host does NOT vouch for a legacy local autopilot PID.
+        // 2. Unrelated live 'serve' consumer / lease on this host does NOT vouch for a legacy local autopilot PID
+        //    (even when sync_notifier_sources still carries a stale observation row for the autopilot PID).
         await engine.executeRaw(
           `INSERT INTO persistence_consumers (host_id, pid, nonce, pid_ns, kind, mode, started_at, renewed_at, host_json_path, persistence_home, version)
            VALUES ($1::uuid, $2, 'serve-nonce-1', NULL, 'serve', 'full', now(), now(), 'embedded', 'embedded', '0.0.0-test')`,
@@ -1556,17 +1579,25 @@ describe('bare gbrain sync under live autopilot', () => {
            ON CONFLICT (host_id) DO UPDATE SET owner_id = EXCLUDED.owner_id, resident_kind = EXCLUDED.resident_kind, pid = EXCLUDED.pid, expires_at = EXCLUDED.expires_at`,
           [hostId, workerProc.pid],
         );
-        await engine.executeRaw(
-          `INSERT INTO sync_notifier_sources (source_id, owner_host_id, owner_kind, owner_pid, state, observed_head, observed_at, updated_at)
-           VALUES ('default', $1, 'serve', $2, 'idle', $3, now(), now())
-           ON CONFLICT (source_id) DO UPDATE SET owner_host_id = EXCLUDED.owner_host_id, owner_kind = EXCLUDED.owner_kind, owner_pid = EXCLUDED.owner_pid, state = EXCLUDED.state`,
-          [hostId, workerProc.pid, head],
-        );
         try {
           expect(await maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'])).toBe(false);
+          // Even when another source retains a stale sync_notifier_sources row for the autopilot PID
+          // alongside a live 'serve' lease on this host, atomic readLease rejects it for 'default'.
+          await engine.executeRaw(
+            `INSERT INTO sources (id, name, local_path, archived) VALUES ('other-stale-src', 'Other', '/tmp/unrelated-other-source', false)
+             ON CONFLICT (id) DO NOTHING`,
+          );
+          await engine.executeRaw(
+            `INSERT INTO sync_notifier_sources (source_id, owner_host_id, owner_kind, owner_pid, state, observed_head, observed_at, updated_at)
+             VALUES ('other-stale-src', $1, 'autopilot', $2, 'idle', $3, now(), now())
+             ON CONFLICT (source_id) DO UPDATE SET owner_host_id = EXCLUDED.owner_host_id, owner_kind = EXCLUDED.owner_kind, owner_pid = EXCLUDED.owner_pid, state = EXCLUDED.state`,
+            [hostId, sleeper.pid, head],
+          );
+          expect(await detectLiveAutopilotForSync(pgFacade, 'default')).toBeNull();
         } finally {
           await engine.executeRaw('DELETE FROM persistence_consumers WHERE host_id = $1::uuid', [hostId]);
           await engine.executeRaw('DELETE FROM sync_notifier_sources WHERE owner_host_id = $1', [hostId]);
+          await engine.executeRaw("DELETE FROM sources WHERE id = 'other-stale-src'");
           await engine.executeRaw('DELETE FROM sync_notifier_leases WHERE host_id = $1', [hostId]);
         }
 

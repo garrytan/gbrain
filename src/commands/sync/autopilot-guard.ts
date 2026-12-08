@@ -10,8 +10,8 @@
  * classic local brains, Rust brains, CI, programmatic handlers, and explicit
  * overrides keep their existing synchronous behavior unchanged.
  */
-import { existsSync, statSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import type { BrainEngine, SourceDetailRow } from '../../core/engine.ts';
 import type { Capability } from '../../core/engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
@@ -62,7 +62,7 @@ import {
 import { residentNotifier } from '../../core/notifier/resident.ts';
 import { git, revParseHead } from '../../core/notifier/detect.ts';
 import { recordTriggerMarker } from '../../core/notifier/nudge.ts';
-import { attachMarkerJob } from '../../core/notifier/store.ts';
+import { attachMarkerJob, readLease } from '../../core/notifier/store.ts';
 import { MinionQueue } from '../../core/minions/queue.ts';
 import { readWorkers } from '../../core/minions/worker-registry.ts';
 import { endSyncDispatchRead } from '../../core/sync-dispatch-read.ts';
@@ -217,8 +217,8 @@ function sameDatabaseUrlTarget(a: string | null | undefined, b: string | null | 
   const tb = b?.trim() || null;
   if (!ta || !tb) return false;
   if (ta === tb) return true;
-  const fpA = databaseUrlFingerprint(ta);
-  const fpB = databaseUrlFingerprint(tb);
+  const fpA = databaseUrlFingerprint(ta, process.env);
+  const fpB = databaseUrlFingerprint(tb, process.env);
   return fpA !== null && fpA === fpB;
 }
 
@@ -254,16 +254,6 @@ function resolvePersistedPostgresHostConfig(deps: LiveAutopilotGuardDeps): {
   if (envFileUrl) return { url: envFileUrl, source: 'env_file', conflictingEngine: false };
   if (fileUrl) return { url: fileUrl, source: 'config_file', conflictingEngine };
   return { url: null, source: null, conflictingEngine };
-}
-
-function envFileEditedAfterDaemonStart(pid: number): boolean {
-  try {
-    const envMtimeMs = statSync(join(configDir(), '.env')).mtimeMs;
-    const procStartMs = statSync(`/proc/${pid}`).ctimeMs;
-    return Number.isFinite(envMtimeMs) && Number.isFinite(procStartMs) && envMtimeMs > procStartMs + 1_000;
-  } catch { // silent-read-ok: /proc or .env stat unavailable on this platform
-    return false;
-  }
 }
 
 function localHostScopeMatchesEngine(
@@ -303,17 +293,12 @@ async function corroborateLegacyPostgresAutopilotByPid(
   ) {
     return true;
   }
-  const rowsProbe = await probeRead(() => engine.readNotifierStatusRows(null));
+  const leaseProbe = await probeRead(() => readLease(engine, hostId));
   return Boolean(
-    rowsProbe.ok
-    && rowsProbe.value.some(
-      (r) =>
-        r.owner_host_id === hostId
-        && truthy(r.lease_live)
-        && r.owner_kind === 'autopilot'
-        && r.owner_pid !== null
-        && Number(r.owner_pid) === autopilotPid,
-    ),
+    leaseProbe.ok
+    && leaseProbe.value?.live
+    && leaseProbe.value.resident_kind === 'autopilot'
+    && leaseProbe.value.pid === autopilotPid,
   );
 }
 
@@ -340,15 +325,11 @@ async function hasLiveSameHostWorkerPostgresEvidence(engine: BrainEngine): Promi
   ) {
     return true;
   }
-  const rowsProbe = await probeRead(() => engine.readNotifierStatusRows(null));
+  const leaseProbe = await probeRead(() => readLease(engine, hostId));
   return Boolean(
-    rowsProbe.ok
-    && rowsProbe.value.some(
-      (r) =>
-        r.owner_host_id === hostId
-        && truthy(r.lease_live)
-        && (r.owner_kind === 'autopilot' || r.owner_kind === 'jobs-worker' || r.owner_kind === 'jobs'),
-    ),
+    leaseProbe.ok
+    && leaseProbe.value?.live
+    && (leaseProbe.value.resident_kind === 'autopilot' || leaseProbe.value.resident_kind === 'jobs-worker' || leaseProbe.value.resident_kind === 'jobs'),
   );
 }
 
@@ -363,7 +344,7 @@ async function localAutopilotMatchesPostgresEngine(
 
   // Tier 1: Authoritative target metadata written by the live autopilot daemon's heartbeat.
   if (localResult.db_url_sha256) {
-    const activeFp = activeUrl ? databaseUrlFingerprint(activeUrl) : null;
+    const activeFp = activeUrl ? databaseUrlFingerprint(activeUrl, process.env) : null;
     if (!activeFp || localResult.db_url_sha256 !== activeFp) return false;
     if (localResult.brain_id && typeof engine.readPersistenceBrainId === 'function') {
       const brainIdProbe = await probeRead(() => engine.readPersistenceBrainId());
@@ -382,9 +363,6 @@ async function localAutopilotMatchesPostgresEngine(
   if (persisted.conflictingEngine) return false;
   if (persisted.url) {
     if (!activeUrl || !sameDatabaseUrlTarget(activeUrl, persisted.url)) return false;
-    if (persisted.source === 'env_file' && deps.hostEnvFile === undefined && envFileEditedAfterDaemonStart(localResult.pid)) {
-      return await corroborateLegacyPostgresAutopilotByPid(engine, localResult.pid);
-    }
     return true;
   }
 
@@ -491,22 +469,22 @@ function isRejectedLocalResident(
   ownerHostId: string | null | undefined,
   ownerPid: number | null | undefined,
 ): boolean {
-  if (!localResult || localResult.live) return false;
-  if (!ownerHostId || ownerHostId !== hostIdFor(engine)) return false;
-  // A paused or disabled host autopilot daemon keeps its resident notifier process alive
-  // while skipping cycles; never let that same host's autopilot DB row override the pause.
-  if ((localResult.reason === 'paused' || localResult.reason === 'disabled') && ownerKind === 'autopilot') {
-    return true;
-  }
-  if (
+  if (!localResult || localResult.live || !ownerHostId) return false;
+  const pausedOrDisabledAutopilot =
+    (localResult.reason === 'paused' || localResult.reason === 'disabled') && ownerKind === 'autopilot';
+  const rejectedPidMatch =
     (localResult.reason === 'stale_heartbeat' || localResult.reason === 'dead_pid' || localResult.reason === 'foreign_pid' || localResult.reason === 'self')
     && localResult.pid != null
     && ownerPid != null
-    && Number(ownerPid) === localResult.pid
-  ) {
-    return true;
+    && Number(ownerPid) === localResult.pid;
+  if (!pausedOrDisabledAutopilot && !rejectedPidMatch) return false;
+  let localHostId: string | null = null;
+  try {
+    localHostId = existingHostIdFor(engine);
+  } catch { // silent-read-ok: missing or unreadable host.json cannot match any DB owner_host_id
+    return false;
   }
-  return false;
+  return localHostId !== null && ownerHostId === localHostId;
 }
 
 export async function detectLiveAutopilotForSync(
