@@ -325,3 +325,59 @@ fn a_malformed_primary_now_is_invalid_argument_and_never_a_panic() {
             .is_ok()
     );
 }
+
+fn finish_with_floor(s: &Store, floor: &str) -> CarryFinish {
+    s.carry_managed_finish_with_floor(SEED, RUN, None, Some(floor))
+        .unwrap()
+}
+
+#[test]
+fn finish_moves_the_sequence_counter_past_the_primarys_high_water_mark() {
+    // The primary handed out 12, then deleted that request: the highest stored sequence is 9, the sequence is at 12.
+    let s = store();
+    put_one(
+        &s,
+        "persistence_requests",
+        request(&s, U1, U2, "9", "committed"),
+    );
+    let done = finish_with_floor(&s, "12");
+    assert_eq!(
+        (done.floors.max_sequence, done.floors.next_sequence),
+        (9, 13)
+    );
+    let read = s.read().unwrap();
+    assert_eq!(crate::journal::max_sequence(&*read).unwrap(), 12);
+    drop(read);
+    // Idempotent: a retry answers the stored receipt and moves nothing.
+    assert_eq!(finish_with_floor(&s, "12"), done);
+}
+
+#[test]
+fn a_sequence_floor_below_the_carried_requests_changes_nothing() {
+    let s = store();
+    put_one(
+        &s,
+        "persistence_requests",
+        request(&s, U1, U2, "9", "committed"),
+    );
+    assert_eq!(finish_with_floor(&s, "3").floors.next_sequence, 10);
+    // No request and a floor of 0 (a primary that never handed one out): the counter stays at its first value.
+    let s = store();
+    assert_eq!(finish_with_floor(&s, "0").floors.next_sequence, 1);
+    // No request but a primary that handed out 4: the next one is 5.
+    let s = store();
+    assert_eq!(finish_with_floor(&s, "4").floors.next_sequence, 5);
+}
+
+#[test]
+fn a_malformed_sequence_floor_is_invalid_argument_and_writes_nothing() {
+    let s = store();
+    for text in ["-1", "1.5", "", "x", "18446744073709551616"] {
+        let e = code(s.carry_managed_finish_with_floor(SEED, RUN, None, Some(text)));
+        assert!(e.starts_with("invalid_argument"), "{text:?}: {e}");
+    }
+    // The counter's last value cannot be raised past: refused, nothing written.
+    let e = code(s.carry_managed_finish_with_floor(SEED, RUN, None, Some("18446744073709551615")));
+    assert!(e.starts_with("invalid_argument"), "{e}");
+    assert_eq!(finish(&s).floors.next_sequence, 1);
+}
