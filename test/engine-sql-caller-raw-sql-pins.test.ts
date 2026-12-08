@@ -4440,8 +4440,14 @@ const PINS: Pin[] = [
   {
     from: 'src/core/link-reconciliation.ts:220 fileLinkOwnership scoped metadata (at 3c72fae727)',
     case: { method: 'listLinkPageMetadataForSlugs', variant: 'default', run: e => e.listLinkPageMetadataForSlugs('default', ['a']) },
-    texts: [`SELECT slug, source_id, type, title, frontmatter->'aliases' AS aliases, knowledge_revision
-        FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND slug = ANY($2::text[]) ORDER BY slug COLLATE "C"`],
+    // LINK_PAGE_METADATA_COLUMNS and PAGE_ALIASES_JOIN (src/core/engine-sql/cli-reads-import.ts) as the member sends them now, spelled in.
+    texts: [`SELECT slug, source_id, type, title, frontmatter->'aliases' AS aliases,
+  pa.page_aliases, frontmatter->>'email' AS email, frontmatter->'emails' AS emails,
+  frontmatter->>'subtype' AS subtype, frontmatter->>'legacy_type' AS legacy_type,
+  frontmatter->>'category' AS category, frontmatter->>'source_type' AS source_type,
+  frontmatter->'tags' AS tags, knowledge_revision
+        FROM pages LEFT JOIN LATERAL (SELECT jsonb_agg(alias_norm) AS page_aliases FROM page_aliases pa
+  WHERE pa.source_id = pages.source_id AND pa.slug = pages.slug) pa ON true WHERE deleted_at IS NULL AND source_id = $1 AND slug = ANY($2::text[]) ORDER BY slug COLLATE "C"`],
   },
   {
     from: 'src/core/link-reconciliation.ts:229 fileLinkOwnership attendance origins (at 3c72fae727)',
@@ -4679,7 +4685,8 @@ const PINS: Pin[] = [
     case: { method: 'listManagedPurgeCandidates', variant: 'default', run: e => e.listManagedPurgeCandidates('72', [1], [2]) },
     // purgeHoldsSql('p', 's', '$2::int[]') at 85ad984039 (purge-deleted.ts:279), spelled in.
     texts: () => [`SELECT p.id, p.source_id, p.slug, (now() - ($1 || ' hours')::interval)::text AS cutoff,
-      floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us FROM pages p JOIN sources s ON s.id = p.source_id
+      floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us,
+      (SELECT COUNT(*)::int FROM pages) AS store_pages FROM pages p JOIN sources s ON s.id = p.source_id
       WHERE p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($1 || ' hours')::interval AND NOT s.archived AND ${identityDowngradePurgeHold('p')} AND ${atomRetirementPurgeHold('p')} AND ${derivedRetirementPurgeHold('p')} AND (${derivedOriginPurgeHold('p')} OR p.id = ANY($2::int[])) AND p.id <> ALL($3::int[])
       ORDER BY p.deleted_at ASC, p.source_id COLLATE "C" ASC, p.slug COLLATE "C" ASC`],
   },
