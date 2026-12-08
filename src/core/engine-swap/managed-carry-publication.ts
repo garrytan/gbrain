@@ -41,6 +41,24 @@ export async function refuseUnadoptedOwners(engine: BrainEngine): Promise<void> 
   if (n > 0) throw new CarryError('carry_shared_publication_not_adopted', `${NOT_ADOPTED} (${n} source(s) or binding(s)); register the owners (or archive the source) and run the swap again`);
 }
 
+/**
+ * Throws `carry_git_canonical_mismatch` before the fence when `git_canonical_brain.strict_sources` is not the number of
+ * sources whose `config.canonical` is `git`: the store's finish makes the same comparison on the carried rows
+ * (rust/crates/gbrain-store/src/persistence/carry.rs `check_git_canonical`) and refuses it behind the fence. A brain with no
+ * `git_canonical_brain` row has nothing to compare. Reads only.
+ *
+ * Known limit: this reads the primary's own sources. A Rust store whose copy of the sources differs from the primary's is
+ * the verification's to find, behind the fence; `gbrain engine swap --to rust --abort` is the way out.
+ */
+export async function refuseGitCanonicalMismatch(engine: BrainEngine): Promise<void> {
+  const [row] = await engine.executeRaw<{ carried: number | string | null; held: number | string }>(
+    `SELECT (SELECT strict_sources FROM git_canonical_brain WHERE singleton = 1) AS carried,
+            (SELECT count(*) FROM sources WHERE config->>'canonical' = 'git') AS held`);
+  if (row?.carried === null || row?.carried === undefined) return;
+  const [carried, held] = [Number(row.carried), Number(row.held)];
+  if (carried !== held) throw new CarryError('carry_git_canonical_mismatch', `git_canonical_brain.strict_sources is ${carried} on the primary, but ${held} source(s) are Git-canonical; the Rust store would refuse the carry`);
+}
+
 /** What the store's finish says about the flag (`floors.shared_publication`): `adopted`, `not_adopted` or `off`. */
 export interface CarryFinishFloors { floors?: { shared_publication?: string } }
 

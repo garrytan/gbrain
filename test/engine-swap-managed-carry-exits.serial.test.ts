@@ -16,7 +16,7 @@ import { blockerRefusal } from '../src/core/engine-swap/gates.ts';
 import { readSwapRecord } from '../src/core/engine-swap/record.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { CarryError } from '../src/core/engine-swap/managed-carry.ts';
-import { unadoptedPublicationOwners } from '../src/core/engine-swap/managed-carry-publication.ts';
+import { refuseGitCanonicalMismatch, unadoptedPublicationOwners } from '../src/core/engine-swap/managed-carry-publication.ts';
 import { readGraduationRow } from '../src/core/persistence/graduation-schema.ts';
 import { fencePrimary, primaryFenceState } from '../src/core/engine-swap/fence.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
@@ -83,6 +83,25 @@ import { HAVE_ADDON, configEngine, resume, WT, closeWorlds, managedRows, open, r
     expect((refused as OperationError).reason).toBe('verification_incomplete');
     expect(readSwapRecord(w.deps.recordPath)!.state).toBe('planned');
   }, 240_000);
+  test('a git_canonical_brain count that disagrees with the sources refuses before the checkpoint, with the primary writable', async () => {
+    const w = await open({ managedSwapEnv: '1' });
+    await managedRows(w.primary, { publication: 'registered' });
+    await w.primary.transaction(async tx => {
+      await tx.executeRaw(`SET LOCAL session_replication_role = replica`);
+      await tx.executeRaw(`UPDATE git_canonical_brain SET strict_sources = 2 WHERE singleton = 1`);
+    });
+    expect(await refuseGitCanonicalMismatch(w.primary).then(() => null, (e: unknown) => e)).toBeInstanceOf(CarryError);
+    const refused = await runManaged(w);
+    expect((refused as OperationError).reason).toBe('verification_incomplete');
+    expect(String((refused as OperationError).message)).toContain('git_canonical_brain.strict_sources is 2');
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect(stopped.state).toBe('planned');
+    expect(stopped.error!.code).toBe('carry_git_canonical_mismatch');
+    expect(stopped.checkpoint).toBeUndefined();
+    expect((await primaryFenceState(w.primary, stopped.run_id)).state).toBe('down');
+    await w.primary.executeRaw(`INSERT INTO persistence_worktrees (id, owner_host_id) VALUES ($1::uuid, gen_random_uuid())`, [WT(5)]);
+  }, 240_000);
+
   test('a Rust store seeded again after the pre-copy gets the managed copy again, and the run finishes instead of refusing behind the fence for good', async () => {
     let armed = true;
     const fs: SwapFs = { ...REAL_FS, rename: (from, to) => {
