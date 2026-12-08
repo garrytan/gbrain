@@ -502,18 +502,12 @@ src/core/persistence/content-author-schema.ts	execute_raw	1	GST-4056: verifiedCo
 src/core/persistence/context.ts	execute_raw	1
 src/core/persistence/core-guard.ts	execute_raw	2
 src/core/persistence/database-write.ts	execute_raw	2
-src/core/persistence/deactivation.ts	execute_raw	21
-src/core/persistence/derived-origin-hold.ts	execute_raw	10
-src/core/persistence/derived-retirement-hold.ts	execute_raw	1
-src/core/persistence/detached-pages.ts	execute_raw	4
-src/core/persistence/diagnostics.ts	execute_raw	8	GST-5715: exact uncapped fast_import_active_count query for rollback drain verification (guarded by !lacksRawSql)
+src/core/persistence/detached-pages.ts	execute_raw	3
+src/core/persistence/diagnostics.ts	execute_raw	3	GST-5715: exact uncapped fast_import_active_count query for rollback drain verification (guarded by !lacksRawSql)
 src/core/persistence/dirty-horizon.ts	execute_raw	2	GST-5715: durable per-path dirty-file horizon upsert/delete in op_checkpoints (guarded by !lacksRawSql; zero DB migrations / zero Rust edits)
 src/core/persistence/drift-classify.ts	execute_raw	6	GST-5715: three-way (DB, HEAD, disk) fence and precedence-ordered drift classifier SQL (guarded by !lacksRawSql; zero DB migrations / zero Rust edits)
-src/core/persistence/drift-conflicts.ts	execute_raw	9
-src/core/persistence/effect-catchup.ts	execute_raw	1
-src/core/persistence/effect-facts.ts	execute_raw	8
-src/core/persistence/effect-journal.ts	execute_raw	18	GST-5715: findOldestUnresolvedGitEffectPin reads pre-publication head_pin on open Git effects (guarded by !lacksRawSql)
-src/core/persistence/effect-recovery-scan.ts	execute_raw	1
+src/core/persistence/drift-conflicts.ts	execute_raw	4
+src/core/persistence/effect-journal.ts	execute_raw	3	GST-5715: findOldestUnresolvedGitEffectPin reads pre-publication head_pin on open Git effects (guarded by !lacksRawSql)
 src/core/persistence/effect-recovery.ts	execute_raw	16
 src/core/persistence/effect-retry.ts	execute_raw	9
 src/core/persistence/effect-settle.ts	execute_raw	7
@@ -524,7 +518,6 @@ src/core/persistence/engine-graduation.ts	execute_raw	18
 src/core/persistence/facts-maintenance.ts	execute_raw	4
 src/core/persistence/facts-prepare.ts	execute_raw	5
 src/core/persistence/fast-import-head.ts	execute_raw	9	GST-5715: structurally fenced single-page inline fast-import caller lock, claim, O(1) op_checkpoints crash-recovery pointer, and outcome queries (guarded by !lacksRawSql; zero Rust edits)
-src/core/persistence/file-claims.ts	execute_raw	2
 src/core/persistence/file-repair.ts	execute_raw	4
 src/core/persistence/filesystem-guard.ts	execute_raw	1
 src/core/persistence/forget-prepare.ts	execute_raw	1	GBRA-574 F #9674 (opened before this ratchet): +1 forget reads whether the claim sits on an unbacked name tag
@@ -547,10 +540,7 @@ src/core/persistence/journal.ts	execute_raw	3
 src/core/persistence/legacy-sync-failures.ts	execute_raw	1
 src/core/persistence/limits.ts	execute_raw	1
 src/core/persistence/links-extraction-holds.ts	execute_raw	2
-src/core/persistence/links-preparation.ts	execute_raw	4
 src/core/persistence/local-edit-adoption.ts	execute_raw	7	GST-5715 (Gap A2): mid-settle commit requeue marks intent and releases unpublished claim inside transaction
-src/core/persistence/loop-fact-retirement.ts	execute_raw	7
-src/core/persistence/maintenance.ts	execute_raw	3
 src/core/persistence/managed-mode.ts	execute_raw	4
 src/core/persistence/managed-sources.ts	execute_raw	1
 src/core/persistence/memory-proposals.ts	execute_raw	9
@@ -592,37 +582,8 @@ src/core/persistence/sync-held-deletions.ts	execute_raw	1
 src/core/persistence/sync-hold-delete.ts	execute_raw	3	#11057 (GST-5187): extracted from sync-holds.ts (at 1515/1515 module-size ceiling) with settledDeletionHolds moved over (sync-holds 31->30, net 0); converts with sync-holds.ts
 src/core/persistence/sync-hold-reconcile.ts	execute_raw	3	#11032: sibling of ratchet-capped sync-holds.ts (31 raw-SQL sites); locks summary row FOR UPDATE, verifies zero sync-hold rows, and zeroes counters in one transaction; converts with sync-holds.ts
 src/core/persistence/sync-pass-confirm.ts	execute_raw	8
-src/core/persistence/sync-pass-episode.ts	execute_raw	2
-src/core/persistence/sync-pass-fold.ts	execute_raw	3
-src/core/persistence/sync-pass-readers.ts	execute_raw	1
-src/core/persistence/sync-pass-row.ts	execute_raw	4
-src/core/persistence/sync-pass-run.ts	execute_raw	14
-src/core/persistence/sync-pass-status.ts	execute_raw	3
-src/core/persistence/sync-pass.ts	execute_raw	15	readFileRemovingDeletes (audit LC-1, decision E1): one bounded read of the committed delete_page receipts whose write-through removed the file, so a restored file is held for repair file-drift; the managed-sync pass reads stay raw until the persistence area is typed
-src/core/persistence/sync-prepare.ts	execute_raw	17	#9646: the stamp fence-trend pre-read runs outside the 5 s publication (newest sequence, open-import probe); moves with the persistence engine-sql conversion
-src/core/persistence/sync-prescreen.ts	execute_raw	2
-src/core/persistence/sync-run.ts	execute_raw	28
-src/core/persistence/sync-screen.ts	execute_raw	1
-src/core/persistence/sync-slices.ts	execute_raw	2
-src/core/persistence/sync-slug-mode.ts	execute_raw	3
-src/core/persistence/sync-status.ts	execute_raw	11
-src/core/persistence/sync-stop-class.ts	execute_raw	1
-src/core/persistence/sync-streamed.ts	execute_raw	1
-src/core/persistence/sync-tail-record.ts	execute_raw	3
-src/core/persistence/sync-tail.ts	execute_raw	2
-src/core/persistence/sync-waivers.ts	execute_raw	8
-src/core/persistence/sync-window.ts	execute_raw	2
-src/core/persistence/takes-prepare.ts	execute_raw	9
-src/core/persistence/terminal-failures.ts	execute_raw	5
-src/core/persistence/topology-clone.ts	execute_raw	19
-src/core/persistence/topology-locks.ts	execute_raw	20
-src/core/persistence/topology-receipts.ts	execute_raw	16
-src/core/persistence/topology-recovery.ts	execute_raw	17
-src/core/persistence/topology-transaction.ts	execute_raw	1
-src/core/persistence/transfer-administration.ts	execute_raw	1
-src/core/persistence/transient-retry.ts	execute_raw	1
-src/core/persistence/twin-merge.ts	execute_raw	16
-src/core/persistence/unbound-source.ts	execute_raw	4
+src/core/persistence/sync-run.ts	execute_raw	7
+src/core/persistence/unbound-source.ts	execute_raw	3
 src/core/persistence/uncommitted-precheck.ts	execute_raw	1	GST-5715: consumer fallback probe marks uncommitted_probe_attempted inside release transaction (guarded by !lacksRawSql)
 src/core/persistence/unimported-file.ts	execute_raw	2	GST-5715: gbrainWroteHeldBytes checks committed receipt outcomes for prior gbrain-written file hashes (guarded by !lacksRawSql)
 src/core/persistence/unindexed-files.ts	execute_raw	8
