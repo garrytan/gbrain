@@ -3,6 +3,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PERSISTENCE_MEMBERS = {
+  writerReleaseStore: 'managed_persistence',
   groupPublishStore: 'managed_persistence',
   listWriteRequestsByRequestIds: 'persistence_journal',
   listWriteRequestRows: 'persistence_journal',

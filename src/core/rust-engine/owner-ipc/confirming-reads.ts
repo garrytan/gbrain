@@ -67,6 +67,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  writerReleaseStore: 'readManagedModeRows and source bindings before another activation attempt',
   groupPublishStore: 'readWriteRequest for each affected request; confirm publication state before another attempt',
   insertWriteRequestGroup: 'readWriteRequest for the affected client request id; confirm before retrying',
   cancelWriteRow: 'readWriteRequest for the affected client request id; confirm before retrying',
