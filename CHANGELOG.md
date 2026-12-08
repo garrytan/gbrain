@@ -10,6 +10,92 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.817.0] - 2026-12-07
+
+<!-- behavior-change: agent_noise_scrubber_gst5464 -->
+**Added a 4-layer deterministic zero-LLM OpenClaw and agent noise scrubber across fact extraction, session corpus windows, and ambient writeback, with a dual-plane off switch and scheduled-job opt-in.**
+
+<!-- behavior-change: facts_dedup_veto_gst5459 -->
+**Prevent silent memory loss when similar facts differ in technical identifiers, versions, file paths, signed numbers, comparison operators, or mid-sentence proper names.**
+
+**Page writes now return non-blocking, privacy-safe advisories when internal markdown or wikilink targets are missing or inaccessible.**
+
+**Use live-calibrated per-model cosine floors with no upper cap by default for System One contradiction sweeps.**
+
+<!-- behavior-change: s9_conflict_cosine_band_defaults_gst5434 -->
+
+**Added opt-in `context.hot_memory.ranking` with 90-day quiet-weekend recovery, a protected 25% recency head, and capture-cluster ACT-R ranking for SessionStart and turn context.**
+
+**Added isolated per-question retrieval timing, unmixed retrieved-context token sizing, and MemScore three-tuple reporting to `gbrain eval longmemeval`.**
+
+**Five community CLI and doctor bug fixes now validate out-of-range `--since` dates, newline inline flags, empty `gbrain errors` inputs, unrun `doctor --only` checks, and soft-deleted-only dangling aliases.**
+
+**Re-importing an unchanged file on a `storage.db_only` source now skips cleanly without retiring accepted takes into `generation_held`.**
+
+**Extract deterministic `attended` links across meeting and transcript pages on write and add a dry-run-first chunked backfill command.**
+
+**Nightly watch now opens an incident when a cancelled scheduled run had failed or timed-out jobs.**
+
+**Remove an always-skipped registry test without changing runtime behavior.**
+
+### Added
+- Pure 4-layer deterministic noise scrubber in `src/core/transcripts/agent-noise-scrubber.ts` that peels verified byte-0 OpenClaw metadata envelopes, media notices, image-tool boilerplate, post-compaction audit banners, and Claude harness wrapper tags, drops whole-turn heartbeat/flush/system sentinels and short generic assistant boilerplate, and filters multi-signal assistant tool-capability self-talk while preserving code blocks, Error and Warning lines, sub-agent sessions, and short owner confirmations.
+- Dual-plane configuration keys `facts.agent_noise_scrubber` (`on`, `off`, or `shadow`, default `on`, plus process-local `GBRAIN_AGENT_NOISE_SCRUBBER=off`) and `facts.extract_cron_jobs` (`none`, `all`, or comma-separated job slugs, default `none`), mirrored to the selected host brain file config for engine-free hooks and swept by `gbrain config unset --pattern`.
+- Non-durable pre-dispatch OpenClaw cron policy gate and `--include-cron [jobs]` flag on `gbrain extract-conversation-facts` so scheduled-job day pages remain archived without retiring prior extracted facts and reopen immediately when opted in (setting `facts.agent_noise_scrubber` to `off` or `shadow` also bypasses the default cron skip unless `--include-cron` is explicitly passed).
+- Coordinate-preserving span projection across conversation windows, segmented incremental extraction (preserving legacy `window_text_sha` reuse and introducing distinct `noise_skipped` settlement without deleting prior facts), session corpus `.progress` resume, ambient writeback (`agent_envelope_only`), and `extractFactsFromTurnWithOutcome` pre-8k preamble stripping plus post-extract Layer 4 filtering under `facts.extraction_junk_filter`.
+
+- Pure-TypeScript zero-database discriminator guard in `src/core/facts/idf-veto.ts` behind `facts.dedup_veto` (default `on`, also supports `shadow` and `off`) covering position-anchored comparison and equality operators (including parenthesized expressions and Unicode `≤`/`≥`/`≠`) and signed numbers with attached units (such as `-5ms` vs `5ms`) on differently worded cosine pairs, case-preserving technical identifiers, file paths, and dotted config keys without plain-English idiom false positives (`day-to-day`, `up-to-date`), aligned paired slot labels, subject-aware mid-sentence proper nouns that exempt true Title-Case headings, and the exported pure Fellegi-Sunter corpus-IDF predicate (live 250-pair calibration in `GBEV-3` validated Step 1 at 94/94 on Step-1 strata with 0/110 proper-noun false vetoes and canceled raw Corpus-DF Step 2).
+- Allowlisted `dedup_vetoed` counters across `writeback_dedup` heartbeats, unmanaged `backstop.ts` inline results, managed `facts-prepare.ts` receipts and `extract_facts` responses, and `consolidate` details (with per-reason `dedup_veto_reasons` tallies) so `shadow` mode measures every guarded write and merge lane cleanly.
+
+- Committed page writes (`put_page`, `edit_page`, `append_page`, `capture`, `restore_page`, and `revert_version`) and authorized `get_write_request` polls now attach a bounded `dangling_links` advisory when internal `[text](path)` or `[[wikilink]]` targets are unavailable to the caller.
+- Findings cap at 5 shown targets with `truncated_count`, scan at most 50 unique targets per save, and include a one-hop read-only `find_pages` fix without ever blocking or rolling back a save.
+- MCP sessions deduplicate standing dangling-link warnings per caller identity, session, source, and slug so follow-up edits only surface newly introduced broken links.
+
+- Registered the DB-plane config key `context.hot_memory.ranking` (`recent` default, `recency_head`, and `reinforced` reserved for persistent reinforcement) with zero schema migrations, zero extra serial round trips, and zero extra fact-table queries in default `recent` mode.
+- Added `src/core/facts/reinforcement.ts` implementing a protected `ceil(topK / 4)` newest-first recency head, session-first 90-day backfill on `turn_context` and `context_pack` (respecting `context.hot_memory.session_only`), and blended ACT-R power-law tail scoring over same-domain multi-day capture clusters.
+- Emitted additive `lane` and `reinforced_days` metadata on ranked hot-memory facts when `context.hot_memory.ranking` is enabled while keeping default `recent` wire payloads byte-identical.
+
+- Measured isolated per-question `search_latency_ms` around retrieval execution in `gbrain eval longmemeval`, excluding table resets, haystack imports, synopsis and fact-key passes, trajectory routing, answer generation, judging, and embed-cache commits, while stamping `engine_kind` on rows and latency metadata.
+- Emitted unmixed `retrieved_context_tokens` (computed with one consistent deterministic token estimator over the canonical rendered session block across `--retrieval-only` and reader runs) separately from diagnostic `reader_input_tokens`, plus an additive `memscore` summary block on `by_type_summary` and a one-line stderr `MemScore` summary with explicit `QA` versus `recall_all@k` labeling.
+- Registered `memscore`, `search_latency_ms`, `retrieved_context_tokens`, and `reader_input_tokens` in the eval metric glossary and emitted them in `_meta.metric_glossary` whenever `by_type_summary` includes `memscore`.
+
+### Fixed
+- Guard automatic extraction cosine drops (both unmanaged `backstop.ts` and managed `facts-prepare.ts` with OCC revalidation and descending top-k candidate fallback when top-1 is vetoed), untyped `consolidate` clustering, different-kind silent drops in `decideSingleFact`, capture-lane near-duplicate telemetry, and `#6333` same-page rewording shadows against merging distinct entities, versions, paths, operators, or signed values while keeping manual `remember` same-kind supersession, exact-text deduplication, entity page deduplication, and post-`forget` recall untouched.
+- Filter candidate visibility and expiry defensively in unmanaged `backstop.ts` and pass `excludeMemberPages` in `findNearDuplicate` and `samePageRewording` so private or member-page facts never displace or drop world facts.
+
+- Partitioned raw hot-memory candidates through activation control before duplicate collapsing in ranked mode so a withheld newer copy never hides an eligible older duplicate, while preserving transcript quote provenance across collapsed cluster members.
+- Anchored dated fenced markdown facts with a past `valid_from` to `valid_from` rather than re-parsed `created_at`, blocking dated fence-sync re-parses within the bounded candidate pool, untrusted external rows, unconfirmed flagged rows, and quoted chat rows from hijacking the protected recency head (undated fenced rows and store-level anchor ordering remain in Step 2).
+- Hardened the hot-memory cache key with collision-free JSON serialization across session identity, ranking mode, `topK`, widened fallback, and source identity, over-fetched past `priorContextText` on turn-context assembly, mapped kept `context_pack` fact IDs across local and remote outputs, and preserved pinned recency-head facts during token-budget trimming.
+
+- Preserved completed `search_latency_ms` and `retrieved_context_tokens` on emitted error rows when a downstream reader call throws, and marked pre-search aborts separately via `pre_search_failure` without imputing missing latency as zero.
+- Preserved prior rows when `--resume-from` writes to a different `--output` path for both partial and no-op non-judge runs, and aligned live recall folding with resume re-scoring on hypothesis-less reader-error rows.
+
+- `gbrain doctor --only` now reports checks that no registry entry actually ran (such as a check outside the active `--tier`, a skill check skipped under `--scope=brain`, or an engine-only check on an engine-free run) as `warn` with `health` set to `unknown` and `complete` set to `false`, instead of `ok` (`not_applicable`), and failed `connectors` probes now emit `check_errored` instead of being silently dropped. Contributed by @Masashi-Ono0611 (#11138).
+- `parseSince` now rejects instants outside years 0001 through 9999 UTC (including oversized relative ages like `99999999999999d` or `800000d`) with the standard `--since` parse error instead of throwing `RangeError` or sending signed years to SQL, and `gbrain agent logs` now reports invalid `--since` values as `invalid_params`. Contributed by @SaneSanders (#11140).
+- `parseAppendArgs` and `findUnknownOpFlag` now match inline `--flag=value` arguments whose values contain newlines, so `gbrain append --file=...` accepts paths with newlines and strict flag validation catches misspelled inline flags with multiline values. Contributed by @Masashi-Ono0611 (#11157, #11162).
+- `gbrain errors ''` now checks for `undefined` rather than truthiness so an explicit empty error code exits with status 2 and `invalid_params` instead of printing the full catalogue. Contributed by @Masashi-Ono0611 (#11156, #11164).
+- `checkDanglingAliases` now returns `ok` with `severity` set to `info` and no fix when every dangling alias belongs to a soft-deleted page, stopping `gbrain doctor` from attaching a no-op `gbrain repair aliases` action. Contributed by @Masashi-Ono0611 and @Kkkkkuro (#11178, #11184).
+
+- Re-importing a byte-identical source file on a `storage.db_only` source previously compared the raw source body (which lacks DB-managed `## Takes`, `## Facts`, and `## Links` fences) against the stored DB body, causing a false hash mismatch that rewrote the page and retired accepted takes to `generation_held`. Standard inline managed and unmanaged `db_only` imports now compare content outside managed fences, skip unchanged files as no-ops, and preserve existing managed fences cleanly when genuine edits outside those fences are imported (reported by @ikatsura, fixes #11182).
+
+- Widen zero-LLM canonical `person --attended--> origin` extraction across `put_page`, `gbrain extract`, `gbrain sync`, and the Rust store so `meeting`, `transcript`, `conversation`, `call`, `source` transcript, and legacy meeting `note` pages resolve attendees from frontmatter (`attendees`, `participants`, `people`, `speakers`), Markdown attendee headers, neutral org qualifiers, and transcript speaker turns.
+- Upgrade strict attendance identity resolution to match explicit slugs, declared `email` and `emails`, exact titles, frontmatter `aliases`, and `page_aliases` while refusing ambiguous single first names, duplicate identities, generic speaker labels, and negative qualifiers such as `(absent)` or `(declined)`.
+- Add `gbrain repair backfill-attended` as a dry-run-first, keyset-paginated (`--batch-size`, `--limit`, `--after`) backfill lane that inserts missing `attended` edges in short per-batch transactions across inline and segmented pages without mutating page rows or files on disk.
+
+- `scripts/nightly-issue.ts` no longer reports a cancelled scheduled run as green before it reads the run's jobs. A run that GitHub marks cancelled because one job hit its time limit (for example a race-hunt shard) now opens or updates its `nightly-red` incident for every job that failed or timed out. A cancelled run where no job failed still changes nothing.
+
+### Security
+- Missing, private, quarantined, below-`minTrust`, rederive-hidden, and out-of-scope targets all emit the identical `target_unavailable` shape so restricted callers cannot probe hidden pages.
+- Advisories are computed live against the committed revision and caller read policy and are never stored in `persistence_requests.outcome`.
+
+### Changed
+- System One contradiction sweeps (`decide` slot `conflict`) now default to unbounded lower floors of 0.70 for `voyage:voyage-4@1024` and 0.65 for `openai:text-embedding-3-large@1536` (including bare legacy labels and Azure or OpenRouter aliases), lifting recall on subtle contradictions while keeping high-similarity explicit negations eligible.
+- Explicit `decide.slots.conflict.cosine_bands` overrides take precedence over calibrated defaults, uncalibrated models and other vector widths keep the 0.80 unbounded fallback, and post-`forget` `similar-active.ts` plus `review-lane.ts` remain at 0.80.
+
+### For contributors
+- Remove the disabled localhost registry search and info test and its empty group from `test/e2e/skillpack-third-party.test.ts`.
+- Registry-client fetch and search coverage remains in `test/skillpack-registry-client.test.ts` through injected `fetchImpl` and `searchPacks`. CLI subprocess search and info against a live localhost registry have no replacement test in this change.
+
 ## [0.60.816.0] - 2026-12-07
 
 **Remove verified duplicate test cases, collapse purely static migration metadata suites, and fold tiny single-issue unit test files into their domain owners.**

@@ -411,7 +411,7 @@ const revert_version: Operation = {
     pageMutationSource(ctx, p, 'revert_version');
     enforceClientSlugFence(ctx, p.slug as string, 'revert_version');
     if (ctx.dryRun) return { dry_run: true, action: 'revert_version', slug: p.slug, version_id: p.version_id };
-    return submitPageMutation(ctx, { operation: 'revert_version', params: p });
+    return submitPageMutation(ctx, { operation: 'revert_version', params: p, includeDanglingLinks: true });
   },
   cliHints: { name: 'revert', positional: ['slug', 'version_id'] },
 };

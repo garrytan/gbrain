@@ -55,6 +55,7 @@ export interface GBrainConfig {
    * ambient-writeback enable-nudge on it — a shared-declared brain is never
    * nudged. Written by `gbrain config set brain.audience personal|shared`. */
   brain?: { audience?: string };
+  facts?: { agent_noise_scrubber?: string; extract_cron_jobs?: string };
   memory?: {
     auto_writeback?: string;
     auto_writeback_transient_ttl?: string;
@@ -365,6 +366,7 @@ export interface GBrainConfig {
   retrieval_reflex_volunteer?: boolean;
   /** OpenClaw D1 context folding + unfold(id) (GST-5100, default on; file-plane / env GBRAIN_CONTEXT_FOLDING / pluginConfig). */
   context_folding?: boolean | { enabled?: boolean; target_ratio?: number; keep_steps?: number; min_chars?: number; unfold_cap?: number; dir?: string };
+  context?: { prompt_cache_mode?: 'legacy' | 'tail_ephemeral' };
   embedding_image_ocr?: boolean;
   embedding_image_ocr_model?: string;
 

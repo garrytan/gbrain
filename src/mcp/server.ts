@@ -17,6 +17,7 @@ import { parseResultRowsMode, resolveResultRowsMode } from './result-rows.ts';
 import { loadConfig } from '../core/config.ts';
 import { requestConfigRows, withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { gcSessionContextState } from '../core/context/session-state.ts';
+import { createSessionAdvisoryDedup } from '../core/persistence/page-advisories.ts';
 import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, readInstructionContent, resolveMcpInstructions } from './instructions.ts';
 import { instructionReadiness, stdioCapabilityReadiness } from './initialize-context.ts';
 import { STATUS_TOOL_DEF, STATUS_TOOL_NAME, attemptStatusRecovery, statusHeadline, statusInstructionLine, statusModeErrorResult, statusModeOf, statusPayload, statusToolResult } from './status-mode.ts';
@@ -384,7 +385,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   // remote:true — so gate-off ops are subtracted per tools/list below.
   // (Resolved before Server construction: the initialize instructions need
   // the allowed-op set to decide whether extract_facts may be advertised.)
-  let server: Server | null = null;
+  let server: Server | null = null; const advisoryDedup = createSessionAdvisoryDedup();
   const { session, finishResult, statusResult } = stdioSurfaceSession(opts, () => server);
 
   const gate = deferredBoot({ degraded: isEngineDegraded(engine) }); // engine-dependent boot waits for the handshake
@@ -546,7 +547,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       // v0.31 (eD3): _meta.brain_hot_memory injection so Claude Desktop /
       // Code see the brain's relevant hot memory automatically alongside
       // every tool-call response. Best-effort; absorbs errors.
-      metaHook: getBrainHotMemoryMeta,
+      metaHook: getBrainHotMemoryMeta, advisoryDedup,
       // MEMORY_VERBS v1: fail-closed surface enforcement + usage attribution.
       ...(session.allowedOps ? { allowedOps: session.allowedOps } : {}),
       surface: session.surface,

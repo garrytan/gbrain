@@ -73,6 +73,93 @@ runtime compactor, set any of:
 - `"context_folding": false` in `~/.gbrain/config.json`
 - `GBRAIN_CONTEXT_FOLDING=0` in the OpenClaw gateway environment
 
+### Prompt-cache frozen prefix and ephemeral dynamic tail (opt-in)
+
+By default (`legacy` mode), `gbrain-context-engine` places Live Context, Core
+Memory, Retrieval Reflex pointers, and compaction notices together in
+`systemPromptAddition`, which can change the system prefix across turns. To
+keep `systemPromptAddition` byte-frozen across turns and maximize provider
+prompt-cache hits, opt in to `tail_ephemeral` mode via any of:
+
+- `plugins.entries.gbrain-context-engine.config.promptCacheMode: "tail_ephemeral"` in `openclaw.json`
+- `gbrain config set context.prompt_cache_mode tail_ephemeral` (file plane, `~/.gbrain/config.json`)
+- `GBRAIN_PROMPT_CACHE_MODE=tail_ephemeral` in the gateway environment (highest precedence; `legacy` reverts immediately)
+
+In `tail_ephemeral` mode, settled Core Memory and settled compaction
+checkpoints stay byte-frozen in `systemPromptAddition`, while per-turn Live
+Context, Retrieval Reflex pointers, dynamic notices, and unsettled checkpoints
+ride ephemerally in a `<gbrain_turn_context>` tail:
+
+- **Layout A (`before_model_request`, primary):** enable
+  `plugins.entries.gbrain-context-engine.hooks.allowModelRequest: true` and
+  `allowConversationAccess: true` in `openclaw.json` (OpenClaw 2026.12.4+). The
+  plugin appends the dynamic tail to the outbound provider wire payload on every
+  turn and tool-loop step without mutating stored history or tool definitions,
+  supporting Google Gemini (`generateContent` and Interactions API), Anthropic
+  Messages (strictly after `cache_control`, `tool_result`, and media blocks),
+  and OpenAI (Responses API and Chat Completions).
+- **Layout B (`before_prompt_build`, fallback):** when `allowModelRequest` is
+  not granted (or an unrecognized wire shape appears) and
+  `allowConversationAccess` is enabled, the plugin falls back automatically to
+  `before_prompt_build` `{ appendContext }`.
+- **Legacy fallback:** on older hosts without either hook, or if neither hook
+  fires for a turn, the session degrades automatically to `legacy` delivery so
+  delivery automatically degrades to Layout B or `legacy` starting from the next turn.
+
+Stateful server-side thread requests (OpenAI Responses without `store: false`
+or with `previous_response_id` / `conversation`, or Google Interactions without
+`store: false` or with `previous_interaction_id`) skip `before_model_request`
+and fall back directly to `legacy` (`systemPromptAddition`, never Layout B
+`before_prompt_build`) from the next turn onward so the dynamic tail is never
+persisted into a remote provider thread.
+
+Within a single turn, `gbrain-context-engine` memoizes its brain reads on
+explicit host turn identifiers (partitioned by brain, source incarnation,
+reader scope, surface, session, and same-process withdrawal version;
+cross-process withdrawals invalidate across turns via the `v2` core-lane
+identity) and reserves the ephemeral tail's estimated token budget before
+Context Folding runs.
+
+### Session and room privacy scope (fail-closed)
+
+`gbrain-context-engine` enforces a fail-closed session/room privacy gate on
+`assemble()`, `compact()`, and both plugin hooks. Shared groups, channels,
+supergroups, threads, relays, webhooks, non-owner senders, non-owner agents,
+subagents spawned from non-owner sessions, unverified non-owner DMs, and
+unrecognized non-empty session keys never receive owner-brain injection (Live
+Context, Core Memory, Retrieval Reflex, notices, or checkpoint manifests) and
+never spool transcripts into the owner's corpus. Per-session Context Folding
+and `unfold(id)` remain active and isolated on every session.
+
+By default, `ownerAgentIds` is `["main"]`, and non-owner agents, shared
+groups/channels/relays/webhooks, unverified DMs, bare custom session keys, and
+unverified multi-segment channel keys all fail closed. Owner-brain memory is
+enabled for `main`, `agent:<ownerAgentId>:main`, owner-agent `subagent`
+(without non-owner spawn lineage) and `cron` sessions, 3-segment local named
+owner-agent sessions (`agent:<ownerAgentId>:<slug>` with no channel/shared
+keyword), or explicit `ownerSessionPatterns`. Configure under
+`plugins.entries.gbrain-context-engine.config`:
+
+- `excludedAgentIds`: array of OpenClaw agent ids completely opted out of
+  `gbrain-context-engine` (and `gbrain-skill-resolver` hooks). Placing a
+  `.gbrain-context-disabled` sentinel file directly in an agent's
+  `workspaceDir` triggers the same gateway-wide opt-out, returning a zero-IPC,
+  zero-disk-write pass-through `ContextEngine` (`ownsCompaction: false`) and
+  skipping `unfold` tool registration so excluded agents never load
+  `openclaw-core.ts` or touch the shared fold store
+- `ownerAgentIds`: array of agent ids permitted to access the owner brain
+  (default `["main"]`)
+- `ownerSessionPatterns`: explicit allowlist of glob patterns for owner
+  sessions; when non-empty, only matching session keys are eligible (include
+  `agent:main:main` if you want main sessions enabled alongside owner DMs; hard
+  denies on groups, channels, relays, webhooks, non-owner senders, and
+  non-owner spawn lineage always override patterns)
+- `strictOwnerScope`: defaults to `false` so legacy pre-key callers omitting
+  `sessionKey` and 3-segment local owner-agent sessions continue working; set
+  `true` to restrict owner-brain access strictly to `main`,
+  `agent:<ownerAgentId>:main`, verified owner-private/attested sessions, and
+  subagents with verified owner parent lineage
+
 The factory also accepts zero arguments from current hosts. Its `assemble`
 keeps the current prompt separate from fenced stored transcript history; an
 identical trailing legacy user message is already the current turn. The

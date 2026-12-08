@@ -22,7 +22,7 @@ import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } 
 import { evaluateAnswer, newEvidenceSinceWatermark } from './freshness.ts';
 import { syncQuestionPage } from './pages.ts';
 import { LAST_PHASE_RUN_KEY } from './receipt.ts';
-import { answerTooLongCap, refreshPin, resolveMaxOutputTokens, type QuestionChatFn, type RefreshHooks } from './refresh.ts';
+import { EST_INPUT_TOKENS, answerTooLongCap, isFullRefresh, refreshPin, resolveMaxOutputTokens, resolveQuestionModel, type QuestionChatFn, type RefreshHooks } from './refresh.ts';
 import { listPins, pinId, type PinRow } from './store.ts';
 import { DEFAULT_BUDGET_USD } from './service.ts';
 
@@ -62,7 +62,7 @@ export async function runPhaseStandingQuestions(engine: BrainEngine, opts: Stand
   }
   const now = Date.now();
   const maxTokens = await resolveMaxOutputTokens(engine);
-  const candidates: Array<{ pin: PinRow; rank: number }> = [];
+  const candidates: Array<{ pin: PinRow; rank: number; needsFull: boolean }> = [];
   const tooLong: string[] = [];
   for (const pin of pins.filter(p => p.state === 'active')) {
     // #7306: an answer that did not fit the output cap fails the same way at that cap; it waits for the cap to be raised.
@@ -71,17 +71,25 @@ export async function runPhaseStandingQuestions(engine: BrainEngine, opts: Stand
     const neverAttempted = pin.last_attempt_at === null;
     const cooldownMs = (pin.cooldown_days ?? defaultCooldownDays) * 86_400_000;
     if (!neverAttempted && pin.last_attempt_at && now - pin.last_attempt_at.getTime() < cooldownMs) continue;
-    if (pin.answer_revision === 0) { candidates.push({ pin, rank: 0 }); continue; }
+    if (pin.answer_revision === 0) { candidates.push({ pin, rank: 0, needsFull: true }); continue; }
     const evaluation = await evaluateAnswer(engine, pin, { readableSources: null, worldFactsOnly: false });
-    if (evaluation.stale > 0) { candidates.push({ pin, rank: 1 }); continue; }
-    if (await newEvidenceSinceWatermark(engine, pin)) candidates.push({ pin, rank: 2 });
+    if (evaluation.stale > 0) { candidates.push({ pin, rank: 1, needsFull: evaluation.needsFull }); continue; }
+    if (await newEvidenceSinceWatermark(engine, pin)) candidates.push({ pin, rank: 2, needsFull: evaluation.needsFull });
   }
   candidates.sort((a, b) => a.rank - b.rank || (a.pin.last_attempt_at?.getTime() ?? 0) - (b.pin.last_attempt_at?.getTime() ?? 0));
   const tally = { candidates: candidates.length, refreshed: 0, blocked: tooLong.length, failed: 0, conflicts: 0, in_progress: 0, pages_synced: pagesSynced };
   const outcomes: Array<{ id: string; status: string }> = tooLong.map(id => ({ id, status: 'blocked:answer_too_long' }));
-  for (const { pin } of candidates.slice(0, maxPerCycle)) {
+  let budgetExhaustedSeen = false;
+  for (const { pin, needsFull } of candidates.slice(0, maxPerCycle)) {
     opts.signal?.throwIfAborted();
     if (opts.dryRun) { outcomes.push({ id: pinId(pin), status: 'dry_run' }); continue; }
+    if (budgetExhaustedSeen) {
+      const mode = isFullRefresh(pin, needsFull) ? 'full' : 'incremental';
+      const estModel = await resolveQuestionModel(engine, pin, { mode });
+      if (!meter.canAfford({ modelId: estModel, estimatedInputTokens: EST_INPUT_TOKENS, maxOutputTokens: maxTokens, label: `standing_questions:${pinId(pin)}` })) {
+        continue;
+      }
+    }
     const outcome = await refreshPin(engine, pin.source_id, pin.slug, {
       trigger: 'cycle', meter, leaseOwner: 'cycle', ...(opts.signal ? { signal: opts.signal } : {}),
       ...(opts.chat ? { chat: opts.chat } : {}), ...(opts.hooks ? { hooks: opts.hooks } : {}),
@@ -90,7 +98,7 @@ export async function runPhaseStandingQuestions(engine: BrainEngine, opts: Stand
     if (outcome.status === 'published') tally.refreshed++;
     else if (outcome.status === 'blocked') {
       tally.blocked++;
-      if (outcome.blocked_reason === 'budget_exhausted' || outcome.blocked_reason === 'no_model_key') break;
+      if (outcome.blocked_reason === 'budget_exhausted') budgetExhaustedSeen = true;
     } else if (outcome.status === 'failed') tally.failed++;
     else if (outcome.status === 'conflict') tally.conflicts++;
     else if (outcome.status === 'in_progress') tally.in_progress++;

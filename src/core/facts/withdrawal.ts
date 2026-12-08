@@ -13,6 +13,7 @@ import { validateSlug } from '../utils.ts';
 import { factWithdrawalSubjectSql, onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { ownedMemorySubjectSql, unbackedEntitySql } from './withdrawal-schema.ts';
 import { dropWithdrawnLabels } from '../people/purge.ts';
+import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 
 export interface WithdrawalCommit {
   withdrawn: boolean;
@@ -187,6 +188,9 @@ export async function recordFactWithdrawal(
       }
       return { withdrawn: true, pages: committed };
     });
+  }).then((res) => {
+    if (res.withdrawn) bumpWithdrawalVersion();
+    return res;
   });
 }
 
