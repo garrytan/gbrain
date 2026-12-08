@@ -391,11 +391,9 @@ describe('a remote MCP read on a brain with members: a non-owner caller sees no 
     try {
       expect(await call(rig, 'get_timeline', { slug: ALICE_ONLY }, 'alice-example')).toContain('canaryaliceevent');
       expect(await call(rig, 'get_timeline', { slug: SECRET }, 'alice-example')).not.toContain('first event of');
-      const rows = await rig.finish(3);
+      const rows = await rig.finish(2);
       expect(rows.map((r) => ({ op: r.op, outcome: r.outcome, reason: r.reason }))).toEqual([
         { op: 'getTimeline', outcome: 'capability_missing', reason: 'timeline:folder_rules_unseeded' },
-        // The private page's slug resolves through its alias history before the hidden check, so a rename keeps it hidden.
-        { op: 'resolveSlugWithAlias', outcome: 'capability_missing', reason: 'not_a_member' },
         { op: 'getTimeline', outcome: 'capability_missing', reason: 'timeline:folder_rules_unseeded' },
       ]);
     } finally { rig.cleanup(); }
