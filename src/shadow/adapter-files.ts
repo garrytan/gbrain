@@ -19,8 +19,9 @@ export function adapterFilePaths(dir: string = RUST_ENGINE_DIR): string[] {
   // members/*.ts are the capability maps members.ts is built from (which member refuses with which capability).
   const memberMaps = readdirSync(join(dir, 'members')).filter((n) => n.endsWith('.ts')).map((n) => `members/${n}`);
   // chunk-input.ts picks the embedding model written with each chunk; store-errors.ts maps native rejections to engine
-  // errors; store.ts holds the follower and reconcile calls into the addon (what the shadow store holds and follows).
-  return [...members, ...memberMaps, 'store-codec.ts', 'members.ts', 'chunk-input.ts', 'store-errors.ts', 'store.ts'].sort();
+  // errors; store.ts holds the follower and reconcile calls into the addon (what the shadow store holds and follows);
+  // seeded-store.ts marks a served call as a read of a seeded store, which decides what the page reads refuse there.
+  return [...members, ...memberMaps, 'store-codec.ts', 'members.ts', 'chunk-input.ts', 'store-errors.ts', 'store.ts', 'seeded-store.ts'].sort();
 }
 
 /** [path relative to `dir`, sha256 hex of its LF-normalized text] for every adapter file, in path order. */

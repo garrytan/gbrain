@@ -175,6 +175,16 @@ impl Brain {
         })
     }
 
+    /// `listOriginTwinCounts(limit)`: resolves `[{ source_id, groups, twins }]`.
+    #[napi]
+    pub fn list_origin_twin_counts<'env>(
+        &self,
+        env: &'env Env,
+        limit: u32,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.list_origin_twin_counts(u64::from(limit)))
+    }
+
     /// `listLegacyOriginPairs(sourceId, prefix, limit)`: resolves `[{ legacy_id, legacy_path,
     /// legacy_slug, origin }]`.
     #[napi]

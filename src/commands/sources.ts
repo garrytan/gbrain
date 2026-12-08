@@ -37,6 +37,7 @@ import { writeFileSync, unlinkSync, existsSync } from 'fs';
 import { join } from 'path';
 import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';
+import { sqlQueryForEngine } from '../core/sql-query.ts';
 import {
   assessDestructiveImpact,
   checkDestructiveConfirmation,
@@ -59,6 +60,7 @@ import {
 } from '../core/sources-ops.ts';
 import { isValidRepoName } from '../core/github-source.ts';
 import { ALL_GOOGLE_SERVICES, DEFAULT_CALENDAR_ID } from '../core/google/types.ts';
+import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { defaultGoogleAddTuning, parseGoogleAddFlag, parseGoogleIngestTiersFlag, preflightGoogleAccess } from './sources-google-flags.ts';
 import { noGrantFloorNext, reportAddOutcome } from './sources-add-next.ts';
 import {
@@ -73,8 +75,8 @@ import {
   sourceFederationState,
   type SourceRow as LoadedSourceRow,
 } from '../core/sources-load.ts';
-import { sqlQueryForEngine } from '../core/sql-query.ts';
 import { preflightOauthClientColumns } from './auth.ts';
+import { hasCapability } from '../core/engine-capabilities.ts';
 import { deleteSourceRow } from '../core/source-delete.ts';
 import { USAGE_EXIT_CODE } from '../core/exit-codes.ts';
 import { isSyncStrategy } from '../core/sync.ts';
@@ -128,23 +130,44 @@ const parseConfig = parseSourceConfig;
 const isFederated = isSourceFederated;
 
 async function fetchSource(engine: BrainEngine, id: string): Promise<SourceRow | null> {
-  const rows = await engine.executeRaw<SourceRow>(
-    `SELECT id, name, local_path, last_commit, last_sync_at, config, created_at
-       FROM sources WHERE id = $1`,
-    [id],
-  );
-  return rows[0] ?? null;
+  // getSource also returns the retrieval and trust columns; only these seven reach the subcommands' output.
+  const row = await engine.getSource(id);
+  if (!row) return null;
+  const { name, local_path, last_commit, last_sync_at, config, created_at } = row;
+  return { id: row.id, name, local_path, last_commit, last_sync_at, config, created_at };
 }
 
-async function countPages(engine: BrainEngine, sourceId: string): Promise<number> {
-  const rows = await engine.executeRaw<{ n: number }>(
-    `SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL`,
-    [sourceId],
-  );
-  return rows[0]?.n ?? 0;
-}
 
 // ── Subcommand: add ─────────────────────────────────────────
+
+/**
+ * The active source that already syncs `account` for an overlapping slice of `services` (and `overlap`, the shared
+ * services in order), or null. Two calendar sources pointing at DIFFERENT calendars never collide — one calendar per
+ * source is how secondary calendars are ingested. Read through the typed listAllSources, which every engine serves.
+ * @internal Exported for test/engine-parity/refusal-blocker-sites.test.ts.
+ */
+export async function findDuplicateGoogleSource(
+  engine: BrainEngine,
+  account: string,
+  services: readonly string[],
+  calendarId: string,
+): Promise<{ id: string; overlap: string } | null> {
+  for (const row of await engine.listAllSources()) {
+    const c = (row.config ?? {}) as Record<string, unknown>;
+    if (c.kind !== 'google' || c.g_account !== account) continue;
+    const existingServices =
+      typeof c.g_services === 'string'
+        ? c.g_services.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
+        : ['gmail', 'calendar', 'contacts'];
+    let overlap = services.filter((s) => existingServices.includes(s));
+    const existingCal =
+      typeof c.g_calendar_id === 'string' && c.g_calendar_id.trim() ? c.g_calendar_id.trim() : DEFAULT_CALENDAR_ID;
+    if (existingCal !== calendarId) overlap = overlap.filter((s) => s !== 'calendar');
+    if (overlap.length === 0) continue;
+    return { id: row.id, overlap: overlap.join(', ') };
+  }
+  return null;
+}
 
 async function runAdd(engine: BrainEngine, args: string[]): Promise<void> {
   const apiKind = args.includes('--kind') ? args[args.indexOf('--kind') + 1] : undefined;
@@ -319,34 +342,16 @@ async function runAdd(engine: BrainEngine, args: string[]): Promise<void> {
     // via --calendar-id, or calendar-only next to gmail-only) is the
     // supported topology, not duplication.
     try {
-      const dupRows = await engine.executeRaw<{ id: string; config: unknown }>(
-        `SELECT id, config FROM sources WHERE archived IS NOT TRUE`,
-        [],
-      );
-      let overlapNote = '';
-      const dup = dupRows.find((r) => {
-        const c = typeof r.config === 'string' ? (JSON.parse(r.config) as Record<string, unknown>) : ((r.config ?? {}) as Record<string, unknown>);
-        if (c.kind !== 'google' || c.g_account !== gAccount) return false;
-        const existingServices =
-          typeof c.g_services === 'string'
-            ? c.g_services.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
-            : ['gmail', 'calendar', 'contacts'];
-        let overlap = gServices.filter((s) => existingServices.includes(s));
-        // Two calendar sources pointing at DIFFERENT calendars never collide —
-        // one calendar per source is how secondary calendars are ingested.
-        const existingCal =
-          typeof c.g_calendar_id === 'string' && c.g_calendar_id.trim() ? c.g_calendar_id.trim() : DEFAULT_CALENDAR_ID;
-        if (existingCal !== gTuning.calendarId) overlap = overlap.filter((s) => s !== 'calendar');
-        if (overlap.length === 0) return false;
-        overlapNote = overlap.join(', ');
-        return true;
-      });
+      const dup = await findDuplicateGoogleSource(engine, gAccount!, gServices, gTuning.calendarId);
       if (dup) {
         console.error(
-          `Warning: source "${dup.id}" already syncs ${gAccount} (${overlapNote}) — a second source for the same account and services duplicates its pages and loops in federated reads.`,
+          `Warning: source "${dup.id}" already syncs ${gAccount} (${dup.overlap}) — a second source for the same account and services duplicates its pages and loops in federated reads.`,
         );
       }
-    } catch { /* preflight is best-effort */ }
+    } catch (e) {
+      // A Rust brain's typed refusal is not "no duplicate": let it surface. Any other failure: the preflight is best-effort.
+      rethrowCapabilityRefusal(e);
+    }
     await preflightGoogleAccess({ access: gAccess, tokenCommand: gTokenCommand, tokenEnv: gTokenEnv, account: gAccount!,
       services: args.includes('--services') ? gServices : null, tuning: gTuning });
   }
@@ -448,35 +453,7 @@ async function runAdd(engine: BrainEngine, args: string[]): Promise<void> {
     say(`  sync: run \`gbrain sync --source ${id}\` once; after its first sync, autopilot keeps it synced on the autopilot interval.`);
   }
 
-  // v0.42.44 — auto-harden managed clones for git durability the moment a brain
-  // repo is added with a PAT. Best-effort: NEVER fail `add` if hardening fails.
-  // Only managed clones (gbrain owns the working tree); --path repos are unowned.
-  if (finalRemoteUrl && created.local_path && !noHarden) {
-    try {
-      const { hardenBrainRepo, acceptPat } = await import('../core/brain-repo-durability.ts');
-      const pat = acceptPat({ patFile });
-      for (const w of pat?.warnings ?? []) console.error(`[gbrain] ${w}`);
-      if (!pat) {
-        console.error('[gbrain] No PAT provided (--pat-file or GBRAIN_GITHUB_PAT) — skipping durability hardening.');
-        console.error(`         Run \`gbrain sources harden ${id} --pat-file <p>\` later to enable auto-push.`);
-      } else {
-        console.error('[gbrain] Hardening brain repo for durability…');
-        const report = await hardenBrainRepo({
-          repoPath: created.local_path, sourceId: id, pat: pat.token,
-          logger: (l) => console.error(`  ${l}`),
-        });
-        if (report.needs_attention.length) {
-          console.error('[gbrain] Durability hardened with warnings:');
-          for (const n of report.needs_attention) console.error(`  - ${n}`);
-        } else {
-          console.error('[gbrain] Durability hardened ✓');
-        }
-      }
-    } catch (e) {
-      console.error(`[gbrain] Durability hardening skipped (non-fatal): ${(e as Error).message}`);
-      console.error(`         Run \`gbrain sources harden ${id}\` to retry.`);
-    }
-  }
+  if (finalRemoteUrl && created.local_path && !noHarden) await (await import('./sources-harden.ts')).hardenManagedClone(id, created.local_path, patFile);
   if (json) console.log(JSON.stringify({ id, name: created.name, local_path: created.local_path, remote_url: finalRemoteUrl ?? null, federated: fed, ...(next ? { next } : {}), ...(notices ? { notices } : {}), ...(duplicateImport.length ? { duplicate_import: duplicateImport } : {}) }));
 }
 
@@ -720,7 +697,7 @@ async function runList(engine: BrainEngine, args: string[]): Promise<void> {
 
   const entries: SourceListEntry[] = [];
   for (const r of rows) {
-    const pageCount = await countPages(engine, r.id);
+    const pageCount = await engine.countSourcePages(r.id);
     entries.push({
       id: r.id,
       name: r.name,
@@ -831,14 +808,11 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
   class SourceReferencedError extends Error {}
   try {
     await (await import('../core/owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, { keep: keepStorage }, () => engine.transaction(async (tx) => {
-      const cols = await preflightOauthClientColumns(sqlQueryForEngine(tx));
-      if (cols.has('source_id')) {
+      // The oauth_clients.source_id column is read through the typed readOauthClientColumns member (a Rust store always has it).
+      const hasSourceColumn = (await preflightOauthClientColumns(tx)).has('source_id');
+      if (hasSourceColumn) {
         // PHYSICAL count (no deleted_at filter): the FK ignores soft-deletion.
-        const rows = await tx.executeRaw<{ n: string }>(
-          `SELECT COUNT(*)::text AS n FROM oauth_clients WHERE source_id = $1`,
-          [id],
-        );
-        if (Number(rows[0]?.n ?? 0) > 0) throw new SourceReferencedError();
+        if ((await tx.listOauthClients()).some(c => c.source_id === id)) throw new SourceReferencedError();
       }
       await deleteSourceRow(tx, id);
     }));
@@ -913,22 +887,14 @@ async function runSetCrMode(engine: BrainEngine, args: string[]): Promise<void> 
   // Loud-rejection on missing source. Closes the idempotent-pebble Failure
   // Modes "critical gap": pre-v0.40.3.0 there was no surface that wrote to
   // sources.contextual_retrieval_mode, so the silent-no-op via SQL UPDATE
-  // matching 0 rows was the failure mode the gap warning called out.
-  const exists = await engine.executeRaw<{ id: string }>(
-    `SELECT id FROM sources WHERE id = $1 LIMIT 1`,
-    [id],
-  );
-  if (exists.length === 0) {
+  // matching 0 rows was the failure mode the gap warning called out. The
+  // typed member checks and writes in one statement, on every engine.
+  if (!(await engine.setSourceContextualMode(id, clearing ? null : mode))) {
     console.error(`Error: source "${id}" not found.`);
     console.error(`  Run 'gbrain sources list' to see registered sources.`);
     process.exit(4);
   }
 
-  const newValue = clearing ? null : mode;
-  await engine.executeRaw(
-    `UPDATE sources SET contextual_retrieval_mode = $1 WHERE id = $2`,
-    [newValue, id],
-  );
   if (clearing) {
     console.log(`Cleared contextual_retrieval_mode for source "${id}" (NULL falls through to global mode).`);
   } else {
@@ -962,11 +928,7 @@ async function runArchive(engine: BrainEngine, args: string[]): Promise<void> {
     // the impact check above) and for "already archived" (UPDATE matched no
     // `archived = false` row). Distinguish them: already-archived is a
     // friendly idempotent no-op, not a reasonless failure.
-    const rows = await engine.executeRaw<{ archived: boolean }>(
-      `SELECT archived FROM sources WHERE id = $1`,
-      [id],
-    );
-    if (rows[0]?.archived) {
+    if ((await engine.listArchivedSourceRows()).some((r) => r.id === id)) {
       console.log(`Source "${id}" is already archived — nothing to do.`);
       console.log(`  'gbrain sources archived' shows its purge expiry; 'gbrain sources restore ${id}' un-archives it.`);
       return;
@@ -1113,7 +1075,7 @@ async function runRename(engine: BrainEngine, args: string[]): Promise<void> {
     console.error(`Source "${id}" not found.`);
     process.exit(4);
   }
-  await engine.executeRaw(`UPDATE sources SET name = $1 WHERE id = $2`, [newName, id]);
+  await engine.renameSource(id, newName);
   console.log(`Renamed source "${id}" display: ${src.name} → ${newName} (id is immutable).`);
 }
 
@@ -1177,14 +1139,11 @@ async function runFederate(engine: BrainEngine, args: string[], value: boolean):
   // GST-1113: the mark check and the config write hold the source row, so a concurrent --attest-sources mark commits
   // before (and federate refuses) or after (and sees federated, so it refuses), never between them.
   const wasFederated = await engine.transaction(async tx => {
-    const [row] = await tx.executeRaw<{ config: unknown }>('SELECT config FROM sources WHERE id = $1 FOR UPDATE', [id]);
+    const row = await tx.lockSourceRow(id);
     if (value) await (await import('../core/access/attest-sources.ts')).assertNotScopeSource(tx, id);
     const config = parseConfig(row?.config ?? src.config), before = isFederated(config);
     config.federated = value;
-    await tx.executeRaw(
-      `UPDATE sources SET config = $1::text::jsonb WHERE id = $2`,
-      [JSON.stringify(normalizeSourceConfig(config)), id],
-    );
+    await tx.replaceSourceConfig(id, normalizeSourceConfig(config));
     return before;
   });
   say(`Source "${id}" is now ${value ? 'federated (appears in cross-source default search)' : 'isolated (only searched when explicitly named)'}.`);
@@ -1438,10 +1397,7 @@ async function runWebhookSet(engine: BrainEngine, args: string[]): Promise<void>
   const cfg = parseConfig(src.config);
   cfg.webhook_secret = secret;
   if (githubRepo) cfg.github_repo = githubRepo;
-  await engine.executeRaw(
-    `UPDATE sources SET config = $1::text::jsonb WHERE id = $2`,
-    [JSON.stringify(normalizeSourceConfig(cfg)), id],
-  );
+  await engine.replaceSourceConfig(id, normalizeSourceConfig(cfg));
 
   console.log(`Webhook configured for source "${id}":`);
   if (githubRepo) console.log(`  github_repo:    ${githubRepo}`);
@@ -1500,10 +1456,7 @@ async function runWebhookRotate(engine: BrainEngine, args: string[]): Promise<vo
   const secret = randomBytes(32).toString('hex');
   const cfg = parseConfig(src.config);
   cfg.webhook_secret = secret;
-  await engine.executeRaw(
-    `UPDATE sources SET config = $1::text::jsonb WHERE id = $2`,
-    [JSON.stringify(normalizeSourceConfig(cfg)), id],
-  );
+  await engine.replaceSourceConfig(id, normalizeSourceConfig(cfg));
   console.log(`New webhook secret for source "${id}":`);
   console.log(`  ${secret}`);
   console.log('');
@@ -1524,10 +1477,7 @@ async function runWebhookClear(engine: BrainEngine, args: string[]): Promise<voi
   const cfg = parseConfig(src.config);
   delete cfg.webhook_secret;
   delete cfg.github_repo;
-  await engine.executeRaw(
-    `UPDATE sources SET config = $1::text::jsonb WHERE id = $2`,
-    [JSON.stringify(normalizeSourceConfig(cfg)), id],
-  );
+  await engine.replaceSourceConfig(id, normalizeSourceConfig(cfg));
   console.log(`Webhook configuration cleared for source "${id}".`);
 }
 
@@ -1549,10 +1499,7 @@ async function runTrackedBranch(engine: BrainEngine, args: string[]): Promise<vo
 
   if (setArg) {
     cfg.tracked_branch = setArg;
-    await engine.executeRaw(
-      `UPDATE sources SET config = $1::text::jsonb WHERE id = $2`,
-      [JSON.stringify(normalizeSourceConfig(cfg)), id],
-    );
+    await engine.replaceSourceConfig(id, normalizeSourceConfig(cfg));
     console.log(`Tracked branch for source "${id}" set to "${setArg}".`);
     return;
   }
@@ -1565,10 +1512,7 @@ async function runTrackedBranch(engine: BrainEngine, args: string[]): Promise<vo
       const { execFileSync } = await import('../core/spawn.ts');
       const branch = execFileSync('git', ['-C', src.local_path, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' }).trim();
       cfg.tracked_branch = branch;
-      await engine.executeRaw(
-        `UPDATE sources SET config = $1::text::jsonb WHERE id = $2`,
-        [JSON.stringify(normalizeSourceConfig(cfg)), id],
-      );
+      await engine.replaceSourceConfig(id, normalizeSourceConfig(cfg));
       console.log(`Detected branch "${branch}" for source "${id}"; persisted to config.tracked_branch.`);
     } catch (e) {
       console.error(`git rev-parse failed: ${e instanceof Error ? e.message : String(e)}`);

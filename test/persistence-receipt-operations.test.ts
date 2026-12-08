@@ -7,7 +7,9 @@ import { localHostId, withVerifiedLocalRegistration, type LocalGrant, type Local
 import { submissionAuthority } from '../src/core/persistence/authority.ts';
 import { admitWrite, getWriteRequest } from '../src/core/persistence/journal.ts';
 import { sha256 } from '../src/core/persistence/digest.ts';
-import { readSourceMembership as readSourceMembershipStatement } from '../src/core/engine-sql/persistence-claims.ts';
+import { persistenceUpkeepStore } from '../src/core/engine-sql/persistence-upkeep.ts';
+import { ownerIpcRefusal } from '../src/core/rust-engine/owner-ipc/routes.ts';
+
 
 const RECEIPTS = ['get_write_request', 'list_write_requests', 'cancel_write_request'];
 let engine: PGLiteEngine;
@@ -64,16 +66,19 @@ describe('own-principal write receipt operations', () => {
   test('one hundred authorized receipts use one projected diagnostic query', async () => {
     for (let i = 0; i < 100; i++) await accept(owner, `allowed/batch-${i}`);
     let queries = 0;
+    const counted = async (...args: Parameters<typeof engine.executeRaw>) => {
+      if (args[0].includes('WITH roots AS')) {
+        queries++;
+        expect(args[0]).not.toContain('r.*');
+        expect(args[0]).not.toContain('intent');
+        expect((args[1]![0] as string[])).toHaveLength(1);
+      }
+      return engine.executeRaw(...args);
+    };
     const proxy = new Proxy(engine, { get(target, key) {
-      if (key === 'executeRaw') return async (...args: Parameters<typeof engine.executeRaw>) => {
-        if (args[0].includes('WITH roots AS')) {
-          queries++;
-          expect(args[0]).not.toContain('r.*');
-          expect(args[0]).not.toContain('intent');
-          expect((args[1]![0] as string[])).toHaveLength(1);
-        }
-        return target.executeRaw(...args);
-      };
+      if (key === 'executeRaw') return counted;
+      // The health read goes through the typed upkeep store; count the statement it sends.
+      if (key === 'persistenceUpkeepStore') return () => persistenceUpkeepStore({ executeRaw: counted } as never);
       const value = Reflect.get(target, key);
       return typeof value === 'function' ? value.bind(target) : value;
     } });
@@ -84,6 +89,29 @@ describe('own-principal write receipt operations', () => {
     expect(JSON.stringify(result)).not.toContain('PRIVATE_');
     await expect(call('get_write_request', { request_id: randomUUID() }, foreign, context(proxy))).rejects.toMatchObject({ code: 'not_found' });
     expect(queries).toBe(1);
+  });
+  test('a second process whose upkeep store is refused gets a pending receipt without observed_at, never a fresh verdict', async () => {
+    // On a Rust brain a client of the owner refuses persistenceUpkeepStore (engine_capability_missing). The receipt
+    // then has no health evidence: it must omit observed_at (the protocol's "no fresh evidence" mark), claim no
+    // blocker it did not observe, and still ask the caller to poll.
+    await accept(foreign, 'PRIVATE_REFUSED_HEAD');
+    const own = await accept(owner, 'allowed/refused-follower');
+    const refused = new Proxy(engine, { get(target, key) {
+      if (key === 'persistenceUpkeepStore') return () => Promise.reject(ownerIpcRefusal('persistenceUpkeepStore', 'a store getter returns callbacks'));
+      const value = Reflect.get(target, key);
+      return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    const receipt = await call('get_write_request', { request_id: own.request_id }, owner, context(refused));
+    expect(receipt.state).toBe('queued');
+    expect(receipt.diagnostic).not.toHaveProperty('observed_at');
+    expect(receipt.diagnostic).toMatchObject({ assessment: 'pending', reason: 'pending', next_action: 'poll' });
+    expect(typeof receipt.retry_after_ms).toBe('number');
+    const listed = await call('list_write_requests', {}, owner, context(refused));
+    const row = listed.requests.find((r: any) => r.request_id === own.request_id);
+    expect(row.diagnostic).not.toHaveProperty('observed_at');
+    const fresh = await call('get_write_request', { request_id: own.request_id });
+    expect(fresh.diagnostic.observed_at).toEqual(expect.any(String));
+    expect(fresh.diagnostic).toMatchObject({ assessment: 'blocked', reason: 'waiting_on_earlier_write' });
   });
   test('a foreign FIFO head yields only a coarse dependency after own authorization', async () => {
     const first = await accept(foreign, 'PRIVATE_FOREIGN_HEAD');
@@ -126,15 +154,13 @@ describe('own-principal write receipt operations', () => {
   test('authorization query failures fail closed rather than using optional diagnostic fallback', async () => {
     const row = await accept();
     let queries = 0;
-    const proxy = new Proxy(engine, { get(target, key, receiver) {
+    const proxy = new Proxy(engine, { get(target, key) {
       if (key === 'executeRaw') return async (...args: Parameters<typeof engine.executeRaw>) => {
         if (args[0].includes('WITH roots AS')) queries++;
-        if (args[0].startsWith('SELECT incarnation,archived FROM sources')) throw new Error('AUTHORIZATION_DATABASE_UNAVAILABLE');
         return target.executeRaw(...args);
       };
-      // The authorization's source read is the typed readSourceMembership member: it issues its statement through this
-      // proxy's executeRaw, so the injected failure above reaches it as it reached master's raw read.
-      if (key === 'readSourceMembership') return (sourceId: string, opts?: { lock?: boolean | 'update' }) => readSourceMembershipStatement(receiver, sourceId, opts);
+      // The authorization's source read is the typed readSourceMembership member.
+      if (key === 'readSourceMembership') return async () => { throw new Error('AUTHORIZATION_DATABASE_UNAVAILABLE'); };
       const value = Reflect.get(target, key);
       return typeof value === 'function' ? value.bind(target) : value;
     } });
@@ -242,10 +268,11 @@ describe('own-principal write receipt operations', () => {
   test('cancellation rechecks its own operation grant after preflight under the transaction lock', async () => {
     const row = await accept();
     let narrowed = false;
+    // The preflight receipt read is the typed readWriteRequest; narrow the grant right after it.
     const proxy = new Proxy(engine, { get(target, property) {
-      if (property === 'executeRaw') return async (sql: string, params?: unknown[]) => {
-        const result = await target.executeRaw(sql, params);
-        if (!narrowed && sql.startsWith('SELECT * FROM persistence_requests WHERE principal_kind=')) {
+      if (property === 'readWriteRequest') return async (...args: Parameters<typeof engine.readWriteRequest>) => {
+        const result = await target.readWriteRequest(...args);
+        if (!narrowed) {
           narrowed = true;
           await setGrant(owner, { operations: ['put_page', 'get_write_request', 'list_write_requests'] });
         }

@@ -17,7 +17,7 @@ import { isExistingSyncRoot, syncFilePath, syncGitPath, type SyncDiscovery } fro
 import { PAGE_BODY_FAULT_CODES } from './sync-fault-class.ts';
 import { clearGitHold, GIT_HOLD_OP, type GitHoldRecord } from './sync-holds.ts';
 
-type Exec = Pick<BrainEngine, 'executeRaw'>;
+type Exec = Pick<BrainEngine, 'executeRaw' | 'readSourceMaxPageId' | 'listFileClaimCandidates'>;
 
 /**
  * Hold codes whose path cannot be matched against a Git tree or regular checkout path,

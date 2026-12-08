@@ -1,0 +1,10 @@
+# Addon test files that no job runs with the addon built (a known gap, as of the trunk commit that added this file).
+# scripts/trunk/addon-job-census.ts finds every test file that is an addon test by code (see isAddonTest) and requires it
+# to sit in a pool lane of the rust-engine.yml addon job, in another job that runs it with the addon, or in the gate's
+# addon-serial step. A file on this list is run by none of those: no workflow names it, and the Test workflow
+# builds no addon, so its addon-dependent tests run with the addon nowhere in CI. The list is a ratchet:
+#   - a new addon test file is never on it, so the check fails until a lane runs the file;
+#   - a row fails the check once its file is gone, stops being an addon test, or gets a lane (remove the row then).
+# Format: <test file> TAB <reason>. Add no row without a reason that names why no job can run the file yet.
+test/backup-rust-older-format.test.ts	red: the format-7 archive restore test fails under a TMPDIR reached through a symlink (Refusing a symlink in managed path, from makeHome), as backup-rust-roundtrip does; 2/2 pass on a real TMPDIR. Waits for the same part 6 must-check: does a real macOS run refuse a backup under the default TMPDIR and under /tmp.
+test/backup-rust-roundtrip.test.ts	red: 22 of 25 tests fail under a TMPDIR reached through a symlink (Refusing a symlink in managed path, from makeHome); 25/25 pass on a real TMPDIR. A part 6 must-check: does a real macOS run refuse a backup under the default TMPDIR and under /tmp.
