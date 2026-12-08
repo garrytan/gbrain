@@ -85,6 +85,10 @@ function createOrTightenPrivateDir(target: string): void {
   if (process.platform !== 'win32') chmodSync(target, 0o700);
 }
 
+function isUntrustedOwner(ownerUid: number, currentUid: number | undefined): boolean {
+  return currentUid !== undefined && ownerUid !== currentUid && ownerUid !== 0;
+}
+
 function assertPrivateAncestors(basePath: string, canonicalDir: string, leafSt: Stats): void {
   if (process.platform === 'win32') return;
   const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
@@ -94,6 +98,9 @@ function assertPrivateAncestors(basePath: string, canonicalDir: string, leafSt: 
     const parent = dirname(childPath);
     if (parent === childPath) break;
     const parentSt = statSync(parent);
+    if (isUntrustedOwner(parentSt.uid, uid)) {
+      throw new StorageNotPrivateError(basePath, `ancestor ${parent} is owned by another user (uid ${parentSt.uid})`);
+    }
     const sticky = (parentSt.mode & 0o1000) !== 0;
     if (isWorldWritable(parentSt.mode)) {
       if (!sticky) {
@@ -114,7 +121,9 @@ function assertPrivateAncestors(basePath: string, canonicalDir: string, leafSt: 
 }
 
 function initPrivateBasePath(basePath: string): string {
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- basePath is the configured LocalStorage root; initPrivateBasePath validates ownership, permissions, and ancestors before returning canonicalBase
   const resolved = resolve(basePath);
+  const uid = process.platform !== 'win32' && typeof process.getuid === 'function' ? process.getuid() : undefined;
   if (process.platform !== 'win32') {
     if (dirname(resolved) === resolved) {
       throw new StorageNotPrivateError(basePath, 'refusing filesystem root as private storage base');
@@ -128,8 +137,8 @@ function initPrivateBasePath(basePath: string): string {
   if (existing !== null) {
     if (existing.isSymbolicLink() && process.platform !== 'win32') {
       const parentSt = statSync(dirname(resolved));
-      if (isWorldWritable(parentSt.mode) || isWritableNonSticky(parentSt.mode)) {
-        throw new StorageNotPrivateError(basePath, 'refusing symlink inside group- or world-writable directory');
+      if (isWorldWritable(parentSt.mode) || isWritableNonSticky(parentSt.mode) || isUntrustedOwner(parentSt.uid, uid)) {
+        throw new StorageNotPrivateError(basePath, 'refusing symlink inside untrusted, group-, or world-writable directory');
       }
     }
     const canonical = realpathSync(resolved);
@@ -147,7 +156,7 @@ function initPrivateBasePath(basePath: string): string {
       if (isWorldWritable(st.mode)) {
         throw new StorageNotPrivateError(basePath, `base path is world-writable (mode 0${(st.mode & 0o7777).toString(8)})`);
       }
-      if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+      if (uid !== undefined && st.uid !== uid) {
         throw new StorageNotPrivateError(basePath, 'base path is not owned by the current user');
       }
       assertPrivateAncestors(basePath, canonical, st);
@@ -167,9 +176,9 @@ function initPrivateBasePath(basePath: string): string {
   const ancestorLst = tryLstat(cur);
   if (ancestorLst?.isSymbolicLink() && process.platform !== 'win32') {
     const ancestorParent = dirname(cur);
-    const parentMode = ancestorParent !== cur ? statSync(ancestorParent).mode : 0;
-    if (ancestorParent !== cur && (isWorldWritable(parentMode) || isWritableNonSticky(parentMode))) {
-      throw new StorageNotPrivateError(basePath, 'refusing symlink ancestor inside group- or world-writable directory');
+    const parentSt = ancestorParent !== cur ? statSync(ancestorParent) : undefined;
+    if (parentSt !== undefined && (isWorldWritable(parentSt.mode) || isWritableNonSticky(parentSt.mode) || isUntrustedOwner(parentSt.uid, uid))) {
+      throw new StorageNotPrivateError(basePath, 'refusing symlink ancestor inside untrusted, group-, or world-writable directory');
     }
   }
   const ancestorCanonical = realpathSync(cur);
@@ -178,6 +187,9 @@ function initPrivateBasePath(basePath: string): string {
     throw new StorageNotPrivateError(basePath, 'ancestor path is not a directory');
   }
   if (process.platform !== 'win32') {
+    if (isUntrustedOwner(ancestorSt.uid, uid)) {
+      throw new StorageNotPrivateError(basePath, `ancestor ${ancestorCanonical} is owned by another user (uid ${ancestorSt.uid})`);
+    }
     if (SHARED_WORLD_WRITABLE_ROOTS.has(ancestorCanonical) || isWorldWritable(ancestorSt.mode)) {
       throw new StorageNotPrivateError(basePath, `refusing to create private storage inside world-writable directory ${ancestorCanonical}`);
     }

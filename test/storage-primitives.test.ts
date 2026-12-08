@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -279,6 +280,40 @@ describe('LocalStorage privateMode', () => {
     mkdirSync(childUnderSticky, { mode: 0o700 });
     chmodSync(childUnderSticky, 0o700);
     expect(() => new LocalStorage(childUnderSticky, { privateMode: true })).not.toThrow();
+
+    // 10c. Ancestor owned by another unprivileged user (0o755 or 0o1777) is refused,
+    // while a root-owned (uid 0) 0o755 ancestor is accepted.
+    const foreignParent = join(suiteRoot, 'foreign-parent-755');
+    mkdirSync(foreignParent, { mode: 0o755 });
+    chmodSync(foreignParent, 0o755);
+    const leafUnderForeign = join(foreignParent, 'my-0700-store');
+    mkdirSync(leafUnderForeign, { mode: 0o700 });
+    chmodSync(leafUnderForeign, 0o700);
+    const symInForeign = join(foreignParent, 'sym-to-safe');
+    symlinkSync(safeTarget, symInForeign);
+    const foreignParentReal = realpathSync(foreignParent);
+    const realStatSync = fs.statSync;
+    const myUid = typeof process.getuid === 'function' ? process.getuid() : 1000;
+    const foreignUid = myUid === 0 ? 65534 : myUid + 1;
+    let fakeUid = foreignUid;
+    const statSpy = spyOn(fs, 'statSync').mockImplementation(((p: Parameters<typeof fs.statSync>[0], opts?: any) => {
+      const st = realStatSync(p, opts);
+      if (st && (String(p) === foreignParent || String(p) === foreignParentReal)) {
+        return Object.assign(Object.create(Object.getPrototypeOf(st)), st, { uid: fakeUid });
+      }
+      return st;
+    }) as typeof fs.statSync);
+    try {
+      expect(() => new LocalStorage(leafUnderForeign, { privateMode: true })).toThrow(StorageNotPrivateError);
+      expect(() => new LocalStorage(join(foreignParent, 'uncreated-child'), { privateMode: true })).toThrow(StorageNotPrivateError);
+      expect(() => new LocalStorage(symInForeign, { privateMode: true })).toThrow(StorageNotPrivateError);
+
+      // Positive control: root-owned (uid 0) 0o755 ancestor is trusted
+      fakeUid = 0;
+      expect(() => new LocalStorage(leafUnderForeign, { privateMode: true })).not.toThrow();
+    } finally {
+      statSpy.mockRestore();
+    }
 
     // 11. createStorage with privateMode: true and omitted localPath refuses
     await expect(createStorage({ backend: 'local', bucket: 'traces', privateMode: true }))
