@@ -31,3 +31,15 @@ export async function relationExists(tx: Raw, table: string): Promise<boolean> {
   const [row] = await tx.executeRaw<{ present: boolean }>('SELECT to_regclass($1) IS NOT NULL AS present', [table]);
   return row?.present === true;
 }
+
+export interface DerivationSweepOptions { first?: string; retry?: string; inline?: boolean }
+
+export interface DerivationSweepLimits { batchRows: number; totalMs: number; statementMs: number; inlineMs: number; finalizeWaitMs: number }
+
+export interface DerivationSweepHooks {
+  afterBatch?: () => Promise<void>;
+  beforeUnreadDelete?: (tx: BrainEngine) => Promise<void>;
+  statement?: (entry: { phase: 'sweep' | 'verify' | 'probe'; scanned: number; normalized: number }) => void;
+}
+
+export interface DerivationSweepResult { deleted: number; work: Array<{ pageId: number; scanned: number; normalized: number; deleted: number }> }

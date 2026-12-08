@@ -30,3 +30,8 @@ export const relationExists: Member<'relationExists'> = async (_brain, table) =>
   const name = foldRelationName(table);
   return name !== null && keptRelations().has(name);
 };
+
+export const continueDerivationSweep: Member<'continueDerivationSweep'> = (brain, sourceId, opts, limits) =>
+  storeCall({ member: 'continueDerivationSweep' }, () => brain.continueDerivationSweep({
+    sourceId, first: opts.first ?? null, retry: opts.retry ?? null, inline: opts.inline === true,
+    batchRows: limits.batchRows, totalMs: limits.totalMs, inlineMs: limits.inlineMs })) as ReturnType<Member<'continueDerivationSweep'>>;

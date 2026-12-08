@@ -181,6 +181,7 @@ test/engine-parity/decide-proposals.test.ts
 test/engine-parity/decide-store.test.ts
 test/engine-parity/derivation-claim-forms-direct.test.ts
 test/engine-parity/derivation-record-direct.test.ts
+test/engine-parity/derivation-sweep-direct.test.ts
 test/engine-parity/doctor-fence-census.test.ts
 test/engine-parity/duplicate-import.test.ts
 test/engine-parity/effect-claim-stamp-direct.test.ts

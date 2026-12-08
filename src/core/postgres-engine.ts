@@ -1,3 +1,4 @@
+import { runDerivationSweep } from './page-body/segment-derive.ts';
 import * as idleProbeImpl from './engine-sql/persistence-idle-probe.ts';
 import type { ExactScanOpts } from './search/exact-scan.ts';
 import * as gitHoldsImpl from './engine-sql/git-holds.ts';
@@ -1593,6 +1594,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   }
   relationExists(table: string) { return purgeReceiptImpl.relationExists(this, table); }
   listWantedPages(opts: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number }) { return cliReadsOpsImpl.listWantedPages(this.executeRaw.bind(this), opts); }
+  continueDerivationSweep(sourceId: string, opts: purgeReceiptImpl.DerivationSweepOptions, limits: purgeReceiptImpl.DerivationSweepLimits, hooks?: purgeReceiptImpl.DerivationSweepHooks) { return runDerivationSweep(this, sourceId, opts, limits, hooks); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this, { executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => this.executeRawDirect<T>(sql, params) }); }
