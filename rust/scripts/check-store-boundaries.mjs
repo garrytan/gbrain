@@ -325,7 +325,7 @@ export function analyzeCrate(crateDir) {
         if (toks[i].t === 'use') {
           const tree = parseUseTree(toks, i + 1);
           for (const p of tree.paths) {
-            addRef(current, p.segs, file, toks[i].pos, test, { ...extra, mention: true });
+            addRef(current, p.segs, file, toks[i].pos, test, { ...extra, mention: true, macroUse: true });
             local ??= makeScope(current, current.module, current.owner, test, current.directory);
             const ref = { scope: current, segs: p.segs, file, pos: toks[i].pos, test };
             if (p.segs.at(-1) === '*') local.globs.push(ref);
@@ -355,7 +355,8 @@ export function analyzeCrate(crateDir) {
         i = j - 1;
       }
       // Paths in the same macro tokens also resolve through those use items.
-      if (local) for (const ref of references.slice(before)) if (ref.scope === current) references.push({ ...ref, scope: local });
+      // The policy loop reads a macro-token import once, through its copy in the local scope.
+      if (local) for (const ref of references.slice(before)) if (ref.scope === current) { references.push({ ...ref, scope: local }); delete ref.macroUse; }
     };
     const walk = (start, stop, current, dir, testContext) => {
       let pendingTest = false;
@@ -776,7 +777,7 @@ export function analyzeCrate(crateDir) {
   }
   // A macro whose name is never invoked or mentioned cannot generate the item an import names.
   const mentioned = new Set([...macroCalls.map(c => c.name), ...references.filter(r => r.isUse || r.mention).flatMap(r => r.segs)]);
-  for (const ref of references.filter(r => r.isUse)) {
+  for (const ref of references.filter(r => r.isUse || r.macroUse)) {
     const name = ref.segs.at(-1);
     const importTargets = resolvePath(ref.segs, ref.scope, ref.test);
     if (ref.segs.at(-1) === '*' && importTargets.some(t => t.kind === 'module' && macroDefinitions.some(d => d.generated.length && macroCalls.some(c => c.name === d.name && c.scope === t.value && (() => { for (let at = c.scope; at; at = at.moduleParent) if (at === d.module) return true; return false; })())))) {

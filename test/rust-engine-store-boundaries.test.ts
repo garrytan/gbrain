@@ -1501,7 +1501,7 @@ return finalSixCases;
 
   // Pair-review rows. Every fixture compiles with cargo check --offline (serde 1.0.229, serde_json 1.0.154).
   // Rows fail on the previous checker and pass now; `control` rows already passed and guard the behavior.
-  type PairCase = { id: string; files: Record<string, string>; lib?: string; domains?: Record<string, string>; allow?: string[][]; want: number; diagnostic?: string; absent?: string; control?: boolean };
+  type PairCase = { id: string; files: Record<string, string>; lib?: string; domains?: Record<string, string>; allow?: string[][]; want: number; diagnostic?: string; absent?: string; control?: boolean; once?: boolean };
   const pairCases: PairCase[] = (
 /* pair-cases:begin */
 [
@@ -1565,6 +1565,8 @@ return finalSixCases;
   // Automatic review :673: crate-root generated items stay banned for import and glob.
   { id: 'r673-root-generated-import', files: { 'lib.rs': 'macro_rules! make { () => { pub struct Generated; }; }\nmake!();\n', 'pages.rs': 'use crate::Generated;\npub fn take(_: Generated) {}\n' }, want: 1, diagnostic: 'banned_generated_item_import', control: true },
   { id: 'r673-root-generated-glob', files: { 'lib.rs': 'macro_rules! make { () => { pub struct Generated; }; }\nmake!();\n', 'pages.rs': 'use crate::*;\npub fn take(_: Generated) {}\n' }, want: 1, diagnostic: 'banned_generated_item_import', control: true },
+  // Targeted read of the final head: an import inside macro arguments is still an import, reported once.
+  { id: 'macro-use-generated-import', files: { 'kv.rs': 'pub trait Kv {}\nmacro_rules! make { () => { pub struct Generated; }; }\nmake!();\n', 'pages.rs': 'pub fn check() { assert_eq!({ use crate::kv::Generated; core::mem::size_of::<Generated>() }, 0); }\n' }, want: 1, diagnostic: 'banned_generated_item_import', once: true },
 ]
 /* pair-cases:end */
   );
@@ -1582,6 +1584,7 @@ return finalSixCases;
     expect(result.code).toBe(c.want);
     if (c.diagnostic) expect(out).toContain(c.diagnostic);
     if (c.absent) expect(out).not.toContain(c.absent);
+    if (c.once) expect(out.split(`[${c.diagnostic}]`).length - 1).toBe(1);
   });
 
   // Final review: a module file is confined to a regular file under rust/ before any read,
