@@ -1,3 +1,4 @@
+import type { WriteWatermarkRow, SourceCheckoutRoot, UnembeddedPageSummary } from '../engine-sql/applied-watermark-reads.ts';
 import type { ConsumerRowRead } from '../engine-sql/persistence-claims.ts';
 import type { ClaimExpiry, ClaimHeadSpec } from '../engine-sql/persistence-claims.ts';
 import type { ReceiptBudget } from '../engine-sql/persistence-housekeeping.ts';
@@ -32,6 +33,9 @@ import type { GenerationRepairFilter, HeldGenerationListRow } from '../engine-sq
 import type { IncompleteSyncReceiptSpec, OpenPassWorkSpec, IncompleteSyncReceiptRow } from '../engine-sql/checkpoint-validation.ts';
 
 export interface PersistenceMembers {
+  readWriteWatermarkRow(sourceId: string): Promise<WriteWatermarkRow>;
+  readSourceCheckoutRoot(sourceId: string, hostId: string | null): Promise<SourceCheckoutRoot | null>;
+  readUnembeddedPageSummary(sourceId: string, column: string): Promise<UnembeddedPageSummary>;
   expireStaleWriteClaims(expiry: ClaimExpiry, opts?: { signal?: AbortSignal; direct?: boolean }): Promise<void>;
   hasClaimableWrite(hostId: string, excludeRoots: string[], opts?: { priority?: boolean | null; signal?: AbortSignal }): Promise<boolean>;
   selectClaimableWrite<R = Record<string, unknown>>(spec: ClaimHeadSpec): Promise<R | null>;

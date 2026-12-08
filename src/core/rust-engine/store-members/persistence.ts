@@ -1,3 +1,7 @@
+import type { WriteWatermarkRow, SourceCheckoutRoot, UnembeddedPageSummary } from '../../engine-sql/applied-watermark-reads.ts';
+import type { SourceStateRow } from '../../engine-sql/write-misc.ts';
+import type { SourceDetailRow } from '../../engine.ts';
+import { requireTextColumn } from './common.ts';
 import type { WriteRequest } from '../../persistence/model.ts';
 import type { LocalWriterListRow } from '../../engine-sql/persistence-state.ts';
 import type { WriteRequestProgress, OutstandingBySource } from '../../engine-sql/persistence-journal.ts';
@@ -130,4 +134,23 @@ export const listHostConsumerRows: StoreMember<[hostId: string, opts?: { signal?
 export const stampWorktreeHeartbeats: StoreMember<[hostId: string, opts?: { signal?: AbortSignal }], void> = async (brain, hostId, opts) => {
   opts?.signal?.throwIfAborted();
   await storeCall({ member: 'stampWorktreeHeartbeats' }, () => brain.stampWorktreeHeartbeats(hostId));
+};
+
+export const readWriteWatermarkRow: StoreMember<[sourceId: string], WriteWatermarkRow> = async (brain, sourceId) => {
+  const member = 'readWriteWatermarkRow';
+  const source: SourceDetailRow | null = await storeCall({ member, sourceId }, () => brain.getSource(sourceId));
+  const state: SourceStateRow | null = source ? await storeCall({ member, sourceId }, () => brain.readSourceState(sourceId)) : null;
+  const journal = await storeCall({ member, sourceId }, () => brain.readRequestWatermark(sourceId, state?.incarnation ?? null)) as Pick<WriteWatermarkRow, 'pending_min' | 'pending_count' | 'pending_since' | 'newest_sequence'>;
+  return { last_commit: source?.last_commit ?? null, last_sync_at: source?.last_sync_at ?? null, ...journal };
+};
+
+export const readSourceCheckoutRoot: StoreMember<[sourceId: string, hostId: string | null], SourceCheckoutRoot | null> = async (brain, sourceId) => {
+  const state: SourceStateRow | null = await storeCall({ member: 'readSourceCheckoutRoot', sourceId }, () => brain.readSourceState(sourceId));
+  return state ? { incarnation: state.incarnation, root: state.local_path } : null;
+};
+
+export const readUnembeddedPageSummary: StoreMember<[sourceId: string, column: string], UnembeddedPageSummary> = async (brain, sourceId) => {
+  await requireTextColumn(brain, 'readUnembeddedPageSummary');
+  const row: UnembeddedPageSummary = await storeCall({ member: 'readUnembeddedPageSummary', sourceId }, () => brain.readUnembeddedPageSummary(sourceId));
+  return { ...row, oldest: row.oldest == null ? null : new Date(String(row.oldest)) };
 };

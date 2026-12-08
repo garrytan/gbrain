@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 477/719
+# covered: 480/722
+# source_watermarks_direct: 3/3
 # claim_lifecycle_direct: 5/5
 # page_purge_scrubs_direct: 3/3
 # sync_admission_direct: 3/3
@@ -101,6 +102,9 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readWriteWatermarkRow	source_watermarks_direct	yes	1	no	yes	yes	serves
+readSourceCheckoutRoot	source_watermarks_direct	yes	1	no	yes	yes	serves
+readUnembeddedPageSummary	source_watermarks_direct	yes	1	no	yes	yes	serves
 expireStaleWriteClaims	claim_lifecycle_direct	yes	1	no	yes	yes	serves
 hasClaimableWrite	claim_lifecycle_direct	yes	1	no	yes	yes	serves
 selectClaimableWrite	claim_lifecycle_direct	yes	1	no	yes	yes	serves
