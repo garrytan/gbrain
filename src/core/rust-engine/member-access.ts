@@ -18,6 +18,7 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  'listOverdueHeldWrites', 'listOwnerRecoveryHeads', 'listSourceLastCommits',
   'readBeliefRedactions',
   'listRequestsForSlugs', 'readJournalCeiling', 'sweepJournalChunk', 'readEffectBytes',
   'listStagingPartEdges', 'listStagingsHoldingClaim', 'purgeSubjectPageLive', 'listPurgePagesById', 'listPurgeMatchCandidates', 'listRequestsCarryingClaim',

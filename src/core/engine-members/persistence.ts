@@ -21,7 +21,12 @@ import type { TerminalIntentCompaction } from '../engine-sql/persistence-journal
 
 import type { WriteRequestGroupInsert, WriteCancellation, WriteCancelResult, WriteRequestListFilter } from '../engine-sql/persistence-journal.ts';
 
+import type { OverdueHoldKind } from '../engine-sql/persistence-owner-scans.ts';
+
 export interface PersistenceMembers {
+  listOverdueHeldWrites<R = Record<string, unknown>>(hostId: string, maxWaitMs: number, hold: OverdueHoldKind, opts?: { signal?: AbortSignal }): Promise<R[]>;
+  listOwnerRecoveryHeads<R = Record<string, unknown>>(hostId: string, excluded: readonly string[], opts?: { signal?: AbortSignal; direct?: boolean }): Promise<R[]>;
+  listSourceLastCommits(sourceIds: readonly string[]): Promise<{ last_commit: string | null }[]>;
   writerReleaseStore(): Promise<import('../engine-sql/writer-release.ts').WriterReleaseStore>;
   groupPublishStore(): Promise<import('../engine-sql/group-publish-store.ts').GroupPublishStore>;
   listWriteRequestsByRequestIds(requestIds: readonly string[]): Promise<WriteRequest[]>;
