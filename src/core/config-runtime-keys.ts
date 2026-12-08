@@ -41,6 +41,8 @@ export const RUNTIME_READER_CONFIG_KEYS: readonly string[] = [
   'serve.vector_prewarm', // config.ts loadConfigWithEngine (snapshot only) → serve.ts: a Postgres serve prewarms the HNSW indexes into shared_buffers at start when they fit, default off
   'mcp.stdio_member', // access/caller.ts (GBRA-218): binds a local stdio MCP server to one member; unbound, stdio reads no page that names readers
   'persistence.adopt_quiet_ms', // persistence/local-edit-adoption.ts (GST-1601): how long a local edit must be quiet before it is adopted, default 5000
+  'persistence.fast_import_ahead', 'persistence.uncommitted_precheck', 'persistence.three_way_head_fence', 'persistence.drift_classifier_shadow', // persistence/switches.ts (GST-5715): off-by-default switches for inline fast-import, uncommitted precheck/probe, three-way HEAD fence, and shadow drift classifier
+  'persistence.uncommitted_edit_probe_ms', 'persistence.uncommitted_edit_max_age_ms', // persistence/dirty-horizon.ts (GST-5715): bounded probe window (default 2500 ms) and durable dirty-file horizon (default 120000 ms)
   'access.owner_member', // access/owner.ts (GST-2059): the member who owns this brain; credentials bound to it read private pages (gbrain access owner set)
   'access.owner_reads_restricted', // access/owner.ts (GST-2490): '1' lets owner-bound credentials read past readers lists and rules (gbrain access owner reads-restricted on)
   'access.members_read_lineage', // access/lineage.ts (GBRA-108 design 3): '1' lets a member read derived pages and facts of origins it reads (gbrain access members-read-lineage on)

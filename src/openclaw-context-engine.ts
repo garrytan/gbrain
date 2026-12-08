@@ -340,12 +340,19 @@ function registerTailEphemeralHooks(
           dynamicTail,
         });
         if (!injected.applied) {
+          if (
+            injected.reason === 'anthropic_active_clear_at_boundary' ||
+            injected.reason === 'anthropic_paused_assistant_turn'
+          ) {
+            return undefined;
+          }
           const isStateful = injected.reason === 'stateful_server_thread';
+          const isSessionScoped = isStateful || injected.reason === 'anthropic_trailing_system_cache_control';
           const nextMode = coordinator.markModelRequestFallback({
             sessionId: scope.sessionId,
             sessionKey: scope.sessionKey,
             forceLegacy: isStateful,
-            processWide: !isStateful,
+            processWide: !isSessionScoped,
           });
           if (!warnedUnrecognizedShape) {
             warnedUnrecognizedShape = true;
