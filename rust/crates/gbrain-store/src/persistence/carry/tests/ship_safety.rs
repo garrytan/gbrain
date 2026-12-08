@@ -161,3 +161,13 @@ fn ship_seed_only_acceptance_prevents_the_first_late_carry() {
     assert!(result.is_err(), "an authoritative seed-only store accepted its first carry");
     assert_eq!(native_count(&s, "persistence_worktrees"), 0);
 }
+
+#[test]
+fn ship_finish_refuses_a_missing_managed_brain_singleton() {
+    let s = store();
+    put_one(&s, "persistence_worktrees", worktree_row(&s, U1));
+    let error = s.carry_managed_finish(SEED, RUN, None).unwrap_err();
+    assert_eq!(error.code, INVALID_STATE);
+    assert!(error.message.contains("persistence_brain"), "{error:?}");
+    assert!(s.swap_fence().unwrap().is_none());
+}
