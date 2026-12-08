@@ -13,6 +13,7 @@ import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts'
 import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
 
 export interface FactsStatementMembers {
+  readFactActivity(id: number, sourceId: string): Promise<{ active: boolean; text_hash: string } | null>;
   readDerivationPurgeState(requestId: string): Promise<PurgeReceiptSql.DerivationPurgeState | null>;
   recordDerivationPurgeRow(row: PurgeReceiptSql.DerivationPurgeRecord): Promise<void>;
   listActiveFactsForEntity(sourceId: string, entitySlug: string, limit: number): Promise<FactsCycleSql.EvidenceFactRow[]>;
