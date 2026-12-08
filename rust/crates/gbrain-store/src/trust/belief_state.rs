@@ -21,7 +21,6 @@ use crate::kv::KvRead;
 use crate::link_queries::link_temporal::transitions_owned_by;
 use crate::link_queries::origin_links;
 use crate::links::{LinkRecord, no_nul, out_links};
-use crate::generations::needs_rederive::is_marked;
 use crate::page_body::purge_scan::page_is_segmented;
 use crate::pages::{read_page, read_page_by_id, PageRecord};
 use crate::sources::read_source;

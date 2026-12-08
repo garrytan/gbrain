@@ -1,67 +1,4 @@
-/**
- * Whole operations a client of a Rust brain's owner sends as one request. A write path that opens its own
- * transaction (the file and content imports) cannot run in a client, because transactions do not cross the owner
- * socket (routes.ts). Its entry point calls `forwardWholeOperation` before it touches the engine; on a client engine
- * the whole operation runs inside the owner, transaction included, and its result or error comes back as the
- * in-process call would give it.
- * `snapshotStore` and `snapshotStatus` are the whole operations that are not imports: one copy of the whole brain at one
- * committed generation, and what became of it (store-snapshot.ts). Their caller is the shadow drill and `gbrain backup`.
- * `engineSwapFence` is the engine swap's store fence (swap-fence-op.ts); its caller is `gbrain engine swap`.
- *
- * Only data crosses: an option that is a function (a coordinator `prepare` seam) refuses with
- * `engine_capability_missing`, and so does a caller that is not the trusted local CLI (a remote MCP caller of a second
- * `gbrain serve`), whose authority the owner would not see. File paths are sent absolute, because the owner has its own
- * working directory.
- *
- * Whole operations write through the brain's persistence journal, so they are sent only to an owner whose hello
- * reports `persistence_journal` (except `engineSwapFence`, which writes one meta record and no journal entry). A client of an owner without it refuses at once with `engine_capability_missing`
- * (reason `persistence_journal`) and sends nothing.
- *
- * Three journaled writes of the operation registry (OWNER_FORWARDED_OPERATIONS: put_page, add_tag and remove_tag) go
- * the same way through `forwardOwnerOperation`: the owner runs the operation's own handler on its engine,
- * so the caller gets the receipt (or the error) the same handler gives in the owner's process, and through the
- * persistence socket of a `gbrain serve`. operation-load.ts sends each of them from the trusted local CLI before its
- * handler runs (`forwardLocalOwnerWrite`), whichever process owns the brain; a dry run stays in process.
- * - The caller's own CLI writer registration goes with it. The owner checks that writer's grant (source, operation,
- *   scope, slug prefix) before the handler runs, then runs the handler as that writer, so the journal names the
- *   caller as author. A caller narrower than the owner is refused `permission_denied` and nothing runs.
- * - Every forwarded write carries a request id (the caller's, else a new one). Every failure of a call that was sent
- *   (cancel, deadline, owner gone, an answer too large for the socket or one this process cannot read) keeps its own
- *   code, names that id and the read that answers for it, and is not retryable: a retry with that id replays the
- *   stored receipt. The owner holds a later runOperation, and the reads that confirm one, until a started one has
- *   ended.
- * - The owner's hello lists the operations its runOperation runs; any other is refused at the client
- *   (`engine_capability_missing`, reason `owner_operations`) and nothing is sent. An owner from a build before the list
- *   lists none, so a newer client sends it nothing: restarting the owner on the new build lifts it.
- * - The owner runs the handler with its own settings, so a write is run only when the caller's settings that write
- *   reads are the owner's (forward-settings.ts: the target source's schema pack, the content checks, the effective
- *   chunk and fence caps and the content classifier). The caller sends a hash of each, never a value or a key; any
- *   difference refuses the write in the owner before its handler runs (`engine_capability_missing`, reason
- *   `owner_settings`, naming each setting), and nothing is written.
- * - Every other journaled write (put_pages, capture, delete_page and its purge, restore_page, revert_version,
- *   edit_page, append_page, remember, forget, extract_facts, the skill writes, add_timeline_entry and the takes
- *   writes) is not forwarded: it runs in process, where a client's transaction gives the base refusal
- *   (`engine_capability_missing`, reason `transactions`). It runs in the owner, or through a `gbrain serve`'s
- *   persistence socket.
- * - add_link and remove_link are refused at the client, named (`engine_capability_missing`, reason
- *   `owner_link_writes`), and nothing is sent: on a brain without managed persistence they keep no receipt, so a lost
- *   answer could not be read back or replayed. After the owner went away they are refused the same way unless this
- *   process became the owner.
- *
- * When the owner has gone and the engine registered an election rerun (client.ts `rejoin`), the operation waits for
- * it and goes to the new owner; when this process became the owner it ends `owner_unavailable` (`not_sent`) and the
- * caller's retry runs it in process. An election that fails ends it with the election's own error (`rust_store_unreadable`
- * stays permanent), and a cancel or deadline during the election ends it at once. A registry operation sent through
- * `forwardOwnerOperation` waits the same way, and when this process became the owner its caller runs the handler in
- * process, since nothing of it was sent.
- * An owner that goes away after the operation checked its connection but before the request was sent (the registration
- * and settings reads in between yield) is the same case: nothing was sent, so the operation goes back to the election
- * under the same request id, at most NOT_SENT_RERUNS times.
- *
- * The owner side table is owner-ops.ts; it is kept apart so the import modules can call this one without a cycle.
- */
-import { randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
+
 import type { Action, Notice } from '../../agent-output.ts';
 import { OperationError, opError, type OperationContext } from '../../ops/contract.ts';
 import type { RegistryCode } from '../../error-registry.ts';
@@ -73,6 +10,8 @@ import {
 } from './client.ts';
 import { ownerGone, ownerIpcRefusal } from './routes.ts';
 import { forwardedSettings, type ForwardedSettings } from './forward-settings.ts';
+import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
 
 export type WholeOperationName =
   | 'importFromContent' | 'importFromFile' | 'importImageFile' | 'importManagedFiles' | 'snapshotStore' | 'snapshotStatus'
