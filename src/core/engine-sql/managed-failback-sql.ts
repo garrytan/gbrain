@@ -1,0 +1,42 @@
+/**
+ * The old primary's side of a managed failback (src/core/engine-swap/managed-failback.ts) that is plain, constant SQL: the
+ * identity and publication columns the preconditions compare, each source's incarnation, the primary page ids of a set of
+ * `(source, slug)` pairs, the two id sequences, and the mode record. PGLite and Postgres run them through `executeRaw`. The
+ * statements that depend on a relation's columns stay in the engine-swap module, which builds them from the catalog.
+ */
+import type { BrainEngine } from '../engine.ts';
+
+type Db = Pick<BrainEngine, 'executeRaw'>;
+type Text = Record<string, string | null>;
+
+/** The primary's `persistence_brain` identity and publication columns as text (an empty object when the row is missing). */
+export async function readBrainIdentityText(db: Db): Promise<Text> {
+  const [row] = await db.executeRaw<Text>(`SELECT brain_id::text AS brain_id, writer_version_cutoff::text AS writer_version_cutoff,
+      writer_protocol_floor::text AS writer_protocol_floor, skill_bundles_enabled::text AS skill_bundles_enabled FROM persistence_brain WHERE singleton = 1`);
+  return row ?? {};
+}
+
+/** Every source id with its current incarnation, archived sources included. */
+export async function readSourceIncarnations(db: Db): Promise<Array<{ id: string; incarnation: string }>> {
+  return db.executeRaw<{ id: string; incarnation: string }>('SELECT id, incarnation::text AS incarnation FROM sources');
+}
+
+/** The page id (as text) of each `(source_id, slug)` pair that exists, deleted pages included. */
+export async function readPageIdsBySlug(db: Db, sourceIds: readonly string[], slugs: readonly string[]): Promise<Array<{ source_id: string; slug: string; id: string }>> {
+  return db.executeRaw<{ source_id: string; slug: string; id: string }>(
+    'SELECT p.source_id, p.slug, p.id::text AS id FROM pages p JOIN unnest($1::text[], $2::text[]) AS t(source_id, slug) ON p.source_id = t.source_id AND p.slug = t.slug',
+    [[...sourceIds], [...slugs]]);
+}
+
+/** Raises the request sequence and the effect id sequence to at least the largest value the carried rows hold. */
+export async function raiseManagedIdSequences(db: Db): Promise<void> {
+  await db.executeRaw(`SELECT setval('persistence_requests_sequence_seq', GREATEST((SELECT COALESCE(max(sequence), 1) FROM persistence_requests), (SELECT last_value FROM persistence_requests_sequence_seq), 1))`);
+  await db.executeRaw(`SELECT setval('persistence_effects_id_seq', GREATEST((SELECT COALESCE(max(id), 1) FROM persistence_effects), (SELECT last_value FROM persistence_effects_id_seq), 1))`);
+}
+
+/** Locks the mode record for this transaction, then sets the three columns a mode change owns. Identity and publication are left as they are. */
+export async function writeModeRecordText(db: Db, mode: { enabled: string | null; mode_epoch: string | null; activated_at: string | null }): Promise<void> {
+  await db.executeRaw('SELECT enabled FROM persistence_brain WHERE singleton = 1 FOR UPDATE');
+  await db.executeRaw('UPDATE persistence_brain SET enabled = $1::text::boolean, mode_epoch = $2::text::bigint, activated_at = $3::text::timestamptz WHERE singleton = 1',
+    [mode.enabled, mode.mode_epoch, mode.activated_at]);
+}

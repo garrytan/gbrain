@@ -316,6 +316,12 @@ export async function readConfig(engine: BrainEngine): Promise<Map<string, strin
   return new Map(Object.entries(all).filter(([k]) => !FAILBACK_LOCAL_CONFIG.has(k)).sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
+/** The relations the Rust store changes natively, parents before children. `persistence_brain` is the mode record, written last. */
+export const MANAGED_FAILBACK_RELATIONS: readonly string[] = [
+  'persistence_brain', 'persistence_worktrees', 'persistence_host_bindings', 'persistence_source_bindings', 'persistence_requests',
+  'persistence_effects', 'persistence_counters', 'persistence_local_writers', 'persistence_topology_changes',
+  'persistence_worktree_refreshes', 'sync_wanted_markers', 'op_checkpoints', 'op_checkpoint_paths',
+];
 export interface FailbackLosses {
   /** Tables of the primary failback does not carry (no Rust read call returns them): rows keep their state at the swap. */
   not_carried_tables: string[];

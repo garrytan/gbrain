@@ -19,6 +19,8 @@ import { postgresSessionsInUse } from '../core/engine-swap/pg-checkpoint.ts';
 import { findSwapRecordPath, readSwapRecord, swapRunDir, type SwapRecord } from '../core/engine-swap/record.ts';
 import { swapRefusal } from '../core/engine-swap/refusals.ts';
 import { routeOverrideRefusal, savedDatabaseUrl, subprocessProber, type RouteProber } from '../core/engine-swap/route.ts';
+import { localHostId } from '../core/persistence/identity.ts';
+import { engineManagedExport } from '../core/rust-engine/managed-export-op.ts';
 import { FINGERPRINT_RULE_TEXT, planFailback, runFailback, type FailbackDeps, type FailbackPlan } from '../core/engine-swap/failback.ts';
 import { shadowBrainKey } from '../shadow/state.ts';
 import type { ServiceDefinition } from '../core/engine-swap/plan.ts';
@@ -104,6 +106,12 @@ export function renderFailbackPlan(p: FailbackPlan): string {
     `Not carried by failback (no Rust read call returns it, or failback does not write it back), ${p.losses.not_carried_tables.length} table(s), kept as they were at the swap: ${p.losses.not_carried_tables.join(', ') || 'none'}`,
     `Not carried fields (the pre-swap value is kept; a row made on Rust gets the column default): ${fields.join(', ') || 'none'}`,
     ...p.known_limits.map(l => `Known limit: ${l}`),
+    ...(p.managed ? [
+      `Managed mode: ${p.managed.carried.length} managed relation(s) are copied back with the page content (${p.managed.carried.join(', ')}); the Rust store's export digest is ${p.managed.export_digest}.`,
+      ...p.managed.not_carried.map(n => `Managed relation not copied back: ${n.relation} (${n.why})`),
+      `Managed loss request_page_id_cleared: ${p.managed.losses.request_page_id_cleared} request(s) name a page the old primary does not hold; their page_id becomes null.`,
+      ...p.managed.known_limits.map(l => `Managed known limit: ${l}`),
+    ] : []),
     FINGERPRINT_RULE_TEXT,
     'Writes go only to the fenced old primary, as the swap run; the Rust store is not changed and stays as a recovery point.',
     'Nothing was written.',
@@ -147,6 +155,9 @@ export async function runEngineFailback(args: FailbackArgs, io: FailbackIo, deps
       routeCheck: () => routeOverrideRefusal(io.envNames, io.services),
       progress: line => io.err(line),
       beforeProbe: close,
+      managedExport: (relation, after, limit) => engineManagedExport(rust!, relation, after, limit),
+      hostId: localHostId(),
+      managedSwitchEnv: process.env.GBRAIN_SWAP_MANAGED,
     };
     if (args.resume) {
       const done = await runFailback(fb, record.failback?.plan_hash ?? '');

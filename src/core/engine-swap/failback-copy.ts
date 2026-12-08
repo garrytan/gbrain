@@ -207,10 +207,12 @@ export interface CopyReport { pages: number; facts: number; open_loops: number; 
 /**
  * Writes `diff` into the primary under the run. Each page is one transaction; links follow once every page exists, and
  * the page timestamps last (writes to dependents can move `updated_at`). Rerunning after a stop is safe: the next
- * diff names only what is still different.
+ * diff names only what is still different. `write` replaces the transaction wrapper: a managed brain's guard needs the write
+ * context a coordinated writer declares (managed-failback.ts withFailbackWrite).
  */
-export async function copyBack(primary: BrainEngine, runId: string, diff: FailbackDiff, progress?: (line: string) => void): Promise<CopyReport> {
-  const run = <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> => withGraduationRun(primary, runId, fn);
+export async function copyBack(primary: BrainEngine, runId: string, diff: FailbackDiff, progress?: (line: string) => void,
+  write?: <T>(fn: (tx: BrainEngine) => Promise<T>) => Promise<T>): Promise<CopyReport> {
+  const run = write ?? (<T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> => withGraduationRun(primary, runId, fn));
   const { sources: rSources, facts: rFacts, loops: rLoops, config: rConfig } = diff.rust;
   if (diff.sources.add.length || diff.sources.change.length) {
     await run(async tx => {

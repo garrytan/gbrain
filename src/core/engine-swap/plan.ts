@@ -10,7 +10,7 @@
 import { createHash } from 'node:crypto';
 import { collationReport, type CollationReport } from './collation-report.ts';
 import { FAILBACK_ACCEPTED_LOSSES, FAILBACK_KNOWN_LIMITS, FINGERPRINT_RULE_TEXT, RUST_REMOTE_LIMITS, WAY_BACK_TEXT } from './failback.ts';
-import { failbackLosses, type FailbackLosses } from './failback-read.ts';
+import { failbackLosses, MANAGED_FAILBACK_RELATIONS, type FailbackLosses } from './failback-read.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { EngineCapabilities } from '../engine-capabilities.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
@@ -330,7 +330,7 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
   const capability_report = capabilityReport(String(engine.kind));
   const write_pause = await estimateWritePause(engine);
   const blockers = await swapBlockers(engine, { remoteMcpConfigured: !!deps.remoteMcpConfigured, rustServes: deps.rustServes, managed: managedAtStart !== null });
-  const way_back = await wayBack(engine);
+  const way_back = await wayBack(engine, managedAtStart !== null);
   const managedNow = await assertNotManaged(engine, deps.managedSwapEnv);
   // No await from here to the return: the storage mode just read and the epoch id below hold at the verdict.
   if (deps.readEpochId) {
@@ -365,8 +365,10 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
   return { ...base, seed, plan_hash: planHash(base) };
 }
 
-async function wayBack(engine: BrainEngine): Promise<WayBack> {
+/** A managed brain's failback carries the managed relations back (managed-failback.ts), so they are not listed as kept at the swap. */
+async function wayBack(engine: BrainEngine, managed: boolean): Promise<WayBack> {
   let losses: FailbackLosses | null = null;
   try { losses = await failbackLosses(engine); } catch { losses = null; }
+  if (managed && losses) losses = { ...losses, not_carried_tables: losses.not_carried_tables.filter(t => !MANAGED_FAILBACK_RELATIONS.includes(t)) };
   return { statement: WAY_BACK_TEXT, accepted_losses: FAILBACK_ACCEPTED_LOSSES, losses, known_limits: FAILBACK_KNOWN_LIMITS, remote_limits: RUST_REMOTE_LIMITS, fingerprint_rule: FINGERPRINT_RULE_TEXT };
 }

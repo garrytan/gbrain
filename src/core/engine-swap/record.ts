@@ -100,6 +100,8 @@ export interface FailbackRecord {
   updated_at: string;
   copy?: { pages: number; facts: number; open_loops: number; config: number; sources: number; at: string };
   verify?: { ok: boolean; mismatches: number; fingerprint: string; at: string };
+  /** Present from `planned` on a managed brain (absent otherwise): the managed relations copied, the mode record write and the request page ids cleared. */
+  managed?: { relations: Array<{ relation: string; rows: number; digest: string }>; mode: { enabled: boolean; mode_epoch: string; at: string } | null; page_ids_cleared: number; at: string };
   probe?: { effective_engine: string | null; database_path: string | null; ok: boolean; at: string };
   error?: { state: FailbackState; code: string; reason: string | null; diagnostic_id: string; at: string } | null;
 }

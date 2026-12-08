@@ -17,7 +17,7 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError, type OperationError as OperationErrorType } from '../ops/contract.ts';
-import { applyTransactionSettings, setWriteContext } from '../engine-sql/transaction-settings.ts';
+import { raiseManagedIdSequences, readBrainIdentityText, readPageIdsBySlug, readSourceIncarnations, writeModeRecordText } from '../engine-sql/managed-failback-sql.ts';
 import { digestPlan, isoTimestamp, jsonbText, primaryKey, quoteIdent, readKeysetRows, tableColumns, withDigestSession } from '../persistence/graduation-digest.ts';
 import { graduationBlockers } from '../persistence/graduation-drain.ts';
 import { withGraduationRun } from '../persistence/graduation-schema.ts';
@@ -27,6 +27,7 @@ import { managedStorageError, swapRefusal } from './refusals.ts';
 import { managedSwapSwitch } from './plan.ts';
 import type { SwapRecord } from './record.ts';
 import type { FailbackDiff } from './failback-copy.ts';
+import { MANAGED_FAILBACK_RELATIONS } from './failback-read.ts';
 
 /** One export page: each row maps a column to its Postgres text (null for SQL NULL); `next` is the opaque cursor of the next page. */
 export interface ManagedExportPage { rows: Array<Record<string, string | null>>; next: string | null }
@@ -43,12 +44,6 @@ export interface ManagedFailbackDeps {
   managedSwitchEnv?: string;
 }
 
-/** The relations the Rust store changes natively, parents before children. `persistence_brain` is the mode record, written last. */
-export const MANAGED_FAILBACK_RELATIONS: readonly string[] = [
-  'persistence_brain', 'persistence_worktrees', 'persistence_host_bindings', 'persistence_source_bindings', 'persistence_requests',
-  'persistence_effects', 'persistence_counters', 'persistence_local_writers', 'persistence_topology_changes',
-  'persistence_worktree_refreshes', 'sync_wanted_markers', 'op_checkpoints', 'op_checkpoint_paths',
-];
 const MODE_RELATION = 'persistence_brain';
 /** More rows than this in one relation and failback refuses: it keeps one key and one digest per row in memory. */
 export const MANAGED_FAILBACK_MAX_ROWS = 1_000_000;
@@ -72,11 +67,21 @@ export interface ManagedPart {
   not_carried: Array<{ relation: string; why: string }>;
   losses: { request_page_id_cleared: number };
   export_digest: string;
+  known_limits: string[];
 }
+
+/** What a managed failback does not reproduce exactly; the plan prints these and the guide names them. */
+export const MANAGED_KNOWN_LIMITS: readonly string[] = [
+  'sync_wanted_markers.job_id comes back null (the Rust store does not hold the job id)',
+  'op_checkpoint_paths.created_at is not exported: a kept row keeps the primary\'s value and a new row gets the column default',
+  'a jsonb SQL NULL and a JSON null read the same on export',
+  'persistence_consumers is not copied and persistence_writer_protocols keeps its swap-time rows',
+  'persistence_requests.page_id is cleared when the page is not on the old primary (request_page_id_cleared)',
+];
 
 /** A managed failback is in play when the swap carried managed mode, or either engine reads as managed now. */
 export async function isManagedFailback(record: SwapRecord, primary: BrainEngine, rust: BrainEngine): Promise<boolean> {
-  if (record.managed_carry?.verified) return true;
+  if (record.managed_carry?.verified || record.failback?.managed) return true;
   return (await readManagedMode(primary)) || (await readManagedMode(rust));
 }
 
@@ -140,7 +145,7 @@ async function shapeOf(primary: BrainEngine, relation: string, exported: readonl
   const [all, key] = await Promise.all([tableColumns(primary, relation), primaryKey(primary, relation)]);
   const unknown = exported.filter(c => !all.some(a => a.name === c));
   if (unknown.length) throw managedUnavailable('managed_export_unserved', `the export of ${relation} names column(s) ${unknown.join(', ')} that the old primary does not have.`);
-  return { relation, columns: all.filter(c => exported.includes(c.name) && !c.generated), key };
+  return { relation, columns: all.filter(c => exported.includes(c.name) && !c.generated), key: [...key] };
 }
 
 /** The values a row holds on the primary once written: only `persistence_requests.page_id` differs from the export (page ids differ between the engines). */
@@ -149,9 +154,7 @@ async function expectedRows(primary: BrainEngine, relation: string, rows: readon
   const wanted = rows.filter(r => r.page_id != null && r.source_id != null && r.slug != null);
   const found = new Map<string, string>();
   if (wanted.length) {
-    const hits = await primary.executeRaw<{ source_id: string; slug: string; id: string }>(
-      'SELECT p.source_id, p.slug, p.id::text AS id FROM pages p JOIN unnest($1::text[], $2::text[]) AS t(source_id, slug) ON p.source_id = t.source_id AND p.slug = t.slug',
-      [wanted.map(r => r.source_id), wanted.map(r => r.slug)]);
+    const hits = await readPageIdsBySlug(primary, wanted.map(r => r.source_id!), wanted.map(r => r.slug!));
     for (const h of hits) found.set(`${h.source_id}${KEY_SEP}${h.slug}`, String(h.id));
   }
   let cleared = 0;
@@ -217,12 +220,6 @@ async function readOne(ctx: ManagedCtx, relation: string): Promise<Row | null> {
   return page.rows[0] ?? null;
 }
 
-async function primaryBrain(primary: BrainEngine): Promise<Row> {
-  const [row] = await primary.executeRaw<Row>(`SELECT brain_id::text AS brain_id, writer_version_cutoff::text AS writer_version_cutoff, writer_protocol_floor::text AS writer_protocol_floor,
-      skill_bundles_enabled::text AS skill_bundles_enabled FROM persistence_brain WHERE singleton = 1`);
-  return row ?? {};
-}
-
 async function checkDrained(ctx: ManagedCtx): Promise<void> {
   const blockers = await graduationBlockers(ctx.rust, ctx.hostId ?? '');
   if (!blockers.length) return;
@@ -233,7 +230,7 @@ async function checkDrained(ctx: ManagedCtx): Promise<void> {
 async function checkIdentity(ctx: ManagedCtx): Promise<void> {
   const exported = await readOne(ctx, MODE_RELATION);
   if (!exported) throw managedUnavailable('managed_export_unserved', 'the Rust store exports no mode record.');
-  const mine = await primaryBrain(ctx.primary);
+  const mine = await readBrainIdentityText(ctx.primary);
   const time = (v: string | null | undefined): string | null => (v == null ? null : isoTimestamp(v));
   if (exported.brain_id !== mine.brain_id || time(exported.writer_version_cutoff) !== time(mine.writer_version_cutoff)) {
     throw managedUnavailable('managed_identity_changed', `the Rust store's brain identity (${exported.brain_id}) is not the old primary's (${mine.brain_id}).`);
@@ -246,7 +243,7 @@ async function checkIdentity(ctx: ManagedCtx): Promise<void> {
 
 async function checkSources(ctx: ManagedCtx, diff: FailbackDiff): Promise<void> {
   if (diff.sources.add.length) throw managedUnavailable('managed_source_identity', `source(s) ${diff.sources.add.join(', ')} were added on the Rust engine; failback does not copy a new source's identity.`);
-  const mine = new Map((await ctx.primary.executeRaw<{ id: string; incarnation: string }>('SELECT id, incarnation::text AS incarnation FROM sources')).map(r => [r.id, r.incarnation]));
+  const mine = new Map((await readSourceIncarnations(ctx.primary)).map(r => [r.id, r.incarnation]));
   for (const relation of ['persistence_source_bindings', 'persistence_requests', 'sync_wanted_markers']) {
     for (let after: string | null = null; ;) {
       const page: ManagedExportPage = await ctx.managedExport!(relation, after, MANAGED_FAILBACK_PAGE);
@@ -266,8 +263,8 @@ async function checkSources(ctx: ManagedCtx, diff: FailbackDiff): Promise<void> 
  * The managed part of the plan: null for an unmanaged brain, otherwise every precondition (read only) and the export's
  * relation digests. Throws the managed-storage refusal (switch off) or `failback_unavailable` with a managed reason.
  */
-export async function managedPart(deps: ManagedCtx & { recordRef: SwapRecord }, diff: FailbackDiff): Promise<ManagedPart | null> {
-  if (!(await isManagedFailback(deps.recordRef, deps.primary, deps.rust))) return null;
+export async function managedPart(deps: ManagedCtx, record: SwapRecord, diff: FailbackDiff): Promise<ManagedPart | null> {
+  if (!(await isManagedFailback(record, deps.primary, deps.rust))) return null;
   await assertManagedSwitch(deps.primary, deps.managedSwitchEnv);
   if (!deps.managedExport) throw managedUnavailable('managed_export_unserved', 'this build\'s Rust store does not serve the managed export.');
   try {
@@ -285,7 +282,7 @@ export async function managedPart(deps: ManagedCtx & { recordRef: SwapRecord }, 
     cleared += scan.cleared;
     parts.push(`${relation}:${scan.rows}:${scan.digest}`);
   }
-  return { carried: [...MANAGED_FAILBACK_RELATIONS], not_carried: MANAGED_NOT_CARRIED.map(n => ({ ...n })), losses: { request_page_id_cleared: cleared }, export_digest: sha(parts.join('\n')).slice(0, 16) };
+  return { carried: [...MANAGED_FAILBACK_RELATIONS], not_carried: MANAGED_NOT_CARRIED.map(n => ({ ...n })), losses: { request_page_id_cleared: cleared }, export_digest: sha(parts.join('\n')).slice(0, 16), known_limits: [...MANAGED_KNOWN_LIMITS] };
 }
 
 // ---- writing ----
@@ -297,15 +294,15 @@ export async function managedPart(deps: ManagedCtx & { recordRef: SwapRecord }, 
  */
 export async function withFailbackWrite<T>(primary: BrainEngine, runId: string, sourceIds: readonly string[], fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
   return withGraduationRun(primary, runId, async tx => {
-    await setWriteContext(tx, { sourceIds, requestId: null, principalKind: 'local_cli', principalId: 'engine-swap-failback', tier: '', origin: '' });
-    await applyTransactionSettings(tx, ['gbrain.topology_change', 'gbrain.persistence_protocol'], ['on', '2']);
+    await tx.setWriteContext({ sourceIds, requestId: null, principalKind: 'local_cli', principalId: 'engine-swap-failback', tier: '', origin: '' });
+    await tx.applyTransactionSettings(['gbrain.topology_change', 'gbrain.persistence_protocol'], ['on', '2']);
     return fn(tx);
   });
 }
 
 /** The ids of every source on both engines, archived ones included. */
 export async function failbackSourceIds(ctx: ManagedCtx, diff: FailbackDiff): Promise<string[]> {
-  const mine = await ctx.primary.executeRaw<{ id: string }>('SELECT id FROM sources');
+  const mine = await readSourceIncarnations(ctx.primary);
   return [...new Set([...mine.map(r => r.id), ...diff.rust.sources.keys()])].sort();
 }
 
@@ -338,11 +335,7 @@ async function deleteExtras(ctx: ManagedCtx, sourceIds: readonly string[], shape
 }
 
 async function raiseSequences(ctx: ManagedCtx, sourceIds: readonly string[]): Promise<void> {
-  await withFailbackWrite(ctx.primary, ctx.runId!, sourceIds, async tx => {
-    for (const [seq, table, column] of [['persistence_requests_sequence_seq', 'persistence_requests', 'sequence'], ['persistence_effects_id_seq', 'persistence_effects', 'id']] as const) {
-      await tx.executeRaw(`SELECT setval('${seq}', GREATEST((SELECT COALESCE(max(${column}), 1) FROM ${table}), (SELECT last_value FROM ${seq}), 1))`);
-    }
-  });
+  await withFailbackWrite(ctx.primary, ctx.runId!, sourceIds, tx => raiseManagedIdSequences(tx));
 }
 
 /** What one relation's copy leaves in the record. */
@@ -387,20 +380,14 @@ async function clearRelation(ctx: ManagedCtx, sourceIds: readonly string[], rela
 export async function writeMode(ctx: ManagedCtx, sourceIds: readonly string[]): Promise<{ enabled: boolean; mode_epoch: string; at: string }> {
   const row = await readOne(ctx, MODE_RELATION);
   if (!row) throw new Error('carry_export_incomplete: the Rust store exports no mode record');
-  const meta = new Map((await tableColumns(ctx.primary, MODE_RELATION)).map(c => [c.name, c]));
-  const type = (name: string): string => meta.get(name)!.type;
-  await withFailbackWrite(ctx.primary, ctx.runId!, sourceIds, async tx => {
-    await tx.executeRaw('SELECT enabled FROM persistence_brain WHERE singleton = 1 FOR UPDATE');
-    await tx.executeRaw(`UPDATE persistence_brain SET enabled = $1::text::${type('enabled')}, mode_epoch = $2::text::${type('mode_epoch')}, activated_at = $3::text::${type('activated_at')} WHERE singleton = 1`,
-      [row.enabled, row.mode_epoch, row.activated_at ?? null]);
-  });
+  await withFailbackWrite(ctx.primary, ctx.runId!, sourceIds, tx => writeModeRecordText(tx, { enabled: row.enabled ?? null, mode_epoch: row.mode_epoch ?? null, activated_at: row.activated_at ?? null }));
   return { enabled: row.enabled === 't' || row.enabled === 'true', mode_epoch: String(row.mode_epoch), at: new Date().toISOString() };
 }
 
-/** The relations whose rows or digest differ between the export and the primary (the mode record included). Read only. */
-export async function verifyManaged(ctx: ManagedCtx): Promise<string[]> {
+/** The relations whose rows or digest differ between the export and the primary; the mode record is read only when `includeMode` (it is written after the first verify). Read only. */
+export async function verifyManaged(ctx: ManagedCtx, includeMode: boolean): Promise<string[]> {
   const differ: string[] = [];
-  for (const relation of MANAGED_FAILBACK_RELATIONS) {
+  for (const relation of MANAGED_FAILBACK_RELATIONS.filter(r => includeMode || r !== MODE_RELATION)) {
     const exp = await scanExport(ctx, relation);
     const mine = await scanPrimary(ctx.primary, exp.shape);
     if (exp.rows !== mine.rows || exp.digest !== mine.digest) differ.push(relation);

@@ -344,7 +344,7 @@ function renderStatus(r: SwapRecord | null): string {
     r.switch ? `  authority switched at ${r.switch.at} (was ${r.switch.previous.engine})` : '',
     r.probe ? `  route probe: ${r.probe.effective_engine ?? 'none'} ${r.probe.ok ? 'answered' : 'failed'}` : '',
     r.error ? `  stopped at ${r.error.state}: ${r.error.code}${r.error.reason ? ` (${r.error.reason})` : ''}, diagnostic ${r.error.diagnostic_id}. Continue with --resume.` : '',
-    r.failback ? `  failback to ${r.failback.target} (plan ${r.failback.plan_hash}): ${r.failback.state}${r.failback.copy ? `; ${r.failback.copy.pages} page(s) and ${r.failback.copy.facts} fact(s) copied back` : ''}` : '',
+    r.failback ? `  failback to ${r.failback.target} (plan ${r.failback.plan_hash}): ${r.failback.state}${r.failback.copy ? `; ${r.failback.copy.pages} page(s) and ${r.failback.copy.facts} fact(s) copied back` : ''}${r.failback.managed ? `; ${r.failback.managed.relations.length} managed relation(s) copied back${r.failback.managed.mode ? ', mode record written' : ''}` : ''}` : '',
     r.failback?.error ? `  failback stopped at ${r.failback.error.state}: ${r.failback.error.code}, diagnostic ${r.failback.error.diagnostic_id}.` : '',
   ];
   return lines.filter(Boolean).join('\n');
