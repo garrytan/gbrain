@@ -10,7 +10,7 @@ export type SubjectKind = 'fact' | 'take' | 'link' | 'link_transition';
 export interface Subject {
   kind: SubjectKind; key: string; stream: string; value: Record<string, unknown>; vhash: string; tier: string; visibility: string;
   rowIds: number[]; rowNum: number | null; dbOnly: boolean; claimFp: string | null; validFrom: string | null; validUntil: string | null;
-  label: Record<string, unknown>;
+  label: Record<string, unknown>; needsRederive?: boolean;
 }
 
 export interface KeyContext {
@@ -80,7 +80,8 @@ export function keyedSubjects(ctx: KeyContext, state: RawState, pageVisibility: 
     const value = factValue(head, entity, rows.length);
     out.push({ kind: 'fact', key, stream, value, vhash: valueHash(value), tier: head.tier, visibility: head.visibility, rowIds: rows.map(r => r.id),
       rowNum: head.row_num, dbOnly: head.sms == null || (head.dimension != null && head.row_num == null), claimFp: head.fp, validFrom: head.valid_from, validUntil: head.valid_until,
-      label: { subject_slug: stream, ...(head.entity_slug && head.entity_slug !== stream ? { entity_slug: head.entity_slug } : {}) } });
+      label: { subject_slug: stream, ...(head.entity_slug && head.entity_slug !== stream ? { entity_slug: head.entity_slug } : {}) },
+      needsRederive: rows.some(r => r.needs_rederive === true) });
   }
   const pagesById = new Map(state.pages.map(p => [p.id, p]));
   if (reusedTakes) out.push(...reusedTakes.map(t => ({ ...t, visibility: pageVisibility(pageIdBySlug.get(t.stream)!) })));
@@ -97,7 +98,7 @@ export function keyedSubjects(ctx: KeyContext, state: RawState, pageVisibility: 
       const value = takeValue(t);
       out.push({ kind: 'take', key: takeKey(ctx.lifetimes.get(t.page_id)!, claimHash, ordinal), stream: page.slug, value, vhash: valueHash(value),
         tier: t.tier, visibility: pageVisibility(t.page_id), rowIds: [t.id], rowNum: t.row_num, dbOnly: false, claimFp: t.claim_fp,
-        validFrom: null, validUntil: null, label: { slug: page.slug } });
+        validFrom: null, validUntil: null, label: { slug: page.slug }, needsRederive: t.needs_rederive === true });
     });
   }
   for (const l of state.links) {
