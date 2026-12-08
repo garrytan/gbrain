@@ -63,6 +63,7 @@ test/engine-parity/entity-variants.test.ts	4	0
 test/engine-parity/extraction.test.ts	7	0
 test/engine-parity/fact-relink-attempts.test.ts	3	0
 test/engine-parity/fact-visibility-widening.test.ts	4	1
+test/engine-parity/facts-conversation-sites.test.ts	22	1	Purge tombstone fixture still requires loadPurgeTarget from 7.3.
 test/engine-parity/facts.test.ts	34	0
 test/engine-parity/family-tail-sites.test.ts	4	0
 test/engine-parity/field-usage.test.ts	3	0
