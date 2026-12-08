@@ -102,7 +102,9 @@ export async function openPglite(): Promise<{ engine: BrainEngine; close(): Prom
 export interface FailbackWorld { home: string; primary: BrainEngine; rust: BrainEngine; deps: FailbackDeps; close(): Promise<void> }
 
 /** A swapped brain: both engines hold the same brain, the primary is fenced at cutover and the run record says succeeded. */
-export async function openFailbackWorld(arm: FailbackArm, over: (w: { primary: BrainEngine; rust: BrainEngine }) => Partial<FailbackDeps> = () => ({})): Promise<FailbackWorld> {
+export async function openFailbackWorld(arm: FailbackArm, over: (w: { primary: BrainEngine; rust: BrainEngine }) => Partial<FailbackDeps> = () => ({}),
+  /** Runs before the fence goes up: a managed world writes its managed rows here (test/helpers/managed-failback-world.ts). */
+  prepare?: (w: { primary: BrainEngine; rust: BrainEngine }) => Promise<void>): Promise<FailbackWorld> {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-failback-'));
   mkdirSync(join(home, '.gbrain'), { recursive: true });
   const store = join(home, 'shadow', 'store');
@@ -112,6 +114,7 @@ export async function openFailbackWorld(arm: FailbackArm, over: (w: { primary: B
   await writeBrain(primary);
   await writeBrain(rust);
   await alignTimestamps(primary, rust);
+  await prepare?.({ primary, rust });
   expect((await verifyFailback(rust, primary)).mismatches).toEqual([]);
   // The forward swap's end state: the primary is fenced and its graduation row records cutover for the run.
   await fencePrimary(primary, RUN, { hostId: HOST, config: { engine: arm.previous.engine } as unknown as GBrainConfig });
