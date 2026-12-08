@@ -641,6 +641,19 @@ pub(crate) fn read_page(
     get_json(read, &page_key(source_id, slug))
 }
 
+/// The page row (live or soft-deleted) that `slug` of `source` names after one `slug_aliases` hop:
+/// the alias's canonical slug when `slug` is an alias, `slug` itself otherwise.
+pub(crate) fn read_page_through_alias(
+    read: &dyn KvRead,
+    source: &str,
+    slug: &str,
+) -> Result<Option<PageRecord>> {
+    match crate::aliases::read_slug_alias(read, source, slug)? {
+        Some(alias) => read_page(read, source, &alias.canonical_slug),
+        None => read_page(read, source, slug),
+    }
+}
+
 pub(crate) fn read_page_by_id(read: &dyn KvRead, id: u64) -> Result<Option<PageRecord>> {
     let Some(key) = read.get(&keys::page_id(id))? else {
         return Ok(None);

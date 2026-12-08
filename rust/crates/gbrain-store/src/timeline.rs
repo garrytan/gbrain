@@ -21,7 +21,9 @@ use crate::facts::{OwnerOnlySources, PrivacyPolicy, page_hidden};
 use crate::kv::{KvRead, KvWrite, prefix_end, scan_prefix};
 use crate::links::{missing, no_nul};
 use crate::owner_only::OwnerOnlyForm;
-use crate::pages::{PageRecord, clean, next_id, read_page, read_page_by_id, scope_sources};
+use crate::pages::{
+    PageRecord, clean, next_id, read_page, read_page_by_id, read_page_through_alias, scope_sources,
+};
 use crate::sources::DEFAULT_SOURCE;
 use crate::trust::TrustPolicy;
 use crate::{Store, get_json, keys, put_json};
@@ -716,9 +718,7 @@ fn source_mention_hidden(
     if source.is_empty() {
         return Ok(false);
     }
-    let slug = crate::aliases::read_slug_alias(read, source_id, source)?
-        .map_or_else(|| source.to_owned(), |alias| alias.canonical_slug);
-    match read_page(read, source_id, &slug)? {
+    match read_page_through_alias(read, source_id, source)? {
         Some(page) => page_hidden(read, &page, policy),
         None => Ok(false),
     }
