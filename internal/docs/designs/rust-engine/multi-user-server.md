@@ -211,7 +211,7 @@ share permits, queues, bounds and the confirming-read holds.
 - Transports: TCP with TLS, or plain TCP on loopback, with `u32 BE` length frames and an optional binary tail for
   large byte and float arrays; the Unix owner socket keeps JSON lines and needs no token (the kernel proved the peer).
 - `call` and `fn` frames carry `req` (UUID v7), `retry`, `remote`, `min_position`, `txn`, and `claim` when the caller set one
-  (`src/core/member-claim.ts`: client id, source, allowed sources; no token; every remote operation sets its caller's,
+  (`src/core/member-claim.ts`: client id, verified principal kind and id, source, allowed sources; no token; every remote operation sets its caller's,
   `src/core/operation-load.ts`, with the sources it may read in process: its token grant, else its source plus its
   federated or bound sources; the owner socket's remote frames carry it too); owner results carry `position`
   for writes only when positions were negotiated (see the M13 amendment below) and `cid` (a correlation id the server logs) for an unexpected error. Over the network, errors cross
@@ -280,12 +280,16 @@ an owner token and stops at the earlier of its own expiry and the listed one. A 
 
 ### Request ids, positions and busy owners
 
+Member-token reads bypass RequestTable outcomes on every call, including retries and reused request ids.
+The server reauthenticates each read and reapplies current visibility and revocation state.
+The table below applies to other calls; write-journal idempotency is unchanged.
+
 | Case | Server answer |
 |---|---|
 | fresh `req` | runs |
 | `retry`, same principal, still running | attaches; answered with that call's outcome |
 | `retry`, same principal, finished | the stored outcome; nothing runs |
-| `retry`, no record (server restart, about 10 min old, eviction) | a read runs again; `put_page` runs again with its journal request id bound to `req`, so the write journal answers with its recorded receipt; any other write ends `owner_unavailable` `outcome_unknown` with the confirming read and never runs again |
+| `retry`, no record (server restart, about 10 min old, eviction) | a read runs again; a member-only read bypasses stored and attached RequestTable outcomes so the server reauthenticates it and reapplies current visibility or revocation state; `put_page` runs again with its journal request id bound to `req`, so the write journal answers with its recorded receipt; any other write ends `owner_unavailable` `outcome_unknown` with the confirming read and never runs again |
 | same `req`, other arguments | `idempotency_conflict`; nothing runs |
 | refused before it ran (`owner_busy`, a credential or protocol refusal) | no record; the client's resend is fresh |
 
@@ -831,7 +835,7 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     brain's policy or the client's own flag. On a brain whose operator relaxed privacy for remote reads (and that holds
     no member-access restriction), a private page reads as in process, not less.
   - The claim on a brain with federated sources. A caller with no source grant claims its source plus the federated
-    set its unqualified reads span; a caller with an empty grant claims its own source only, even when the transport
+    set its unqualified reads span; an explicit empty grant claims no sources, even when the transport
     threads the federated set. Each claim admits exactly the sources the caller's operations read in process
     (`federatedSearchScope`), and the served `get_page` and `list_pages` answers equal the in-process ones
     (`test/rust-served-federated-claims.serial.test.ts`, both routes). No code change was needed.
@@ -935,7 +939,7 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
 - Slice g4, part 1 (group F, three rows of a1-arg-guards.tsv; `test/rust-served-a1-g4-rules.serial.test.ts`, both routes
   and both call paths) guards the three reads that name a member, a credential or a write request
   (served/remote-identity-scope.ts, joined to `ARG_SCOPES`). The caller's identity is never taken from the call: the
-  claim's client id is the credential the server checked, and its bound member and groups are read from the member
+  claim's verified principal kind and id identify the credential the server checked, and its bound member and groups are read from the member
   tables as the caller's access record is built in process (`memberIdentityFor`). A `local` claim, a credential bound to
   no member, a disabled one and a call with no claim read as nobody. The scopes are:
   - `readFolderAccess(readers)`: the readers are the ones the client named that the caller's bound identity holds. Only
@@ -956,7 +960,7 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     names behind any request or principal id (a non-UUID request id and a call with no grant are still refused). The
     owner already holds every member and credential of the brain; the proof is the owner-bound case of each member in
     `test/rust-served-a1-g4-rules.serial.test.ts` and `served-remote-access-control.test.ts` / `served-remote-g1-household-members.test.ts`.
-  - Two named differences in `docs/research/served-remote-proof-overrides.tsv` (served and in-process answer differently by
+  - Two named differences in `internal/docs/research/served-remote-proof-overrides.tsv` (served and in-process answer differently by
     ruling, each asserted exactly on the served arm): a caller with no member claim reads no member by id (D3) and no folder
     rule (the reader pin); a bound caller reads a rule showing only the readers it holds.
   - Losses, each failing closed: an on-behalf-of or attested caller (an audience) gets fewer satisfied folder rules
@@ -1028,16 +1032,18 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     typed as a `Record` to a scope or a guard (`ARG_SCOPES`, `PAGE_ID_GUARDS`, `FACT_ID_GUARDS`, the scope tables returned by the
     g4 files) or a member the code branches on (`member === 'name'`, a `case` of a switch on `member`). A mention in a comment, a
     string, a call argument, a type, a key type or a nested object is no guard (review round 2, G10). The sweep listed 43 members. All 43 are now rows of
-    `a1-arg-guards.tsv` (143 rows to 186) as open hazards, each with its severity, and `docs/research/a1-remote-read-sweep-classes.md`
+    `a1-arg-guards.tsv` (143 rows to 186) as open hazards, each with its severity, and `internal/docs/research/a1-remote-read-sweep-classes.md`
     gives each one's class and evidence (OPEN 43; none guarded, none judged harmless). The sweep now lists 0 and is a step of the A1
     slice gate (`scripts/a1-slice-gates.tsv`, `remote-read-guard-sweep`, exit 1 for any member listed), and
     `test/remote-read-guard-sweep.test.ts` fails on any listed member. The rule reads parameters, not what the store does: a row is
     a known hazard, not a fix, and the A1 lock still holds while the file has rows.
   - Admit paths (`test/remote-admit-paths.test.ts`): the sweep covers `OWNER_IPC_REMOTE_READS`, so the test pins every other way a
     member can pass for a remote caller. `routes.ts` exports six remote sets (`HAND_READS`, `TYPED_READS`, `READS`, `DENY`,
-    `SIDE_WRITES`, `TXN_SETTINGS`); five functions look a member up in them (`ownerRemoteRefusal`, the served session's
-    `remoteCallRefusal`, the `request` of both clients, `installOwnerClient`), plus `ownerMemberOnlyReads`, which only classifies a
-    retry; none of them names a member in code. The two side writes are guarded (`PAGE_ID_GUARDS`, a `member ===` branch), the
+    `SIDE_WRITES`, `TXN_SETTINGS`). The pinned consumers include `ownerRemoteRefusal`, the served session's
+    `remoteCallRefusal`, both clients' `request`, `installOwnerClient`, `ownerMemberOnlyReads`, `readsRefusedUnderFloor`
+    and `remoteTrustFloorGate`. The owner client's `request` and `ownerRemoteRefusal` contain four exact comparisons
+    for `readCredentialMemberId` and `readLiveMember`: only the owner socket admits these receipt-liveness reads;
+    the served wire still refuses them. The test rejects additional unclassified literal comparisons. The two side writes are guarded (`PAGE_ID_GUARDS`, a `member ===` branch), the
     transaction setting takes no scope argument and crosses only inside a held transaction, the probe token's one member
     (`readPersistenceBrainId`) is a read with no parameter, and whole operations are `fn` frames of the run-operation member with a
     name of the closed list (`test/rust-served-remote-whole-ops.test.ts`), never engine members. `run_doctor` is one of them: an
@@ -2325,13 +2331,17 @@ commit), `src/commands/mcp-provision.ts` (credential file before commit), `src/c
 insertFacts (warnings), `src/core/page-body/segment-derive.ts` (picked, parked), `src/core/persistence/connector-sync.ts`
 (admitted flag). The lists with line numbers and the fix for each are in the lane L1 report.
 
-### g5 member read guards and remaining losses (2026-12-07)
+### g5 and g6 member-read guards and remaining losses (2026-12-07)
 
-The accepted M11 lane head is the baseline, not a merge-ready release. Eight High M12 readers now have server guards and per-member proofs: `readLinkContextOriginPages`, `readEntityCardRows`, `readSourceRow`, `listPagesTitledIn`, `listPendingCoreEditNotices`, `readWriteRequest`, `listWriteRequestRows` and `readMemoryProposal`. The original 43 unguarded inventory reads fall to 35; the 80 unplaced hand-read placements remain unplaced. See `docs/research/a1-remote-read-sweep-classes.md` for closure evidence and seams.
+The accepted M11 lane head is the baseline, not a merge-ready release. Eight High M12 readers now have server guards and per-member proofs: `readLinkContextOriginPages`, `readEntityCardRows`, `readSourceRow`, `listPagesTitledIn`, `listPendingCoreEditNotices`, `readWriteRequest`, `listWriteRequestRows` and `readMemoryProposal`. The original 43 unguarded inventory reads fall to 35; the 80 unplaced hand-read placements remain unplaced. See [the remote-read sweep classes](../../research/a1-remote-read-sweep-classes.md) for closure evidence and seams.
 
 M13 option C removes `positions` from every non-owner principal. The server refuses a supplied `min_position` when the connection did not negotiate positions. Neither an ordinary write result nor an interactive transaction commit returns a position to a member key. Owner connections retain their negotiated positions.
 
 A member key gets no commit position on its write results and cannot send min_position, so its read through a follower, or on another connection that holds its token, does not wait for its own write.
+
+G6 tightens member-read behavior without changing write idempotency. Member-only read retries reauthenticate and bypass cached or attached RequestTable outcomes; a newly private page therefore cannot return a prior body, and a revoked credential is refused instead of receiving one. Member replication-timeout messages and details omit commit positions, while owner diagnostics retain them. Link-context origins and entity-card rows project remote fence text before serialization, filtering fence-marked forgotten/private text and held rows. This projection does not apply the canonical ledger-only withdrawal/purge overlay; that inherited gap remains a trunk MUST before the multi-user branch moves to master. Receipt access reads current write-grant state and rejects disabled or removed member bindings; this documents current authorization behavior, not blanket receipt readiness.
+
+The server refuses nonempty locking forms for `readSourceMembership`, `readAccessTokenWriteGrant` and `readOAuthClientWriteGrant`; unlocked, empty and `lock: false` forms retain their read behavior. `readRequestIndexStates` is a brain-owner maintenance read and refuses non-owner remote callers before their index names reach the store.
 
 Dated losses retained, 2026-12-07:
 - G5 `listPoolUnbackedKeys`: a live backing page that the caller cannot read can exclude a key; the entity-page policy also constrains its facts, so a backing predicate alone does not establish absent/hidden equivalence.
@@ -2354,16 +2364,8 @@ The sweep now resolves guard-table lookups and helper spreads by lexical declara
 The sweep names `mintScope`, `scopeGrant`, `checkScope` and `scopeCallerRecord` as **admission reads (the guard itself)**. These are internal session-handle operations, not additions to the remote retrieval allowlist. `releaseScope` is cleanup, not a member of that read class.
 
 
-### g5 authenticated receipt MASTER BLOCKER (2026-12-07)
+### Historical g5 authenticated receipt blocker (closed in code at `cb5d3f1e17102facbec469f2f14901a314e696c1`)
 
-A real member connection cannot run the receipt handler: unsupported `readAccessTokenReceiptGrant`; principal/member-claim identifier mismatch. The case `a remote caller gets not_found for an unknown request id and an empty receipt list` in `test/engine-parity/write-request-reads.test.ts` uses a real bound member token on both served routes. It remains a failing test, not a skip, todo, expected divergence, or changed expected result.
+The 2026-12-07 blocker was that a real member receipt handler first hit unsupported `readAccessTokenReceiptGrant`, then could compare a verified principal against a reconstructed `clientId`. It is historical at this head: `OWNER_IPC_REMOTE_READS` admits token and OAuth receipt-grant reads, `MemberClaim` carries the verifier-derived principal kind and id, and unlocked `receiptAccess` reads the current matching WriteGrant. Locked receipt cancellation continues to use the receipt-grant read.
 
-The old fixture sent an uncredentialed operation context and expected missing get/cancel `not_found` and empty list pages. The served fixture now authenticates a member and still expects those results, including foreign get/cancel `not_found`. It changes no runtime allowlist or identifier. The separate fixture `test/helpers/served-receipt-stdio.ts`, registered by the addon-required `test/rust-served-a1-g4-rules.serial.test.ts` suite, requires an uncredentialed operation context over each served route to receive `permission_denied`. The trusted stdio exception stays owner-socket only. Non-served receipt behavior stays unchanged.
-
-Exact errors:
-- `engine_capability_missing`: `member=readAccessTokenReceiptGrant capability=persistence_journal outcome=none written=nothing via=owner_ipc`.
-- `permission_denied`, reason `principal_not_caller`: `member=readWriteRequest via=served read=nothing`.
-
-The receipt handler fails first on the unsupported grant read. A separate raw call using the unchanged verified principal UUID exposes the identifier mismatch; it does not replace authenticated-handler coverage. Legacy authentication exposes the token name as `clientId` but the token UUID as `principal.id`. The server reconstructs the member claim from `clientId`.
-
-The scoped repair is separate work after g5 READY. It must add real member grant-read support and align receipt-principal/member-claim identity, with fail-first proof across every required arm. The held transport integration file is `src/mcp/dispatch.ts` (one of the five p16.4 overlap paths); its ownership remains subject to the coordinator's answer after 10 AM PST. No investigation yet proves that the minimal identity repair must edit that held file. The observed identity construction resides in `src/core/member-claim.ts`, `src/core/oauth-provider.ts` and `src/core/rust-engine/served/auth.ts`; routing resides in `src/core/rust-engine/owner-ipc/routes.ts`. None receives a g5 repair.
+This is an exact-head source closure, not a claim that every receipt route or fixture has passed. Receipt reads still recheck current credential and member-binding state, and their existing source-grant and caller-ownership rules remain in force. The trusted stdio exception stays owner-socket only; uncredentialed served receipt reads remain refused.

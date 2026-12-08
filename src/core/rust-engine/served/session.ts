@@ -57,6 +57,7 @@ import { primaryFollowerSession, type FollowerServeOptions, type PrimaryFollower
 import { FOLLOWER_CAP } from './follower-frames.ts';
 import { MAX_REQUEST_WAITERS, REQUEST_ID, RequestTable, type StoredOutcome } from './requests.ts';
 import { ownerBusy, ownerResponseTooLarge } from '../owner-ipc/routes.ts';
+import { authGrantRevision } from '../../grants/token-revision.ts';
 
 /** Whole operations a network client may not send: they name paths on the server host (decision 9). */
 /** How long a token recheck may run before the connection stops taking new work. */
@@ -545,7 +546,7 @@ async function grantHeld<T>(engine: BrainEngine, token: string, prepared: Authen
  * one catches every move at once; a failed recheck is a moved grant.
  */
 async function grantMoved(engine: BrainEngine, token: string, prepared: AuthenticatedPrincipal, verify: VerifyDeps | undefined, member: string): Promise<boolean> {
-  const revision = (p: AuthenticatedPrincipal) => (p.grant as { grantRevision?: unknown } | undefined)?.grantRevision;
+  const revision = (p: AuthenticatedPrincipal) => authGrantRevision(p.grant);
   const shape = (p: AuthenticatedPrincipal) => JSON.stringify([p.record ?? null, p.claim ?? null, p.grant ?? null, p.ownerMember ?? null]);
   try {
     const now = await recheckToken(engine, token, prepared, verify);

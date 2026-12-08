@@ -6,14 +6,16 @@
  *
  * 1. Protects: (a) the closed set of admit sets that routes.ts exports for a remote caller; (b) the exact functions that
  *    consult them (the owner's and the served session's refusal, both clients) and how each consults them; (c) that no
- *    function that consults them admits a member by a name written in it; (d) the two non-read sets, each member ruled
- *    out of the sweep with its reason; (e) the probe token's one member; (f) whole operations, which are operations of
+ *    function that consults them admits a member by a name written in it except the four pinned socket-only liveness
+ *    comparisons; (d) the two non-read sets, each member ruled out of the sweep with its reason; (e) the probe token's
+ *    one member; (f) whole operations, which are operations of
  *    a closed list and never an engine member.
  * 2. Fails on: a new `OWNER_IPC_REMOTE_*` export, a new file or function that consults one, a set consulted in a new way
- *    (a spread, a loop, a lookup other than `.has`), a member name compared in a refusal function, a changed side
- *    write or transaction setting, a probe member that takes an argument or is not a remote read, a whole operation
+ *    (a new spread, a loop, a lookup other than `.has`), an unclassified member-name comparison in a refusal function,
+ *    a changed side write or transaction setting, a probe member that takes an argument or is not a remote read, a whole operation
  *    admitted on a `call` frame or for a member other than the owner's run-operation member.
- * 3. Seam: none; the real source files, parsed with the TypeScript AST, and the real exports.
+ * 3. Seam: real source files, parsed with the TypeScript AST, and real exports. The socket predicate alone gets a
+ *    minimal store-mode object (no store or I/O); its admission/refusal implementation is not replaced.
  */
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -23,6 +25,7 @@ import { guardedNames, loadSweepInputs } from '../scripts/remote-read-guard-swee
 import { OWNER_RUN_OPERATION } from '../src/core/rust-engine/owner-ipc/forwarded-names.ts';
 import * as routes from '../src/core/rust-engine/owner-ipc/routes.ts';
 import { PROBE_TOKEN_MEMBER } from '../src/core/rust-engine/served/auth.ts';
+import { ownerRemoteRefusal } from '../src/core/rust-engine/owner-ipc/remote-check.ts';
 import { REMOTE_WHOLE_OPERATIONS, remoteWholeOperationCall } from '../src/core/rust-engine/served/remote-whole-ops.ts';
 
 const ROOT = join(import.meta.dir, '..');
@@ -130,7 +133,7 @@ describe('the admit sets of a remote caller', () => {
     }
   });
 
-  test('the only places that look a member up in an admit set are these functions, each by `.has`', () => {
+  test('only these functions consult an admit set, with each use pinned', () => {
     // One entry per reference, so a second lookup of a set in the same function is a change too.
     const uses = admitReferences().map(r => `${r.file.replace(ENGINE_DIR, '')} | ${r.fn} | ${r.use}`).sort();
     expect(uses).toEqual([
@@ -149,17 +152,42 @@ describe('the admit sets of a remote caller', () => {
       'served/session.ts | remoteCallRefusal | OWNER_IPC_REMOTE_READS.has',
       'served/session.ts | remoteCallRefusal | OWNER_IPC_REMOTE_SIDE_WRITES.has',
       'served/session.ts | remoteCallRefusal | OWNER_IPC_REMOTE_TXN_SETTINGS.has',
-    ]);
+      // Refusal classification only: enumerates the reads, then gates reads outside its closed floor classes.
+      'served/remote-trust-floor.ts | readsRefusedUnderFloor | OWNER_IPC_REMOTE_READS (not a lookup)',
+      'served/remote-trust-floor.ts | remoteTrustFloorGate | OWNER_IPC_REMOTE_READS.has',
+    ].sort());
   });
 
-  test('no function that consults an admit set admits a member by a name written in it', () => {
+  test('only the two socket receipt liveness checks compare member names, exactly four comparisons', () => {
     const named = new Map<string, string[]>();
     for (const r of admitReferences()) {
       const fn = innermostCallable(r.node);
       if (fn) named.set(`${r.file} | ${r.fn} | ${fn.getStart()}`, memberNameLiterals(fn));
     }
-    expect(Object.fromEntries([...named].filter(([, hits]) => hits.length > 0))).toEqual({});
+    // T-C4 is a socket-only exception, not a served-wire admit or a general literal allowlist. Keep the file,
+    // function, direction and count of all four comparisons pinned; another function with the same name is extra.
+    const literals = [...named].filter(([, hits]) => hits.length > 0)
+      .map(([key, hits]) => [key.replace(ENGINE_DIR, '').replace(/ \| \d+$/, ''), hits]).sort();
+    expect(literals).toEqual([
+      ['owner-ipc/client.ts | request', ["member !== 'readCredentialMemberId'", "member !== 'readLiveMember'"]],
+      ['owner-ipc/remote-check.ts | ownerRemoteRefusal', ["member === 'readCredentialMemberId'", "member === 'readLiveMember'"]],
+    ]);
     expect(named.size).toBeGreaterThanOrEqual(6);
+  });
+
+  test('the pinned receipt liveness exceptions admit only the owner socket, never the served wire', () => {
+    // The real predicate reads only the store's mode here; no live store or native addon is required.
+    const engine = { openStoreIfOpen: () => ({ multiuser: true }) };
+    for (const member of ['readCredentialMemberId', 'readLiveMember']) {
+      expect(routes.OWNER_IPC_REMOTE_READS.has(member)).toBe(false);
+      const frame = { t: 'call', remote: true };
+      expect(ownerRemoteRefusal(engine, frame, member, true, false)).toBeNull();
+      expect(ownerRemoteRefusal(engine, frame, member, true, true)).toMatchObject({ code: 'engine_capability_missing' });
+    }
+    for (const servedWire of [false, true]) {
+      expect(ownerRemoteRefusal(engine, { t: 'call', remote: true }, 'notARemoteMember', true, servedWire))
+        .toMatchObject({ code: 'engine_capability_missing' });
+    }
   });
 
   test('a name written in a refusal function is found by the finder (it is not blind)', () => {

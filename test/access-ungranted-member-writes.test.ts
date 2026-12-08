@@ -163,9 +163,23 @@ for (const kind of testBackends()) {
       const carolAuth = await provider().verifyAccessToken(tokens.carol) as unknown as AuthInfo;
       await engine.executeRaw('UPDATE access_members SET disabled_at = now() WHERE id = $1', ['carol-example']);
       const carolSlug = 'notes/carol-' + canary;
-      const carolOut = await dispatchToolCall(engine, 'put_page', { slug: carolSlug, content: note('Carol', 'Carol code ' + canary + '.'), request_id: randomUUID() },
+      const carolContent = note('Carol', 'Carol code ' + canary + '.');
+      // The implicit member-only readers must refuse exactly like the same readers submitted by an unbound writer.
+      const unbound = await call('public', 'put_page', { slug: carolSlug, content: note('Carol', 'Carol code ' + canary + '.', '[member:carol-example]') });
+      expect(unbound.json.code).toBe('readable_by_invalid');
+      const carolOut = await dispatchToolCall(engine, 'put_page', { slug: carolSlug, content: carolContent, request_id: randomUUID() },
         { remote: true, transport: 'http', auth: carolAuth, sourceId: 'default', takesHoldersAllowList: ['world'] });
+      expect(carolOut.content.map(c => c.text).join('\n')).toBe(unbound.text);
       expect(JSON.parse(carolOut.content.map(c => c.text).join('\n')).code).toBe('readable_by_invalid');
+      for (const readers of ['[]', '[carol-example, 7]', '[member:carol-example]']) {
+        const content = note('Carol', 'Carol code ' + canary + '.', readers);
+        const expected = await call('public', 'put_page', { slug: carolSlug, content });
+        const actual = await dispatchToolCall(engine, 'put_page', { slug: carolSlug, content },
+          { remote: true, transport: 'http', auth: carolAuth, sourceId: 'default', takesHoldersAllowList: ['world'] });
+        expect(actual.content.map(c => c.text).join('\n')).toBe(expected.text);
+        expect(expected.json.code).toBe('readable_by_invalid');
+      }
+      expect(await engine.executeRaw('SELECT id FROM persistence_requests WHERE source_id=$1 AND slug=$2', ['default', carolSlug])).toEqual([]);
       expect(await stored(carolSlug)).toBeUndefined();
       expect(await reads('public', carolSlug, canary)).toEqual(none);
     }, 240_000);

@@ -3,6 +3,7 @@ import { opError, OperationError, type OperationContext } from '../ops/contract.
 import { hostFix } from '../ops/op-fix.ts';
 import { catalogFix, skillHeadFix } from './fixes.ts';
 import { sourceScopeOpts } from '../ops/context.ts';
+import { authGrantRevision } from '../grants/token-revision.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { approvedFiles, authorizeSkillRead, legacySharedSkillPolicy, normalizePolicy, publicationEnabled, readSharedSkillPolicy, skillPrincipal } from './policy.ts';
 import { skillName, skillPath, skillToolsDeclared } from './manifest.ts';
@@ -85,7 +86,7 @@ async function readSnapshot(ctx: OperationContext, selector: SharedSkillSelector
       usable_tools: inherits ? [...availableTools] : tools.filter(t => availableTools.has(t)), unavailable_tools: inherits ? [] : tools.filter(t => !availableTools.has(t)), unavailable_requirements: unavailable });
   }
   const auth = opaque(brain.token_secret, { principal, sources: sourceIds, scopes: ctx.auth?.scopes,
-    operations: ctx.auth?.allowedOperations, surface: ctx.auth?.effectiveSurface, grant_revision: ctx.auth?.grantRevision, serving_epoch: brain.serving_epoch });
+    operations: ctx.auth?.allowedOperations, surface: ctx.auth?.effectiveSurface, grant_revision: authGrantRevision(ctx.auth), serving_epoch: brain.serving_epoch });
   const view = opaque(brain.token_secret, { auth, skills });
   return { brain, auth, view, skills, enabled, principal };
 }

@@ -589,7 +589,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     Object.assign(intent, { source_kind: via, source_uri: null, ingested_via: via });
   }
   const [authority, , snapshot, boundAtStart, writeThroughSetting, repoPath] = await pipelined(ctx.engine, [
-    () => submissionAuthority(ctx, input.operation, sourceId, source.incarnation, slug),
+    () => submissionAuthority(ctx, input.operation, sourceId, source.incarnation, slug, intent.content),
     () => assertKnowledgePublicationAllowed(ctx.engine, { source_id: sourceId, source_incarnation: source.incarnation, slug, operation: input.operation,
       intent: { purge: intent.purge, retention: intent.retention } }),
     () => ctx.engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }),

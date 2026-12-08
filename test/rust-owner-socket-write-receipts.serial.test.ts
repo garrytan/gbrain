@@ -1,5 +1,5 @@
 /**
- * A stdio MCP caller's own write receipts over the owner socket of a multi-user Rust brain (lane L3, slice g1; the
+ * A remote MCP caller's own write receipts over the owner socket of a multi-user Rust brain (lane L3, slice g1; the
  * principal family of served/remote-arg-scope.ts, coordinator ruling EMBER-L3-a1-hazards:1722-PST).
  *
  * A `gbrain serve` stdio process that joins a brain another process owns is the owner's client on the owner socket. Its
@@ -18,7 +18,9 @@
  *      registration (the cli writer's id, an unknown id, a revoked stdio registration), for a claim that names a credential, and with no claim;
  *    - a registration revoked after the snapshot opens can read its old receipts once; the next call refuses (M11);
  *    - readWriterSlugFence for the stdio writer stays refused (only the receipt read is admitted);
- *    - a local caller's call still runs with the arguments it sent.
+ *    - a local caller's call still runs with the arguments it sent;
+ *    - a real verified legacy token or OAuth client whose bound member is disabled after receipt admission gets
+ *      permission_denied for get/list/cancel, exactly as in process, and leaves the queued request unchanged.
  *    The served wire keeps refusing a local principal: test/rust-served-a1-hazards.serial.test.ts.
  * 2. Fails on: a guard that refuses the stdio writer's own receipts on the owner socket, or that admits a local principal
  *    it cannot tie to a live stdio registration.
@@ -26,6 +28,16 @@
  *    spy on the owner's readLocalWriterRow that revokes the registration right after the guard's first read of it.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { AuthInfo, OperationContext } from '../src/core/ops/contract.ts';
+import { loadOperation } from '../src/core/operation-load.ts';
+import { addMember, bindCredential, disableMember } from '../src/core/access/members.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { hashToken } from '../src/core/utils.ts';
+import { ownerConnectionFor } from '../src/core/rust-engine/owner-ipc/client.ts';
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -34,7 +46,7 @@ import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
 import { serveOwnerEngine } from '../src/core/rust-engine/owner-ipc/server.ts';
 import { connectOwner, type OwnerConnection } from '../src/core/rust-engine/owner-ipc/client.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
-import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
+import { memberClaimOf, withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
 import { submissionAuthority } from '../src/core/persistence/authority.ts';
 import { localHostId, registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { VERSION } from '../src/version.ts';
@@ -72,9 +84,9 @@ const remote = (member: string, args: unknown[], claim: MemberClaim | null) =>
   withRemoteCaller(true, () => withMemberClaim(claim, () => settle(conn.request('call', member, args))));
 
 /** One admitted write request of `principal` at `slug` in `default`, as the journal stores it. */
-async function seedRequest(engine: RustEngine, principal: { kind: string; id: string }, requestId: string, slug: string): Promise<void> {
+async function seedRequest(engine: RustEngine, principal: { kind: string; id: string }, requestId: string, slug: string, auth?: AuthInfo): Promise<void> {
   const incarnation = (await engine.readSourceMembership('default'))!.incarnation;
-  const ctx = { engine, config: { engine: 'rust' }, remote: false, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } } as never;
+  const ctx = { engine, config: { engine: 'rust' }, remote: auth !== undefined, auth, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } } as never;
   const authority = { ...(await submissionAuthority(ctx, 'put_page', 'default', incarnation, slug)), principal };
   await engine.transaction(tx => tx.insertWriteRequestGroup({ principalKind: principal.kind, principalId: principal.id, operation: 'put_page', sourceId: 'default',
     sourceIncarnation: incarnation, worktreeId: null, topologyGeneration: null, authority, admitterVersion: VERSION, admitterHostId: localHostId(),
@@ -162,4 +174,87 @@ describeAddon('a stdio caller\'s own write receipts over the owner socket (multi
     const got = view(await settle(conn.request('call', 'readWriteRequestsByRequestIds', ['local_cli', cliId, [CLI_REQUEST]])), slugs);
     expect(got).toEqual(['cli/x']);
   });
+
+  for (const kind of ['legacy_token', 'oauth_client'] as const) {
+    describe(`a disabled bound member's ${kind} receipts over the real owner socket`, () => {
+      let client: RustEngine;
+      let auth: AuthInfo;
+      let principal: { kind: typeof kind; id: string };
+      let requestId: string;
+      const ctx = (engine: RustEngine): OperationContext => ({
+        engine, auth, config: { engine: 'rust' }, remote: true, dryRun: false, sourceId: 'default',
+        logger: { info() {}, warn() {}, error() {} },
+      } as OperationContext);
+      const receiptOutcome = async (engine: RustEngine, name: string) => {
+        const op = await loadOperation(name);
+        if (!op) throw new Error(`Missing receipt operation ${name}`);
+        return op.handler(ctx(engine), name === 'list_write_requests' ? {} : { request_id: requestId })
+          .then(() => ({ code: 'ok' }), (error: { code?: string; reason?: string; detail?: string }) => ({
+            code: error.code, reason: error.reason, detail: error.detail,
+          }));
+      };
+
+      beforeAll(async () => {
+        const engine = owner as unknown as BrainEngine;
+        const member = kind === 'legacy_token' ? 'socket-token-member' : 'socket-oauth-member';
+        await addMember(engine, member);
+        const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine,
+          transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx), tx)) });
+        let bearer: string;
+        if (kind === 'legacy_token') {
+          const minted = await mintLegacyToken(engine, { name: 'socket-receipt-token', scopes: ['read', 'write'],
+            sourceGrant: ['default'], takesHolders: ['world'] });
+          await bindCredential(engine, { kind: 'token', id: minted.id }, { member });
+          bearer = minted.token;
+        } else {
+          const id = 'socket-receipt-client';
+          const secret = randomUUID();
+          await engine.insertOauthClient({ client_id: id, client_name: id, client_secret_hash: hashToken(secret),
+            grant_types: ['client_credentials'], token_endpoint_auth_method: 'client_secret_post', scope: 'read write',
+            source_id: 'default', federated_read: ['default'] });
+          await bindCredential(engine, { kind: 'client', id }, { member });
+          bearer = (await provider.exchangeClientCredentials(id, secret)).access_token;
+        }
+        // Keep the real verifier's identity unchanged. The credential is verified while the member is live;
+        // receipt access must recheck liveness after admission, rather than trust that old auth object.
+        auth = await provider.verifyAccessToken(bearer) as unknown as AuthInfo;
+        expect(auth.principal).toMatchObject({ kind });
+        principal = auth.principal as typeof principal;
+        requestId = randomUUID();
+        await seedRequest(owner, principal, requestId, `notes/socket-${kind}`, auth);
+        expect(await owner.readWriteRequest(principal.kind, principal.id, requestId)).toMatchObject({
+          state: 'queued', authority: { boundMember: member },
+        });
+
+        // Open the same brain through the production election/client installation, with no store or served
+        // connection on this engine. This must not accidentally exercise a served whole-operation route.
+        client = openRustEngine({ addon: await loadRustArmAddon(), databasePath: join(dir, 'db') });
+        await client.connect({ engine: 'rust', database_path: join(dir, 'db') } as never);
+        expect(client.ownerRole).toBe('client');
+        expect(client.servedClient).toBe(false);
+        expect(client.capabilities.has('served')).toBe(false);
+        expect(ownerConnectionFor(client)).toBeDefined();
+        // An already-admitted receipt crosses the actual socket under the verified principal, proving the
+        // connection/claim/seed are valid before the member is disabled. No new remote read is admitted.
+        const live = await withRemoteCaller(true, () => withMemberClaim(memberClaimOf(ctx(client)), () =>
+          client.readWriteRequest(principal.kind, principal.id, requestId)));
+        expect(live).toMatchObject({ request_id: requestId, state: 'queued' });
+        await disableMember(engine, member);
+        expect(await owner.readLiveMember('member', member)).toBeNull();
+      }, 120_000);
+
+      afterAll(async () => { await client?.disconnect(); });
+
+      for (const name of ['get_write_request', 'list_write_requests', 'cancel_write_request']) {
+        test(`${name} matches in-process permission_denied after admission then member disable`, async () => {
+          const inProcess = await receiptOutcome(owner, name);
+          const ownerSocket = await receiptOutcome(client, name);
+          // Both read and cancel must leave the already-admitted request intact.
+          expect((await owner.readWriteRequest(principal.kind, principal.id, requestId))?.state).toBe('queued');
+          expect(inProcess.code).toBe('permission_denied');
+          expect(ownerSocket).toEqual(inProcess);
+        }, 60_000);
+      }
+    });
+  }
 });

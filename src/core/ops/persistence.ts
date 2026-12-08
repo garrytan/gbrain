@@ -221,12 +221,15 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
  */
 /** Held proposals use a receipt operation for their current grant check, but retain their original actor and page authority. */
 function proposalAsReceiptRow(proposal: import('../persistence/memory-proposals.ts').MemoryProposal, operation: ReceiptOperation): WriteRequest {
-  const { attestedOp: _attestedOp, ...authority } = proposal.authority;
+  // This is a transient receipt check, not a replay of the proposed write. Its original operation ceiling may have
+  // allowed only memory_propose; the current credential must instead allow this receipt operation. Retain every
+  // other accepted authority fence (principal/member, actor, source incarnation, page and namespace).
+  const { attestedOp: _attestedOp, operations: _operations, ...authority } = proposal.authority;
   return {
     id: proposal.request_id, principal_kind: proposal.principal_kind as Principal['kind'], principal_id: proposal.principal_id,
     request_id: proposal.request_id, operation, source_id: proposal.source_id, source_incarnation: proposal.source_incarnation,
     page_id: null, slug: proposal.slug, worktree_id: null, topology_generation: null, digest: proposal.payload_digest,
-    intent: null, authority, sequence: 0, state: 'queued', execution_token: null, claim_expires_at: null,
+    intent: null, authority: { ...authority, operations: [operation] }, sequence: 0, state: 'queued', execution_token: null, claim_expires_at: null,
     recovery: null, recovery_bytes: 0, intent_bytes: 0, terminal_reservation: 0, outcome: null,
     error_code: null, error_message: null, blocked_reason: null, compacted: false, publication_started: false,
     created_at: proposal.created_at, updated_at: proposal.updated_at, completed_at: null,

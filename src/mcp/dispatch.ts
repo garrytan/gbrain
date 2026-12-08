@@ -43,6 +43,7 @@ import { dateLabelLine } from '../core/search/date-labels.ts';
 import { emptyRead, hiddenTakesNotice, localTranscriptsNotice, recallInteropNotices, wantsTranscriptHint } from '../core/interop-notices.ts';
 import { degradedStampFor, degradedStampLine, emptyRetrievalStages, KEYWORD_ONLY_BY_CHOICE_EMPTY, type DegradedStamp } from '../core/degraded-stamp.ts';
 import { assertUnscopedReadReachesPages } from '../core/sources-not-readable.ts';
+import { authGrantRevision } from '../core/grants/token-revision.ts';
 import { accessPolicyNotices } from '../core/access/policy-notice.ts';
 import { grantedCompatOpsForAuth, hiddenToolHint, hiddenToolNext, hiddenToolRoute, itemParamKeys, nestedHiddenParamKeys, nestedParamCallable, paramCallable, paramNotOnSurface, type ToolConnection } from './hidden-tool-hint.ts';
 import { opAllowedForBoundClient } from '../core/ops/context.ts';
@@ -803,7 +804,7 @@ export async function grantBlockedNotices(engine: BrainEngine, opts: DispatchOpt
 
 /** The D4 session: (principal, transport session), or (principal, grant revision) for a stateless call. */
 function grantSessionKey(auth: AuthInfo, principal: NonNullable<AuthInfo['principal']>, sessionId: string | undefined): string {
-  const revision = Number.isSafeInteger(auth.grantRevision) ? String(auth.grantRevision) : 'none';
+  const revision = Number.isSafeInteger(authGrantRevision(auth)) ? String(authGrantRevision(auth)) : 'none';
   return `${principal.kind}:${principal.id}|${sessionId ? `session:${sessionId.slice(0, SESSION_ID_MAX_CHARS)}` : `revision:${revision}`}`;
 }
 
@@ -811,7 +812,7 @@ function grantSessionKey(auth: AuthInfo, principal: NonNullable<AuthInfo['princi
 async function sessionGrantDiagnosis(engine: BrainEngine, opts: DispatchOpts) {
   const auth = opts.auth!;
   const { resolveGrantDiagnosis } = await import('../core/harness/capabilities.ts');
-  const revision = Number.isSafeInteger(auth.grantRevision) ? String(auth.grantRevision) : 'none';
+  const revision = Number.isSafeInteger(authGrantRevision(auth)) ? String(authGrantRevision(auth)) : 'none';
   const compute = () => resolveGrantDiagnosis(auth, engine, opts.config ?? loadConfig() ?? { engine: 'postgres' }, { surfaceCeiling: opts.surfaceCeiling });
   if (!auth.principal) return compute();
   return (opts.noticeLedger ?? processNoticeLedger()).memoize(`grant_diagnosis|${grantSessionKey(auth, auth.principal, opts.sessionId)}|${revision}`, compute);

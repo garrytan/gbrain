@@ -359,6 +359,46 @@ for (const kind of testBackends()) {
       }
     }, 60_000);
 
+    test('later receipt grants unlock held proposals without changing their accepted write authority', async () => {
+      const setOps = (ops: string[] | null) => engine.executeRaw(
+        'UPDATE oauth_clients SET allowed_operations = $2 WHERE client_id = $1', [qmClient, ops]);
+      try {
+        await setOps(['memory_propose']);
+        const getId = (await timeline(alice, 'Later receipt get canarylaterget')).structured!.request_id as string;
+        const cancelId = (await timeline(alice, 'Later receipt cancel canarylatercancel')).structured!.request_id as string;
+        const original = (await proposalRow(getId))!.authority;
+        expect(original.operations).toEqual(['memory_propose']);
+        expect((await proposalRow(cancelId))!.authority.operations).toEqual(['memory_propose']);
+        // Current receipt permission is required, even for the original actor and credential.
+        expect((await receipt(alice, getId)).isError).toBe(true);
+        expect((await call(alice, 'cancel_write_request', { request_id: cancelId })).isError).toBe(true);
+        expect((await proposalRow(cancelId))!.state).toBe('awaiting_owner');
+
+        // Each call re-verifies the real token. Revoking memory_propose must not revoke receipt ownership (OV8).
+        await setOps(['get_write_request', 'cancel_write_request', 'list_write_requests']);
+        const get = await receipt(alice, getId);
+        const cancel = await call(alice, 'cancel_write_request', { request_id: cancelId });
+        const listed = await call(alice, 'list_write_requests', { source_id: SRC, limit: 100 });
+        expect({
+          get: get.isError ? get.json.code : get.json.state,
+          cancel: cancel.isError ? cancel.json.code : cancel.json.state,
+          getStored: (await proposalRow(getId))!.state,
+          cancelStored: (await proposalRow(cancelId))!.state,
+        }).toEqual({ get: 'awaiting_owner', cancel: 'cancelled', getStored: 'awaiting_owner', cancelStored: 'cancelled' });
+        expect(listed.isError).toBe(false);
+        // Held proposals have no journal row, so the journal list remains empty.
+        expect(listed.json.requests).toEqual([]);
+        // The receipt-only view must not turn the credential into a different person's receipt owner.
+        expect((await receipt(bob, getId)).json.code).toBe('not_found');
+        expect((await call(bob, 'cancel_write_request', { request_id: getId })).json.code).toBe('not_found');
+        expect((await proposalRow(getId))!.authority).toEqual(original);
+        expect((await proposalRow(cancelId))!.authority.operations).toEqual(['memory_propose']);
+        expect(await journalRows(getId)).toHaveLength(0);
+        expect(await journalRows(cancelId)).toHaveLength(0);
+        expect(await timelineRows('canarylater')).toHaveLength(0);
+      } finally { await setOps(null); }
+    }, 90_000);
+
     test('another member under the same credential gets not_found for get and cancel', async () => {
       const id = (await timeline(alice, 'Private to alice canaryforeign')).structured!.request_id as string;
       const get = await receipt(bob, id);

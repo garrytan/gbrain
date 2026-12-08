@@ -23,6 +23,8 @@ import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
 import { withHttpPrincipalSession, withHttpResourceSession } from '../src/core/rust-engine/served/http-session.ts';
 import { hashToken } from '../src/core/utils.ts';
+import { resolveTokenGrant } from '../src/core/grants/legacy-token.ts';
+import type { SqlQuery } from '../src/core/sql-query.ts';
 import { rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
@@ -129,6 +131,36 @@ describe('a call whose owner changed while it ran, on a front with no store of i
       expect({ steady, isError: changed.isError, text: changed.content[0]!.text }).toEqual({ steady: done, isError: true, text: expect.stringContaining('grant_moved_during_call') });
     });
   }
+
+  test('legacy fallback revision 1 holds raw 0, but a real same-axes 0→1 rescope refuses stale auth on both fronts', async () => {
+    const noSql = (() => { throw new Error('typed conversion only'); }) as unknown as SqlQuery;
+    for (const kind of ['served', 'owner_client'] as const) {
+      owner.value = OWNER;
+      const original = { id: 'key-example', member_id: OWNER, revoked_at: null, grant_revision: 0,
+        source_grant: null, scopes: ['read'], permissions: {} };
+      let row: Record<string, unknown> = original;
+      const grant = await resolveTokenGrant(noSql, original, { convertLegacyAccessTokenGrant: async () => null });
+      // The public auth must match a successful conversion, without using its logical revision as the stored fence.
+      expect(grant.revision).toBe(1);
+      const engine = { ...front(kind), readActiveAccessTokenByHash: async () => row };
+      const run = (during: () => void) => withHttpPrincipalSession(engine, 'bearer', async session => {
+        if (session) return session.run('get_page', { readOnly: true }, async () => { during(); return done; });
+        during(); return done;
+      }, { id: OWNER }, grant.revision, grant.principal);
+      expect(await run(() => {})).toEqual(done);
+      const moved = await run(() => {
+        row = { ...original, grant_revision: 1, source_grant: 'default', source_id: 'default',
+          federated_read: [], allowed_operations: null, takes_holders: null };
+      }) as typeof done & { isError?: boolean };
+      expect(moved.isError).toBe(true);
+      expect(moved.content[0]!.text).toContain('reason=grant_moved_during_call');
+      expect(await failure(run(() => {}))).toMatchObject({ code: 'permission_denied' });
+      const fresh = await resolveTokenGrant(noSql, row);
+      expect(fresh.revision).toBe(grant.revision); // Numeric equality must NOT make stale authentication live again.
+      expect(await withHttpPrincipalSession(engine, 'bearer', async () => done,
+        { id: OWNER }, fresh.revision, fresh.principal)).toEqual(done);
+    }
+  });
 
   test('the owner\'s key revoked, or rebound to another member, while the call ran: refused on both fronts', async () => {
     const row = { value: { id: 'key-example', member_id: OWNER, revoked_at: null, grant_revision: 3 } as Record<string, unknown> | null };

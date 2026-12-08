@@ -1079,7 +1079,7 @@ export class GBrainOAuthProvider implements OAuthServerProvider {
       return {
         token,
         clientId: name,
-        principal: { kind: 'legacy_token', id: String(legacyRows[0].id) },
+        principal: grant.principal,
         ...withAttestRight(await tokenMemberBinding(this.sql, legacyRows[0], legacyRows[0].created_at, this.engine), legacyRows[0], 'legacy'),
         clientName: name,
         scopes: grant.scopes, grantRevision: grant.revision,

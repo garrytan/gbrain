@@ -214,7 +214,8 @@ describe('(a) the frame kinds and the served call path', () => {
       'served/follower-serve.ts | detachReplicaAt | hello, refused x2, repl_detached': 'the replica side: detaches from a primary and reads that primary\'s answers',
       'served/follower-serve.ts | primaryFollowerSession | repl_ack, repl_detach, repl_follow, repl_snap_window': 'the primary side of a follower: only an owner token gets here (section c); the frames name no member',
       'served/follower-serve.ts | sendSnapshot | repl_snap_begin': 'the primary checks its own outgoing snapshot header',
-      'served/session.ts | onFrame | case call, case cancel, case cbresult, case fn, case hello, case repl_ack, case repl_detach, case repl_follow, case repl_snap_window, case txn, fn, hello': 'the served frame switch, ruled kind by kind in the next test',
+      'served/session.ts | callFields | fn': 'validates a whole-operation name before it enters the served switch queue',
+      'served/session.ts | onFrame | case call, case cancel, case cbresult, case fn, case hello, case repl_ack, case repl_detach, case repl_follow, case repl_snap_window, case txn, hello': 'the served frame switch, ruled kind by kind in the next test',
       'served/session.ts | prepareCall | fn': 'names a whole operation by `name`, not `member`; its refusal is remoteCallRefusal',
       'served/session.ts | writeFrame | result': 'a check on the session\'s own outgoing answer, not on an incoming frame',
     });
@@ -223,12 +224,12 @@ describe('(a) the frame kinds and the served call path', () => {
   // Each kind the served switch handles, with the code it runs (comments and spacing aside) and why none lets a remote
   // caller reach a member except through prepareCall's refusal.
   const SERVED_SWITCH: Record<string, { body: string; reason: string }> = {
-    'call, fn': { reason: 'the only kinds that name a member: both go through prepareCall, whose remote refusal runs first (next test)',
-      body: "{ const id = Number(frame.id); queued.set(id, (queued.get(id) ?? 0) + 1); chain = chain.then(() => prepareCall(frame, tail, bytes)).catch(error => { replyDirect(id, String(frame.t === 'fn' ? frame.name : frame.member), error); }).finally(() => { const left = queued.get(id)! - 1; if (left > 0) queued.set(id, left); else queued.delete(id); }); return; }" },
-    cancel: { reason: 'names an id already admitted: aborts that call, takes no member', body: '{ const id = Number(frame.id); preparing.get(id)?.abort(); side.cancel(calls, id); cancelInTransaction(id); return; }' },
+    'call, fn': { reason: 'the only kinds that name a member: each validates its fields and goes through prepareCall, whose remote refusal runs first (next test)',
+      body: "{ const { id, member } = callFields(frame); if (member === null || !Number.isInteger(id)) { refuseMalformed(id, 'frame', 'call_fields'); return; } if (refusedReusedId(id, member, true)) return; const abort = new AbortController(); queued.set(id, abort); chain = chain.then(() => prepareCall(frame, tail, bytes, abort)).catch(error => replyDirect(id, member, error)).finally(() => { if (queued.get(id) === abort) queued.delete(id); }); return; }" },
+    cancel: { reason: 'names an id already admitted: validates it, then aborts queued or preparing work and takes no member', body: "{ const id = wireId(frame.id); if (!Number.isInteger(id)) { refuseMalformed(id, 'frame', 'cancel_id'); return; } queued.get(id)?.abort(); preparing.get(id)?.abort(); side.cancel(calls, id); cancelInTransaction(id); return; }" },
     cbresult: { reason: 'a callback answer: settles a pending call of this connection, takes no member (section e)', body: 'onCallbackResult(frame, tail); return;' },
-    txn: { reason: 'a transaction frame (begin, commit, rollback): takes no member, only a probe-token check; calls inside the transaction arrive as `call` frames',
-      body: "{ const refused = probeCallRefusal(principal, 'txn', 'transaction', frame); if (refused) replyDirect(Number(frame.id), 'transaction', refused); else onTxnFrame(frame); return; }" },
+    txn: { reason: 'a transaction frame (begin, commit, rollback): takes no member; field validation and the probe-token check run in onTxnFrame, and calls inside the transaction arrive as `call` frames',
+      body: "{ onTxnFrame(frame, probeCallRefusal(principal, 'txn', 'transaction', frame)); return; }" },
     'repl_follow, repl_ack, repl_snap_window, repl_detach': { reason: 'follower frames: the follower session exists only for an owner token (section c); no member', body: 'follower?.onFrame(frame, tail); return;' },
     hello: { reason: 'a second hello is refused: the connection is closed', body: "refuseConnection(servedProtocol('frame_malformed', 'reason=second_hello')); return;" },
     default: { reason: 'an unknown kind is ignored (I-7): nothing runs', body: 'return;' },
@@ -259,11 +260,11 @@ describe('(a, b) the served call path: the remote refusal runs before the dispat
   test('prepareCall decides local or remote and refuses, in this order, before anything else runs', () => {
     const stmts = prepare();
     expect(stmts.slice(0, refusalAt(stmts) + 1)).toEqual([
-      'const frame = principal!.claim ? { ...sent, claim: principal!.claim } : sent;', // a member key: the stored claim, never the frame's
+      'const prepared = principal!, frame = prepared.claim ? { ...sent, claim: prepared.claim } : sent;', // a member key: the stored claim, never the frame's
       'const id = Number(frame.id);',
       "const kind = frame.t === 'fn' ? 'fn' : 'call';",
       "const member = String(kind === 'fn' ? frame.name : frame.member);",
-      'if (refusedReusedId(id, member)) return;',
+      'if (abort.signal.aborted || closed || refusedReusedId(id, member)) return;',
       'const stale = staleCredential() ?? probeCallRefusal(principal!, kind, member, frame);', // a probe token: one member only
       'if (stale) { replyDirect(id, member, stale); return; }',
       "if (frame.min_position !== undefined && !caps.has('positions')) { replyDirect(id, member, servedPositionRefused(member, 'unsupported')); return; }", // refuse before admission: an unsupported client cannot turn min_position into a wait
@@ -290,7 +291,7 @@ describe('(a, b) the served call path: the remote refusal runs before the dispat
   test('a call in a held transaction is picked up by this branch of prepareCall', () => {
     const held = prepare().find(s => s.startsWith('if (frame.txn !== undefined)'))!;
     // Reason: a held call is dispatched on the transaction's handle by runInTransaction (section b), after the refusal above.
-    expect(held).toBe("if (frame.txn !== undefined) { let claim: MemberClaim | null; try { claim = frameMemberClaim(member, frame.claim); } catch (error) { replyDirect(id, member, error); return; } const scoped = frame.scope && typeof frame.scope === 'object' ? (frame.scope as { sv?: unknown }).sv : undefined; void runInTransaction(id, member, String(frame.txn), args, remote, scoped === undefined ? undefined : <T>(fn: () => T) => withEngineScope(scopeFor(scoped), fn), { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined, claim }); return; }");
+    expect(held).toBe("if (frame.txn !== undefined) { let claim: MemberClaim | null; try { claim = frameMemberClaim(member, frame.claim); } catch (error) { replyDirect(id, member, error); return; } const scoped = frame.scope && typeof frame.scope === 'object' ? (frame.scope as { sv?: unknown }).sv : undefined; if (principal!.kind === 'member_token' && await grantMoved(side.engine, token!, prepared, opts.verify, member)) { replyDirect(id, member, servedAuthRefused('grant_moved', member)); return; } void runInTransaction(id, member, String(frame.txn), args, remote, scoped === undefined ? undefined : <T>(fn: () => T) => withEngineScope(scopeFor(scoped), fn), { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined, claim, memberKey: principal!.kind === 'member_token' }); return; }");
   });
 });
 
@@ -329,16 +330,19 @@ describe('(b) held transactions: the dispatcher inside a transaction and the tra
     const inner = (begin.thenStatement as ts.Block).statements.map(code);
     expect(inner.slice(0, 4)).toEqual([
       "if (!caps.has('txn')) { replyDirect(id, 'transaction', ownerIpcRefusal('transaction', 'transactions do not cross the connection to this brain server yet')); return; }",
-      'const parentRef = frame.txn === undefined ? undefined : String(frame.txn);',
+      'const parentRef = txn;',
       'const parent = parentRef === undefined ? side.engine : txns.get(parentRef)?.engine;', // the engine this connection already reaches, or its own open transaction
       "if (!parent) { replyDirect(id, 'transaction', ownerIpcRefusal('transaction', 'its parent transaction is not open on this connection')); return; }",
     ]);
     expect(collect(begin, (n): n is ts.CallExpression => ts.isCallExpression(n) && /\.transaction$/.test(n.expression.getText())).map(c => `${c.expression.getText()}(callback, ${c.arguments.slice(1).map(code).join(', ')})`)).toEqual(['parent.transaction(callback, options)']);
     // The stale-credential check before it, and the handle the callback keeps for the held calls.
-    expect(statements(frame).slice(0, 6)).toEqual([
-      'const id = Number(frame.id);',
+    expect(statements(frame).slice(0, 9)).toEqual([
+      'const id = wireId(frame.id);',
+      'const txn = wireTxnRef(frame.txn);',
+      "if (!Number.isInteger(id) || txn === null) { refuseMalformed(id, 'transaction', 'txn_fields'); return; }",
       "if (refusedReusedId(id, 'transaction')) return;",
       "if (ctx.callOpen?.(id) || ctx.callQueued?.(id)) { replyDirect(id, 'transaction', reusedId(id, 'transaction')); return; }",
+      "if (probeRefusal) { replyDirect(id, 'transaction', probeRefusal); return; }",
       'const op = frame.op;',
       "const stale = op === 'rollback' ? null : ctx.staleCredential();",
       "if (stale && op === 'begin') { replyDirect(id, 'transaction', stale); return; }",
@@ -488,6 +492,7 @@ describe('(d) the admission predicates: owner side, local versus remote, and eve
       "if (frame.t === 'fn') return servedWire && remoteWholeOperationCall('fn', member, frame.args) ? null : ownerIpcRefusal(member, 'a remote caller\\'s whole operation is not run by the brain owner');",
       // The scope-checked usage stamp, served wire only.
       'if (servedWire && OWNER_IPC_REMOTE_SIDE_WRITES.has(member)) return null;',
+      "if (!servedWire && (member === 'readCredentialMemberId' || member === 'readLiveMember')) return null;",
       "if (!OWNER_IPC_REMOTE_READS.has(member)) return ownerIpcRefusal(member, 'a remote caller\\'s write is not run by the brain owner');",
       'return null;',
     ]);
@@ -514,7 +519,7 @@ describe('(d) the admission predicates: owner side, local versus remote, and eve
     const at = admit.findIndex(s => s.includes('ownerRemoteRefusal('));
     expect(admit.slice(at + 2, at + 4)).toEqual([
       'let target: (...args: unknown[]) => Promise<unknown>;',
-      "if (frame.t === 'fn') { const operation = Object.hasOwn(wholeOperations, member) && (served || !V3_ONLY_OPERATIONS.has(member)) && !(served?.network && LOCAL_SOCKET_ONLY_OPERATIONS.has(member)) ? wholeOperations[member] : undefined; if (!operation) { refuse(ownerIpcRefusal(member, 'the owner does not run this operation for other processes')); return; } target = (...args) => operation(engine, ...args); } else { const route = (OWNER_IPC_ROUTES as Record<string, string>)[member]; const method = (engine as unknown as Record<string, unknown>)[member]; if (route !== 'forward' || typeof method !== 'function') { refuse(ownerIpcRefusal(member, 'it is not sent across the owner socket')); return; } target = remoteMemberPolicy(engine, member, method as (...a: unknown[]) => Promise<unknown>, served ? 'served' : 'socket'); }",
+      "if (frame.t === 'fn') { const operation = Object.hasOwn(wholeOperations, member) && (served || !V3_ONLY_OPERATIONS.has(member)) && !(served?.network && LOCAL_SOCKET_ONLY_OPERATIONS.has(member)) ? wholeOperations[member] : undefined; if (!operation) { refuse(ownerIpcRefusal(member, 'the owner does not run this operation for other processes')); return; } target = (...args) => operation(engine, ...args); } else { const route = (OWNER_IPC_ROUTES as Record<string, string>)[member]; const method = (engine as unknown as Record<string, unknown>)[member]; if (route !== 'forward' || typeof method !== 'function') { refuse(ownerIpcRefusal(member, 'it is not sent across the owner socket')); return; } target = remoteMemberPolicy(engine, member, method as (...a: unknown[]) => Promise<unknown>, served ? served.trustedRoute() : 'socket', served?.memberKey === true); }",
     ]);
     // Nothing between the refusal and the lookup, and nothing else in `admit` reads the operation table or the routes.
     expect(admit.filter(s => /wholeOperations|OWNER_IPC_ROUTES|remoteMemberPolicy/.test(s)).length).toBe(1);
@@ -611,6 +616,7 @@ describe('(d) the admission predicates: owner side, local versus remote, and eve
     expectRuled([...named], {
       'owner-ipc/remote-check.ts | ownerRemoteRefusal': 'the owner side: refuses a remote frame whose member is not a read, side write or closed-list whole operation',
       'served/auth.ts | probeCallRefusal': 'a probe token may make one call, `readPersistenceBrainId`; everything else is `probe_only`',
+      'served/remote-whole-ops.ts | credentialRefusal': 'refuses an untrusted claimed credential before its remote whole operation runs',
       'served/session.ts | remoteCallRefusal': 'the served side: the same rule for a remote frame, before the dispatcher or a held transaction',
       'served/session.ts | staleCredential': 'refuses once a credential expired or its recheck failed; it admits nothing, only stops work',
     });
@@ -738,7 +744,8 @@ describe('the other door: the HTTP front\'s principal session', () => {
     // owns the store, under the caller record the store derives for the principal (principal-session.ts `run`), not over the owner wire.
     expect(admit).toEqual([
       "if (released) throw denied('reason=released');",
-      'try { await brain.checkScope(handle); } catch (error) { released = true; asDenied(error, `reason=revalidate member=${member}`); }',
+      'try { await brain.checkScope(handle); } catch (error) { released ||= storeDropped(error); asDenied(error, `reason=revalidate member=${member}`); }',
+      'if (member === SESSION_CHECK_MEMBER) return;',
       'const op = Object.hasOwn(operationsByName, member) ? operationsByName[member] : undefined;',
       "if (op ? !operationScopesAllowed(grant.scopes, op) : !ownerMemberOnlyReads(member) && !writes) { throw denied(`reason=${op ? 'operation_scope' : 'read_only_grant'} member=${member}`); }",
     ]);
@@ -763,13 +770,14 @@ describe('the transaction frame: its ops, its calls and the position a commit an
     // Reason: `txns` and `txnSettled` hold only transactions this connection began, so a ref names one of its own. `commit` ends it with its writes; the
     // else branch (rollback, or an op no branch names) discards them. Nothing here runs a member or reaches a store: the only read is committedPosition.
     expect(afterBegin()).toEqual([
-      'const ref = String(frame.txn);',
+      "if (txn === undefined) { replyDirect(id, 'transaction', ownerIpcRefusal('transaction', 'its transaction is not open on this connection')); return; }",
+      'const ref = txn;',
       'const open = txns.get(ref);',
       'const settled = txnSettled.get(ref);',
       "if (!open?.end || !settled) { replyDirect(id, 'transaction', ownerIpcRefusal('transaction', 'it is not open on this connection')); return; }",
       "if (stale) { open.end.rollback(stale); void settled.then(() => undefined, () => undefined).finally(() => replyDirect(id, 'transaction', stale)); return; }",
       "if (op === 'commit') open.end.commit(); else open.end.rollback(Object.assign(new Error('rolled back by the client'), { rolledBackByClient: true }));",
-      "void settled.then( async () => { if (op !== 'commit') { writeFrame({ t: 'result', id, ok: true, value: null }); return; } const position = await committedPosition(open.engine); const refused = open.gated && ctx.afterCommit ? await ctx.afterCommit(positionWire(position)) : null; writeFrame(refused ? { t: 'result', id, ok: false, error: encodeErr(refused) } : { t: 'result', id, ok: true, value: encodeValue(ctx.caps().has('positions') ? position : null) }); }, (error: unknown) => writeFrame(op === 'rollback' && (error as { rolledBackByClient?: boolean })?.rolledBackByClient ? { t: 'result', id, ok: true, value: null } : { t: 'result', id, ok: false, error: encodeErr(error) }), );",
+      "void settled.then( async () => { if (op !== 'commit') { writeFrame({ t: 'result', id, ok: true, value: null }); return; } const position = await committedPosition(open.engine); const refused = open.gated && ctx.afterCommit ? await ctx.afterCommit(positionWire(position), ctx.redactReplicationPositions()) : null; writeFrame(refused ? { t: 'result', id, ok: false, error: encodeErr(refused) } : { t: 'result', id, ok: true, value: encodeValue(ctx.caps().has('positions') ? position : null) }); }, (error: unknown) => writeFrame(op === 'rollback' && (error as { rolledBackByClient?: boolean })?.rolledBackByClient ? { t: 'result', id, ok: true, value: null } : { t: 'result', id, ok: false, error: encodeErr(error) }), );",
     ]);
   });
 
@@ -777,12 +785,12 @@ describe('the transaction frame: its ops, its calls and the position a commit an
     // Reason: bookkeeping of this connection's transactions (maps, timers, a rerun record), the frame writers, the credential check, and the one store
     // door of the begin, `parent.transaction`. The commit reads one position, through committedPosition (next test).
     expect([...new Set(collect(onTxn(), ts.isCallExpression).map(c => code(c.expression)))].sort()).toEqual([
-      'Date.now', 'Number', 'Object.assign', 'String', 'caps.has', 'clearTimeout', 'committedPosition', 'ctx.afterCommit', 'ctx.callOpen', 'ctx.callQueued',
-      'ctx.caps', 'ctx.caps().has', 'ctx.closed', 'ctx.staleCredential', 'encodeErr', 'encodeValue', 'ended.catch', 'newTransactionRerun', 'open.end.commit', 'open.end.rollback',
-      'ownerIpcRefusal', 'parent.transaction', 'positionWire', 'randomUUID', 'refusedReusedId', 'replyDirect', 'reruns.delete', 'reruns.get', 'reruns.keys',
+      'Date.now', 'Number.isInteger', 'Object.assign', 'caps.has', 'clearTimeout', 'committedPosition', 'ctx.afterCommit', 'ctx.callOpen', 'ctx.callQueued',
+      'ctx.caps', 'ctx.caps().has', 'ctx.closed', 'ctx.redactReplicationPositions', 'ctx.staleCredential', 'encodeErr', 'encodeValue', 'ended.catch', 'newTransactionRerun', 'open.end.commit', 'open.end.rollback',
+      'ownerIpcRefusal', 'parent.transaction', 'positionWire', 'randomUUID', 'refuseMalformed', 'refusedReusedId', 'replyDirect', 'reruns.delete', 'reruns.get', 'reruns.keys',
       'reruns.keys().next', 'reruns.set', 'reusedId', 'rollback', 'servedTransactionConflict', 'servedTransactionDeadline', 'setTimeout', 'settled.catch',
       'settled.then', 'settled.then(() => undefined, () => undefined).finally', 'timer.unref', 'txnSettled.delete', 'txnSettled.get', 'txnSettled.set',
-      'txns.delete', 'txns.get', 'txns.set', 'withTransactionDeadline', 'withTransactionRerun', 'writeFrame',
+      'txns.delete', 'txns.get', 'txns.set', 'wireId', 'wireTxnRef', 'withTransactionDeadline', 'withTransactionRerun', 'writeFrame',
     ]);
   });
 
@@ -848,20 +856,23 @@ describe('the commit position reads and the HTTP front with no store', () => {
 
   test('a front with no store admits only the credential bound to the brain\'s owner member; every other credential gets permission_denied', () => {
     // Reason: ownerOnlyGate is the one admission of the HTTP front when this process holds no store (a served client, or an owner's client). It reads the
-    // brain's owner member id, compares the request credential's member to it, and refuses all others with the session's one `permission_denied`
-    // (principal-session.ts denied). No other member's key gets in on this front (ruled 2026-11-28); it never opens a store or runs a member.
+    // brain's owner member id and verifies the request's live legacy-token row is still bound to that owner at the handler's revision; every other
+    // credential gets the session's one `permission_denied` (principal-session.ts denied). No other member's key gets in on this front (ruled 2026-11-28).
     const gate = functionNamed(served('served/http-session.ts'), 'ownerOnlyGate');
     expect(statements(gate)).toEqual([
       "const { readOwnerMemberId } = await import('../../access/owner.ts');",
       'let owner: string | null;',
-      'try { owner = await readOwnerMemberId(engine); } catch (error) { return { run: () => Promise.reject(error) }; }',
-      "if (owner && typeof member?.id === 'string' && member.id === owner) return front === 'owner_client' ? undefined : { run: (_member, _opts, fn) => fn() };",
+      'try { owner = await readOwnerMemberId(engine); } catch (error) { return { session: { run: () => Promise.reject(error) }, admitted: false }; }',
+      'let live = false;',
+      "if (owner && typeof member?.id === 'string' && member.id === owner && credential?.kind === 'legacy_token' && typeof credential.id === 'string' && bearer && engine.readActiveAccessTokenByHash) { try { live = ownerKeyIsLive(await engine.readActiveAccessTokenByHash((await import('../../utils.ts')).hashToken(bearer), 'transport'), owner, credential.id, grantRevision); } catch (error) { return { session: { run: () => Promise.reject(error) }, admitted: false }; } }",
+      "if (live) return { session: front === 'owner_client' ? undefined : { run: (_member, _opts, fn) => fn() }, admitted: true };",
       "const { denied } = await import('../principal-session.ts');",
-      "const refusal = denied(`front=${front} owner_member=${owner ? 'set' : 'unset'} credential_member=${typeof member?.id === 'string' ? 'other' : 'none'}`);",
-      'return { run: () => Promise.reject(refusal) };',
+      "const who = credential?.kind === 'oauth_client' ? 'credential_kind=oauth_client' : `credential_member=${typeof member?.id === 'string' ? 'other' : 'none'}`;",
+      "const refusal = denied(`front=${front} owner_member=${owner ? 'set' : 'unset'} ${who}`);",
+      'return { session: { run: () => Promise.reject(refusal) }, admitted: false };',
     ]);
     expect([...new Set(collect(gate, ts.isCallExpression).map(c => code(c.expression)))].sort())
-      .toEqual(['Promise.reject', 'denied', 'fn', 'import', 'readOwnerMemberId']);
+      .toEqual(["(await import('../../utils.ts')).hashToken", 'Promise.reject', 'denied', 'engine.readActiveAccessTokenByHash', 'fn', 'import', 'ownerKeyIsLive', 'readOwnerMemberId']);
     // The owner lookup must be the throwing read: a config fault rejects this request rather than treating it as no owner.
     const ownerRead = functionNamed(parse(join(ROOT, 'src/core/access/owner.ts')), 'readOwnerMemberId');
     const ownerBody = statements(ownerRead);
@@ -875,7 +886,7 @@ describe('the commit position reads and the HTTP front with no store', () => {
     // Where the front is told to use it: only when there is no store of this process and the brain is multi-user.
     const withSession = statements(functionNamed(served('served/http-session.ts'), 'withHttpPrincipalSession'));
     expect(withSession.filter(s => s.includes('ownerOnlyGate('))).toEqual([
-      "if (front) return fn(await ownerOnlyGate(engine as { getConfig(key: string): Promise<string | null> }, front, member));",
+      "if (front) { const gate = await ownerOnlyGate(engine as OwnerGateEngine, front, member, bearer, grantRevision, credential); const result = await fn(gate.session); if (!gate.admitted) return result; return (await import('./post-call-recheck.ts')).withheldIfMoved(result, { engine: rust as never, bearer: bearer!, member, grantRevision, credentialId: String(credential!.id) }, readOnly); }",
     ]);
     expect(withSession.filter(s => /^const (store|front) =/.test(s))).toEqual([
       "const store = rust.openStoreIfOpen?.('serveHttp');",
@@ -890,7 +901,8 @@ describe('the commit position reads and the HTTP front with no store', () => {
       'served/http-session.ts | rustHttpServing | storelessFront': 'the HTTP front asks whether it serves in multi-user mode with no store of its own',
       'served/http-session.ts | withHttpPrincipalSession | storelessFront': 'picks the front, only when this process has no store',
       'served/http-session.ts | withHttpPrincipalSession | ownerOnlyGate': 'the storeless front admits the owner member\'s credential only (pinned above)',
-      'served/http-session.ts | ownerOnlyGate | readOwnerMemberId': 'reads which member owns the brain, to compare with the credential\'s member; a config read, no content',
+      'served/http-session.ts | ownerOnlyGate | readOwnerMemberId': 'reads which member owns the brain, then verifies a live owner credential; no content',
+      'served/post-call-recheck.ts | stillHeld | readOwnerMemberId': 'rechecks the same owner identity after an admitted storeless-front call before returning its result',
       'served/remote-identity-scope.ts | ownerBound | readOwnerMemberId': 'a guard read after the remote refusal: whether an identity is the brain owner\'s, to scope what a remote caller sees',
     });
   });
@@ -913,7 +925,7 @@ const REACH: Record<string, { reason: string; reach: string[] }> = {
   },
   "principal-session.ts": {
     reason: "the HTTP front's principal session: the store's scope calls for one grant (mint, check, release, caller record); admission is the pinned scope check",
-    reach: ['brain.checkScope', 'brain.mintScope', 'brain.releaseScope x2', 'brain.scopeCallerRecord', 'brain.scopeGrant'],
+    reach: ['brain.checkScope x2', 'brain.mintScope', 'brain.releaseScope x2', 'brain.scopeCallerRecord', 'brain.scopeGrant'],
   },
   "served/auth.ts": {
     reason: "credential checks: config rows that list owner and probe tokens and their expiries, and the open store's multi-user flag; no page, fact or link",
@@ -933,7 +945,7 @@ const REACH: Record<string, { reason: string; reach: string[] }> = {
   },
   "served/http-session.ts": {
     reason: "the HTTP front: what store or owner this process has, to pick the principal session or the owner-only gate (both pinned)",
-    reach: ['engine.kind', 'engine.openStoreIfOpen', 'engine.ownerRole', 'engine.ownerStoreMultiuser', 'rust.addon', 'rust.kind', 'rust.openStoreIfOpen x2', 'rust.ownerRole', 'rust.storeFor x2'],
+    reach: ['engine.kind', 'engine.openStoreIfOpen', 'engine.ownerRole', 'engine.ownerStoreMultiuser', 'engine.readActiveAccessTokenByHash x2', 'rust.addon', 'rust.kind', 'rust.openStoreIfOpen x2', 'rust.ownerRole', 'rust.storeFor x2'],
   },
   "served/owner-token.ts": {
     reason: "minting and revoking owner tokens: a command the operator runs on the host, not a wire caller",
@@ -947,9 +959,17 @@ const REACH: Record<string, { reason: string; reach: string[] }> = {
     reason: "guard reads that decide what a remote caller may see (page refs, bounded default-core page classification, core-edit notices, name variants, belief history, writer rows); they run after remoteCallRefusal, under the caller's scope",
     reach: ['engine.filterPageIdsByFrontmatter', 'engine.getPage', 'engine.listPageRefsByIds x3', 'engine.listPendingCoreEditNotices', 'engine.listVisibleNameVariantCandidates', 'engine.pageAwaitsRederive', 'engine.readBeliefHistoryRows', 'engine.readLocalWriterRow'],
   },
+  "served/post-call-recheck.ts": {
+    reason: "the storeless HTTP front rechecks its admitted owner key after the call, withholding a moved credential's answer",
+    reach: ['engine.readActiveAccessTokenByHash x2'],
+  },
   "served/remote-claim.ts": {
-    reason: "guard reads of the stored write grant of a token or an OAuth client, to build the caller's claim after remoteCallRefusal",
-    reach: ['engine.readAccessTokenWriteGrant', 'engine.readOAuthClientWriteGrant'],
+    reason: "guard reads of the stored write grant and live member binding of a token or OAuth client, to build the caller's claim after remoteCallRefusal",
+    reach: ['engine.readAccessTokenWriteGrant', 'engine.readCredentialMemberId', 'engine.readLiveMember', 'engine.readOAuthClientWriteGrant'],
+  },
+  "served/remote-fact-guard.ts": {
+    reason: "guard reads that prove caller-supplied fact ids are readable before the guarded remote member runs",
+    reach: ['engine.factReadableUnder', 'engine.listFactRowsByIds'],
   },
   "served/remote-fact-readable.ts": {
     reason: "guard reads that decide which fact rows a remote caller may see, after remoteCallRefusal",
@@ -962,6 +982,14 @@ const REACH: Record<string, { reason: string; reach: string[] }> = {
   "served/remote-member-policy.ts": {
     reason: "guard reads of versions, page refs and guest-ref pages that the per-member policy needs to scope a remote read, after remoteCallRefusal; and the read-only transaction that runs a guarded read's check and answer in one snapshot (M11), always rolled back",
     reach: ['engine.getVersions', 'engine.listPageRefsByIds', 'engine.readGuestRefPages', 'engine.transaction'],
+  },
+  "served/remote-output-guard.ts": {
+    reason: "guard reads page references and policy-filtered core rows before returning remote fact quotes or version history",
+    reach: ['engine.filterPageIdsByFrontmatter', 'engine.listPageRefsByIds'],
+  },
+  "served/remote-registry-guard.ts": {
+    reason: "a member-key guard reads only granted source rows and permitted config values",
+    reach: ['engine.getConfigValues', 'engine.listGuestSourceIds', 'engine.readSourceRow'],
   },
   "served/remote-whole-ops.ts": {
     reason: "the closed remote whole-operation list reads the engine's capability set",

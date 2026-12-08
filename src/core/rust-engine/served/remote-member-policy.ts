@@ -114,9 +114,10 @@ const PAGE_ID_GUARDS: Readonly<Record<string, PageIdGuard>> = {
 export function remoteMemberPolicy(engine: object, member: string, method: Member, route: CallRoute = 'served', memberKey = false): Member {
   const guarded = guardedCall(engine, member, method, route, memberKey);
   if (OWNER_IPC_REMOTE_SIDE_WRITES.has(member)) return guarded;
-  return (...args) => (oneSnapshot(engine)
+  // Refuse an unfilterable credential-floor read before even inspecting the engine's snapshot capability.
+  return remoteTrustFloorGate(member, (...args) => (oneSnapshot(engine)
     ? inOneSnapshot(engine as BrainEngine, tx => guardedCall(tx, member, method, route, memberKey)(...args))
-    : guarded(...args));
+    : guarded(...args)), isRemoteCaller);
 }
 
 /**

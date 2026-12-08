@@ -35,3 +35,10 @@
 - Core notices now exclude unreadable pages. The existing fifty-row candidate limit can still hide readable notices behind hidden candidates.
 - Individual write receipts, receipt lists and memory proposals now require the caller's own credential. Receipt reads also enforce the source grant.
 - Remaining losses dated 2026-12-07: hidden backing pages can exclude fact-pool keys; native typed-claim work remains unbounded; hidden claims still consume the 16384 scan budget.
+
+### g6
+- A member-only read retry no longer reuses a cached or attached RequestTable outcome: it reauthenticates and reapplies current page visibility and credential state. This leaves write idempotency unchanged.
+- Member replication-timeout diagnostics no longer disclose commit positions; owner diagnostics retain their negotiated replication metadata.
+- Served link-context and entity-card responses now project fence text before serialization, filtering fence-marked forgotten/private text and held rows. The inherited ledger-only withdrawal/purge overlay gap remains unresolved.
+- Receipt access now checks the current matching write grant and live member binding. This preserves existing caller-ownership and source-grant rules; it does not promise blanket receipt availability.
+- Remote callers cannot take locking forms of source-membership, token write-grant or OAuth client write-grant reads. The request-index state read is now owner-only maintenance metadata.
