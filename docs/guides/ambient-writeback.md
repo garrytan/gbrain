@@ -470,10 +470,15 @@ context.hot_memory.session_only` restores the fallback.
 
 By default (`recency_head`, DB plane), `turn_context` and `context_pack`
 recover standing preferences and quiet-weekend notes that the old 24-hour
-window dropped while keeping fresh-session turns unchanged. This Step 1 default
-recovers quiet-weekend notes the 24-hour window dropped (5 of 10 primary notes
-in the counted `sb2-03` benchmark), and does not yet recover every older note
-until persistent cross-day reinforcement tracking ships in Step 2.
+window dropped while preserving 100/100 fresh-turn accuracy and 0 hijacks in
+the counted `sb2-03` benchmark. Unlike legacy `recent` (which fell back to
+24-hour cross-session facts only when the current session had zero facts),
+`recency_head` backfills remaining open slots up to `topK` from other sessions'
+90-day facts even when the current session already has facts, unless
+`context.hot_memory.session_only` is enabled. This Step 1 default recovers
+quiet-weekend notes the 24-hour window dropped (5 of 10 primary notes in the
+counted `sb2-03` benchmark), and does not yet recover every older note until
+persistent cross-day reinforcement tracking ships in Step 2.
 
 With default `recency_head` on `turn_context` and `context_pack`:
 

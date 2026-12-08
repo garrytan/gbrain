@@ -91,11 +91,11 @@ export async function readHotMemorySessionOnly(engine: Pick<BrainEngine, 'getCon
 
 /**
  * DB-plane reading of `context.hot_memory.ranking`.
- * - A successfully read missing/unrecognized key resolves to `defaultMode` ('recency_head' by default;
+ * - A successfully read missing/empty key resolves to `defaultMode` ('recency_head' by default;
  *   passive MCP `_meta` passes 'recent' so unset brains keep legacy 24h wire payloads while explicit
  *   'recency_head' / 'reinforced' configs are still honored).
- * - Missing `getConfig` or read errors fail safe to 'recent' so a transient error never overrides an
- *   operator's explicit 'recent' opt-out with a 90d cross-session backfill.
+ * - Non-empty unrecognized values, missing `getConfig`, or read errors fail safe to 'recent' so a
+ *   mistyped opt-out or transient error never widens recall to 90d cross-session backfill.
  */
 export async function readHotMemoryRanking(
   engine: Partial<Pick<BrainEngine, 'getConfig'>>,
@@ -275,7 +275,7 @@ async function selectRankedHotFacts(
     tailScoring: HotMemoryTailScoring;
     now: Date;
   },
-): Promise<{ rows: RankedHotRow[]; suppressed: SuppressionSummary | undefined; alreadyQuoted: boolean }> {
+): Promise<{ rows: RankedHotRow[]; suppressed: SuppressionSummary | undefined; alreadyQuoted: boolean; degradedBackfill: boolean }> {
   const {
     sourceId, sessionId, sessionOnly, allowWidenedFallback, untrusted, topK,
     visibility, excludePrivate, worldOnly, policy, eligibility, excludeFact, tailScoring, now,
@@ -283,11 +283,13 @@ async function selectRankedHotFacts(
 
   const sessionLimit = Math.min(topK * 3, MAX_SEARCH_LIMIT);
   let fetched: FactRow[] = [];
+  let degradedBackfill = false;
   if (!sessionOnly && allowWidenedFallback) {
     // Fetch current session rows and bounded 90d pool concurrently so raw duplicate/expired/withheld
     // session rows can never suppress 90d backfill or drop cross-day corroborations.
+    // Preserve a populated current-session read if the 90d backfill fails with an ordinary error.
     const since = new Date(now.getTime() - DEFAULT_LOOKBACK_DAYS * 86_400_000);
-    const [sessionRows, wideRows] = await Promise.all([
+    const [sessionRes, wideRes] = await Promise.allSettled([
       sessionId
         ? ctx.engine.listFactsBySession(sourceId, sessionId, {
             activeOnly: true, limit: sessionLimit, visibility, excludePrivate, fingerprint: true, eligibility, excludeAuditRows: true,
@@ -297,6 +299,17 @@ async function selectRankedHotFacts(
         activeOnly: true, limit: MAX_SEARCH_LIMIT, visibility, excludePrivate, fingerprint: true, eligibility, excludeAuditRows: true,
       }),
     ]);
+    if (sessionRes.status === 'rejected') throw sessionRes.reason;
+    const sessionRows = sessionRes.value;
+    let wideRows: FactRow[];
+    if (wideRes.status === 'rejected') {
+      rethrowCapabilityRefusal(wideRes.reason);
+      if (sessionRows.length === 0) throw wideRes.reason;
+      wideRows = [];
+      degradedBackfill = true;
+    } else {
+      wideRows = wideRes.value;
+    }
     if (sessionRows.length === 0) {
       fetched = wideRows;
     } else {
@@ -328,7 +341,7 @@ async function selectRankedHotFacts(
     fetched,
     { activeOnly: true },
   );
-  if (fetched.length === 0) return { rows: [], suppressed: undefined, alreadyQuoted: false };
+  if (fetched.length === 0) return { rows: [], suppressed: undefined, alreadyQuoted: false, degradedBackfill };
 
   // Astra High #8: per-raw-candidate activation BEFORE collapse so a withheld newer duplicate never hides an eligible older copy.
   const { kept: admitted, withheld } = await partitionForActivation(
@@ -338,7 +351,7 @@ async function selectRankedHotFacts(
     policy,
   );
   const suppressed = suppressionSummary(withheld);
-  if (admitted.length === 0) return { rows: [], suppressed, alreadyQuoted: false };
+  if (admitted.length === 0) return { rows: [], suppressed, alreadyQuoted: false, degradedBackfill };
 
   // Domain-partitioned collapse: private never pools with world; member-owned pages never pool with shared or other members.
   const admittedById = new Map<number, AdmittedFact>(admitted.map((m) => [m.item.id, m]));
@@ -367,7 +380,7 @@ async function selectRankedHotFacts(
       collapsedClusters.push({ rep, members });
     }
   }
-  if (collapsedClusters.length === 0) return { rows: [], suppressed, alreadyQuoted: false };
+  if (collapsedClusters.length === 0) return { rows: [], suppressed, alreadyQuoted: false, degradedBackfill };
 
   // Check third-party chat/transcript page provenance across all surviving cluster members.
   const idsForQuoteCheck: number[] = [];
@@ -507,7 +520,7 @@ async function selectRankedHotFacts(
         };
         return !excludeFact(preview);
       });
-    if (candidates.length === 0) return { rows: [], suppressed, alreadyQuoted: true };
+    if (candidates.length === 0) return { rows: [], suppressed, alreadyQuoted: true, degradedBackfill };
   }
 
   const selected = selectHotMemoryFacts(candidates, { topK, asOf: now, tailScoring });
@@ -516,7 +529,7 @@ async function selectRankedHotFacts(
     _lane: s.lane,
     _reinforcedDays: s.reinforcedDays,
   }));
-  return { rows, suppressed, alreadyQuoted };
+  return { rows, suppressed, alreadyQuoted, degradedBackfill };
 }
 
 export async function getBrainHotMemoryMeta(
@@ -660,12 +673,12 @@ export async function getBrainHotMemoryMeta(
   const now = opts.now ?? new Date();
 
   if (ranking !== 'recent') {
-    const { rows: rankedRows, suppressed, alreadyQuoted } = await selectRankedHotFacts(ctx, {
+    const { rows: rankedRows, suppressed, alreadyQuoted, degradedBackfill } = await selectRankedHotFacts(ctx, {
       sourceId, sessionId, sessionOnly, allowWidenedFallback, untrusted, topK,
       visibility, excludePrivate, worldOnly, policy, eligibility, excludeFact: opts.excludeFact, tailScoring, now,
     });
     if (rankedRows.length === 0 && !suppressed) {
-      store({ expiresAt: Date.now() + ttl, payload: undefined });
+      if (!degradedBackfill) store({ expiresAt: Date.now() + ttl, payload: undefined });
       return undefined;
     }
     const quotedRows = alreadyQuoted ? rankedRows : await quoteRankedRows(ctx.engine, rankedRows, untrusted);
@@ -699,7 +712,7 @@ export async function getBrainHotMemoryMeta(
       const vu = r.valid_until?.getTime();
       if (vu !== undefined && Number.isFinite(vu) && vu < expiresAt) expiresAt = vu;
     }
-    store({ expiresAt, payload });
+    if (!degradedBackfill) store({ expiresAt, payload });
     return payload;
   }
 

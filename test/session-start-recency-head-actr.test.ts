@@ -639,14 +639,14 @@ describe('sb2-03 Step 1: cross-turn non-starvation, context_pack ID parity, & ca
     expect(legacyFacts.length).toBe(1);
     expect(legacyFacts[0]!.lane).toBeUndefined();
 
-    // Unknown ranking value defaults to 'recency_head' (widened 90d fallback + lane metadata).
+    // Unknown non-empty ranking value fails safe to legacy 'recent' so a mistyped opt-out never widens recall.
     await engine.setConfig(RANKING_KEY, 'not_a_real_mode');
     const fallbackMeta = await getBrainHotMemoryMeta('turn_context', makeCtx({ remote: false }), {
       topK: 10, allowWidenedFallback: true, untrusted: false,
     });
     const fallbackFacts = (fallbackMeta?.brain_hot_memory as { facts: Array<TurnContextFact & { lane?: string }> }).facts;
-    expect(fallbackFacts.length).toBe(3);
-    expect(fallbackFacts[0]!.lane).toBe('recent_head');
+    expect(fallbackFacts.length).toBe(1);
+    expect(fallbackFacts[0]!.lane).toBeUndefined();
 
     // Missing or throwing getConfig fails safe to 'recent' so a transient DB error never
     // overrides an operator's explicit 'recent' opt-out with a 90d cross-session backfill.
@@ -961,5 +961,57 @@ describe('sb2-03 Step 1: cross-turn non-starvation, context_pack ID parity, & ca
     expect(ownerFact).toBeDefined();
     expect(ownerFact!.entity_slug).toBe('people/alice-example');
     expect(ownerFact!.entity_slugs).toBeUndefined();
+  });
+
+  test('GST-5786 review fix #1: one oversized newest fact does not empty shorter fitting facts under turn-context budget', async () => {
+    const now = new Date();
+    // 9,000+ byte newest fact exceeds the default 8,192-byte turn-context budget even alone.
+    await seedFact(`Oversized newest note: ${'x'.repeat(9000)}`, {
+      kind: 'fact', tier: 'operator_curated', createdAt: hoursAgo(0.1, now), validFrom: hoursAgo(0.1, now),
+    });
+    await seedFact('Compact standing preference: keep replies concise', {
+      kind: 'preference', tier: 'operator_curated', createdAt: daysAgo(5, now), validFrom: daysAgo(5, now),
+    });
+
+    const turn = await assembleTurnContext(engine, {
+      sourceId: 'default',
+      window: [{ role: 'user', text: 'status update' }],
+    });
+    expect(turn.factsCount).toBe(1);
+    expect(turn.text).toContain('Compact standing preference: keep replies concise');
+    expect(turn.degradedReason).toBe('budget_trimmed');
+  });
+
+  test('GST-5786 review fix #2: failed 90d backfill preserves populated current-session facts and skips caching the degraded result', async () => {
+    const now = new Date();
+    await seedFact('Current session decision: launch Tuesday', {
+      sourceSession: 'sess-active', tier: 'user_confirmed', createdAt: hoursAgo(1, now), validFrom: hoursAgo(1, now),
+    });
+    await seedFact('Historical standing note 10d ago', {
+      sourceSession: 'sess-old', tier: 'user_confirmed', createdAt: daysAgo(10, now), validFrom: daysAgo(10, now),
+    });
+
+    let failBackfill = true;
+    const flakyEngine = Object.create(engine) as BrainEngine;
+    flakyEngine.listFactsSince = async (...args: Parameters<BrainEngine['listFactsSince']>) => {
+      if (failBackfill) throw new Error('90d history query timed out');
+      return engine.listFactsSince(...args);
+    };
+
+    // Ordinary backfill failure preserves current-session facts rather than returning 0 facts.
+    const degradedMeta = await getBrainHotMemoryMeta('turn_context', makeCtx({ engine: flakyEngine, remote: true, sessionId: 'sess-active' }), {
+      topK: 10, allowWidenedFallback: true, untrusted: true,
+    });
+    const degradedFacts = (degradedMeta?.brain_hot_memory as { facts: TurnContextFact[] } | undefined)?.facts ?? [];
+    expect(degradedFacts).toHaveLength(1);
+    expect(degradedFacts[0]!.fact).toContain('Current session decision: launch Tuesday');
+
+    // Because the degraded partial result was not cached, the next call once backfill recovers gets all 2 facts.
+    failBackfill = false;
+    const recoveredMeta = await getBrainHotMemoryMeta('turn_context', makeCtx({ engine: flakyEngine, remote: true, sessionId: 'sess-active' }), {
+      topK: 10, allowWidenedFallback: true, untrusted: true,
+    });
+    const recoveredFacts = (recoveredMeta?.brain_hot_memory as { facts: TurnContextFact[] } | undefined)?.facts ?? [];
+    expect(recoveredFacts).toHaveLength(2);
   });
 });

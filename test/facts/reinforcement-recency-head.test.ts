@@ -54,17 +54,19 @@ function mkFact(overrides: Partial<HotMemoryRankableFact> = {}): HotMemoryRankab
 }
 
 describe('parseHotMemoryRanking & recencyHeadSize', () => {
-  test('unset or unknown config values default to recency_head; explicit recent opts out', () => {
+  test('unset config defaults to recency_head; explicit recent or unknown non-empty values fail safe to recent', () => {
     expect(DEFAULT_HOT_MEMORY_RANKING).toBe('recency_head');
     expect(parseHotMemoryRanking(undefined)).toBe('recency_head');
     expect(parseHotMemoryRanking(null)).toBe('recency_head');
     expect(parseHotMemoryRanking('')).toBe('recency_head');
-    expect(parseHotMemoryRanking('bogus_mode')).toBe('recency_head');
+    expect(parseHotMemoryRanking('   ')).toBe('recency_head');
+    expect(parseHotMemoryRanking('bogus_mode')).toBe('recent');
+    expect(parseHotMemoryRanking('off')).toBe('recent');
     expect(parseHotMemoryRanking('RECENT')).toBe('recent');
     expect(parseHotMemoryRanking('  recent  ')).toBe('recent');
     expect(parseHotMemoryRanking('  recency_head  ')).toBe('recency_head');
     expect(parseHotMemoryRanking('reinforced')).toBe('reinforced');
-    // Surface-specific fallback when unset/unknown, while honoring explicit configured modes.
+    // Surface-specific fallback when unset/empty, while honoring explicit configured modes.
     expect(parseHotMemoryRanking(undefined, 'recent')).toBe('recent');
     expect(parseHotMemoryRanking(null, 'recent')).toBe('recent');
     expect(parseHotMemoryRanking('', 'recent')).toBe('recent');

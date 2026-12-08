@@ -92,16 +92,22 @@ export interface SelectHotMemoryOpts {
   tailScoring?: HotMemoryTailScoring;
 }
 
-/** Parse `context.hot_memory.ranking`; unset or unknown values resolve to `defaultMode` ('recency_head' by default). */
+/**
+ * Parse `context.hot_memory.ranking`:
+ * - Unset or empty resolves to `defaultMode` ('recency_head' by default).
+ * - Explicit 'recent', 'recency_head', and 'reinforced' select that mode.
+ * - Any other non-empty unrecognized value fails safe to legacy 'recent' so a mistyped opt-out never widens recall.
+ */
 export function parseHotMemoryRanking(
   raw: string | null | undefined,
   defaultMode: HotMemoryRankingMode = DEFAULT_HOT_MEMORY_RANKING,
 ): HotMemoryRankingMode {
   const norm = raw?.trim().toLowerCase();
+  if (!norm) return defaultMode;
   if (norm === 'recent') return 'recent';
   if (norm === 'recency_head') return 'recency_head';
   if (norm === 'reinforced') return 'reinforced';
-  return defaultMode;
+  return 'recent';
 }
 
 /** Protected recency-head slot count: ceil(topK / 4), at least 1 when topK >= 1. */
