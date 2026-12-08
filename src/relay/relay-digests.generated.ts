@@ -7,7 +7,7 @@ export const RELAY_FORBIDDEN_IMPORTS_CLEAN: boolean = true;
 export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["canary.ts", "de66e00cb45c9008c4cfbf8d4c119540183238628707880290b784d69a503b61"],
 
-  ["harness/ghome-reconciler.ts", "83e3ebc9577ed86e7e033497c7cc5cae757d11d0a58558b51a8fd5200f33b9ab"],
+  ["harness/ghome-reconciler.ts", "e966f1c8a313813b31c40d012b2238a186c252e92101b0f6bea62661e4b36051"],
 
   ["harness/openclaw-adapter.ts", "3e8df763f5b91e8424b66884098225c3dbb380951d21b259f8cbe074416ea377"],
 
@@ -33,7 +33,7 @@ export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-sqlite-open.ts", "ed8217f9610927a08101a4f0f082c6f6497129bedd1e92a9a52f1b9cbc77b721"],
 
-  ["store-sqlite-v1-1.ts", "151146d65f7b856391896170d711f23dcc48f4259f54e749afc9003486ba25ce"],
+  ["store-sqlite-v1-1.ts", "80b558fe937d91adc82eb3f4fc0826d8a9aae7c7d2b8d76983c9350bef740a58"],
 
   ["store-sqlite.ts", "c0c65ffd13007ed23921bdb0daa4e39e74f7858c2bb22db7d62a74af75119205"],
 

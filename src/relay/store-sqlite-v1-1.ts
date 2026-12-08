@@ -335,7 +335,22 @@ export class SqliteRelayV11 extends SqliteRelayMessages {
 
       if (input.decision === 'undo') {
         if (existing.override_decision === null) {
-          return { applied: false, reason: 'not_overridden' as const };
+          if (resolvedAtMs !== null && existingResolvedMs !== null && resolvedAtMs < existingResolvedMs) {
+            return { applied: false, reason: 'stale_override' as const };
+          }
+          const nextUndoneIds = appendBoundedOpIds(existing.undone_override_op_ids, cleanOpId);
+          const nextResolvedAt = maxIsoTs(existing.override_resolved_at, resolvedAtIso);
+          if (
+            nextUndoneIds.length !== existing.undone_override_op_ids.length ||
+            nextResolvedAt !== existing.override_resolved_at
+          ) {
+            this.stmt(
+              `UPDATE relay_video_permission_audit
+               SET override_resolved_at = ?, undone_override_op_ids_json = ?, updated_at = ?
+               WHERE op_id = ?`,
+            ).run(nextResolvedAt, JSON.stringify(nextUndoneIds), nowIso, input.op_id);
+          }
+          return { applied: false, reason: 'not_overridden' as const, audit: this.getVideoPermissionAudit(input.op_id)! };
         }
         if (cleanOpId !== null && existing.override_op_id !== null && cleanOpId !== existing.override_op_id) {
           return { applied: false, reason: 'stale_override' as const };

@@ -993,13 +993,20 @@ export async function reconcileResolvedEntries(opts: {
         const audit = await backend.getVideoPermissionAudit(opId);
         if (!audit || audit.decided_by !== 'ai_policy') continue;
         if (isUndone) {
-          if (audit.override_decision === null) continue;
+          const undoTs = maxIsoTimestamp(entry.undone_at, entry.resolved_at);
+          const undoMs = parseIsoMs(undoTs);
+          const existingMs = parseIsoMs(audit.override_resolved_at);
+          const alreadyFenced =
+            audit.override_decision === null &&
+            (!entry.op_id || audit.undone_override_op_ids.includes(entry.op_id)) &&
+            (undoMs === null || (existingMs !== null && undoMs <= existingMs));
+          if (alreadyFenced) continue;
           const undone = await backend.overrideVideoPermissionAudit({
             op_id: opId,
             decision: 'undo',
             reply_message: null,
             override_op_id: entry.op_id ?? null,
-            override_resolved_at: maxIsoTimestamp(entry.undone_at, entry.resolved_at),
+            override_resolved_at: undoTs,
             nowMs,
           });
           if (undone.applied) summary.undone++;

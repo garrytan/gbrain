@@ -2219,6 +2219,154 @@ describe('Pass-1 review hardening: rollback safety, state-machine cells, bounded
     }
   });
 
+  test('early undo arriving before a delayed parent approval fences both push and periodic paths', async () => {
+    const adapter = new OpenClawAdapter({ ghomeDir });
+    const listener = new RelayListener({ transport: createStoreBackedTransport(store), adapter });
+    await listener.register();
+
+    // 1. Push path without --resolved-path: AI-declined video gets undo BEFORE delayed approval
+    const sentPush = okOutput(
+      await executeRelayTool(
+        'relay_send',
+        {
+          kind: 'workflow',
+          intent: 'bobochang.youtube.video_permission.v1',
+          payload: validVideoPermissionReq({
+            request_id: '01940000-0000-7000-8000-000000000085',
+            safety_scan: {
+              risk_level: 'blocked',
+              profanity_count: 0,
+              profanity_per_minute: 0,
+              flags: ['dangerous_activity'],
+            },
+          }),
+          idempotency_key: 'idem-0036',
+        },
+        ctxFor(childA, BASE_NOW),
+      ),
+    );
+    await listener.runOnce(BASE_NOW);
+    const pushMsg = store.getMessageForChild('child-a', sentPush.message_id as string, BASE_NOW)!;
+    expect(pushMsg.status).toBe('answered');
+    expect(store.getVideoPermissionAudit(pushMsg.op_id)?.decision).toBe('declined_by_ai');
+
+    const tApprove = BASE_NOW + 10_000;
+    const tUndo = BASE_NOW + 15_000;
+    const tFresh = BASE_NOW + 30_000;
+
+    // Undo arrives FIRST (before delayed approval)
+    await reconcileSingleSyncEntry({
+      backend: createStoreBackedTransport(store),
+      entry: {
+        queue_id: `bobochang:${pushMsg.op_id}`,
+        op_id: 'gh-early-1',
+        status: 'undone',
+        undone_at: new Date(tUndo).toISOString(),
+        resolved_at: new Date(tUndo).toISOString(),
+      },
+      nowMs: tUndo,
+    });
+    expect(store.getVideoPermissionAudit(pushMsg.op_id)?.undone_override_op_ids).toContain('gh-early-1');
+
+    // Delayed approval arrives AFTER the early undo -> MUST be refused
+    const lateApprove = await reconcileSingleSyncEntry({
+      backend: createStoreBackedTransport(store),
+      entry: {
+        queue_id: `bobochang:${pushMsg.op_id}`,
+        op_id: 'gh-early-1',
+        action: 'approve',
+        decision: 'yes',
+        pin_verified: true,
+        reply_message: 'Withdrawn approval',
+        resolved_at: new Date(tApprove).toISOString(),
+      },
+      nowMs: tUndo + 2_000,
+    });
+    expect(lateApprove).toBe('ignored');
+    expect(store.getVideoPermissionAudit(pushMsg.op_id)?.override_decision).toBeNull();
+
+    // A genuinely newer approval after the early undo still works
+    const freshApprove = await reconcileSingleSyncEntry({
+      backend: createStoreBackedTransport(store),
+      entry: {
+        queue_id: `bobochang:${pushMsg.op_id}`,
+        op_id: 'gh-fresh-2',
+        action: 'approve',
+        decision: 'yes',
+        pin_verified: true,
+        reply_message: 'Fresh PIN approval',
+        resolved_at: new Date(tFresh).toISOString(),
+      },
+      nowMs: tFresh,
+    });
+    expect(freshApprove).toBe('finalized');
+    expect(store.getVideoPermissionAudit(pushMsg.op_id)?.override_decision).toBe('approved_by_dad');
+
+    // 2. Periodic reconciliation path: resolved.json carries undo while override_decision is null
+    const sentPeriodic = okOutput(
+      await executeRelayTool(
+        'relay_send',
+        {
+          kind: 'workflow',
+          intent: 'bobochang.youtube.video_permission.v1',
+          payload: validVideoPermissionReq({
+            request_id: '01940000-0000-7000-8000-000000000086',
+            safety_scan: {
+              risk_level: 'blocked',
+              profanity_count: 0,
+              profanity_per_minute: 0,
+              flags: ['dangerous_activity'],
+            },
+          }),
+          idempotency_key: 'idem-0037',
+        },
+        ctxFor(childA, BASE_NOW),
+      ),
+    );
+    await listener.runOnce(BASE_NOW);
+    const periodicMsg = store.getMessageForChild('child-a', sentPeriodic.message_id as string, BASE_NOW)!;
+
+    const resolvedPath = join(ghomeDir, 'resolved.json');
+    writeFileSync(
+      resolvedPath,
+      JSON.stringify({
+        entries: {
+          [`bobochang:${periodicMsg.op_id}`]: {
+            queue_id: `bobochang:${periodicMsg.op_id}`,
+            op_id: 'gh-periodic-1',
+            status: 'undone',
+            undone_at: new Date(tUndo).toISOString(),
+            resolved_at: new Date(tUndo).toISOString(),
+          },
+        },
+      }),
+      { mode: 0o600 },
+    );
+    await reconcileResolvedEntries({
+      backend: createStoreBackedTransport(store),
+      readResult: readGHomeResolvedFile(resolvedPath),
+      nowMs: tUndo,
+    });
+    expect(store.getVideoPermissionAudit(periodicMsg.op_id)?.undone_override_op_ids).toContain('gh-periodic-1');
+
+    // Delayed push approval for the undone periodic entry MUST be refused
+    const latePeriodicApprove = await reconcileSingleSyncEntry({
+      backend: createStoreBackedTransport(store),
+      entry: {
+        queue_id: `bobochang:${periodicMsg.op_id}`,
+        op_id: 'gh-periodic-1',
+        action: 'approve',
+        decision: 'yes',
+        pin_verified: true,
+        reply_message: 'Delayed approval after periodic undo',
+        resolved_at: new Date(tApprove).toISOString(),
+      },
+      nowMs: tUndo + 3_000,
+    });
+    expect(latePeriodicApprove).toBe('ignored');
+    expect(store.getVideoPermissionAudit(periodicMsg.op_id)?.override_decision).toBeNull();
+  });
+
   test('authoritative AI-authored or external resolved.json entry cannot corroborate a legacy parent approval push', async () => {
     const adapter = new OpenClawAdapter({ ghomeDir });
     const listener = new RelayListener({
