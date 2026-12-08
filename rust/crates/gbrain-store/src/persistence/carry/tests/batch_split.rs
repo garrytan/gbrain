@@ -203,13 +203,21 @@ fn a_jsonb_number_whose_text_a_native_record_renders_differently_is_refused() {
         "persistence_requests",
         request(&s, U3, U4, "1", "queued"),
     );
-    for json in [r#"{"a": 1.0}"#, r#"{"a": 1e2}"#, r#"[-0]"#] {
+    for json in [r#"{"a": 1.0}"#, r#"{"a": 1.00}"#, r#"[-0.0]"#] {
         let mut row = effect(&s, "12", U3, "git");
         row.insert("data".into(), Some(json.into()));
-        let e = code(put(&s, "persistence_effects", vec![row]));
+        let result = put(&s, "persistence_effects", vec![row]);
+        assert!(result.is_err(), "{json}: {result:?}");
+        let e = code(result);
         assert!(e.contains("carry_json_inexact"), "{json}: {e}");
     }
     assert_eq!(native_count(&s, "persistence_effects"), 0);
+    // PostgreSQL normalizes these to 100 and 0, just as the native accounting renderer does.
+    for (id, json) in [("12", r#"{"a": 1e2}"#), ("13", "[-0]")] {
+        let mut row = effect(&s, id, U3, "git");
+        row.insert("data".into(), Some(json.into()));
+        assert_eq!(put(&s, "persistence_effects", vec![row]).unwrap(), 1);
+    }
 }
 
 #[test]

@@ -185,18 +185,24 @@ fn req_uuid(row: &Row, col: &str) -> Result<String> {
 }
 
 /// A jsonb column as a value. The carried records hold the bare value, so a number that would lose digits in it
-/// (`1.50`, `18446744073709551617`) is refused, never rounded: `invalid_argument`, `carry_json_inexact`.
+/// (`1.50`, `18446744073709551617`), or that a native record renders as other text than Postgres's jsonb does
+/// (`1.0`, `1.00`, `-0.0`), is refused, never rounded: `invalid_argument`, `carry_json_inexact`.
 fn json_value(row: &Row, col: &str) -> Result<Option<Value>> {
     let Some(exact) = row.exact_json(col)? else {
         return Ok(None);
     };
-    if exact.is_lossy() {
+    let lossy = exact.is_lossy();
+    let value = exact.into_inner();
+    let raw = row.text(col).unwrap_or_default();
+    let renders_otherwise = crate::cli_reads::pg_jsonb::parse(&raw).map(|pg| pg.text())
+        != Some(crate::cli_reads::pg_text::jsonb_text(&value));
+    if lossy || renders_otherwise {
         return Err(StoreError::invalid(format!(
             "carry_json_inexact: {}.{col}: a number in the column has digits a stored record cannot keep",
             row.relation
         )));
     }
-    Ok(Some(exact.into_inner()))
+    Ok(Some(value))
 }
 
 fn json_or_null(row: &Row, col: &str) -> Result<Value> {
@@ -331,7 +337,16 @@ fn put_request(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
     let record = RequestRecord {
         id: req_uuid(row, "id")?,
         principal_kind,
-        principal_id: row.req("principal_id")?,
+        principal_id: {
+            // A Postgres text value cannot hold NUL, and the request-id index separates its fields with one.
+            let id: String = row.req("principal_id")?;
+            if id.contains('\0') {
+                return Err(StoreError::invalid(
+                    "carry persistence_requests.principal_id: contains a NUL character",
+                ));
+            }
+            id
+        },
         request_id: req_uuid(row, "request_id")?,
         client_request_id: row.text("client_request_id"),
         operation: row.req("operation")?,
@@ -340,7 +355,15 @@ fn put_request(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
         page_id,
         slug: row.req("slug")?,
         digest: row.req("digest")?,
-        intent: json_or_null(row, "intent")?,
+        intent: match json_value(row, "intent")? {
+            // A record keeps SQL NULL and JSON null as the same value; the primary's row could hold either.
+            Some(Value::Null) => {
+                return Err(StoreError::invalid(
+                    "carry persistence_requests.intent: is JSON null, which a native record cannot keep apart from SQL NULL",
+                ));
+            }
+            other => other.unwrap_or(Value::Null),
+        },
         authority: req_json(row, "authority")?,
         sequence,
         state,
@@ -610,7 +633,24 @@ fn put_refresh_row(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
         source_ids: row
             .text_array("source_ids")?
             .ok_or_else(|| null(row, "source_ids"))?,
-        state: row.req("state")?,
+        state: {
+            let state: String = row.req("state")?;
+            one_of(
+                row,
+                "state",
+                &state,
+                &[
+                    "draining",
+                    "fenced",
+                    "merged",
+                    "syncing",
+                    "completed",
+                    "aborted",
+                    "recovery_required",
+                ],
+            )?;
+            state
+        },
         target_head: row.req("target_head")?,
         outcome,
         created_at_us: req_ts(row, "created_at")?,

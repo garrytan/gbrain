@@ -399,8 +399,17 @@ fn digest_of(operation: &str, source_id: &str, slug: &str, intent: &Value) -> St
     out
 }
 
+/// `nextval('persistence_requests_sequence_seq')`: the column is a bigserial, so past i64::MAX the call refuses as
+/// Postgres does, and the caller's write rolls back with the counter.
 pub(crate) fn next_sequence(tx: &mut dyn KvWrite) -> Result<u64> {
-    tx.allocate(&keys::meta(NEXT_SEQUENCE), 1)
+    let next = tx.allocate(&keys::meta(NEXT_SEQUENCE), 1)?;
+    if next > i64::MAX as u64 {
+        return Err(StoreError::new(
+            INVALID_STATE,
+            "nextval: reached maximum value of sequence \"persistence_requests_sequence_seq\" (9223372036854775807)",
+        ));
+    }
+    Ok(next)
 }
 
 /// The last sequence handed out, 0 before the first. Requests are never deleted on this engine,
@@ -421,11 +430,19 @@ pub(crate) fn extant_max_sequence_key() -> Vec<u8> {
 
 /// For an old store with no cache, scans request rows once and initializes it. The cache is
 /// independent of the allocation floor because carried rows can retain lower sequences.
+///
+/// A cache below the allocation floor is scanned again: an older binary that can still write this store
+/// allocates sequences without moving the cache, so its requests would otherwise be missed. The limit: while
+/// the extant maximum really is below the floor (a finish raised the floor past the carried rows), each call
+/// scans the request rows, until a request this build writes moves the cache up to the floor.
 pub(crate) fn extant_max_sequence_cached(tx: &mut dyn KvWrite) -> Result<u64> {
     let key = extant_max_sequence_key();
     if let Some(bytes) = tx.get(&key)? {
-        return keys::be8(&bytes)
-            .ok_or_else(|| StoreError::new(STORE_CORRUPT, "bad extant sequence cache"));
+        let cached = keys::be8(&bytes)
+            .ok_or_else(|| StoreError::new(STORE_CORRUPT, "bad extant sequence cache"))?;
+        if cached >= max_sequence(&*tx)? {
+            return Ok(cached);
+        }
     }
     let mut max = 0;
     let mut failure = None;
