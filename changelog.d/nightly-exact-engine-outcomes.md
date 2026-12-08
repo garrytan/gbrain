@@ -1,1 +1,5 @@
-Nightly engine checks now fail when an expected-pass engine stops, refuses, skips checks, or returns incomplete retrieval. Exact named refusal rows remain separate from passing answers. Stale refusal rows fail. Issue routing recomputes the same policy instead of accepting a capability-wide known-gap label.
+**The nightly engine check now fails when an engine stops, skips checks, or refuses something that is not on its exact list of known gaps.**
+
+### Changed
+- Nightly engine checks now fail when an expected-pass engine stops, refuses, skips checks, or returns incomplete retrieval. Exact named refusal rows (scripts/engine-pregate-expected-refusals.json) remain separate from passing answers. Stale refusal rows fail. Issue routing recomputes the same policy instead of accepting a capability-wide known-gap label.
+- A pull request that edits the refusal list or its policy module runs the nightly check, and a red run still saves its embedding cache.

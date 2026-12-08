@@ -7,9 +7,11 @@ name: Engine pre-gate nightly
 # LongMemEval-S questions through keyword, vector and hybrid search (P@5, R@5, MRR, nDCG@5 against
 # scripts/engine-pregate-baseline.json).
 #
-# Report only: no metric, verb check, init refusal or smoke result fails this workflow. The one failing step is the last: it fails
-# when the Rust addon is missing or this run did not build it, so the Rust arm never silently reports "not run". It overlaps the required addon job
-# the Rust engine owner plans; when that job lands, this step can go.
+# Quality metrics set no threshold. The pre-gate step fails when an engine stops, skips checks, returns incomplete
+# retrieval, or fails or refuses a check that is not listed exactly in scripts/engine-pregate-expected-refusals.json; a
+# listed row that no longer refuses fails too (scripts/lib/engine-pregate-outcomes.ts). The last step fails when the
+# Rust addon is missing or this run did not build it, or the Rust engine did not pass, so the Rust arm never silently
+# reports "not run".
 #
 # A red scheduled run files an issue (the issue job): the standing known-red issue is updated only when the report
 # proves the run failed on the known Rust import refusal alone; any other red run opens a new issue.
@@ -28,6 +30,8 @@ on:
       - scripts/engine-pregate.ts
       - scripts/engine-pregate-baseline.json
       - scripts/engine-pregate-issue.ts
+      - scripts/engine-pregate-expected-refusals.json
+      - scripts/lib/engine-pregate-outcomes.ts
   workflow_dispatch:
     inputs:
       per_type:
@@ -238,8 +242,9 @@ jobs:
           if-no-files-found: warn
       # Saved even when a step above failed, so the next run starts warm, and before the final check, which must stay
       # the last step. Never over an exact hit (a re-run of the same run), and only once the input is good: a dataset
-      # this run downloaded and checked, and an embedding cache that is sound and gained rows (embedready). A failed
-      # save never fails the job, so the final check still runs and the issue job still reads its result.
+      # this run downloaded and checked, and an embedding cache that is sound and gained rows (embedready). The pre-gate
+      # step writes cache_rows before it fails on a check, so a red run still saves its cache. A failed save never
+      # fails the job, so the final check still runs and the issue job still reads its result.
       - name: Save the LongMemEval-S dataset
         id: lmesave
         if: ${{ !cancelled() && steps.lmecache.outputs.cache-hit != 'true' && steps.lmedownload.outcome == 'success' && steps.lmedownload.outputs.downloaded == 'true' }}
@@ -251,7 +256,7 @@ jobs:
           key: ${{ steps.lmecache.outputs.cache-primary-key }}
       - name: Check the embedding cache before saving it
         id: embedready
-        if: ${{ !cancelled() && steps.embedcache.outputs.cache-hit != 'true' && steps.embedcheck.outcome == 'success' && steps.pregate.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.embedcache.outputs.cache-hit != 'true' && steps.embedcheck.outcome == 'success' && steps.pregate.outputs.cache_rows != '' }}
         continue-on-error: true
         timeout-minutes: 5
         env:
@@ -267,7 +272,8 @@ jobs:
         with:
           path: ~/.cache/gbrain-engine-pregate
           key: ${{ steps.embedcache.outputs.cache-primary-key }}
-      # Keep this the last step: the issue job reads its failure as "every step before it passed".
+      # Keep this the last step: the issue job reads its failure as "every step before it passed". When the pre-gate
+      # step fails, this step is skipped, and the issue job opens a new issue.
       - name: Fail when the Rust addon is missing or the Rust engine was not checked
         id: rustcheck
         env:
@@ -284,8 +290,9 @@ jobs:
             exit 1
           fi
   # Pre-gate only: nightly-watch does not watch this workflow. scripts/engine-pregate-issue.ts updates the standing
-  # known-red issue only when the report proves the run failed on the known Rust refusal alone; anything else, a
-  # missing report included, opens a new issue.
+  # known-red issue only when the report proves the run failed on the known Rust refusal alone, recomputing the same
+  # expected-refusal policy from the report; anything else, a missing report included, opens a new issue. The sparse
+  # checkout of scripts/ holds that script, the refusal list and scripts/lib/.
   issue:
     name: File the nightly issue
     needs: pregate

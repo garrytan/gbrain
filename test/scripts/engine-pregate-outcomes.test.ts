@@ -50,3 +50,39 @@ test('missing/duplicate engines and malformed outcomes fail closed', () => {
   const e = clean(); e.lme.answered = null;
   expect(assessEngines([e], [], ['pglite']).problems.length).toBeGreaterThan(0);
 });
+
+test('the workflow runs on every pre-gate policy input, the issue job checks them out, and comments say what fails', async () => {
+  const { existsSync, readFileSync } = await import('node:fs');
+  const { dirname, join, normalize } = await import('node:path');
+  const { load } = await import('js-yaml');
+  const { fileURLToPath } = await import('node:url');
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const text = readFileSync(join(root, '.github/workflows/engine-pregate-nightly.yml'), 'utf8');
+  const wf: any = load(text);
+  // Relative runtime imports inside scripts/, followed through .ts files (type-only imports never run).
+  const closure = (start: string) => {
+    const seen = new Set<string>(); const todo = [start];
+    while (todo.length) {
+      const f = todo.pop()!;
+      if (seen.has(f)) continue;
+      seen.add(f);
+      if (!f.endsWith('.ts')) continue;
+      for (const m of readFileSync(join(root, f), 'utf8').matchAll(/^import (?!type )[^;]*? from '(\.[^']+)'/gm)) {
+        const dep = normalize(join(dirname(f), m[1]!));
+        if (dep.startsWith('scripts/')) todo.push(dep);
+      }
+    }
+    return [...seen];
+  };
+  const producer = closure('scripts/engine-pregate.ts'), router = closure('scripts/engine-pregate-issue.ts');
+  for (const f of [...producer, ...router]) expect(existsSync(join(root, f))).toBe(true);
+  const policy = [...new Set([...producer, ...router])].filter(f => f.includes('engine-pregate'));
+  expect(policy).toContain('scripts/engine-pregate-expected-refusals.json');
+  expect(policy).toContain('scripts/lib/engine-pregate-outcomes.ts');
+  for (const f of policy) expect(wf.on.pull_request.paths).toContain(f);
+  const checkout = wf.jobs.issue.steps.find((s: any) => s.uses?.startsWith('actions/checkout@'));
+  const sparse = String(checkout.with['sparse-checkout']).split('\n').map((l: string) => l.trim()).filter(Boolean);
+  for (const f of router) expect(sparse.some((d: string) => f.startsWith(`${d}/`))).toBe(true);
+  expect(text).not.toMatch(/^# Report only/m);
+  expect(text).toContain('scripts/engine-pregate-expected-refusals.json');
+});

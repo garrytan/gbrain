@@ -148,7 +148,8 @@ describe('engine pre-gate cache saves', () => {
       expect(s.if).not.toContain('always()');
     }
     const ready = byId('embedready');
-    expect(ready.if).toBe("${{ !cancelled() && steps.embedcache.outputs.cache-hit != 'true' && steps.embedcheck.outcome == 'success' && steps.pregate.outcome == 'success' }}");
+    // The pre-gate step fails on an unlisted refusal after it wrote cache_rows; that cache is still checked and saved.
+    expect(ready.if).toBe("${{ !cancelled() && steps.embedcache.outputs.cache-hit != 'true' && steps.embedcheck.outcome == 'success' && steps.pregate.outputs.cache_rows != '' }}");
     expect(ready.env).toEqual({ RESTORED: '${{ steps.embedcheck.outputs.rows }}', WRITTEN: '${{ steps.pregate.outputs.cache_rows }}' });
     expect(ready.run).toContain('scripts/engine-pregate-cache-check.ts save "$HOME/.cache/gbrain-engine-pregate" --dims 384 --restored "$RESTORED" --written "$WRITTEN"');
     expect(indexOf(s => s.id === 'embedready')).toBeLessThan(indexOf(s => s.id === 'embedsave'));
