@@ -1,3 +1,6 @@
+import type {ChatCensusRow} from '../../engine-sql/list-reads.ts';
+import {privatePagesFilterFragment} from '../../search/private-visibility.ts';
+import {storePageTextPolicy} from './private-provenance.ts';
 import type { PageReadPolicy } from '../../types.ts';
 import type { PageSourceIdRow } from '../../engine-sql/list-reads.ts';
 import { takeOptions } from './common.ts';
@@ -24,3 +27,8 @@ export const resolveChainAnchorRows: StoreMember<[slug: string, policy: PageRead
 
 export const readRetainedSources: StoreMember<[sourceIds: readonly string[]], string[]> = async (brain, sourceIds) =>
   (await storeCall({ member: 'readRetainedSources' }, () => brain.readRetainedSources([...sourceIds]))) as string[];
+
+export const readChatCensusRows: StoreMember<[sourceIds: readonly string[], chatTypes: readonly string[], dmTypes: readonly string[], hidePrivate: boolean], ChatCensusRow[]> = async (brain, sourceIds, chatTypes, dmTypes, hidePrivate) => {
+  const excludePrivate = hidePrivate ? storePageTextPolicy('readChatCensusRows', () => privatePagesFilterFragment('p'), { noReaders: true }) : null;
+  return (await storeCall({ member: 'readChatCensusRows' }, () => brain.readChatCensusRows({ sourceIds: [...sourceIds], chatTypes: [...chatTypes], dmTypes: [...dmTypes], excludePrivate }))) as ChatCensusRow[];
+};

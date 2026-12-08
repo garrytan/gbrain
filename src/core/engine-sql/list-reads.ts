@@ -1,3 +1,4 @@
+import {privatePagesFilterFragmentFast} from '../search/private-visibility.ts';
 import type { PageReadPolicy } from '../types.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
 import { bindParam } from '../sql-binds.ts';
@@ -16,4 +17,24 @@ export async function resolveChainAnchorRows(raw: EngineRawRead, slug: string, p
   const filter = pageReadFilter('p', policy, params, true);
   return raw<PageSourceIdRow>(
     `SELECT p.id, p.source_id FROM pages p WHERE p.slug = ${slugBind} AND ${filter} ORDER BY p.source_id COLLATE "C"`, params);
+}
+
+export interface ChatCensusRow { source_id: string; chat_pages: number | string; channels: number | string }
+
+export async function readChatCensusRows(raw: EngineRawRead, sourceIds: readonly string[], chatTypes: readonly string[], dmTypes: readonly string[], hidePrivate: boolean): Promise<ChatCensusRow[]> {
+  const params: unknown[] = [];
+  const chat = bindParam(params, [...chatTypes]);
+  const sources = bindParam(params, [...sourceIds]);
+  const dm = bindParam(params, [...dmTypes]);
+  return raw<ChatCensusRow>(
+    `SELECT p.source_id, count(*) AS chat_pages,
+            count(DISTINCT CASE WHEN p.type = ANY(${dm}::text[]) THEN 'dm:' || p.slug
+              ELSE COALESCE(NULLIF(p.frontmatter->>'channel', ''), NULLIF(p.frontmatter->>'chat', ''), NULLIF(p.frontmatter->>'conversation', ''),
+                lower(substring(p.title from '^#([A-Za-z0-9._-]+)')), '') END) AS channels
+       FROM pages p
+      WHERE p.deleted_at IS NULL AND p.type = ANY(${chat}::text[]) AND p.source_id = ANY(${sources}::text[])
+        ${hidePrivate ? `AND ${privatePagesFilterFragmentFast('p')}` : ''}
+      GROUP BY p.source_id ORDER BY p.source_id COLLATE "C"`,
+    params,
+  );
 }
