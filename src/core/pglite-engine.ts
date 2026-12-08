@@ -1,3 +1,4 @@
+import * as memoryMutationReads from './engine-sql/memory-mutation-reads.ts';
 import * as listReadsImpl from './engine-sql/list-reads.ts';
 import * as purgeReceiptImpl from './engine-sql/purge-receipt.ts';
 import * as fenceHoldsImpl from './engine-sql/fence-holds.ts';
@@ -1889,6 +1890,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     return factsImpl.listFenceRetireCandidates(unscopedExecutor(this.engineSql, 'fence projection: fact read ran unscoped through executeRaw'), target);
   }
   listUnattributedFacts(opts: { sourceIds: string[]; worldOnly: boolean; excludePrivateProvenance: boolean; limit: number; offset: number }) { return cliReadsOpsImpl.listUnattributedFacts(this.rawRead, opts); }
+  async readSourceWriteRow(sourceId: string) { return memoryMutationReads.readSourceWriteRow(this, sourceId); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this); }
