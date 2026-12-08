@@ -8,8 +8,9 @@
  *
  * An allow-list, two paths, nothing else:
  * - The standing `Nightly known-red` issue is updated (or opened, when none is open) ONLY when the report proves the
- *   run is otherwise fully clean: the report exists and parses, the one Rust failure is exactly the known
- *   persistence_journal import refusal, both Rust verb suites ran and passed at least as many checks as today (16
+ *   run is otherwise fully clean: the report exists and parses, the shared policy (scripts/lib/engine-pregate-outcomes.ts)
+ *   finds every engine complete with only the refusals listed in scripts/engine-pregate-expected-refusals.json, each
+ *   observed once, the Rust summary is red, both Rust verb suites ran and passed at least as many checks as today (16
  *   CLI, 8 MCP) with no wrong answer (skips, and refusals that name raw_sql, facts, pages or access_control, are the
  *   gap's own consequence; any other refusal is not; the entity seed may fail only on the missing pages capability), and PGLite and Postgres each ran with no error, a passing import smoke test,
  *   both verb suites run with every check passing, and every search arm present, scored on every question and never
@@ -22,7 +23,7 @@ import { assessEngines } from './lib/engine-pregate-outcomes.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { createIssue, ensureLabel, inert, restClient, updateIssue, type GitHubClient, type Issue } from './lib/gh-issue.ts';
 
-/** The exact `rust.expected` text scripts/engine-pregate.ts writes for the known gap (pinned equal by the test). */
+/** The `rust.expected` text scripts/engine-pregate.ts writes for its wider known gap (pinned equal by the test); routing does not read it. */
 export const KNOWN_GAP = 'Rust: import refused on master (engine_capability_missing persistence_journal) — expected until the Rust engine parts land';
 export const WORKFLOW = 'Engine pre-gate nightly';
 export const KNOWN_TITLE = `Nightly known-red: ${WORKFLOW}`;
@@ -111,10 +112,11 @@ export function knownOnlyProblems(f: RunFacts): string[] {
   const r = obj(f.report);
   if (!r) return [...out, f.reportProblem ?? 'report.json is not a JSON object'];
   if (obj(r.addon)?.present !== true) out.push('the report says the Rust addon is missing');
-  // Recompute instead of trusting a producer's green marker or capability-wide known-gap label.
-  out.push(...assessEngines(r.engines, expectedRefusals, ['pglite', 'postgres', 'rust']).problems);
+  // Recompute instead of trusting a producer's marker (the shared assessment, at the end): the known gap is the listed
+  // refusals observed exactly, and nothing else. The producer's `rust.expected` describes a wider gap (retrieval stopped
+  // by the refusal), so it is not read here; the Rust summary must still be red, since a listed refusal is a failure.
   const rust = obj(r.rust);
-  if (rust?.status !== 'fail' || rust?.expected !== KNOWN_GAP) out.push(`Rust: ${text(rust?.status ?? 'no status', 20)}: ${text(rust?.detail ?? 'no detail', 400)}`);
+  if (rust?.status !== 'fail') out.push(`Rust: ${text(rust?.status ?? 'no status', 20)}: ${text(rust?.detail ?? 'no detail', 400)}`);
   const engines = Array.isArray(r.engines) ? r.engines.map(obj) : [];
   if (!Array.isArray(r.engines)) out.push('the report has no engine list');
   const rustEngine = engines.find(e => e?.engine === 'rust');
@@ -138,6 +140,10 @@ export function knownOnlyProblems(f: RunFacts): string[] {
     }
   }
   for (const kind of ['pglite', 'postgres']) out.push(...engineProblems(kind, engines.find(e => e?.engine === kind) ?? null));
+  // Last, so the named reasons above lead the issue body.
+  const assessed = assessEngines(r.engines, expectedRefusals, ['pglite', 'postgres', 'rust']);
+  out.push(...assessed.problems);
+  if (assessed.expected.length === 0) out.push('no listed refusal was observed, so this red is not the known gap');
   return out;
 }
 
@@ -147,7 +153,7 @@ function body(runUrl: string, f: RunFacts, reasons: string[]): string {
   const rust = obj(obj(f.report)?.rust);
   const lines = [`Scheduled run: ${runUrl}`, '', `Rust: ${text(rust?.status ?? 'unknown', 20)}. ${text(rust?.detail ?? '', 600)}`, ''];
   if (reasons.length) lines.push('The report does not show a run that failed only on the known Rust gap:', '', ...reasons.slice(0, 40).map(x => `- ${inert(x, 400)}`), '');
-  else lines.push('This run failed only on the known Rust gap: `.rust.expected` matches exactly, and PGLite and Postgres were fully clean (no verb-suite error, every search arm scored on every question, none degraded). This issue stays open until the Rust engine supports persistence_journal.', '');
+  else lines.push('This run failed only on the refusals listed in `scripts/engine-pregate-expected-refusals.json`, each seen exactly once, and PGLite and Postgres were fully clean (no verb-suite error, every search arm scored on every question, none degraded). This issue stays open until the Rust engine supports persistence_journal.', '');
   lines.push('The report is in the run\'s `engine-pregate` artifact. Re-check: `gh workflow run engine-pregate-nightly.yml --ref master`.');
   if (reasons.length) lines.push('', 'The nightly pre-gate opens a new issue for every run that is not the known gap alone; duplicates are closed by hand.');
   return lines.join('\n');

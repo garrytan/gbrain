@@ -36,7 +36,7 @@
  *     [--out <dir>] [--cache <path>] [--per-type 8] [--engines pglite,postgres,rust] [--write-baseline]
  */
 import expectedRefusals from './engine-pregate-expected-refusals.json';
-import { assessEngines } from './lib/engine-pregate-outcomes.ts';
+import { FENCE_CASE, FENCE_SEEN_PRIVATE, TRUSTED_CLI, assessEngines, retrievalProblem } from './lib/engine-pregate-outcomes.ts';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -156,6 +156,7 @@ export function parseArgs(argv: string[], env: Record<string, string | undefined
   const evals = flag(argv, '--evals');
   if (!evals) throw new Error('--evals <gbrain-evals checkout> is required (metrics.ts and longmemeval-cache.ts come from it)');
   const engines = (flag(argv, '--engines') ?? ENGINES.join(',')).split(',').map(s => s.trim()).filter(Boolean);
+  if (engines.length === 0) throw new Error(`--engines names no engine; use ${ENGINES.join(',')}`);
   for (const e of engines) if (!(ENGINES as readonly string[]).includes(e)) throw new Error(`unknown engine ${e}; use ${ENGINES.join(',')}`);
   const target = detectAddonTarget();
   const built = target ? join(REPO, 'rust/target/addon', `gbrain_engine.${target}.node`) : null;
@@ -472,10 +473,8 @@ async function mcpClient(b: Brain, work: string): Promise<ConformanceClient & { 
  * Run the 32 checks and classify each: runConformance gives pass/fail/skip; a failed case whose call returned an
  * error is a refusal (its error text kept), and a failed case that answered is a difference (the check's detail kept).
  */
-/** The conformance case that checks remote callers never see private facts. */
-const FENCE_CASE = /never leaks private facts to remote callers/i;
-/** The one failure the trusted CLI is expected to give on the fence case: it sees the private fact. Any other detail stays a difference. */
-const FENCE_SEEN_PRIVATE = /^card\.open_threads: must not contain "PRIVATE-SENTINEL"$/;
+// FENCE_CASE and FENCE_SEEN_PRIVATE (the one CLI fence answer that is expected; any other detail stays a difference)
+// live in scripts/lib/engine-pregate-outcomes.ts, so the validator accepts only what this classifier writes.
 
 export function classifyCases(results: Array<{ name: string; verb: string; status: string; detail: string }>, calls: CallRecord[], surface: 'cli' | 'mcp'): CaseRow[] {
   const caseNames = new Set(CONFORMANCE_CASES.map(c => c.name));
@@ -489,7 +488,7 @@ export function classifyCases(results: Array<{ name: string; verb: string; statu
     if (call?.isError) return { ...row, status: 'refuse', detail: errorText({ stdout: call.text, stderr: '' }) } as CaseRow;
     // The CLI is a trusted local caller (OperationContext.remote=false): the fence case is written for remote callers, so
     // the CLI seeing the private fact is the expected answer there. Over MCP the same case is a real check.
-    if (surface === 'cli' && FENCE_CASE.test(r.name) && FENCE_SEEN_PRIVATE.test(r.detail)) return { ...row, status: 'expected-difference', detail: `CLI transport is trusted: ${r.detail}` } as CaseRow;
+    if (surface === 'cli' && FENCE_CASE.test(r.name) && FENCE_SEEN_PRIVATE.test(r.detail)) return { ...row, status: 'expected-difference', detail: `${TRUSTED_CLI}${r.detail}` } as CaseRow;
     return { ...row, status: 'differ', detail: r.detail } as CaseRow;
   });
 }
@@ -1188,9 +1187,12 @@ export function lmeComplete(l: Completeness): boolean {
   return lmeIncomplete(l) === null;
 }
 
-/** The engines whose results may become the baseline: complete, and measured with this run's settings. */
+/**
+ * The engines whose results may become the baseline: complete by the nightly validator's own retrieval rule (every arm
+ * scored on every scoreable question, finite metrics), and measured with this run's settings.
+ */
 export function baselineCandidates<E extends { lme?: Completeness & { settings?: Record<string, unknown> } }>(engines: readonly E[], sample: Record<string, unknown>): E[] {
-  return engines.filter(e => e.lme && lmeComplete(e.lme) && e.lme.settings && baselineMismatch(sample, e.lme.settings) === null);
+  return engines.filter(e => e.lme && lmeComplete(e.lme) && retrievalProblem(e.lme) === null && e.lme.settings && baselineMismatch(sample, e.lme.settings) === null);
 }
 
 /** The embedding endpoint as scheme, host and port: user information, path and query can hold a credential. */

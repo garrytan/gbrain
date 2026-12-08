@@ -31,6 +31,7 @@ on:
       - scripts/engine-pregate-baseline.json
       - scripts/engine-pregate-issue.ts
       - scripts/engine-pregate-expected-refusals.json
+      - scripts/engine-pregate-conformance-checks.json
       - scripts/lib/engine-pregate-outcomes.ts
   workflow_dispatch:
     inputs:

@@ -19,7 +19,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load as loadYaml } from 'js-yaml';
 import { KNOWN_GAP, KNOWN_TITLE, fileIssue, type RunFacts } from '../../scripts/engine-pregate-issue.ts';
-import { RUST_IMPORT_GAP } from '../../scripts/engine-pregate.ts';
+import { RUST_IMPORT_GAP, rustStatus, type EngineReport } from '../../scripts/engine-pregate.ts';
+import { RESPONSE_SCHEMAS } from '../../src/core/verbs.ts';
+import { CONFORMANCE_CASES } from '../../src/core/verbs/conformance-fixtures.ts';
 import type { GitHubClient, Issue } from '../../scripts/lib/gh-issue.ts';
 
 const ROOT = join(import.meta.dir, '../..');
@@ -27,14 +29,19 @@ const REPO = 'garrytan/gbrain';
 const ARMS = ['keyword', 'vector', 'hybrid'] as const;
 const metrics = { p_at_5: 0.2, r_at_5: 0.8, mrr: 0.7, ndcg_at_5: 0.7 };
 const step = { status: 'pass', detail: '' };
+/** The 32 conformance checks each surface reports, by name, and the CLI's expected answer on the fence case. */
+const CHECKS = [...Object.keys(RESPONSE_SCHEMAS).map(v => `tools/list advertises ${v}`), 'synthesize is marked expensive ([EXPENSIVE prefix)', ...CONFORMANCE_CASES.map(c => c.name)];
+const FENCE = CONFORMANCE_CASES.find(c => /never leaks private facts to remote callers/.test(c.name))!.name;
+const TRUSTED_FENCE = 'CLI transport is trusted: card.open_threads: must not contain "PRIVATE-SENTINEL"';
+const IMPORT_REFUSAL = "engine_capability_missing: This brain's engine does not support readLedgerSource yet (it needs the persistence_journal capability), so nothing ran.";
 
 /** A PGLite or Postgres engine as a clean master run reports it (run 47457037333): 48 questions, 44 scoreable. */
 const cleanEngine = (engine: string) => ({
   engine, ran: true, init_path: `gbrain init --${engine}`, init: step,
   import_smoke: { import: step, get: step, search: step, list: step, pages_listed: 20, ms: 4000 },
   verbs: {
-    cli: { seeded: true, ms: 1, cases: [...Array.from({ length: 31 }, (_, i) => ({ case: `c${i}`, verb: 'recall', status: 'pass', detail: '' })), { case: 'fence', verb: 'recall', status: 'expected-difference', detail: 'CLI transport is trusted' }] },
-    mcp: { seeded: true, ms: 1, cases: Array.from({ length: 32 }, (_, i) => ({ case: `c${i}`, verb: 'recall', status: 'pass', detail: '' })) },
+    cli: { seeded: true, ms: 1, cases: CHECKS.map(c => (c === FENCE ? { case: c, verb: 'entity', status: 'expected-difference', detail: TRUSTED_FENCE } : { case: c, verb: 'recall', status: 'pass', detail: '' })) },
+    mcp: { seeded: true, ms: 1, cases: CHECKS.map(c => ({ case: c, verb: 'recall', status: 'pass', detail: '' })) },
   },
   lme: { questions: 48, answered: 48, scored: 44, scoreable: 44, all_arms: 44, errors: 0, degraded: {}, arms: Object.fromEntries(ARMS.map(a => [a, metrics])), ms: 1 },
   ms: 1,
@@ -102,6 +109,29 @@ async function expectNewIssueEachTime(why: string, facts: RunFacts, reason: RegE
 describe('engine pre-gate issue routing', () => {
   test('the known-gap text is the one scripts/engine-pregate.ts writes', () => {
     expect(KNOWN_GAP).toBe(RUST_IMPORT_GAP);
+  });
+
+  test('a producer-written report of the listed refusal alone updates the standing issue', async () => {
+    const rust = structuredClone(cleanEngine('rust'));
+    rust.verbs.cli.cases = rust.verbs.mcp.cases.map(c => ({ ...c }));
+    rust.import_smoke.import = { status: 'refuse', detail: IMPORT_REFUSAL };
+    const engines = [cleanEngine('pglite'), cleanEngine('postgres'), rust];
+    // The Rust summary exactly as scripts/engine-pregate.ts writes it for these engines, not a hand-set marker.
+    const report = { schema: 'engine-pregate/1', addon: { present: true }, engines, rust: rustStatus(engines as unknown as EngineReport[]) };
+    expect(report.rust.status).toBe('fail');
+    const f = fakeClient([standing]);
+    expect(await fileIssue(f.client, knownRun(report), 7, REPO)).toMatchObject({ action: 'update', issue: 41, reasons: [] });
+    // The same run with one more unlisted problem opens a new issue.
+    const more = structuredClone(report); (more.engines[0] as any).import_smoke.list = { status: 'fail', detail: 'expected 20 pages, listed 19' };
+    await expectNewIssueEachTime('an unlisted failure beside the listed refusal', knownRun(more), /pglite import_smoke list/);
+    // A report with no refusal observed is no known gap, whatever its Rust summary says.
+    await expectNewIssueEachTime('nothing refused', knownRun({ ...report, engines: [cleanEngine('pglite'), cleanEngine('postgres'), { ...structuredClone(rust), import_smoke: cleanEngine('rust').import_smoke }] }), /stale expected refusal/);
+  });
+
+  test('a malformed engine error opens a new issue instead of stopping the job', async () => {
+    const r = knownReport();
+    (r.engines[0] as any).error = { toString: null };
+    await expectNewIssueEachTime('engine error object', knownRun(r), /pglite: did not complete/);
   });
 
   test('an exact known refusal alone updates the standing issue; capability-wide gaps open a new issue', async () => {

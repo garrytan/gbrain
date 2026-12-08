@@ -338,9 +338,22 @@ describe('run completeness and paid-provider environment', () => {
     // --write-baseline takes only complete engines measured with this run's settings.
     const settings = { a: 1 };
     const engines = [
-      { engine: 'pglite', lme: { questions: 5, answered: 5, errors: 0, degraded: {}, arms, settings } },
+      // Whole retrieval: every arm scored on every scoreable question (the nightly validator's own rule).
+      { engine: 'pglite', lme: { questions: 5, answered: 5, errors: 0, degraded: {}, scoreable: 5, scored: 5, all_arms: 5, arms: { keyword: arms.keyword, vector: arms.keyword, hybrid: arms.keyword }, settings } },
       { engine: 'postgres', lme: { ...cut, settings } },
       { engine: 'rust', lme: { questions: 5, answered: 3, errors: 0, degraded: {}, arms, settings } },
+    ];
+    expect(baselineCandidates(engines, settings).map(e => e.engine)).toEqual(['pglite']);
+  });
+
+  test('--write-baseline takes only retrieval the nightly validator accepts as complete', () => {
+    const settings = { a: 1 };
+    const m = { p_at_5: 0.2, r_at_5: 1, mrr: 1, ndcg_at_5: 1 };
+    const whole = { questions: 5, answered: 5, errors: 0, degraded: {}, scoreable: 4, scored: 4, all_arms: 4, arms: { keyword: m, vector: m, hybrid: m }, settings };
+    const engines = [
+      { engine: 'pglite', lme: whole },
+      { engine: 'postgres', lme: { ...whole, arms: { keyword: m } } },
+      { engine: 'rust', lme: { ...whole, all_arms: 3 } },
     ];
     expect(baselineCandidates(engines, settings).map(e => e.engine)).toEqual(['pglite']);
   });
