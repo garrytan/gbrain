@@ -1,0 +1,5 @@
+# fixture baseline
+src/core/ops/explained.ts	listAudit	executeRaw	1	refuse-ok	no	yes	Audit listing is an operator-only read of a SQL-engine table; a Rust brain may refuse it with the typed raw_sql refusal.
+src/core/ops/swallowed.ts	bestEffortHint	executeRaw	1	refusal-handled	no	yes	The hint is optional: the read is dropped on failure (src/core/ops/swallowed.ts:3, catch).
+src/core/ops/pg-only.ts	pgSettings	executeRaw	1	sql-only	no	yes	Runs only on the postgres kind (src/core/ops/pg-only.ts:5, kind test), so a Rust brain never reaches it.
+src/core/ops/open-gap.ts	countThings	executeRaw	1	known-gap	yes	yes	C1 reaches it: the things operation calls countThings (src/core/ops/open-gap.ts:2); the user sees the typed refusal engine_capability_missing (reason raw_sql), unchanged, until a typed member serves the count.

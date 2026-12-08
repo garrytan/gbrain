@@ -138,11 +138,7 @@ const sameBody = (content: unknown, page: { compiled_truth: string; timeline?: s
 
 /** Committed-or-pending requests on the output page after the child's put_page, oldest first. */
 async function laterRequests(engine: BrainEngine, output: WriteRequest): Promise<WriteRequest[]> {
-  return engine.executeRaw<WriteRequest>(
-    `SELECT * FROM persistence_requests
-      WHERE source_id=$1 AND source_incarnation=$2 AND slug=$3 AND sequence > $4
-        AND state IN ('queued','running','recovering','committed')
-      ORDER BY sequence`, [output.source_id, output.source_incarnation, output.slug, output.sequence]);
+  return engine.listLaterPersistenceRequests(output.source_id, output.source_incarnation, output.slug, output.sequence);
 }
 
 const localMaintenance = (r: WriteRequest) => r.operation === 'submit_job' && r.intent?.kind === 'managed_maintenance_page' && r.authority?.remote === false;
@@ -171,10 +167,7 @@ interface RetainedCall { job_id: number | bigint; job_key: string; input_slug: s
 
 async function retainedPutPageCalls(engine: BrainEngine, childIds: number[]): Promise<RetainedCall[]> {
   if (!childIds.length) return [];
-  const tools = await engine.executeRaw<{ job_id: number | bigint; job_key: string; input: Record<string, unknown> | null; output: Record<string, unknown> | null; started_at: Date | string | null }>(
-    `SELECT t.job_id,j.idempotency_key AS job_key,t.input,t.output,t.started_at
-       FROM subagent_tool_executions t JOIN minion_jobs j ON j.id=t.job_id
-      WHERE t.job_id=ANY($1::int[]) AND t.tool_name='brain_put_page' AND t.status='complete' AND t.output->>'state'='committed'`, [childIds]);
+  const tools = (await engine.listSubagentRetainedPutPages(childIds)) as unknown as Array<{ job_id: number | bigint; job_key: string; input: Record<string, unknown> | null; output: Record<string, unknown> | null; started_at: Date | string | null }>;
   return tools.flatMap(t => {
     const inputSlug = t.input?.slug;
     const revision = t.output?.revision;
@@ -189,19 +182,13 @@ async function retainedPutPageCalls(engine: BrainEngine, childIds: number[]): Pr
   });
 }
 
-/**
- * #6757: the committed journal row of each retained call, looked up by request id (a uuid, as the column is) within
- * the cycle's source, which `persistence_requests_request_id` serves; a text cast of the column defeats every index.
- */
-export const COMMITTED_OUTPUT_REQUESTS_SQL = `SELECT row_to_json(p) AS request FROM persistence_requests p
-      WHERE p.source_id=$2 AND p.request_id=ANY($1::uuid[]) AND p.source_incarnation=$3
-        AND p.operation='put_page' AND p.state='committed'
-      ORDER BY p.sequence DESC`;
+// #6757: the statement lives with the other dream-cycle statements; tests read it from here.
+export { COMMITTED_OUTPUT_REQUESTS_SQL } from '../engine-sql/dream-cycle.ts';
 
 async function committedRequestsFor(engine: BrainEngine, authority: MaintenanceAuthority, calls: RetainedCall[]): Promise<RetainedOutput[]> {
   if (!calls.length) return [];
-  const requests = await engine.executeRaw<{ request: WriteRequest }>(COMMITTED_OUTPUT_REQUESTS_SQL,
-    [[...new Set(calls.map(c => c.requestId))], authority.writer.sourceId, authority.writer.sourceIncarnation]);
+  const requests = await engine.listCommittedOutputRequests(
+    [...new Set(calls.map(c => c.requestId))], authority.writer.sourceId, authority.writer.sourceIncarnation);
   return requests.flatMap(({ request }) => calls
     .filter(c => c.requestId === String(request.request_id) && c.slug === request.slug && c.revision === request.outcome?.revision)
     .map(c => ({ job_id: c.job_id, job_key: c.job_key, input_slug: c.input_slug, request, ...(c.verification ? { verification: c.verification } : {}) })));
