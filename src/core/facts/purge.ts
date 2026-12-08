@@ -61,7 +61,7 @@ import { recordReasonTombstones, redactGitEffectReasons, scanPurgeTrailers } fro
 import { clearReasonScanCache } from '../reason-trailers.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
-import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, derivedStreamSlugs, redactCarryingFields, redactPurgedKeys, registerLiveCarriers, registerVersionCarriers, sourceHasBeliefEvents,
+import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, derivedStreamRows, derivedStreamSlugs, redactCarryingFields, redactPurgedKeys, registerLiveCarriers, registerVersionCarriers, sourceHasBeliefEvents,
   type LedgerPurgeReport } from '../belief/purge.ts';
 
 export const PURGE_OPERATION = 'purge_fact';
@@ -554,9 +554,10 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
       const intents = await redactRequestIntents(tx, plan.requests, admitted.id, { needles: [current.fact, reasonNeedle(current.fact)] });
       const ledgerPresent = await sourceHasBeliefEvents(tx, p.sourceId);
       const streams = ledgerPresent ? await factPurgeStreams(tx, p.sourceId, plan) : [];
-      await tx.lockPageKeys([...new Set([...plan.pages.map(page => page.slug), ...streams])].map(slug => ({ sourceId: p.sourceId, slug })));
+      const crossKeys = (await derivedStreamRows(tx, plan.derived.rows)).filter(r => r.sourceId !== p.sourceId).map(r => ({ sourceId: r.sourceId, slug: r.slug }));
+      await tx.lockPageKeys([...[...new Set([...plan.pages.map(page => page.slug), ...streams])].map(slug => ({ sourceId: p.sourceId, slug })), ...crossKeys]);
       const epoch = await bumpPurgeEpoch(tx, p.sourceId);
-      const derivedTargets = ledgerPresent ? await ledgerLookup(() => derivedBeliefTargets(tx, p.sourceId, plan.derived.rows), current.id, p.sourceId) : [];
+      const derivedTargets = plan.derived.rows.length ? await ledgerLookup(() => derivedBeliefTargets(tx, p.sourceId, plan.derived.rows, { allSources: true }), current.id, p.sourceId) : [];
       const walk = plan.derived.truncated ? 'truncated' as const : 'complete' as const;
       const purgeCause = { purge_request: admitted.id, ...(walk === 'truncated' ? { derived_walk: walk } : {}) };
       await withBeliefBatch(tx, { sourceId: p.sourceId, slugs: streams, publicationId: admitted.id, op: PURGE_OPERATION, remote: false, cause: purgeCause, report: beliefReport }, async () => {
@@ -635,7 +636,9 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
         version_carriers: await registerVersionCarriers(tx, { sourceId: p.sourceId, request: admitted.id, claims: [current.fact], versionIds: prose.map(v => v.version_id) }),
         derived_hidden: await appendDerivedHidden(tx, { sourceId: p.sourceId, request: admitted.id, publicationId: admitted.id, op: PURGE_OPERATION,
           targets: derivedTargets, truncated: walk === 'truncated' }),
-        derived_walk: walk }), current.id, p.sourceId) : null;
+        derived_walk: walk }), current.id, p.sourceId) : derivedTargets.length ? (beliefReport.appended += await ledgerLookup(() =>
+          appendDerivedHidden(tx, { sourceId: p.sourceId, request: admitted.id, publicationId: admitted.id, op: PURGE_OPERATION,
+            targets: derivedTargets, truncated: walk === 'truncated' }), current.id, p.sourceId), null) : null;
       counts.belief_events = ledger ? ledger.purged_events + ledger.redacted_fields.length : 0;
       appendPurgeIntent({ request: admitted.id, request_id: p.requestId, source_id: p.sourceId, source_incarnation: source.incarnation, scope: 'fact',
         purge_epoch: epoch, facts: [{ fact_hash: current.fact_hash, visibility: current.visibility, subject: plan.subject }], takes: [], lifetimes: [] });
