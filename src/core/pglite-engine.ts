@@ -1,3 +1,4 @@
+import type {McpRequestLogRow} from './engine-sql/telemetry.ts';
 import * as takeProposals from './engine-sql/take-proposals.ts';
 import type {HeldRowsQuery,GuardedTakeRowsQuery} from './engine-sql/trust-fence.ts';
 import type {LegacyTokenGrantColumns,AccessTokenGrantWrite,AccessTokenPrivateAxis} from './engine-sql/access-credentials.ts';
@@ -2093,6 +2094,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   endWakeWatches(spec: jobsWake.EndWakeWatches) { return jobsWake.endWakeWatches(this, spec); }
   claimWakeWatch(id: number, leaseSeconds: number) { return jobsWake.claimWakeWatch(this, id, leaseSeconds); }
   settleWakeWatch(settle: jobsWake.WakeWatchSettle) { return jobsWake.settleWakeWatch(this, settle); }
+  logMcpRequest(row: McpRequestLogRow) { return telemetryImpl.logMcpRequest(this.engineSql, row); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this); }

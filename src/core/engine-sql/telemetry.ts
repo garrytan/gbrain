@@ -1,3 +1,4 @@
+import {executeRawJsonb} from '../sql-query.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import type { SqlExecutor } from './executor.ts';
 export interface SearchTelemetryBucket {
@@ -89,4 +90,25 @@ export async function readMcpLifetimeUsage(exec: LegacyUnscopedRead, tokenNames:
     [[...tokenNames]],
   );
   return rows.map((r) => ({ token_name: r.token_name, requests: Number(r.requests), last_used_at: r.last_used_at ?? null }));
+}
+
+export interface McpRequestLogRow {
+  token_name: string | null;
+  agent_name: string | null;
+  operation: string;
+  latency_ms: number | null;
+  status: string;
+  error_message?: string | null;
+  params?: unknown;
+  created_at?: Date | string | null;
+}
+
+const LOG_MCP_REQUEST_SQL = `INSERT INTO mcp_request_log (token_name, agent_name, operation, latency_ms, status, error_message, created_at, params)
+       VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::timestamptz, now()), $8::jsonb)`;
+
+export async function logMcpRequest(exec: SqlExecutor, row: McpRequestLogRow): Promise<void> {
+  await executeRawJsonb(exec, LOG_MCP_REQUEST_SQL, [
+    row.token_name, row.agent_name, row.operation, row.latency_ms, row.status, row.error_message ?? null,
+    row.created_at ?? null,
+  ], [row.params ?? null]);
 }

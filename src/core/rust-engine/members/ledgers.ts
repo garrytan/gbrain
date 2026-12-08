@@ -3,6 +3,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const LEDGER_MEMBERS = {
+  logMcpRequest: 'telemetry',
   readOpCheckpointDoc: 'takes',
   listGuardedTakeRows: 'takes',
   writeFenceTakeResolutions: 'takes',
