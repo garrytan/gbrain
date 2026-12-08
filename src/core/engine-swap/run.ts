@@ -162,6 +162,11 @@ async function fenceStep(record: SwapRecord, deps: SwapRunDeps, gate: ManagedRun
       fail(record, deps, state, 'storage_error', null);
       throw error;
     }
+    if (error instanceof CarryError) {
+      // A carry precondition the fence transaction found (the shared skill publication): the fence rolled back with it.
+      fail(record, deps, state, error.code, 'verification_incomplete');
+      throw swapRefusal('verification_incomplete', `the managed carry stopped: ${error.message}.`, carryConsequence(state));
+    }
     fail(record, deps, state, error instanceof DrainBlockedError ? 'drain_blocked' : 'fence_failed', 'verification_incomplete');
     throw swapRefusal('verification_incomplete', `the write fence could not be put in place (${(error as Error).message}).`,
       'The drain must finish every admitted request before the fence; nothing was copied or switched.');

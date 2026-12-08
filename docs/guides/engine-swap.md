@@ -770,6 +770,17 @@ Not retried until a release lifts this gate. The refusal gives counts only, neve
 For a brain with an OAuth client, the refusal also stays until the Rust engine keeps refresh-token families: on Rust,
 OAuth apps must sign in again each time their access token expires, until refresh-token family revoke ships on Rust.
 
+<a id="shared_publication_unadopted"></a>
+### `shared_publication_unadopted`
+
+A managed brain enables shared skill publication, but a live source with a local path (not archived, not the storage
+shelf) has no active worktree owner registered at writer protocol 2: it has no binding of its current incarnation, or its
+binding's worktree is not `active`, or the worktree's current owner host and epoch have no protocol-2 registration. The
+Rust store keeps one publication flag for the brain and opens it only when every such source meets that, so the swap
+would turn off a publication the primary allows. The plan lists the blocker and the run refuses it before the recovery
+checkpoint, before the drain and inside the fence transaction, so the primary stays writable. Register the owners (or
+archive the source) on the old engine, then plan again.
+
 <a id="brain_in_use"></a>
 ### `brain_in_use`
 
