@@ -33,6 +33,7 @@ const COPY_ORDER = MANAGED_RELATIONS.filter(r => r !== 'persistence_brain');
 for (const arm of arms) {
   describe(`managed failback copy, ${arm.name} primary`, () => {
     scenario(arm, 'T2: the guard stays on while the copy runs and after it', async w => {
+      await writeAfterSwap(w.rust);
       await writeManagedAfterSwap(w.rust);
       await rustManaged(w.rust);
       const triggers = await guardTriggers(w.primary);
@@ -43,6 +44,7 @@ for (const arm of arms) {
       };
       await runPlanned(w);
       expect(seen).toEqual([{ role: 'origin', triggers }]);
+      await expectManagedEqual(w.primary, w.rust);
       expect(await guardTriggers(w.primary)).toEqual(triggers);
       const pages = await w.primary.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages');
       const refused = await rejection(w.primary.putPage('notes/plain-write', { type: 'note', title: 'plain', compiled_truth: 'x', timeline: '' }));
