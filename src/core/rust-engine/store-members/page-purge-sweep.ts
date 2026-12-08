@@ -13,11 +13,11 @@
  * (`byText`, `byId`). The deletes take no row lock: the store admits one write transaction at a time, so the transaction a
  * purge opens already serializes its writers.
  *
- * `listPageSecretOccurrences` reads the secret store's by-page index (`secret_store.rs`): the uncommitted occurrences of the pages, `{ id, page_id }`
- * with the id as text, in id order. `deletePurgedSlugStoreRows` reads the same occurrences itself, by the pages of its slugs, and answers
- * `core_edit_notices: 0` (the store keeps no core edit notices). The store keeps a secret store and scrubs it in the same write (its occurrences
- * and sealed originals, counted in `removed` when any went), so it answers `secretStore: false` and the purge runs no SQL scrub on top
- * (persistence/purge-slug-stores.ts).
+ * Answered here, without a store call:
+ * - `listPageSecretOccurrences`: the Rust store reads the occurrences of the purged pages itself, in `deletePurgedSlugStoreRows`.
+ * `deletePurgedSlugStoreRows` answers `core_edit_notices: 0` (the store keeps no core edit notices). The store keeps a secret store and
+ * scrubs it in the same write (its occurrences and sealed originals, counted in `removed` when any went), so it answers `secretStore: false`
+ * and the purge runs no SQL scrub on top (persistence/purge-slug-stores.ts).
  */
 import type { BrainEngine } from '../../engine.ts';
 import { byId } from '../../engine-sql/page-purge-sweep.ts';
@@ -68,6 +68,9 @@ const nullsFirst = (a: { reason: string | null }, b: { reason: string | null }):
 export const listPageChangeReasons: Member<'listPageChangeReasons'> = async (brain, sourceId, slug, pageId) =>
   ((await storeCall({ member: 'listPageChangeReasons', sourceId }, () => brain.listPageChangeReasons(sourceId, slug, pageId))) as Array<{ reason: string | null }>).sort(nullsFirst);
 
+export const listRequestsRecordingReasons: Member<'listRequestsRecordingReasons'> = (brain, sourceId, slug) =>
+  storeCall({ member: 'listRequestsRecordingReasons', sourceId }, () => brain.listRequestsRecordingReasons(sourceId, slug));
+
 /** `ifPresent` changes nothing here: every store the scrub names exists, and the ones the store does not keep answer 0. */
 export const deletePurgedSlugStoreRows: Member<'deletePurgedSlugStoreRows'> = (brain, sourceId, slugs) =>
   storeCall({ member: 'deletePurgedSlugStoreRows', sourceId }, () => brain.deletePurgedSlugStoreRows(sourceId, [...slugs]));
@@ -79,6 +82,6 @@ export const deletePurgedSlugStoreRows: Member<'deletePurgedSlugStoreRows'> = (b
 export const deletePurgedSlugHolds: Member<'deletePurgedSlugHolds'> = (brain, sourceId, pages) =>
   storeCall({ member: 'deletePurgedSlugHolds', sourceId }, () => brain.deletePurgedSlugHolds(sourceId, pages.map(p => ({ slug: p.slug, deletedAt: p.deletedAt ?? null }))));
 
-/** The uncommitted occurrences on these pages, by occurrence id (the SQL answer has no order). */
+/** The store keeps no secret store, so no page holds a secret occurrence. */
 export const listPageSecretOccurrences: Member<'listPageSecretOccurrences'> = async (brain, pageIds) =>
   pageIds.length ? storeCall({ member: 'listPageSecretOccurrences' }, () => brain.listPageSecretOccurrences([...pageIds])) as Promise<Array<{ id: string; page_id: number }>> : [];

@@ -114,6 +114,11 @@ export const purgeSubjectPageLive: Member<'purgeSubjectPageLive'> = (brain, sour
 export const listPurgePagesById: Member<'listPurgePagesById'> = (brain, sourceId, pageIds) =>
   storeCall({ member: 'listPurgePagesById' }, () => brain.readPurgeTakePages({ sourceId, pageIds: [...pageIds] }));
 
+/** (store `countPurgeCarryingVersions`) `needle` is the lowered claim and `escaped` its lowered JSON form. */
+export const countPurgeVersionsCarryingClaim: Member<'countPurgeVersionsCarryingClaim'> = (brain, sourceId, needle, escaped, reason) =>
+  storeCall({ member: 'countPurgeVersionsCarryingClaim' }, () => brain.countPurgeCarryingVersions({
+    sourceId, claimLower: needle, claimJson: escaped, reason }));
+
 /** The store gets the same three needles the SQL binds: lowered, exact and the lowered fence cell. */
 export const listStagingsHoldingClaim: Member<'listStagingsHoldingClaim'> = (brain, sourceId, claim) =>
   storeCall({ member: 'listStagingsHoldingClaim' }, () => brain.listStagingsHoldingClaim({
@@ -121,6 +126,12 @@ export const listStagingsHoldingClaim: Member<'listStagingsHoldingClaim'> = (bra
 
 /** The store keeps no raw staging parts, so there is no part edge to read. */
 export const listStagingPartEdges: Member<'listStagingPartEdges'> = async () => [];
+
+/** The store counts by the fact ids; every caller passes `refs` as those ids in text. */
+export const countPurgeReviewRows: Member<'countPurgeReviewRows'> = async (brain, sourceId, _refs, factIds) => {
+  const n = await storeCall({ member: 'countPurgeReviewRows' }, () => brain.countPurgeReviewRows({ sourceId, factIds: [...factIds] })) as { q: number; rp: number; dp: number };
+  return { decide_review_queue: n.q, decide_review_proposals: n.rp, decide_proposals: n.dp };
+};
 
 /** (store `matchPurgeCandidates`) */
 export const listPurgeMatchCandidates: Member<'listPurgeMatchCandidates'> = (brain, sourceId, text) =>
@@ -130,6 +141,9 @@ export const listRequestsCarryingClaim: Member<'listRequestsCarryingClaim'> = (b
   storeCall({ member: 'listRequestsCarryingClaim' }, () => brain.listRequestsCarryingClaim({
     sourceId: q.sourceId, claimLower: q.claimLower, claimJson: q.claimJson, reason: q.reason, limit: q.limit }));
 
+export const listRequestsHoldingStagings: Member<'listRequestsHoldingStagings'> = (brain, sourceId, stagingIds) =>
+  storeCall({ member: 'listRequestsHoldingStagings' }, () => brain.listRequestsHoldingStagings({ sourceId, stagingIds: [...stagingIds] }));
+
 /** (store `listSegmentedPurgeBodies`, the live pages) */
 export const listSegmentedPageBodies: Member<'listSegmentedPageBodies'> = (brain, sourceId, limit) =>
   storeCall({ member: 'listSegmentedPageBodies' }, () => brain.listSegmentedPurgeBodies({ sourceId, store: 'pages', limit }));
@@ -137,6 +151,15 @@ export const listSegmentedPageBodies: Member<'listSegmentedPageBodies'> = (brain
 /** (store `listSegmentedPurgeBodies`, the saved versions) */
 export const listSegmentedVersionBodies: Member<'listSegmentedVersionBodies'> = (brain, sourceId, limit) =>
   storeCall({ member: 'listSegmentedVersionBodies' }, () => brain.listSegmentedPurgeBodies({ sourceId, store: 'page_versions', limit }));
+
+/**
+ * (store `probePurgeDerivations`) One batch of the stored derivation results after `cursor`: the rows walked, the claim candidates,
+ * those a sweep covers and holds the claim, those it does not, and the last key. The store walks from the cursor and stops at the batch.
+ */
+export const probePurgeDerivations: Member<'probePurgeDerivations'> = (brain, sourceId, needles, pageIds, patterns, cursor, rows) =>
+  storeCall({ member: 'probePurgeDerivations' }, () => brain.probePurgeDerivations({
+    sourceId, needles: [...needles], pageIds: [...pageIds], patterns: [...patterns],
+    cursor: cursor ? { page: cursor[0], pipeline: cursor[1], occurrence: cursor[2] } : null, rows })) as ReturnType<Member<'probePurgeDerivations'>>;
 
 /**
  * The claims' derivation forms: each claim normalized as the fact fingerprint does, then folded (a final sigma to sigma, a dotted
@@ -148,6 +171,19 @@ export const listDerivationClaimForms: Member<'listDerivationClaimForms'> = asyn
   return await storeCall({ member: 'listDerivationClaimForms' }, () => brain.listDerivationClaimForms({ claims: list })) as string[];
 };
 
+export const countLegacyDerivedPages: Member<'countLegacyDerivedPages'> = (brain, sourceId) =>
+  storeCall({ member: 'countLegacyDerivedPages' }, () => brain.countLegacyDerivedPages({ sourceId }));
+
+/** (store `listPageSourcePaths`) */
+export const listPageSourcePathsForPurge: Member<'listPageSourcePathsForPurge'> = async (brain, pageIds) => {
+  const paths = await storeCall({ member: 'listPageSourcePathsForPurge' }, () => brain.listPageSourcePaths({ pageIds: [...pageIds] })) as string[];
+  return paths.map(source_path => ({ source_path }));
+};
+
+/** (store `listFactNeighbours`) */
+export const listNearestFactsForPurge: Member<'listNearestFactsForPurge'> = (brain, embedding, sourceId, model, fact) =>
+  storeCall({ member: 'listNearestFactsForPurge' }, () => brain.listFactNeighbours({ embedding, sourceId, model, claim: fact }));
+
 export const countPurgeProbe: Member<'countPurgeProbe'> = async (brain, probe, rows) => {
   // The SQL arms refuse a bad bound before they build a statement (boundedCountSql); so does a probe the store never sees.
   if (!Number.isSafeInteger(rows) || rows < 0) throw new Error('purge probe: the row bound must be a non-negative integer');
@@ -155,4 +191,13 @@ export const countPurgeProbe: Member<'countPurgeProbe'> = async (brain, probe, r
   if (route.kind === 'none') return 0;
   if (route.kind === 'receipt') return storeCall({ member: 'countPurgeProbe' }, () => brain.countPurgeStoreProbe({ probe: route.probe, rows }));
   return storeCall({ member: 'countPurgeProbe' }, () => brain.countPurgeProbe({ ...route.args, rows }));
+};
+
+export const listPurgeProbeItems: Member<'listPurgeProbeItems'> = async (brain, probe) => {
+  const route = probeRoute('listPurgeProbeItems', probe);
+  if (route.kind === 'none') return [];
+  if (route.kind === 'receipt') return storeCall({ member: 'listPurgeProbeItems' }, () => brain.listPurgeStoreProbeItems({ probe: route.probe })) as Promise<string[]>;
+  const items = await storeCall({ member: 'listPurgeProbeItems' }, () => brain.listPurgeProbeItems(route.args)) as string[] | null;
+  if (items == null) return refuseMember('listPurgeProbeItems', `naming the ${probe.kind === 'named' ? probe.table : probe.kind} rows`);
+  return items;
 };

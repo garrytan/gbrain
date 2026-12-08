@@ -1,3 +1,10 @@
+import * as lostFenceReads from './lost-fence-reads.ts';
+import * as repairFenceScans from './repair-fence-scans.ts';
+import * as labelRepairReads from './label-repair-reads.ts';
+import * as factTextRepair from './fact-text-repair.ts';
+import * as remediationRecords from './remediation-records.ts';
+import * as factsHoldingPurges from './facts-holding-purges.ts';
+import * as factsPurgeTx from './facts-purge-tx.ts';
 import * as factsHeld from './facts-held.ts';
 import * as factsCycleFence from './facts-cycle-fence.ts';
 import * as factRelinkWrites from './fact-relink-writes.ts';
@@ -230,6 +237,13 @@ const { readBrainMode: _brainModeHelper, ...writerReleaseMembers } = writerRelea
 const { readManagedSyncOrphanRows: _orphanRowsHelper, ...managedSyncOrphanMembers } = managedSyncOrphans;
 
 export const STORE_MEMBERS = {
+  ...lostFenceReads,
+  ...repairFenceScans,
+  ...labelRepairReads,
+  ...factTextRepair,
+  ...remediationRecords,
+
+  ...factsHoldingPurges, ...factsPurgeTx,
   ...factRelinkWrites, ...factsCycleFence, ...factsHeld,
   ...factsQuoted,
   ...factRelinkAttempts,

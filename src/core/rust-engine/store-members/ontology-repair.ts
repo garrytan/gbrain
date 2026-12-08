@@ -76,3 +76,11 @@ export const deleteRekeyLosers: Member<'deleteRekeyLosers'> = async (brain, ids)
   wholeIds('deleteRekeyLosers', ids);
   await storeCall({ member: 'deleteRekeyLosers' }, () => brain.deleteRekeyLosers({ ids }));
 };
+
+/** `restoreOntologyFact`: restores one row only while it is as the preview saw it; `expired` is true when a withdrawal expired it again. */
+export const restoreOntologyFact: Member<'restoreOntologyFact'> = (brain, f) => {
+  if (!Number.isSafeInteger(f.id)) refuseMember('restoreOntologyFact', 'a fact id that is not an integer');
+  if (f.row_num !== null && !Number.isSafeInteger(f.row_num)) refuseMember('restoreOntologyFact', 'a row number that is not an integer');
+  return storeCall({ member: 'restoreOntologyFact' }, () =>
+    brain.restoreOntologyFact({ id: f.id, sourceId: f.source_id, rowNum: f.row_num, page: f.page, expiredAt: f.expired_at }));
+};
