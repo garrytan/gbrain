@@ -1615,6 +1615,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   readReasonPurgeTombstones(sourceId: string, pair?: ReasonPurgeTombstone): Promise<ReasonPurgeTombstone[]>;
   /** Stores the purged (commit, path) change-reason pairs of a source; returns how many were new. */
   writeReasonPurgeTombstones(sourceId: string, pairs: readonly ReasonPurgeTombstone[]): Promise<number>;
+  /** The same store with the pairs spread into two lists (a fact purge's receipt hits). */
+  insertReasonPurgeTombstones(sourceId: string, commits: string[], paths: string[]): Promise<number>;
   /** The slugs of one source's live quarantined pages, in no set order (engine-sql/sources.ts). */
   listQuarantinedSlugs(sourceId: string): Promise<string[]>;
   /** The live pages of one source whose source_path is in `paths` or whose slug is in `slugs`, in no set order (engine-sql/sources.ts). */

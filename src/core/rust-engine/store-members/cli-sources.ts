@@ -148,6 +148,10 @@ export const readSourceLastCommit: StoreMember<[sourceId: string], string | null
 export const writeReasonPurgeTombstones: StoreMember<[sourceId: string, pairs: readonly ReasonPurgeTombstone[]], number> = async (brain, sourceId, pairs) =>
   Number(await storeCall({ member: 'writeReasonPurgeTombstones', sourceId }, () => brain.writeReasonPurgeTombstones(sourceId, pairs.map(pair => ({ commit_sha: pair.commit_sha, path: pair.path })))));
 
+/** `insertReasonPurgeTombstones` (main's member): the (commit, path) pairs zip up the two lists; the store tombstones each pair, none twice, and answers how many it added. */
+export const insertReasonPurgeTombstones: StoreMember<[sourceId: string, commits: string[], paths: string[]], number> = async (brain, sourceId, commits, paths) =>
+  Number(await storeCall({ member: 'insertReasonPurgeTombstones', sourceId }, () => brain.writeReasonPurgeTombstones(sourceId, commits.map((commit, i) => ({ commit_sha: commit, path: paths[i]! })))));
+
 export const readSourceDeleteImpact: StoreMember<[sourceId: string], SourceDeleteImpact | null> = async (brain, sourceId) => {
   const r = (await storeCall({ member: 'readSourceDeleteImpact', sourceId }, () => brain.readSourceDeleteImpact(sourceId))) as (Omit<SourceDeleteImpact, 'name'> & { name: string | null }) | null;
   return r && { id: r.id, name: r.name ?? r.id, pages: Number(r.pages), chunks: Number(r.chunks), embeddings: Number(r.embeddings), files: Number(r.files), facts: Number(r.facts) };

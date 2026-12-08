@@ -224,6 +224,7 @@ import * as repairPageScans from './repair-page-scans.ts';
 import * as repairFenceScans from './repair-fence-scans.ts';
 import * as repairPlanScans from './repair-plan-scans.ts';
 import * as gitHolds from './git-holds.ts';
+import * as headBlocker from './head-blocker.ts';
 import * as synopsisTier from './synopsis-tier.ts';
 import * as sourceCrMode from './source-cr-mode.ts';
 import * as remoteLinks from './remote-links.ts';
@@ -280,6 +281,7 @@ export const STORE_MEMBERS = {
   ...trustTierReads,
   // Belief ledger writes and the append's reads (rust/docs/store/trust.md, "The belief ledger").
   ...beliefLedger, ...cycleReads,
+  ...headBlocker,
   ...checkpointValidation,
   ...labelDoor,
   // The reads and tombstone edits of a page purge (rust/docs/store/facts.md).

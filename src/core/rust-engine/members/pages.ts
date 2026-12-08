@@ -401,6 +401,9 @@ export const PAGES_MEMBERS = {
   // Writer administration (the reviewed --expected-state digest, the operator lock, transfer prepare and cancel).
   readWriterAdminState: 'persistence_journal',
   writerAdminStore: 'persistence_journal',
+  // The head-blocker probe (engine-sql/head-blocker.ts).
+  readHeadBlockerRows: 'persistence_journal',
+  readRecoveringHeadRow: 'persistence_journal',
   // The managed sync checkpoint's validation reads (engine-sql/checkpoint-validation.ts).
   readIncompleteSyncReceipt: 'persistence_journal',
   readOpenPassWork: 'persistence_journal',
