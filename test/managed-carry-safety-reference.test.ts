@@ -115,6 +115,18 @@ for (const backend of backends) {
       await expect(refresh(engine, owned, 'syncing')).rejects.toThrow(/unique|duplicate/i);
     });
 
+    test('JSON-null request, effect and topology recovery each retain the SQL recovery barrier', async () => {
+      const id = await request(engine, { state: 'committed' });
+      await engine.executeRaw("UPDATE persistence_requests SET recovery='null'::jsonb,recovery_bytes=0 WHERE id=$1::uuid", [id]);
+      await engine.executeRaw("INSERT INTO persistence_effects(request_id,kind,data,state,recovery) VALUES($1::uuid,'barrier','{}'::jsonb,'failed','null'::jsonb)", [id]);
+      await engine.executeRaw(`INSERT INTO persistence_topology_changes(principal_id,request_id,digest,operation,source_id,state,recovery,recovery_bytes)
+        VALUES($1::uuid,$2::uuid,'d','claim','default','failed','null'::jsonb,0)`, [randomUUID(),randomUUID()]);
+      for (const relation of ['persistence_requests','persistence_effects','persistence_topology_changes']) {
+        const [held] = await engine.executeRaw<{ held: number }>(`SELECT COUNT(*)::int AS held FROM ${relation} WHERE recovery IS NOT NULL`);
+        expect(held!.held).toBe(1);
+      }
+    });
+
     test('timestamp offsets reject bad minutes and equal their corresponding instants', async () => {
       await expect(engine.executeRaw(`SELECT '2026-11-18T02:37:05.215-00:99'::timestamptz`)).rejects.toThrow(/time zone|timestamp|date|invalid/i);
       const [row] = await engine.executeRaw<{ same: boolean }>(`SELECT

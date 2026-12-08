@@ -292,6 +292,7 @@ fn extra_value(row: &Row, col: &str, ty: Ty) -> Result<Value> {
 }
 
 fn put_request(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
+    recovery_value(row)?;
     let state = row.req("state")?;
     one_of(row, "state", &state, REQUEST_STATES)?;
     let principal_kind = row.req("principal_kind")?;
@@ -347,14 +348,17 @@ fn remove_request(tx: &mut dyn KvWrite, id: &SeedRow) -> Result<()> {
 
 // ---- persistence_effects -------------------------------------------------------------------
 
-fn put_effect(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
+fn recovery_value(row: &Row) -> Result<Option<Value>> {
     let recovery = json_value(row, "recovery")?;
-    // SQL JSON null still blocks effect execution; Option<Value> cannot preserve that barrier.
-    if recovery.as_ref().is_some_and(serde_json::Value::is_null) {
-        return Err(StoreError::invalid(
-            "carry persistence_effects.recovery: JSON null cannot preserve the recovery barrier",
-        ));
+    if recovery.as_ref().is_some_and(Value::is_null) {
+        return Err(StoreError::invalid(format!(
+            "carry {}.recovery: JSON null cannot preserve the recovery barrier",row.relation)));
     }
+    Ok(recovery)
+}
+
+fn put_effect(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
+    let recovery = recovery_value(row)?;
     let state = row.req("state")?;
     one_of(
         row,
@@ -524,7 +528,7 @@ fn put_topology_change(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
             .map(|id| id.to_ascii_lowercase())
             .collect(),
         state: row.req("state")?,
-        recovery: json_value(row, "recovery")?.filter(|v| !v.is_null()),
+        recovery: recovery_value(row)?,
         recovery_bytes: req_i64(row, "recovery_bytes")?,
         intent_bytes: req_i64(row, "intent_bytes")?,
         terminal_bytes: req_i64(row, "terminal_bytes")?,
