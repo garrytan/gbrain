@@ -13,7 +13,7 @@ parityTest('origin scans retain source paths, byte order and bounded body previe
   expect(rows.map(r=>r.source_path)).toEqual(['a.md','b.md']);
   expect(rows[1]!.head).toHaveLength(400);
   expect(rows.every(r=>typeof r.revision==='string')).toBe(true);
-  for(const row of rows) expect(row.revision).toBe((await engine.getPage(row.slug,{sourceId:'work'}))!.knowledge_revision);
+  for(const row of rows) expect(row.revision).toBe((await engine.getPage(row.slug,{sourceId:'work'}))!.knowledge_revision!);
   return rows.map(({id,revision,...row})=>row);
 });
 parityTest('origin scans exclude soft-deleted rows and other sources',{methods:['listPagesByOriginPath']},async engine=>{
