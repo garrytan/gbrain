@@ -461,16 +461,19 @@ export async function readUnslottedTransitionRows(
   const limit = Math.max(1, Math.min(opts.limit ?? MAX_UNSLOTTED_TRANSITION_ROWS, 500));
   sqlParams.push(limit);
   const rows = await engine.executeRaw<UnslottedTransitionRow>(
-    `WITH ranked AS (
+    `WITH cand AS MATERIALIZED (
+       SELECT f.id FROM facts f
+       WHERE f.entity_slug = ANY($${n + 2}::text[])
+         AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[]))
+     ), ranked AS (
        SELECT f.id, f.source_id, f.entity_slug, f.valid_from, f.source_markdown_slug, f.fact, f.attributed_to, f.kind,
               ROW_NUMBER() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY f.valid_from DESC, f.id DESC) AS _rn
        FROM facts f
-       WHERE ${where} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL AND f.dimension IS NULL AND f.valid_from IS NOT NULL
+       WHERE f.id IN (SELECT id FROM cand) AND ${where} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL AND f.dimension IS NULL AND f.valid_from IS NOT NULL
          AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL}
          AND (f.attributed_to IS NULL OR f.attributed_to <> 'assistant')
          AND (f.kind IS NULL OR f.kind IN ('fact', 'event'))
-         AND f.fact ~* $${cueParam}
-         AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[]))${floorSql}
+         AND f.fact ~* $${cueParam}${floorSql}
      )
      SELECT id, source_id, entity_slug, valid_from, source_markdown_slug, fact, attributed_to, kind
      FROM ranked WHERE _rn <= $${sqlParams.length}
