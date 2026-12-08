@@ -372,20 +372,6 @@ export function sessionCalls(ctx: SessionCallsContext) {
   };
   const txnSettled = new Map<string, Promise<unknown>>();
 
-  const positionWire = (v: unknown): { sequence: number; index: number } | null => {
-    const p = v as { sequence?: unknown; index?: unknown } | null;
-    const sequence = Number(p?.sequence), index = Number(p?.index);
-    return p && Number.isSafeInteger(sequence) && Number.isSafeInteger(index) ? { sequence, index } : null;
-  };
-
-  /** The position a committed transaction's engine reports (`lastCommitPosition`), or null (no commit log, or none). */
-  const committedPosition = async (engine: unknown): Promise<unknown> => {
-    const read = (engine as { lastCommitPosition?: () => Promise<unknown> } | null)?.lastCommitPosition;
-    if (typeof read !== 'function') return null;
-    // A brain with no commit log refuses the read; the commit reply then carries null, as it always did.
-    try { return (await read.call(engine)) ?? null; } catch { return null; }
-  };
-
   const closeCalls = () => {
     for (const [cb, pending] of callbacks) { clearTimeout(pending.timer); callbacks.delete(cb); pending.reject(servedCallbackTimeout(pending.call.member, 0)); }
     // A transaction the client held rolls back with its connection.
@@ -395,4 +381,18 @@ export function sessionCalls(ctx: SessionCallsContext) {
   };
 
   return { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, refusedReusedId, refuseMalformed, onTxnFrame, closeCalls };
+}
+
+function positionWire(v: unknown): { sequence: number; index: number } | null {
+  const p = v as { sequence?: unknown; index?: unknown } | null;
+  const sequence = Number(p?.sequence), index = Number(p?.index);
+  return p && Number.isSafeInteger(sequence) && Number.isSafeInteger(index) ? { sequence, index } : null;
+}
+
+/** The position a committed transaction's engine reports (`lastCommitPosition`), or null (no commit log, or none). */
+async function committedPosition(engine: unknown): Promise<unknown> {
+  const read = (engine as { lastCommitPosition?: () => Promise<unknown> } | null)?.lastCommitPosition;
+  if (typeof read !== 'function') return null;
+  // A brain with no commit log refuses the read; the commit reply then carries null, as it always did.
+  try { return (await read.call(engine)) ?? null; } catch { return null; }
 }

@@ -217,7 +217,7 @@ describe('(a) the frame kinds and the served call path', () => {
       'served/session.ts | callFields | fn': 'validates a whole-operation name before it enters the served switch queue',
       'served/session.ts | onFrame | case call, case cancel, case cbresult, case fn, case hello, case repl_ack, case repl_detach, case repl_follow, case repl_snap_window, case txn, hello': 'the served frame switch, ruled kind by kind in the next test',
       'served/session.ts | prepareCall | fn': 'names a whole operation by `name`, not `member`; its refusal is remoteCallRefusal',
-      'served/session.ts | writeFrame | result': 'a check on the session\'s own outgoing answer, not on an incoming frame',
+      'served/session.ts | writeLengthFrame | result': 'a check on the session\'s own outgoing answer, not on an incoming frame',
     });
   });
 
