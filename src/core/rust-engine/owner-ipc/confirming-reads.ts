@@ -84,6 +84,8 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  expireFactAtDate: 'listFactsByEntity for the affected entity before another attempt',
+  expireFactSuperseded: 'listFactsByEntity for the affected entity before another attempt',
   insertRemirrorEffects: 'readRemirrorEffects for the same request before another attempt',
   insertWithdrawalEffects: 'readRemirrorEffects for the same request before another attempt',
   insertTopologyChange: 'readTopologyChange for the same principal and request before another attempt',

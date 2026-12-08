@@ -178,6 +178,7 @@ test/engine-parity/decide-store.test.ts
 test/engine-parity/doctor-fence-census.test.ts
 test/engine-parity/duplicate-import.test.ts
 test/engine-parity/extraction.test.ts
+test/engine-parity/fact-expiry-direct.test.ts
 test/engine-parity/fact-purge-writes-direct.test.ts
 test/engine-parity/fact-write-reads-direct.test.ts
 test/engine-parity/facts.test.ts

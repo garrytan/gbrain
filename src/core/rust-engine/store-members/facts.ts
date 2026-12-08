@@ -303,3 +303,11 @@ export const migrateFactsToCanonical: Member<'migrateFactsToCanonical'> = async 
     brain.migrateFactsToCanonical(phantomSlug, canonicalSlug, sourceId));
   return { migrated };
 };
+
+export const expireFactSuperseded: Member<'expireFactSuperseded'> = async (brain, factId, validUntil) => {
+  await storeCall({ member: 'expireFactSuperseded' }, () => brain.expireFactUntil({ id: factId, until: validUntil }));
+};
+
+export const expireFactAtDate: Member<'expireFactAtDate'> = async (brain, factId, today) => {
+  await storeCall({ member: 'expireFactAtDate' }, () => brain.expireFactUntil({ id: factId, until: today }));
+};
