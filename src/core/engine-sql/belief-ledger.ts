@@ -59,3 +59,12 @@ export async function readOpenBeliefLifetimes(exec: LegacyUnscopedRead, pairs: r
 export async function endBeliefLifetime(exec: SqlExecutor, lifetime: string): Promise<void> {
   await exec.executeRaw('UPDATE belief_page_lifetimes SET ended_at = clock_timestamp() WHERE page_lifetime = $1::uuid AND ended_at IS NULL', [lifetime]);
 }
+
+export interface BeliefSuppression { id: number; subject_key: string; field: string; purge_request: string; field_hash: string; released_hash: string | null }
+
+export async function readBeliefRedactions(exec: LegacyUnscopedRead, sourceId: string, subjectKeys: readonly string[], fieldHashes: readonly string[]): Promise<BeliefSuppression[]> {
+  const rows = await exec.executeRaw<BeliefSuppression>(`SELECT id, subject_key, field, purge_request::text AS purge_request, field_hash, released_hash
+    FROM belief_redactions WHERE source_id = $1 AND (subject_key = ANY($2::text[]) OR field_hash = ANY($3::text[]))`,
+  [sourceId, [...subjectKeys], [...fieldHashes]]);
+  return rows.map(r => ({ ...r, id: Number(r.id) }));
+}

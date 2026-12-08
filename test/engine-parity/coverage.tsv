@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 444/686
+# covered: 447/689
+# belief_suppressions_direct: 3/3
 # page_purge_journal_direct: 6/6
 # purge_plan_reads_direct: 6/6
 # writer_release_direct: 1/1
@@ -91,6 +92,9 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readBeliefRedactions	belief_suppressions_direct	yes	2	no	yes	yes	serves
+registerPurgeRedaction	belief_suppressions_direct	yes	2	no	yes	yes	serves
+releasePurgeRedactionsForField	belief_suppressions_direct	yes	1	no	yes	yes	serves
 listRequestsForSlugs	page_purge_journal_direct	yes	2	no	yes	yes	serves
 readJournalCeiling	page_purge_journal_direct	yes	1	no	yes	yes	serves
 sweepJournalChunk	page_purge_journal_direct	yes	1	no	yes	yes	serves

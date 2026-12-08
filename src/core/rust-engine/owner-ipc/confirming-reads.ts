@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readBeliefRedactions',
   'listRequestsForSlugs', 'readJournalCeiling', 'sweepJournalChunk', 'readEffectBytes',
   'listStagingPartEdges', 'listStagingsHoldingClaim', 'purgeSubjectPageLive', 'listPurgePagesById', 'listPurgeMatchCandidates', 'listRequestsCarryingClaim',
   'listWriteRequestRows', 'listWriteRequestsByRequestIds',
@@ -69,6 +70,9 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  registerPurgeRedaction: 'readBeliefRedactions for the source and subject; confirm before another attempt',
+  releasePurgeRedactionsForField: 'readBeliefRedactions for the source and subject; confirm before another attempt',
+
   redactWriteRequestRow: 'readWriteRequest and counter rows for the affected request; confirm before another attempt',
   releaseTerminalBytes: 'readWriteRequest and counter rows for the affected request; confirm before another attempt',
 

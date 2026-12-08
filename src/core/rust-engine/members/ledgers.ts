@@ -3,6 +3,9 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const LEDGER_MEMBERS = {
+  readBeliefRedactions: 'belief_ledger',
+  registerPurgeRedaction: 'belief_ledger',
+  releasePurgeRedactionsForField: 'belief_ledger',
   listDerivedStreamSlugs: 'belief_ledger',
   listMissingPreimages: 'belief_ledger',
   redactPurgedBeliefKeys: 'belief_ledger',
