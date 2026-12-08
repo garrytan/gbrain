@@ -259,10 +259,25 @@ function route(input: TerminalInput): Partial_ {
     return diagnosis(input, code, origin, `The write ended ${code} with no recorded origin${input.compacted ? ' (its receipt was compacted)' : ''}.`);
   }
   if (code === 'source_changed') {
-    const known = stringField(detail, 'reason') ?? (input.error_message ? writeFailureDiagnostic(code, input.error_message).reason : null);
+    const known = stringField(detail, 'reason') ?? origin ?? (input.error_message ? writeFailureDiagnostic(code, input.error_message).reason : null);
     if (!known || known === 'source_changed') return diagnosis(input, code, origin, `The write was refused source_changed with no recorded cause${input.compacted ? ' (its receipt was compacted)' : ''}.`);
     // #6712 PR 2 (L4): the recorded reason picks the exit; the verdict text is the fault table's row for it.
     const row = (key: string) => { const v = classifySyncFault({ code, detail: key }); return { class: v.class, safe_actions: v.safe_actions, needs_human: v.needs_human, human_reason: v.human_reason, escalate: escalateOf(key) }; };
+    if (known === 'uncommitted_local_edit') {
+      return { category: 'file_conflict', code, origin: 'uncommitted_local_edit', class: 'page', safe_actions: ['retry'], needs_human: false,
+        escalate: 'the file stays uncommitted past the edit window (decide whether to commit or reconcile)',
+        action: { argv: ['gbrain', 'repair', 'file-drift', '--source', source, '--slug', input.slug, '--prefer', 'database'], consent: [], actor: 'agent', requires_exclusive: false,
+          why: `The canonical file of ${input.slug} held an uncommitted local edit when this write ran. Commit or finish editing the file and retry with a new request id, or preview reconciliation first.`,
+          verify: { argv: failuresArgv(source) }, docs: 'docs/guides/write-refusals.md#uncommitted_local_edit' } };
+    }
+    if (known === 'sync_held') {
+      return { category: 'file_conflict', code, origin: 'sync_held', class: 'page', safe_actions: ['repair'], needs_human: true,
+        human_reason: 'Sync holds this canonical file because it cannot be imported; repair the held file on the brain host before resubmitting.',
+        escalate: 'always: a held file stays read-only until repaired',
+        action: { argv: ['gbrain', 'sources', 'retry-held', source, '--json'], consent: [], actor: 'host_admin', requires_exclusive: false,
+          why: `Sync holds the canonical file of ${input.slug}; inspect and repair the held file on the brain host, then resubmit with a new request id.`,
+          verify: { argv: failuresArgv(source) }, docs: 'docs/guides/repair.md#held-files' } };
+    }
     if (known === 'file_database_drift' || known === 'canonical_path_occupied' || known === 'unbound_source') {
       return { category: 'file_conflict', code, origin: origin ?? known, ...row('file_database_drift'),
         action: { argv: ['gbrain', 'repair', 'file-drift', '--source', source, '--slug', input.slug, '--prefer', 'database'], consent: [], actor: 'agent', requires_exclusive: false,
@@ -366,6 +381,7 @@ const RESUBMITTED_WRITES = new Set(['put_page', 'put_pages', 'capture', 'delete_
  * grandfather) is stored as `put_page` under its own intent kind, which names it while the intent survives.
  */
 export function faultOperation(operation: string, intentKind: string | null | undefined): string {
+  if (operation === 'fast_import_head') return 'managed_fast_import_head';
   return operation === 'put_page' && intentKind && (intentKind === 'canonical_reconcile' || intentKind.startsWith('managed_')) ? intentKind : operation;
 }
 

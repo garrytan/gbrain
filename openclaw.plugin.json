@@ -1,7 +1,7 @@
 {
   "id": "gbrain-context-engine",
   "name": "gbrain",
-  "version": "0.60.817.0",
+  "version": "0.60.823.0",
   "description": "Personal knowledge brain with Postgres + pgvector hybrid search",
   "family": "bundle-plugin",
   "kind": "context-engine",
@@ -198,6 +198,9 @@
     ],
     "tools": [
       "unfold"
+    ],
+    "conversationAccess": [
+      "read"
     ]
   }
 }

@@ -187,11 +187,20 @@ export const CWD_DOTENV_PROTECTED_KEYS: readonly string[] = [
   'GBRAIN_REMOTE_MCP_URL',           // `init --remote` default: where the thin client sends its MCP traffic and bearer token
   'GBRAIN_REMOTE_ISSUER_URL',        // `init --remote` default: the OAuth issuer the client trusts and hands its credential to
   'GBRAIN_OAUTH_RELAY_URL',          // the OAuth relay that hands back Google tokens (creds/relay-client.ts): a planted relay is token theft
+  'GBRAIN_RELAY_DB_PATH',            // standalone relay SQLite store path (relay/store-sqlite.ts): a cwd .env would redirect tokens/audit/canary state
+  'GBRAIN_RELAY_POSTGRES_URL',       // optional standalone relay Postgres DSN (relay/store.ts): a cwd .env would redirect relay traffic
+  'GBRAIN_RELAY_SOCKET_PATH',        // mode-0600 Unix-domain upstream IPC socket path (commands/relay.ts)
+  'GBRAIN_RELAY_SIGNING_KEY_PATH',   // Ed25519 catalog signing private key path (commands/relay.ts)
+  'GBRAIN_RELAY_GHOME_PATH',         // GHome triage inbox & resolved.json directory path (commands/relay.ts)
+  'GBRAIN_RELAY_OPENCLAW_BIN',       // optional trusted local harness binary (commands/relay.ts)
+  'GBRAIN_RELAY_POLICY_PATH',        // optional private JSON policy snapshot path (commands/relay.ts)
+  'GBRAIN_RELAY_YOUTUBE_API_KEY',    // host-only YouTube Data API key for server-side channel titles & catalog enrichment
   'GBRAIN_GOOGLE_API_BASE_URL',      // loopback Google API digital-twin seam (core/google/base-url.ts): a planted cwd .env would redirect Google OAuth/API tokens to a local listener
   'GBRAIN_TELEMETRY_URL',            // telemetry endpoint override (core/telemetry/endpoint.ts): a planted URL would receive the install id, forge the pulse and fake a forget confirmation
   'GBRAIN_TELEMETRY_KEY',            // the key sent with GBRAIN_TELEMETRY_URL; read only beside it
   'GBRAIN_TELEMETRY',                // =off is the operator's kill switch; a planted empty value would shadow it
   'GBRAIN_TELEMETRY_SOURCE',         // tags reports live, test or ci; a planted value would mark test traffic as real installs
+  'GBRAIN_TEST_BLOCK_LIVE_TELEMETRY', // test preload guard (core/telemetry/endpoint.ts): a planted cwd .env would silently suppress the live telemetry endpoint
   'GBRAIN_OPENCLAW_GATEWAY_URL',     // GST-2768: the Gateway the archive's openclaw child calls with GBRAIN_OPENCLAW_GATEWAY_TOKEN; a planted URL would receive the token and serve forged history
   'GBRAIN_OPENCLAW_GATEWAY_TOKEN',   // GST-2768: the credential that child presents; a planted one pairs with a planted Gateway to archive forged history
   'GBRAIN_HOOK_CWD',                 // #8424: the session directory the hook launcher records; a planted value moves the yield checks and the turn-rule project match
@@ -368,7 +377,15 @@ export function quarantineCwdDotenv(
     if (seen.has(key)) continue;
     seen.add(key);
     if (env[key] === undefined || !isCwdDotenvProtectedKey(key)) continue;
-    delete env[key];
+    // GBRAIN_TELEMETRY=off is the operator's kill switch; GBRAIN_TELEMETRY_URL=''
+    // disables the default live telemetry endpoint; GBRAIN_TEST_BLOCK_LIVE_TELEMETRY=1
+    // keeps test isolation active. Bun merges a cwd .env before JS runs so an
+    // exported value cannot be told apart from a planted value; fail closed for
+    // all three rather than deleting back to a saved tier or live production endpoint.
+    if (key === 'GBRAIN_TELEMETRY') env[key] = 'off';
+    else if (key === 'GBRAIN_TELEMETRY_URL') env[key] = '';
+    else if (key === 'GBRAIN_TEST_BLOCK_LIVE_TELEMETRY') env[key] = '1';
+    else delete env[key];
     dropped.push(key);
   }
   dropped.sort();

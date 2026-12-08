@@ -34,10 +34,12 @@ import {
   createBenchmarkBrain,
   resetTables,
 } from '../../src/eval/longmemeval/harness.ts';
-import { haystackToPages, type LongMemEvalQuestion } from '../../src/eval/longmemeval/adapter.ts';
+import { haystackToPages, sessionSlug, type LongMemEvalQuestion } from '../../src/eval/longmemeval/adapter.ts';
+import { buildSlugToRawMap, distinctRetrievedSessions } from '../../src/eval/longmemeval/metrics.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { hybridSearch } from '../../src/core/search/hybrid.ts';
 import type { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import type { SearchResult } from '../../src/core/types.ts';
 
 const FIXTURE_PATH = join(import.meta.dir, '..', 'fixtures', 'longmemeval-mini.jsonl');
 const TOP_K = 5;
@@ -82,24 +84,19 @@ async function runQuestion(
     expansion: false,
     graph_signals: graphSignalsOn,
   });
-  const sessionIds = uniqSessionIds(results);
+  const sessionIds = uniqSessionIds(results, q);
   const gt = new Set(q.answer_session_ids ?? []);
   const hit = sessionIds.some(s => gt.has(s));
   return { question_id: q.question_id, hit, session_ids: sessionIds };
 }
 
-function uniqSessionIds(results: any[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const r of results) {
-    // slug is `chat/<session_id>` per adapter.ts.
-    const sid = (r.slug ?? '').replace(/^chat\//, '');
-    if (sid && !seen.has(sid)) {
-      seen.add(sid);
-      out.push(sid);
-    }
-  }
-  return out;
+// Session pages import under hashed slugs (`chat/s-<hash>`, adapter.ts
+// `sessionSlug`), so a slug tail never equals a raw `answer_session_ids`
+// entry. Map each result back to its raw session id through the importer's
+// own per-question slug map (metrics.ts `buildSlugToRawMap`), the same join
+// the LongMemEval harness scores with.
+function uniqSessionIds(results: SearchResult[], q: LongMemEvalQuestion): string[] {
+  return distinctRetrievedSessions(results, buildSlugToRawMap(q)).map(s => s.session_id);
 }
 
 // ---------------------------------------------------------------------------
@@ -191,6 +188,23 @@ describeFn('v0.40.4 — graph_signals eval gates (longmemeval-mini A/B)', () => 
 
   test('Gate 0: fixture loaded with >=3 questions (sanity)', () => {
     expect(questions.length).toBeGreaterThanOrEqual(3);
+  });
+
+  // Scorer sanity, not a gate. Session pages import under hashed slugs
+  // (`chat/s-<hash>`), so a scorer that compares slug tails to the raw
+  // `answer_session_ids` never finds a hit and every gate below compares
+  // 0 with 0. These two checks prove the scorer can count a known answer.
+  test('scorer sanity: the page slug of a gold session scores as a hit', () => {
+    const q = questions.find(x => (x.answer_session_ids ?? []).length > 0)!;
+    const gold = q.answer_session_ids[0];
+    const page = haystackToPages(q).find(p => p.slug === sessionSlug(q.question_id, gold))!;
+    expect(page).toBeDefined();
+    expect(uniqSessionIds([{ slug: page.slug } as SearchResult], q)).toEqual([gold]);
+  });
+
+  test('scorer sanity: recall@5 is above 0 in each arm on the fixture', () => {
+    expect(offResults.filter(r => r.hit).length).toBeGreaterThan(0);
+    expect(onResults.filter(r => r.hit).length).toBeGreaterThan(0);
   });
 
   test('Gate 1 (QUALITY): no statistically significant regression in wrong direction', () => {

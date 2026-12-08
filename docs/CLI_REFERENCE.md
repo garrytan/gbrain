@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **275 commands**, **789 flags**, **4 `--json` fields**, **574 config keys**, and **986 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **276 commands**, **789 flags**, **4 `--json` fields**, **580 config keys**, and **986 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -277,6 +277,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain reindex-frontmatter` | — | Run `gbrain reindex-frontmatter --help`. |
 | `gbrain reindex-search-vector` | — | Recreate FTS triggers + backfill under $GBRAIN_FTS_LANGUAGE (default 'english') |
 | `gbrain reinit-pglite` | — | Run `gbrain reinit-pglite --help`. |
+| `gbrain relay` | — | Standalone isolated MCP relay surface (POST /relay/mcp) |
 | `gbrain remember` | `--claim-metric`, `--claim-period`, `--claim-unit`, `--claim-value`, `--content-origin`, `--entity`, `--expected-revision`, `--facet`, `--fact`, `--force`, `--infer-entity`, `--items`, `--kind`, `--provenance`, `--replaces`, `--request-id`, `--share`, `--source-id`, `--ttl`, `--valid-from`, `--visibility` | Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. |
 | `gbrain remote` | — | Run `gbrain remote --help`. |
 | `gbrain repair` | — | Preview/apply residual repairs (timeline, visibility, safe-chunks) |
@@ -421,7 +422,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 
 ## Config key namespaces
 
-All 574 contracted configuration keys grouped by namespace (read/write via `gbrain config get <key>` and `gbrain config set <key> <value>`; full list in [`docs/contracts/public-surface.json`](contracts/public-surface.json)).
+All 580 contracted configuration keys grouped by namespace (read/write via `gbrain config get <key>` and `gbrain config set <key> <value>`; full list in [`docs/contracts/public-surface.json`](contracts/public-surface.json)).
 
 | Namespace | Keys |
 | --- | ---: |
@@ -478,7 +479,7 @@ All 574 contracted configuration keys grouped by namespace (read/write via `gbra
 | `orphans.*` | 2 |
 | `pages.*` | 3 |
 | `people.*` | 3 |
-| `persistence.*` | 39 |
+| `persistence.*` | 45 |
 | `planner.*` | 2 |
 | `pricing.*` | 1 |
 | `proposals.*` | 6 |

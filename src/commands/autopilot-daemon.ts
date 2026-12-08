@@ -15,7 +15,8 @@ import { registerCleanup } from '../core/process-cleanup.ts';
 import { dispatchAutopilotTick, sleepWatchingHeads } from './autopilot-dispatch.ts';
 import { readTickHealth } from './autopilot-health.ts';
 import type { BrainHealth } from '../core/types.ts';
-import { writeAutopilotHeartbeat } from '../core/autopilot-heartbeat.ts';
+import { databaseUrlFingerprint, writeAutopilotHeartbeat, type AutopilotHeartbeatEngine } from '../core/autopilot-heartbeat.ts';
+import { canonicalFilesystemPath } from '../core/persistence/root-registry.ts';
 import { runNightlyQualityProbeStep, runParserProbeStep } from './autopilot-probes.ts';
 import { resolveChildCliInvocation } from '../core/minions/job-isolation.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
@@ -70,6 +71,37 @@ export interface AutopilotDaemonState {
   pausedAnnounced: boolean;
   /** GBRA-133 2a.4: per source, the checkout HEAD this daemon last dispatched (or decided) a freshness sync for. */
   freshnessHeads: Map<string, string>;
+}
+
+async function resolveHeartbeatTarget(
+  engine: BrainEngine,
+  cfg: ReturnType<typeof loadConfig>,
+): Promise<{ engine: AutopilotHeartbeatEngine; brain_id: string | null; db_url_sha256: string | null }> {
+  let brainId: string | null = null;
+  try {
+    brainId = await engine.readPersistenceBrainId();
+  } catch { // silent-read-ok: heartbeat stays usable if persistence_brain is unavailable
+  }
+  let activeUrl: string | null;
+  switch (engine.kind) {
+    case 'postgres':
+      activeUrl = (engine as { connectedDatabaseUrl?: string }).connectedDatabaseUrl ?? cfg?.database_url ?? null;
+      break;
+    case 'pglite':
+    case 'rust':
+      activeUrl = null;
+      break;
+    default: {
+      const unreachable: never = engine.kind;
+      void unreachable;
+      activeUrl = null;
+    }
+  }
+  return {
+    engine: engine.kind,
+    brain_id: brainId,
+    db_url_sha256: databaseUrlFingerprint(activeUrl, process.env),
+  };
 }
 
 export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): Promise<void> {
@@ -241,6 +273,7 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
     1,
     Number(process.env.GBRAIN_AUTOPILOT_MAX_RECONNECT_FAILS) || 30,
   );
+  let heartbeatTarget = await resolveHeartbeatTarget(engine, cfg);
 
   while (!state.stopping) {
     const cycleStart = Date.now();
@@ -248,7 +281,8 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
     // Refresh the lock mtime so another cron-fired autopilot doesn't
     // declare the instance stale after 10 minutes (Codex C).
     try { utimesSync(lockPath, new Date(), new Date()); } catch { /* best-effort */ }
-    writeAutopilotHeartbeat({ phase: 'cycle', interval_s: null, base_interval_s: baseInterval, next_tick_at: null });
+    const canonicalRepoPath = (() => { try { return canonicalFilesystemPath(repoPath); } catch { return repoPath; } })();
+    writeAutopilotHeartbeat({ phase: 'cycle', interval_s: null, base_interval_s: baseInterval, next_tick_at: null, repo_path: canonicalRepoPath, ...heartbeatTarget });
 
     if (processingState && !processingState.snapshot.processing_ready) {
       await new Promise(r => setTimeout(r, 250));
@@ -360,8 +394,10 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
     await runNightlyQualityProbeStep(engine, cfg);
     await runParserProbeStep(engine, cfg);
 
+    // Refresh target identity after reconnect/cycle so DB recreations or transient boot reads converge.
+    heartbeatTarget = await resolveHeartbeatTarget(engine, cfg);
     // Wait for next cycle; #7003: --status grades staleness from this daemon's own next tick.
-    writeAutopilotHeartbeat({ phase: 'sleep', interval_s: interval, base_interval_s: baseInterval, next_tick_at: new Date(Date.now() + interval * 1000).toISOString() });
+    writeAutopilotHeartbeat({ phase: 'sleep', interval_s: interval, base_interval_s: baseInterval, next_tick_at: new Date(Date.now() + interval * 1000).toISOString(), repo_path: canonicalRepoPath, ...heartbeatTarget });
     if (useMinionsDispatch) await sleepWatchingHeads(engine, state, { sleepMs: interval * 1000, baseInterval, jsonMode }, { notifierActive: () => notifier !== null });
     else await new Promise(r => setTimeout(r, interval * 1000));
   }

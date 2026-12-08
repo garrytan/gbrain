@@ -3,7 +3,7 @@ import net, { type Server, type Socket } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, lstatSync, unlinkSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import { OperationError, opError } from '../ops/contract.ts';
+import { OperationError, markNotAdmitted, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { redactConnectionInfo } from '../audit/redact-connection-info.ts';
 import type { Action } from '../agent-output.ts';
@@ -409,7 +409,10 @@ export function restoreRecoveryContract(error: OperationError, body: Record<stri
   if (typeof body.code === 'string' && body.code !== error.code) error.canonical = body.code as OperationError['canonical'];
   if (typeof body.detail === 'string') error.detail = body.detail;
   if (typeof body.retryable === 'boolean') error.retryable = body.retryable;
-  if (record(body.fix) && body.code === 'worktree_refreshing') { const { next: _next, command: _command, ...fix } = body.fix; error.fix = fix as unknown as Action; }
+  if (body.not_admitted === true) markNotAdmitted(error);
+  const carryWaitFix = body.code === 'worktree_refreshing'
+    || (body.code === 'source_changed' && body.reason === 'uncommitted_local_edit' && body.retryable === true);
+  if (record(body.fix) && carryWaitFix) { const { next: _next, command: _command, ...fix } = body.fix; error.fix = fix as unknown as Action; }
 }
 
 function remoteOperationError(value: unknown): OperationError {

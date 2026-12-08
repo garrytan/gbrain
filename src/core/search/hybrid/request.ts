@@ -32,6 +32,9 @@ import { type DecideSearchContext, decideMetaFor, resolveAndLaunchDecide } from 
 import { applySearchIntent } from '../decide-retrieval.ts';
 import { liftModeCut } from '../page-rank-cut.ts';
 import { type StageTimer, UNTIMED } from '../stage-timings.ts';
+import { searchLimitCap } from '../eval-pool-depth.ts';
+import { isLiteralQueryOperators, literalQueryOperators, parseQueryOperatorsSafe, type ParsedQueryOperators } from '../query-operators.ts';
+import { safeOperatorsMeta } from '../operator-errors.ts';
 
 /**
  * searchVector's bounded-escalation exhaustion signal: stamped on `degraded`,
@@ -55,7 +58,14 @@ export function vectorPoolMetaSink(req: HybridRequest, degraded: DegradedStageEn
  */
 export interface HybridRequest {
   engine: BrainEngine;
+  /** Raw caller query before operator extraction. */
+  rawQuery: string;
+  /** Positive semantic query (operators stripped). */
   query: string;
+  /** AST-compiled lexical query for English FTS / CJK LIKE. */
+  lexicalQuery: string;
+  /** Single-AST parsed operators (exclusions, OR-fallback, notices). */
+  operators: ParsedQueryOperators;
   opts: HybridSearchOpts | undefined;
   modeInput: ResolveSearchModeInput;
   resolvedMode: ResolvedSearchKnobs;
@@ -123,9 +133,13 @@ export function normalizePaging<T extends { limit?: number; offset?: number }>(o
 
 export async function resolveHybridRequest(
   engine: BrainEngine,
-  query: string,
+  rawQuery: string,
   opts: HybridSearchOpts | undefined,
+  preParsedOperators?: ParsedQueryOperators,
 ): Promise<HybridRequest> {
+  const operators = preParsedOperators ?? (isLiteralQueryOperators(opts) ? literalQueryOperators(rawQuery) : parseQueryOperatorsSafe(rawQuery));
+  const query = operators.cleanQuery;
+  const lexicalQuery = operators.compiledWebsearchQuery;
   // v0.32.3 search-lite mode: resolve the active mode + per-key overrides
   // once at entry. Mode supplies DEFAULTS for intentWeighting, tokenBudget,
   // expansion, and searchLimit when the caller leaves those undefined.
@@ -213,7 +227,8 @@ export async function resolveHybridRequest(
 
   const limit = opts?.limit || resolvedMode.searchLimit;
   const offset = opts?.offset || 0;
-  const innerLimit = perArmPoolLimit(limit, offset, Math.max(PRE_FUSION_POOL_FLOOR, resolvedMode.diverse_pool_depth));
+  const baseInnerLimit = perArmPoolLimit(limit, offset, Math.max(PRE_FUSION_POOL_FLOOR, resolvedMode.diverse_pool_depth));
+  const innerLimit = operators.hasExclusions ? Math.min(baseInnerLimit * 2, searchLimitCap()) : baseInnerLimit;
 
   // v0.32.x search-lite: classify intent once up front. Drives BOTH the
   // legacy auto-detail / salience / recency suggestions AND the new
@@ -313,6 +328,7 @@ export async function resolveHybridRequest(
     // Direct searchKeyword consumers (countMentions, link-extraction, eval)
     // do NOT set this. Knob: search.keywordOrFallback (rationale: ModeBundle).
     orFallback: resolvedMode.keywordOrFallback,
+    recallProbes: true,
     onKeywordIncomplete: (reason) => pushDegraded(degraded, 'keyword_candidates_incomplete', reason),
     // v0.46.15: collect searchVector's bounded-escalation exhaustion signal —
     // engines have no telemetry sink (R2-10); hybrid owns the meta emit.
@@ -346,7 +362,7 @@ export async function resolveHybridRequest(
   }
 
   const req: HybridRequest = {
-    engine, query, opts, modeInput, resolvedMode, cfgForColumn, resolvedCol, limit, offset,
+    engine, rawQuery, query, lexicalQuery, operators, opts, modeInput, resolvedMode, cfgForColumn, resolvedCol, limit, offset,
     suggestions, intentWeightingOn, intentWeights, detail, detailResolved, ctBoost,
     searchOpts, identityTierOpts, aliasHopOpts, degraded,
     vectorPoolUnderfill: undefined,
@@ -398,11 +414,12 @@ export function emitHybridMeta(req: HybridRequest, armMeta: HybridSearchMeta): v
     : armMeta;
   const decide = decideMetaFor(req.decide);
   const answerability = req.decide?.answerability;
-  const meta: HybridSearchMeta = decide || req.rerankMeta || answerability || req.relationalPlan || req.collapse
+  const operatorsMeta = req.operators ? safeOperatorsMeta(req.operators) : undefined;
+  const meta: HybridSearchMeta = decide || req.rerankMeta || answerability || req.relationalPlan || req.collapse || operatorsMeta
     ? {
         ...rawMeta, ...(decide ? { decide } : {}), ...(req.rerankMeta ? { rerank: req.rerankMeta } : {}),
         ...(answerability ? { answerability } : {}), ...(req.relationalPlan ? { relational_plan: req.relationalPlan } : {}),
-        ...(req.collapse ? { collapse: req.collapse } : {}),
+        ...(req.collapse ? { collapse: req.collapse } : {}), ...(operatorsMeta ? { operators: operatorsMeta } : {}),
       }
     : rawMeta;
   try {

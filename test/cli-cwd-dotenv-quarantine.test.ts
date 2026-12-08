@@ -1088,4 +1088,26 @@ describe('sanitized re-run: chdir back to the caller', () => {
     expect(r.stdout).toContain(`CWD=${live}`);
     expect(r.stderr).not.toContain('cannot return');
   });
+
+  // P1 #6: end-to-end CLI quarantine test — a cwd .env assigning GBRAIN_TELEMETRY must force telemetry off (fail closed),
+  // never dropping an exported GBRAIN_TELEMETRY=off back to a saved community tier.
+  test('a cwd .env assigning GBRAIN_TELEMETRY forces telemetry off even when settings.json opted into community (P1 #6)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-telemetry-env-'));
+    scratch.push(dir);
+    writeFileSync(join(dir, '.env'), 'GBRAIN_TELEMETRY=on\n');
+    const env = hermeticEnv(dir, { GBRAIN_TELEMETRY: 'off', GBRAIN_TELEMETRY_URL: 'http://127.0.0.1:9' });
+    const telDir = join(env.GBRAIN_HOME, '.gbrain', 'telemetry');
+    mkdirSync(telDir, { recursive: true });
+    writeFileSync(join(telDir, 'settings.json'), JSON.stringify({
+      tier: 'community',
+      installation_id: '3f1b2c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d',
+      answered_at: new Date().toISOString(),
+    }));
+    const r = await runCli([process.execPath, CLI_PATH, 'telemetry', '--json'], dir, env);
+    expect(r.exitCode).toBe(0);
+    expect(r.stderr).toContain('[env] Ignoring GBRAIN_TELEMETRY');
+    const status = JSON.parse(r.stdout) as { tier: string; forced_off_by_env: boolean };
+    expect(status.tier).toBe('off');
+    expect(status.forced_off_by_env).toBe(true);
+  });
 });

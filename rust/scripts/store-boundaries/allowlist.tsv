@@ -781,3 +781,13 @@ volunteer_events	facts
 
 # ops -> sync
 jobs	seed
+# pre-existing, hidden by the old resolver
+chunk_queries	owner_only
+# pre-existing, hidden by the old resolver
+memory_mutation_reads	generations
+# pre-existing, hidden by the old resolver
+question_reads	generations
+# pre-existing, hidden by the old resolver
+timeline_queries	trust
+# pre-existing, hidden by the old resolver
+timeline_queries	write_receipt

@@ -166,6 +166,8 @@ export class OperationError extends Error {
       ...(this.fenceIssues?.length ? { fence_issues: this.fenceIssues } : {}),
       ...(this.withdrawn ? { withdrawn: this.withdrawn } : {}),
       ...(this.writableSourceIds ? { writable_source_ids: this.writableSourceIds } : {}),
+      ...(this.retryable !== undefined ? { retryable: this.retryable } : {}),
+      ...(provesNotAdmitted(this) ? { not_admitted: true } : {}),
       ...(this.contractVersion !== undefined ? { contract_version: this.contractVersion } : {}),
     };
   }

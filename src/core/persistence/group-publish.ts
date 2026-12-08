@@ -58,6 +58,7 @@ import { timePublicationStep } from './publication-timing.ts';
 import { assertUnboundPublication, classifyUnboundPage } from './unbound-source.ts';
 import { boundPublication, declarePublication, publicationLeaseMs, publicationTransaction, type PublicationBound } from './publication-deadline.ts';
 import { classifyMirrorPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
+import { refreshExpectedHeadPinUnderLock } from './drift-classify.ts';
 import { commitThroughDoor, doorMarker, sourceCanonicalGit, strictChanged } from './git-door.ts';
 import { settleGroupCommitNotes } from './change-reason.ts';
 import { assertNoPrivateCommit, declareStrictPublication } from './git-declared.ts';
@@ -104,7 +105,7 @@ export function singleWrite(row: Pick<WriteRequest, 'operation' | 'intent'>): bo
 /** Whether a prepared member can share a group transaction. */
 export function groupable(row: WriteRequest, prepared: PreparedMutation): boolean {
   if ((row.target_kind ?? 'page') !== 'page' || prepared.target === 'skill_bundle' || prepared.sourceExclusive || prepared.exclusiveSources?.length || prepared.afterEffects
-    || prepared.companions?.length) return false;
+    || prepared.prePageLockValidate || prepared.companions?.length) return false;
   if (syncMember(row)) return !prepared.file && typeof prepared.validate === 'function';
   // A streamed file (large-file.ts) is staged before its publication transaction, which only publishMutation does.
   if (isStreamedContent(prepared.file?.content)) return false;
@@ -326,6 +327,7 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
       if (member.record.staging?.before) return none;
       // A file that moved since preparation takes the single path, which decides between reprepare and refusal.
       if (file.expectedBeforeHash !== undefined && member.record.beforeHash !== file.expectedBeforeHash) return none;
+      if (file.expectedHeadPin && !(await refreshExpectedHeadPinUnderLock(file)).ok) return none;
       files.set(i, member);
     }
     // G2 (git-door.ts): a strict source's members are committed together before the transaction commits.
@@ -441,7 +443,7 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
       if (strict && recorded.size) {
         // GBRA-217: notes are settled after every member applied, so a member a later one made private carries no reason.
         const notes = await settleGroupCommitNotes(tx, [...recorded.keys()].map(i => ({ row: rows[i]!, note: prepared[i]!.file?.commit, outcome: outcomes[i]! })));
-        const commit = await commitThroughDoor(binding.local_path!, [...recorded].map(([i, member], n) => ({ path: member.record.path, planned: member.record.afterHash, note: notes[n] })), lane || joined ? undefined : lock,
+        const commit = await commitThroughDoor(binding.local_path!, [...recorded].map(([i, member], n) => ({ path: member.record.path, planned: member.record.afterHash, note: notes[n], ...(prepared[i]!.file?.expectedHeadPin ? { expectedHeadPin: prepared[i]!.file!.expectedHeadPin } : {}) })), lane || joined ? undefined : lock,
           paths => {
             for (const [i, member] of recorded) {
               const rel = relative(binding.local_path!, member.record.path).split(sep).join('/');
@@ -519,14 +521,14 @@ function seam(name: PublicationBoundary, row: WriteRequest): Promise<void> {
  * another worker now holds is returned as it stands.
  */
 export async function publishSingleWrite(engine: BrainEngine, row: WriteRequest, prepared: PreparedMutation, hostId = hostIdFor(engine), hooks: GroupHooks = {},
-  transaction?: TransactionRunner): Promise<WriteRequest> {
+  transaction?: TransactionRunner, clock?: ClaimPhaseClock): Promise<WriteRequest> {
   const single: PublicationHooks = hooks.projectionPending ? { projectionPending: hooks.projectionPending } : {};
   // PR B: a write deferred behind a refresh takes the plain path, whose refresh-change check runs before anything publishes;
   // GST-1623: so does one held for an import, whose check for a later write that committed first runs there too.
   if (engine.kind !== 'postgres' || row.deferred_refresh_id || row.deferred_import_from != null || !singleWrite(row) || !groupable(row, prepared) || !await writeSwitchOn(engine, 'single_write_group').catch(() => true)) {
-    return publishMutation(engine, row, prepared, hostId, single);
+    return publishMutation(engine, row, prepared, hostId, single, clock);
   }
-  try { assertMutationProtocol(row); } catch { return publishMutation(engine, row, prepared, hostId, single); }
+  try { assertMutationProtocol(row); } catch { return publishMutation(engine, row, prepared, hostId, single, clock); }
   const result = await publishGroup(engine, [row], [prepared], hostId, hooks, null, transaction);
   if (result.done) return result.done[0]!;
   let current = await getWriteRequestById(engine, row.id);
@@ -536,7 +538,7 @@ export async function publishSingleWrite(engine: BrainEngine, row: WriteRequest,
     current = reclaimed;
   } else if (!current || current.execution_token !== row.execution_token) return current ?? row;
   if (current.state !== 'running' || current.recovery) return current;
-  return publishMutation(engine, current, prepared, hostId, single);
+  return publishMutation(engine, current, prepared, hostId, single, clock);
 }
 
 /** A group publication: its committed receipts, or why it did not commit and, for a member's own refusal, which member. */
@@ -589,12 +591,12 @@ async function laneFallback(engine: BrainEngine, rows: WriteRequest[], reason: G
  * member's claim already went back (a file restoration): the members still held are released behind it. False when the member is no longer this pass's to settle (its claim moved, or a recovery
  * record holds it).
  */
-async function settleCulprit(engine: BrainEngine, rows: WriteRequest[], culprit: NonNullable<GroupPublication['culprit']>, run: GroupExecution): Promise<'settled' | 'requeued' | false> {
+async function settleCulprit(engine: BrainEngine, rows: WriteRequest[], culprit: NonNullable<GroupPublication['culprit']>, run: GroupExecution, clock?: ClaimPhaseClock): Promise<'settled' | 'requeued' | false> {
   const row = rows[culprit.index];
   if (!row || !syncMember(row) || (culprit.error as { code?: string }).code === 'unexpected_file_bytes') return false;
   const current = await getWriteRequestById(engine, row.id);
   if (!current || current.state !== 'running' || current.execution_token !== row.execution_token || current.recovery) return false;
-  const done = await finishUnpublishedFailure(engine, current, culprit.error, 'publication');
+  const done = await finishUnpublishedFailure(engine, current, culprit.error, 'publication', clock);
   run.settled(done);
   const others: Array<{ other: WriteRequest; held: boolean }> = [];
   for (const other of rows) {
@@ -822,7 +824,7 @@ export async function executeClaimedGroup(engine: BrainEngine, rows: WriteReques
       if (released.has(row.id) || (requeuedAt === null || !ordered) && !(outcome && 'error' in outcome)) continue;
       held.delete(row.id); released.add(row.id);
       if (requeuedAt !== null && ordered) { await releaseUnpublishedClaim(engine, row, 'group_member_waiting'); continue; }
-      const done = await finishUnpublishedFailure(engine, row, (outcome as { error: unknown }).error, 'preparation');
+      const done = await finishUnpublishedFailure(engine, row, (outcome as { error: unknown }).error, 'preparation', clocks[i]);
       run.settled(done);
       if (['conflict', 'failed', 'cancelled'].includes(done.state)) progressed = true;
       else requeuedAt ??= i;
@@ -858,7 +860,7 @@ export async function executeClaimedGroup(engine: BrainEngine, rows: WriteReques
         if (run.lane && publishRows.length < rows.length) run.lane.begun.delete(publishRows.at(-1)!.request_id);
         if (result.done) { for (const row of result.done) run.settled(row); return true; }
         requeued = new Set(result.requeued);
-        const culprit = run.lane && result.culprit ? await settleCulprit(engine, publishRows, result.culprit, run) : false;
+        const culprit = run.lane && result.culprit ? await settleCulprit(engine, publishRows, result.culprit, run, clocks[publishing[result.culprit.index]?.i ?? -1]) : false;
         if (culprit === 'requeued') return true;
         if (culprit === 'settled') {
           progressed = true;
@@ -888,7 +890,7 @@ export async function executeClaimedGroup(engine: BrainEngine, rows: WriteReques
       const p = prepared[i]!;
       // #6278: a member aborted by our own cancellation (never a deadline here) is released, not failed.
       if ('released' in p) { await releaseUnpublishedClaim(engine, row, p.released === 'claim_lost' ? 'claim_lost' : 'group_member_waiting'); if (ordered) release = true; continue; }
-      const done = await bounded(() => publishMutation(engine, row, (p as { ok: PreparedMutation }).ok, run.hostId));
+      const done = await bounded(() => publishMutation(engine, row, (p as { ok: PreparedMutation }).ok, run.hostId, {}, clocks[i]));
       run.settled(done);
       if (['committed', 'conflict', 'failed', 'cancelled'].includes(done.state)) progressed = true;
       else release = true;
