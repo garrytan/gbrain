@@ -18,6 +18,7 @@
 //                                                                with <dir>/rust/scripts/store-boundaries/*.tsv
 //   node rust/scripts/check-store-boundaries.mjs --edges         print every cross-domain module pair (TSV)
 //   node rust/scripts/check-store-boundaries.mjs --allowlist     print the allowlist rows this tree needs
+//                                                                (--edges and --allowlist exit 1 on source errors)
 //   node rust/scripts/check-store-boundaries.mjs --self-test     run the good and bad fixtures
 // The root can also come from GBRAIN_GUARD_ROOT. Exit: 0 clean, 1 violations, 2 usage or setup error.
 
@@ -218,6 +219,7 @@ export function analyzeCrate(crateDir) {
   const macroDefinitions = [];
   const activeFiles = new Set();
   let work = 0;
+  let testHidden = 0; // counts test-only bindings a production lookup skipped
   const MAX_WORK = 2_000_000;
   const makeScope = (parent, module, owner, test, directory) => {
     const scope = { id: scopes.length, parent, module: null, moduleParent: null, owner, test,
@@ -327,11 +329,12 @@ export function analyzeCrate(crateDir) {
           for (const p of tree.paths) {
             addRef(current, p.segs, file, toks[i].pos, test, { ...extra, mention: true, macroUse: true });
             local ??= makeScope(current, current.module, current.owner, test, current.directory);
-            const ref = { scope: current, segs: p.segs, file, pos: toks[i].pos, test };
+            // A later use item in the same tokens can name an earlier alias (`use crate as c; use c as d;`).
+            const ref = { scope: local, segs: p.segs, file, pos: toks[i].pos, test };
             if (p.segs.at(-1) === '*') local.globs.push(ref);
             else bind(local, p.alias ?? (p.segs.at(-1) === 'self' ? p.segs.at(-2) : p.segs.at(-1)), { kind: 'import', ref, file, pos: toks[i].pos, test });
           }
-          if (extra.macroBody && tree.paths.some(p => (p.segs[0] === 'crate' && (p.segs.length === 1 || p.segs[1] === '*')) || (['self', 'super'].includes(p.segs[0]) && p.segs.at(-1) === '*'))) diagnostic(file, toks[i].pos, 'banned_macro_domain_path', 'macro body root aliases and globs cannot prove a single domain');
+          if (extra.macroBody && tree.paths.some(p => (p.segs[0] === 'crate' && (p.segs.length === 1 || ['*', 'self'].includes(p.segs[1]))) || (['self', 'super'].includes(p.segs[0]) && p.segs.at(-1) === '*'))) diagnostic(file, toks[i].pos, 'banned_macro_domain_path', 'macro body root aliases and globs cannot prove a single domain');
           if (tree.paths.some(p => p.segs.includes('include'))) diagnostic(file, toks[i].pos, 'aliased_include', 'include imports are not supported');
           // A re-export emitted by a macro has no binding, so its importers would lose the real owner.
           if (toks[i - 1]?.t === 'pub' || (toks[i - 1]?.t === ')' && toks.slice(Math.max(start, i - 6), i).some(t => t.t === 'pub'))) diagnostic(file, toks[i].pos, 'banned_macro_reexport', 'macro tokens cannot re-export items with pub use');
@@ -414,7 +417,7 @@ export function analyzeCrate(crateDir) {
               pathAttrs.push(value.value);
               continue;
             }
-            if (['doc', 'should_panic'].includes(attrName) || (attr[k - 1]?.t === '=' && ['doc', 'note', 'reason', 'expected', 'message', 'should_panic', 'rename', 'rename_all', 'rename_all_fields', 'alias', 'tag', 'content', 'expecting', 'borrow'].includes(key))) continue;
+            if (['doc', 'should_panic', 'must_use', 'deprecated'].includes(attrName) || (attr[k - 1]?.t === '=' && ['doc', 'note', 'reason', 'expected', 'message', 'should_panic', 'rename', 'rename_all', 'rename_all_fields', 'alias', 'tag', 'content', 'expecting', 'borrow'].includes(key))) continue;
             // Only literal contents in a real attribute are examined. Comments and raw
             // documentation strings cannot mask an adjacent serde attribute.
             if (attrName === 'serde' && key === 'crate') {
@@ -469,14 +472,19 @@ export function analyzeCrate(crateDir) {
           const name = toks[i + 1].t;
           const form = toks[i + 2]?.t;
           if (form !== '{' && form !== ';') continue;
-          const fileTargets = form === ';' && !pathAttrs.length ? [join(dir, name + '.rs'), join(dir, name, 'mod.rs')].filter(existsSync) : [];
+          // An inner #![cfg(test)] in every possible target file, #[path] ones included, makes a test module.
+          const plainTargets = !pathAttrs.length || conditionalPath ? [join(dir, name + '.rs'), join(dir, name, 'mod.rs')] : [];
+          const fileTargets = form === ';' ? [...pathAttrs.map(p => resolve(current.module === scope.module ? dirname(file) : dir, p)), ...plainTargets].filter(existsSync) : [];
           const modTest = test() || (form === '{' && innerTest(toks, i + 3)) || (fileTargets.length > 0 && fileTargets.every(t => readableSource(t) && innerTest(tokensFor(t).toks, 0)));
-          const atRoot = current === root || (current.module === root && form === ';');
+          // An inline module in a lib.rs block is no top-level module, so its file modules are.
+          const blockRoot = (current.module === root && current !== root) || !!current.module.blockRoot;
+          const atRoot = current === root || (blockRoot && form === ';');
           const topLevel = atRoot && !modTest;
           if (topLevel || (atRoot && form === ';' && domainOf.has(name))) topModules.add(name);
           const owner = topLevel || (atRoot && form === ';' && domainOf.has(name)) ? name : current.owner;
           const child = makeScope(null, null, owner, modTest, join(dir, name));
           child.moduleParent = current.module;
+          child.blockRoot = form === '{' && blockRoot;
           bind(current, name, { kind: 'module', value: child, test: modTest, conditional: conditionalBinding, file, pos: toks[i].pos });
           if (macroUse) macroCalls.push({ scope: current, owner: name, file, pos: toks[i].pos });
           macroUse = false;
@@ -545,13 +553,16 @@ export function analyzeCrate(crateDir) {
           if (['(', '[', '{'].includes(open)) {
             const end = matching(i + 3, open, { '(': ')', '[': ']', '{': '}' }[open]);
             const body = toks.slice(i + 4, end);
-            const generated = [];
+            const generated = [], calls = [];
             for (let k = 0; k < body.length; k++) {
               const afterRepeat = ['*', '+', '?'].includes(body[k - 1]?.t) && (body[k - 2]?.t === ')' || body[k - 3]?.t === ')');
               if (afterRepeat && body[k].t === '::') diagnostic(file, body[k].pos, 'banned_macro_metavariable_path', 'macro paths cannot start with a repetition group');
+              // A `::` repetition separator (`$($c)::*`) joins metavariables into a path.
+              if (body[k].t === '::' && body[k - 1]?.t === ')' && ['*', '+', '?'].includes(body[k + 1]?.t)) diagnostic(file, body[k].pos, 'banned_macro_metavariable_path', 'macro paths cannot be joined by a repetition separator');
               if (body[k].t === 'include' || (body[k].t === '$' && isIdent(body[k + 1]?.t) && body[k + 2]?.t === '!') || (afterRepeat && body[k].t === '!' && ['(', '[', '{'].includes(body[k + 1]?.t))) {
                 diagnostic(file, body[k].pos, 'banned_macro_loader', 'macro bodies cannot name include or invoke a metavariable');
               }
+              if (isIdent(body[k].t) && body[k + 1]?.t === '!' && body[k - 1]?.t !== '$') calls.push(body[k].t);
               if (body[k].t === 'use') {
                 for (const p of parseUseTree(toks, i + 4 + k + 1).paths) generated.push(p.segs.at(-1) === '*' ? '*' : p.alias ?? (p.segs.at(-1) === 'self' ? p.segs.at(-2) : p.segs.at(-1)));
                 const endUse = body.findIndex((t, n) => n > k && t.t === ';');
@@ -567,7 +578,7 @@ export function analyzeCrate(crateDir) {
                 else if (body[at]?.t === '$') generated.push('*');
               }
             }
-            macroDefinitions.push({ name, module: current.module, owner: current.owner, file, pos: toks[i].pos, generated });
+            macroDefinitions.push({ name, module: current.module, owner: current.owner, file, pos: toks[i].pos, generated, calls });
             scanPaths(i + 4, end, current, test(), { macroBody: true });
             i = end;
             resetItem();
@@ -684,7 +695,7 @@ export function analyzeCrate(crateDir) {
     if (trail.has(key)) return [];
     if (++work > MAX_WORK) throw new Error('resolution_limit: boundary resolver work limit exceeded');
     const next = new Set(trail).add(key);
-    const entries = (scope.bindings.get(name) ?? []).filter(e => (!e.test || test) && (!['type', 'module'].includes(namespace) || !e.valueOnly) && (e.kind !== 'import' || e.publicUse || inside(consumer, scope)));
+    const entries = (scope.bindings.get(name) ?? []).filter(e => (!e.test || test || (testHidden++, false)) && (!['type', 'module'].includes(namespace) || !e.valueOnly) && (e.kind !== 'import' || e.publicUse || inside(consumer, scope)));
     const explicit = unique(entries.flatMap(entry => {
       if (entry.kind === 'import') {
         const targets = resolvePath(entry.ref.segs, entry.ref.scope, test, next, 'any');
@@ -696,21 +707,22 @@ export function analyzeCrate(crateDir) {
     }));
     // A final identifier can name one item in each namespace. Do not let an
     // explicit value suppress a type that arrives through a glob, or vice versa.
-    const matchingExplicit = explicit.filter(e => namespace === 'value' ? e.kind !== 'module' && !e.typeOnly && !e.macroOnly : namespace === 'module' ? e.kind === 'module' : true);
+    const matchingExplicit = explicit.filter(e => namespace === 'value' ? e.kind !== 'module' && !e.typeOnly && !e.macroOnly : namespace === 'module' ? e.kind === 'module' || e.external : true);
     if (matchingExplicit.length && namespace !== 'any' && (namespace !== 'type' || matchingExplicit.some(e => e.kind === 'module'))) return matchingExplicit;
     const found = [];
     for (const glob of scope.globs) {
-      if ((glob.test && !test) || (!glob.publicUse && !inside(consumer, scope))) continue;
+      if ((glob.test && !test && ++testHidden) || (!glob.publicUse && !inside(consumer, scope))) continue;
       for (const target of resolvePath(glob.segs.slice(0, -1), glob.scope, test, next)) {
-        if (target.kind === 'module') found.push(...lookup(target.value, name, test, next, false, namespace, consumer));
+        // An external item reached through a glob of a local module depends on that module.
+        if (target.kind === 'module') found.push(...lookup(target.value, name, test, next, false, namespace, consumer).map(f => f.external ? terminal(target.value.owner) : f));
         else if (!target.variants || target.variants.includes(name)) found.push(target);
       }
     }
-    if (found.length || explicit.length) return unique([...matchingExplicit, ...found]).filter(e => namespace === 'value' ? e.kind !== 'module' && !e.typeOnly && !e.macroOnly : namespace === 'module' ? e.kind === 'module' : true);
+    if (found.length || explicit.length) return unique([...matchingExplicit, ...found]).filter(e => namespace === 'value' ? e.kind !== 'module' && !e.typeOnly && !e.macroOnly : namespace === 'module' ? e.kind === 'module' || e.external : true);
     return lexical && scope.parent ? lookup(scope.parent, name, test, next, true, namespace, consumer) : [];
   };
   // A path is local-rooted when its first segment names this crate or a binding in scope.
-  const localRoot = (segs, scope, test, trail = new Set()) => ['crate', 'self', 'super', '::'].includes(segs[0]) || crateAliases.has(segs[0]) ||
+  const localRoot = (segs, scope, test, trail = new Set()) => ['crate', 'self', 'super'].includes(segs[0]) || crateAliases.has(segs[segs[0] === '::' ? 1 : 0]) ||
     lookup(scope, segs[0], test, trail, true, segs.length > 1 ? 'type' : 'any').length > 0;
   const resolvePath = (segments, scope, test, trail = new Set(), namespace = 'any') => {
     let segs = segments.slice();
@@ -754,7 +766,7 @@ export function analyzeCrate(crateDir) {
       all.push(...lookup(module, name, test, new Set(), false, 'any', consumer));
     }
     for (const glob of module.globs) {
-      if ((glob.test && !test) || (!glob.publicUse && !inside(consumer, module))) continue;
+      if ((glob.test && !test && ++testHidden) || (!glob.publicUse && !inside(consumer, module))) continue;
       for (const target of resolvePath(glob.segs.slice(0, -1), glob.scope, test)) {
         if (target.kind === 'module') all.push(...expandGlob(target.value, test, consumer, next));
         else all.push(target);
@@ -775,16 +787,29 @@ export function analyzeCrate(crateDir) {
       }
     }
   }
+  // A macro also runs under a `use make as other;` rename and from another macro's body, so
+  // rename sets and wrapper items grow by name to a fixpoint (shared names fail closed).
+  const macroNames = new Map(macroDefinitions.map(d => [d, new Set([d.name])]));
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [d, names] of macroNames) for (const scope of scopes) for (const [alias, entries] of scope.bindings) {
+      if (!names.has(alias) && entries.some(e => e.kind === 'import' && names.has(e.ref.segs.at(-1)))) { names.add(alias); changed = true; }
+    }
+    for (const d of macroDefinitions) for (const callee of macroDefinitions) {
+      if (callee === d || !d.calls.some(n => macroNames.get(callee).has(n))) continue;
+      for (const g of callee.generated) if (!d.generated.includes(g)) { d.generated.push(g); changed = true; }
+    }
+  }
   // A macro whose name is never invoked or mentioned cannot generate the item an import names.
   const mentioned = new Set([...macroCalls.map(c => c.name), ...references.filter(r => r.isUse || r.mention).flatMap(r => r.segs)]);
   for (const ref of references.filter(r => r.isUse || r.macroUse)) {
     const name = ref.segs.at(-1);
     const importTargets = resolvePath(ref.segs, ref.scope, ref.test);
-    if (ref.segs.at(-1) === '*' && importTargets.some(t => t.kind === 'module' && macroDefinitions.some(d => d.generated.length && macroCalls.some(c => c.name === d.name && c.scope === t.value && (() => { for (let at = c.scope; at; at = at.moduleParent) if (at === d.module) return true; return false; })())))) {
+    if (ref.segs.at(-1) === '*' && importTargets.some(t => t.kind === 'module' && macroDefinitions.some(d => d.generated.length && macroCalls.some(c => macroNames.get(d).has(c.name) && c.scope === t.value && (() => { for (let at = c.scope; at; at = at.moduleParent) if (at === d.module) return true; return false; })())))) {
       diagnostic(ref.file, ref.pos, 'banned_generated_item_import', 'globs cannot import from a module with macro-generated items');
     }
     for (const def of macroDefinitions) {
-      if (mentioned.has(def.name) && importTargets.some(t => t.unknown && (() => { for (let at = t.module; at; at = at.moduleParent) if (at === def.module) return true; return false; })()) && (def.generated.includes(name) || def.generated.includes('*'))) diagnostic(ref.file, ref.pos, 'banned_generated_item_import', 'items defined by macro_rules cannot be imported or aliased');
+      if ([...macroNames.get(def)].some(n => mentioned.has(n)) && importTargets.some(t => t.unknown && (() => { for (let at = t.module; at; at = at.moduleParent) if (at === def.module) return true; return false; })()) && (def.generated.includes(name) || def.generated.includes('*'))) diagnostic(ref.file, ref.pos, 'banned_generated_item_import', 'items defined by macro_rules cannot be imported or aliased');
     }
     const macroTarget = resolvePath(ref.segs, ref.scope, ref.test).some(t => t.macroOnly);
     if (ref.publicUse && macroTarget) {
@@ -802,24 +827,36 @@ export function analyzeCrate(crateDir) {
     const key = `${ref.scope.id}:${ref.segs.join('::')}:${ref.test}:${ref.file}:${ref.pos}`;
     if (seenResolution.has(key)) continue;
     seenResolution.add(key);
-    let targets = resolvePath(ref.segs, ref.scope, ref.test, new Set(), ref.exact ? 'exact' : ref.namespace ?? 'any');
-    // A crate-root macro body is in scope in child modules, where super:: names a sibling module.
-    if (ref.macroBody && ref.scope.module === root && ref.segs[0] === 'super') diagnostic(ref.file, ref.pos, 'banned_macro_domain_path', 'crate-root macro bodies cannot name super:: paths');
-    if (ref.exact && !targets.length && localRoot(ref.segs, ref.scope, ref.test)) diagnostic(ref.file, ref.pos, 'unresolved_bound_path', 'bound paths must resolve exactly');
-    if (ref.attrBare && !targets.length) diagnostic(ref.file, ref.pos, 'bare_attribute_path', `unresolved attribute path ${ref.segs[0]}`);
-    if (ref.isUse && exportedMacros.has(ref.segs.at(-1)) && domainOf.get(exportedMacros.get(ref.segs.at(-1))) !== domainOf.get(ref.scope.owner)) diagnostic(ref.file, ref.pos, 'macro_export_cross_domain', 'imported macro crosses domains');
-    if (ref.bare) targets = targets.filter(target => target.kind !== 'module');
-    if (ref.segs.at(-1) === '*') {
-      // Root globs expose re-exported items, not every top-level module eagerly.
-      // Expand chained glob bindings once per visited module and also check bare consumers.
-      targets = targets.flatMap(target => target.kind === 'module' ? expandGlob(target.value, ref.test, ref.scope) : [target]);
-    }
-    for (const target of new Map(unique(targets).map(t => [t.kind === 'module' ? t.value.owner : t.owner, t])).values()) {
-      const to = target.kind === 'module' ? target.value.owner : target.owner;
-      if (target.external || to === ref.scope.owner) continue;
-      if (ref.macroBody && ['crate', '::'].includes(ref.segs[0]) && domainOf.get(to) !== domainOf.get(ref.scope.owner)) diagnostic(ref.file, ref.pos, 'banned_macro_domain_path', 'macro_rules body names a path owned by another domain');
-      edges.push({ from: ref.scope.owner, to, file: relative(crateDir, ref.file).split(/[\\/]/).join('/'),
-        line: lineAt(cache.get(ref.file).src, ref.pos), test: ref.test, item: ref.segs[0] === '::' ? '::' + ref.segs.slice(1).join('::') : ref.segs.join('::') });
+    // Production code is also compiled into test builds, where a test-only binding can shadow
+    // what production resolution found. Resolve again as test code only when one was skipped.
+    const owners = new Set();
+    const hiddenBefore = testHidden;
+    for (const view of ref.test ? [true] : [false, true]) {
+      const first = view === ref.test;
+      if (!first && hiddenBefore === testHidden) break;
+      let targets = resolvePath(ref.segs, ref.scope, view, new Set(), ref.exact ? 'exact' : ref.namespace ?? 'any');
+      if (first) {
+        // A crate-root macro body is in scope in child modules, where super:: names a sibling module.
+        if (ref.macroBody && ref.scope.module === root && ref.segs[0] === 'super') diagnostic(ref.file, ref.pos, 'banned_macro_domain_path', 'crate-root macro bodies cannot name super:: paths');
+        if (ref.exact && !targets.length && localRoot(ref.segs, ref.scope, ref.test)) diagnostic(ref.file, ref.pos, 'unresolved_bound_path', 'bound paths must resolve exactly');
+        if (ref.attrBare && !targets.length) diagnostic(ref.file, ref.pos, 'bare_attribute_path', `unresolved attribute path ${ref.segs[0]}`);
+        if (ref.isUse && exportedMacros.has(ref.segs.at(-1)) && domainOf.get(exportedMacros.get(ref.segs.at(-1))) !== domainOf.get(ref.scope.owner)) diagnostic(ref.file, ref.pos, 'macro_export_cross_domain', 'imported macro crosses domains');
+      }
+      if (ref.bare) targets = targets.filter(target => target.kind !== 'module');
+      if (ref.segs.at(-1) === '*') {
+        // Root globs expose re-exported items, not every top-level module eagerly.
+        // Expand chained glob bindings once per visited module and also check bare consumers.
+        targets = targets.flatMap(target => target.kind === 'module' ? expandGlob(target.value, view, ref.scope) : [target]);
+      }
+      for (const target of new Map(unique(targets).map(t => [t.kind === 'module' ? t.value.owner : t.owner, t])).values()) {
+        const to = target.kind === 'module' ? target.value.owner : target.owner;
+        if (target.external || to === ref.scope.owner || (!first && owners.has(to))) continue;
+        owners.add(to);
+        // A crate-root macro body resolves at its call site, so any path to another domain is banned there.
+        if (ref.macroBody && (['crate', '::'].includes(ref.segs[0]) || ref.scope.module === root) && domainOf.get(to) !== domainOf.get(ref.scope.owner)) diagnostic(ref.file, ref.pos, 'banned_macro_domain_path', 'macro_rules body names a path owned by another domain');
+        edges.push({ from: ref.scope.owner, to, file: relative(crateDir, ref.file).split(/[\\/]/).join('/'),
+          line: lineAt(cache.get(ref.file).src, ref.pos), test: view, item: ref.segs[0] === '::' ? '::' + ref.segs.slice(1).join('::') : ref.segs.join('::') });
+      }
     }
   }
   return { topModules, edges, diagnostics, files: [...files].map(f => relative(crateDir, f).split(/[\\/]/).join('/')) };
@@ -993,8 +1030,10 @@ function main() {
         );
       }
     }
+    // Rows from a tree with analysis errors or unmapped modules can be incomplete, so fail.
+    for (const d of analysis.diagnostics ?? []) process.stderr.write(`FAIL  ${CRATE_REL}/${d.file}:${d.line} [${d.code}] ${d.message}\n`);
     if (unmapped.length) process.stderr.write(`unmapped top-level modules: ${unmapped.join(', ')}\n`);
-    return 0;
+    return analysis.diagnostics?.length || unmapped.length ? 1 : 0;
   }
   let status = 0;
   for (const message of data.policy) {

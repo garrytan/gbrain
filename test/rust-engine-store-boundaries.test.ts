@@ -1501,7 +1501,7 @@ return finalSixCases;
 
   // Pair-review rows. Every fixture compiles with cargo check --offline (serde 1.0.229, serde_json 1.0.154).
   // Rows fail on the previous checker and pass now; `control` rows already passed and guard the behavior.
-  type PairCase = { id: string; files: Record<string, string>; lib?: string; domains?: Record<string, string>; allow?: string[][]; want: number; diagnostic?: string; absent?: string; control?: boolean; once?: boolean };
+  type PairCase = { id: string; args?: string[]; files: Record<string, string>; lib?: string; domains?: Record<string, string>; allow?: string[][]; want: number; diagnostic?: string; absent?: string; control?: boolean; once?: boolean };
   const pairCases: PairCase[] = (
 /* pair-cases:begin */
 [
@@ -1567,6 +1567,34 @@ return finalSixCases;
   { id: 'r673-root-generated-glob', files: { 'lib.rs': 'macro_rules! make { () => { pub struct Generated; }; }\nmake!();\n', 'pages.rs': 'use crate::*;\npub fn take(_: Generated) {}\n' }, want: 1, diagnostic: 'banned_generated_item_import', control: true },
   // Targeted read of the final head: an import inside macro arguments is still an import, reported once.
   { id: 'macro-use-generated-import', files: { 'kv.rs': 'pub trait Kv {}\nmacro_rules! make { () => { pub struct Generated; }; }\nmake!();\n', 'pages.rs': 'pub fn check() { assert_eq!({ use crate::kv::Generated; core::mem::size_of::<Generated>() }, 0); }\n' }, want: 1, diagnostic: 'banned_generated_item_import', once: true },
+  // Rows named limitN fix known limit N of the list before this follow-up (now removed from the doc).
+  // Follow-up limits 7-11 (false passes): chained macro-token aliases, external items through a glob,
+  // test-only glob shadowing of production code, and renamed or wrapped macro calls.
+  { id: 'limit7-chained-macro-aliases', files: { 'facts.rs': 'pub fn count() -> usize { 1 }\n', 'pages.rs': 'pub fn verify() { assert_eq!({ use crate as c; use c as d; d::facts::count() }, 1); }\n' }, want: 1, diagnostic: 'pages (pages) -> facts (facts)' },
+  { id: 'limit8-external-through-glob', allow: [['kv', 'facts']], files: { 'facts.rs': 'pub use std::time::Duration;\n', 'kv.rs': 'pub trait Kv {}\npub use crate::facts::*;\n', 'pages.rs': 'use crate::kv::Duration;\npub fn take(_: Duration) {}\n' }, want: 1, diagnostic: 'pages (pages) -> facts (facts)' },
+  { id: 'limit8-external-through-bare-glob', allow: [['kv', 'facts']], files: { 'facts.rs': 'pub use std::time::Duration;\n', 'kv.rs': 'pub trait Kv {}\npub use crate::facts::*;\n', 'pages.rs': '#[allow(unused_imports)]\nuse crate::kv::*;\npub fn take(_: Duration) {}\n' }, want: 1, diagnostic: 'pages (pages) -> facts (facts)', control: true },
+  { id: 'limit9-test-only-glob-shadow', allow: [['kv', 'facts']], files: { 'facts.rs': 'pub struct FactRecord;\n', 'kv.rs': 'pub trait Kv {}\n#[cfg(test)]\npub use crate::facts::*;\n', 'pages.rs': 'pub struct FactRecord;\npub fn take() {\n    #[allow(unused_imports)]\n    use crate::kv::*;\n    let _ = FactRecord;\n}\n' }, want: 1, diagnostic: 'pages (pages) -> facts (facts)' },
+  { id: 'limit10-renamed-macro-glob', files: { 'kv.rs': 'pub trait Kv {}\nmacro_rules! make { () => { pub struct Generated; }; }\nuse make as other;\nother!();\n', 'pages.rs': '#[allow(unused_imports)]\nuse crate::kv::*;\npub fn take(_: Generated) {}\n' }, want: 1, diagnostic: 'banned_generated_item_import' },
+  { id: 'limit11-wrapper-macro-glob', files: { 'kv.rs': 'pub trait Kv {}\nmacro_rules! make { () => { pub struct Generated; }; }\nmacro_rules! wrapper { () => { make!(); }; }\nwrapper!();\n', 'pages.rs': '#[allow(unused_imports)]\nuse crate::kv::*;\npub fn take(_: Generated) {}\n' }, want: 1, diagnostic: 'banned_generated_item_import' },
+  // Follow-up limits 15-17 (trick-only false passes): a file module in a block-local inline module,
+  // a `::` repetition separator, and crate-root macro bodies.
+  { id: 'limit15-block-inline-path-module', allow: [['(root)', 'facts']], lib: 'pub mod kv;\npub mod pages;\npub mod facts;\npub fn root_edge(_: facts::FactRecord) {}\nconst _: () = {\n    mod wrapper {\n        #[path = "extra.rs"]\n        pub mod extra;\n    }\n};\n', files: { 'facts.rs': 'pub struct FactRecord;\n', 'wrapper/extra.rs': 'use crate::facts::FactRecord;\npub fn cross(_: FactRecord) {}\n' }, want: 1, diagnostic: 'top-level module `extra` has no domain' },
+  { id: 'limit16-repetition-separator-path', files: { 'facts.rs': 'pub struct FactRecord;\n', 'pages.rs': 'macro_rules! reach { ($($c:ident),*) => { pub fn leak(_: $($c)::*) {} }; }\nreach!(crate, facts, FactRecord);\n' }, want: 1, diagnostic: 'banned_macro_metavariable_path' },
+  { id: 'limit17-root-macro-self-alias', allow: [['(root)', 'facts']], lib: 'macro_rules! reach { () => { use crate::{self as root}; pub fn leak(_: root::facts::FactRecord) {} }; }\npub mod kv;\npub mod pages;\npub mod facts;\n', files: { 'facts.rs': 'pub struct FactRecord;\n', 'pages.rs': 'reach!();\n' }, want: 1, diagnostic: 'banned_macro_domain_path' },
+  { id: 'limit17-root-macro-bare-glob', allow: [['(root)', 'facts']], lib: 'macro_rules! reach { () => { pub fn leak(_: facts::FactRecord) {} }; }\npub mod kv;\npub mod pages;\npub mod facts;\n', files: { 'facts.rs': 'pub struct FactRecord;\n', 'pages.rs': '#[allow(unused_imports)]\nuse crate::*;\nreach!();\n' }, want: 1, diagnostic: 'banned_macro_domain_path' },
+  // Follow-up limits 18-19 (false rejects): a leading `::` external crate and a root #[path] test module.
+  { id: 'limit18-absolute-external-attribute', files: { 'pages.rs': 'use ::serde_json::Value;\n#[derive(serde::Deserialize)]\n#[serde(from = "Value")]\npub struct R(pub Value);\nimpl From<Value> for R { fn from(v: Value) -> Self { R(v) } }\n' }, want: 0 },
+  { id: 'limit19-root-path-test-module', lib: 'pub mod kv;\npub mod pages;\npub mod facts;\n#[path = "root_custom_tests.rs"]\nmod root_tests;\n', files: { 'root_custom_tests.rs': '#![cfg(test)]\n#[test]\nfn smoke() {}\n' }, want: 0 },
+  // Follow-up C rows: prose attribute text, a serde `with` module from an outside crate, and
+  // --allowlist/--edges on a tree with a missing child module. The `with` row compiles with a path
+  // dependency `serde_helpers` whose `ts_seconds` module has serialize/deserialize functions.
+  { id: 'c-must-use-text', files: { 'pages.rs': '#[must_use = "call crate::facts::record first"]\npub fn f() -> u8 { 1 }\n' }, want: 0 },
+  { id: 'c-deprecated-text', files: { 'pages.rs': '#[deprecated = "use crate::facts::record instead"]\npub fn f() -> u8 { 1 }\n' }, want: 0 },
+  { id: 'c-deprecated-note', files: { 'pages.rs': '#[deprecated(since = "1.0.0", note = "use crate::facts::record instead")]\npub fn f() -> u8 { 1 }\n' }, want: 0, control: true },
+  { id: 'c-serde-with-external-module', files: { 'pages.rs': 'use serde_helpers::ts_seconds;\n#[derive(serde::Serialize, serde::Deserialize)]\npub struct R {\n    #[serde(with = "ts_seconds")]\n    pub at: u64,\n}\n' }, want: 0 },
+  { id: 'c-allowlist-missing-child', args: ['--allowlist'], files: { 'pages.rs': 'mod missing;\n' }, want: 1, diagnostic: 'missing_source' },
+  { id: 'c-edges-missing-child', args: ['--edges'], files: { 'pages.rs': 'mod missing;\n' }, want: 1, diagnostic: 'missing_source' },
+  { id: 'limit15-block-inline-path-module-mapped', domains: { extra: 'pages' }, allow: [['(root)', 'facts']], lib: 'pub mod kv;\npub mod pages;\npub mod facts;\npub fn root_edge(_: facts::FactRecord) {}\nconst _: () = {\n    mod wrapper {\n        #[path = "extra.rs"]\n        pub mod extra;\n    }\n};\n', files: { 'facts.rs': 'pub struct FactRecord;\n', 'wrapper/extra.rs': 'use crate::facts::FactRecord;\npub fn cross(_: FactRecord) {}\n' }, want: 1, diagnostic: 'extra (pages) -> facts (facts)' },
 ]
 /* pair-cases:end */
   );
@@ -1579,7 +1607,7 @@ return finalSixCases;
     const domains = { kv: 'core', pages: 'pages', facts: 'facts', ...c.domains };
     writeFileSync(join(data, 'domains.tsv'), Object.entries(domains).map(r => r.join('\t')).join('\n') + '\n');
     for (const n of ['allowlist.tsv', 'baseline.tsv']) writeFileSync(join(data, n), (c.allow ?? []).map(r => r.join('\t')).join('\n') + '\n');
-    const result = run('--root', root);
+    const result = run(...(c.args ?? []), '--root', root);
     const out = result.stdout + result.stderr;
     expect(result.code).toBe(c.want);
     if (c.diagnostic) expect(out).toContain(c.diagnostic);
