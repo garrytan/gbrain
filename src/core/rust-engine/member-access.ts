@@ -18,6 +18,7 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  'listPagesByOriginPath',
   'readMcpLifetimeUsage',
   'readSharedSourceRows',
   'listMemberSourceRows',

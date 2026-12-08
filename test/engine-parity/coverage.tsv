@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 572/814
+# covered: 573/815
+# origin_pages_direct: 1/1
 # mcp_lifetime_direct: 1/1
 # shared_sources_direct: 1/1
 # handover_reads_direct: 2/2
@@ -162,6 +163,7 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+listPagesByOriginPath	origin_pages_direct	yes	2	no	yes	yes	serves
 readMcpLifetimeUsage	mcp_lifetime_direct	yes	2	no	yes	yes	serves
 readSharedSourceRows	shared_sources_direct	yes	2	no	yes	yes	serves
 listMemberSourceRows	handover_reads_direct	yes	1	no	yes	yes	serves

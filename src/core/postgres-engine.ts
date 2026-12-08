@@ -1,3 +1,4 @@
+import * as repairPlanScansImpl from './engine-sql/repair-plan-scans.ts';
 import * as readSharedSources from './engine-sql/read-shared-sources.ts';
 import * as handoverReadsImpl from './engine-sql/handover-reads.ts';
 import * as doctorJoinImpl from './engine-sql/doctor-join.ts';
@@ -1651,6 +1652,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   listMemberSourceRows(memberId: string | null) { return handoverReadsImpl.listMemberSourceRows(this.executeRaw.bind(this), memberId); }
   readSharedSourceRows() { return readSharedSources.readSharedSourceRows(this); }
   readMcpLifetimeUsage(tokenNames: readonly string[]) { return telemetryImpl.readMcpLifetimeUsage(unscopedExecutor(this.engineSql, 'telemetry lifetime reads ran unscoped through executeRaw'), tokenNames); }
+  listPagesByOriginPath(sourceId: string) { return repairPlanScansImpl.listPagesByOriginPath(unscopedExecutor(this.engineSql, 'repair origin scans ran unscoped through executeRaw'), sourceId); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this, { executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => this.executeRawDirect<T>(sql, params) }); }
