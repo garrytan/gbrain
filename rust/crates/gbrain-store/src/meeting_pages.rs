@@ -26,6 +26,15 @@ use crate::error::Result;
 use crate::links::no_nul;
 use crate::pages::all_pages;
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttendanceMatchQuery {
+    pub name: String,
+    pub email: String,
+    pub folded_name: String,
+    pub first_prefix: String,
+}
+
 impl Store {
     pub fn read_meeting_page(&self, source_id: &str, meeting_id: &str) -> Result<Value> {
         no_nul(
