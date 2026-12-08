@@ -229,7 +229,7 @@ function hasChangedAddonImporter(root: string, ref: string, changed: string[]): 
   return changed.some(path => {
     if (!/\.[cm]?[jt]sx?$/.test(path) || !/^100(644|755) blob /.test(entries.get(path) ?? '')) return false;
     const source = git(root, 'show', `${ref}:${path}`);
-    const imports = source.matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?|require(?:\.resolve)?\s*\(\s*)["']([^"'\r\n]+)["']/g);
+    const imports = source.matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?|require(?:\.resolve)?\s*\(\s*)["'`]([^"'`\r\n]+)["'`]/g);
     for (const match of imports) {
       const specifier = match[1]!;
       const resolved = specifier.startsWith('.') ? posix.normalize(posix.join(posix.dirname(path), specifier)) : specifier;

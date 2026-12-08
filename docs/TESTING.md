@@ -103,8 +103,10 @@ candidate, merge-base and current-master blobs, including type imports, dynamic 
 Scanning master also selects deleted or renamed importers and removed imports. Each side's committed
 `tsconfig.json` supplies `compilerOptions.paths` and `baseUrl`, including `@/*` to `src/*`.
 Exact and single-wildcard aliases resolve before loader matching. Only absent, `.` or `./` baseUrl is supported; other values and unsupported paths shapes fail closed with named errors. Non-object config or compilerOptions also fails closed. Invalid JSON/config fails closed;
+Named limit: tsconfig comments or trailing commas, valid for TypeScript, also fail closed.
 Named limit: tsconfig `extends` is not resolved. Nonliteral imports and transitive-only importers are outside this bounded rule.
-Literal loader spellings normalize `.ts`, `.js`, no extension and `/index` forms before matching.
+Quoted and backtick literal paths count. Literal loader spellings normalize `.ts`, `.js`, no extension and `/index` forms before matching.
+Named limit: the alias test pins the split/join expansion form; no fixture routes a `$`-bearing alias end to end.
 Named limit: comments between `import`/`from` and the quoted path can bypass this text-based selector.
 The checker compares the merge-base-to-head file list for plain branch names.
 Other files, including transitive-only addon importers, are outside scope: a named limit unless another selector matches.

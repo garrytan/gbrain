@@ -327,6 +327,7 @@ for (const [path, before, after] of [
 for (const statement of [
   "import type { RustEngineAddonLoad } from '../../core/rust-engine/addon-loader.ts';",
   "const addon = await import('../../core/rust-engine/addon-loader.ts');",
+  "const addon = await import(`../../core/rust-engine/addon-loader.ts`);",
   "export { loadRustEngineAddon } from '../../core/rust-engine/addon-loader.ts';",
 ]) test(`candidate-tree direct addon importer is selected: ${statement}`, () => {
   const f = fixture(); f.commit('src/eval/example/probe.ts', statement);
