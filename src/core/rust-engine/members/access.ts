@@ -3,6 +3,11 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const ACCESS_MEMBERS = {
+  writeCredentialReadsUnscoped: 'access_control',
+  writeCredentialBinding: 'access_control',
+  readCredentialBindingForUpdate: 'access_control',
+  listAudienceAccessMembers: 'access_control',
+  listAccessMemberLinks: 'access_control',
   setAccessMemberDisabled: 'access_control',
   setAccessMemberEmail: 'access_control',
   setAccessMemberKind: 'access_control',

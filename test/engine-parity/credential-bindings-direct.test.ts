@@ -1,0 +1,11 @@
+/** Contract: exact client binding writes round-trip member and attestation fields; audience reads exclude disabled members. Lock contention and populated identity links are not covered. */
+import {expect} from 'bun:test';
+import type {RustEngine} from '../../src/core/rust-engine.ts';
+import {parityArms} from './harness.ts';
+import {testBackends} from '../helpers/test-backends.ts';
+const {parityTest}=parityArms(testBackends());
+for(const unscoped of [false,true])parityTest(`credential binding reads preserve ${unscoped?'unscoped timestamp':'scoped state'}`,{methods:['listAccessMemberLinks','listAudienceAccessMembers','readCredentialBindingForUpdate','writeCredentialBinding','writeCredentialReadsUnscoped']},async(engine,backend)=>{
+ for(const id of ['fixture-a','fixture-b'])await engine.insertAccessMember({id,displayName:null,email:null,kind:'audience',groups:[],bindTokenId:null});await engine.setAccessMemberDisabled('fixture-b',true);expect(await engine.listAudienceAccessMembers()).toEqual(['fixture-a']);expect(await engine.listAccessMemberLinks(null)).toEqual([]);expect(await engine.listAccessMemberLinks('fixture-a')).toEqual([]);
+ if(backend==='rust')await (engine as RustEngine).openStore('writeCredentialBinding').brain.insertOauthClient({client_id:'fixture',client_name:'Fixture'});else await engine.executeRaw('INSERT INTO oauth_clients(client_id,client_name) VALUES($1,$2)',['fixture','Fixture']);
+ const target={kind:'client' as const,id:'fixture'};await engine.writeCredentialBinding(target,{member:'fixture-a',mayActFor:['fixture-b'],attestActor:'fixture-a',attestOps:['read'],attestSources:['default'],attestRead:'scope'});await engine.writeCredentialReadsUnscoped(target,unscoped);const row=(await engine.readCredentialBindingForUpdate(target,{readsUnscoped:true}))!;expect(row.member_id).toBe('fixture-a');expect(row.may_act_for).toEqual(['fixture-b']);expect(row.attest_sources).toEqual(['default']);expect(!!row.reads_unscoped).toBe(unscoped);expect(await engine.readCredentialBindingForUpdate({kind:'client',id:'missing'},{readsUnscoped:false})).toBeUndefined();return {member:row.member_id,may:row.may_act_for,actor:row.attest_actor,ops:row.attest_ops,sources:row.attest_sources,read:row.attest_read,unscoped:!!row.reads_unscoped};
+});

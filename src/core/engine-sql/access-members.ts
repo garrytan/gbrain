@@ -83,3 +83,45 @@ export async function removeAccessGroupMembers(exec: SqlExecutor, groupId: strin
 export async function deleteAccessGroup(exec: SqlExecutor, id: string): Promise<void> {
   await exec.executeRaw('DELETE FROM access_groups WHERE id = $1', [id]);
 }
+
+export interface CredentialTarget { kind: 'token' | 'client'; id: string }
+
+export interface CredentialBindingRow {
+  member_id: string | null; may_act_for: string[] | null; attest_actor: string | null; attest_ops: string[] | null; attest_sources: string[] | null;
+  attest_read: 'person' | 'scope' | null; grant_types?: string[] | null; confidential?: boolean; reads_unscoped?: unknown;
+}
+
+export interface CredentialBinding { member: string | null; mayActFor: string[] | null; attestActor: string | null; attestOps: string[] | null; attestSources: string[] | null; attestRead: 'person' | 'scope' | null }
+
+export interface AccessMemberLinkRow { system: string; external_id: string; member_id: string; created_at: Date }
+
+export async function listAccessMemberLinks(exec: SqlExecutor, memberId: string | null): Promise<AccessMemberLinkRow[]> {
+  return memberId === null
+    ? exec.executeRaw<AccessMemberLinkRow>('SELECT system, external_id, member_id, created_at FROM access_member_links ORDER BY member_id COLLATE "C", system COLLATE "C", external_id COLLATE "C"')
+    : exec.executeRaw<AccessMemberLinkRow>('SELECT system, external_id, member_id, created_at FROM access_member_links WHERE member_id = $1 ORDER BY member_id COLLATE "C", system COLLATE "C", external_id COLLATE "C"', [memberId]);
+}
+
+export async function readCredentialBindingForUpdate(exec: SqlExecutor, target: CredentialTarget, opts: { readsUnscoped: boolean }): Promise<CredentialBindingRow | undefined> {
+  const sql = target.kind === 'token'
+    ? (opts.readsUnscoped
+      ? 'SELECT member_id, may_act_for, attest_actor, attest_ops, attest_sources, attest_read, reads_unscoped FROM access_tokens WHERE id::text = $1 FOR UPDATE'
+      : 'SELECT member_id, may_act_for, attest_actor, attest_ops, attest_sources, attest_read FROM access_tokens WHERE id::text = $1 FOR UPDATE')
+    : (opts.readsUnscoped
+      ? 'SELECT member_id, may_act_for, attest_actor, attest_ops, attest_sources, attest_read, grant_types, client_secret_hash IS NOT NULL AS confidential, reads_unscoped FROM oauth_clients WHERE client_id = $1 FOR UPDATE'
+      : 'SELECT member_id, may_act_for, attest_actor, attest_ops, attest_sources, attest_read, grant_types, client_secret_hash IS NOT NULL AS confidential FROM oauth_clients WHERE client_id = $1 FOR UPDATE');
+  const [row] = await exec.executeRaw<CredentialBindingRow>(sql, [target.id]);
+  return row;
+}
+
+export async function writeCredentialBinding(exec: SqlExecutor, target: CredentialTarget, binding: CredentialBinding): Promise<void> {
+  await exec.executeRaw(target.kind === 'token'
+    ? 'UPDATE access_tokens SET member_id = $2, may_act_for = $3::text[], attest_actor = $4, attest_ops = $5::text[], attest_sources = $6::text[], attest_read = $7 WHERE id::text = $1'
+    : 'UPDATE oauth_clients SET member_id = $2, may_act_for = $3::text[], attest_actor = $4, attest_ops = $5::text[], attest_sources = $6::text[], attest_read = $7 WHERE client_id = $1',
+    [target.id, binding.member, binding.mayActFor, binding.attestActor, binding.attestOps, binding.attestSources, binding.attestRead]);
+}
+
+export async function writeCredentialReadsUnscoped(exec: SqlExecutor, target: CredentialTarget, readsUnscoped: boolean): Promise<void> {
+  await exec.executeRaw(target.kind === 'token'
+    ? 'UPDATE access_tokens SET reads_unscoped = CASE WHEN $2::boolean THEN now() ELSE NULL END WHERE id::text = $1'
+    : 'UPDATE oauth_clients SET reads_unscoped = CASE WHEN $2::boolean THEN now() ELSE NULL END WHERE client_id = $1', [target.id, readsUnscoped]);
+}

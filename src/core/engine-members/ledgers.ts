@@ -25,6 +25,7 @@ import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 
 export interface LedgerMembers {
+  listAudienceAccessMembers(): Promise<string[]>;
   lockOauthClientName(lockKey: string): Promise<void>;
   readSourceAttestState(id: string): Promise<{ archived: boolean; config: unknown } | null>;
   readLiveOauthClients(): Promise<OauthClientRow[]>;

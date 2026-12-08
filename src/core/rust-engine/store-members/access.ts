@@ -1,3 +1,5 @@
+import type {AccessMemberLinkRow,CredentialTarget,CredentialBindingRow,CredentialBinding} from '../../engine-sql/access-members.ts';
+import {withDates} from '../store-codec.ts';
 import type {AccessMemberKind} from '../../engine-sql/access-members.ts';
 import type {MemberTokenGrant} from '../../engine-sql/access-grants.ts';
 import {TOKEN_GRANT_ROW_COLUMNS} from '../../grants/model.ts';
@@ -81,4 +83,30 @@ export const removeAccessGroupMembers: StoreMember<[groupId: string, memberIds: 
 
 export const deleteAccessGroup: StoreMember<[id: string], void> = async (brain, id) => {
   await write('deleteAccessGroup', () => brain.deleteAccessGroup(id));
+};
+
+const asLink = (r: Record<string, unknown>): AccessMemberLinkRow => ({ system: String(r.system), external_id: String(r.external_id),
+  member_id: String(r.member_id), created_at: new Date(String(r.created_at)) });
+
+export const listAccessMemberLinks: StoreMember<[memberId: string | null], AccessMemberLinkRow[]> = async (brain, memberId) =>
+  (await storeCall({ member: 'listAccessMemberLinks' }, () => brain.listAccessMemberLinks(memberId)) as Record<string, unknown>[]).map(asLink);
+
+export const readCredentialBindingForUpdate: StoreMember<[target: CredentialTarget, opts: { readsUnscoped: boolean }], CredentialBindingRow | undefined> =
+  async (brain, target, opts) => {
+    const row = await storeCall({ member: 'readCredentialBindingForUpdate' }, () =>
+      brain.readCredentialBinding(target.kind, target.id, opts.readsUnscoped)) as CredentialBindingRow | null;
+    return row ? withDates(row, ['reads_unscoped']) as CredentialBindingRow : undefined;
+  };
+
+export const writeCredentialBinding: StoreMember<[target: CredentialTarget, binding: CredentialBinding], void> = async (brain, target, binding) => {
+  await write('writeCredentialBinding', () => brain.writeCredentialBinding(target.kind, target.id, binding));
+};
+
+export const writeCredentialReadsUnscoped: StoreMember<[target: CredentialTarget, readsUnscoped: boolean], void> = async (brain, target, readsUnscoped) => {
+  await write('writeCredentialReadsUnscoped', () => brain.writeCredentialReadsUnscoped(target.kind, target.id, readsUnscoped));
+};
+
+export const listAudienceAccessMembers: StoreMember<[],string[]> = async brain => {
+ const rows=await storeCall({member:'listAudienceAccessMembers'},()=>brain.readAccessMembers({includeRemoved:false})) as Array<{id:string;kind:string;disabled_at:unknown;tombstoned_at:unknown}>;
+ return rows.filter(r=>r.kind==='audience'&&r.disabled_at===null&&r.tombstoned_at===null).map(r=>r.id);
 };

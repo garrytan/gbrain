@@ -18,6 +18,9 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  'readCredentialBindingForUpdate',
+  'listAudienceAccessMembers',
+  'listAccessMemberLinks',
   'listSegmentChunkRows',
   'listLiveEmbedSegments',
   'readSegmentChunkInputHashes',
@@ -224,6 +227,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  'writeCredentialReadsUnscoped',
+  'writeCredentialBinding',
   'installSegmentedVectors',
   'setMaterializingRevision',
   'setSegmentedVersionHash',

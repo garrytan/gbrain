@@ -223,3 +223,9 @@ export async function readAccessGroups(exec: MemberLookupRead, id: string | null
 export interface MemberLookupRead {
   executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<R[]>;
 }
+
+export const AUDIENCE_KIND_MEMBERS_SQL = `SELECT id FROM access_members WHERE kind = 'audience' AND disabled_at IS NULL AND tombstoned_at IS NULL ORDER BY id COLLATE "C"`;
+
+export async function listAudienceAccessMembers(exec: MemberLookupRead): Promise<string[]> {
+  return (await exec.executeRaw<{ id: string }>(AUDIENCE_KIND_MEMBERS_SQL)).map(r => r.id);
+}

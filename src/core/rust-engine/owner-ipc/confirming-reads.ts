@@ -11,6 +11,9 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readCredentialBindingForUpdate',
+  'listAudienceAccessMembers',
+  'listAccessMemberLinks',
   'listSegmentChunkRows',
   'listLiveEmbedSegments',
   'readSegmentChunkInputHashes',
@@ -221,6 +224,8 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  writeCredentialReadsUnscoped: 'readCredentialBindingForUpdate for the same credential before another attempt',
+  writeCredentialBinding: 'readCredentialBindingForUpdate for the same credential before another attempt',
   installSegmentedVectors: 'ask the operator to inspect the exact page generation before another attempt',
   setMaterializingRevision: 'ask the operator to inspect the exact page generation before another attempt',
   setSegmentedVersionHash: 'ask the operator to inspect the exact page generation before another attempt',
