@@ -3,6 +3,12 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const FACTS_MEMBERS = {
+  listRequestsCarryingClaim: 'facts',
+  listStagingPartEdges: 'facts',
+  listStagingsHoldingClaim: 'facts',
+  purgeSubjectPageLive: 'facts',
+  listPurgePagesById: 'facts',
+  listPurgeMatchCandidates: 'facts',
   planFactPurgeIds: 'facts',
   lockPurgeSource: 'facts',
   deletePurgedTakes: 'facts',

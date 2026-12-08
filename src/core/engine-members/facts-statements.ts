@@ -8,6 +8,12 @@ import type * as FactsTrustSql from '../engine-sql/facts-trust.ts';
 import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts';
 
 export interface FactsStatementMembers {
+  listStagingPartEdges(sourceId: string, keep: number, after: { id: string; part: number }): Promise<FactsPurgeSql.StagingPartEdge[]>;
+  listStagingsHoldingClaim(sourceId: string, claim: string): Promise<string[]>;
+  purgeSubjectPageLive(sourceId: string, slug: string): Promise<boolean>;
+  listPurgePagesById(sourceId: string, pageIds: number[]): Promise<FactsPurgeSql.PurgePageRef[]>;
+  listPurgeMatchCandidates(sourceId: string, text: string): Promise<FactsPurgeSql.PurgeMatchRow[]>;
+  listRequestsCarryingClaim(q: FactsPurgePlanSql.PurgeClaimNeedles & { limit: number }): Promise<FactsPurgePlanSql.PurgeRequestTarget[]>;
   planFactPurgeIds(sourceId: string, visibility: string, factHash: string, subject: string): Promise<Array<{ id: number }>>;
   listPagesForPurgeRewrite(sourceId: string, pageIds: number[]): Promise<Array<Record<string, unknown>>>;
   updatePageBodyForPurge(sourceId: string, pageId: number, compiled: string, timeline: string, hash: string): Promise<void>;
