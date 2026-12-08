@@ -194,6 +194,7 @@ test/engine-parity/chunk-safe-fence.test.ts
 test/engine-parity/chunk-vector-overflow.test.ts
 test/engine-parity/chunks.test.ts
 test/engine-parity/cli-reads-export.test.ts
+test/engine-parity/cli-reads-import.test.ts
 test/engine-parity/cli-reads-ops.test.ts
 test/engine-parity/code-eval-salience.test.ts
 test/engine-parity/collate-aggregated-lists.test.ts
@@ -354,6 +355,7 @@ test/engine-parity/page-visibility.test.ts
 test/engine-parity/page-write-readers.test.ts
 test/engine-parity/pages.test.ts
 test/engine-parity/persistence-binding-reads.test.ts
+test/engine-parity/persistence.test.ts
 test/engine-parity/person-duplicates.test.ts
 test/engine-parity/private-page-reads.test.ts
 test/engine-parity/projection-reseal.test.ts
@@ -612,6 +614,7 @@ test/large-pages/projection-demotion-race.test.ts
 test/large-pages/projection-lock-hold.test.ts
 test/large-pages/projection-parity.test.ts
 test/large-pages/projection-queue-byte-order-index.test.ts
+test/large-pages/projection-queue-order.test.ts
 test/large-pages/publication-seal-bounded.test.ts
 test/large-pages/purge-fact-inflight-staging.test.ts
 test/large-pages/purge-fact-segmented-preimage.test.ts
@@ -1061,6 +1064,11 @@ test/restated-private-cross-entity-2891.test.ts
 test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
 test/run-child-engine-scope.test.ts
+test/rust-derived-generations.test.ts
+test/rust-fence-generations.test.ts
+test/rust-generation-fence-evidence.test.ts
+test/rust-generation-fence-restore.test.ts
+test/rust-generation-repair.test.ts
 test/salience-enrich-parity.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts
