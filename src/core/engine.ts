@@ -64,7 +64,7 @@ import type { ImportedPageSeal, InlinePageRegionsRow, LivePageBodyRow, OriginCla
 import type { PageEmbeddingBudgetRow, PageEmbeddingReservation, PageEmbeddingReserveInput } from './engine-sql/page-embedding-budget.ts';
 import type { EmbeddingCompletionOpts, EmbeddingCompletionRow } from './engine-sql/embedding-install.ts';
 import type { CallerPageAccessRow, PagePolicyPart, WriteVisibilityProbe } from './engine-sql/page-visibility.ts';
-import type { PageDateFieldsByIdRow, PageDateFieldsRow, PageRefRow, RelationalPageRow, SeedTitleOptions } from './engine-sql/relational-reads.ts';
+import type { PageDateFieldsByIdRow, PageDateFieldsRow, PageRefRow, RelationalPageRow } from './engine-sql/relational-reads.ts';
 import type { ActiveSourceConfigRow, DefaultSourceSplit, ImportOriginDirRow, LiveIdentityHolderRow, LocalPathSourceRow, RenameIdentityRow, SourceCheckRow, SourceInsert, SourceUpstreamObservation, PageIdentityRow, PageSizeRow, ReasonPurgeTombstone, SlugSampleRow, SourceRoutingRow, SourcePathRow } from './engine-sql/sources.ts';
 import type {
   Coverage as NotifierCoverage, MarkerIntent, NotifierHostSourceRow, NotifierLeaseClaim, NotifierLeaseClaimInput, NotifierLeaseHolder,
@@ -146,6 +146,7 @@ import type { SourceDeleteImpact, SourceDeleteResult, SourceSyncStampOptions, So
 import type { IgnoredLabelPageRow } from './engine-sql/entity-reads.ts';
 import type { SyncAdmissionEffectsInput } from './engine-sql/sync-admission.ts';
 import type { SyncImportPageQuery, SyncImportPageRow, SyncImportPageWindow } from './engine-sql/sync-pass-pages.ts';
+import type { SeedTitleOptions } from './engine-sql/relational-reads.ts';
 
 export type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions, PageMutationPrecondition, PageWithdrawal } from './page-state/types.ts';
 
@@ -2086,7 +2087,7 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   hasSegmentedHistory(pageId: number): Promise<boolean>;
   /** The live page of a source holding the meeting (frontmatter `meeting_id`), lowest id first; null when none (SQL in engine-sql/meeting-pages.ts). */
   readMeetingPage(sourceId: string, meetingId: string): Promise<import('./engine-sql/meeting-pages.ts').MeetingPageRow | null>;
-  /** Ranked live person pages of a source an attendee can mean (SQL in engine-sql/attendance-pages.ts). */
+  /** At most two live person pages of a source an attendee name can mean: by slug, lower(title) or a lower(alias) (SQL in engine-sql/attendance-pages.ts). */
   listAttendanceMatches(
     sourceId: string,
     query: import('./engine-sql/attendance-pages.ts').AttendanceMatchQuery,
@@ -3482,6 +3483,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   listLiveChunksByIds(ids: number[], policy: PageReadPolicy, floor: import('./trust/tier.ts').TrustTier | undefined): Promise<ContradictionsCycleSql.LiveChunkRow[]>;
   /** The active takes with these ids that the caller's read policy (holder allow-list, trust floor) admits. Reads takes, pages. */
   listLiveTakesByIds(ids: number[], policy: PageReadPolicy, floor: import('./trust/tier.ts').TrustTier | undefined): Promise<ContradictionsCycleSql.LiveTakeRow[]>;
+  /** The newest captured queries, at most `limit`. Reads eval_candidates. */
+  listEvalCandidateQueries(limit: number): Promise<string[]>;
 
   // ============================================================
   // v0.31 Hot memory — facts table operations

@@ -1,24 +1,4 @@
-/**
- * BrainEngine parity — the private-page rule on the ten search and chunk-read members the Rust store serves.
- *
- * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: for each of searchKeyword, searchKeywordChunks, countKeywordPages, searchKeywordPages, searchTitles,
- *    findByTitleFuzzy, getChunkPage, getChunkWindows, countChunklessPagesWithContent and listChunklessPagesWithContent,
- *    a brain that holds a private page, a page of an owner-only source (and a concept derived from it) and pages of
- *    another source answers the same on every arm, or the Rust arm ends on the typed refusal the member owes
- *    (`engine_capability_missing`, before it reads anything). PGLite's answer is asserted in the case, so a refusal on
- *    the Rust arm never stands in for an answer nobody checked.
- *  - Regression: a Rust arm that returns a page the SQL policy hides. The owner-only rule (the page of an owner-only
- *    source, a concept or question synthesized from one) was not in the store's copy of the policy, so excludePrivate
- *    returned the owner-only page on the Rust arm only.
- *  - Why existing coverage misses it: the searchKeyword excludePrivate case in search.test.ts seeds no owner-only
- *    source, and the other nine members were compared without excludePrivate or not at all.
- *  - Seam: none for the cases (typed methods only). Two further tests read the Rust arm's own engine and the
- *    store-member functions with a brain that throws on any use, because a parity case counts a refusal as a pass:
- *    the seven members with a privacy option serve `excludePrivate`, and only the two chunkless members (which have no
- *    privacy option on PGLite either) and options no member handles still refuse.
- */
-import { describe, expect, test } from 'bun:test';
+
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PageInput } from '../../src/core/types.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
@@ -28,6 +8,7 @@ import { STORE_MEMBERS } from '../../src/core/rust-engine/store-members/index.ts
 import { createSource, parityArms, sorted, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
+import { describe, expect, test } from 'bun:test';
 
 const { parityTest, arms } = parityArms(testBackends());
 

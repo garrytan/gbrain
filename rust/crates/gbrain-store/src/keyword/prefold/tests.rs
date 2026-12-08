@@ -933,6 +933,9 @@ fn a_failed_write_keeps_nothing_of_its_step_and_resets_the_hint() {
     assert_eq!(cursor(&store), at);
     assert_eq!(store.prefold.cached(), 0);
     assert_eq!(super::super::index::tests::postings(&store), before);
+    // The failed write kept nothing, but it drew a page id, which a sequence never gives back
+    // (`Store::burn_page_id`); the folding store spends one too so the later pages get the same ids.
+    folded.burn_page_id(&std::cell::Cell::new(true));
     assert_eq!(answers(&store, true), answers(&folded, false));
     run_both(&store, &folded, 4, 10);
     assert_fresh(&store);

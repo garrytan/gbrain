@@ -1,21 +1,4 @@
-/**
- * BrainEngine parity: text inside a protected fence never reaches a search read (review pass 2, finding F3 of PR 9730).
- *
- * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: a world-readable page whose body holds a protected takes fence, written by the engine's own default
- *    `putPage` (the native store's put on the Rust arm, which chunks the page itself; the typed `putPage` on the SQL
- *    arms, which never chunks), leaves the fenced secret out of every search member's output when the read asks for
- *    privacy (`excludePrivate`, which also means `requireSafeChunks`): searchKeyword,
- *    searchKeywordPages, searchKeywordChunks, searchTitles and getChunkWindows, whether the query names the page or the
- *    secret itself. The page the same engine sealed from sanitized chunks stays searchable.
- *  - Regression: the native put split the raw body into chunks and stamped the page at the safe fence chunker, so a
- *    `requireSafeChunks` read treated chunks no sanitizer saw as safe and returned the fenced text.
- *  - Why existing coverage misses it: the TypeScript Rust wrapper always writes with `index: false`, so no parity case
- *    reached the native default chunking; chunk-safe-fence.test.ts covers the stamp after sealChunks and upsertChunks.
- *  - Seam: yes, one. The Rust arm's default put goes to the native store directly (`openStore().brain.putPage` with no
- *    `index` option), because the typed API cannot ask for it. Every read is a typed method.
- */
-import { describe, expect } from 'bun:test';
+
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { noteSchemaVersion } from '../../src/core/migrate-pending.ts';
@@ -24,6 +7,7 @@ import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.g
 import { parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
+import { describe, expect } from 'bun:test';
 
 const { parityTest, arms } = parityArms(testBackends());
 

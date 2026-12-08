@@ -86,7 +86,8 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'findConsolidationPageIds', 'findExactBasenameCandidates', 'findExactSlug', 'findFuzzyEntityCandidates',
   'findOntologyTwin', 'findPagesByTitles', 'findPurgeBlockedPublication', 'findSameClaimFenceRow',
   'findSpentConversationRequest', 'findTakeId', 'findTopologyChanges', 'getFailedJobForRetry', 'getJob',
-  'getJobAttachment', 'getLatestCalibrationProfile', 'getTrustProposal', 'getWorktreeBinding', 'getWriteGateHoldRow', 'hasClaimableWrite', 'hasCodeEdgesSymbol', 'hasCompanyBrainReceipt', 'hasCoveringFactWithdrawal',
+  'getJobAttachment', 'getLatestCalibrationProfile', 'getTrustProposal', 'getWorktreeBinding', 'getWriteGateHoldRow',
+  'hasChunkImageVectors', 'hasClaimableWrite', 'hasCodeEdgesSymbol', 'hasCompanyBrainReceipt', 'hasCoveringFactWithdrawal',
   'hasExtractedEvents', 'hasGuestSource', 'hasHiddenFactCopy',
   'hasLabelledOnlyMember', 'hasLiveFileBackedPage', 'hasOverdueWatchdogSuspect', 'hasPersistenceTable',
   'hasRearmableTargets', 'hasSegmentStorage', 'hasStoredVectors', 'hasSubagentToolExecution', 'hasUnsealedPages',
@@ -104,7 +105,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'listConversationRelinkPages', 'listCorePageRows', 'listPendingCoreEditNotices', 'listCoveredSources', 'listCredentialMemberBindings', 'listDeadFactsAbsorbJobsByKeys',
   'listDeletedPageSlugsWithActiveFacts', 'listDerivedRows', 'listDreamAtomPages', 'listDreamChildJobTimings',
   'listDreamJobCreatedAt', 'listDreamPageIds', 'listDreamQueueCandidates', 'listDueWakeWatches', 'listEffectRecoveries', 'listEmbeddingStores', 'listEntityHintPages',
-  'listEntityIdentityRows', 'listExactIdentityCandidates', 'listExactRescanChunks',
+  'listEntityIdentityRows', 'listEvalCandidateQueries', 'listExactIdentityCandidates', 'listExactRescanChunks',
   'listExpirableFactIdsOfDeletedPage', 'listExpiredFactIds', 'listExportPageKeys', 'listExportWithdrawals', 'listPurgeTombstones',
   'listExtractionPendingPages', 'listExtractorFactsForClassification', 'listFactContextsForPurgeProbe',
   'listFactHoldingRefs', 'listFactIdsStillOnPage', 'listFactProvenance', 'listFactQuotedPageMatches', 'listFactRelinkOutcomes', 'listFactRelinkOutcomes', 'listFactRowsByIds', 'listFactSourcePages',
@@ -165,7 +166,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'readAdmissionSource', 'readAgentClientSpend', 'readAudiencePrincipals', 'readBeliefHistoryRows',
   'readBodyManifestMeta', 'readBodyManifestOutline', 'readBodyManifestRows', 'readCallerPageAccess',
   'readCanonicalTwin', 'readCapacityForecastInputs', 'readChatUsage', 'readChildCompletions', 'readChronicleBackfillBatch',
-  'readChunkVectorColumn', 'readClientBudgetUsd', 'readClientOpUsage', 'readConsolidationTakesMaxRowNum',
+  'readChunkVectorColumn', 'countEmbedSkipNullChunks', 'countSynopsisTierPages', 'countUnembeddedLiveFacts', 'readEmbeddingColumnTypmod', 'readEmbeddingSignatureCensus', 'readFalseStampedChunkCounts', 'readClientBudgetUsd', 'readClientOpUsage', 'readConsolidationTakesMaxRowNum',
   'readConversationSlotValueHash', 'readCounterRows', 'readCurrentWriteTrust', 'readCursorEdition',
   'readDatabaseClock', 'readDeletePageRequest', 'readDeletedPageBody', 'readDreamDeferralReceipt',
   'readDreamJobStatus', 'readDreamPreRunRevision', 'readDreamSourceIncarnation', 'readDreamVerifyEpoch', 'readEmbedBackfillBySource',
@@ -423,8 +424,8 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   // get_page's chunk reads (engine-sql/page-window-chunks.ts): SELECTs only
   'countPageChunks', 'readWindowChunk',
   // embed --stale (engine-sql/embed-stale-work.ts, embedding-provenance.ts): counts, listings and probes over pages and chunks.
-  'countArchivedEmbeddingWork', 'countEmbedPendingProjections', 'readPageIsSegmented',
-  'listEmbedPendingProjections', 'listEmbedProjectionRepairPages',
+  'countArchivedEmbeddingWork', 'countEmbedPendingProjections', 'hasEmbeddingSignatureDrift', 'readPageIsSegmented',
+  'listEmbedPendingProjections', 'listEmbedProjectionRepairPages', 'listUnembeddedChunkIndexes', 'sumEmbedBackfillChars',
   // Doctor tallies (engine-sql/doctor-tallies.ts): counts over pages, facts and timeline rows.
   'countLiveSegmentedPages', 'countValidityLapsedFacts', 'countOrphanEventProjections',
   // The persistence diagnostic reads the byte-order lane typed: SELECTs only (lockEffectRow a row-lock read), as their
@@ -436,6 +437,9 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   // The belief-ledger half of a purge (engine-sql/belief-purge-ledger.ts; trust/belief_purge_ledger.rs, `self.read` only): plain SELECTs.
   'listDerivedStreamSlugs', 'listMissingPreimages', 'listBeliefCarrierEvents', 'readBeliefEventValue', 'listBeliefQuotingRows', 'listPageBeliefLifetimes',
   'listPagePurgeLiveClaims', 'listPageVersionFenceBodies', 'listLifetimeClaimEvents', 'listPurgeCarrierVersions', 'listKnownBeliefSubjectKeys',
+  // The memory-trust evals' harness reads (engine-sql/eval-harness-reads.ts): SELECTs over the catalog, facts and pages; the
+  // store functions (eval_harness_reads.rs, eval_harness_catalog.rs) only `self.read`.
+  'getFactsByIds', 'findLiveFactsByText', 'listPageIdSlugs', 'hasTable', 'hasColumn', 'listTextBearingColumns', 'scanTextColumns',
   // The code walk's language gate and mixed-language filter, the two-pass walk's symbol chunk lookup (engine-sql/chunk-reads.ts) and the reindex spend estimate
   // (engine-sql/remediation-records.ts): SELECTs only; the store answers each from a read snapshot.
   'listSymbolLanguages', 'listSupportedChunkIds', 'listSymbolChunkIds', 'listWalkChunkRows', 'readReindexSpendInputs',
@@ -987,4 +991,7 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   writeFenceTakeResolutions: 'listTakes for that page (the resolution columns)',
   // A tier-only row change (engine-sql/row-tier.ts).
   setRowTrustTier: 'readRowTrustTier for that row',
+  // The evals' harness pause (engine-sql/eval-harness-reads.ts): the brain row's enabled flag; mode_epoch never moves.
+  pauseManagedPersistence: 'readWriterAdminState (the brain row: enabled false at the prior mode_epoch)',
+  restoreManagedPersistence: 'readWriterAdminState (the brain row: enabled back at the prior mode_epoch, or the moved epoch kept)',
 };

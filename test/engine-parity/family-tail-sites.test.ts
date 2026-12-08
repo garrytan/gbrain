@@ -1,36 +1,4 @@
-/**
- * BrainEngine parity: the contradiction-cycle and admin statements the edge-contradictions phase
- * (src/core/cycle/edge-contradictions.ts), the scoped contradiction reader (src/core/eval-contradictions), the two eval
- * reads and the admin operations (src/core/ops/admin.ts) ran through `executeRaw` before they were members (src/core/engine-sql/contradictions-cycle.ts,
- * admin-reads.ts). The re-key and `repair ontology-facts` statements moved to ontology-repair-sites.test.ts.
- *
- * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: listEdgeContradictionCandidates answers the subjects with two live works_at employers (a person-like target
- *    is not an employer; a pack without the subject's type, or a cutoff after the subject's last extraction, admits none)
- *    and listLinkContexts their stored contexts; recordEdgeProposal stores a proposal once and answers its id, null for the
- *    same evidence; readEdgeProposal, readEdgeProposalEvidence, readEdgeProposalHash, listKnownEdgeProposals and
- *    edgeClosureLanded read it back; setEdgeProposalStatus, markEdgeProposalStale, rejectOpenEdgeProposal (only while it
- *    is open), markEdgeProposalUndone and markRevertedEdgeProposals move its status; listLiveChunksByIds and
- *    listLiveTakesByIds re-read the judged rows a caller's policy still admits (private pages, a holder allow-list);
- *    readLastContradictionsPromptVersion answers the newest run's prompt version and listEvalCandidateQueries the newest
- *    captured queries; listVisiblePageSlugs
- *    keeps the slugs a caller may see under each page-policy part and readPagesForVersionHistory reads the pages a version
- *    history belongs to; readVersionHistoryPageRows answers the pages a history names by id (deleted or not) and the live
- *    pages at its slug within the source scope (sourceIds over sourceId over none). runPhaseEdgeContradictions, end to end with a stub judge: propose mode records one dated closure
- *    and a rejected pair is not judged again; apply mode writes the closure line, undo reopens it, and a closure line the
- *    user deletes makes the proposal reverted_by_user. The doctor edge_validity check counts the stored proposals by
- *    status within the source scope it is given and warns on open ones.
- *  - Regression: an engine that drops a clause hands the contradiction judge a private page's text, closes a stranger's
- *    relationship or names a private page to a remote caller in `most_connected`.
- *  - Why existing coverage misses it: the statements ran through `executeRaw`, which the parity cases cannot call (D18),
- *    so no case compared them across engines.
- *  - Seam: none. Pages come from putPage (or put_page, which derives the links and dated evidence; its link
- *    preparation reads the live slug aliases through the typed readLiveSlugAliases on every engine), links from addLink or
- *    replaceDerivedLinks, takes from
- *    addTakesBatch, runs and queries from their typed writers. Ids differ between arms, so every case maps them to slugs or
- *    to the name of the row it seeded.
- */
-import { describe, expect } from 'bun:test';
+
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { operations, type OperationContext } from '../../src/core/operations.ts';
@@ -39,6 +7,7 @@ import type { EdgeJudgeFn } from '../../src/core/cycle/edge-contradictions.ts';
 import { createSource, parityArms, sorted } from './harness.ts';
 import { chunk, installChunks } from './chunk-fixtures.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { describe, expect } from 'bun:test';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -154,6 +123,21 @@ describe('engine parity: scoped contradiction reader statements', () => {
     expect(out.takesHolder).toHaveLength(3);
     expect(out.takesNoHolder).toEqual([]);
     expect(out.takesPrivateHidden.some(t => t.includes('Private world take'))).toBe(false);
+    return out;
+  });
+
+  parityTest('the captured queries come newest first up to the limit', {
+    methods: ['logEvalCandidate', 'listEvalCandidateQueries'],
+  }, async (engine) => {
+    const candidate = (query: string) => ({
+      tool_name: 'query' as const, query, retrieved_slugs: [], retrieved_chunk_ids: [], source_ids: ['default'], expand_enabled: null, detail: null,
+      detail_resolved: null, vector_enabled: false, expansion_applied: false, latency_ms: 1, remote: false, job_id: null, subagent_id: null,
+    });
+    const out: Record<string, unknown> = { noQueries: await engine.listEvalCandidateQueries(5) };
+    for (const q of ['first query', 'second query', 'third query']) await engine.logEvalCandidate(candidate(q));
+    out.queries = await engine.listEvalCandidateQueries(100);
+    out.limited = await engine.listEvalCandidateQueries(2);
+    expect(out).toEqual({ noQueries: [], queries: ['third query', 'second query', 'first query'], limited: ['third query', 'second query'] });
     return out;
   });
 });
