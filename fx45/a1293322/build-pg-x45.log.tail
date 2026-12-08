@@ -1,5 +1,5 @@
-[5731s] writes 48000/270000 pushes=480 topo=96 retries=0
-[5870s] writes 49000/270000 pushes=490 topo=98 retries=0
-[6004s] writes 50000/270000 pushes=500 topo=100 retries=0
-[6158s] writes 51000/270000 pushes=510 topo=102 retries=0
-[6278s] writes 52000/270000 pushes=520 topo=104 retries=0
+[7876s] writes 67000/270000 pushes=670 topo=134 retries=0
+[7984s] writes 68000/270000 pushes=680 topo=136 retries=0
+[8091s] writes 69000/270000 pushes=690 topo=138 retries=0
+[8198s] writes 70000/270000 pushes=700 topo=140 retries=0
+[8306s] writes 71000/270000 pushes=710 topo=142 retries=0

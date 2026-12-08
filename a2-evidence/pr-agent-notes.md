@@ -27,3 +27,5 @@ progress lines; `test/engine-swap-unmanaged-failback-bytes.test.ts` passes uncha
 `persistence-mode-reader-guard` failed at 9ec1176641: `writeModeRecordText` locked the mode record with
 `SELECT enabled FROM persistence_brain ... FOR UPDATE`. Commit 09edf71ae4 locks with `SELECT 1 ... FOR UPDATE`. The row
 lock is the same and the selected value was never read.
+
+Separate one-line fix: 09edf71ae4 changes the mode-record lock to `SELECT 1 ... FOR UPDATE` (the same row lock); the reader-guard failure it fixes came from ed43401fa8, not from the failback-strand fix.

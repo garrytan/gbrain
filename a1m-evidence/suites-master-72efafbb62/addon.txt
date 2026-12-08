@@ -1,0 +1,1 @@
+addon=/var/tmp/m3/mbase/rust/target/addon/gbrain_engine.linux-x64-glibc.node sha=daee5037e8f15e6c head=72efafbb62550039ae0c3ed3317c838767e2cb9a

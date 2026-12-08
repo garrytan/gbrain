@@ -46,14 +46,27 @@ PGLite rows 1-44 are the old run (a1m-evidence/suites/pglite.tsv); this run resu
 | pg (db gbrain_test_a1m) | 116 | 3245 | 0 | 1 | 0 |
 | pg-parity-rust | 66 | 610 | 0 | 0 | 0 |
 
-Master comparison (72efafbb62, addon sha daee5037e8f15e6c, db gbrain_test_mbase, all 116 PGLite rows) was still
-running at handoff time; see a1m-evidence/suites-a1293322/ for its tsv if it was pushed later.
+Master comparison at 72efafbb62 (addon sha daee5037e8f15e6c, db gbrain_test_mbase, all 116 PGLite rows), finished
+02:46 PST. Tsvs: a1m-evidence/suites-master-72efafbb62/. Every row rc0 on both sides.
+
+| Lane | Head afef181119 | Master 72efafbb62 |
+|---|---|---|
+| pglite rows 1-44 (head: old run) | 1157 pass / 0 fail | 1157 pass / 0 fail / 9 skip |
+| pglite rows 45-116 | 2059 / 0 / 1 | 2059 / 0 / 1 |
+| pglite-parity-rust (66) | 609 / 0 / 1 | 609 / 0 / 1 |
+| pg (116) | 3245 / 0 / 1 | 3245 / 0 / 1 |
+| pg-parity-rust (66) | 610 / 0 / 0 | 610 / 0 / 0 |
+
+The pass count of every file is equal between head and master in all four lanes (per-file join, 0 differences).
 
 ## x45 fixtures (45x note, due Fri Dec 11 6 PM PST)
 
 - Restarted 00:24 PST (first launch failed exit 127: the script was not on disk yet). fx45/a1293322/run-x45.sh.
-- At handoff: PGLite 71,000/270,000 writes at 6220 s; PG 52,000/270,000 at 6278 s, retries=0. No DIAG line yet.
-  The old run failed at 56,000 on PG with "1 Git effect(s) ... still open after the wait".
+- At 02:46 PST: PGLite 94,000/270,000 writes at 8220 s; PG 71,000/270,000 at 8306 s; retries=0 on both.
+- PG passed 56,000 with no DIAG line (0 in either log). The steps 55k->56k->57k took 108 s and 103 s, against 526 s
+  at the old failure. So the old "1 Git effect(s) ... still open after the wait" did not reproduce, and its root cause
+  is NOT known. The 2-minute claim lease outlasting the 120 s bound is still an unproven hypothesis.
+- The builds were left running; they stop when this machine stops. Log tails: fx45/a1293322/*.log.tail.
 - These builds run on this machine only. A successor on a new machine must start them again (about 7.5 h or more).
 
 ## What remains
@@ -62,5 +75,5 @@ running at handoff time; see a1m-evidence/suites-a1293322/ for its tsv if it was
    the master comparison, every guard (guards-compare.md) and the qualified identity (28 crate files equal master,
    journal.rs +140, facts/embed_backfill.rs absent on both). Do not claim byte identity with c1243c6e63.
 2. 45x note: fixture builds, DIAG root cause of the Git-effect wait, then swap/census/digest-bench at 4KiB and 1MiB.
-3. A2 READY-FOR-TRUNK: sent with this handoff. The A2 PR body must carry the Agent notes text.
+3. A2 READY-FOR-TRUNK at 09edf71ae4: accepted by the parent. The A2 PR body must carry a2-evidence/pr-agent-notes.md.
 4. A1 TS half: after part 9 (2116e58b24) lands on master.
