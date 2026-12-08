@@ -36,7 +36,7 @@ export async function raiseManagedIdSequences(db: Db): Promise<void> {
 
 /** Locks the mode record for this transaction, then sets the three columns a mode change owns. Identity and publication are left as they are. */
 export async function writeModeRecordText(db: Db, mode: { enabled: string | null; mode_epoch: string | null; activated_at: string | null }): Promise<void> {
-  await db.executeRaw('SELECT enabled FROM persistence_brain WHERE singleton = 1 FOR UPDATE');
+  await db.executeRaw('SELECT 1 FROM persistence_brain WHERE singleton = 1 FOR UPDATE');
   await db.executeRaw('UPDATE persistence_brain SET enabled = $1::text::boolean, mode_epoch = $2::text::bigint, activated_at = $3::text::timestamptz WHERE singleton = 1',
     [mode.enabled, mode.mode_epoch, mode.activated_at]);
 }
