@@ -23,6 +23,7 @@ import { opError, type AuthInfo, type Operation } from '../../ops/contract.ts';
 import { hasScope } from '../../scope.ts';
 import { grantFromTokenRow } from '../../grants/model.ts';
 import { boundMemberNotLive, folderAccessFor, memberIdentityFor, remoteCallerAccess } from '../../access/caller.ts';
+import { identityFor } from '../../access/principals.ts';
 import { labelledOnlyFor } from '../../access/labelled-only.ts';
 import { storedActorIdentity } from '../../access/actor.ts';
 import { parseStoredActor } from '../../access/actor-model.ts';
@@ -124,7 +125,7 @@ export async function verifyRemoteClaim(engine: BrainEngine, name: string, op: O
     || typeof auth.member.id !== 'string' || !Array.isArray(auth.member.groups) || !auth.member.groups.every(g => typeof g === 'string'))) throw refused('member_mismatch', name);
   const bound = await memberIdentityFor(engine, { principal });
   const claimed = callerAccessRecord();
-  if (auth.member !== undefined && sorted(await memberIdentityFor(engine, { member: auth.member })) !== sorted(bound)) {
+  if (auth.member !== undefined && sorted(auth.member ? identityFor(auth.member.id, auth.member.groups) : []) !== sorted(bound)) {
     const id = await engine.readCredentialMemberId({ kind: principal.kind === 'oauth_client' ? 'client' : 'token', id: principal.id });
     const member = id === null ? null : await engine.readLiveMember('member', id);
     const current = { ...auth, member: member ? { id: member.id, groups: member.groups } : null } as AuthInfo;

@@ -217,7 +217,7 @@ describe('(a) the frame kinds and the served call path', () => {
       'served/session.ts | callFields | fn': 'validates a whole-operation name before it enters the served switch queue',
       'served/session.ts | onFrame | case call, case cancel, case cbresult, case fn, case hello, case repl_ack, case repl_detach, case repl_follow, case repl_snap_window, case txn, hello': 'the served frame switch, ruled kind by kind in the next test',
       'served/session.ts | prepareCall | fn': 'names a whole operation by `name`, not `member`; its refusal is remoteCallRefusal',
-      'served/session.ts | writeFrame | result': 'a check on the session\'s own outgoing answer, not on an incoming frame',
+      'served/session.ts | writeLengthFrame | result': 'a check on the session\'s own outgoing answer, not on an incoming frame',
     });
   });
 
@@ -958,7 +958,7 @@ const REACH: Record<string, { reason: string; reach: string[] }> = {
   },
   "served/remote-arg-scope.ts": {
     reason: "guard reads that decide what a remote caller may see (page refs, bounded default-core page classification, core-edit notices, name variants, belief history, writer rows); they run after remoteCallRefusal, under the caller's scope",
-    reach: ['engine.filterPageIdsByFrontmatter', 'engine.getPage', 'engine.listPageRefsByIds x3', 'engine.listPendingCoreEditNotices', 'engine.listVisibleNameVariantCandidates', 'engine.pageAwaitsRederive', 'engine.readBeliefHistoryRows', 'engine.readLocalWriterRow'],
+    reach: ['engine.filterPageIdsByFrontmatter', 'engine.getPage', 'engine.listPageRefsByIds x3', 'engine.listPendingCoreEditNotices', 'engine.listVisibleNameVariantCandidates', 'engine.pageAwaitsRederive', 'engine.readBeliefHistoryRows', 'engine.readLocalWriterRow', 'engine.readPageSnapshot'],
   },
   "served/post-call-recheck.ts": {
     reason: "the storeless HTTP front rechecks its admitted owner key after the call, withholding a moved credential's answer",
@@ -967,10 +967,6 @@ const REACH: Record<string, { reason: string; reach: string[] }> = {
   "served/remote-claim.ts": {
     reason: "guard reads of the stored write grant and live member binding of a token or OAuth client, to build the caller's claim after remoteCallRefusal",
     reach: ['engine.readAccessTokenWriteGrant', 'engine.readCredentialMemberId', 'engine.readLiveMember', 'engine.readOAuthClientWriteGrant'],
-  },
-  "served/remote-fact-guard.ts": {
-    reason: "guard reads that prove caller-supplied fact ids are readable before the guarded remote member runs",
-    reach: ['engine.factReadableUnder', 'engine.listFactRowsByIds'],
   },
   "served/remote-fact-readable.ts": {
     reason: "guard reads that decide which fact rows a remote caller may see, after remoteCallRefusal",

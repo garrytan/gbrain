@@ -145,15 +145,22 @@ for (const kind of testBackends()) {
       }
     }, 60_000);
 
-    test('dispatch reads the identity the verifier joined without a query; only an AuthInfo no verifier built is looked up', async () => {
-      // The lookup goes to the typed member (a read refused here is a query dispatch must not make); executeRaw refuses too.
-      const refuse = async () => { throw new Error('dispatch must not query when the verifier joined the member'); };
-      const noQueries = { executeRaw: refuse, readLiveMember: refuse } as unknown as BrainEngine;
+    test('dispatch reads the member the verifier joined live, with one lookup and none for a join naming no member; an AuthInfo no verifier built is looked up too', async () => {
+      // The lookup goes to the typed member; executeRaw refuses (a read through it is a query dispatch must not make).
+      const refuse = async () => { throw new Error('dispatch must not query through executeRaw'); };
+      const lookups: string[] = [];
+      const live = (row: unknown) => ({ executeRaw: refuse, readLiveMember: async (_via: string, key: string) => { lookups.push(key); return row; } }) as unknown as BrainEngine;
       const joined = { token: '', clientId: 'x', scopes: ['read'], principal: { kind: 'legacy_token' as const, id: tokens.alice!.id } };
-      expect(await memberIdentityFor(noQueries, { ...joined, member: { id: 'alice-example', groups: ['team-a'] } })).toEqual(['group:team-a', 'member:alice-example']);
-      expect(await memberIdentityFor(noQueries, { ...joined, member: null })).toEqual([]);
+      expect(await memberIdentityFor(live({ id: 'alice-example', groups: ['team-a'] }), { ...joined, member: { id: 'alice-example', groups: ['team-a'] } })).toEqual(['group:team-a', 'member:alice-example']);
+      expect(lookups).toEqual(['alice-example']);
+      // A member disabled or removed after the verifier joined it reads as nobody; the groups are the live ones, not the join's.
+      expect(await memberIdentityFor(live(null), { ...joined, member: { id: 'alice-example', groups: ['team-a'] } })).toEqual([]);
+      expect(await memberIdentityFor(live({ id: 'alice-example', groups: [] }), { ...joined, member: { id: 'alice-example', groups: ['team-a'] } })).toEqual(['member:alice-example']);
+      lookups.length = 0;
+      expect(await memberIdentityFor(live(null), { ...joined, member: null })).toEqual([]);
+      expect(lookups).toEqual([]);
       expect(await memberIdentityFor(engine, joined)).toEqual(['group:team-a', 'member:alice-example']);
-      await expect(memberIdentityFor(noQueries, joined)).rejects.toThrow('dispatch must not query when the verifier joined the member');
+      expect(await memberIdentityFor(engine, { ...joined, member: { id: 'alice-example', groups: ['team-a'] } })).toEqual(['group:team-a', 'member:alice-example']);
     });
 
     test('a stored principal whose token was revoked resolves to the empty identity, like may_act_for', async () => {

@@ -15,6 +15,7 @@ import type { Action, Notice } from '../agent-output.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
 import { sharedReadSources } from '../grants/read-shared.ts';
+import { memberIdentityFor } from '../access/caller.ts';
 import { MEMORY_VERBS_VERSION } from '../verbs.ts';
 import { getEmbeddingDimensions, getEmbeddingModel, isAvailable } from '../ai/gateway.ts';
 import { calibrationKey } from './supersession-threshold.ts';
@@ -85,9 +86,17 @@ export async function namesakesOrMerge(ctx: OperationContext, candidates: Entity
   const write = ctx.auth?.sourceId;
   const other = candidates?.length === 2 && candidates.some(c => c.source_id === write) ? candidates.find(c => c.source_id !== write) : undefined;
   if (!other || !write || ctx.auth?.readShared !== true) return { ambiguousEntity: candidates, mergedSources: null };
-  const shared = await sharedReadSources(ctx.engine, ctx.auth.member?.id ?? null).catch(() => null);
+  // The member read live: one disabled after the credential was verified reads like any other member who is not the owner.
+  const shared = await liveSharedReadSources(ctx).catch(() => null);
   return shared && !shared.includes(write) && shared.includes(other.source_id)
     ? { ambiguousEntity: null, mergedSources: [write, other.source_id] } : { ambiguousEntity: candidates, mergedSources: null };
+}
+
+async function liveSharedReadSources(ctx: OperationContext): Promise<string[]> {
+  const member = ctx.auth?.member
+    ? (await memberIdentityFor(ctx.engine, ctx.auth)).find(p => p.startsWith('member:'))?.slice('member:'.length) ?? ''
+    : null;
+  return sharedReadSources(ctx.engine, member);
 }
 
 /** The call's arguments without transport metadata, for retry fixes. */

@@ -69,7 +69,6 @@ async function receiptAccess(ctx: OperationContext, operation: ReceiptOperation,
       || row.allowed_operations != null && !stringArray(row.allowed_operations)
       || row.source_id != null && typeof row.source_id !== 'string'
       || row.bound_slug_prefixes != null && !stringArray(row.bound_slug_prefixes)) throw denied();
-    if (await (await import('../access/caller.ts')).boundMemberNotLive(ctx.engine, 'client', principal.id)) throw denied();
     access.operations = intersection(access.operations, row.allowed_operations as string[] | null);
     access.slugPrefixes = intersectPrefixes(access.slugPrefixes, row.bound_slug_prefixes);
     access.sourceIds = intersection(access.sourceIds, row.source_id ? [row.source_id as string] : []);
@@ -77,7 +76,6 @@ async function receiptAccess(ctx: OperationContext, operation: ReceiptOperation,
     const row = lock ? await ctx.engine.readAccessTokenReceiptGrant(principal.id, { lock: true })
       : await ctx.engine.readAccessTokenWriteGrant(principal.id);
     if (!row || row.revoked_at != null || !hasScope(normalizeTokenScopes(row.scopes) ?? ['read', 'write', 'admin'], 'write')) throw denied();
-    if (await (await import('../access/caller.ts')).boundMemberNotLive(ctx.engine, 'token', principal.id)) throw denied();
   } else if (principal.kind === 'local_cli' || principal.kind === 'local_stdio') {
     // The registration row through the typed member every engine serves (engine-sql/persistence-state.ts); `lock` is
     // the cancel path's FOR SHARE, so a revocation waits for the cancel.
@@ -236,6 +234,17 @@ function proposalAsReceiptRow(proposal: import('../persistence/memory-proposals.
   };
 }
 
+/**
+ * OV8 for an approved proposal: its journal receipt keeps memory_propose as the attested operation, which the credential's
+ * current grants and attest operations may no longer name. Reading it is a receipt operation, so the caller's grant is
+ * checked for that one, exactly as for a held proposal; the principal, actor, source and page fences stay as accepted.
+ */
+function approvedAsReceiptRow(row: WriteRequest, operation: ReceiptOperation): WriteRequest {
+  if (row.authority?.attestedOp !== 'memory_propose') return row;
+  const { attestedOp: _attestedOp, operations: _operations, ...authority } = row.authority;
+  return { ...row, operation, authority: { ...authority, operations: [operation] } };
+}
+
 async function ownProposal(ctx: OperationContext, principal: Principal, requestId: string, operation: ReceiptOperation) {
   const { getProposal } = await import('../persistence/memory-proposals.ts');
   const proposal = await getProposal(ctx.engine, principal, requestId).catch(async error => {
@@ -282,7 +291,7 @@ export const persistenceOperations: Operation[] = [
       const { principal } = access;
       const { getWriteRequest, writeHealthFacts } = await import('../persistence/journal.ts');
       const own = await getWriteRequest(ctx.engine, principal, id);
-      if (own && !await visible(ctx, own)) throw missing(callerSource(ctx));
+      if (own && !await visible(ctx, approvedAsReceiptRow(own, 'get_write_request'))) throw missing(callerSource(ctx));
       let row = own;
       if (!row) {
         const proposal = await ownProposal(ctx, principal, id, 'get_write_request');

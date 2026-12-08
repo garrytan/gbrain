@@ -12,7 +12,8 @@
  *    a fact read's `worldOnly` is what an in-process remote caller sends (`worldOnlyFacts(true)`), and its `remote` is
  *    true; a purge-withdrawal read is world-only unless the caller may read private facts; a brief read sent with no page policy (`none`) is served the caller's (`caller`);
  *  - the sources are the argument ∩ the source grant of the call's member claim (member-claim.ts), the grant read as in
- *    process (ops/context.ts sourceScopeOpts): a non-empty allowlist is the grant, else the claim's scalar source is. The
+ *    process (ops/context.ts sourceScopeOpts): a non-empty allowlist is the grant, else the claim's scalar source is,
+ *    except that a listed empty allowlist grants no source (in process, an empty grant also names no source and refuses). The
  *    grant never replaces a source the caller named: a scalar source, a list entry, a ref or a target outside the grant
  *    is left out, an empty source list stays empty, and only a list left out (or null) is the grant. A page id the
  *    caller may not read (its source outside the grant, or the page hidden from the caller:
@@ -101,6 +102,7 @@ import { throwIfRequestAborted } from '../../request-signal.ts';
 import { remoteVisibleBeliefRows, type RemoteBeliefRowFields } from '../../belief/history.ts';
 import { heldRowsForCaller } from '../../eligibility/fence-overlay.ts';
 import { sanitizeRemoteBody } from '../../remote-body.ts';
+import { overlayCanonicalBodiesTyped } from '../../page-state/snapshot.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { hitScopes } from './remote-hit-scope.ts';
 import { identityScopes } from './remote-identity-scope.ts';
@@ -145,7 +147,7 @@ export interface ScopeKit {
   empty: (answer: unknown) => Verdict;
 }
 
-/** The source grant of the current claim: its non-empty allowlist, else its scalar source; null with no claim. */
+/** The source grant of the current claim: its allowlist (an empty one grants no source), else its scalar source; null with no claim. */
 export function grantedSources(): Grant | null {
   const claim = currentMemberClaim();
   if (!claim) return null;
@@ -190,7 +192,12 @@ const strings = (given: unknown): string[] => (Array.isArray(given) ? given.filt
 
 /**
  * Typed store members return raw page columns for in-process composition. A served member boundary must use the same
- * fence projection as a remote page read before those columns cross the process boundary.
+ * fence projection as a remote page read before those columns cross the process boundary: the page's withdrawal ledger
+ * overlaid first (as getPage overlays it: page-state/snapshot.ts overlayCanonicalBodiesTyped, with the ledger rows and
+ * the subject-`*` purge marker of the page's snapshot), then the rows held from the caller and every non-world row
+ * left out (sanitizeRemoteBody less heldRowsForCaller). The store keeps a withdrawn or purged fence row in the stored
+ * Markdown, so without the overlay its text would cross. A row of a page with no snapshot left (gone since the read)
+ * crosses with its text fields empty.
  */
 export async function projectRemoteTextRows(engine: BrainEngine, rows: unknown): Promise<unknown> {
   if (!Array.isArray(rows)) return rows;
@@ -199,18 +206,34 @@ export async function projectRemoteTextRows(engine: BrainEngine, rows: unknown):
     const compiled = typeof row.compiled_truth === 'string' ? row.compiled_truth : undefined;
     const timeline = typeof row.timeline === 'string' ? row.timeline : undefined;
     if (compiled === undefined && timeline === undefined) return row;
+    const overlaid = await withdrawalOverlaid(engine, row.source_id, row.slug, compiled ?? '', timeline ?? '');
+    if (overlaid === null) {
+      return { ...row, ...(compiled === undefined ? {} : { compiled_truth: '' }), ...(timeline === undefined ? {} : { timeline: '' }) };
+    }
     const omitRows = await heldRowsForCaller(engine, true, {
       sourceId: row.source_id,
       slug: row.slug,
-      compiled_truth: compiled ?? '',
-      timeline,
+      compiled_truth: overlaid.compiled_truth,
+      timeline: timeline === undefined ? undefined : overlaid.timeline,
     });
     return {
       ...row,
-      ...(compiled === undefined ? {} : { compiled_truth: sanitizeRemoteBody(compiled, { omitRows }) }),
-      ...(timeline === undefined ? {} : { timeline: sanitizeRemoteBody(timeline, { omitRows }) }),
+      ...(compiled === undefined ? {} : { compiled_truth: sanitizeRemoteBody(overlaid.compiled_truth, { omitRows }) }),
+      ...(timeline === undefined ? {} : { timeline: sanitizeRemoteBody(overlaid.timeline, { omitRows }) }),
     };
   }));
+}
+
+/**
+ * One page's text with its withdrawal ledger overlaid, or null when the page has no snapshot. Text with no facts fence
+ * has nothing to overlay and costs no read. Soft-deleted pages keep their ledger, so their snapshot is read too.
+ */
+async function withdrawalOverlaid(engine: BrainEngine, sourceId: string, slug: string, compiled: string, timeline: string):
+  Promise<{ compiled_truth: string; timeline: string } | null> {
+  if (!compiled.includes('gbrain:facts:begin') && !timeline.includes('gbrain:facts:begin')) return { compiled_truth: compiled, timeline };
+  const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+  if (!snapshot) return null;
+  return overlayCanonicalBodiesTyped(engine, compiled, timeline, snapshot.withdrawals, { sourceId, marker: snapshot.globalPurges });
 }
 
 const run = (...args: unknown[]): Verdict => ({ args });

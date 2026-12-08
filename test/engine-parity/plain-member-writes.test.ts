@@ -41,13 +41,13 @@ const SRC = 'work';
  * Removes the folder rule `ruleId` of `sourceId` right after `read` (an engine read the write's preparation makes) first
  * answers for `slug`: the write is then prepared under the rule and committed after it is gone. Returns whether it fired.
  */
-function removeRuleDuring(engine: BrainEngine, read: 'readSlugFolderRules' | 'listAccessRules', sourceId: string, slug: string | null): { fired: () => boolean; restore: () => void } {
+function removeRuleDuring(engine: BrainEngine, read: 'readSlugFolderRules' | 'listAccessRules', sourceId: string, slug: string | null, skip = 0): { fired: () => boolean; restore: () => void } {
   const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
   const original = target[read]!;
-  let fired = false;
+  let fired = false, reads = 0;
   target[read] = async function (this: unknown, ...args: unknown[]) {
     const result = await original.apply(this, args);
-    if (!fired && args[0] === sourceId && (slug === null || args[1] === slug)) {
+    if (args[0] === sourceId && (slug === null || args[1] === slug) && ++reads > skip && !fired) {
       fired = true;
       await proposeRevision(engine, sourceId, [], { origin: 'cli', approved: true });
     }
@@ -188,15 +188,21 @@ describe('engine parity: a plain member writes on a brain with a labelled-only m
   test('a default-source member\'s put_page left unstamped because a folder rule lists it, with the rule removed while the write runs, is refused and stores nothing, on every arm', async () => {
     const slug = 'notes/by-bob';
     for (const arm of arms()) {
-      await resetArm(arm);
-      await seed(arm.engine, arm.backend);
-      await proposeRevision(arm.engine, 'default', [{ id: 'bob-notes', prefix: 'notes/', readable_by: ['member:bob-example'] }], { origin: 'cli', store: 'database' });
-      const race = removeRuleDuring(arm.engine, 'listAccessRules', 'default', null);
-      let outcome: string;
-      try { outcome = await write(arm.engine, 'bob-example', 'put_page', slug, 'default'); } finally { race.restore(); }
-      const page = await arm.engine.getPage(slug, { sourceId: 'default' });
-      expect({ backend: arm.backend, fired: race.fired(), outcome, page: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
-        .toEqual({ backend: arm.backend, fired: true, outcome: 'revision_conflict', page: null });
+      // default's rules are read once by the admission check, then by preparation. No phase marker exists, so the pair pins
+      // it: removed at the first read the write is stored stamped; removed at the second it is refused and stores nothing.
+      const seen: unknown[] = [];
+      for (const skip of [0, 1]) {
+        await resetArm(arm);
+        await seed(arm.engine, arm.backend);
+        await proposeRevision(arm.engine, 'default', [{ id: 'bob-notes', prefix: 'notes/', readable_by: ['member:bob-example'] }], { origin: 'cli', store: 'database' });
+        const race = removeRuleDuring(arm.engine, 'listAccessRules', 'default', null, skip);
+        let outcome: string;
+        try { outcome = await write(arm.engine, 'bob-example', 'put_page', slug, 'default'); } finally { race.restore(); }
+        const page = await arm.engine.getPage(slug, { sourceId: 'default' });
+        seen.push({ fired: race.fired(), outcome, page: page && (page.frontmatter?.readable_by ?? 'no reader limit') });
+      }
+      expect({ backend: arm.backend, seen }).toEqual({ backend: arm.backend, seen: [{ fired: true, outcome: 'written', page: ['member:bob-example'] },
+        { fired: true, outcome: 'revision_conflict', page: null }] });
     }
     expect(arms().length).toBeGreaterThan(0);
   }, 120_000);

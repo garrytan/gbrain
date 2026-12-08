@@ -305,7 +305,7 @@ test/page-embedding-budget-statements.test.ts	the ledger grant statement writes 
 test/page-purge-text-sweep-parity.test.ts	(file-level)	3	readFileSync
 test/paid-lanes-switch-5903.test.ts	#5903 e2e-status accepts a skipped tier2 only under GBRAIN_PAID_LANES=0	9	readFileSync
 test/persistence-git-subdir-origin.test.ts	(file-level)	6	readFileSync
-test/persistence-request-indexes.test.ts	(file-level)	4	readFileSync
+test/persistence-request-indexes.test.ts	(file-level)	5	readFileSync
 test/persistence-sync-options.serial.test.ts	(file-level)	1	readFileSync
 test/pg-access-classify.test.ts	marker contract (skill↔binary lockstep, the UPGRADE_AVAILABLE pattern)	3	bun-file
 test/pglite-engine.test.ts	PGLiteEngine: v0.13.1 error-wrap on connect() (#223)	1	source-surface-helper
@@ -324,6 +324,7 @@ test/postgres15-sql-compat-7112.test.ts	#7112: shipped SQL parses on every suppo
 test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers	4	readFileSync
 test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: the doctor goldens\' fences/deterministic page slug	2	readFileSync
 test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: the persistence journal claim statement (for the RP2 landing, rust-engine/land-rp2)	2	readFileSync
+test/privacy-entity-atomicity-gate.test.ts	(file-level)	1	readFileSync
 test/private-visibility.test.ts	shared private predicate lives once (#4352 remediation)	1	readFileSync
 test/purge-root-metafile-7613.test.ts	(file-level)	3	readFileSync
 test/q2-typing-package.test.ts	(file-level)	3	readFileSync

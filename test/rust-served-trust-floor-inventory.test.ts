@@ -19,10 +19,11 @@
  * 3. Seam: none. The TypeScript compiler reads src/core/engine.ts; the scan fixture is a synthetic engine file.
  *    The pool-guard check uses real PGLite facts/pages and remoteMemberPolicy with ambient caller claims.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { OWNER_IPC_REMOTE_READS } from '../src/core/rust-engine/owner-ipc/routes.ts';
 import { FLOOR_CHECKED_BY_GUARD, FLOOR_NOT_FILTERED, NO_MEMORY_TEXT, readsRefusedUnderFloor, TRUST_FLOOR_PATHS } from '../src/core/rust-engine/served/remote-trust-floor.ts';
 import { FACT_ID_GUARD_MEMBERS } from '../src/core/rust-engine/served/remote-fact-guard.ts';
@@ -33,6 +34,16 @@ const dirs: string[] = [];
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 
 describe('the served trust floor table', () => {
+  // One PGLite brain for the pool-guard check, opened here and closed in afterAll so it cannot outlive this file in a shared shard process.
+  let engine: PGLiteEngine;
+  beforeAll(async () => {
+    const { PGLiteEngine } = await import('../src/core/pglite-engine.ts');
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+  }, 120_000);
+  afterAll(async () => { await engine?.disconnect(); });
+
   test('classifies exactly the trust floors the remote reads take, path by path', () => {
     const scanned = trustFloorInventory(root, OWNER_IPC_REMOTE_READS);
     expect(Object.keys(scanned).length).toBeGreaterThan(80);
@@ -69,49 +80,53 @@ describe('the served trust floor table', () => {
     });
   });
 
-  test('the two pool fact guards enforce the credential floor, while unclassified reads stay refused', async () => {
-    const { PGLiteEngine } = await import('../src/core/pglite-engine.ts');
+  test('every fact-id guarded read enforces the credential floor, while unclassified reads stay refused', async () => {
     const { setRowTier } = await import('../src/core/trust/page-handlers.ts');
     const { withMemberClaim } = await import('../src/core/member-claim.ts');
     const { withRemoteCaller } = await import('../src/core/remote-caller.ts');
     const { withCallerAccess } = await import('../src/core/search/private-visibility.ts');
     const { remoteMemberPolicy } = await import('../src/core/rust-engine/served/remote-member-policy.ts');
-    const engine = new PGLiteEngine();
-    try {
-      await engine.connect({});
-      await engine.initSchema();
-      const slug = 'notes/floor-example';
-      await engine.putPage(slug, { type: 'note', title: 'Floor example', compiled_truth: 'Public notes.', timeline: '', frontmatter: {} });
-      const ids: number[] = [];
-      for (const tier of ['user_confirmed', 'external_untrusted'] as const) {
-        const inserted = await engine.insertFacts([{
-          fact: 'Floor example ' + tier, kind: 'fact', visibility: 'world', source: 'test', source_markdown_slug: slug, row_num: ids.length + 1,
-          valid_from: new Date(),
-        }], { source_id: 'default' });
-        const id = Number(inserted.ids[0]);
-        ids.push(id);
-        await setRowTier(engine, { table: 'facts', id, sourceId: 'default', tier, ceiling: 'user_confirmed' });
-      }
-      const claim = { clientId: 'floor-example', sourceId: 'default', allowedSources: ['default'], minTrust: 'agent_written' as const };
-      const read = (member: string, args: unknown[]) => withRemoteCaller(true, () => withCallerAccess(
-        { identity: [], audience: null, audienceIdentities: [], hidePrivate: true }, () => withMemberClaim(claim, () => {
-          const method = async function (this: typeof engine, ...a: unknown[]) {
-            return (this[member as keyof typeof engine] as (...p: unknown[]) => Promise<unknown>).apply(this, a);
-          };
-          return remoteMemberPolicy(engine, member, method)(...args);
-        })));
-      for (const member of ['listFactHoldingRefs', 'listFactSourcePages'] as const) {
-        const direct = await engine[member]([ids[0]!]);
-        expect(direct).toHaveLength(1); // Positive control: these are actual stored fact/page rows.
-        expect(await read(member, [[ids[0]]])).toEqual(direct);
-        await expect(read(member, [[ids[1]]])).rejects.toMatchObject({ code: 'permission_denied', reason: 'read_out_of_scope' });
-        await expect(read(member, [ids])).rejects.toMatchObject({ code: 'permission_denied', reason: 'read_out_of_scope' });
-        expect(await read(member, [[]])).toEqual([]);
-      }
-      // A known unclassified read remains denied by the same gate. The reconciliation is not a default allow.
-      expect(readsRefusedUnderFloor()).toContain('getPage');
-      await expect(read('getPage', [slug])).rejects.toMatchObject({ code: 'permission_denied', reason: 'read_out_of_scope' });
-    } finally { await engine.disconnect(); }
+    const slug = 'notes/floor-example';
+    await engine.putPage(slug, { type: 'note', title: 'Floor example', compiled_truth: 'Public notes.', timeline: '', frontmatter: {} });
+    const ids: number[] = [];
+    for (const tier of ['user_confirmed', 'external_untrusted'] as const) {
+      const inserted = await engine.insertFacts([{
+        fact: 'Floor example ' + tier, kind: 'fact', visibility: 'world', source: 'test', source_markdown_slug: slug, row_num: ids.length + 1,
+        valid_from: new Date(),
+      }], { source_id: 'default' });
+      const id = Number(inserted.ids[0]);
+      ids.push(id);
+      await setRowTier(engine, { table: 'facts', id, sourceId: 'default', tier, ceiling: 'user_confirmed' });
+    }
+    const claim = { clientId: 'floor-example', sourceId: 'default', allowedSources: ['default'], minTrust: 'agent_written' as const };
+    const read = (member: string, args: unknown[]) => withRemoteCaller(true, () => withCallerAccess(
+      { identity: [], audience: null, audienceIdentities: [], hidePrivate: true }, () => withMemberClaim(claim, () => {
+        const method = async function (this: typeof engine, ...a: unknown[]) {
+          return (this[member as keyof typeof engine] as (...p: unknown[]) => Promise<unknown>).apply(this, a);
+        };
+        return remoteMemberPolicy(engine, member, method)(...args);
+      })));
+    // One case per FLOOR_CHECKED_BY_GUARD entry: how each member takes its fact ids, so every guarded read is proven, not two of five.
+    const { quotedPageMatchSpec } = await import('../src/core/search/transcript-quote.ts');
+    const cases: Record<string, (fact: number[]) => unknown[]> = {
+      listFactHoldingRefs: f => [f],
+      listFactSourcePages: f => [f],
+      readFactWrittenDates: f => [f],
+      readOwnMemberFactIds: f => ['default', f],
+      listFactQuotedPageMatches: f => [{ ids: f, ...quotedPageMatchSpec() }],
+    };
+    expect(Object.keys(cases).sort()).toEqual(Object.keys(FLOOR_CHECKED_BY_GUARD).sort());
+    for (const [member, argsFor] of Object.entries(cases)) {
+      const direct = await (engine as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[member]!(...argsFor([ids[0]!]));
+      if (!['listFactQuotedPageMatches', 'readOwnMemberFactIds'].includes(member)) expect(direct).toHaveLength(1); // Positive control: these are actual stored fact/page rows (the other two need a quoting or member page).
+      expect(await read(member, argsFor([ids[0]!]))).toEqual(direct);
+      await expect(read(member, argsFor([ids[1]!]))).rejects.toMatchObject({ code: 'permission_denied', reason: 'read_out_of_scope' });
+      await expect(read(member, argsFor(ids))).rejects.toMatchObject({ code: 'permission_denied', reason: 'read_out_of_scope' });
+      if (member !== 'readOwnMemberFactIds') expect(await read(member, argsFor([]))).toEqual(await (engine as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[member]!(...argsFor([])));
+    }
+    // A known unclassified read remains denied by the same gate. The reconciliation is not a default allow.
+    expect(readsRefusedUnderFloor()).toContain('getPage');
+    await expect(read('getPage', [slug])).rejects.toMatchObject({ code: 'permission_denied', reason: 'read_out_of_scope' });
   }, 120_000);
 
   test('a read with no memory text names what it returns, and takes no trust floor', () => {

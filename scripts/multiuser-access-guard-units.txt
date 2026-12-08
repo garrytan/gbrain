@@ -50,3 +50,8 @@ test/rust-served-member-source-config.serial.test.ts
 # The served grant check (ruling EMBER-mu-trunk4-accept:2220-PST): a member key is refused grant_moved only when its
 # grant really moved, a skipped conversion or a later-second recheck is no move, and begin and commit take the check.
 test/rust-served-grant-check.serial.test.ts
+# The remote read admit paths (multi-user lane L3, slice g4): the guard sweep lists every remote read with an argument and
+# no pin, class or guard, and the other two pin every other way a member reaches the engine for a remote caller.
+test/remote-read-guard-sweep.test.ts
+test/remote-admit-paths.test.ts
+test/remote-admit-dispatchers.test.ts

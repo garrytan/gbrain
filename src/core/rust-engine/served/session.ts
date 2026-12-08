@@ -217,6 +217,19 @@ function encodeSessionError(error: unknown, network: boolean): Wire {
   return { ...wire, props: (wire.props as Wire[]).filter(p => !(Array.isArray(p) && (p[0] === 'stack' || p[0] === 'cause'))) };
 }
 
+/** Write one frame to a network socket, its binary tail split off when the peer offered it; a result too large to send is answered with the refusal instead. */
+function writeLengthFrame(socket: Socket, frame: object, member: string | undefined, binaryTail: boolean, encodeErr: (error: unknown) => Wire): void {
+  let wire: Wire = frame as unknown as Wire;
+  let tail: Buffer | null = null;
+  if (binaryTail) ({ value: wire, tail } = extractTail(wire));
+  const buf = encodeLengthFrame(wire as object, tail);
+  if (buf) { socket.write(buf); return; }
+  const id = (frame as { id?: number }).id;
+  if ((frame as { t?: string }).t === 'result' && member !== undefined) {
+    socket.write(encodeLengthFrame({ t: 'result', id, ok: false, error: encodeErr(ownerResponseTooLarge(member, SERVED_MAX_FRAME_BYTES)) })!);
+  }
+}
+
 export function servedSession(side: ServedServerSide, opts: ServedServerOptions, ctx: SessionContext): ServedSession {
   const state = stateOf(opts, side.engine);
   const { socket, calls, transport } = ctx;
@@ -242,15 +255,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   const writeFrame = (frame: object, member?: string) => {
     if (socket.destroyed) return;
     if (!network) { ctx.send!(frame, member); return; }
-    let wire: Wire = frame as unknown as Wire;
-    let tail: Buffer | null = null;
-    if (caps.has('binary_tail')) ({ value: wire, tail } = extractTail(wire));
-    const buf = encodeLengthFrame(wire as object, tail);
-    if (buf) { socket.write(buf); return; }
-    const id = (frame as { id?: number }).id;
-    if ((frame as { t?: string }).t === 'result' && member !== undefined) {
-      socket.write(encodeLengthFrame({ t: 'result', id, ok: false, error: encodeErr(ownerResponseTooLarge(member, SERVED_MAX_FRAME_BYTES)) })!);
-    }
+    writeLengthFrame(socket, frame, member, caps.has('binary_tail'), encodeErr);
   };
 
   /** An error in v3 form: on a network connection, without stack or cause. */

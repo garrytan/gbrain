@@ -13,7 +13,7 @@ import { atomicStagingPath, atomicWriteFileSync, mkdirPrivate, validateAtomicSta
 import { flushDirectory } from '../fs-durable.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { sha256, stableJson } from './digest.ts';
-import { authorizeStoredRequest } from './authority.ts';
+import { assertWriteMemberLive, authorizeStoredRequest } from './authority.ts';
 import { hostIdFor } from './identity.ts';
 import { acquireWorktree, getWorktreeBinding, guardOwnership, type WorktreeBinding } from './ownership.ts';
 import { chargePreparationAttempt, clearResolvedRecovery, completeWrite, getWriteRequestById, lockCounters, markRecovering, prepareRecovery, releaseUnpublishedClaim } from './journal.ts';
@@ -678,7 +678,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         `Source ${row.source_id}'s canonical owner changed (a transfer or re-claim) after request ${row.request_id} was prepared, so this host published nothing for it. Inspect the owner and the request before resubmitting; do not claim or transfer the source to push this write through.`,
         { fix: ownerStatusFix(row.source_id) });
       // A page target's visibility is checked below, once its page is locked.
-      await authorizeStoredRequest(tx, row, true, { pageVisibility: skill });
+      await authorizeStoredRequest(tx, row, true, { pageVisibility: skill, ...(skill ? {} : { memberLiveness: 'later' as const }) });
       await lockCounters(tx, ['brain', principalKey(requestPrincipal(row)), ...(row.worktree_id ? [`worktree:${row.worktree_id}`] : [])]);
       // A file publication stamps `publication_started` on the row lock it takes anyway; the stamp lives and dies
       // with this transaction either way (control.ts reads a rolled-back stamp as "never started").
@@ -701,6 +701,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         // F3: in this publication transaction the owner-only check reads the owner key FOR SHARE, so an owner change
         // still running commits first and the check refuses with its result.
         await authorizePageVisibility(tx, row.authority, row.slug, { lock: true });
+        await assertWriteMemberLive(tx, row.authority);
         if ((snapshot?.page.id ?? null) !== row.page_id && !rememberAcceptsPageCreatedSince(row, snapshot)) throw pageIdentityError(snapshot != null || row.page_id === null, 'The accepted page was deleted or recreated.');
         await assertUnboundPublication(tx, row, snapshot?.page.source_path);
         if ((snapshot?.revision ?? null) !== prepared.observedRevision) throw new OperationError('revision_conflict', PAGE_CHANGED_DURING_PREPARATION_MESSAGE, 'Read its current revision and submit the updated intent with a new request_id.');

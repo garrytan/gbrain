@@ -25,9 +25,8 @@
  * any-visibility form only for the brain owner's credential), so an id outside the world rule refuses even for the owner on the other two. A local caller's call
  * runs unchanged. The readable-fact check itself is served/remote-fact-readable.ts.
  */
-import { AUDIT_ROW_SOURCES } from '../../facts/audit-sources.ts';
-import { resolveReadEligibility } from '../../eligibility/policy.ts';
 import { opError } from '../../ops/contract.ts';
+import { throwIfRequestAborted } from '../../request-signal.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { callerIsOwner, resolveExcludePrivatePages } from '../../search/private-visibility.ts';
 import { grantedSources } from './remote-arg-scope.ts';
@@ -85,24 +84,14 @@ async function allReadable(engine: BrainEngine, ids: readonly number[], pool: bo
   const unique = new Set(ids);
   const ownerPool = pool && callerIsOwner();
   const opts = ownerPool ? { anyVisibility: true, excludePrivate: await resolveExcludePrivatePages(engine, true) } : { anyVisibility: false, excludePrivate: true };
-  if ((await readableFactIds(engine, grant, [...unique], { ...opts, stopAtMiss: true })).size !== unique.size) return false;
+  // One pass: readableFactIds checks the grant (a call with no grant reads no fact), the audit-row sources, the brain's trust policy
+  // raised to the credential's floor (an unreadable policy refuses the call), and factReadableUnder for each id.
   if (grant.length === 0) return false;
-  const uniqueIds = [...new Set(ids)];
-  // One read for every id: the source each id is in (inside the grant only) and its writer, for the audit-row check.
-  const rows = await engine.listFactRowsByIds(grant, uniqueIds) as unknown as Array<{ id: number | string; source_id: string; source: string | null }>;
-  const byId = new Map(rows.map(r => [Number(r.id), r]));
-  const audit = new Set<string>(AUDIT_ROW_SOURCES);
-  for (const id of uniqueIds) {
-    const row = byId.get(id);
-    if (!row || (row.source !== null && audit.has(row.source))) return false;
-  }
   const floor = credentialFloor();
-  const eligibility = await resolveReadEligibility({ engine, ...(floor ? { auth: { minTrust: floor } } : {}) });
-  for (const id of uniqueIds) {
-    const spec = { id, sourceId: byId.get(id)!.source_id, ...opts, eligibility };
-    if (!await engine.factReadableUnder(spec)) return false;
-  }
-  return true;
+  const readable = await readableFactIds(engine, grant, [...unique], { ...opts, stopAtMiss: true, ...(floor ? { floor } : {}) });
+  // A call cancelled while its last fact was checked stays cancelled.
+  throwIfRequestAborted();
+  return readable.size === unique.size;
 }
 
 function refused(member: string, guard: FactIdGuard, count: number, why: string): Error {

@@ -500,6 +500,7 @@ src/core/google/loop-detect.ts	module_collection	1	W6: per-engine state, or mark
 src/core/google/loops-reciprocity.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/google/people-calendar-sweep.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/google/sweep-shared.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/grants/token-revision.ts	module_collection	1	Legacy token grants: a WeakMap keyed by the verifier's principal object holding the exact stored revision observed for it; the entry dies with that object, is never shared between brains, and cannot move onto the principal itself because the grant tests pin that the principal carries no extra property (test/token-grant-revision.test.ts)
 src/core/guarded-http.ts	process_env	1	W6: settings plane out of the core
 src/core/guardrails.ts	fs_import	1	Guardrails: realpath and SHA-256 of the GBRAIN_GUARDRAILS_MODULE file as it loads, so the Rust owner compares the classifier each process loaded; the module file is a filesystem object, so this stays with the local app (W7)
 src/core/guardrails.ts	module_collection	1	W6: per-engine state, or mark as a constant table

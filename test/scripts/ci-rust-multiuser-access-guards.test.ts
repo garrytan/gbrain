@@ -97,6 +97,10 @@ describe('the committed access-guard list', () => {
     expect(entries.filter(f => !/^test\/.+\.test\.ts$/.test(f))).toEqual([]);
     expect(entries.length).toBe(new Set(entries).size);
   });
+
+  test('runs the three guards on the remote read admit paths, which pin the guard sweep and every way a member is let through', () => {
+    expect(['test/remote-read-guard-sweep.test.ts', 'test/remote-admit-paths.test.ts', 'test/remote-admit-dispatchers.test.ts'].filter(f => !entries.includes(f))).toEqual([]);
+  });
 });
 
 describe('the access-guards job', () => {

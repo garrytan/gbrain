@@ -403,6 +403,21 @@ export function assertSubmittedReaders(remote: boolean | undefined, slug: unknow
 }
 
 /**
+ * assertSubmittedReaders with the credential's live member: a request-scoped identity read from a credential verified
+ * while its member was enabled stays that member's after the member is disabled, so the check answers (and names) a
+ * member who no longer exists. The identity is read again from the member store, the way preparation reads it, and only
+ * ever narrows the request's (a disabled member is bound to none, exactly as an unbound writer is). Attested and audience
+ * calls keep the identities their access record resolved.
+ */
+export async function assertSubmittedReadersLive(engine: BrainEngine, remote: boolean | undefined, principal: { kind: string; id: string } | undefined, slug: unknown, content: unknown): Promise<void> {
+  if (remote === false || typeof content !== 'string' || !content.includes('readable_by')) return;
+  const access = currentCallerAccess();
+  const own = !access.audience?.length && !access.actor && access.identity.length > 0 && principal !== undefined;
+  const identities = own ? [await memberIdentityFor(engine, { principal })] : callerIdentities();
+  assertRemoteReadersValid(parseMarkdown(content, typeof slug === 'string' ? slug : 'page').frontmatter, identities, access.audience);
+}
+
+/**
  * Check the implicit readers of a new default-source page before final write authorization. Preparation repeats this
  * against its snapshot, but cannot be the first check: a disabled writer must receive the same readers refusal as an
  * unbound writer, without first inserting a request. Only reads and a temporary frontmatter copy run here.

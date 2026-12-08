@@ -157,13 +157,13 @@ async function setSourceFlag(engine: BrainEngine, sourceId: string, key: 'federa
  * Runs `change` right after `after` (an engine read the write's preparation makes) first answers once `arm`, an earlier
  * preparation read, has answered: the write is then prepared before the change and committed after it.
  */
-function changesDuring(engine: BrainEngine, change: () => Promise<void>, arm: string, after: string[]): { fired: () => boolean; restore: () => void } {
+function changesDuring(engine: BrainEngine, change: () => Promise<void>, arm: string, after: string[], armAt = 1): { fired: () => boolean; restore: () => void; armReads: () => number } {
   const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
   const originals = new Map([arm, ...after].map(name => [name, target[name]!]));
-  let armed = false, fired = false;
+  let armed = false, fired = false, armReads = 0;
   target[arm] = async function (this: unknown, ...args: unknown[]) {
     const result = await originals.get(arm)!.apply(this, args);
-    armed = true;
+    if (++armReads >= armAt) armed = true;
     return result;
   };
   for (const name of after) {
@@ -173,8 +173,29 @@ function changesDuring(engine: BrainEngine, change: () => Promise<void>, arm: st
       return result;
     };
   }
-  return { fired: () => fired, restore: () => { for (const [name, fn] of originals) target[name] = fn; } };
+  return { fired: () => fired, restore: () => { for (const [name, fn] of originals) target[name] = fn; }, armReads: () => armReads };
 }
+
+/**
+ * The readCredentialMemberId reads a member's put_page makes before preparation (submissionAuthority, its readers check, two
+ * liveness checks of two reads); the next is preparation's member-writer read. No phase marker exists, so the admission
+ * window's read total (9 with nothing refused, on every arm) pins it: a read added or dropped there fails loudly.
+ */
+const ADMISSION_MEMBER_READS = 6;
+/** `run` with `change` at the admission check's sharing read (stored, stamped), then at preparation's (refused, nothing stored). */
+async function admittedThenPrepared(arm: ParityArm, setup: () => Promise<void>, change: () => Promise<void>, run: () => Promise<string>, readers: () => Promise<unknown>): Promise<unknown[]> {
+  const seen: unknown[] = [];
+  for (const armAt of [1, ADMISSION_MEMBER_READS + 1]) {
+    await resetArm(arm);
+    await setup();
+    const race = changesDuring(arm.engine, change, 'readCredentialMemberId', ['listActiveSourceConfigs', 'listSourceRoutingRows'], armAt);
+    let outcome: string;
+    try { outcome = await run(); } finally { race.restore(); }
+    seen.push({ fired: race.fired(), outcome, readers: await readers() ?? null, ...armAt === 1 && { reads: race.armReads() } });
+  }
+  return seen;
+}
+const ADMITTED_THEN_PREPARED = [{ fired: true, outcome: 'written', readers: ['member:bob-example'], reads: 9 }, { fired: true, outcome: 'revision_conflict', readers: null }];
 
 /** Sets `key` on SRC during the write (changesDuring). */
 function sourceChangesDuring(engine: BrainEngine, key: 'federated' | 'owner_only', arm: string, after: string[]): { fired: () => boolean; restore: () => void } {
@@ -279,9 +300,14 @@ describe('engine parity: B2, a member\'s new page takes the source\'s sharing as
       for (const arm of arms()) {
         await resetArm(arm);
         await seed(arm.engine, arm.backend);
+        if (tool === 'put_page') {
+          expect({ backend: arm.backend, seen: await admittedThenPrepared(arm, () => seed(arm.engine, arm.backend), () => setSourceFlag(arm.engine, SRC, 'federated'), () => write(arm.engine, 'bob-example', tool, slug),
+            async () => (await arm.engine.getPage(slug, { sourceId: SRC }))?.frontmatter?.readable_by) }).toEqual({ backend: arm.backend, seen: ADMITTED_THEN_PREPARED });
+          continue;
+        }
         const race = sourceChangesDuring(arm.engine, 'federated', ...FEDERATE);
         let outcome: string;
-        try { outcome = await write(arm.engine, 'bob-example', tool, tool === 'put_page' ? slug : 'notes/lunch'); } finally { race.restore(); }
+        try { outcome = await write(arm.engine, 'bob-example', tool, 'notes/lunch'); } finally { race.restore(); }
         const page = await arm.engine.getPage(slug, { sourceId: SRC });
         expect({ backend: arm.backend, fired: race.fired(), outcome, page: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
           .toEqual({ backend: arm.backend, fired: true, outcome: 'revision_conflict', page: null });
@@ -1042,14 +1068,14 @@ describe('engine parity: a change to source default\'s federation never lands be
       const target = arm.engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
       const names = ['listActiveSourceConfigs', 'listSourceRoutingRows'];
       const originals = new Map(names.map(name => [name, target[name]!]));
-      // The member-writer read runs twice: when the write is prepared (its readers), then in the commit check inside
-      // the write transaction (folderReadersStillHold). The change starts right after the second read.
+      // The member-writer read runs three times: at admission and preparation (its readers), then in the commit check
+      // inside the write transaction (folderReadersStillHold). The change starts right after the third read.
       let reads = 0, fired = false, waited = false, change: Promise<unknown> = Promise.resolve();
       for (const name of names) {
         target[name] = async function (this: unknown, ...args: unknown[]) {
           const memberWriterRead = (new Error().stack ?? '').includes('defaultSourceMemberWriter');
           const result = await originals.get(name)!.apply(this, args);
-          if (memberWriterRead && ++reads === 2 && !fired) {
+          if (memberWriterRead && ++reads === 3 && !fired) {
             fired = true;
             change = runSources(arm.engine, ['federate', 'default']);
             waited = await waitsOnLock(arm.engine, change);
@@ -1062,7 +1088,7 @@ describe('engine parity: a change to source default\'s federation never lands be
       await change;
       const page = await arm.engine.getPage('notes/by-bob', { sourceId: SRC });
       expect({ fired, reads, outcome, waited, readers: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
-        .toEqual({ fired: true, reads: 2, outcome: 'written', waited: true, readers: 'no reader limit' });
+        .toEqual({ fired: true, reads: 3, outcome: 'written', waited: true, readers: 'no reader limit' });
       // With default federated again, the same write is stamped.
       expect(await write(arm.engine, 'bob-example', 'put_page', 'notes/by-bob-2')).toBe('written');
       expect((await arm.engine.getPage('notes/by-bob-2', { sourceId: SRC }))?.frontmatter?.readable_by).toEqual(['member:bob-example']);
@@ -1206,17 +1232,10 @@ describe('engine parity: F2, a member\'s page on a source registered while defau
   // time on PGLite and single-user Rust; multi-user Rust validates the read set), so both run on every arm.
   test('a member\'s put_page prepared before sources federate default commits is refused, and one prepared after it is stamped, on every arm', async () => {
     for (const arm of arms()) {
-      await resetArm(arm);
-      await seed(arm.engine, arm.backend);
-      await runSources(arm.engine, ['unfederate', 'default']);
-      await registerFresh(arm.engine);
       // Preparation reads default's federation (the member-writer read), then the change commits before the write does.
-      const race = changesDuring(arm.engine, () => runSources(arm.engine, ['federate', 'default']), 'readCredentialMemberId', ['listActiveSourceConfigs', 'listSourceRoutingRows']);
-      let refused: string;
-      try { refused = await dispatchWrite(arm.engine, 'put_page', 'fresh'); } finally { race.restore(); }
-      const page = await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' });
-      expect({ backend: arm.backend, fired: race.fired(), outcome: refused, page: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
-        .toEqual({ backend: arm.backend, fired: true, outcome: 'revision_conflict', page: null });
+      const setup = async () => { await seed(arm.engine, arm.backend); await runSources(arm.engine, ['unfederate', 'default']); await registerFresh(arm.engine); };
+      expect({ backend: arm.backend, seen: await admittedThenPrepared(arm, setup, () => runSources(arm.engine, ['federate', 'default']), () => dispatchWrite(arm.engine, 'put_page', 'fresh'),
+        async () => (await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' }))?.frontmatter?.readable_by) }).toEqual({ backend: arm.backend, seen: ADMITTED_THEN_PREPARED });
       // With the change committed first (the opposite commit order), the same write is stamped, never refused.
       expect(await dispatchWrite(arm.engine, 'put_page', 'fresh')).toBe('written');
       expect((await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' }))?.frontmatter?.readable_by).toEqual(['member:bob-example']);
@@ -1367,17 +1386,10 @@ describe('engine parity: F3, a former owner\'s write on an owner-only source reg
   // time on PGLite and single-user Rust; multi-user Rust validates the read set), so both run on every arm.
   test('a member\'s put_page prepared before sources federate default commits is refused, and one prepared after it is stamped, on every arm', async () => {
     for (const arm of arms()) {
-      await resetArm(arm);
-      await seed(arm.engine, arm.backend);
-      await runSources(arm.engine, ['unfederate', 'default']);
-      await registerFresh(arm.engine);
       // Preparation reads default's federation (the member-writer read), then the change commits before the write does.
-      const race = changesDuring(arm.engine, () => runSources(arm.engine, ['federate', 'default']), 'readCredentialMemberId', ['listActiveSourceConfigs', 'listSourceRoutingRows']);
-      let refused: string;
-      try { refused = await dispatchWrite(arm.engine, 'put_page', 'fresh'); } finally { race.restore(); }
-      const page = await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' });
-      expect({ backend: arm.backend, fired: race.fired(), outcome: refused, page: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
-        .toEqual({ backend: arm.backend, fired: true, outcome: 'revision_conflict', page: null });
+      const setup = async () => { await seed(arm.engine, arm.backend); await runSources(arm.engine, ['unfederate', 'default']); await registerFresh(arm.engine); };
+      expect({ backend: arm.backend, seen: await admittedThenPrepared(arm, setup, () => runSources(arm.engine, ['federate', 'default']), () => dispatchWrite(arm.engine, 'put_page', 'fresh'),
+        async () => (await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' }))?.frontmatter?.readable_by) }).toEqual({ backend: arm.backend, seen: ADMITTED_THEN_PREPARED });
       // With the change committed first (the opposite commit order), the same write is stamped, never refused.
       expect(await dispatchWrite(arm.engine, 'put_page', 'fresh')).toBe('written');
       expect((await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' }))?.frontmatter?.readable_by).toEqual(['member:bob-example']);
