@@ -3,6 +3,8 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const JOBS_MEMBERS = {
+  readOauthClientForUpdate: 'minion_queue',
+  listOauthClients: 'minion_queue',
   readSourceArchivedForShare: 'minion_queue',
   deleteOauthCode: 'minion_queue',
   readOauthCodeForUpdate: 'minion_queue',

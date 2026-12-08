@@ -86,3 +86,10 @@ export function requireOauthClientColumns<T extends object>(row: T, columns: rea
   }
   return row;
 }
+
+export async function listOauthClients(tx: Raw): Promise<OauthClientRow[]> {
+  const rows = await tx.executeRaw<Record<string, unknown>>(
+    'SELECT * FROM oauth_clients ORDER BY client_name COLLATE "C", client_id COLLATE "C"',
+  );
+  return rows.map(normalizeOauthClientRow);
+}
