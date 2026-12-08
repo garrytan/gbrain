@@ -338,6 +338,7 @@ test/retrieval-reflex-recipe-routing.test.ts	retrieval-reflex recipe routing is 
 test/run-e2e-seed-env.test.ts	(file-level)	1	readFileSync
 test/runtime-version.test.ts	stated Bun floor	2	readFileSync
 test/rust-engine-status.test.ts	currentFacts	3	readFileSync
+test/rust-engine-store-boundaries.test.ts	check-store-boundaries.mjs	74	readFileSync
 test/schema-bootstrap-coverage.test.ts	(file-level)	15	source-surface-helper
 test/schema-pack-unify-types-handler.test.ts	#1575 unify-types worker dry-run default	1	source-surface-helper
 test/schema-pack/suggest.test.ts	runSuggest — source-text contract (structural)	1	readFileSync
