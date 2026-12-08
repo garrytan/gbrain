@@ -12,6 +12,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { PAGE_INLINE_MAX_BYTES } from '../page-size-policy.ts';
+import { legacyClaimFingerprints } from './legacy-fingerprint.ts';
 
 export interface RawPage {
   id: number; slug: string; deleted: boolean; revision: string; content_hash: string | null; tier: string;
@@ -196,15 +197,11 @@ SELECT p.id, p.slug, p.source_id, s.incarnation::text AS incarnation FROM pages 
 }
 
 /** Rows by id, for a guard event whose row lives outside the batch's streams. */
-export async function readFactsById(tx: BrainEngine, ids: readonly number[]): Promise<RawFact[]> {
-  if (!ids.length) return [];
-  const rows = await tx.executeRaw<Record<string, unknown>>(`SELECT f.id, f.entity_slug, f.source_markdown_slug AS sms, pe.id AS entity_page_id, f.fact,
-      gbrain_fact_fingerprint(f.fact) AS fp, ${TEXT_HASH('f.fact')} AS th, f.kind, f.visibility, f.notability, f.context, f.confidence::text AS confidence,
-      f.valid_from, f.valid_until, f.claim_metric, f.claim_value::text AS claim_value, f.claim_unit, f.claim_period, f.event_type,
-      f.dimension, f.value, f.value_hash, f.row_num, f.trust_tier,
-      EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'facts' AND nr.derived_id = f.id::text) AS needs_rederive
-    FROM facts f LEFT JOIN pages pe ON pe.source_id = f.source_id AND pe.slug = f.entity_slug WHERE f.id = ANY($1::bigint[])`, [[...ids]]);
-  return rows.map(toFact);
+export async function readFactsById(tx: BrainEngine, sourceId: string, ids: readonly number[]): Promise<RawFact[]> {
+  const facts = (await tx.readBeliefFactsById(ids)).map(toFact);
+  const legacy = await legacyClaimFingerprints(tx, sourceId, facts.map(f => f.fact));
+  for (const fact of facts) fact.fp = legacy.get(fact.fact) ?? fact.fp;
+  return facts;
 }
 
 function toFact(r: Record<string, unknown>): RawFact {

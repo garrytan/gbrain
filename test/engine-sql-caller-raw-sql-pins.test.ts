@@ -1,17 +1,4 @@
-/**
- * Byte-identical pins for the caller raw SQL that became typed engine members (Rust engine lane 11).
- *
- * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: each member sends Postgres exactly the statement text its caller ran through `executeRaw` before the
- *    move. Each expected text below is copied verbatim from the caller at 7470c703ed, or at the commit its `from`
- *    names, except where a pin's comment names an equivalent statement.
- *  - Regression: an edited statement changes what Postgres and PGLite answer while the parity cases may still pass on
- *    a small fixture.
- *  - Why existing coverage misses it: the sql-text goldens cover the W1 domains only (test/engine-sql-sql-text.test.ts),
- *    and these members live outside them.
- *  - Seam: the fake postgres.js driver (test/helpers/fake-postgres-sql.ts) records the text; no database runs.
- */
-import { describe, expect, test } from 'bun:test';
+
 import { makeEngineWithFake, runCase, withPinnedSqlEnvironment, type SqlCase } from './helpers/postgres-engine-sql-cases.ts';
 import { withRequestSignal } from '../src/core/request-signal.ts';
 import { edgeTrimSql } from '../src/core/edge-whitespace.ts';
@@ -29,7 +16,6 @@ import { CREDENTIAL_SQL, OAUTH_CODE_SQL, OAUTH_EXPIRE_ALL_SQL, OAUTH_REFRESH_SQL
 import { CLIENT_GRANT_SQL } from '../src/core/engine-sql/client-grants.ts';
 import { PENDING_WRITE_HEALTH_SQL } from '../src/core/engine-sql/telemetry.ts';
 import { ABANDONED_TAKES_SQL, TOP_RESOLVED_TAKES_SQL } from '../src/core/engine-sql/takes-reads.ts';
-import { createHash } from 'node:crypto';
 import { GUEST_SOURCES_HIDDEN_SQL } from '../src/core/guests/note.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 
@@ -76,6 +62,8 @@ import { HELD_CONCEPT_SQL } from '../src/core/engine-sql/concept-rebuild.ts';
 import { privatePagesFilterFragment } from '../src/core/search/private-visibility.ts';
 import { tokenGrantJsonSql } from '../src/core/guests/owner-credentials.ts';
 import { CLIENT_INSPECTION_COLUMNS } from '../src/core/harness/client-setup.ts';
+import { describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 
 /** findPrivateOnlySlugs' statement, as the caller built it at f9592f7a7e (private-visibility.ts:1162). */
 const privateOnlySlugsSql = (scopeClause: string, includeDeleted: boolean) => `SELECT p.slug FROM pages p
@@ -3016,6 +3004,15 @@ const PINS: Pin[] = [
     texts: () => ["SELECT * FROM (SELECT 'token' AS kind, t.id::text AS id, t.name, " + tokenGrantJsonSql('t') + " AS row FROM access_tokens t WHERE t.member_id = $1 AND t.revoked_at IS NULL "
       + "UNION ALL SELECT 'client' AS kind, c.client_id AS id, COALESCE(c.client_name, c.client_id) AS name, to_jsonb(c) - 'client_secret_hash' AS row "
       + "FROM oauth_clients c WHERE c.member_id = $1 AND (to_jsonb(c)->>'deleted_at') IS NULL) q ORDER BY kind COLLATE \"C\", name COLLATE \"C\", id COLLATE \"C\""],
+  },
+  {
+    from: 'src/core/shared-skills/migration-members.ts:13 inspectSharedMemberMigration (at b7b18e5ab3)',
+    case: { method: 'listSharedMemberMigrationRows', variant: 'default', run: e => e.listSharedMemberMigrationRows('s') },
+    texts: [`SELECT m.installation_id,m.adapter,m.epoch,m.active,m.follow_policy->'sources'->>$1 AS approved_incarnation,
+      m.desired_view,m.acknowledged_view,
+      (SELECT b.evidence->>'stage' FROM shared_skill_delivery_batches b WHERE b.installation_id=m.installation_id
+        AND b.epoch=m.epoch AND b.sequence=m.acknowledged_sequence AND b.acknowledged_at IS NOT NULL LIMIT 1) AS stage
+    FROM shared_skill_members m WHERE m.follow_policy->'sources' ? $1 ORDER BY m.adapter COLLATE "C",m.installation_id LIMIT 4096`],
   },
   {
     from: 'src/commands/reconcile-links.ts:120 runReconcileLinks (at b7b18e5ab3)',

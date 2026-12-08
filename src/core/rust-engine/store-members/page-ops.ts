@@ -29,7 +29,7 @@ import type { CorpusSampleOpts, DomainBankRow, DomainBankSampleOpts, PageReadPol
 import type { RestorableAtomRow } from '../../engine-sql/atom-restore-reads.ts';
 import type { MovedPageRow } from '../../engine-sql/moved-page-reads.ts';
 import type { StaleAtomRow } from '../../engine-sql/stale-atom-reads.ts';
-import type { PageDateFieldsByIdRow, PageDateFieldsRow, PageRefRow, RelationalPageRow } from '../../engine-sql/relational-reads.ts';
+import type { PageDateFieldsByIdRow, PageDateFieldsRow, PageRefRow, RelationalPageRow, SeedTitleOptions } from '../../engine-sql/relational-reads.ts';
 import { toGetPage } from '../store-codec.ts';
 import { overlayStoreSnapshots, storeNormalizer, type StoreSnapshot } from '../snapshot-overlay.ts';
 import { storeErrorCode } from '../store-errors.ts';
@@ -372,9 +372,9 @@ export const readPageSynopses: StoreMember<[refs: readonly PageRefRow[], policy?
 };
 
 /** The relational recall arm's title seed (engine-sql/relational-reads.ts): at most two live, unretired typed pages. */
-export const readSeedTitleSlugs: StoreMember<[sourceId: string, types: readonly string[], title: string], string[]> = async (brain, sourceId, types, title) => {
+export const readSeedTitleSlugs: StoreMember<[sourceId: string, types: readonly string[], title: string, opts?: SeedTitleOptions], string[]> = async (brain, sourceId, types, title, opts) => {
   if (!types.length) return [];
-  return storeCall({ member: 'readSeedTitleSlugs' }, () => brain.readSeedTitleSlugs(sourceId, [...types], title));
+  return storeCall({ member: 'readSeedTitleSlugs' }, () => brain.readSeedTitleSlugs(sourceId, [...types], title, Boolean(opts?.attendanceOrigins)));
 };
 
 export const revertToVersion: StoreMember<[slug: string, versionId: number, opts?: { sourceId?: string }], void> = async (brain, slug, versionId, opts) => {
