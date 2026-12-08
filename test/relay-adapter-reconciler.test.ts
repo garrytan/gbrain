@@ -14,6 +14,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -121,8 +122,10 @@ describe('normalizeGHomeDecision pinned ghome@a53ba82e mapping', () => {
 });
 
 describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', () => {
+  const fixtureNowMs = (): number => Math.floor(Date.now() / 1000) * 1000;
+
   test('holds approval during 10-min undo window, handles undo/disappear, re-approve, then finalizes past deadline', async () => {
-    const t0 = Date.parse('2026-12-07T20:00:00.000Z');
+    const t0 = fixtureNowMs();
     const tok = store.mintToken({ device_id: 'ipad-leo', child_id: 'leo', role: 'kid_agent' });
     const principal = store.authenticateToken(tok.token, t0)!;
 
@@ -246,7 +249,7 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
   });
 
   test('delegated decision stays awaiting_parent and cancelled relay messages are never revived', async () => {
-    const t0 = Date.parse('2026-12-07T20:00:00.000Z');
+    const t0 = fixtureNowMs();
     const tok = store.mintToken({ device_id: 'ipad-maya', child_id: 'maya', role: 'kid_agent' });
     const principal = store.authenticateToken(tok.token, t0)!;
 
@@ -308,7 +311,7 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
   });
 
   test('crisis.alert writes urgent crisis artifact + triage card and ask_dad.note scrubs bidi/control chars', async () => {
-    const t0 = Date.parse('2026-12-07T20:00:00.000Z');
+    const t0 = fixtureNowMs();
     const tok = store.mintToken({ device_id: 'ipad-leo', child_id: 'leo', role: 'kid_agent' });
     const principal = store.authenticateToken(tok.token, t0)!;
 
@@ -317,7 +320,7 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
         principal,
         kind: 'workflow',
         intent: 'bobochang.crisis.alert.v1',
-        payload: { flag_code: 'emergency_help', occurred_at: '2026-12-07T20:00:00.000Z' },
+        payload: { flag_code: 'emergency_help', occurred_at: new Date(t0).toISOString() },
         text: null,
         idempotency_key: ['idem', 'crisis', '01'].join('-'),
         request_hash: 'hash-crisis-01',
@@ -391,7 +394,7 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
   }
 
   test('delayed approval push after parent Undo cannot reverse Undo, while a newer approval succeeds', async () => {
-    const t0 = Date.parse('2026-12-07T18:00:00.000Z');
+    const t0 = fixtureNowMs();
     const created = queueAndAwait('leo', 'bobochang.youtube.channel_request.v1', {
       channel_id: 'UCaaaaaaaaaaaaaaaaaaaaaa',
       reason: 'Science experiments',
@@ -462,7 +465,7 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
   });
 
   test('periodic reconcile does not wipe a pushed decision when resolved.json has not changed since the push', async () => {
-    const t0 = Date.parse('2026-12-07T19:00:00.000Z');
+    const t0 = fixtureNowMs();
     const created = queueAndAwait('leo', 'bobochang.youtube.channel_request.v1', {
       channel_id: 'UCbbbbbbbbbbbbbbbbbbbbbb',
       reason: 'Math puzzles',
@@ -470,12 +473,15 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
     const transport = createStoreBackedTransport(store);
     const resolvedPath = join(ghomeDir, 'resolved.json');
     writeFileSync(resolvedPath, JSON.stringify({ schema_version: 2, entries: {} }), { mode: 0o600 });
+    utimesSync(resolvedPath, new Date(t0), new Date(t0));
     const fileReadBeforePush = readGHomeResolvedFile(resolvedPath);
     expect(fileReadBeforePush.state).toBe('ok');
-    const staleMtime = fileReadBeforePush.state === 'ok' ? (fileReadBeforePush.mtime_ms ?? t0) : t0;
+    const staleMtime = fileReadBeforePush.state === 'ok' ? fileReadBeforePush.mtime_ms : undefined;
+    expect(staleMtime).toBeDefined();
+    expect(Math.abs(staleMtime! - t0)).toBeLessThanOrEqual(1_000);
 
     // Push arrives AFTER resolved.json's mtime (GHome pushed before flushing resolved.json)
-    const pushNow = Math.max(t0 + 60_000, staleMtime + 5_000);
+    const pushNow = staleMtime! + 60_000;
     const pushed = await reconcileSingleSyncEntry({
       backend: transport,
       entry: {
@@ -510,7 +516,7 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
   });
 
   test('paginates >200 awaiting_parent messages across children so item #205 still reconciles', async () => {
-    const t0 = Date.parse('2026-12-07T20:00:00.000Z');
+    const t0 = fixtureNowMs();
     const leoTok = store.mintToken({ device_id: 'ipad-leo', child_id: 'leo', role: 'kid_agent' });
     const mayaTok = store.mintToken({ device_id: 'ipad-maya', child_id: 'maya', role: 'kid_agent' });
     const leoP = store.authenticateToken(leoTok.token, t0)!;
@@ -562,7 +568,7 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
   });
 
   test('authoritative per-child star ledger increments monotonically on chore approval and preserves balance on decline', async () => {
-    const t0 = Date.parse('2026-12-07T21:00:00.000Z');
+    const t0 = fixtureNowMs();
     const transport = createStoreBackedTransport(store);
     const c1 = queueAndAwait('leo', 'bobochang.chore.checkin.v1', { rule_id: 'brush-teeth', local_date: '2026-12-07', completed_at: new Date(t0).toISOString() }, t0);
     const c2 = queueAndAwait('leo', 'bobochang.chore.checkin.v1', { rule_id: 'make-bed', local_date: '2026-12-07', completed_at: new Date(t0 + 1000).toISOString() }, t0 + 1000);
@@ -594,7 +600,7 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
   });
 
   test('RelayListener handles throwing adapter per-item, skips reconciler state on stale progress(), and skips pull() when offline', async () => {
-    const t0 = Date.parse('2026-12-07T22:00:00.000Z');
+    const t0 = fixtureNowMs();
     const tok = store.mintToken({ device_id: 'ipad-leo', child_id: 'leo', role: 'kid_agent' });
     const principal = store.authenticateToken(tok.token, t0)!;
     const retryThrow1 = ['listener', 'throw', '1'].join('-');
@@ -688,7 +694,7 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
   });
 
   test('Pass 2: unrelated resolved.json write does not wipe or fence out a pushed decision before it lands in file', async () => {
-    const t0 = Date.parse('2026-12-07T21:00:00.000Z');
+    const t0 = fixtureNowMs();
     const cardA = queueAndAwait('leo', 'bobochang.youtube.channel_request.v1', {
       channel_id: 'UCaaaaaaaaaaaaaaaaaaaaaa',
       reason: 'Science experiments',
@@ -748,7 +754,7 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
   });
 
   test('Pass 2: delayed Undo of Gen 1 cannot erase newer Gen 2; unknown resolvedPath defers push; push checks newest array entry', async () => {
-    const t0 = Date.parse('2026-12-07T22:00:00.000Z');
+    const t0 = fixtureNowMs();
     const created = queueAndAwait('leo', 'bobochang.youtube.channel_request.v1', {
       channel_id: 'UCcccccccccccccccccccccc',
       reason: 'Space docs',
@@ -855,7 +861,7 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
   });
 
   test('Pass 2: IPC reconciliation isolates malformed timestamps and secret notes so other children still finalize', async () => {
-    const t0 = Date.parse('2026-12-07T23:00:00.000Z');
+    const t0 = fixtureNowMs();
     const badChild = queueAndAwait('leo', 'bobochang.youtube.channel_request.v1', {
       channel_id: 'UCdddddddddddddddddddddd',
       reason: 'Robots',
@@ -904,7 +910,7 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
   });
 
   test('Pass 2: configured chore stars (1..50), live ledger rewards.balance, --direct validator, and policy file validation', async () => {
-    const t0 = Date.parse('2026-12-07T23:30:00.000Z');
+    const t0 = fixtureNowMs();
     const policyPath = join(workDir, 'policy.json');
     writeFileSync(policyPath, JSON.stringify({
       chores: {
@@ -1032,12 +1038,12 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
   });
 
   test('Capy PR review fixes: atomic generation CAS fences stale finalizers after concurrent undo, and approved reward.redeem debits star ledger', async () => {
-    const t0 = Date.parse('2026-12-07T23:45:00.000Z');
+    const t0 = fixtureNowMs();
     const ipc = await startUpstreamIpcServer({ store, dir: relayDir, now: () => t0 + 20 * 60_000 });
     try {
       const ipcTransport = createIpcBackedTransport(createUpstreamIpcClient({ dir: relayDir }));
       const leoTok = store.mintToken({ device_id: 'ipad-leo', child_id: 'leo', role: 'kid_agent' });
-      const leoP = store.authenticateToken(leoTok.token)!;
+      const leoP = store.authenticateToken(leoTok.token, t0)!;
 
       // 1. Concurrent undo race: stale finalizer reading generation 1 is fenced atomically when Undo advances generation to 2!
       const chore = queueAndAwait('leo', 'bobochang.chore.checkin.v1', {
@@ -1179,12 +1185,12 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
   });
 
   test('atomic finalizer writes relay_reconciler_state=finalized inside the settlement transaction so post-commit undo cannot corrupt state', async () => {
-    const t0 = Date.parse('2026-12-07T16:00:00.000Z');
+    const t0 = fixtureNowMs();
     const ipc = await startUpstreamIpcServer({ store, dir: relayDir, now: () => t0 + 5000 });
     try {
       const ipcTransport = createIpcBackedTransport(createUpstreamIpcClient({ dir: relayDir }));
       const leoTok = store.mintToken({ device_id: 'ipad-leo', child_id: 'leo', role: 'kid_agent' });
-      const leoP = store.authenticateToken(leoTok.token)!;
+      const leoP = store.authenticateToken(leoTok.token, t0)!;
 
       // Seed 12 stars so reward redemption debit can commit.
       store.applyChoreStarAward({ child_id: 'leo', op_id: 'b'.repeat(32), stars_delta: 12, local_date: '2026-12-07', nowMs: t0 });
