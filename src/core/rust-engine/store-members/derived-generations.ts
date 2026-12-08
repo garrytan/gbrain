@@ -12,7 +12,7 @@ import type {
 import { checkGenerationJsonNumbers, checkHeldGenerationRow } from '../../engine-sql/derived-generations.ts';
 import type { LedgerScrubCounts } from '../../engine-sql/generation-ledger.ts';
 import { checkedRepairFilter } from '../../engine-sql/generation-repair.ts';
-import type { GenerationRepairFilter, HeldGenerationListRow } from '../../engine-sql/generation-repair.ts';
+import type { GenerationRepairFilter, GenerationRepairItemRow, HeldGenerationListRow, HeldGenerationProposalRow, RestorableGenerationRow, UnmatchedGenerationRow } from '../../engine-sql/generation-repair.ts';
 import type { FenceVersionBodyRow } from '../../engine-sql/generation-fence-evidence.ts';
 import { checkGenerationPageRowsQuery, type GenerationPageRow, type GenerationPageRowsQuery } from '../../engine-sql/generation-page-rows.ts';
 import { checkGenerationVersionProducer, type AtomOriginInputRow, type AtomWriteReceiptRow, type GenerationVersionProducer, type ProducerVersionRow }
@@ -87,12 +87,34 @@ export const scrubGenerationPageRows: StoreMember<[sourceId: string, fenceKinds:
 export const scrubGenerationTextRows: StoreMember<[sourceId: string, needles: readonly string[]], LedgerScrubCounts> = async (brain, sourceId, needles) =>
   storeCall({ member: 'scrubGenerationTextRows', sourceId }, () => brain.scrubGenerationTextRows(sourceId, [...needles]));
 
+/** The ledger items of the generations `generationIds`. */
+export const readGenerationItemsByIds: StoreMember<[generationIds: readonly number[]], GenerationRepairItemRow[]> = async (brain, generationIds) =>
+  storeCall({ member: 'readGenerationItemsByIds' }, () => brain.readGenerationItemsByIds([...generationIds]));
+
+/** The live generations of `kind` whose completeness lists unmatched predecessors, filtered, in id order. */
+export const listUnmatchedGenerationRows: StoreMember<[sourceIds: readonly string[], kind: string, filter: GenerationRepairFilter], UnmatchedGenerationRow[]> =
+  async (brain, sourceIds, kind, filter) => {
+    const checked = checkedRepairFilter(filter);
+    return storeCall({ member: 'listUnmatchedGenerationRows' }, () => brain.listUnmatchedGenerationRows([...sourceIds], kind, { ...checked }));
+  };
+
+/** The live generations of `kind` with the superseded generation each replaced, filtered, in id order. */
+export const listRestorableGenerationRows: StoreMember<[sourceIds: readonly string[], kind: string, filter: GenerationRepairFilter], RestorableGenerationRow[]> =
+  async (brain, sourceIds, kind, filter) => {
+    const checked = checkedRepairFilter(filter);
+    return storeCall({ member: 'listRestorableGenerationRows' }, () => brain.listRestorableGenerationRows([...sourceIds], kind, { ...checked }));
+  };
+
 /** The held rows of `kind`, filtered, in id order. */
 export const listHeldGenerationRows: StoreMember<[sourceIds: readonly string[], kind: string, filter: GenerationRepairFilter], HeldGenerationListRow[]> =
   async (brain, sourceIds, kind, filter) => {
     const checked = checkedRepairFilter(filter);
     return storeCall({ member: 'listHeldGenerationRows' }, () => brain.listHeldGenerationRows([...sourceIds], kind, { ...checked }));
   };
+
+/** The proposal and hold id of the held row `id`, or null. */
+export const readHeldGenerationProposal: StoreMember<[id: number], HeldGenerationProposalRow | null> = async (brain, id) =>
+  storeCall({ member: 'readHeldGenerationProposal' }, () => brain.readHeldGenerationProposal(id));
 
 /** The item keys of `itemKeys` that a generation of `key` not held records without retiring them. */
 export const listRecordedFenceItemKeys: StoreMember<[key: GenerationRowKey, itemKeys: readonly string[]], Array<{ item_key: string }>> =

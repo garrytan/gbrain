@@ -32,6 +32,12 @@ type Row = Record<string, unknown>;
 const FACT_DATES = ['valid_from', 'valid_until', 'expired_at', 'consolidated_at', 'embedded_at', 'created_at', 'last_written_at'] as const;
 const FENCE_DATES = ['valid_from', 'valid_until'] as const;
 
+export const countFactFingerprintLeftovers: Member<'countFactFingerprintLeftovers'> = (brain, sourceId, factHash, visibility, subject) =>
+  storeCall({ member: 'countFactFingerprintLeftovers' }, () => brain.countFactFingerprintLeftovers({ sourceId, factHash, visibility, subject }));
+
+export const loadPurgeTarget: Member<'loadPurgeTarget'> = (brain, id, sourceId) =>
+  storeCall({ member: 'loadPurgeTarget' }, () => brain.loadPurgeTarget({ id, sourceId }));
+
 export const planFactPurgeIds: Member<'planFactPurgeIds'> = (brain, sourceId, visibility, factHash, subject) =>
   storeCall({ member: 'planFactPurgeIds' }, () => brain.planFactPurgeIds({ sourceId, visibility, factHash, subject }));
 
@@ -53,6 +59,13 @@ export const lockReconcileRevision: Member<'lockReconcileRevision'> = (brain, so
 export const selectFactsReconcileDrain: Member<'selectFactsReconcileDrain'> = (brain, sourceId, pageLimit) =>
   storeCall({ member: 'selectFactsReconcileDrain' }, () => brain.selectFactsReconcileDrain({
     sourceId, marker: FACTS_FENCE_BEGIN, settleLimit: FACTLESS_SETTLE_LIMIT, pageLimit }));
+
+export const listRelinkCandidateRows: Member<'listRelinkCandidateRows'> = (brain, opts) =>
+  storeCall({ member: 'listRelinkCandidateRows' }, () => brain.listRelinkCandidateRows({
+    sourceId: opts.sourceId, afterId: opts.afterId, since: opts.since ? opts.since.toISOString() : null, limit: opts.limit }));
+
+export const countRelinkCandidates: Member<'countRelinkCandidates'> = (brain, sourceId) =>
+  storeCall({ member: 'countRelinkCandidates' }, () => brain.countRelinkCandidates({ sourceId }));
 
 export const listSimilarActiveFacts: Member<'listSimilarActiveFacts'> = (brain, opts) => {
   // A caller with a reader identity and a private-readable grant is served (`callerReaders`).
@@ -103,6 +116,9 @@ export const listWithdrawalSlugs: Member<'listWithdrawalSlugs'> = (brain, source
 
 export const expireFactsByWithdrawal: Member<'expireFactsByWithdrawal'> = (brain, sourceId, visibility, fact, subject) =>
   storeCall({ member: 'expireFactsByWithdrawal' }, () => brain.expireFactsByWithdrawal({ sourceId, visibility, fact, subject }));
+
+export const insertFactPurge: Member<'insertFactPurge'> = (brain, row) =>
+  storeCall({ member: 'insertFactPurge', sourceId: row.sourceId }, () => brain.insertFactPurge(row));
 
 export const upsertPagePurges: Member<'upsertPagePurges'> = async (brain, row) => {
   await storeCall({ member: 'upsertPagePurges', sourceId: row.sourceId }, () => brain.upsertPagePurges(row));

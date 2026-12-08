@@ -92,6 +92,10 @@ export const listLexicalContestCandidates: Member<'listLexicalContestCandidates'
   storeCall({ member: 'listLexicalContestCandidates', sourceId: q.sourceId }, () => brain.listLexicalContestCandidates({
     sourceId: q.sourceId, entitySlug: q.entitySlug, kind: q.kind, visibility: q.visibility, pageSlug: q.pageSlug ?? null, writer: q.writer }));
 
+export const listFactsFromQuotedPages: Member<'listFactsFromQuotedPages'> = (brain, q) =>
+  storeCall({ member: 'listFactsFromQuotedPages' }, () => brain.listFactsFromQuotedPages({
+    ids: [...new Set(q.ids.map(Number))], pageTypes: [...q.pageTypes], backstop: q.backstop.map(([source, prefix]) => [source, prefix]) }));
+
 export const listFactQuotedPageMatches: Member<'listFactQuotedPageMatches'> = async (brain, q) => {
   if (!q.ids.length) return [];
   const rows: Awaited<ReturnType<BrainEngine['listFactQuotedPageMatches']>> = await storeCall({ member: 'listFactQuotedPageMatches' }, () => brain.listFactQuotedPageMatches({
