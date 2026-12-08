@@ -193,6 +193,20 @@ fn json_value(row: &Row, col: &str) -> Result<Option<Value>> {
     };
     let lossy = exact.is_lossy();
     let value = exact.into_inner();
+    if value.is_null()
+        && matches!(
+            (row.relation, col),
+            (
+                "persistence_requests",
+                "outcome" | "authority" | "error_detail"
+            ) | ("persistence_worktrees", "manifest")
+        )
+    {
+        return Err(StoreError::invalid(format!(
+            "carry_json_null_unsupported: {}.{col}",
+            row.relation
+        )));
+    }
     let raw = row.text(col).unwrap_or_default();
     let renders_otherwise = crate::cli_reads::pg_jsonb::parse(&raw).map(|pg| pg.text())
         != Some(crate::cli_reads::pg_text::jsonb_text(&value));

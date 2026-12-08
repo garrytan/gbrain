@@ -67,7 +67,7 @@ use serde_json::{Map, Value, json};
 #[cfg(test)]
 mod accounting_tests;
 mod binding_reads;
-mod carry;
+pub(crate) mod carry;
 mod checkpoint_rows;
 mod checkpoint_validation;
 mod connector_attempts;

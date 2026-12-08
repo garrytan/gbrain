@@ -320,7 +320,7 @@ impl Store {
 /// manifest written back as an import writes it.
 pub(crate) fn carry_claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<()> {
     check_seed_id(seed_id)?;
-    let manifest = claim(tx, seed_id)?;
+    let manifest = claim_in(tx, seed_id)?;
     put_json(tx, &keys::meta(MANIFEST), &manifest)
 }
 
@@ -342,6 +342,12 @@ fn check_seed_id(seed_id: &str) -> Result<()> {
 
 /// The manifest of `seed_id`: the stored one, or a new one when the store is fresh.
 fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
+    crate::persistence::carry::refuse_sealed(&*tx)?;
+    claim_in(tx, seed_id)
+}
+
+// Carry finish retains its read-only receipt retry after acceptance; seed mutations use `claim`.
+fn claim_in(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
     if let Some(manifest) = get_json::<SeedManifest>(&*tx, &keys::meta(MANIFEST))? {
         if manifest.seed_id != seed_id {
             return Err(StoreError::new(

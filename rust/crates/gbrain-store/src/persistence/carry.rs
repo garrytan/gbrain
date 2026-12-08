@@ -379,7 +379,7 @@ fn sealed(read: &dyn KvRead) -> Result<bool> {
 /// carry write (a replayed pre-copy batch, a delete, a clear) would overwrite what they committed. Every carry write
 /// reads the seal on its own transaction, so it serializes against the acceptance. `carry_sealed` is the message
 /// prefix.
-fn refuse_sealed(tx: &dyn KvRead) -> Result<()> {
+pub(crate) fn refuse_sealed(tx: &dyn KvRead) -> Result<()> {
     if sealed(tx)? {
         return Err(StoreError::new(
             INVALID_STATE,

@@ -609,6 +609,7 @@ impl<'a> Apply<'a> {
 
     /// Reads what the call needs of the store; first in the write transaction.
     fn begin(&mut self, tx: &mut dyn KvWrite, seed_id: &str) -> Result<()> {
+        crate::persistence::carry::refuse_sealed(&*tx)?;
         check_seed(&*tx, seed_id)?;
         // The first write of a seed that resumed a store at the native number moves it (`seed::claim` does the same).
         super::set_seeded_format(tx)?;
