@@ -255,4 +255,79 @@ describe('gbrain telemetry CLI', () => {
       server.stop(true);
     }
   }, 180_000);
+
+  test('outside test guards, status shows the live default host, empty GBRAIN_TELEMETRY_URL disables it, and init asks without opting in (GST-5723)', async () => {
+    const home = join(ROOT, 'live-default');
+    const unblockedEnv = { GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined, GBRAIN_TELEMETRY_URL: undefined };
+    const statusJson = await runCli(['telemetry', '--json'], { home, env: unblockedEnv });
+    expect(statusJson.exitCode).toBe(0);
+    expect(JSON.parse(statusJson.stdout)).toMatchObject({
+      tier: 'off',
+      answered: false,
+      endpoint: 'frugpmstpnojnhfyimgv.supabase.co',
+    });
+
+    const statusHuman = await runCli(['telemetry'], { home, env: unblockedEnv });
+    expect(statusHuman.exitCode).toBe(0);
+    expect(statusHuman.stdout).toContain('Sends to: frugpmstpnojnhfyimgv.supabase.co');
+
+    const disabledEnv = { ...unblockedEnv, GBRAIN_TELEMETRY_URL: '' };
+    const disabledJson = await runCli(['telemetry', '--json'], { home, env: disabledEnv });
+    expect(disabledJson.exitCode).toBe(0);
+    expect(JSON.parse(disabledJson.stdout)).toMatchObject({ tier: 'off', answered: false, endpoint: null });
+    const disabledHuman = await runCli(['telemetry'], { home, env: disabledEnv });
+    expect(disabledHuman.exitCode).toBe(0);
+    expect(disabledHuman.stdout).toContain('Sends to: nowhere (disabled)');
+
+    const init = await runCli(['init', '--pglite', '--no-embedding', '--json'], { home, env: unblockedEnv, timeoutMs: 120_000 });
+    expect(init.exitCode).toBe(0);
+    const doc = JSON.parse(init.stdout) as { notices?: Array<{ decisions?: Array<{ id: string; default: string }> }> };
+    const decision = (doc.notices ?? []).flatMap(n => n.decisions ?? []).find(d => d.id === 'telemetry');
+    expect(decision).toMatchObject({ id: 'telemetry', default: 'unanswered' });
+    expect(existsSync(join(home, '.gbrain', 'telemetry', 'settings.json'))).toBe(false);
+    const afterInit = JSON.parse((await runCli(['telemetry', '--json'], { home, env: unblockedEnv })).stdout);
+    expect(afterInit).toMatchObject({ tier: 'off', answered: false, endpoint: 'frugpmstpnojnhfyimgv.supabase.co', held_events: 1 });
+
+    // Custom-bound install refuses implicit default forget & sync without touching the live server or dropping installation_id.
+    const customHome = join(ROOT, 'custom-bound');
+    const customEnv = { ...unblockedEnv, GBRAIN_TELEMETRY_URL: 'https://staging.acme-example.test' };
+    const opted = await runCli(['telemetry', 'community', '--json'], { home: customHome, env: customEnv });
+    expect(opted.exitCode).toBe(0);
+    const customId = (JSON.parse(opted.stdout) as { installation_id: string }).installation_id;
+    expect(customId).toBeTruthy();
+    const syncMismatch = await runCli(['telemetry', 'sync', '--force', '--json'], { home: customHome, env: unblockedEnv });
+    expect(syncMismatch.exitCode).toBe(0);
+    expect(JSON.parse(syncMismatch.stdout)).toMatchObject({
+      status: 'endpoint_mismatch',
+      bound_endpoint: 'https://staging.acme-example.test',
+    });
+    const forgetMismatch = await runCli(['telemetry', 'forget', '--json'], { home: customHome, env: unblockedEnv });
+    expect(forgetMismatch.exitCode).not.toBe(0);
+    expect(JSON.parse(forgetMismatch.stdout)).toMatchObject({
+      code: 'telemetry_forget_failed',
+      bound_endpoint: 'https://staging.acme-example.test',
+    });
+    const kept = JSON.parse((await runCli(['telemetry', '--json'], { home: customHome, env: customEnv })).stdout);
+    expect(kept.installation_id).toBe(customId);
+
+    // Trusted ~/.gbrain/.env setting GBRAIN_TELEMETRY_URL="" disables the default live endpoint end to end, even after opt-in.
+    const dotenvHome = join(ROOT, 'dotenv-disabled');
+    const dotenvOpt = await runCli(['telemetry', 'anonymous', '--json'], { home: dotenvHome, env: unblockedEnv });
+    expect(dotenvOpt.exitCode).toBe(0);
+    mkdirSync(join(dotenvHome, '.gbrain'), { recursive: true });
+    writeFileSync(join(dotenvHome, '.gbrain', '.env'), 'GBRAIN_TELEMETRY_URL=""\n');
+    const dotenvStatus = await runCli(['telemetry', '--json'], { home: dotenvHome, env: unblockedEnv });
+    expect(dotenvStatus.exitCode).toBe(0);
+    expect(JSON.parse(dotenvStatus.stdout)).toMatchObject({ tier: 'anonymous', endpoint: null });
+    const dotenvSync = await runCli(['telemetry', 'sync', '--force', '--json'], { home: dotenvHome, env: unblockedEnv });
+    expect(dotenvSync.exitCode).toBe(0);
+    expect(JSON.parse(dotenvSync.stdout)).toMatchObject({ status: 'blocked' });
+
+    // Partial setup (--instructions-only) must not write .gbrain/telemetry/pending.jsonl when the live default endpoint is active.
+    const instrHome = join(ROOT, 'instructions-only-clean');
+    const instrEnv = { ...unblockedEnv, CLAUDE_CONFIG_DIR: join(instrHome, 'claude') };
+    const instr = await runCli(['setup', 'claude-code', '--instructions-only'], { home: instrHome, env: instrEnv, timeoutMs: 120_000 });
+    expect(instr.exitCode).toBe(0);
+    expect(existsSync(join(instrHome, '.gbrain', 'telemetry'))).toBe(false);
+  }, 240_000);
 });
