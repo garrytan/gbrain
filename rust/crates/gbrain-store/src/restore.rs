@@ -7,8 +7,14 @@
 //! source and the config rows a restore changes, which purges the caller expects are in the
 //! ledgers, and any record of a kind this build has not classified. `blockers` names each reason
 //! to refuse: `pending_requests`, `recovery_required`, `purge_replay`, `archived_authority`,
-//! `shared_skill_state` and `unclassified_state`. Nothing on this engine cancels a request with a receipt, and nothing
-//! revokes archived authority yet, so those are refusals, never repairs.
+//! `shared_skill_state`, `unclassified_state` and `managed_restore_unsupported`. Nothing on this engine cancels a
+//! request with a receipt, and nothing revokes archived authority yet, so those are refusals, never repairs.
+//!
+//! `managed_restore_unsupported` names each managed relation the store holds a record of: `carry_state`, the
+//! notifier (`sync_notifier_leases`, `sync_notifier_sources`, `sync_wanted_markers`), the worktree topology
+//! (`persistence_worktrees`, `persistence_host_bindings`, `persistence_source_bindings`),
+//! `persistence_worktree_refreshes` and `shared_skill_owner_protocol`. The SQL restore archives and invalidates the
+//! managed topology; this one does not yet, so it refuses (`engine_capability_missing`) before anything changes.
 //!
 //! `restore_quarantine` is one write transaction that repeats the safety census and refuses
 //! (`restore_refused`) while a blocker stands, then detaches sources, rebases managed paths and
@@ -55,9 +61,8 @@ const JOBS_SUBTAGS: &[u8] = &[
 ];
 /// The `persistence` sub-tags (`persistence.rs` lists them): counters, housekeeping checkpoints, topology changes,
 /// projection jobs, effects and their order index, checkpoint paths, the commit notifier (`0x08`), the worktree,
-/// host-binding and source-binding rows (`0x09`) and the worktree refreshes (`0x10`). A restore archives and
-/// invalidates the managed topology rows; a worktree or refresh that was still recovering when the backup was taken
-/// is counted as a recovery record.
+/// host-binding and source-binding rows (`0x09`) and the worktree refreshes (`0x10`). A record under `0x08`, `0x09`
+/// or `0x10` refuses the restore by its relation's name (`managed_restore_unsupported`).
 const PERSISTENCE_SUBTAGS: &[u8] = &[1, 2, 3, 4, 5, 6, 7, 0x08, 0x09, 0x10];
 /// `persistence_requests` states that can still run, and the one that has a recovery in flight.
 const UNFINISHED: [&str; 3] = ["queued", "deferred", "running"];
@@ -422,84 +427,6 @@ fn safety_settings(read: &dyn KvRead) -> Result<Vec<ConfigValueRow>> {
     Ok(settings)
 }
 
-/// Archive then detach every managed binding. Worktree rows remain as inert evidence, but cannot
-/// name an archived owner or manifest and cannot be claimed without a fresh binding.
-fn quarantine_managed_topology(tx: &mut dyn KvWrite) -> Result<Value> {
-    let rows = |tag| -> Result<Vec<(Vec<u8>, Value)>> {
-        let prefix = [keys::PERSISTENCE, 0x09, tag];
-        let mut rows = Vec::new();
-        let mut malformed = false;
-        scan_prefix(&*tx, &prefix, false, &mut |key, value| {
-            match serde_json::from_slice(value) {
-                Ok(value) => rows.push((key.to_vec(), value)),
-                Err(_) => malformed = true,
-            }
-            !malformed
-        })?;
-        if malformed {
-            return Err(StoreError::new(
-                STORE_CORRUPT,
-                "a managed topology record is not valid JSON",
-            ));
-        }
-        Ok(rows)
-    };
-    let mut worktrees = rows(0x01)?;
-    let hosts = rows(0x02)?;
-    let sources = rows(0x03)?;
-    let mut registrations = Vec::new();
-    scan_prefix(
-        &*tx,
-        &keys::meta("shared_skill_owner_protocol/"),
-        false,
-        &mut |key, _| {
-            registrations.push(key.to_vec());
-            true
-        },
-    )?;
-    for key in registrations {
-        tx.delete(&key)?;
-    }
-
-    let archived_worktrees: Vec<Value> = worktrees.iter().map(|(_, row)| row.clone()).collect();
-    for (key, row) in &mut worktrees {
-        let Value::Object(fields) = row else {
-            return Err(StoreError::new(
-                STORE_CORRUPT,
-                "a worktree record is not an object",
-            ));
-        };
-        for field in ["owner_epoch", "topology_generation"] {
-            let value = fields.get(field).and_then(Value::as_i64).ok_or_else(|| {
-                StoreError::new(
-                    STORE_CORRUPT,
-                    format!("a worktree record has no valid {field}"),
-                )
-            })?;
-            let next = value.checked_add(1).ok_or_else(|| {
-                StoreError::new(
-                    STORE_CORRUPT,
-                    format!("a worktree {field} cannot advance past i64::MAX"),
-                )
-            })?;
-            fields.insert(field.into(), json!(next));
-        }
-        fields.insert("owner_host_id".into(), Value::Null);
-        fields.insert("state".into(), json!("draining"));
-        fields.insert("manifest".into(), Value::Null);
-        fields.insert("heartbeat_at_us".into(), Value::Null);
-        put_json(tx, key, row)?;
-    }
-    for (key, _) in hosts.iter().chain(&sources) {
-        tx.delete(key)?;
-    }
-    Ok(json!({
-        "worktrees": archived_worktrees,
-        "host_bindings": hosts.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
-        "source_bindings": sources.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
-    }))
-}
-
 fn census_in(read: &dyn KvRead, purge_ids: &[String], store: StoreIdentity) -> Result<Census> {
     let mut requests = BTreeMap::<String, u64>::new();
     let (mut claims, mut recovery_records) = (0, 0);
@@ -527,17 +454,6 @@ fn census_in(read: &dyn KvRead, purge_ids: &[String], store: StoreIdentity) -> R
     each_record(read, &[keys::PERSISTENCE, 0x03], &mut |t: Liveness| {
         recovery_records +=
             u64::from(t.recovery.is_some() || t.recovery_bytes != 0 || t.state == "recovering");
-    })?;
-    // `d 0x09 0x01`: worktrees; `d 0x10`: worktree refreshes (a refresh that needs recovery).
-    each_record(
-        read,
-        &[keys::PERSISTENCE, 0x09, 0x01],
-        &mut |w: Liveness| {
-            recovery_records += u64::from(w.state == "recovering");
-        },
-    )?;
-    each_record(read, &[keys::PERSISTENCE, 0x10], &mut |r: Liveness| {
-        recovery_records += u64::from(r.state == "recovery_required");
     })?;
     let wanted: BTreeSet<String> = purge_ids.iter().map(|id| id.to_lowercase()).collect();
     let present = purge_ids_present(read, &wanted)?;
@@ -569,6 +485,7 @@ fn census_in(read: &dyn KvRead, purge_ids: &[String], store: StoreIdentity) -> R
         oauth_clients: crate::jobs::live_client_ids(read)?,
     };
     let shared_skills = shared_skill_state(read)?;
+    let managed = managed_relations(read)?;
     let blockers = [
         ("pending_requests", unfinished + effects_live),
         ("recovery_required", recovering + recovery_records),
@@ -579,6 +496,7 @@ fn census_in(read: &dyn KvRead, purge_ids: &[String], store: StoreIdentity) -> R
         ),
         ("shared_skill_state", shared_skills.len() as u64),
         ("unclassified_state", unclassified.len() as u64),
+        ("managed_restore_unsupported", managed.len() as u64),
     ]
     .into_iter()
     .filter(|(_, count)| *count > 0)
@@ -589,6 +507,7 @@ fn census_in(read: &dyn KvRead, purge_ids: &[String], store: StoreIdentity) -> R
             "unclassified_state" => Some(unclassified.join(", ")),
             "archived_authority" => Some(authority.describe()),
             "shared_skill_state" => Some(shared_skills.join(", ")),
+            "managed_restore_unsupported" => Some(managed.join(", ")),
             _ => None,
         },
     })
@@ -706,32 +625,55 @@ fn quarantine_source(
     Ok(())
 }
 
-fn refuse_unsupported_managed_restore(read: &dyn KvRead) -> Result<()> {
+/// The managed relations the store holds a record of, by their Postgres names: the carry state, the commit
+/// notifier, the worktree topology, the worktree refreshes and the native owner registrations. This restore cannot
+/// archive and revoke them the way the SQL restore quarantines the managed topology, so each one refuses.
+fn managed_relations(read: &dyn KvRead) -> Result<Vec<&'static str>> {
+    let mut held = Vec::new();
+    let any = |prefix: &[u8]| -> Result<bool> {
+        let mut found = false;
+        scan_prefix(read, prefix, false, &mut |_, _| {
+            found = true;
+            false
+        })?;
+        Ok(found)
+    };
     if read
         .get(&keys::meta(crate::swap_fence::CARRY_STATE))?
         .is_some()
     {
-        return Err(StoreError::new(
-            "engine_capability_missing",
-            "carried_managed_state: restore cannot quarantine carried authority and finish receipts",
-        ));
+        held.push("carry_state");
     }
-    let mut held = None;
-    scan_prefix(read, &[keys::PERSISTENCE, 0x08], false, &mut |key, _| {
-        held = Some(match key.get(2) {
-            Some(1) => "sync_notifier_leases",
-            Some(2) => "sync_notifier_sources",
-            _ => "sync_wanted_markers",
-        });
-        false
-    })?;
-    if let Some(relation) = held {
-        return Err(StoreError::new(
-            "engine_capability_missing",
-            format!("{relation}: restore cannot quarantine notifier execution state"),
-        ));
+    let p = keys::PERSISTENCE;
+    for (prefix, name) in [
+        (&[p, 0x08, 0x01][..], "sync_notifier_leases"),
+        (&[p, 0x08, 0x02], "sync_notifier_sources"),
+        (&[p, 0x08, 0x03], "sync_wanted_markers"),
+        (&[p, 0x09, 0x01], "persistence_worktrees"),
+        (&[p, 0x09, 0x02], "persistence_host_bindings"),
+        (&[p, 0x09, 0x03], "persistence_source_bindings"),
+        (&[p, 0x10], "persistence_worktree_refreshes"),
+    ] {
+        if any(prefix)? {
+            held.push(name);
+        }
     }
-    Ok(())
+    if any(&keys::meta("shared_skill_owner_protocol/"))? {
+        held.push("shared_skill_owner_protocol");
+    }
+    Ok(held)
+}
+
+/// Refuses, before anything changes, a restore of a store that holds managed state (`managed_relations`).
+fn refuse_unsupported_managed_restore(read: &dyn KvRead) -> Result<()> {
+    let held = managed_relations(read)?;
+    if held.is_empty() {
+        return Ok(());
+    }
+    Err(StoreError::new(
+        "engine_capability_missing",
+        format!("managed_restore_unsupported: {}", held.join(", ")),
+    ))
 }
 
 impl Store {
@@ -773,9 +715,6 @@ impl Store {
         // One restore at a time: a second one rotating the id while the first has not yet written `FORMAT`
         // could leave `FORMAT` behind the record by more than one rotation, which an open refuses.
         let _one_at_a_time = RESTORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let _publishing = crate::seed::PUBLISH_FORMAT
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         refuse_unsupported_managed_restore(&*self.read()?)?;
         if plan.restore_id.is_empty() || plan.restore_id.contains('\0') {
             return Err(StoreError::new(
@@ -783,24 +722,31 @@ impl Store {
                 "a restore id is a non-empty name",
             ));
         }
-        // An earlier restore may have committed its rotation and failed to write `FORMAT`. The record keeps only
-        // the one id it rotated from, which `FORMAT` still names, so another rotation must not commit first:
-        // bring `FORMAT` up to the committed id here, or refuse with nothing changed when that write fails.
-        if let Some(dir) = &self.dir
-            && let Some(mut on_disk) = format::read(dir)?
-            && on_disk.brain_id != self.brain_id()
-        {
-            on_disk.brain_id = self.brain_id();
-            format::write(dir, &on_disk)?;
-        }
         let identity = self.restore_identity()?;
         let inventory_key = format!("restore.{}.detached_execution", plan.restore_id);
         let config_key = keys::text(keys::CONFIG, &[&inventory_key]);
         // `set_config('gbrain.topology_change','on',true)` in the PGLite restore transaction
         // (backup/snapshot.ts): the source rebase is writer administration (`write_scope.rs`).
         let _topology = crate::write_scope::grant::topology_change();
-        let report = self.write(|tx| {
+        // Writer first, then PUBLISH_FORMAT: a transaction's commit publishes under the lock while it holds the
+        // writer, so taking the lock before waiting for the writer could wait on that commit forever. The guard is
+        // held from inside the write through the `FORMAT` write after the commit.
+        let mut publishing = None;
+        let report = self.write_exclusive(None, |tx| {
+            if publishing.is_none() {
+                publishing = Some(crate::seed::PUBLISH_FORMAT.lock().unwrap_or_else(|e| e.into_inner()));
+            }
             refuse_unsupported_managed_restore(&*tx)?;
+            // An earlier restore may have committed its rotation and failed to write `FORMAT`. The record keeps only
+            // the one id it rotated from, which `FORMAT` still names, so another rotation must not commit first:
+            // bring `FORMAT` up to the committed id here, or refuse with nothing changed when that write fails.
+            if let Some(dir) = &self.dir
+                && let Some(mut on_disk) = format::read(dir)?
+                && on_disk.brain_id != self.brain_id()
+            {
+                on_disk.brain_id = self.brain_id();
+                format::write(dir, &on_disk)?;
+            }
             if tx.get(&config_key)?.is_some() {
                 return Err(StoreError::new(INVALID_STATE, format!("restore {} was already applied", plan.restore_id)));
             }
@@ -874,7 +820,6 @@ impl Store {
                 settings.push(json!({ "key": change.key, "value": before }));
             }
             report.jobs_cancelled = crate::jobs::quarantine_jobs(tx, &plan.restore_id, now)?;
-            let topology = quarantine_managed_topology(tx)?;
             // A fresh brain id, in the format record (committed with everything above). `FORMAT` follows
             // after the commit; a crash between leaves a record that names the id it rotated from, and
             // the next open rebuilds `FORMAT` from it.
@@ -887,8 +832,7 @@ impl Store {
             format.rotated_from = Some(std::mem::replace(&mut format.brain_id, report.brain_id.clone()));
             put_json(tx, &keys::meta("format"), &format)?;
             report.reconnect.push(format!("The restored brain has a new identity ({}; it was {}): anything that names the old brain id, such as local writer credential files and owner sockets, does not apply to it.", report.brain_id, report.previous_brain_id));
-            let inventory = json!({ "sources": sources, "settings": settings, "reconnect": report.reconnect,
-                "managed_topology": topology });
+            let inventory = json!({ "sources": sources, "settings": settings, "reconnect": report.reconnect });
             tx.put(&config_key, inventory.to_string().as_bytes())?;
             Ok(report)
         })?;

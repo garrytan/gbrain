@@ -522,7 +522,7 @@ impl Store {
             }
             Ok(rows.len() as u64)
         })?;
-        self.publish_seeded_format_locked()?;
+        self.publish_seeded_format()?;
         Ok(CarryStored { stored })
     }
 
@@ -554,7 +554,7 @@ impl Store {
             }
             Ok(deleted)
         })?;
-        self.publish_seeded_format_locked()?;
+        self.publish_seeded_format()?;
         Ok(CarryDeleted { deleted })
     }
 
@@ -586,7 +586,7 @@ impl Store {
             }
             Ok(held.len() as u64)
         })?;
-        self.publish_seeded_format_locked()?;
+        self.publish_seeded_format()?;
         Ok(CarryCleared { cleared })
     }
 
@@ -654,11 +654,17 @@ impl Store {
         }
         let floor = match primary_sequence_floor {
             None => None,
-            Some(text) => Some(text.parse::<u64>().map_err(|_| {
-                StoreError::invalid(format!(
-                    "carry finish primarySequenceFloor: {text:?} is not a non-negative integer"
-                ))
-            })?),
+            // `persistence_requests_sequence_seq` is a bigserial: its last value is at most i64::MAX.
+            Some(text) => Some(
+                text.parse::<u64>()
+                    .ok()
+                    .filter(|floor| *floor <= i64::MAX as u64)
+                    .ok_or_else(|| {
+                        StoreError::invalid(format!(
+                            "carry finish primarySequenceFloor: {text:?} is not an integer from 0 to 9223372036854775807"
+                        ))
+                    })?,
+            ),
         };
         let now_us = match primary_now {
             None => None,
@@ -668,11 +674,19 @@ impl Store {
                 ))
             })?),
         };
-        let _publishing = crate::seed::PUBLISH_FORMAT
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         let _run = crate::swap_fence::RunScope::open(run_id);
-        let mut finish = self.write_as(seed_trust(), |tx| {
+        // Writer first, then PUBLISH_FORMAT: a transaction's commit publishes under the lock while it holds the
+        // writer, so taking the lock before waiting for the writer could wait on that commit forever. The guard
+        // is held from inside the write through both publication steps after the commit.
+        let mut publishing = None;
+        let mut finish = self.write_exclusive(Some(seed_trust()), |tx| {
+            if publishing.is_none() {
+                publishing = Some(
+                    crate::seed::PUBLISH_FORMAT
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()),
+                );
+            }
             carry_claim(tx, seed_id)?;
             claim_run(tx, run_id)?;
             if sealed(&*tx)? {
@@ -708,6 +722,10 @@ impl Store {
             check_native_records(&*tx)?;
             check_git_canonical(&*tx)?;
             check_writer_protocols(&*tx)?;
+            // An earlier finish may have committed its rotation and failed to write `FORMAT`. The record keeps only
+            // the one id it rotated from, which `FORMAT` still names, so another rotation must not commit first:
+            // bring the handle and `FORMAT` up to the committed id here, or refuse with nothing changed.
+            self.reconcile_identity()?;
             adopt_identity(tx)?;
             let shared_publication = adopt_publication_flag(tx)?;
             // The run's fence goes up in the transaction that verifies the carry: a native write can neither land
@@ -754,7 +772,8 @@ impl Store {
     /// the carry; `FORMAT` follows by atomic rename. A failed rename leaves the record ahead of the file, so every
     /// finish compares the record with the handle and the file, and a retry repairs what an earlier call left.
     fn reconcile_identity(&self) -> Result<()> {
-        // The caller holds PUBLISH_FORMAT through commit and both FORMAT publication steps.
+        // The caller holds the writer, then PUBLISH_FORMAT, and keeps the lock through commit and both FORMAT
+        // publication steps; inside the write this reads the last committed record, which the write began on.
         let stored: Option<StoredFormat> = get_json(&*self.read()?, &keys::meta("format"))?;
         let Some(stored) = stored else {
             return Ok(());

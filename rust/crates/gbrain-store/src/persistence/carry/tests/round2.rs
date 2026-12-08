@@ -442,7 +442,7 @@ fn carried_store_with_managed_records(worktree_state: &str) -> Store {
 }
 
 #[test]
-fn the_backup_of_a_carried_store_is_classified_and_restores() {
+fn the_backup_of_a_carried_store_is_classified_but_names_its_managed_restore_blocker() {
     let s = carried_store_with_managed_records("active");
     // The records sit under `d 0x08` (notifier), `d 0x09` (worktrees) and `d 0x10` (refreshes).
     let mut tags = std::collections::BTreeSet::new();
@@ -462,18 +462,31 @@ fn the_backup_of_a_carried_store_is_classified_and_restores() {
     );
     let census = s.restore_census(&[]).unwrap();
     assert!(census.unclassified.is_empty(), "{:?}", census.unclassified);
-    assert!(census.blockers.is_empty(), "{:?}", census.blockers);
+    let blocker = census
+        .blockers
+        .iter()
+        .find(|b| b.reason == "managed_restore_unsupported")
+        .unwrap();
+    assert_eq!(blocker.count, 4);
+    for name in [
+        "carry_state",
+        "sync_wanted_markers",
+        "persistence_worktrees",
+        "persistence_worktree_refreshes",
+    ] {
+        assert!(blocker.detail.as_ref().unwrap().contains(name));
+    }
 }
 
 #[test]
-fn a_carried_worktree_that_was_recovering_refuses_restore_as_recovery_required() {
+fn a_carried_worktree_that_was_recovering_refuses_restore_as_unsupported() {
     let s = carried_store_with_managed_records("recovering");
     let census = s.restore_census(&[]).unwrap();
     assert!(census.unclassified.is_empty(), "{:?}", census.unclassified);
-    assert_eq!(census.recovery_records, 1);
+    assert_eq!(census.recovery_records, 0);
     assert_eq!(
         census.blockers.iter().map(|b| b.reason).collect::<Vec<_>>(),
-        ["recovery_required"]
+        ["managed_restore_unsupported"]
     );
 }
 

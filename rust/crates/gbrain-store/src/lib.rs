@@ -1125,7 +1125,7 @@ impl Store {
     /// for each run: a put of a page record that names readers sets the member-access flag in the
     /// same write (`access_flag::FlaggingWriter`).
     pub(crate) fn write<T>(&self, f: impl FnMut(&mut dyn KvWrite) -> Result<T>) -> Result<T> {
-        self.write_under(None, f)
+        self.write_under(None, false, f)
     }
 
     /// [`Store::write`] under the trust context `trust` instead of the handle's write settings. The
@@ -1135,14 +1135,27 @@ impl Store {
         trust: crate::trust::WriteTrust,
         f: impl FnMut(&mut dyn KvWrite) -> Result<T>,
     ) -> Result<T> {
-        self.write_under(Some(trust), f)
+        self.write_under(Some(trust), false, f)
     }
 
-    /// The body of [`Store::write`] and [`Store::write_as`]: `trust` is the context to stamp under,
-    /// or `None` for the handle's write settings.
+    /// [`Store::write`] (or [`Store::write_as`] when `trust` is set) that holds the store's writer before `f`
+    /// runs (`Kv::begin_write_exclusive`), so `f` runs once and nothing else commits while it runs. A call that
+    /// takes a process-wide lock inside `f` therefore takes it after the writer: writer first, then the lock, the
+    /// order a transaction's commit takes them in.
+    pub(crate) fn write_exclusive<T>(
+        &self,
+        trust: Option<crate::trust::WriteTrust>,
+        f: impl FnMut(&mut dyn KvWrite) -> Result<T>,
+    ) -> Result<T> {
+        self.write_under(trust, true, f)
+    }
+
+    /// The body of [`Store::write`], [`Store::write_as`] and [`Store::write_exclusive`]: `trust` is the context
+    /// to stamp under, or `None` for the handle's write settings; `exclusive` begins on the store's writer.
     fn write_under<T>(
         &self,
         trust: Option<crate::trust::WriteTrust>,
+        exclusive: bool,
         mut f: impl FnMut(&mut dyn KvWrite) -> Result<T>,
     ) -> Result<T> {
         let stamp_trust = || -> Result<crate::trust::WriteTrust> {
@@ -1190,7 +1203,9 @@ impl Store {
         let mut locked: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
         let mut attempt = 0u32;
         loop {
-            let mut tx = if locked.is_empty() {
+            let mut tx = if exclusive {
+                self.kv.begin_write_exclusive()?
+            } else if locked.is_empty() {
                 self.kv.begin_write()?
             } else {
                 self.kv.begin_write_locked(&locked)?

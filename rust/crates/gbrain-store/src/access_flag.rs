@@ -436,7 +436,7 @@ mod tests {
             ("keyword/index_build/tests.rs", 1),
             ("keyword/index_writer/tests.rs", 2),
             ("kv.rs", 5),
-            ("lib.rs", 4),
+            ("lib.rs", 5),
             ("occ_kv.rs", 4),
             ("owner_only_marks.rs", 2),
             ("page_body/purge_record.rs", 1),
@@ -466,9 +466,9 @@ mod tests {
             .collect();
         assert_eq!(raw, allowed, "a raw write handle skips the flagging writer");
 
-        // Both arms of `Store::write` hand the closure to `write_chain`, which wraps it.
+        // All write modes hand the closure to `write_chain`, which wraps it.
         let lib = code("lib.rs");
-        // `write` and `write_as` both run through `write_under`, which owns the two arms.
+        // `write`, `write_as` and `write_exclusive` run through `write_under`.
         let write = &lib[lib.find("fn write_under<T>").unwrap()..];
         let write = &write[..write.find("\n    }\n").unwrap()];
         assert_eq!(write.matches("write_chain(").count(), 2);
