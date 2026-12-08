@@ -139,7 +139,7 @@ export async function precheckUncommittedLocalEdit(engine: BrainEngine, input: P
   if (!await writeSwitchOn(engine, 'uncommitted_precheck').catch(err => { rethrowCapabilityRefusal(err); return false; })) return { status: 'proceed' };
   // When opt-in local-edit adoption is enabled for this source + operation, let the consumer adopt instead of waiting pre-admission.
   if (ADOPTING_OPS.has(input.operation) && await adoptLocalEditsOn(engine, input.sourceId)) return { status: 'proceed' };
-  if (!insideGitCheckout(binding.local_path) || !(await gitDurabilityPolicy(binding, binding.local_path)).durable) return { status: 'proceed' };
+  if (!insideGitCheckout(binding.local_path) || (binding.canonical_git !== true && !(await gitDurabilityPolicy(binding, binding.local_path)).durable)) return { status: 'proceed' };
 
   const root = join(binding.local_path, binding.relative_path);
   const mode = await scannerSlugRootMode(engine, input.sourceId, root);
@@ -186,12 +186,12 @@ export async function precheckUncommittedLocalEdit(engine: BrainEngine, input: P
     if (!current.ok) return { status: 'proceed' };
     latestMtime = current.mtimeMs;
     if (await fileMatchesSnapshot(engine, input.slug, current.text, snapshot, snapshot.page.source_path, activePack)) {
-      void clearDirtyHorizon(engine, { sourceId: input.sourceId, incarnation: input.sourceIncarnation, relPath, expectedFirstDirtyAt: firstHorizon.firstDirtyAtIso });
+      void clearDirtyHorizon(engine, { sourceId: input.sourceId, incarnation: input.sourceIncarnation, relPath, expectedFirstDirtyAt: firstHorizon.firstDirtyAtIso }).catch(() => undefined);
       return { status: 'proceed' };
     }
     const inspected = await inspectGitPathAsync(root, relPath, current.bytes, current.localExec, input.signal);
     if (inspected.kind === 'clean_committed') {
-      void clearDirtyHorizon(engine, { sourceId: input.sourceId, incarnation: input.sourceIncarnation, relPath, expectedFirstDirtyAt: firstHorizon.firstDirtyAtIso });
+      void clearDirtyHorizon(engine, { sourceId: input.sourceId, incarnation: input.sourceIncarnation, relPath, expectedFirstDirtyAt: firstHorizon.firstDirtyAtIso }).catch(() => undefined);
       return { status: 'proceed' };
     }
     if (inspected.kind !== 'dirty_unstaged' && inspected.kind !== 'dirty_staged_equal') {
@@ -200,9 +200,10 @@ export async function precheckUncommittedLocalEdit(engine: BrainEngine, input: P
   }
 
   await uncommittedPrecheckSeams.beforeNotAdmittedThrow?.({ sourceId: input.sourceId, requestId: input.requestId });
-  // Loop 3 #10: serialized post-probe duplicate check — never emit not_admitted: true if a concurrent retry already admitted.
+  // Loop 3 #10 + outside-voice#1: if a concurrent call already admitted (principal, request_id), return proceed
+  // so normal admitWrite validates intent digest, acting-for, and stored authority (returning the receipt or idempotency_conflict).
   const prior = await getWriteRequest(engine, input.principal, input.requestId);
-  if (prior) return { status: 'prior', prior };
+  if (prior) return { status: 'proceed' };
 
   const postHorizon = await recordDirtyHorizon(engine, {
     sourceId: input.sourceId, incarnation: input.sourceIncarnation, relPath,
@@ -274,7 +275,7 @@ export async function probeUncommittedAtConsumer(
   }
   if (!cleared) return null;
 
-  void clearDirtyHorizon(engine, { sourceId: row.source_id, incarnation: row.source_incarnation, relPath: edit.relPath });
+  void clearDirtyHorizon(engine, { sourceId: row.source_id, incarnation: row.source_incarnation, relPath: edit.relPath }).catch(() => undefined);
   const kept = await engine.transaction(async tx => {
     await declarePersistenceProtocol(tx);
     const [held] = await tx.executeRaw(

@@ -810,7 +810,7 @@ src/core/persistence/derived-retirement-hold.ts	execute_raw	1
 src/core/persistence/detached-pages.ts	execute_raw	4
 src/core/persistence/diagnostics.ts	execute_raw	8	GST-5715: exact uncapped fast_import_active_count query for rollback drain verification (guarded by !lacksRawSql)
 src/core/persistence/dirty-horizon.ts	execute_raw	2	GST-5715: durable per-path dirty-file horizon upsert/delete in op_checkpoints (guarded by !lacksRawSql; zero DB migrations / zero Rust edits)
-src/core/persistence/drift-classify.ts	execute_raw	7	GST-5715: three-way (DB, HEAD, disk) fence and precedence-ordered drift classifier SQL (guarded by !lacksRawSql; zero DB migrations / zero Rust edits)
+src/core/persistence/drift-classify.ts	execute_raw	6	GST-5715: three-way (DB, HEAD, disk) fence and precedence-ordered drift classifier SQL (guarded by !lacksRawSql; zero DB migrations / zero Rust edits)
 src/core/persistence/drift-conflicts.ts	execute_raw	9
 src/core/persistence/effect-catchup.ts	execute_raw	1
 src/core/persistence/effect-facts.ts	execute_raw	8

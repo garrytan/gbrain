@@ -378,11 +378,13 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
     const pinFailed = new Set<string>();
     if (normalizedPins.size) {
       const pinnedPaths = [...normalizedPins.keys()];
-      const [treeEntries, fmt] = await Promise.all([
+      const [treeEntries, fmt, fm] = await Promise.all([
         readExactTreeEntries(session, baselineSha, prefix, pinnedPaths),
         git(session, ['rev-parse', '--show-object-format']),
+        git(session, ['config', '--type=bool', '--default=true', 'core.fileMode']),
       ]);
       const objectFormat = fmt.code === 0 ? fmt.stdout.trim() : 'sha1';
+      const fileModeTrusted = fm.stdout.trim() !== 'false';
       for (const [requested, path] of normalized) {
         const pin = normalizedPins.get(path);
         if (!pin) continue;
@@ -405,7 +407,7 @@ export async function commitGitTargets(root: string, relativePaths: string[], si
           ? (!entry && !existsSync(fullPath))
           : (typeof wantedHash === 'string' && wantedHash.length > 0 && entry?.type === 'blob' && existsSync(fullPath)
             && fileDigests(fullPath, objectFormat) === `${wantedHash} ${entry.oid}`
-            && (((statSync(fullPath).mode & 0o111) !== 0) === (entry.mode === '100755')));
+            && (!fileModeTrusted || ((statSync(fullPath).mode & 0o111) !== 0) === (entry.mode === '100755')));
         if (!alreadyLanded) {
           results.set(requested, gitPinMismatch(path, 'Another commit modified this path in HEAD after publication prepared its baseline.'));
           pinFailed.add(path);

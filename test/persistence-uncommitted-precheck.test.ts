@@ -197,9 +197,10 @@ for (const backend of testBackends()) {
             params: { slug, request_id: reqId, text: 'Concurrent retry text' },
           });
         } catch (e) { err = e; }
-        // Must reconcile to the admitted row (NOT throw not_admitted: true!).
+        // Because admitWrite validates intent digest + authority, a mismatched callerIntent throws idempotency_conflict
+        // (and NEVER emits false not_admitted: true or silently returns another write's receipt!).
         expect(provesNotAdmitted(err)).toBe(false);
-        expect(err?.writeRequest?.request_id).toBe(reqId);
+        expect(['idempotency_conflict', 'source_changed']).toContain(err?.code);
       } finally {
         uncommittedPrecheckSeams.beforeNotAdmittedThrow = undefined;
       }

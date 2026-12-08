@@ -260,9 +260,12 @@ async function doorCommit(session: GitSession, root: string, files: DoorFile[], 
       const head = resolved.stdout.trim();
       if (head !== start.stdout.trim()) {
         const [before, now] = [await committed(start.stdout.trim()), await committed(head)];
+        fileModeTrusted ??= (await git(session, ['config', '--type=bool', '--default=true', 'core.fileMode'])).stdout.trim() !== 'false';
         const moved = [...targets.values()].filter(target => {
           const key = `${prefix}${target.rel}`, entry = now.get(key);
-          return entry !== before.get(key) && (target.oid ? entry !== `${target.mode} blob ${target.oid}` : entry !== undefined);
+          if (entry === before.get(key)) return false;
+          if (!target.oid) return entry !== undefined;
+          return fileModeTrusted ? entry !== `${target.mode} blob ${target.oid}` : !(entry === `100644 blob ${target.oid}` || entry === `100755 blob ${target.oid}`);
         }).map(target => target.rel);
         if (moved.length) throw targetChanged(root, moved, 'changed in a commit that landed while this write was being committed');
       }

@@ -4,6 +4,7 @@
  * Classifies canonical file drift strictly without synchronous `spawnSync` calls on the hot path, without DB migrations,
  * and without touching Rust store code (explicitly gated on `!lacksRawSql(engine)`).
  */
+import { createHash } from 'node:crypto';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { opError } from '../ops/contract.ts';
@@ -144,15 +145,69 @@ function normalizeBlobMode(mode: string | undefined): '100644' | '100755' | null
  * (Loop 3 #8a) with strictly ordered mutually exclusive states:
  *   1. `unsafe_git_state` -> 2. `conversion_or_crlf` -> 3. `clean_committed` -> 4. `dirty_unstaged` / `dirty_staged_equal`.
  */
+/** Stream SHA-256 + Git blob OIDs for any regular contained file (including large segmented pages) without buffering whole contents. */
+async function streamRegularFileDigests(
+  root: string,
+  path: string,
+  signal?: AbortSignal,
+): Promise<{ ok: true; sha256: string; gitSha1: string; gitSha256: string; localExec: boolean } | { ok: false; reason: string }> {
+  let handle: Awaited<ReturnType<typeof open>> | null = null;
+  try {
+    const pre = await lstat(path);
+    if (pre.isSymbolicLink()) return { ok: false, reason: 'symlink' };
+    if (!pre.isFile()) return { ok: false, reason: 'not_regular_file' };
+    const [realRoot, realTarget] = await Promise.all([realpath(root), realpath(path)]);
+    if (!isWriteTargetContained(realTarget, realRoot)) return { ok: false, reason: 'outside_root' };
+    handle = await open(path, 'r');
+    const st = await handle.stat();
+    if (!st.isFile() || st.dev !== pre.dev || st.ino !== pre.ino) return { ok: false, reason: 'file_changed_during_read' };
+    const rawHash = createHash('sha256');
+    const header = Buffer.from(`blob ${st.size}\0`);
+    const git1 = createHash('sha1').update(header);
+    const git256 = createHash('sha256').update(header);
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    let total = 0;
+    for (;;) {
+      signal?.throwIfAborted();
+      const { bytesRead } = await handle.read(buf, 0, buf.length, total);
+      if (bytesRead === 0) break;
+      const slice = buf.subarray(0, bytesRead);
+      rawHash.update(slice);
+      git1.update(slice);
+      git256.update(slice);
+      total += bytesRead;
+    }
+    const after = await handle.stat();
+    if (after.dev !== pre.dev || after.ino !== pre.ino || after.size !== total || total !== st.size) {
+      return { ok: false, reason: 'file_changed_during_read' };
+    }
+    return {
+      ok: true,
+      sha256: rawHash.digest('hex'),
+      gitSha1: git1.digest('hex'),
+      gitSha256: git256.digest('hex'),
+      localExec: (after.mode & 0o111) !== 0,
+    };
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return { ok: false, reason: 'read_failed' };
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
+export type DiskBlobInput = Buffer | { sha1: string; sha256: string };
+
 export async function inspectGitPathAsync(
   root: string,
   relPath: string,
-  diskBytes: Buffer,
+  diskBytes: DiskBlobInput,
   localExec: boolean,
   signal?: AbortSignal,
 ): Promise<GitPathInspection> {
   const headSha = await headCommit(root, signal);
-  const fallbackOid = gitBlobOid(diskBytes, 'sha1');
+  const blobFor = (algo: 'sha1' | 'sha256') => Buffer.isBuffer(diskBytes) ? gitBlobOid(diskBytes, algo) : diskBytes[algo];
+  const fallbackOid = blobFor('sha1');
   if (!headSha) {
     return { kind: 'unsafe_git_state', reason: 'head_unreadable', headSha: null, headEntry: null, headMode: null, headBlobOid: null, indexBlobOid: null, indexMode: null, diskBlobOid: fallbackOid, liveAttrs: null, committedAttrs: null, filterDriver: null };
   }
@@ -163,7 +218,7 @@ export async function inspectGitPathAsync(
     checkAttrs(root, relPath, headSha, signal),
   ]);
   const algo = (headEntry && headEntry !== 'error' && headEntry.oid.length === 64) || (indexEntries?.[0]?.oid.length === 64) ? 'sha256' : 'sha1';
-  const diskBlobOid = gitBlobOid(diskBytes, algo);
+  const diskBlobOid = blobFor(algo);
   const filterDriver = (committedAttrs?.filter && isConversionValue(committedAttrs.filter) ? committedAttrs.filter : null)
     ?? (liveAttrs?.filter && isConversionValue(liveAttrs.filter) ? liveAttrs.filter : null);
 
@@ -226,26 +281,36 @@ export async function checkMatchedFileHeadFence(
     path: string;
     slug: string;
     snapshot: PageSnapshot;
-    diskBytes: Buffer;
-    localExec: boolean;
+    diskBytes?: Buffer | null;
+    localExec?: boolean;
     signal?: AbortSignal;
   },
 ): Promise<{ ok: true; expectedHeadPin?: GitHeadPin } | { ok: false; reason: string }> {
   if (lacksRawSql(engine) || !input.binding.local_path || !insideGitCheckout(input.binding.local_path)) return { ok: true };
-  if (!(await gitDurabilityPolicy(input.binding, input.binding.local_path)).durable) return { ok: true };
+  if (input.binding.canonical_git !== true && !(await gitDurabilityPolicy(input.binding, input.binding.local_path)).durable) return { ok: true };
   const relToRoot = relative(input.root, input.path).split(sep).join('/');
   const relToWorktree = relative(input.binding.local_path, input.path).split(sep).join('/');
-  const inspected = await inspectGitPathAsync(input.root, relToRoot, input.diskBytes, input.localExec, input.signal);
+  let diskInput: DiskBlobInput;
+  let localExec = input.localExec ?? false;
+  if (input.diskBytes && Buffer.isBuffer(input.diskBytes)) {
+    diskInput = input.diskBytes;
+  } else {
+    const streamed = await streamRegularFileDigests(input.root, input.path, input.signal);
+    if (!streamed.ok) return { ok: false, reason: `file_stream_failed:${streamed.reason}` };
+    diskInput = { sha1: streamed.gitSha1, sha256: streamed.gitSha256 };
+    localExec = streamed.localExec;
+  }
+  const inspected = await inspectGitPathAsync(input.root, relToRoot, diskInput, localExec, input.signal);
 
   if (inspected.kind === 'clean_committed' && inspected.headMode && inspected.headBlobOid) {
-    void clearDirtyHorizon(engine, { sourceId: input.sourceId, incarnation: input.sourceIncarnation, relPath: relToRoot });
+    void clearDirtyHorizon(engine, { sourceId: input.sourceId, incarnation: input.sourceIncarnation, relPath: relToRoot }).catch(() => undefined);
     return { ok: true, expectedHeadPin: { mode: inspected.headMode, head_blob_before: inspected.headBlobOid } };
   }
   // Loop 3 #8c: handle conversion/CRLF explicitly on matched files when index + HEAD agree with raw or clean bytes.
   if (inspected.kind === 'conversion_or_crlf' && inspected.headMode && inspected.headBlobOid && inspected.indexBlobOid === inspected.headBlobOid) {
     const cleanCommitted = inspected.diskBlobOid === inspected.headBlobOid || (await committedBlob(input.root, input.path, input.signal)) === inspected.headBlobOid;
     if (cleanCommitted) {
-      void clearDirtyHorizon(engine, { sourceId: input.sourceId, incarnation: input.sourceIncarnation, relPath: relToRoot });
+      void clearDirtyHorizon(engine, { sourceId: input.sourceId, incarnation: input.sourceIncarnation, relPath: relToRoot }).catch(() => undefined);
       return { ok: true, expectedHeadPin: { mode: inspected.headMode, head_blob_before: inspected.headBlobOid } };
     }
   }
@@ -506,7 +571,7 @@ async function proveRevisionBoundAncestor(
 
 export type DriftClassification =
   | { kind: 'excluded'; reason: string }
-  | { kind: 'sync_lag_file_ahead'; headCommit: string; headBlob: string; headMode: '100644' | '100755'; baseCommit: string; blobBytes: Buffer; blobText: string; beforeHash: string }
+  | { kind: 'sync_lag_file_ahead'; headCommit: string; headBlob: string; headMode: '100644' | '100755'; baseCommit: string; importFrom: string; blobBytes: Buffer; blobText: string; beforeHash: string }
   | { kind: 'pending_import'; importFrom: string; reason: string }
   | { kind: 'frontmatter_only_drift'; headCommit: string; baseCommit: string }
   | { kind: 'uncommitted_local_edit'; headCommit: string; headBlob: string | null; baseCommit: string | null; stacked: boolean; mtimeMs: number; relPath: string }
@@ -540,7 +605,7 @@ export async function classifyFileDrift(engine: BrainEngine, input: ClassifyDrif
   // Step 1: Scope / multi-page / repo-less / !raw_sql exclusions.
   if (input.multiPageTargets === true || input.publicationGroupKey) return { kind: 'excluded', reason: 'multi_page_or_batch' };
   if (!input.worktreeId || !input.binding.local_path || !insideGitCheckout(input.binding.local_path)) return { kind: 'excluded', reason: 'not_git_checkout' };
-  if (!(await gitDurabilityPolicy(input.binding, input.binding.local_path)).durable) return { kind: 'excluded', reason: 'not_git_durable' };
+  if (input.binding.canonical_git !== true && !(await gitDurabilityPolicy(input.binding, input.binding.local_path)).durable) return { kind: 'excluded', reason: 'not_git_durable' };
   if (lacksRawSql(engine)) return { kind: 'excluded', reason: 'lacks_raw_sql' };
 
   // Step 2: Hard structural, Git, and policy safety screen (HIGHEST PRECEDENCE -> always true_divergence).
@@ -586,41 +651,53 @@ export async function classifyFileDrift(engine: BrainEngine, input: ClassifyDrif
     })
     : { status: 'unproven' as const, lastCommit: null };
 
-  // Step 4: Class 1 (sync_lag_file_ahead vs pending_import) when working tree is clean & committed at HEAD.
+  // Step 4: Class 1 (sync_lag_file_ahead vs pending_import) when working tree is clean & committed at HEAD
+  // AND HEAD actually moved ahead of sources.last_commit for this path (outside-voice#7: never classify
+  // DB-only drift where sources.last_commit already holds HEAD's blob as pending_import).
   if (inspected.kind === 'clean_committed' && inspected.headSha && inspected.headBlobOid && inspected.headMode && pinnedBlob) {
     const importFrom = proof.lastCommit ?? '';
-    const privacyCls = await strictPageClass(engine, input.sourceId, input.root, input.snapshot.page, {
-      source_path: sourcePath, source_uri: input.snapshot.page.source_uri ?? null,
-    });
-    const canFastImport = input.fastImportEnabled
-      && !FAST_IMPORT_EXCLUDED_OPERATIONS.has(input.operation)
-      && (input.operation !== 'put_page' || input.expectedRevisionSet === true)
-      && !isPrivacyClass(privacyCls)
-      && proof.status === 'proven'
-      && !!proof.baseCommit
-      && proof.baseBlobOid !== inspected.headBlobOid;
-    if (canFastImport && proof.baseCommit) {
-      const [eligible, busySet] = await Promise.all([
-        isManagedSyncPathEligible(engine, {
-          sourceId: input.sourceId, root: input.root, gitRoot: input.binding.local_path,
-          sourcePath, headSha: inspected.headSha, signal: input.signal,
-        }),
-        loadRepairBusySet(engine, input.sourceId, input.sourceIncarnation, { excludeIds: input.excludeRequestIds, ignoreNonSyncQueued: true }),
-      ]);
-      if (eligible && !repairBusy(busySet, { path: relPath, sourcePath, slug: input.slug })) {
-        return {
-          kind: 'sync_lag_file_ahead',
-          headCommit: inspected.headSha,
-          headBlob: inspected.headBlobOid,
-          headMode: inspected.headMode,
-          baseCommit: proof.baseCommit,
-          blobBytes: pinnedBlob,
-          blobText: candidateText,
-          beforeHash: sha256(pinnedBlob),
-        };
+    let headAheadOfCheckpoint = !importFrom;
+    if (importFrom && importFrom !== inspected.headSha) {
+      const lastEntry = await lsTreeEntry(input.root, importFrom, relPath, input.signal);
+      if (lastEntry !== 'error') {
+        headAheadOfCheckpoint = !(lastEntry?.type === 'blob' && lastEntry.oid === inspected.headBlobOid);
       }
     }
-    return { kind: 'pending_import', importFrom, reason: canFastImport ? 'ineligible_or_repair_busy' : 'fast_import_disabled_or_unproven' };
+    if (headAheadOfCheckpoint) {
+      const privacyCls = await strictPageClass(engine, input.sourceId, input.root, input.snapshot.page, {
+        source_path: sourcePath, source_uri: input.snapshot.page.source_uri ?? null,
+      });
+      const canFastImport = input.fastImportEnabled
+        && !FAST_IMPORT_EXCLUDED_OPERATIONS.has(input.operation)
+        && (input.operation !== 'put_page' || input.expectedRevisionSet === true)
+        && !isPrivacyClass(privacyCls)
+        && proof.status === 'proven'
+        && !!proof.baseCommit
+        && proof.baseBlobOid !== inspected.headBlobOid;
+      if (canFastImport && proof.baseCommit) {
+        const [eligible, busySet] = await Promise.all([
+          isManagedSyncPathEligible(engine, {
+            sourceId: input.sourceId, root: input.root, gitRoot: input.binding.local_path,
+            sourcePath, headSha: inspected.headSha, signal: input.signal,
+          }),
+          loadRepairBusySet(engine, input.sourceId, input.sourceIncarnation, { excludeIds: input.excludeRequestIds, ignoreNonSyncQueued: true }),
+        ]);
+        if (eligible && !repairBusy(busySet, { path: relPath, sourcePath, slug: input.slug })) {
+          return {
+            kind: 'sync_lag_file_ahead',
+            headCommit: inspected.headSha,
+            headBlob: inspected.headBlobOid,
+            headMode: inspected.headMode,
+            baseCommit: proof.baseCommit,
+            importFrom,
+            blobBytes: pinnedBlob,
+            blobText: candidateText,
+            beforeHash: sha256(pinnedBlob),
+          };
+        }
+      }
+      return { kind: 'pending_import', importFrom, reason: canFastImport ? 'ineligible_or_repair_busy' : 'fast_import_disabled_or_unproven' };
+    }
   }
 
   // Step 5: Class 4 (#8109 frontmatter-only drift) ONLY when HEAD has NOT moved ahead of DB (blob(HEAD) === blob(C_base)).
@@ -730,14 +807,13 @@ export async function resolveClassifiedFileDrift(
   if (fastImportOn || uncommittedWaitOn) {
     const verdict = await waitingOnWhile(input.clock, 'git', () => classifyFileDrift(engine, classifyInput));
     if (verdict.kind === 'sync_lag_file_ahead') {
-      const [source] = await engine.executeRaw<{ last_commit: string | null }>('SELECT last_commit FROM sources WHERE id=$1', [row.source_id]);
       const syncLagFileAhead = {
         root: input.root, path: input.path, relPath: relative(input.root, input.path).split(sep).join('/'),
         sourcePath: input.snapshot.page.source_path!, headCommit: verdict.headCommit, headBlob: verdict.headBlob,
         headMode: verdict.headMode, baseCommit: verdict.baseCommit, beforeHash: verdict.beforeHash,
         expectedRevision: input.snapshot.revision,
       };
-      throw Object.assign(pendingImportRefusal(row, input.remote, source?.last_commit ?? '', { root: input.root, path: input.path }), { syncLagFileAhead });
+      throw Object.assign(pendingImportRefusal(row, input.remote, verdict.importFrom, { root: input.root, path: input.path }), { syncLagFileAhead });
     }
     if (verdict.kind === 'pending_import') {
       throw pendingImportRefusal(row, input.remote, verdict.importFrom, { root: input.root, path: input.path });
@@ -791,12 +867,20 @@ export async function refreshExpectedHeadPinUnderLock(
   signal?: AbortSignal,
 ): Promise<{ ok: true; pin: GitHeadPin } | { ok: false; reason: string }> {
   const pin = file.expectedHeadPin;
-  if (!pin || !file.expectedBeforeHash) return { ok: true, pin: pin! };
-  const read = await readBoundedRegularFile(file.root, file.path, PAGE_MAX_BYTES, signal);
-  if (!read.ok) return { ok: false, reason: read.reason };
-  if (sha256(read.bytes) !== file.expectedBeforeHash) return { ok: false, reason: 'disk_changed_before_pin_refresh' };
+  if (!pin) return { ok: true, pin: pin! };
   const relToRoot = relative(file.root, file.path).split(sep).join('/');
-  const inspected = await inspectGitPathAsync(file.root, relToRoot, read.bytes, read.localExec, signal);
+  // Brand-new file creation (expectedBeforeHash === null, pin.mode === 'absent'): verify HEAD still has no entry at relToRoot.
+  if (file.expectedBeforeHash == null) {
+    if (pin.mode !== 'absent') return { ok: true, pin };
+    const headSha = await headCommit(file.root, signal);
+    if (!headSha) return { ok: true, pin };
+    const entry = await lsTreeEntry(file.root, headSha, relToRoot, signal);
+    return entry === null ? { ok: true, pin } : { ok: false, reason: entry === 'error' ? 'head_unreadable_before_publish' : 'head_created_before_publish' };
+  }
+  const streamed = await streamRegularFileDigests(file.root, file.path, signal);
+  if (!streamed.ok) return { ok: false, reason: streamed.reason };
+  if (streamed.sha256 !== file.expectedBeforeHash) return { ok: false, reason: 'disk_changed_before_pin_refresh' };
+  const inspected = await inspectGitPathAsync(file.root, relToRoot, { sha1: streamed.gitSha1, sha256: streamed.gitSha256 }, streamed.localExec, signal);
   const matchesCurrentPin = pin.mode === 'absent'
     ? inspected.headSha !== null && inspected.headEntry === null
     : inspected.headMode === pin.mode && inspected.headBlobOid === pin.head_blob_before;
@@ -817,6 +901,41 @@ export async function refreshExpectedHeadPinUnderLock(
   return { ok: false, reason: `head_changed_before_publish:${inspected.reason ?? inspected.kind}` };
 }
 
+/**
+ * GST-5715 (outside-voice#4): switch-gated three-way HEAD fence for brand-new canonical file creations.
+ * Verifies the path is absent in HEAD and records `{ mode: 'absent', head_blob_before: null }` so an
+ * immediate follow-up write before creation's async Git effect commits still passes the HEAD fence.
+ */
+export async function assertNewFileHeadFence(
+  engine: BrainEngine,
+  input: {
+    row: { source_id: string; worktree_id?: string | null; slug: string };
+    binding: WorktreeBinding;
+    root: string;
+    path: string;
+    clock?: ClaimPhaseClock;
+  },
+): Promise<GitHeadPin | undefined> {
+  const { row } = input;
+  if (!row.worktree_id || lacksRawSql(engine) || !input.binding.local_path || !insideGitCheckout(input.binding.local_path)) return undefined;
+  // silent-read-ok: switch fallback defaults off
+  const enabled = await writeSwitchOn(engine, 'three_way_head_fence').catch(err => { rethrowCapabilityRefusal(err); return false; });
+  if (!enabled) return undefined;
+  if (input.binding.canonical_git !== true && !(await gitDurabilityPolicy(input.binding, input.binding.local_path)).durable) return undefined;
+  const relToRoot = relative(input.root, input.path).split(sep).join('/');
+  const entry = await waitingOnWhile(input.clock, 'git', async () => {
+    const headSha = await headCommit(input.root, input.clock?.signal);
+    if (!headSha) return 'unborn' as const;
+    return lsTreeEntry(input.root, headSha, relToRoot, input.clock?.signal);
+  });
+  if (entry === 'unborn') return undefined;
+  if (entry === null) return { mode: 'absent', head_blob_before: 'absent' };
+  throw opError('source_changed', 'The canonical path already exists in Git HEAD.',
+    `The canonical path of ${row.slug} in source ${row.source_id} is absent on disk but already exists in Git HEAD, so nothing was written. Inspect git status or run gbrain sources sync ${row.source_id}, then retry with a new request_id.`,
+    { detail: 'file_database_drift', fix: readFix(`Previews how page ${row.slug}'s canonical file and database copy reconcile; a preview never changes canonical content.`,
+      { argv: ['gbrain', 'sources', 'reconcile', row.source_id, row.slug, '--brain', 'host', '--preview'] }) });
+}
+
 export async function assertMatchedFileHeadFence(
   engine: BrainEngine,
   input: {
@@ -825,8 +944,8 @@ export async function assertMatchedFileHeadFence(
     root: string;
     path: string;
     snapshot: PageSnapshot;
-    diskBytes: Buffer;
-    localExec: boolean;
+    diskBytes?: Buffer | null;
+    localExec?: boolean;
     clock?: ClaimPhaseClock;
   },
 ): Promise<GitHeadPin | undefined> {

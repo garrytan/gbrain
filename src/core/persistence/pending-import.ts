@@ -17,8 +17,9 @@
  * is resubmitted by its caller after that sync.
  */
 import { spawn } from '../spawn.ts';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
@@ -46,12 +47,12 @@ function gitRead(root: string, args: string[], signal?: AbortSignal): Promise<st
 }
 
 /** #8826: gitRead's stdout as bytes, for an answer that must not be decoded lossily. GST-2331: a partial clone fetches nothing for it. */
-export function gitBytes(root: string, args: string[], signal?: AbortSignal, input?: string | Buffer, maxBytes?: number): Promise<Buffer> {
+export function gitBytes(root: string, args: string[], signal?: AbortSignal, input?: string | Buffer, maxBytes?: number, extraEnv?: NodeJS.ProcessEnv): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(signal.reason); return; }
     const group = process.platform !== 'win32';
     const child = spawn('git', ['-c', 'core.quotepath=false', ...HARDENED_GIT_ARGS, '-C', root, ...args], {
-      env: gitChildEnv(NO_LAZY_FETCH_ENV),
+      env: gitChildEnv(extraEnv ? { ...NO_LAZY_FETCH_ENV, ...extraEnv } : NO_LAZY_FETCH_ENV),
       stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'],
       detached: group,
     });
@@ -276,14 +277,70 @@ export async function lsFilesEol(root: string, relPath: string, signal?: AbortSi
   }
 }
 
+let asyncCheckAttrSourceSupported: boolean | undefined;
+
+/** Test seam: force the Git < 2.40 `--cached` scratch-index fallback in `checkAttrs`. Returns restore callback. */
+export function __setAsyncCheckAttrSourceForTests(value: boolean | undefined): () => void {
+  const prev = asyncCheckAttrSourceSupported;
+  asyncCheckAttrSourceSupported = value;
+  return () => { asyncCheckAttrSourceSupported = prev; };
+}
+
+async function supportsCheckAttrSource(root: string, signal?: AbortSignal): Promise<boolean> {
+  if (asyncCheckAttrSourceSupported !== undefined) return asyncCheckAttrSourceSupported;
+  try {
+    const ver = (await gitBytes(root, ['version'], signal)).toString('utf8');
+    const m = /git version (\d+)\.(\d+)/.exec(ver);
+    const major = Number(m?.[1] ?? 0), minor = Number(m?.[2] ?? 0);
+    asyncCheckAttrSourceSupported = major > 2 || (major === 2 && minor >= 40);
+    return asyncCheckAttrSourceSupported;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return false;
+  }
+}
+
+async function hasMissingCommittedGitattributes(root: string, relPath: string, sourceRev: string, signal?: AbortSignal): Promise<boolean> {
+  const rawPrefix = (await gitBytes(root, ['rev-parse', '--show-prefix'], signal)).toString('utf8').trim();
+  const repoRel = `${rawPrefix}${relPath.replace(/^\.\//, '')}`;
+  const parts = repoRel.split('/').filter(Boolean);
+  const candidates = ['.gitattributes'];
+  for (let i = 0; i < parts.length - 1; i++) candidates.push(`${parts.slice(0, i + 1).join('/')}/.gitattributes`);
+  const listed = (await gitBytes(root, ['ls-tree', '-z', '--full-tree', sourceRev, '--', ...candidates], signal)).toString('utf8');
+  const oids: string[] = [];
+  for (const rec of listed.split('\0')) {
+    const match = /^\d+ blob ([0-9a-f]+)\t/s.exec(rec);
+    if (match?.[1]) oids.push(match[1]);
+  }
+  if (!oids.length) return false;
+  const meta = await catFileBatchCheck(root, oids, signal);
+  if (!meta) return true;
+  return meta.some(entry => entry.missing);
+}
+
 /**
  * GST-5715: evaluate `filter`, `text`, `eol`, `working-tree-encoding` via `git check-attr -z`.
- * Pass `sourceRev` (e.g. pinned `headSha`) to pin committed `.gitattributes` via `--source=<rev>` (Loop 3 #8a).
+ * Pass `sourceRev` (e.g. pinned `headSha`) to pin committed `.gitattributes` via `--source=<rev>` (Loop 3 #8a),
+ * failing closed on missing partial-clone `.gitattributes` blobs and falling back to a scratch `--cached` index
+ * on Git < 2.40.
  */
 export async function checkAttrs(root: string, relPath: string, sourceRev: string | null, signal?: AbortSignal): Promise<Record<string, string> | null> {
-  const args = ['check-attr', '-z', ...(sourceRev ? [`--source=${sourceRev}`] : []), 'filter', 'text', 'eol', 'working-tree-encoding', '--', relPath];
+  let scratchDir: string | null = null;
   try {
-    const parts = (await gitBytes(root, args, signal)).toString('utf8').split('\0');
+    if (sourceRev && await hasMissingCommittedGitattributes(root, relPath, sourceRev, signal)) {
+      return null;
+    }
+    let args: string[];
+    let extraEnv: NodeJS.ProcessEnv | undefined;
+    if (sourceRev && !(await supportsCheckAttrSource(root, signal))) {
+      scratchDir = await mkdtemp(join(tmpdir(), 'gbrain-attr-'));
+      extraEnv = { GIT_INDEX_FILE: join(scratchDir, 'index') };
+      await gitBytes(root, ['read-tree', sourceRev], signal, undefined, undefined, extraEnv);
+      args = ['check-attr', '--cached', '-z', 'filter', 'text', 'eol', 'working-tree-encoding', '--', relPath];
+    } else {
+      args = ['check-attr', '-z', ...(sourceRev ? [`--source=${sourceRev}`] : []), 'filter', 'text', 'eol', 'working-tree-encoding', '--', relPath];
+    }
+    const parts = (await gitBytes(root, args, signal, undefined, undefined, extraEnv)).toString('utf8').split('\0');
     const out: Record<string, string> = {};
     for (let i = 0; i + 2 < parts.length; i += 3) {
       const attr = parts[i + 1];
@@ -294,6 +351,8 @@ export async function checkAttrs(root: string, relPath: string, sourceRev: strin
   } catch (error) {
     if (signal?.aborted) throw error;
     return null;
+  } finally {
+    if (scratchDir) await rm(scratchDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

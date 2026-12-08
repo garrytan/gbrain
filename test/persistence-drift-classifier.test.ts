@@ -22,6 +22,7 @@ import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts'
 import {
   checkMatchedFileHeadFence, classifyFileDrift, hasUnexportedDbMutation, inspectGitPathAsync, stackedEditDropsProse,
 } from '../src/core/persistence/drift-classify.ts';
+import { __setAsyncCheckAttrSourceForTests, checkAttrs } from '../src/core/persistence/pending-import.ts';
 import { commitGitTargets } from '../src/core/persistence/effect-git.ts';
 import { resetWriteSwitches } from '../src/core/persistence/switches.ts';
 import { performSync } from '../src/commands/sync.ts';
@@ -328,6 +329,96 @@ for (const backend of testBackends()) {
       const headAfterE2 = git(root, 'show', `HEAD:${slug}.md`);
       expect(headAfterE2).toContain('First back-to-back fact');
       expect(headAfterE2).toContain('Second back-to-back line.');
+    }, { setup, databaseUrl }), 120_000);
+
+    test('outside-voice #2/#4/#7/#9 & p2#1: brand-new page pins absent HEAD for immediate follow-up, strict source enforces fence, foreign HEAD move refuses publishMutation, DB-only drift at last_commit is not pending_import, and Git <2.40 checkAttrs fallback works', () => managedBrain(async ({ engine, ctx, root }) => {
+      await seedAndSync(engine, ctx, root);
+      await engine.setConfig('persistence.three_way_head_fence', 'true');
+      await engine.setConfig('persistence.fast_import_ahead', 'true');
+      resetWriteSwitches();
+
+      // 1. outside-voice#4: Brand-new page creation records absent head_pin so immediate follow-up write BEFORE creation's Git effect commits succeeds!
+      const freshSlug = 'people/bob-example';
+      const created = await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: { slug: freshSlug, request_id: randomUUID(), content: '---\ntype: person\ntitle: Bob Example\n---\n\nHello Bob.\n' },
+      });
+      expect(created.status).toBe('created_or_updated');
+      const followUp = await submitRememberMutation(ctx, { fact: 'Bob writes TypeScript', entity: freshSlug, provenance: 'test', visibility: 'world' });
+      expect(followUp.status).toBe('inserted');
+      await settleManagedGitEffects(engine);
+      expect(git(root, 'show', `HEAD:${freshSlug}.md`)).toContain('Bob writes TypeScript');
+
+      // 2. outside-voice#9: Git < 2.40 checkAttrs --cached scratch-index fallback reads committed .gitattributes cleanly.
+      writeFileSync(join(root, '.gitattributes'), '*.md text=auto\n');
+      git(root, 'add', '.gitattributes');
+      git(root, 'commit', '-q', '-m', 'add attr for legacy fallback');
+      const headForAttr = git(root, 'rev-parse', 'HEAD').trim();
+      const restoreAttrSeam = __setAsyncCheckAttrSourceForTests(false);
+      try {
+        const legacyAttrs = await checkAttrs(root, `${slug}.md`, headForAttr);
+        expect(legacyAttrs).not.toBeNull();
+        expect(legacyAttrs?.text).toBe('auto');
+      } finally {
+        restoreAttrSeam();
+      }
+      git(root, 'rm', '-q', '.gitattributes');
+      git(root, 'commit', '-q', '-m', 'remove attr');
+      await performSync(engine, { repoPath: root, sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 });
+
+      // 3. outside-voice#7: Clean committed file whose HEAD blob already matches sources.last_commit (DB-only drift) must NOT classify as pending_import.
+      const binding = (await getWorktreeBinding(engine, 'default'))!;
+      const [src] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation FROM sources WHERE id='default'");
+      const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      const dbOnlyDrift = await classifyFileDrift(engine, {
+        sourceId: 'default', sourceIncarnation: src.incarnation, worktreeId: binding.worktree_id, binding,
+        root, path: file(root), slug, operation: 'remember',
+        snapshot: { ...snap, page: { ...snap.page, compiled_truth: 'Diverged DB body.' } },
+        fastImportEnabled: true,
+      });
+      expect(dbOnlyDrift.kind).toBe('true_divergence');
+
+      // 4. outside-voice#2: Strict (canonical_git=true) binding still enforces three-way HEAD fence even when git_durability is disabled.
+      const diskNow = readFileSync(file(root));
+      const origText = diskNow.toString('utf8');
+      writeFileSync(file(root), `${origText}\nExternal strict HEAD note.\n`);
+      git(root, 'add', '--', `${slug}.md`);
+      git(root, 'commit', '-q', '-m', 'strict HEAD move');
+      writeFileSync(file(root), diskNow);
+      const strictFence = await checkMatchedFileHeadFence(engine, {
+        sourceId: 'default', sourceIncarnation: src.incarnation, worktreeId: binding.worktree_id,
+        binding: { ...binding, canonical_git: true, git_durability: 'disabled' } as any,
+        root, path: file(root), slug, snapshot: snap, diskBytes: diskNow, localExec: false,
+      });
+      expect(strictFence.ok).toBe(false);
+
+      // 5. p2 specialist-batched#1: publishMutation refuses cleanly when an external commit moves HEAD to foreign bytes between prepare and publish.
+      git(root, 'checkout', 'HEAD', '--', `${slug}.md`);
+      await performSync(engine, { repoPath: root, sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 });
+      await disposePersistenceConsumer(engine);
+      const snap2 = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      const diskBefore = readFileSync(file(root));
+      const nextBody = `${diskBefore.toString('utf8')}\nPrepared update.\n`;
+      const admitted = await withRegisteredLocalWriter(engine, 'cli', async writer => admitWrite(engine, {
+        principal: writer.principal, operation: 'put_page', sourceId: 'default', sourceIncarnation: src.incarnation,
+        slug, pageId: snap2.page.id, requestId: randomUUID(),
+        callerIntent: { slug, content: nextBody, expected_revision: snap2.revision },
+        intent: { slug, content: nextBody, expected_revision: snap2.revision },
+        authority: { version: 1, principal: writer.principal, remote: false, scopes: ['write'], operations: null, slugPrefixes: null, sourceId: 'default', sourceIncarnation: src.incarnation },
+        worktreeId: binding.worktree_id, topologyGeneration: binding.topology_generation, deferrable: false,
+      }));
+      const claimed = await claimNextWrite(engine, localHostId(), 60_000);
+      const prepared = await preparePageMutation(engine, claimed!, ctx.config);
+      expect(prepared.file?.expectedHeadPin).toBeDefined();
+      // External commit moves HEAD to foreign bytes while disk is restored to expectedBeforeHash!
+      writeFileSync(file(root), `${diskBefore.toString('utf8')}\nForeign commit after prepare.\n`);
+      git(root, 'add', '--', `${slug}.md`);
+      git(root, 'commit', '-q', '-m', 'foreign commit after prepare');
+      writeFileSync(file(root), diskBefore);
+      const refused = await publishMutation(engine, claimed!, prepared, localHostId());
+      expect(refused.state).toBe('conflict');
+      expect(refused.error_code).toBe('source_changed');
+      expect(readFileSync(file(root)).equals(diskBefore)).toBe(true);
     }, { setup, databaseUrl }), 120_000);
 
     test('!raw_sql capability arm returns excluded/ok without touching executeRaw, and commitGitTargets fails closed on wrong mode', async () => {

@@ -54,7 +54,7 @@ import { existingHostIdFor } from './identity.ts';
 import { getWorktreeBinding, type WorktreeBinding } from './ownership.ts';
 import { publicationGroupKey } from './journal.ts';
 import { writeSwitchOn } from './switches.ts';
-import { assertMatchedFileHeadFence, resolveClassifiedFileDrift } from './drift-classify.ts';
+import { assertMatchedFileHeadFence, assertNewFileHeadFence, resolveClassifiedFileDrift } from './drift-classify.ts';
 import type { PreparedContentImport } from './prepared-import.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import { requestPrincipal, type SqlEngine, type WriteRequest } from './model.ts';
@@ -634,8 +634,8 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     const landed = !matches && !staleCache && content !== null && beforeHash() === fileContentHash(content)
       && await sourceCanonicalGit(engine, row.source_id) && await committedBlob(root, path) !== null;
     if (landed) return { path, root, content, expectedBeforeHash: beforeHash() };
-    const expectedHeadPin = matches && before instanceof Buffer && !bodyUnread(snapshot.page)
-      ? await assertMatchedFileHeadFence(engine, { row, binding, root, path, snapshot, diskBytes: before, localExec: (statSync(path).mode & 0o111) !== 0, clock: options.clock })
+    const expectedHeadPin = matches && before
+      ? await assertMatchedFileHeadFence(engine, { row, binding, root, path, snapshot, diskBytes: before instanceof Buffer && !bodyUnread(snapshot.page) ? before : null, localExec: (statSync(path).mode & 0o111) !== 0, clock: options.clock })
       : undefined;
     if (!matches && !staleCache) {
       const held = await heldFileRefusal(engine, row, root, path, 'drift', options.remote === true);
@@ -681,7 +681,10 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
     throw await heldFileRefusal(engine, row, root, path, 'occupied', options.remote === true)
       ?? new OperationError('source_changed', 'An unindexed file already occupies the canonical page path.', 'Import the file before replacing it.');
   }
-  return { path, root, content, expectedBeforeHash: before ? beforeHash() : null };
+  const newFileHeadPin = !before && content !== null && row.worktree_id
+    ? await assertNewFileHeadFence(engine, { row, binding, root, path, clock: options.clock })
+    : undefined;
+  return { path, root, content, expectedBeforeHash: before ? beforeHash() : null, ...(newFileHeadPin ? { expectedHeadPin: newFileHeadPin } : {}) };
 }
 
 /**

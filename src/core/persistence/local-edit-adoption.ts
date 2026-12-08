@@ -60,6 +60,7 @@ import { ledgerLocation, messageDigest, readLedger } from '../git/commit-ledger.
 import { adoptedBy, localEditAdoptionCommit, type GitCommitNote } from './effect-model.ts';
 import { claimOwner, type ClaimPhaseClock } from './claim-phase.ts';
 import { writeSwitchOn } from './switches.ts';
+import { readBoundedRegularFile } from './drift-classify.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { PreparedMutation } from './coordinator.ts';
 import { EDGE_WHITESPACE } from '../edge-whitespace.ts';
@@ -344,7 +345,8 @@ export async function adoptLocalEdit(engine: BrainEngine, row: WriteRequest, err
       // silent-read-ok: switch fallback defaults off
       if (!row.intent?.mid_settle_requeued && insideGitCheckout(binding.local_path) && await writeSwitchOn(engine, 'fast_import_ahead').catch(err => { rethrowCapabilityRefusal(err); return false; })) {
         const currentHead = await headBlob(target.root, target.path);
-        const disk = existsSync(target.path) ? readFileSync(target.path) : null;
+        const bounded = currentHead ? await readBoundedRegularFile(target.root, target.path, PAGE_MAX_BYTES) : null;
+        const disk = bounded?.ok ? bounded.bytes : null;
         if (currentHead && disk && gitBlobOid(disk, currentHead.length === 64 ? 'sha256' : 'sha1') === currentHead) {
           const kept = await engine.transaction(async tx => {
             await declarePersistenceProtocol(tx);

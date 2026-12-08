@@ -294,7 +294,7 @@ export async function submitPageMutation(ctx: OperationContext,
       () => admitWrite(ctx.engine, admission, undefined, undefined, admitHooks)), wireWaitMs !== undefined ? waitMs() : undefined);
   };
   if (!input.managedFileImport && prepared.precheck && prepared.admission.slug && prepared.admission.requestId) {
-    const checked = await precheckUncommittedLocalEdit(ctx.engine, {
+    await precheckUncommittedLocalEdit(ctx.engine, {
       operation: prepared.admission.operation,
       sourceId: prepared.admission.sourceId,
       sourceIncarnation: prepared.admission.sourceIncarnation,
@@ -307,7 +307,6 @@ export async function submitPageMutation(ctx: OperationContext,
       expectedRevisionSet: typeof params.expected_revision === 'string',
       remainingWaitMs: waitMs(),
     });
-    if (checked.status === 'prior') return finishSettled(await waitForWrite(ctx.engine, checked.prior, ctx.config, waitMs()), true);
   }
   let row: WriteRequest;
   try { row = await admit(brainId ? { ...prepared.admission, brainId } : prepared.admission); }

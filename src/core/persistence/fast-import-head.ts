@@ -265,7 +265,7 @@ export async function prepareFastImportHeadMutation(
       if (gitState.kind !== 'clean_committed' || gitState.headBlobOid !== p.headBlob || gitState.headMode !== p.headMode) {
         throw fastImportRefusal(row.source_id, p.path, `git HEAD or index moved (${gitState.kind})`);
       }
-      if (gitState.headSha !== p.headCommit && !await isManagedSyncPathEligible(tx, {
+      if (!await isManagedSyncPathEligible(tx, {
         sourceId: row.source_id, root, gitRoot: current.local_path, sourcePath: p.sourcePath, headSha: gitState.headSha, signal,
       })) {
         throw fastImportRefusal(row.source_id, p.path, 'path no longer sync-eligible');
@@ -353,7 +353,7 @@ async function settleFastImport(engine: BrainEngine, row: WriteRequest): Promise
 }
 
 async function releaseCallerAfterFastImport(engine: BrainEngine, caller: WriteRequest, record: FastImportHeadRecord, relPath: string): Promise<{ released: WriteRequest } | { claimLost: WriteRequest }> {
-  void clearDirtyHorizon(engine, { sourceId: caller.source_id, incarnation: caller.source_incarnation, relPath });
+  void clearDirtyHorizon(engine, { sourceId: caller.source_id, incarnation: caller.source_incarnation, relPath }).catch(() => undefined);
   const kept = await engine.transaction(async tx => {
     await declarePersistenceProtocol(tx);
     const [held] = await tx.executeRaw(
