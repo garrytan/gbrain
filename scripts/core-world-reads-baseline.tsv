@@ -106,8 +106,8 @@ src/core/backup/repository.ts	fs_import	1	W7: filesystem boundary moves to the l
 src/core/backup/repository.ts	process_env	2	W6: settings plane out of the core
 src/core/backup/repository.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/backup/runtime-artefacts.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/backup/snapshot.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/backup/rust-snapshot.ts	fs_import	1	W7: filesystem boundary moves to the local app (the Rust half of backup create and restore, as snapshot.ts)
+src/core/backup/snapshot.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/backup/status-file.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/backup/status-file.ts	process_env	5	W6: settings plane out of the core
 src/core/behavior-change-notice.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -302,6 +302,8 @@ src/core/conversation-parser/body.ts	fs_import	1	W7: filesystem boundary moves t
 src/core/conversation-parser/llm-base.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/conversation-parser/nightly-probe.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/conversation-parser/parse.ts	module_collection	1	W6: per-engine state, or mark as a constant table
+src/core/converters/budget.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-5463: per-conversion sticky-latch wall-clock/output budget preventing state bleed across concurrent document conversions)
+src/core/converters/guards/image-guard.ts	spawn_import	1	W7: killable subprocess isolation for HEIC/AVIF decode wall-clock timeout (GST-5463)
 src/core/creds/redirect.ts	process_env	1	W6: settings plane out of the core
 src/core/creds/redirect.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/creds/relay-client.ts	process_env	1	W6: settings plane out of the core
@@ -375,6 +377,9 @@ src/core/engine-connect.ts	process_env	3	W6: settings plane out of the core (GST
 src/core/engine-open.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
 src/core/engine-scope-store.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
 src/core/entities/evidence/collapse.ts	fs_import	1	W7: filesystem boundary moves to the local app (the two person files a C7 collapse edits in a git source, read under the commit lock; same door as identity-decisions.ts)
+src/core/entities/identity-decisions.ts	fs_import	1	W7: filesystem boundary moves to the local app (decision files under .gbrain/identity/, same door as access/policy-git.ts)
+src/core/entities/identity-decisions.ts	process_env	4	W7: the commit-lock marker (COMMIT_LOCK_ENV) exported to commitAndPush while the lock is held, as in access/policy-git.ts; it moves with the filesystem boundary
+src/core/entities/identity-decisions.ts	spawn_import	1	W7: process-wide effects move to src/cli (git show of the committed decision file)
 src/core/env-number.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/env-number.ts	process_env	1	W6: settings plane out of the core
 src/core/env-trust.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -404,11 +409,14 @@ src/core/facts/conversation-publication.ts	load_config	1	W6: settings plane out 
 src/core/facts/conversation-publication.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/facts/drain.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/facts/extract.ts	module_collection	1	W6: per-engine state, or mark as a constant table
+src/core/facts/f6-incremental.ts	process_env	4	W6: settings plane out of the core (GST-4655: opt-in GBRAIN_F6 flag plus per-invocation cap, timeout, and max-sync-slugs env overrides)
+src/core/facts/f6-incremental.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-4655: in-memory tracker scoping post-sync F6 extraction to pages committed by the active performSync call)
 src/core/facts/fence-write.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/facts/fence-write.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/facts/file-body-guard.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/facts/forget.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/facts/meta-hook.ts	module_collection	3	W6: per-engine state, or mark as a constant table
+src/core/facts/noise-scrubber-config.ts	process_env	1	W6: settings plane out of the core (GST-5464: process-local GBRAIN_AGENT_NOISE_SCRUBBER=off emergency kill-switch when callers omit env)
 src/core/facts/proposal-review.ts	load_config	1	W6: settings plane out of the core
 src/core/facts/proposal-supersede.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/facts/purge-verify.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -467,10 +475,10 @@ src/core/git/commit-ledger.ts	spawn_import	1	W7: process-wide effects move to sr
 src/core/git/commit-push.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/git/commit-push.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/git/commit-push.ts	process_env	6	W6: settings plane out of the core
+src/core/git/git-run.ts	spawn_import	1	W7: process-wide effects move to src/cli; GST-2767 moved commit-push's git runner here unchanged
 src/core/git/push-credential.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-2961 reads and writes the 0600 push-refusal record under the checkout git dir, like commit-push.ts conflict state
 src/core/git/push-credential.ts	process_env	2	W6: settings plane out of the core; GST-2961 reads GIT_ASKPASS only to say an askpass program may have answered, shown by its shape-checked program name, never its value
 src/core/git/push-credential.ts	spawn_import	1	W7: process-wide effects move to src/cli; GST-2961 runs git credential fill under GIT_TRACE once after a refused push to name the helper that answered (stdout password dropped in place)
-src/core/git/git-run.ts	spawn_import	1	W7: process-wide effects move to src/cli; GST-2767 moved commit-push's git runner here unchanged
 src/core/git/range-secret-scan.ts	fs_import	1	W7: filesystem boundary moves to the local app (the publish scan streams git output through a private temp file)
 src/core/git/range-secret-scan.ts	spawn_import	1	W7: process-wide effects move to src/cli (the publish scan runs git plumbing)
 src/core/git/reconcile.ts	process_env	2	W6: settings plane out of the core; the commit-push child inherits this process environment (GBRAIN_HOME, Git credentials) and resolves its CLI from it, like refresh's publish child
@@ -501,6 +509,7 @@ src/core/google/loops-reciprocity.ts	module_collection	1	W6: per-engine state, o
 src/core/google/people-calendar-sweep.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/google/sweep-shared.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/guarded-http.ts	process_env	1	W6: settings plane out of the core
+src/core/guardrails.ts	fs_import	1	Guardrails: realpath and SHA-256 of the GBRAIN_GUARDRAILS_MODULE file as it loads, so the Rust owner compares the classifier each process loaded; the module file is a filesystem object, so this stays with the local app (W7)
 src/core/guardrails.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/guardrails.ts	process_env	2	W6: settings plane out of the core
 src/core/hardened-git.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -528,6 +537,7 @@ src/core/import-screen.ts	load_config	1	W6: settings plane out of the core
 src/core/import-screen.ts	process_env	1	W6: settings plane out of the core
 src/core/ingestion/skillpack-load.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/ingestion/skillpack-load.ts	process_env	1	W6: settings plane out of the core
+src/core/ingestion/snapshot-store.ts	fs_import	2	W7: filesystem boundary moves to the local app (GST-5463: private 0600 content-addressed .snapshots/ store for InboxFolderSource and ingest_capture)
 src/core/ingestion/sources/file-watcher.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/ingestion/sources/gstack-learnings.ts	fs_import	2	W7: filesystem boundary moves to the local app
 src/core/ingestion/sources/inbox-folder.ts	fs_import	2	W7: filesystem boundary moves to the local app
@@ -538,6 +548,7 @@ src/core/interaction.ts	process_env	2	W6: settings plane out of the core; +1 GST
 src/core/interaction.ts	als_store	1	GST-4183: a resident owner runs a delegated local CLI call under that caller's agent marker (withDelegatedAgentMarker)
 src/core/last-retrieved.ts	module_collection	2	W6: per-engine state, or mark as a constant table
 src/core/ledger/store.ts	module_collection	1	W6: per-engine state (GST-3824 L2: one in-process reservation queue per engine, so concurrent policy_reserve calls in one process wait for the ledger lock instead of failing it)
+src/core/ledger/store.ts	als_store	1	W6: per-call context (GST-4183 3c-B part 2: withHookWrite marks the policy hook's own ledger writes, so only the hook may use the reserved hook request ids)
 src/core/link-extraction.ts	process_env	2	W6: settings plane out of the core
 src/core/link-validity.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/maintenance/run.ts	fs_import	1	GBRA-438: unattended upkeep checks that a source checkout still exists before running filesystem phases there (a vanished checkout runs the database-only phases instead of failing each run); moves with the W7 filesystem boundary
@@ -630,8 +641,8 @@ src/core/onboard/checks.ts	load_config	1	W6: settings plane out of the core
 src/core/onboard/history-import.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/onboard/init-nudge.ts	process_env	2	W6: settings plane out of the core
 src/core/onboard/mcp-onboarding.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/onboard/setup-history.ts	fs_import	1	W7: filesystem boundary moves to the local app (stats the session files setup's history import previews)
 src/core/onboard/mcp-onboarding.ts	process_env	1	W6: settings plane out of the core
+src/core/onboard/setup-history.ts	fs_import	1	W7: filesystem boundary moves to the local app (stats the session files setup's history import previews)
 src/core/onboard/writeback-nudge.ts	load_config	1	W6: settings plane out of the core
 src/core/onboard/writeback-nudge.ts	process_env	1	W6: settings plane out of the core
 src/core/operation-load.ts	module_collection	1	W6: per-engine state, or mark as a constant table
@@ -642,22 +653,12 @@ src/core/ops/files.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/ops/schema-packs.ts	fs_import	2	W7: filesystem boundary moves to the local app
 src/core/ops/skillopt.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/ops/slug-params.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (carries the spellings a read was offered to the handler, per call)
-src/core/page-state/transactions.ts	als_store	1	the nested-transaction gate finds which nested transaction a statement sent through an enclosing handle comes from; the gate state itself passes down the handle chain; per-transaction async context, not a setting
-src/core/page-state/transactions.ts	fs_import	1	the transaction handle's file() reads its SQL file itself so the nested-transaction gate can hold the send; the caller names the file, not world state
-src/core/people/access.ts	process_env	1	W6: the enforced-member refusal reads GBRAIN_ENFORCED_MEMBER (as cli/enforced-member.ts does); it moves out with the settings plane
-src/core/policy/served.ts	fs_import	1	stays: served.json and prefilter.tsv are the files the engine-free policy hooks read, beside the brain home (GST-4183 3c-B)
-src/core/repair/slug-spelling.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/setup/policy-hook.ts	fs_import	1	W7: harness hook files and the prefilter script are the setup lane's filesystem boundary (moves to the local app with setup/)
-src/core/skills/check.ts	fs_import	1	W7: filesystem boundary moves to the local app (skill folders and drafts are files)
-src/core/skills/drafts.ts	fs_import	1	W7: filesystem boundary moves to the local app (skill folders and drafts are files)
-src/core/skills/versions.ts	fs_import	1	W7: filesystem boundary moves to the local app (the skill undo history is files under GBRAIN_HOME)
-src/core/skills/candidates.ts	fs_import	1	W7: filesystem boundary moves to the local app (retire offers read the skills folder and the dismissals under GBRAIN_HOME)
-src/core/skills/save-hooks.ts	fs_import	1	W7: filesystem boundary moves to the local app (the skill-saved hook folder and its outcomes are files under GBRAIN_HOME)
-src/core/skills/save-hooks.ts	spawn_import	1	W7: process boundary moves to the local app (running the owner's skill-saved hooks is a local CLI action; no MCP or operation path reaches it)
-src/core/skills/tree-fingerprint.ts	fs_import	1	W7: filesystem boundary moves to the local app (a skill folder's content identity reads the folder)
-src/core/utils.ts	als_store	1	the one stored spelling a write on an existing page may keep (withStoredSlug): a scope per call, not a global; goes when persistence requests carry the key explicitly
 src/core/output/post-write.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/oversized-backfill.ts	load_config	2	W6: settings plane out of the core
+src/core/owned-folder/destination.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-3022 owned folders: checks the default source checkout exists and resolves its real top level before any file is written there
+src/core/owned-folder/paths.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-3022 owned folders: realpath of a sync root, import target or uploaded file, so a symlink cannot reach .gbrain-owned/
+src/core/owned-folder/remove.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-3022 owned folders: checks OWNER.json and prunes the directories a source removal leaves empty, never following a symlink
+src/core/owned-folder/writer.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-3022 owned folders: the one writer of the folder: OWNER.json, the README and the day files, with lstat symlink checks
 src/core/pace-mode.ts	process_env	1	W6: settings plane out of the core
 src/core/page-body/limits.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/page-body/projection.ts	module_collection	1	W6: per-engine state, or mark as a constant table
@@ -666,9 +667,12 @@ src/core/page-body/streamed-import.ts	fs_import	2	W7: filesystem boundary moves 
 src/core/page-lock.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/page-state/projection-window.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/page-state/projections.ts	module_collection	2	W6: per-engine state, or mark as a constant table
+src/core/page-state/transactions.ts	als_store	1	the nested-transaction gate finds which nested transaction a statement sent through an enclosing handle comes from; the gate state itself passes down the handle chain; per-transaction async context, not a setting
+src/core/page-state/transactions.ts	fs_import	1	the transaction handle's file() reads its SQL file itself so the nested-transaction gate can hold the send; the caller names the file, not world state
 src/core/page-state/transactions.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/page-summary.ts	process_env	1	W6: settings plane out of the core
 src/core/path-confine.ts	fs_import	2	W7: filesystem boundary moves to the local app
+src/core/people/access.ts	process_env	1	W6: the enforced-member refusal reads GBRAIN_ENFORCED_MEMBER (as cli/enforced-member.ts does); it moves out with the settings plane
 src/core/persistence/activation.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/admission-origin.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
 src/core/persistence/admission-retry.ts	als_store	1	GST-1387: one per-call refresh-fence wait deadline shared by a remember batch's items; carries no setting or process state
@@ -679,6 +683,7 @@ src/core/persistence/bounded-reads.ts	module_collection	1	W6: per-engine state, 
 src/core/persistence/bundle-files.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/bundle-files.ts	process_global	1	W7: process-wide effects move to src/cli
 src/core/persistence/canonical-projections.ts	module_collection	1	W6: per-engine state, or mark as a constant table
+src/core/persistence/capability-retry.ts	module_collection	1	Publication retry limit: the consumer's bounded count of capability refusals per write request; holds no setting or process state, and a durable column would need a schema migration
 src/core/persistence/capacity-snapshot.ts	module_collection	2	W6: per-engine state, or mark as a constant table
 src/core/persistence/checkout-state.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/persistence/compaction-pass.ts	module_collection	1	W6: per-engine state, or mark as a constant table
@@ -750,7 +755,7 @@ src/core/persistence/index-lock-reclaim.ts	fs_import	1	W5: repo-less persistence
 src/core/persistence/ipc.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/ipc.ts	process_env	1	W6: settings plane out of the core (G8: the serve advertises its read-affecting env so a CLI with other settings keeps its own read)
 src/core/persistence/journal.ts	module_collection	1	W6: per-engine state, or mark as a constant table
-src/core/persistence/journal.ts	process_env	2	W6: settings plane out of the core
+src/core/persistence/journal.ts	process_env	1	W6: settings plane out of the core
 src/core/persistence/large-file.ts	fs_import	1	W5: repo-less persistence for hosts
 src/core/persistence/limits.ts	module_collection	1	W6: per-engine state (the forecast rates recordForecastRates keeps per engine for a minute, GST-2107)
 src/core/persistence/links-preparation.ts	module_collection	1	W6: per-engine state, or mark as a constant table
@@ -902,6 +907,14 @@ src/core/pid1-reaper.ts	fs_import	1	W7: filesystem boundary moves to the local a
 src/core/pid1-reaper.ts	process_env	1	W6: settings plane out of the core
 src/core/planner-stats.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/planner-stats.ts	process_env	1	W6: settings plane out of the core
+src/core/policy/authority.ts	process_env	1	W6: settings plane out of the core (GST-3824 L1: terminalAuthorityProblem reads the agent markers of this process)
+src/core/policy/authority.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-3824 L1: the owner proof of the running policy command)
+src/core/policy/hosted.ts	fs_import	1	W7: filesystem boundary moves to the local app (served.json and the fetch stamp on a thin client)
+src/core/policy/hosted.ts	process_env	1	W7: thin-client hook refresh spawns gbrain hook policy-fetch with the hook's own environment (GST-4183 3c-B part 2)
+src/core/policy/hosted.ts	spawn_import	1	W7: the detached policy fetch is a local-app concern
+src/core/policy/post-spool.ts	fs_import	1	W7: filesystem boundary moves to the local app (the hook's post spool)
+src/core/policy/served.ts	fs_import	1	stays: served.json and prefilter.tsv are the files the engine-free policy hooks read, beside the brain home (GST-4183 3c-B)
+src/core/policy/store.ts	load_config	1	W6: settings plane out of the core (GST-3824 L1: the trusted local write context of a policy command)
 src/core/pool-budget.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/pooler-notice.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/post-upgrade-notice.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -933,6 +946,7 @@ src/core/recall-cursor-state.ts	fs_import	1	W7: filesystem boundary moves to the
 src/core/release-channel-notice.ts	fs_import	1	W7: filesystem boundary moves to the local app (GBRA-224: the once-per-GBRAIN_HOME channel notice marker file)
 src/core/remediation-checkpoint.ts	fs_import	2	W7: filesystem boundary moves to the local app
 src/core/remediation/context.ts	process_env	1	W6: settings plane out of the core
+src/core/remote-caller.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context; marks an MCP handler's caller remote so the Rust owner client keeps its writes off the owner socket
 src/core/remote-token-cache.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/repair/agent-session-facts.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/repair/captured-facts.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -955,6 +969,7 @@ src/core/repair/slug-autoheal.ts	load_config	1	W6: settings plane out of the cor
 src/core/repair/slug-conflicts.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/repair/slug-conflicts.ts	process_env	2	W6: settings plane out of the core
 src/core/repair/slug-conflicts.ts	spawn_import	1	W7: process-wide effects move to src/cli
+src/core/repair/slug-spelling.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/repair/url-clone-fences.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/repair/url-clone-fences.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/repo-root.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -967,6 +982,8 @@ src/core/resolver-filenames.ts	fs_import	1	W7: filesystem boundary moves to the 
 src/core/resolvers/builtin/x-api/handle-to-tweet.ts	process_env	1	W6: settings plane out of the core
 src/core/retry.ts	process_env	1	W6: settings plane out of the core
 src/core/routing-eval.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/rules/admission.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-3827 C2: the rule-writer scope of the correct verb and gbrain rules)
+src/core/rules/correct.ts	load_config	1	W6: settings plane out of the core (GST-3827 C2: the trusted local write context of gbrain rules approve and retire, as in policy/store.ts)
 src/core/runtime-build.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/runtime-version.ts	process_global	2	W7: process-wide effects move to src/cli
 src/core/rust-engine.ts	als_store	3	Rust engine, three stores. (1) transactions: the async context tells a call made from inside the engine's own transaction(fn) (refused as transaction_reentry, it would wait forever for the writer) from an outside call (waits at the writer gate); stays until engine scope (decision E) carries the open transaction (2) owner election: a private probe store proves the MessagePort listener runs in the empty async context before the election and owner server take that context, so no caller authority, remote mark or signal leaks into the owner (W2: engine scope replaces ad hoc async context) (3) transaction call number: a root transaction() call is counted before its first await and the count rides the async context to where its writer opens, so disconnect bounds exactly the transactions called before it began; a per-call value, not a setting, so engine settings cannot carry it; stays until engine scope (decision E) carries the open transaction
@@ -974,11 +991,19 @@ src/core/rust-engine/addon-install.ts	fs_import	1	Rust engine addon install: sta
 src/core/rust-engine/addon-loader.ts	module_collection	1	Rust engine addon: the paths this process has dlopened and each file's identity at its first open; process-wide because loaded native code is; stays until the Rust engine's own storage settles (plan PR 8)
 src/core/rust-engine/addon-loader.ts	fs_import	1	Rust engine addon: reads the cached manifest and checks the cached addon file under GBRAIN_HOME/engines/rust (writes nothing); stays until the Rust engine's own storage settles (plan PR 8)
 src/core/rust-engine/addon-loader.ts	process_env	1	Rust engine addon: the default deps read GBRAIN_RUST_ENGINE_ADDON once; every other path takes env from the deps; stays until the Rust engine's own storage settles (plan PR 8)
+src/core/rust-engine/owned-brains.ts	fs_import	1	Rust owned brains: realpath of the store path, so readiness matches the open store through a symlink, like pglite-lock.ts; W7: filesystem boundary moves to the local app
+src/core/rust-engine/owned-brains.ts	module_collection	1	Rust owned brains: the stores this process owns, as pglite-lock.ts keeps its held locks; W6: per-engine state
 src/core/rust-engine/owner-ipc/client.ts	fs_import	1	Rust owner IPC: lstat of the owner socket file and its directory before connecting (socket owner and mode check); the socket is a filesystem object, so this stays with the local app (W7)
 src/core/rust-engine/owner-ipc/client.ts	module_collection	3	Rust owner IPC: WeakMaps keyed by engine object (its owner connection), by connection (its engine's election rerun after the owner exits) and by grouper function (its countPagesBy table); entries die with the engine, connection or call; stays until engine state moves per engine (W6)
 src/core/rust-engine/owner-ipc/election.ts	fs_import	1	Rust owner IPC: creates the parent directory of the owner lock (beside the store directory); filesystem boundary moves to the local app (W7)
+src/core/rust-engine/owner-ipc/forward-settings.ts	fs_import	1	Rust owner IPC: realpath and SHA-256 of the GBRAIN_GUARDRAILS_MODULE file this process's page write would load, so the owner refuses a forwarded write whose classifier file differs (reads only, writes nothing); filesystem boundary moves to the local app (W7)
+src/core/rust-engine/owner-ipc/forward-settings.ts	process_env	1	Rust owner IPC: reads GBRAIN_GUARDRAILS_MODULE, the classifier module this process's page write would load, so the owner refuses a forwarded write whose module differs; a process variable until the settings plane leaves the core (W6)
+src/core/rust-engine/owner-ipc/owner-ops.ts	load_config	1	Rust owner IPC: a journaled write sent whole runs with the config the CLI would load for it (storage, provider keys), as cli-socket/execute.ts does; the engine connect config holds none of them; settings plane out of the core (W6)
 src/core/rust-engine/owner-ipc/protocol.ts	fs_import	1	Rust owner IPC: resolves symlinks in the store path (realpath) so every alias of one brain names one owner lock and socket, as pglite-lock.ts does; filesystem boundary moves to the local app (W7)
 src/core/rust-engine/owner-ipc/server.ts	fs_import	1	Rust owner IPC: removes only a stale socket file and sets 0600 on the owner socket, like persistence/ipc.ts; filesystem boundary moves to the local app (W7)
+src/core/rust-engine/seeded-store.ts	als_store	1	Rust engine, seeded-store scope: RustEngine runs each served member of a store opened as a shadow seed inside this async context, so the members that read tables the seed never copies refuse by name; the flag comes from the engine's own open option, per call, not from the process or the machine; stays until engine scope (decision E) carries per-engine call context
+src/core/rust-engine/seeded-store.ts	module_collection	1	part 6 cut: merged-head code (master + Rust trunk), settled at the cut
+src/core/rust-engine/store-members/op-checkpoint.ts	module_collection	1	part 6 cut: merged-head code (master + Rust trunk), settled at the cut
 src/core/rust-engine/store-snapshot.ts	fs_import	1	Rust brain snapshot: reads the free space of the target's and the brain's filesystems (statfs) to stop a copy before it fills the disk; the disk is a local-app object (W7)
 src/core/rust-engine/store-snapshot.ts	module_collection	2	Rust brain snapshot: the owner's table of operation ids and what became of them (bounded to 32 finished entries) and a WeakMap of the store a snapshot is running on; entries die with the store; stays until engine state moves per engine (W6)
 src/core/schema-events.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -1066,14 +1091,31 @@ src/core/setup/brain-first.ts	fs_import	1	W7: filesystem boundary moves to the l
 src/core/setup/brain-first.ts	process_env	10	W6: settings plane out of the core
 src/core/setup/claude-code.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/setup/codex.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/setup/cursor-skill-pins.ts	fs_import	1	GBRA-435 Cursor pinned skills: setup writes the project's pinned-skills rule, its git exclude line and the project record under GBRAIN_HOME (no brain or engine is opened); stays
+src/core/setup/cursor-skill-pins.ts	process_env	1	GBRA-435 Cursor pinned skills: HOME locates the user-level skill directories Cursor loads; stays
+src/core/setup/cursor-skill-pins.ts	spawn_import	1	GBRA-435 Cursor pinned skills: setup runs git rev-parse to find the repository's info/exclude; stays
+src/core/setup/hermes-skill-pins.ts	fs_import	1	GBRA-435 Hermes skill pins: reads SOUL.md under HERMES_HOME to place or remove the pinned-skills block (no brain or engine is opened); stays
 src/core/setup/hermes-turn-hook.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/setup/hook-launcher-refresh.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/setup/hook-launcher.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/setup/hook-launcher.ts	process_env	1	#10775 Windows setup: CLAUDE_CODE_GIT_BASH_PATH and ProgramFiles locate the Git Bash that starts the launcher on Windows, where a #!/bin/sh script cannot be a process; stays
 src/core/setup/launcher-lanes.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/setup/local-receipts.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/setup/openclaw-send-guard.ts	fs_import	1	GST-4377 OpenClaw send guard: setup writes and reads the opt-in record and reads the plugin state under GBRAIN_HOME (no brain or engine is opened); stays with the setup lane like openclaw-skill-plugin.ts
+src/core/setup/openclaw-skill-plugin.ts	fs_import	1	GBRA-435 OpenClaw skill-resolver plugin: setup writes the plugin files, its state and the library under GBRAIN_HOME and reads openclaw.json directly (no brain or engine is opened); stays
+src/core/setup/openclaw-skill-plugin.ts	process_env	1	GBRA-435 OpenClaw skill-resolver plugin: PATH to find openclaw and node, and the env handed to the openclaw child and the self-test; stays
 src/core/setup/openclaw-turn-plugin.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/setup/openclaw-turn-plugin.ts	process_env	2	W6: settings plane out of the core
 src/core/setup/openclaw-turn-plugin.ts	spawn_import	1	W7: process-wide effects move to src/cli
+src/core/setup/pi-skill-extension.ts	fs_import	1	GBRA-435 Pi skill-resolver extension: setup writes the extension files under the Pi agent dir and its state under GBRAIN_HOME (no brain or engine is opened); stays
+src/core/setup/pi-skill-extension.ts	process_env	4	GBRA-435 Pi skill-resolver extension: HOME and PI_CODING_AGENT_DIR locate Pi's skills and extensions, PATH finds pi and node, and the env is handed to the pi child and the self-test; stays
+src/core/setup/pi-skill-extension.ts	spawn_import	1	GBRA-435 Pi skill-resolver extension: setup runs the Node self-test and pi --help to confirm Pi loaded the extension; stays
+src/core/setup/policy-hook.ts	fs_import	1	W7: harness hook files and the prefilter script are the setup lane's filesystem boundary (moves to the local app with setup/)
+src/core/setup/skill-pins.ts	fs_import	1	GBRA-435 skill pins: reads a catalog's receipt under GBRAIN_HOME/skill-index to check pin names (no brain or engine is opened); stays
+src/core/setup/skill-resolver-config.ts	fs_import	1	GBRA-377 PR B skill-resolver lane: setup writes and reads harness settings files, GBRAIN_HOME/config.json and the skill index directly (no brain or engine is opened); stays
+src/core/setup/skill-resolver-hook.ts	fs_import	1	GBRA-377 PR B skill-resolver lane: setup writes and reads harness settings files, GBRAIN_HOME/config.json and the skill index directly (no brain or engine is opened); stays
+src/core/setup/skill-resolver-setup.ts	fs_import	1	GBRA-377 PR B skill-resolver lane: setup writes and reads harness settings files, GBRAIN_HOME/config.json and the skill index directly (no brain or engine is opened); stays
+src/core/setup/skill-resolver-setup.ts	process_env	2	GSKI G1 adds the model picker offer: setup checks the process environment for a provider key to print the router_offer line. GBRA-377 PR B skill-resolver lane: setup writes and reads harness settings files, GBRAIN_HOME/config.json and the skill index directly (no brain or engine is opened); stays
 src/core/setup/skills-block.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/setup/skills-block.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/setup/skills-block.ts	process_env	1	W6: settings plane out of the core
@@ -1164,8 +1206,20 @@ src/core/skillpack/tarball.ts	spawn_import	1	W7: process-wide effects move to sr
 src/core/skillpack/update-journal.ts	fs_import	1	W7: filesystem boundary moves to the local app (train K, GBRA-225: skillpack files on disk)
 src/core/skillpack/writer-guard.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/skills-integrity.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/skills/candidates.ts	fs_import	1	W7: filesystem boundary moves to the local app (retire offers read the skills folder and the dismissals under GBRAIN_HOME)
+src/core/skills/check.ts	fs_import	1	W7: filesystem boundary moves to the local app (skill folders and drafts are files)
+src/core/skills/drafts.ts	fs_import	1	W7: filesystem boundary moves to the local app (skill folders and drafts are files)
 src/core/skills/resolver/config.ts	process_env	1	GBRA-377 skill resolver: GBRAIN_SKILLS_NO_AUTOREBUILD as the default of an injectable env parameter (callers and tests pass their own); runs with no brain or engine; stays
+src/core/skills/resolver/hook-lane.ts	fs_import	1	GBRA-399 adds node:fs unlinkSync: the deadline exit removes the commit temp file synchronously before process.exit, so no leftover lock survives the hook. GBRA-377 PR B skill-resolver hook lane: runs in the hook process with no brain or engine, reading config.json, harness settings and the skill index; env carries GBRAIN_HOME and its test seams; it spawns the detached catalog build; stays
+src/core/skills/resolver/hook-lane.ts	process_env	1	GBRA-377 PR B skill-resolver hook lane: runs in the hook process with no brain or engine, reading config.json, harness settings and the skill index; env carries GBRAIN_HOME and its test seams; it spawns the detached catalog build; stays
+src/core/skills/resolver/hook-lane.ts	spawn_import	1	GBRA-377 PR B skill-resolver hook lane: runs in the hook process with no brain or engine, reading config.json, harness settings and the skill index; env carries GBRAIN_HOME and its test seams; it spawns the detached catalog build; stays
+src/core/skills/resolver/host.ts	fs_import	1	GST-5215 @gskills/core host adapter: reads .git HEAD and Claude managed-settings drop-ins for engine-free resolver runtime (consolidates 20+ deleted resolver fs_import rows); stays
+src/core/skills/resolver/host.ts	process_env	1	GST-5215 @gskills/core host adapter: defaults env when resolver callers omit opts.env (replaces deleted build/handle/paths/resolve process_env rows); stays
 src/core/skills/resolver/lane-worker.ts	process_env	1	GBRA-399 skill resolver lane worker: process.env as the default of an injectable env parameter, handed to the worker the hook starts first; no brain or engine; stays
+src/core/skills/save-hooks.ts	fs_import	1	W7: filesystem boundary moves to the local app (the skill-saved hook folder and its outcomes are files under GBRAIN_HOME)
+src/core/skills/save-hooks.ts	spawn_import	1	W7: process boundary moves to the local app (running the owner's skill-saved hooks is a local CLI action; no MCP or operation path reaches it)
+src/core/skills/tree-fingerprint.ts	fs_import	1	W7: filesystem boundary moves to the local app (a skill folder's content identity reads the folder)
+src/core/skills/versions.ts	fs_import	1	W7: filesystem boundary moves to the local app (the skill undo history is files under GBRAIN_HOME)
 src/core/source-health.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/source-health.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/source-resolver.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -1227,6 +1281,9 @@ src/core/tailscale.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/takes-quality-eval/receipt-write.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/takes-quality-eval/replay.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/takes-write.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/telemetry/client.ts	fs_import	1	opt-in telemetry is per machine, not per brain: its consent, queue and counts live under GBRAIN_HOME/telemetry and work with no brain or engine open (docs/guides/telemetry.md); stays
+src/core/telemetry/client.ts	process_env	4	opt-in telemetry reads the person's machine settings, GBRAIN_TELEMETRY (force off) and GBRAIN_TELEMETRY_SOURCE, plus the runtime's NODE_ENV and CI to label test and CI traffic; no brain or engine is open; stays
+src/core/telemetry/endpoint.ts	process_env	1	opt-in telemetry's address override and test isolation (GBRAIN_TELEMETRY_URL, GBRAIN_TELEMETRY_KEY, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY, NODE_ENV); no brain or engine is open; stays
 src/core/thin-client-upgrade-prompt.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/thin-client-upgrade-prompt.ts	process_global	2	W7: process-wide effects move to src/cli
 src/core/thin-client-upgrade-prompt.ts	spawn_import	1	W7: process-wide effects move to src/cli
@@ -1250,8 +1307,8 @@ src/core/transcripts/discover.ts	fs_import	1	W7: filesystem boundary moves to th
 src/core/transcripts/export-json.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/transcripts/grok.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/transcripts/hermes.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/transcripts/openclaw.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/transcripts/openclaw-gateway.ts	process_env	2	W6: settings plane out of the core (Gateway URL and token env, passed to the openclaw child)
+src/core/transcripts/openclaw.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/transcripts/recover.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/trust/marker-repair.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/trust/page-handlers.ts	fs_import	1	W7: filesystem boundary moves to the local app (#7960 restores the page file a failed owner repair wrote)
@@ -1260,13 +1317,14 @@ src/core/uncommitted-deletions.ts	fs_import	1	W7: filesystem boundary moves to t
 src/core/url-clone.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/url-source-origin.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/url-source-origin.ts	spawn_import	1	W7: process-wide effects move to src/cli (git config --file writes the clone lock-down into an existing checkout)
+src/core/utils.ts	als_store	1	the one stored spelling a write on an existing page may keep (withStoredSlug): a scope per call, not a global; goes when persistence requests carry the key explicitly
 src/core/utils.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/verbs/usage-log.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/wakeshift-env-key.ts	process_env	2	stays: WAKESHIFT_API_KEY is taken out of the process environment whenever config loads, so child processes do not inherit the signing key
 src/core/wakeshift/config.ts	fs_import	1	stays: the Wakeshift key and HMAC secret are host files (0600) by design, never engine settings (docs/guides/wakeshift.md#the-key)
 src/core/wakeshift/config.ts	load_config	1	stays: wakeshift.enabled is read from the host file plane only, so no DB-plane or remote writer can turn reporting back on
 src/core/wakeshift/config.ts	process_env	2	stays: an explicit env argument is compared with process.env to decide whether the key moves into env-key.ts
 src/core/wakeshift/spool.ts	fs_import	1	stays: the cron-run spool is a 0600 host file under the brain's own gbrain home that emit writes while the PGLite brain is held, read by the drainer (docs/guides/wakeshift.md)
-src/core/wakeshift-env-key.ts	process_env	2	stays: WAKESHIFT_API_KEY is taken out of the process environment whenever config loads, so child processes do not inherit the signing key
 src/core/workspace-push.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/workspace-push.ts	process_env	2	W6: settings plane out of the core
 src/core/workspace-push.ts	spawn_import	1	W7: process-wide effects move to src/cli
@@ -1274,51 +1332,3 @@ src/core/write-through.ts	fs_import	1	W7: filesystem boundary moves to the local
 src/core/write-through.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/wsl-paths.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/zombie-reap.ts	process_global	1	W7: process-wide effects move to src/cli
-src/core/setup/skill-resolver-config.ts	fs_import	1	GBRA-377 PR B skill-resolver lane: setup writes and reads harness settings files, GBRAIN_HOME/config.json and the skill index directly (no brain or engine is opened); stays
-src/core/setup/skill-resolver-hook.ts	fs_import	1	GBRA-377 PR B skill-resolver lane: setup writes and reads harness settings files, GBRAIN_HOME/config.json and the skill index directly (no brain or engine is opened); stays
-src/core/setup/skill-resolver-setup.ts	fs_import	1	GBRA-377 PR B skill-resolver lane: setup writes and reads harness settings files, GBRAIN_HOME/config.json and the skill index directly (no brain or engine is opened); stays
-src/core/setup/skill-resolver-setup.ts	process_env	2	GSKI G1 adds the model picker offer: setup checks the process environment for a provider key to print the router_offer line. GBRA-377 PR B skill-resolver lane: setup writes and reads harness settings files, GBRAIN_HOME/config.json and the skill index directly (no brain or engine is opened); stays
-src/core/skills/resolver/hook-lane.ts	fs_import	1	GBRA-399 adds node:fs unlinkSync: the deadline exit removes the commit temp file synchronously before process.exit, so no leftover lock survives the hook. GBRA-377 PR B skill-resolver hook lane: runs in the hook process with no brain or engine, reading config.json, harness settings and the skill index; env carries GBRAIN_HOME and its test seams; it spawns the detached catalog build; stays
-src/core/skills/resolver/hook-lane.ts	process_env	1	GBRA-377 PR B skill-resolver hook lane: runs in the hook process with no brain or engine, reading config.json, harness settings and the skill index; env carries GBRAIN_HOME and its test seams; it spawns the detached catalog build; stays
-src/core/skills/resolver/hook-lane.ts	spawn_import	1	GBRA-377 PR B skill-resolver hook lane: runs in the hook process with no brain or engine, reading config.json, harness settings and the skill index; env carries GBRAIN_HOME and its test seams; it spawns the detached catalog build; stays
-src/core/setup/openclaw-skill-plugin.ts	fs_import	1	GBRA-435 OpenClaw skill-resolver plugin: setup writes the plugin files, its state and the library under GBRAIN_HOME and reads openclaw.json directly (no brain or engine is opened); stays
-src/core/setup/openclaw-send-guard.ts	fs_import	1	GST-4377 OpenClaw send guard: setup writes and reads the opt-in record and reads the plugin state under GBRAIN_HOME (no brain or engine is opened); stays with the setup lane like openclaw-skill-plugin.ts
-src/core/setup/openclaw-skill-plugin.ts	process_env	1	GBRA-435 OpenClaw skill-resolver plugin: PATH to find openclaw and node, and the env handed to the openclaw child and the self-test; stays
-src/core/setup/skill-pins.ts	fs_import	1	GBRA-435 skill pins: reads a catalog's receipt under GBRAIN_HOME/skill-index to check pin names (no brain or engine is opened); stays
-src/core/setup/hermes-skill-pins.ts	fs_import	1	GBRA-435 Hermes skill pins: reads SOUL.md under HERMES_HOME to place or remove the pinned-skills block (no brain or engine is opened); stays
-src/core/setup/pi-skill-extension.ts	fs_import	1	GBRA-435 Pi skill-resolver extension: setup writes the extension files under the Pi agent dir and its state under GBRAIN_HOME (no brain or engine is opened); stays
-src/core/setup/pi-skill-extension.ts	process_env	4	GBRA-435 Pi skill-resolver extension: HOME and PI_CODING_AGENT_DIR locate Pi's skills and extensions, PATH finds pi and node, and the env is handed to the pi child and the self-test; stays
-src/core/setup/pi-skill-extension.ts	spawn_import	1	GBRA-435 Pi skill-resolver extension: setup runs the Node self-test and pi --help to confirm Pi loaded the extension; stays
-src/core/setup/cursor-skill-pins.ts	fs_import	1	GBRA-435 Cursor pinned skills: setup writes the project's pinned-skills rule, its git exclude line and the project record under GBRAIN_HOME (no brain or engine is opened); stays
-src/core/setup/cursor-skill-pins.ts	process_env	1	GBRA-435 Cursor pinned skills: HOME locates the user-level skill directories Cursor loads; stays
-src/core/setup/cursor-skill-pins.ts	spawn_import	1	GBRA-435 Cursor pinned skills: setup runs git rev-parse to find the repository's info/exclude; stays
-src/core/entities/identity-decisions.ts	fs_import	1	W7: filesystem boundary moves to the local app (decision files under .gbrain/identity/, same door as access/policy-git.ts)
-src/core/entities/identity-decisions.ts	process_env	4	W7: the commit-lock marker (COMMIT_LOCK_ENV) exported to commitAndPush while the lock is held, as in access/policy-git.ts; it moves with the filesystem boundary
-src/core/entities/identity-decisions.ts	spawn_import	1	W7: process-wide effects move to src/cli (git show of the committed decision file)
-src/core/ledger/store.ts	als_store	1	W6: per-call context (GST-4183 3c-B part 2: withHookWrite marks the policy hook's own ledger writes, so only the hook may use the reserved hook request ids)
-src/core/owned-folder/destination.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-3022 owned folders: checks the default source checkout exists and resolves its real top level before any file is written there
-src/core/owned-folder/paths.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-3022 owned folders: realpath of a sync root, import target or uploaded file, so a symlink cannot reach .gbrain-owned/
-src/core/owned-folder/remove.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-3022 owned folders: checks OWNER.json and prunes the directories a source removal leaves empty, never following a symlink
-src/core/owned-folder/writer.ts	fs_import	1	W7: filesystem boundary moves to the local app; GST-3022 owned folders: the one writer of the folder: OWNER.json, the README and the day files, with lstat symlink checks
-src/core/remote-caller.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context; marks an MCP handler's caller remote so the Rust owner client keeps its writes off the owner socket
-src/core/policy/authority.ts	process_env	1	W6: settings plane out of the core (GST-3824 L1: terminalAuthorityProblem reads the agent markers of this process)
-src/core/policy/authority.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-3824 L1: the owner proof of the running policy command)
-src/core/policy/hosted.ts	fs_import	1	W7: filesystem boundary moves to the local app (served.json and the fetch stamp on a thin client)
-src/core/policy/hosted.ts	process_env	1	W7: thin-client hook refresh spawns gbrain hook policy-fetch with the hook's own environment (GST-4183 3c-B part 2)
-src/core/policy/hosted.ts	spawn_import	1	W7: the detached policy fetch is a local-app concern
-src/core/policy/post-spool.ts	fs_import	1	W7: filesystem boundary moves to the local app (the hook's post spool)
-src/core/policy/store.ts	load_config	1	W6: settings plane out of the core (GST-3824 L1: the trusted local write context of a policy command)
-src/core/rules/admission.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-3827 C2: the rule-writer scope of the correct verb and gbrain rules)
-src/core/rules/correct.ts	load_config	1	W6: settings plane out of the core (GST-3827 C2: the trusted local write context of gbrain rules approve and retire, as in policy/store.ts)
-src/core/telemetry/client.ts	fs_import	1	opt-in telemetry is per machine, not per brain: its consent, queue and counts live under GBRAIN_HOME/telemetry and work with no brain or engine open (docs/guides/telemetry.md); stays
-src/core/telemetry/client.ts	process_env	4	opt-in telemetry reads the person's machine settings, GBRAIN_TELEMETRY (force off) and GBRAIN_TELEMETRY_SOURCE, plus the runtime's NODE_ENV and CI to label test and CI traffic; no brain or engine is open; stays
-src/core/telemetry/endpoint.ts	process_env	1	opt-in telemetry's address override and test isolation (GBRAIN_TELEMETRY_URL, GBRAIN_TELEMETRY_KEY, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY, NODE_ENV); no brain or engine is open; stays
-src/core/setup/hook-launcher.ts	process_env	1	#10775 Windows setup: CLAUDE_CODE_GIT_BASH_PATH and ProgramFiles locate the Git Bash that starts the launcher on Windows, where a #!/bin/sh script cannot be a process; stays
-src/core/facts/f6-incremental.ts	process_env	4	W6: settings plane out of the core (GST-4655: opt-in GBRAIN_F6 flag plus per-invocation cap, timeout, and max-sync-slugs env overrides)
-src/core/facts/f6-incremental.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-4655: in-memory tracker scoping post-sync F6 extraction to pages committed by the active performSync call)
-src/core/skills/resolver/host.ts	fs_import	1	GST-5215 @gskills/core host adapter: reads .git HEAD and Claude managed-settings drop-ins for engine-free resolver runtime (consolidates 20+ deleted resolver fs_import rows); stays
-src/core/skills/resolver/host.ts	process_env	1	GST-5215 @gskills/core host adapter: defaults env when resolver callers omit opts.env (replaces deleted build/handle/paths/resolve process_env rows); stays
-src/core/facts/noise-scrubber-config.ts	process_env	1	W6: settings plane out of the core (GST-5464: process-local GBRAIN_AGENT_NOISE_SCRUBBER=off emergency kill-switch when callers omit env)
-src/core/converters/budget.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context (GST-5463: per-conversion sticky-latch wall-clock/output budget preventing state bleed across concurrent document conversions)
-src/core/converters/guards/image-guard.ts	spawn_import	1	W7: killable subprocess isolation for HEIC/AVIF decode wall-clock timeout (GST-5463)
-src/core/ingestion/snapshot-store.ts	fs_import	2	W7: filesystem boundary moves to the local app (GST-5463: private 0600 content-addressed .snapshots/ store for InboxFolderSource and ingest_capture)

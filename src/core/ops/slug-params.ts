@@ -23,8 +23,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { normalizeSlug, withStoredSlug } from '../utils.ts';
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { namedRefusalOf } from '../rust-engine/errors.ts';
+import { STORED_SPELLINGS_PAGE } from '../engine-sql/slug-spellings.ts';
 import { storedWriteSlug } from '../persistence/legacy-slug-put.ts';
-import { SCAN_KEY_SQL, SPELLING_KEY_SQL, spellingKeys } from '../slug-spelling-key.ts';
+import { spellingKeys } from '../slug-spelling-key.ts';
 import type { Page } from '../types.ts';
 import { opError, type Operation } from './contract.ts';
 import { federatedSearchScope, parseSourceIdParam, sourceScopeOpts } from './context.ts';
@@ -195,20 +197,17 @@ function readScope(ctx: Ctx, op: string, params: Params): { sourceId?: string; s
  * `normalizeSlug` has the last word on each row.
  */
 async function storedSpellings(ctx: Ctx, normalized: string, scope: { sourceId?: string; sourceIds?: string[] }, skip: readonly string[]): Promise<string[]> {
+  // The typed scan (engine-sql/slug-spellings.ts): rows that share the slug's key, a page at a time after the last slug.
+  // The SQL engines probe the spelling index by `keys` (the slug's own key and its capital forms) and scan the ASCII key
+  // when `keys` is null; the Rust store reads by the ASCII key. Either way `normalizeSlug` below has the last word.
   const keys = spellingKeys(normalized);
-  const args: unknown[] = keys ? [keys] : [normalized.replace(/[^a-z0-9]/g, '')];
-  const match = keys ? `${SPELLING_KEY_SQL} = ANY($1::text[])` : `${SCAN_KEY_SQL} = $1`;
-  let scoped = '';
-  if (scope.sourceIds) { args.push(scope.sourceIds); scoped = `AND source_id = ANY($${args.length}::text[])`; }
-  else if (scope.sourceId !== undefined) { args.push(scope.sourceId); scoped = `AND source_id = $${args.length}`; }
-  args.push('');
+  const key = normalized.replace(/[^a-z0-9]/g, '');
   const found = new Set<string>();
-  for (;;) {
-    const rows = await ctx.engine.executeRaw<{ s: string }>(
-      `SELECT DISTINCT slug COLLATE "C" AS s FROM pages WHERE ${match} ${scoped} AND slug COLLATE "C" > $${args.length} ORDER BY s LIMIT 200`, args);
-    for (const { s } of rows) if (!skip.includes(s) && normalizeSlug(s) === normalized) found.add(s);
-    if (rows.length < 200) return [...found].sort();
-    args[args.length - 1] = rows[rows.length - 1]!.s;
+  for (let after = '';;) {
+    const rows = await ctx.engine.readStoredSlugSpellings(key, scope, after, keys);
+    for (const s of rows) if (!skip.includes(s) && normalizeSlug(s) === normalized) found.add(s);
+    if (rows.length < STORED_SPELLINGS_PAGE) return [...found].sort();
+    after = rows[rows.length - 1]!;
   }
 }
 
@@ -235,7 +234,16 @@ async function chooseSpelling(ctx: Ctx, op: string, params: Params, raw: string,
       return held.length > 0 ? { slug: held[0]!, slugs: held } : { slug: normalized, slugs: [normalized] };
     }
     const includeDeleted = params.include_deleted === true;
-    const pages = new Map(await Promise.all(order.map(async slug => [slug, await ctx.engine.getPage(slug, { ...scope, excludePrivate, includeDeleted: true })] as const)));
+    // The page row by its exact spelling (on PGLite and Postgres getPage is the snapshot's page). A Rust getPage under
+    // excludePrivate refuses any page whose source has a `*` purge (withdrawal_overlay): it cannot overlay the text, which
+    // this probe never reads. That one refusal is asked again through readPageSnapshot, the read get_page itself makes;
+    // every other refusal (a capital spelling, a visibility rule the store does not judge) stays final.
+    const opts = { ...scope, excludePrivate, includeDeleted: true };
+    const probe = (slug: string) => ctx.engine.getPage(slug, opts).catch(async (err: unknown) => {
+      if (namedRefusalOf(err) !== 'withdrawal_overlay') throw err;
+      return (await ctx.engine.readPageSnapshot(slug, opts))?.page ?? null;
+    });
+    const pages = new Map(await Promise.all(order.map(async slug => [slug, await probe(slug)] as const)));
     const readable = (page: Page | null | undefined) => page !== null && page !== undefined && !(excludePrivate && isPrivatePageForCaller(page));
     const visible = (slug: string) => readable(pages.get(slug));
     // get_page also answers a former slug of a page (an alias), which no row of this name holds.
@@ -250,16 +258,20 @@ async function chooseSpelling(ctx: Ctx, op: string, params: Params, raw: string,
     if (first !== undefined) return { slug: first, slugs: offered(first) };
     // (d) no page under any of those: the stored spellings that normalize to the same slug. One is the page; two or more are ambiguous.
     const liveOthers: string[] = [];
+    let spellings: string[] = [];
     try {
-      for (const slug of await storedSpellings(ctx, normalized, scope, order)) {
-        const page = await ctx.engine.getPage(slug, { ...scope, excludePrivate, includeDeleted: true });
-        if (readable(page) && (includeDeleted || !page!.deleted_at)) liveOthers.push(slug);
-        if (liveOthers.length > 1) break;
-      }
+      spellings = await storedSpellings(ctx, normalized, scope, order);
     } catch (err) {
-      // An engine without raw reads (a typed capability refusal) knows no other spelling; any other failure is not
-      // "nothing found", so it reaches the fallback below, which answers the normal form.
+      // An engine that does not serve the scan (a typed capability refusal) knows no other spelling; any other failure is
+      // not "nothing found", so it reaches the fallback below, which answers the normal form.
       if (!isEngineCapabilityRefusal(err)) throw err;
+    }
+    // A probe's refusal is not caught here: an engine that cannot read one candidate cannot tell a single match from an
+    // ambiguous one, so answering another candidate's page would be a guess (the outer catch makes the refusal final).
+    for (const slug of spellings) {
+      const page = await probe(slug);
+      if (readable(page) && (includeDeleted || !page!.deleted_at)) liveOthers.push(slug);
+      if (liveOthers.length > 1) break;
     }
     if (liveOthers.length > 1) throw ambiguousSpelling(op, raw, liveOthers[0]!, liveOthers[1]!);
     if (liveOthers.length === 1) return { slug: liveOthers[0]!, slugs: [liveOthers[0]!] };
@@ -274,7 +286,9 @@ async function chooseSpelling(ctx: Ctx, op: string, params: Params, raw: string,
     const deleted = order.find(visible);
     if (deleted !== undefined) return { slug: deleted, slugs: offered(deleted) };
   } catch (err) {
-    if ((err as { detail?: unknown } | null)?.detail === 'ambiguous_slug') throw err;
+    // An ambiguous spelling, or an engine that cannot read a spelling it may hold (a typed capability refusal), is the
+    // answer: trying the normal form next could answer a different page than the one the caller named.
+    if ((err as { detail?: unknown } | null)?.detail === 'ambiguous_slug' || isEngineCapabilityRefusal(err)) throw err;
   }
   return { slug: normalized, slugs: distinct([normalized, ...order]) };
 }

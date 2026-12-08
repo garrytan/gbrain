@@ -62,7 +62,6 @@ import { fenceRowOf, withHeldFactsFence, type FenceRowInput } from './unfenced-f
 import { rewriteVersionBodies } from './purge.ts';
 import { carriesClaimSql, claimNeedles } from './purge-verify.ts';
 import { withdrawnFact } from './withdrawal-overlay.ts';
-import { pruneHoldingPageVersions } from '../page-state/versions.ts';
 
 /**
  * @internal The forced probe of the segmented remember cost test (test/large-pages/remember-cost.test.ts): every fence
@@ -131,10 +130,10 @@ export function requestReceiptFix(row: WriteRequest): Action {
 async function insertFenceFactRow(tx: BrainEngine, row: WriteRequest, rowNum: number, indexed: NewFact): Promise<number> {
   const inserted = await tx.insertFacts([{ ...indexed, row_num: rowNum, source_markdown_slug: row.slug }], { source_id: row.source_id }); // gbrain-allow-direct-insert: coordinator publication of a fence row this request's page file holds, after the file
   if (inserted.ids.length === 1) return inserted.ids[0];
-  const [occupant] = await tx.executeRaw<{ id: number }>('SELECT id FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND row_num=$3', [row.source_id, row.slug, rowNum]);
+  const occupant = await tx.readFenceRowOccupant(row.source_id, row.slug, rowNum);
   throw opError('storage_error', 'The new canonical fact row was not indexed.',
     `The fact row for request ${row.request_id} in source ${row.source_id} was not indexed, so its transaction rolled back.`
-    + (occupant ? ` Row ${rowNum} of ${row.slug} is already held by fact ${occupant.id}.` : '')
+    + (occupant !== null ? ` Row ${rowNum} of ${row.slug} is already held by fact ${occupant}.` : '')
     + ' Inspect the request before submitting it again; if it repeats, run gbrain doctor --json and report it to the user.',
     { fix: requestReceiptFix(row) });
 }
@@ -157,8 +156,7 @@ export async function prepareFenceFactCreate(engine: BrainEngine, row: WriteRequ
   input: { fact: NewFact & { valid_from: Date | null }; pendingTier: TrustTier; frontmatter: string; heading: string; storedVisibility?: string; multiPageTargets?: boolean }, signal?: AbortSignal): Promise<FenceFactAppend> {
   refuseRuleFactTarget(row.slug, input.fact.entity_slug);
   const page = { sourceId: row.source_id, slug: row.slug };
-  const [indexedMax] = await engine.executeRaw<{ n: number }>('SELECT COALESCE(MAX(row_num),0)::int AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [row.source_id, row.slug]);
-  const rowNum = (indexedMax?.n ?? 0) + 1;
+  const rowNum = (await engine.maxFenceRowNum(row.source_id, row.slug)) + 1;
   const { expected_revision: _ignored, ...intent } = row.intent ?? {};
   const content = `${input.frontmatter}\n${upsertFactRow(`${input.heading}\n`, fenceCellFor(input.fact, rowNum, row.slug)).body}`;
   const prepared = await withPendingFenceRows({ ...page, rowNums: [rowNum], tier: input.pendingTier },
@@ -215,11 +213,11 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
   const fencesNormalized = target.fixes.length ? { fences_normalized: pageFencesNormalized({ sourceId: row.source_id, slug: row.slug, fixes: target.fixes,
     writer: row.principal_kind, path: snapshot?.page.source_path ?? null, remote: row.authority.remote }) } : {};
   // #6696 C9: a facts row the fence does not hold (extraction, a hand edit) still owns its row_num, so the new row numbers past both.
-  const [indexedMax] = await engine.executeRaw<{ n: number }>('SELECT COALESCE(MAX(row_num),0)::int AS n FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [row.source_id, row.slug]);
+  const indexedMax = await engine.maxFenceRowNum(row.source_id, row.slug);
   // #6686: the fence is edited in the section it lives in (a lone timeline fence stays below the sentinel); the other section is kept byte for byte.
   const section = factsFenceSection(target.page);
   const fenced = { compiled_truth: target.page.compiled_truth, timeline: target.page.timeline ?? '' };
-  const rowNum = Math.max(indexedMax?.n ?? 0, ...[fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFenceFor(text, page).facts.map(f => f.rowNum))) + 1;
+  const rowNum = Math.max(indexedMax, ...[fenced.compiled_truth, fenced.timeline].flatMap(text => parseFactsFenceFor(text, page).facts.map(f => f.rowNum))) + 1;
   const cell = fenceCellFor(fact, rowNum, row.slug);
   const unfenced = snapshot ? (await withHeldFactsFence(engine, row.source_id, row.slug, fenced))[section] : fenced[section];
   // #6385 R12: an entity fence that does not parse cleanly refuses typed instead of losing the rows it skipped.
@@ -271,7 +269,7 @@ export async function prepareFenceFactAppend(engine: BrainEngine, row: WriteRequ
   }
   return { prepared, rowNum, fencesNormalized, apply: async tx => {
     const pageReceipt = await withPageTierKept(tx, page, () => prepared.apply(tx));
-    if (snapshot && isHoldingSlug(row.slug) && !isSegmentedPage(snapshot.page)) await pruneHoldingPageVersions(tx, snapshot.page.id);
+    if (snapshot && isHoldingSlug(row.slug) && !isSegmentedPage(snapshot.page)) await tx.pruneHoldingPageVersions(snapshot.page.id);
     const indexed = { ...fact, valid_from: fact.valid_from ?? pageDate };
     return { id: await insert(tx, rowNum, input.storedVisibility ? { ...indexed, visibility: input.storedVisibility as NewFact['visibility'] } : indexed), pageReceipt };
   } };
@@ -341,9 +339,7 @@ export async function heldRowsInVersions(db: BrainEngine, sourceId: string, slug
   };
   await rewriteVersionBodies(db, { columns: '', where: `v.id>$2 AND p.slug=$3 AND (${entities.map((_, i) => carriesClaimSql('v', 4 + 2 * i)).join(' OR ')})`,
     params: after => [sourceId, after, slug, ...entities.flatMap(claimNeedles)], lock: write, keepNullTimeline: true }, strip, (_v, _edited, changed) => { if (changed) out.versions++; }, write);
-  const [segmented] = await db.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM page_versions v JOIN pages p ON p.id = v.page_id
-    WHERE p.source_id = $1 AND p.slug = $2 AND v.body_storage = 'segmented'`, [sourceId, slug]);
-  out.segmented = Number(segmented?.n ?? 0);
+  out.segmented = await db.countSegmentedVersionsOfPage(sourceId, slug);
   return out;
 }
 

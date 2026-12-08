@@ -28,6 +28,10 @@ import { publicCategory, type PublicCategory } from './public-category.ts';
 import { ownerMarkerRestoreFix } from './owner-marker.ts';
 import { GRANDFATHER_RETIRED } from './publication-failure.ts';
 import { FILE_DRIFT_APPLY_STEP } from './sync-holds.ts';
+import { TERMINAL_FIXED_IN, LEGACY_PUBLICATION_PREFIX, PAGE_REMOVAL_OPERATIONS, CONNECTOR_RETRY_LINEAGE_MAX_DEPTH, CONNECTOR_WRITE_KIND_LIST } from './terminal-constants.ts';
+import { supersessionSql, SYNC_PAGE_WRITE_KINDS, PAGE_CONTENT_WRITES, CONNECTOR_WRITE_KINDS, UUID_TEXT } from './supersession-sql.ts';
+// The constants live in a leaf module so the Rust store member can splice them without this module's import closure.
+export { TERMINAL_FIXED_IN, LEGACY_PUBLICATION_PREFIX, PAGE_REMOVAL_OPERATIONS, CONNECTOR_RETRY_LINEAGE_MAX_DEPTH, CONNECTOR_WRITE_KIND_LIST, supersessionSql };
 
 export type TerminalCategory =
   | 'recovery_pending' | 'recovery_blocked'
@@ -38,7 +42,9 @@ export type TerminalCategory =
   // #6904: the write met a missing relation or column (42P01 / 42703); the schema is behind this build or lost a table.
   | 'schema_missing'
   // #7837: a request for a write gbrain retired (the v0.13.1 grandfather, #7814) that an older build queued; nothing to do.
-  | 'retired_operation';
+  | 'retired_operation'
+  // The brain's engine does not serve a member this write needs (engine_capability_missing); every retry meets the same refusal.
+  | 'needs_engine_upgrade';
 
 /** The receipt columns the classifier reads; every one but `intent_kind` and `error_message` survives compaction. */
 export interface TerminalInput {
@@ -89,25 +95,11 @@ export interface TerminalVerdict {
   action: Action;
 }
 
-/** #6650: classes a release fixed. A row written by an older build is history: it does not warn. */
-export const TERMINAL_FIXED_IN = {
-  // #6643: the run re-freezes its own knock-ons and the checkpoint no longer waits on them.
-  knock_on: '0.60.216.0',
-  // #5974/#5982: a guard P0001 is classified (writer_coordinator_required, origin database_guard) and the misread is fixed;
-  // an unclassified "Publication failed (P0001)" receipt can only come from an older build.
-  legacy_publication_refusal: '0.60.40.0',
-  // #6657: a refused fact-fence adoption is no longer resubmitted every cycle and keeps its metadata.
-  fence_unrenderable: '0.60.218.0',
-  // #7814: the v0.13.1 grandfather writes nothing; a queued managed_grandfather request only an older build admitted ends refused.
-  retired_operation: '0.60.479.0',
-} as const satisfies Partial<Record<TerminalCategory, string>>;
 
 /** The connection-loss texts `classifySyncFault` reads as `connection_lost`; POSIX-compatible, so readers match it in SQL (`~*`). */
 export const CONNECTION_MESSAGE_PATTERN = 'ECONN|ETIMEDOUT|EPIPE|connection.*closed|CONNECTION_ENDED';
-/** The prefix of an unclassified database refusal written before #5974. */
-export const LEGACY_PUBLICATION_PREFIX = 'Publication failed (P0001)';
 
-const DEFECTS = new Set<TerminalCategory>(['outside_fence', 'writer_guard', 'database_refusal', 'owner_exception', 'gbrain_defect', 'fence_unrenderable']);
+const DEFECTS = new Set<TerminalCategory>(['outside_fence', 'writer_guard', 'database_refusal', 'owner_exception', 'gbrain_defect', 'fence_unrenderable', 'needs_engine_upgrade']);
 const FAULT_CODES = new Set(SYNC_FAULT_TABLE.map(rule => rule.code));
 const escalateOf = (code: string) => SYNC_FAULT_TABLE.find(rule => rule.code === code)?.escalate ?? 'always';
 
@@ -170,6 +162,20 @@ function diagnosis(input: TerminalInput, code: string, origin: string | null, wh
     human_reason: `${why} The receipt does not record enough to name a fix; inspect it and the writer before acting.`,
     escalate: 'always: a person reads the writer status and the receipt',
     action: inspect(input.source_id, `${why} Writer status and the receipt are read-only; nothing is guessed.`) };
+}
+
+/**
+ * The brain's engine refused a member this write needs (`engine_capability_missing`, today the Rust engine preview). The
+ * refusal repeats on every attempt, so nothing clears it but a gbrain release whose engine serves the member, or running
+ * the write on a pglite or postgres brain: the user's choice. Warns as an unresolved class until then.
+ */
+function needsEngineUpgrade(input: TerminalInput, code: string, origin: string | null, capability: string | null): Partial_ {
+  const needs = capability ? `the ${capability} capability` : 'a capability';
+  return { category: 'needs_engine_upgrade', code, origin, class: 'systemic', safe_actions: ['upgrade'], needs_human: true,
+    human_reason: `The brain's engine does not serve ${needs} this write needs, so every attempt is refused the same way and nothing was written.`,
+    escalate: 'always: the same refusal on every attempt until the engine serves the capability',
+    action: inspect(input.source_id, `The write was refused because the brain's engine lacks ${needs}. Writer status names the engine and the build, read-only; gbrain errors ${code} explains the refusal.`,
+      `Upgrade gbrain to a release whose engine reports ${needs}, or run the write on a pglite or postgres brain; then submit it again with a new request id.`) };
 }
 
 function route(input: TerminalInput): Partial_ {
@@ -324,6 +330,7 @@ function route(input: TerminalInput): Partial_ {
         why: 'The page changed after the caller read it. Read the current revision and resubmit against it with a new request id.',
         verify: { argv: failuresArgv(source) } } };
   }
+  if (code === 'engine_capability_missing') return needsEngineUpgrade(input, code, origin, stringField(detail, 'capability'));
   if (code === 'owner_marker_missing') return fromTable('sync_fault', code, origin, ownerMarkerRestoreFix(source));
   if (FAULT_CODES.has(code)) {
     const verdict = fromTable('sync_fault', code, origin, faultAction(code, input), null, input.error_message);
@@ -443,8 +450,6 @@ export function terminalKnockOnSql(alias: string): string {
   return `(${syncKnockOnSql(a)} AND CASE WHEN ${a}.error_detail->>'origin' = '${SYNC_KNOCK_ON_ORIGIN}' THEN (${a}.intent->>'kind' IS NULL OR ${sync}) ELSE COALESCE(${sync}, false) END)`;
 }
 
-/** Page removals: a later one supersedes any earlier write of the page. */
-export const PAGE_REMOVAL_OPERATIONS: readonly string[] = ['delete_page', 'purge_page'];
 
 /** The writes `gbrain repair failed-writes` replays: a caller's own `put_page` (no owner `kind`), `add_timeline_entry` and `remember`. */
 export const CALLER_REPLAYABLE_OPERATIONS: readonly string[] = ['put_page', 'add_timeline_entry', 'remember'];
@@ -461,70 +466,6 @@ export const DRIFT_REFUSAL_SQL = (r: string) => `(${r}.state='conflict' AND ${r}
 export const UNRESOLVED_CALLER_REFUSAL_SQL = (r: string) => `((${GUARD_REFUSAL_SQL(r)} OR ${DRIFT_REFUSAL_SQL(r)})
   AND ${r}.operation IN (${CALLER_REPLAYABLE_OPERATIONS.map(op => `'${op}'`).join(',')}) AND NOT (${r}.operation='put_page' AND ${r}.intent ? 'kind')
   AND NOT EXISTS (SELECT 1 FROM persistence_requests c WHERE ${supersessionSql(r, 'c')}))`;
-
-/**
- * The supersession rule of `gbrain repair failed-writes`, as a predicate over a candidate later request `c` of the
- * failed request `r` (both `persistence_requests` aliases): the same intent committed, failed or still pending; a later
- * page removal committed or pending; for a `put_page`, any later write committed or pending, or a later caller
- * `put_page` that failed (the newer content); #6834: for a refused sync checkpoint, any later committed checkpoint of the
- * source (both read by kind; a compacted row, which keeps no kind, by its operation); #6824: for a refused connector
- * write, a later committed connector retry whose recorded `retryOf` lineage reaches it (connectorRetrySql); GST-3450: for
- * a refused managed-sync page import or delete, a later committed write of the same page's content: a caller page write or
- * removal, or a worktree-bound job (a sync import or delete; never a database-only one such as take extraction, a tag,
- * link or timeline row, or a checkpoint; read by worktree so no large intent is detoasted, by kind only on the checkpoint
- * slug; a compacted row stays unresolved). `r` must expose `id`, `c` `worktree_id`. Literal strings only; NULL-safe for a compacted `c` (no intent).
- */
-export function supersessionSql(r: string, c: string, rKind?: string): string {
-  const removals = PAGE_REMOVAL_OPERATIONS.map(op => `'${op}'`).join(',');
-  return `(${c}.source_id=${r}.source_id AND ${c}.slug=${r}.slug AND ${c}.sequence>${r}.sequence AND (
-    (${c}.digest=${r}.digest AND ${c}.state IN ('committed','failed','queued','running','recovering'))
-    OR (${c}.state IN ('committed','queued','running','recovering') AND (${c}.operation IN (${removals}) OR ${r}.operation='put_page'))
-    OR (${r}.slug='__managed_sync_checkpoint__' AND ${r}.operation='submit_job' AND ${c}.state='committed' AND ${c}.operation='submit_job'
-      AND COALESCE((SELECT k.intent->>'kind' FROM persistence_requests k WHERE k.id=${r}.id),'managed_sync_checkpoint')='managed_sync_checkpoint'
-      AND COALESCE(${c}.intent->>'kind','managed_sync_checkpoint')='managed_sync_checkpoint')
-    OR (${r}.operation='put_page' AND ${c}.state='failed' AND ${c}.operation='put_page' AND COALESCE(NOT (${c}.intent ? 'kind'), false))
-    OR (${r}.operation='submit_job' AND ${c}.state='committed'
-      AND (${c}.operation IN (${PAGE_CONTENT_WRITES}) OR (${c}.operation='submit_job' AND ${c}.worktree_id IS NOT NULL
-        AND (${r}.slug<>'__managed_sync_checkpoint__' OR ${c}.intent->>'kind' IN (${SYNC_PAGE_WRITE_KINDS}))))
-      AND ${syncPageKindOf(r, rKind)} IN (${SYNC_PAGE_WRITE_KINDS}))
-    OR ${connectorRetrySql(r, c, rKind)}))`;
-}
-
-const SYNC_PAGE_WRITE_KINDS = "'managed_sync_import','managed_sync_delete'";
-/** Caller operations that publish or remove a page's content; a tag, link, timeline or take write on the slug does not. */
-const PAGE_CONTENT_WRITES = "'put_page','edit_page','append_page','delete_page','purge_page'";
-/** The failed row's own intent kind: the caller's column when it has one, else one lookup by id (after the operation test, so a put_page is never detoasted). */
-const syncPageKindOf = (r: string, rKind?: string) => rKind ?? `(SELECT k.intent->>'kind' FROM persistence_requests k WHERE k.id=${r}.id)`;
-
-/** Hops a connector retry's `retryOf` lineage is followed back; a longer chain leaves the refusal unresolved (fail closed). */
-export const CONNECTOR_RETRY_LINEAGE_MAX_DEPTH = 32;
-const CONNECTOR_WRITE_KINDS = `'connector_v2_import','connector_v2_delete','connector_v2_checkpoint'`;
-const UUID_TEXT = `'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'`;
-
-/**
- * #6824: a connector retry records `retryBase`/`retryOf`/`retryAttempt` in its intent, so its digest never equals the
- * refusal it replaces. A committed retry `c` (read whole as `cc` by its unique sequence) supersedes the refused `r`
- * (read whole as `k` by id; callers may pass narrow row aliases) only when every hop of its
- * recorded `retryOf` chain, back to `r`, has the same principal, source and incarnation, operation, slug and connector
- * intent kind, at a lower sequence, within CONNECTOR_RETRY_LINEAGE_MAX_DEPTH hops. Another refusal of the same item with
- * no recorded link is not proof. Each hop is one lookup on the (principal_kind, principal_id, request_id) unique index.
- */
-function connectorRetrySql(r: string, c: string, rKind?: string): string {
-  return `(${r}.operation='submit_job' AND ${c}.operation='submit_job' AND ${c}.state='committed'${rKind ? ` AND ${rKind} IN (${CONNECTOR_WRITE_KINDS})` : ''} AND COALESCE(${c}.intent ? 'retryOf', false)
-      AND EXISTS (SELECT 1 FROM persistence_requests k, persistence_requests cc WHERE k.id=${r}.id AND cc.sequence=${c}.sequence
-        AND k.intent->>'kind' IN (${CONNECTOR_WRITE_KINDS})
-        AND cc.intent->>'kind'=k.intent->>'kind' AND cc.principal_kind=k.principal_kind AND cc.principal_id=k.principal_id
-        AND cc.source_incarnation=k.source_incarnation
-        AND EXISTS (WITH RECURSIVE lineage(request_id, sequence, intent, depth) AS (
-            SELECT cc.request_id, cc.sequence, cc.intent, 0
-            UNION ALL
-            SELECT p.request_id, p.sequence, p.intent, l.depth+1 FROM lineage l JOIN persistence_requests p
-              ON p.principal_kind=k.principal_kind AND p.principal_id=k.principal_id
-              AND p.request_id=CASE WHEN l.intent->>'retryOf' ~ ${UUID_TEXT} THEN (l.intent->>'retryOf')::uuid END
-            WHERE l.depth<${CONNECTOR_RETRY_LINEAGE_MAX_DEPTH} AND p.sequence<l.sequence AND p.source_id=k.source_id
-              AND p.source_incarnation=k.source_incarnation AND p.operation=k.operation AND p.slug=k.slug AND p.intent->>'kind'=k.intent->>'kind')
-          SELECT 1 FROM lineage WHERE request_id=k.request_id)))`;
-}
 
 export interface SupersessionCarryColumn {
   name: string;

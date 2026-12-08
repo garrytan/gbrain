@@ -730,15 +730,16 @@ describe('doctor command', () => {
 
   test('takes_weight_grid: takes table missing → warn (graceful)', async () => {
     const { takesWeightGridCheck } = await import('../src/commands/doctor.ts');
-    // Stub engine: executeRaw throws like a "relation does not exist" error.
+    // Stub engine: the typed takes-grid read throws like a "relation does not exist" error.
     const stubEngine = {
-      executeRaw: async () => {
+      countOffGridTakeWeights: async () => {
         throw new Error('relation "takes" does not exist');
       },
     } as any;
     const result = await takesWeightGridCheck(stubEngine);
     expect(result.status).toBe('warn');
     expect(result.message).toContain('Could not check takes weight grid');
+    expect(result.message).toContain('relation "takes" does not exist');
   });
 });
 
@@ -822,10 +823,19 @@ describe('v0.31.8 — wedge migration force-retry hint (D19)', () => {
 // ============================================================================
 
 describe('v0.32.4 — sync_freshness check', () => {
-  // Stub engine: only checkSyncFreshness's executeRaw matters. Per-case rows
+  // Stub engine: only checkSyncFreshness's engine reads matter. Per-case rows
   // shape is `{id, name, local_path, last_sync_at}`.
   function makeStubEngine(rows: any[], managed = false): any {
-    return { executeRaw: async (sql: string) => (sql.includes('FROM persistence_brain') ? [{ enabled: managed }] : sql.includes('shared_skill_packs') ? [] : rows) };
+    return {
+      executeRaw: async (sql: string) => (sql.includes('FROM persistence_brain') ? [{ enabled: managed }] : sql.includes('shared_skill_packs') ? [] : rows),
+      // The sources rows come from the typed sources read (readDoctorSources 'freshness'), not executeRaw; these
+      // sources carry no ownership receipt, so the owned-content read finds none.
+      readDoctorSources: async (variant: string) => (variant === 'freshness' ? rows : []),
+      listOwnedContentRows: async () => [],
+      // The typed reads doctor-raw moved off executeRaw: no sync job was ever queued, no source adopted a read-only pack.
+      readLastSyncJob: async () => null,
+      listAdoptedSkillPackSourceIds: async () => [],
+    };
   }
 
   function agoMs(ms: number): Date {
@@ -943,8 +953,10 @@ describe('v0.32.4 — sync_freshness check', () => {
 
   test('executeRaw throws → outer-catch returns warn (doctor keeps running)', async () => {
     const { checkSyncFreshness } = await import('../src/commands/doctor.ts');
+    // The sources rows come from the typed sources read, so it throws too.
     const engine: any = {
       executeRaw: async () => { throw new Error('connection refused'); },
+      readDoctorSources: async () => { throw new Error('connection refused'); },
     };
     const result = await checkSyncFreshness(engine);
     expect(result.status).toBe('warn');
@@ -994,7 +1006,16 @@ describe('v0.41.27.0 — sync_freshness git short-circuit', () => {
   // Reuse the stub-engine pattern from v0.32.4 describe above. Row shape now
   // includes last_commit + chunker_version (extended SELECT in v0.41.27.0).
   function makeStubEngine(rows: any[]): any {
-    return { executeRaw: async (sql: string) => (sql.includes('shared_skill_packs') ? [] : rows) };
+    return {
+      executeRaw: async (sql: string) => (sql.includes('shared_skill_packs') ? [] : rows),
+      // The sources rows come from the typed sources read (readDoctorSources 'freshness'), not executeRaw; these
+      // sources carry no ownership receipt, so the owned-content read finds none.
+      readDoctorSources: async (variant: string) => (variant === 'freshness' ? rows : []),
+      listOwnedContentRows: async () => [],
+      // The typed reads doctor-raw moved off executeRaw: no sync job was ever queued, no source adopted a read-only pack.
+      readLastSyncJob: async () => null,
+      listAdoptedSkillPackSourceIds: async () => [],
+    };
   }
   function agoMs(ms: number): Date {
     return new Date(Date.now() - ms);
@@ -1265,7 +1286,16 @@ describe('v0.41.27.0 — sync_freshness git short-circuit', () => {
 // ============================================================================
 describe('v0.41.32.0 — commit-relative staleness', () => {
   function makeStubEngine(rows: any[]): any {
-    return { executeRaw: async (sql: string) => (sql.includes('shared_skill_packs') ? [] : rows) };
+    return {
+      executeRaw: async (sql: string) => (sql.includes('shared_skill_packs') ? [] : rows),
+      // The sources rows come from the typed sources read (readDoctorSources 'freshness'), not executeRaw; these
+      // sources carry no ownership receipt, so the owned-content read finds none.
+      readDoctorSources: async (variant: string) => (variant === 'freshness' ? rows : []),
+      listOwnedContentRows: async () => [],
+      // The typed reads doctor-raw moved off executeRaw: no sync job was ever queued, no source adopted a read-only pack.
+      readLastSyncJob: async () => null,
+      listAdoptedSkillPackSourceIds: async () => [],
+    };
   }
   function agoMs(ms: number): Date { return new Date(Date.now() - ms); }
   let currentChunkerVersion: string;
@@ -1764,8 +1794,11 @@ describe('v0.42 (#1699) — quarantined_pages + flagged_pages checks', () => {
     expect(source).toContain("progress.heartbeat('quarantined_pages')");
     expect(source).toContain("progress.heartbeat('flagged_pages')");
     // quarantine HIDES (JSONB existence scan), content_flag WARNS.
-    expect(source).toContain("p.frontmatter ? 'quarantine'");
-    expect(source).toContain("p.frontmatter ? 'content_flag'");
+    // The two counts moved into engine-sql/doctor-pages.ts (countMarkedPages) in lane 14.
+    // test-reads-source-ok[structural]: pins the two marked-page predicates in the typed countMarkedPages statement.
+    const pagesSql = fs.readFileSync(path.join(import.meta.dir, '../src/core/engine-sql/doctor-pages.ts'), 'utf8');
+    expect(pagesSql).toContain("p.frontmatter ? 'quarantine'");
+    expect(pagesSql).toContain("p.frontmatter ? 'content_flag'");
     // Each emits a named check.
     expect(source).toMatch(/name: 'quarantined_pages'/);
     expect(source).toMatch(/name: 'flagged_pages'/);
@@ -1935,7 +1968,16 @@ describe('BUG 4 — in-progress sync via live lock, not stale freshness', () => 
 // ============================================================================
 describe('sync_freshness — clone-unavailable content-lag fallback', () => {
   function makeStubEngine(rows: any[]): any {
-    return { executeRaw: async (sql: string) => (sql.includes('shared_skill_packs') ? [] : rows) };
+    return {
+      executeRaw: async (sql: string) => (sql.includes('shared_skill_packs') ? [] : rows),
+      // The sources rows come from the typed sources read (readDoctorSources 'freshness'), not executeRaw; these
+      // sources carry no ownership receipt, so the owned-content read finds none.
+      readDoctorSources: async (variant: string) => (variant === 'freshness' ? rows : []),
+      listOwnedContentRows: async () => [],
+      // The typed reads doctor-raw moved off executeRaw: no sync job was ever queued, no source adopted a read-only pack.
+      readLastSyncJob: async () => null,
+      listAdoptedSkillPackSourceIds: async () => [],
+    };
   }
   function agoMs(ms: number): Date { return new Date(Date.now() - ms); }
   const HOURS = 60 * 60 * 1000;

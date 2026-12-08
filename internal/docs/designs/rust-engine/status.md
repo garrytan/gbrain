@@ -10,59 +10,63 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**291 of 588 members (49.5%)** run on the Rust engine: 6 lifecycle members the engine class handles itself and 285 served by the store. 296 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**1930 of 1999 members (96.5%)** run on the Rust engine: 6 lifecycle members the engine class handles itself and 1924 served by the store. 68 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
 | Capability | Served | Total | Reported |
 |---|---:|---:|---|
-| access_control | 1 | 9 | no |
-| belief_ledger | 0 | 9 | no |
-| chunks | 9 | 15 | no |
-| code_edges | 5 | 8 | no |
-| config | 6 | 6 | yes |
+| access_control | 95 | 95 | yes |
+| belief_ledger | 36 | 38 | no |
+| chunks | 38 | 38 | yes |
+| code_edges | 10 | 10 | yes |
+| config | 15 | 15 | yes |
 | contradictions | 5 | 5 | yes |
 | dream_verdicts | 3 | 3 | yes |
-| embeddings | 10 | 10 | yes |
-| eval_capture | 41 | 41 | yes |
-| facts | 21 | 21 | yes |
-| files | 3 | 3 | yes |
-| graph | 7 | 7 | yes |
-| health | 4 | 5 | no |
+| embeddings | 29 | 29 | yes |
+| entity_identities | 5 | 5 | yes |
+| eval_capture | 43 | 46 | no |
+| facts | 234 | 278 | no |
+| files | 14 | 15 | no |
+| graph | 9 | 9 | yes |
+| guest_sources | 1 | 1 | yes |
+| health | 44 | 44 | yes |
 | ingest_log | 3 | 3 | yes |
-| keyword_search | 6 | 6 | yes |
-| links | 14 | 19 | no |
-| managed_persistence | 0 | 1 | no |
-| minion_queue | 11 | 20 | no |
-| ontology | 4 | 4 | yes |
-| page_body | 15 | 19 | no |
-| page_versions | 3 | 3 | yes |
-| pages | 48 | 171 | no |
-| persistence_journal | 6 | 71 | no |
+| keyword_search | 14 | 14 | yes |
+| links | 59 | 60 | no |
+| managed_persistence | 20 | 20 | yes |
+| minion_queue | 229 | 229 | yes |
+| ontology | 7 | 7 | yes |
+| page_body | 51 | 51 | yes |
+| page_versions | 14 | 17 | no |
+| pages | 334 | 340 | no |
+| persistence_journal | 394 | 394 | yes |
 | raw_data | 2 | 2 | yes |
-| raw_sql | 0 | 50 | no |
+| raw_sql | 1 | 7 | no |
 | salience | 4 | 4 | yes |
-| schema | 1 | 1 | yes |
-| sources | 18 | 18 | yes |
+| schema | 3 | 3 | yes |
+| session_state | 7 | 7 | yes |
+| sources | 70 | 72 | no |
 | tags | 5 | 5 | yes |
-| takes | 15 | 19 | no |
-| timeline | 8 | 13 | no |
-| transactions | 5 | 8 | no |
-| vector_search | 2 | 2 | yes |
+| takes | 46 | 46 | yes |
+| telemetry | 33 | 33 | yes |
+| timeline | 34 | 34 | yes |
+| transactions | 10 | 10 | yes |
+| vector_search | 3 | 3 | yes |
 
-Capabilities the engine reports (18): `config`, `contradictions`, `dream_verdicts`, `embeddings`, `eval_capture`, `facts`, `files`, `graph`, `ingest_log`, `keyword_search`, `ontology`, `page_versions`, `raw_data`, `salience`, `schema`, `sources`, `tags`, `vector_search`.
+Capabilities the engine reports (28): `access_control`, `chunks`, `code_edges`, `config`, `contradictions`, `dream_verdicts`, `embeddings`, `entity_identities`, `graph`, `guest_sources`, `health`, `ingest_log`, `keyword_search`, `managed_persistence`, `minion_queue`, `ontology`, `page_body`, `persistence_journal`, `raw_data`, `salience`, `schema`, `session_state`, `tags`, `takes`, `telemetry`, `timeline`, `transactions`, `vector_search`.
 
-Capabilities with no member in the table, so never reported: `entity_identities`, `postgres_admin`, `session_state`, `single_owner`, `telemetry`.
+Capabilities with no member in the table, so never reported: `oauth_refresh_families`, `postgres_admin`, `single_owner`.
 
 ## Watched members
 
 | Member or capability | Class | Served | What it blocks |
 |---|---|---|---|
 | `executeRaw` | raw_sql | no | remember (src/core/persistence/memory-mutations.ts source lookup), forget, and every raw-SQL caller; the engine never serves it by design (D18), so each caller needs a typed member |
-| `readLedgerSource` | persistence_journal | no | import on a fresh brain |
-| `hasUnsealedPages` | chunks | no | the remote search and query gap check, which trusted CLI calls skip; where a remote call reaches it, the refusal is caught and read as false, so results can be silently incomplete |
+| `readLedgerSource` | persistence_journal | yes | import on a fresh brain |
+| `hasUnsealedPages` | chunks | yes | the remote search and query gap check, which trusted CLI calls skip; where a remote call reaches it, the refusal is caught and read as false, so results can be silently incomplete |
 | `readManagedModeRows` | persistence_journal | yes | reading a brain's storage mode; every LongMemEval call in the counted v0.60.777.0 wave refused here |
-| capability `managed_persistence` | - | no | every write on a managed brain; gbrain init turns managed storage on, and the swap refuses a managed brain |
+| capability `managed_persistence` | - | yes | every write on a managed brain; gbrain init turns managed storage on, and the swap refuses a managed brain |
 | `transaction` | transactions | yes | multi-statement writes; a second process that reaches the brain over the owner socket always refuses transaction callbacks, so the put_page, remember and import command paths stop there where they open a transaction (single forwarded calls such as putPage still run) |
 | `getLinks` | links | yes | graph reads: the get_links operation passes the keyset page option, and the page option and temporal reads still refuse with engine_capability_missing, so gbrain get_links stops even though the member is served |
 | `listPages` | pages | yes | gbrain list (the listColumnsOnly option still refuses) |

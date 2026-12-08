@@ -218,12 +218,13 @@ export const retainedGenerationWork = { bytes: 0, skipped: 0 };
  * key is in `seen` (a run of the live body read without an overlay, or of a generation read before) is skipped, and
  * each run read is added to it. `stop` is asked before each segment read, as in bodyBlocks.
  */
-export async function* retainedGenerationBlocks(engine: Pick<BrainEngine, 'executeRaw' | 'readManifest' | 'readSegmentTexts' | 'readSegmentedVersionBodyBytes'>,
+export async function* retainedGenerationBlocks(engine: Pick<BrainEngine, 'readManifest' | 'readSegmentTexts' | 'readSegmentedPageHead'
+  | 'readSegmentedVersionBodyBytes'>,
   page: { id: number; slug: string; sourceId: string }, generation: number,
   opts: { seen?: Set<string>; stop?: () => boolean } = {}): AsyncIterable<string> {
   const rows = await engine.readManifest(page.id, { generation });
   await assertGenerationTiles(engine, page.id, generation, rows);
-  const [state] = await engine.executeRaw<{ segmenter_version: number | null }>('SELECT segmenter_version FROM pages WHERE id=$1', [page.id]);
+  const state = await engine.readSegmentedPageHead(page.id);
   const stale = Number(state?.segmenter_version) !== SEGMENTER_VERSION;
   const collect = readGarbageCollector();
   for (const [n, region] of (['truth', 'timeline'] as const).entries()) {

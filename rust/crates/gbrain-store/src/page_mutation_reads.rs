@@ -19,19 +19,25 @@ use crate::{Store, get_json, keys};
 use serde_json::{Value, json};
 
 impl Store {
-    /// `readStoredPageHead(sourceId, slug)`: `{ type, trust_tier, title, frontmatter }` of the page at the slug in the
-    /// source (`SELECT type, trust_tier, title, frontmatter FROM pages WHERE source_id = $1 AND slug = $2`), a
-    /// soft-deleted page too; none for no such page. A record the store never stamped reads `trust_tier` as
-    /// `unknown`, the column default.
+    /// `readStoredPageHead(sourceId, slug)`: `{ id, type, trust_tier, title, frontmatter, body_storage }` of the page at
+    /// the slug in the source (`SELECT id, type, trust_tier, title, frontmatter, body_storage FROM pages WHERE source_id
+    /// = $1 AND slug = $2`), a soft-deleted page too; none for no such page. A record the store never stamped reads
+    /// `trust_tier` as `unknown`, the column default; `body_storage` reads `inline` for a page that is not segmented.
     pub fn read_stored_page_head(&self, source_id: &str, slug: &str) -> Result<Option<Value>> {
-        Ok(read_page(&*self.read()?, source_id, slug)?.map(|p| {
-            json!({
-                "type": p.page_type,
+        let read = self.read()?;
+        read_page(&*read, source_id, slug)?
+            .map(|p| {
+                let (body_storage, _) = crate::page_body::body_storage_columns(&*read, p.id)?;
+                Ok(json!({
+                    "id": p.id,
+                    "type": p.page_type,
                 "trust_tier": p.trust_tier.unwrap_or_else(|| "unknown".to_owned()),
                 "title": p.title,
-                "frontmatter": crate::jsonb::order_map(p.frontmatter.into_inner()),
+                    "frontmatter": crate::jsonb::order_map(p.frontmatter.into_inner()),
+                    "body_storage": body_storage,
+                }))
             })
-        }))
+            .transpose()
     }
 
     /// `readVersionSourcePath(versionId, pageId)`: the version's `source_path` when the version belongs to the page
@@ -193,6 +199,10 @@ mod tests {
             (&json!("note"), &json!("Head"), &json!({ "mood": "calm" }))
         );
         assert!(head["trust_tier"].is_string());
+        assert_eq!(
+            (&head["id"], &head["body_storage"]),
+            (&json!(page_id), &json!("inline"))
+        );
         assert_eq!(
             store
                 .read_stored_page_head("default", "notes/missing")
