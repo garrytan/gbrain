@@ -243,13 +243,35 @@ export function readsRefusedUnderFloor(): string[] {
 
 /**
  * `target` refused for a remote caller with a credential floor when `member` is a remote read the server cannot run
- * under that floor; `target` itself for every other member and call. Applied before every other guard, so a refused
- * read reads nothing.
+ * under that floor, or a filtered read whose floor argument names no trust tier; `target` itself for every other member and
+ * call. Applied before every other guard, so a refused read reads nothing.
  */
 export function remoteTrustFloorGate(member: string, target: Member, isRemote: () => boolean): Member {
-  if (!OWNER_IPC_REMOTE_READS.has(member) || readRunsUnderFloor(member)) return target;
+  if (!OWNER_IPC_REMOTE_READS.has(member)) return target;
+  if (readRunsUnderFloor(member)) {
+    if (!Object.hasOwn(TRUST_FLOOR_PATHS, member)) return target;
+    return (...args) => {
+      try { if (isRemote()) refuseUnnamedFloor(member, args); } catch (e) { return Promise.reject(e); }
+      return target(...args);
+    };
+  }
   const why = Object.hasOwn(FLOOR_NOT_FILTERED, member) ? FLOOR_NOT_FILTERED[member]!.why : 'the brain server cannot filter this read by a trust floor';
   return (...args) => (isRemote() && credentialFloor() ? Promise.reject(trustFloorRefusal(member, why)) : target(...args));
+}
+
+/**
+ * Refuses a floor in `member`'s arguments that names no trust tier, under a credential floor, exactly as `remoteTrustFloor`
+ * does (same error), and does nothing else: no raising, no refusal of a missing or odd container. The gate runs it before every
+ * guard, so a server scope that rewrites a floor argument (the fact pool's, remote-pool-scope.ts, drops one) cannot hide a bad
+ * floor from the refusal, and the refusal reads nothing (not even the brain's config).
+ */
+export function refuseUnnamedFloor(member: string, args: readonly unknown[]): void {
+  if (!credentialFloor()) return;
+  for (const path of (Object.hasOwn(TRUST_FLOOR_PATHS, member) ? TRUST_FLOOR_PATHS[member]!.raise : [])) {
+    let value: unknown = args;
+    for (const { name } of stepsOf(path)) value = typeof value === 'object' && value !== null ? (value as Record<string, unknown>)[name] : undefined;
+    if (value !== undefined && !isTrustTier(value)) throw trustFloorRefusal(member, 'its trust floor names no trust tier');
+  }
 }
 
 /**
