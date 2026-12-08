@@ -581,7 +581,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'upsertDerivedOriginPark', 'upsertEventProjection', 'upsertExtractRollupDay', 'upsertFactRelinkAttempt', 'upsertFactRelinkAttempt',
   'upsertFenceCandidatePart', 'upsertFenceTrendRunRecord', 'upsertFile', 'upsertGuestSource', 'upsertOpFileRow',
   'upsertOpenLoop', 'upsertPageAliasState', 'upsertPageMentionState', 'upsertPagePurges', 'upsertPageWriteGateReceipt', 'upsertSegmentDerivations', 'upsertSessionState', 'upsertTakeHorizon',
-  'upsertWantedMarker', 'worktreeClaimStore',
+  'upsertWantedMarker', 'upsertWriteGateHold', 'upsertWriteGateReceipt', 'worktreeClaimStore',
   'writeAccessStoreConfig', 'writeAccessTokenGrant', 'writeAccessTokenPrivateGrant', 'writeCheckpointManifest', 'writeConnectorDbCursor', 'writeContradictionsRun', 'writeCredentialBinding',
   'writeCredentialReadsUnscoped', 'writeDoctorLastKnown', 'writeDrainLeaseHolder', 'writeDreamMapConfigRow',
   'writeFenceScanRecord', 'writeFenceTakeResolutions', 'writeGitHoldRow', 'writeLinkRelationshipState',
