@@ -13,7 +13,6 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { countProjectionRebuild } from '../../src/core/search/retrieval-coverage.ts';
-import { projectionRebuildProgress } from '../../src/core/engine-sql/retrieval-coverage.ts';
 import { installFixtureChunks } from '../helpers/page-projection.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -35,18 +34,9 @@ for (const kind of testBackends()) {
         SELECT s.incarnation, p.slug, p.knowledge_revision, 'protocol_activation' FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.slug = $1
         ON CONFLICT (source_incarnation, slug) DO UPDATE SET reason = EXCLUDED.reason`, [slug]);
     }
-    /**
-     * On the Rust engine trunk the read is the typed member projectionRebuildProgress, which does not go through
-     * engine.executeRaw. The member's own statement (engine-sql/retrieval-coverage.ts) runs here through the
-     * intercepted executeRaw so its plan can be read, and the member's answer must match it.
-     */
     async function progress() {
-      const viaMember = await countProjectionRebuild(engine, {});
       last = null;
-      const viaStatement = await projectionRebuildProgress(engine, {});
-      expect(viaMember === null ? null : { done: viaMember.done, total: viaMember.total })
-        .toEqual(viaStatement === null ? null : { done: viaStatement.done, total: viaStatement.total });
-      return viaStatement;
+      return countProjectionRebuild(engine, {});
     }
     /** Scans of pages the statement's plan never started, from EXPLAIN ANALYZE of the statement just run. */
     async function pagesScansNeverRun(): Promise<number> {

@@ -19,6 +19,7 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
 import type { WriteGateHoldRow, WriteGateReceiptFields } from './engine-sql/trust-write-gate.ts';
+import { getWriteGateHoldRowRaw } from './engine-sql/trust-write-gate.ts';
 import { noteBelief } from './belief/ledger.ts';
 import {
   assessFactForGate, assessTakeForGate, normalizeForGate,
@@ -186,6 +187,12 @@ export async function listWriteGateHolds(engine: Pick<BrainEngine, 'listWriteGat
 
 export async function getWriteGateHold(engine: Pick<BrainEngine, 'getWriteGateHoldRow'>, id: number): Promise<WriteGateHold | null> {
   const row = await engine.getWriteGateHoldRow(id);
+  return row ? toHold(row) : null;
+}
+
+/** `getWriteGateHold` for a legacy caller that owns only executeRaw. */
+export async function getWriteGateHoldRaw(engine: Pick<BrainEngine, 'executeRaw'>, id: number): Promise<WriteGateHold | null> {
+  const row = await getWriteGateHoldRowRaw(engine, id);
   return row ? toHold(row) : null;
 }
 

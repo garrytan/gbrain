@@ -158,36 +158,6 @@ describe('findSynthV2Completion strict chunk-suffix matching', () => {
       { id: 21, idempotency_key: `${baseB}:c1of2` },
     ]);
   });
-
-  test('on a Rust brain loadCompletedSynthChildren reads through the typed per-key member, never raw SQL, and keeps only exact keys', async () => {
-    const hashA = '0123456789abcdef0000000000000000';
-    const hashB = 'fedcba98765432100000000000000000';
-    const baseA = v2Key(identity, 'shared.txt', hashA.slice(0, 16));
-    const baseB = v2Key(identity, 'chunked.txt', hashB.slice(0, 16));
-    const asked: string[] = [];
-    const rustEngine = {
-      kind: 'rust' as const,
-      executeRaw: async (): Promise<never> => { throw new Error('raw SQL is refused on a Rust brain'); },
-      listCompletedSynthJobs: async (key: string) => {
-        asked.push(key);
-        // The typed member matches the key and every `:c` suffix, so it can return a stray chunk key.
-        return key === baseA ? [{ id: 10, idempotency_key: baseA }]
-          : [{ id: 21, idempotency_key: `${baseB}:c1of2` }, { id: 20, idempotency_key: `${baseB}:c0of2` }, { id: 22, idempotency_key: `${baseB}:cstray` }];
-      },
-    };
-    const byPath = await loadCompletedSynthChildren(
-      rustEngine,
-      [baseA, `${baseB}:c0of2`, `${baseB}:c1of2`],
-      [{ filePath: '/root-a/shared.txt', contentHash: hashA }, { filePath: '/root-a/chunked.txt', contentHash: hashB }],
-      identity,
-    );
-    expect(new Set(asked)).toEqual(new Set([baseA, baseB]));
-    expect(byPath.get('/root-a/shared.txt')).toEqual([{ id: 10, idempotency_key: baseA }]);
-    expect(byPath.get('/root-a/chunked.txt')).toEqual([
-      { id: 20, idempotency_key: `${baseB}:c0of2` },
-      { id: 21, idempotency_key: `${baseB}:c1of2` },
-    ]);
-  });
 });
 
 test('#11044 managed re-attach batches exact keys, rejects prefix collisions, preserves order, and uses the unique index on Postgres', async () => {

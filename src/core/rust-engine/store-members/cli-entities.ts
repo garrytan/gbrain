@@ -11,6 +11,7 @@ import { ignoredPrivacyLabels, SCAN_CAP } from '../../search/ignored-privacy-lab
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { retirementHopPolicy, storePagePolicy } from './private-provenance.ts';
 
+import { refuseUnmodelledLineage } from './private-provenance.ts';
 export const readMentionLastPass: StoreMember<[sourceId?: string | null], string | null> = (brain, sourceId) =>
   storeCall({ member: 'readMentionLastPass', sourceId: sourceId ?? undefined }, () => brain.readMentionLastPass(sourceId ?? null));
 
@@ -63,22 +64,22 @@ export const countPagesDueForMentionsAt: StoreMember<[q: MentionDueQuery], Menti
   return { n: Number(r.n), countedAt: String(r.counted_at) };
 };
 
-export const readIdentitySiblingCandidates: StoreMember<[sourceId: string, q: SiblingCandidateQuery], SiblingCandidateRow[]> = (brain, sourceId, q) => {
+export const readIdentitySiblingCandidates: StoreMember<[sourceId: string, q: SiblingCandidateQuery], SiblingCandidateRow[]> = async (brain, sourceId, q) => {
   const opts = takeOptions('readIdentitySiblingCandidates', q, ['types', 'subject', 'limit', 'excludeQuarantined', 'excludePrivate']);
   const excludePrivate = storePagePolicy('readIdentitySiblingCandidates', opts.excludePrivate, { callerReaders: true });
+  await refuseUnmodelledLineage(brain, 'readIdentitySiblingCandidates', excludePrivate ?? undefined);
   return storeCall({ member: 'readIdentitySiblingCandidates', sourceId }, () => brain.readIdentitySiblingCandidates(sourceId, {
     types: [...q.types], subject: q.subject, limit: Math.max(0, Math.floor(q.limit)), excludeQuarantined: opts.excludeQuarantined === true,
     excludePrivate: excludePrivate ?? null }));
 };
 
-/** mentions/siblings.ts siblingCanonical: the live pages at the slugs; the store reads the page policy as readIdentitySiblingCandidates does. */
-export const readSiblingGroupRows: StoreMember<[sourceId: string, slugs: readonly string[], opts?: { excludePrivate?: boolean }], SiblingCandidateRow[]> = (brain, sourceId, slugs, opts) => {
+export const readSiblingGroupRows: StoreMember<[sourceId: string, slugs: readonly string[], opts?: { excludePrivate?: boolean }], SiblingCandidateRow[]> = async (brain, sourceId, slugs, opts) => {
   const taken = takeOptions('readSiblingGroupRows', opts, ['excludePrivate']);
   const excludePrivate = storePagePolicy('readSiblingGroupRows', taken.excludePrivate, { callerReaders: true });
+  await refuseUnmodelledLineage(brain, 'readSiblingGroupRows', excludePrivate ?? undefined, {slug: slugs[0]});
   return storeCall({ member: 'readSiblingGroupRows', sourceId }, () => brain.readSiblingGroupRows(sourceId, [...slugs], excludePrivate ?? null));
 };
 
-/** entities/resolve.ts: the live pages among the slugs; `limit` 2 caps them. */
 export const readLiveSlugs: StoreMember<[sourceId: string, slugs: readonly string[], opts?: { limit?: 2 }], string[]> = (brain, sourceId, slugs, opts) => {
   const { limit } = takeOptions('readLiveSlugs', opts, ['limit']);
   if (limit !== undefined && limit !== 2) refuseMember('readLiveSlugs', `limit ${String(limit)}`);
@@ -160,7 +161,8 @@ export const readLivePageFrontmatter: StoreMember<[sourceId: string, slug: strin
     return (await storeCall({ member: 'readLivePageFrontmatter', sourceId }, () => brain.readLivePageFrontmatter(sourceId, slug)) as IgnoredLabelPageRow | null) ?? null;
   };
 
-/** The live entity page and the pages that name or link to it; the store matches the word pattern itself. */
+/** The store returns every live labelled page with no visibility key; the label rule itself is the TypeScript twin of the SQL. */
+
 export const readEntityAnchoredPages: StoreMember<[sourceId: string, entitySlug: string], EntityAnchoredPages> =
   (brain, sourceId, entitySlug) =>
     storeCall({ member: 'readEntityAnchoredPages', sourceId }, () => brain.readEntityAnchoredPages(sourceId, entitySlug)) as Promise<EntityAnchoredPages>;
@@ -180,7 +182,6 @@ export const readPageChunkerVersion: StoreMember<[pageId: number], { chunker_ver
   async (brain, pageId) =>
     (await storeCall({ member: 'readPageChunkerVersion' }, () => brain.readPageChunkerVersion(pageId)) as { chunker_version: number | null } | null) ?? null;
 
-/** The newest live pages under a literal slug prefix; the store matches the prefix itself, with no LIKE escaping. */
 export const readPrefixAnchoredPages: StoreMember<[sourceId: string, prefix: string], Array<{ id: number; slug: string }>> =
   (brain, sourceId, prefix) =>
     storeCall({ member: 'readPrefixAnchoredPages', sourceId }, () => brain.readPrefixAnchoredPages(sourceId, prefix)) as Promise<Array<{ id: number; slug: string }>>;

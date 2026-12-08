@@ -127,8 +127,7 @@ export const ownerReachesFact: Member<'ownerReachesFact'> = (brain, spec) => {
 export const readFactWithdrawalClaim: Member<'readFactWithdrawalClaim'> = (brain, spec) => {
   const member = 'readFactWithdrawalClaim';
   requireInteger(member, spec.id);
-  const remoteFloor = spec.remoteFloor ? storeRemoteFloor(member) : null;
-  return storeCall({ member }, () => brain.readFactWithdrawalClaim({
+  const remoteFloor = spec.remoteFloor ? storeRemoteFloor(member) : null;  return storeCall({ member }, () => brain.readFactWithdrawalClaim({
     id: spec.id, sourceId: spec.sourceId, worldOnly: spec.worldOnly, memberPage: spec.memberPage, remoteFloor,
   })) as Promise<FactWithdrawalClaim | null>;
 };

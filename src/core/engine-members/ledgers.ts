@@ -21,6 +21,8 @@ import type * as ReadSharedSourcesSql from '../engine-sql/read-shared-sources.ts
 import type * as VolunteerEventsSql from '../engine-sql/volunteer-events.ts';
 import type * as ChronicleLedgerSql from '../engine-sql/chronicle-ledger.ts';
 import type * as RetrievalFeedbackSql from '../engine-sql/retrieval-feedback.ts';
+import type * as AccessMembersSql from '../engine-sql/access-members.ts';
+import type { SearchTelemetryBucket,SearchTelemetryRow } from '../engine-sql/telemetry.ts';
 
 export interface LedgerMembers {
   // Belief ledger writes (engine-sql/belief-ledger.ts). Each runs the statement its caller in src/core/belief/ ran through executeRaw.
@@ -358,4 +360,9 @@ export interface LedgerMembers {
   countOpenLoopsByCounterpartyEmail(sourceId: string, emails: readonly string[], loopType: string): Promise<OpenLoopsSql.CounterpartyEmailLoopCount[]>;
   /** The applied-capture records older than `ttlDays` days deleted; how many (ingestion/applied-captures.ts, the dream cycle's bookkeeping purge). */
   purgeStaleAppliedCaptures(ttlDays: number): Promise<number>;
+
+  listOauthClients(): Promise<OauthClientRow[]>;
+  insertAccessMember(spec: AccessMembersSql.AccessMemberInsert): Promise<{ groupsCreated: string[] }>;
+  readSearchStats(cutoffDate: string): Promise<SearchTelemetryRow[]>;
+  recordSearchTelemetry(bucket: SearchTelemetryBucket): Promise<void>;
 }

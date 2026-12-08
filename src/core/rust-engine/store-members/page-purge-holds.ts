@@ -18,7 +18,6 @@ const honorAliases = (): boolean => privateSnapshotFilterFragment('h').includes(
 
 export const listPurgeOrigins: Member<'listPurgeOrigins'> = (brain, ids, recheckParked) =>
   storeCall({ member: 'listPurgeOrigins' }, () => brain.listPurgeOrigins([...ids], recheckParked, honorAliases()));
-
 export const upsertDerivedOriginPark: Member<'upsertDerivedOriginPark'> = async (brain, pageId, park) => {
   // The SQL binds `JSON.stringify([park])`: the store keeps what that text parses back to.
   const [stored] = JSON.parse(JSON.stringify([park])) as unknown[];

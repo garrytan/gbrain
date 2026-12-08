@@ -17,7 +17,7 @@ import { prepareManagedSyncMutation, type SyncIntent } from '../src/core/persist
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { sha256 } from '../src/core/persistence/digest.ts';
 import { currentSourceFilesystemSignal, withSourceFilesystemLock } from '../src/core/minions/source-filesystem.ts';
-import { managedSyncAuthority, validateSyncAuthority, withLegacySyncDelegation } from '../src/core/persistence/sync-authority.ts';
+import { managedSyncAuthority, withLegacySyncDelegation } from '../src/core/persistence/sync-authority.ts';
 import { publishMutation } from '../src/core/persistence/coordinator.ts';
 import { APPLICATION_AUTHORITY, prepareRemoteAgent, prepareRemoteJob, withSubmissionAuthority } from '../src/core/minions/submission-authority.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -436,29 +436,6 @@ for (const [change, modes] of DISPATCH_FENCES) {
   });
 }
 
-check('a remote sync job reads its source\'s creation time through the typed engine member, and a replaced source stops it', async engine => {
-  const f = await fixture(engine, 1, false);
-  await claimWorktree(engine, f.id, f.root);
-  await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-  const binding = (await getWorktreeBinding(engine, f.id))!;
-  const clientId = `fixture-admin-${randomUUID()}`;
-  await engine.executeRaw(`INSERT INTO oauth_clients(client_id,client_name,client_secret_hash,scope,source_id,allowed_operations)
-    VALUES($1,'Fixture admin','test-only','admin',$2,ARRAY['submit_job'])`, [clientId, f.id]);
-  const ctx = { engine, remote: true, sourceId: f.id, auth: { clientId, principal: { kind: 'oauth_client', id: clientId }, scopes: ['admin'], sourceId: f.id, allowedOperations: ['submit_job'] } } as OperationContext;
-  const remote = await prepareRemoteJob(ctx, 'sync', { noPull: true });
-  const authority = await withSubmissionAuthority(remote.authority, () => managedSyncAuthority(engine, f.id, binding.source_incarnation, f.root));
-  expect(authority.remoteJob).toBeDefined();
-  // The statement the check ran before it moved to readJobSourceState; the Rust engine refuses caller raw SQL the same way.
-  const strict = new Proxy(engine, { get(target, key) {
-    if (key === 'executeRaw') return (sql: string, params?: unknown[]) => sql === 'SELECT created_at FROM sources WHERE id=$1'
-      ? Promise.reject(new Error('caller raw SQL on sources')) : target.executeRaw(sql, params);
-    const value = Reflect.get(target, key, target);
-    return typeof value === 'function' ? value.bind(target) : value;
-  } }) as BrainEngine;
-  await validateSyncAuthority(strict, authority, 'records/example-0');
-  const replaced = { ...authority, remoteJob: { ...authority.remoteJob!, grant: { ...authority.remoteJob!.grant, sourceCreatedAt: '2001-01-01T00:00:00.000Z' } } };
-  await expect(validateSyncAuthority(strict, replaced, 'records/example-0')).rejects.toMatchObject({ code: 'source_changed' });
-});
 for (const change of ['unchanged', 'archived', 'recreated', 'wrong-owner-epoch', 'revoked-local', 'physical-root-replaced', 'remote-job-revoked'] as const) {
   check(`publication revalidates ${change} after successful preparation without changing the original request`, async engine => {
     const f = await fixture(engine, 1, false);
@@ -544,7 +521,7 @@ for (const boundary of ['mode', 'company-profile'] as const) for (const interrup
   const checkpoints = await engine.executeRaw('SELECT op,fingerprint,completed_keys FROM op_checkpoints ORDER BY op,fingerprint');
   let entered!: () => void, resume!: () => void;
   const atRead = new Promise<void>(resolve => { entered = resolve; }), releaseRead = new Promise<void>(resolve => { resume = resolve; });
-  const execute = engine.executeRaw, readSourceIncarnation = engine.readSourceIncarnation, interval = globalThis.setInterval;
+  const execute = engine.executeRaw, readIncarnation = engine.readSourceIncarnation, interval = globalThis.setInterval;
   const timer = interrupted === 'lease-loss' ? spyOn(globalThis, 'setInterval').mockImplementation(((fn: (...args: any[]) => void, milliseconds?: number, ...args: any[]) =>
     interval(fn, milliseconds === 300_000 ? 10 : milliseconds, ...args)) as unknown as typeof interval) : undefined;
   let pending!: Promise<Awaited<ReturnType<typeof performSync>>>, observed: Awaited<ReturnType<typeof performSync>> | undefined;
@@ -555,18 +532,19 @@ for (const boundary of ['mode', 'company-profile'] as const) for (const interrup
     await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
     const signal = currentSourceFilesystemSignal()!;
     const lost = new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
-    const barrier = async () => { if (!readObserved) { readObserved = true; entered(); await releaseRead; } };
-    // The company-brain profile reads its source through the typed `readSourceIncarnation` member, not executeRaw.
+    // The mode is an executeRaw read; the company profile reads the source through the typed readSourceIncarnation member.
     if (boundary === 'mode') engine.executeRaw = async function (this: BrainEngine, sql: string, params?: unknown[]) {
       const result = await execute.call(this, sql, params);
-      if (sql === 'SELECT enabled FROM persistence_brain WHERE singleton=1') await barrier();
+      if (!readObserved && sql === 'SELECT enabled FROM persistence_brain WHERE singleton=1') {
+        readObserved = true; entered(); await releaseRead;
+      }
       return result;
     } as BrainEngine['executeRaw'];
     else engine.readSourceIncarnation = async function (this: BrainEngine, sourceId: string) {
-      const result = await readSourceIncarnation.call(this, sourceId);
-      await barrier();
-      return result;
-    };
+      const row = await readIncarnation.call(this, sourceId);
+      if (!readObserved && sourceId === f.id) { readObserved = true; entered(); await releaseRead; }
+      return row;
+    } as BrainEngine['readSourceIncarnation'];
     pending = interrupted === 'job-abort'
       ? withSubmissionAuthority(APPLICATION_AUTHORITY, () => performSync(engine, f.opts), abort.signal)
       : performSync(engine, { ...f.opts, ...(interrupted === 'explicit-abort' ? { signal: abort.signal } : {}) });
@@ -602,7 +580,7 @@ for (const boundary of ['mode', 'company-profile'] as const) for (const interrup
     expect(await engine.executeRaw('SELECT enabled FROM persistence_brain WHERE singleton=1')).toEqual([{ enabled: true }]);
     console.info(`SYNC_AFTER_AWAIT engine=${engine.kind} boundary=${boundary} case=${interrupted} barrier_observed=true checkpoints=0 published=0`);
   } finally {
-    resume(); timer?.mockRestore(); engine.executeRaw = execute; engine.readSourceIncarnation = readSourceIncarnation;
+    resume(); timer?.mockRestore(); engine.executeRaw = execute; engine.readSourceIncarnation = readIncarnation;
     if (leasedKey) await engine.executeRaw('DELETE FROM gbrain_cycle_locks WHERE id=$1', [leasedKey]);
     await outer.catch(() => {}); await pending?.catch(() => {});
     rmSync(parent, { recursive: true, force: true });
@@ -648,7 +626,6 @@ function matchesSyncBarrier(boundary: SyncBarrier, sql: string, params: unknown[
   if (boundary === 'foreground') return sql.includes("NOT(COALESCE(intent->>'kind','') LIKE 'managed_sync_%') LIMIT 1");
   if (boundary === 'freeze') return sql.startsWith('SELECT id,slug,source_path,deleted_at FROM pages WHERE source_id=') && !transactional;
   if (boundary === 'request-lookup') return sql.startsWith('SELECT') && sql.includes('FROM persistence_requests') && sql.includes('request_id=') && !transactional;
-  // A raw counter charge; the admission's own charge is the typed insertWriteRequest member, which the test wraps.
   if (boundary === 'admission-commit') return sql.includes('UPDATE persistence_counters SET outstanding_count=outstanding_count+1');
   return transactional && isLeaseCheck(sql);
 }
@@ -679,7 +656,7 @@ for (const boundary of ['pass-pin-commit', 'pass-classify', 'foreground', 'freez
       const gate = new Promise<void>(resolve => { resume = resolve; });
       let exited!: () => void;
       const contextExited = new Promise<void>(resolve => { exited = resolve; });
-      const execute = engine.executeRaw, transaction = engine.transaction, insertRequest = engine.insertWriteRequest, readRequest = engine.readWriteRequest, interval = globalThis.setInterval;
+      const execute = engine.executeRaw, transaction = engine.transaction, interval = globalThis.setInterval;
       const timer = interrupted === 'lease-loss' ? spyOn(globalThis, 'setInterval').mockImplementation(((fn: (...args: any[]) => void, ms?: number, ...args: any[]) =>
         interval(fn, ms === 300_000 ? 10 : ms, ...args)) as unknown as typeof interval) : undefined;
       let pending!: Promise<Awaited<ReturnType<typeof performSync>>>;
@@ -696,31 +673,17 @@ for (const boundary of ['pass-pin-commit', 'pass-classify', 'foreground', 'freez
           if (!observed) transactionBefore = await syncState(this, f.id);
           return transaction.call(this, fn);
         } as BrainEngine['transaction'];
-        const pause = async (self: BrainEngine) => {
-          observed = true;
-          before = self === engine ? await syncState(engine, f.id) : transactionBefore;
-          expect(before).toBeDefined();
-          expect(before!.requests).toEqual([]);
-          entered(); await gate;
-        };
         engine.executeRaw = async function (this: BrainEngine, sql: string, params?: unknown[]) {
           const rows = await execute.call(this, sql, params);
-          if (atBarrier(sql, params, this !== engine) && !observed) await pause(this);
+          if (atBarrier(sql, params, this !== engine) && !observed) {
+            observed = true;
+            before = this === engine ? await syncState(engine, f.id) : transactionBefore;
+            expect(before).toBeDefined();
+            expect(before!.requests).toEqual([]);
+            entered(); await gate;
+          }
           return rows;
         } as BrainEngine['executeRaw'];
-        // The admission's counter charge and request insert are one typed member (engine-sql/persistence-journal.ts
-        // insertWriteRequest), not an executeRaw statement, so admission-commit also pauses after that member returns.
-        engine.insertWriteRequest = async function (this: BrainEngine, row: Parameters<BrainEngine['insertWriteRequest']>[0]) {
-          const stored = await insertRequest.call(this, row);
-          if (boundary === 'admission-commit' && !observed) await pause(this);
-          return stored;
-        } as BrainEngine['insertWriteRequest'];
-        // The request lookup is the typed readWriteRequest member; Postgres runs it on its own pool, not through executeRaw.
-        engine.readWriteRequest = async function (this: BrainEngine, ...args: Parameters<BrainEngine['readWriteRequest']>) {
-          const found = await readRequest.apply(this, args);
-          if (boundary === 'request-lookup' && this === engine && !observed) await pause(this);
-          return found;
-        } as BrainEngine['readWriteRequest'];
         pending = interrupted === 'job-abort'
           ? withSubmissionAuthority(APPLICATION_AUTHORITY, () => performSync(engine, f.opts), abort.signal)
           : performSync(engine, { ...f.opts, ...(interrupted === 'caller-abort' ? {} : { signal: abort.signal }) });
@@ -765,7 +728,7 @@ for (const boundary of ['pass-pin-commit', 'pass-classify', 'foreground', 'freez
         resume(); timer?.mockRestore();
         await outer.catch(() => {}); await pending?.catch(() => {});
         await disposePersistenceConsumer(engine);
-        engine.executeRaw = execute; engine.transaction = transaction; engine.insertWriteRequest = insertRequest; engine.readWriteRequest = readRequest;
+        engine.executeRaw = execute; engine.transaction = transaction;
         if (leasedKey) await engine.executeRaw('DELETE FROM gbrain_cycle_locks WHERE id=$1', [leasedKey]);
         rmSync(parent, { recursive: true, force: true });
       }
@@ -877,7 +840,6 @@ check('cancellation while a pass waits on an accepted request leaves its receipt
 
 for (const boundary of ['accepted-commit', 'receipt-banking'] as const) check(`cancellation at ${boundary} still banks accepted work without admitting the next page`, async engine => {
   const f = await fixture(engine, 2), execute = engine.executeRaw, transaction = engine.transaction, abort = new AbortController();
-  const insertRequest = engine.insertWriteRequest, stampClaim = engine.stampWriteClaim;
   let accepted = false, claimed = false, observed = false;
   engine.executeRaw = async function (this: BrainEngine, sql: string, params?: unknown[]) {
     const rows = await execute.call(this, sql, params);
@@ -888,17 +850,6 @@ for (const boundary of ['accepted-commit', 'receipt-banking'] as const) check(`c
     if (boundary === 'receipt-banking' && claimed && !observed && this !== engine && isLeaseCheck(sql)) { observed = true; abort.abort(); }
     return rows;
   } as BrainEngine['executeRaw'];
-  // Admission and the claim stamp run through the typed insertWriteRequest and stampWriteClaim members, not executeRaw.
-  engine.insertWriteRequest = async function (this: BrainEngine, row: Parameters<BrainEngine['insertWriteRequest']>[0]) {
-    const inserted = await insertRequest.call(this, row);
-    accepted = true;
-    return inserted;
-  } as BrainEngine['insertWriteRequest'];
-  engine.stampWriteClaim = async function (this: BrainEngine, ...args: Parameters<BrainEngine['stampWriteClaim']>) {
-    const stamped = await stampClaim.apply(this, args);
-    if (accepted) claimed = true;
-    return stamped;
-  } as BrainEngine['stampWriteClaim'];
   engine.transaction = async function (this: BrainEngine, run: (tx: BrainEngine) => Promise<unknown>) {
     const result = await transaction.call(this, run);
     if (boundary === 'accepted-commit' && accepted && !observed) { observed = true; abort.abort(); }
@@ -918,12 +869,12 @@ for (const boundary of ['accepted-commit', 'receipt-banking'] as const) check(`c
     expect(before.pages).toHaveLength(1);
     expect(before.effects).toEqual([]);
     expect(before.source).toEqual([{ last_commit: null, last_sync_at: null }]);
-    engine.executeRaw = execute; engine.transaction = transaction; engine.insertWriteRequest = insertRequest; engine.stampWriteClaim = stampClaim;
+    engine.executeRaw = execute; engine.transaction = transaction;
     // The next pass imports only the page the stopped pass never admitted.
     expect(await performSync(engine, f.opts)).toMatchObject({ status: 'first_sync', added: 1, filesImported: 1 });
     expect(await engine.executeRaw('SELECT * FROM persistence_requests WHERE id=$1', [before.requests[0].id])).toEqual(before.requests);
     expect(await engine.executeRaw("SELECT id FROM persistence_requests WHERE source_id=$1 AND intent->>'kind'='managed_sync_import'", [f.id])).toHaveLength(2);
-  } finally { engine.executeRaw = execute; engine.transaction = transaction; engine.insertWriteRequest = insertRequest; engine.stampWriteClaim = stampClaim; }
+  } finally { engine.executeRaw = execute; engine.transaction = transaction; }
 });
 
 /** How soon an aborted sync returns: a stop check and one receipt read, far under the 5 s write wait it used to sit out. */

@@ -593,8 +593,19 @@ export function parseRegisterClientArgs(args: string[]): RegisterClientArgs {
  * is impossible inside a tx — optional-column degrades must be decided here,
  * outside, once.
  */
-export async function preflightOauthClientColumns(engine: Pick<BrainEngine, 'readOauthClientColumns'>): Promise<Set<string>> {
-  return new Set(await engine.readOauthClientColumns('preflight'));
+export async function preflightOauthClientColumns(input: Pick<BrainEngine, 'readOauthClientColumns'> | SqlQuery): Promise<Set<string>> {
+  // SQL callers retain their executor (and transaction/deadline); Rust uses
+  // its typed store read because it has no information_schema surface.
+  if (typeof input === 'function') {
+    const rows = await input`
+      SELECT column_name FROM information_schema.columns
+      WHERE table_name = 'oauth_clients'
+        AND table_schema = current_schema()
+        AND column_name IN ('token_ttl', 'surface', 'federated_read', 'source_id', 'deleted_at')
+    `;
+    return new Set(rows.map(row => String(row.column_name)));
+  }
+  return new Set(await input.readOauthClientColumns('preflight'));
 }
 
 export interface RegisterScopedClientOpts {

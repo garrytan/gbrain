@@ -10,14 +10,15 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { QUARANTINE_KEY } from '../quarantine.ts';
-import { getWriteGateHold, parseHoldRef } from '../write-gate-store.ts';
+import { getWriteGateHold, getWriteGateHoldRaw, parseHoldRef } from '../write-gate-store.ts';
 import { admitsTrust, compareTrust, storedTrustTier, trustLabel, type TrustTier } from '../trust/tier.ts';
 import { ACTIVATION_REASON_FAMILIES, ACTIVATION_TIER_CEILING, rederiveHiddenSql, type EligibilityTable } from './sql.ts';
 import { FILTER_POLICY_FLOOR, loadTrustReadConfig, type TrustReadConfig } from './policy.ts';
 import { PROACTIVE_SURFACES, type ProactiveSurface } from './registry.ts';
 import { trustFields, trustLabelWords } from './labels.ts';
 
-type Exec = Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'listWriteGateReceiptsFor' | 'getWriteGateHoldRow' | 'readTakeTrustRef'>;
+type Exec = Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'listWriteGateReceiptsFor' | 'readTakeTrustRef'>
+  & Partial<Pick<BrainEngine, 'getWriteGateHoldRow'>>;
 
 export type ExplainRef =
   | { kind: 'row'; table: Exclude<EligibilityTable, 'pages'>; id: number }
@@ -94,7 +95,9 @@ export async function explainTrust(engine: Exec, ref: string): Promise<TrustExpl
   if (!parsed) return empty();
 
   if (parsed.kind === 'hold') {
-    const hold = await getWriteGateHold(engine, parsed.id);
+    const hold = engine.getWriteGateHoldRow
+      ? await getWriteGateHold(engine as Pick<BrainEngine, 'getWriteGateHoldRow'>, parsed.id)
+      : await getWriteGateHoldRaw(engine, parsed.id);
     if (!hold) return empty();
     const tier = storedTrustTier(hold.tier);
     const held = hold.status === 'held' || hold.status === 'dropped';

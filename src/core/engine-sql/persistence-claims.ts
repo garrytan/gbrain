@@ -287,7 +287,7 @@ export function probeLiveConsumerRows(exec: LegacyUnscopedRead, probe: ConsumerP
   return exec.executeRaw<ConsumerRowRead>(PROBE_LIVE_CONSUMERS_SQL, [probe.hostId, [...probe.kinds], probe.pid, probe.nonce, probe.liveMs], opts);
 }
 
-export async function renewConsumerRow(exec: SqlExecutor, r: ConsumerRenewal, opts?: QueryOpts): Promise<void> {
+export async function renewConsumerRow(exec: Pick<SqlExecutor, 'executeRaw'>, r: ConsumerRenewal, opts?: QueryOpts): Promise<void> {
   await exec.executeRaw(RENEW_CONSUMER_SQL, [r.hostId, r.pid, r.nonce, r.pidNs, r.kind, r.mode, r.restartRequired, r.rootBarrierAgeMs,
     r.pool, r.hostJsonPath, r.persistenceHome, r.mintedUnder, r.version, r.purgeMs, r.bootId, r.processStart], opts);
 }

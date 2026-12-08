@@ -21,7 +21,6 @@
  *   change re-arms the paid fallback.
  */
 import type { BrainEngine } from '../engine.ts';
-import { answersFromCatalog, catalogTableExists } from '../rust-engine/store-members/catalog.ts';
 import { CONVERSATION_UNRESOLVED, RELINK_REASONS } from './relink-reasons.ts';
 import { AUTHORED_LINK_SOURCES } from './conversation-entity-hints.ts';
 
@@ -54,11 +53,9 @@ export const conversationPaidSql = `EXISTS (SELECT 1 FROM fact_relink_attempts p
   WHERE pa.source_id = f.source_id AND pa.tier = '${PAID_REEXTRACT}' AND pa.target_slug = f.source_markdown_slug AND pa.reason = COALESCE(pp.content_hash, ''))`;
 
 /**
- * Whether the brain has the `fact_relink_attempts` table. The Rust engine answers from its `facts` capability
- * (rust-engine/store-members/catalog.ts); PGLite and Postgres ask the catalog.
+ * Whether the brain has the `fact_relink_attempts` table, through the owning engine member.
  */
 export async function hasRelinkAttemptsTable(db: BrainEngine): Promise<boolean> {
-  if (answersFromCatalog(db)) return catalogTableExists(db, 'fact_relink_attempts');
   return db.factRelinkAttemptsTableExists();
 }
 

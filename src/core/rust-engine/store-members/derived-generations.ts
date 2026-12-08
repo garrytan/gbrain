@@ -24,7 +24,6 @@ import { storeCall, type StoreMember } from './common.ts';
 export const readLiveGenerationRow: StoreMember<[key: GenerationRowKey], LiveGenerationRow | null> = async (brain, key) =>
   storeCall({ member: 'readLiveGenerationRow', sourceId: key.sourceId }, () => brain.readLiveGenerationRow(key));
 
-/** Supersedes `liveId`, activates `row` with `items` and deletes the key's held row; resolves the new id. */
 export const activateGenerationRows: StoreMember<[key: GenerationRowKey, liveId: number | null, row: GenerationActivationRow,
   items: readonly GenerationLedgerRow[]], number> = async (brain, key, liveId, row, items) => {
   checkGenerationJsonNumbers('activateGenerationRows', 'completeness', row.completeness);
@@ -64,12 +63,10 @@ export const clearGenerationAttempts: StoreMember<[holdId: string], void> = asyn
 export const readGenerationRestored: StoreMember<[key: GenerationRowKey], boolean> = async (brain, key) =>
   storeCall({ member: 'readGenerationRestored', sourceId: key.sourceId }, () => brain.readGenerationRestored(key));
 
-/** Deletes the `tie` held rows of `kind` in `sourceId` whose owner key starts with `ownerPrefix`. */
 export const clearTieHeldGenerationRows: StoreMember<[sourceId: string, kind: string, ownerPrefix: string], void> = async (brain, sourceId, kind, ownerPrefix) => {
   await storeCall({ member: 'clearTieHeldGenerationRows', sourceId }, () => brain.clearTieHeldGenerationRows(sourceId, kind, ownerPrefix));
 };
 
-/** The valve window `windowKey` of the key's source and kind. */
 export const readGenerationValve: StoreMember<[key: GenerationRowKey, windowKey: string], GenerationValveRow> = async (brain, key, windowKey) =>
   storeCall({ member: 'readGenerationValve', sourceId: key.sourceId }, () => brain.readGenerationValve(key, windowKey));
 
@@ -94,7 +91,6 @@ export const listHeldGenerationRows: StoreMember<[sourceIds: readonly string[], 
     return storeCall({ member: 'listHeldGenerationRows' }, () => brain.listHeldGenerationRows([...sourceIds], kind, { ...checked }));
   };
 
-/** The item keys of `itemKeys` that a generation of `key` not held records without retiring them. */
 export const listRecordedFenceItemKeys: StoreMember<[key: GenerationRowKey, itemKeys: readonly string[]], Array<{ item_key: string }>> =
   async (brain, key, itemKeys) =>
     storeCall({ member: 'listRecordedFenceItemKeys', sourceId: key.sourceId }, () => brain.listRecordedFenceItemKeys(key, [...itemKeys]));

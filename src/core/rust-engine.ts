@@ -22,6 +22,7 @@ import type { Capability, EngineCapabilities } from './engine-capabilities.ts';
 import type { EngineConfig } from './types.ts';
 import type { GBrainConfig } from './config.ts';
 import { capabilityMissing } from './rust-engine/errors.ts';
+import { requireUtcSession } from './rust-engine/session-zone.ts';
 import { opError } from './ops/contract.ts';
 import { transactionAborted } from './postgres-engine/transaction-abort.ts';
 import { RUST_ENGINE_MEMBERS } from './rust-engine/members.ts';
@@ -316,6 +317,7 @@ export class RustEngine implements BrainEngine {
    * disconnected, and that `connect` rejects `engine_closed`.
    */
   async connect(config: EngineConfig): Promise<void> {
+    requireUtcSession(config);
     this._savedConfig = config;
     if (this._connected) return;
     await this._electOnce();

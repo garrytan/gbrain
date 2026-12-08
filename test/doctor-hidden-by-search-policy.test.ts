@@ -156,7 +156,7 @@ describe('checkHiddenBySearchPolicy', () => {
 
   test('SQL error → warn, not throw', async () => {
     const broken = {
-      countPagesHiddenByPrefix: async () => {
+      executeRaw: async () => {
         throw new Error('boom');
       },
     } as unknown as BrainEngine;

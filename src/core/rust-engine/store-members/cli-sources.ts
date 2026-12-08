@@ -24,7 +24,6 @@ import { refusing } from './constraint-errors.ts';
 export const listLocalPathSources: StoreMember<[], LocalPathSourceRow[]> = async (brain) =>
   (await storeCall({ member: 'listLocalPathSources' }, () => brain.listLocalPathSources())) as LocalPathSourceRow[];
 
-/** Every source with a local path as `{ id, local_path }`: the store's local-path source rows without `archived`. */
 export const listSourcePathRows: StoreMember<[], SourcePathRow[]> = async (brain) =>
   ((await storeCall({ member: 'listSourcePathRows' }, () => brain.listLocalPathSources())) as LocalPathSourceRow[]).map(({ id, local_path }) => ({ id, local_path }));
 
@@ -34,10 +33,12 @@ export const listSourceRoutingRows: StoreMember<[], SourceRoutingRow[]> = async 
 export const countDefaultSourceSplit: StoreMember<[], DefaultSourceSplit> = async (brain) =>
   (await storeCall({ member: 'countDefaultSourceSplit' }, () => brain.countDefaultSourceSplit())) as DefaultSourceSplit;
 
-/**
- * Live sources last synced more than seven days ago, by id. PGLite and Postgres compare with the database clock
- * (`now()`); the Rust store has no database clock, so this compares with the process clock.
- */
+async function sourceCheckRow(brain: StoreBrain, member: string, sourceId: string): Promise<SourceCheckRow | null> {
+  const rows = (await storeCall({ member, sourceId }, () => brain.listSourceRecords())) as SourceRecordRow[];
+  const row = rows.find(r => r.id === sourceId);
+  return row ? { id: row.id, local_path: row.local_path, config: row.config, archived: row.archived === true } : null;
+}
+
 export const listStaleSyncSourceIds: StoreMember<[], string[]> = async (brain) => {
   const rows = (await storeCall({ member: 'listStaleSyncSourceIds' }, () => brain.listAllSources({}))) as Array<{ id: string; last_sync_at: string | null }>;
   const staleBefore = Date.now() - 7 * 86_400_000;
@@ -51,7 +52,6 @@ export const listSourceIds: StoreMember<[], string[]> = async (brain) => {
   return rows.map(r => r.id).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 };
 
-/** The only source's id, or null when the store has none or several. */
 export const readSoleSourceId: StoreMember<[], string | null> = async (brain) => {
   const rows = (await storeCall({ member: 'readSoleSourceId' }, () => brain.listSourceRecords())) as SourceRecordRow[];
   return rows.length === 1 ? rows[0]!.id : null;
@@ -60,22 +60,17 @@ export const readSoleSourceId: StoreMember<[], string | null> = async (brain) =>
 /** Takes no lock: the store's source records do not lock rows (like lockSourceRow). */
 export const lockAllSourceRows: StoreMember<[mode: 'update' | 'share'], void> = async () => {};
 
-async function sourceCheckRow(brain: StoreBrain, member: string, sourceId: string): Promise<SourceCheckRow | null> {
-  const rows = (await storeCall({ member, sourceId }, () => brain.listSourceRecords())) as SourceRecordRow[];
-  const row = rows.find(r => r.id === sourceId);
-  return row ? { id: row.id, local_path: row.local_path, config: row.config, archived: row.archived === true } : null;
-}
-
 export const readSourceRow: StoreMember<[sourceId: string], SourceCheckRow | null> = (brain, sourceId) =>
   sourceCheckRow(brain, 'readSourceRow', sourceId);
 
 /** The active sources with their raw config, from the store's source records (it keeps no separate statement for them). */
+
 export const listActiveSourceConfigs: StoreMember<[], ActiveSourceConfigRow[]> = async (brain) => {
   const rows = (await storeCall({ member: 'listActiveSourceConfigs' }, () => brain.listSourceRecords())) as SourceRecordRow[];
   return rows.filter(row => row.archived !== true).map(({ id, config }) => ({ id, config, archived: false }));
 };
 
-/** The store serializes its writes and the Rust engine runs no SQL transaction, so there is no row lock to take. */
+
 export const lockSourceRow: StoreMember<[sourceId: string], SourceCheckRow | null> = (brain, sourceId) =>
   sourceCheckRow(brain, 'lockSourceRow', sourceId);
 
@@ -89,7 +84,6 @@ export const lockSourceForUpdate: StoreMember<[sourceId: string], void> = async 
 export const countSourcePages: StoreMember<[sourceId: string, opts?: { includeDeleted?: boolean }], number> = async (brain, sourceId, opts) =>
   Number(await storeCall({ member: 'countSourcePages', sourceId }, () => brain.countSourcePages(sourceId, opts?.includeDeleted === true)));
 
-/** `state` and `reason` are the page's embedding hold (rust/docs/store/sources.md), else null. */
 export const readPageSizeRows: StoreMember<[sourceId: string, maxBytes: number, slugs: readonly string[] | null], PageSizeRow[]> = async (brain, sourceId, maxBytes, slugs) =>
   (await storeCall({ member: 'readPageSizeRows', sourceId }, () => brain.readPageSizeRows(sourceId, maxBytes, slugs ? [...slugs] : null))) as PageSizeRow[];
 
@@ -131,16 +125,13 @@ export const insertSource: StoreMember<[row: SourceInsert], void> = async (brain
   await storeCall({ member: 'insertSource', sourceId: row.id }, () => brain.insertSource(row.id, row.name, row.local_path, row.config));
 };
 
-/**
- * Deletes the source (only an expired archive when `expiredArchiveOnly`, by the store's archive times) with its pages
- * and every record keyed by it in one store write; the pages always go with it, so `stranded` is 0. An OAuth client
- * whose source_id names the source refuses it as Postgres's oauth_clients_source_id_fkey (23503) does
- * (constraint-errors.ts).
- */
 export const deleteSourceRecord: StoreMember<[sourceId: string, opts?: { expiredArchiveOnly?: boolean }], SourceDeleteResult> = async (brain, sourceId, opts) => ({
   deleted: (await refusing<boolean>('deleteSourceRecord', () => brain.deleteSourceRecord(sourceId, opts?.expiredArchiveOnly === true))) === true,
   stranded: 0,
 });
-/** The commit the source's last sync advanced to, or null. */
+
 export const readSourceLastCommit: StoreMember<[sourceId: string], string | null> = async (brain, sourceId) =>
   await storeCall({ member: 'readSourceLastCommit', sourceId }, () => brain.readSourceLastCommit(sourceId)) as string | null;
+
+export const readOpCheckpointDoc: StoreMember<[op: string, fingerprint: string], unknown> = async (brain, op, fingerprint) =>
+  (await storeCall({ member: 'readOpCheckpointDoc' }, () => brain.readOpCheckpointDoc(op, fingerprint))) ?? null;

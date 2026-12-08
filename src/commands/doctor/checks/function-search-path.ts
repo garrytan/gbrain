@@ -14,7 +14,7 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { agentFix, checkError } from '../check-fix.ts';
-import { answersFromCatalog, catalogSkipCheck } from '../../../core/rust-engine/store-members/catalog.ts';
+import { answersFromCatalog, catalogSkipCheck } from '../catalog-probes.ts';
 import { PINNED_FUNCTION_NAMES, PINNED_PATH_SQL } from '../../../core/function-search-path.ts';
 import { v277 } from '../../../core/schema-migrations/v277-function-search-path-pg-temp.ts';
 

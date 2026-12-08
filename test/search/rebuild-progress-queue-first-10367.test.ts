@@ -7,17 +7,11 @@
  * reproduce the reporter's merge-join plan, so the test pins the plan shape that rules it out: the queue's read is its
  * own plan node, holding page_projection_jobs and no pages, and every page row the start check reads is keyed on a
  * queued slug.
- *
- * On rust-engine the check is the typed member `projectionRebuildProgress` (engine-sql/retrieval-coverage.ts), which
- * PGLite runs on its own handle, so the statement is captured by running the member's SQL through a recording handle;
- * the engine's own answer is checked too. The Rust store answers this member from its records (no plan exists there);
- * its answer is pinned by the engine-parity projection cases.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { countProjectionRebuild } from '../../src/core/search/retrieval-coverage.ts';
-import { projectionRebuildProgress } from '../../src/core/engine-sql/retrieval-coverage.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -58,6 +52,7 @@ for (const kind of testBackends()) {
       await engine.executeRaw('ANALYZE pages');
       await engine.executeRaw('ANALYZE page_projection_jobs');
       run = engine.executeRaw.bind(engine);
+      engine.executeRaw = (async (sql: string, params?: unknown[], opts?: never) => { last = { sql, params, opts }; return run(sql, params, opts); }) as typeof engine.executeRaw;
     }, 300_000);
 
     afterAll(async () => {
@@ -65,10 +60,7 @@ for (const kind of testBackends()) {
     });
 
     test('image rows left in the queue are no rebuild, and the queue is read on its own before any page', async () => {
-      const scope = { sourceIds: ['default', 'queue-first-example'], excludePrivate: true };
-      expect(await countProjectionRebuild(engine, scope)).toBeNull();
-      const recording = { executeRaw: (async (sql: string, params?: unknown[], opts?: never) => { last = { sql, params, opts }; return run(sql, params, opts); }) as BrainEngine['executeRaw'] };
-      expect(await projectionRebuildProgress(recording, scope)).toBeNull();
+      expect(await countProjectionRebuild(engine, { sourceIds: ['default', 'queue-first-example'], excludePrivate: true })).toBeNull();
       const [row] = await run('EXPLAIN (ANALYZE, FORMAT JSON) ' + last!.sql, last!.params) as Array<Record<string, unknown>>;
       const raw = Object.values(row!)[0];
       const plan = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Array<{ Plan: PlanNode }>;

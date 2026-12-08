@@ -77,9 +77,8 @@ describe('engine parity: doctor checks from the main join', () => {
       await engine.putPage('people/dave-example/old', note('Old onboarding'), { sourceId: 'zz-old' });
       const ok = await check(engine, accessPagesReadByNobodyEntry);
       await disableMember(engine, 'bob-example');
-      await restrictFolder(engine, backend, 'alpha', 'people/dave-example/', 'rule',
-        { ruleId: 'dave', readers: ['member:dave-example', 'member:owner-example'] });
-      await restrictFolder(engine, backend, 'zz-old', 'people/dave-example/', 'rule', { ruleId: 'dave-old', readers: ['member:nobody-example'] });
+      await restrictFolder(engine, backend, 'alpha', 'people/dave-example/', 'rule');
+      await restrictFolder(engine, backend, 'zz-old', 'people/dave-example/', 'rule');
       const leaver = await check(engine, accessPagesReadByNobodyEntry);
       await engine.tombstoneAccessMember('bob-example');
       await disableMember(engine, 'alice-example');

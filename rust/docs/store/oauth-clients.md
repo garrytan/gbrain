@@ -26,7 +26,8 @@ serves the same members, and the spend ledger reads the same record ([spend-log.
 TypeScript-only members (`src/core/rust-engine/store-members/jobs-oauth-clients.ts`): `readOauthClientColumns(probe)`
 names every column of the probe (the store keeps every column); `insertOauthClientGrant(row)` writes the client row through
 `insertOauthClient` and the register audit row in one write (`brain.insertOauthClientGrant(row, audit)`);
-`readTokenLifetimeClampedClients()` is `[]` (the store runs no migrations, so none clamped a client).
+`readTokenLifetimeClampedClients()` refuses with `engine_capability_missing`: the native migration-clamp audit exists,
+but the Rust adapter does not expose that audit read. It does not report an empty audit.
 
 Grant members (`src/jobs/client_grants.rs`, NAPI `families/jobs/grants.rs`; the grant audit is `oauth_grant_audit`):
 

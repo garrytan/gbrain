@@ -15,7 +15,7 @@ import type { RustEngine } from '../../rust-engine.ts';
 import type { StoreBrain } from '../store.ts';
 import { readPersistenceBrainId } from './persistence-identity.ts';
 import type { GitPushHoldRow, OrphanBindingRow, OwnerBindingRow, StalledCatchupRow } from '../../engine-sql/doctor-persistence.ts';
-
+import { SCHEMA_SQL } from '../../schema-embedded.generated.ts';
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
 /** `principal` as the two nullable arguments the store takes. */
@@ -25,6 +25,8 @@ const principalArgs = (principal: readonly [kind: string, id: string] | null): [
 
 export const listCapacityCounters: Member<'listCapacityCounters'> = async brain =>
   await storeCall({ member: 'listCapacityCounters' }, () => brain.listCapacityCounters()) as Awaited<ReturnType<BrainEngine['listCapacityCounters']>>;
+
+const schemaIndexes = new Set([...SCHEMA_SQL.matchAll(/CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)/gi)].map(match => match[1]));
 
 export const listLifetimeCounters: Member<'listLifetimeCounters'> = async brain =>
   await storeCall({ member: 'listLifetimeCounters' }, () => brain.listLifetimeCounters()) as Awaited<ReturnType<BrainEngine['listLifetimeCounters']>>;
@@ -115,12 +117,11 @@ export const listOwnerBindings: Member<'listOwnerBindings'> = async (brain, host
  * records, so no index can be missing, invalid or still being built. Every name reads valid: doctor
  * `persistence_request_indexes` prints what a healthy SQL brain prints and `gbrain repair request-indexes` applies nothing.
  */
-export const readRequestIndexStates: Member<'readRequestIndexStates'> = async (_brain, names) =>
-  names.map(name => ({ name, valid: true, phase: null, blocks_done: null, blocks_total: null }));
+export const readRequestIndexStates: Member<'readRequestIndexStates'> = async (brain, names) => {
+  await storeCall({ member: 'readRequestIndexStates' }, () => brain.readDatabaseClock());
+  return names.map(name => ({ name, valid: schemaIndexes.has(name) ? true : null, phase: null, blocks_done: null, blocks_total: null }));
+};
 
-// ---- empty: the store has no writer for the relation ---------------------------------------------------------------
-
-/** No consumer heartbeat is recorded (persistence_consumers has no writer). */
 export const readLiveConsumerSummary: Member<'readLiveConsumerSummary'> = async () => ({ live: '0', oldest_hours: null });
 /** Served from the store's effect records (persistence/writer_status_queue.rs). */
 export const countParkedEffects: Member<'countParkedEffects'> = async (brain, sourceIds) =>

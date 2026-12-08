@@ -7,7 +7,7 @@ import { preparationBudgetMs } from '../../../core/persistence/preparation-budge
 import { readPreparationPolicy } from '../../../core/persistence/switches.ts';
 import { resolvePrepare, resolveSessionTimeouts } from '../../../core/db.ts';
 import { agentFix, checkError, doctorVerify } from '../check-fix.ts';
-import { answersFromCatalog, catalogSkipCheck } from '../../../core/rust-engine/store-members/catalog.ts';
+import { answersFromCatalog, catalogSkipCheck } from '../catalog-probes.ts';
 import { lostCallerWrites } from '../../../core/repair/failed-writes.ts';
 import { readCapacityThresholds } from '../../../core/persistence/capacity-forecast.ts';
 import { doctorCapacityForecast, forecastOrNull } from '../capacity-memo.ts';

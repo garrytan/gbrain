@@ -18,13 +18,7 @@ const row = (source_id: string, state: string, pending: number) => ({
 
 const fakeEngine = (rows: ReturnType<typeof row>[]) => ({
   getConfig: async () => null,
-  executeRaw: async () => [{ n: 0 }],
-  readMentionIndexStatus: async (sourceIds: string[]) => rows.filter(r => sourceIds.includes(r.source_id)),
-  countLivePagesInSource: async () => 0,
-  countMentionDueSince: async () => 0,
-  countPagesDueForMentions: async () => 0,
-  countPagesDueForMentionsAt: async () => ({ n: 0, countedAt: '2026-12-02T00:00:00.000000Z' }),
-  recountMentionIndexStatus: async () => undefined,
+  executeRaw: async (sql: string) => (sql.includes('FROM mention_index_status') ? rows : [{ n: 0 }]),
 }) as never;
 
 function collectArgvs(rendered: ReturnType<typeof renderAction>): string[][] {

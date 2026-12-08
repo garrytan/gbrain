@@ -5,7 +5,7 @@
  * statements and parameters (composed with sqlFragment); only its home moved. Statements that also read facts, takes or the
  * purge ledgers stay with their callers.
  */
-import type { SqlExecutor } from './executor.ts';
+import type { RawQuery, SqlExecutor } from './executor.ts';
 import { joinFragments, sqlFragment, type SqlFragment } from './fragment.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 
@@ -225,6 +225,12 @@ export async function getWriteGateHoldRow(exec: LegacyUnscopedRead, id: number):
   return rows[0] ? toHoldRow(rows[0]) : null;
 }
 
+/** The same unscoped hold read for a legacy caller that owns only executeRaw. */
+export async function getWriteGateHoldRowRaw(exec: RawQuery, id: number): Promise<WriteGateHoldRow | null> {
+  const [row] = await exec.executeRaw<Record<string, unknown>>(`${HOLD_SELECT} WHERE id = $1`, [id]);
+  return row ? toHoldRow(row) : null;
+}
+
 export async function decideWriteGateHold(exec: SqlExecutor, id: number, status: 'released' | 'dropped', decidedBy: string): Promise<boolean> {
   const rows = await exec.executeRaw<{ id: string }>(
     `UPDATE write_gate_holds SET status = $2, decided_at = now(), decided_by = $3 WHERE id = $1 AND status = 'held' RETURNING id::text AS id`,
@@ -287,4 +293,3 @@ export async function listTrustAllowRuleRows(exec: LegacyUnscopedRead, opts: Tru
     `SELECT * FROM trust_allow_rules WHERE ($1::boolean OR removed_at IS NULL) AND ($2::text[] IS NULL OR source_id = ANY($2::text[])) ORDER BY id`,
     [opts.includeRemoved === true, opts.sourceIds?.length ? opts.sourceIds : null]);
 }
-

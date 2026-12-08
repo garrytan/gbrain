@@ -7,7 +7,7 @@
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { checkError } from '../check-fix.ts';
-import { answersFromCatalog, catalogSkipCheck } from '../../../core/rust-engine/store-members/catalog.ts';
+import { answersFromCatalog, catalogSkipCheck } from '../catalog-probes.ts';
 
 async function runDatabaseEncoding(ctx: DoctorContext): Promise<Check[]> {
   const engine = connectedEngine(ctx);

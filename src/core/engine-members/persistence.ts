@@ -46,6 +46,7 @@ import type { RefreshTiming, WorktreeAdmission, WorktreeAdmissionKey } from '../
 import type { SegmentedGateEvidenceRow } from '../engine-sql/writer-versions.ts';
 import type { TerminalIntentCompaction, WriteRequestGroupInsert } from '../engine-sql/persistence-journal.ts';
 import type { IncompleteSyncReceiptRow, IncompleteSyncReceiptSpec, OpenPassWorkSpec } from '../engine-sql/checkpoint-validation.ts';
+import type { LocalWriterListRow } from '../engine-sql/persistence-state.ts';
 
 export interface PersistenceMembers {
   /** The atom generation a page's content keys on (engine-sql/atom-generation.ts): the kept content's, else the current one, 0 with none. Reads op_checkpoints. */
@@ -653,4 +654,8 @@ export interface PersistenceMembers {
   readLedgerSource(sourceId: string, opts?: { batch?: boolean }): Promise<LedgerSource | null>;
   /** The sources with a belief event about `subjectKey` in their current incarnation, by id (engine-sql/belief.ts). */
   listCoveredSources(subjectKey: string): Promise<string[]>;
+
+  writerReleaseStore(): Promise<import('../engine-sql/writer-release.ts').WriterReleaseStore>;
+  listLocalWriters(opts: { before: string | null; limit: number }): Promise<LocalWriterListRow[]>;
+  revokeLocalWriterRow(id: string): Promise<boolean>;
 }

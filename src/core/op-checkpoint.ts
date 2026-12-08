@@ -1,5 +1,6 @@
 import { createHash } from 'crypto';
 import type { BrainEngine } from './engine.ts';
+import { purgeStaleCheckpoints as purgeStaleCheckpointsRaw } from './engine-sql/op-checkpoint.ts';
 import { withRetry, BULK_RETRY_OPTS, RetryAbortError } from './retry.ts';
 
 /** Max paths per append-INSERT round-trip; bounds the param-array size. */
@@ -432,7 +433,9 @@ export async function purgeStaleCheckpoints(
 ): Promise<number> {
   try {
     // A typed engine member (engine-sql/op-checkpoint.ts; the Rust store answers it too).
-    return await engine.purgeStaleCheckpoints(ttlDays);
+    return await (engine.purgeStaleCheckpoints
+      ? engine.purgeStaleCheckpoints(ttlDays)
+      : purgeStaleCheckpointsRaw(engine, ttlDays));
   } catch (e) {
     console.error('[op-checkpoint] purge failed:', (e as Error).message);
     return 0;

@@ -3,7 +3,31 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const DOCTOR_MEMBERS = {
-  // health: doctor reads, second set (engine-sql/doctor-derived.ts)
+  listAccessGroupMemberships: 'access_control',
+  listAccessMemberStatuses: 'access_control',
+  readFeedbackStatus: 'health',
+  listAccessMemberRows: 'access_control',
+  isAccessStateUnreadable: 'access_control',
+  readSyncAdmissionSettingRow: 'config',
+  listSourceCheckpointRecords: 'persistence_journal',
+  insertOpCheckpointIfAbsent: 'persistence_journal',
+  upsertFenceTrendRunRecord: 'persistence_journal',
+
+
+  // doctor checkpoint reads (engine-sql/doctor-checkpoints.ts)
+  listFenceCandidateRecords: 'persistence_journal',
+  listDerivedOriginParks: 'persistence_journal',
+  listFenceCensusSources: 'sources',
+  readFencePassHorizon: 'health',
+  listFenceCensusPagesById: 'pages',
+  listFenceCensusPagesUpdated: 'pages',
+  listLiveFencePageIds: 'pages',
+  readFenceScanRecord: 'persistence_journal',
+  writeFenceScanRecord: 'persistence_journal',
+  upsertFenceCandidatePart: 'persistence_journal',
+  clearFenceCandidateParts: 'persistence_journal',
+  readFenceTrendRecords: 'persistence_journal',
+  // Retained Part 6 registrations not present in Part 5.
   readIgnoredPrivacyLabelCounts: 'health',
   countSafeIndexPending: 'health',
   countCredentialProjectionPending: 'health',
@@ -34,7 +58,6 @@ export const DOCTOR_MEMBERS = {
   readExtractRollup7d: 'health',
   readExtractKindRollup7d: 'health',
   listRecordedHaltReasons7d: 'health',
-  // doctor page reads (engine-sql/doctor-pages.ts)
   listOversizedPages: 'health',
   listScraperJunkCandidates: 'health',
   countMarkedPages: 'health',
@@ -68,27 +91,16 @@ export const DOCTOR_MEMBERS = {
   listRecentPageBodies: 'health',
   countSegmentedRecentPages: 'health',
   countPagesHiddenByPrefix: 'health',
-  // doctor search and knowledge reads (engine-sql/doctor-search.ts)
   listOrphanedAliasCounts: 'health',
   readSoftDeletedAliasCounts: 'health',
   listPageTypePairs: 'health',
-
-  // doctor reads, second set (engine-sql/doctor-acc.ts; rust/docs/store/cli-reads-doctor-acc.md)
-  isAccessStateUnreadable: 'access_control',
   listRawOnlyRules: 'access_control',
   listAudienceMemberIds: 'access_control',
   listLabelledOnlyMemberIds: 'access_control',
-  listAccessMemberRows: 'access_control',
-  // Doctor reads of the checks from the main join (engine-sql/doctor-join.ts), served from the store's access members,
-  // groups, pages, folder rules, sources and member links (store-members/doctor-join.ts).
-  listAccessMemberStatuses: 'access_control',
-  listAccessGroupMemberships: 'access_control',
   listPagesReadByNobody: 'access_control',
   listRulePagesReadByNobody: 'access_control',
   listGoogleSourceMembers: 'access_control',
   listOwnerMemberLinks: 'access_control',
-  // The owner-flip reads (engine-sql/doctor-join.ts): the sources with their owner records, the source's bound members,
-  // and the derived entities with a live fact (store-members/doctor-join.ts).
   listSourceOwnerRecordRows: 'sources',
   listSourceBoundMemberIds: 'access_control',
   listActiveDerivedOwnerEntities: 'facts',
@@ -112,12 +124,7 @@ export const DOCTOR_MEMBERS = {
   originIndexPresent: 'health',
   readChronicleLedgerStats: 'health',
   readChronicleDuplicateEvents: 'health',
-  readFeedbackStatus: 'health',
   listVolunteerChannels: 'health',
-
-  // doctor checkpoint reads (engine-sql/doctor-checkpoints.ts)
-  listFenceCandidateRecords: 'persistence_journal',
-  listDerivedOriginParks: 'persistence_journal',
   listPurgeParks: 'persistence_journal',
   readSoakCounterRows: 'persistence_journal',
   listUnfinishedManagedSyncCursors: 'persistence_journal',
@@ -131,15 +138,12 @@ export const DOCTOR_MEMBERS = {
   listCredentialResealHoldRows: 'persistence_journal',
   readDoctorLastKnown: 'health',
   writeDoctorLastKnown: 'health',
-  readSyncAdmissionSettingRow: 'config',
   readLatestConnectorReceipt: 'ingest_log',
   listFactsAbsorbFailureGroups: 'ingest_log',
-  // Doctor terminal reads: the grouped terminal write failure aggregate, its drill-down batch and the open-pass blocker statements doctor ran through executeRaw
   readTerminalFailureGroups: 'persistence_journal',
   listTerminalFailureBatch: 'persistence_journal',
   listOpenPassCheckpointBlockers: 'persistence_journal',
   listWorktreeBlockerRequests: 'persistence_journal',
-  // Doctor brain reads: the page, tag, fact, source and checkpoint statements the storage, archive, backup, git-hold and connector checks ran through executeRaw
   listInterimStoredObjectCounts: 'health',
   readOldestSourceCreatedAt: 'sources',
   listVisibilityCandidatePages: 'health',
@@ -148,11 +152,8 @@ export const DOCTOR_MEMBERS = {
   listReaderCandidatePages: 'health',
   listContentBlockedReceipts: 'persistence_journal',
   listPassAdmittedReceipts: 'persistence_journal',
-  // The legacy_slug_spellings check: row security (the store has none) and the candidate page scan
   readRowSecurityTables: 'health',
   listSlugSpellingCandidates: 'health',
-  // gbrain repair slug-spelling's preview: the server encoding (always UTF8), row security (none), the source row, the source
-  // candidate scan, the same-printed-name read and the page slug re-check
   readServerEncoding: 'health',
   readRowSecurityBrainTables: 'health',
   readSlugRepairSource: 'health',
@@ -160,19 +161,15 @@ export const DOCTOR_MEMBERS = {
   readSpellingKeyPages: 'health',
   readPageSlugInSource: 'health',
   readSlugRepairPage: 'health',
-  // Doctor sync reads: the managed-sync cursor, failure and orphan statements doctor ran through executeRaw
   listManagedSyncCursorFailureRows: 'persistence_journal',
   listManagedSyncOrphanRowsets: 'persistence_journal',
   listDurableManagedSyncFailureKeys: 'persistence_journal',
-  // doctor reads over sources (engine-sql/doctor-sources.ts)
   readDoctorSources: 'sources',
   listGuestSourceRows: 'sources',
   listCheckoutRoots: 'sources',
   listPendingRoster: 'sources',
   countDefaultSourceFiles: 'sources',
   listAdoptedSkillPackSourceIds: 'sources',
-
-  // doctor facts, fence and trust reads (engine-sql/doctor-facts-trust.ts)
   countConversationPipelinePages: 'pages',
   listPersistentWriterContention: 'ingest_log',
   countRowTrustTiers: 'facts',
@@ -180,15 +177,5 @@ export const DOCTOR_MEMBERS = {
   listTrustColumns: 'health',
   listTrustClaimTargets: 'sources',
   countClaimLiftedRows: 'pages',
-  listFenceCensusSources: 'sources',
-  readFencePassHorizon: 'health',
-  listFenceCensusPagesById: 'pages',
-  listFenceCensusPagesUpdated: 'pages',
-  listLiveFencePageIds: 'pages',
-  readFenceScanRecord: 'persistence_journal',
-  writeFenceScanRecord: 'persistence_journal',
-  upsertFenceCandidatePart: 'persistence_journal',
-  clearFenceCandidateParts: 'persistence_journal',
-  readFenceTrendRecords: 'persistence_journal',
   readBudgetLedgerDay: 'persistence_journal',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

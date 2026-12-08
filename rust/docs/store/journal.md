@@ -37,14 +37,13 @@ this engine does not have.
 
 ## TypeScript journal members
 
-Four persistence members are served on a Rust brain: `readManagedModeRows()` and `ownsSchemaTables()`
-(`src/core/rust-engine/store-members/persistence.ts:14-18`), `readPersistenceBrainId()`
-(`store-members/persistence-identity.ts:7`) and `readWriterAdminState` (`store-members/writer-admin.ts`, see
-[persistence.md](persistence.md)). No other module in `store-members/` exports a persistence member. Every other
-member below is classified `persistence_journal` (or the family named in the table) in
-`src/core/rust-engine/members/persistence.ts` and `members.ts`, so a call rejects with `engine_capability_missing`
-before any work, and `servedCapabilities()` (`store-capabilities.ts`) does not report `persistence_journal`. The
-native store methods in the table exist; no TypeScript member calls them.
+Rust exports selected typed persistence members, including managed-mode and identity reads, local-writer rows,
+request/claim operations, watermarks, and worktree heartbeats. The remaining native records are not automatically
+TypeScript API surface: the capability map in `src/core/rust-engine/members/persistence.ts` decides whether a
+BrainEngine call is delegated or rejects with `engine_capability_missing` before work. In particular, a missing or
+revoked typed grant read returns `undefined` where its member specifies that result; `readGraduationGateRow` and
+`listHostConsumerRows` explicitly refuse because graduation-custody and consumer-lease records are not retained.
+Callers 167–169 remain unmigrated.
 
 | Member | On a Rust brain | Native store method |
 | --- | --- | --- |

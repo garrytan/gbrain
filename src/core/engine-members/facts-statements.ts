@@ -32,6 +32,8 @@ import type { DerivedOriginPark } from '../persistence/derived-origin-hold.ts';
 import type { OriginRefInput } from '../engine-sql/label-door.ts';
 import type * as FactsPurgeSql from '../engine-sql/facts-purge.ts';
 
+import type * as OntologyRepairSql from '../engine-sql/ontology-repair.ts';
+
 export interface FactsStatementMembers {
   // Facts statements, doctor checks (engine-sql/facts-doctor.ts). Each runs the statement its caller ran through executeRaw.
   /** conversation_outcomes_stale: the newest unexpired extraction-outcome rows of `sourceIds`, newest id first, at most `limit`. */
@@ -668,4 +670,10 @@ export interface FactsStatementMembers {
   readLocalWriterMemberGrant(id: string): Promise<AccessGrantsSql.MemberLocalWriterGrant | undefined>;
   /** The shared-skill serving epoch, or null when the brain has no shared-skill state row. */
   readSharedSkillServingEpoch(): Promise<string | null>;
+
+  listRekeyLosers(sourceId: string, move: OntologyRepairSql.RekeyMove): Promise<Array<{ id: number | string; keep: number | string }>>;
+  deleteRekeyLosers(ids: number[]): Promise<void>;
+  repointSupersededToKept(ids: number[], keeps: number[]): Promise<void>;
+  clearOntologySlots(ids: number[]): Promise<void>;
+  listFactProvenance(sourceId: string, ids: number[]): Promise<Array<{ id: number | string; source: string | null }>>;
 }

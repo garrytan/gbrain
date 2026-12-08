@@ -597,7 +597,7 @@ describe('trust scan and core pages', () => {
     expect(all.map((r) => [r.source_id, r.slug])).toEqual([['default', 'core/a'], ['default', 'core/c'], ['default', 'core/low'], ['default', 'core/segmented'], ['other', 'core/b']]);
     expect(all[0]).toEqual({
       id: a.id, source_id: 'default', slug: 'core/a', title: 'core/a', compiled_truth: 'Core page a.', frontmatter: core,
-      segmented: false, body_bytes: null, revision: expect.any(String), withdrawn: false,
+      segmented: false, body_bytes: null, withdrawn: false,
     });
     const seg = all.find((r) => r.slug === 'core/segmented')!;
     expect(seg.segmented).toBe(true);
@@ -681,7 +681,7 @@ describe('valid-time and as-of reads', () => {
     const [first, second] = [await version(owner.id, { body: 'Version one.', title: 'Title one', revision: stale }), await version(owner.id, { body: 'Version two.', title: 'Title two', revision: stale })];
     expect(await engine.readPageVersionEdition({ pageId: owner.id, versionId: first })).toEqual({
       id: first, title: 'Title one', type: 'note', tags: ['a', 'b'], frontmatter: {}, compiled_truth: 'Version one.', timeline: null,
-      revision: stale, body_storage: 'inline', body_generation: null, write_origin: null,
+      revision: stale, body_storage: 'inline', body_generation: null,
     });
     expect(await engine.readPageVersionEdition({ pageId: owner.id, versionId: second })).toMatchObject({ id: second, compiled_truth: 'Version two.' });
     expect(await engine.readPageVersionEdition({ pageId: owner.id + 1, versionId: first })).toBeNull();

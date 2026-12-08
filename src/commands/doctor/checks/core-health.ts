@@ -16,7 +16,7 @@ import type { Check } from '../../doctor.ts';
 import { PAGE_CHILD_FK_TARGETS } from '../../../core/repair/orphan-children.ts';
 import { checkError } from '../check-fix.ts';
 import { capabilityRefusal, capabilityUnknownCheck } from '../budget.ts';
-import { answersFromCatalog, catalogSkipCheck, reportsCapability } from '../../../core/rust-engine/store-members/catalog.ts';
+import { answersFromCatalog, catalogSkipCheck, reportsCapability } from '../catalog-probes.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 
 /**

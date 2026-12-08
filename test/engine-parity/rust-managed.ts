@@ -12,9 +12,9 @@
  */
 import type { Capability } from '../../src/core/engine-capabilities.ts';
 import { servedCapabilities } from '../../src/core/rust-engine/store-capabilities.ts';
-import { RUST_MANAGED_FLAG, rustManagedRequested } from './arm-capabilities.ts';
+export const RUST_MANAGED_FLAG = 'GBRAIN_TEST_RUST_MANAGED';
+export const rustManagedRequested = (env: Record<string, string | undefined> = process.env) => env[RUST_MANAGED_FLAG] === '1';
 
-export { RUST_MANAGED_FLAG, rustManagedRequested };
 
 /** Lifts the managed_persistence hold on one Rust engine instance; throws on any other engine. Returns the engine. */
 export function liftManagedHold<E extends object>(engine: E): E {

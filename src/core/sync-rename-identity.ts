@@ -285,7 +285,7 @@ export interface ConfirmRenameOpts {
  * `decideRenameIdentities`. `target` null reads the target side from the working tree (the dirty-tree manifest,
  * whose base is HEAD).
  */
-export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'readRenameIdentityRows' | 'readLiveIdentityHolders'>, repo: string, base: string, target: string | null,
+export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'readRenameIdentityRows' | 'readLiveIdentityHolders'>>, repo: string, base: string, target: string | null,
   manifest: SyncManifest, opts: ConfirmRenameOpts): Promise<ConfirmedManifest> {
   if (!needsRenameConfirmation(manifest)) return manifest;
   const readable = (path: string) => isMarkdownFilePath(path) && !path.includes('\n');
@@ -317,7 +317,12 @@ export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'readRen
     }
   };
   // Slug byte order: two live pages can share a source_path, and the first match below must be the same page on every engine.
-  const stored = inSlugByteOrder(await perPath(titled, paths => engine.readRenameIdentityRows(opts.sourceId,
+  const readRenameRows = (paths: string[], slugs: string[]) => engine.readRenameIdentityRows
+    ? engine.readRenameIdentityRows(opts.sourceId, paths, slugs)
+    : engine.executeRaw<{ slug: string; source_path: string | null; title: string | null }>(
+      'SELECT slug, source_path, title FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND (source_path = ANY($2::text[]) OR slug = ANY($3::text[]))',
+      [opts.sourceId, paths, slugs]);
+  const stored = inSlugByteOrder(await perPath(titled, paths => readRenameRows(
     [...new Set(paths.flatMap(path => [path, sourcePathOf(path)]))], paths.map(path => resolveSlugForPath(sourcePathOf(path))))));
   for (const path of titled) {
     const row = stored.find(page => page.source_path === path || page.source_path === sourcePathOf(path))
@@ -328,8 +333,14 @@ export async function confirmRenameIdentities(engine: Pick<BrainEngine, 'readRen
   const valued = [...new Set([...basePaths, ...targetPaths])].filter(path => identityOf(path).some(identity => identity.id || identity.title));
   const live = await perPath(valued, paths => {
     const identities = paths.flatMap(identityOf);
-    return engine.readLiveIdentityHolders(opts.sourceId,
-      [...new Set(identities.flatMap(identity => identity.id ? [identity.id] : []))], [...new Set(identities.flatMap(identity => identity.title ? [identity.title] : []))]);
+    const ids = [...new Set(identities.flatMap(identity => identity.id ? [identity.id] : []))];
+    const titles = [...new Set(identities.flatMap(identity => identity.title ? [identity.title] : []))];
+    return engine.readLiveIdentityHolders
+      ? engine.readLiveIdentityHolders(opts.sourceId, ids, titles)
+      : engine.executeRaw<{ slug: string; source_path: string | null; fm_id: string | null; title: string | null }>(
+        `SELECT slug, source_path, frontmatter->>'id' AS fm_id, title FROM pages
+          WHERE source_id = $1 AND deleted_at IS NULL AND (frontmatter->>'id' = ANY($2::text[]) OR title = ANY($3::text[]))`,
+        [opts.sourceId, ids, titles]);
   });
   // A path whose identity the database refused: an inexact pair carrying it is held (the old page stays whole); on an
   // unpaired add or delete its identity is absent, which today's rules already treat as a plain add or delete.
@@ -386,5 +397,5 @@ export async function redecideHeldRename(engine: Pick<BrainEngine, 'readPageIden
 /** `computeSyncDelta` of a commit range with its renames confirmed (the commit-range half of every incremental sync). */
 export async function confirmedSyncDelta(engine: Pick<BrainEngine, 'readRenameIdentityRows' | 'readLiveIdentityHolders'>, repo: string, from: string, to: string, opts: ConfirmRenameOpts): Promise<Exclude<SyncDeltaResult, { status: 'ok' }> | { status: 'ok'; manifest: ConfirmedManifest }> {
   const delta = computeSyncDelta(repo, from, to);
-  return delta.status === 'ok' ? { status: 'ok', manifest: await confirmRenameIdentities(engine, repo, from, to, delta.manifest, opts) } : delta;
+  return delta.status === 'ok' ? { status: 'ok', manifest: await confirmRenameIdentities(engine as Pick<BrainEngine, 'executeRaw' | 'readRenameIdentityRows' | 'readLiveIdentityHolders'>, repo, from, to, delta.manifest, opts) } : delta;
 }

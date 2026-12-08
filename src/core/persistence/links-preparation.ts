@@ -16,6 +16,7 @@ import { SegmentDerivationRaced } from '../page-body/segment-derive.ts';
 import { temporalBodyOf, type TemporalBody } from '../link-temporal-apply.ts';
 import { linksFenceProjectionRows, projectLinksFence } from '../links-fence-projection.ts';
 import { isQuarantined } from '../quarantine.ts';
+export { LINK_ENDPOINTS_SQL } from '../engine-sql/link-reads.ts';
 
 /** A body that moved under an incremental read: null, so the caller takes the full pass. */
 const raced = (error: unknown): null => {

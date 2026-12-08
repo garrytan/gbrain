@@ -54,7 +54,10 @@ export const readSyncImportPageRows: StoreMember<[q: SyncImportPageQuery, window
   storeCall({ member: 'readSyncImportPageRows' }, () => brain.readSyncImportPageRows(
     { sourceId: q.sourceId, incarnation: q.incarnation, expected: q.expected, chunkerVersion: MARKDOWN_CHUNKER_VERSION },
     'ids' in window ? { ids: [...window.ids] } : { after: window.after, limit: window.limit }));
-
+/** Each found parent's first completed key (`completed_keys->0`, null for an empty array), one per parent found. */
+export const readOpCheckpointRecord: StoreMember<[op: string, fingerprint: string, opts?: { freshWithinDays?: number }], OpCheckpointRecord | null> =
+  (brain, op, fingerprint, opts) => storeCall({ member: 'readOpCheckpointRecord' }, () =>
+    brain.readOpCheckpointRecord(op, fingerprint, opts?.freshWithinDays ?? null));
 /**
  * The whole-source sync pass cursor (engine-sql/sync-pass-pages.ts `declareSyncImportPageCursor`, `FETCH n`). The store
  * has no SQL cursor: the declare records the query, and each fetch reads the next keyset page after the last id it
@@ -102,11 +105,6 @@ export const fetchSyncImportPageCursor = async function fetchSyncImportPageCurso
  * A checkpoint parent whose keys are JSON records (the repair cursor, the preview-approval sets), or null; its stamp in
  * ISO 8601 with milliseconds, and `fresh` against the store clock when `freshWithinDays` is given.
  */
-export const readOpCheckpointRecord: StoreMember<[op: string, fingerprint: string, opts?: { freshWithinDays?: number }], OpCheckpointRecord | null> =
-  (brain, op, fingerprint, opts) => storeCall({ member: 'readOpCheckpointRecord' }, () =>
-    brain.readOpCheckpointRecord(op, fingerprint, opts?.freshWithinDays ?? null));
-
-/** The parent's records replaced and stamped now; `null` deletes the parent and its paths. */
 export const writeOpCheckpointRecord: StoreMember<[op: string, fingerprint: string, completedKeys: readonly unknown[] | null], void> =
   async (brain, op, fingerprint, completedKeys) => {
     await storeCall({ member: 'writeOpCheckpointRecord' }, () => brain.writeOpCheckpointRecord(op, fingerprint, completedKeys));
@@ -134,4 +132,3 @@ export const purgeStaleAppliedCaptures: StoreMember<[ttlDays: number], number> =
 export const addSoakCounterEvent: StoreMember<[op: string, day: string, kind: string, n: number], void> = async (brain, op, day, kind, n) => {
   await storeCall({ member: 'addSoakCounterEvent' }, () => brain.addSoakCounterEvent(op, day, kind, n));
 };
-

@@ -13,6 +13,7 @@ import type { PageVersion, GetVersionsOpts, PageVersionRows } from '../../page-s
 import type { VersionHistory } from '../../page-state/versions.ts';
 import type { OverwriteCandidateRow, OverwriteLiveRow, OverwriteVersionRow } from '../../engine-sql/overwrite-reads.ts';
 import { toCreatedVersion, toVersion } from '../store-codec.ts';
+import { isAbortedTransaction, storeErrorCode } from '../store-errors.ts';
 import { refuseLegacySpelling, refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import type { PageSnapshot } from '../../page-state/types.ts';
 import { isSegmentedPage } from '../../page-body/page-shape.ts';
@@ -49,7 +50,10 @@ export const createVersion: StoreMember<[slug: string, opts?: { sourceId?: strin
   if (scope.preimage) scope.preimage = preimageFields(scope.preimage as PageSnapshot);
   await refuseLegacySpelling(brain, 'createVersion', slug, scope.sourceId as string | undefined);
   return toCreatedVersion(await storeCall({ member: 'createVersion', slug, sourceId: scope.sourceId as string | undefined },
-    () => brain.createVersion(slug, scope)));
+    () => brain.createVersion(slug, scope).catch((error: unknown) => {
+      if (storeErrorCode(error) === 'invalid_state' && !isAbortedTransaction(error)) refuseMember('createVersion', 'a segmented page');
+      throw error;
+    })));
 };
 
 export const getVersions: StoreMember<[slug: string, opts?: GetVersionsOpts<boolean>], PageVersionRows<boolean>> = async (brain, slug, opts) => {

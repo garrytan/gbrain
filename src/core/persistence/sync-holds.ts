@@ -385,7 +385,7 @@ function deleteRow(tx: HoldStore, input: { sourceId: string; incarnation: string
  * run past the file. Idempotent on (path, upstream_version); returns `skipped`
  * when a newer run already wrote this path's hold.
  */
-export async function writeGitHold(tx: Exec & Pick<BrainEngine, 'readOpCheckpointRecord'>, input: Omit<GitHoldRecord, 'version' | 'held_at' | 'updated_at'>): Promise<'inserted' | 'updated' | 'skipped'> {
+export async function writeGitHold(tx: HoldStore & Partial<Pick<BrainEngine, 'readOpCheckpointRecord'>>, input: Omit<GitHoldRecord, 'version' | 'held_at' | 'updated_at'>): Promise<'inserted' | 'updated' | 'skipped'> {
   await lockSummary(tx, input.source_id, input.incarnation);
   const existing = await readRow(tx, input.source_id, input.incarnation, input.path);
   if (existing && existing.observed_at > input.observed_at) return 'skipped';
@@ -394,7 +394,8 @@ export async function writeGitHold(tx: Exec & Pick<BrainEngine, 'readOpCheckpoin
   const attempts = existing && existing.code === input.code ? (existing.meta.attempts ?? 1) + 1 : 1;
   // #6188/#6377: a re-screen of the same bytes under the same code keeps the last repair verdict; a changed file drops it.
   const sameBytes = existing && existing.code === input.code && existing.upstream_version === input.upstream_version;
-  const keepDeleted = existing && !input.meta.keep_deleted ? await carriedKeepDeleted(tx, existing, input) : undefined;
+  const keepDeleted = existing && !input.meta.keep_deleted && tx.readOpCheckpointRecord
+    ? await carriedKeepDeleted(tx as Pick<BrainEngine, 'readOpCheckpointRecord'>, existing, input) : undefined;
   const kept = sameBytes ? { ...(existing.meta.fence_repair && !input.meta.fence_repair ? { fence_repair: existing.meta.fence_repair } : {}),
     ...(existing.meta.content_repair && !input.meta.content_repair ? { content_repair: existing.meta.content_repair } : {}) } : {};
   const record: GitHoldRecord = { version: 1, ...input, meta: { ...kept, ...(keepDeleted ? { keep_deleted: keepDeleted } : {}), ...input.meta, attempts, ...escalationStamps(existing, input, now) },

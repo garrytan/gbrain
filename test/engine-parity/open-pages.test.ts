@@ -50,7 +50,7 @@ function member(id: string, extra: Partial<AccessMemberInsert> = {}): AccessMemb
 async function seedPages(engine: BrainEngine, backend: Parameters<typeof createSource>[1]): Promise<void> {
   await createSource(engine, backend, 'team');
   await createSource(engine, backend, 'other');
-  await restrictFolder(engine, backend, 'default', 'ruled/', 'rule', { ruleId: 'ruled', readers: ['alice-example'] });
+  await restrictFolder(engine, backend, 'default', 'ruled/', 'rule');
   await restrictFolder(engine, backend, 'default', 'pending/', 'pending');
   await put(engine, 'root-page', 'default');
   await put(engine, 'notes/world-a', 'default');

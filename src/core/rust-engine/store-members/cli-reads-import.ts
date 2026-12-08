@@ -6,11 +6,11 @@
  */
 import type { GuestSourceLookupRow, LinkPageMetadataRow, PageTrustLookup, PageTrustRow, RowTrustLookup, RowTrustRow, SourceIncarnationRow, SourceRecordRow, StoredTimelineRow } from '../../engine.ts';
 import type { SyncDispatchRow } from '../../engine-sql/sync-dispatch.ts';
+import type { CanonicalTimelineRow } from '../../engine-sql/timeline.ts';
 import type { SourceStateRow } from '../../engine-sql/write-misc.ts';
 import { withDates } from '../store-codec.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { readBrainMode } from './writer-release.ts';
-
 export const listSourceRecords: StoreMember<[], SourceRecordRow[]> = async (brain) => {
   const rows: SourceRecordRow[] = await storeCall({ member: 'listSourceRecords' }, () => brain.listSourceRecords());
   return rows.map(row => withDates(row, ['last_sync_at', 'created_at', 'newest_content_at']));
@@ -19,10 +19,6 @@ export const listSourceRecords: StoreMember<[], SourceRecordRow[]> = async (brai
 export const readSourceIncarnation: StoreMember<[sourceId: string], SourceIncarnationRow | null> = (brain, sourceId) =>
   storeCall({ member: 'readSourceIncarnation', sourceId }, () => brain.readSourceIncarnation(sourceId));
 
-/**
- * The sync routing row from the store's own source reads: `claimed` is `isSourceClaimed` (a binding at the source's
- * incarnation) and `modes` is the one brain row's stored mode, as `readManagedModeRows` answers.
- */
 export const readSyncDispatchRow: StoreMember<[sourceId: string], SyncDispatchRow> = async (brain, sourceId) => {
   const member = 'readSyncDispatchRow';
   const source: SourceStateRow | null = await storeCall({ member, sourceId }, () => brain.readSourceState(sourceId));
@@ -39,10 +35,18 @@ export const readSyncDispatchRow: StoreMember<[sourceId: string], SyncDispatchRo
 export const hasCompanyBrainReceipt: StoreMember<[sourceId: string], boolean> = (brain, sourceId) =>
   storeCall({ member: 'hasCompanyBrainReceipt', sourceId }, () => brain.hasCompanyBrainReceipt(sourceId));
 
-export const readGuestSourceRow: StoreMember<[sourceId: string], GuestSourceLookupRow> = (brain, sourceId) =>
-  storeCall({ member: 'readGuestSourceRow', sourceId }, () => brain.readGuestSourceRow(sourceId));
+/**
+ * The store keeps no guest_sources table, so it answers "not a guest" for every source. A source whose config says
+ * `guest: true` is a guest source whose writer list this brain cannot hold, so the lookup refuses instead of
+ * letting the guest write guards (guests/admission.ts) pass it as an ordinary source.
+ */
 
-/** Whether the source has a guest row (guest_sources.rs), the record `guests init` writes; config alone is not one. */
+export const readGuestSourceRow: StoreMember<[sourceId: string], GuestSourceLookupRow> = async (brain, sourceId) => {
+  const guests: string[] = await storeCall({ member: 'readGuestSourceRow', sourceId }, () => brain.listGuestSourceIds([sourceId]));
+  if (guests.includes(sourceId)) refuseMember('readGuestSourceRow', `source ${sourceId} is a guest source (config guest: true) and the store keeps no guest_sources row for its writers`);
+  return storeCall({ member: 'readGuestSourceRow', sourceId }, () => brain.readGuestSourceRow(sourceId));
+};
+
 export const hasGuestSourceRow: StoreMember<[sourceId: string], boolean> = (brain, sourceId) =>
   storeCall({ member: 'hasGuestSourceRow', sourceId }, () => brain.hasGuestSourceRow(sourceId));
 
@@ -77,3 +81,7 @@ export const listAttendedOriginSlugs: StoreMember<[sourceId: string, slugs?: rea
 
 export const listStoredTimelineRows: StoreMember<[sourceId: string, slug: string], StoredTimelineRow[]> = (brain, sourceId, slug) =>
   storeCall({ member: 'listStoredTimelineRows', sourceId, slug }, () => brain.listStoredTimelineRows(sourceId, slug));
+
+export const insertCanonicalTimelineRows: StoreMember<[pageId: number, rows: CanonicalTimelineRow[]], void> = async (brain, pageId, rows) => {
+  await storeCall({ member: 'insertCanonicalTimelineRows' }, () => brain.insertCanonicalTimelineRows(pageId, rows));
+};

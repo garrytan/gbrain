@@ -60,6 +60,12 @@ export interface DbPlaneEngineReader {
   getAllConfig?(): Promise<Record<string, string>>;
   /** The stored rows of the named keys, read from the table itself (BrainEngine.getConfigValues). */
   getConfigValues?(keys: readonly string[]): Promise<Array<{ key: string; value: string }>>;
+  /** SQL callers use their own executor when typed config reads are absent. */
+  executeRaw?<T = Record<string, unknown>>(
+    sql: string,
+    params?: unknown[],
+    opts?: { signal?: AbortSignal },
+  ): Promise<T[]>;
 }
 
 /**
@@ -207,6 +213,20 @@ async function readDbPlaneMergeValues(
       ]);
       const prefixed = [...cycleKeys, ...chatKeys];
       const rows = prefixed.length > 0 ? [...scalars, ...await getConfigValues(prefixed)] : scalars;
+      for (const row of rows) {
+        if (typeof row.key !== 'string') continue;
+        if (row.value == null || row.value === '') continue;
+        values.set(row.key, row.value);
+      }
+    } catch {
+      // quiet failure — merge no-ops, config load proceeds on file/env
+    }
+  } else if (typeof engine.executeRaw === 'function') {
+    try {
+      const rows = await engine.executeRaw<{ key: string; value: string | null }>(
+        `SELECT key, value FROM config WHERE key = ANY($1) OR key LIKE 'cycle.%' OR key LIKE 'provider\\_chat\\_options.%'`,
+        [[...DB_MERGED_SCALAR_KEYS]],
+      );
       for (const row of rows) {
         if (typeof row.key !== 'string') continue;
         if (row.value == null || row.value === '') continue;

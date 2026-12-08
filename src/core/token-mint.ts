@@ -17,6 +17,7 @@
  */
 
 import type { BrainEngine } from './engine.ts';
+import type { SqlQuery } from './sql-query.ts';
 import { ALLOWED_SCOPES_LIST, assertAllowedScopes } from './scope.ts';
 import { forgetWakePrincipal } from './wakeshift/forget.ts';
 import { opError } from './ops/contract.ts';
@@ -147,11 +148,17 @@ export async function insertUnifiedToken(engine: BrainEngine, opts: {
  * that id exists (already revoked or never existed) — callers treat that as
  * already-done, not failure.
  */
-export async function revokeLegacyTokenById(engine: BrainEngine, id: string): Promise<boolean> {
+export async function revokeLegacyTokenById(engine: BrainEngine | SqlQuery, id: string): Promise<boolean> {
   if (!TOKEN_ID_RE.test(id)) {
     throw new Error(`not a token id (expected a UUID): ${id}`);
   }
-  const revoked = await engine.revokeAccessToken(id) !== null;
+  const revoked = typeof engine === 'function'
+    ? (await engine`
+      UPDATE access_tokens SET revoked_at = now()
+      WHERE id = ${id}::uuid AND revoked_at IS NULL
+      RETURNING 1 AS ok
+    `).length > 0
+    : await engine.revokeAccessToken(id) !== null;
   if (revoked) await forgetWakePrincipal(engine, { kind: 'legacy_token', id });
   return revoked;
 }

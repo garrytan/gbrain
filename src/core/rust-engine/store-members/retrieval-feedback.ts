@@ -6,6 +6,7 @@
  * brain.
  */
 import type { AppliedRatingRow, RetrievalEventInsert, RetrievalEventRead, RetrievalRatingBatch } from '../../engine-sql/retrieval-feedback.ts';
+import { withDates } from '../store-codec.ts';
 import { storeCall } from './common.ts';
 import type { StoreMember } from './common.ts';
 
@@ -18,8 +19,10 @@ export const insertRetrievalEvents: StoreMember<[events: RetrievalEventInsert[]]
   }))));
 };
 
-export const readRetrievalEvent: StoreMember<[id: string], RetrievalEventRead | null> = async (brain, id) =>
-  await storeCall({ member: 'readRetrievalEvent' }, () => brain.readRetrievalEvent(id)) as RetrievalEventRead | null;
+export const readRetrievalEvent: StoreMember<[id: string], RetrievalEventRead | null> = async (brain, id) => {
+  const row = await storeCall({ member: 'readRetrievalEvent' }, () => brain.readRetrievalEvent(id)) as RetrievalEventRead | null;
+  return row === null ? null : withDates(row, ['created_at']);
+};
 
 export const applyRetrievalRatings: StoreMember<[args: RetrievalRatingBatch], AppliedRatingRow[]> = async (brain, args) => {
   if (!args.targets.length) return [];

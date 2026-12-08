@@ -14,12 +14,20 @@
  *  - Seam: none. Typed methods only (no executeRaw).
  */
 import { describe, expect } from 'bun:test';
-import { archiveSource, createSource, parityArms, writeCheckpointAt } from './harness.ts';
+import { archiveSource, createSource, parityArms, type ParityBackend } from './harness.ts';
 import { admit, rid, settle, WRITER } from './managed-sync-fixtures.ts';
 import { CHECKPOINT_MOVED_MESSAGE } from '../../src/core/persistence/sync-slug-mode.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
+
+/** Fixture-only explicit clock on SQL engines; Rust keeps its store write order. */
+async function writeCheckpointAt(engine: import('../../src/core/engine.ts').BrainEngine, backend: ParityBackend,
+  op: string, fingerprint: string, keys: unknown[], iso: string): Promise<void> {
+  if (backend === 'rust') return engine.writeOpCheckpointRecord(op, fingerprint, keys);
+  await engine.executeRaw('INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at) VALUES ($1, $2, $3::text::jsonb, $4::timestamptz)',
+    [op, fingerprint, JSON.stringify(keys), iso]);
+}
 
 describe('doctor sync reads', () => {
   parityTest(

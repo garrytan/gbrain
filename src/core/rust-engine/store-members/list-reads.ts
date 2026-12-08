@@ -16,8 +16,7 @@ import type { BeliefCoverageEventRow } from '../../engine-sql/belief-ledger.ts';
  * A caller's read policy as the store's page read scope (`pageReadFilter` with its live filter, search/read-policy-sql.ts):
  * the source scope, the page policy (`storePagePolicy`, a caller's reader identity and private-readable grant included),
  * the trust floor and the flag suppression. `requireSafeChunks` and `takesHoldersAllowList` are not part of the filter.
- */
-function policyScope(member: string, policy: PageReadPolicy | undefined): Record<string, unknown> {
+ */function policyScope(member: string, policy: PageReadPolicy | undefined): Record<string, unknown> {
   if (policy === undefined || policy === null) return { live: true };
   const taken = takeOptions(member, policy, ['sourceId', 'sourceIds', 'excludePrivate', 'minTrust', 'suppressFlagged'], ['requireSafeChunks', 'takesHoldersAllowList']);
   return {

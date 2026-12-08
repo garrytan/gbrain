@@ -29,6 +29,18 @@ import type { ExtractRollupDelta } from '../engine-sql/extract-bookkeeping.ts';
 import type { PageQuoteTier, PageQuoteTierSpec } from '../engine-sql/trust-tier-reads.ts';
 import type { PurgedSlugStoreRows } from '../engine-sql/purge-slug-stores.ts';
 
+import type {HeldRowsQuery,GuardedTakeRowsQuery,GuardedTakeRow} from '../engine-sql/trust-fence.ts';
+import type {InlinePageRegionsRow} from '../engine-sql/write-guards.ts';
+import type {TimelineVersionWitness,TimelineVersionBody} from '../engine-sql/timeline-repair-reads.ts';
+import type {SourceDeleteResult} from '../engine-sql/sources.ts';
+import type {RelationshipKey,RelationshipEvidence} from '../link-relationships.ts';
+import type {FenceRowsTarget,FenceFactRow} from '../engine-sql/trust-fence.ts';
+import type {TimelineRepairPage,TimelineHistoryQuery} from '../engine-sql/timeline-repair-reads.ts';
+import type {OriginPathPageRow} from '../engine-sql/repair-plan-scans.ts';
+import type {McpLifetimeUsageRow} from '../engine-sql/telemetry.ts';
+import type * as HandoverSql from '../engine-sql/handover-reads.ts';
+import type { CallerPageAccessRow, PagePolicyPart } from '../engine-sql/page-visibility.ts';
+
 export interface ReadStatementMembers {
   /** revert_version: the whole row of version `versionId` of page `pageId`, or null. Reads page_versions. */
   readPageVersionRow(versionId: number, pageId: number): Promise<import('../page-state/version-types.ts').PageVersion | null>;
@@ -406,7 +418,7 @@ export interface ReadStatementMembers {
   /** The amendment records dated after an edition took effect and on or before the date, by slug then source. */
   listAmendmentsNotApplied(spec: AmendmentsNotAppliedSpec): Promise<AmendmentNotAppliedRow[]>;
   /** A retained version of the page as an as-of read loads it; null when the page keeps no such version. */
-  readPageVersionEdition(spec: { pageId: number; versionId: number }): Promise<PageVersionEditionRow | null>;
+  readPageVersionEdition(spec: { pageId: number; versionId: number; includeWriteOrigin?: boolean }): Promise<PageVersionEditionRow | null>;
   /** Whether the page is still at the revision, and its newest version recorded at it; null when the page is gone. */
   readCursorEdition(spec: { pageId: number; revision: string }): Promise<CursorEditionRow | null>;
   /** Whether a purge hid the page until it is derived again (a `needs_rederive` row names it). */
@@ -454,4 +466,52 @@ listTakeHorizons(takeIds: readonly number[] | null): Promise<TakeHorizonRow[]>;
 listHorizonScanRows(sourceId: string | null): Promise<HorizonScanRow[]>;
 
 deleteTakeHorizon(takeId: number): Promise<boolean>;
+
+  listUntiledSegmentedPages(opts?:import('../engine-sql/repair-plan-scans.ts').UntiledPageQuery):Promise<import('../engine-sql/repair-plan-scans.ts').UntiledPage[]>;
+  logMcpRequest(row:import('../engine-sql/telemetry.ts').McpRequestLogRow):Promise<void>;
+  listSourceIds(): Promise<string[]>;
+  insertCanonicalTimelineRows(pageId:number,rows:readonly import('../engine-sql/timeline.ts').CanonicalTimelineRow[]):Promise<void>;
+  listStoredTimelineRows(sourceId: string, slug: string): Promise<import('../engine.ts').StoredTimelineRow[]>;
+  listGuardedTakeRows(q: GuardedTakeRowsQuery): Promise<GuardedTakeRow[]>;
+  listHeldRows(q: HeldRowsQuery): Promise<Array<{ id: number; trust_tier: string }>>;
+  writeFenceTakeResolutions(pageId: number, resolutions: string): Promise<void>;
+  clearChangedTakeResolutions(pageId: number, claims: string): Promise<void>;
+  moveGuardedFenceRows(moves: readonly import('../engine-sql/trust-fence.ts').FenceRowMove[]): Promise<void>;
+  detachFenceFactRows(ids: readonly number[]): Promise<void>;
+  refreshFenceFactFields(sourceId: string, slug: string, fieldRows: string): Promise<void>;
+  expireFenceFacts(sourceId: string, slug: string, incoming: string, ids: readonly number[]): Promise<void>;
+  listFactsAboveWriter(sourceId: string, slug: string): Promise<Array<{ id: number; trust_tier: string }>>;
+  readLiveFenceFactAt(sourceId: string, slug: string, rowNum: number): Promise<{ id: number; trust_tier: string } | null>;
+  listTrustedPrivateCopies(sourceId: string, slug: string, restated: readonly import('../engine-sql/trust-fence.ts').FenceRestatement[]): Promise<import('../engine-sql/trust-fence.ts').TrustedPrivateCopy[]>;
+  listOccupiedFenceRowNums(sourceId: string, slug: string): Promise<number[]>;
+  listPageTakeRowNums(pageId: number): Promise<number[]>;
+  hasFenceAbsentHold(sourceId: string, kind: string, ownerKey: string): Promise<boolean>;
+  hasPositionedPageFacts(sourceId: string, slug: string): Promise<boolean>;
+  listPageFenceFactCells(sourceId: string, slug: string): Promise<import('../engine-sql/fence-projection.ts').PageFenceFactCell[]>;
+  readInlinePageRegions(pageId: number): Promise<InlinePageRegionsRow | null>;
+  readTimelineVersionBody(pageId: number, versionId: number): Promise<TimelineVersionBody | null>;
+  listTimelineVersionWitnesses(sourceId: string, slug: string): Promise<TimelineVersionWitness[]>;
+  deleteSourceRecord(sourceId: string, opts?: { expiredArchiveOnly?: boolean }): Promise<SourceDeleteResult>;
+  readLinkRelationshipEvidence(keys: readonly RelationshipKey[]): Promise<RelationshipEvidence>;
+  listFenceFactRows(target: FenceRowsTarget): Promise<FenceFactRow[]>;
+  listQuotedTakeRows(pageId: number, rowNums: readonly number[]): Promise<import('../engine-sql/fence-projection.ts').QuotedTakeRow[]>;
+  listVectorlessChunkIndexes(pageId:number,column:string):Promise<number[]>;
+  listTimelineHistoryPages(sourceIds: readonly string[], q: TimelineHistoryQuery): Promise<TimelineRepairPage[]>;
+  recordConnectorSyncAttempt(sourceId: string, at: string, seed: readonly unknown[]): Promise<boolean>;
+  wordLexemes(words: string[]): Promise<Map<string, string[]>>;
+  listPagesByOriginPath(sourceId: string): Promise<OriginPathPageRow[]>;
+  readMcpLifetimeUsage(tokenNames: readonly string[]): Promise<McpLifetimeUsageRow[]>;
+  listMemberSourceRows(memberId: string | null): Promise<HandoverSql.MemberSourceRow[]>;
+  listHandoverReaderPages(principals: readonly string[], limit: number): Promise<HandoverSql.HandoverReaderPage[]>;
+  listHandoverPrefixPages(sourceId: string, prefix: string): Promise<HandoverSql.HandoverPrefixPage[]>;
+  countMemberPage(slug: string): Promise<number>;
+  countMemberPageFacts(slug: string): Promise<number>;
+  countMemberBoundCredentials(memberId: string): Promise<number>;
+  readLastUndoneHandoverId(memberId: string): Promise<string | null>;
+  readHandoverRow(by: 'id' | 'plan_hash', value: string): Promise<Record<string, unknown> | null>;
+  readRetainedSources(sourceIds: readonly string[]): Promise<string[]>;
+  countSourcePages(sourceId: string, opts?: { includeDeleted?: boolean }): Promise<number>;
+  readPageWorldVisible(sourceId: string, slug: string): Promise<boolean>;
+  readCallerPageAccess(pages: readonly { source_id: string; slug: string }[], opts: { policy: PagePolicyPart }): Promise<CallerPageAccessRow[]>;
+  readPageHiddenFromCaller(sourceId: string, slug: string, opts: { policy: PagePolicyPart }): Promise<boolean>;
 }

@@ -9,16 +9,18 @@
  *
  * What each statement answers and why: rust/docs/store/persistence.md ("Upkeep").
  */
+import type { RustEngine } from '../../rust-engine.ts';
+import { heldStore } from './managed-hold.ts';
 import type { PersistenceUpkeepStore } from '../../engine-sql/persistence-upkeep.ts';
-import { requestRow } from '../store-codec.ts';
+import { requestRow, withDates } from '../store-codec.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall } from './common.ts';
 
 const MEMBER = 'persistenceUpkeepStore';
 
-export const persistenceUpkeepStore = async (brain: StoreBrain): Promise<PersistenceUpkeepStore> => {
+export const persistenceUpkeepStore = async function(this: RustEngine, brain: StoreBrain): Promise<PersistenceUpkeepStore> {
   const call = <T>(op: string, ...args: unknown[]) => storeCall({ member: MEMBER }, () => brain.persistenceUpkeep(op, args)) as Promise<T>;
-  return {
+  return heldStore(this, {
     limitCompactionWaits: async () => {},
     lockCompactionReceipt: async (id, completedBefore) => requestRow(await call('lockCompactionReceipt', id, completedBefore)) as never,
     hasUnfinishedEffect: (requestId) => call<boolean>('hasUnfinishedEffect', requestId),
@@ -26,7 +28,10 @@ export const persistenceUpkeepStore = async (brain: StoreBrain): Promise<Persist
     requestEffectBytes: (requestId) => call<string>('requestEffectBytes', requestId),
     markReceiptCompacted: async (id, retained) => { await call('markReceiptCompacted', id, retained); },
     releaseTerminalBytes: async (keys, freed) => { await call('releaseTerminalBytes', [...keys], freed); },
-    lockRearmableEffects: (requestIds, code) => call('lockRearmableEffects', [...requestIds], code),
+    async lockRearmableEffects<R = Record<string, unknown>>(requestIds: readonly string[], code: string): Promise<R[]> {
+      return (await call<Record<string, unknown>[]>('lockRearmableEffects', [...requestIds], code)).map(row =>
+        withDates(row, ['updated_at', 'claim_expires_at', 'next_attempt_at']) as R);
+    },
     rearmEffect: async (id, dataJson) => { await call('rearmEffect', id, dataJson); },
     renewHeldEffectClaim: (id, token) => call<boolean>('renewHeldEffectClaim', id, token),
     floorPreparationAttempts: async (id, limit) => { await call('floorPreparationAttempts', id, limit); },
@@ -39,5 +44,5 @@ export const persistenceUpkeepStore = async (brain: StoreBrain): Promise<Persist
     effectRecovering: (id) => call<boolean | null>('effectRecovering', id),
     recordSkippedTarget: async (id, token, targetJson, limit) => { await call('recordSkippedTarget', id, token, targetJson, limit); },
     listOwnedBoundSources: (hostId) => call<string[]>('listOwnedBoundSources', hostId),
-  };
+  });
 };

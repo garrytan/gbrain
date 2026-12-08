@@ -26,11 +26,11 @@
       "countStaleChunks": {
         "default": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -45,11 +45,11 @@
         ],
         "signature+includeNullSignature": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -64,11 +64,11 @@
         ],
         "signature+sourceId": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -98,11 +98,11 @@
       "getChunkPage": {
         "default": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -136,11 +136,11 @@
         ],
         "sourceIds+excludePrivate": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -218,11 +218,11 @@
       "getChunks": {
         "default": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -247,11 +247,11 @@
         ],
         "excludePrivate": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -276,11 +276,11 @@
         ],
         "includeEmbedding": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -305,11 +305,11 @@
         ],
         "includeUnsealed": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -334,11 +334,11 @@
         ],
         "requireSafeChunks": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -363,11 +363,11 @@
         ],
         "sourceIds": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -440,11 +440,11 @@
       "invalidateContentDriftEmbeddings": {
         "default": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -469,11 +469,11 @@
         ],
         "sourceId": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -500,11 +500,11 @@
       "invalidateStaleSignatureEmbeddings": {
         "default": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -529,11 +529,11 @@
         ],
         "sourceId+includeNullSignature": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -582,11 +582,11 @@
       "listEmbeddingStateRows": {
         "default": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -602,11 +602,11 @@
         ],
         "sourceIds": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -624,11 +624,11 @@
       "listStaleChunks": {
         "default": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -644,11 +644,11 @@
         ],
         "sourceId": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -664,11 +664,11 @@
         ],
         "updated_desc": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -684,11 +684,11 @@
         ],
         "updated_desc+cursor": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -704,11 +704,11 @@
         ],
         "updated_desc+sourceId": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -724,11 +724,11 @@
         ],
         "updated_desc+sourceId+cursor": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -746,11 +746,11 @@
       "readEmbeddingStateCounts": {
         "full": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -784,11 +784,11 @@
         ],
         "full+sourceIds": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -822,11 +822,11 @@
         ],
         "ops": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -1041,11 +1041,11 @@
       "sumStaleChunkChars": {
         "default": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -1060,11 +1060,11 @@
         ],
         "signature": [
           {
-            "paramCount": 1,
+            "paramCount": 0,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
-              "simple": false
+              "simple": true
             },
             "via": "unsafe"
           },
@@ -1655,37 +1655,6 @@
             "paramCount": 6,
             "unsafeOptions": {
               "prepare": false,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "clearCodeEdgesLeavingChunks": {
-        "default": [
-          {
-            "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          },
-          {
-            "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          },
-          {
-            "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
               "simple": false
             },
             "via": "unsafe"
@@ -5187,76 +5156,6 @@
       }
     },
     "sources": {
-      "advanceSourceCommit": {
-        "clearNewest": [
-          {
-            "paramCount": 3,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ],
-        "default": [
-          {
-            "paramCount": 2,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ],
-        "newest": [
-          {
-            "paramCount": 3,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "advanceSourcePurgeEpoch": {
-        "default": [
-          {
-            "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "advanceSyncCheckpoint": {
-        "default": [
-          {
-            "paramCount": 12,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          },
-          {
-            "paramCount": 2,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
       "countDefaultSourceSplit": {
         "default": [
           {
@@ -5270,107 +5169,7 @@
           }
         ]
       },
-      "countRepoBoundSources": {
-        "default": [
-          {
-            "paramCount": 0,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": true
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "countSourcePages": {
-        "default": [
-          {
-            "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ],
-        "includeDeleted": [
-          {
-            "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "deleteSourceRecord": {
-        "default": [
-          {
-            "paramCount": 12,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ],
-        "expiredArchiveOnly": [
-          {
-            "paramCount": 12,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
       "getSource": {
-        "default": [
-          {
-            "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "holdPageEmbedding": {
-        "default": [
-          {
-            "paramCount": 2,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "insertSource": {
-        "default": [
-          {
-            "paramCount": 4,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "isSourceClaimed": {
         "default": [
           {
             "paramCount": 1,
@@ -5435,32 +5234,6 @@
           }
         ]
       },
-      "listQuarantinedSlugs": {
-        "default": [
-          {
-            "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "listSourceIds": {
-        "default": [
-          {
-            "paramCount": 0,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": true
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
       "listSourceLocalPaths": {
         "default": [
           {
@@ -5474,32 +5247,6 @@
           }
         ]
       },
-      "listSourcePathPages": {
-        "default": [
-          {
-            "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "listSourcePathRows": {
-        "default": [
-          {
-            "paramCount": 0,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": true
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
       "listSourceRoutingRows": {
         "default": [
           {
@@ -5508,56 +5255,6 @@
               "cancelFence": false,
               "prepare": true,
               "simple": true
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "listStaleSyncSourceIds": {
-        "default": [
-          {
-            "paramCount": 0,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": true
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "lockAllSourceRows": {
-        "share": [
-          {
-            "paramCount": 0,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": true
-            },
-            "via": "unsafe"
-          }
-        ],
-        "update": [
-          {
-            "paramCount": 0,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": true
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "lockSourceForUpdate": {
-        "default": [
-          {
-            "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
             },
             "via": "unsafe"
           }
@@ -5589,199 +5286,10 @@
           }
         ]
       },
-      "readFirstSourceId": {
-        "default": [
-          {
-            "paramCount": 0,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": true
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "readLiveIdentityHolders": {
-        "default": [
-          {
-            "paramCount": 3,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "readPageIdentity": {
-        "default": [
-          {
-            "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "readPageSizeRows": {
-        "default": [
-          {
-            "paramCount": 2,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ],
-        "slugs": [
-          {
-            "paramCount": 3,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "readReasonPurgeTombstones": {
-        "default": [
-          {
-            "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ],
-        "pair": [
-          {
-            "paramCount": 3,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "readRenameIdentityRows": {
-        "default": [
-          {
-            "paramCount": 3,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "readSoleSourceId": {
-        "default": [
-          {
-            "paramCount": 0,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": true
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "readSourceChunkerVersion": {
-        "default": [
-          {
-            "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "readSourceDeleteImpact": {
-        "default": [
-          {
-            "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "readSourceLastCommit": {
-        "default": [
-          {
-            "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
       "readSourceRow": {
         "default": [
           {
             "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "readSourcesNotReadable": {
-        "default": [
-          {
-            "paramCount": 2,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ],
-        "factsFloor": [
-          {
-            "paramCount": 3,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "renameSource": {
-        "default": [
-          {
-            "paramCount": 2,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
@@ -5817,62 +5325,10 @@
           }
         ]
       },
-      "setSourceChunkerVersion": {
-        "default": [
-          {
-            "paramCount": 2,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
       "updateSourceConfig": {
         "default": [
           {
             "paramCount": 2,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "writeReasonPurgeTombstones": {
-        "default": [
-          {
-            "paramCount": 3,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "writeSourceSyncHeartbeat": {
-        "default": [
-          {
-            "paramCount": 1,
-            "unsafeOptions": {
-              "cancelFence": false,
-              "prepare": true,
-              "simple": false
-            },
-            "via": "unsafe"
-          }
-        ]
-      },
-      "writeSourceUpstreamObservation": {
-        "default": [
-          {
-            "paramCount": 4,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
@@ -6377,7 +5833,7 @@
       "searchTakesVector": {
         "default": [
           {
-            "paramCount": 6,
+            "paramCount": 5,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
@@ -6388,7 +5844,7 @@
         ],
         "sourceId": [
           {
-            "paramCount": 7,
+            "paramCount": 6,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,
@@ -6399,7 +5855,7 @@
         ],
         "sourceIds+excludePrivate": [
           {
-            "paramCount": 7,
+            "paramCount": 6,
             "unsafeOptions": {
               "cancelFence": false,
               "prepare": true,

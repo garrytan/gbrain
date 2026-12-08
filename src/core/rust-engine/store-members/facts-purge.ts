@@ -107,10 +107,11 @@ export const lockPurgeSource: Member<'lockPurgeSource'> = async (brain, sourceId
   return row ? { incarnation: row.incarnation, archived: row.archived } : null;
 };
 
-/**
- * Each edge goes to the store as `{ table, id }`; the store keeps it once, as `ON CONFLICT DO NOTHING` does. A source the
- * store does not hold refuses as the SQL engines' foreign key does (code 23503), and records nothing.
- */
+function purgeIds(member: string, ids: readonly number[]): number[] {
+  for (const id of ids) if (!Number.isSafeInteger(id)) refuseMember(member, 'an id that is not an integer');
+  return [...ids];
+}
+
 export const recordDerivationEdges: Member<'recordDerivationEdges'> = async (brain, derived, sourceId, edges) => {
   try {
     await brain.recordDerivationInputs({
@@ -124,22 +125,12 @@ export const recordDerivationEdges: Member<'recordDerivationEdges'> = async (bra
   }
 };
 
-/**
- * One hop of the walk over the store's `derivation_inputs` rows (facts/purge.rs list_derived_rows, the `h 0x0B` index).
- * A limit or id that is not what PGLite binds is refused rather than answered.
- */
 export const listDerivedRows: Member<'listDerivedRows'> = (brain, frontier, limit) => {
   const member = 'listDerivedRows';
   if (!Number.isSafeInteger(limit)) refuseMember(member, 'a limit that is not an integer');
   for (const ref of frontier) if (typeof ref.table !== 'string' || typeof ref.id !== 'string') refuseMember(member, 'a frontier row whose table or id is not text');
   return storeCall({ member }, () => brain.listDerivedRows({ frontier: frontier.map((f) => ({ table: f.table, id: f.id })), limit }));
 };
-
-/** The ids of a `bigint[]` argument as the store reads them; an id that is not a safe integer is refused, not rounded. */
-function purgeIds(member: string, ids: readonly number[]): number[] {
-  for (const id of ids) if (!Number.isSafeInteger(id)) refuseMember(member, 'an id that is not an integer');
-  return [...ids];
-}
 
 /*
  * The writes a purge runs in its transaction (facts/purge_writes.rs). Each answers what the SQL member answers: the
@@ -171,11 +162,8 @@ export const deletePurgeWriteGateHolds: Member<'deletePurgeWriteGateHolds'> = (b
 export const deletePurgeWriteGateReceipts: Member<'deletePurgeWriteGateReceipts'> = (brain, factIds, takeIds, holdIds) =>
   storeCall({ member: 'deletePurgeWriteGateReceipts' }, () => brain.deletePurgeWriteGateReceipts([...factIds], [...takeIds], [...holdIds]));
 
-/**
- * `blankPurgeCoreEditNotices`: the store keeps no core edit notices (their only writer, the core guard in
- * persistence/core-guard.ts, goes through `executeRaw`, which this engine refuses), so it blanks none.
- */
-export const blankPurgeCoreEditNotices: Member<'blankPurgeCoreEditNotices'> = async () => 0;
+export const blankPurgeCoreEditNotices: Member<'blankPurgeCoreEditNotices'> = async () =>
+  refuseMember('blankPurgeCoreEditNotices', 'core edit notices, which the store does not retain');
 
 export const deletePurgedFacts: Member<'deletePurgedFacts'> = (brain, factIds, sourceId) =>
   storeCall({ member: 'deletePurgedFacts', sourceId }, () => brain.deletePurgedFacts(purgeIds('deletePurgedFacts', factIds), sourceId));
@@ -183,10 +171,8 @@ export const deletePurgedFacts: Member<'deletePurgedFacts'> = (brain, factIds, s
 export const deletePurgedChunks: Member<'deletePurgedChunks'> = (brain, pageIds) =>
   storeCall({ member: 'deletePurgedChunks' }, () => brain.deletePurgedChunks(purgeIds('deletePurgedChunks', pageIds)));
 
-/** The date columns of a page row, which come back `Date`s, as PGLite returns `SELECT p.*`. */
 const PAGE_DATES = ['created_at', 'updated_at', 'deleted_at', 'effective_date', 'ingested_at'] as const;
 
-/** `listPagesForPurgeRewrite`: each page as `getPage` gives it, with `body_storage` and its tags as `purge_tags`. */
 export const listPagesForPurgeRewrite: Member<'listPagesForPurgeRewrite'> = async (brain, sourceId, pageIds) => {
   const rows: Row[] = await storeCall({ member: 'listPagesForPurgeRewrite', sourceId }, () =>
     brain.listPagesForPurgeRewrite(sourceId, purgeIds('listPagesForPurgeRewrite', pageIds)));

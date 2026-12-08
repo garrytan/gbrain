@@ -21,9 +21,9 @@ import { readManagedMode } from './persistence/managed-mode.ts';
 import { previewHash } from './persistence/preview-approval.ts';
 import { pickCanonicalOrigin } from './persistence/origin-guard.ts';
 import { resolveSlugForPath, type DowngradedRename, type RenameDowngradeReason } from './sync.ts';
+export { IDENTITY_DOWNGRADE_OP, identityDowngradeOpen, identityDowngradePurgeHold } from './engine-sql/identity-downgrade-purge-hold.ts';
+import { IDENTITY_DOWNGRADE_OP, identityDowngradeOpen } from './engine-sql/identity-downgrade-purge-hold.ts';
 
-import { IDENTITY_DOWNGRADE_OP } from './persistence/sync-status-sql.ts';
-export { IDENTITY_DOWNGRADE_OP };
 
 export interface IdentityDowngrade extends DowngradedRename {
   source_id: string;
@@ -56,8 +56,6 @@ export async function identityRestoreAvailable(engine: RestoreProbeEngine, sourc
   return autoClaimsUnboundSource(engine, sourceId);
 }
 
-/** The downgrade hold predicates live with the purge statement text; re-exported so their import sites stay. */
-export { identityDowngradeOpen, identityDowngradePurgeHold } from './persistence/retention-purge-sql.ts';
 
 const REASON_TEXT: Record<RenameDowngradeReason, string> = {
   id_conflict: 'the two files carry different frontmatter ids',

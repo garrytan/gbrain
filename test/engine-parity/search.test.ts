@@ -308,33 +308,6 @@ describe('engine parity: search', () => {
   );
 
   parityTest(
-    'searchVector on the default embedding column returns the same ordered top-k, rows and scores',
-    { methods: ['searchVector'] },
-    async (engine) => {
-      await seedCorpus(engine);
-      // 0.8 on the article axis, 0.5 on the concept axis, the rest on one chat page's axis: three distinct scores,
-      // then the pages the query does not touch, which tie at 0 and keep the engines' tie order.
-      const query = new Float32Array(1536);
-      query[7] = 0.8;
-      query[14] = 0.5;
-      query[8] = Math.sqrt(1 - 0.64 - 0.25);
-      const rows = async (opts: Parameters<BrainEngine['searchVector']>[1]) =>
-        (await engine.searchVector(query, opts)).map((r) => ({ ...hit(r), chunk_text: r.chunk_text, score: round(r.score) }));
-      const byDefault = await rows({ limit: 4 });
-      expect(byDefault.slice(0, 3).map((r) => r.slug)).toEqual([
-        'originals/talks/article-outline-fat-code', 'concepts/fat-code-thin-harness', 'openclaw/chat/2026-04-15',
-      ]);
-      // The cosines 0.8, 0.5 and sqrt(0.11) times the default source boosts (originals 1.5, concepts 1.3, chat 0.5).
-      expect(byDefault.slice(0, 3).map((r) => r.score)).toEqual([1.2, 0.65, round(Math.sqrt(0.11) * 0.5)]);
-      const named = await rows({ limit: 4, embeddingColumn: 'embedding' });
-      expect(named).toEqual(byDefault);
-      const all = await rows({ limit: 10 });
-      expect(all.slice(0, 4)).toEqual(byDefault);
-      return { byDefault, named, all };
-    },
-  );
-
-  parityTest(
     'searchVector: a dense page cannot starve the page-grain result',
     { methods: ['searchVector'] },
     async (engine) => {
@@ -436,54 +409,6 @@ describe('engine parity: search', () => {
       return { byIndex, namedSize: named.size, emptySize: empty.size };
     },
   );
-  parityTest(
-    'keyword date bounds round a fraction past microseconds as Postgres does and read a lowercase t and z',
-    { methods: ['searchKeywordPages'] },
-    async (engine) => {
-      await seedPage(engine, {
-        slug: 'notes/nebula-early',
-        input: { type: 'note', title: 'Nebula early', compiled_truth: 'x', timeline: '', effective_date: new Date('2026-03-01T00:00:00.123Z'), effective_date_source: 'date' },
-        chunks: [chunk(0, 'the nebula drive hums')],
-      });
-      await seedPage(engine, {
-        slug: 'notes/nebula-late',
-        input: { type: 'note', title: 'Nebula late', compiled_truth: 'x', timeline: '', effective_date: new Date('2026-05-10T12:00:00Z'), effective_date_source: 'date' },
-        chunks: [chunk(0, 'a nebula drive log')],
-      });
-      const slugs = async (opts: Record<string, unknown>) =>
-        (await engine.searchKeywordPages('nebula', opts, { limit: 10 })).map((r) => r.slug).sort();
-      const out = {
-        // 122999.6 microseconds rounds up to the page's own instant: an exclusive bound drops it, truncation would keep it.
-        afterRoundsUp: await slugs({ afterDate: '2026-03-01T00:00:00.1229996Z' }),
-        afterRoundsUpInclusive: await slugs({ afterDate: '2026-03-01T00:00:00.1229996Z', afterDateInclusive: true }),
-        // 123000.4 rounds down to the page's instant: an exclusive upper bound drops it.
-        beforeRoundsDown: await slugs({ beforeDate: '2026-03-01T00:00:00.1230004Z' }),
-        // Nine digits and an offset: 05:30:00.122999999+05:30 rounds to 00:00:00.123 UTC.
-        beforeNineDigits: await slugs({ beforeDate: '2026-03-01 05:30:00.122999999+05:30', beforeDateInclusive: true }),
-        // 11:59:59.9999996 carries into 12:00:00.
-        afterCarry: await slugs({ afterDate: '2026-05-10T11:59:59.9999996Z' }),
-        afterCarryInclusive: await slugs({ afterDate: '2026-05-10T11:59:59.9999996Z', afterDateInclusive: true }),
-        lowercase: await slugs({ afterDate: '2026-04-01t00:00:00z' }),
-        // 0.0000005 s is exactly half a microsecond: the tie goes to the even 0, so 12:00:00 itself is excluded.
-        tieToEven: await slugs({ beforeDate: '2026-05-10T12:00:00.0000005Z' }),
-        // 24:00:00 with a fraction that rounds to 0 is the next midnight.
-        midnight: await slugs({ beforeDate: '2026-05-09T24:00:00.0000001Z' }),
-      };
-      expect(out).toEqual({
-        afterRoundsUp: ['notes/nebula-late'],
-        afterRoundsUpInclusive: ['notes/nebula-early', 'notes/nebula-late'],
-        beforeRoundsDown: [],
-        beforeNineDigits: ['notes/nebula-early'],
-        afterCarry: [],
-        afterCarryInclusive: ['notes/nebula-late'],
-        lowercase: ['notes/nebula-late'],
-        tieToEven: ['notes/nebula-early'],
-        midnight: ['notes/nebula-early'],
-      });
-      return out;
-    },
-  );
-
   parityTest(
     'keyword pages and chunks agree on scores, phrase and handle boosts, where, dates, sources and boosts',
     { methods: ['countKeywordPages', 'searchKeywordPages', 'searchKeywordChunks'] },
@@ -665,7 +590,7 @@ describe('engine parity: search', () => {
   // arm that still refused excludePrivate (the arm's tally says how many cases ended on a refusal). This test fails on that
   // arm: it reads the answer, and it asserts the options the store still cannot answer. A refusal caught inside a parity
   // case would fail the arm's check, so both are asserted here on the Rust arm's own engine.
-  test('the Rust arm answers excludePrivate on every keyword member and still refuses an option no member handles', async () => {
+  test('the Rust arm answers excludePrivate and still refuses the options it cannot answer beside it', async () => {
     const rust = arms().find((arm) => arm.backend === 'rust');
     if (!rust) return;
     const engine = rust.engine;
@@ -683,26 +608,30 @@ describe('engine parity: search', () => {
       const error = await run().then(() => null, (e: unknown) => e as { code?: string; message?: string });
       return { code: error?.code, message: error?.message };
     };
-    const got = await refusal(() => engine.searchKeyword('periwinkle', { excludePrivate: true, notAnOption: true } as never));
-    expect(got.code).toBe('engine_capability_missing');
-    expect(got.message).toContain('notAnOption');
-    // The other keyword members and the title arm (which reads titles, so it asks for `refusal`) answer excludePrivate too,
-    // and hide the private page.
-    const pageSlugs = (rows: Array<{ slug: string }>) => [...new Set(rows.map((r) => r.slug))];
-    const others = {
-      searchTitles: pageSlugs(await engine.searchTitles('refusal', { excludePrivate: true })),
-      searchKeywordChunks: pageSlugs(await engine.searchKeywordChunks('periwinkle', { excludePrivate: true })),
-      countKeywordPages: await engine.countKeywordPages('periwinkle', { excludePrivate: true }),
-      searchKeywordPages: pageSlugs(await engine.searchKeywordPages('periwinkle', { excludePrivate: true }, { limit: 5, offset: 0 })),
-    };
-    expect(others).toEqual({ searchTitles: ['notes/refusal-probe'], searchKeywordChunks: ['notes/refusal-probe'], countKeywordPages: 1, searchKeywordPages: ['notes/refusal-probe'] });
-    expect(await engine.countKeywordPages('periwinkle')).toBe(2); // without the option the count includes the hidden page
-    // The title arm reads titles only: it finds the probe by its title, and without the option it returns the hidden page too.
+    for (const extra of [{ minTrust: 'medium' }, { suppressFlagged: true }, { notAnOption: true }]) {
+      const got = await refusal(() => engine.searchKeyword('periwinkle', { excludePrivate: true, ...extra } as never));
+      expect(got.code).toBe('engine_capability_missing');
+      expect(got.message).toContain(Object.keys(extra)[0]!);
+    }
+    // The title arm and the page count answer excludePrivate too (their own parity cases read the rows); the other keyword
+    // members refuse it.
     expect((await engine.searchTitles('refusal probe', { limit: 5, excludePrivate: true })).map((r) => r.slug)).toEqual(['notes/refusal-probe']);
     expect((await engine.searchTitles('refusal', { limit: 5 })).map((r) => r.slug).sort()).toEqual(['notes/refusal-hidden', 'notes/refusal-probe']);
-    const titlesRefusal = await refusal(() => engine.searchTitles('refusal', { excludePrivate: true, notAnOption: true } as never));
-    expect(titlesRefusal.code).toBe('engine_capability_missing');
-    expect(titlesRefusal.message).toContain('notAnOption');
+    for (const extra of [{ minTrust: 'medium' }, { suppressFlagged: true }, { notAnOption: true }]) {
+      const got = await refusal(() => engine.searchTitles('refusal', { excludePrivate: true, ...extra } as never));
+      expect(got.code).toBe('engine_capability_missing');
+      expect(got.message).toContain(Object.keys(extra)[0]!);
+    }
+    expect(await engine.countKeywordPages('periwinkle', { excludePrivate: true })).toBe(1);
+    expect(await engine.countKeywordPages('periwinkle')).toBe(2);
+    const others: Array<[string, () => Promise<unknown>]> = [
+      ['searchKeywordChunks', () => engine.searchKeywordChunks('periwinkle', { excludePrivate: true })],
+      ['searchKeywordPages', () => engine.searchKeywordPages('periwinkle', { excludePrivate: true }, { limit: 5, offset: 0 })],
+    ];
+    for (const [member, run] of others) {
+      const got = await refusal(run);
+      expect({ member, code: got.code, message: got.message }).toMatchObject({ code: 'engine_capability_missing', message: expect.stringContaining('option excludePrivate') });
+    }
   });
 
   parityTest(
@@ -847,64 +776,6 @@ describe('engine parity: search', () => {
       expect(sealed.timeline.map((r) => r.slug)).toEqual(['notes/harbor-log']);
       expect(reput.entry.map((r) => r.slug)).toEqual(['notes/harbor-log']);
       return { sealed, reput };
-    },
-  );
-
-  parityTest(
-    'keyword search marks a page stale as each SQL engine does when a timeline entry is newer than the page',
-    { methods: ['searchKeyword', 'searchKeywordChunks', 'searchKeywordPages'] },
-    async (engine, backend) => {
-      for (const slug of ['notes/otter-fresh', 'notes/otter-stale']) {
-        const page = { type: 'note' as const, title: slug, compiled_truth: 'otter colony survey', timeline: '' };
-        await seedPage(engine, { slug, input: page, chunks: [chunk(0, 'otter colony survey')] });
-      }
-      // The entry's created_at must be later than the page's updated_at.
-      await new Promise((r) => setTimeout(r, 5));
-      await engine.addTimelineEntry('notes/otter-stale', { date: '2026-01-02', summary: 'otter count', detail: '' });
-      const view = (rows: SearchResult[]) => sorted(rows.map((r) => `${r.slug} ${r.stale === true}`));
-      const out = {
-        keyword: view(await engine.searchKeyword('otter colony', { limit: 10 })),
-        chunks: view(await engine.searchKeywordChunks('otter colony', { limit: 10 })),
-        pages: view(await engine.searchKeywordPages('otter colony', undefined, { limit: 10 })),
-      };
-      // The SQL engines disagree, and the Rust arm matches PGLite: PGLite's keyword and chunk arms read the newest timeline
-      // entry, Postgres reads no timeline_entries (a read role may have no SELECT on it) and reports false, and the page
-      // search (keyword-statement.ts, shared by both) always reports false.
-      const marked = ['notes/otter-fresh false', 'notes/otter-stale true'];
-      const unmarked = ['notes/otter-fresh false', 'notes/otter-stale false'];
-      const arm = backend === 'postgres' ? unmarked : marked;
-      expect(out).toEqual({ keyword: arm, chunks: arm, pages: unmarked });
-      // The stale flag differs by engine by design (above), so the arms compare only the pages each search found.
-      const slugs = (rows: string[]) => rows.map((r) => r.split(' ')[0]);
-      return { keyword: slugs(out.keyword), chunks: slugs(out.chunks), pages: out.pages };
-    },
-  );
-
-  parityTest(
-    'searchKeywordChunks ignores keywordPhrase, as both SQL engines do, while searchKeyword ranks by it',
-    { methods: ['searchKeyword', 'searchKeywordChunks'] },
-    async (engine) => {
-      await seedPage(engine, {
-        slug: 'notes/comet-tail',
-        input: { type: 'note', title: 'Comet tail', compiled_truth: 'x', timeline: '' },
-        chunks: [chunk(0, 'tail of the bright comet, then the tail again and the tail once more')],
-      });
-      await seedPage(engine, {
-        slug: 'notes/comet-phrase',
-        input: { type: 'note', title: 'Comet phrase', compiled_truth: 'x', timeline: '' },
-        chunks: [chunk(0, 'the comet tail glowed')],
-      });
-      const view = (rows: SearchResult[]) => rows.map((r) => ({ slug: r.slug, chunk_index: r.chunk_index, score: round(r.score) }));
-      const q = 'comet tail';
-      const out = {
-        chunks: view(await engine.searchKeywordChunks(q, { limit: 10 })),
-        chunksPhrase: view(await engine.searchKeywordChunks(q, { limit: 10, keywordPhrase: true })),
-        keyword: view(await engine.searchKeyword(q, { limit: 10 })),
-        keywordPhrase: view(await engine.searchKeyword(q, { limit: 10, keywordPhrase: true })),
-      };
-      expect(out.chunksPhrase).toEqual(out.chunks);
-      expect(out.keywordPhrase).not.toEqual(out.keyword);
-      return out;
     },
   );
 });

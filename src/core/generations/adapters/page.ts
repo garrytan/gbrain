@@ -52,8 +52,16 @@ export function markdownItem(slug: string, content: string): ProposedItem {
 }
 
 /** The rows of `query` (engine-sql/generation-page-rows.ts), deleted rows included, by slug. */
-export async function readPageRows(engine: BrainEngine, query: GenerationPageRowsQuery): Promise<PageRowData[]> {
-  return engine.readGenerationPageRows(query);
+export function readPageRows(engine: BrainEngine, query: GenerationPageRowsQuery): Promise<PageRowData[]>;
+/** Legacy adapter query compatibility; new adapters must use the typed query overload above. */
+export function readPageRows(engine: BrainEngine, sourceId: string, where: string, params: readonly unknown[]): Promise<PageRowData[]>;
+export async function readPageRows(engine: BrainEngine, queryOrSource: GenerationPageRowsQuery | string, where?: string, params: readonly unknown[] = []): Promise<PageRowData[]> {
+  if (typeof queryOrSource !== 'string') return engine.readGenerationPageRows(queryOrSource);
+  const rows = await engine.executeRaw<PageRowData & { tags: string[] | null }>(
+    `SELECT p.id AS page_id, p.slug, p.type, p.title, p.compiled_truth, p.timeline, p.frontmatter, p.deleted_at IS NOT NULL AS deleted,
+            p.body_storage = 'segmented' AS segmented, COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id = p.id), '[]'::jsonb) AS tags
+       FROM pages p WHERE p.source_id = $1 AND (${where!}) ORDER BY p.slug`, [queryOrSource, ...params]);
+  return rows.map(row => ({ ...row, page_id: Number(row.page_id), tags: row.tags ?? [] }));
 }
 
 export function pagePreimage(row: PageRowData): Preimage {
@@ -91,10 +99,19 @@ export async function importPageItem(tx: BrainEngine, sourceId: string, slug: st
  * The version is compared under the row's own visibility, which `repair visibility` stamps after the fact (#9386); adoption keeps
  * the row, so its visibility never widens.
  */
+export function pageVersionEvidence(engine: BrainEngine, sourceId: string, rows: readonly ItemRow[], producer: GenerationVersionProducer): Promise<Set<string>>;
+/** Legacy adapter predicate compatibility; new adapters must name a typed producer above. */
+export function pageVersionEvidence(engine: BrainEngine, sourceId: string, rows: readonly ItemRow[], producer: string): Promise<Set<string>>;
 export async function pageVersionEvidence(engine: BrainEngine, sourceId: string, rows: readonly ItemRow[],
-  producer: GenerationVersionProducer): Promise<Set<string>> {
+  producer: string): Promise<Set<string>> {
   if (!rows.length) return new Set();
-  return versionEvidence(rows, await engine.listProducerVersionRows(sourceId, rows.map(row => row.key), producer));
+  if (producer === 'extract_atoms') return versionEvidence(rows, await engine.listProducerVersionRows(sourceId, rows.map(row => row.key), producer));
+  const versions = await engine.executeRaw<ProducerVersionRow>(
+    `SELECT p.slug, v.type, v.title, v.compiled_truth, v.timeline, v.frontmatter, v.tags, p.frontmatter->'visibility' AS live_visibility
+       FROM page_versions v JOIN pages p ON p.id = v.page_id
+      WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND v.compiled_truth IS NOT NULL AND v.title IS NOT NULL AND (${producer})`,
+    [sourceId, rows.map(row => row.key)]);
+  return versionEvidence(rows, versions);
 }
 
 /** The keys of `rows` that one of `versions` (a producer's retained versions) matches at the row's identity, under its visibility. */

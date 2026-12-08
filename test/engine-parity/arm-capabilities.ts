@@ -15,13 +15,10 @@
  *    `holdSchemaMigrationLock` is an optional member only Postgres implements;
  *    PGLite (and Rust) serialize schema migrations in-process instead
  *    (src/core/schema-migration-lock.ts).
- *  - `managed_persistence` refuses on an arm without it, naming it (src/core/engine-capabilities.ts). The Rust engine
- *    reports it on a single-host store (lane LM slice 2; rust-engine/store-capabilities.ts), so all three arms report it.
- *    test/rust-engine-construct.test.ts pins this table to what the engine reports. Managed mode on a multi-user Rust
- *    store waits for the multi-user branch (slice 3).
  *
- *    `GBRAIN_TEST_RUST_MANAGED=1` (test/engine-parity/rust-managed.ts) was the lifted-hold mode of slices 1 and 2; with
- *    the hold lifted it changes nothing, and rust-managed-tally.tsv equals rust-tally.tsv.
+ * When `BrainEngine.capabilities` and `src/core/engine-capabilities.ts` land
+ * (plan PR 5), `armCapabilities` reads the engine's own set instead of this
+ * table, and the parity cases keep their `requires` declarations.
  */
 
 /** Every engine arm a parity case can run on, present or planned. */
@@ -29,7 +26,7 @@ export const PARITY_ARMS = ['pglite', 'postgres', 'rust'] as const;
 export type ParityArmName = typeof PARITY_ARMS[number];
 
 /** Capabilities a parity case can require (a subset of the planned engine capability set). */
-export type EngineCapability = 'raw_sql' | 'schema_migration_lock' | 'managed_persistence';
+export type EngineCapability = 'raw_sql' | 'schema_migration_lock';
 
 export interface MissingCapability {
   /** `refuses`: the arm throws `engine_capability_missing`; `n/a`: the case does not run on the arm. */
@@ -42,30 +39,21 @@ export function missingCapability(capability: EngineCapability): MissingCapabili
   switch (capability) {
     case 'raw_sql': return { kind: 'refuses', label: 'refuses:raw_sql' };
     case 'schema_migration_lock': return { kind: 'n/a', label: 'n/a:postgres-only' };
-    case 'managed_persistence': return { kind: 'refuses', label: 'refuses:managed_persistence' };
     default: return assertNever(capability);
   }
 }
 
-/** The lifted-hold test mode (rust-managed.ts): the Rust arm runs managed persistence with the user-facing hold kept. */
-export const RUST_MANAGED_FLAG = 'GBRAIN_TEST_RUST_MANAGED';
-
-export function rustManagedRequested(env: Record<string, string | undefined> = process.env): boolean {
-  return env[RUST_MANAGED_FLAG] === '1';
-}
-
-export function armCapabilities(arm: ParityArmName, env: Record<string, string | undefined> = process.env): ReadonlySet<EngineCapability> {
+export function armCapabilities(arm: ParityArmName): ReadonlySet<EngineCapability> {
   switch (arm) {
-    case 'pglite': return new Set<EngineCapability>(['raw_sql', 'managed_persistence']);
-    case 'postgres': return new Set<EngineCapability>(['raw_sql', 'schema_migration_lock', 'managed_persistence']);
-    // `managed_persistence` on a single-host store (store-capabilities.ts serves it).
-    case 'rust': return new Set<EngineCapability>(['managed_persistence']);
+    case 'pglite': return new Set<EngineCapability>(['raw_sql']);
+    case 'postgres': return new Set<EngineCapability>(['raw_sql', 'schema_migration_lock']);
+    case 'rust': return new Set<EngineCapability>();
     default: return assertNever(arm);
   }
 }
 
-export function armHas(arm: ParityArmName, capability: EngineCapability | undefined, env: Record<string, string | undefined> = process.env): boolean {
-  return capability === undefined || armCapabilities(arm, env).has(capability);
+export function armHas(arm: ParityArmName, capability: EngineCapability | undefined): boolean {
+  return capability === undefined || armCapabilities(arm).has(capability);
 }
 
 /**

@@ -192,7 +192,7 @@ async function loadEdition(tx: BrainEngine, identity: Identity, row: PickRow): P
     return { current, edition: { versionId: null, title: p.title, type: p.type, tags: snap.tags, frontmatter: (p.frontmatter ?? {}) as Record<string, unknown>,
       compiled_truth: segmented ? '' : p.compiled_truth ?? '', timeline: segmented ? '' : p.timeline ?? '', revision: snap.revision, segmented, generation: snap.bodyGeneration } };
   }
-  const v = await tx.readPageVersionEdition({ pageId: identity.id, versionId: row.version_id });
+  const v = await tx.readPageVersionEdition({ pageId: identity.id, versionId: row.version_id, includeWriteOrigin: true });
   if (!v) return null;
   return { current, edition: { versionId: v.id, title: v.title ?? identity.slug, type: v.type ?? '', tags: v.tags, frontmatter: v.frontmatter,
     compiled_truth: v.compiled_truth ?? '', timeline: v.timeline ?? '', revision: v.revision ?? '',

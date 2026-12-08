@@ -56,8 +56,10 @@ const factPolicy = (member: string, excludePrivate: unknown, audience = false) =
 const RECALL_OPTIONS = [...LIST_OPTIONS, 'entitySlug', 'sourceMarkdownSlug', 'includeUndated'] as const;
 
 /** A string the SQL path binds inside a JSONB document: a lone surrogate becomes U+FFFD. */
-const wellFormed = <T>(s: T): T => (typeof s === 'string' ? ensureWellFormed(s) as T : s);
-const iso = (d: Date | null | undefined): string | null | undefined => (d == null ? d : d.toISOString());
+function wellFormed<T>(value: T): T {
+  return (typeof value === 'string' ? ensureWellFormed(value) : value) as T;
+}
+const iso = (d: Date | null | undefined): string | null | undefined => (d === null ? null : d === undefined ? undefined : d.toISOString());
 
 function grepPattern(grep: unknown): string | undefined {
   return typeof grep === 'string' && grep.trim() ? '%' + escapeLikePattern(grep.trim()) + '%' : undefined;
@@ -326,13 +328,14 @@ export const findTrajectory: Member<'findTrajectory'> = async (brain, opts) => {
   const worldOnly = opts.remote !== false;
   // A world-only read is widened per row for the caller's member page and private-facts grant, as the lists are.
   const widen = worldOnly ? storeVisibility('findTrajectory', ['world']).widen : undefined;
+  const excludePrivate = factPolicy('findTrajectory', o.excludePrivate);
   const sourceIds = Array.isArray(o.sourceIds) && o.sourceIds.length > 0 ? [...new Set(o.sourceIds)] : [o.sourceId ?? 'default'];
   const limit = clampSearchLimit(o.limit, 100, 500);
   const read = (until: string | undefined): Promise<Row[]> => storeCall({ member: 'findTrajectory' }, () => brain.findTrajectory({
     sourceIds, entitySlug: o.entitySlug, worldOnly, ...(widen ? { widen } : {}), metric: o.metric ?? undefined, kind: o.kind ?? 'all',
     since: o.since ? new Date(o.since).toISOString() : undefined, until,
     limit: TRAJECTORY_NATIVE_PAGE,
-    excludePrivate: factPolicy('findTrajectory', o.excludePrivate),
+    excludePrivate,
   }));
   // Lane 3 P1: profile.<facet> claims are never trajectory points (engine-sql/facts.ts filters them in SQL). The native read
   // has no metric filter and returns the newest rows in date order, so it is paged back in time (until: the oldest row read,

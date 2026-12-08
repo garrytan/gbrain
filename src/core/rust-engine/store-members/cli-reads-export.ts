@@ -20,7 +20,6 @@ export const setLocalStatementTimeout = async function setLocalStatementTimeout(
   if (!Number.isSafeInteger(ms) || ms < 0) throw new Error(`setLocalStatementTimeout: ms must be a non-negative integer, got ${ms}`);
 };
 
-/** The next 256 live pages after `q.afterId`, in id order (`cli_reads::export::list_export_page_keys`). */
 export const listExportPageKeys: StoreMember<[q: ExportPageKeyQuery], ExportPageKey[]> = (brain, q) =>
   storeCall({ member: 'listExportPageKeys' }, () => brain.listExportPageKeys(q));
 
@@ -88,4 +87,3 @@ export const readManifestSeqAt: StoreMember<[pageId: number, generation: number,
 /** A segmented body read: the size the newest segmented version of a generation records (`cli_reads::export::read_segmented_version_body_bytes`). */
 export const readSegmentedVersionBodyBytes: StoreMember<[pageId: number, generation: number], number | null> = async (brain, pageId, generation) =>
   (await storeCall({ member: 'readSegmentedVersionBodyBytes' }, () => brain.readSegmentedVersionBodyBytes(pageId, generation))) ?? null;
-

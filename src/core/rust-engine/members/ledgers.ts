@@ -3,35 +3,90 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const LEDGER_MEMBERS = {
-  // Group D (takes, salience and code-edge reads)
-  countOffGridTakeWeights: 'takes',
+  logMcpRequest: 'telemetry',
+  readOpCheckpointDoc: 'takes',
+  listGuardedTakeRows: 'takes',
+  writeFenceTakeResolutions: 'takes',
+  clearChangedTakeResolutions: 'takes',
+  listPageTakeRowNums: 'takes',
+  hasFenceAbsentHold: 'takes',
+  deleteTakesByIds: 'takes',
+  listTakeIdsLeavingFence: 'takes',
+  pageHasFrontmatterKey: 'pages',
+  readPageTierRows: 'pages',
+  readPageTierRef: 'pages',
+  deletePurgedSlugHolds: 'pages',
+  listPageSecretOccurrences: 'pages',
+  deletePurgedSlugStoreRows: 'pages',
+  listQuotedTakeRows: 'takes',
+  readFactWithdrawalClaim: 'facts',
   planFactPurgeTakes: 'takes',
+  readSourceWriteRow: 'sources',
+  readBeliefTombstones: 'belief_ledger',
+  readLegacyClaimFingerprints: 'belief_ledger',
+  readBeliefRedactions: 'belief_ledger',
+  registerPurgeRedaction: 'belief_ledger',
+  releasePurgeRedactionsForField: 'belief_ledger',
+  listDerivedStreamSlugs: 'belief_ledger',
+  listMissingPreimages: 'belief_ledger',
+  redactPurgedBeliefKeys: 'belief_ledger',
+  listBeliefCarrierEvents: 'belief_ledger',
+  readBeliefEventValue: 'belief_ledger',
+  rewriteBeliefEventFields: 'belief_ledger',
+  rechainBeliefPriorHash: 'belief_ledger',
+  listBeliefQuotingRows: 'belief_ledger',
+  listPageBeliefLifetimes: 'belief_ledger',
+  listPagePurgeLiveClaims: 'belief_ledger',
+  listPageVersionFenceBodies: 'belief_ledger',
+  listLifetimeClaimEvents: 'belief_ledger',
+  listPurgeCarrierVersions: 'belief_ledger',
+  listKnownBeliefSubjectKeys: 'belief_ledger',
+
+  readLivePageIdBySlug: 'pages',
+  findTakeId: 'takes',
+  // Decide family, group B: calibration profiles (the eval_capture capability serves the decide family's Z-tag records).
+  getLatestCalibrationProfile: 'pages', // held: no Rust store member yet; served later as 'eval_capture'
+  insertCalibrationProfile: 'pages', // held: no Rust store member yet; served later as 'eval_capture'
+  purgeCalibrationProfilesByWave: 'pages', // held: no Rust store member yet; served later as 'eval_capture'
+
+  // Group D (trust tier reads)
+  listCorePageRows: 'pages',
+  listTrustScanRows: 'pages', // held: no Rust store member yet; served later as 'facts'
+  countUnscannedTrustRows: 'pages', // held: no Rust store member yet; served later as 'facts'
+  readTrustScanCursor: 'pages', // held: no Rust store member yet; served later as 'facts'
+  writeTrustScanCursor: 'pages', // held: no Rust store member yet; served later as 'facts'
+  listClaimPendingSourceIds: 'pages', // held: no Rust store member yet; served later as 'facts'
+  readTrustScanCeilings: 'pages', // held: no Rust store member yet; served later as 'facts'
+  readBeliefHistoryRows: 'belief_ledger',
+  listVisibleBeliefLifetimes: 'belief_ledger',
+  insertBeliefEvents: 'belief_ledger',
+  markBeliefCommits: 'belief_ledger',
+  readOpenBeliefLifetimes: 'belief_ledger',
+  endBeliefLifetime: 'belief_ledger',
+  readBeliefStateRows: 'belief_ledger',
+  readBeliefFactsById: 'belief_ledger',
+  bumpSourcePurgeEpoch: 'pages', // held: no Rust store member yet; served later as 'facts'
+  hasBeliefEvents: 'belief_ledger',
+  listVersionTrustTiers: 'pages', // held: no Rust store member yet; served later as 'page_versions'
+  listPageRefsByIds: 'pages',
+  listPageTrustTiersByKey: 'pages',
+  lockLivePagesByKey: 'pages',
+  listValidTimeIdentities: 'pages',
+  pickValidTimeEdition: 'pages', // held: no Rust store member yet; served later as 'page_versions'
+  listAmendmentsNotApplied: 'links',
+  readPageVersionEdition: 'pages', // held: no Rust store member yet; served later as 'page_versions'
+  readCursorEdition: 'pages', // held: no Rust store member yet; served later as 'page_versions'
+  pageAwaitsRederive: 'pages',
+  // Retained Part 6 registrations not present in Part 5.
+  countOffGridTakeWeights: 'takes',
   listTakeRowsForPage: 'takes',
   readTakePreimages: 'takes',
   listHeldFenceTakeRows: 'takes',
   readTakeRowTrust: 'takes',
   readTakeTrustRef: 'takes',
-  readLivePageIdBySlug: 'pages',
-  readPageTierRef: 'pages',
-  readPageTierRows: 'pages',
-  pageHasFrontmatterKey: 'pages',
-  listTakeIdsLeavingFence: 'takes',
-  deleteTakesByIds: 'takes',
-  findTakeId: 'takes',
   readChronicleBackfillBatch: 'pages',
   listTakeHoldersAtRows: 'takes',
-  readOpCheckpointDoc: 'takes',
-  listGuardedTakeRows: 'takes',
-  listQuotedTakeRows: 'takes',
-  listPageTakeRowNums: 'takes',
-  clearChangedTakeResolutions: 'takes',
-  writeFenceTakeResolutions: 'takes',
-  hasFenceAbsentHold: 'takes',
   upsertExtractRollupDay: 'pages',
-  deletePurgedSlugStoreRows: 'pages',
-  listPageSecretOccurrences: 'pages',
-  deletePurgedSlugHolds: 'pages',
-  // the held-concept rebuild's reads and link carry (engine-sql/concept-rebuild.ts)
   readHeldConcept: 'pages',
   isConceptStillHeld: 'pages',
   lockHeldConcept: 'pages',
@@ -43,11 +98,9 @@ export const LEDGER_MEMBERS = {
   readConceptStatedKinds: 'pages',
   readRebuildAccess: 'pages',
   readHeldConceptRows: 'pages',
-  // the engine graduation inventory's catalog reads (engine-sql/graduation-catalog.ts)
   listCatalogRelations: 'schema',
   readCatalogSchemaVersion: 'schema',
   listCatalogForeignKeys: 'raw_sql',
-  // the engine graduation drain's blocker reads (engine-sql/graduation-drain.ts; graduation_blockers.rs)
   listGraduationPendingRequests: 'persistence_journal',
   listGraduationTopologyRecoveries: 'persistence_journal',
   listGraduationEffectRecoveries: 'persistence_journal',
@@ -58,15 +111,8 @@ export const LEDGER_MEMBERS = {
   listAbandonedTakes: 'takes',
   countZeroWeightWithTakes: 'salience',
   hasCodeEdgesSymbol: 'code_edges',
-  // Decide family, group B: calibration profiles (the eval_capture capability serves the decide family's Z-tag records).
-  getLatestCalibrationProfile: 'eval_capture',
   isCalibrationProfileUnchanged: 'eval_capture',
-  insertCalibrationProfile: 'eval_capture',
   readVoiceGateHealth: 'eval_capture',
-  purgeCalibrationProfilesByWave: 'eval_capture',
-  // Decide proposals, review queue and sweep retries (group C; rust/docs/store/decide-proposals.md). All use the eval_capture
-  // capability, whose key tag holds the records. getDecideProposal and getDecideReviewProposal ignore `lock`: the Rust store
-  // has one writer, so a read inside `engine.transaction` is not overtaken.
   insertDecideProposal: 'eval_capture',
   getDecideProposal: 'eval_capture',
   listDecideProposalIds: 'eval_capture',
@@ -83,7 +129,6 @@ export const LEDGER_MEMBERS = {
   applyDecideReviewQueue: 'eval_capture',
   listDueDecideSweepDeferred: 'eval_capture',
   applyDecideSweepDeferred: 'eval_capture',
-  // Group A (decide store): the eval_capture capability, the family the Z key tag belongs to
   readDecideState: 'eval_capture',
   upsertDecideState: 'eval_capture',
   deleteDecideState: 'eval_capture',
@@ -104,75 +149,22 @@ export const LEDGER_MEMBERS = {
   listDecideCalibrations: 'eval_capture',
   getDecideCalibration: 'eval_capture',
   setDecideCalibrationRetired: 'eval_capture',
-  // jobs-tables group D
   getCodeTraversalCache: 'code_edges',
   putCodeTraversalCache: 'code_edges',
   clearCodeTraversalCache: 'code_edges',
-
-  // Group D (trust tier reads)
-  listCorePageRows: 'pages',
   listPendingCoreEditNotices: 'pages',
-  listTrustScanRows: 'facts',
-  countUnscannedTrustRows: 'facts',
-  readTrustScanCursor: 'facts',
-  writeTrustScanCursor: 'facts',
-  listClaimPendingSourceIds: 'facts',
-  readTrustScanCeilings: 'facts',
-  readBeliefHistoryRows: 'belief_ledger',
-  listVisibleBeliefLifetimes: 'belief_ledger',
-  // belief ledger writes (engine-sql/belief-ledger.ts): the append guards and insert, the commit marks and the page lifetimes
-  readBeliefTombstones: 'belief_ledger',
-  readLegacyClaimFingerprints: 'belief_ledger',
   readLegacyBeliefTombstones: 'belief_ledger',
   readLatestBeliefCoverage: 'belief_ledger',
   hasBeliefBaseline: 'belief_ledger',
   listBeliefBaselinePending: 'belief_ledger',
   countBeliefBaselineSlugs: 'belief_ledger',
   listOrphanLifetimes: 'belief_ledger',
-  // the cycle's changed-page window (engine-sql/cycle-reads.ts)
   readCycleListingInstant: 'pages',
   listSourceChangedPagesAfter: 'pages',
-  readBeliefRedactions: 'belief_ledger',
   insertBeliefRedaction: 'belief_ledger',
   releaseBeliefRedactions: 'belief_ledger',
-  insertBeliefEvents: 'belief_ledger',
-  markBeliefCommits: 'belief_ledger',
-  readOpenBeliefLifetimes: 'belief_ledger',
-  endBeliefLifetime: 'belief_ledger',
-  readBeliefStateRows: 'belief_ledger',
-  readBeliefFactsById: 'belief_ledger',
-  bumpSourcePurgeEpoch: 'facts',
-  hasBeliefEvents: 'belief_ledger',
-  registerPurgeRedaction: 'belief_ledger',
-  // The belief-ledger half of a purge (engine-sql/belief-purge-ledger.ts; store-members/belief-purge-ledger.ts).
-  listDerivedStreamSlugs: 'belief_ledger',
-  listMissingPreimages: 'belief_ledger',
-  redactPurgedBeliefKeys: 'belief_ledger',
-  listBeliefCarrierEvents: 'belief_ledger',
-  readBeliefEventValue: 'belief_ledger',
-  rewriteBeliefEventFields: 'belief_ledger',
-  rechainBeliefPriorHash: 'belief_ledger',
-  listBeliefQuotingRows: 'belief_ledger',
-  listPageBeliefLifetimes: 'belief_ledger',
-  listPagePurgeLiveClaims: 'belief_ledger',
-  listPageVersionFenceBodies: 'belief_ledger',
-  listLifetimeClaimEvents: 'belief_ledger',
-  listPurgeCarrierVersions: 'belief_ledger',
-  listKnownBeliefSubjectKeys: 'belief_ledger',
-  releasePurgeRedactionsForField: 'belief_ledger',
-  listVersionTrustTiers: 'page_versions',
   listVersionReasonWriters: 'page_versions',
-  listPageRefsByIds: 'pages',
   listPageQuoteTiers: 'pages',
-  listPageTrustTiersByKey: 'pages',
-  lockLivePagesByKey: 'pages',
-  listValidTimeIdentities: 'pages',
-  pickValidTimeEdition: 'page_versions',
-  listAmendmentsNotApplied: 'links',
-  readPageVersionEdition: 'page_versions',
-  readCursorEdition: 'page_versions',
-  pageAwaitsRederive: 'pages',
-  readSourceWriteRow: 'sources',
   readSourceLocalPath: 'sources',
   readFactEntitySlug: 'facts',
   hasLiveFileBackedPage: 'pages',
@@ -183,26 +175,19 @@ export const LEDGER_MEMBERS = {
   readLinkedFactCopies: 'facts',
   hasHiddenFactCopy: 'facts',
   ownerReachesFact: 'facts',
-  readFactWithdrawalClaim: 'facts',
   readWithdrawalDiscovery: 'facts',
   listSegmentedPages: 'facts',
   invalidateWithdrawnPages: 'facts',
   hasWithdrawnFenceClaim: 'facts',
-  // The source-side reads of `gbrain migrate --to <engine>` (rust/docs/store/engine-migration.md).
   readEngineMigrationHistory: 'persistence_journal',
   readMigrationRows: 'sources',
   readMigrationPageColumns: 'pages',
   listManualLinkTransitions: 'links',
   countLiveTimelineEntries: 'timeline',
   readMigrationRederiveState: 'timeline',
-
 upsertTakeHorizon: 'takes',
-
 readTakeClaim: 'takes',
-
 listTakeHorizons: 'takes',
-
 listHorizonScanRows: 'takes',
-
 deleteTakeHorizon: 'takes',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

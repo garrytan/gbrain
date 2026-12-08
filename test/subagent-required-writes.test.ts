@@ -15,9 +15,7 @@ function ledger(
   completedTools: Array<{ id: number }> = [],
 ): BrainEngine {
   return {
-    listSubagentWriteOutcomes: async () => rows.map((r) => ({ output: null, ...r })),
-    hasSubagentToolExecution: async (_jobId: number, opts?: { status?: string }) =>
-      opts?.status === 'complete' && completedTools.length > 0,
+    executeRaw: async (query: string) => query.includes("tool_name = 'brain_put_page'") ? rows : completedTools,
   } as unknown as BrainEngine;
 }
 

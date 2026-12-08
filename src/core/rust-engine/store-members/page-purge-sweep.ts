@@ -34,7 +34,6 @@ export const deletePurgedPageHolds: Member<'deletePurgedPageHolds'> = async (bra
 
 export const deletePurgedPageGateReceipts: Member<'deletePurgedPageGateReceipts'> = (brain, pageId, factIds, takeIds, holdIds) =>
   storeCall({ member: 'deletePurgedPageGateReceipts' }, () => brain.deletePurgedPageGateReceipts(pageId, [...factIds], [...takeIds], [...holdIds]));
-
 export const deletePurgedPageFacts: Member<'deletePurgedPageFacts'> = (brain, sourceId, slug) =>
   storeCall({ member: 'deletePurgedPageFacts', sourceId }, () => brain.deletePurgedPageFacts(sourceId, slug));
 
@@ -55,7 +54,6 @@ export const deletePageStagings: Member<'deletePageStagings'> = (brain, sourceId
 
 export const deletePageSegmentTexts: Member<'deletePageSegmentTexts'> = (brain, sourceId, shas) =>
   storeCall({ member: 'deletePageSegmentTexts', sourceId }, () => brain.deletePageSegmentTexts(sourceId, [...shas]));
-
 export const sweepPageTextsForClaims: Member<'sweepPageTextsForClaims'> = async (brain, sourceId, cursor, forms, chunkBytes) => {
   const swept = await storeCall({ member: 'sweepPageTextsForClaims', sourceId }, () => brain.sweepPageTextsForClaims(sourceId, cursor, [...forms], chunkBytes)) as { last: string | null; deleted: string[] };
   return { last: swept.last, deleted: [...swept.deleted].sort(byText) };

@@ -6,7 +6,6 @@ import type { OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
 import { InvalidClientError, InvalidGrantError, InvalidRequestError, InvalidTargetError, ServerError, TooManyRequestsError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import type { SqlQuery } from './sql-query.ts';
 import type { BrainEngine } from './engine.ts';
-import type { EngineCapabilities } from './engine-capabilities.ts';
 import { normalizeOauthClientRow } from './engine-sql/oauth-clients.ts';
 import { normalizeOauthCodeRow, oauthPgArray, type OauthTokenInsert } from './engine-sql/access-credentials.ts';
 import { generateToken, hashToken } from './utils.ts';
@@ -170,7 +169,7 @@ const MAX_PENDING_TOTAL = 1000;
  * the access token keeps its lifetime, and the app signs in again when it expires), and a refresh grant is refused.
  */
 function keepsRefreshFamilies(handle: object | undefined): boolean {
-  const caps = (handle as { capabilities?: EngineCapabilities } | undefined)?.capabilities;
+  const caps = (handle as { capabilities?: ReadonlySet<string> } | undefined)?.capabilities;
   return !caps || caps.has('oauth_refresh_families');
 }
 

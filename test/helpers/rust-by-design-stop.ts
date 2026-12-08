@@ -2,7 +2,7 @@
  * Named Rust stops (internal/docs/designs/RUST_ENGINE.md). Each rethrows the refusal, so the harness counts the stop; any other
  * error fails the case with the row named.
  */
-import { isCapabilityRefusal, rustManagedRequested, type EngineCapability } from '../engine-parity/arm-capabilities.ts';
+import { isCapabilityRefusal, type EngineCapability } from '../engine-parity/arm-capabilities.ts';
 
 function rethrowStop(error: unknown, capability: EngineCapability, member: string, row: string): never {
   const message = error instanceof Error ? error.message : String(error);
@@ -50,6 +50,5 @@ export function rethrowNamedMemberStop(error: unknown, capability: string, membe
  * `raw_sql`, naming `executeRaw`: lane LM slice 2 types that read.
  */
 export function rethrowManagedStop(error: unknown): never {
-  if (rustManagedRequested()) return rethrowStop(error, 'raw_sql', 'executeRaw', '47');
-  return rethrowStop(error, 'managed_persistence', 'performManagedSync', '47');
+  return rethrowNamedMemberStop(error, 'managed_persistence', 'performManagedSync', '47');
 }

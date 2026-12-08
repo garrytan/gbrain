@@ -12,7 +12,7 @@ import { computeQueueHealthCheck } from './queue-jobs.ts';
 import { checkSubagentCapability } from './search-eval.ts';
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
-import { answersFromCatalog, catalogTableExists } from '../../../core/rust-engine/store-members/catalog.ts';
+import { answersFromCatalog, catalogTableExists } from '../catalog-probes.ts';
 
 async function runQueueHealth(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;

@@ -192,8 +192,7 @@ export const flipBodyGeneration = async function flipBodyGeneration(this: RustEn
   if (input.newGeneration !== input.expectedGeneration + 1) throw new TypeError('newGeneration must be expectedGeneration + 1');
   const keepRevision = this._txScope?.settings.get('gbrain.materializing_revision') || undefined;
   const sent = { ...input, closeOccurrences: [...input.closeOccurrences], retireChunkOccurrences: [...input.retireChunkOccurrences], meta: metaInput(input.meta),
-    ...(keepRevision ? { keepRevision } : {}) };
-  return bodyCall('flipBodyGeneration', () => brain.flipBodyGeneration(sent));
+    ...(keepRevision ? { keepRevision } : {}) };  return bodyCall('flipBodyGeneration', () => brain.flipBodyGeneration(sent));
 };
 
 /**

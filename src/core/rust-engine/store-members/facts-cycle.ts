@@ -23,7 +23,6 @@ export const listActiveFactsForEntity: Member<'listActiveFactsForEntity'> = (bra
 export const readFactSubject: Member<'readFactSubject'> = (brain, id) =>
   storeCall({ member: 'readFactSubject' }, () => brain.readFactSubject(id));
 
-/** `valid_from`, `valid_until` and `expired_at` come back from PGLite as `Date`s. */
 export const listFactsForPage: Member<'listFactsForPage'> = async (brain, sourceId, slug) => {
   const rows: Array<Record<string, unknown>> = await storeCall({ member: 'listFactsForPage' }, () => brain.listFactsForPage({ sourceId, slug }));
   return rows.map((row) => withDates(row, ['valid_from', 'valid_until', 'expired_at'])) as unknown as Awaited<ReturnType<BrainEngine['listFactsForPage']>>;

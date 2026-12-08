@@ -30,7 +30,6 @@ import {
   saveBackupStatus,
   type BackupStatus,
 } from '../src/core/backup/status-file.ts';
-import { countBrainLivePages as countBrainLivePagesSql, readBrainMaturity as readBrainMaturitySql } from '../src/core/engine-sql/health.ts';
 
 const ENV_KEYS = ['GBRAIN_HOME', 'GBRAIN_BACKUP_CHECK', 'GBRAIN_BACKUP_CHECK_DAYS'] as const;
 
@@ -105,32 +104,26 @@ interface SourceFixture {
   local_path: string;
 }
 
-/** Minimal engine stub: the sources listing (typed member) + the pages count (executeRaw). */
+/** Minimal engine stub: sources + pages queries via executeRaw. */
 function makeEngine(opts: { sources?: SourceFixture[]; pageCount?: number } = {}) {
   const calls: string[] = [];
-  const sources = () => (opts.sources ?? []).map((s) => ({
-    id: s.id,
-    name: s.id,
-    local_path: s.local_path,
-    last_commit: null,
-    last_sync_at: null,
-    config: {},
-    created_at: new Date('2026-01-01T00:00:00Z'),
-    archived: false,
-    newest_content_at: null,
-  }));
   const engine = {
     kind: 'pglite',
-    // loadAllSources reads the typed member; the page count still runs executeRaw.
-    listSourceRecords: async () => {
-      calls.push('listSourceRecords');
-      return sources();
-    },
-    countBrainLivePages() { return countBrainLivePagesSql(this as never); },
-    readBrainMaturity() { return readBrainMaturitySql(this as never); },
     executeRaw: async (sql: string) => {
       calls.push(sql);
-      if (/from\s+sources/i.test(sql)) return sources();
+      if (/from\s+sources/i.test(sql)) {
+        return (opts.sources ?? []).map((s) => ({
+          id: s.id,
+          name: s.id,
+          local_path: s.local_path,
+          last_commit: null,
+          last_sync_at: null,
+          config: {},
+          created_at: new Date('2026-01-01T00:00:00Z'),
+          archived: false,
+          newest_content_at: null,
+        }));
+      }
       if (/from\s+pages/i.test(sql)) return [{ n: opts.pageCount ?? 0 }];
       return [];
     },
@@ -259,8 +252,6 @@ describe('collectBackupCoverage remote (remote:true)', () => {
     saveBackupStatus(warnCache());
     // Remote must never touch the engine (cache-only read).
     const engine = {
-      countBrainLivePages() { return countBrainLivePagesSql(this as never); },
-      readBrainMaturity() { return readBrainMaturitySql(this as never); },
       executeRaw: async () => {
         throw new Error('remote collect must not query the engine');
       },
@@ -509,8 +500,6 @@ describe('collectBackupCoverage — GBRAIN_BACKUP_CHECK=0', () => {
 
     // Any engine touch (compute attempt) blows the test up.
     const throwing = {
-      countBrainLivePages() { return countBrainLivePagesSql(this as never); },
-      readBrainMaturity() { return readBrainMaturitySql(this as never); },
       executeRaw: async () => {
         throw new Error('disabled collect must not query the engine');
       },

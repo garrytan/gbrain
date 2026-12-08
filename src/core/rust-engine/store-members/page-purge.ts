@@ -14,6 +14,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { byText } from '../../engine-sql/page-purge.ts';
+import { uuidText } from '../store-codec.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -34,8 +35,14 @@ export const listPageLinkStreams: Member<'listPageLinkStreams'> = async (brain, 
   ((await storeCall({ member: 'listPageLinkStreams', sourceId }, () => brain.listPageLinkStreams(sourceId, pageId))) as string[]).sort(byText);
 
 export const insertPageFactPurges: Member<'insertPageFactPurges'> = async (brain, sourceId, slug, requestId, actor) => {
-  await storeCall({ member: 'insertPageFactPurges', sourceId }, () => brain.insertPageFactPurges(sourceId, slug, requestId, actor));
+  let uuid: string;
+  try { uuid = uuidText(requestId); }
+  catch (error) { throw Object.assign(error instanceof Error ? error : new Error(String(error)), { code: '22P02' }); }
+  await storeCall({ member: 'insertPageFactPurges', sourceId }, () => brain.insertPageFactPurges(sourceId, slug, uuid, actor));
 };
+
+export const isFactPurged: Member<'isFactPurged'> = (brain, sourceId, visibility, claim, entitySlug) =>
+  storeCall({ member: 'isFactPurged', sourceId }, () => brain.isFactPurged(sourceId, visibility, claim, entitySlug));
 
 export const listPageVersionBodiesForPurge: Member<'listPageVersionBodiesForPurge'> = (brain, pageId) =>
   storeCall({ member: 'listPageVersionBodiesForPurge' }, () => brain.listPageVersionBodiesForPurge(pageId));

@@ -1,4 +1,5 @@
 import type { BrainEngine } from '../engine.ts';
+import { deletePurgedNameStoreRows } from '../engine-sql/purge-stores.ts';
 
 /**
  * #9068: the two stores that keep a page's name next to its slug. context_volunteer_events logs each time the page
@@ -8,10 +9,12 @@ import type { BrainEngine } from '../engine.ts';
  * restore_page can bring the page back. Returns rows removed per store, keyed as the purge receipt names them.
  */
 export async function scrubPurgedNameStores(
-  engine: Pick<BrainEngine, 'deletePurgedNameStoreRows'>,
+  engine: Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'deletePurgedNameStoreRows'>>,
   sourceId: string,
   slugs: readonly string[],
 ): Promise<Record<string, number>> {
   if (!slugs.length) return {};
-  return { ...await engine.deletePurgedNameStoreRows(sourceId, slugs) };
+  return { ...await (engine.deletePurgedNameStoreRows
+    ? engine.deletePurgedNameStoreRows(sourceId, slugs)
+    : deletePurgedNameStoreRows(engine, sourceId, slugs)) };
 }

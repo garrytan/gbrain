@@ -30,6 +30,7 @@ import { gitChildEnv } from '../git-env.ts';
 import { readGitBehind, type BehindReader } from './sync-freshness.ts';
 import { countGitHolds } from './sync-holds.ts';
 import { holderStalled, publicDrainHolder, readLiveDrainLease } from './sync-lease.ts';
+import { readWriteWatermarkRow } from '../engine-sql/applied-watermark-reads.ts';
 
 export interface WriteWatermark {
   source_id: string;
@@ -81,8 +82,10 @@ export const readGitFilesBehind: FilesBehindReader = async (root, from) => {
 };
 
 /** The cheap watermark `get_write_request` carries: the source row, and two reads on the request journal's indexes. */
-export async function readWriteWatermark(engine: Pick<BrainEngine, 'readWriteWatermarkRow'>, sourceId: string, now = Date.now()): Promise<WriteWatermark> {
-  const row = await engine.readWriteWatermarkRow(sourceId);
+export async function readWriteWatermark(engine: Pick<BrainEngine, 'readWriteWatermarkRow'> | Pick<BrainEngine, 'executeRaw'>, sourceId: string, now = Date.now()): Promise<WriteWatermark> {
+  const row = 'readWriteWatermarkRow' in engine
+    ? await engine.readWriteWatermarkRow(sourceId)
+    : await readWriteWatermarkRow(engine, sourceId);
   const through = row.pending_min != null ? Number(row.pending_min) - 1 : row.newest_sequence == null ? null : Number(row.newest_sequence);
   return {
     source_id: sourceId,

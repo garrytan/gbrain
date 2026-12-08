@@ -10,7 +10,9 @@ import type { ExactIdentityRow, ExactIdentityStatementOpts } from '../../engine-
 import type { RankCoverageStatementOpts, RankEntitiesStatementOpts, RankEntityRow } from '../../engine-sql/graph-rank.ts';
 import type { ExactBatchRow, ExactScanOpts } from '../../search/exact-scan.ts';
 import { storeCall, takeOptions, type StoreMember } from './common.ts';
-import { storePagePolicy } from './private-provenance.ts';
+import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
+import type { PrivateOnlySlugScope } from '../../engine-sql/page-visibility.ts';
+import type { WantedPageRow } from '../../engine-sql/cli-reads-ops.ts';
 
 /**
  * One batch of the exact-phrase scan. The words split as `phrasePattern` splits them; the store matches them joined
@@ -34,22 +36,17 @@ export const scanExactBatch: StoreMember<[opts: ExactScanOpts, afterPageId: numb
     }));
   };
 
+type WantedPagesOptions = { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number };
+
 export const nextLivePageAfter: StoreMember<[afterPageId: number], { id: number; slug: string; source_id: string } | null> =
   (brain, afterPageId) => storeCall({ member: 'nextLivePageAfter' }, () => brain.nextLivePageAfter(afterPageId));
 
-/**
- * A remote caller with `excludePrivate` reads through its page policy: the SQL statement adds
- * `privatePagesFilterForCaller`, and the store gets the same filter as a policy (readers, grants and lineage included).
- */
+/** A remote private read carries the page policy the store can evaluate. */
 function withRemotePolicy<T extends { remote?: { excludePrivate?: boolean } }>(member: string, opts: T): T {
   if (!opts.remote?.excludePrivate) return opts;
   return { ...opts, remote: { ...opts.remote, policy: storePagePolicy(member, true, { callerReaders: true }) } };
 }
 
-/**
- * Every arm, the phone arm included: the store reduces each stored `phone` / `phones` element to its digits, as the SQL
- * arm's regexp_replace does (cli_reads/reads.rs holds_phone), and returns both columns.
- */
 export const listExactIdentityCandidates: StoreMember<[opts: ExactIdentityStatementOpts], ExactIdentityRow[]> = (brain, opts) => {
   const sent = withRemotePolicy('listExactIdentityCandidates', opts);
   return storeCall({ member: 'listExactIdentityCandidates' }, () => brain.listExactIdentityCandidates(sent));
@@ -88,3 +85,22 @@ export const listExactRescanChunks: StoreMember<[pageIds: readonly number[], opt
   const excludePrivate = storePagePolicy('listExactRescanChunks', opts?.excludePrivate, { callerReaders: true });
   return storeCall({ member: 'listExactRescanChunks' }, () => brain.listExactRescanChunks({ pageIds, excludePrivate: excludePrivate ?? null }));
 };
+
+export const listWantedPages: StoreMember<[opts: WantedPagesOptions], { total: number; rows: WantedPageRow[] }> = (brain, opts) => {
+  const query = takeOptions('listWantedPages', opts, ['sourceId', 'sourceIds', 'limit', 'offset', 'excludePrivate']);
+  const excludePrivate = storePagePolicy('listWantedPages', query.excludePrivate, { callerReaders: true }) ?? null;
+  return storeCall({ member: 'listWantedPages' }, () => brain.listWantedPages({ ...query, excludePrivate }));
+};
+
+export const readPrivateOnlySlugs: StoreMember<[slugs: readonly string[], scope?: PrivateOnlySlugScope, opts?: { includeDeleted?: boolean }], string[]> =
+  async (brain, slugs, scope, opts) => {
+    const taken = takeOptions('readPrivateOnlySlugs', scope, ['sourceId', 'sourceIds']);
+    const { includeDeleted } = takeOptions('readPrivateOnlySlugs', opts, ['includeDeleted']);
+    if (slugs.length === 0 || Array.isArray(taken.sourceIds) && taken.sourceIds.length === 0) return [];
+    const policy = storePagePolicy('readPrivateOnlySlugs', true, { callerReaders: true })!;
+    await refuseUnmodelledLineage(brain, 'readPrivateOnlySlugs', policy);
+    const sourceIds = Array.isArray(taken.sourceIds) && taken.sourceIds.length > 0 ? [...taken.sourceIds as string[]] : null;
+    const sourceId = sourceIds === null && typeof taken.sourceId === 'string' && taken.sourceId !== '' ? taken.sourceId : null;
+    return storeCall({ member: 'readPrivateOnlySlugs', sourceId: sourceId ?? undefined }, () =>
+      brain.readPrivateOnlySlugs([...slugs], sourceId, sourceIds, includeDeleted === true, policy)) as Promise<string[]>;
+  };

@@ -13,12 +13,13 @@ import { listOauthClients } from './jobs-oauth-clients.ts';
 import { listOauthGrantAudit } from './jobs-client-grants.ts';
 import { listAllSources } from './sources.ts';
 import { readAccessGroups, readAccessMembers } from './access-members.ts';
-
+import type { AccessMemberStatus } from '../../engine-sql/doctor-join.ts';
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
 // Access state the rows below answer for (the member reads above read the store's member records).
-export const isAccessStateUnreadable: Member<'isAccessStateUnreadable'> = async () => false;
-/** The store's rules (access_rules.rs) that keep only raw pages (`covers_derived` false), by (source, rule id) in byte order. */
+export const isAccessStateUnreadable: Member<'isAccessStateUnreadable'> = (brain) =>
+  storeCall({ member: 'isAccessStateUnreadable' }, () => brain.readAccessStateUnreadable());
+
 export const listRawOnlyRules: Member<'listRawOnlyRules'> = async (brain) => {
   const sources = (await storeCall({ member: 'listRawOnlyRules' }, () => brain.listSourceRoutingRows())) as Array<{ id: string }>;
   const out: Array<{ source_id: string; rule_id: string; prefix: string }> = [];
@@ -41,7 +42,7 @@ export const listLabelledOnlyMemberIds: Member<'listLabelledOnlyMemberIds'> = as
 export const listAccessMemberRows: Member<'listAccessMemberRows'> = async (brain, includeRemoved) =>
   ((await storeCall({ member: 'listAccessMemberRows' }, () => brain.readAccessMembers({ includeRemoved }))) as Array<Record<string, unknown>>)
     .map(row => withDates(row, ['disabled_at', 'tombstoned_at', 'created_at']));
-/** The store's live credentials with an attest actor (jobs/doctor_credentials.rs): a token's row is to_jsonb text, a client's leaves its secret hash out. */
+
 export const listAttestCredentialRows: Member<'listAttestCredentialRows'> = async (brain) =>
   (await storeCall({ member: 'listAttestCredentialRows' }, () => brain.listAttestCredentialRows())) as Awaited<ReturnType<BrainEngine['listAttestCredentialRows']>>;
 /** The store's tokens not revoked, whole with their hash as `SELECT *` returns them, oldest first. */
@@ -186,7 +187,9 @@ export const readFeedbackStatus: Member<'readFeedbackStatus'> = async (brain) =>
     highest: highest.map(r => ({ source_id: r.source_id, slug: r.slug, weight: Number(r.weight) })),
   };
 };
-/** The volunteered-page log per channel over the last 7 days, from the store's event records (volunteer_events.rs). */
+
+const byBytes = <T>(key: (row: T) => string) => (a: T, b: T) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
+
 export const listVolunteerChannels: Member<'listVolunteerChannels'> = async (brain, sourceIds) => {
   const rows = await storeCall({ member: 'listVolunteerChannels' }, () => brain.listVolunteerChannels(sourceIds ? [...sourceIds] : null)) as Array<{ channel: string; n: number; last_fired: string | null }>;
   return rows.map(r => ({ channel: r.channel, n: r.n, last_fired: r.last_fired === null ? null : new Date(r.last_fired) }));
@@ -247,3 +250,14 @@ export const listRecentReaderNarrowings: Member<'listRecentReaderNarrowings'> = 
   return narrowed.slice(0, limit).map(p => ({ source_id: p.source_id, slug: p.slug, readers: p.readers, writer: p.writer, updated_at: p.updated_at, total: narrowed.length }));
 };
 
+export const listAccessMemberStatuses: Member<'listAccessMemberStatuses'> = async (brain) => {
+  const rows = await storeCall({ member: 'listAccessMemberStatuses' }, () => brain.readAccessMembers({ includeRemoved: true })) as
+    Array<{ id: string; disabled_at: string | null; tombstoned_at: string | null }>;
+  return rows.map(r => ({ id: r.id, status: (r.tombstoned_at !== null ? 'removed' : r.disabled_at !== null ? 'disabled' : 'enabled') as AccessMemberStatus }))
+    .sort(byBytes(r => r.id));
+};
+
+export const listAccessGroupMemberships: Member<'listAccessGroupMemberships'> = async (brain) => {
+  const groups = await storeCall({ member: 'listAccessGroupMemberships' }, () => brain.readAccessGroups(null)) as Array<{ id: string; members: string[] }>;
+  return groups.flatMap(g => g.members.map(member_id => ({ group_id: g.id, member_id })));
+};

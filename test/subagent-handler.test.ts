@@ -1325,7 +1325,7 @@ describe('oneshot mode dispatch (#4216)', () => {
 describe('finalizeWriteAccounting read-error posture (CX-A3)', () => {
   const { finalizeWriteAccounting } = require('../src/core/minions/handlers/subagent-persistence.ts');
   const explodingEngine = {
-    listSubagentWriteOutcomes: async () => { throw new Error('pool reaped mid-read'); },
+    executeRaw: async () => { throw new Error('pool reaped mid-read'); },
   } as unknown as import('../src/core/engine.ts').BrainEngine;
   const result = { result: 'done', turns_count: 3, stop_reason: 'end_turn', tokens: { in: 1, out: 1, cache_read: 0, cache_create: 0 } };
 
@@ -1343,8 +1343,7 @@ describe('finalizeWriteAccounting read-error posture (CX-A3)', () => {
 
   test('zero attempts + dirty stop_reason + require_writes → UnrecoverableError (CX-A4)', async () => {
     const okEngine = {
-      listSubagentWriteOutcomes: async () => [],
-      hasSubagentToolExecution: async () => false,
+      executeRaw: async () => [],
     } as unknown as import('../src/core/engine.ts').BrainEngine;
     const truncated = { ...result, stop_reason: 'max_tokens' };
     await expect(finalizeWriteAccounting(okEngine, 999, truncated, { requireWrites: true }))

@@ -90,7 +90,6 @@ export function defineEvidenceScenarios(ctx: EvidenceScenarioContext): void {
         const validBy = Date.now() + 30_000;
         while (Date.now() < validBy && !(await attached.supervisor.request<{ valid: boolean }>('state')).valid) await new Promise((resolve) => setTimeout(resolve, 100));
         expect((await attached.supervisor.request<{ valid: boolean }>('state')).valid).toBe(true);
-        // pregate-literal: SHADOW_ADAPTER_VERSION=10 the number 10 on the next line is test data (a count, size, index or slice), not the adapter version
         await attached.engine.searchVector(vec(3), { limit: 10 });
         await attached.follower!.settle();
         const deadline = Date.now() + 60_000;
@@ -99,8 +98,7 @@ export function defineEvidenceScenarios(ctx: EvidenceScenarioContext): void {
         attached.supervisor.stop();
         attached.reconciler!.stop();
         expect(lines).toHaveLength(1);
-        // pregate-literal: SHADOW_ADAPTER_VERSION=10 ref_size 10 is the top-ten recall size, not the adapter version
-        expect(lines[0]).toMatchObject({ vector: 1, primary: 1, ref_size: 10 }); // the real Rust engine returned the exact top ten
+        expect(lines[0]).toMatchObject({ vector: 1, primary: 1, ref_size: 10 }); // the real Rust engine returned the exact top ten // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count or size), not the adapter version
       });
     } finally { rmSync(home, { recursive: true, force: true }); }
   }, 120_000);
@@ -115,9 +113,11 @@ export function defineEvidenceScenarios(ctx: EvidenceScenarioContext): void {
       writeSeedRecord(home, record);
       const theirs = await primary.getTags('people/alice-example');
       const cOrder = [...theirs].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
-      // getTags sorts tags in byte order (COLLATE "C") on every engine on this tree, whatever the database collation, so
-      // the primary never shows the collation class for tags: the outcome is a match on every host.
-      expect(theirs).toEqual(cOrder);
+      if (ctx.kind === 'postgres') {
+        const [{ datcollate }] = await primary.executeRaw<{ datcollate: string }>('SELECT datcollate FROM pg_database WHERE datname = current_database()');
+        // Only a host whose collation is not C can show the class; say so when the arm cannot.
+        if (!['C', 'POSIX'].includes(datcollate)) expect(theirs).not.toEqual(cOrder);
+      }
       const state = { version: 1, enabled: true, started_at: 'x', sample_rate: 1, queue_bound: 64, plan_hash: 'h', brain: 'b', primary_engine: ctx.kind };
       await withEnv({ GBRAIN_RUST_ENGINE_ADDON: ctx.addonPath }, async () => {
         const attached = attachShadowParts(primary, home, state as never, { gbrainArgv: [process.execPath, join(import.meta.dir, '..', '..', 'src', 'cli.ts')] });

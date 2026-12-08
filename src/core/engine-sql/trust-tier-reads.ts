@@ -67,11 +67,10 @@ export interface CorePageRow {
   title: string | null;
   compiled_truth: string | null;
   frontmatter: Record<string, unknown> | null;
+  revision?: string | null;
   /** The body is stored in segments; `body_bytes` is then its size, else null. */
   segmented: boolean;
   body_bytes: number | null;
-  /** The page's knowledge revision (`knowledge_revision::text`). */
-  revision: string | null;
   /** A withdrawal or a fact purge of the source covers the page (`*` or its slug). */
   withdrawn: boolean;
   /** Present only with `eligibility`. */
@@ -105,8 +104,8 @@ export async function listCorePageRows(tx: Raw, spec: CorePageRowSpec): Promise<
     ? sqlFragment` AND ${trustedSql(quarantineFilterFragment('p'))} AND ${trustedSql(pageEligibleSql('p', { floor: policy.floor }))}` : none;
   const suppressed = policy?.suppressFlagged ? sqlFragment`${trustedSql(activationSuppressedSql('pages', 'p'))}` : sqlFragment`false`;
   const trustCols = policy ? sqlFragment` p.trust_tier, p.write_origin, ${suppressed} AS suppressed,` : none;
-  const got = await rows<Record<string, unknown>>(tx, sqlFragment`SELECT p.id, p.source_id, p.slug, p.title, p.compiled_truth, p.frontmatter,
-      p.body_storage, p.body_bytes, p.knowledge_revision::text AS revision,${trustCols}
+  const got = await rows<Record<string, unknown>>(tx, sqlFragment`SELECT p.id, p.source_id, p.slug, p.title, p.compiled_truth, p.frontmatter, p.knowledge_revision::text AS revision,
+      p.body_storage, p.body_bytes,${trustCols}
       (EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = p.source_id AND (w.subject = '*' OR w.subject = p.slug))
         OR EXISTS (SELECT 1 FROM fact_purges fp WHERE fp.source_id = p.source_id AND (fp.subject = '*' OR fp.subject = p.slug))) AS withdrawn
     FROM pages p WHERE p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} AND p.frontmatter @> '{"always_load": true}'::jsonb${sources}${exclude}${privacy}${eligible}
@@ -117,8 +116,9 @@ export async function listCorePageRows(tx: Raw, spec: CorePageRowSpec): Promise<
       id: Number(r.id), source_id: String(r.source_id), slug: String(r.slug),
       title: (r.title as string | null) ?? null, compiled_truth: (r.compiled_truth as string | null) ?? null,
       frontmatter: (json(r.frontmatter) as Record<string, unknown> | null) ?? null,
+      revision: r.revision == null ? null : String(r.revision),
       segmented, body_bytes: segmented && r.body_bytes != null ? Number(r.body_bytes) : null,
-      revision: r.revision == null ? null : String(r.revision), withdrawn: r.withdrawn === true,
+      withdrawn: r.withdrawn === true,
       ...(policy ? { trust_tier: String(r.trust_tier), write_origin: json(r.write_origin) ?? null, suppressed: r.suppressed === true } : {}),
     };
   });
@@ -488,14 +488,15 @@ export interface PageVersionEditionRow {
   /** `segmented` on the snapshot of a segmented page, else null. */
   body_storage: string | null;
   body_generation: number | null;
-  /** The version's own stored write origin; null when none was stamped. */
-  write_origin: unknown;
+  /** Present only when the caller requested the version's stored write origin. */
+  write_origin?: unknown;
 }
 
 /** The version `versionId` of page `pageId`, or null when the page keeps no such version. */
-export async function readPageVersionEdition(tx: Raw, spec: { pageId: number; versionId: number }): Promise<PageVersionEditionRow | null> {
+export async function readPageVersionEdition(tx: Raw, spec: { pageId: number; versionId: number; includeWriteOrigin?: boolean }): Promise<PageVersionEditionRow | null> {
+  const includeWriteOrigin = spec.includeWriteOrigin === true;
   const [v] = await rows<Record<string, unknown>>(tx, sqlFragment`SELECT id, title, type, tags, frontmatter, compiled_truth, timeline,
-           knowledge_revision::text AS revision, body_storage, body_generation, write_origin
+           knowledge_revision::text AS revision, body_storage, body_generation${includeWriteOrigin ? sqlFragment`, write_origin` : none}
       FROM page_versions WHERE id = ${spec.versionId} AND page_id = ${spec.pageId}`);
   if (!v) return null;
   const tags = Array.isArray(v.tags) ? v.tags.map(String) : typeof v.tags === 'string' ? (JSON.parse(v.tags) as unknown[]).map(String) : [];
@@ -505,7 +506,7 @@ export async function readPageVersionEdition(tx: Raw, spec: { pageId: number; ve
     compiled_truth: v.compiled_truth == null ? null : String(v.compiled_truth), timeline: v.timeline == null ? null : String(v.timeline),
     revision: v.revision == null ? null : String(v.revision), body_storage: v.body_storage == null ? null : String(v.body_storage),
     body_generation: v.body_generation == null ? null : Number(v.body_generation),
-    write_origin: v.write_origin ?? null,
+    ...(includeWriteOrigin ? { write_origin: v.write_origin ?? null } : {}),
   };
 }
 

@@ -15,6 +15,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { listDerivationClaimForms, recordDerivationPurgeRow } from '../engine-sql/purge-receipt.ts';
 import type { DerivationSweepHooks, DerivationSweepLimits, DerivationSweepOptions, DerivationSweepResult } from '../engine-sql/purge-receipt.ts';
 import { canonicalJson } from '../belief/keys.ts';
 import { planSegmentDerivations, segmentDerivationContextHash, type LiveSegment, type SegmentDerivationKind,
@@ -420,11 +421,18 @@ export function recordDerivationStatement(entry: { phase: 'sweep' | 'verify' | '
  * page_segment_derivations refuses rows holding the claim on those pages (schema.ts), and continueDerivationPurges
  * deletes the rows already there. A claim that normalizes to nothing records nothing.
  */
-export async function recordDerivationPurge(engine: Pick<BrainEngine, 'recordDerivationPurgeRow' | 'listDerivationClaimForms'>, requestId: string, sourceId: string, pageIds: readonly number[],
+export async function recordDerivationPurge(engine: Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'recordDerivationPurgeRow' | 'listDerivationClaimForms'>>, requestId: string, sourceId: string, pageIds: readonly number[],
   claims: readonly string[]): Promise<void> {
-  const { needles, patterns } = await derivationNeedles(engine, claims);
+  const forms = engine.listDerivationClaimForms
+    ? await engine.listDerivationClaimForms(claims)
+    : await listDerivationClaimForms(engine, claims);
+  const pattern = (text: string) => ['', ...text.split(' ').filter(t => t && !/[\u0000-\u001f]/.test(t)).map(t => t.replace(/[\\%_]/g, '\\$&')), ''].join('%');
+  const needles = forms.map(f => ` ${f} `);
+  const patterns = forms.map(pattern);
   if (!needles.length) return;
-  await engine.recordDerivationPurgeRow({ requestId, sourceId, needles, patterns, pageIds });
+  const row = { requestId, sourceId, needles, patterns, pageIds };
+  if (engine.recordDerivationPurgeRow) await engine.recordDerivationPurgeRow(row);
+  else await recordDerivationPurgeRow(engine, row);
 }
 
 /** A recorded derivation sweep of a purge request: still walking (`pending`) or stopped on a row it could not sweep within its statement budget (`stalled`). */

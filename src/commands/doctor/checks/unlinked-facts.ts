@@ -34,7 +34,7 @@ import type { Action } from '../../../core/agent-output.ts';
 import { doctorVerify } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { sortSourcesById } from '../../../core/source-rows.ts';
-import { answersFromCatalog, catalogTableExists } from '../../../core/rust-engine/store-members/catalog.ts';
+import { answersFromCatalog, catalogTableExists } from '../catalog-probes.ts';
 
 export const UNLINKED_NEW_SHARE_WARN = 0.25;
 export const UNLINKED_NEW_MIN_FACTS = 20;

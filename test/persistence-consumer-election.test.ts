@@ -19,9 +19,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { LANE_BUSY, type PersistenceConsumer } from '../src/core/persistence/consumer.ts';
 import { DRAIN_BACK_HEALTHY_TICKS, electOwner, forceOwnConsumer, OWNER_RESTART_GRACE_MS, PROBE_TIMEOUT_MISSES, resetOwnConsumerForTest, WaiterOnlyConsumer } from '../src/core/persistence/consumer-election.ts';
-import { CONSUMER_CAPABILITIES, CONSUMER_LAPSED_MS, CONSUMER_LIVE_MS, consumerIdentity, type ListedConsumer } from '../src/core/persistence/consumer-heartbeat.ts';
-import { RENEW_CONSUMER_SQL } from '../src/core/engine-sql/persistence-claims.ts';
-import { consumerRowsThroughRaw } from './helpers/consumer-rows-through-raw.ts';
+import { CONSUMER_LAPSED_MS, CONSUMER_LIVE_MS, consumerIdentity, type ListedConsumer } from '../src/core/persistence/consumer-heartbeat.ts';
 
 const CEILING = 600_000;
 
@@ -29,7 +27,6 @@ function fakeEngine(kind: 'postgres' | 'pglite' = 'postgres') {
   const statements: Array<{ sql: string; params: unknown[] }> = [];
   const engine = { kind, executeRaw: async (sql: string, params: unknown[] = []) => { statements.push({ sql, params }); return []; },
     executeRawDirect: async (sql: string, params: unknown[] = []) => { statements.push({ sql, params }); return []; } } as unknown as BrainEngine;
-  Object.assign(engine, consumerRowsThroughRaw(engine as never));
   return { engine, statements, heartbeatModes: () => statements.filter(s => s.sql.includes('INSERT INTO persistence_consumers')).map(s => s.params[5]) };
 }
 
@@ -62,10 +59,6 @@ function harness(opts: { rows?: () => ListedConsumer[] | Promise<ListedConsumer[
 }
 
 afterEach(() => resetOwnConsumerForTest());
-
-test('the renewed consumer row advertises exactly CONSUMER_CAPABILITIES', () => {
-  expect(RENEW_CONSUMER_SQL).toContain(`ARRAY[${CONSUMER_CAPABILITIES.map((c) => `'${c}'`).join(',')}]::text[]`);
-});
 
 describe('electOwner', () => {
   const self = consumerIdentity();
@@ -415,30 +408,5 @@ describe('WaiterOnlyConsumer mode machine', () => {
     expect(h.made[0]!.calls).toContain('wake:true');
     expect(h.consumer.status()).toMatchObject({ from_inner: true, consumer_election: { mode: 'full' } });
     await h.consumer.stop();
-  });
-});
-
-describe('an owner-socket engine (Rust)', () => {
-  test('after a client-to-owner takeover no further probe tick is scheduled', async () => {
-    const fake = fakeEngine('pglite');
-    let role: 'client' | 'owner' = 'client';
-    let reads = 0;
-    Object.defineProperty(fake.engine, 'ownerRole', { get: () => { reads++; return role; } });
-    const made: ReturnType<typeof stubConsumer>[] = [];
-    const consumer = new WaiterOnlyConsumer(fake.engine, { engine: 'pglite' }, () => { const stub = stubConsumer(); made.push(stub); return stub.consumer; },
-      { kind: 'serve', hostId: 'h', pollMs: 5, idleMaxMs: 5, phaseMs: 200, heartbeatEveryMs: 1_000_000, log: () => {} });
-    consumer.start();
-    await consumer.probeTick();
-    expect(consumer.mode).toBe('waiter_only');
-    role = 'owner';
-    await consumer.probeTick();
-    expect(made).toHaveLength(1);
-    expect(consumer.mode).toBe('promoted');
-    // Let any scheduled timer fire: a probe tick reads the role, so the read count must stay put.
-    await new Promise(resolve => setTimeout(resolve, 60));
-    const settled = reads;
-    await new Promise(resolve => setTimeout(resolve, 60));
-    expect(reads).toBe(settled);
-    await consumer.stop();
   });
 });

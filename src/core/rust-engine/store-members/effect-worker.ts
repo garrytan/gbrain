@@ -16,8 +16,8 @@ import type { CoalescedGitClaim, EffectClaim, EffectClaimRef, EffectWorktreeOwne
 import type { IdleProbeRow, IdleProbeSpec } from '../../engine-sql/persistence-idle-probe.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall, type StoreMember } from './common.ts';
+import { withDates } from '../store-codec.ts';
 import { heldRefusal, managedServed } from './managed-hold.ts';
-
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type Settle<Extra> = StoreMember<[claim: EffectClaimRef & Extra], void>;
@@ -32,10 +32,11 @@ async function settle(brain: Parameters<StoreMember<[], unknown>>[0], member: st
 }
 
 /** The claimed row, or null when no effect has the id. */
-export const stampEffectClaim: StoreMember<[claim: EffectClaim], Record<string, unknown> | null> = (brain, claim) =>
-  storeCall({ member: 'stampEffectClaim' }, () => brain.stampEffectClaim({ ...claim, id: String(claim.id) }));
+export const stampEffectClaim: StoreMember<[claim: EffectClaim], Record<string, unknown> | null> = async (brain, claim) => {
+  const row = await storeCall({ member: 'stampEffectClaim' }, () => brain.stampEffectClaim({ ...claim, id: String(claim.id) })) as Record<string, unknown> | null;
+  return row === null ? null : withDates(row, ['updated_at', 'claim_expires_at', 'next_attempt_at']);
+};
 
-/** The claimed row, or null when the effect holds no recovery record; refuses as the executeRaw it replaced did while the managed_persistence hold is on. */
 export const claimEffectRecovery = async function claimEffectRecovery(this: unknown, brain: StoreBrain, claim: EffectClaim): Promise<Record<string, unknown> | null> {
   if (!managedServed(this)) return heldRefusal(this);
   return storeCall({ member: 'claimEffectRecovery' }, () => brain.claimEffectRecovery({ ...claim, id: String(claim.id) }));

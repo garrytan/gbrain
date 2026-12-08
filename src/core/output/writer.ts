@@ -139,6 +139,14 @@ export interface WriteTx {
   readonly context: ResolverContext;
 }
 
+/**
+ * Compatibility key for callers that used the old advisory-lock helper.
+ * Page-key locks now protect the same `(source, slug)` identity directly.
+ */
+export function slugRegistryLockKey(sourceId: string | undefined, slug: string): string {
+  return `slug_registry:${sourceId ?? 'default'}:${slug}`;
+}
+
 class WriteTxImpl implements WriteTx {
   readonly touchedSlugs = new Set<string>();
   private slugRegistry: SlugRegistry;
@@ -177,7 +185,16 @@ class WriteTxImpl implements WriteTx {
     //
     // The slug's shape is checked first, so a malformed slug keeps its SlugRegistryError('invalid_slug').
     assertCreatableSlug(input.desiredSlug);
-    await this.engine.lockPageKeys([{ sourceId: this.scope().sourceId, slug: input.desiredSlug }]);
+    if (typeof this.engine.lockPageKeys === 'function') {
+      await this.engine.lockPageKeys([{ sourceId: this.scope().sourceId, slug: input.desiredSlug }]);
+    } else {
+      // Older engine implementations and lightweight callers use the
+      // original transaction-scoped advisory key.
+      await this.engine.executeRaw(
+        'SELECT pg_advisory_xact_lock(hashtext($1)::bigint)',
+        [slugRegistryLockKey(this.sourceId, input.desiredSlug)],
+      );
+    }
     const { slug } = await this.slugRegistry.create({
       desiredSlug: input.desiredSlug,
       displayName: input.displayName,

@@ -20,7 +20,9 @@ type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infe
 export const listDerivedOriginParks: Member<'listDerivedOriginParks'> = async (brain, op) =>
   ((await storeCall({ member: 'listDerivedOriginParks' }, () => brain.listDerivedOriginParks(op))) as Array<{ park: unknown }>)
     .map(row => row.park) as Awaited<ReturnType<BrainEngine['listDerivedOriginParks']>>;
-/** The purge-failure records whose tombstone still exists as recorded, by fingerprint (persistence/doctor_checkpoint_rows.rs). */
+
+/** The candidate parts the census wrote (`upsertFenceCandidatePart`), of live source incarnations, by fingerprint. */
+
 export const listPurgeParks: Member<'listPurgeParks'> = (brain, op) =>
   storeCall({ member: 'listPurgeParks' }, () => brain.listPurgeParks(op)) as ReturnType<Member<'listPurgeParks'>>;
 /** The soak counter record of each named day (`completed_keys->0` of each found row; a day with none is absent), from the checkpoint records `addSoakCounterEvent` writes. */
@@ -50,18 +52,17 @@ export const listCredentialResealHoldRows: Member<'listCredentialResealHoldRows'
 export const listFenceCandidateRecords: Member<'listFenceCandidateRecords'> = (brain, op, sourceIds) =>
   storeCall({ member: 'listFenceCandidateRecords' }, () => brain.listFenceCandidateRecords({ op, sourceIds: sourceIds ? [...sourceIds] : null }));
 
+const recordText = (record: unknown, name: string): string | null => {
+  const value = record && typeof record === 'object' ? (record as Record<string, unknown>)[name] : undefined;
+  return value === undefined || value === null ? null : typeof value === 'string' ? value : JSON.stringify(value);
+};
+
 export const readDoctorLastKnown: Member<'readDoctorLastKnown'> = (brain, op) =>
   storeCall({ member: 'readDoctorLastKnown' }, () => brain.readDoctorLastKnown(op));
 
 export const writeDoctorLastKnown: Member<'writeDoctorLastKnown'> = async (brain, op, rows) => {
   if (!rows.length) return;
   await storeCall({ member: 'writeDoctorLastKnown' }, () => brain.writeDoctorLastKnown({ op, rows }));
-};
-
-/** `completed_keys->0->>name` of a checkpoint record: a string as stored, any other value as its JSON text, null when absent. */
-const recordText = (record: unknown, name: string): string | null => {
-  const value = record && typeof record === 'object' ? (record as Record<string, unknown>)[name] : undefined;
-  return value === undefined || value === null ? null : typeof value === 'string' ? value : JSON.stringify(value);
 };
 
 /**

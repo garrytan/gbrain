@@ -13,7 +13,7 @@ import { ownerActivity, OWNER_STALE_MS } from '../../../core/persistence/owner-a
 import { PENDING_WRITE_EXIT_CODE } from '../../../core/exit-codes.ts';
 import { agentFix, checkError } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
-import { answersFromCatalog, catalogTableExists } from '../../../core/rust-engine/store-members/catalog.ts';
+import { answersFromCatalog, catalogTableExists } from '../catalog-probes.ts';
 import { managesWorktrees, servesRawSql } from '../../../core/rust-engine/errors.ts';
 import { isOwnerClient } from '../../../core/rust-engine/owner-ipc/whole-op.ts';
 

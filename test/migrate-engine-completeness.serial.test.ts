@@ -315,8 +315,7 @@ describe('copyMigrationConfig — copy-all with an explicit engine-local denylis
       { key: 'version', value: '99' },
     ];
     const source = {
-      listConfigKeys: async (prefix: string) => sourceRows.map(r => r.key).filter(key => key.startsWith(prefix)),
-      getConfigValues: async (keys: readonly string[]) => sourceRows.filter(r => keys.includes(r.key)),
+      executeRaw: async () => sourceRows,
     } as unknown as BrainEngine;
     const writes: Array<[string, string]> = [];
     const target = {

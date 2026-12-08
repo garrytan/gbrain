@@ -8,8 +8,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { OAUTH_EXPIRE_ALL_SQL } from '../src/core/engine-sql/access-credentials.ts';
-import { TRUE_UP_RESERVATIONS_SQL } from '../src/core/engine-sql/persistence-housekeeping.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const text = (path: string): string => readFileSync(join(ROOT, path), 'utf8');
@@ -52,14 +50,7 @@ const DISPOSITIONS: Record<string, { how: string; outcome: { file: string; title
 };
 
 describe('every SQL write of the PGLite restore has a Rust disposition', () => {
-  // On the Rust trunk two restore steps write through one typed engine call each; their SQL lives in the engine-sql modules.
-  const TYPED: Array<[string, string]> = [
-    ['expireAllOauthCredentials(', Object.values(OAUTH_EXPIRE_ALL_SQL).join('\n')],
-    ['trueUpReservations(', TRUE_UP_RESERVATIONS_SQL],
-  ];
-  const callers = text('src/core/shared-skills/restore.ts') + text('src/core/persistence/receipt-true-up.ts');
-  const typedSql = TYPED.filter(([call]) => callers.includes(call)).map(([, sql]) => sql).join('\n');
-  const written = tablesIn(restoreBody() + text('src/core/shared-skills/restore.ts') + typedSql + text('src/core/backup/quarantine.ts') + text('src/core/persistence/receipt-true-up.ts'));
+  const written = tablesIn(restoreBody() + text('src/core/shared-skills/restore.ts') + text('src/core/backup/quarantine.ts') + text('src/core/persistence/receipt-true-up.ts'));
 
   test('no table is written without a disposition, and none is listed that the restore no longer writes', () => {
     expect(written).toEqual(Object.keys(DISPOSITIONS).sort());

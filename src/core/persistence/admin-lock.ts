@@ -71,18 +71,33 @@ function refuseWriterAdminLocked(lock: WriterAdminLock): void {
  * Transaction body for `sources writer lock|unlock`; idempotent, serialized on the persistence_brain row. `tx` names the
  * host that set the lock.
  */
-export async function writeWriterAdminLock(store: WriterAdminStore, tx: BrainEngine, locked: boolean): Promise<{ admin_lock: WriterAdminLock; changed: boolean }> {
-  await store.lockBrain();
-  const current = parseWriterAdminLock(await store.adminLockValue());
-  if (current.locked === locked) return { admin_lock: current, changed: false };
-  if (locked) {
-    const pending = await store.preparedTransferWorktree();
+export function writeWriterAdminLock(tx: BrainEngine, locked: boolean): Promise<{ admin_lock: WriterAdminLock; changed: boolean }>;
+export function writeWriterAdminLock(store: WriterAdminStore, tx: BrainEngine, locked: boolean): Promise<{ admin_lock: WriterAdminLock; changed: boolean }>;
+export async function writeWriterAdminLock(store: WriterAdminStore | BrainEngine, tx: BrainEngine | boolean, locked?: boolean): Promise<{ admin_lock: WriterAdminLock; changed: boolean }> {
+  let writerStore: WriterAdminStore;
+  let engine: BrainEngine;
+  let nextLocked: boolean;
+  // Legacy callers passed `(tx, locked)` before the store extraction.
+  if (typeof locked === 'undefined') {
+    engine = store as BrainEngine;
+    nextLocked = tx as boolean;
+    writerStore = await engine.writerAdminStore();
+  } else {
+    writerStore = store as WriterAdminStore;
+    engine = tx as BrainEngine;
+    nextLocked = locked;
+  }
+  await writerStore.lockBrain();
+  const current = parseWriterAdminLock(await writerStore.adminLockValue());
+  if (current.locked === nextLocked) return { admin_lock: current, changed: false };
+  if (nextLocked) {
+    const pending = await writerStore.preparedTransferWorktree();
     if (pending !== null) throw new OperationError('writer_transfer_conflict',
       `A writer transfer is prepared and not yet accepted (worktree ${pending}); the lock was not set.`,
       'Finish the prepared transfer with gbrain sources writer transfer accept, inspect gbrain sources writer status --json, then lock.');
   }
-  const next: WriterAdminLock = { locked, set_at: await store.now(), host_id: hostIdFor(tx), generation: current.generation + 1 };
-  await store.setAdminLockValue(JSON.stringify(next));
+  const next: WriterAdminLock = { locked: nextLocked, set_at: await writerStore.now(), host_id: hostIdFor(engine), generation: current.generation + 1 };
+  await writerStore.setAdminLockValue(JSON.stringify(next));
   return { admin_lock: next, changed: true };
 }
 

@@ -18,7 +18,7 @@
  *    google sources take their sync time from a harness fixture. The callers run as production code.
  */
 import { describe, expect } from 'bun:test';
-import { createSyncedSource, parityArms, sorted, type ParityBackend } from './harness.ts';
+import { createSource, parityArms, sorted, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import {
@@ -46,8 +46,9 @@ const page = (type: string, title: string, body = `${title}.`, frontmatter: Reco
  */
 async function seedCalendar(engine: BrainEngine, backend: ParityBackend): Promise<void> {
   __resetBriefStateForTests();
-  await createSyncedSource(engine, backend, 'g1', { kind: 'google' }, iso(-HOUR));
-  await createSyncedSource(engine, backend, 'g2', { kind: 'google' }, iso(-2 * DAY));
+  await createSource(engine, backend, 'g1', { kind: 'google' });
+  await engine.advanceSourceCommit('g1', 'brief-fixture-fresh');
+  await createSource(engine, backend, 'g2', { kind: 'google' });
   await engine.putPage('people/alice-example', page('person', 'Alice Example', 'Alice Example runs the widget desk.', { email: 'Alice.Work@example.com' }));
   await engine.setPageAliases('people/alice-example', SRC, [normalizeAlias('Alice Example'), normalizeAlias('alice@example.com')]);
   await engine.putPage('people/bram-example', page('person', 'Bram Example'));

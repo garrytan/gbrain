@@ -22,6 +22,7 @@ import { WRITER_ADMIN_LOCK_KEY } from '../../persistence/admin-contract.ts';
 import type { RustEngine } from '../../rust-engine.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall } from './common.ts';
+import { heldStore } from './managed-hold.ts';
 
 const MEMBER = 'writerReleaseStore';
 
@@ -65,7 +66,7 @@ function rustWriterReleaseStore(brain: StoreBrain): WriterReleaseStore {
 
 /** `writerReleaseStore()`: the release store over this engine's store handle; called on a transaction, every call runs in it. */
 export const writerReleaseStore = async function writerReleaseStore(this: RustEngine, brain: StoreBrain): Promise<WriterReleaseStore> {
-  return rustWriterReleaseStore(brain);
+  return heldStore(this, rustWriterReleaseStore(brain));
 };
 
 /** `addPersistenceCounters(key, delta)`. */

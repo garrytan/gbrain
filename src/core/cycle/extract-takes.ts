@@ -362,7 +362,6 @@ export async function extractTakesFromDb(
 }
 
 type TakesPage = { id: number; slug: string; source_id: string; body_storage?: BodyStorage | null; compiled_truth: string | null; timeline: string | null };
-const TAKES_PAGE_COLUMNS = 'id, slug, source_id, body_storage, compiled_truth, timeline';
 
 /** parseTakesFence over the page's `${compiled_truth}\n${timeline}`; a segmented body is read block by block (page-body/segment-takes.ts). */
 async function readPageTakes(engine: BrainEngine, page: TakesPage): Promise<StreamedTakes> {
@@ -407,9 +406,7 @@ export const TAKES_REEXTRACT_INTENT = 'managed_maintenance_takes_reextract';
 async function plannedTakes(db: BrainEngine, page: { id: number }, read: StreamedTakes, rebuild: boolean) {
   const { takes, warnings } = read.parsed;
   const { rows } = buildTakeRows(takes.map(t => takesPreparation.toCanonicalBatchInput(page.id, t)));
-  const stored = await db.executeRaw<{ row_num: number; claim: string; kind: string; holder: string; weight: number | string; since_date: string | null;
-    until_date: string | null; source: string | null; superseded_by: number | null; active: boolean }>(
-    'SELECT row_num, claim, kind, holder, weight, since_date, until_date, source, superseded_by, active FROM takes WHERE page_id = $1', [page.id]);
+  const stored = await db.listTakes({ page_id: page.id });
   const byRow = new Map(stored.map(r => [Number(r.row_num), r]));
   const prunes = warnings.length === 0 && read.hasBegin && stored.some(r => !takes.some(t => t.rowNum === Number(r.row_num)));
   const diverged = rebuild && stored.some(r => !takes.some(t => t.rowNum === Number(r.row_num) && t.claim === r.claim));
@@ -442,8 +439,7 @@ async function reextractCoordinated(
   result: ExtractTakesResult,
 ): Promise<void> {
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
-  const [page] = await engine.executeRaw<TakesPage>(
-    `SELECT ${TAKES_PAGE_COLUMNS} FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`, [sourceId, slug]);
+  const page = await engine.getPage(slug, { sourceId }) as TakesPage | null;
   if (!snapshot || !page || Number(page.id) !== snapshot.page.id) return;
   const read = await readPageTakes(engine, page);
   const plan = await plannedTakes(engine, page, read, rebuild);
@@ -498,8 +494,7 @@ export async function prepareTakesReextract(engine: BrainEngine, row: WriteReque
   return { observedRevision: snapshot.revision, noop: true,
     validate: async tx => { await authorizeWrite(tx, row.authority, 'submit_job', row.slug); },
     apply: async tx => {
-      const [page] = await tx.executeRaw<TakesPage>(
-        `SELECT ${TAKES_PAGE_COLUMNS} FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`, [row.source_id, row.slug]);
+      const page = await tx.getPage(row.slug, { sourceId: row.source_id }) as TakesPage | null;
       const local: ExtractTakesResult = { pagesScanned: 0, pagesWithTakes: 0, takesUpserted: 0, warnings: [], failedFiles: [] };
       const read = page && (isSegmentedPage(page) ? segmented : await readPageTakes(tx, page));
       const takes = page && read ? await reconcilePageTakes(tx, true, page, read, row.slug, rebuild, false, local) : [];

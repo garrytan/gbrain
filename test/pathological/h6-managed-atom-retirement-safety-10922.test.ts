@@ -459,8 +459,7 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
           // Case 3: StatementDeadlineError propagates so doctor registry handles budget expiry cleanly.
           const deadlineEngine = new Proxy(engine, {
             get(target, prop, receiver) {
-              // The Rust trunk's check reads through typed store members instead of executeRaw; the deadline must propagate from either path.
-              if (prop === 'executeRaw' || prop === 'listRestorableAtomRetirements' || prop === 'countLedgerCoveredAtomRetirements') {
+              if (prop === 'executeRaw') {
                 return async () => { throw new StatementDeadlineError(15_000); };
               }
               const v = Reflect.get(target, prop, receiver);

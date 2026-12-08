@@ -112,9 +112,8 @@ async function seedRequest(engine: BrainEngine, r: SeedRequest): Promise<{ id: s
 }
 
 describe('moved-checkout members and topology refusals name sources by byte', () => {
-  // managed_persistence held for callers: a moved checkout is read through the managed worktree it belongs to, which a Rust brain refuses.
   parityTest('movedPhysicalRoot lists the members of a moved checkout by byte source id', {
-    methods: ['writerReleaseStore', 'worktreeClaimStore'], requires: 'managed_persistence',
+    methods: ['writerReleaseStore', 'worktreeClaimStore'],
   }, async (engine, backend) => inHome(async home => {
     const root = join(home, 'brains', 'old', 'root');
     const members = [...SOURCE_IDS];
@@ -175,9 +174,8 @@ describe('the revival read sorts sources by byte', () => {
 });
 
 describe('a worktree refresh orders its member sources by byte', () => {
-  // managed_persistence held for callers: the refresh needs a managed sync of each member, which a Rust brain refuses.
   parityTest('refreshWorktree plans the members of one worktree in byte id order, so the topology fence accepts the plan and the refresh completes', {
-    methods: ['writerReleaseStore', 'worktreeClaimStore'], requires: 'managed_persistence',
+    methods: ['writerReleaseStore', 'worktreeClaimStore'],
   }, async (engine, backend) => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-collate-refresh-'));
     try {

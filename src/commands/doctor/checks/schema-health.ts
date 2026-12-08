@@ -30,7 +30,7 @@ import { agentFix, checkError, doctorVerify, infoCheck, keylessEnablementFix } f
 import { readMigrationTimeout } from '../../../core/migration-timeout.ts';
 import { capabilityRefusal } from '../budget.ts';
 import type { OperationError } from '../../../core/ops/contract.ts';
-import { answersFromCatalog, catalogSkipCheck } from '../../../core/rust-engine/store-members/catalog.ts';
+import { answersFromCatalog, catalogSkipCheck } from '../catalog-probes.ts';
 import { migrationTimeoutAdvice } from '../../../core/migration-timeout-advice.ts';
 import type { MissingTable, MissingTablesReport } from '../../../core/schema-missing-tables.ts';
 

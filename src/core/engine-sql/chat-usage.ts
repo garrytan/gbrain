@@ -7,7 +7,6 @@
  * refusal through and reports any other error as a missing table.
  */
 import type { LegacyUnscopedRead } from './brands.ts';
-import type { SqlExecutor } from './executor.ts';
 
 /**
  * One `chat_usage_log` row. `created_at` defaults to the database clock; the sink never sets it (parity fixtures age a
@@ -50,7 +49,7 @@ const LOG_CHAT_USAGE_SQL = `INSERT INTO chat_usage_log
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9::timestamptz, now()))`;
 
 /** Appends one row to the chat usage ledger (the engine chat usage sink). */
-export async function logChatUsage(exec: SqlExecutor, r: ChatUsageLogRow): Promise<void> {
+export async function logChatUsage(exec: { executeRaw(sql: string, params?: unknown[]): Promise<unknown[]> }, r: ChatUsageLogRow): Promise<void> {
   await exec.executeRaw(LOG_CHAT_USAGE_SQL, [
     r.model, r.provider, r.phase, r.input_tokens, r.output_tokens, r.cache_read_tokens, r.cache_write_tokens, r.cost_usd,
     r.created_at ?? null,

@@ -67,7 +67,7 @@ describe('chat usage ledger + pricing.overrides (#10424)', () => {
   test('the sink reads pricing.overrides once for many rows', async () => {
     let reads = 0;
     const counted = {
-      logChatUsage: (row: Parameters<typeof engine.logChatUsage>[0]) => engine.logChatUsage(row),
+      executeRaw: (sql: string, params?: unknown[]) => engine.executeRaw(sql, params),
       getConfig: (key: string) => { reads++; return engine.getConfig(key); },
     };
     const sink = makeEngineChatUsageSink(counted);
@@ -79,7 +79,7 @@ describe('chat usage ledger + pricing.overrides (#10424)', () => {
 
   test('a failed overrides read keeps the record as it arrived', async () => {
     const failing = {
-      logChatUsage: (row: Parameters<typeof engine.logChatUsage>[0]) => engine.logChatUsage(row),
+      executeRaw: (sql: string, params?: unknown[]) => engine.executeRaw(sql, params),
       getConfig: async (_key: string): Promise<string | null> => { throw new Error('config unavailable'); },
     };
     const sink = makeEngineChatUsageSink(failing);
@@ -90,7 +90,7 @@ describe('chat usage ledger + pricing.overrides (#10424)', () => {
   test('a failed overrides read is not cached: the next row reads again and is priced', async () => {
     let reads = 0;
     const flaky = {
-      logChatUsage: (row: Parameters<typeof engine.logChatUsage>[0]) => engine.logChatUsage(row),
+      executeRaw: (sql: string, params?: unknown[]) => engine.executeRaw(sql, params),
       getConfig: async (key: string): Promise<string | null> => { if (reads++ === 0) throw new Error('config unavailable'); return engine.getConfig(key); },
     };
     const sink = makeEngineChatUsageSink(flaky);
@@ -103,7 +103,7 @@ describe('chat usage ledger + pricing.overrides (#10424)', () => {
 
   test('a stalled ledger write holds drain no longer than its deadline', async () => {
     const stalled = {
-      logChatUsage: (row: Parameters<typeof engine.logChatUsage>[0]) => engine.logChatUsage(row),
+      executeRaw: (sql: string, params?: unknown[]) => engine.executeRaw(sql, params),
       getConfig: (_key: string): Promise<string | null> => new Promise(() => {}),
     };
     const sink = makeEngineChatUsageSink(stalled);

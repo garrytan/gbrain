@@ -7,7 +7,8 @@
  *    test/engine-parity/harness.ts) appendOpCheckpointPaths banks each path once, writeOpCheckpointKeys replaces the
  *    parent's completed_keys and keeps the paths, readOpCheckpointKeys returns both, and deleteOpCheckpoint drops the
  *    checkpoint and its paths. Each checkpoint is keyed by (op, fingerprint) and no other checkpoint sees its keys,
- *    including a fingerprint that is a prefix of another. A housekeeping turn row reads back as a checkpoint too.
+ *    including a fingerprint that is a prefix of another. Child-only deletion keeps the parent keys.
+ *    A housekeeping turn row reads back as a checkpoint too.
  *  - Regression: an engine that loses a banked path makes a resumed sync import that file again; one that leaks keys
  *    across fingerprints makes a sync skip files it never imported. The Rust engine has no SQL, so the statements
  *    have to exist as typed members.
@@ -26,7 +27,7 @@ const sorted = (keys: string[]) => [...keys].sort();
 
 describe('engine parity: operation checkpoints', () => {
   parityTest('banked paths and recorded keys read back per checkpoint and clear together', {
-    methods: ['readOpCheckpointKeys', 'writeOpCheckpointKeys', 'appendOpCheckpointPaths', 'deleteOpCheckpoint'],
+    methods: ['readOpCheckpointKeys', 'writeOpCheckpointKeys', 'appendOpCheckpointPaths', 'deleteOpCheckpoint', 'deleteOpCheckpointPaths'],
   }, async (engine) => {
     const empty = await engine.readOpCheckpointKeys('sync', 'f1');
     await engine.appendOpCheckpointPaths('sync', 'f1', ['notes/b.md', 'notes/a.md']);
@@ -39,6 +40,8 @@ describe('engine parity: operation checkpoints', () => {
     const recorded = await engine.readOpCheckpointKeys('sync', 'f1');
     await engine.writeOpCheckpointKeys('embed', 'f2', ['k1']);
     const keysOnly = await engine.readOpCheckpointKeys('embed', 'f2');
+    await engine.deleteOpCheckpointPaths('sync', 'f1');
+    expect(await engine.readOpCheckpointKeys('sync', 'f1')).toEqual({ keys: ['legacy/z.md'], corruptParent: false });
     await engine.deleteOpCheckpoint('sync', 'f1');
     const cleared = await engine.readOpCheckpointKeys('sync', 'f1');
     const neighbour = await engine.readOpCheckpointKeys('sync', 'f10');
@@ -67,6 +70,7 @@ describe('engine parity: operation checkpoints', () => {
     await engine.claimHousekeepingTurn({ op: 'parity-housekeeping', hostId: HOST, intervalMs: 60_000, leaseMs: 3_600_000,
       consumerKinds: ['serve', 'sync'], consumerLiveMs: 30_000 });
     const leased = await engine.readOpCheckpointKeys('parity-housekeeping', HOST);
+    expect(await engine.claimHousekeepingTurn({ op: 'parity-housekeeping', hostId: HOST, intervalMs: 60_000, leaseMs: 3_600_000, consumerKinds: ['serve', 'sync'], consumerLiveMs: 30_000 })).toBe(false);
     await engine.completeHousekeepingTurn({ op: 'parity-housekeeping', hostId: HOST });
     const done = await engine.readOpCheckpointKeys('parity-housekeeping', HOST);
     expect(leased).toEqual({ keys: ['leased'], corruptParent: false });

@@ -72,7 +72,6 @@ describe('engine parity: a managed sync stamps its source fresh', () => {
 
   parityTest('a whole managed sync imports the checkout, then a no-change sync answers up_to_date and moves last_sync_at', {
     methods: ['readWriterAdminState', 'worktreeClaimStore', 'writerReleaseStore', 'getSource', 'markSourceSynced'],
-    requires: 'managed_persistence',
     timeout: 180_000,
   }, async (engine, backend) => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-sync-stamp-parity-')));

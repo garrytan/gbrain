@@ -1,3 +1,39 @@
+import * as segmentedReads from './segmented-reads.ts';
+import * as catalogHoldTriple from './catalog-hold-triple.ts';
+import * as poolPairs from './pool-pairs.ts';
+import * as originPurgeReads from './origin-purge-reads.ts';
+import * as tokenGrantWrites from './token-grant-writes.ts';
+import * as tokenLockTouch from './token-lock-touch.ts';
+import * as tokenLiveGrants from './token-live-grants.ts';
+import * as accessPolicyMutations from './access-policy-mutations.ts';
+import * as accessPolicyRevisions from './access-policy-revisions.ts';
+import * as accessPolicyState from './access-policy-state.ts';
+import * as accessPolicyReads from './access-policy-reads.ts';
+import * as accessSetupReads from './access-setup-reads.ts';
+import * as linkEvidence from './link-evidence.ts';
+import * as trustFence from './trust-fence.ts';
+import * as quotedTakes from './quoted-takes.ts';
+import * as pageSpend from './page-spend.ts';
+import * as wakeReads from './wake-reads.ts';
+import * as dreamConfig from './dream-config.ts';
+import * as timelineRepairReads from './timeline-repair-reads.ts';
+import * as oauthClientReads from './oauth-client-reads.ts';
+import * as jobsAccessTokens from './jobs-access-tokens.ts';
+import * as oauthCodes from './oauth-codes.ts';
+import * as lexicalReads from './lexical-reads.ts';
+import * as repairPlanScans from './repair-plan-scans.ts';
+import * as handoverReads from './handover-reads.ts';
+import * as sourceArchive from './source-archive.ts';
+import * as factsTrust from './facts-trust.ts';
+import * as pagePurgeSweep from './page-purge-sweep.ts';
+import * as pagePurge from './page-purge.ts';
+import * as retentionPurge from './retention-purge.ts';
+import * as pagePurgeHolds from './page-purge-holds.ts';
+import * as ontologyRepair from './ontology-repair.ts';
+import * as doctorAcc from './doctor-acc.ts';
+import * as telemetry from './telemetry.ts';
+import * as retrievalFeedback from './retrieval-feedback.ts';
+import * as pageVisibility from './page-visibility.ts';
 /**
  * The BrainEngine members the Rust engine serves from its store, keyed by member name. `RustEngine` installs each on its
  * prototype (rust-engine.ts); a member in `RUST_ENGINE_MEMBERS` that is not here refuses with `engine_capability_missing`.
@@ -28,7 +64,6 @@ import * as aliases from './aliases.ts';
 import * as pageBody from './page-body.ts';
 import * as pageViewDigests from './page-view-digests.ts';
 import * as segmentedWrites from './segmented-writes.ts';
-import * as pageSpend from './page-spend.ts';
 import * as facts from './facts.ts';
 import * as ontology from './ontology.ts';
 import * as takes from './takes.ts';
@@ -42,7 +77,6 @@ import * as stats from './stats.ts';
 import * as filesOps from './files-ops.ts';
 import * as linkQueries from './link-queries.ts';
 import * as timelineQueries from './timeline-queries.ts';
-import * as timelineRepairReads from './timeline-repair-reads.ts';
 import * as fenceProjection from './fence-projection.ts';
 import * as keyword from './keyword.ts';
 import * as chunkQueries from './chunk-queries.ts';
@@ -54,12 +88,10 @@ import * as relations from './relations.ts';
 import * as trustWithdrawals from './trust-withdrawals.ts';
 import * as openLoops from './open-loops.ts';
 import * as loopMutes from './loop-mutes.ts';
-import * as sourceArchive from './source-archive.ts';
 import * as trustWriteGate from './trust-write-gate.ts';
 import * as cliSources from './cli-sources.ts';
 import * as contentSetup from './content-setup.ts';
 import * as filesSources from './files-sources.ts';
-import * as dreamConfig from './dream-config.ts';
 import * as dreamCycle from './dream-cycle.ts';
 import * as tailReads from './tail-reads.ts';
 import * as factsRest from './facts-rest.ts';
@@ -87,7 +119,7 @@ import * as factsPurgeJournal from './facts-purge-journal.ts';
 import * as factsConversation from './facts-conversation.ts';
 import * as factsPurgeProbe from './facts-purge-probe.ts';
 import * as factsPurgeReceipt from './facts-purge-receipt.ts';
-import * as purgePlan from './purge-plan.ts';
+import * as purgePlanReads from './purge-plan.ts';
 import * as purgeEffects from './purge-effects.ts';
 import * as beliefPurge from './belief-purge.ts';
 import * as beliefPurgeLedger from './belief-purge-ledger.ts';
@@ -95,12 +127,9 @@ import * as projectionRebuild from './projection-rebuild.ts';
 import * as factsRepair from './facts-repair.ts';
 import * as repairApplies from './repair-applies.ts';
 import * as visibilityScans from './visibility-scans.ts';
-import * as ontologyRepair from './ontology-repair.ts';
-import * as factsTrust from './facts-trust.ts';
 import * as factsRecall from './facts-recall.ts';
 import * as schemaDetect from './schema-detect.ts';
 import * as accessReadLog from './access-read-log.ts';
-import * as handoverReads from './handover-reads.ts';
 import * as factsWritePath from './facts-write-path.ts';
 import * as factsRemember from './facts-remember.ts';
 import * as derivationTrust from './derivation-trust.ts';
@@ -112,13 +141,9 @@ import * as factsTrustOwner from './facts-trust-owner.ts';
 import * as trustTierReads from './trust-tier-reads.ts';
 import * as checkpointValidation from './checkpoint-validation.ts';
 import * as labelDoor from './label-door.ts';
-import * as pagePurge from './page-purge.ts';
-import * as pagePurgeHolds from './page-purge-holds.ts';
-import * as retentionPurge from './retention-purge.ts';
 import * as pagePurgeJournal from './page-purge-journal.ts';
 import * as pagePurgeScrubs from './page-purge-scrubs.ts';
 import * as purgeReceipt from './purge-receipt.ts';
-import * as pagePurgeSweep from './page-purge-sweep.ts';
 import * as memoryMutationReads from './memory-mutation-reads.ts';
 import * as withdrawalCommit from './withdrawal-commit.ts';
 import * as withdrawalDiscovery from './withdrawal-discovery.ts';
@@ -144,7 +169,7 @@ import * as publicationJournal from './publication-journal.ts';
 import * as persistenceUpkeep from './persistence-upkeep.ts';
 import * as gitDurability from './git-durability.ts';
 import * as gitEffects from './git-effects.ts';
-import * as topologyStore from './topology-store.ts';
+import * as topologyStoreMembers from './topology-store.ts';
 import * as refreshStore from './refresh-store.ts';
 import * as groupPublishStore from './group-publish-store.ts';
 import * as managedSyncStore from './managed-sync-store.ts';
@@ -162,14 +187,11 @@ import * as entityIdentities from './entity-identities.ts';
 import * as writeGuards from './write-guards.ts';
 import * as fileClaims from './file-claims.ts';
 import * as ownerOnlyMarks from './owner-only-marks.ts';
-import * as pageVisibility from './page-visibility.ts';
 import * as conceptRebuild from './concept-rebuild.ts';
 import * as largePage from './large-page.ts';
-import * as trustFence from './trust-fence.ts';
 import * as trustProposals from './trust-proposals.ts';
 import * as factRelinkAttempts from './fact-relink-attempts.ts';
 import * as connectGate from './connect-gate.ts';
-import * as telemetry from './telemetry.ts';
 import * as importMembers from './import-members.ts';
 import * as calibrationProfiles from './calibration-profiles.ts';
 // Group C: decide proposals and review proposals (rust/docs/store/decide-proposals.md).
@@ -189,7 +211,6 @@ import * as sourceMovement from './source-movement.ts';
 import * as doctorPages from './doctor-pages.ts';
 import * as doctorTallies from './doctor-tallies.ts';
 import * as doctorSearch from './doctor-search.ts';
-import * as doctorAcc from './doctor-acc.ts';
 import * as doctorJoin from './doctor-join.ts';
 import * as doctorCheckpoints from './doctor-checkpoints.ts';
 import * as doctorTerminal from './doctor-terminal.ts';
@@ -209,18 +230,18 @@ import * as managedSyncOrphans from './managed-sync-orphans.ts';
 import * as repairPageReads from './repair-page-reads.ts';
 import * as aliasOrphans from './alias-orphans.ts';
 import * as repairPageScans from './repair-page-scans.ts';
-import * as repairPlanScans from './repair-plan-scans.ts';
 import * as gitHolds from './git-holds.ts';
 import * as synopsisTier from './synopsis-tier.ts';
 import * as sourceCrMode from './source-cr-mode.ts';
 import * as remoteLinks from './remote-links.ts';
 import * as factsBackstop from './facts-backstop.ts';
 import * as volunteerEvents from './volunteer-events.ts';
-import * as retrievalFeedback from './retrieval-feedback.ts';
 import * as access from './access.ts';
 import * as evalCapture from './eval-capture.ts';
 import * as rawFiles from './raw-files.ts';
-
+import * as jobsHealth from './jobs-health.ts';
+import * as persistenceAdmission from './persistence-admission.ts';
+import * as takesReads from './takes-reads.ts';
 const { readBrainMode: _brainModeHelper, ...writerReleaseMembers } = writerRelease;
 // The orphan classification's shared reader (the doctor's rowsets pass their own refusal text); not a member.
 const { readManagedSyncOrphanRows: _orphanRowsHelper, ...managedSyncOrphanMembers } = managedSyncOrphans;
@@ -229,8 +250,7 @@ export const STORE_MEMBERS = {
   // The mention pass and the gazetteer, extract snapshot and explain reads (rust/docs/store/mention-state.md).
   ...mentionPass,
   ...guestSources,
-  ...guestNotes,
-  initSchema,
+  ...guestNotes,  initSchema,
   ...config, ...sources, ...tags, ...versions, ...chunks, ...search, ...links, ...graph, ...timeline,
   getPage: pages.getPage, readPageSnapshot: pages.readPageSnapshot, putPage: pages.putPage, deletePage: pages.deletePage,
   softDeletePage: pages.softDeletePage, restorePage: pages.restorePage, listPages: pages.listPages, resolveSlugs: pages.resolveSlugs,
@@ -252,7 +272,7 @@ export const STORE_MEMBERS = {
   ...cliReadsExport,
   ...cliEntities, ...adminReads, ...reflexReads, ...briefReads,
   // Group 5 facts statements (docs/research/rust-cli-contract-map.md).
-  ...factsDoctor, ...embeddingCatalog, ...graduationDrain, ...fenceHolds, ...derivedGenerations, ...factsCycle, ...factsPurge, ...purgePlan, ...purgeEffects, ...beliefPurge, ...beliefPurgeLedger, ...projectionRebuild, ...factsRepair, ...factsTrust, ...derivationTrust, ...factsTrustReads, ...factsTrustOwner, ...factRelinkAttempts,
+  ...factsDoctor, ...embeddingCatalog, ...graduationDrain, ...fenceHolds, ...derivedGenerations, ...factsCycle, ...factsPurge, ...purgePlanReads, ...purgeEffects, ...beliefPurge, ...beliefPurgeLedger, ...projectionRebuild, ...factsRepair, ...factsTrust, ...derivationTrust, ...factsTrustReads, ...factsTrustOwner, ...factRelinkAttempts,
   ...ontologyRepair, ...factsRecall, ...factsRemember, ...factsWritePath, ...factsProvenance, ...factsPhantom, ...factsPurgeReceipt, ...factsPurgeJournal, ...factsPurgeProbe, ...factsConversation,
   // The `gbrain schema detect` page-shape reads (rust/docs/store/schema_detect.md).
   ...schemaDetect,
@@ -325,7 +345,7 @@ export const STORE_MEMBERS = {
   ...persistenceUpkeep,
   ...gitDurability,
   ...gitEffects,
-  ...topologyStore,
+  ...topologyStoreMembers,
   ...refreshStore,
   ...groupPublishStore,
   ...managedSyncStore,
@@ -435,8 +455,6 @@ export const STORE_MEMBERS = {
   // The dream cycle's persistence journal reads (rust/docs/store/dream.md, "Dream cycle statements").
   // A page publication's fence projection and fence guard statements, tier-only row changes and the unwithdrawn-facts restore (rust/docs/store/facts.md, "The fence projection's statements").
   ...fenceProjection,
-  // Access reads the store answers (rust/docs/store/access-members.md).
-  ...access,
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
 
 export type ServedMember = keyof typeof STORE_MEMBERS;

@@ -22,6 +22,9 @@ import type * as ProjectionBacklogSql from '../engine-sql/projection-backlog.ts'
 import type * as DoctorJoinSql from '../engine-sql/doctor-join.ts';
 import type * as SlugSpellingRepairSql from '../engine-sql/slug-spelling-repair.ts';
 
+import type { CandidateRecord } from '../fence-repair/census-store.ts';
+import type { DerivedOriginPark } from '../persistence/derived-origin-hold.ts';
+
 export interface DoctorMembers {
   // The legacy_slug_spellings check and gbrain repair slug-spelling (engine-sql/slug-spelling-repair.ts).
   /** The tables of `tables` that row-level security applies to for the running role, in name order. */

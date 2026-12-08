@@ -3,6 +3,8 @@ import type { BrainEngine } from '../engine.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { dropRekeyDuplicates, type RekeyEngine } from '../facts/ontology-rekey.ts';
 import { withTrustKeep } from '../persistence/context.ts';
+import { recordRenameAliasRows } from '../engine-sql/rename-alias-rows.ts';
+import { MOVE_WITHDRAWAL_SUBJECT_SQL } from '../facts/withdrawal-schema.ts';
 
 /**
  * Record `old -> new` in slug_aliases when a page is renamed, inside the
@@ -22,13 +24,14 @@ import { withTrustKeep } from '../persistence/context.ts';
  * the page to the new one.
  */
 export async function recordRenameAlias(
-  tx: Pick<BrainEngine, 'recordRenameAlias'>,
+  tx: Pick<BrainEngine, 'transaction' | 'executeRaw'> & Partial<Pick<BrainEngine, 'recordRenameAlias'>>,
   sourceId: string,
   oldSlug: string,
   newSlug: string,
 ): Promise<void> {
   if (oldSlug === newSlug) return;
-  await tx.recordRenameAlias(sourceId, oldSlug, newSlug);
+  if (tx.recordRenameAlias) await tx.recordRenameAlias(sourceId, oldSlug, newSlug);
+  else await recordRenameAliasRows(tx, sourceId, oldSlug, newSlug);
 }
 
 /**
@@ -70,7 +73,7 @@ export async function recordSlugLineAlias(tx: Pick<BrainEngine, 'transaction'>, 
  * trigger counts entity_slug and source_markdown_slug as content), whoever calls it.
  */
 export async function moveSlugBindings(
-  tx: Pick<BrainEngine, 'transaction' | 'executeRaw' | 'moveFactWithdrawalSubject' | 'readTransactionSettings' | 'applyTransactionSettings'>,
+  tx: Pick<BrainEngine, 'transaction' | 'executeRaw' | 'readTransactionSettings' | 'applyTransactionSettings'> & Partial<Pick<BrainEngine, 'moveFactWithdrawalSubject'>>,
   sourceId: string,
   oldSlug: string,
   newSlug: string,
@@ -80,20 +83,27 @@ export async function moveSlugBindings(
 }
 
 async function moveBindings(
-  tx: Pick<BrainEngine, 'transaction' | 'executeRaw' | 'moveFactWithdrawalSubject'>,
+  tx: Pick<BrainEngine, 'transaction' | 'executeRaw'> & Partial<Pick<BrainEngine, 'moveFactWithdrawalSubject'>>,
   sourceId: string,
   oldSlug: string,
   newSlug: string,
 ): Promise<void> {
-  await tx.moveFactWithdrawalSubject(sourceId, oldSlug, newSlug);
+  if (tx.moveFactWithdrawalSubject) await tx.moveFactWithdrawalSubject(sourceId, oldSlug, newSlug);
+  else await tx.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, oldSlug, newSlug]);
   type Savepoint = Pick<BrainEngine, 'executeRaw'> & RekeyEngine;
   const sql = (text: string) => (savepoint: Savepoint) => savepoint.executeRaw(text, [sourceId, oldSlug, newSlug]);
+  const duplicateMoves: Array<(savepoint: Savepoint) => Promise<unknown>> = typeof (tx as Partial<RekeyEngine>).listRekeyLosers === 'function'
+    ? [
+      savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.entity_slug = $2', entity: '$3::text', sms: 'f.source_markdown_slug', params: [oldSlug, newSlug] }),
+      savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.source_markdown_slug = $2', entity: 'f.entity_slug', sms: '$3::text', params: [oldSlug, newSlug] }),
+    ]
+    : [];
   const statements: Array<(savepoint: Savepoint) => Promise<unknown>> = [
-    savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.entity_slug = $2', entity: '$3::text', sms: 'f.source_markdown_slug', params: [oldSlug, newSlug] }),
+    ...duplicateMoves.slice(0, 1),
     sql(`UPDATE facts SET entity_slug = $3 WHERE source_id = $1 AND entity_slug = $2`),
     sql(`DELETE FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $3 AND f.row_num IS NOT NULL
        AND EXISTS (SELECT 1 FROM facts o WHERE o.source_id = $1 AND o.source_markdown_slug = $2 AND o.row_num = f.row_num)`),
-    savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.source_markdown_slug = $2', entity: 'f.entity_slug', sms: '$3::text', params: [oldSlug, newSlug] }),
+    ...duplicateMoves.slice(1),
     sql(`UPDATE facts SET source_markdown_slug = $3 WHERE source_id = $1 AND source_markdown_slug = $2`),
     sql(`DELETE FROM page_aliases a WHERE a.source_id = $1 AND a.slug = $3
        AND EXISTS (SELECT 1 FROM page_aliases o WHERE o.source_id = $1 AND o.slug = $2 AND o.alias_norm = a.alias_norm AND o.origin = a.origin)`),

@@ -16,7 +16,7 @@ import type { Check } from '../../doctor.ts';
 import { LATEST_VERSION } from '../../../core/migrate.ts';
 import { agentFix, checkError } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
-import { answersFromCatalog, catalogSkipCheck } from '../../../core/rust-engine/store-members/catalog.ts';
+import { answersFromCatalog, catalogSkipCheck } from '../catalog-probes.ts';
 
 export type FunctionBodyDrift = { status: 'checked'; checked: number; differing: string[] }
   | { status: 'skipped'; reason: 'client_behind' | 'migrations_pending'; version: number; latest: number };

@@ -5,10 +5,10 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: readFieldUsageSamples returns the same answer on every engine arm (PGLite always; Postgres with
  *    DATABASE_URL; the Rust arm through test/engine-parity/harness.ts): the live page types of the scope (or the
- *    brain) with their page counts, most pages first and ties in byte order, at most `maxTypes` of them; and per type
+ *    brain) with their page counts, most pages first and ties by type name, at most `maxTypes` of them; and per type
  *    the frontmatter and compiled_truth of at most `samplePerType` live pages, the oldest pages first. `type` narrows
  *    the read to one type and `countsOnly` answers no sampled pages.
- *  - Regression: an engine that counts soft-deleted pages, ignores the source scope, orders a tie by another collation,
+ *  - Regression: an engine that counts soft-deleted pages, ignores the source scope, orders ties differently from the other engines,
  *    samples other pages or drops the type cap gives a different `schema detect --fields` report.
  *  - Pinned as they are on master (TODOS.md): pages of an archived source are counted and sampled, and a segmented
  *    page (body in segments, compiled_truth NULL) is sampled with an empty body, so its fact and relation lines are
@@ -38,13 +38,13 @@ async function put(engine: BrainEngine, slug: string, input: PageInput, sourceId
 
 describe('engine parity: field usage samples', () => {
   parityTest(
-    'readFieldUsageSamples counts live pages per type, most first and ties in byte order, and samples the oldest pages',
+    'readFieldUsageSamples counts live pages per type, most first and ties by name, and samples the oldest pages',
     { methods: ['putPage', 'softDeletePage', 'readFieldUsageSamples'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'other');
       const empty = await engine.readFieldUsageSamples({ maxTypes: 50, samplePerType: 10 });
-      // Ties: 'Zeta' sorts before 'alpha' in byte order (COLLATE "C"), after it in most locales.
-      await put(engine, 'notes/z1', page('Zeta', 'Z1', { frontmatter: { rank: 1 } }));
+      // Ties use names every collation orders the same way; the tie order of mixed-case names is master's (the database collation).
+      await put(engine, 'notes/z1', page('beta', 'Z1', { frontmatter: { rank: 1 } }));
       await put(engine, 'notes/a1', page('alpha', 'A1', { frontmatter: { rank: 1 } }));
       for (let i = 1; i <= 3; i++) {
         await put(engine, `people/p${i}`, page('person', `P${i}`, {
@@ -67,11 +67,11 @@ describe('engine parity: field usage samples', () => {
       const onePerson = view(await engine.readFieldUsageSamples({ sourceId: 'default', maxTypes: 1, samplePerType: 10, type: 'person' }));
       const report = await runFieldUsage(engine, { sourceId: 'default' });
       expect(empty).toEqual([]);
-      expect(counts).toEqual([{ type: 'person', pages: 3, rows: [] }, { type: 'Zeta', pages: 1, rows: [] }, { type: 'alpha', pages: 1, rows: [] }]);
+      expect(counts).toEqual([{ type: 'person', pages: 3, rows: [] }, { type: 'alpha', pages: 1, rows: [] }, { type: 'beta', pages: 1, rows: [] }]);
       expect(onePerson).toEqual([scoped[0]!]);
-      expect(brain.map((t) => `${t.type}:${t.pages}`)).toEqual(['person:4', 'Zeta:1', 'alpha:1', 'memo:1']);
-      expect(scoped.map((t) => `${t.type}:${t.pages}`)).toEqual(['person:3', 'Zeta:1', 'alpha:1']);
-      expect(capped.map((t) => t.type)).toEqual(['person', 'Zeta']);
+      expect(brain.map((t) => `${t.type}:${t.pages}`)).toEqual(['person:4', 'alpha:1', 'beta:1', 'memo:1']);
+      expect(scoped.map((t) => `${t.type}:${t.pages}`)).toEqual(['person:3', 'alpha:1', 'beta:1']);
+      expect(capped.map((t) => t.type)).toEqual(['person', 'alpha']);
       expect(capped[0]!.rows.map((r) => r.compiled_truth?.split('\n')[0])).toEqual(['Person 1.', 'Person 2.']);
       return { empty, brain, scoped, capped, counts, onePerson, report };
     },

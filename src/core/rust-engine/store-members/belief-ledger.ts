@@ -12,11 +12,11 @@
  */
 import type { RustEngine } from '../../rust-engine.ts';
 import type { BrainEngine } from '../../engine.ts';
-import type { BeliefCoverageRow } from '../../engine-sql/belief-ledger.ts';
+import type { BeliefCoverageRow, BeliefSuppression } from '../../engine-sql/belief-ledger.ts';
 import type { BeliefStateRows, BeliefStateRowsInput } from '../../engine-sql/belief-state.ts';
 import { privatePagesFilterFragment } from '../../search/private-visibility.ts';
 import type { StoreBrain } from '../store.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { pagePolicyFlags } from './private-provenance.ts';
 import { applyTransactionSettings, readTransactionSettings } from './transactions.ts';
 
@@ -30,8 +30,8 @@ export const readBeliefTombstones: Member<'readBeliefTombstones'> = async (brain
   return answer.fps;
 };
 
-// A Rust brain holds no pre-v353 Postgres fingerprint (header), so there is nothing to alias.
-export const readLegacyClaimFingerprints: Member<'readLegacyClaimFingerprints'> = async () => [];
+export const readLegacyClaimFingerprints: Member<'readLegacyClaimFingerprints'> = async () =>
+  refuseMember('readLegacyClaimFingerprints', 'legacy claim fingerprints, which the store does not retain');
 
 export const readLegacyBeliefTombstones: Member<'readLegacyBeliefTombstones'> = async () => [];
 
@@ -53,6 +53,8 @@ export const countBeliefBaselineSlugs: Member<'countBeliefBaselineSlugs'> = (bra
 export const readBeliefRedactions: Member<'readBeliefRedactions'> = (brain, sourceId, subjectKeys, fieldHashes) =>
   storeCall({ member: 'readBeliefRedactions', sourceId },
     () => brain.readBeliefRedactions({ sourceId, subjectKeys: [...subjectKeys], fieldHashes: [...fieldHashes] }));
+
+interface TombstoneAnswer { fps: string[] }
 
 export const insertBeliefRedaction: Member<'insertBeliefRedaction'> = (brain, row) =>
   storeCall({ member: 'insertBeliefRedaction', sourceId: row.sourceId }, () => brain.insertBeliefRedaction(row));

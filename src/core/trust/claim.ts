@@ -36,6 +36,7 @@ import {
   TRUST_CLAIM_COMMAND, TRUST_CLAIM_LIFTED_AT_KEY, TRUST_CLAIMED_AT_KEY, unclassifiedUnknownOriginSql,
 } from './claim-state.ts';
 import { OWNER_TIER_FLOOR, TRUST_TIERS, isTrustTier } from './tier.ts';
+import { readDoctorSources } from '../engine-sql/doctor-sources.ts';
 
 export type ClaimBlocker = 'connector' | 'archived' | 'claimed' | 'no_legacy_rows';
 
@@ -197,7 +198,7 @@ export async function readUnclaimedLegacySources(engine: ConfigReader & Pick<Bra
  * `unknown`? One existence probe per such source instead of a count of every source's rows, and no table scan at all
  * when every source is claimed. Throws before the trust migration, as readUnclaimedLegacySources does.
  */
-export async function hasUnclaimedLegacySources(engine: Pick<BrainEngine, 'executeRaw' | 'readDoctorSources'>): Promise<boolean> {
+export async function hasUnclaimedLegacySources(engine: Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'readDoctorSources'>>): Promise<boolean> {
   const { candidates } = await claimCandidates(engine);
   if (candidates.length === 0) return false;
   const ceilings = await readLegacyCeilings(engine);
@@ -212,8 +213,10 @@ export async function hasUnclaimedLegacySources(engine: Pick<BrainEngine, 'execu
 }
 
 /** Live, non-connector sources: the unclaimed ones a claim could help, and the claimed ones whose lift has not finished. */
-async function claimCandidates(engine: Pick<BrainEngine, 'readDoctorSources'>): Promise<{ candidates: string[]; pending: string[] }> {
-  const rows = await engine.readDoctorSources('claim_candidates');
+async function claimCandidates(engine: Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'readDoctorSources'>>): Promise<{ candidates: string[]; pending: string[] }> {
+  const rows = engine.readDoctorSources
+    ? await engine.readDoctorSources('claim_candidates')
+    : await readDoctorSources(engine.executeRaw.bind(engine), 'claim_candidates');
   return { candidates: rows.filter(r => !r.claimed).map(r => r.id), pending: rows.filter(r => r.claimed && !r.lifted).map(r => r.id) };
 }
 

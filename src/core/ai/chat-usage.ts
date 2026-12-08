@@ -40,6 +40,11 @@ import { overrideFor, priceFor, type PricingOverrides } from '../budget/reservat
 import { embeddedEngineInScope } from '../engine-scope.ts';
 import { engineKey } from '../engine-key.ts';
 import type { BrainEngine } from '../engine.ts';
+import { logChatUsage } from '../engine-sql/chat-usage.ts';
+
+type ChatUsageExecutor = {
+  executeRaw(sql: string, params?: unknown[]): Promise<Record<string, unknown>[]>;
+};
 
 export interface ChatUsageRecord {
   /** "provider:modelId" of the model that actually answered. */
@@ -259,7 +264,7 @@ export const CHAT_USAGE_DRAIN_TIMEOUT_MS = 5_000;
  * awaits `drain()` so a row recorded just before it still lands, for at most
  * CHAT_USAGE_DRAIN_TIMEOUT_MS: a stalled write never holds the close.
  */
-export function makeEngineChatUsageSink(engine: Pick<BrainEngine, 'logChatUsage'> & {
+export function makeEngineChatUsageSink(engine: ChatUsageExecutor & Partial<Pick<BrainEngine, 'logChatUsage'>> & {
   getConfig?: (key: string) => Promise<string | null>;
 }): ChatUsageSink & { drain(timeoutMs?: number): Promise<void> } {
   let cached: { overrides: Promise<PricingOverrides | undefined>; readAt: number } | null = null;
@@ -285,7 +290,9 @@ export function makeEngineChatUsageSink(engine: Pick<BrainEngine, 'logChatUsage'
     const r = override
       ? { ...record, cost_usd: (record.input_tokens * override.input + record.output_tokens * override.output) / 1_000_000 }
       : record;
-    await engine.logChatUsage(r);
+    // Legacy SQL callers own their raw executor; the Rust engine keeps the typed member.
+    if (engine.logChatUsage) await engine.logChatUsage(r);
+    else await logChatUsage(engine, r);
   };
   const sink = (record: ChatUsageRecord): Promise<void> => {
     const write$ = write(record);

@@ -19,8 +19,7 @@ import { validateSlug, warnOncePerProcess } from '../../utils.ts';
 import { isAbortedTransaction, storeErrorCode } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { storePagePolicy } from './private-provenance.ts';
-
+import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 type AliasRef = { slug: string; source_id: string };
 type SlugAliasMatch = { canonical_slug: string; source_id: string; matches: number };
 
@@ -51,12 +50,12 @@ export const updateSlug: StoreMember<[oldSlug: string, newSlug: string, opts?: {
   const slug = validateSlug(newSlug);
   const o = takeOptions('updateSlug', opts, ['sourceId']);
   const sourceId = o.sourceId as string | undefined;
-  // A segmented page is versioned by reference to its live body generation before the move, as the SQL engines do. A
-  // NULL body with no segmented generation (a row PGLite's CHECK forbids) answers `invalid_state` before any write. A
+  // A segmented page is refused (the store answers `invalid_state` before it writes): the SQL engines version it as a
+  // reference to its live body generation before the move, which the Rust store does not keep (see createVersion). A
   // transaction left rollback-only rejects with its own `invalid_state`, which passes through.
   return storeCall({ member: 'updateSlug', slug: oldSlug, sourceId }, () => brain.updateSlug(oldSlug, slug, sourceId ?? null)
     .catch((error: unknown) => {
-      if (storeErrorCode(error) === 'invalid_state' && !isAbortedTransaction(error)) refuseMember('updateSlug', 'a page whose NULL body no segmented generation holds');
+      if (storeErrorCode(error) === 'invalid_state' && !isAbortedTransaction(error)) refuseMember('updateSlug', 'a segmented page');
       throw error;
     }));
 };
@@ -72,26 +71,18 @@ export const resolveSlugWithAlias: StoreMember<[slug: string, sourceOrSources: s
 /** The keys of the alias hop's option bag (alias-hop.ts `IdentityTierOpts` and its hop switches) that are not page policy. */
 const ALIAS_HOP_KEYS = ['excludeSlugs', 'excludeSlugPrefixes', 'type', 'types', 'tokenHop', 'qualified'] as const;
 
-/**
- * `readAliases` (search/read-enrichment.ts): `pageReadFilter` reads no `requireSafeChunks`, so the store ignores it too.
- * An empty `minTrust` sets no floor, as `pageReadFilter`'s truthiness test does. The alias hop hands over its whole
- * identity-tier bag; PGLite's read looks only at the scope keys in it, so the slug excludes and the hop switches are
- * ignored here as there (the hop applies them to its own rows).
- */
 export const resolveAliases: StoreMember<[aliasNorms: string[], opts?: PageReadScope], Map<string, AliasRef[]>> = async (brain, aliasNorms, opts) => {
-  const o = takeOptions('resolveAliases', opts, ['sourceId', 'sourceIds', 'excludePrivate', 'minTrust', 'suppressFlagged'], ['requireSafeChunks', ...ALIAS_HOP_KEYS]);
+  // The alias hop hands over its whole identity-tier bag; PGLite's read looks only at the scope keys in it, so the
+  // slug excludes and the hop switches are ignored here as there (the hop applies them to its own rows).
+  const o = takeOptions('resolveAliases', opts, ['sourceId', 'sourceIds'], ['requireSafeChunks', 'excludePrivate', ...ALIAS_HOP_KEYS]);
   if (aliasNorms.length === 0) return new Map();
-  const excludePrivate = storePagePolicy('resolveAliases', o.excludePrivate, { callerReaders: true });
-  const scope = {
-    sourceId: o.sourceId, sourceIds: o.sourceIds,
-    excludePrivate: excludePrivate ?? null, minTrust: o.minTrust || null, suppressFlagged: o.suppressFlagged === true,
-  };
+  // `excludePrivate` is the page policy `readAliases` adds for the page an alias names and for a title that shadows one.
+  const excludePrivate = storePagePolicy('resolveAliases', opts?.excludePrivate);
   const rows: Array<[string, AliasRef[]]> = await storeCall({ member: 'resolveAliases', sourceId: o.sourceId as string | undefined }, () =>
-    brain.resolveAliases(aliasNorms, scope));
+    brain.resolveAliases(aliasNorms, excludePrivate ? { ...o, excludePrivate } : o));
   return new Map(rows);
 };
 
-/** `recordRenameAlias` (engine-sql/rename-alias-rows.ts): `old -> new` in the rename history and the slug aliases, in the engine's transaction. */
 export const recordRenameAlias: StoreMember<[sourceId: string, oldSlug: string, newSlug: string], void> = async (brain, sourceId, oldSlug, newSlug) => {
   if (oldSlug === newSlug) return;
   await storeCall({ member: 'recordRenameAlias', sourceId }, () => brain.recordRenameAlias(sourceId, oldSlug, newSlug));
@@ -103,10 +94,6 @@ export const setPageAliases: StoreMember<[slug: string, sourceId: string, aliasN
     await storeCall({ member: 'setPageAliases', slug, sourceId }, () => brain.setPageAliases(slug, sourceId, aliasNorms));
   };
 
-/**
- * Replaces the page's declared and subject alias rows; the first row of an alias and origin wins and a frontmatter row
- * the page holds keeps its own columns. A refusal writes nothing (PGLite outside a transaction keeps its DELETE).
- */
 export const replaceDerivedAliases: StoreMember<[slug: string, sourceId: string, aliases: readonly DerivedAliasRow[]], void> =
   async (brain, slug, sourceId, aliases) => {
     await storeCall({ member: 'replaceDerivedAliases', slug, sourceId }, () => brain.replaceDerivedAliases(slug, sourceId, aliases.map(a => ({
@@ -125,17 +112,22 @@ export const updatePageContextualRetrievalState: StoreMember<[slug: string, sour
  * whose page the policy may read. Hybrid search passes its whole option bag as the policy; the SQL reads only the keys
  * below of it, so the rest change nothing.
  */
+
 export const aliasCanonicalRefs: StoreMember<[refs: AliasRef[], policy?: PageReadPolicy], Array<{ source_id: string; canonical_slug: string }>> =
   async (brain, refs, policy) => {
     if (refs.length === 0) return [];
+    if (policy?.minTrust) refuseMember('aliasCanonicalRefs', 'option minTrust');
+    if (policy?.suppressFlagged) refuseMember('aliasCanonicalRefs', 'option suppressFlagged');
+    if (Array.isArray(policy?.sourceIds) && policy.sourceIds.length === 0) {
+      refuseMember('aliasCanonicalRefs', 'an explicit empty sourceIds scope: the store cannot represent it without widening to sourceId or every source', 'empty_source_scope');
+    }
     const sourceIds = policy?.sourceIds?.length ? [...policy.sourceIds] : policy?.sourceId ? [policy.sourceId] : null;
-    const excludePrivate = storePagePolicy('aliasCanonicalRefs', policy?.excludePrivate, { callerReaders: true });
+    const excludePrivate = storePagePolicy('aliasCanonicalRefs', policy?.excludePrivate);
+    await refuseUnmodelledLineage(brain, 'aliasCanonicalRefs', excludePrivate);
     return storeCall({ member: 'aliasCanonicalRefs' }, () => brain.aliasCanonicalRefs({
       refs: refs.map((r) => ({ slug: r.slug, source_id: r.source_id })),
       source_ids: sourceIds,
       live: !!policy,
       exclude_private: excludePrivate ?? null,
-      min_trust: policy?.minTrust || null,
-      suppress_flagged: policy?.suppressFlagged === true,
     }));
   };

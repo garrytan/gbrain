@@ -27,3 +27,6 @@ export const readDreamSourceIncarnation: StoreMember<[sourceId: string], { incar
   const row: { incarnation?: string | null } | null = await storeCall({ member: 'readDreamSourceIncarnation', sourceId }, () => brain.readSourceIncarnation(sourceId));
   return row === null ? null : { incarnation: row.incarnation ?? null };
 };
+
+export const readDreamJobStatus: StoreMember<[id: number], { status: string } | null> = (brain, id) =>
+  storeCall({ member: 'readDreamJobStatus' }, () => brain.readDreamJobStatus(Number(id)));
