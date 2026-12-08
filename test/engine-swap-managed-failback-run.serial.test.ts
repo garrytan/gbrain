@@ -113,6 +113,22 @@ const heartbeat = async (engine: BrainEngine): Promise<string | null> =>
     for (const dir of carry.dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
+  test('D: a real historical journal request does not attach to a page recreated under the same slug', async () => {
+    const w = carry.world = await swappedAndWritten();
+    await journalRequest(w.rig.rust);
+    const slug = 'notes/rust-only-example';
+    const original = (await w.rig.rust.getPage(slug))!.id;
+    await coordinated(w.rig.rust, tx => tx.deletePage(slug));
+    await coordinated(w.rig.rust, tx => tx.putPage(slug, { type: 'note', title: 'Replacement', compiled_truth: 'A different page.', timeline: '' }));
+    const replacement = (await w.rig.rust.getPage(slug))!.id;
+    expect(replacement).not.toBe(original);
+    const plan = await inHome(w, () => planFailback(w.failback));
+    expect(plan.managed!.losses.request_page_id_cleared).toBeGreaterThan(0);
+    await inHome(w, () => runFailback(w.failback, plan.plan_hash));
+    const rows = await w.primary.executeRaw<{ page_id: number | null }>('SELECT page_id FROM persistence_requests WHERE request_id = $1::uuid', [JOURNAL_REQUEST]);
+    expect(rows[0]!.page_id).toBeNull();
+  }, 240_000);
+
   test('the Rust engine\'s page edits, new page and worktree heartbeat reach the old primary, which reads as managed again; the Rust store is not changed', async () => {
     const w = await swappedAndWritten();
     await inHome(w, () => journalRequest(w.rig.rust));
