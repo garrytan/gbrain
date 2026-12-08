@@ -130,6 +130,8 @@ for (const arm of arms) test(`${arm}: renamed hidden source stays hidden from ti
   } finally { await live?.close(); await close(); }
 }, 180_000);
 
+// TRUNK5: preserve the red repro until all engines apply source visibility before the SQL/Rust limit.
+// Do not fetch an unbounded timeline and filter in the formatter: limit must remain a backend resource bound.
 for (const arm of arms) test.todo(`${arm}: visible timeline history fills a limit after hidden mentions`);
 
 /*
