@@ -140,8 +140,8 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     const rows = histories.get(path) ?? []; rows.push({ commit, blob, mode, oldBlob: fields[2]!, oldMode: fields[0]!.slice(1) }); histories.set(path, rows);
   }
   // A byte-identical move is not an undo: the same mode and blob live at a path the other tree lacks.
-  // One-to-one: an entry's removed paths may not outnumber its added paths. Splits, plain deletes and the empty blob still fail.
-  const only = (a: Map<string, string>, b: Map<string, string>) => { const n = new Map<string, number>(); for (const [p, e] of a) if (!b.has(p)) n.set(e, (n.get(e) ?? 0) + 1); return n; };
+  // One-to-one over paths this PR touched: a master file the stale branch merely lacks is no move source. Splits, plain deletes and the empty blob still fail.
+  const only = (a: Map<string, string>, b: Map<string, string>) => { const n = new Map<string, number>(); for (const [p, e] of a) if (!b.has(p) && touched.has(p)) n.set(e, (n.get(e) ?? 0) + 1); return n; };
   const masterOnly = only(masterTree, headTree); const headOnly = only(headTree, masterTree);
   const moved = (entry: string, from: Map<string, number>, into: Map<string, number>) =>
     !entry.endsWith(' e69de29bb2d1d6434b8b29ae775ad8c2e48c5391') && (from.get(entry) ?? 0) <= (into.get(entry) ?? 0);

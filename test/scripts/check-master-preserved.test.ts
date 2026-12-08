@@ -249,6 +249,11 @@ test('content mainline held earlier still counts as discarded by a later side-pi
   f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'master one');
   const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('STALE_COPY');
 });
+test('a master file the stale branch merely lacks cannot excuse restoring a master-deleted path', () => {
+  const f = fixture(); f.git('switch', '-q', 'master'); f.git('rm', '-q', 'keep.txt'); f.commit('behind.txt', 'master two'); f.git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+  f.git('switch', '-q', 'part'); f.commit('keep.txt', 'master two');
+  const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('STALE_COPY "keep.txt"');
+});
 test('a non-ancestor allowlist row is reported and ignored, not an abort', () => {
   const f = fixture(); f.git('rm', 'keep.txt'); const stray = f.commit('stray.txt', 'not on master'); trustedPolicy(f, null);
   f.git('switch', '-q', 'master'); const row = JSON.parse(f.git('show', 'HEAD:scripts/master-preserved-allowlist.json'))[0];
