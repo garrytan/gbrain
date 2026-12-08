@@ -286,6 +286,7 @@ test/engine-parity/wanted-pages-direct.test.ts
 test/engine-parity/withdrawal-coverage-direct.test.ts
 test/engine-parity/withdrawal-discovery-reads.test.ts
 test/engine-parity/withdrawal-match-direct.test.ts
+test/engine-parity/withdrawal-move-direct.test.ts
 test/engine-parity/worktree-admission-direct.test.ts
 test/engine-parity/writer-release-direct.test.ts
 test/engine-sql-facts-keyset.test.ts
