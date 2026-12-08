@@ -9,15 +9,22 @@
  * below 1 names no rule, so it answers null without a store call.
  */
 import type { BrainEngine } from '../../engine.ts';
-import type { WriteGateHoldRow } from '../../engine-sql/trust-write-gate.ts';
+import type { WriteGateHoldRow, WriteGateReceiptRow } from '../../engine-sql/trust-write-gate.ts';
 import { withDates } from '../store-codec.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
+
+const RECEIPT_DATES = ['created_at', 'last_seen_at'];
 const HOLD_DATES = ['created_at', 'last_seen_at', 'decided_at'];
-// The Rust store keeps holds by slug only (the hold-by-page-id contract of master #10200 is a named swap row: a Rust hold does not follow its
-// page through a rename), so its rows carry no page binding.
-const toHoldRow = (row: Record<string, unknown>) => ({ page_id: null, page_candidates: null, ...withDates(row, HOLD_DATES) }) as unknown as WriteGateHoldRow;
+// A hold row carries the page it is bound to (`page_id`, null when it is bound to none) as the store keeps it: a hold written with a page id
+// (or at the slug of a page in its source) is bound to that page and follows it through a rename. The store keeps no candidate pages
+// and binds a hold that waits for a page created later when the page is first created at its slug, but does not walk aliases or rename history
+// (engine-sql/hold-binding.ts), so `page_candidates` is always null.
+const toHoldRow = (row: Record<string, unknown>) => ({ page_candidates: null, ...withDates(row, HOLD_DATES) }) as unknown as WriteGateHoldRow;
+
+export const upsertWriteGateReceipt: Member<'upsertWriteGateReceipt'> = (brain, input) =>
+  storeCall({ member: 'upsertWriteGateReceipt', sourceId: input.source_id ?? undefined }, () => brain.upsertWriteGateReceipt(input));
 
 export const upsertPageWriteGateReceipt: Member<'upsertPageWriteGateReceipt'> = (brain, sourceId, slug, receipt) =>
   storeCall({ member: 'upsertPageWriteGateReceipt', sourceId, slug }, () => brain.upsertPageWriteGateReceipt(sourceId, slug, receipt));
@@ -27,8 +34,23 @@ export const deleteStalePageWriteGateReceipts: Member<'deleteStalePageWriteGateR
     () => brain.deleteStalePageWriteGateReceipts(sourceId, slug, contentHash ?? null));
 };
 
+export const listWriteGateReceiptsFor: Member<'listWriteGateReceiptsFor'> = async (brain, targetTable, targetId, limit) => {
+  const rows: Record<string, unknown>[] = await storeCall({ member: 'listWriteGateReceiptsFor' },
+    () => brain.listWriteGateReceiptsFor(targetTable, targetId, limit));
+  return rows.map(row => withDates(row, RECEIPT_DATES) as unknown as WriteGateReceiptRow);
+};
+
 export const deleteStaleWriteGateReceipts: Member<'deleteStaleWriteGateReceipts'> = (brain, olderThanDays) =>
   storeCall({ member: 'deleteStaleWriteGateReceipts' }, () => brain.deleteStaleWriteGateReceipts(olderThanDays));
+
+export const upsertWriteGateHold: Member<'upsertWriteGateHold'> = (brain, input) =>
+  storeCall({ member: 'upsertWriteGateHold', sourceId: input.source_id, slug: input.slug }, () => brain.upsertWriteGateHold(input));
+
+export const listWriteGateHoldRows: Member<'listWriteGateHoldRows'> = async (brain, opts) => {
+  const rows: Record<string, unknown>[] = await storeCall({ member: 'listWriteGateHoldRows', sourceId: opts.sourceId },
+    () => brain.listWriteGateHoldRows(opts));
+  return rows.map(toHoldRow);
+};
 
 export const getWriteGateHoldRow: Member<'getWriteGateHoldRow'> = async (brain, id) => {
   const row: Record<string, unknown> | null = await storeCall({ member: 'getWriteGateHoldRow' }, () => brain.getWriteGateHoldRow(id));

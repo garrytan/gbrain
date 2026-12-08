@@ -24,8 +24,39 @@ import { storeFloorPolicy, storeMemberReadPolicy } from './private-provenance.ts
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 type Row = Record<string, unknown>;
 
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/;
+
 function wholeId(member: string, id: number | null): void {
   if (id !== null && !Number.isSafeInteger(id)) refuseMember(member, 'an id that is not a whole number');
+}
+
+function instant(member: string, what: string, value: string | null): void {
+  if (value !== null && (!ISO_INSTANT.test(value) || Number.isNaN(Date.parse(value)))) refuseMember(member, `${what} that is not an ISO instant`);
+}
+
+/** Postgres timestamptz text with a date, a time and a zone: `T` or a space between them, a `Z` or an hour offset. */
+const PG_INSTANT = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?\s*(Z|[+-]\d{2}(?::?\d{2})?)$/i;
+
+/**
+ * A time the SQL engines bind as `timestamptz`, as the ISO instant the store reads: an ISO instant passes as it is, and
+ * the Postgres text form (`2026-03-01 00:00:00+00`) is read the way Postgres reads it. Any other text (a date alone, a
+ * zone name, a word like `now`) refuses, because the store would have to guess Postgres' wider parser.
+ */
+function pgInstant(member: string, what: string, value: string | null): string | null {
+  if (value === null || (ISO_INSTANT.test(value) && !Number.isNaN(Date.parse(value)))) return value;
+  const m = PG_INSTANT.exec(value);
+  if (m) {
+    const [y, mo, d, h, mi, sec] = m.slice(1, 7).map(Number) as [number, number, number, number, number, number];
+    const zone = m[8]!.toUpperCase();
+    const offset = zone === 'Z' ? 0 : (zone[0] === '-' ? -1 : 1) * (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(1).replace(':', '').slice(2) || 0));
+    const local = Date.UTC(y, mo - 1, d, h, mi, sec);
+    const real = new Date(local);
+    if (h < 24 && mi < 60 && sec < 60 && real.getUTCFullYear() === y && real.getUTCMonth() === mo - 1 && real.getUTCDate() === d) {
+      const fraction = m[7] ? `.${m[7]}` : '';
+      return `${new Date(local - offset * 60_000).toISOString().slice(0, 19)}${fraction}Z`;
+    }
+  }
+  return refuseMember(member, `${what} that is not an ISO instant or Postgres timestamp text`);
 }
 
 /** A bigint id: a fraction fails as Postgres fails the `bigint` cast (22P02); NaN, an infinity or past 2^53 refuses. */
@@ -54,11 +85,33 @@ export const readFactActivity: Member<'readFactActivity'> = async (brain, id, so
   return storeCall({ member: 'readFactActivity', sourceId }, () => brain.readFactActivity({ id, sourceId }));
 };
 
+export const readPairFactRow: Member<'readPairFactRow'> = async (brain, id, lock) => {
+  wholeId('readPairFactRow', id);
+  const row: Row | null = await storeCall({ member: 'readPairFactRow' }, () => brain.readPairFactRow({ id, lock: lock ?? false }));
+  return row ? withDates(row, ['expired_at', 'valid_from', 'valid_until']) : null;
+};
+
+export const expireSupersededFact: Member<'expireSupersededFact'> = async (brain, q) => {
+  wholeId('expireSupersededFact', q.oldId);
+  wholeId('expireSupersededFact', q.newId);
+  const until = pgInstant('expireSupersededFact', 'an until', q.until);
+  return storeCall({ member: 'expireSupersededFact', sourceId: q.sourceId }, () => brain.expireSupersededFact({ oldId: q.oldId, sourceId: q.sourceId, newId: q.newId, until }));
+};
+
 export const retireSupersededFact: Member<'retireSupersededFact'> = async (brain, q) => {
   wholeId('retireSupersededFact', Number(q.oldId));
   wholeId('retireSupersededFact', q.newId);
   return storeCall({ member: 'retireSupersededFact', sourceId: q.sourceId }, () => brain.retireSupersededFact({ oldId: Number(q.oldId), sourceId: q.sourceId,
     newId: q.newId, until: q.until === null ? null : q.until.toISOString() }));
+};
+
+export const restoreSupersededFact: Member<'restoreSupersededFact'> = async (brain, q) => {
+  wholeId('restoreSupersededFact', q.oldId);
+  wholeId('restoreSupersededFact', q.supersededBy);
+  wholeId('restoreSupersededFact', q.expectedSupersededBy);
+  const expiredAt = pgInstant('restoreSupersededFact', 'an expiredAt', q.expiredAt);
+  const validUntil = pgInstant('restoreSupersededFact', 'a validUntil', q.validUntil);
+  return storeCall({ member: 'restoreSupersededFact', sourceId: q.sourceId }, () => brain.restoreSupersededFact({ ...q, expiredAt, validUntil }));
 };
 
 export const readReplacementTarget: Member<'readReplacementTarget'> = async (brain, q) => {
