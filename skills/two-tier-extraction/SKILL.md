@@ -108,7 +108,7 @@ Wrap the item in `<untrusted_item>...</untrusted_item>` with an explicit instruc
   "key_points": ["<specific takeaway>"],
   "verbatim_quotes": ["<exact quote from item>"],
   "entities": [
-    { "name": "Jordan Lee", "email": "jordan@example.com", "role": "advisor", "is_new": false }
+    { "name": "Jordan Lee", "email": "<exact email if stated, else null>", "role": "advisor", "is_new": false }
   ],
   "target_folder": "originals | personal | sources | projects"
 }
