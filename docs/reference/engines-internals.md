@@ -1902,25 +1902,24 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   `ranking_differences`, `privacy_checks_unsettled_7d` and the counting rules). A count with no evidence is left out, never zero, and the swap reads it as `NOT READY`. The follower and evidence
   fields are read from one epoch; if the epoch keeps changing while the document is built, `epoch_id` is `null`, the
   evidence fields are left out and `evidence_epoch_unstable` is `true`. `gbrain engine swap --plan` reads this same document.
-- **Fingerprint probe.** Withdrawals and purge tombstones key on the fact fingerprint, so a primary whose `lower()` or
-  `[[:space:]]` answers differ from PGLite's (and Rust's) for some code point would fingerprint a claim holding it
-  differently, and a withdrawn fact would not match on Rust. At follower start and on each full pass the probe reads, in
-  one read-only set-based query, `lower(chr(cp))` and `chr(cp) ~ '[[:space:]]'` for every Unicode scalar value (surrogates
-  and U+0000 excluded) plus the word-final sigma rule, and compares them with PGLite's tables in
-  `rust/crates/gbrain-store/tests/fixtures/fact_fingerprints.json`. It also runs every hand row and every sixth seeded row of
-  that corpus through `gbrain_fact_fingerprint` and `gbrain_fact_fingerprint_v1` (texts as bind parameters, never logged).
-  If any code point differs it counts the stored `facts` rows whose claim holds one (a count, never the text). The query costs
-  about 0.5 s on Postgres 16 and 17 with a glibc database, 0.7 s with an ICU database and 0.7 s on PGLite, measured on a dev
-  container; it reads only. `probe` carries
-  `state` (`pass`, `fail`, `not_run`), `checked_at`, `server_version`, `mismatches` (the fixed 20-claim corpus against Rust), the
-  database's `collation`, `ctype`, `locale_provider` (`c` libc, `i` ICU, `b` builtin) and `locale` (`datlocale` on Postgres 17,
-  `daticulocale` on 16, `null` where absent), `differing_code_points` (the first 50 as `U+XXXX`) with
-  `differing_code_points_total`, `corpus_mismatches` with `corpus_mismatch_rows` (the first five row names, never text) and
-  `facts_with_differing_code_points`. When code points differ the probe also counts the primary's `fact_purges` rows (`fact_purges_unverifiable`; a count, never a hash; a dirty pass for `facts` or `fact_purges` runs the probe again, and if that probe errors the pass clears the recorded verdict to `not_run` and does not restore coverage): a tombstone keeps only the claim's hash, so its claim cannot be checked for a differing code point. `state` is `fail` when code points differ and at least one stored fact holds one or any purge tombstone exists, or when
-  a corpus row or the fixed corpus differs and no differing code point explains it; otherwise `pass`, and a pass still lists the
-  differing code points so a swap report can name them. A probe that errors is `not_run`. A glibc `en_US.utf8` host differs
-  (U+0085, U+1680, circled letters and more); a C-ctype host differs on every cased non-ASCII letter, so it fails once a fact
-  holds one.
+- **Fingerprint probe.** Withdrawals and purge tombstones key on the primary's fact fingerprints. Seed admission validates
+  the primary's locale name, discriminating fingerprint probes and full lowercase/whitespace table. The store records
+  one supported fold (`native-v1` or `en-us-v1`); unknown rules require reseeding rather than a guessed fold.
+  At follower start and each full pass, the probe compares every Unicode scalar value's `lower()` and `[[:space:]]`
+  answers, excluding surrogates and U+0000, plus the word-final sigma rule, against that validated fold.
+  It compares both SQL fingerprint functions with the actual seeded Rust store over the same complete `PROBE_CORPUS`:
+  the base claims plus every hand fixture row and every sixth seeded fixture row. This is not a fixed 20-claim sample.
+  Bind parameters keep claim texts out of logs. Any SQL/store mismatch fails, even on an empty brain.
+  For en-US, only the native fixture-hash diagnostic is skipped; actual-store agreement still checks the full corpus.
+  `probe` carries `state` (`pass`, `fail`, `not_run`), `checked_at`, `server_version`, `mismatches` (SQL versus actual store),
+  `collation`, `ctype`, `locale_provider`, `locale`, `differing_code_points` (first 50 as `U+XXXX`),
+  `differing_code_points_total`, `corpus_mismatches`, `corpus_mismatch_rows` (first five fixture names, never text),
+  `facts_with_differing_code_points` and `fact_purges_unverifiable` (counts, never hashes).
+  When code points differ from the validated fold, an affected stored fact or any purge tombstone fails readiness:
+  a tombstone retains only a hash, so its original claim cannot be checked. With no differing code points, a fixture
+  diagnostic mismatch also fails. Ordinary validated en-US with an ASCII tombstone passes when SQL and store agree;
+  differences from PGLite alone do not fail it. An unsupported primary uses the conservative native reference, never
+  an empty success. A probe error records `not_run`; a failed repair probe does not restore coverage.
 - **Provisional report.** The verdict is always `NOT READY`: write comparisons cover the pilot page and link writes only,
   and the readiness decision comes later in the plan
   (`docs/designs/RUST_ENGINE.md`, Phase S). Until the Rust engine serves reads, comparisons record

@@ -62,11 +62,12 @@ fingerprint definitions.
 Unseeded native stores use the native fold. Verified `en_US.utf8` seeds use that primary's fold for
 both lookups and new local withdrawals. The matcher never unions hashes from different folds. Every
 withdrawal guard, remember refusal, discovery read, backing check and retired-fact read uses the matcher.
-An explicit supplied hash permits ledger lookup; it does not prove that two backing texts name the same claim.
+When claim text is nonempty, lookup uses only its validated current/v1 hashes and ignores the supplied hash.
+When claim text is empty, lookup uses only the supplied hash. That hash does not prove two backing texts name the same claim.
 Privacy backing requires the same normalized claim under the validated fold, with punctuation variants preserved.
 
 Availability loss: a seeded store with missing, unknown or incompatible text rules refuses use until a
-verified non-destructive reseed. The store keeps its existing bytes. Older addons refuse seeded stores
+verified non-destructive reseed. No logical record changes. A writable open after an unclean close can rewrite redb housekeeping pages before refusal; unchanged bytes are not guaranteed. Older addons refuse seeded stores
 that require the new metadata. Native store format behavior does not change.
 
 Deleting a source removes its withdrawals through `cascade::remove_source_rows`. A slug rename moves
@@ -74,7 +75,7 @@ withdrawal subjects in its own transaction through `move_subject_in`.
 
 | Member | Store method | PGLite statement |
 | --- | --- | --- |
-| `hasCoveringFactWithdrawal` | `has_covering_fact_withdrawal`: point reads under `*` and the subject for the supplied hash and all forms from the validated matcher | `SELECT 1 … fact_hash IN ($3, gbrain_fact_fingerprint($5), gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4)` |
+| `hasCoveringFactWithdrawal` | `has_covering_fact_withdrawal`: point reads under `*` and the subject for the validated matcher's current/v1 hashes when claim text is nonempty; only the supplied hash when text is empty | `SELECT 1 … fact_hash IN ($3, gbrain_fact_fingerprint($5), gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4)` |
 | `isFactWithdrawn` | `is_fact_withdrawn`: point reads for each visibility (the given one, or both when null), the validated matcher's hashes of the claim, and subject `*`, the entity and the member page; then the purge tombstones (hash only; `*` and the entity). A null entity or member page matches nothing | `SELECT 1 FROM fact_withdrawals … UNION ALL SELECT 1 FROM fact_purges … LIMIT 1` |
 | `isFactPurged` | `is_fact_purged` (facts/purge_ledger.rs): point reads for subject `*` and the entity; a visibility outside the CHECK matches nothing | `SELECT 1 FROM fact_purges … AND (subject='*' OR subject=$4) LIMIT 1` |
 | `insertFactWithdrawal` | `insert_fact_withdrawal`: false when the key exists, which keeps its time | `INSERT … COALESCE($5::timestamptz, now()) ON CONFLICT DO NOTHING RETURNING` |
