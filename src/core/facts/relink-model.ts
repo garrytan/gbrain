@@ -106,14 +106,15 @@ function extractSubjectsMap(parsed: unknown, size: number): Map<number, string |
   return out;
 }
 
-/** True when a depth-0 `[` begins a JSON array value rather than prose text like `[note`. */
+/** True when a depth-0 `[` begins a JSON array value rather than prose text like `[note` or `[true story`. */
 function isJsonArrayStart(text: string, openIdx: number): boolean {
   let pos = openIdx + 1;
   while (pos < text.length && /\s/.test(text[pos]!)) pos++;
   if (pos >= text.length) return false;
   const ch = text[pos]!;
-  if (ch === '"' || ch === '{' || ch === '[' || ch === ']' || ch === '-' || (ch >= '0' && ch <= '9')) return true;
-  return text.startsWith('true', pos) || text.startsWith('false', pos) || text.startsWith('null', pos);
+  if (ch === '"' || ch === '{' || ch === '[' || ch === ']') return true;
+  const tail = text.slice(pos, pos + 40);
+  return /^(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)(?:\s*(?:,|\]|$))/.test(tail);
 }
 
 function scanBalancedObjects(text: string): unknown[] {
@@ -242,11 +243,11 @@ function stripThinkBlocks(text: string): string {
   const openRe = /<think>/iy;
   const closeRe = /<\/think>/ig;
   let out = '';
-  let depth = 0;
+  const stack: Array<'{' | '['> = [];
   let inString = false;
   let escaped = false;
   for (let idx = 0; idx < text.length; idx++) {
-    if (depth === 0 && !inString) {
+    if (stack.length === 0 && !inString) {
       openRe.lastIndex = idx;
       if (openRe.test(text)) {
         closeRe.lastIndex = idx + 7;
@@ -265,9 +266,11 @@ function stripThinkBlocks(text: string): string {
       else if (ch === '"') inString = false;
       continue;
     }
-    if (ch === '"' && depth > 0) inString = true;
-    else if (ch === '{') depth++;
-    else if (ch === '}' && depth > 0) depth--;
+    if (ch === '"' && stack.length > 0) inString = true;
+    else if (ch === '{') stack.push('{');
+    else if (ch === '[') { if (stack.length > 0 || isJsonArrayStart(text, idx)) stack.push('['); }
+    else if (ch === '}' && stack[stack.length - 1] === '{') stack.pop();
+    else if (ch === ']' && stack[stack.length - 1] === '[') stack.pop();
   }
   return out;
 }
