@@ -153,12 +153,10 @@ function scanBalancedObjects(text: string): unknown[] {
 }
 
 /**
- * Recover complete direct element objects from an actually unfinished root
- * `{"subjects":[...` object (called only when the model stopped with `length`).
- * Finds the unclosed depth-0 `{` and anchors directly at it (never inside a
- * complete or nested object/array envelope).
+ * Locate an actually unfinished depth-0 root `{"subjects":[...` object
+ * (never inside a complete or nested object/array envelope).
  */
-function recoverTruncatedSubjectsArray(text: string, size: number): Map<number, string | null> | null {
+function findUnfinishedRootSubjects(text: string): { root: string; arrayStart: number } | null {
   const stack: Array<'{' | '['> = [];
   let unclosedStart = -1;
   let inString = false;
@@ -184,12 +182,18 @@ function recoverTruncatedSubjectsArray(text: string, size: number): Map<number, 
       stack.pop();
     }
   }
-  const depth = stack.length;
-  if (depth === 0 || unclosedStart < 0) return null;
+  if (stack.length === 0 || unclosedStart < 0) return null;
   const root = text.slice(unclosedStart);
   const match = /^\{\s*"subjects"\s*:\s*\[/.exec(root);
-  if (!match) return null;
-  let pos = match[0].length;
+  return match ? { root, arrayStart: match[0].length } : null;
+}
+
+/**
+ * Recover complete direct element objects from an actually unfinished root
+ * `{"subjects":[...` object (called only when the model stopped with `length`).
+ */
+function recoverTruncatedSubjectsArray(root: string, arrayStart: number, size: number): Map<number, string | null> | null {
+  let pos = arrayStart;
   const out = new Map<number, string | null>();
   while (pos < root.length) {
     while (pos < root.length && /\s/.test(root[pos]!)) pos++;
@@ -324,17 +328,20 @@ export function parseSubjects(
   const cleaned = stripThinkBlocks(text).trim();
   if (!cleaned) return null;
 
+  const unfinishedRoot = findUnfinishedRootSubjects(cleaned);
   const matches: Array<Map<number, string | null>> = [];
   for (const obj of scanBalancedObjects(cleaned)) {
     const found = extractSubjectsMap(obj, size);
     if (found) matches.push(found);
   }
   if (matches.length > 0) {
+    // Reject if a later unfinished root subjects object was cut off so an earlier draft never wins.
+    if (unfinishedRoot) return null;
     return matches.every(m => mapsEqual(m, matches[0]!)) ? matches[0]! : null;
   }
 
-  if (opts?.allowTruncated) {
-    return recoverTruncatedSubjectsArray(cleaned, size);
+  if (opts?.allowTruncated && unfinishedRoot) {
+    return recoverTruncatedSubjectsArray(unfinishedRoot.root, unfinishedRoot.arrayStart, size);
   }
 
   return null;

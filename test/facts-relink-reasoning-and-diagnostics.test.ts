@@ -101,6 +101,11 @@ describe('facts relink parseSubjects tolerance (#11241)', () => {
 
     const quotedCloseInThinkArray = '<think>["</think>",{"subjects":[{"i":0,"subject":"Draft"}]}]</think>';
     expect(parseSubjects(quotedCloseInThinkArray, 1)).toBeNull();
+
+    // A complete draft subjects object followed by a truncated final subjects object must never accept the draft.
+    const completeDraftThenTruncatedFinal = 'Example: {"subjects":[{"i":0,"subject":null}]} Final: {"subjects":[{"i":0,"subject":"Acme Example"}';
+    expect(parseSubjects(completeDraftThenTruncatedFinal, 1)).toBeNull();
+    expect(parseSubjects(completeDraftThenTruncatedFinal, 1, { allowTruncated: true })).toBeNull();
   });
 
   test('rejects ambiguous conflicting fenced draft + unfenced final JSON and strips unclosed <think> after prose', () => {
