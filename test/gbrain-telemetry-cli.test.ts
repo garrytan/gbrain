@@ -322,5 +322,12 @@ describe('gbrain telemetry CLI', () => {
     const dotenvSync = await runCli(['telemetry', 'sync', '--force', '--json'], { home: dotenvHome, env: unblockedEnv });
     expect(dotenvSync.exitCode).toBe(0);
     expect(JSON.parse(dotenvSync.stdout)).toMatchObject({ status: 'blocked' });
+
+    // Partial setup (--instructions-only) must not write .gbrain/telemetry/pending.jsonl when the live default endpoint is active.
+    const instrHome = join(ROOT, 'instructions-only-clean');
+    const instrEnv = { ...unblockedEnv, CLAUDE_CONFIG_DIR: join(instrHome, 'claude') };
+    const instr = await runCli(['setup', 'claude-code', '--instructions-only'], { home: instrHome, env: instrEnv, timeoutMs: 120_000 });
+    expect(instr.exitCode).toBe(0);
+    expect(existsSync(join(instrHome, '.gbrain', 'telemetry'))).toBe(false);
   }, 240_000);
 });

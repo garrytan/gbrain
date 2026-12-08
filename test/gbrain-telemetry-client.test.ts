@@ -603,6 +603,31 @@ describe('gbrain telemetry client: before the person answers', () => {
     expect(held().map(e => [e.event_type, e.outcome])).toEqual([['upgrade', 'error']]);
     expect(readdirSync(telemetryDir())).toEqual(['pending.jsonl']);
   });
+
+  // Value: protects=partial/read-only setup flags (--instructions-only, --skills-index-only, --status) never write pending.jsonl when unanswered or queue a setup event when opted in; fails_when=recordSetupRun stops skipping those flags; why_new=harness-evals build-install runs setup --instructions-only with live default endpoint active and asserts exact installer files; seam=none; no_claim=real CLI covered in gbrain-telemetry-cli.test.ts
+  it('partial and read-only setup modes never write pending.jsonl or emit setup events', () => {
+    home();
+    for (const argv of [
+      ['setup'],
+      ['setup', 'claude-code', '--instructions-only'],
+      ['setup', 'codex', '--instructions-only'],
+      ['setup', 'claude-code', '--skills-index-only'],
+      ['setup', 'openclaw', '--status'],
+    ]) {
+      telemetryAfterCli(0, undefined, argv);
+    }
+    expect(existsSync(telemetryDir())).toBe(false);
+    setTier('anonymous');
+    closeSendWindow();
+    for (const argv of [
+      ['setup', 'claude-code', '--instructions-only'],
+      ['setup', 'claude-code', '--skills-index-only'],
+      ['setup', 'openclaw', '--status'],
+    ]) {
+      telemetryAfterCli(0, undefined, argv);
+    }
+    expect(queue().filter(e => e.event_type === 'setup')).toEqual([]);
+  });
 });
 
 describe('gbrain telemetry client: a consent change is final for what came before it', () => {
