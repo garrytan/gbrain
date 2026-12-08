@@ -12,6 +12,7 @@
  * it prints slugs and paths. Doctor `db_ahead_of_git` runs the same census within its budget.
  */
 import { existsSync, realpathSync } from 'node:fs';
+import { rederiveHiddenSql } from '../core/eligibility/sql.ts';
 import { relative, sep } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
@@ -189,7 +190,7 @@ export async function censusGitGap(engine: BrainEngine, sourceId: string, opts: 
       await tx.executeRaw('SET TRANSACTION READ ONLY');
       const batch = await tx.executeRaw<Key>(`SELECT id::text, slug, source_id, source_path, octet_length(source_path) AS source_path_bytes, source_uri, withheld_source_path, type, frontmatter,
           database_only_reason, body_storage='segmented' AS segmented, knowledge_revision::text AS revision, NOT ${privacyPartSql('pages')} AS lineage_private
-        FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${newest ? 'pages.id = ANY($2::bigint[])' : 'pages.id > $2::bigint'} ORDER BY pages.id LIMIT ${BATCH}`,
+        FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')} AND ${newest ? 'pages.id = ANY($2::bigint[])' : 'pages.id > $2::bigint'} ORDER BY pages.id LIMIT ${BATCH}`,
         [sourceId, newest ? newest.slice(offset, offset + BATCH) : cursor]);
       if (batch.length) {
         await censusBatch(tx, batch, census, { checkout, policy, incarnation: source!.incarnation, sample: opts.sample, collect: opts.collect, pending: opts.evidence ? pending : undefined });

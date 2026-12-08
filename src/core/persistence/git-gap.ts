@@ -15,6 +15,7 @@ import type { Page } from '../types.ts';
 import { hardenedGitStream, hardenedGitSync, HISTORY_LOG_OPTIONS, NulRecordSplitter } from '../hardened-git.ts';
 import { exportBodyLedger, readExportPages, readExportWithdrawals, segmentedExportHead, segmentedExportMarkdown, type ExportSnapshot, type ExportWithdrawal } from '../export-snapshot.ts';
 import { parseMarkdown } from '../markdown.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { isPrivacyDerivationPrivate, isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { alignWithStored } from './align-stored.ts';
 import { digest } from './digest.ts';
@@ -462,8 +463,8 @@ export async function readDirectionEvidence(engine: BrainEngine, input: { source
     for (const subject of batch) if (subject.segmented) segmentedSizes.set(subject.id, await readBlobSizes(root, older(subject).list.map(entry => entry.oid)));
     const read = await engine.transaction(async tx => {
       await tx.executeRaw('SET TRANSACTION READ ONLY');
-      const rows = await tx.executeRaw<{ id: string; revision: string | null; gap: boolean }>(`SELECT id::text, knowledge_revision::text AS revision, version_history_gap_at IS NOT NULL AS gap
-        FROM pages WHERE id = ANY(string_to_array($1::text, ',')::bigint[]) AND deleted_at IS NULL`, [batch.map(subject => subject.id).join(',')]);
+      const rows = await tx.executeRaw<{ id: string; revision: string | null; gap: boolean }>(`SELECT p.id::text, p.knowledge_revision::text AS revision, p.version_history_gap_at IS NOT NULL AS gap
+        FROM pages p WHERE p.id = ANY(string_to_array($1::text, ',')::bigint[]) AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}`, [batch.map(subject => subject.id).join(',')]);
       const live = new Map(rows.map(row => [row.id, row.revision])), gaps = new Set(rows.filter(row => row.gap).map(row => row.id));
       const current = batch.filter(subject => live.has(subject.id) && live.get(subject.id) === subject.revision);
       const snapshots = await readExportPages(tx, current.map(subject => ({ id: subject.id, source_id: sourceId, slug: subject.slug })), withdrawals);
