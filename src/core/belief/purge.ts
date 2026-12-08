@@ -221,7 +221,7 @@ export async function registerVersionCarriers(tx: BrainEngine, input: { sourceId
     const pages = new Map(versions.map(v => [Number(v.page_id), v.slug]));
     const lifetimes = await resolveLifetimes(tx, [...pages].map(([pageId, slug]) => ({ sourceId: input.sourceId, incarnation: source.incarnation, slug, pageId })));
     for (const v of versions) {
-      const { subjects } = await bodySubjects(tx, lifetimes.get(Number(v.page_id))!, `${v.compiled_truth ?? ''}\n${v.timeline ?? ''}`, v.visible === true ? 'world' : 'private');
+      const { subjects } = await bodySubjects(tx, input.sourceId, lifetimes.get(Number(v.page_id))!, `${v.compiled_truth ?? ''}\n${v.timeline ?? ''}`, v.visible === true ? 'world' : 'private');
       for (const subject of subjects) for (const field of CARRYING_FIELDS[subject.kind] ?? []) {
         const text = subject.value[field];
         if (typeof text !== 'string' || !quotes(text, forms)) continue;
@@ -351,8 +351,7 @@ export async function appendDerivedHidden(tx: BrainEngine, input: { sourceId: st
     if (!source) continue;
     const group = bySource.get(targetSource)!;
     const keys = [...new Set(group.map(t => t.draft.subjectKey))];
-    const known = new Set((await tx.executeRaw<{ subject_key: string }>(`SELECT DISTINCT subject_key FROM belief_events WHERE source_id = $1 AND subject_key = ANY($2::text[])`,
-      [targetSource, keys])).map(r => r.subject_key));
+    const known = new Set(await tx.listKnownBeliefSubjectKeys(targetSource, keys));
     const active = coverageActive(source.coverage);
     const seen = new Set<string>();
     const kept: DerivedTarget[] = [];
