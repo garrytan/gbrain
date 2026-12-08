@@ -26,6 +26,7 @@ import { managedUnavailable, withFailbackWrite } from '../src/core/engine-swap/m
 import { swapRefusal } from '../src/core/engine-swap/refusals.ts';
 import { readBrainIdentityText } from '../src/core/engine-sql/managed-failback-sql.ts';
 import { isoTimestamp } from '../src/core/persistence/graduation-digest.ts';
+import { readHeldPages } from '../src/core/persistence/held-reads.ts';
 import { withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -113,6 +114,11 @@ for (const arm of arms) {
       expect((await runPlanned(w)).failback!.state).toBe('succeeded');
       const primaryZ = await pageId(w.primary, 'people/z-private');
       expect(primaryZ).not.toBe(rustZ);
+      const primaryPublic = await pageId(w.primary, 'notes/a-public');
+      expect(primaryPublic).toBe(rustZ);
+      const visibleHolds = await readHeldPages(w.primary, [Number(primaryPublic), Number(primaryZ)]);
+      expect(visibleHolds.has(Number(primaryPublic))).toBe(false);
+      expect(visibleHolds.get(Number(primaryZ))?.record.path).toBe('people/z-private.md');
       const holds = await w.primary.executeRaw<{ page_id: string }>(`SELECT completed_keys->0->>'page_id' AS page_id FROM op_checkpoints WHERE op = 'sync-hold' AND fingerprint = $1`, [hold]);
       expect(holds.map(h => h.page_id)).toEqual([primaryZ]);
       const records = await w.primary.executeRaw<{ fingerprint: string; page_id: string }>(
@@ -120,6 +126,29 @@ for (const arm of arms) {
       expect(records.map(r => [r.fingerprint, r.page_id])).toEqual([[`work-example:${inc}:${primaryZ}`, primaryZ]]);
       const paths = await w.primary.executeRaw<{ fingerprint: string }>(`SELECT fingerprint FROM op_checkpoint_paths WHERE op = 'sync-import-provenance'`);
       expect(paths.map(p => p.fingerprint)).toEqual([`work-example:${inc}:${primaryZ}`]);
+    });
+
+    // C11 / N9: both additional source-bearing relations must be checked, within the export cap.
+    for (const relation of ['persistence_effects', 'persistence_topology_changes']) {
+      scenario(arm, `C11: a changed source incarnation in ${relation} refuses before copying`, async w => {
+        await execReplica(w.rust, `UPDATE ${relation} SET source_incarnation = gen_random_uuid()`);
+        await expectRefused(w, 'failback_unavailable', 'managed_source_identity');
+      });
+    }
+    scenario(arm, 'C11: source validation stops at the cap instead of reading the whole export', async w => {
+      const original = w.deps.managedExport!;
+      let requests = 0;
+      w.deps.managedMaxRows = 2;
+      w.deps.managedPageSize = 1;
+      w.deps.managedExport = async (relation, after, limit) => {
+        if (relation !== 'persistence_requests') return original(relation, after, limit);
+        requests++;
+        if (requests > 4) throw new Error('source validation read beyond the bounded reproduction');
+        return { rows: [{ source_id: 'work-example', source_incarnation: (await w.rust.readSourceMembership('work-example'))!.incarnation }], next: String(requests) };
+      };
+      const error = await rejection(inHome(w, () => planFailback(w.deps)));
+      expect(error.message).toContain('managed_unbounded');
+      expect(requests).toBe(3);
     });
 
     // C4: a request deferred by a refresh the Rust engine finished after the swap.
