@@ -114,3 +114,4 @@ export async function listNearestFacts(raw: EngineRawRead, transaction: EngineRa
     return withVectorSettings((s, vals) => tx(s, vals), iterative, q.limit, 20_000, () => tx<PoolFactRow>(text, params), undefined, mode);
   });
 }
+export type {FactRowSqlShape};
