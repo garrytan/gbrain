@@ -210,6 +210,21 @@ test('a deletion approval does not reactivate when master restores its bound pai
   f.commit('keep.txt', 'master two'); f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part');
   const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('UNLISTED_DELETION');
 });
+test('a deletion approval expires when a later merge picks a side that hid a master change', () => {
+  const f = fixture(); f.git('rm', 'keep.txt'); f.git('commit', '-qm', 'delete'); trustedPolicy(f, null);
+  f.git('switch', '-q', 'master'); f.git('branch', 'keepside'); f.commit('keep.txt', 'temporary');
+  f.git('switch', '-q', 'keepside'); f.commit('other.txt', 'side work'); f.git('switch', '-q', 'master');
+  f.git('merge', '-q', '--no-ff', '--no-commit', 'keepside'); f.git('checkout', 'keepside', '--', 'keep.txt'); f.git('commit', '-qm', 'merge keepside');
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part');
+  const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain('UNLISTED_DELETION');
+});
+test('a stale copy of side content that a master merge discarded is refused', () => {
+  const f = fixture(); f.git('switch', '-q', 'master'); f.git('branch', 'side'); f.git('switch', '-q', 'side'); f.commit('keep.txt', 'side x');
+  f.git('switch', '-q', 'master'); f.commit('other.txt', 'unrelated'); f.git('merge', '-q', '-s', 'ours', '--no-edit', 'side');
+  const merge = f.git('rev-parse', 'HEAD'); f.git('update-ref', 'refs/remotes/origin/master', merge);
+  f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'side x');
+  const r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain(merge);
+});
 test('a non-ancestor allowlist row is reported and ignored, not an abort', () => {
   const f = fixture(); f.git('rm', 'keep.txt'); const stray = f.commit('stray.txt', 'not on master'); trustedPolicy(f, null);
   f.git('switch', '-q', 'master'); const row = JSON.parse(f.git('show', 'HEAD:scripts/master-preserved-allowlist.json'))[0];
@@ -330,6 +345,17 @@ test('criss-cross best bases fail closed rather than hiding a candidate undo', (
   f.git('switch', '-q', '--detach', head); const rust = f.commit('rust/new.rs', '// Rust work');
   const selected = f.run('--head', rust, '--branch', 'fix/plain');
   expect(selected.exitCode).toBe(2); expect(selected.stderr.toString()).toContain('multiple_merge_bases');
+});
+test('criss-cross merges choosing opposite Rust versions still select a plain branch', () => {
+  const f = fixture(); const a = f.commit('rust/x.rs', '// A');
+  f.git('switch', '-q', 'master'); const b = f.commit('rust/x.rs', '// B');
+  const master = f.git('commit-tree', `${a}^{tree}`, '-p', a, '-p', b, '-m', 'master merge'); f.git('update-ref', 'refs/remotes/origin/master', master);
+  const head = f.git('commit-tree', `${b}^{tree}`, '-p', b, '-p', a, '-m', 'candidate merge');
+  const r = f.run('--head', head, '--branch', 'fix/plain'); expect(r.exitCode).toBe(2); expect(r.stderr.toString()).toContain('multiple_merge_bases');
+});
+test('a whitespace-prefixed addon importer path still selects a plain branch', () => {
+  const f = fixture(); f.commit(' src/eval/x.ts', "import '../../src/core/rust-engine/addon-loader.ts';");
+  expect(f.run('--branch', 'fix/plain').stdout.toString()).not.toContain('not a Rust PR');
 });
 test('plain branch capability contract change is selected', () => {
   const f = fixture(); f.commit('src/core/engine-capabilities.ts', '// engine contract');

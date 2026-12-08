@@ -148,8 +148,10 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     const rows = allow.get(path) ?? [];
     const names = (undone: string) => rows.some(row => row.masterCommit === undone);
     // Bound to master as of masterCommit: any later change to the path, even a restore, expires it.
+    // Unsimplified: a merge picking a side must not hide a master change. Commits count; merges only when they differ from every parent.
     const unchangedSince = () => rows.some(row => row.masterCommit
-      && !git(root, '--literal-pathspecs', 'rev-list', '-n', '1', `${row.masterCommit}..${master}`, '--', path).trim());
+      && !git(root, '--literal-pathspecs', 'rev-list', '--full-history', '--no-merges', '-n', '1', `${row.masterCommit}..${master}`, '--', path).trim()
+      && !git(root, '--literal-pathspecs', 'log', '--merges', '--full-history', '--cc', '--format=', '--name-only', `${row.masterCommit}..${master}`, '--', path).trim());
     if (current && !candidate) {
       if (!unchangedSince()) { unlistedDeletions.push(path); if (history[0]) record(history[0].commit, path); }
       continue;
@@ -163,9 +165,16 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     const combinedRollback = history.find(row => row.oldBlob !== row.blob && row.oldMode !== row.mode
       && ((blob === row.oldBlob && mode === row.mode) || (mode === row.oldMode && blob === row.blob)));
     if (combinedRollback && !names(combinedRollback.commit)) { staleCopies.push(path); record(combinedRollback.commit, path); }
+    // First-parent rows omit a merge that kept its first parent over a side carrying this revision; it discarded it.
+    const ancestor = (a: string, b: string) => spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd: root }).status === 0;
+    const same = (a: string, b: string) => spawnSync('git', ['--literal-pathspecs', 'diff', '--quiet', a, b, '--', path], { cwd: root }).status === 0;
+    const discards = (revision: string) => git(root, '--literal-pathspecs', 'log', '--merges', '--full-history', '--ancestry-path', '--format=%H %P', `${revision}..${master}`, '--', path)
+      .trim().split('\n').filter(Boolean).map(line => line.split(' ')).filter(([merge, first, ...sides]) => !ancestor(revision, first!)
+        && same(first!, merge!) && sides.some(side => ancestor(revision, side) && !same(side, merge!))).map(([merge]) => merge!);
     const newer: string[] = [];
     for (const revision of history) {
       if (revision.blob === blob && revision.mode === mode) {
+        newer.push(...discards(revision.commit));
         // Approval is scoped to the undone commits a row names, never every newer commit.
         const denied = newer.filter(undone => !names(undone));
         if (denied.length) { staleCopies.push(path); for (const commit of denied) record(commit, path); }
@@ -198,16 +207,22 @@ export function isRustPullRequest(root: string, headRef: string, branch: string)
   const refs = [...new Set([head, ...bases, master])];
   for (const ref of refs) routingOptions(root, ref);
   if (/^(rust-engine\/|vorflux\/part)/.test(branch) || branch === 'vorflux/ci-refuse-master-undo') return true;
-  // Criss-cross history has no single fork: route on the candidate's own commits
-  // (merges count only where they differ from every parent), never master's.
-  const changed = [...new Set((bases.length === 1 ? git(root, 'diff', '--name-only', '--no-renames', '-z', bases[0]!, head)
-    : git(root, 'log', '--format=', '--name-only', '--no-renames', '--cc', '-z', head, '--not', master)).split('\0').map(p => p.trim()).filter(Boolean))];
+  // Criss-cross history has no single fork: route on what merging the candidate would change in master,
+  // including every conflicted path, never on master's own commits.
+  const changed = bases.length === 1 ? git(root, 'diff', '--name-only', '--no-renames', '-z', bases[0]!, head).split('\0').filter(Boolean) : mergedChanges(root, master, head);
   if (changed.some(path => ENGINE_WIRING.has(path) || /^(rust\/|src\/commands\/rust-|src\/core\/rust-engine|src\/shadow\/|test\/engine-parity\/|test\/rust-|docs\/handoff\/parts-cutter\/|scripts\/(check-master-preserved\.ts|master-preserved-allowlist\.json)$|\.github\/workflows\/rust-)/.test(path))) return true;
   // Scan both committed sides so deletion, rename and import removal still select.
   // Resolve each side's own tsconfig paths; never load or execute candidate code.
   return refs.some(ref => hasChangedAddonImporter(root, ref, changed));
 }
 
+function mergedChanges(root: string, master: string, head: string): string[] {
+  const r = spawnSync('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', master, head], { cwd: root, encoding: 'utf8', maxBuffer: 128 * 1024 * 1024 });
+  if (r.error || (r.status !== 0 && r.status !== 1)) throw new Error(`git merge-tree failed: ${r.error?.message ?? r.stderr.trim()}`);
+  const [tree, ...conflicted] = r.stdout.split('\0').filter(Boolean);
+  if (!/^[0-9a-f]{40,64}$/.test(tree ?? '')) throw new Error('git merge-tree failed: no result tree');
+  return [...new Set([...git(root, 'diff', '--name-only', '--no-renames', '-z', master, tree!).split('\0').filter(Boolean), ...conflicted])];
+}
 // tsconfig is JSONC: drop comments, then trailing commas, outside strings; JSON.parse still rejects the rest.
 function parseJsonc(text: string): unknown {
   const bare = text.replace(/^\uFEFF/, '').replace(/"(?:[^"\\\n]|\\.)*"|\/\/[^\n\r\u2028\u2029]*|\/\*[\s\S]*?\*\//g, m => m.startsWith('"') ? m : ' ');

@@ -110,7 +110,7 @@ Named limit: a single- or double-quoted path that contains a backtick is cut at 
 Named limit: a template path with an interpolated segment before `/../` can normalize to the loader and select an unrelated PR (fails safe).
 Named limit: the backtick fixture only checks that the skip message is absent, not the exit code.
 Named limit: comments between `import`/`from` and the quoted path can bypass this text-based selector.
-The checker compares the merge-base-to-head file list for plain branch names. With criss-cross history (several best merge bases) it routes on the candidate's own commits instead, so an unselected PR still passes; a selected one fails closed with `multiple_merge_bases`.
+The checker compares the merge-base-to-head file list for plain branch names. With criss-cross history (several best merge bases) it routes on what merging the candidate would change in master (`git merge-tree`, every conflicted path included), so an unselected PR still passes; a selected one fails closed with `multiple_merge_bases`.
 Other files, including transitive-only addon importers, are outside scope: a named limit unless another selector matches.
 Conservative import text matches can select comments or strings; this can cause extra inspection, not execution.
 Unselected PRs report success without content inspection. Making the base check required is a separate repository setting.
@@ -134,8 +134,10 @@ when master changes its bound path entry. Every exception names a `masterCommit`
 an ancestor of master approves nothing and prints `IGNORED_EXCEPTION`. A stale-copy exception covers only the
 undone master commits its rows name, one row per `REVERTED` commit. A deletion or modified-resurrection exception
 lasts only while master leaves the path unchanged after its `masterCommit`; a later restore of the same pair
-does not reactivate it. Merges count only for what they change against their first parent, so unrelated merges
-keep approvals valid. A deletion needs explicit null `headBlob` and `headMode` values. Reason-only exceptions
+does not reactivate it, even when a later merge picks a side that hid the change. Expiry counts every commit
+that changed the path after `masterCommit` and merges only where they differ from every parent; an older side
+commit that touched the path also expires it. Merges count only for what they change against their first parent, so unrelated merges
+keep approvals valid. A merge that kept its first parent over side content still counts as undone when a candidate copies that side content. A deletion needs explicit null `headBlob` and `headMode` values. Reason-only exceptions
 and wildcard paths are invalid.
 Known limit: reusing a renamed source can reject novel destination content.
 Use the existing exact exception mechanism or merge master plainly to clear it.
