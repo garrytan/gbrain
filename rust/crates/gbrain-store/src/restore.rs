@@ -55,9 +55,9 @@ const JOBS_SUBTAGS: &[u8] = &[
 ];
 /// The `persistence` sub-tags (`persistence.rs` lists them): counters, housekeeping checkpoints, topology changes,
 /// projection jobs, effects and their order index, checkpoint paths, the commit notifier (`0x08`), the worktree,
-/// host-binding and source-binding rows (`0x09`) and the worktree refreshes (`0x10`). The last three are what a
-/// managed carry (`gbrain engine swap --to rust`) fills; none holds a credential, so they are carried along, and a
-/// worktree or refresh that was still recovering when the backup was taken is counted as a recovery record.
+/// host-binding and source-binding rows (`0x09`) and the worktree refreshes (`0x10`). A restore archives and
+/// invalidates the managed topology rows; a worktree or refresh that was still recovering when the backup was taken
+/// is counted as a recovery record.
 const PERSISTENCE_SUBTAGS: &[u8] = &[1, 2, 3, 4, 5, 6, 7, 0x08, 0x09, 0x10];
 /// `persistence_requests` states that can still run, and the one that has a recovery in flight.
 const UNFINISHED: [&str; 3] = ["queued", "deferred", "running"];
@@ -422,6 +422,70 @@ fn safety_settings(read: &dyn KvRead) -> Result<Vec<ConfigValueRow>> {
     Ok(settings)
 }
 
+/// Archive then detach every managed binding. Worktree rows remain as inert evidence, but cannot
+/// name an archived owner or manifest and cannot be claimed without a fresh binding.
+fn quarantine_managed_topology(tx: &mut dyn KvWrite) -> Result<Value> {
+    let rows = |tag| -> Result<Vec<(Vec<u8>, Value)>> {
+        let prefix = [keys::PERSISTENCE, 0x09, tag];
+        let mut rows = Vec::new();
+        let mut malformed = false;
+        scan_prefix(&*tx, &prefix, false, &mut |key, value| {
+            match serde_json::from_slice(value) {
+                Ok(value) => rows.push((key.to_vec(), value)),
+                Err(_) => malformed = true,
+            }
+            !malformed
+        })?;
+        if malformed {
+            return Err(StoreError::new(
+                STORE_CORRUPT,
+                "a managed topology record is not valid JSON",
+            ));
+        }
+        Ok(rows)
+    };
+    let mut worktrees = rows(0x01)?;
+    let hosts = rows(0x02)?;
+    let sources = rows(0x03)?;
+    let archived_worktrees: Vec<Value> = worktrees.iter().map(|(_, row)| row.clone()).collect();
+    for (key, row) in &mut worktrees {
+        let Value::Object(fields) = row else {
+            return Err(StoreError::new(
+                STORE_CORRUPT,
+                "a worktree record is not an object",
+            ));
+        };
+        for field in ["owner_epoch", "topology_generation"] {
+            let value = fields.get(field).and_then(Value::as_i64).ok_or_else(|| {
+                StoreError::new(
+                    STORE_CORRUPT,
+                    format!("a worktree record has no valid {field}"),
+                )
+            })?;
+            let next = value.checked_add(1).ok_or_else(|| {
+                StoreError::new(
+                    STORE_CORRUPT,
+                    format!("a worktree {field} cannot advance past i64::MAX"),
+                )
+            })?;
+            fields.insert(field.into(), json!(next));
+        }
+        fields.insert("owner_host_id".into(), Value::Null);
+        fields.insert("state".into(), json!("draining"));
+        fields.insert("manifest".into(), Value::Null);
+        fields.insert("heartbeat_at_us".into(), Value::Null);
+        put_json(tx, key, row)?;
+    }
+    for (key, _) in hosts.iter().chain(&sources) {
+        tx.delete(key)?;
+    }
+    Ok(json!({
+        "worktrees": archived_worktrees,
+        "host_bindings": hosts.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
+        "source_bindings": sources.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
+    }))
+}
+
 fn census_in(read: &dyn KvRead, purge_ids: &[String], store: StoreIdentity) -> Result<Census> {
     let mut requests = BTreeMap::<String, u64>::new();
     let (mut claims, mut recovery_records) = (0, 0);
@@ -763,6 +827,7 @@ impl Store {
                 settings.push(json!({ "key": change.key, "value": before }));
             }
             report.jobs_cancelled = crate::jobs::quarantine_jobs(tx, &plan.restore_id, now)?;
+            let topology = quarantine_managed_topology(tx)?;
             // A fresh brain id, in the format record (committed with everything above). `FORMAT` follows
             // after the commit; a crash between leaves a record that names the id it rotated from, and
             // the next open rebuilds `FORMAT` from it.
@@ -775,7 +840,8 @@ impl Store {
             format.rotated_from = Some(std::mem::replace(&mut format.brain_id, report.brain_id.clone()));
             put_json(tx, &keys::meta("format"), &format)?;
             report.reconnect.push(format!("The restored brain has a new identity ({}; it was {}): anything that names the old brain id, such as local writer credential files and owner sockets, does not apply to it.", report.brain_id, report.previous_brain_id));
-            let inventory = json!({ "sources": sources, "settings": settings, "reconnect": report.reconnect });
+            let inventory = json!({ "sources": sources, "settings": settings, "reconnect": report.reconnect,
+                "managed_topology": topology });
             tx.put(&config_key, inventory.to_string().as_bytes())?;
             Ok(report)
         })?;
