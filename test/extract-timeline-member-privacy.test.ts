@@ -78,6 +78,23 @@ for (const arm of arms) test(`${arm}: entity card excludes an unreadable extract
   } finally { await close(); }
 }, 180_000);
 
+for (const arm of arms) test(`${arm}: renamed hidden source stays hidden from timeline`, async () => {
+  const { engine, close } = await open(arm);
+  let live: Awaited<ReturnType<typeof startServeHttp>> | undefined;
+  try {
+    await memberKey(engine);
+    await engine.putPage(ENTITY, { type: 'person', title: 'Cedar Example', compiled_truth: 'Public person.', timeline: '', frontmatter: {} });
+    await engine.putPage(HIDDEN, { type: 'meeting', title: 'Private meeting', compiled_truth: 'Private.', timeline: '', frontmatter: { visibility: 'private', readable_by: [FIXTURE_OWNER] } });
+    await engine.addTimelineEntry(ENTITY, { date: '2026-12-01', source: HIDDEN, summary: 'zqrenamed-private-excerpt' }, { sourceId: 'default' });
+    await engine.updateSlug(HIDDEN, 'meetings/mw-c11-renamed', { sourceId: 'default' });
+    live = await startServeHttp(engine, { surface: 'full' });
+
+    const answer = await rawCall(live.base, 'get_timeline', { slug: ENTITY });
+    expect(answer.ok).toBe(true);
+    expect(answer.text).not.toContain('zqrenamed-private-excerpt');
+  } finally { await live?.close(); await close(); }
+}, 180_000);
+
 for (const arm of arms) test(`${arm}: source filtering preserves public, missing, URL and manual references in the entity source`, async () => {
   const { engine, close } = await open(arm);
   let live: Awaited<ReturnType<typeof startServeHttp>> | undefined;
