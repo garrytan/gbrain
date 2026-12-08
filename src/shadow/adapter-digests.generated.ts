@@ -79,7 +79,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/jobs.ts", "2858ae0b009cf36104d693dc88c7e3ce73ccf842c6cc6e5545dbe82ff953cc29"],
 
-  ["store-members/keyword.ts", "3e310fdea3fbd8697bf1d711889c66e5a9fc1517a9bd960d23d5e0e33dfb7c60"],
+  ["store-members/keyword.ts", "f0963c64093a8e5dd3b5ffce7c4099cc57f3ef9eddbcb55f4579e7243cc9de59"],
 
   ["store-members/link-queries.ts", "2f1fda3cc7de334dd67890f2d1e300dc5cc4fc951a4c88765122690a440b6df3"],
 
@@ -101,7 +101,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/persistence.ts", "1b0b21957728dc5ef7ad9afa5043af8927acb872082a7550ff67022bee247167"],
 
-  ["store-members/private-provenance.ts", "f79efed4159be5be75921ce9aadc2829fde411f427e4775323143d0dc3c2dcc4"],
+  ["store-members/private-provenance.ts", "49ece49cfdf38bf779158eafd2f6a6ec90bbbd2de5af702f9aa0ff5fdf5352b1"],
 
   ["store-members/raw-files.ts", "05d7dbee44cffed92cf8bfe5ef4b7be2cd3ef71cb5bafdcf99e104e98809361b"],
 

@@ -126,7 +126,9 @@ export async function runDeadlineRead<T>(conn: Sql, deadlineAt: number, run: (tx
     return await Promise.race([read, new Promise<never>((_, reject) => {
       onAbort = () => {
         discarded = true;
-        reserved.discard();
+        const cancelAndDiscard = (reserved as { cancelAndDiscard?: (o?: { timeout?: number }) => Promise<void> }).cancelAndDiscard;
+        if (typeof cancelAndDiscard === 'function') void cancelAndDiscard({ timeout: settleMs }).catch(() => {});
+        else reserved.discard();
         gauge.release('reserved');
         reject(new DOMException('aborted', 'AbortError'));
       };

@@ -46,6 +46,8 @@ export interface KeywordPageWindow { limit: number; offset?: number; after?: Key
  */
 /** First-phase chunk sample for chunk-driven `countKeywordPages`: large enough to reach KEYWORD_COUNT_CAP + 1 distinct pages on broad terms in one bounded GIN scan, with exact fallback when the sample fills before the page cap. */
 const KEYWORD_COUNT_CHUNK_SAMPLE = 60_000;
+/** Page threshold past which a single-index source or type scope prefers the GIN-fenced chunk-driven plan over a page-driven join. */
+const BROAD_SCOPE_PAGE_THRESHOLD = 1_000;
 
 interface KeywordFilterParts {
   full: string;
@@ -53,6 +55,7 @@ interface KeywordFilterParts {
   pageFilters: string;
   pageFiltered: boolean;
   sourceFiltered: boolean;
+  broadScopeCheck?: string;
 }
 
 interface KeywordMatch {
@@ -65,6 +68,7 @@ interface KeywordMatch {
   chunkFilters: string;
   pageFilters: string;
   chunkDriven: boolean;
+  broadScopeCheck?: string;
   handleWhere?: string;
   handleScore?: string;
   params: unknown[];
@@ -123,6 +127,7 @@ export function buildKeywordMatch(query: string, opts: SearchOpts | undefined, h
     chunkFilters: textParts?.chunkFilters ?? '',
     pageFilters: textParts?.pageFilters ?? '',
     chunkDriven: !cjk && !handlesOnly && !textParts?.pageFiltered && !textParts?.sourceFiltered,
+    ...(!cjk && !handlesOnly && textParts?.broadScopeCheck ? { broadScopeCheck: textParts.broadScopeCheck } : {}),
     params,
     whereParamCount,
     ...(handleWhere ? { handleWhere, handleScore: `((1 + ${rank()}) * ${factor})::float8` } : {}),
@@ -138,48 +143,76 @@ function keywordFilterParts(opts: SearchOpts | undefined, params: unknown[]): Ke
   if (opts?.symbolKind) chunkFilters += add(opts.symbolKind, n => `cc.symbol_type = ${n}`);
 
   let selectivePageFilters = '';
-  if (opts?.type) selectivePageFilters += add(opts.type, n => `p.type = ${n}`);
-  if (opts?.types?.length) selectivePageFilters += add(opts.types, n => `p.type = ANY(${n}::text[])`);
-  selectivePageFilters += frontmatterWhereSql('p', opts?.where, json => `$${params.push(json)}`);
+  let typeEq: string | null = null;
+  let otherSelective = false;
+  if (opts?.type) {
+    selectivePageFilters += add(opts.type, n => `p.type = ${n}`);
+    typeEq = `ps.type = $${params.length}`;
+  }
+  if (opts?.types?.length) {
+    selectivePageFilters += add(opts.types, n => `p.type = ANY(${n}::text[])`);
+    if (typeEq) otherSelective = true;
+    else typeEq = `ps.type = ANY($${params.length}::text[])`;
+  }
+  const fmSql = frontmatterWhereSql('p', opts?.where, json => `$${params.push(json)}`);
+  if (fmSql) { selectivePageFilters += fmSql; otherSelective = true; }
   const dated = `COALESCE(p.effective_date, p.updated_at, p.created_at)`;
 
   let extraPageFilters = '';
   if (opts?.exclude_slugs?.length) extraPageFilters += add(opts.exclude_slugs, n => `p.slug != ALL(${n}::text[])`);
-  if (opts?.afterDate) selectivePageFilters += add(opts.afterDate, n => `${dated} ${opts.afterDateInclusive ? '>=' : '>'} ${n}::text::timestamptz`);
-  if (opts?.beforeDate) selectivePageFilters += add(opts.beforeDate, n => `${dated} ${opts.beforeDateInclusive ? '<=' : '<'} ${n}::text::timestamptz`);
+  if (opts?.afterDate) { selectivePageFilters += add(opts.afterDate, n => `${dated} ${opts.afterDateInclusive ? '>=' : '>'} ${n}::text::timestamptz`); otherSelective = true; }
+  if (opts?.beforeDate) { selectivePageFilters += add(opts.beforeDate, n => `${dated} ${opts.beforeDateInclusive ? '<=' : '<'} ${n}::text::timestamptz`); otherSelective = true; }
 
   let sourceFilter = '';
+  let sourceScope: { eq: string; notEq: string } | null = null;
   if (opts?.sourceIds?.length) {
     sourceFilter = add(opts.sourceIds, n => `p.source_id = ANY(${n}::text[])`);
+    sourceScope = { eq: `ps.source_id = ANY($${params.length}::text[])`, notEq: `(ls.id <> ALL($${params.length}::text[])) IS NOT FALSE` };
   } else if (opts?.sourceId) {
     sourceFilter = add(opts.sourceId, n => `p.source_id = ${n}`);
+    sourceScope = { eq: `ps.source_id = $${params.length}`, notEq: `(ls.id <> $${params.length}) IS NOT FALSE` };
   }
   const hardExclude = buildHardExcludeClause('p.slug', resolveHardExcludes(opts?.exclude_slug_prefixes, opts?.include_slug_prefixes));
   const visibility = buildVisibilityClause('p', 's', { ...opts, chunkAlias: 'cc' });
   const pageFilters = `${selectivePageFilters}${extraPageFilters}${sourceFilter} ${hardExclude} ${visibility}`;
+  const pageFiltered = selectivePageFilters.length > 0;
+  const sourceFiltered = sourceFilter.length > 0;
+  let broadScopeCheck: string | undefined;
+  if (!pageFiltered && sourceScope) {
+    broadScopeCheck = `NOT EXISTS (SELECT 1 FROM sources ls WHERE ${sourceScope.notEq}) OR EXISTS (SELECT 1 FROM pages ps WHERE ${sourceScope.eq} OFFSET ${BROAD_SCOPE_PAGE_THRESHOLD} LIMIT 1)`;
+  } else if (!otherSelective && typeEq) {
+    const typeBroad = `EXISTS (SELECT 1 FROM pages ps WHERE ${typeEq} OFFSET ${BROAD_SCOPE_PAGE_THRESHOLD} LIMIT 1)`;
+    broadScopeCheck = sourceScope
+      ? `NOT EXISTS (SELECT 1 FROM sources ls WHERE ${sourceScope.notEq}) AND ${typeBroad}`
+      : typeBroad;
+  }
   return {
     full: `${chunkFilters}${pageFilters} AND cc.modality = 'text'`,
     chunkFilters,
     pageFilters,
-    pageFiltered: selectivePageFilters.length > 0,
-    sourceFiltered: sourceFilter.length > 0,
+    pageFiltered,
+    sourceFiltered,
+    ...(broadScopeCheck ? { broadScopeCheck } : {}),
   };
 }
 
-/** Distinct matching pages, capped at KEYWORD_COUNT_CAP + 1. */
-export function buildKeywordCountStatement(query: string, opts: SearchOpts | undefined): { sql: string; params: unknown[]; chunkDriven?: boolean } | null {
-  const m = buildKeywordMatch(query, opts);
-  if (!m) return null;
-  const params = m.params.slice(0, m.whereParamCount);
-  const pageJoinSql = `SELECT count(*)::int AS n FROM (SELECT DISTINCT cc.page_id FROM ${FROM} WHERE ${m.where}${m.handleWhere ? ` UNION SELECT cc.page_id FROM ${FROM} WHERE ${m.handleWhere}` : ''} LIMIT ${KEYWORD_COUNT_CAP + 1}) matched`;
-  if (!m.chunkDriven || m.handleWhere) return { sql: pageJoinSql, params };
-  // chunk-visibility-ok: pageFilters carries buildVisibilityClause(..., { chunkAlias: 'cc' }), applied to every candidate in the page probe;
-  // DISTINCT ON (page_id) ORDER BY body_generation ASC NULLS FIRST preserves (body_generation IS NULL OR body_generation <= p.body_generation) while emitting at most one row per page so LIMIT stops immediately.
-  const chunkDrivenCount = `(
-    WITH sample_chunks AS MATERIALIZED (
-      SELECT cc.page_id, cc.body_generation
+/** GIN-fenced chunk candidate scan: OFFSET 0 prevents LIMIT / DISTINCT ON from flipping Postgres onto idx_chunks_page (#11266). */
+function fencedChunkCountScan(m: KeywordMatch): string {
+  // chunk-visibility-ok: outer LATERAL page probe applies m.pageFilters (carrying buildVisibilityClause with chunkAlias: 'cc')
+  return `SELECT cc.page_id, cc.body_generation
       FROM content_chunks cc
       WHERE ${m.predicate} AND cc.modality = 'text' ${m.chunkFilters}
+      OFFSET 0`;
+}
+
+function buildChunkDrivenCountExpr(m: KeywordMatch): string {
+  const fenced = fencedChunkCountScan(m);
+  // chunk-visibility-ok: pageFilters carries buildVisibilityClause(..., { chunkAlias: 'cc' }), applied to every candidate in the page probe;
+  // DISTINCT ON (page_id) ORDER BY body_generation ASC NULLS FIRST preserves (body_generation IS NULL OR body_generation <= p.body_generation) while emitting at most one row per page so LIMIT stops immediately.
+  return `(
+    WITH sample_chunks AS MATERIALIZED (
+      SELECT cc.page_id, cc.body_generation
+      FROM (${fenced}) cc
       LIMIT ${KEYWORD_COUNT_CHUNK_SAMPLE}
     ),
     sample_pages AS MATERIALIZED (
@@ -200,8 +233,7 @@ export function buildKeywordCountStatement(query: string, opts: SearchOpts | und
       SELECT count(*)::int FROM (
         SELECT p.id FROM (
           SELECT DISTINCT ON (cc.page_id) cc.page_id, cc.body_generation
-          FROM content_chunks cc
-          WHERE ${m.predicate} AND cc.modality = 'text' ${m.chunkFilters}
+          FROM (${fenced}) cc
           ORDER BY cc.page_id, cc.body_generation ASC NULLS FIRST
         ) cc
         CROSS JOIN LATERAL (
@@ -213,11 +245,50 @@ export function buildKeywordCountStatement(query: string, opts: SearchOpts | und
       ) full_matched
     ) ELSE (SELECT count(*)::int FROM sample_pages) END
   )`;
-  return { sql: `SELECT ${chunkDrivenCount}::int AS n`, params, chunkDriven: true };
+}
+
+function buildFencedHandleCountSql(m: KeywordMatch): string {
+  const fenced = fencedChunkCountScan(m);
+  // chunk-visibility-ok: pageFilters carries buildVisibilityClause(..., { chunkAlias: 'cc' }), applied in the LATERAL probe; handleWhere includes visibility
+  return `SELECT count(*)::int AS n FROM (
+    SELECT p.id AS page_id FROM (
+      SELECT DISTINCT ON (cc.page_id) cc.page_id, cc.body_generation
+      FROM (${fenced}) cc
+      ORDER BY cc.page_id, cc.body_generation ASC NULLS FIRST
+    ) cc
+    CROSS JOIN LATERAL (
+      SELECT p.id FROM pages p JOIN sources s ON s.id = p.source_id
+      WHERE p.id = cc.page_id ${m.pageFilters}
+      LIMIT 1
+    ) p
+    UNION
+    SELECT cc.page_id FROM ${FROM} WHERE ${m.handleWhere}
+    LIMIT ${KEYWORD_COUNT_CAP + 1}
+  ) matched`;
+}
+
+/** Distinct matching pages, capped at KEYWORD_COUNT_CAP + 1. */
+export function buildKeywordCountStatement(query: string, opts: SearchOpts | undefined): { sql: string; params: unknown[]; chunkDriven?: boolean; preferIndex?: boolean } | null {
+  const m = buildKeywordMatch(query, opts);
+  if (!m) return null;
+  const params = m.params.slice(0, m.whereParamCount);
+  const pageJoinSql = `SELECT count(*)::int AS n FROM (SELECT DISTINCT cc.page_id FROM ${FROM} WHERE ${m.where}${m.handleWhere ? ` UNION SELECT cc.page_id FROM ${FROM} WHERE ${m.handleWhere}` : ''} LIMIT ${KEYWORD_COUNT_CAP + 1}) matched`;
+  if (m.handleWhere) {
+    if (m.chunkDriven) return { sql: buildFencedHandleCountSql(m), params, preferIndex: true };
+    if (m.broadScopeCheck) {
+      return { sql: `SELECT CASE WHEN (${m.broadScopeCheck}) THEN (${buildFencedHandleCountSql(m)}) ELSE (${pageJoinSql}) END::int AS n`, params, preferIndex: true };
+    }
+    return { sql: pageJoinSql, params };
+  }
+  if (m.chunkDriven) return { sql: `SELECT ${buildChunkDrivenCountExpr(m)}::int AS n`, params, chunkDriven: true, preferIndex: true };
+  if (m.broadScopeCheck) {
+    return { sql: `SELECT CASE WHEN (${m.broadScopeCheck}) THEN ${buildChunkDrivenCountExpr(m)} ELSE (${pageJoinSql}) END::int AS n`, params, preferIndex: true };
+  }
+  return { sql: pageJoinSql, params };
 }
 
 /** One page of matching pages, best chunk each, in keyset order. */
-export function buildKeywordPagesStatement(query: string, opts: SearchOpts | undefined, page: KeywordPageWindow): { sql: string; params: unknown[]; chunkDriven?: boolean } | null {
+export function buildKeywordPagesStatement(query: string, opts: SearchOpts | undefined, page: KeywordPageWindow): { sql: string; params: unknown[]; chunkDriven?: boolean; preferIndex?: boolean } | null {
   return pagesStatement(buildKeywordMatch(query, opts), page, false);
 }
 
@@ -225,26 +296,29 @@ export function buildKeywordPagesStatement(query: string, opts: SearchOpts | und
  * GBRA-108: only the pages the query's slug handles name (best chunk each, the keyword arm's rows for them), or null
  * when it names none. One statement served by idx_pages_slug_basename; the same filters and visibility as the match.
  */
-export function buildKeywordHandlePagesStatement(query: string, handles: readonly string[], opts: SearchOpts | undefined, limit: number): { sql: string; params: unknown[]; chunkDriven?: boolean } | null {
+export function buildKeywordHandlePagesStatement(query: string, handles: readonly string[], opts: SearchOpts | undefined, limit: number): { sql: string; params: unknown[]; chunkDriven?: boolean; preferIndex?: boolean } | null {
   const m = buildKeywordMatch(query, opts, handles, true);
   return m?.handleWhere ? pagesStatement(m, { limit }, true) : null;
 }
 
-function pagesStatement(m: KeywordMatch | null, page: KeywordPageWindow, handlesOnly: boolean): { sql: string; params: unknown[]; chunkDriven?: boolean } | null {
+function pagesStatement(m: KeywordMatch | null, page: KeywordPageWindow, handlesOnly: boolean): { sql: string; params: unknown[]; chunkDriven?: boolean; preferIndex?: boolean } | null {
   if (!m) return null;
   const useChunkDriven = m.chunkDriven && !handlesOnly && !m.handleWhere;
-  let arms: string[];
-  if (useChunkDriven) {
-    // OFFSET 0 (no LIMIT 1) prevents join pull-up without adding a second Limit node (test/search/keyword-pages-limit-first.test.ts).
-    const chunkArm = m.allPositiveBoosts
+  const buildChunkArm = () => {
+    // OFFSET 0 (no LIMIT 1) prevents join pull-up and idx_chunks_page Incremental Sort without adding a second Limit node (test/search/keyword-pages-limit-first.test.ts, #11266).
+    const fencedChunks = `-- chunk-visibility-ok: outer LATERAL page probe applies m.pageFilters (carrying buildVisibilityClause with chunkAlias: 'cc')
+          SELECT cc.id, cc.page_id, cc.search_vector, cc.body_generation
+          FROM content_chunks cc
+          WHERE ${m.predicate} AND cc.modality = 'text' ${m.chunkFilters}
+          OFFSET 0`;
+    return m.allPositiveBoosts
       ? `-- chunk-visibility-ok: pageFilters carries buildVisibilityClause(..., { chunkAlias: 'cc' }), applied in the LATERAL page probe
         SELECT p.id AS page_id, cc.chunk_id, (cc.raw_score * ${m.factor})::float8 AS score
         FROM (
           SELECT DISTINCT ON (cc.page_id, cc.body_generation)
             cc.page_id, cc.id AS chunk_id, cc.body_generation,
             (${m.rawRank})::float8 AS raw_score
-          FROM content_chunks cc
-          WHERE ${m.predicate} AND cc.modality = 'text' ${m.chunkFilters}
+          FROM (${fencedChunks}) cc
           ORDER BY cc.page_id, cc.body_generation, raw_score DESC, cc.id ASC
         ) cc
         CROSS JOIN LATERAL (
@@ -254,18 +328,21 @@ function pagesStatement(m: KeywordMatch | null, page: KeywordPageWindow, handles
         ) p`
       : `-- chunk-visibility-ok: pageFilters carries buildVisibilityClause(..., { chunkAlias: 'cc' }), applied in the LATERAL page probe
         SELECT p.id AS page_id, cc.id AS chunk_id, ${m.score} AS score
-        FROM (
-          SELECT cc.id, cc.page_id, cc.search_vector, cc.body_generation
-          FROM content_chunks cc
-          WHERE ${m.predicate} AND cc.modality = 'text' ${m.chunkFilters}
-          OFFSET 0
-        ) cc
+        FROM (${fencedChunks}) cc
         CROSS JOIN LATERAL (
           SELECT p.id, p.slug, p.frontmatter FROM pages p JOIN sources s ON s.id = p.source_id
           WHERE p.id = cc.page_id ${m.pageFilters}
           OFFSET 0
         ) p`;
-    arms = [chunkArm];
+  };
+  let arms: string[];
+  if (useChunkDriven) {
+    arms = [buildChunkArm()];
+  } else if (!handlesOnly && !m.handleWhere && m.broadScopeCheck) {
+    arms = [
+      `SELECT * FROM (${buildChunkArm()}) cd WHERE (${m.broadScopeCheck})`,
+      `SELECT cc.page_id, cc.id AS chunk_id, ${m.score} AS score FROM ${FROM} WHERE ${m.where} AND NOT (${m.broadScopeCheck})`,
+    ];
   } else {
     arms = [
       ...(handlesOnly ? [] : [`SELECT cc.page_id, cc.id AS chunk_id, ${m.score} AS score FROM ${FROM} WHERE ${m.where}`]),
@@ -300,5 +377,6 @@ function pagesStatement(m: KeywordMatch | null, page: KeywordPageWindow, handles
       ORDER BY k.score DESC, k.page_id ASC`,
     params,
     chunkDriven: useChunkDriven,
+    ...(useChunkDriven || (!handlesOnly && !m.handleWhere && Boolean(m.broadScopeCheck)) ? { preferIndex: true } : {}),
   };
 }
