@@ -123,11 +123,10 @@ const get_timeline: Operation = {
       ...scope,
       ...(after ? { after } : {}),
       ...(before ? { before } : {}),
-      ...(limit !== undefined && ctx.remote === false ? { limit } : {}),
+      ...(limit !== undefined ? { limit } : {}),
       eligibility,
     });
-    const visible = await quoteTimelineRows(ctx, p.slug as string, await stampRowTrust(ctx.engine, 'timeline_entries', entries, e => (e as { id: number }).id));
-    return limit !== undefined && ctx.remote !== false ? visible.slice(0, limit) : visible;
+    return quoteTimelineRows(ctx, p.slug as string, await stampRowTrust(ctx.engine, 'timeline_entries', entries, e => (e as { id: number }).id));
   },
   scope: 'read',
   cliHints: { name: 'timeline', positional: ['slug'] },
