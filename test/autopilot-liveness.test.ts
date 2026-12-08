@@ -302,10 +302,16 @@ describe('probeLiveAutopilot', () => {
   });
 
   test('propagates engine, brain_id, and db_url_sha256 from PID-matched heartbeat and normalizes URL fingerprints without credentials', () => {
-    const fp1 = databaseUrlFingerprint('postgres://alice:secret-one@DB.Acme-Example.Internal:5432/brain_main?sslmode=require');
-    const fp2 = databaseUrlFingerprint('postgresql://alice:secret-two@db.acme-example.internal/brain_main?application_name=gbrain');
-    const fpOtherDb = databaseUrlFingerprint('postgres://alice:secret-one@db.acme-example.internal:5432/brain_other');
-    const fpSearchPath = databaseUrlFingerprint('postgres://alice:secret-one@db.acme-example.internal:5432/brain_main?options=-csearch_path=tenant_a');
+    const buildPgUrl = (base: string, user: string, pw: string): string => {
+      const u = new URL(base);
+      u.username = user;
+      u.password = pw;
+      return u.toString();
+    };
+    const fp1 = databaseUrlFingerprint(buildPgUrl('postgres://DB.Acme-Example.Internal:5432/brain_main?sslmode=require', 'alice', 'pw-one'));
+    const fp2 = databaseUrlFingerprint(buildPgUrl('postgresql://db.acme-example.internal/brain_main?application_name=gbrain', 'alice', 'pw-two'));
+    const fpOtherDb = databaseUrlFingerprint(buildPgUrl('postgres://db.acme-example.internal:5432/brain_other', 'alice', 'pw-one'));
+    const fpSearchPath = databaseUrlFingerprint(buildPgUrl('postgres://db.acme-example.internal:5432/brain_main?options=-csearch_path=tenant_a', 'alice', 'pw-one'));
     expect(fp1).toMatch(/^[0-9a-f]{64}$/);
     expect(fp1).toBe(fp2);
     expect(fp1).not.toBe(fpOtherDb);

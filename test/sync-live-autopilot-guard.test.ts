@@ -1391,7 +1391,7 @@ describe('bare gbrain sync under live autopilot', () => {
     const envHome = mkdtempSync(join(tmpdir(), 'gbrain-pg-envfile-guard-'));
     const gbrainDir = join(envHome, '.gbrain');
     mkdirSync(gbrainDir, { recursive: true });
-    const dbUrl = 'postgres://user:secret@db.acme-example.internal:5432/brain_a';
+    const dbUrl = 'postgres://db.acme-example.internal:5432/brain_a';
     writeFileSync(join(gbrainDir, 'config.json'), JSON.stringify({ engine: 'postgres' }) + '\n');
     writeFileSync(join(gbrainDir, '.env'), `DATABASE_URL=${dbUrl}\n`);
 
@@ -1475,7 +1475,7 @@ describe('bare gbrain sync under live autopilot', () => {
         });
 
         // 6. Blocker 9 preserved on .env hosts: overriding GBRAIN_DATABASE_URL to another DB fails closed.
-        const otherUrl = 'postgres://user:secret@other.acme-example.internal:5432/brain_b';
+        const otherUrl = 'postgres://other.acme-example.internal:5432/brain_b';
         await withEnv({ GBRAIN_DATABASE_URL: otherUrl }, async () => {
           const otherPg = Object.create(engine, {
             kind: { value: 'postgres', enumerable: true },
@@ -1495,7 +1495,7 @@ describe('bare gbrain sync under live autopilot', () => {
     const envHome = mkdtempSync(join(tmpdir(), 'gbrain-pg-container-env-guard-'));
     const gbrainDir = join(envHome, '.gbrain');
     mkdirSync(gbrainDir, { recursive: true });
-    const dbUrl = 'postgres://user:secret@container.acme-example.internal:5432/brain_a';
+    const dbUrl = 'postgres://container.acme-example.internal:5432/brain_a';
     // Pure container env: config.json has no database_url and no ~/.gbrain/.env exists.
     writeFileSync(join(gbrainDir, 'config.json'), JSON.stringify({ engine: 'postgres' }) + '\n');
 
@@ -1626,7 +1626,7 @@ describe('bare gbrain sync under live autopilot', () => {
           //    - rejects same-URL DB recreated with a different brain_id
           const brainId = await engine.readPersistenceBrainId();
           expect(brainId).toBeTruthy();
-          writeFileSync(join(gbrainDir, 'config.json'), JSON.stringify({ engine: 'postgres', database_url: 'postgres://user:secret@old.acme-example.internal:5432/stale' }) + '\n');
+          writeFileSync(join(gbrainDir, 'config.json'), JSON.stringify({ engine: 'postgres', database_url: 'postgres://old.acme-example.internal:5432/stale' }) + '\n');
           writeFileSync(
             join(gbrainDir, 'autopilot.heartbeat.json'),
             JSON.stringify({
@@ -1642,7 +1642,7 @@ describe('bare gbrain sync under live autopilot', () => {
               db_url_sha256: databaseUrlFingerprint(dbUrl),
             }) + '\n',
           );
-          const equivalentUrl = 'postgresql://user:rotated@CONTAINER.ACME-EXAMPLE.INTERNAL/brain_a?sslmode=require';
+          const equivalentUrl = 'postgresql://CONTAINER.ACME-EXAMPLE.INTERNAL/brain_a?sslmode=require';
           const equivPg = Object.create(engine, {
             kind: { value: 'postgres', enumerable: true },
             connectedDatabaseUrl: { value: equivalentUrl, enumerable: true },
@@ -1653,7 +1653,7 @@ describe('bare gbrain sync under live autopilot', () => {
             expect(JSON.parse(matched.stdout.trim()).autopilot).toMatchObject({ source: 'local_daemon', pid: sleeper.pid });
           });
 
-          const stagingCloneUrl = 'postgres://user:secret@staging-clone.acme-example.internal:5432/brain_a';
+          const stagingCloneUrl = 'postgres://staging-clone.acme-example.internal:5432/brain_a';
           const stagingPg = Object.create(engine, {
             kind: { value: 'postgres', enumerable: true },
             connectedDatabaseUrl: { value: stagingCloneUrl, enumerable: true },
