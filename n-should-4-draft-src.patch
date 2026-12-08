@@ -1,0 +1,92 @@
+diff --git a/src/core/rust-engine/served/remote-arg-scope.ts b/src/core/rust-engine/served/remote-arg-scope.ts
+index 58f4caa8eb..755aecfe37 100644
+--- a/src/core/rust-engine/served/remote-arg-scope.ts
++++ b/src/core/rust-engine/served/remote-arg-scope.ts
+@@ -1223,6 +1223,15 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
+   },
+ };
+ 
++/** The refusal a remote call earns from its arguments alone (no engine read, no config read), or undefined; the scope still checks them too. */
++export function remoteArgsRefusal(member: string, args: unknown[]): unknown {
++  if (!Object.hasOwn(ARG_SCOPES, member)) return undefined;
++  try {
++    boundedClientLists(member, args);
++    if (member === 'readBeliefHistoryRows') recordArg(member, 'The belief history read', args[0], 'query');
++  } catch (refusal) { return refusal; }
++}
++
+ /** The member wrapped in its scope for a remote caller, or undefined when the member is not in the table. */
+ export function remoteArgScope(engine: object, member: string, plain: Member, isRemote: () => boolean, route: CallRoute = 'served'): Member | undefined {
+   const scope = Object.hasOwn(ARG_SCOPES, member) ? ARG_SCOPES[member]! : undefined;
+@@ -1232,7 +1241,8 @@ export function remoteArgScope(engine: object, member: string, plain: Member, is
+     // A call with no claim names no grant: every scope gives the closed answer for the empty grant.
+     const grant = grantedSources() ?? new Set<string>();
+     // The arguments of the call are bounded before any scope reads for it, with a grant or without one.
+-    boundedClientLists(member, args);
++    const refusal = remoteArgsRefusal(member, args);
++    if (refusal) throw refusal;
+     // The brain's remote read policy for the caller, resolved once per call (no page is read with no granted source).
+     const floor = grant.size > 0 ? await resolveExcludePrivatePages(engine as BrainEngine, true) : true;
+     const verdict = await scope(engine as BrainEngine, grant, args, { route, floor });
+diff --git a/src/core/rust-engine/served/remote-member-policy.ts b/src/core/rust-engine/served/remote-member-policy.ts
+index 18807e626e..1aeeacf310 100644
+--- a/src/core/rust-engine/served/remote-member-policy.ts
++++ b/src/core/rust-engine/served/remote-member-policy.ts
+@@ -57,7 +57,7 @@ import { requestSignal, throwIfRequestAborted } from '../../request-signal.ts';
+ import type { BrainEngine } from '../../engine.ts';
+ import { retrievalEventPolicy } from './retrieval-event-policy.ts';
+ import { nextReadablePage } from './remote-scan-guard.ts';
+-import { grantedSources, pageIdRefsInGrant, remoteArgScope, type CallRoute } from './remote-arg-scope.ts';
++import { grantedSources, pageIdRefsInGrant, remoteArgScope, remoteArgsRefusal, type CallRoute } from './remote-arg-scope.ts';
+ import { remoteFactIdGuard } from './remote-fact-guard.ts';
+ import { OWNER_IPC_REMOTE_SIDE_WRITES } from '../owner-ipc/routes.ts';
+ import { withRollbackOnly } from '../optimistic-transaction.ts';
+@@ -115,9 +115,14 @@ export function remoteMemberPolicy(engine: object, member: string, method: Membe
+   const guarded = guardedCall(engine, member, method, route, memberKey);
+   if (OWNER_IPC_REMOTE_SIDE_WRITES.has(member)) return guarded;
+   // Refuse an unfilterable credential-floor read before even inspecting the engine's snapshot capability.
+-  return remoteTrustFloorGate(member, (...args) => (oneSnapshot(engine)
+-    ? inOneSnapshot(engine as BrainEngine, tx => guardedCall(tx, member, method, route, memberKey)(...args))
+-    : guarded(...args)), isRemoteCaller);
++  // Likewise an argument refusal (remoteArgsRefusal, pageIdRefusal): it opens no snapshot and reads no config.
++  return remoteTrustFloorGate(member, (...args) => {
++    const refusal = isRemoteCaller() ? remoteArgsRefusal(member, args) ?? pageIdRefusal(member, args) : undefined;
++    if (refusal) return Promise.reject(refusal);
++    return oneSnapshot(engine)
++      ? inOneSnapshot(engine as BrainEngine, tx => guardedCall(tx, member, method, route, memberKey)(...args))
++      : guarded(...args);
++  }, isRemoteCaller);
+ }
+ 
+ /**
+@@ -162,11 +167,11 @@ function guardedMember(engine: object, member: string, plain: Member, route: Cal
+   if (!guard) return undefined;
+   return async (...args) => {
+     if (!isRemoteCaller()) return plain(...args);
++    const refusal = pageIdRefusal(member, args);
++    if (refusal) throw refusal;
+     const raw = guard.ids(args);
+     const ids = Array.isArray(raw) ? (raw as unknown[]) : [raw];
+-    if (!ids.every(id => typeof id === 'number' && Number.isSafeInteger(id))) throw refused(member, guard, ids.length, 'an id is not a page id');
+     if (ids.length === 0) return plain(...args);
+-    if (ids.length > MAX_PAGE_IDS) throw refused(member, guard, ids.length, `it names more than ${MAX_PAGE_IDS} ids`, 'too_many_ids');
+     const typed = engine as BrainEngine;
+     // A page outside the claim's grant is refused even when the page policy lets the caller read it (pageIdRefsInGrant:
+     // only the default core block counts too, for a caller with no allowlist; a call with no claim reads no page). A strict
+@@ -187,6 +192,16 @@ function guardedMember(engine: object, member: string, plain: Member, route: Cal
+   };
+ }
+ 
++/** The refusal of a page-id guarded call from its arguments alone (an id that is no page id, too many ids), or undefined. */
++function pageIdRefusal(member: string, args: readonly unknown[]): unknown {
++  const guard = Object.hasOwn(PAGE_ID_GUARDS, member) ? PAGE_ID_GUARDS[member]! : undefined;
++  if (!guard) return undefined;
++  const raw = guard.ids(args);
++  const ids = Array.isArray(raw) ? (raw as unknown[]) : [raw];
++  if (!ids.every(id => typeof id === 'number' && Number.isSafeInteger(id))) return refused(member, guard, ids.length, 'an id is not a page id');
++  if (ids.length > MAX_PAGE_IDS) return refused(member, guard, ids.length, `it names more than ${MAX_PAGE_IDS} ids`, 'too_many_ids');
++}
++
+ /** The refs of the pages `ids` name, looked up ID_BATCH ids at a time; a cancelled call stops before its next batch. */
+ async function listRefs(engine: BrainEngine, ids: readonly number[]): ReturnType<BrainEngine['listPageRefsByIds']> {
+   const out: Awaited<ReturnType<BrainEngine['listPageRefsByIds']>> = [];

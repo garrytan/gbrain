@@ -1,0 +1,47 @@
+pglite rc=1  36 pass 19 skip 7 fail 
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > a member's put_page on a source federated w
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > an owner change after preparation refuses t
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > the brain owner changed while the owner's p
+(fail) engine parity: F2, a member's page on a source registered while default's federation changes waits for that change > a member's put_page prepar
+(fail) engine parity: F3, a former owner's write on an owner-only source registered while the owner changes waits for that change > a member's put_pag
+(fail) engine parity: a plain member writes on a brain with a labelled-only member > a default-source member's put_page left unstamped because a folde
+(fail) engine parity: a plain member writes on a brain with a labelled-only member > a labelled-only member's put_page under a folder rule that names 
+pg1 rc=1  46 pass 5 skip 11 fail 
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > a former owner's page on a source registere
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > a member's put_page on a source federated w
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > an owner change after preparation refuses t
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > an owner change waits for a member's page w
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > the brain owner changed while the owner's p
+(fail) engine parity: F2, a member's page on a source registered while default's federation changes waits for that change > a member's put_page on a s
+(fail) engine parity: F2, a member's page on a source registered while default's federation changes waits for that change > a member's put_page prepar
+(fail) engine parity: F3, a former owner's write on an owner-only source registered while the owner changes waits for that change > a member's put_pag
+(fail) engine parity: a change to source default's federation never lands between a member page's commit check and its commit > sources federate defau
+(fail) engine parity: a plain member writes on a brain with a labelled-only member > a default-source member's put_page left unstamped because a folde
+(fail) engine parity: a plain member writes on a brain with a labelled-only member > a labelled-only member's put_page under a folder rule that names 
+pg2 rc=1  47 pass 5 skip 10 fail 
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > a former owner's page on a source registere
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > a member's put_page on a source federated w
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > an owner change after preparation refuses t
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > an owner change waits for a member's page w
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > the brain owner changed while the owner's p
+(fail) engine parity: F2, a member's page on a source registered while default's federation changes waits for that change > a member's put_page on a s
+(fail) engine parity: F2, a member's page on a source registered while default's federation changes waits for that change > a member's put_page prepar
+(fail) engine parity: F3, a former owner's write on an owner-only source registered while the owner changes waits for that change > a member's put_pag
+(fail) engine parity: a plain member writes on a brain with a labelled-only member > a default-source member's put_page left unstamped because a folde
+(fail) engine parity: a plain member writes on a brain with a labelled-only member > a labelled-only member's put_page under a folder rule that names 
+rust rc=1  36 pass 19 skip 7 fail 
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > a member's put_page on a source federated w
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > an owner change after preparation refuses t
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > the brain owner changed while the owner's p
+(fail) engine parity: F2, a member's page on a source registered while default's federation changes waits for that change > a member's put_page prepar
+(fail) engine parity: F3, a former owner's write on an owner-only source registered while the owner changes waits for that change > a member's put_pag
+(fail) engine parity: a plain member writes on a brain with a labelled-only member > a default-source member's put_page left unstamped because a folde
+(fail) engine parity: a plain member writes on a brain with a labelled-only member > a labelled-only member's put_page under a folder rule that names 
+rustmu rc=1  36 pass 19 skip 7 fail 
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > a member's put_page on a source federated w
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > an owner change after preparation refuses t
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > the brain owner changed while the owner's p
+(fail) engine parity: F2, a member's page on a source registered while default's federation changes waits for that change > a member's put_page prepar
+(fail) engine parity: F3, a former owner's write on an owner-only source registered while the owner changes waits for that change > a member's put_pag
+(fail) engine parity: a plain member writes on a brain with a labelled-only member > a default-source member's put_page left unstamped because a folde
+(fail) engine parity: a plain member writes on a brain with a labelled-only member > a labelled-only member's put_page under a folder rule that names 

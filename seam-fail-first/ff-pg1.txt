@@ -1,0 +1,465 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/member-write-rechecks.test.ts:
+  Setting up brain schema (v355)...
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+(pass) engine parity: F2, the excerpt a member's extract_entities stores passes secrets.on_write > under block a member's extract_entities whose excerpt holds a credential is refused with secret_in_write and writes nothing, on every arm [288.44ms]
+(pass) engine parity: F2, the excerpt a member's extract_entities stores passes secrets.on_write > under redact a member's new stub keeps the redaction token and never the credential, on every arm [386.36ms]
+(pass) engine parity: F2, the excerpt a member's extract_entities stores passes secrets.on_write > under redact the timeline entry an existing page takes keeps the redaction token and never the credential, on every arm [306.86ms]
+(pass) engine parity: F2, the excerpt a member's extract_entities stores passes secrets.on_write > a credential in source_slug is screened as the text is: refused under block, never stored under redact, on every arm [300.51ms]
+300 |       for (const arm of arms()) {
+301 |         await resetArm(arm);
+302 |         await seed(arm.engine, arm.backend);
+303 |         if (tool === 'put_page') {
+304 |           expect({ backend: arm.backend, seen: await admittedThenPrepared(arm, () => seed(arm.engine, arm.backend), () => setSourceFlag(arm.engine, SRC, 'federated'), () => write(arm.engine, 'bob-example', tool, slug),
+305 |             async () => (await arm.engine.getPage(slug, { sourceId: SRC }))?.frontmatter?.readable_by) }).toEqual({ backend: arm.backend, seen: ADMITTED_THEN_PREPARED });
+                                                                                                                ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+    "seen": [
+      {
+        "fired": true,
+        "outcome": "written",
+        "readers": [
+          "member:bob-example",
+        ],
+        "reads": 9,
+      },
+      {
+        "fired": true,
+-       "outcome": "revision_conflict",
++       "outcome": "written",
+        "readers": null,
+      },
+    ],
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/l3b-shard/test/engine-parity/member-write-rechecks.test.ts:305:107)
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > a member's put_page on a source federated while the write runs is refused with revision_conflict and stores nothing, on every arm [709.30ms]
+[persistence] phase=publication reason=page_not_found message="Page not found." request_id=140d7f2e-8cc8-4aeb-ae9c-32bf29740203 operation=put_page source=work slug=notes/by-bob principal=legacy_token elapsed_ms=104; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=page_not_found message="Page not found." request_id=e8fbc7dc-925b-485f-aece-40ff55ee672b operation=put_page source=work slug=notes/by-bob principal=legacy_token elapsed_ms=57; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > a member's put_page on a source made owner-only while the write runs is refused with page_not_found and stores nothing, on every arm [353.01ms]
+(pass) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > a member's extract_entities on a source federated while the write runs is refused with revision_conflict and stores nothing, on every arm [247.87ms]
+(pass) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > a member's extract_entities on a source made owner-only while the write runs is refused with page_not_found and stores nothing, on every arm [238.50ms]
+341 |       const race = changesDuring(arm.engine, () => arm.engine.setConfig('access.owner_member', 'alice-example'), 'readCredentialMemberId', ['readLiveMember']);
+342 |       let outcome: string;
+343 |       try { outcome = await write(arm.engine, 'bob-example', 'put_page', 'notes/by-bob'); } finally { race.restore(); }
+344 |       const page = await arm.engine.getPage('notes/by-bob', { sourceId: SRC });
+345 |       expect({ backend: arm.backend, fired: race.fired(), outcome, page: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
+346 |         .toEqual({ backend: arm.backend, fired: true, outcome: 'revision_conflict', page: null });
+               ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+    "fired": true,
+-   "outcome": "revision_conflict",
+-   "page": null,
++   "outcome": "written",
++   "page": [
++     "member:bob-example",
++   ],
+  }
+
+- Expected  - 2
++ Received  + 4
+
+      at <anonymous> (/var/tmp/l3b-shard/test/engine-parity/member-write-rechecks.test.ts:346:10)
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > the brain owner changed while the owner's put_page runs on a federated source refuses it with revision_conflict and stores nothing, on every arm [219.73ms]
+372 |       });
+373 |       let outcome: string;
+374 |       try { outcome = await write(arm.engine, 'bob-example', 'put_page', 'notes/by-bob-late'); } finally { hook.mockRestore(); }
+375 |       const page = await arm.engine.getPage('notes/by-bob-late', { sourceId: SRC });
+376 |       expect({ backend: arm.backend, fired, outcome, page: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
+377 |         .toEqual({ backend: arm.backend, fired: true, outcome: 'revision_conflict', page: null });
+               ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+    "fired": true,
+-   "outcome": "revision_conflict",
+-   "page": null,
++   "outcome": "written",
++   "page": "no reader limit",
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/l3b-shard/test/engine-parity/member-write-rechecks.test.ts:377:10)
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > an owner change after preparation refuses the owner page before publication on every arm [201.26ms]
+398 |       await change;
+399 |       expect(arm.backend).toBe('postgres');
+400 |       const page = await arm.engine.getPage('notes/by-bob', { sourceId: SRC });
+401 |       expect({ fired: race.fired(), outcome, ownerChangeWaited, readers: page && (page.frontmatter?.readable_by ?? 'no reader limit'),
+402 |         owner: await arm.engine.getConfig('access.owner_member') })
+403 |         .toEqual({ fired: true, outcome: 'written', ownerChangeWaited: true, readers: 'no reader limit', owner: 'alice-example' });
+               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "fired": true,
++   "fired": false,
+    "outcome": "written",
+-   "owner": "alice-example",
+-   "ownerChangeWaited": true,
++   "owner": "bob-example",
++   "ownerChangeWaited": false,
+    "readers": "no reader limit",
+  }
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/var/tmp/l3b-shard/test/engine-parity/member-write-rechecks.test.ts:403:10)
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > an owner change waits for a member's page write whose commit check already read the owner, so the page never lands with a former owner's readers (Postgres) [210.44ms]
+443 |         await change;
+444 |         outcome = await put;
+445 |       } finally { release(); target.setConfig = setConfig; await change.catch(() => undefined); }
+446 |       const page = await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' });
+447 |       expect({ writeWaited, outcome, page: page && (page.frontmatter?.readable_by ?? 'no reader limit'), owner: await arm.engine.getConfig('access.owner_member') })
+448 |         .toEqual({ writeWaited: true, outcome: 'revision_conflict', page: null, owner: 'alice-example' });
+               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "outcome": "revision_conflict",
++   "outcome": "written",
+    "owner": "alice-example",
+-   "page": null,
++   "page": "no reader limit",
+    "writeWaited": true,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/l3b-shard/test/engine-parity/member-write-rechecks.test.ts:448:10)
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > a former owner's page on a source registered while the owner change runs waits for that change and is refused, never lands with no reader limit (Postgres) [201.11ms]
+(pass) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > an owner change and a labelled-only grant for the same member never both succeed, owner first (Postgres) [117.43ms]
+(pass) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > an owner change and a labelled-only grant for the same member never both succeed, grant first (Postgres) [91.28ms]
+(pass) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > an absent owner: with no owner named, or one naming no member, a labelled-only grant succeeds and leaves the owner as it was; naming that member the owner is then refused, on every arm [118.71ms]
+(pass) engine parity: C2, the timeline entry and backlink extract_entities adds to an existing page are checked at the write > an existing page made private to another member while the call runs takes no timeline entry and no backlink, on every arm [224.87ms]
+(pass) engine parity: C2, the timeline entry and backlink extract_entities adds to an existing page are checked at the write > a key revoked while the call runs adds no timeline entry and no backlink to an existing page, on every arm [299.36ms]
+(pass) engine parity: C2, the timeline entry and backlink extract_entities adds to an existing page are checked at the write > an existing page renamed while the call runs takes no timeline entry and no backlink, on every arm [197.55ms]
+(pass) engine parity: C2, the timeline entry and backlink extract_entities adds to an existing page are checked at the write > an existing page whose write a revoked key refused is never named as written when a later name is refused, on every arm [220.46ms]
+(pass) engine parity: D2, the backlink never tells the caller that a source page it cannot read exists > a source page that appears hidden while the call runs gets no backlink and the reply a missing page gets (new entity page), on every arm [346.82ms]
+(pass) engine parity: D2, the backlink never tells the caller that a source page it cannot read exists > a source page that appears hidden while the call runs gets no backlink and the reply a missing page gets (existing entity page), on every arm [270.84ms]
+(pass) engine parity: D2, the backlink never tells the caller that a source page it cannot read exists > a soft-deleted source page gets no backlink, and the reply matches the one a missing source page gets, on every arm [333.20ms]
+(pass) engine parity: one entity commits whole or not at all (B2, C2, D2, F2 atomicity) > a fault saving entity 3 of 5 refuses the call there: entities 1-2 stay whole, 3-5 are absent, the error names 1-2, and a rerun makes no copies, on every arm [748.70ms]
+(pass) engine parity: one entity commits whole or not at all (B2, C2, D2, F2 atomicity) > a key revoked on a second connection while entity 3's write is open never leaves a partial entity (Postgres) [187.56ms]
+(pass) engine parity: one entity commits whole or not at all (B2, C2, D2, F2 atomicity) > two calls that mention each other's pages both finish whole, never deadlocked (Postgres) [3136.80ms]
+(pass) engine parity: a stub write its transaction runs again reports what the committed attempt did > a stub whose first attempt is refused at its later steps and whose rerun commits is reported saved, on every arm [157.43ms]
+(pass) engine parity: a storage failure in the write-time check of an existing page fails the call > a read that fails while the timeline entry's write checks the caller still reads the page fails the call, never reports page_not_found, on every arm [189.40ms]
+(pass) engine parity: a redacted source slug never chooses which page passes on its trust or takes the backlink > under redact a member's stubs take the tier of the page the caller named, and no backlink goes to the page at the redacted spelling, on every arm [348.73ms]
+(pass) engine parity: p2#11, a mixed-case source slug takes the trust of the page it names > a member's mixed-case source slug gives the new stub the tier of the stored page it names, on every arm [239.77ms]
+(pass) engine parity: p2#11, a mixed-case source slug takes the trust of the page it names > a member's redacted mixed-case source slug gives the new stub the tier of the stored page it names, on every arm [243.35ms]
+(pass) engine parity: p2#11, a redacted source slug never takes the trust of a private page put at its name during the check > under redact a private page that replaces the named page right after the visibility check never gives the stub its tier, on every arm [269.90ms]
+(pass) engine parity: F1, a source page the caller may not read never lends its stored spelling > a member whose source slug names a private page at an older spelling stores the normal spelling, on every arm [232.85ms]
+(pass) engine parity: F1, a source page the caller may not read never lends its stored spelling > a soft-deleted source page at an older spelling is absent: the stub stores the normal spelling, on every arm [219.66ms]
+Source "default" is now isolated (only searched when explicitly named).
+Source "default" is now federated (appears in cross-source default search).
+  Tokens that read it now (no source list, or read-shared on): none. Tokens that do not (an explicit source list): k-bob-example-put-oms03ibuero.
+  OAuth clients that read it now (read-shared on, or listing it): none. Clients that do not (no source list, or a list without read-shared): none.
+  To add it to a key, run gbrain auth rescope --token <name> --read-shared on (or --client <id>), which also reads every source shared later.
+1086 |       let outcome: string;
+1087 |       try { outcome = await write(arm.engine, 'bob-example', 'put_page', 'notes/by-bob'); } finally { for (const [name, fn] of originals) target[name] = fn; }
+1088 |       await change;
+1089 |       const page = await arm.engine.getPage('notes/by-bob', { sourceId: SRC });
+1090 |       expect({ fired, reads, outcome, waited, readers: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
+1091 |         .toEqual({ fired: true, reads: 2, outcome: 'written', waited: true, readers: 'no reader limit' });
+                ^
+error: expect(received).toEqual(expected)
+
+  {
+    "fired": true,
+    "outcome": "written",
+-   "readers": "no reader limit",
+-   "reads": 2,
+-   "waited": true,
++   "readers": [
++     "member:bob-example",
++   ],
++   "reads": 3,
++   "waited": false,
+  }
+
+- Expected  - 3
++ Received  + 5
+
+      at <anonymous> (/var/tmp/l3b-shard/test/engine-parity/member-write-rechecks.test.ts:1091:10)
+(fail) engine parity: a change to source default's federation never lands between a member page's commit check and its commit > sources federate default waits for a member's page write on another source whose commit check already read default's federation (Postgres) [175.26ms]
+Source "default" is now isolated (only searched when explicitly named).
+Source "default" is now federated (appears in cross-source default search).
+  Tokens that read it now (no source list, or read-shared on): none. Tokens that do not (an explicit source list): k-bob-fresh-quwlbloskt.
+  OAuth clients that read it now (read-shared on, or listing it): none. Clients that do not (no source list, or a list without read-shared): none.
+  To add it to a key, run gbrain auth rescope --token <name> --read-shared on (or --client <id>), which also reads every source shared later.
+(pass) engine parity: F2, a member's page on a source registered while default's federation changes waits for that change > a member's extract_entities on a source registered while sources federate default runs waits for that change and is refused, never lands with no reader limit (Postgres) [121.19ms]
+Source "default" is now isolated (only searched when explicitly named).
+Source "default" is now federated (appears in cross-source default search).
+  Tokens that read it now (no source list, or read-shared on): none. Tokens that do not (an explicit source list): k-bob-fresh-3bouw0q6kr4.
+  OAuth clients that read it now (read-shared on, or listing it): none. Clients that do not (no source list, or a list without read-shared): none.
+  To add it to a key, run gbrain auth rescope --token <name> --read-shared on (or --client <id>), which also reads every source shared later.
+1181 |       } finally { gate.release(); gate.restore(); await change.catch(() => undefined); }
+1182 |       const page = await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' });
+1183 |       // The write waits for the in-flight change (its admission locks default's row first) and never lands with no
+1184 |       // reader limit: it is refused, or it is prepared after the change commits and carries the readers.
+1185 |       const readers = page && (page.frontmatter?.readable_by ?? 'no reader limit');
+1186 |       expect({ writeWaited, unstamped: readers === 'no reader limit' }).toEqual({ writeWaited: true, unstamped: false });
+                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "unstamped": false,
++   "unstamped": true,
+    "writeWaited": true,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/l3b-shard/test/engine-parity/member-write-rechecks.test.ts:1186:73)
+(fail) engine parity: F2, a member's page on a source registered while default's federation changes waits for that change > a member's put_page on a source registered while sources federate default runs waits for that change and never lands with no reader limit (Postgres) [136.15ms]
+Source "default" is now isolated (only searched when explicitly named).
+Source "default" is now isolated (only searched when explicitly named).
+(pass) engine parity: F2, a member's page on a source registered while default's federation changes waits for that change > a member's put_page on a federated source locks default and its source before the write takes its source or page key, on every arm [408.95ms]
+Source "default" is now isolated (only searched when explicitly named).
+Source "default" is now federated (appears in cross-source default search).
+  Tokens that read it now (no source list, or read-shared on): none. Tokens that do not (an explicit source list): k-bob-fresh-0qel8lsec1he.
+  OAuth clients that read it now (read-shared on, or listing it): none. Clients that do not (no source list, or a list without read-shared): none.
+  To add it to a key, run gbrain auth rescope --token <name> --read-shared on (or --client <id>), which also reads every source shared later.
+Source "default" is now isolated (only searched when explicitly named).
+Source "default" is now federated (appears in cross-source default search).
+  Tokens that read it now (no source list, or read-shared on): none. Tokens that do not (an explicit source list): k-bob-fresh-kv4p4c10lr.
+  OAuth clients that read it now (read-shared on, or listing it): none. Clients that do not (no source list, or a list without read-shared): none.
+  To add it to a key, run gbrain auth rescope --token <name> --read-shared on (or --client <id>), which also reads every source shared later.
+1233 |   test('a member\'s put_page prepared before sources federate default commits is refused, and one prepared after it is stamped, on every arm', async () => {
+1234 |     for (const arm of arms()) {
+1235 |       // Preparation reads default's federation (the member-writer read), then the change commits before the write does.
+1236 |       const setup = async () => { await seed(arm.engine, arm.backend); await runSources(arm.engine, ['unfederate', 'default']); await registerFresh(arm.engine); };
+1237 |       expect({ backend: arm.backend, seen: await admittedThenPrepared(arm, setup, () => runSources(arm.engine, ['federate', 'default']), () => dispatchWrite(arm.engine, 'put_page', 'fresh'),
+1238 |         async () => (await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' }))?.frontmatter?.readable_by) }).toEqual({ backend: arm.backend, seen: ADMITTED_THEN_PREPARED });
+                                                                                                                           ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+    "seen": [
+      {
+        "fired": true,
+        "outcome": "written",
+        "readers": [
+          "member:bob-example",
+        ],
+        "reads": 9,
+      },
+      {
+        "fired": true,
+-       "outcome": "revision_conflict",
++       "outcome": "written",
+        "readers": null,
+      },
+    ],
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/l3b-shard/test/engine-parity/member-write-rechecks.test.ts:1238:117)
+(fail) engine parity: F2, a member's page on a source registered while default's federation changes waits for that change > a member's put_page prepared before sources federate default commits is refused, and one prepared after it is stamped, on every arm [403.87ms]
+(pass) engine parity: F3, a former owner's write on an owner-only source registered while the owner changes waits for that change > a former owner's extract_entities on an owner-only source registered while the owner is changed waits for that change and is refused, never lands in a source that stopped taking its writes (Postgres) [206.69ms]
+(pass) engine parity: F3, a former owner's write on an owner-only source registered while the owner changes waits for that change > a former owner's extract_entities on an owner-only source registered while the owner is cleared waits for that change and is refused, never lands in a source that stopped taking its writes (Postgres) [167.69ms]
+[persistence] phase=publication reason=page_not_found message="Page not found." request_id=3dfbc954-83e1-4675-88b1-03a3a77d5b0f operation=put_page source=fresh slug=notes/by-bob principal=legacy_token elapsed_ms=49; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) engine parity: F3, a former owner's write on an owner-only source registered while the owner changes waits for that change > a former owner's put_page on an owner-only source registered while the owner changes waits for that change and is refused, never lands in a source that stopped taking its writes (Postgres) [136.33ms]
+(pass) engine parity: F3, a former owner's write on an owner-only source registered while the owner changes waits for that change > an owner change that names the owner again never refuses the owner's extract_entities on an owner-only source (Postgres) [132.92ms]
+(pass) engine parity: F3, a former owner's write on an owner-only source registered while the owner changes waits for that change > with no owner, or an owner naming no member, an owner-only source refuses a member's extract_entities with page_not_found, on every arm [337.34ms]
+(pass) engine parity: F3, a former owner's write on an owner-only source registered while the owner changes waits for that change > the owner-only checks of a member extract_entities read the owner key FOR SHARE in the write transaction, on every arm [220.86ms]
+Source "default" is now isolated (only searched when explicitly named).
+Source "default" is now federated (appears in cross-source default search).
+  Tokens that read it now (no source list, or read-shared on): none. Tokens that do not (an explicit source list): k-bob-fresh-1v1vv3qg9tr.
+  OAuth clients that read it now (read-shared on, or listing it): none. Clients that do not (no source list, or a list without read-shared): none.
+  To add it to a key, run gbrain auth rescope --token <name> --read-shared on (or --client <id>), which also reads every source shared later.
+Source "default" is now isolated (only searched when explicitly named).
+Source "default" is now federated (appears in cross-source default search).
+  Tokens that read it now (no source list, or read-shared on): none. Tokens that do not (an explicit source list): k-bob-fresh-o35ufppws9e.
+  OAuth clients that read it now (read-shared on, or listing it): none. Clients that do not (no source list, or a list without read-shared): none.
+  To add it to a key, run gbrain auth rescope --token <name> --read-shared on (or --client <id>), which also reads every source shared later.
+1387 |   test('a member\'s put_page prepared before sources federate default commits is refused, and one prepared after it is stamped, on every arm', async () => {
+1388 |     for (const arm of arms()) {
+1389 |       // Preparation reads default's federation (the member-writer read), then the change commits before the write does.
+1390 |       const setup = async () => { await seed(arm.engine, arm.backend); await runSources(arm.engine, ['unfederate', 'default']); await registerFresh(arm.engine); };
+1391 |       expect({ backend: arm.backend, seen: await admittedThenPrepared(arm, setup, () => runSources(arm.engine, ['federate', 'default']), () => dispatchWrite(arm.engine, 'put_page', 'fresh'),
+1392 |         async () => (await arm.engine.getPage('notes/by-bob', { sourceId: 'fresh' }))?.frontmatter?.readable_by) }).toEqual({ backend: arm.backend, seen: ADMITTED_THEN_PREPARED });
+                                                                                                                           ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+    "seen": [
+      {
+        "fired": true,
+        "outcome": "written",
+        "readers": [
+          "member:bob-example",
+        ],
+        "reads": 9,
+      },
+      {
+        "fired": true,
+-       "outcome": "revision_conflict",
++       "outcome": "written",
+        "readers": null,
+      },
+    ],
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/l3b-shard/test/engine-parity/member-write-rechecks.test.ts:1392:117)
+(fail) engine parity: F3, a former owner's write on an owner-only source registered while the owner changes waits for that change > a member's put_page prepared before sources federate default commits is refused, and one prepared after it is stamped, on every arm [479.39ms]
+(skip) engine parity: multi-user Rust, a policy change and a member page write validate each other > a member put_page parked after its federated-set read waits out a default federation change that committed under it, and stores nothing (multi-user Rust)
+(skip) engine parity: multi-user Rust, a policy change and a member page write validate each other > a member put_page parked after its owner read waits out an owner change that committed under it, and stores nothing (multi-user Rust)
+(skip) engine parity: multi-user Rust, a policy change and a member page write validate each other > a former owner's extract_entities parked after its owner read waits out an owner change that committed under it, and stores nothing (multi-user Rust)
+(skip) engine parity: multi-user Rust, a policy change and a member page write validate each other > gbrain config set and unset of access.owner_member parked after their write wait out a member page write parked after its owner read, both commit orders legal (multi-user Rust)
+(skip) engine parity: multi-user Rust, a policy change and a member page write validate each other > an owner change and a labelled-only grant for the same member never both succeed, whichever commits first (multi-user Rust)
+(pass) engine parity: gbrain config names or clears the brain owner only as gbrain access owner does > config set access.owner_member refuses a labelled-only member and leaves the owner as it was, on every arm [119.02ms]
+Set access.owner_member = alice-example
+Unset access.owner_member
+(pass) engine parity: gbrain config names or clears the brain owner only as gbrain access owner does > config set and config unset of access.owner_member wait for a page write that holds the source rows (Postgres) [102.03ms]
+(pass) engine parity: F8, a member a folder rule does not name still writes its stub > a member excluded by a folder rule over the stub prefix creates its stub, with the rule deciding its readers, on every arm [257.71ms]
+
+test/engine-parity/plain-member-writes.test.ts:
+  Setting up brain schema (v355)...
+  Setting up brain schema (v355)...
+  350 migration(s) applied
+(pass) engine parity: a plain member writes on a brain with a labelled-only member > put_page and capture by a plain member are written; the attested door marks only the member with the grant [704.55ms]
+(pass) engine parity: a plain member writes on a brain with a labelled-only member > the owner's own remote put_page is written on every engine, with the same stored page and version [374.47ms]
+[persistence] phase=preparation reason=access_labelled_only_unnamed message="This connection is labelled-only, so a page it creates must name it: add readable_by: [carol-example] (or one of its groups) to the frontmatter of notes/by-carol, or ask the user for a page or folder rule over it that lists them; nothing was written." request_id=ebe41816-0a21-4584-9a40-523a1615ed65 operation=put_page source=work slug=notes/by-carol principal=legacy_token elapsed_ms=60; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=access_labelled_only_unnamed message="This connection is labelled-only, so a page it creates must name it: add readable_by: [carol-example] (or one of its groups) to the frontmatter of notes/by-carol, or ask the user for a page or folder rule over it that lists them; nothing was written." request_id=056429a6-eb78-4434-bee7-b38e047d5b3e operation=put_page source=work slug=notes/by-carol principal=legacy_token elapsed_ms=37; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) engine parity: a plain member writes on a brain with a labelled-only member > a labelled-only member's unlabelled put_page is refused with access_labelled_only_unnamed on every arm (row 32e-b-3) [322.14ms]
+(pass) engine parity: a plain member writes on a brain with a labelled-only member > a labelled-only member's extract_entities stub on a source where no reader label applies is refused as put_page refuses it, on every arm [226.98ms]
+(pass) engine parity: a plain member writes on a brain with a labelled-only member > a member's extract_entities stub over a soft-deleted page whose readers name it keeps that page and is refused as put_page refuses dropping readers, on every arm [241.15ms]
+161 |       const race = removeRuleDuring(arm.engine, 'readSlugFolderRules', SRC, slug);
+162 |       let outcome: string;
+163 |       try { outcome = await write(arm.engine, 'carol-example', 'put_page', slug); } finally { race.restore(); }
+164 |       const page = await arm.engine.getPage(slug, { sourceId: SRC });
+165 |       expect({ backend: arm.backend, fired: race.fired(), rules: await arm.engine.readSlugFolderRules(SRC, slug), outcome, page })
+166 |         .toEqual({ backend: arm.backend, fired: true, rules: null, outcome: 'access_labelled_only_unnamed', page: null });
+               ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+    "fired": true,
+-   "outcome": "access_labelled_only_unnamed",
+-   "page": null,
++   "outcome": "written",
++   "page": {
++     "compiled_truth": "Harbor notes.",
++     "content_hash": "f193f93a57a4c7df19ce84f2b70f0a3ac3a2031ca8e87924e1f2a79704a6a10b",
++     "contextual_retrieval_mode": "title",
++     "created_at": 2026-12-08T08:03:49.766Z,
++     "deleted_at": null,
++     "effective_date": 2026-12-08T08:03:49.784Z,
++     "effective_date_source": "fallback",
++     "emotional_weight": 0,
++     "frontmatter": {
++       "trust_tier": "agent_written",
++     },
++     "id": 1,
++     "import_filename": "by-carol",
++     "ingested_at": 2026-12-08T08:03:49.766Z,
++     "ingested_via": "mcp:put_page",
++     "knowledge_revision": "da0d0253-961a-4acc-987a-6ed63921eb0d",
++     "salience_touched_at": null,
++     "slug": "notes/by-carol",
++     "source_id": "work",
++     "source_kind": "mcp:put_page",
++     "source_path": null,
++     "source_uri": null,
++     "text_projection_revision": "da0d0253-961a-4acc-987a-6ed63921eb0d",
++     "timeline": "",
++     "title": "Note",
++     "type": "note",
++     "updated_at": 2026-12-08T08:03:49.766Z,
++     "withheld_source_path": null,
++   },
+    "rules": null,
+  }
+
+- Expected  - 2
++ Received  + 31
+
+      at <anonymous> (/var/tmp/l3b-shard/test/engine-parity/plain-member-writes.test.ts:166:10)
+(fail) engine parity: a plain member writes on a brain with a labelled-only member > a labelled-only member's put_page under a folder rule that names it, with the rule removed while the write runs, is refused and stores nothing, on every arm [215.55ms]
+(pass) engine parity: a plain member writes on a brain with a labelled-only member > a labelled-only member's extract_entities stub under a folder rule that names it, with the rule removed while the write runs, is refused and stores nothing, on every arm [284.96ms]
+199 |         let outcome: string;
+200 |         try { outcome = await write(arm.engine, 'bob-example', 'put_page', slug, 'default'); } finally { race.restore(); }
+201 |         const page = await arm.engine.getPage(slug, { sourceId: 'default' });
+202 |         seen.push({ fired: race.fired(), outcome, page: page && (page.frontmatter?.readable_by ?? 'no reader limit') });
+203 |       }
+204 |       expect({ backend: arm.backend, seen }).toEqual({ backend: arm.backend, seen: [{ fired: true, outcome: 'written', page: ['member:bob-example'] },
+                                                   ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+    "seen": [
+      {
+        "fired": true,
+        "outcome": "written",
+        "page": [
+          "member:bob-example",
+        ],
+      },
+      {
+        "fired": true,
+-       "outcome": "revision_conflict",
+-       "page": null,
++       "outcome": "written",
++       "page": "no reader limit",
+      },
+    ],
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/l3b-shard/test/engine-parity/plain-member-writes.test.ts:204:46)
+(fail) engine parity: a plain member writes on a brain with a labelled-only member > a default-source member's put_page left unstamped because a folder rule lists it, with the rule removed while the write runs, is refused and stores nothing, on every arm [371.61ms]
+(pass) engine parity: a plain member writes on a brain with a labelled-only member > a page the owner saves over a member's existing extract_entities target before its later steps run keeps its tier and takes no timeline entry or backlink, on every arm [266.18ms]
+
+5 tests skipped:
+(skip) engine parity: multi-user Rust, a policy change and a member page write validate each other > a member put_page parked after its federated-set read waits out a default federation change that committed under it, and stores nothing (multi-user Rust)
+(skip) engine parity: multi-user Rust, a policy change and a member page write validate each other > a member put_page parked after its owner read waits out an owner change that committed under it, and stores nothing (multi-user Rust)
+(skip) engine parity: multi-user Rust, a policy change and a member page write validate each other > a former owner's extract_entities parked after its owner read waits out an owner change that committed under it, and stores nothing (multi-user Rust)
+(skip) engine parity: multi-user Rust, a policy change and a member page write validate each other > gbrain config set and unset of access.owner_member parked after their write wait out a member page write parked after its owner read, both commit orders legal (multi-user Rust)
+(skip) engine parity: multi-user Rust, a policy change and a member page write validate each other > an owner change and a labelled-only grant for the same member never both succeed, whichever commits first (multi-user Rust)
+
+
+11 tests failed:
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > a member's put_page on a source federated while the write runs is refused with revision_conflict and stores nothing, on every arm [709.30ms]
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > the brain owner changed while the owner's put_page runs on a federated source refuses it with revision_conflict and stores nothing, on every arm [219.73ms]
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > an owner change after preparation refuses the owner page before publication on every arm [201.26ms]
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > an owner change waits for a member's page write whose commit check already read the owner, so the page never lands with a former owner's readers (Postgres) [210.44ms]
+(fail) engine parity: B2, a member's new page takes the source's sharing as it is when the page is saved > a former owner's page on a source registered while the owner change runs waits for that change and is refused, never lands with no reader limit (Postgres) [201.11ms]
+(fail) engine parity: a change to source default's federation never lands between a member page's commit check and its commit > sources federate default waits for a member's page write on another source whose commit check already read default's federation (Postgres) [175.26ms]
+(fail) engine parity: F2, a member's page on a source registered while default's federation changes waits for that change > a member's put_page on a source registered while sources federate default runs waits for that change and never lands with no reader limit (Postgres) [136.15ms]
+(fail) engine parity: F2, a member's page on a source registered while default's federation changes waits for that change > a member's put_page prepared before sources federate default commits is refused, and one prepared after it is stamped, on every arm [403.87ms]
+(fail) engine parity: F3, a former owner's write on an owner-only source registered while the owner changes waits for that change > a member's put_page prepared before sources federate default commits is refused, and one prepared after it is stamped, on every arm [479.39ms]
+(fail) engine parity: a plain member writes on a brain with a labelled-only member > a labelled-only member's put_page under a folder rule that names it, with the rule removed while the write runs, is refused and stores nothing, on every arm [215.55ms]
+(fail) engine parity: a plain member writes on a brain with a labelled-only member > a default-source member's put_page left unstamped because a folder rule lists it, with the rule removed while the write runs, is refused and stores nothing, on every arm [371.61ms]
+
+ 46 pass
+ 5 skip
+ 11 fail
+ 153 expect() calls
+Ran 62 tests across 2 files. [33.87s]
