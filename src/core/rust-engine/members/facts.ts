@@ -3,77 +3,347 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const FACTS_MEMBERS = {
-  listHeldFenceCells: 'pages', // held: no Rust store member yet; served later as 'facts'
-  readFenceOverlayRows: 'pages', // held: no Rust store member yet; served later as 'facts'
-  readLiveStoredBody: 'pages', // held: no Rust store member yet; served later as 'facts'
+  // facts
+  pageCollapseFacts: 'facts',
+  insertFact: 'facts',
+  insertFacts: 'facts',
+  deleteFactsForPage: 'facts',
+  expireFact: 'facts',
+  listFactsByEntity: 'facts',
+  listFactsSince: 'facts',
+  listFactsKeyset: 'facts',
+  listFactsBySession: 'facts',
+  listUnattributedFacts: 'facts',
+  listSupersessions: 'facts',
+  countUnconsolidatedFacts: 'facts',
+  listFenceRetireCandidates: 'facts',
+  readFactPreimages: 'facts',
+  restoreFactPreimage: 'facts',
+  listFactIdsBySourcePrefix: 'facts',
+  expireFactRows: 'facts',
+  listFenceFactRows: 'facts',
+  listPageFenceFactCells: 'facts',
+  hasPositionedPageFacts: 'facts',
+  expireFenceFacts: 'facts',
+  refreshFenceFactFields: 'facts',
+  detachFenceFactRows: 'facts',
+  listOccupiedFenceRowNums: 'facts',
+  moveGuardedFenceRows: 'facts',
+  listTrustedPrivateCopies: 'facts',
+  readLiveFenceFactAt: 'facts',
+  listFactsAboveWriter: 'facts',
+  readTierProjectionPage: 'facts',
+  restorePageTrust: 'pages',
+  listHeldFenceCells: 'facts',
+  readFenceOverlayRows: 'facts',
+  listFenceRowTrust: 'facts',
+  listHeldRows: 'timeline',
+  findCandidateDuplicates: 'facts',
+  consolidateFact: 'facts',
+  findTrajectory: 'facts',
+  getFactsHealth: 'facts',
+  migrateFactsToCanonical: 'facts',
+
+  // facts: command, cycle and fence reads (engine-sql/facts-cycle.ts)
+  listActiveFactsForEntity: 'facts',
+  readFactSubject: 'facts',
+  listFactProvenance: 'facts',
+  listFactsForPage: 'facts',
+  countUnconsolidatedFactsBySource: 'facts',
+  maxFenceRowNum: 'facts',
+  readFenceRowOccupant: 'facts',
+  listStoredFenceFactRows: 'facts',
+  countWorldFacts: 'facts',
+  listPhantomFactRows: 'facts',
+  listCanonicalFenceRowNums: 'facts',
+  moveFactToPage: 'facts',
+  repointInboundLinks: 'facts',
+  repointOutboundLinks: 'facts',
+  pageHasTimelineEntries: 'facts',
+  maxFenceRowNumOfPage: 'facts',
+  listRootPageSlugsAfter: 'facts',
+  listOwnLinkIds: 'facts',
+  listActiveFactIdsOfPage: 'facts',
+  listFactIdsStillOnPage: 'facts',
+  listLinkIdsOnPage: 'facts',
+  readPageFileOrigin: 'facts',
+  listFenceRowClaims: 'facts',
+  adoptFactIntoFence: 'facts',
+  readLiveStoredBody: 'facts',
+  countSegmentedVersionsOfPage: 'facts',
 
   // facts: purge, withdrawal, relink and fence repair (engine-sql/facts-purge.ts)
 
-  countFactFingerprintLeftovers: 'pages', // held: no Rust store member yet; served later as 'facts'
-  loadPurgeTarget: 'pages', // held: no Rust store member yet; served later as 'facts'
-  insertFactPurge: 'pages', // held: no Rust store member yet; served later as 'facts'
-  insertTakePurge: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listDerivedRows: 'pages', // held: no Rust store member yet; served later as 'facts'
-  upsertPagePurges: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listRequestsHoldingStagings: 'pages', // held: no Rust store member yet; served later as 'facts'
-  countPurgeProbe: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listPurgeProbeItems: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listPageGitEffectsForStrip: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listPageChangeReasons: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listRequestsRecordingReasons: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listSegmentedPageBodies: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listSegmentedVersionBodies: 'pages', // held: no Rust store member yet; served later as 'facts'
-  setPurgeProbeTimeout: 'pages', // held: no Rust store member yet; served later as 'facts'
-  probePurgeDerivations: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listBeliefEventsForPurgeProbe: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listFactContextsForPurgeProbe: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listPageSourcePathsForPurge: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listNearestFactsForPurge: 'pages', // held: no Rust store member yet; served later as 'facts'
-  countLegacyDerivedPages: 'pages', // held: no Rust store member yet; served later as 'facts'
-  vacuumPurgedTables: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listPageProseHits: 'pages', // held: no Rust store member yet; served later as 'facts'
-  readPurgeReceiptSourcePath: 'pages', // held: no Rust store member yet; served later as 'facts'
-  countPagePurgeTombstones: 'pages', // held: no Rust store member yet; served later as 'facts'
-  readDeletePageRequest: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listPurgeEffects: 'pages', // held: no Rust store member yet; served later as 'facts'
-  countPurgeFingerprintResidue: 'pages', // held: no Rust store member yet; served later as 'facts'
-  countPurgeVersionsCarryingClaim: 'pages', // held: no Rust store member yet; served later as 'facts'
-  countPurgeReviewRows: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listPurgeStreamSlugs: 'pages', // held: no Rust store member yet; served later as 'facts'
-  findPurgeBlockedPublication: 'pages', // held: no Rust store member yet; served later as 'facts'
-  setPurgeVersionBody: 'pages', // held: no Rust store member yet; served later as 'facts'
-  redactVersionChangeReasons: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listSegmentedVersionsForPurge: 'pages', // held: no Rust store member yet; served later as 'facts'
-  abortPurgedStagings: 'pages', // held: no Rust store member yet; served later as 'facts'
-  deletePurgedStagingParts: 'pages', // held: no Rust store member yet; served later as 'facts'
-  deletePageViewDigests: 'pages', // held: no Rust store member yet; served later as 'facts'
-  deleteUnreferencedPurgedTexts: 'pages', // held: no Rust store member yet; served later as 'facts'
-  insertHoldingPagePurges: 'pages', // held: no Rust store member yet; served later as 'facts'
-  deletePurgeReviewQueue: 'pages', // held: no Rust store member yet; served later as 'facts'
-  deletePurgeReviewProposals: 'pages', // held: no Rust store member yet; served later as 'facts'
-  deletePurgeDecideProposals: 'pages', // held: no Rust store member yet; served later as 'facts'
-  deletePurgeTakeProposals: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listPurgedPageRevisions: 'pages', // held: no Rust store member yet; served later as 'facts'
-  insertPurgeEffects: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listFactProvenance: 'pages', // held: no Rust store member yet; served later as 'facts'
-  expireDerivedFacts: 'pages', // held: no Rust store member yet; served later as 'facts'
-  deactivateDerivedTakes: 'pages', // held: no Rust store member yet; served later as 'facts'
-  softDeleteDerivedPages: 'pages', // held: no Rust store member yet; served later as 'facts'
-  markNeedsRederive: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listSlotRows: 'pages', // held: no Rust store member yet; served later as 'facts'
-  insertFactWithdrawal: 'pages', // held: no Rust store member yet; served later as 'facts'
-  isFactPurged: 'pages', // held: no Rust store member yet; served later as 'facts'
-  readSourcePurgeFlags: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listPurgedTakeRows: 'pages', // held: no Rust store member yet; served later as 'facts'
+  countFactFingerprintLeftovers: 'facts',
+  loadPurgeTarget: 'facts',
+  planFactPurgeIds: 'facts',
+  listSimilarActiveFacts: 'facts',
+  findActiveSingleFact: 'facts',
+  listSingleFactMetadata: 'facts',
+  countUnfencedFactGroups: 'facts',
+  listUnfencedFactRows: 'facts',
+  listHeldFenceFactRows: 'facts',
+  listWithdrawalSlugs: 'facts',
+  expireFactsByWithdrawal: 'facts',
+  insertFactPurge: 'facts',
+  insertTakePurge: 'facts',
+  listDerivedRows: 'facts',
+  upsertPagePurges: 'facts',
+  // A fact purge's plan, dry run and --match (engine-sql/facts-purge-plan.ts; rust/docs/store/purge-plan.md)
+  listRequestsCarryingClaim: 'facts',
+  listRequestsHoldingStagings: 'facts',
+  countPurgeProbe: 'facts',
+  listPurgeProbeItems: 'pages',
+  readPurgeSourceLocalPath: 'facts',
+  listGitEffectsCarryingReason: 'facts',
+  listPageGitEffectsForStrip: 'facts',
+  listPageChangeReasons: 'facts',
+  listRequestsRecordingReasons: 'facts',
+  listSegmentedPageBodies: 'facts',
+  listSegmentedVersionBodies: 'facts',
+  setPurgeProbeTimeout: 'facts',
+  probePurgeDerivations: 'facts',
+  listBeliefEventsForPurgeProbe: 'facts',
+  listFactContextsForPurgeProbe: 'facts',
+  listPageSourcePathsForPurge: 'facts',
+  listNearestFactsForPurge: 'facts',
+  countLegacyDerivedPages: 'facts',
+  vacuumPurgedTables: 'facts',
+  listPageProseHits: 'facts',
+  readPurgeReceiptSourcePath: 'facts',
+  countPagePurgeTombstones: 'facts',
+  // The reads and tombstone edits of a page purge (engine-sql/page-purge.ts).
+  listPurgeClaimFacts: 'facts',
+  listPurgeClaimTakes: 'facts',
+  listPurgeSegmentClaims: 'facts',
+  listQueuedPagePurges: 'facts',
+  listPageLinkStreams: 'facts',
+  insertPageFactPurges: 'facts',
+  listPageVersionBodiesForPurge: 'facts',
+  readPurgePageBody: 'facts',
+  listPageMirrorFacts: 'facts',
+  listPageMirrorTakeHashes: 'facts',
+  countPageCascadeRows: 'facts',
+  listPageVersionSourcePaths: 'facts',
+  // The deletes and reads of a page purge's sweep and of its segment storage (engine-sql/page-purge-sweep.ts).
+  deletePurgedPageTrustProposals: 'facts',
+  deletePurgedPageHolds: 'facts',
+  deletePurgedPageGateReceipts: 'facts',
+  deletePurgedPageFacts: 'facts',
+  deletePurgedPageFiles: 'facts',
+  listPageTimelineReceipts: 'facts',
+  listPageSegmentShas: 'facts',
+  countPageManifestRows: 'facts',
+  deletePageStagings: 'facts',
+  sweepPageTextsForClaims: 'facts',
+  // The journal statements of a page purge's sweep and intent redaction (engine-sql/page-purge-journal.ts).
+  listRequestsForSlugs: 'persistence_journal',
+  readJournalCeiling: 'persistence_journal',
+  sweepJournalChunk: 'persistence_journal',
+  readEffectBytes: 'persistence_journal',
+  redactWriteRequestRow: 'persistence_journal',
+  releaseTerminalBytes: 'persistence_journal',
+  // The scrubs of a page purge's retrieval stores, name stores and query cache (engine-sql/purge-stores.ts).
+  deletePurgedFeedbackRows: 'eval_capture',
+  deletePurgedNameStoreRows: 'pages',
+  clearQueryCache: 'pages',
+  // The reads a page purge's receipt and verification make on the brain's own tables (engine-sql/purge-receipt.ts).
+  relationExists: 'pages',
+  readDerivationPurgeState: 'pages',
+  recordDerivationPurgeRow: 'pages',
+  continueDerivationSweep: 'pages',
+  listDerivationClaimForms: 'facts',
+  // The parks and owed-purge records of a derived-origin purge (engine-sql/origin-holds.ts).
+  listPurgeOrigins: 'pages',
+  upsertDerivedOriginPark: 'persistence_journal',
+  recordOwedPurgeRows: 'persistence_journal',
+  // The retention purge's bookkeeping (engine-sql/retention-purge.ts; store-members/retention-purge.ts).
+  releaseStaleOriginParkHolds: 'persistence_journal',
+  listOwedPurgeRecords: 'persistence_journal',
+  pruneOwedPurgeRecords: 'persistence_journal',
+  pruneOriginParkRecords: 'persistence_journal',
+  prunePurgeParkRecords: 'persistence_journal',
+  recordPurgeFailureRecord: 'persistence_journal',
+  deletePurgeParkRecord: 'persistence_journal',
+  markPurgeParksInactive: 'persistence_journal',
+  dropRearmedPurgeParks: 'persistence_journal',
+  listReleasedPurgeOrigins: 'pages',
+  listManagedPurgeCandidates: 'pages',
+  listExpiringOriginPages: 'pages',
+  listRederiveHeldConceptIds: 'pages',
+  listExpiredPages: 'pages',
+  listExpiredPageIds: 'pages',
+  listOwedExpiredPages: 'pages',
+  deleteOriginHoldRows: 'persistence_journal',
+  readDeletePageRequest: 'facts',
+  listPurgeEffects: 'facts',
+  countPurgeFingerprintResidue: 'facts',
+  listStagingPartEdges: 'facts',
+  listStagingsHoldingClaim: 'facts',
+  purgeSubjectPageLive: 'facts',
+  listPurgePagesById: 'facts',
+  countPurgeVersionsCarryingClaim: 'facts',
+  countPurgeReviewRows: 'facts',
+  listPurgeStreamSlugs: 'facts',
+  findPurgeBlockedPublication: 'facts',
+  listPagesForPurgeRewrite: 'facts',
+  updatePageBodyForPurge: 'facts',
+  setPurgeVersionBody: 'facts',
+  listPurgeVersionBodies: 'facts',
+  redactVersionChangeReasons: 'facts',
+  listSegmentedVersionsForPurge: 'facts',
+  abortPurgedStagings: 'facts',
+  deletePurgedStagingParts: 'facts',
+  deletePageViewDigests: 'facts',
+  deleteUnreferencedPurgedTexts: 'facts',
+  listPurgeMatchCandidates: 'facts',
+  lockPurgeSource: 'facts',
+  insertHoldingPagePurges: 'facts',
+  deletePurgedTakes: 'facts',
+  deletePurgeReviewQueue: 'facts',
+  deletePurgeReviewProposals: 'facts',
+  deletePurgeDecideProposals: 'facts',
+  deletePurgeTrustProposals: 'facts',
+  deletePurgeOpenLoops: 'facts',
+  deletePurgeWriteGateHolds: 'facts',
+  deletePurgeWriteGateReceipts: 'facts',
+  deletePurgeTakeProposals: 'facts',
+  blankPurgeCoreEditNotices: 'facts',
+  deletePurgedFacts: 'facts',
+  deletePurgedChunks: 'facts',
+  listPurgedPageRevisions: 'facts',
+  insertPurgeEffects: 'facts',
+
+  // facts: repair classifiers and loop retirement (engine-sql/facts-repair.ts)
+  loopFactDrift: 'facts',
+  closedLoopWithActiveFact: 'facts',
+  restoreConsolidationTie: 'facts',
+  tightenDatabaseFactVisibility: 'facts',
+  readFactLiveVisibility: 'facts',
+  tightenFencedFactVisibility: 'facts',
+  listOpenTwinRows: 'access_control',
+  listOpenFactsWindow: 'facts',
+  countOpenFactReasons: 'facts',
+  listLabelledPages: 'pages',
+  listLiveLabelRows: 'pages',
+  listClearDependents: 'pages',
+  listContextualRetrievalModes: 'pages',
+  listUnembeddedChunkPages: 'chunks',
+  listConceptLineageRows: 'pages',
+  listConceptInputRows: 'pages',
+  listNamedVisibilityRows: 'pages',
+  listAtomLineageRows: 'pages',
+  listChronicleEventVisibilityRows: 'pages',
+  listAliasOnlyPrivatePages: 'pages',
+  listWorldFactsFromPrivateSources: 'facts',
+  listActiveSourceIds: 'facts',
+
+  // facts: search relevance and trust reads (engine-sql/facts-trust.ts)
+  listFactsForRelevance: 'facts',
+  countUncomparableFacts: 'facts',
+  matchSavedFacts: 'facts',
+  readEntityNewestFacts: 'facts',
+  matchHeadStems: 'facts',
+  readFactForOwnerAction: 'facts',
+  listLexicalContestCandidates: 'facts',
+  listFactQuotedPageMatches: 'facts',
+  listOwnerTierFacts: 'facts',
+  listRestatedPrivateCopies: 'facts',
+  countDerivedFactTaint: 'facts',
+  listLivePageTitles: 'facts',
+  computeFactFingerprints: 'facts',
+  listContestedProposalPairs: 'facts',
+  recordDerivationEdges: 'facts',
+  expireDerivedFacts: 'facts',
+  deactivateDerivedTakes: 'facts',
+  softDeleteDerivedPages: 'facts',
+  markNeedsRederive: 'facts',
+  readMemberPageWithdrawal: 'facts',
+  readClaimWithdrawal: 'facts',
+  readFactVisibility: 'facts',
+  readReplacementTarget: 'facts',
+  retireSupersededFact: 'facts',
+  expireFactSuperseded: 'facts',
+  expireFactAtDate: 'facts',
+  readFactActivity: 'facts',
+  readFactsFtsIndexState: 'facts',
+  swapFactsFtsIndex: 'facts',
+  readFactsEmbeddingColumn: 'facts',
+  listNearestFacts: 'facts',
+  listSlotRows: 'facts',
+  listPoolUnbackedKeys: 'facts',
+  listCallOffCueFacts: 'facts',
+  listPoolEntityPairs: 'facts',
+  listPooledFactRows: 'facts',
+
+  // ontology
+  mergeOntologyFact: 'ontology',
+  getOntology: 'ontology',
+  listOntologyStreamSlugs: 'ontology',
+  readOntologyRival: 'ontology',
+  listBeliefStreamSlugs: 'ontology',
+  discoverOntologyDimensions: 'ontology',
+  findOntologyConflicts: 'ontology',
+
+  // ontology: the re-key and repair statements (engine-sql/ontology-repair.ts)
+  listRekeyLosers: 'facts',
+  repointSupersededToKept: 'facts',
+  clearOntologySlots: 'facts',
+  deleteRekeyLosers: 'facts',
+  // trust: the fact withdrawal ledger (engine-sql/trust-withdrawals.ts)
+  hasCoveringFactWithdrawal: 'facts',
+  insertFactWithdrawal: 'facts',
+  isFactWithdrawn: 'facts',
+  isFactPurged: 'facts',
+  listGlobalPurgeWithdrawals: 'facts',
+  listFactWithdrawalDates: 'facts',
+  moveFactWithdrawalSubject: 'facts',
+  readSourcePurgeFlags: 'facts',
+  listPurgedTakeRows: 'facts',
+  appendFactForgetReason: 'facts',
   // trust: the write gate's receipts and holds (engine-sql/trust-write-gate.ts)
-  upsertWriteGateReceipt: 'pages', // held: no Rust store member yet; served later as 'facts'
-  upsertPageWriteGateReceipt: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listWriteGateReceiptsFor: 'pages', // held: no Rust store member yet; served later as 'facts'
-  upsertWriteGateHold: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listWriteGateHoldRows: 'pages', // held: no Rust store member yet; served later as 'facts'
-  getWriteGateHoldRow: 'pages', // held: no Rust store member yet; served later as 'facts'
+  upsertWriteGateReceipt: 'facts',
+  upsertPageWriteGateReceipt: 'facts',
+  deleteStalePageWriteGateReceipts: 'facts',
+  listWriteGateReceiptsFor: 'facts',
+  deleteStaleWriteGateReceipts: 'facts',
+  upsertWriteGateHold: 'facts',
+  listWriteGateHoldRows: 'facts',
+  getWriteGateHoldRow: 'facts',
+  decideWriteGateHold: 'facts',
   // trust: the trust decision queue (engine-sql/trust-proposals.ts)
-  insertTrustProposal: 'pages', // held: no Rust store member yet; served later as 'facts'
-  getTrustProposal: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listTrustProposals: 'pages', // held: no Rust store member yet; served later as 'facts'
+  insertTrustProposal: 'facts',
+  getTrustProposal: 'facts',
+  listUnreadablePrivacyHoldIds: 'facts',
+  listTrustProposals: 'facts',
+  pendingTrustProposalsFor: 'facts',
+  // trust: the derived-row trust writes (engine-sql/derivation-trust.ts)
+  lowerTrustTier: 'pages',
+  countDerivedRowTaint: 'pages',
+  stampPageFrontmatter: 'pages',
+  // open loops (engine-sql/open-loops.ts)
+  upsertOpenLoop: 'facts',
+  listOpenLoops: 'facts',
+  countOpenLoopsByCounterpartyEmail: 'facts',
+  readEntityOpenLoops: 'facts',
+  // loop mutes (engine-sql/loop-mutes.ts; key tag `F 0x10`, rust/docs/store/facts.md)
+  addLoopSuppression: 'facts',
+  removeLoopSuppression: 'facts',
+  listLoopSuppressions: 'facts',
+  listMuteRecheckThreads: 'facts',
+  closeMutedLoops: 'facts',
+  requeueMutedLoops: 'facts',
+  closeThreadLoops: 'facts',
+  settleMuteRecheck: 'facts',
+  // source archive (engine-sql/source-archive.ts; rust/docs/store/sources.md)
+  archiveSource: 'sources',
+  listArchivedSourceRows: 'sources',
+  // entity_identities (engine-sql/entity-identities.ts): cross-source identity groups (key tag `i`,
+  // rust/docs/store/entity_identities.md).
+  linkEntityIdentityRow: 'entity_identities',
+  unlinkEntityIdentityRow: 'entity_identities',
+  listEntityIdentityRows: 'entity_identities',
+  readEntityIdentityIdsForPages: 'entity_identities',
+  readCanonicalTwin: 'entity_identities',
+  closeOpenLoop: 'facts',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

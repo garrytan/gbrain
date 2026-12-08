@@ -154,7 +154,7 @@ const get_page: Operation = {
 
     if (!page && fuzzy) {
       const fallback = await ctx.engine.transaction(async tx => {
-        await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        await tx.beginSnapshotRead();
         let candidates = await tx.resolveSlugs(slug, { ...fuzzyScope, excludePrivate });
         if (excludePrivate && candidates.length > 0) {
           candidates = await dropPrivateSlugs(tx, candidates, fuzzyScope, includeDeleted);
@@ -376,6 +376,8 @@ const put_page: Operation = {
       }
       return { dry_run: true, action: 'put_page', slug: p.slug };
     }
+    const forwarded = (ctx.engine.kind as string) === 'rust' ? await (await import('../rust-engine/owner-ipc/whole-op.ts')).forwardOwnerOperation(ctx, 'put_page', p) : undefined;
+    if (forwarded) return forwarded.result; // a second process on a Rust brain: the whole write ran in the brain's owner
     if (ctx.remote !== false && typeof p.slug === 'string') await assertLargePageAdmission(ctx.engine, p.slug, sourceId, p);
     (await import('../persistence/page-visibility.ts')).assertSubmittedReaders(ctx.remote, p.slug, p.content);
     const { copyWriteAdvisoryMarkers } = await import('../persistence/page-advisories.ts');

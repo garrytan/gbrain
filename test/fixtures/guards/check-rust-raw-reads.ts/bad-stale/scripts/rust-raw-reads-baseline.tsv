@@ -1,0 +1,2 @@
+# fixture baseline
+src/core/ops/gone.ts	readGone	executeRaw	1	refuse-ok	no	yes	Reads a table the operation no longer touches, so a Rust brain refusing it was fine.
