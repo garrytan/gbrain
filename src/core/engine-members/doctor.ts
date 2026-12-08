@@ -1,12 +1,13 @@
-import type * as DoctorCheckpointsSql from '../engine-sql/doctor-checkpoints.ts';
+import type { CandidateRecord } from '../fence-repair/census-store.ts';
+import type { DerivedOriginPark } from '../persistence/derived-origin-hold.ts';
 import type * as FenceCensusSql from '../engine-sql/fence-census.ts';
 import type { FileFinding, PageFinding, ScanRecord } from '../fence-repair/census-store.ts';
 
 export interface DoctorMembers {
   /** The fence candidate records of live source incarnations (one source's when `sourceIds` is given), by fingerprint. */
-  listFenceCandidateRecords(op: string, sourceIds?: readonly string[]): Promise<DoctorCheckpointsSql.CandidateRecord[]>;
+  listFenceCandidateRecords(op: string, sourceIds?: readonly string[]): Promise<CandidateRecord[]>;
   /** Every derived-origin park whose page is still a tombstone, oldest first. */
-  listDerivedOriginParks(op: string): Promise<DoctorCheckpointsSql.DerivedOriginPark[]>;
+  listDerivedOriginParks(op: string): Promise<DerivedOriginPark[]>;
   // Fence census reads and writes (engine-sql/fence-census.ts).
   listFenceCensusSources(sourceIds: readonly string[] | null): Promise<FenceCensusSql.FenceCensusSource[]>;
   readFencePassHorizon(graceMs: number): Promise<string>;
