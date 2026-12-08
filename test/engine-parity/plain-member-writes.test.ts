@@ -21,6 +21,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { createSource, parityArms, resetArm, type ParityBackend } from './harness.ts';
+import { servedOwnerOf } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { addMember, bindCredential } from '../../src/core/access/members.ts';
 import { setMemberLabelledOnly } from '../../src/core/access/labelled-only.ts';
@@ -40,16 +41,25 @@ const SRC = 'work';
 /**
  * Removes the folder rule `ruleId` of `sourceId` right after `read` (an engine read the write's preparation makes) first
  * answers for `slug`: the write is then prepared under the rule and committed after it is gone. Returns whether it fired.
+ *
+ * The read is watched where the write runs: on the served arm that is the brain server's engine, not the client the case
+ * holds (a watch on the client never fires, and the case then reports a write under a rule nobody removed). The removal
+ * itself is the owner's act, so it runs outside the member's call: `removal` starts here, before the write, and only
+ * waits for the signal, so it does not inherit the member's caller record (the served client would send it as the member).
  */
 function removeRuleDuring(engine: BrainEngine, read: 'readSlugFolderRules' | 'listAccessRules', sourceId: string, slug: string | null, skip = 0): { fired: () => boolean; restore: () => void } {
-  const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const target = (servedOwnerOf(engine) ?? engine) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
   const original = target[read]!;
   let fired = false, reads = 0;
+  let signal!: () => void;
+  const signalled = new Promise<void>(resolve => { signal = resolve; });
+  const removal = signalled.then(() => proposeRevision(engine, sourceId, [], { origin: 'cli', approved: true }));
   target[read] = async function (this: unknown, ...args: unknown[]) {
     const result = await original.apply(this, args);
     if (args[0] === sourceId && (slug === null || args[1] === slug) && ++reads > skip && !fired) {
       fired = true;
-      await proposeRevision(engine, sourceId, [], { origin: 'cli', approved: true });
+      signal();
+      await removal;
     }
     return result;
   };
