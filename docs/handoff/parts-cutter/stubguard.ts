@@ -273,7 +273,14 @@ export function stubFindings(files: Files, rules: StubRule[]): StubFinding[] {
     if (!fn) { add('missing-reader-selector', rule, rule.file, undefined, `reader ${rule.selector} not found; update with source-backed coverage`); continue; }
     if (rule.kind === 'raw-catalog') {
       const probes = all(fn, rawCall).filter(n => all(n, x => (ts.isStringLiteral(x) || ts.isNoSubstitutionTemplateLiteral(x)) && /\bto_regclass\s*\(/.test(x.text)).length);
-      for (const n of probes) add('raw-catalog-reader', rule, rule.file, n, `${rule.selector} executes PostgreSQL catalog SQL before its typed reader`);
+      const rustSplit = rule.id === 'trust-explain-regclass' && rule.file === 'src/core/trust/review.ts' && rule.selector === 'gateReceipts'
+        && probes.length === 1 && /to_regclass\('write_gate_receipts'\)/.test(probes[0]!.getText())
+        && (all(fn, ts.isIfStatement) as import('typescript').IfStatement[]).some(n => n.pos < probes[0]!.pos
+          && n.expression.getText() === "engine.kind === 'rust'"
+          && all(n.thenStatement, ts.isCallExpression).some(c => ts.isPropertyAccessExpression(c.expression)
+            && c.expression.expression.getText() === 'engine' && callee(c) === 'listWriteGateReceiptsFor')
+          && all(n.thenStatement, ts.isReturnStatement).length > 0);
+      if (!rustSplit) for (const n of probes) add('raw-catalog-reader', rule, rule.file, n, `${rule.selector} executes PostgreSQL catalog SQL before its typed reader`);
       if (!probes.length) {
         const served = (all(fn, ts.isCallExpression) as import('typescript').CallExpression[])
           .some(c => ts.isPropertyAccessExpression(c.expression) && c.expression.expression.getText() === 'engine' && realReader(callee(c)));

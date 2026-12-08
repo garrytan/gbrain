@@ -86,6 +86,26 @@ test('trust explain executeRaw(to_regclass) fails even if a typed reader follows
   f.set(native, 'impl Store { pub fn list_write_gate_receipts_for(&self) { self.read_rows() } }');
   expect(codes(f, [r])).toEqual([]);
 });
+test('only the named trust-explain site permits one master SQL probe after a Rust typed branch', () => {
+  const file = 'src/core/trust/review.ts';
+  const split = `async function gateReceipts(engine) {
+    if (engine.kind === 'rust') { const rows = await engine.listWriteGateReceiptsFor(); return rows; }
+    const [x] = await engine.executeRaw(\`SELECT to_regclass('write_gate_receipts')\`); return x;
+  }`;
+  const r = rule({ id: 'trust-explain-regclass', kind: 'raw-catalog', file, selector: 'gateReceipts' });
+  const f: Files = new Map([[file, split]]);
+  expect(codes(f, [r])).toEqual([]);
+  f.set(file, split.replace("engine.kind === 'rust'", "engine.kind === 'pglite'"));
+  expect(codes(f, [r])).toContain('raw-catalog-reader');
+  f.set(file, split.replace('gateReceipts', 'otherReader'));
+  expect(codes(f, [r])).toContain('missing-reader-selector');
+  f.set(file, `${split}\nasync function standingPreferences(engine) { return engine.executeRaw(\`SELECT to_regclass('write_gate_receipts')\`); }`);
+  const elsewhere = rule({ id: 'other-raw-reader', kind: 'raw-catalog', file, selector: 'standingPreferences' });
+  expect(codes(f, [elsewhere])).toContain('raw-catalog-reader');
+  const otherFile = 'src/core/trust/other.ts';
+  f.set(otherFile, "async function gateReceipts(engine) { return engine.executeRaw(`SELECT to_regclass('write_gate_receipts')`); }");
+  expect(codes(f, [rule({ id: 'other-file-raw-reader', kind: 'raw-catalog', file: otherFile, selector: 'gateReceipts' })])).toContain('raw-catalog-reader');
+});
 test('catalog reader may reach storage through two same-crate private helpers', () => {
   const f: Files = new Map([['src/core/trust/review.ts', 'async function gateReceipts(engine) { return engine.listWriteGateReceiptsFor(); }'],
     [typed, 'export const listWriteGateReceiptsFor = (brain) => brain.listWriteGateReceiptsFor();'],
