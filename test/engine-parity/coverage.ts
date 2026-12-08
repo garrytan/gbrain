@@ -46,6 +46,7 @@ export const COVERAGE_FILE = join(PARITY_DIR, 'coverage.tsv');
  * method forces a visible family assignment here.
  */
 export const FAMILIES: Record<string, readonly string[]> = {
+  access_setup_reads_direct: ['filterUnarchivedSourceIds','countPeopleFolderPages'],
   timeline_versions_direct: ['listTimelineVersionWitnesses','readTimelineVersionBody'],
   slug_purge_direct: ['deletePurgedSlugStoreRows','listPageSecretOccurrences','deletePurgedSlugHolds'],
   source_delete_direct: ['deleteSourceRecord'],

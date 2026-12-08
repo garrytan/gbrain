@@ -1,3 +1,4 @@
+import type {PeopleFolderCount} from '../engine-sql/access-setup.ts';
 import type {OauthClientGrantPersist} from '../engine-sql/client-grants.ts';
 import type {OauthTokenInsert} from '../engine-sql/access-credentials.ts';
 import type {OauthTokenRow} from '../engine-sql/access-credentials.ts';
@@ -18,6 +19,8 @@ import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 
 export interface LedgerMembers {
+  countPeopleFolderPages(): Promise<PeopleFolderCount[]>;
+  filterUnarchivedSourceIds(ids: readonly string[]): Promise<string[]>;
   readLatestCatalogProvenanceAudit(clientId: string): Promise<unknown | null>;
   persistOauthClientGrant(grant: OauthClientGrantPersist): Promise<boolean>;
   listAccessTokenRows(): Promise<Record<string, unknown>[]>;
