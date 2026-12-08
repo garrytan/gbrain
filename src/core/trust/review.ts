@@ -348,8 +348,13 @@ async function claimView(engine: BrainEngine, sourceId: string, tier: TrustTier,
 
 // The write gate receipts for one row (write_gate_receipts), newest first.
 async function gateReceipts(engine: BrainEngine, table: string, id: number): Promise<TrustExplanation['gate']> {
-  const [exists] = answersFromCatalog(engine) ? [{ t: catalogTableExists(engine, 'write_gate_receipts') ? 'write_gate_receipts' : null }]
-    : await engine.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_receipts')::text AS t`);
+  if (engine.kind === 'rust') {
+    // Rust has no missing-relation state; the unavailable verdict is unreachable on Rust (named limit).
+    const rows = await engine.listWriteGateReceiptsFor(table, String(id), 5);
+    const receipts = rows.map(r => ({ id: r.id, verdict: r.verdict, reason_families: r.reason_families, detector_version: r.detector_version, last_seen_at: r.last_seen_at.toISOString() }));
+    return { verdict: (receipts[0]?.verdict as 'flag' | 'quarantine' | undefined) ?? 'none', receipts };
+  }
+  const [exists] = await engine.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_receipts')::text AS t`);
   if (!exists?.t) return { verdict: 'unavailable', receipts: [] };
   const rows = await engine.listWriteGateReceiptsFor(table, String(id), 5);
   const receipts = rows.map(r => ({ id: r.id, verdict: r.verdict, reason_families: r.reason_families, detector_version: r.detector_version, last_seen_at: r.last_seen_at.toISOString() }));
