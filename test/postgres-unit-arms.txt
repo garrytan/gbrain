@@ -686,9 +686,11 @@ test/persistence-capacity-notices.test.ts
 test/persistence-commit-durability.test.ts
 test/persistence-deactivate.test.ts
 test/persistence-diagnostics.test.ts
+test/persistence-drift-classifier.test.ts
 test/persistence-edit-embedding-reuse.test.ts
 test/persistence-effect-claim-loss.test.ts
 test/persistence-embedding-noop-settle.test.ts
+test/persistence-fast-import-head.test.ts
 test/persistence-file-import.test.ts
 test/persistence-git-subdir-origin.test.ts
 test/persistence-graph-publication.test.ts
@@ -720,6 +722,7 @@ test/persistence-sync-fence-holds.test.ts
 test/persistence-sync-holds.test.ts
 test/persistence-sync-lease.test.ts
 test/persistence-sync-metafile-pages.test.ts
+test/persistence-uncommitted-precheck.test.ts
 test/persistence-write-interrupted.test.ts
 test/persistence-write-stall.test.ts
 test/persistence-writer-fences.test.ts

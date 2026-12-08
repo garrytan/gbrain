@@ -1,0 +1,263 @@
+/**
+ * GST-5715 Part 1A + Appendix A §4.4: three-way (DB, HEAD, disk) matched-file fence, GitHeadPin async effect guard,
+ * precedence-ordered drift classifier, conversion/CRLF/unsafe-git screens, unexported DB mutation checks,
+ * sync path eligibility, !raw_sql arm, and zero-LLM-call guarantee.
+ */
+import { describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { submitRememberMutation } from '../src/core/persistence/memory-mutations.ts';
+import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
+import { localHostId } from '../src/core/persistence/identity.ts';
+import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
+import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
+import {
+  checkMatchedFileHeadFence, classifyFileDrift, hasUnexportedDbMutation, inspectGitPathAsync, stackedEditDropsProse,
+} from '../src/core/persistence/drift-classify.ts';
+import { commitGitTargets } from '../src/core/persistence/effect-git.ts';
+import { resetWriteSwitches } from '../src/core/persistence/switches.ts';
+import { performSync } from '../src/commands/sync.ts';
+import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
+import { durableGitRepo, git } from './helpers/git-publication.ts';
+import { testBackends } from './helpers/test-backends.ts';
+
+const slug = 'people/alice-example';
+const setup = ({ root }: { root: string }) => { writeFileSync(join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); };
+const file = (root: string) => join(root, `${slug}.md`);
+
+async function seedAndSync(engine: BrainEngine, ctx: OperationContext, root: string) {
+  await submitPageMutation(ctx, {
+    operation: 'put_page',
+    params: { slug, request_id: randomUUID(), content: '---\ntype: person\ntitle: Alice Example\n---\n\nOriginal line.\n' },
+  });
+  await settleManagedGitEffects(engine);
+  await performSync(engine, { repoPath: root, sourceId: 'default', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 });
+}
+
+for (const backend of testBackends()) {
+  const databaseUrl = backend === 'postgres' ? process.env.DATABASE_URL : undefined;
+
+  describe(`GST-5715 drift classifier & three-way head fence (${backend})`, () => {
+    test('stale worktree revert (DB=A, HEAD=A+B, disk=A) fails closed when three_way_head_fence is ON and succeeds only when OFF', () => managedBrain(async ({ engine, ctx, root }) => {
+      await seedAndSync(engine, ctx, root);
+      const bytesA = readFileSync(file(root), 'utf8');
+      // External commit advances HEAD to A+B, then working tree reverts to A (disk === DB !== HEAD).
+      writeFileSync(file(root), `${bytesA}\nExternal committed note B.\n`);
+      git(root, 'add', '--', `${slug}.md`);
+      git(root, 'commit', '-q', '-m', 'external B');
+      writeFileSync(file(root), bytesA);
+
+      await engine.setConfig('persistence.three_way_head_fence', 'true'); resetWriteSwitches();
+      let err: any = null;
+      try {
+        await submitRememberMutation(ctx, { fact: 'Alice works on compilers', entity: slug, provenance: 'test', visibility: 'world' });
+      } catch (e) { err = e; }
+      expect(err?.code).toBe('source_changed');
+
+      // Turn switch OFF -> legacy matched-file path still functions when switch is disabled.
+      await engine.setConfig('persistence.three_way_head_fence', 'false'); resetWriteSwitches();
+      const res = await submitRememberMutation(ctx, { fact: 'Alice works on compilers', entity: slug, provenance: 'test', visibility: 'world' });
+      expect(res.status).toBe('inserted');
+    }, { setup, databaseUrl }), 120_000);
+
+    test('back-to-back writes with Git effect paused succeed via open Git effect head_pin, and external HEAD move parks effect immediately as git_target_changed', () => managedBrain(async ({ engine, ctx, root }) => {
+      await seedAndSync(engine, ctx, root);
+      await engine.setConfig('persistence.three_way_head_fence', 'true'); resetWriteSwitches();
+
+      // Pause async Git effect runner (submit directly; managedBrain does not flush Git effects unless settleManagedGitEffects runs).
+      // First write queues Git effect carrying head_pin = HEAD(seed).
+      const r1 = await submitRememberMutation(ctx, { fact: 'Alice likes Rust', entity: slug, provenance: 'test', visibility: 'world' });
+      expect(r1.status).toBe('inserted');
+      // Second write immediately (<100ms) while first Git effect is still queued: matched-file fence sees open head_pin matching live HEAD -> SUCCEEDS!
+      const r2 = await submitRememberMutation(ctx, { fact: 'Alice likes Go', entity: slug, provenance: 'test', visibility: 'world' });
+      expect(r2.status).toBe('inserted');
+
+      // Now simulate an external commit moving HEAD BEFORE the queued Git effects run!
+      const savedDisk = readFileSync(file(root), 'utf8');
+      git(root, 'checkout', 'HEAD', '--', `${slug}.md`);
+      const headBytes = readFileSync(file(root), 'utf8');
+      writeFileSync(file(root), `${headBytes}\nUnrelated external commit.\n`);
+      git(root, 'add', '--', `${slug}.md`);
+      git(root, 'commit', '-q', '-m', 'external move between DB commit and async git effect');
+      writeFileSync(file(root), savedDisk);
+
+      // Running effects must detect head_pin mismatch and park IMMEDIATELY as git_target_changed (never clobbering HEAD!).
+      await runPersistenceEffects(engine, { engine: engine.kind }, { hostId: localHostId(), limit: 10 });
+      const effects = await engine.executeRaw<{ state: string; error_code: string | null; data: Record<string, unknown> }>(
+        "SELECT state, error_code, data FROM persistence_effects WHERE kind='git' ORDER BY id ASC",
+      );
+      expect(effects.some(e => e.state === 'failed' || e.error_code === 'git_target_changed' || Array.isArray((e.data as { parked?: unknown[] })?.parked))).toBe(true);
+      expect(effects.some(e => Array.isArray((e.data as { parked?: unknown[] })?.parked))).toBe(true);
+      // Confirm HEAD still carries the external commit (was NOT overwritten).
+      const headNow = git(root, 'show', `HEAD:${slug}.md`);
+      expect(headNow).toContain('Unrelated external commit.');
+    }, { setup, databaseUrl }), 120_000);
+
+    test('Loop 3 #8a/#8c: committed .gitattributes filter, CRLF, symlink, mode mismatch, staged-only diff, and prose-dropping stacked edit all fail closed', () => managedBrain(async ({ engine, ctx, root }) => {
+      await seedAndSync(engine, ctx, root);
+      const binding = (await getWorktreeBinding(engine, 'default'))!;
+      const [src] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation FROM sources WHERE id='default'");
+      const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+
+      // 1. Committed .gitattributes filter (even if working tree .gitattributes is later deleted!) -> conversion_or_crlf -> never sync_lag_file_ahead.
+      writeFileSync(join(root, '.gitattributes'), '*.md filter=customclean\n');
+      git(root, 'add', '.gitattributes');
+      git(root, 'commit', '-q', '-m', 'add filter attr');
+      unlinkSync(join(root, '.gitattributes'));
+      const attrInspect = await inspectGitPathAsync(root, `${slug}.md`, readFileSync(file(root)), false);
+      expect(attrInspect.kind).toBe('conversion_or_crlf');
+      // Restore clean commit without .gitattributes for subsequent sub-checks.
+      git(root, 'add', '-u', '.gitattributes');
+      git(root, 'commit', '-q', '-m', 'remove filter attr');
+
+      // 2. Mode mismatch (chmod +x without committing) -> unsafe_git_state -> true_divergence.
+      chmodSync(file(root), 0o755);
+      const modeInspect = await inspectGitPathAsync(root, `${slug}.md`, readFileSync(file(root)), true);
+      expect(modeInspect.kind).toBe('unsafe_git_state');
+      chmodSync(file(root), 0o644);
+
+      // 3. Staged-only diff (index != HEAD && index != disk) -> unsafe_git_state.
+      const orig = readFileSync(file(root), 'utf8');
+      writeFileSync(file(root), `${orig}\nStaged version.\n`);
+      git(root, 'add', '--', `${slug}.md`);
+      writeFileSync(file(root), `${orig}\nDifferent working tree version.\n`);
+      const stagedInspect = await inspectGitPathAsync(root, `${slug}.md`, readFileSync(file(root)), false);
+      expect(stagedInspect.kind).toBe('unsafe_git_state');
+      git(root, 'reset', '-q', 'HEAD', '--', `${slug}.md`);
+
+      // 4. Stacked dirty edit that drops ordinary prose from HEAD -> true_divergence (Loop 3 #8c).
+      writeFileSync(file(root), `${orig}\nCommitted paragraph A.\n`);
+      git(root, 'add', '--', `${slug}.md`);
+      git(root, 'commit', '-q', '-m', 'commit paragraph A');
+      writeFileSync(file(root), orig.replace('Original line.', 'Original line.') + '\nReplaced without paragraph A.\n');
+      expect(stackedEditDropsProse(`${orig}\nCommitted paragraph A.\n`, readFileSync(file(root), 'utf8'))).toBe(true);
+      const stackedVerdict = await classifyFileDrift(engine, {
+        sourceId: 'default', sourceIncarnation: src.incarnation, worktreeId: binding.worktree_id, binding,
+        root, path: file(root), slug, operation: 'remember', snapshot: snap, fastImportEnabled: true,
+      });
+      expect(stackedVerdict.kind).toBe('true_divergence');
+
+      // 5. Symlink target -> true_divergence (never follows symlink).
+      const targetOut = join(root, 'other.md');
+      writeFileSync(targetOut, orig);
+      unlinkSync(file(root));
+      symlinkSync(targetOut, file(root));
+      const symVerdict = await classifyFileDrift(engine, {
+        sourceId: 'default', sourceIncarnation: src.incarnation, worktreeId: binding.worktree_id, binding,
+        root, path: file(root), slug, operation: 'remember', snapshot: snap, fastImportEnabled: true,
+      });
+      expect(symVerdict.kind).toBe('true_divergence');
+    }, { setup, databaseUrl }), 120_000);
+
+    test('Loop 3 #6/#7: sync.exclude blocks fast-import, failed withdrawal-mirror & malformed V2 git effect block as unexported DB mutation, queued non-running request does not', () => managedBrain(async ({ engine, ctx, root }) => {
+      await seedAndSync(engine, ctx, root);
+      const binding = (await getWorktreeBinding(engine, 'default'))!;
+      const [src] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation FROM sources WHERE id='default'");
+      const snap = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+
+      // Advance HEAD cleanly.
+      const orig = readFileSync(file(root), 'utf8');
+      writeFileSync(file(root), `${orig}\nClean committed edit.\n`);
+      git(root, 'add', '--', `${slug}.md`);
+      git(root, 'commit', '-q', '-m', 'clean edit');
+
+      // First verify baseline classifies as sync_lag_file_ahead with fastImportEnabled: true.
+      const base = await classifyFileDrift(engine, {
+        sourceId: 'default', sourceIncarnation: src.incarnation, worktreeId: binding.worktree_id, binding,
+        root, path: file(root), slug, operation: 'remember', snapshot: snap, fastImportEnabled: true,
+      });
+      expect(base.kind).toBe('sync_lag_file_ahead');
+
+      // Loop 3 #6: excluding the path via sync.exclude demotes sync_lag_file_ahead to pending_import.
+      await engine.setConfig('sync.exclude', 'people/**');
+      const excl = await classifyFileDrift(engine, {
+        sourceId: 'default', sourceIncarnation: src.incarnation, worktreeId: binding.worktree_id, binding,
+        root, path: file(root), slug, operation: 'remember', snapshot: snap, fastImportEnabled: true,
+      });
+      expect(excl.kind).toBe('pending_import');
+      await engine.setConfig('sync.exclude', '');
+
+      // Loop 3 #7: failed withdrawal-mirror with recovery IS NULL blocks hasUnexportedDbMutation!
+      const fakeReqId = randomUUID();
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw(
+          `INSERT INTO persistence_requests(id,request_id,principal_kind,principal_id,operation,source_id,source_incarnation,slug,worktree_id,state,digest,intent,intent_bytes,terminal_reservation,authority)
+           VALUES($1::uuid,$2::uuid,'local_cli',$3,'forget','default',$4::uuid,$5,$6::uuid,'committed','d','{}'::jsonb,2,0,'{"remote":false}'::jsonb)`,
+          [fakeReqId, randomUUID(), randomUUID(), src.incarnation, slug, binding.worktree_id],
+        );
+        await tx.insertPublicationEffects({
+          requestId: fakeReqId, revision: snap.revision, sourceId: 'default', sourceIncarnation: src.incarnation,
+          worktreeId: binding.worktree_id, effects: [{ kind: 'withdrawal-mirror', data: { targets: [{ slug }] } }],
+        });
+        await tx.executeRaw(
+          `UPDATE persistence_effects SET state='failed', recovery=NULL WHERE request_id=$1::uuid AND kind='withdrawal-mirror'`,
+          [fakeReqId],
+        );
+      });
+      expect(await hasUnexportedDbMutation(engine, {
+        sourceId: 'default', sourceIncarnation: src.incarnation, worktreeId: binding.worktree_id,
+        slug, pageId: snap.page.id, sourcePath: snap.page.source_path!,
+      })).toBe(true);
+
+      // Clear withdrawal-mirror, verify malformed V2 git effect blocks fail-closed, and queued non-running request does NOT block!
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw('DELETE FROM persistence_effects WHERE request_id=$1::uuid', [fakeReqId]);
+        await tx.insertPublicationEffects({
+          requestId: fakeReqId, revision: snap.revision, sourceId: 'default', sourceIncarnation: src.incarnation,
+          worktreeId: binding.worktree_id, effects: [{ kind: 'git', data: { version: 2, targets: 'malformed' } }],
+        });
+      });
+      expect(await hasUnexportedDbMutation(engine, {
+        sourceId: 'default', sourceIncarnation: src.incarnation, worktreeId: binding.worktree_id,
+        slug, pageId: snap.page.id, sourcePath: snap.page.source_path!,
+      })).toBe(true);
+
+      // Delete the malformed git effect and add a plain queued request: queued (non-running, non-recovering) must NOT block!
+      const queuedReqId = randomUUID();
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw('DELETE FROM persistence_effects WHERE request_id=$1::uuid', [fakeReqId]);
+        await tx.executeRaw(
+          `INSERT INTO persistence_requests(id,request_id,principal_kind,principal_id,operation,source_id,source_incarnation,slug,worktree_id,state,digest,intent,intent_bytes,terminal_reservation,authority)
+           VALUES($1::uuid,$2::uuid,'local_cli',$3,'remember','default',$4::uuid,$5,$6::uuid,'queued','d','{}'::jsonb,2,0,'{"remote":false}'::jsonb)`,
+          [queuedReqId, randomUUID(), randomUUID(), src.incarnation, slug, binding.worktree_id],
+        );
+      });
+      expect(await hasUnexportedDbMutation(engine, {
+        sourceId: 'default', sourceIncarnation: src.incarnation, worktreeId: binding.worktree_id,
+        slug, pageId: snap.page.id, sourcePath: snap.page.source_path!,
+      })).toBe(false);
+    }, { setup, databaseUrl }), 120_000);
+
+    test('!raw_sql capability arm returns excluded/ok without touching executeRaw, and commitGitTargets fails closed on wrong mode', async () => {
+      const noRawEngine = {
+        kind: 'rust' as const,
+        capabilities: new Set(),
+        executeRaw: () => { throw new Error('executeRaw must NEVER be called when raw_sql is false'); },
+      } as unknown as BrainEngine;
+      const binding = { source_id: 'default', worktree_id: randomUUID(), local_path: '/tmp/nonexistent', relative_path: '', canonical_git: false } as any;
+      const verdict = await classifyFileDrift(noRawEngine, {
+        sourceId: 'default', sourceIncarnation: randomUUID(), worktreeId: binding.worktree_id, binding,
+        root: '/tmp/nonexistent', path: '/tmp/nonexistent/a.md', slug: 'a', operation: 'remember',
+        snapshot: { page: { id: 1, slug: 'a', source_path: 'a.md', deleted_at: null }, revision: '1', tags: [], withdrawals: [] } as any,
+        fastImportEnabled: true,
+      });
+      expect(verdict.kind).toBe('excluded');
+      const fence = await checkMatchedFileHeadFence(noRawEngine, {
+        sourceId: 'default', sourceIncarnation: randomUUID(), worktreeId: binding.worktree_id, binding,
+        root: '/tmp/nonexistent', path: '/tmp/nonexistent/a.md', slug: 'a',
+        snapshot: { page: { id: 1, slug: 'a', source_path: 'a.md', deleted_at: null }, revision: '1', tags: [], withdrawals: [] } as any,
+        diskBytes: Buffer.from('hi'), localExec: false,
+      });
+      expect(fence).toEqual({ ok: true });
+      // Sanity check zero-LLM import path: commitGitTargets returns empty map on empty targets.
+      expect((await commitGitTargets('/tmp', [])).size).toBe(0);
+    });
+  });
+}

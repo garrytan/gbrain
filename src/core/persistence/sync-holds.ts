@@ -326,7 +326,7 @@ export function gitHoldFingerprint(sourceId: string, incarnation: string, path: 
 export const summaryFingerprint = (sourceId: string, incarnation: string) => `${sourceId}:${incarnation}`;
 
 /** Locks the source's summary row (creating it), so hold writes of one source serialize. */
-async function lockSummary(tx: Exec, sourceId: string, incarnation: string): Promise<number> {
+export async function lockSummary(tx: Exec, sourceId: string, incarnation: string): Promise<number> {
   const [row] = await tx.executeRaw<{ count: number | string }>(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
       VALUES($1,$2,jsonb_build_array(jsonb_build_object('source_id',$3::text,'incarnation',$4::text,'count',0,'stale',0)))
     ON CONFLICT(op,fingerprint) DO UPDATE SET updated_at=now()
