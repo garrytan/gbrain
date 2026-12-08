@@ -16,6 +16,7 @@ import type { SegmentedGateEvidenceRow } from '../engine-sql/writer-versions.ts'
 import type { TerminalIntentCompaction } from '../engine-sql/persistence-journal.ts';
 
 export interface PersistenceMembers {
+  runSyncStatement<R = Record<string, unknown>>(name: import('../engine-sql/managed-sync-store.ts').SyncStatementName, params?: readonly unknown[], opts?: import('../engine-sql/managed-sync-store.ts').SyncStatementOptions): Promise<R[]>;
   topologyStore(): Promise<import('../engine-sql/topology-store.ts').TopologyStore>;
   gitDurabilityStore(): Promise<import('../engine-sql/git-durability.ts').GitDurabilityStore>;
   readWorktreeAdmission(key: WorktreeAdmissionKey, opts?: { lockRefresh?: boolean }): Promise<WorktreeAdmission>;

@@ -58,6 +58,7 @@ import * as housekeeping from './housekeeping.ts';
 import * as persistenceAdmission from './persistence-admission.ts';
 import * as gitDurability from './git-durability.ts';
 import * as topologyStoreMembers from './topology-store.ts';
+import * as managedSyncStore from './managed-sync-store.ts';
 import * as fenceCensus from './fence-census.ts';
 import * as fenceRepairRecords from './fence-repair-records.ts';
 import * as doctorCheckpoints from './doctor-checkpoints.ts';
@@ -85,7 +86,7 @@ export const STORE_MEMBERS = {
   // Import-path members: source and resolver reads, persistence identity and mode, cycle locks, the seal read.
   ...cliSources, ...cliReadsImport, ...cliEntities, ...importMembers, ...jobs, ...persistenceIdentity, ...persistence, ...writerAdmin,
   // Access reads the store answers (rust/docs/store/access-members.md).
-  ...access, ...housekeeping, ...persistenceAdmission, ...gitDurability, ...topologyStoreMembers, ...fenceCensus, ...doctorCheckpoints, ...fenceRepairRecords,
+  ...access, ...housekeeping, ...persistenceAdmission, ...gitDurability, ...topologyStoreMembers, ...managedSyncStore, ...fenceCensus, ...doctorCheckpoints, ...fenceRepairRecords,
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
 
 export type ServedMember = keyof typeof STORE_MEMBERS;

@@ -62,6 +62,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  runSyncStatement: 'readOpCheckpointRecord for checkpoint statements, or readWriteRequestById for request statements; do not repeat an unknown write',
   topologyStore: 'nothing: creating the store repeats no write',
   gitDurabilityStore: 'nothing: creating the store repeats no write',
   completeSyncedRefresh: 'readWorktreeAdmission for that refresh worktree and source',
