@@ -143,3 +143,6 @@ served-http-owner-gate	30
 mcp-http-transport	30
 principal-session	30
 principal-session-writes	30
+
+# Measured macOS run 48152162088, job147827593939: served-member-sessions (14s, exit0).
+served-member-sessions	14
