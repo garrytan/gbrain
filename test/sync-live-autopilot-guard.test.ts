@@ -1483,6 +1483,12 @@ describe('bare gbrain sync under live autopilot', () => {
           });
           expect(await maybeHandleLiveAutopilotBareSync(otherPg, ['--json'])).toBe(false);
         });
+
+        // 7. If ~/.gbrain/.env is edited AFTER a legacy daemon started (no heartbeat target metadata),
+        //    do not blindly trust the edited .env without PID-pinned DB corroboration.
+        const future = new Date(Date.now() + 60_000);
+        utimesSync(join(gbrainDir, '.env'), future, future);
+        expect(await maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'])).toBe(false);
       });
     } finally {
       sleeper.kill();
@@ -1531,93 +1537,82 @@ describe('bare gbrain sync under live autopilot', () => {
           connectedDatabaseUrl: { value: dbUrl, enumerable: true },
         });
 
-        // 1. Legacy/pre-restart heartbeat corroborated via matching repo_path against sources.local_path.
-        const legacyHit = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json']));
-        expect(legacyHit.value).toBe(true);
-        expect(JSON.parse(legacyHit.stdout.trim())).toMatchObject({
-          status: 'delegated_to_autopilot',
-          action: 'already_up_to_date',
-          autopilot: { live: true, source: 'local_daemon', pid: sleeper.pid },
-        });
+        const { localHostId } = await import('../src/core/persistence/identity.ts');
+        const hostId = localHostId();
 
-        // 2. Behind HEAD + local workers.json entry (no deps.readWorkers override) -> queues single-flight sync job.
-        const cleanupWorker = registerWorker({
-          pid: workerProc.pid,
-          queue: 'default',
-          started_at: now.getTime(),
-          nice_requested: 0,
-          nice_effective: 0,
-        });
+        // 1. Legacy heartbeat on pure container env without PID-pinned DB evidence fails closed
+        //    even when repo_path matches (prevents cloned staging DB false matches).
+        expect(await maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'])).toBe(false);
+
+        // 2. Unrelated live 'serve' consumer / notifier row on this host does NOT vouch for a legacy local autopilot PID.
+        await engine.executeRaw(
+          `INSERT INTO persistence_consumers (host_id, pid, nonce, pid_ns, kind, mode, started_at, renewed_at, host_json_path, persistence_home, version)
+           VALUES ($1::uuid, $2, 'serve-nonce-1', NULL, 'serve', 'full', now(), now(), 'embedded', 'embedded', '0.0.0-test')`,
+          [hostId, workerProc.pid],
+        );
+        await engine.executeRaw(
+          `INSERT INTO sync_notifier_leases (host_id, owner_id, resident_kind, pid, renewed_at, expires_at)
+           VALUES ($1, 'serve-owner-1', 'serve', $2, now(), now() + interval '5 minutes')
+           ON CONFLICT (host_id) DO UPDATE SET owner_id = EXCLUDED.owner_id, resident_kind = EXCLUDED.resident_kind, pid = EXCLUDED.pid, expires_at = EXCLUDED.expires_at`,
+          [hostId, workerProc.pid],
+        );
+        await engine.executeRaw(
+          `INSERT INTO sync_notifier_sources (source_id, owner_host_id, owner_kind, owner_pid, state, observed_head, observed_at, updated_at)
+           VALUES ('default', $1, 'serve', $2, 'idle', $3, now(), now())
+           ON CONFLICT (source_id) DO UPDATE SET owner_host_id = EXCLUDED.owner_host_id, owner_kind = EXCLUDED.owner_kind, owner_pid = EXCLUDED.owner_pid, state = EXCLUDED.state`,
+          [hostId, workerProc.pid, head],
+        );
         try {
-          await writeSyncAnchor(engine, 'default', 'last_commit', '0000000000000000000000000000000000000000');
-          const queued = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json']));
-          expect(queued.value).toBe(true);
-          expect(JSON.parse(queued.stdout.trim())).toMatchObject({
-            status: 'delegated_to_autopilot',
-            action: 'queued',
-            source_id: 'default',
-          });
-          await engine.executeRaw(`DELETE FROM minion_jobs WHERE name = 'sync'`);
-          await writeSyncAnchor(engine, 'default', 'last_commit', head);
+          expect(await maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'])).toBe(false);
         } finally {
-          cleanupWorker();
+          await engine.executeRaw('DELETE FROM persistence_consumers WHERE host_id = $1::uuid', [hostId]);
+          await engine.executeRaw('DELETE FROM sync_notifier_sources WHERE owner_host_id = $1', [hostId]);
+          await engine.executeRaw('DELETE FROM sync_notifier_leases WHERE host_id = $1', [hostId]);
         }
 
-        // 3. Unrelated repo_path + no same-host DB consumer/notifier row -> legacy heartbeat fails closed.
+        // 3. Legacy heartbeat corroborated via PID-pinned autopilot DB consumer row on THIS host + DB matches.
+        await engine.executeRaw(
+          `INSERT INTO persistence_consumers (host_id, pid, nonce, pid_ns, kind, mode, started_at, renewed_at, host_json_path, persistence_home, version)
+           VALUES ($1::uuid, $2, 'ap-nonce-1', NULL, 'autopilot', 'full', now(), now(), 'embedded', 'embedded', '0.0.0-test')`,
+          [hostId, sleeper.pid],
+        );
+        try {
+          const legacyHit = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json']));
+          expect(legacyHit.value).toBe(true);
+          expect(JSON.parse(legacyHit.stdout.trim())).toMatchObject({
+            status: 'delegated_to_autopilot',
+            action: 'already_up_to_date',
+            autopilot: { live: true, source: 'local_daemon', pid: sleeper.pid },
+          });
+
+          // 4. Behind HEAD + local workers.json entry (no deps.readWorkers override) -> queues single-flight sync job.
+          const cleanupWorker = registerWorker({
+            pid: workerProc.pid,
+            queue: 'default',
+            started_at: now.getTime(),
+            nice_requested: 0,
+            nice_effective: 0,
+          });
+          try {
+            await writeSyncAnchor(engine, 'default', 'last_commit', '0000000000000000000000000000000000000000');
+            const queued = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json']));
+            expect(queued.value).toBe(true);
+            expect(JSON.parse(queued.stdout.trim())).toMatchObject({
+              status: 'delegated_to_autopilot',
+              action: 'queued',
+              source_id: 'default',
+            });
+            await engine.executeRaw(`DELETE FROM minion_jobs WHERE name = 'sync'`);
+            await writeSyncAnchor(engine, 'default', 'last_commit', head);
+          } finally {
+            cleanupWorker();
+          }
+        } finally {
+          await engine.executeRaw('DELETE FROM persistence_consumers WHERE host_id = $1::uuid', [hostId]);
+        }
+
         const otherDir = mkdtempSync(join(tmpdir(), 'gbrain-other-repo-'));
         try {
-          writeFileSync(
-            join(gbrainDir, 'autopilot.heartbeat.json'),
-            JSON.stringify({
-              pid: sleeper.pid,
-              written_at: now.toISOString(),
-              phase: 'sleep',
-              interval_s: 300,
-              base_interval_s: 300,
-              next_tick_at: new Date(now.getTime() + 300_000).toISOString(),
-              repo_path: otherDir,
-            }) + '\n',
-          );
-          expect(await maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'])).toBe(false);
-
-          // 4. Legacy heartbeat with NO repo_path corroborated via same-host live notifier lease in THIS DB.
-          const { localHostId } = await import('../src/core/persistence/identity.ts');
-          const hostId = localHostId();
-          await engine.executeRaw(
-            `INSERT INTO sync_notifier_leases (host_id, owner_id, resident_kind, pid, renewed_at, expires_at)
-             VALUES ($1, 'serve-owner-1', 'serve', $2, now(), now() + interval '5 minutes')
-             ON CONFLICT (host_id) DO UPDATE SET owner_id = EXCLUDED.owner_id, resident_kind = EXCLUDED.resident_kind, pid = EXCLUDED.pid, expires_at = EXCLUDED.expires_at`,
-            [hostId, workerProc.pid],
-          );
-          await engine.executeRaw(
-            `INSERT INTO sync_notifier_sources (source_id, owner_host_id, owner_kind, owner_pid, state, observed_head, observed_at, updated_at)
-             VALUES ('default', $1, 'serve', $2, 'idle', $3, now(), now())
-             ON CONFLICT (source_id) DO UPDATE SET owner_host_id = EXCLUDED.owner_host_id, owner_kind = EXCLUDED.owner_kind, owner_pid = EXCLUDED.owner_pid, state = EXCLUDED.state`,
-            [hostId, workerProc.pid, head],
-          );
-          try {
-            writeFileSync(
-              join(gbrainDir, 'autopilot.heartbeat.json'),
-              JSON.stringify({
-                pid: sleeper.pid,
-                written_at: now.toISOString(),
-                phase: 'sleep',
-                interval_s: 300,
-                base_interval_s: 300,
-                next_tick_at: new Date(now.getTime() + 300_000).toISOString(),
-              }) + '\n',
-            );
-            const corroborated = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json']));
-            expect(corroborated.value).toBe(true);
-            expect(JSON.parse(corroborated.stdout.trim()).autopilot).toMatchObject({
-              live: true,
-              source: 'local_daemon',
-              pid: sleeper.pid,
-            });
-          } finally {
-            await engine.executeRaw('DELETE FROM sync_notifier_sources WHERE owner_host_id = $1', [hostId]);
-            await engine.executeRaw('DELETE FROM sync_notifier_leases WHERE host_id = $1', [hostId]);
-          }
 
           // 5. New heartbeat with engine + brain_id + db_url_sha256:
           //    - matches equivalent normalized URL (postgresql://, uppercase host, sslmode) even if config.json has an older URL
@@ -1698,8 +1693,31 @@ describe('bare gbrain sync under live autopilot', () => {
           );
           expect(await maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'])).toBe(false);
 
-          // 6. Paused local autopilot on container-env Postgres still blocks its own same-host DB notifier row (Blocker 4).
-          writeFileSync(join(gbrainDir, 'config.json'), JSON.stringify({ engine: 'postgres' }) + '\n');
+          // Unparseable active URL fails closed against a heartbeat db_url_sha256 (never skips mismatch check).
+          writeFileSync(
+            join(gbrainDir, 'autopilot.heartbeat.json'),
+            JSON.stringify({
+              pid: sleeper.pid,
+              written_at: now.toISOString(),
+              phase: 'sleep',
+              interval_s: 300,
+              base_interval_s: 300,
+              next_tick_at: new Date(now.getTime() + 300_000).toISOString(),
+              repo_path: repoDir,
+              engine: 'postgres',
+              brain_id: brainId,
+              db_url_sha256: databaseUrlFingerprint(dbUrl),
+            }) + '\n',
+          );
+          const unparseablePg = Object.create(engine, {
+            kind: { value: 'postgres', enumerable: true },
+            connectedDatabaseUrl: { value: 'host=other.acme-example.internal dbname=brain_b', enumerable: true },
+          });
+          expect(await maybeHandleLiveAutopilotBareSync(unparseablePg, ['--json'])).toBe(false);
+
+          // 6. Paused local autopilot on env-overridden Postgres (even when config.json holds pglite or another URL)
+          //    still preserves localResult so isRejectedLocalResident blocks its own same-host DB notifier row (Blocker 4).
+          writeFileSync(join(gbrainDir, 'config.json'), JSON.stringify({ engine: 'pglite', database_path: join(envHome, 'brain.pglite') }) + '\n');
           writeFileSync(join(gbrainDir, 'autopilot-paused'), 'paused\n');
           await engine.executeRaw(
             `INSERT INTO sync_notifier_leases (host_id, owner_id, resident_kind, pid, renewed_at, expires_at)
@@ -1736,6 +1754,64 @@ describe('bare gbrain sync under live autopilot', () => {
             }) + '\n',
           );
           expect(await maybeHandleLiveAutopilotBareSync(pgFacade, ['--json'])).toBe(false);
+
+          // 8. notifier_resident Postgres autopilot (no local lockfile) trusts local workers.json
+          //    on a matching ~/.gbrain/.env host and does NOT trust it on a cross-DB override.
+          rmSync(join(gbrainDir, 'autopilot.lock'), { force: true });
+          rmSync(join(gbrainDir, 'autopilot.heartbeat.json'), { force: true });
+          writeFileSync(join(gbrainDir, 'config.json'), JSON.stringify({ engine: 'postgres' }) + '\n');
+          writeFileSync(join(gbrainDir, '.env'), `DATABASE_URL=${dbUrl}\n`);
+          const cleanupWorker2 = registerWorker({
+            pid: workerProc.pid,
+            queue: 'default',
+            started_at: now.getTime(),
+            nice_requested: 0,
+            nice_effective: 0,
+          });
+          await engine.executeRaw(
+            `INSERT INTO sync_notifier_leases (host_id, owner_id, resident_kind, pid, renewed_at, expires_at)
+             VALUES ('remote-host-1', 'remote-ap-1', 'autopilot', $1, now(), now() + interval '5 minutes')
+             ON CONFLICT (host_id) DO UPDATE SET owner_id = EXCLUDED.owner_id, resident_kind = EXCLUDED.resident_kind, pid = EXCLUDED.pid, expires_at = EXCLUDED.expires_at`,
+            [sleeper.pid],
+          );
+          await engine.executeRaw(
+            `INSERT INTO sync_notifier_sources (source_id, owner_host_id, owner_kind, owner_pid, state, observed_head, observed_at, updated_at)
+             VALUES ('default', 'remote-host-1', 'autopilot', $1, 'idle', $2, now(), now())
+             ON CONFLICT (source_id) DO UPDATE SET owner_host_id = EXCLUDED.owner_host_id, owner_kind = EXCLUDED.owner_kind, owner_pid = EXCLUDED.owner_pid, state = EXCLUDED.state`,
+            [sleeper.pid, head],
+          );
+          try {
+            await writeSyncAnchor(engine, 'default', 'last_commit', '0000000000000000000000000000000000000000');
+            const matchedNotifier = await captureRun(() => maybeHandleLiveAutopilotBareSync(pgFacade, ['--json']));
+            expect(matchedNotifier.value).toBe(true);
+            expect(JSON.parse(matchedNotifier.stdout.trim())).toMatchObject({
+              status: 'delegated_to_autopilot',
+              action: 'queued',
+              autopilot: { source: 'notifier_resident', resident_kind: 'autopilot' },
+            });
+            await engine.executeRaw(`DELETE FROM minion_jobs WHERE name = 'sync'`);
+
+            // Cross-DB override: localHostMatchesEngineForWorkers returns false, so local workers.json is ignored
+            // (degrades to nudged rather than queueing a job for this host's worker).
+            const crossDbUrl = 'postgres://other-db.acme-example.internal:5432/brain_b';
+            const crossPg = Object.create(engine, {
+              kind: { value: 'postgres', enumerable: true },
+              connectedDatabaseUrl: { value: crossDbUrl, enumerable: true },
+            });
+            await withEnv({ GBRAIN_DATABASE_URL: crossDbUrl }, async () => {
+              const crossNotifier = await captureRun(() => maybeHandleLiveAutopilotBareSync(crossPg, ['--json']));
+              expect(crossNotifier.value).toBe(true);
+              expect(JSON.parse(crossNotifier.stdout.trim())).toMatchObject({
+                status: 'delegated_to_autopilot',
+                action: 'nudged',
+              });
+            });
+            await writeSyncAnchor(engine, 'default', 'last_commit', head);
+          } finally {
+            cleanupWorker2();
+            await engine.executeRaw("DELETE FROM sync_notifier_sources WHERE owner_host_id = 'remote-host-1'");
+            await engine.executeRaw("DELETE FROM sync_notifier_leases WHERE host_id = 'remote-host-1'");
+          }
         } finally {
           rmSync(otherDir, { recursive: true, force: true });
         }

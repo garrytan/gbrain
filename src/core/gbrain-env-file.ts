@@ -51,9 +51,10 @@ export function readGbrainEnvFileValues(resolveDir: () => string): Record<string
         const hash = value.indexOf(' #');
         if (hash !== -1) value = value.slice(0, hash).trim();
       }
+      // Preserve first-assignment-wins semantics (matching process.env fill order).
       // Empty values are skipped except GBRAIN_TELEMETRY_URL="" which is the
       // documented disable switch for the live default telemetry endpoint.
-      if (value || key === 'GBRAIN_TELEMETRY_URL') values[key] = value;
+      if ((value || key === 'GBRAIN_TELEMETRY_URL') && !(key in values)) values[key] = value;
     }
   } catch { // silent-read-ok: ~/.gbrain/.env is optional; missing, unreadable, or invalid home dir returns empty values
   }

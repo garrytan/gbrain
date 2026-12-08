@@ -8,7 +8,8 @@ import { ChildWorkerSupervisor } from '../core/minions/child-worker-supervisor.t
 import { MIGRATE_PAUSE_MARKER_PREFIX, autopilotLockPath, autopilotPaused, autopilotPausedMarkerPath, markerHolderAlive } from '../core/autopilot-paths.ts';
 import { OwnerProcessingState } from '../core/minions/processing-state.ts';
 import { mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from 'fs';
-import { gbrainPath as gbrainHomePath, loadConfig, loadConfigFileOnly } from '../core/config.ts';
+import { configDir, gbrainPath as gbrainHomePath, loadConfig, loadConfigFileOnly } from '../core/config.ts';
+import { readGbrainEnvFileValues } from '../core/gbrain-env-file.ts';
 import { join } from 'path';
 import { loadPreferences } from '../core/preferences.ts';
 import { registerCleanup } from '../core/process-cleanup.ts';
@@ -73,6 +74,13 @@ export interface AutopilotDaemonState {
   freshnessHeads: Map<string, string>;
 }
 
+function persistedAutopilotEngineIdentity(fileCfg: ReturnType<typeof loadConfigFileOnly>): string {
+  const envValues = readGbrainEnvFileValues(configDir);
+  const envUrl = envValues.GBRAIN_DATABASE_URL?.trim() || envValues.DATABASE_URL?.trim() || null;
+  if (!envUrl) return autopilotEngineIdentity(fileCfg);
+  return autopilotEngineIdentity({ ...fileCfg, engine: 'postgres', database_url: envUrl, database_path: undefined });
+}
+
 async function resolveHeartbeatTarget(
   engine: BrainEngine,
   cfg: ReturnType<typeof loadConfig>,
@@ -80,9 +88,23 @@ async function resolveHeartbeatTarget(
   let brainId: string | null = null;
   try {
     brainId = await engine.readPersistenceBrainId();
-  } catch { // silent-read-ok: heartbeat stays usable if persistence_brain is unavailable at boot
+  } catch { // silent-read-ok: heartbeat stays usable if persistence_brain is unavailable
   }
-  const activeUrl = (engine as { connectedDatabaseUrl?: string }).connectedDatabaseUrl ?? cfg?.database_url ?? null;
+  let activeUrl: string | null;
+  switch (engine.kind) {
+    case 'postgres':
+      activeUrl = (engine as { connectedDatabaseUrl?: string }).connectedDatabaseUrl ?? cfg?.database_url ?? null;
+      break;
+    case 'pglite':
+    case 'rust':
+      activeUrl = null;
+      break;
+    default: {
+      const unreachable: never = engine.kind;
+      void unreachable;
+      activeUrl = null;
+    }
+  }
   return {
     engine: engine.kind,
     brain_id: brainId,
@@ -150,7 +172,7 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
   // preserved backup) and reconnect() deliberately restores the config
   // captured at connect() (#2034), never the new file. Same silent-divergence
   // class as the dead-daemon incident, moved to after the flip.
-  const engineIdentityAtBoot = autopilotEngineIdentity(loadConfigFileOnly());
+  const engineIdentityAtBoot = persistedAutopilotEngineIdentity(loadConfigFileOnly());
 
   // v0.42 self-upgrade: if a prior tick swapped the binary and exited for
   // relaunch, we're now the relaunched process — reconcile the breadcrumb so a
@@ -259,7 +281,7 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
     1,
     Number(process.env.GBRAIN_AUTOPILOT_MAX_RECONNECT_FAILS) || 30,
   );
-  const heartbeatTarget = await resolveHeartbeatTarget(engine, cfg);
+  let heartbeatTarget = await resolveHeartbeatTarget(engine, cfg);
 
   while (!state.stopping) {
     const cycleStart = Date.now();
@@ -289,7 +311,7 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
     let identityNow: string | null = null;
     try {
       const fileCfg = loadConfigFileOnly();
-      identityNow = fileCfg ? autopilotEngineIdentity(fileCfg) : null;
+      identityNow = fileCfg ? persistedAutopilotEngineIdentity(fileCfg) : null;
     } catch { /* torn read mid-write; check again next tick */ }
     if (identityNow !== null && identityNow !== engineIdentityAtBoot) {
       console.log('[autopilot] engine config changed on disk (migration?) — exiting for relaunch on the new engine.');
@@ -380,6 +402,8 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
     await runNightlyQualityProbeStep(engine, cfg);
     await runParserProbeStep(engine, cfg);
 
+    // Refresh target identity after reconnect/cycle so DB recreations or transient boot reads converge.
+    heartbeatTarget = await resolveHeartbeatTarget(engine, cfg);
     // Wait for next cycle; #7003: --status grades staleness from this daemon's own next tick.
     writeAutopilotHeartbeat({ phase: 'sleep', interval_s: interval, base_interval_s: baseInterval, next_tick_at: new Date(Date.now() + interval * 1000).toISOString(), repo_path: canonicalRepoPath, ...heartbeatTarget });
     if (useMinionsDispatch) await sleepWatchingHeads(engine, state, { sleepMs: interval * 1000, baseInterval, jsonMode }, { notifierActive: () => notifier !== null });

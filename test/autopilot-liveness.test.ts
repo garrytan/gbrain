@@ -312,10 +312,36 @@ describe('probeLiveAutopilot', () => {
     const fp2 = databaseUrlFingerprint(buildPgUrl('postgresql://db.acme-example.internal/brain_main?application_name=gbrain', 'alice', 'pw-two'));
     const fpOtherDb = databaseUrlFingerprint(buildPgUrl('postgres://db.acme-example.internal:5432/brain_other', 'alice', 'pw-one'));
     const fpSearchPath = databaseUrlFingerprint(buildPgUrl('postgres://db.acme-example.internal:5432/brain_main?options=-csearch_path=tenant_a', 'alice', 'pw-one'));
+    const fpQueryDbOne = databaseUrlFingerprint('postgres://db.acme-example.internal:5432/brain_main?database=one');
+    const fpQueryDbTwo = databaseUrlFingerprint('postgres://db.acme-example.internal:5432/brain_main?database=two');
+    const fpTsaRw = databaseUrlFingerprint('postgres://db.acme-example.internal:5432/brain_main?target_session_attrs=read-write');
+    const fpTsaStandby = databaseUrlFingerprint('postgres://db.acme-example.internal:5432/brain_main?target_session_attrs=standby');
+    const fpSocketA = databaseUrlFingerprint('postgresql:///brain_main?host=/var/run/pg-a');
+    const fpSocketB = databaseUrlFingerprint('postgresql:///brain_main?host=/var/run/pg-b');
+    const fpQueryPw1 = databaseUrlFingerprint('postgres://db.acme-example.internal:5432/brain_main?password=one');
+    const fpQueryPw2 = databaseUrlFingerprint('postgres://db.acme-example.internal:5432/brain_main?password=two');
+    const fpMulti1 = databaseUrlFingerprint('postgresql://alice' + ':pw1@primary.acme-example.internal:5432,replica.acme-example.internal:5432/brain_main?target_session_attrs=read-write');
+    const fpMulti2 = databaseUrlFingerprint('postgresql://alice' + ':pw2@PRIMARY.ACME-EXAMPLE.INTERNAL,REPLICA.ACME-EXAMPLE.INTERNAL:5432/brain_main?target_session_attrs=read-write&sslmode=require');
+    const fpSupavisorTx = databaseUrlFingerprint(buildPgUrl('postgresql://aws-0-us-west-2.pooler.supabase.com:6543/postgres', 'postgres.ref', 'pw-one'));
+    const fpSupavisorSess = databaseUrlFingerprint(buildPgUrl('postgresql://aws-0-us-west-2.pooler.supabase.com:5432/postgres', 'postgres.ref', 'pw-two'));
+    const fpPlain5432 = databaseUrlFingerprint('postgres://db.acme-example.internal:5432/brain_main');
+    const fpPlain5433 = databaseUrlFingerprint('postgres://db.acme-example.internal:5433/brain_main');
+
     expect(fp1).toMatch(/^[0-9a-f]{64}$/);
     expect(fp1).toBe(fp2);
     expect(fp1).not.toBe(fpOtherDb);
     expect(fp1).not.toBe(fpSearchPath);
+    expect(fpQueryDbOne).not.toBe(fpQueryDbTwo);
+    expect(fpTsaRw).not.toBe(fpTsaStandby);
+    expect(fpSocketA).not.toBe(fpSocketB);
+    expect(fpQueryPw1).toBe(fpQueryPw2);
+    expect(fpMulti1).toMatch(/^[0-9a-f]{64}$/);
+    expect(fpMulti1).toBe(fpMulti2);
+    expect(fpSupavisorTx).toBe(fpSupavisorSess);
+    expect(fpPlain5432).not.toBe(fpPlain5433);
+    // Unparseable/libpq DSNs return null rather than hashing raw credentials.
+    expect(databaseUrlFingerprint('host=db.acme-example.internal dbname=brain user=alice password=secret')).toBeNull();
+    expect(databaseUrlFingerprint('postgres://bad%ZZ@db.acme-example.internal:5432/brain')).toBeNull();
     expect(databaseUrlFingerprint(null)).toBeNull();
     expect(databaseUrlFingerprint('   ')).toBeNull();
 

@@ -36,36 +36,94 @@ export interface AutopilotHeartbeat {
   db_url_sha256?: string | null;
 }
 
-const BEHAVIOR_URL_PARAMS = new Set(['search_path', 'options', 'currentSchema']);
+const SUPAVISOR_POOLER_HOST = /(^|\.)pooler\.supabase\.com$/i;
+const ROUTING_URL_PARAMS = new Set([
+  'search_path',
+  'options',
+  'currentSchema',
+  'target_session_attrs',
+  'role',
+  'host',
+  'hostaddr',
+  'port',
+]);
 const VALID_ENGINES = new Set<AutopilotHeartbeatEngine>(['postgres', 'pglite', 'rust']);
 const SHA256_HEX = /^[0-9a-f]{64}$/i;
 
+function normalizePostgresHostPort(host: string, port: string): { host: string; port: string } {
+  const lower = host.toLowerCase();
+  const effectivePort = port || '5432';
+  if (SUPAVISOR_POOLER_HOST.test(lower) && (effectivePort === '5432' || effectivePort === '6543')) {
+    return { host: lower, port: 'pooler' };
+  }
+  return { host: lower, port: effectivePort };
+}
+
 /**
- * Credential-free SHA-256 fingerprint of a database URL's target identity
- * (normalized scheme, lowercase host, port, database path, user, and schema
- * routing params; passwords and non-behavioral query params are stripped).
+ * Credential-free SHA-256 fingerprint of a Postgres URL's effective target
+ * (normalized scheme, single or multi-host entries with Supavisor pooler port
+ * equivalence, effective database and user, and routing/session query params;
+ * passwords and driver-only parameters are stripped). Returns null on any
+ * unparseable or non-Postgres DSN so raw credentials are never hashed.
  */
 export function databaseUrlFingerprint(databaseUrl: string | null | undefined): string | null {
   const trimmed = typeof databaseUrl === 'string' ? databaseUrl.trim() : '';
   if (!trimmed) return null;
-  let canonical: string;
+  const schemeIdx = trimmed.indexOf('://');
+  if (schemeIdx <= 0) return null;
+  const scheme = trimmed.slice(0, schemeIdx).toLowerCase();
+  if (scheme !== 'postgres' && scheme !== 'postgresql') return null;
+
   try {
-    const url = new URL(trimmed);
-    const params = [...url.searchParams.entries()]
-      .filter(([key]) => BEHAVIOR_URL_PARAMS.has(key))
+    const afterScheme = trimmed.slice(schemeIdx + 3);
+    const pathOrQueryIdx = afterScheme.search(/[/?#]/);
+    const authority = pathOrQueryIdx === -1 ? afterScheme : afterScheme.slice(0, pathOrQueryIdx);
+    const rest = pathOrQueryIdx === -1 ? '' : afterScheme.slice(pathOrQueryIdx);
+
+    const atIdx = authority.lastIndexOf('@');
+    const userInfo = atIdx === -1 ? '' : authority.slice(0, atIdx);
+    const rawHostList = atIdx === -1 ? authority : authority.slice(atIdx + 1);
+
+    const colonIdx = userInfo.indexOf(':');
+    const rawUser = colonIdx === -1 ? userInfo : userInfo.slice(0, colonIdx);
+    const decodedUser = decodeURIComponent(rawUser);
+
+    const hostEntries = rawHostList.length > 0 ? rawHostList.split(',') : [''];
+    const hosts: Array<{ host: string; port: string }> = [];
+    for (const rawEntry of hostEntries) {
+      const entry = decodeURIComponent(rawEntry);
+      if (entry === '') {
+        hosts.push({ host: '', port: '5432' });
+        continue;
+      }
+      const probe = new URL(`postgresql://${entry}/`);
+      hosts.push(normalizePostgresHostPort(probe.hostname, probe.port));
+    }
+
+    const tailUrl = new URL(`postgresql://placeholder.invalid${rest.startsWith('/') ? rest : '/' + rest}`);
+    const queryDb = tailUrl.searchParams.get('database')
+      ?? tailUrl.searchParams.get('dbname')
+      ?? tailUrl.searchParams.get('db');
+    const pathDb = decodeURIComponent(tailUrl.pathname).replace(/^\/+/, '');
+    const effectiveDb = queryDb !== null ? queryDb : pathDb;
+    const queryUser = tailUrl.searchParams.get('user');
+    const effectiveUser = queryUser !== null ? queryUser : decodedUser;
+
+    const params = [...tailUrl.searchParams.entries()]
+      .filter(([key]) => ROUTING_URL_PARAMS.has(key))
       .sort(([a, av], [b, bv]) => (a === b ? av.localeCompare(bv) : a.localeCompare(b)));
-    canonical = JSON.stringify({
-      protocol: url.protocol === 'postgres:' ? 'postgresql:' : url.protocol.toLowerCase(),
-      host: url.hostname.toLowerCase(),
-      port: url.port || '5432',
-      database: decodeURIComponent(url.pathname) || '/',
-      user: decodeURIComponent(url.username),
+
+    const canonical = JSON.stringify({
+      protocol: 'postgresql:',
+      hosts,
+      database: effectiveDb,
+      user: effectiveUser,
       params: new URLSearchParams(params).toString(),
     });
-  } catch {
-    canonical = `unparsed:${trimmed}`;
+    return createHash('sha256').update(canonical).digest('hex');
+  } catch { // silent-read-ok: unparseable DSN returns null instead of hashing raw credentials
+    return null;
   }
-  return createHash('sha256').update(canonical).digest('hex');
 }
 
 /** Best-effort: a heartbeat that cannot be written leaves --status on the flag fallback. */
@@ -73,7 +131,7 @@ export function writeAutopilotHeartbeat(fields: Omit<AutopilotHeartbeat, 'pid' |
   try {
     const body: AutopilotHeartbeat = { pid: process.pid, written_at: now.toISOString(), ...fields };
     const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(body) + '\n');
+    writeFileSync(tmp, JSON.stringify(body) + '\n', { mode: 0o600 });
     renameSync(tmp, path);
   } catch { /* status falls back to the flag */ }
 }
