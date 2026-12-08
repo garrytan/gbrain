@@ -1,3 +1,4 @@
+import type {AccessMemberKind} from '../../engine-sql/access-members.ts';
 import type {MemberTokenGrant} from '../../engine-sql/access-grants.ts';
 import {TOKEN_GRANT_ROW_COLUMNS} from '../../grants/model.ts';
 import type {ReadSharedSourceRow} from '../../engine-sql/read-shared-sources.ts';
@@ -55,3 +56,29 @@ export const listUnboundTokenNames: StoreMember<[], string[]> = (brain) =>
   storeCall({ member: 'listUnboundTokenNames' }, () => brain.listUnboundTokenNames()) as Promise<string[]>;
 
 export const readAccessTokenMemberGrant:StoreMember<[tokenId:string,opts?:{lock?:boolean}],MemberTokenGrant|undefined>=async(brain,tokenId)=>{const row=await storeCall({member:'readAccessTokenMemberGrant'},()=>brain.readAccessToken(tokenId)) as Record<string,unknown>|null;if(!row||row.revoked_at!=null)return undefined;return Object.fromEntries(TOKEN_GRANT_ROW_COLUMNS.map(c=>[c,row[c]])) as MemberTokenGrant;};
+
+export const setAccessMemberDisabled: StoreMember<[id: string, disabled: boolean], void> = async (brain, id, disabled) => {
+  await write('setAccessMemberDisabled', () => brain.setAccessMemberDisabled(id, disabled));
+};
+
+export const setAccessMemberEmail: StoreMember<[id: string, email: string | null], boolean> = async (brain, id, email) =>
+  await write('setAccessMemberEmail', () => brain.setAccessMemberEmail(id, email)) === true;
+
+export const setAccessMemberKind: StoreMember<[id: string, kind: AccessMemberKind], void> = async (brain, id, kind) => {
+  await write('setAccessMemberKind', () => brain.setAccessMemberKind(id, kind));
+};
+
+export const tombstoneAccessMember: StoreMember<[id: string], void> = async (brain, id) => {
+  await write('tombstoneAccessMember', () => brain.tombstoneAccessMember(id));
+};
+
+export const addAccessGroupMembers: StoreMember<[groupId: string, memberIds: readonly string[]], boolean> = async (brain, groupId, memberIds) =>
+  await write('addAccessGroupMembers', () => brain.addAccessGroupMembers(groupId, [...memberIds])) === true;
+
+export const removeAccessGroupMembers: StoreMember<[groupId: string, memberIds: readonly string[]], void> = async (brain, groupId, memberIds) => {
+  await write('removeAccessGroupMembers', () => brain.removeAccessGroupMembers(groupId, [...memberIds]));
+};
+
+export const deleteAccessGroup: StoreMember<[id: string], void> = async (brain, id) => {
+  await write('deleteAccessGroup', () => brain.deleteAccessGroup(id));
+};

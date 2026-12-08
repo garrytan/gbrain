@@ -211,6 +211,14 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  setAccessMemberDisabled: 'ask the operator to inspect the exact member and group rows before another attempt',
+  setAccessMemberEmail: 'ask the operator to inspect the exact member and group rows before another attempt',
+  setAccessMemberKind: 'ask the operator to inspect the exact member and group rows before another attempt',
+  tombstoneAccessMember: 'ask the operator to inspect the exact member and group rows before another attempt',
+  addAccessGroupMembers: 'ask the operator to inspect the exact member and group rows before another attempt',
+  removeAccessGroupMembers: 'ask the operator to inspect the exact member and group rows before another attempt',
+  deleteAccessGroup: 'ask the operator to inspect the exact member and group rows before another attempt',
+
   lockOauthClientName: 'ask the operator to recover the caller transaction before another attempt; no read proves a transaction lock remains held',
   releaseStaleOriginParkHolds: 'inspect origin park checkpoint records before another attempt; page reads alone cannot confirm release of stale hold fields',
   recordDerivationEdges: 'inspect the stored derivation edges before another attempt; the derived page alone cannot confirm its input graph',

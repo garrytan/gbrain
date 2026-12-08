@@ -3,6 +3,13 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const ACCESS_MEMBERS = {
+  setAccessMemberDisabled: 'access_control',
+  setAccessMemberEmail: 'access_control',
+  setAccessMemberKind: 'access_control',
+  tombstoneAccessMember: 'access_control',
+  addAccessGroupMembers: 'access_control',
+  removeAccessGroupMembers: 'access_control',
+  deleteAccessGroup: 'access_control',
   replaceAccessInvalidCoverage: 'access_control',
   finishAccessRestamp: 'access_control',
   restampAccessWindow: 'access_control',
