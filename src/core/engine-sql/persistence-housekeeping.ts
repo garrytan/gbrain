@@ -184,3 +184,13 @@ export async function claimHousekeepingTurn(exec: SqlExecutor, claim: Housekeepi
 export async function completeHousekeepingTurn(exec: SqlExecutor, turn: { op: string; hostId: string }, opts?: QueryOpts): Promise<void> {
   await exec.executeRaw(COMPLETE_HOUSEKEEPING_TURN_SQL, [turn.op, turn.hostId], opts);
 }
+
+export const RECEIPT_BUDGET_SQL = `SELECT (SELECT value FROM config WHERE key=$1) AS retention,(SELECT terminal_bytes::text FROM persistence_counters WHERE key='brain') AS used,
+      to_char((now()-($2::double precision*interval '1 day')) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cutoff`;
+
+export interface ReceiptBudget { retention: string | null; used: string | null; cutoff: string }
+
+export async function readReceiptBudget(exec: LegacyUnscopedRead, retentionKey: string, floorDays: number): Promise<ReceiptBudget> {
+  const [row] = await exec.executeRaw<ReceiptBudget>(RECEIPT_BUDGET_SQL, [retentionKey, floorDays]);
+  return row!;
+}

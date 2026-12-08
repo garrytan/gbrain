@@ -1,3 +1,4 @@
+import type { ReceiptBudget } from '../engine-sql/persistence-housekeeping.ts';
 import type { LocalWriterListRow } from '../engine-sql/persistence-state.ts';
 import type { WriteRequestProgress, OutstandingBySource } from '../engine-sql/persistence-journal.ts';
 import type { GitHoldRecordsQuery, GitHoldReportInputs } from '../engine-sql/sync-hold-reads.ts';
@@ -29,6 +30,8 @@ import type { GenerationRepairFilter, HeldGenerationListRow } from '../engine-sq
 import type { IncompleteSyncReceiptSpec, OpenPassWorkSpec, IncompleteSyncReceiptRow } from '../engine-sql/checkpoint-validation.ts';
 
 export interface PersistenceMembers {
+  readReceiptBudget(retentionKey: string, floorDays: number): Promise<ReceiptBudget>;
+  listCompactableReceipts<R = Record<string, unknown>>(retentionDays: number): Promise<R[]>;
   readIncompleteSyncReceipt(spec: IncompleteSyncReceiptSpec): Promise<string | null>;
   readOpenPassWork(spec: OpenPassWorkSpec): Promise<string | null>;
   readIncompleteSyncReceiptRows(spec: IncompleteSyncReceiptSpec): Promise<IncompleteSyncReceiptRow[]>;

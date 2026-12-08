@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 461/703
+# covered: 464/706
+# receipt_diagnostics_direct: 3/3
 # checkpoint_validation_direct: 3/3
 # generation_reads_direct: 4/4
 # source_creation_holds_direct: 4/4
@@ -96,6 +97,9 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readReceiptBudget	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
+listCompactableReceipts	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
+listCapacityCounters	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
 readIncompleteSyncReceipt	checkpoint_validation_direct	yes	2	no	yes	yes	serves
 readOpenPassWork	checkpoint_validation_direct	yes	1	no	yes	yes	serves
 readIncompleteSyncReceiptRows	checkpoint_validation_direct	yes	2	no	yes	yes	serves
@@ -615,7 +619,7 @@ refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	2	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
 getConfig	config	yes	5	no	yes	yes	serves
-setConfig	config	yes	12	no	yes	yes	serves
+setConfig	config	yes	13	no	yes	yes	serves
 unsetConfig	config	yes	2	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves

@@ -4,6 +4,7 @@ import type * as FenceCensusSql from '../engine-sql/fence-census.ts';
 import type { FileFinding, PageFinding, ScanRecord } from '../fence-repair/census-store.ts';
 
 export interface DoctorMembers {
+  listCapacityCounters(): Promise<DoctorPersistenceSql.CapacityCounterRow[]>;
   /** The fence candidate records of live source incarnations (one source's when `sourceIds` is given), by fingerprint. */
   listFenceCandidateRecords(op: string, sourceIds?: readonly string[]): Promise<CandidateRecord[]>;
   /** Every derived-origin park whose page is still a tombstone, oldest first. */
