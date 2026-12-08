@@ -11,6 +11,9 @@
     ],
     "tools": [
       "unfold"
+    ],
+    "conversationAccess": [
+      "read"
     ]
   }
 }
