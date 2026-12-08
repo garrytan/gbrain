@@ -8,13 +8,45 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import type { ChatResult } from '../ai/gateway.ts';
+import { thinkingOffControl } from '../ai/thinking-off.ts';
+import { BudgetExhausted } from '../budget/budget-tracker.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
+import { redactFindings } from '../secret-scan.ts';
 
 export const MODEL_BATCH_SIZE = 25;
+
+const RELINK_BASE_TOKENS = 64;
+const RELINK_PER_FACT_TOKENS = 40;
+/** Output headroom for routes whose `thinking: 'off'` does not confirm reasoning is disabled. */
+const RELINK_REASONING_HEADROOM_TOKENS = 4096;
+/** Expanded ceiling for a single retry when a batch still truncates on `stopReason === 'length'`. */
+const RELINK_LENGTH_RETRY_MAX_TOKENS = 16_384;
+const DIAGNOSTIC_SNIPPET_MAX_CHARS = 200;
 
 export type ModelVerdict =
   | { id: number; slug: string }
   | { id: number; slug: null; reason: 'no_subject' | 'ambiguous' | 'unverified_match' | 'no_page' | 'model_unparseable' };
+
+export type RelinkModelDiagnosticKind =
+  | 'length_truncated'
+  | 'refused'
+  | 'content_filter'
+  | 'empty_response'
+  | 'unparseable'
+  | 'partial_batch';
+
+export interface RelinkModelDiagnostic {
+  kind: RelinkModelDiagnosticKind;
+  stop_reason: string;
+  output_tokens: number;
+  reasoning_tokens?: number;
+  response_chars: number;
+  max_tokens: number;
+  retried: boolean;
+  /** Truncated, secret-redacted preview; omitted when empty or when the batch contains private facts. */
+  snippet?: string;
+}
 
 const SYSTEM = [
   'You label short memory facts with their subject.',
@@ -50,23 +82,162 @@ function render(batch: Array<{ id: number; fact: string }>): string {
   return batch.map((f, i) => `<fact i="${i}">${f.fact.replace(/<\/?fact[^>]*>/gi, ' ')}</fact>`).join('\n');
 }
 
-function parseSubjects(text: string, size: number): Map<number, string | null> | null {
-  const start = text.indexOf('{');
-  const end = text.lastIndexOf('}');
-  if (start < 0 || end <= start) return null;
-  try {
-    const parsed = JSON.parse(text.slice(start, end + 1)) as { subjects?: Array<{ i?: unknown; subject?: unknown }> };
-    if (!Array.isArray(parsed.subjects)) return null;
-    const out = new Map<number, string | null>();
-    for (const s of parsed.subjects) {
-      const i = Number(s.i);
-      if (!Number.isInteger(i) || i < 0 || i >= size || out.has(i)) continue;
-      out.set(i, typeof s.subject === 'string' && s.subject.trim() ? s.subject.trim() : null);
-    }
-    return out;
-  } catch {
-    return null;
+function parseIndex(value: unknown): number {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) return Number(value.trim());
+  return NaN;
+}
+
+function extractSubjectsMap(parsed: unknown, size: number): Map<number, string | null> | null {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const raw = (parsed as { subjects?: unknown }).subjects;
+  if (!Array.isArray(raw)) return null;
+  const out = new Map<number, string | null>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const rec = entry as { i?: unknown; subject?: unknown };
+    const i = parseIndex(rec.i);
+    if (!Number.isInteger(i) || i < 0 || i >= size || out.has(i)) continue;
+    out.set(i, typeof rec.subject === 'string' && rec.subject.trim() ? rec.subject.trim() : null);
   }
+  return out;
+}
+
+function scanBalancedObjects(text: string): unknown[] {
+  const out: unknown[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+  for (let idx = 0; idx < text.length; idx++) {
+    const ch = text[idx]!;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"' && depth > 0) inString = true;
+    else if (ch === '{') { if (depth++ === 0) start = idx; }
+    else if (ch === '}' && depth > 0 && --depth === 0) {
+      try { out.push(JSON.parse(text.slice(start, idx + 1))); } catch { /* skip non-JSON braces */ }
+    }
+  }
+  return out;
+}
+
+function recoverTruncatedSubjectsArray(text: string, size: number): Map<number, string | null> | null {
+  const match = /"subjects"\s*:\s*\[/m.exec(text);
+  if (!match) return null;
+  const slice = text.slice(match.index + match[0].length);
+  const out = new Map<number, string | null>();
+  for (const obj of scanBalancedObjects(slice)) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
+    const rec = obj as Record<string, unknown>;
+    const keys = Object.keys(rec);
+    if (!keys.includes('i') || !keys.includes('subject') || keys.some(k => k !== 'i' && k !== 'subject')) continue;
+    if (rec.subject !== null && typeof rec.subject !== 'string') continue;
+    const i = parseIndex(rec.i);
+    if (!Number.isInteger(i) || i < 0 || i >= size || out.has(i)) continue;
+    out.set(i, typeof rec.subject === 'string' && rec.subject.trim() ? rec.subject.trim() : null);
+  }
+  return out.size > 0 ? out : null;
+}
+
+function stripThinkBlocks(text: string): string {
+  return text.replace(/<think>[\s\S]*?<\/think>/gi, ' ').replace(/<think>[\s\S]*$/i, ' ');
+}
+
+function extractFencedBlocks(text: string): string[] {
+  const blocks: string[] = [];
+  const re = /```(?:json)?\s*\n?([\s\S]*?)```/gi;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const body = (m[1] ?? '').trim();
+    if (body) blocks.push(body);
+  }
+  return blocks;
+}
+
+/**
+ * Parse a relink judge response into a map of batch index -> quoted subject (or null).
+ * Tolerates markdown code fences, prose preambles/epilogues (including braces),
+ * inline `<think>...</think>` blocks, and truncated `subjects` arrays where
+ * complete entries can still be verified individually.
+ */
+export function parseSubjects(text: string, size: number): Map<number, string | null> | null {
+  if (!text || !text.trim()) return null;
+  const cleaned = stripThinkBlocks(text).trim();
+  const candidates = [...extractFencedBlocks(cleaned).reverse(), cleaned];
+
+  for (const candidate of candidates) {
+    try {
+      const direct = extractSubjectsMap(JSON.parse(candidate), size);
+      if (direct) return direct;
+    } catch { /* scan balanced objects below */ }
+
+    const objects = scanBalancedObjects(candidate);
+    for (let idx = objects.length - 1; idx >= 0; idx--) {
+      const found = extractSubjectsMap(objects[idx], size);
+      if (found) return found;
+    }
+  }
+
+  for (const candidate of candidates) {
+    const partial = recoverTruncatedSubjectsArray(candidate, size);
+    if (partial) return partial;
+  }
+
+  return null;
+}
+
+/**
+ * Per-batch output cap: confirmed `thinking: 'off'` routes keep the compact cap,
+ * while proxies and routes without a confirmed off-switch get safe headroom so
+ * hidden reasoning does not exhaust `max_tokens` before JSON starts (#11241).
+ */
+export function relinkBatchMaxTokens(model: string, batchSize: number): number {
+  const base = RELINK_BASE_TOKENS + batchSize * RELINK_PER_FACT_TOKENS;
+  return thinkingOffControl(model)?.disables ? base : Math.max(base, RELINK_REASONING_HEADROOM_TOKENS);
+}
+
+function buildSafeSnippet(text: string, allowSnippet: boolean): string | undefined {
+  if (!allowSnippet) return undefined;
+  const collapsed = text.replace(/\s+/g, ' ').trim();
+  if (!collapsed) return undefined;
+  const redacted = redactFindings(collapsed).text;
+  return redacted.length > DIAGNOSTIC_SNIPPET_MAX_CHARS
+    ? `${redacted.slice(0, DIAGNOSTIC_SNIPPET_MAX_CHARS - 3)}...`
+    : redacted;
+}
+
+function buildDiagnostic(
+  result: ChatResult,
+  subjects: Map<number, string | null> | null,
+  batchSize: number,
+  maxTokens: number,
+  retried: boolean,
+  allowSnippet: boolean,
+): RelinkModelDiagnostic {
+  let kind: RelinkModelDiagnosticKind;
+  if (result.stopReason === 'refusal') kind = 'refused';
+  else if (result.stopReason === 'content_filter') kind = 'content_filter';
+  else if (result.stopReason === 'length') kind = 'length_truncated';
+  else if (!subjects && result.text.trim().length === 0) kind = 'empty_response';
+  else if (!subjects || subjects.size === 0) kind = 'unparseable';
+  else kind = 'partial_batch';
+
+  const snippet = buildSafeSnippet(result.text, allowSnippet);
+  const reasoning = result.usage?.reasoning_tokens;
+  return {
+    kind,
+    stop_reason: result.stopReason,
+    output_tokens: result.usage?.output_tokens ?? 0,
+    ...(typeof reasoning === 'number' && Number.isFinite(reasoning) ? { reasoning_tokens: reasoning } : {}),
+    response_chars: result.text.length,
+    max_tokens: maxTokens,
+    retried,
+    ...(snippet ? { snippet } : {}),
+  };
 }
 
 function quotesWholeName(fact: string, subject: string): boolean {
@@ -89,16 +260,61 @@ export function estimateModelTokens(facts: Array<{ fact: string }>): { input: nu
 /**
  * Judge one batch. Provider failures propagate (the caller maps them to
  * `model_unavailable` or, for a spent budget, `budget_exhausted`); unreadable
- * output becomes `model_unparseable` for the whole batch.
+ * output becomes `model_unparseable` for missing/unparsed facts and emits an
+ * actionable diagnostic via `opts.onDiagnostic`.
  */
-export async function judgeBatch(engine: BrainEngine, sourceId: string, model: string,
-  batch: Array<{ id: number; fact: string; resolved?: string[] }>, signal?: AbortSignal): Promise<ModelVerdict[]> {
+export async function judgeBatch(
+  engine: BrainEngine,
+  sourceId: string,
+  model: string,
+  batch: Array<{ id: number; fact: string; resolved?: string[]; visibility?: 'private' | 'world' }>,
+  signal?: AbortSignal,
+  opts?: { onDiagnostic?: (diagnostic: RelinkModelDiagnostic) => void },
+): Promise<ModelVerdict[]> {
   const { chat } = await import('../ai/gateway.ts');
-  const result = await chat({
-    model, system: SYSTEM, messages: [{ role: 'user', content: render(batch) }],
-    maxTokens: 64 + batch.length * 40, temperature: 0, abortSignal: signal, responseSchema: RESPONSE_SCHEMA, thinking: 'off',
+  const prompt = render(batch);
+  const firstMaxTokens = relinkBatchMaxTokens(model, batch.length);
+  const parseIfAllowed = (res: ChatResult) =>
+    res.stopReason === 'refusal' || res.stopReason === 'content_filter' ? null : parseSubjects(res.text, batch.length);
+
+  let result = await chat({
+    model, system: SYSTEM, messages: [{ role: 'user', content: prompt }],
+    maxTokens: firstMaxTokens, temperature: 0, abortSignal: signal, responseSchema: RESPONSE_SCHEMA, thinking: 'off',
   });
-  const subjects = result.stopReason === 'refusal' || result.stopReason === 'content_filter' ? null : parseSubjects(result.text, batch.length);
+  let subjects = parseIfAllowed(result);
+  let effectiveMaxTokens = firstMaxTokens;
+  let retried = false;
+
+  // Retry once with higher headroom when hidden reasoning or a long batch hits `stopReason === 'length'`.
+  if (result.stopReason === 'length' && (!subjects || subjects.size < batch.length)) {
+    const retryMaxTokens = Math.min(RELINK_LENGTH_RETRY_MAX_TOKENS, Math.max(firstMaxTokens * 2, 8192));
+    if (retryMaxTokens > firstMaxTokens) {
+      retried = true;
+      try {
+        const retryResult = await chat({
+          model, system: SYSTEM, messages: [{ role: 'user', content: prompt }],
+          maxTokens: retryMaxTokens, temperature: 0, abortSignal: signal, responseSchema: RESPONSE_SCHEMA, thinking: 'off',
+        });
+        const retrySubjects = parseIfAllowed(retryResult);
+        const retryCount = retrySubjects?.size ?? -1;
+        const firstCount = subjects?.size ?? -1;
+        if (retryCount >= firstCount) {
+          result = retryResult;
+          subjects = retrySubjects;
+          effectiveMaxTokens = retryMaxTokens;
+        }
+      } catch (err) {
+        if (err instanceof BudgetExhausted || (err as Error)?.name === 'AbortError') throw err;
+        // Keep the first attempt's result/diagnostic if the endpoint rejects the expanded maxTokens.
+      }
+    }
+  }
+
+  const allowSnippet = !batch.some(f => f.visibility === 'private');
+  if (!subjects || subjects.size < batch.length) {
+    opts?.onDiagnostic?.(buildDiagnostic(result, subjects, batch.length, effectiveMaxTokens, retried, allowSnippet));
+  }
+
   if (!subjects) return batch.map(f => ({ id: f.id, slug: null, reason: 'model_unparseable' as const }));
   const out: ModelVerdict[] = [];
   for (const [i, f] of batch.entries()) {

@@ -156,6 +156,15 @@ export function formatRelinkReport(report: RelinkReport, args: string[]): string
     for (const [reason, n] of skipped.sort((a, b) => b[1] - a[1])) lines.push(`  ${reason}: ${n}. ${RELINK_REASONS[reason].fix}`);
   }
   if (report.fence_owned) lines.push(`  fence_owned: ${report.fence_owned} (not examined). ${RELINK_REASONS.fence_owned.fix}`);
+  if (report.model_diagnostics?.length) {
+    lines.push(`Model diagnostics (first ${report.model_diagnostics.length} batch issue(s)):`);
+    for (const d of report.model_diagnostics) {
+      const tokens = d.reasoning_tokens !== undefined ? `${d.output_tokens} (reasoning ${d.reasoning_tokens})` : String(d.output_tokens);
+      const retryTag = d.retried ? ', retried' : '';
+      const preview = d.snippet ? `, preview: ${JSON.stringify(d.snippet)}` : '';
+      lines.push(`  ${d.kind}: stop_reason=${d.stop_reason}, output_tokens=${tokens}, max_tokens=${d.max_tokens}, response_chars=${d.response_chars}${retryTag}${preview}`);
+    }
+  }
   for (const [outcome, list] of Object.entries(report.examples)) {
     lines.push(`Examples (${outcome}):`);
     for (const e of list) lines.push(`  #${e.id} ${e.fact}${e.target ? ` -> ${e.target}` : ''}`);
