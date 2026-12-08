@@ -1,0 +1,61 @@
+name: Rust master preservation
+
+# Separate from rust-engine.yml: no path filter can suppress this required-check
+# candidate when a cut drops files outside rust/. Branch protection is configured
+# separately by the repository operator, not by this workflow.
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-master-preserved-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  master-preserved:
+    name: Rust master preserved (advisory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # Execute only trusted base code; fetch the PR as Git data.
+          ref: master
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: '1.4.4'
+      - name: Refuse unapproved master tree differences
+        shell: bash
+        env:
+          HEAD_BRANCH: ${{ github.head_ref }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_HEAD" =~ ^[a-f0-9]{40}$ ]]
+          cd "$GITHUB_WORKSPACE"
+          git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
+          git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
+          [[ "$(git rev-parse FETCH_HEAD)" = "$PR_HEAD" ]]
+          checker="$RUNNER_TEMP/master-preserved.ts"
+          bootstrap=()
+          if git cat-file -e origin/master:scripts/check-master-preserved.ts; then
+            git show origin/master:scripts/check-master-preserved.ts > "$checker"
+          elif [[ "$PR_NUMBER" = 11220 ]]; then
+            # One-time rollout only; remove this route after the first merge.
+            git show "$PR_HEAD":scripts/check-master-preserved.ts > "$checker"
+            bootstrap=(--bootstrap-policy)
+            echo 'master-preserved: BOOTSTRAP (PR 11220 only; checker absent from master)'
+          else
+            echo 'master-preserved: ERROR: trusted checker missing' >&2
+            exit 2
+          fi
+          cd "$RUNNER_TEMP"
+          bun --no-env-file "$checker" --repo "$GITHUB_WORKSPACE" --head "$PR_HEAD" --no-fetch --branch "$HEAD_BRANCH" "${bootstrap[@]}"
