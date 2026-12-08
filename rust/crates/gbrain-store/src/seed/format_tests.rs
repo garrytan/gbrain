@@ -163,15 +163,17 @@ fn the_numbers_are_pinned() {
         "the native line, which this change does not move"
     );
     assert_eq!(
-        SEEDED_FORMAT_VERSION, 27,
+        SEEDED_FORMAT_VERSION, 28,
         "the number reserved for seeded stores"
     );
     assert_eq!(
         FORMAT_VERSIONS,
-        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20, 25, 26, 27]
+        &[
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20, 25, 26, 27, 28
+        ]
     );
     assert!(crate::format::is_seeded(26));
-    assert!(crate::format::is_seeded(27));
+    assert!(crate::format::is_seeded(28));
     assert!(
         crate::format::is_seeded(19),
         "the number the previous build wrote for a seeded store"
@@ -179,10 +181,10 @@ fn the_numbers_are_pinned() {
     assert_eq!(crate::format::records_format(19), 20);
     assert!(crate::format::needs_upgrade(19));
     assert!(!crate::format::needs_upgrade(26));
-    assert!(!crate::format::needs_upgrade(27));
+    assert!(!crate::format::needs_upgrade(28));
     for &native in FORMAT_VERSIONS
         .iter()
-        .filter(|&&v| v != 19 && v != 26 && v != 27)
+        .filter(|&&v| v != 19 && v != 26 && v != 27 && v != 28)
     {
         assert!(!crate::format::is_seeded(native));
         assert!(crate::format::needs_native_upgrade(native) == (native < FORMAT_VERSION));
@@ -190,7 +192,7 @@ fn the_numbers_are_pinned() {
     assert!(
         !crate::format::needs_native_upgrade(19)
             && !crate::format::needs_native_upgrade(26)
-            && !crate::format::needs_native_upgrade(27),
+            && !crate::format::needs_native_upgrade(28),
         "a seeded store is not a native store to upgrade"
     );
 }
@@ -371,7 +373,7 @@ fn a_store_at_a_number_this_build_does_not_know_is_refused_and_changes_no_byte()
             assert!(
                 error
                     .message
-                    .contains("[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20, 25, 26, 27]"),
+                    .contains("[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20, 25, 26, 27, 28]"),
                 "{}",
                 error.message
             );
@@ -508,8 +510,8 @@ fn a_store_the_previous_build_seeded_at_format_7_moves_to_the_seeded_number_when
 }
 
 /// (MF-2) A shadow store the build before format 25 seeded carries the seeded number 19. This build opens it, builds
-/// the segment-text index in the upgrade's one transaction and moves it to the seeded number 27, with its owner-only
-/// marks, its seed record and its rows intact. From then on the build that knows 19 but not 27 refuses it and changes
+/// the segment-text index in the upgrade's one transaction and moves it to the seeded number 28, with its owner-only
+/// marks, its seed record and its rows intact. From then on the build that knows 19 but not 28 refuses it and changes
 /// no byte: it would write pages without keeping the new index up to date.
 #[test]
 fn a_store_the_previous_build_seeded_at_19_moves_to_27_with_its_marks_and_the_previous_build_refuses_it()
@@ -551,7 +553,7 @@ fn a_store_the_previous_build_seeded_at_19_moves_to_27_with_its_marks_and_the_pr
     let at_19 = records();
     let store = open(&dir);
     assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
-    assert_eq!(SEEDED_FORMAT_VERSION, 27);
+    assert_eq!(SEEDED_FORMAT_VERSION, 28);
     assert_eq!(marker(&store), kept, "the owner-only mark marker");
     assert!(
         crate::owner_only_marks::any_marked(&*store.read().unwrap()).unwrap(),
@@ -592,10 +594,10 @@ fn a_store_the_previous_build_seeded_at_19_moves_to_27_with_its_marks_and_the_pr
         &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20],
     )
     .err()
-    .expect("the build that knows 19 but not 27 must refuse the store");
+    .expect("the build that knows 19 but not 28 must refuse the store");
     assert_eq!(error.code, crate::error::FORMAT_UNKNOWN);
     assert!(
-        error.message.contains("store format 27,"),
+        error.message.contains("store format 28,"),
         "{}",
         error.message
     );

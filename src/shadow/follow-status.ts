@@ -24,9 +24,9 @@ import { outstandingReceipts, readWriteSnapshot } from './write-compare.ts';
 export interface ProbeRecord {
   state: 'pass' | 'fail' | 'not_run'; checked_at: string | null; server_version: string | null; collation: string | null; mismatches: number;
   ctype: string | null; locale_provider: string | null; locale: string | null;
-  /** Where the primary's lower() or [[:space:]] differs from PGLite's: first 50 as 'U+XXXX', and the total. */
+  /** Where the primary's lower() or [[:space:]] differs from the validated source fold: first 50 as 'U+XXXX', and the total. */
   differing_code_points: string[]; differing_code_points_total: number;
-  /** Corpus sample rows fingerprinting differently from PGLite (first names, never text); stored facts holding a differing code point. */
+  /** Corpus sample rows fingerprinting differently from the native fixture (en-US uses its validated table and actual-store corpus) (first names, never text); stored facts holding a differing code point. */
   corpus_mismatches: number; corpus_mismatch_rows: string[]; facts_with_differing_code_points: number;
   /**
    * Purge tombstones on the primary when code points differ (a count; 0 when none differ): a tombstone keeps only the claim's

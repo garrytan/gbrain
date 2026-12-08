@@ -6,10 +6,12 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import type { FactFingerprints } from '../core/rust-engine/store.ts';
+import { foldReference, probeSeedFingerprintContext } from './seed-fingerprint-context.ts';
 import { FOLD_TABLE_SQL } from '../core/engine-sql/seed-fingerprint.ts';
 import { NOT_RUN_PROBE, type ProbeRecord } from './follow-status.ts';
 
 export const PROBE_CORPUS: readonly string[] = [
+  'Alpha\u0085Beta.', 'Alpha\u1680Beta.', '\u24B6lpha Beta.',
   'Hello, World.', 'hello, world.', '  Hello,   World.  ', 'C++', '.NET', '3.5', 'Version 3.5 shipped.', 'He said: "stop!"',
   'tab\tseparated\tvalues', 'new\nline\r\nbreaks', 'non\u00a0breaking\u00a0space', 'ÉCOLE Ünïcode İstanbul', 'straße STRASSE', 'ΣΊΣΥΦΟΣ',
   'emoji \u{1F600} claim', 'a.b.c', '...', '', ' ', 'Mixed CASE and punctuation; semi-colons, commas!',
@@ -72,6 +74,7 @@ export function differingCodePoints(rows: readonly CharRow[], ref: Pick<Fixture,
  * differing code point explains fails too.
  */
 function probeState(mismatches: number, m: ProbeMeta): 'pass' | 'fail' {
+  if (mismatches > 0) return 'fail';
   if (m.differing_code_points_total > 0) return m.facts_with_differing_code_points > 0 || (m.fact_purges_unverifiable ?? 0) > 0 ? 'fail' : 'pass';
   return mismatches + m.corpus_mismatches > 0 ? 'fail' : 'pass';
 }
@@ -85,11 +88,14 @@ export async function probeOnPrimary(engine: BrainEngine): Promise<{ sql: Finger
   // lower() and [[:space:]] for every scalar value in one pass; the last arm is the word-final sigma rule.
   const chars = (await engine.executeRaw<Record<string, unknown>>(
     `/* shadow-follow read */ ${FOLD_TABLE_SQL}`)).map(charRow);
-  const differing = differingCodePoints(chars, ref);
+  // The reference is the validated fold this source seeds, not PGLite's native table.
+  // The follower compares discriminating corpus hashes with its actual store before accepting this evidence.
+  const context = await probeSeedFingerprintContext((sql, params) => engine.executeRaw(sql, params ?? [])).catch(() => null);
+  const differing = differingCodePoints(chars, context ? await foldReference(context) : ref);
   let seeded = 0;
   const sample = ref.rows.filter((r) => !r.name.startsWith('seeded ') || seeded++ % SAMPLE_EVERY === 0);
   const got = await sqlFingerprints(engine, sample.map((r) => (r.rep ? r.rep[0].repeat(r.rep[1]) + r.rep[2] : r.text ?? '')));
-  const wrong = sample.filter((r, i) => got[i]?.[0] !== r.fingerprint || got[i]?.[1] !== r.fingerprint_v1).map((r) => r.name);
+  const wrong = context === 'en-us-v1' ? [] : sample.filter((r, i) => got[i]?.[0] !== r.fingerprint || got[i]?.[1] !== r.fingerprint_v1).map((r) => r.name);
   // Counts only, never text: stored facts holding a differing code point (translate drops the listed characters), and purge
   // tombstones, which keep a claim hash the primary computed while the claim itself is gone, so no code point can be checked.
   const counts = differing.length === 0 ? [] : await engine.executeRaw<{ n: number | string; p: number | string }>(

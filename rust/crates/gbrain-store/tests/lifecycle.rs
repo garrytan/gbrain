@@ -385,14 +385,14 @@ fn a_format_1_brain_is_upgraded_on_open_and_keeps_its_counts() {
 fn an_older_build_refuses_a_brain_in_the_new_format() {
     // What an older build does with this build's brains: `check_version` refuses any version it
     // does not list. This build lists formats 1 to 9, then 12, 13, 14, the previous seeded-store number 19,
-    // the previous native number 20, its own (never pinned as a literal), historical seeded 26, and current seeded 27.
+    // the previous native number 20, its own (never pinned as a literal), historical seeded 26, and current seeded 28.
     // Formats 10, 11, 15 to 18 and 21 to 24 belong to other branches and are not opened.
-    // A seeded store needs verified fingerprint context before a writable open can move it to 27.
+    // A seeded store needs verified fingerprint context before a writable open can move it to 28.
     let mut own: Vec<u32> = (1..=9).collect();
-    own.extend([12, 13, 14, 19, 20, FORMAT_VERSION, 26, 27]);
+    own.extend([12, 13, 14, 19, 20, FORMAT_VERSION, 26, 27, 28]);
     assert_eq!(gbrain_store::FORMAT_VERSIONS, own.as_slice());
     assert_eq!(gbrain_store::FORMAT_VERSIONS.first(), Some(&1));
-    assert_eq!(gbrain_store::SEEDED_FORMAT_VERSION, 27);
+    assert_eq!(gbrain_store::SEEDED_FORMAT_VERSION, 28);
     assert_ne!(FORMAT_VERSION, gbrain_store::SEEDED_FORMAT_VERSION);
     assert_eq!(
         gbrain_store::FORMAT_VERSIONS.last(),

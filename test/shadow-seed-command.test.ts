@@ -355,7 +355,7 @@ describe('stops', () => {
       expect(restarted.code).toBe(0);
       expect(restarted.err).toContain('--restart deleted the partial Rust store');
       expect(readSeedRecord(dir)).not.toBeNull();
-      expect(JSON.parse(readFileSync(join(store, 'FORMAT'), 'utf8')).format_version).toBe(27);
+      expect(JSON.parse(readFileSync(join(store, 'FORMAT'), 'utf8')).format_version).toBe(28);
     });
   });
 

@@ -82,7 +82,7 @@ fn verified_master_format26_reads_unchanged_then_writable_open_moves_to27() {
         },
     )
     .unwrap();
-    assert_eq!(write.info().format_version, 27);
+    assert_eq!(write.info().format_version, 28);
     assert_eq!(
         write.get_config("fixture.text-rule").unwrap().as_deref(),
         Some("native-v1")
@@ -90,7 +90,7 @@ fn verified_master_format26_reads_unchanged_then_writable_open_moves_to27() {
     drop(write);
     let format: serde_json::Value =
         serde_json::from_slice(&fs::read(dir.join("FORMAT")).unwrap()).unwrap();
-    assert_eq!(format["format_version"], 27);
+    assert_eq!(format["format_version"], 28);
 }
 
 #[test]
@@ -111,10 +111,10 @@ fn verified_master_format26_resume_publishes27_on_first_seed_write() {
     store
         .configure_seed_fingerprint_context("seed-format26-native", "native-v1")
         .unwrap();
-    assert_eq!(store.info().format_version, 27);
+    assert_eq!(store.info().format_version, 28);
     let format: serde_json::Value =
         serde_json::from_slice(&fs::read(dir.join("FORMAT")).unwrap()).unwrap();
-    assert_eq!(format["format_version"], 27);
+    assert_eq!(format["format_version"], 28);
 }
 
 #[test]

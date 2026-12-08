@@ -5,17 +5,17 @@ Part of the store contract in [rust/README.md](../../README.md) ("The brain stor
 A brain's store format is the number in `FORMAT` and in the format record inside `records.redb`
 (`format_version`). A build opens the formats in `FORMAT_VERSIONS` (`addon.formatVersions`): every format
 from 1 to `FORMAT_VERSION` except the `allotted` ones in the registry below, with the one number
-`SEEDED_FORMAT_VERSION` (27), which only a shadow store (a store that holds a seed manifest) carries, and the older
-seeded numbers 19 and 26, which it opens only to upgrade them to 27 (formats 1 to 9, 12, 13, 14, 19, 20, 25, 26 and 27 today;
+`SEEDED_FORMAT_VERSION` (28), which only a shadow store (a store that holds a seed manifest) carries, and the older
+seeded numbers 19, 26 and 27, which it opens only to upgrade them to 28 (formats 1 to 9, 12, 13, 14, 19, 20, 25, 26, 27 and 28 today;
 `crates/gbrain-store/src/format.rs`). A brain at an older
 native format is upgraded to `FORMAT_VERSION` when it opens, every step in one write transaction
 (`upgrade_format` in `crates/gbrain-store/src/lib.rs`); a brain at a newer format, or at a format the build
 does not list, is refused.
 
-A store the seed writes is moved to 27 in the transaction that writes its seed manifest or its
+A store the seed writes is moved to 28 in the transaction that writes its seed manifest or its
 owner-only hold (`seed::claim`, `seed_owner_only_held`, `import_rows`), so a reseed into a new store
-writes 27 too. A store that holds a manifest and sits at a native format (an earlier build seeded it) is
-upgraded to `FORMAT_VERSION` and moved to 27 in the upgrade's one write transaction, so a crash between the
+writes 28 too. A store that holds a manifest and sits at a native format (an earlier build seeded it) is
+upgraded to `FORMAT_VERSION` and moved to 28 in the upgrade's one write transaction, so a crash between the
 two cannot leave it at the native number where a build of the native line would read it without its row marks
 (`seed::format_tests::a_crash_after_the_native_upgrade_commits_never_leaves_a_seeded_store_at_the_native_number`).
 One already at `FORMAT_VERSION` is moved by this build's next writable open (`seed::mark_seeded_at_open`), unless the caller opens with `OpenOptions::keep_seed_format` (the shadow seed
@@ -23,8 +23,8 @@ does, when it may resume a partial store): that open leaves the number alone and
 would upgrade is refused with `format_upgrade_refused` and no record is written; the format is read from the records, never
 from `FORMAT` alone, a record file another handle holds is `store_locked`, and a seed record with no format record is
 `store_corrupt`), and the seed's first write
-(`seed::claim`, a follow writer, `replace_interval`) moves it to 27. A store at the older seeded numbers 19 or 26 is upgraded on its next writable open only after its manifest context validates: the
-native steps from 20 (the format its records are at) to `FORMAT_VERSION` run and the number moves to 27, all in one
+(`seed::claim`, a follow writer, `replace_interval`) moves it to 28. A store at the older seeded numbers 19 or 26 is upgraded on its next writable open only after its manifest context validates: the
+native steps from 20 (the format its records are at) to `FORMAT_VERSION` run and the number moves to 28, all in one
 exclusive write transaction, so a crash leaves it at 19 with no new entry, and a build that knows only 19 refuses
 the upgraded store. A seeded store holds the records of
 `FORMAT_VERSION`: a native format change that rewrites records must upgrade a seeded store too. A read-only
@@ -34,7 +34,7 @@ time, and if `FORMAT` is missing from the directory of an open store the call fa
 handle keeps its number until the next open rebuilds the file (a transaction's commit does not fail for it: the handle keeps the number `FORMAT` holds and the next writable open repairs `FORMAT`); a rollback leaves both at the native number.
 A restore of a backup of such a store at a native number compares the archived number with the one it
 verified before its own open, so the restored store ends at the seeded number and the restore still succeeds. A native brain
-without a manifest never moves to a seeded number. A follow or digest pass leaves a store already at 27 there, and a snapshot copy (the drill's too) carries the number of the records it pinned ([`snapshot.md`](snapshot.md)). A missing, unknown, or incompatible context is refused before upgrades, format repair, or scans, so its bytes remain unchanged for a non-destructive reseed.
+without a manifest never moves to a seeded number. A follow or digest pass leaves a store already at 28 there, and a snapshot copy (the drill's too) carries the number of the records it pinned ([`snapshot.md`](snapshot.md)). A missing, unknown, or incompatible context is refused before upgrades, format repair, or scans, so its bytes remain unchanged for a non-destructive reseed.
 
 ## The registry
 
@@ -46,7 +46,7 @@ last shipped row, when a number repeats or skips, when a reserved row is not abo
 `seeded` row is not exactly `SEEDED_FORMAT_VERSION`, or when the native line reaches the seeded number. An
 `allotted` row is a number the trunk holds for another branch, and this build neither ships nor opens
 it. The `seeded` row is the one number this build writes that is not a step of the native line: native bumps
-never take 27. A `seeded-older` row is an earlier seeded number this build opens only to upgrade it to the
+never take 28. A `seeded-older` row is an earlier seeded number this build opens only to upgrade it to the
 `seeded` row's number.
 
 | Format | Status | Change | Branch and commit | Upgrade from the previous format |
@@ -69,15 +69,16 @@ never take 27. A `seeded-older` row is an earlier seeded number this build opens
 | 16 | allotted | Held by the trunk for the multi-user commit log; this build does not open it. Allotted, renumber at intake (EMBER-format:1505-PST): batch 17 does not ship this number. | rust-engine/mu-commit-log-format16 | Defined on that branch. |
 | 17 | allotted | Held by the trunk for the extract_atoms page and transcript ledgers; this build does not open it. | rust-engine/extract-atoms-state | Defined on that branch. |
 | 18 | allotted | Claimed by two other lanes' branches: the multi-user commit log and the page generation index; this build does not open it. | rust-engine/multiuser (commit log, opt-in) and rust-engine/refresh-evidence-reads-h2 (page generation) | Defined on those branches. |
-| 19 | seeded-older | Superseded as the seeded number by 27 (format 25): this build opens a store at 19 only to upgrade it, in one exclusive write transaction, to 27, after the native steps from 20 to 25 run on its records (`format::OLDER_SEEDED_FORMATS`). Before that: A store the seed wrote (it holds a seed manifest) is written at 19, apart from the native line (`FORMAT_VERSION`, 20 today). The records are those of the native format; the number is the change. Seeded shadow stores only; a native build never lists 19. A build without the seeded number reads a native-numbered shadow store without the row marks the seed writes with the owner-only mirror (`owner_only_mirror`), so it would show private rows as public; at 19 that build refuses the store (`format_unknown`) instead. | vorflux/privport-dec4-followup | A recognized manifest context moves to 27 on the next writable open; a missing, unknown, or incompatible context refuses before mutation. |
+| 19 | seeded-older | Superseded as the seeded number by 28 (format 25): this build opens a store at 19 only to upgrade it, in one exclusive write transaction, to 28, after the native steps from 20 to 25 run on its records (`format::OLDER_SEEDED_FORMATS`). Before that: A store the seed wrote (it holds a seed manifest) is written at 19, apart from the native line (`FORMAT_VERSION`, 20 today). The records are those of the native format; the number is the change. Seeded shadow stores only; a native build never lists 19. A build without the seeded number reads a native-numbered shadow store without the row marks the seed writes with the owner-only mirror (`owner_only_mirror`), so it would show private rows as public; at 19 that build refuses the store (`format_unknown`) instead. | vorflux/privport-dec4-followup | A recognized manifest context moves to 28 on the next writable open; a missing, unknown, or incompatible context refuses before mutation. |
 | 20 | shipped | On a store with one writer, each write that stages keyword postings moves a budgeted slice of the pending records into the postings (`keyword/prefold.rs`), so no save folds every pending record at once. A pending document's posting keys may then hold terms its forward record does not list; every keyword read still takes the pending record, so results are unchanged, and whatever replaces or drops a pending record first deletes those keys (`pending::clear_prefolded`). The walk's position is a record of its own (`R 0x0A`), written in the step's commit, so a process per save goes on where the last one stopped. A statement of an explicit transaction stages and steps the same way, and a rollback takes the step and its position back with it. Store format 20 is the next free number above the census maximum when this change was pushed (19 was held for stores that were not pushed yet and is now the `seeded` row above); the trunk may renumber it at merge by landing order, by changing `FORMAT_VERSION`. | vorflux/rust-fold-prefold, the commit "Saves no longer stall when keyword records fold" | Nothing to convert: a format-14 brain has no pre-folded key, so the step writes only the format record, and every other record stays byte for byte. A build that stops at format 14 refuses a format-20 brain as newer, because its next edit of a partly pre-folded document would leave a dropped term's key behind; going back means a re-seed. |
 | 21 | allotted | Claimed by a held branch that is not on the trunk and not in parts 5 to 9; this build does not open it. | held branch (trunk allotment) | Defined on that branch. |
 | 22 | allotted | Claimed by a held branch that is not on the trunk and not in parts 5 to 9; this build does not open it. | held branch (trunk allotment) | Defined on that branch. |
 | 23 | allotted | Unclaimed, skipped by the trunk so that no claim can collide with it; this build does not open it. | none (skipped by the trunk) | None. |
 | 24 | allotted | Claimed by a held branch that is not on the trunk and not in parts 5 to 9; this build does not open it. | held branch (trunk allotment) | Defined on that branch. |
-| 25 | shipped | The keyed lookups gain the segment-text entries (`keyed_index::SEGMENT_NAMED` `0x0A`: source, NUL, text sha256, manifest key; `keyed_index::SEGMENT_RECORDED` `0x0B`: source, NUL, text sha256, staging id; [keyed-index.md](keyed-index.md)), derived from each segmented-body manifest row and each text a body staging recorded. A page purge's claim sweep, segment-text delete and receipt text probes, and the retention purge, look up the texts they test instead of reading every manifest row and staging of the store once per statement (MF-2, page-body purge memory). Store format 25 is the trunk's allotment (formats 21 to 24 are skipped). | vorflux/mf2-purge-memory | On open, in one write transaction (`keyed_index::build_segment_refs`): every manifest row and recorded text derives its entry; nothing else is rewritten. A build that stops at 20 refuses a 25 brain, because its writes would leave a manifest row without its entry and a purge of this build would then delete a text a page still names. A seeded store at 19 or 26 takes the same native step before its recognized context moves it to 27. |
-| 26 | seeded-older | Superseded by seeded format 27. This build opens a 26 store only after first proving its manifest carries recognized fingerprint context; a missing or unknown context is not a usable seeded store. | prior seeded format | The initial read refuses a missing, unknown, or incompatible fingerprint context with `shadow_reseed_required`, without inferring a locale or changing bytes. A recognized context moves to 27 on the next writable open. |
-| 27 | seeded | A store the seed writes (it holds a seed manifest with `fingerprint_context: native-v1` or `en-us-v1`) is written at 27, apart from the native line (`FORMAT_VERSION`, 25 today). The records are those of the native format; the number protects both seeded row marks and mandatory source fingerprint semantics. Seeded shadow stores only; never add 27 to a native `FORMAT_VERSIONS` list. A build that knows 26 but not 27 refuses the store and cannot ignore or erase the context. | withdrawal locale boundary | A fresh seed writes context and the format record in one transaction with its ownership claim. From 19 or 26, the normal native records upgrade runs and the number moves to 27; only a manifest whose context is recognized may be used. |
+| 25 | shipped | The keyed lookups gain the segment-text entries (`keyed_index::SEGMENT_NAMED` `0x0A`: source, NUL, text sha256, manifest key; `keyed_index::SEGMENT_RECORDED` `0x0B`: source, NUL, text sha256, staging id; [keyed-index.md](keyed-index.md)), derived from each segmented-body manifest row and each text a body staging recorded. A page purge's claim sweep, segment-text delete and receipt text probes, and the retention purge, look up the texts they test instead of reading every manifest row and staging of the store once per statement (MF-2, page-body purge memory). Store format 25 is the trunk's allotment (formats 21 to 24 are skipped). | vorflux/mf2-purge-memory | On open, in one write transaction (`keyed_index::build_segment_refs`): every manifest row and recorded text derives its entry; nothing else is rewritten. A build that stops at 20 refuses a 25 brain, because its writes would leave a manifest row without its entry and a purge of this build would then delete a text a page still names. A seeded store at 19 or 26 takes the same native step before its recognized context moves it to 28. |
+| 26 | seeded-older | Superseded by seeded format 28. This build opens a 26 store only after first proving its manifest carries recognized fingerprint context; a missing or unknown context is not a usable seeded store. | prior seeded format | The initial read refuses a missing, unknown, or incompatible fingerprint context with `shadow_reseed_required`, without inferring a locale or changing bytes. A recognized context moves to 28 on the next writable open. |
+| 27 | seeded-older | Replaced by 28: earlier builds at 27 can write native purge hashes into en-US seeds. | prior context build | Validated manifests upgrade to 28 on writable open; old builds then refuse. |
+| 28 | seeded | A store the seed writes (it holds a seed manifest with `fingerprint_context: native-v1` or `en-us-v1`) is written at 28, apart from the native line (`FORMAT_VERSION`, 25 today). The records are those of the native format; the number protects both seeded row marks and mandatory source fingerprint semantics. Seeded shadow stores only; never add 28 to a native `FORMAT_VERSIONS` list. A build that knows 26 but not 28 refuses the store and cannot ignore or erase the context. | withdrawal locale boundary | A fresh seed writes context and the format record in one transaction with its ownership claim. From 19 or 26, the normal native records upgrade runs and the number moves to 28; only a manifest whose context is recognized may be used. |
 
 ## Older builds
 
@@ -126,8 +127,8 @@ Pinned by `older_build_tests` in `crates/gbrain-store/src/lib.rs`: a format-3 br
 that knows `[1, 2]`, and the next format against every build from format 1 on, with and without
 `FORMAT`, compare every file byte for byte before and after the refused open.
 
-A rollback to an older build therefore refuses only the shadow stores this build seeded (format 27), and a build of the format-20 line also refuses every
-brain this build opened (format 25, seeded 27).
+A rollback to an older build therefore refuses only the shadow stores this build seeded (format 28), and a build of the format-20 line also refuses every
+brain this build opened (format 25, seeded 28).
 The older build's `gbrain engine shadow reseed` and `seed --reseed` cannot retire such a store: they open
 it to hold its lock while they move it, and the open is refused (`store_unreadable`). Going back instead
 takes these steps, in order: `gbrain engine shadow stop`; install the older build; move `store/` and
@@ -147,3 +148,5 @@ Rust brain yet (it needs `executeRaw`), so the only way back today is to import 
 into a brain the older build opens, which loses what exists only in the Rust brain. The design keeps
 this open until `rust` can be selected (`docs/designs/RUST_ENGINE.md`, "Open before `rust` can be
 selected").
+
+Format 28 is a rollback barrier: the older format-27 build can write native purge hashes into an en-US seed. Its existing unknown-format check refuses 28 before any write. Upgrade gbrain instead of downgrading this store.
