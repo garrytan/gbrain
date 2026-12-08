@@ -24,16 +24,15 @@ import { takeWakeshiftEnvKey } from './wakeshift-env-key.ts';
 const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^\r\n]*)$/;
 
 /**
- * Parse `<dir>/.env` and fill process.env with its assignments.
- *
- * `resolveDir` is a thunk (not a precomputed string) so an invalid
- * GBRAIN_HOME — configDir() throws on relative or `..` paths — stays inside
- * this function's catch instead of turning loadConfig into a throw site.
+ * Read-only parser for `<dir>/.env`. Never mutates `process.env` and returns
+ * `{}` when the file is missing, unreadable, or `resolveDir` throws on an
+ * invalid GBRAIN_HOME.
  */
-export function loadGbrainEnvFile(resolveDir: () => string): void {
+export function readGbrainEnvFileValues(resolveDir: () => string): Record<string, string> {
+  const values: Record<string, string> = {};
   try {
     const envPath = join(resolveDir(), '.env');
-    if (!existsSync(envPath)) return;
+    if (!existsSync(envPath)) return values;
     const raw = readFileSync(envPath, 'utf-8');
     for (const rawLine of splitDotenvLines(raw)) {
       const line = rawLine.trim();
@@ -52,12 +51,32 @@ export function loadGbrainEnvFile(resolveDir: () => string): void {
         const hash = value.indexOf(' #');
         if (hash !== -1) value = value.slice(0, hash).trim();
       }
-      // Shell-exported env always wins; empty values never land.
-      if (value && !(key in process.env)) process.env[key] = value;
+      // Preserve first-assignment-wins semantics (matching process.env fill order).
+      // Empty values are skipped except GBRAIN_TELEMETRY_URL="" which is the
+      // documented disable switch for the live default telemetry endpoint.
+      if ((value || key === 'GBRAIN_TELEMETRY_URL') && !(key in values)) values[key] = value;
     }
-  } catch {
-    // The file is optional — missing, unreadable, or an invalid home dir
-    // must not break config loading.
+  } catch { // silent-read-ok: ~/.gbrain/.env is optional; missing, unreadable, or invalid home dir returns empty values
+  }
+  return values;
+}
+
+/**
+ * Parse `<dir>/.env` and fill process.env with its assignments.
+ *
+ * `resolveDir` is a thunk (not a precomputed string) so an invalid
+ * GBRAIN_HOME — configDir() throws on relative or `..` paths — stays inside
+ * this function's catch instead of turning loadConfig into a throw site.
+ */
+export function loadGbrainEnvFile(resolveDir: () => string): void {
+  try {
+    const values = readGbrainEnvFileValues(resolveDir);
+    for (const [key, value] of Object.entries(values)) {
+      // Shell-exported env always wins; empty values are skipped except
+      // GBRAIN_TELEMETRY_URL="" which is the documented disable switch for the
+      // live default telemetry endpoint.
+      if ((value || key === 'GBRAIN_TELEMETRY_URL') && !(key in process.env)) process.env[key] = value;
+    }
   } finally {
     takeWakeshiftEnvKey();
   }

@@ -2,7 +2,10 @@
 import { activationSuppressedSql } from '../eligibility/sql.ts';
 import { heldRowSql } from '../eligibility/fence-overlay.ts';
 import { holdAppliesToPageSql } from '../write-gate-binding.ts';
-import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import { unverifiedExtractionFragment } from '../extraction-review.ts';
+import { buildVisibilityClause } from '../search/sql-ranking.ts';
+import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { renderFragment, sourceScopeFragment, sqlFragment, trustedSql } from './fragment.ts';
 
 /** The engine's `executeRaw` (bound), with the two bounds these reads use. */
 export type EngineRawRead = <R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number; jitOff?: boolean; prepare?: boolean }) => Promise<R[]>;
@@ -62,4 +65,29 @@ export async function readFenceOverlayRows(raw: EngineRawRead, page: { sourceId:
   ORDER BY i.ord`);
   const rows = await raw<{ row_num: number | string; page_tier: string | null; row_tier: string | null; row_flagged: boolean | null; purged: boolean; held: boolean; narrower: boolean }>(text, params);
   return rows.map(r => ({ row_num: Number(r.row_num), page_tier: r.page_tier, row_tier: r.row_tier, row_flagged: r.row_flagged, purged: r.purged === true, held: r.held === true, narrower: r.narrower === true }));
+}
+
+/** One unverified auto-extracted page waiting for review (the `extraction_pending` op's `pending` list). */
+export interface ExtractionPendingRow { slug: string; title: string; type: string; source_id: string; extracted_from: string | null; created_at: string }
+
+/**
+ * The unverified auto-extracted pages (extraction-review.ts `unverifiedExtractionFragment`) that are live, served, in
+ * an unarchived source and unquarantined (sql-ranking.ts `buildVisibilityClause`), newest first. `excludePrivate` adds
+ * the caller page-read policy list_pages applies (private-visibility.ts `privatePagesFilterForCaller`: private pages,
+ * folder rules, readable_by, owner-only sources). A set `sourceIds` wins over `sourceId`, and an explicit empty list
+ * reads no rows.
+ */
+export async function listExtractionPendingPages(raw: EngineRawRead, opts: { sourceIds?: readonly string[]; sourceId?: string; limit: number; offset: number; excludePrivate?: boolean }): Promise<ExtractionPendingRow[]> {
+  // The list_pages page-read policy (pages.ts listPages); a page list needs no safe-chunk filter.
+  const privacy = trustedSql(opts.excludePrivate === true ? ` AND ${privatePagesFilterForCaller('p')}` : '');
+  const { text, params } = renderFragment(sqlFragment`SELECT p.slug, p.title, p.type, p.source_id,
+              p.frontmatter ->> 'source' AS extracted_from,
+              p.created_at::text AS created_at
+       FROM pages p
+       JOIN sources s ON s.id = p.source_id
+       WHERE ${trustedSql(unverifiedExtractionFragment('p'))}
+         ${trustedSql(buildVisibilityClause('p', 's'))}${privacy}${sourceScopeFragment('p.source_id', opts)}
+       ORDER BY p.created_at DESC
+       LIMIT ${opts.limit} OFFSET ${opts.offset}`);
+  return raw<ExtractionPendingRow>(text, params);
 }

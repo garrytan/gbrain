@@ -76,9 +76,9 @@ export interface CheckoutRefusalDetail { origin: CheckoutRefusalOrigin; stage?: 
 export interface PendingImportDetail { origin: 'pending_import' | 'sync_held'; stage?: PublicationStage; attempt?: { consumer_version: string; consumer_host_id: string | null } }
 /** GST-1601: the cause of any other source_changed refusal, from its message (verb-errors.ts writeFailureDiagnostic). */
 export const SOURCE_CHANGED_ORIGINS = ['file_database_drift', 'canonical_path_occupied', 'raw_file_changed', 'pinned_git_worktree_conflict', 'unsafe_file_target',
-  'source_binding_changed', 'unbound_source'] as const;
+  'source_binding_changed', 'unbound_source', 'uncommitted_local_edit'] as const;
 export type SourceChangedOrigin = typeof SOURCE_CHANGED_ORIGINS[number];
-export interface SourceChangedDetail { origin: SourceChangedOrigin; stage?: PublicationStage; attempt?: { consumer_version: string; consumer_host_id: string | null } }
+export interface SourceChangedDetail { origin: SourceChangedOrigin; reason?: SourceChangedOrigin; stage?: PublicationStage; attempt?: { consumer_version: string; consumer_host_id: string | null } }
 /**
  * #8729: a segmented write refused body_staging_expired: the staging it names and, when the flip found the generation it
  * would publish incomplete, what that generation's rows covered. Fixed identifiers and counts only; owner-only (`staging`

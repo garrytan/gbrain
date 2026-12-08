@@ -156,7 +156,7 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       // never rendered as one string, so a page of any size can be struck.
       const struckFile = await unreadPageFile(engine, snapshot, undefined, { ...snapshotLedger(snapshot), withdrawals: [...snapshot.withdrawals, withdrawal] });
       if (struckFile.hash === (await unreadPageFile(engine, snapshot)).hash) return undefined;
-      const file = await prepareFileTarget(engine, target, snapshot, struckFile, undefined, { allowMissing: true, remote });
+      const file = await prepareFileTarget(engine, target, snapshot, struckFile, undefined, { allowMissing: true, remote, multiPageTargets });
       return file && file.content !== null && existsSync(file.path) ? file : undefined;
     }
     const page = await materializedPage(engine, snapshot.page);
@@ -164,17 +164,18 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
     const bodies = await overlayCanonicalBodies(query, page.compiled_truth, page.timeline ?? '', [...snapshot.withdrawals, withdrawal],
       { sourceId, marker: snapshot.globalPurges });
     if (bodies.compiled_truth === page.compiled_truth && bodies.timeline === (page.timeline ?? '')) return undefined;
-    const file = await prepareFileTarget(engine, target, snapshot, serializePageToMarkdown({ ...page, ...bodies }, snapshot.tags), undefined, { allowMissing: true, remote });
+    const file = await prepareFileTarget(engine, target, snapshot, serializePageToMarkdown({ ...page, ...bodies }, snapshot.tags), undefined, { allowMissing: true, remote, multiPageTargets });
     // A removal (a strict page turning private, git-declared.ts) is that transition's own write, never a withdrawal's.
     return file && file.content !== null && existsSync(file.path) ? file : undefined;
   };
+  const multiPageTargets = plan.slugs.some(slug => slug !== row.slug);
   const own = await engine.readPageSnapshot(row.slug, { sourceId, includeDeleted: true });
   if ((own?.page.id ?? null) !== row.page_id) throw pageIdentityError(own != null || row.page_id === null, 'The page of the forgotten fact was deleted or recreated.');
   // GST-2492: a fact held on a holding page for an entity with no page is struck at its own row, in the file and the
   // page, so a rebuild from Git does not bring it back; the claim-wide strike would also reach other entities' rows there.
   const held = isHoldingSlug(row.slug) && fact.source_markdown_slug === row.slug && fact.entity_slug !== null && fact.row_num !== null
     && plan.subject !== '*' && own && !own.page.deleted_at && row.worktree_id
-    ? await prepareFenceRowRetirement(engine, row, _config, row.slug, { rowNum: Number(fact.row_num), note: 'memory withdrawn', validUntil: new Date(withdrawnAt), forgotten: true }, signal)
+    ? await prepareFenceRowRetirement(engine, row, _config, row.slug, { rowNum: Number(fact.row_num), note: 'memory withdrawn', validUntil: new Date(withdrawnAt), forgotten: true, multiPageTargets }, signal)
     : null;
   const file = held ? held.file : await strike(row.slug, own);
   const companions: CompanionPage[] = [];
