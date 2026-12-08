@@ -30,6 +30,10 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HAVE_ADDON, type World, configEngine, editRecord, killOnce, primaryCount, resume, WT, closeWorlds, managedRows, open, runManaged, storePlan } from './helpers/managed-carry-world.ts';
 
+// The addon guard in this file, where the addon job's census reads it (scripts/trunk/addon-job-census.ts): with
+// GBRAIN_TEST_RUST_ADDON_REQUIRED=1 a missing addon is an error, not a skip.
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error('GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but the Rust addon is not built; run bun run rust:build');
+
 
 /** `gbrain engine swap --to rust --abort` against the world's config, home and primary (the primary stays open for the checks after). */
 async function abort(w: World, extra: string[] = [], over: Partial<EngineSwapCliDeps> = {}): Promise<{ code: number; stdout: string; error: string }> {

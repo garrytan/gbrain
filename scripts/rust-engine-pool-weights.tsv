@@ -13,6 +13,13 @@ write-compare	224
 engine-swap-run-1of3	200
 engine-swap-run-2of3	200
 engine-swap-run-3of3	200
+# New managed swap lanes: provisional weights until their first macOS timing receipt.
+engine-swap-abort	200
+engine-swap-carry-residue	200
+engine-swap-managed-carry-exits	200
+engine-swap-managed-carry-run	200
+engine-swap-managed-carry-sequence	200
+engine-swap-managed-failback-run	200
 parity-group-21	120
 parity-group-14	119
 parity-group-26	105

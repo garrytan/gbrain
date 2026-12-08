@@ -17,17 +17,18 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError, type OperationError as OperationErrorType } from '../ops/contract.ts';
-import { raiseManagedIdSequences, readBrainIdentityText, readPageIdsBySlug, readSourceIncarnations, writeModeRecordText } from '../engine-sql/managed-failback-sql.ts';
+import { raiseManagedIdSequences, readBrainIdentityText, readPageIdsBySlug, readSourceIncarnations, registerWriterProtocols, withEveryRow, writeModeRecordText } from '../engine-sql/managed-failback-sql.ts';
+import { disableRowSecurityForTransaction } from '../engine-sql/managed-carry-reads.ts';
 import { digestPlan, isoTimestamp, jsonbText, primaryKey, quoteIdent, readKeysetRows, tableColumns, withDigestSession } from '../persistence/graduation-digest.ts';
 import { graduationBlockers } from '../persistence/graduation-drain.ts';
 import { withGraduationRun } from '../persistence/graduation-schema.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import type { ColumnMeta, InventoryEntry } from '../persistence/engine-graduation.types.ts';
 import { managedStorageError, swapRefusal } from './refusals.ts';
-import { managedSwapSwitch } from './plan.ts';
+import { managedSwapSwitch, readClaimedSources } from './plan.ts';
 import type { SwapRecord } from './record.ts';
 import type { FailbackDiff } from './failback-copy.ts';
-import { MANAGED_FAILBACK_RELATIONS } from './failback-read.ts';
+import { MANAGED_FAILBACK_RELATIONS, refKey, type PageRef } from './failback-read.ts';
 
 /** One export page: each row maps a column to its Postgres text (null for SQL NULL); `next` is the opaque cursor of the next page. */
 export interface ManagedExportPage { rows: Array<Record<string, string | null>>; next: string | null }
@@ -55,7 +56,7 @@ export const MANAGED_FAILBACK_PAGE = 1000;
 /** The managed-mode tables failback leaves as they were at the swap, and why. */
 export const MANAGED_NOT_CARRIED: ReadonlyArray<{ relation: string; why: string }> = [
   { relation: 'persistence_consumers', why: 'a consumer registers again when it starts on the old primary' },
-  { relation: 'persistence_writer_protocols', why: 'a worktree whose owner epoch changed on Rust registers protocol 2 again before it publishes shared skills' },
+  { relation: 'persistence_writer_protocols', why: 'failback registers protocol 2 again, at the owner epoch the Rust engine holds, only for the active worktree of each carried skill request; every other row keeps its swap-time value' },
 ];
 
 export type ManagedUnavailable = 'managed_not_drained' | 'managed_identity_changed' | 'managed_publication_changed' | 'managed_source_identity' | 'managed_unbounded' | 'managed_export_unserved';
@@ -79,14 +80,26 @@ export const MANAGED_KNOWN_LIMITS: readonly string[] = [
   'sync_wanted_markers.job_id comes back null (the Rust store does not hold the job id)',
   'op_checkpoint_paths.created_at is not exported: a kept row keeps the primary\'s value and a new row gets the column default',
   'a jsonb SQL NULL and a JSON null read the same on export',
-  'persistence_consumers is not copied and persistence_writer_protocols keeps its swap-time rows',
-  'persistence_requests.page_id is cleared when the page is not on the old primary (request_page_id_cleared)',
+  'persistence_consumers is not copied; persistence_writer_protocols is registered again only for the worktree of a carried skill request',
+  'persistence_requests.page_id is cleared when the page is not live on the Rust engine (request_page_id_cleared)',
+  'a page id in a sync hold or an import provenance record follows its page to the old primary\'s id; a provenance record of a page the Rust engine deleted is dropped',
 ];
 
-/** A managed failback is in play when the swap carried managed mode, or either engine reads as managed now. */
-export async function isManagedFailback(record: SwapRecord, primary: BrainEngine, rust: BrainEngine): Promise<boolean> {
-  if (record.managed_carry?.verified || record.failback?.managed) return true;
-  return (await readManagedMode(primary)) || (await readManagedMode(rust));
+/**
+ * A managed failback is in play when the swap carried managed mode, either engine reads as managed now, a writer claims a
+ * source on the old primary, or the Rust store holds a source binding: a mode record switched off does not make the
+ * managed tables empty. An export that cannot be read fails closed.
+ */
+export async function isManagedFailback(record: SwapRecord, primary: BrainEngine, rust: BrainEngine, managedExport?: ManagedExport): Promise<boolean> {
+  if (record.managed === true || record.managed_carry?.verified || record.failback?.managed) return true;
+  if ((await readManagedMode(primary)) || (await readManagedMode(rust))) return true;
+  if ((await readClaimedSources(primary)).length) return true;
+  if (!managedExport) return false;
+  try {
+    return (await managedExport('persistence_source_bindings', null, 1)).rows.length > 0;
+  } catch (error) {
+    throw managedUnavailable('managed_export_unserved', `the Rust store did not serve the managed export, so failback cannot tell whether the brain is managed (${error instanceof Error ? error.message : String(error)}).`);
+  }
 }
 
 /** Throws the managed-storage refusal when the managed-swap switch is off. Runs before any export read or write. */
@@ -103,7 +116,7 @@ function parseArray(text: string): Array<string | null> {
   for (let i = 0; body.length > 0;) {
     if (body[i] === '"') {
       let s = '';
-      for (i++; body[i] !== '"'; i++) { if (body[i] === '\\') i++; s += body[i]; }
+      for (i++; i < body.length && body[i] !== '"'; i++) { if (body[i] === '\\') i++; s += body[i] ?? ''; }
       i++;
       out.push(s);
     } else {
@@ -133,6 +146,8 @@ function normalize(value: string | null | undefined, column: ColumnMeta): string
 
 const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 const KEY_SEP = '\u0001';
+/** A page id in a plan: the page's `source/slug` on the Rust engine, so the plan does not depend on the old primary's ids. */
+const PAGE_MARK = '@';
 
 interface Shape { relation: string; columns: ColumnMeta[]; key: ColumnMeta[] }
 
@@ -152,29 +167,97 @@ async function shapeOf(primary: BrainEngine, relation: string, exported: readonl
   return { relation, columns: all.filter(c => exported.includes(c.name) && !c.generated), key: [...key] };
 }
 
-/** The values a row holds on the primary once written: only `persistence_requests.page_id` differs from the export (page ids differ between the engines). */
-async function expectedRows(primary: BrainEngine, relation: string, rows: readonly Row[]): Promise<{ rows: Row[]; cleared: number }> {
-  if (relation !== 'persistence_requests' || !rows.some(r => r.page_id != null)) return { rows: [...rows], cleared: 0 };
-  const wanted = rows.filter(r => r.page_id != null && r.source_id != null && r.slug != null);
+/** Rust page ids and how a row's page id is written: `plan` marks the page by its Rust `source/slug`, `run` uses the old primary's id. */
+export interface ManagedPages { rust: ReadonlyMap<number, PageRef>; mode: 'plan' | 'run' }
+
+const HOLD_OP = 'sync-hold';
+const PROVENANCE_OP = 'sync-import-provenance';
+
+/** The old primary's live page ids of `refs`, by refKey (none in a plan). */
+async function primaryIds(ctx: ManagedCtx, refs: readonly PageRef[]): Promise<Map<string, string>> {
   const found = new Map<string, string>();
-  if (wanted.length) {
-    const hits = await readPageIdsBySlug(primary, wanted.map(r => r.source_id!), wanted.map(r => r.slug!));
-    for (const h of hits) found.set(`${h.source_id}${KEY_SEP}${h.slug}`, String(h.id));
+  if (ctx.pages.mode === 'plan' || !refs.length) return found;
+  const hits = await withEveryRow(ctx.primary, tx => readPageIdsBySlug(tx, refs.map(r => r.source_id), refs.map(r => r.slug)));
+  for (const h of hits) found.set(refKey(h), String(h.id));
+  return found;
+}
+
+/** The page id a row names once written, for the page `ref` (null when that page is not there). */
+function pageIdFor(ctx: ManagedCtx, ref: PageRef | undefined, ids: Map<string, string>): string | null {
+  if (!ref) return null;
+  return ctx.pages.mode === 'plan' ? `${PAGE_MARK}${refKey(ref)}` : ids.get(refKey(ref)) ?? null;
+}
+
+const provenanceSplit = (fingerprint: string | null | undefined): { head: string; id: number } | null => {
+  const at = fingerprint?.lastIndexOf(':') ?? -1;
+  if (!fingerprint || at < 0) return null;
+  const id = Number(fingerprint.slice(at + 1));
+  return Number.isSafeInteger(id) ? { head: fingerprint.slice(0, at), id } : null;
+};
+
+function rekeyRecord(text: string | null | undefined, id: string | null): string | null | undefined {
+  if (text == null) return text;
+  const keys = JSON.parse(text) as unknown;
+  if (!Array.isArray(keys) || !keys[0] || typeof keys[0] !== 'object' || !('page_id' in keys[0])) return text;
+  const record = keys[0] as Record<string, unknown>;
+  const value = id === null || id.startsWith(PAGE_MARK) || typeof record.page_id === 'string' ? id : Number(id);
+  return JSON.stringify([{ ...record, page_id: value }, ...keys.slice(1)]);
+}
+
+/**
+ * The values a row holds on the primary once written. Page ids differ between the engines, so each one is rewritten to
+ * the page it names: `persistence_requests.page_id` by the request's `(source_id, slug)` (null when the page is gone, and
+ * counted), a sync hold's record `page_id`, and an import provenance record's fingerprint, record and paths by the Rust
+ * page id (a record of a page the Rust engine no longer holds is dropped).
+ */
+async function expectedRows(ctx: ManagedCtx, relation: string, rows: readonly Row[]): Promise<{ rows: Row[]; cleared: number }> {
+  if (relation === 'persistence_requests') {
+    const live = new Set([...ctx.pages.rust.values()].map(refKey));
+    const named = rows.filter(r => r.page_id != null && r.source_id != null && r.slug != null).map(r => ({ source_id: r.source_id!, slug: r.slug! }));
+    const ids = await primaryIds(ctx, named);
+    let cleared = 0;
+    const out = rows.map(r => {
+      if (r.page_id == null) return r;
+      const ref = r.source_id != null && r.slug != null ? { source_id: r.source_id, slug: r.slug } : undefined;
+      const id = ctx.pages.mode === 'plan' ? (ref && live.has(refKey(ref)) ? pageIdFor(ctx, ref, ids) : null) : pageIdFor(ctx, ref, ids);
+      if (id === null) cleared++;
+      return { ...r, page_id: id };
+    });
+    return { rows: out, cleared };
   }
-  let cleared = 0;
-  const out = rows.map(r => {
-    if (r.page_id == null) return r;
-    const id = found.get(`${r.source_id}${KEY_SEP}${r.slug}`) ?? null;
-    if (id === null) cleared++;
-    return { ...r, page_id: id };
-  });
-  return { rows: out, cleared };
+  if (relation !== 'op_checkpoints' && relation !== 'op_checkpoint_paths') return { rows: [...rows], cleared: 0 };
+  const refOf = (r: Row): PageRef | undefined => {
+    if (relation === 'op_checkpoints' && r.op === HOLD_OP) {
+      const id = (JSON.parse(r.completed_keys ?? 'null') as Array<{ page_id?: unknown }> | null)?.[0]?.page_id;
+      return id == null ? undefined : ctx.pages.rust.get(Number(id));
+    }
+    const split = r.op === PROVENANCE_OP ? provenanceSplit(r.fingerprint) : null;
+    return split ? ctx.pages.rust.get(split.id) : undefined;
+  };
+  const touched = rows.filter(r => r.op === HOLD_OP || r.op === PROVENANCE_OP);
+  if (!touched.length) return { rows: [...rows], cleared: 0 };
+  const ids = await primaryIds(ctx, touched.map(refOf).filter((r): r is PageRef => r !== undefined));
+  const out: Row[] = [];
+  for (const r of rows) {
+    if (relation === 'op_checkpoints' && r.op === HOLD_OP) {
+      out.push({ ...r, completed_keys: rekeyRecord(r.completed_keys, pageIdFor(ctx, refOf(r), ids)) ?? null });
+      continue;
+    }
+    if (r.op !== PROVENANCE_OP) { out.push(r); continue; }
+    const split = provenanceSplit(r.fingerprint);
+    const id = split ? pageIdFor(ctx, refOf(r), ids) : null;
+    if (!split || id === null) continue;
+    const row = { ...r, fingerprint: `${split.head}:${id}` };
+    out.push(relation === 'op_checkpoints' ? { ...row, completed_keys: rekeyRecord(r.completed_keys, id) ?? null } : row);
+  }
+  return { rows: out, cleared: 0 };
 }
 
 const rowText = (row: Row, columns: readonly ColumnMeta[]): string => JSON.stringify(columns.map(c => normalize(row[c.name], c)));
-const keyText = (row: Row, key: readonly ColumnMeta[]): string => key.map(k => normalize(row[k.name], k) ?? '').join(KEY_SEP);
+/** A row's key as JSON text: any key value, the separator included, round-trips (deleteExtras parses it back). */
+const keyText = (row: Row, key: readonly ColumnMeta[]): string => JSON.stringify(key.map(k => normalize(row[k.name], k)));
 
-export interface ManagedCtx extends ManagedFailbackDeps { primary: BrainEngine; rust: BrainEngine; runId?: string }
+export interface ManagedCtx extends ManagedFailbackDeps { primary: BrainEngine; rust: BrainEngine; runId?: string; pages: ManagedPages }
 
 /** Pages through one relation of the export. `onPage` sees each page's rows as the primary holds them once written. */
 export async function scanExport(ctx: ManagedCtx, relation: string, onPage?: (rows: Row[], shape: Shape) => Promise<void>, shape?: Shape): Promise<Scan & { shape: Shape | null }> {
@@ -191,7 +274,7 @@ export async function scanExport(ctx: ManagedCtx, relation: string, onPage?: (ro
     if (rows > cap) throw managedUnavailable('managed_unbounded', `${relation} exports more than ${cap} rows.`);
     if (page.rows.length) {
       known ??= await shapeOf(ctx.primary, relation, Object.keys(page.rows[0]!));
-      const expected = await expectedRows(ctx.primary, relation, page.rows);
+      const expected = await expectedRows(ctx, relation, page.rows);
       cleared += expected.cleared;
       for (const r of expected.rows) entries.set(keyText(r, known.key), sha(rowText(r, known.columns)));
       await onPage?.(expected.rows, known);
@@ -202,12 +285,21 @@ export async function scanExport(ctx: ManagedCtx, relation: string, onPage?: (ro
   return { relation, rows: entries.size, digest: digestOf(entries), entries, cleared, shape: known };
 }
 
-/** The primary's rows of a relation, read as the export's columns: the keys and the same digest. */
-async function scanPrimary(primary: BrainEngine, shape: Shape | null): Promise<{ rows: number; digest: string; entries: Map<string, string> }> {
+/** Every column the primary writes of a relation, with its key: the shape of a relation the export holds no row of. */
+async function fullShape(primary: BrainEngine, relation: string): Promise<Shape> {
+  const [all, key] = await Promise.all([tableColumns(primary, relation), primaryKey(primary, relation)]);
+  return { relation, columns: all.filter(c => !c.generated), key: [...key] };
+}
+
+/**
+ * The primary's rows of a relation, read as the export's columns: the keys and the same digest. Row security is off for
+ * the read, so a row a policy hides fails the read instead of reading as absent.
+ */
+async function scanPrimary(primary: BrainEngine, shape: Shape): Promise<{ rows: number; digest: string; entries: Map<string, string> }> {
   const entries = new Map<string, string>();
-  if (!shape) return { rows: 0, digest: digestOf(entries), entries };
   const plan = await digestPlan(primary, { relation: shape.relation, transforms: [] } as unknown as InventoryEntry, false);
   await withDigestSession(primary, async tx => {
+    await disableRowSecurityForTransaction(tx);
     for (let after: readonly string[] | null = null; ;) {
       const rows = await readKeysetRows(tx, plan, after, MANAGED_FAILBACK_PAGE);
       for (const r of rows) entries.set(keyText(r.values as Row, shape.key), sha(rowText(r.values, shape.columns)));
@@ -226,7 +318,8 @@ async function readOne(ctx: ManagedCtx, relation: string): Promise<Row | null> {
 }
 
 async function checkDrained(ctx: ManagedCtx): Promise<void> {
-  const blockers = await graduationBlockers(ctx.rust, ctx.hostId ?? '');
+  if (!ctx.hostId) throw managedUnavailable('managed_not_drained', 'this machine has no host id, so failback cannot tell this host\'s requests and bindings from another host\'s.');
+  const blockers = await graduationBlockers(ctx.rust, ctx.hostId);
   if (!blockers.length) return;
   const list = blockers.slice(0, 5).map(b => `${b.kind} ${b.id}: ${b.detail}${b.argv ? ` (run: ${b.argv.join(' ')})` : ''}`).join('; ');
   throw managedUnavailable('managed_not_drained', `the Rust engine holds ${blockers.length} unfinished item(s): ${list}${blockers.length > 5 ? '; ...' : ''}. Failback does not drain the Rust store; finish each, then run failback again.`);
@@ -235,10 +328,14 @@ async function checkDrained(ctx: ManagedCtx): Promise<void> {
 async function checkIdentity(ctx: ManagedCtx): Promise<void> {
   const exported = await readOne(ctx, MODE_RELATION);
   if (!exported) throw managedUnavailable('managed_export_unserved', 'the Rust store exports no mode record.');
-  const mine = await readBrainIdentityText(ctx.primary);
+  const mine = await withEveryRow(ctx.primary, tx => readBrainIdentityText(tx));
   const time = (v: string | null | undefined): string | null => (v == null ? null : isoTimestamp(v));
-  if (exported.brain_id !== mine.brain_id || time(exported.writer_version_cutoff) !== time(mine.writer_version_cutoff)) {
-    throw managedUnavailable('managed_identity_changed', `the Rust store's brain identity (${exported.brain_id}) is not the old primary's (${mine.brain_id}).`);
+  // The primary's cutoff column is nullable (a pre-v178 row the backfill missed); the Rust store always exports
+  // one, so only a primary that holds a cutoff is compared.
+  const primaryCutoff = time(mine.writer_version_cutoff);
+  const cutoffChanged = primaryCutoff !== null && time(exported.writer_version_cutoff) !== primaryCutoff;
+  if (exported.brain_id !== mine.brain_id || cutoffChanged) {
+    throw managedUnavailable('managed_identity_changed', `the Rust store's brain identity (${exported.brain_id}, writer cutoff ${exported.writer_version_cutoff ?? 'none'}) is not the old primary's (${mine.brain_id}, writer cutoff ${mine.writer_version_cutoff ?? 'none'}).`);
   }
   const skills = (v: string | null | undefined): string => (v === 't' || v === 'true' ? 'true' : 'false');
   if (String(exported.writer_protocol_floor) !== String(mine.writer_protocol_floor) || skills(exported.skill_bundles_enabled) !== skills(mine.skill_bundles_enabled)) {
@@ -246,31 +343,57 @@ async function checkIdentity(ctx: ManagedCtx): Promise<void> {
   }
 }
 
-async function checkSources(ctx: ManagedCtx, diff: FailbackDiff): Promise<void> {
+/** Request and refresh states that mean the Rust engine holds unfinished work. */
+const OPEN_EFFECT = new Set(['queued', 'running']);
+const OPEN_REFRESH = new Set(['draining', 'fenced', 'merged', 'syncing', 'recovery_required']);
+/** The exported relations whose rows name a source incarnation. */
+const SOURCED = new Set(['persistence_source_bindings', 'persistence_requests', 'sync_wanted_markers', 'persistence_effects', 'persistence_topology_changes']);
+
+/**
+ * The checks the plan makes on each exported row, in the same pass as its digest (so the row cap holds from the first
+ * page): unfinished effects and refreshes, a source incarnation the old primary does not have, and a skill request whose
+ * worktree is not active (the request trigger would refuse its copy).
+ */
+async function rowChecks(ctx: ManagedCtx, diff: FailbackDiff): Promise<(relation: string, rows: readonly Row[]) => void> {
   if (diff.sources.add.length) throw managedUnavailable('managed_source_identity', `source(s) ${diff.sources.add.join(', ')} were added on the Rust engine; failback does not copy a new source's identity.`);
-  const mine = new Map((await readSourceIncarnations(ctx.primary)).map(r => [r.id, r.incarnation]));
-  for (const relation of ['persistence_source_bindings', 'persistence_requests', 'sync_wanted_markers']) {
-    for (let after: string | null = null; ;) {
-      const page: ManagedExportPage = await ctx.managedExport!(relation, after, ctx.managedPageSize ?? MANAGED_FAILBACK_PAGE);
-      for (const r of page.rows) {
-        if (r.source_incarnation == null) continue;
-        if (r.source_id == null || mine.get(r.source_id) !== r.source_incarnation) {
-          throw managedUnavailable('managed_source_identity', `${relation} row of source ${r.source_id} names incarnation ${r.source_incarnation}, but the old primary's is ${r.source_id ? mine.get(r.source_id) ?? 'missing' : 'missing'}.`);
-        }
+  const mine = new Map((await withEveryRow(ctx.primary, tx => readSourceIncarnations(tx))).map(r => [r.id, r.incarnation]));
+  const active = new Set<string>();
+  return (relation, rows) => {
+    for (const r of rows) {
+      if (relation === 'persistence_worktrees' && r.state === 'active' && r.id) active.add(r.id);
+      if (relation === 'persistence_effects' && OPEN_EFFECT.has(r.state ?? '')) {
+        throw managedUnavailable('managed_not_drained', `effect ${r.id} of request ${r.request_id} is ${r.state} on the Rust engine. Failback does not drain the Rust store; let it finish, then run failback again.`);
       }
-      if (page.next === null || page.next === after) break;
-      after = page.next;
+      if (relation === 'persistence_worktree_refreshes' && OPEN_REFRESH.has(r.state ?? '')) {
+        throw managedUnavailable('managed_not_drained', `worktree refresh ${r.id} of worktree ${r.worktree_id} is ${r.state} on the Rust engine. Failback does not drain the Rust store; finish it (gbrain sources refresh --resume), then run failback again.`);
+      }
+      if (relation === 'persistence_requests' && r.target_kind === 'skill_bundle' && !active.has(r.worktree_id ?? '')) {
+        throw managedUnavailable('managed_publication_changed', `skill request ${r.request_id} names worktree ${r.worktree_id}, which is not active on the Rust engine; the old primary's request trigger refuses its copy.`);
+      }
+      if (!SOURCED.has(relation) || r.source_incarnation == null) continue;
+      if (r.source_id == null || mine.get(r.source_id) !== r.source_incarnation) {
+        throw managedUnavailable('managed_source_identity', `${relation} row of source ${r.source_id} names incarnation ${r.source_incarnation}, but the old primary's is ${r.source_id ? mine.get(r.source_id) ?? 'missing' : 'missing'}.`);
+      }
     }
-  }
+  };
+}
+
+/**
+ * True for a managed failback, after the managed-swap switch is checked: the plan runs it before it reads either engine's
+ * content, so a switched-off failback refuses before any read.
+ */
+export async function managedGate(deps: ManagedCtx, record: SwapRecord): Promise<boolean> {
+  if (!(await isManagedFailback(record, deps.primary, deps.rust, deps.managedExport))) return false;
+  await assertManagedSwitch(deps.primary, deps.managedSwitchEnv);
+  return true;
 }
 
 /**
  * The managed part of the plan: null for an unmanaged brain, otherwise every precondition (read only) and the export's
  * relation digests. Throws the managed-storage refusal (switch off) or `failback_unavailable` with a managed reason.
  */
-export async function managedPart(deps: ManagedCtx, record: SwapRecord, diff: FailbackDiff): Promise<ManagedPart | null> {
-  if (!(await isManagedFailback(record, deps.primary, deps.rust))) return null;
-  await assertManagedSwitch(deps.primary, deps.managedSwitchEnv);
+export async function managedPart(deps: ManagedCtx, record: SwapRecord, diff: FailbackDiff, managed?: boolean): Promise<ManagedPart | null> {
+  if (!(managed ?? await managedGate(deps, record))) return null;
   if (!deps.managedExport) throw managedUnavailable('managed_export_unserved', 'this build\'s Rust store does not serve the managed export.');
   try {
     await readOne(deps, MODE_RELATION);
@@ -279,11 +402,11 @@ export async function managedPart(deps: ManagedCtx, record: SwapRecord, diff: Fa
   }
   await checkDrained(deps);
   await checkIdentity(deps);
-  await checkSources(deps, diff);
+  const check = await rowChecks(deps, diff);
   const parts: string[] = [];
   let cleared = 0;
   for (const relation of MANAGED_FAILBACK_RELATIONS) {
-    const scan = await scanExport(deps, relation);
+    const scan = await scanExport(deps, relation, async rows => check(relation, rows));
     cleared += scan.cleared;
     parts.push(`${relation}:${scan.rows}:${scan.digest}`);
   }
@@ -301,13 +424,14 @@ export async function withFailbackWrite<T>(primary: BrainEngine, runId: string, 
   return withGraduationRun(primary, runId, async tx => {
     await tx.setWriteContext({ sourceIds, requestId: null, principalKind: 'local_cli', principalId: 'engine-swap-failback', tier: '', origin: '' });
     await tx.applyTransactionSettings(['gbrain.topology_change', 'gbrain.persistence_protocol'], ['on', '2']);
+    await disableRowSecurityForTransaction(tx);
     return fn(tx);
   });
 }
 
 /** The ids of every source on both engines, archived ones included. */
 export async function failbackSourceIds(ctx: ManagedCtx, diff: FailbackDiff): Promise<string[]> {
-  const mine = await readSourceIncarnations(ctx.primary);
+  const mine = await withEveryRow(ctx.primary, tx => readSourceIncarnations(tx));
   return [...new Set([...mine.map(r => r.id), ...diff.rust.sources.keys()])].sort();
 }
 
@@ -321,7 +445,10 @@ function upsertSql(shape: Shape): string {
 
 async function writeRows(ctx: ManagedCtx, sourceIds: readonly string[], rows: readonly Row[], shape: Shape): Promise<void> {
   const sql = upsertSql(shape);
+  // A skill request's row passes the request trigger only while its worktree holds protocol 2 at its current owner epoch.
+  const skills = shape.relation === 'persistence_requests' ? [...new Set(rows.filter(r => r.target_kind === 'skill_bundle' && r.worktree_id).map(r => r.worktree_id!))] : [];
   await withFailbackWrite(ctx.primary, ctx.runId!, sourceIds, async tx => {
+    await registerWriterProtocols(tx, skills);
     for (const r of rows) await tx.executeRaw(sql, shape.columns.map(c => r[c.name] ?? null));
   });
 }
@@ -334,7 +461,7 @@ async function deleteExtras(ctx: ManagedCtx, sourceIds: readonly string[], shape
   const where = shape.key.map((k, i) => `${quoteIdent(k.name)}::text = $${i + 1}`).join(' AND ');
   const sql = `DELETE FROM ${quoteIdent(shape.relation)} WHERE ${where}`;
   await withFailbackWrite(ctx.primary, ctx.runId!, sourceIds, async tx => {
-    for (const k of extra) await tx.executeRaw(sql, k.split(KEY_SEP));
+    for (const k of extra) await tx.executeRaw(sql, JSON.parse(k) as Array<string | null>);
   });
   return extra.length;
 }
@@ -364,7 +491,7 @@ export async function copyManaged(ctx: ManagedCtx, sourceIds: readonly string[],
   for (const relation of relations) {
     const before = first.get(relation)!;
     const scan = await scanExport(ctx, relation, (rows, shape) => writeRows(ctx, sourceIds, rows, shape), before.shape ?? undefined);
-    if (scan.digest !== before.digest || scan.rows !== before.rows) throw new Error(`failback_managed_mismatch: ${relation} changed on the Rust engine while it was copied`);
+    if (scan.digest !== before.digest || scan.rows !== before.rows) throw managedMismatch([relation], 'while it was copied (it changed on the Rust engine)');
     cleared += scan.cleared;
     const receipt = { relation, rows: scan.rows, digest: scan.digest };
     receipts.push(receipt);
@@ -374,11 +501,9 @@ export async function copyManaged(ctx: ManagedCtx, sourceIds: readonly string[],
   return { receipts, cleared };
 }
 
-/** A relation the export holds no rows of: its columns are unknown, so every primary row goes. */
+/** A relation the export holds no rows of: every primary row goes. */
 async function clearRelation(ctx: ManagedCtx, sourceIds: readonly string[], relation: string): Promise<void> {
-  const all = await tableColumns(ctx.primary, relation);
-  const shape = { relation, columns: [...all], key: [...await primaryKey(ctx.primary, relation)] };
-  await deleteExtras(ctx, sourceIds, shape, new Map());
+  await deleteExtras(ctx, sourceIds, await fullShape(ctx.primary, relation), new Map());
 }
 
 /** Writes the mode record last: enabled, epoch and activation time from the export; identity and publication are equal by precondition. */
@@ -394,7 +519,7 @@ export async function verifyManaged(ctx: ManagedCtx, includeMode: boolean): Prom
   const differ: string[] = [];
   for (const relation of MANAGED_FAILBACK_RELATIONS.filter(r => includeMode || r !== MODE_RELATION)) {
     const exp = await scanExport(ctx, relation);
-    const mine = await scanPrimary(ctx.primary, exp.shape);
+    const mine = await scanPrimary(ctx.primary, exp.shape ?? await fullShape(ctx.primary, relation));
     if (exp.rows !== mine.rows || exp.digest !== mine.digest) differ.push(relation);
   }
   return differ;

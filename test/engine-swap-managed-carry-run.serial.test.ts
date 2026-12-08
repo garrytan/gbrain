@@ -30,6 +30,10 @@ import { assertNoCarryTracking } from './helpers/carry-tracking.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { BUILT, carry, configEngine, HAVE_ADDON, inHome, killOnce, managedRows, open, resume, runManaged, WT, type World } from './helpers/managed-carry-run.ts';
 
+// The addon guard in this file, where the addon job's census reads it (scripts/trunk/addon-job-census.ts): with
+// GBRAIN_TEST_RUST_ADDON_REQUIRED=1 a missing addon is an error, not a skip.
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error('GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but the Rust addon is not built; run bun run rust:build');
+
 async function primaryCount(primary: PGLiteEngine, relation: string): Promise<number> {
   const [row] = await primary.executeRaw<{ n: string }>(`SELECT count(*)::text AS n FROM ${relation}`);
   return Number(row!.n);

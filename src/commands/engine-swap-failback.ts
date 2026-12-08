@@ -21,7 +21,8 @@ import { swapRefusal } from '../core/engine-swap/refusals.ts';
 import { routeOverrideRefusal, savedDatabaseUrl, subprocessProber, type RouteProber } from '../core/engine-swap/route.ts';
 import { localHostId } from '../core/persistence/identity.ts';
 import { engineManagedExport } from '../core/rust-engine/managed-export-op.ts';
-import { FINGERPRINT_RULE_TEXT, planFailback, runFailback, type FailbackDeps, type FailbackPlan } from '../core/engine-swap/failback.ts';
+import { FINGERPRINT_RULE_TEXT, planFailback, runFailback, strandedAfterRestore, type FailbackDeps, type FailbackPlan } from '../core/engine-swap/failback.ts';
+import type { ManagedExport } from '../core/engine-swap/managed-failback.ts';
 import { shadowBrainKey } from '../shadow/state.ts';
 import type { ServiceDefinition } from '../core/engine-swap/plan.ts';
 
@@ -35,6 +36,8 @@ export interface FailbackCliDeps {
   primaryInUse?: (record: SwapRecord, primary: BrainEngine) => Promise<string | null>;
   /** Tests: the opened engines belong to the caller and stay connected. */
   keepOpen?: boolean;
+  /** The managed export of the opened Rust engine (default: the Rust store's own export call). Tests that open a stand-in serve it from SQL. */
+  managedExport?: (rust: BrainEngine) => ManagedExport;
 }
 
 export interface FailbackArgs { to: string; plan: boolean; json: boolean; yes: boolean; expect?: string; resume: boolean }
@@ -155,12 +158,14 @@ export async function runEngineFailback(args: FailbackArgs, io: FailbackIo, deps
       routeCheck: () => routeOverrideRefusal(io.envNames, io.services),
       progress: line => io.err(line),
       beforeProbe: close,
-      managedExport: (relation, after, limit) => engineManagedExport(rust!, relation, after, limit),
+      managedExport: deps.managedExport ? deps.managedExport(rust) : (relation, after, limit) => engineManagedExport(rust!, relation, after, limit),
       hostId: localHostId(),
       managedSwitchEnv: process.env.GBRAIN_SWAP_MANAGED,
     };
-    if (args.resume) {
-      const done = await runFailback(fb, record.failback?.plan_hash ?? '');
+    // A run stopped after the config moved back finishes under the hash it was given: the plan now reads the old engine
+    // as current, so runFailback checks the route and that hash itself before its last check.
+    if (args.resume || (args.yes && !args.plan && strandedAfterRestore(record))) {
+      const done = await runFailback(fb, args.resume ? record.failback?.plan_hash ?? '' : args.expect!);
       io.out(args.json ? JSON.stringify({ schema_version: 1, run: done }, null, 2) : `The brain runs on the ${previous.engine} engine again.`);
       return 0;
     }

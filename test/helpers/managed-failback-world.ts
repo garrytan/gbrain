@@ -12,9 +12,9 @@ import type { FailbackDeps } from '../../src/core/engine-swap/failback.ts';
 
 /** The 13 relations a Rust store changes natively, parents before children. */
 export const MANAGED_RELATIONS = [
-  'persistence_brain', 'persistence_worktrees', 'persistence_host_bindings', 'persistence_source_bindings', 'persistence_requests',
-  'persistence_effects', 'persistence_counters', 'persistence_local_writers', 'persistence_topology_changes',
-  'persistence_worktree_refreshes', 'sync_wanted_markers', 'op_checkpoints', 'op_checkpoint_paths',
+  'persistence_brain', 'persistence_worktrees', 'persistence_worktree_refreshes', 'persistence_host_bindings', 'persistence_source_bindings',
+  'persistence_requests', 'persistence_effects', 'persistence_counters', 'persistence_local_writers', 'persistence_topology_changes',
+  'sync_wanted_markers', 'op_checkpoints', 'op_checkpoint_paths',
 ] as const;
 
 export const WT = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;

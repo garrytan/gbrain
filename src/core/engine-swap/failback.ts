@@ -20,8 +20,9 @@
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
-import { loadConfigFileOnly } from '../config.ts';
-import { opError, type OperationError } from '../ops/contract.ts';
+import { loadConfigFileOnly, toEngineConfig } from '../config.ts';
+import { shadowBrainKey } from '../../shadow/state.ts';
+import { opError, OperationError } from '../ops/contract.ts';
 import { dropCarryTracking } from '../engine-sql/managed-carry-tracking.ts';
 import { dropGraduationFence, readGraduationRow, setSourceState, withGraduationRun } from '../persistence/graduation-schema.ts';
 import { hasFingerprintFunctions, probeOnPrimary } from '../../shadow/fingerprints.ts';
@@ -29,7 +30,8 @@ import { readSwapRecord, REAL_FS, writeSwapRecord, type FailbackState, type Swap
 import { swapRefusal, type SwapRefusalReason } from './refusals.ts';
 import { restoreAuthority, switchAuthority, type RouteProber, type RouteProbe } from './route.ts';
 import { copyBack, diffBrains, mismatchesOf, type FailbackDiff, type Mismatch } from './failback-copy.ts';
-import { copyManaged, failbackSourceIds, managedMismatch, managedPart, managedStop, verifyManaged, withFailbackWrite, writeMode, type ManagedCtx, type ManagedFailbackDeps, type ManagedPart } from './managed-failback.ts';
+import type { PageRef } from './failback-read.ts';
+import { copyManaged, failbackSourceIds, managedGate, managedMismatch, managedPart, managedStop, verifyManaged, withFailbackWrite, writeMode, type ManagedCtx, type ManagedFailbackDeps, type ManagedPart } from './managed-failback.ts';
 import { FACT_COLUMNS_WITHOUT_READ, failbackLosses, hashOf, MANAGED_FAILBACK_RELATIONS, isSegmented, refKey, UnboundedReadError, type FailbackLosses } from './failback-read.ts';
 
 /** The losses failback accepts and shows with counts before it writes; every other loss is named in `losses`. */
@@ -107,14 +109,18 @@ function unavailable(message: string): OperationError {
 /**
  * True when a run stopped after restoreAuthority moved the config back to the old engine and before the record said
  * `switched`: the record is at `verified`, the config names the old engine, and the old primary is still fenced.
- * Neither engine takes writes then, so runFailback finishes the run from its last check instead of refusing.
+ * Neither engine takes writes then, so runFailback finishes the run from its last check instead of refusing. A Postgres
+ * config (no database path) must name the same brain: its brain key, where the config yields one, is the record's.
  */
-function strandedAfterRestore(record: SwapRecord): boolean {
+export function strandedAfterRestore(record: SwapRecord): boolean {
   if (record.failback?.state !== 'verified' || !record.switch) return false;
   const file = loadConfigFileOnly();
   const previous = record.switch.previous;
   if (!file || String(file.engine ?? '') !== previous.engine) return false;
-  if (!previous.database_path) return true;
+  if (!previous.database_path) {
+    const key = file.database_url ? shadowBrainKey(toEngineConfig(file)) : null;
+    return key === null || key === record.brain.key;
+  }
   return typeof file.database_path === 'string' && resolve(file.database_path) === resolve(previous.database_path);
 }
 
@@ -174,15 +180,21 @@ function planOf(record: SwapRecord, diff: FailbackDiff, losses: FailbackLosses, 
   };
 }
 
-function managedCtx(deps: FailbackDeps, record: SwapRecord): ManagedCtx {
-  return { primary: deps.primary, rust: deps.rust, managedExport: deps.managedExport, hostId: deps.hostId, managedSwitchEnv: deps.managedSwitchEnv, managedMaxRows: deps.managedMaxRows, managedPageSize: deps.managedPageSize, runId: record.run_id };
+/** The managed context of a run: `pages` are the Rust engine's live pages of the diff read for this step. */
+function managedCtx(deps: FailbackDeps, record: SwapRecord, pages: ReadonlyMap<number, PageRef>, mode: 'plan' | 'run'): ManagedCtx {
+  return { primary: deps.primary, rust: deps.rust, managedExport: deps.managedExport, hostId: deps.hostId, managedSwitchEnv: deps.managedSwitchEnv,
+    managedMaxRows: deps.managedMaxRows, managedPageSize: deps.managedPageSize, runId: record.run_id, pages: { rust: pages, mode } };
 }
 
-/** The diff, the managed part (null for an unmanaged brain) and the plan they make. Read only. */
-async function currentPlan(deps: FailbackDeps, record: SwapRecord): Promise<{ plan: FailbackPlan; managed: ManagedPart | null }> {
+/**
+ * The diff, the managed part (null for an unmanaged brain) and the plan they make. Read only. Whether the brain is
+ * managed, and the managed-swap switch, are checked before either engine's content is read.
+ */
+async function currentPlan(deps: FailbackDeps, record: SwapRecord): Promise<{ plan: FailbackPlan; managed: ManagedPart | null; diff: FailbackDiff }> {
+  const managedBrain = await managedGate(managedCtx(deps, record, new Map(), 'plan'), record);
   const diff = await readDiff(deps);
-  const managed = await managedPart(managedCtx(deps, record), record, diff);
-  return { plan: planOf(record, diff, await failbackLosses(deps.primary), managed), managed };
+  const managed = await managedPart(managedCtx(deps, record, diff.rustPages, 'plan'), record, diff, managedBrain);
+  return { plan: planOf(record, diff, await failbackLosses(deps.primary), managed), managed, diff };
 }
 
 /** Read only: the preconditions, what differs, the closed loss list and the plan hash. */
@@ -240,37 +252,55 @@ function probeOk(p: RouteProbe, previous: { engine: string; database_path: strin
   return !previous.database_path || (p.database_path !== null && resolve(p.database_path) === resolve(previous.database_path));
 }
 
-/** An untyped error in a managed step is recorded and refused by name; the unmanaged steps keep their own handling. */
+/** The code and reason a stop records: a managed stop's code, the error's `snake_word:` code, the operation error's code or reason. */
+function stopOf(error: unknown): { code: string; reason: SwapRefusalReason; thrown: unknown } {
+  const stop = managedStop(error);
+  const typed = (error as OperationError | null)?.reason as SwapRefusalReason | undefined;
+  // The first snake_case word before a colon: a refusal's message carries its prefix ("The swap is refused: code: ...").
+  const word = /(?:^|: )([a-z][a-z0-9]*_[a-z0-9_]*):/.exec(error instanceof Error ? error.message : '')?.[1];
+  const opCode = error instanceof OperationError && error.code !== 'engine_swap_refused' ? error.code : undefined;
+  return { code: stop?.code ?? word ?? opCode ?? typed ?? 'failback_failed', reason: typed ?? 'failback_unavailable', thrown: stop?.refusal ?? error };
+}
+
+/** An error in a managed step is recorded on disk and refused by name; the unmanaged steps keep their own handling. */
 function guardOf(record: SwapRecord, deps: FailbackDeps, ctx: ManagedCtx | null): <T>(step: () => Promise<T>) => Promise<T> {
   return async <T>(step: () => Promise<T>): Promise<T> => {
     try {
       return await step();
     } catch (error) {
-      const stop = managedStop(error);
-      if (!ctx || !stop) throw error;
-      fail(record, deps, stop.code, 'failback_unavailable');
-      throw stop.refusal;
+      if (!ctx) throw error;
+      const stop = stopOf(error);
+      if (!managedStop(error) && !(error as OperationError | null)?.reason) throw error;
+      fail(record, deps, stop.code, stop.reason);
+      throw stop.thrown;
     }
   };
+}
+
+/** Gives authority back to the Rust engine after the config moved to the old one: the record goes back to `copied` and records the stop. */
+function undoSwitch(record: SwapRecord, deps: FailbackDeps, saved: { runDir: string; runId: string }, error: unknown): unknown {
+  switchAuthority(record.rust_store, saved);
+  record.failback!.state = 'copied';
+  const stop = stopOf(error);
+  fail(record, deps, stop.code, stop.reason);
+  return stop.thrown;
 }
 
 /**
  * Runs with the config naming the old engine. Nothing new routes to the Rust engine now; a write that reached it in
  * between shows here, and the switch is undone. Saves `switched` when both engines still read the same.
  */
-async function lastCheck(record: SwapRecord, deps: FailbackDeps, ctx: ManagedCtx | null, saved: { runDir: string; runId: string }): Promise<void> {
-  const guard = guardOf(record, deps, ctx);
+async function lastCheck(record: SwapRecord, deps: FailbackDeps, managed: boolean, saved: { runDir: string; runId: string }): Promise<void> {
   const failback = record.failback!;
-  const last = mismatchesOf(await readDiff(deps));
+  let last: Mismatch[];
   let lastManaged: string[] = [];
-  if (ctx) {
-    try {
-      lastManaged = await verifyManaged(ctx, true);
-    } catch (error) {
-      switchAuthority(record.rust_store, saved);
-      failback.state = 'copied';
-      return await guard<void>(() => Promise.reject(error));
-    }
+  try {
+    const diff = await readDiff(deps);
+    last = mismatchesOf(diff);
+    if (managed) lastManaged = await verifyManaged(managedCtx(deps, record, diff.rustPages, 'run'), true);
+  } catch (error) {
+    // A read that fails here leaves the config on the old engine while its primary is fenced: give authority back first.
+    throw undoSwitch(record, deps, saved, error);
   }
   if (last.length || lastManaged.length) {
     switchAuthority(record.rust_store, saved);
@@ -284,6 +314,12 @@ async function lastCheck(record: SwapRecord, deps: FailbackDeps, ctx: ManagedCtx
       'A writer reached the Rust engine during failback. The Rust engine keeps authority; stop that writer and run failback again.');
   }
   save(record, deps, 'switched');
+}
+
+function planChanged(engine: string, current: string, expect: string): OperationError {
+  return opError('preview_changed', `The failback plan changed: its hash is ${current}, not ${expect}. Nothing was written.`,
+    'Read the failback plan again and confirm the new hash.', { docs: 'docs/guides/engine-swap.md#failback',
+      fix: { argv: ['gbrain', 'engine', 'swap', '--to', engine, '--plan', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the current failback plan and its hash.' } });
 }
 
 /**
@@ -300,18 +336,14 @@ export async function runFailback(deps: FailbackDeps, expect: string): Promise<S
     const route = deps.routeCheck?.();
     if (route) throw route;
     const { plan, managed } = await currentPlan(deps, record);
-    if (plan.plan_hash !== expect) {
-      throw opError('preview_changed', `The failback plan changed: its hash is ${plan.plan_hash}, not ${expect}. Nothing was written.`,
-        'Read the failback plan again and confirm the new hash.', { docs: 'docs/guides/engine-swap.md#failback',
-          fix: { argv: ['gbrain', 'engine', 'swap', '--to', previous.engine, '--plan', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the current failback plan and its hash.' } });
-    }
+    if (plan.plan_hash !== expect) throw planChanged(previous.engine, plan.plan_hash, expect);
     const at = (deps.now?.() ?? new Date()).toISOString();
-    const ctx = managed ? managedCtx(deps, record) : null;
-    const guard = guardOf(record, deps, ctx);
     record.failback = { state: 'planned', plan_hash: plan.plan_hash, target: previous.engine, started_at: at, updated_at: at, error: null,
       ...(managed ? { managed: { relations: [], mode: null, page_ids_cleared: 0, at } } : {}) };
     save(record, deps, 'planned');
     const copyDiff = await readDiff(deps);
+    const ctx = managed ? managedCtx(deps, record, copyDiff.rustPages, 'run') : null;
+    const guard = guardOf(record, deps, ctx);
     const sourceIds = ctx ? await guard(() => failbackSourceIds(ctx, copyDiff)) : [];
     const write = ctx ? <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> => withFailbackWrite(deps.primary, record.run_id, sourceIds, fn) : undefined;
     const copy = ctx ? await guard(() => copyBack(deps.primary, record.run_id, copyDiff, deps.progress, write)) : await copyBack(deps.primary, record.run_id, copyDiff, deps.progress);
@@ -348,12 +380,20 @@ export async function runFailback(deps: FailbackDeps, expect: string): Promise<S
     const late = await writerRefusal(deps);
     if (late) { fail(record, deps, 'brain_in_use', 'brain_in_use'); throw late; }
     restoreAuthority(previous, saved);
-    await lastCheck(record, deps, ctx, saved);
+    await lastCheck(record, deps, ctx !== null, saved);
   } else if (record.failback?.state !== 'switched') {
-    // Stopped after the config moved back and before `switched` was saved: finish from the last check.
+    // Stopped after the config moved back and before `switched` was saved: finish from the last check, after the same
+    // route check and plan check a fresh run makes. A refusal gives authority back to the Rust engine.
     const writer = await writerRefusal(deps);
     if (writer) { fail(record, deps, 'brain_in_use', 'brain_in_use'); throw writer; }
-    await lastCheck(record, deps, record.failback?.managed ? managedCtx(deps, record) : null, saved);
+    const route = deps.routeCheck?.();
+    if (route) throw undoSwitch(record, deps, saved, route);
+    if (expect !== record.failback?.plan_hash) {
+      let current: string | null = null;
+      try { current = (await currentPlan(deps, record)).plan.plan_hash; } catch { current = null; }
+      if (current !== expect) throw undoSwitch(record, deps, saved, planChanged(previous.engine, current ?? 'unreadable', expect));
+    }
+    await lastCheck(record, deps, Boolean(record.failback?.managed), saved);
   }
   await withGraduationRun(deps.primary, record.run_id, async tx => {
     await dropGraduationFence(tx);

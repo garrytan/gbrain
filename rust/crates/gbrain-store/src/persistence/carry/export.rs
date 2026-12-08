@@ -36,6 +36,9 @@ pub const MAX_EXPORT_ROWS: usize = 1000;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Col {
     Json,
+    /// A `NOT NULL` jsonb column: JSON `null` is the value `'null'::jsonb`, not SQL NULL (which the old primary
+    /// refuses, 23502).
+    JsonRequired,
     Array,
 }
 
@@ -76,6 +79,7 @@ fn array_literal(items: &[Value]) -> String {
 
 fn text_of(value: &Value, col: Option<Col>) -> Option<String> {
     match (value, col) {
+        (v, Some(Col::JsonRequired)) => Some(jsonb_text(v)),
         (Value::Null, _) => None,
         (v, Some(Col::Json)) => Some(jsonb_text(v)),
         (Value::Bool(b), _) => Some(if *b { "t" } else { "f" }.to_owned()),
@@ -117,14 +121,14 @@ fn key_parts(key: &[u8], tag: usize, parts: usize) -> Result<Vec<String>> {
 
 const REQUEST_KINDS: &[(&str, Col)] = &[
     ("intent", Col::Json),
-    ("authority", Col::Json),
+    ("authority", Col::JsonRequired),
     ("outcome", Col::Json),
     ("recovery", Col::Json),
     ("error_detail", Col::Json),
     ("claim_phase", Col::Json),
 ];
 const EFFECT_KINDS: &[(&str, Col)] = &[
-    ("data", Col::Json),
+    ("data", Col::JsonRequired),
     ("outcome", Col::Json),
     ("recovery", Col::Json),
     ("claim_owner", Col::Json),
@@ -135,7 +139,7 @@ const TOPOLOGY_KINDS: &[(&str, Col)] = &[
     ("worktree_ids", Col::Array),
 ];
 const REFRESH_KINDS: &[(&str, Col)] = &[
-    ("outcome", Col::Json),
+    ("outcome", Col::JsonRequired),
     ("source_ids", Col::Array),
     ("preserved_uncommitted", Col::Array),
 ];
@@ -235,7 +239,7 @@ fn convert(spec: &Spec, key: &[u8], value: &[u8]) -> Result<SeedRow> {
                     "revoked_at": at("revoked_at_us"),
                     "created_at": at("created_at_us"),
                 }),
-                &[("grant_ceiling", Col::Json)],
+                &[("grant_ceiling", Col::JsonRequired)],
             )
         }
         "sync_wanted_markers" => {
@@ -269,7 +273,7 @@ fn convert(spec: &Spec, key: &[u8], value: &[u8]) -> Result<SeedRow> {
                     "completed_keys": h.completed_keys,
                     "updated_at": iso(h.updated_at_us),
                 }),
-                &[("completed_keys", Col::Json)],
+                &[("completed_keys", Col::JsonRequired)],
             )
         }
         "op_checkpoint_paths" => {

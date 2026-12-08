@@ -20,6 +20,7 @@ import { planFailback, runFailback } from '../src/core/engine-swap/failback.ts';
 import { readSwapRecord } from '../src/core/engine-swap/record.ts';
 import { openFailbackCliWorld, openFailbackWorld, openPglite, writeAfterSwap, type CliWorld, type FailbackWorld } from './helpers/failback-world.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { sqlManagedExport } from './helpers/managed-failback-world.ts';
 
 const sha = (v: unknown): string => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const mask = (v: unknown): unknown => JSON.parse(JSON.stringify(v).replace(/"\d{4}-\d\d-\d\dT[\d:.]+Z"/g, '"<t>"').replace(/"[0-9a-f]{16}"/g, '"<h>"'));
@@ -51,7 +52,7 @@ function cli(x: CliWorld, args: string[]): Promise<number> {
   return withEnv({ GBRAIN_HOME: x.home }, () => runEngineSwap(['swap', ...args], {
     cliBrain: null, resolveBrain: () => 'host', env: {}, home: x.home, out: t => { x.out.push(t); }, err: () => undefined,
     writeError: e => { x.errors.push(e); return 1; },
-    failback: { openPrimary: async () => x.primary, openRust: async () => rust, keepOpen: true,
+    failback: { openPrimary: async () => x.primary, openRust: async () => rust, keepOpen: true, managedExport: sqlManagedExport,
       prober: async () => ({ effective_engine: 'pglite', database_path: join(x.home, 'old.pglite'), ok: true }), primaryInUse: async () => null },
   }));
 }

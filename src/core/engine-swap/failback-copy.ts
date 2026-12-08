@@ -32,6 +32,8 @@ export interface FailbackDiff {
   sources: KeyedDiff<string>;
   /** sha256 over every difference and the Rust side's value: a change on either engine after the plan changes it. */
   hash: string;
+  /** Every live page of the Rust engine by its Rust row id: a managed row that names a page id names it by this id. */
+  rustPages: Map<number, PageRef>;
   /** The Rust side's rows the copy writes. */
   rust: { facts: Map<number, FactImage>; loops: Map<number, Record<string, unknown>>; config: Map<string, string>; sources: Map<string, Record<string, unknown>> };
 }
@@ -63,9 +65,11 @@ export async function diffBrains(rust: BrainEngine, primary: BrainEngine): Promi
   const pages: PageDiff[] = [];
   const counts = { changed: 0, added: 0, removed: 0, unchanged: 0 };
   const hashParts: unknown[] = [];
+  const rustPages = new Map<number, PageRef>();
   for (const key of [...refs.keys()].sort()) {
     const ref = refs.get(key)!;
     const [r, p] = await Promise.all([readPageImage(rust, ref), readPageImage(primary, ref)]);
+    if (r) rustPages.set(Number(r.id), ref);
     const parts = differingParts(r, p);
     if (!parts.length) { if (r) counts.unchanged++; continue; }
     if (r && !p) counts.added++; else if (!r && p) counts.removed++; else counts.changed++;
@@ -88,7 +92,7 @@ export async function diffBrains(rust: BrainEngine, primary: BrainEngine): Promi
     ['config', config, [...config.add, ...config.change].map(k => [k, rConfig.get(k)])],
     ['sources', sources, [...sources.add, ...sources.change].map(k => rSources.get(k))],
   );
-  return { pages, counts, facts, open_loops, config, sources, hash: hashOf(hashParts),
+  return { pages, counts, facts, open_loops, config, sources, hash: hashOf(hashParts), rustPages,
     rust: { facts: rFacts, loops: rLoops, config: rConfig, sources: rSources } };
 }
 

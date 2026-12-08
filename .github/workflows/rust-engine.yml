@@ -98,6 +98,11 @@ on:
       - 'test/engine-swap-run.serial.test.ts'
       - 'test/engine-swap-kill.serial.test.ts'
       - 'test/fixtures/engine-swap-kill/**'
+      - 'src/commands/engine-swap-failback.ts'
+      - 'test/engine-swap-abort.serial.test.ts'
+      - 'test/engine-swap-carry-residue.serial.test.ts'
+      - 'test/engine-swap-*.test.ts'
+      - 'test/helpers/managed-carry-*.ts'
       - 'src/schema.sql'
       - 'src/core/migrate.ts'
       - 'src/core/schema-migrations/**'
@@ -206,6 +211,11 @@ on:
       - 'test/engine-swap-run.serial.test.ts'
       - 'test/engine-swap-kill.serial.test.ts'
       - 'test/fixtures/engine-swap-kill/**'
+      - 'src/commands/engine-swap-failback.ts'
+      - 'test/engine-swap-abort.serial.test.ts'
+      - 'test/engine-swap-carry-residue.serial.test.ts'
+      - 'test/engine-swap-*.test.ts'
+      - 'test/helpers/managed-carry-*.ts'
       - 'src/schema.sql'
       - 'src/core/migrate.ts'
       - 'src/core/schema-migrations/**'
@@ -1051,6 +1061,13 @@ jobs:
           lane engine-swap-run-1of3 "env $nosnap $arm GBRAIN_TEST_PART=1/3 bun test --timeout=120000 test/engine-swap-run.serial.test.ts"   # ~195
           lane engine-swap-run-2of3 "env $nosnap $arm GBRAIN_TEST_PART=2/3 bun test --timeout=120000 test/engine-swap-run.serial.test.ts"   # ~195
           lane engine-swap-run-3of3 "env $nosnap $arm GBRAIN_TEST_PART=3/3 bun test --timeout=120000 test/engine-swap-run.serial.test.ts"   # ~195
+          # The managed carry, its exits and the managed failback through the real Rust store (one bun process per file).
+          lane engine-swap-abort "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=300000 test/engine-swap-abort.serial.test.ts"
+          lane engine-swap-carry-residue "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=300000 test/engine-swap-carry-residue.serial.test.ts"
+          lane engine-swap-managed-carry-exits "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=300000 test/engine-swap-managed-carry-exits.serial.test.ts"
+          lane engine-swap-managed-carry-run "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=300000 test/engine-swap-managed-carry-run.serial.test.ts"
+          lane engine-swap-managed-carry-sequence "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=300000 test/engine-swap-managed-carry-sequence.serial.test.ts"
+          lane engine-swap-managed-failback-run "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=300000 test/engine-swap-managed-failback-run.serial.test.ts"
           lane owner-notsent-rerun "env $nosnap $req bash scripts/run-with-receipt.sh rust-store owner-notsent-rerun -- bun test --timeout=900000 test/rust-owner-notsent-rerun.serial.test.ts"
           lane apply-migrations-rust-owner "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-owner -- bun test --timeout=900000 test/apply-migrations-rust-owner.serial.test.ts"
           lane apply-migrations-rust-swap "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-swap -- bun test --timeout=900000 test/apply-migrations-rust-swap.serial.test.ts"

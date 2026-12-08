@@ -19,6 +19,7 @@ import { runEngineSwap } from '../src/commands/engine-swap.ts';
 import { primaryFenced } from '../src/core/engine-swap/fence.ts';
 import { openFailbackCliWorld, type CliWorld } from './helpers/failback-world.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { sqlManagedExport } from './helpers/managed-failback-world.ts';
 
 const RUN = '00000000-0000-4000-8000-00000000fc01';
 
@@ -45,7 +46,7 @@ function cli(x: World, args: string[], over: { ownerRole?: 'owner' | 'client' } 
     out: t => { x.out.push(t); }, err: () => undefined,
     writeError: (e) => { x.errors.push(e); return e instanceof OperationError && (e.code === 'confirmation_required') ? 3 : e instanceof OperationError && e.code === 'invalid_params' ? 2 : 1; },
     failback: {
-      openPrimary: async () => x.primary, openRust: async () => rust, keepOpen: true,
+      openPrimary: async () => x.primary, openRust: async () => rust, keepOpen: true, managedExport: sqlManagedExport,
       prober: async () => ({ effective_engine: 'pglite', database_path: join(x.home, 'old.pglite'), ok: true }),
       primaryInUse: async () => null,
     },

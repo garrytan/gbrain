@@ -28,6 +28,10 @@ import { shadowBrainKey } from '../src/shadow/state.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { HAVE_ADDON, type World, closeWorlds, configEngine, inHome, killOnce, managedRows, open, resume, runManaged } from './helpers/managed-carry-world.ts';
 
+// The addon guard in this file, where the addon job's census reads it (scripts/trunk/addon-job-census.ts): with
+// GBRAIN_TEST_RUST_ADDON_REQUIRED=1 a missing addon is an error, not a skip.
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error('GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but the Rust addon is not built; run bun run rust:build');
+
 async function abort(w: World): Promise<{ code: number; stdout: string; error: string }> {
   let stdout = '';
   let error = '';

@@ -24,7 +24,16 @@ import { readGraduationRow } from '../src/core/persistence/graduation-schema.ts'
 import { readManagedMode } from '../src/core/persistence/managed-mode.ts';
 import { engineManagedExport } from '../src/core/rust-engine/managed-export-op.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { submissionAuthority } from '../src/core/persistence/authority.ts';
+import { admitWrite } from '../src/core/persistence/journal.ts';
+import { cancelWriteRequest } from '../src/core/persistence/control.ts';
 import { carry, configEngine, HAVE_ADDON, inHome, managedRows, open, runManaged, WT, type World } from './helpers/managed-carry-run.ts';
+
+// The addon guard in this file, where the addon job's census reads it (scripts/trunk/addon-job-census.ts): with
+// GBRAIN_TEST_RUST_ADDON_REQUIRED=1 a missing addon is an error, not a skip.
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error('GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but the Rust addon is not built; run bun run rust:build');
 
 const HEARTBEAT_WORKTREE = WT(4);
 
@@ -73,6 +82,27 @@ async function exported(rust: BrainEngine): Promise<string> {
   return JSON.stringify(out);
 }
 
+const JOURNAL_REQUEST = 'c0000000-0000-4000-8000-00000000f0b1';
+
+/**
+ * One request through the Rust store's own journal: admitted (the request row and its counter reservation) for the
+ * page made on the Rust engine, under that page's Rust id, then cancelled through the store (terminal, no effects
+ * left, so the store stays drained). Failback must carry it with the page's id on the old primary.
+ */
+async function journalRequest(rust: BrainEngine): Promise<void> {
+  await registerLocalWriter(rust, 'cli');
+  const source = (await rust.readSourceMembership('default'))!;
+  const ctx = { engine: rust, config: { engine: rust.kind }, remote: false, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;
+  const slug = 'notes/rust-only-example';
+  const pageId = (await rust.getPage(slug))!.id;
+  const authority = await submissionAuthority(ctx, 'put_page', 'default', source.incarnation, slug);
+  await admitWrite(rust, { principal: authority.principal, authority, operation: 'put_page', sourceId: 'default', sourceIncarnation: source.incarnation,
+    slug, pageId, requestId: JOURNAL_REQUEST, callerIntent: { body: 'x' }, intent: { body: 'x' } });
+  expect((await cancelWriteRequest(rust, authority.principal, JOURNAL_REQUEST))!.state).toBe('cancelled');
+  const [row] = (await engineManagedExport(rust, 'persistence_requests', null, 1000)).rows.filter(r => r.request_id === JOURNAL_REQUEST);
+  expect(String(row!.page_id)).toBe(String(pageId));
+}
+
 const heartbeat = async (engine: BrainEngine): Promise<string | null> =>
   (await engine.executeRaw<{ h: string | null }>(`SELECT heartbeat_at::text AS h FROM persistence_worktrees WHERE id = $1::uuid`, [HEARTBEAT_WORKTREE]))[0]!.h;
 
@@ -85,15 +115,21 @@ const heartbeat = async (engine: BrainEngine): Promise<string | null> =>
 
   test('the Rust engine\'s page edits, new page and worktree heartbeat reach the old primary, which reads as managed again; the Rust store is not changed', async () => {
     const w = await swappedAndWritten();
+    await inHome(w, () => journalRequest(w.rig.rust));
     const before = await exported(w.rig.rust);
     const beat = await heartbeat(w.primary);
     const plan = await inHome(w, () => planFailback(w.failback));
     expect(plan.managed!.carried).toEqual([...MANAGED_FAILBACK_RELATIONS]);
+    // The request's page is live on the Rust engine, so the plan keeps its page id (it is not counted cleared).
+    expect(plan.managed!.losses.request_page_id_cleared ?? 0).toBe(0);
     const back = await inHome(w, () => runFailback(w.failback, plan.plan_hash));
     expect(back.failback!.state).toBe('succeeded');
     expect((await verifyFailback(w.rig.rust, w.primary)).mismatches).toEqual([]);
     expect((await w.primary.getPage('notes/late-example'))!.compiled_truth).toBe('Edited on the Rust engine.');
     expect((await w.primary.getPage('notes/rust-only-example'))!.title).toBe('Rust only');
+    // The journal request reached the old primary under the page's id there.
+    const [carried] = await w.primary.executeRaw<{ page_id: number | null; state: string }>('SELECT page_id, state FROM persistence_requests WHERE request_id = $1::uuid', [JOURNAL_REQUEST]);
+    expect(carried).toEqual({ page_id: (await w.primary.getPage('notes/rust-only-example'))!.id, state: 'cancelled' });
     expect(await heartbeat(w.primary)).not.toBe(beat);
     expect(await readManagedMode(w.primary)).toBe(true);
     const [mode] = await w.primary.executeRaw<{ e: string }>('SELECT mode_epoch::text AS e FROM persistence_brain WHERE singleton = 1');
