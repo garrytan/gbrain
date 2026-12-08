@@ -68,10 +68,7 @@ for (const arm of arms) for (const extractor of ['operator', 'member'] as const)
   }, 180_000);
 }
 
-for (const arm of arms) test.todo(`${arm}: managed entity body excludes an unreadable extracted source mention`);
-
-/*
-for (const arm of arms) test(`${arm}: managed entity body excludes an unreadable extracted source mention`, async () => {
+for (const arm of arms) test.todo(`${arm}: managed entity body excludes an unreadable extracted source mention`, async () => {
   const { engine, close } = await open(arm);
   let live: Awaited<ReturnType<typeof startServeHttp>> | undefined;
   try {
@@ -85,7 +82,6 @@ for (const arm of arms) test(`${arm}: managed entity body excludes an unreadable
     expect(page.text).not.toContain(MARKUP_SECRET);
   } finally { await live?.close(); await close(); }
 }, 180_000);
-*/
 
 for (const arm of arms) test(`${arm}: entity card excludes an unreadable extracted source mention`, async () => {
   const { engine, close } = await open(arm);
@@ -132,10 +128,7 @@ for (const arm of arms) test(`${arm}: renamed hidden source stays hidden from ti
 
 // TRUNK5: preserve the red repro until all engines apply source visibility before the SQL/Rust limit.
 // Do not fetch an unbounded timeline and filter in the formatter: limit must remain a backend resource bound.
-for (const arm of arms) test.todo(`${arm}: visible timeline history fills a limit after hidden mentions`);
-
-/*
-for (const arm of arms) test(`${arm}: visible timeline history fills a limit after hidden mentions`, async () => {
+for (const arm of arms) test.todo(`${arm}: visible timeline history fills a limit after hidden mentions`, async () => {
   const { engine, close } = await open(arm);
   let live: Awaited<ReturnType<typeof startServeHttp>> | undefined;
   try {
@@ -152,7 +145,6 @@ for (const arm of arms) test(`${arm}: visible timeline history fills a limit aft
     expect(answer.text).not.toContain('zqlimit-hidden-excerpt');
   } finally { await live?.close(); await close(); }
 }, 180_000);
-*/
 
 for (const arm of arms) test(`${arm}: source filtering preserves public, missing, URL and manual references in the entity source`, async () => {
   const { engine, close } = await open(arm);
