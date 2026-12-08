@@ -88,11 +88,8 @@ describe('bare gbrain sync under live autopilot', () => {
   const dbPath = join(gbrainDotDir, 'pglite');
   const repoDir = join(rootTmp, 'brain-repo');
   let engine: PGLiteEngine;
-  let prevSyncFailuresDir: string | undefined;
 
   beforeAll(async () => {
-    prevSyncFailuresDir = process.env.GBRAIN_SYNC_FAILURES_DIR;
-    process.env.GBRAIN_SYNC_FAILURES_DIR = gbrainDotDir;
     mkdirSync(gbrainDotDir, { recursive: true });
     mkdirSync(repoDir, { recursive: true });
     writeFileSync(
@@ -132,8 +129,6 @@ describe('bare gbrain sync under live autopilot', () => {
   });
 
   afterAll(async () => {
-    if (prevSyncFailuresDir === undefined) delete process.env.GBRAIN_SYNC_FAILURES_DIR;
-    else process.env.GBRAIN_SYNC_FAILURES_DIR = prevSyncFailuresDir;
     await disposePersistenceConsumer(engine).catch(() => undefined);
     await engine.disconnect();
     rmSync(rootTmp, { recursive: true, force: true });
@@ -141,6 +136,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('bare sync with live autopilot returns fast with already_up_to_date when HEAD is already indexed', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
     OPENAI_API_KEY: undefined,
     ANTHROPIC_API_KEY: undefined,
   }, async () => {
@@ -182,6 +178,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('bare sync with live autopilot nudges without orphaning jobs on inline PGLite and queues/coalesces on worker-backed Postgres', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
     OPENAI_API_KEY: undefined,
     ANTHROPIC_API_KEY: undefined,
   }, async () => {
@@ -249,6 +246,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('stale autopilot heartbeat fails open and runs normal synchronous sync', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
     OPENAI_API_KEY: undefined,
     ANTHROPIC_API_KEY: undefined,
   }, async () => {
@@ -265,6 +263,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('no autopilot running preserves normal bare gbrain sync behavior', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
     OPENAI_API_KEY: undefined,
     ANTHROPIC_API_KEY: undefined,
   }, async () => {
@@ -282,6 +281,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('explicit --foreground bypasses live autopilot guard and runs synchronous sync', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
     OPENAI_API_KEY: undefined,
     ANTHROPIC_API_KEY: undefined,
   }, async () => {
@@ -311,6 +311,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('stalled autopilot notifier resident fails open instead of skipping sync', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
   }, async () => {
     const handled = await maybeHandleLiveAutopilotBareSync(engine, ['--json'], {
       probeLocal: () => ({ live: false, reason: 'not_running' }),
@@ -337,6 +338,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('managed Postgres live serve notifier actively watching commits triggers non-blocking delegation', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
   }, async () => {
     const head = git(repoDir, 'rev-parse', 'HEAD');
     await writeSyncAnchor(engine, 'default', 'last_commit', head);
@@ -379,6 +381,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('DB-level live autopilot notifier resident triggers non-blocking delegation without local lock', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
     OPENAI_API_KEY: undefined,
     ANTHROPIC_API_KEY: undefined,
   }, async () => {
@@ -414,6 +417,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('end-to-end CLI runSync([], { ownSignals: true }) with a real DB autopilot notifier resident returns fast without importing synchronously', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
     OPENAI_API_KEY: undefined,
     ANTHROPIC_API_KEY: undefined,
   }, async () => {
@@ -448,6 +452,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('programmatic non-CLI runSync(engine, []) (e.g. sync-retry-failed) bypasses live-autopilot guard', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
     OPENAI_API_KEY: undefined,
     ANTHROPIC_API_KEY: undefined,
   }, async () => {
@@ -478,6 +483,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('stale PGLite autopilot notifier row whose PID was recycled by a foreign process fails open', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
     OPENAI_API_KEY: undefined,
     ANTHROPIC_API_KEY: undefined,
   }, async () => {
@@ -505,6 +511,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('unmanaged git checkout with an origin remote queues background pull instead of claiming already_up_to_date', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
     OPENAI_API_KEY: undefined,
     ANTHROPIC_API_KEY: undefined,
   }, async () => {
@@ -582,6 +589,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('source with syncEnabled=false, non-default PGLite checkout, unrelated notifier row, and invalid GBRAIN_SOURCE all fail open', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
     OPENAI_API_KEY: undefined,
     ANTHROPIC_API_KEY: undefined,
   }, async () => {
@@ -652,6 +660,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('mounted non-host brain does not defer to host autopilot lock', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
   }, async () => {
     const handled = await maybeHandleLiveAutopilotBareSync(engine, [], {
       brainId: 'work-mount',
@@ -670,6 +679,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('scoped --source under live autopilot returns drain_lease_held fast when another drainer holds the lease', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
     OPENAI_API_KEY: undefined,
     ANTHROPIC_API_KEY: undefined,
   }, async () => {
@@ -813,6 +823,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('Blocker 1: seed_default default-write guard (#4583) fails open before creating any marker or job', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
     GBRAIN_ALLOW_DEFAULT_WRITE: undefined,
     GBRAIN_SOURCE: undefined,
   }, async () => {
@@ -857,6 +868,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('Blocker 2: autopilot.git_pull=false never writes a pull marker or omits noPull=true when indexing lags', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
     OPENAI_API_KEY: undefined,
     ANTHROPIC_API_KEY: undefined,
   }, async () => {
@@ -933,6 +945,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('Blocker 3: Rust engine without raw_sql fails open cleanly instead of throwing EngineCapabilityRefusal', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
   }, async () => {
     const rustStub = Object.create(engine, {
       kind: { value: 'rust', enumerable: true },
@@ -952,6 +965,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('Blocker 4: paused local daemon cannot requalify through its own live DB notifier row on the same host', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
   }, async () => {
     const { hostIdFor } = await import('../src/core/persistence/identity.ts');
     const fakeAutopilot = Bun.spawn([process.execPath, '-e', 'setTimeout(() => {}, 30000)', '--', 'gbrain', 'autopilot'], { stdout: 'ignore', stderr: 'ignore' });
@@ -978,6 +992,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('Blocker 5: corrupt/missing persistence_brain singleton (storage_error) fails open instead of treating brain as unmanaged', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
   }, async () => {
     const saved = await engine.executeRaw<Record<string, unknown>>('SELECT * FROM persistence_brain');
     await engine.executeRaw('DELETE FROM persistence_brain');
@@ -1008,6 +1023,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('Blocker 7: matching HEAD does not declare already_up_to_date when chunker_version is obsolete or working-tree import is enabled', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
   }, async () => {
     const head = git(repoDir, 'rev-parse', 'HEAD');
     await writeSyncAnchor(engine, 'default', 'last_commit', head);
@@ -1098,6 +1114,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('Blocker 9: Postgres DB URL mismatch ignores host lockfile and mounted brain emits --brain in recovery commands', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
   }, async () => {
     const head = git(repoDir, 'rev-parse', 'HEAD');
     await writeSyncAnchor(engine, 'default', 'last_commit', head);
@@ -1171,6 +1188,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
   test('Capy review #1: managed Postgres serve-only notifier never claims a queue worker for equal-HEAD or behind-HEAD work', async () => withEnv({
     GBRAIN_HOME: gbrainHome,
+    GBRAIN_SYNC_FAILURES_DIR: gbrainDotDir,
   }, async () => {
     const head = git(repoDir, 'rev-parse', 'HEAD');
     await writeSyncAnchor(engine, 'default', 'last_commit', head);
@@ -1421,6 +1439,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
       await withEnv({
         GBRAIN_HOME: envHome,
+        GBRAIN_SYNC_FAILURES_DIR: gbrainDir,
         DATABASE_URL: undefined,
         GBRAIN_DATABASE_URL: undefined,
         GBRAIN_SYNC_NO_DELEGATE: undefined,
@@ -1553,6 +1572,7 @@ describe('bare gbrain sync under live autopilot', () => {
 
       await withEnv({
         GBRAIN_HOME: envHome,
+        GBRAIN_SYNC_FAILURES_DIR: gbrainDir,
         DATABASE_URL: dbUrl,
         GBRAIN_DATABASE_URL: undefined,
       }, async () => {
