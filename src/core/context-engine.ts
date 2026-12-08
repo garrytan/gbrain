@@ -1275,6 +1275,7 @@ export function createGBrainContextEngine(ctx: {
     const pg = await getDirectPostgresEngine(cfg);
     if (!pg) return { status: 'banked', reason: 'no_engine' };
     const sweep = await import('./sweep.ts');
+    if ((sweep as { deferInlineExtraction?: boolean }).deferInlineExtraction) return { status: 'banked', reason: 'sweep_deferred' };
     const fullPath = `${dir}/${segName(w.hash)}`;
     const claimPath = fullPath + sweep.CORPUS_CLAIM_SUFFIX;
     if (!(await sweep.acquireCorpusClaim(claimPath))) return { status: 'banked', reason: 'claimed_elsewhere' };

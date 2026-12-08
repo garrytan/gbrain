@@ -19,15 +19,39 @@ ClawHub is an unofficial upload of an old 0.10.1 build whose manifest has no
 `id`, so `openclaw plugins install clawhub:gbrain` stops with
 `plugin manifest requires id`. Don't install it; use Option 2.
 
-GBrain ships [`openclaw.plugin.json`](../../openclaw.plugin.json) at the repo
-root. Installing the bundle plugin registers the MCP server for you — the
-manifest carries an `mcpServers.gbrain` entry that runs the bundled
-`.agents/gbrain-launcher serve` (the same launcher the Codex and Claude Code
-plugins use; it resolves your installed `gbrain` via `GBRAIN_BIN`, then
-`~/.bun/bin/gbrain`, then `PATH`, so it works under launchd's bare PATH and
-never needs a build step) plus the bundled skills — and declares the
-`gbrain-context-engine` context engine. To route OpenClaw's context-engine slot
-through gbrain, two steps, in this order:
+GBrain ships a slim standalone context-engine plugin at
+[`plugins/gbrain-context-engine/`](../../plugins/gbrain-context-engine/openclaw.plugin.json)
+(3 files, under 1 MB, zero `node_modules` or parent-directory imports) alongside
+the repo-root bundle manifest [`openclaw.plugin.json`](../../openclaw.plugin.json).
+
+**Recommended path for OpenClaw `>= 2026.12.4` (`plugins.load.paths`):** point
+OpenClaw at `<gbrain-checkout>/plugins/gbrain-context-engine` instead of the
+monorepo root. OpenClaw `2026.12.4+` snapshots every directory listed in
+`plugins.load.paths` into `plugin-captures/` during Gateway startup — pointing at
+the slim directory captures 3 files in tens of milliseconds instead of copying
+the full repository checkout, while keeping full runtime parity across PGLite
+IPC, Direct Postgres, hooks, context folding, and compaction. Root
+`openclaw.plugin.json` stays backward compatible for legacy checkouts and
+skillpack installs (carrying `mcpServers.gbrain` via `.agents/gbrain-launcher
+serve` and bundled skills).
+
+```json
+{
+  "plugins": {
+    "load": {
+      "paths": ["/path/to/gbrain/plugins/gbrain-context-engine"]
+    },
+    "allow": ["gbrain-context-engine"],
+    "slots": {
+      "contextEngine": "gbrain-context-engine"
+    }
+  }
+}
+```
+
+**Say to your agent:** *"Switch my OpenClaw `plugins.load.paths` entry for `gbrain-context-engine` to `plugins/gbrain-context-engine` and restart the gateway."*
+
+To route OpenClaw's context-engine slot through gbrain, two steps, in this order:
 
 1. Install and enable the plugin by its own id, `gbrain-context-engine`
    (the `id` in `openclaw.plugin.json`).

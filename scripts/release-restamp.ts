@@ -82,6 +82,7 @@ export const DEFAULT_STEPS: Step[] = [
 export const DEFAULT_CHECKS: Step[] = [
   { name: 'bootstrap runbook stamp', argv: ['bash', 'scripts/check-bootstrap-tag.sh'] },
   { name: 'plugin tree drift', argv: ['bash', 'scripts/check-plugin-tree.sh'] },
+  { name: 'slim openclaw plugin drift', argv: ['bun', 'scripts/generate-openclaw-context-engine-plugin.ts', '--check'] },
   { name: 'bootstrap template drift', argv: ['bash', 'scripts/check-bootstrap-templates.sh'] },
   { name: 'schema migration registry fresh', argv: ['bash', 'scripts/check-schema-migrations-fresh.sh'] },
   { name: 'pglite fresh schema fresh', argv: ['bash', 'scripts/check-pglite-fresh-schema.sh'] },
@@ -96,6 +97,7 @@ type Mode = 'restamp' | 'unstamp' | 'renumber';
 export const UNSTAMP_CHECKS: Step[] = [
   { name: 'bootstrap runbook stamp', argv: ['bash', 'scripts/check-bootstrap-tag.sh'] },
   { name: 'plugin tree drift', argv: ['bash', 'scripts/check-plugin-tree.sh'] },
+  { name: 'slim openclaw plugin drift', argv: ['bun', 'scripts/generate-openclaw-context-engine-plugin.ts', '--check'] },
   { name: 'bootstrap template drift', argv: ['bash', 'scripts/check-bootstrap-templates.sh'] },
   { name: 'behavior-change fragments', argv: ['bun', 'scripts/build-behavior-changes.ts', '--check'] },
   { name: "no since: 'TBD' BEHAVIOR_CHANGES row", argv: ['bun', 'scripts/check-behavior-since.ts'] },
@@ -658,7 +660,7 @@ function report(ctx: Ctx, state: State, outcome: Outcome, committed: string | nu
 }
 
 /** Generated trees whose stamp lines name the release; their other bytes do not depend on VERSION. */
-const GENERATED_STAMP_ROOTS = ['plugin', 'plugin-variants', 'templates/bootstrap/template-repo'];
+const GENERATED_STAMP_ROOTS = ['plugin', 'plugin-variants', 'plugins/gbrain-context-engine', 'templates/bootstrap/template-repo'];
 
 /**
  * The release stamp under merge: direct: every STAMPS row and every stamp line of the generated trees moves from the

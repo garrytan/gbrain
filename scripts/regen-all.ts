@@ -55,6 +55,7 @@ export const ARTIFACTS: Artifact[] = [
   { name: 'eval metric glossary', regen: ['bun', 'run', 'scripts/generate-metric-glossary.ts'], check: ['bash', 'scripts/check-eval-glossary-fresh.sh'] },
   { name: 'CLI flag registry', regen: ['bun', 'run', 'scripts/generate-flag-registry.ts'], check: ['bun', 'run', 'scripts/generate-flag-registry.ts', '--check'] },
   { name: 'plugin tree + persona variants', regen: ['bun', 'run', 'scripts/generate-plugin-tree.ts', '--out', 'plugin', '--variants-out', 'plugin-variants'], check: ['bash', 'scripts/check-plugin-tree.sh'] },
+  { name: 'slim OpenClaw context-engine plugin', regen: ['bun', 'scripts/generate-openclaw-context-engine-plugin.ts'], check: ['bun', 'scripts/generate-openclaw-context-engine-plugin.ts', '--check'] },
   { name: 'shadow adapter digests', regen: ['bun', 'scripts/build-adapter-digests.ts'], check: ['bun', 'scripts/build-adapter-digests.ts', '--check'] },
   { name: 'structural suites manifest', regen: ['bun', 'scripts/classify-tests.ts'], check: ['bun', 'scripts/classify-tests.ts', '--check'] },
   { name: 'QM memory-provider contract', regen: ['bun', 'scripts/build-qm-memory-contract.ts'], check: ['bun', 'scripts/build-qm-memory-contract.ts', '--check'] },
