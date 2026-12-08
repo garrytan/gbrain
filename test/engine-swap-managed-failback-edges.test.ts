@@ -17,11 +17,13 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { primaryFenced } from '../src/core/engine-swap/fence.ts';
 import { readSwapRecord, REAL_FS, type SwapFs } from '../src/core/engine-swap/record.ts';
 import { planFailback, runFailback, type FailbackDeps } from '../src/core/engine-swap/failback.ts';
+import * as failback from '../src/core/engine-swap/failback.ts';
+import { failbackRecordPath, runEngineFailback } from '../src/commands/engine-swap-failback.ts';
 import { managedUnavailable, withFailbackWrite } from '../src/core/engine-swap/managed-failback.ts';
 import { swapRefusal } from '../src/core/engine-swap/refusals.ts';
 import { readBrainIdentityText } from '../src/core/engine-sql/managed-failback-sql.ts';
@@ -159,6 +161,44 @@ for (const arm of arms) {
       expect(requests).toBe(3);
     });
 
+    scenario(arm, 'N11: missing host identity refuses before a store call can parse a UUID', async w => {
+      const error = await rejection(inHome(w, () => planFailback({ ...w.deps, hostId: undefined })));
+      expect(error.message).toContain('managed_not_drained');
+      expect(error.message).toContain('no host id');
+    });
+    scenario(arm, 'N11: a nullable primary cutoff accepts the stable cutoff exported by Rust', async w => {
+      await withFailbackWrite(w.primary, RUN, ['work-example'], tx => tx.executeRaw('UPDATE persistence_brain SET writer_version_cutoff = NULL'));
+      const plan = await inHome(w, () => planFailback(w.deps));
+      expect(plan.managed!.export_digest).toHaveLength(16);
+    });
+    scenario(arm, 'N11: malformed quoted Postgres arrays refuse without a parser loop', async w => {
+      const read = w.deps.managedExport!;
+      w.deps.managedExport = async (relation, cursor, limit) => {
+        const page = await read(relation, cursor, limit);
+        return relation === 'persistence_worktrees'
+          ? { ...page, rows: page.rows.map(row => ({ ...row, source_scope: '{"unterminated}' })) } : page;
+      };
+      expect((await rejection(inHome(w, () => planFailback(w.deps)))).message).toContain('managed_export_unserved');
+    });
+    scenario(arm, 'N11: a changed managed relation during its second copy pass records failback_mismatch', async w => {
+      const plan = await inHome(w, () => planFailback(w.deps));
+      const read = w.deps.managedExport!;
+      let copying = false;
+      let passes = 0;
+      w.deps.progress = text => { if (text.includes('managed persistence_worktrees copied')) copying = true; };
+      w.deps.managedExport = async (relation, cursor, limit) => {
+        const page = await read(relation, cursor, limit);
+        if (copying && relation === 'persistence_counters' && !cursor && ++passes === 1) {
+          return { ...page, rows: page.rows.map(row => ({ ...row, lifetime_ids: String(Number(row.lifetime_ids) + 1) })) };
+        }
+        return page;
+      };
+      const error = await rejection(inHome(w, () => runFailback(w.deps, plan.plan_hash)));
+      expect(error.reason).toBe('failback_mismatch');
+      expect(readSwapRecord(w.deps.recordPath)!.failback!.error!.reason).toBe('failback_mismatch');
+      expect(configEngine(w)).toBe('rust');
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+    });
     scenario(arm, 'C12: composite checkpoint keys containing the old separator remain distinct and delete cleanly', async w => {
       for (const [op, fingerprint] of [['part\u0001two', 'three'], ['part', 'two\u0001three']]) {
         await withGraduationRun(w.primary, RUN, tx => tx.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys) VALUES ($1, $2, '[]'::jsonb)`, [op, fingerprint]));
@@ -174,6 +214,16 @@ for (const arm of arms) {
         VALUES ($1::uuid, $2::uuid, ARRAY['work-example'], $1::uuid, 1, 1, 'completed', 'cccc', 'dddd', 'origin/main', now())`, [WT(11), WT(1)]);
       await insertRequest(w.rust, REQ(6), 'notes/deferred', WT(1));
       await execReplica(w.rust, 'UPDATE persistence_requests SET deferred_refresh_id = $1::uuid WHERE request_id = $2::uuid', [WT(11), REQ(6)]);
+      await rustManaged(w.rust);
+      expect((await runPlanned(w)).failback!.state).toBe('succeeded');
+      await expectManagedEqual(w.primary, w.rust);
+    });
+    scenario(arm, 'C4: extra requests are deleted before their referenced refresh', async w => {
+      await withFailbackWrite(w.primary, RUN, ['work-example'], tx => tx.executeRaw(
+        'UPDATE persistence_requests SET deferred_refresh_id = $1::uuid WHERE request_id = $2::uuid', [WT(8), REQ(1)]));
+      await execReplica(w.rust, 'DELETE FROM persistence_effects WHERE request_id = (SELECT id FROM persistence_requests WHERE request_id = $1::uuid)', [REQ(1)]);
+      await execReplica(w.rust, 'DELETE FROM persistence_requests WHERE request_id = $1::uuid', [REQ(1)]);
+      await execReplica(w.rust, 'DELETE FROM persistence_worktree_refreshes WHERE id = $1::uuid', [WT(8)]);
       await rustManaged(w.rust);
       expect((await runPlanned(w)).failback!.state).toBe('succeeded');
       await expectManagedEqual(w.primary, w.rust);
@@ -421,6 +471,33 @@ for (const arm of arms) {
       await strand(w);
       expect((await rejection(inHome(w, () => runFailback(w.deps, 'not-the-plan')))).code).toBe('preview_changed');
       expect(configEngine(w)).toBe('rust');
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+    }, () => ({ fs: stopBeforeSwitched(stranded) }));
+    if (arm.previous.engine === 'pglite') scenario(arm, 'C10: a plain CLI rerun restores Rust when a late request prevents planning', async w => {
+      const hash = await strand(w);
+      await execReplica(w.rust, `UPDATE persistence_requests SET state = 'queued' WHERE request_id = $1::uuid`, [REQ(1)]);
+      // The shared world uses a readable test key; the CLI discovers records by the real config-derived key.
+      const discovered = await inHome(w, async () => failbackRecordPath(JSON.parse(readFileSync(join(w.home, '.gbrain', 'config.json'), 'utf8'))));
+      expect(discovered).not.toBeNull();
+      mkdirSync(dirname(discovered!), { recursive: true });
+      writeFileSync(discovered!, readFileSync(w.deps.recordPath));
+      const error = await rejection(inHome(w, () => runEngineFailback(
+        { to: arm.previous.engine, plan: false, json: false, yes: true, expect: hash, resume: false },
+        { out() {}, err() {}, envNames: [], services: [] },
+        { openPrimary: async () => w.primary, openRust: async () => w.rust, keepOpen: true,
+          managedExport: sqlManagedExport, primaryInUse: async () => null, prober: w.deps.prober })));
+      expect(error.message).toContain('failback_managed_mismatch');
+      expect(configEngine(w)).toBe('rust');
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+    }, () => ({ fs: stopBeforeSwitched(stranded) }));
+    if (arm.previous.engine === 'postgres') scenario(arm, 'C10: stranded recovery rejects a config naming another Postgres database', async w => {
+      await strand(w);
+      const path = join(w.home, '.gbrain', 'config.json');
+      const config = JSON.parse(readFileSync(path, 'utf8'));
+      config.database_url = 'postgresql://localhost/other-example';
+      writeFileSync(path, JSON.stringify(config));
+      expect(await inHome(w, async () => failback.strandedAfterRestore?.(readSwapRecord(w.deps.recordPath)!))).toBe(false);
+      expect((await rejection(inHome(w, () => runFailback(w.deps, 'unused')))).reason).toBe('failback_unavailable');
       expect(await primaryFenced(w.primary, RUN)).toBe(true);
     }, () => ({ fs: stopBeforeSwitched(stranded) }));
   });
