@@ -18,7 +18,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { primaryFenced } from '../src/core/engine-swap/fence.ts';
-import { readSwapRecord, writeSwapRecord } from '../src/core/engine-swap/record.ts';
+import { readSwapRecord, REAL_FS, writeSwapRecord, type SwapFs } from '../src/core/engine-swap/record.ts';
 import { readGraduationRow } from '../src/core/persistence/graduation-schema.ts';
 import {
   FAILBACK_ACCEPTED_LOSSES, planFailback, runFailback, verifyFailback, type FailbackDeps,
@@ -125,6 +125,51 @@ for (const arm of arms) {
       const record = readSwapRecord(w.deps.recordPath)!;
       expect(record.failback!.state).toBe('copied');
       expect(record.failback!.error!.code).toBe('failback_mismatch');
+    }, 180_000);
+
+    // A stop after restoreAuthority moved the config back to the old engine and before the record says `switched`.
+    const stopBeforeSwitched = (st: { armed: boolean }): SwapFs => ({ ...REAL_FS, write: (fd, data) => {
+      if (st.armed && typeof data === 'string' && JSON.parse(data).failback?.state === 'switched') { st.armed = false; throw new Error('stopped'); }
+      REAL_FS.write(fd, data);
+    } });
+
+    const window_ = { armed: false };
+    scenario('a stop after authority moved back and before the switched record is finished by --resume', () => ({ fs: stopBeforeSwitched(window_) }), async w => {
+      await writeAfterSwap(w.rust);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      window_.armed = true;
+      await expect(inHome(w, () => runFailback(w.deps, plan.plan_hash))).rejects.toThrow('stopped');
+      expect(window_.armed).toBe(false);
+      const stopped = readSwapRecord(w.deps.recordPath)!;
+      expect(stopped.failback!.state).toBe('verified');
+      expect(configEngine(w)).toBe(arm.previous.engine);
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+      const done = await inHome(w, () => runFailback(w.deps, stopped.failback!.plan_hash));
+      expect(done.failback!.state).toBe('succeeded');
+      expect((await verifyFailback(w.rust, w.primary)).mismatches).toEqual([]);
+      expect(configEngine(w)).toBe(arm.previous.engine);
+      expect(await primaryFenced(w.primary, RUN)).toBe(false);
+      expect((await readGraduationRow(w.primary))!.state).toBe('rolled_back');
+    }, 180_000);
+
+    const late = { armed: false };
+    scenario('a Rust write made after that stop fails the resume closed and gives authority back to Rust', () => ({ fs: stopBeforeSwitched(late) }), async w => {
+      await writeAfterSwap(w.rust);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      late.armed = true;
+      await expect(inHome(w, () => runFailback(w.deps, plan.plan_hash))).rejects.toThrow('stopped');
+      // A process that opened the Rust engine before the stop still writes to it.
+      await w.rust.putPage('companies/widget-co', { type: 'note', title: 'companies/widget-co', compiled_truth: 'Written after the stop.', timeline: '', frontmatter: { tags: [] } });
+      const stopped = readSwapRecord(w.deps.recordPath)!;
+      const error = await expectRefused(inHome(w, () => runFailback(w.deps, stopped.failback!.plan_hash)), 'failback_mismatch');
+      expect(error.message).toContain('companies/widget-co');
+      expect(configEngine(w)).toBe('rust');
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+      expect((await readGraduationRow(w.primary))!.state).toBe('cutover');
+      expect(readSwapRecord(w.deps.recordPath)!.failback!.state).toBe('copied');
+      const again = await inHome(w, () => planFailback(w.deps));
+      expect((await inHome(w, () => runFailback(w.deps, again.plan_hash))).failback!.state).toBe('succeeded');
+      expect((await w.primary.getPage('companies/widget-co'))!.compiled_truth).toBe('Written after the stop.');
     }, 180_000);
 
     scenario('a fact added on Rust after the swap refuses failback by name, before any write', undefined, async w => {

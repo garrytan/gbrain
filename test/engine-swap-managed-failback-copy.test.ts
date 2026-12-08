@@ -114,6 +114,11 @@ for (const arm of arms) {
         return { fs: { ...REAL_FS, write: (fd, data) => { if (st.armed && ++writes === 3) { st.armed = false; throw new Error('stopped'); } REAL_FS.write(fd, data); } } };
       } },
       { name: 'after save verified', over: st => ({ progress: line => { if (st.armed && line === 'engine failback: verified') { st.armed = false; throw new Error('stopped'); } } }) },
+      // The config already names the old engine (restoreAuthority ran), but the record still says `verified`.
+      { name: 'after restoreAuthority, before save switched', resume: true, over: st => ({ fs: { ...REAL_FS, write: (fd, data) => {
+        if (st.armed && typeof data === 'string' && JSON.parse(data).failback?.state === 'switched') { st.armed = false; throw new Error('stopped'); }
+        REAL_FS.write(fd, data);
+      } } }) },
       { name: 'after save switched', resume: true, over: st => ({ progress: line => { if (st.armed && line === 'engine failback: switched') { st.armed = false; throw new Error('stopped'); } } }) },
       { name: 'after the release', resume: true, over: st => ({ beforeProbe: async () => { if (st.armed) { st.armed = false; throw new Error('stopped'); } } }) },
     ];
