@@ -17,7 +17,12 @@
 import { existsSync } from 'node:fs';
 import { loadReceiptDir } from './ci-executed-counts.ts';
 
-export function executedProblems(dir: string, lane: string): string[] {
+/** Cases that may report `todo` without failing their lane: `<lane>\t<file> > <test>` and the reason. A skip or a failure of the same case still fails. */
+export const DECLARED_TODOS: ReadonlyMap<string, string> = new Map([
+  ['rust-store\ttest/rust-served-http-owner-gate.serial.test.ts > the owner-only gate on a served client of a multi-user brain server > serve --http: another member reads its own readers-only page', 'served front does not serve member reads yet'],
+  ['rust-store\ttest/rust-served-http-owner-gate.serial.test.ts > the owner-only gate on a served client of a multi-user brain server > legacy transport: another member reads its own readers-only page', 'served front does not serve member reads yet'],
+]);
+export function executedProblems(dir: string, lane: string, declared = DECLARED_TODOS, excused: string[] = []): string[] {
   const receipts = existsSync(dir) ? loadReceiptDir(dir).filter(r => r.lane === lane) : [];
   if (!receipts.length) return [`no ${lane} receipt in ${dir}: the test step did not run`];
   const problems: string[] = [];
@@ -26,6 +31,7 @@ export function executedProblems(dir: string, lane: string): string[] {
     if (receipt.junit !== 'ok') problems.push(`${receipt.id}: JUnit report ${receipt.junit}${receipt.junitError ? ` (${receipt.junitError})` : ''}`);
     for (const c of receipt.cases) {
       if (c.status === 'pass') passed++;
+      else if (c.status === 'todo' && declared.has(`${lane}\t${c.file} > ${c.test}`)) excused.push(`${c.file} > ${c.test} (${declared.get(`${lane}\t${c.file} > ${c.test}`)})`);
       else problems.push(`${c.status}: ${c.file} > ${c.test}`);
     }
   }
@@ -39,11 +45,12 @@ if (import.meta.main) {
     console.error('usage: bun scripts/require-executed-tests.ts <receipt-dir> <lane>');
     process.exit(2);
   }
-  const problems = executedProblems(dir, lane);
+  const excused: string[] = [];
+  const problems = executedProblems(dir, lane, DECLARED_TODOS, excused);
   if (problems.length) {
     console.error(`::error::${lane}: not every test ran and passed, so this run is not coverage`);
     for (const p of problems) console.error(`  ${p}`);
     process.exit(1);
   }
-  console.log(`${lane}: every test ran and passed`);
+  console.log(`${lane}: every test ran and passed${excused.map(e => `\n  declared todo, not run: ${e}`).join('')}`);
 }

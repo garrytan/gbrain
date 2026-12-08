@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { load } from 'js-yaml';
-import { executedProblems } from '../../scripts/require-executed-tests.ts';
+import { DECLARED_TODOS, executedProblems } from '../../scripts/require-executed-tests.ts';
 
 const REPO = join(import.meta.dir, '../..');
 
@@ -74,6 +74,38 @@ describe('require-executed-tests', () => {
       expect(guard(join(root, 'absent')).status).toBe(1);
       expect(guard('').status).toBe(2);
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('a declared todo is excused for its own lane and case only; any other todo, skip or failure still fails', () => {
+    const { root, receipts } = receiptsFor(`describe('t2', () => { test('a', () => {}); test.todo('later', () => {}); test.todo('other', () => {}); });`);
+    try {
+      const plain = executedProblems(receipts, 'tier2', new Map());
+      expect(plain).toEqual([expect.stringMatching(/^todo: .*t2\.test\.ts > t2 > later$/), expect.stringMatching(/^todo: .*t2\.test\.ts > t2 > other$/)]);
+      const later = plain[0]!.slice('todo: '.length);
+      const excused: string[] = [];
+      expect(executedProblems(receipts, 'tier2', new Map([[`tier2\t${later}`, 'not built yet']]), excused)).toEqual([plain[1]!]);
+      expect(excused).toEqual([`${later} (not built yet)`]);
+      // The same case under another lane's name is not excused.
+      expect(executedProblems(receipts, 'tier2', new Map([[`tier1\t${later}`, 'not built yet']]))).toEqual(plain);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+    const skipped = receiptsFor(`describe('t2', () => { test('a', () => {}); test.skip('later', () => {}); });`);
+    try {
+      const problem = executedProblems(skipped.receipts, 'tier2', new Map())[0]!;
+      expect(problem).toMatch(/^skip: /);
+      expect(executedProblems(skipped.receipts, 'tier2', new Map([[`tier2\t${problem.slice('skip: '.length)}`, 'not built yet']]))).toEqual([problem]);
+    } finally { rmSync(skipped.root, { recursive: true, force: true }); }
+  });
+
+  test('the only declared todos are the two member-read cases of the served owner gate, and both are still test.todo there', () => {
+    const file = 'test/rust-served-http-owner-gate.serial.test.ts';
+    const suite = 'the owner-only gate on a served client of a multi-user brain server';
+    expect([...DECLARED_TODOS]).toEqual(['serve --http', 'legacy transport'].map(surface =>
+      [`rust-store\t${file} > ${suite} > ${surface}: another member reads its own readers-only page`, 'served front does not serve member reads yet']));
+    const source = readFileSync(join(REPO, file), 'utf8');
+    expect(source).toContain(`describeAddon('${suite}'`);
+    expect(source).toContain("for (const surface of ['serve --http', 'legacy transport'] as const)");
+    expect(source.match(/test\.todo\(/g)).toHaveLength(1);
+    expect(source).toContain('test.todo(`${surface}: another member reads its own readers-only page`');
   });
 
   test('e2e.yml runs Tier 2 keyed and gates it on the guard', () => {

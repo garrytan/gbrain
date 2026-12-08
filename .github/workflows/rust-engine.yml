@@ -1278,7 +1278,8 @@ jobs:
       # lanes and the withdrawn-lead lane) is read here: a skipped or missing test in any of them fails the job. A cell reads the
       # receipts of its own lanes only: the pool step lists the receipt names of the lanes it ran (steps.pool.outputs.receipts),
       # and checks that the whole lane list holds each name, so a lane that runs in the other macOS cell is not reported as
-      # having run no test here, and a lane dropped from the list fails every cell.
+      # having run no test here, and a lane dropped from the list fails every cell. The only cases excused are the declared todos
+      # in scripts/require-executed-tests.ts (DECLARED_TODOS): the two member-read cases of the served owner gate.
       - name: Fail the withdrawn-lead lane when no test ran
         if: contains(format(' {0} ', steps.pool.outputs.receipts), ' rust-store ')
         shell: bash
