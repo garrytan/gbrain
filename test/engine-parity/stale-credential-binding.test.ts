@@ -70,13 +70,13 @@ parityTest('a rebound credential snapshot cannot validate readers as its replace
 });
 
 parityTest('a rebind between dispatch identity and reader admission cannot name its replacement', {
-  methods: ['readCredentialMemberId', 'readAccessMembers', 'writeCredentialBinding'],
+  methods: ['readStoredBodyBytes', 'writeCredentialBinding'],
 }, async engine => {
   const auth = await staleAuth(engine);
   let rebound = false;
   const hooked = new Proxy(engine, { get(target, prop, receiver) {
     const value = Reflect.get(target, prop, receiver);
-    if (prop !== 'readCredentialMemberId' || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
+    if (prop !== 'readStoredBodyBytes' || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
     return async (...args: unknown[]) => {
       const result = await value.apply(target, args);
       if (!rebound) { rebound = true; await bindCredential(engine, { kind: 'token', id: auth.principal.id }, { member: BOB }); }
