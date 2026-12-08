@@ -198,6 +198,9 @@
     ],
     "tools": [
       "unfold"
+    ],
+    "conversationAccess": [
+      "read"
     ]
   }
 }

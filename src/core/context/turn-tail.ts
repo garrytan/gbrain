@@ -193,14 +193,31 @@ export interface SessionRef {
   sessionKey?: string | null;
 }
 
+interface PromptSignature {
+  hash: string;
+  length: number;
+  head: string;
+}
+
+export interface TurnAssembleBoundary {
+  turnId?: string | null;
+  hasPrompt?: boolean;
+  messageCount?: number;
+  historyDigest?: string | null;
+  prompt?: string | null;
+}
+
 export interface StagedTurnTail {
   primaryKey: string;
   aliasKey: string | null;
   sessionId: string | null;
   sessionKey: string | null;
+  assembleTurnId: string | null;
   boundTurnId: string | null;
   boundRunId: string | null;
   preTurnMessageCount: number;
+  preTurnHistoryDigest: string | null;
+  promptSig: PromptSignature | null;
   frozenPrefix: string;
   dynamicTail: string;
   estimatedTailTokens: number;
@@ -208,8 +225,80 @@ export interface StagedTurnTail {
   deliveredByPromptBuild: boolean;
   deliveredByModelRequest: boolean;
   handledByFallback: boolean;
+  assembleCount: number;
   expectedMode: EphemeralDeliveryMode;
   createdAtMs: number;
+}
+
+function normalizePromptForSignature(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw.replace(/\r\n/g, '\n').trim();
+  return normalized.length > 0 ? normalized : null;
+}
+
+function buildPromptSignature(raw: string | null | undefined): PromptSignature | null {
+  const normalized = normalizePromptForSignature(raw);
+  if (!normalized) return null;
+  return {
+    hash: createHash('sha256').update(normalized).digest('hex'),
+    length: normalized.length,
+    head: normalized.slice(0, 512),
+  };
+}
+
+function promptsMatchSameTurn(prev: PromptSignature | null, nextRaw: string | null | undefined): boolean {
+  if (!prev) return false;
+  const next = normalizePromptForSignature(nextRaw);
+  if (!next) return false;
+  if (next.length === prev.length) {
+    return createHash('sha256').update(next).digest('hex') === prev.hash;
+  }
+  if (next.length < prev.length) return false;
+  let from: number = 0;
+  const maxStart = next.length - prev.length;
+  while (from <= maxStart) {
+    const idx: number = next.indexOf(prev.head, from);
+    if (idx < 0 || idx > maxStart) return false;
+    const beforeOk = idx === 0 || next[idx - 1] === '\n';
+    const afterIdx = idx + prev.length;
+    const afterOk = afterIdx === next.length || next[afterIdx] === '\n';
+    if (beforeOk && afterOk) {
+      const candidate = next.slice(idx, afterIdx);
+      if (createHash('sha256').update(candidate).digest('hex') === prev.hash) {
+        return true;
+      }
+    }
+    from = idx + 1;
+  }
+  return false;
+}
+
+/**
+ * Compact pre-turn history tail boundary digest. Hashes only the message count
+ * and trailing message so earlier folded tool outputs do not invalidate
+ * same-turn identity while appends, truncations, and sliding-window shifts do.
+ */
+export function computePreTurnHistoryDigest(messages: readonly unknown[]): string {
+  const len = messages.length;
+  if (len === 0) return '0';
+  const last = messages[len - 1];
+  let role = '';
+  let body = '';
+  if (last && typeof last === 'object' && !Array.isArray(last)) {
+    const rec = last as Record<string, unknown>;
+    role = typeof rec.role === 'string' ? rec.role : '';
+    if (typeof rec.content === 'string') {
+      body = rec.content;
+    } else if (rec.content !== undefined) {
+      try {
+        body = JSON.stringify(rec.content) ?? '';
+      } catch {
+        body = String(rec.content);
+      }
+    }
+  }
+  const digest = createHash('sha256').update(`${role}\0${body}`).digest('hex').slice(0, 16);
+  return `${len}:${digest}`;
 }
 
 function sessionLookupKeys(ref: SessionRef): { primary: string; alias: string | null } | null {
@@ -368,10 +457,52 @@ export class TurnTailCoordinator {
   }): StagedTurnTail | null {
     if (params.hasPrompt || params.turnId) return null;
     const existing = this.findEntry(params);
-    if (!existing || !existing.boundTurnId) return null;
+    if (!existing || (!existing.boundTurnId && !existing.deliveredByModelRequest && !existing.deliveredByPromptBuild)) {
+      return null;
+    }
     if (existing.withdrawalVersion !== currentWithdrawalVersion()) return null;
     if (params.messageCount > existing.preTurnMessageCount) return null;
     return existing;
+  }
+
+  private isSameTurnReassemble(existing: StagedTurnTail, incoming: TurnAssembleBoundary): boolean {
+    const incomingTurnId = incoming.turnId ?? null;
+    if (incomingTurnId) {
+      return sameTurnId(existing, incomingTurnId);
+    }
+    if (existing.assembleTurnId) {
+      return false;
+    }
+    if (typeof incoming.messageCount !== 'number') {
+      return false;
+    }
+    if (existing.handledByFallback) {
+      return false;
+    }
+    if (incoming.messageCount !== existing.preTurnMessageCount) {
+      return false;
+    }
+    if (
+      existing.preTurnHistoryDigest !== null &&
+      incoming.historyDigest !== undefined &&
+      incoming.historyDigest !== null &&
+      incoming.historyDigest !== existing.preTurnHistoryDigest
+    ) {
+      return false;
+    }
+    const incomingPrompt = normalizePromptForSignature(incoming.prompt);
+    if (existing.promptSig || incomingPrompt) {
+      if (!promptsMatchSameTurn(existing.promptSig, incomingPrompt)) {
+        return false;
+      }
+    } else if (!incoming.hasPrompt) {
+      return false;
+    }
+    const delivered = existing.deliveredByModelRequest || existing.deliveredByPromptBuild;
+    if (!delivered && existing.assembleCount >= 2) {
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -379,9 +510,15 @@ export class TurnTailCoordinator {
    * If the previous turn staged a non-empty tail expecting hook delivery and
    * neither hook ever fired, degrade one tier starting on the next turn.
    */
-  checkPreviousTurnLiveness(ref: SessionRef, nextTurnId?: string | null): EphemeralDeliveryMode {
+  checkPreviousTurnLiveness(
+    ref: SessionRef,
+    nextTurnId?: string | null,
+    boundary?: Omit<TurnAssembleBoundary, 'turnId'>,
+  ): EphemeralDeliveryMode {
     const existing = this.findEntry(ref);
-    const isSameTurn = Boolean(existing && sameTurnId(existing, nextTurnId));
+    const isSameTurn = Boolean(
+      existing && this.isSameTurnReassemble(existing, { ...boundary, turnId: nextTurnId ?? null }),
+    );
     if (
       existing &&
       !isSameTurn &&
@@ -403,6 +540,9 @@ export class TurnTailCoordinator {
   stageTurnTail(params: SessionRef & {
     turnId: string | null;
     preTurnMessageCount: number;
+    preTurnHistoryDigest?: string | null;
+    prompt?: string | null;
+    hasPrompt?: boolean;
     frozenPrefix?: string;
     dynamicTail: string;
     estimatedTailTokens: number;
@@ -411,6 +551,17 @@ export class TurnTailCoordinator {
   }): void {
     const keys = sessionLookupKeys(params);
     if (!keys) return;
+    const existing = this.findEntry(params);
+    const isSameTurn = Boolean(
+      existing &&
+      this.isSameTurnReassemble(existing, {
+        turnId: params.turnId,
+        hasPrompt: params.hasPrompt ?? Boolean(normalizePromptForSignature(params.prompt)),
+        messageCount: params.preTurnMessageCount,
+        historyDigest: params.preTurnHistoryDigest ?? null,
+        prompt: params.prompt ?? null,
+      }),
+    );
     for (const k of [keys.primary, keys.alias]) {
       if (!k) continue;
       const prev = this.staged.get(k);
@@ -422,23 +573,28 @@ export class TurnTailCoordinator {
     }
     const normSid = typeof params.sessionId === 'string' && params.sessionId.trim() ? params.sessionId.trim() : null;
     const normKey = typeof params.sessionKey === 'string' && params.sessionKey.trim() ? params.sessionKey.trim() : null;
+    const incomingRunId = params.turnId && turnNamespaceOf(params.turnId) === 'run' ? params.turnId : null;
     const entry: StagedTurnTail = {
       primaryKey: keys.primary,
       aliasKey: keys.alias,
       sessionId: normSid,
       sessionKey: normKey,
-      boundTurnId: params.turnId,
-      boundRunId: params.turnId && turnNamespaceOf(params.turnId) === 'run' ? params.turnId : null,
+      assembleTurnId: isSameTurn && existing ? (existing.assembleTurnId ?? params.turnId) : params.turnId,
+      boundTurnId: isSameTurn && existing ? (params.turnId ?? existing.boundTurnId) : params.turnId,
+      boundRunId: isSameTurn && existing ? (incomingRunId ?? existing.boundRunId) : incomingRunId,
       preTurnMessageCount: params.preTurnMessageCount,
+      preTurnHistoryDigest: params.preTurnHistoryDigest ?? (isSameTurn && existing ? existing.preTurnHistoryDigest : null),
+      promptSig: isSameTurn && existing ? (existing.promptSig ?? buildPromptSignature(params.prompt)) : buildPromptSignature(params.prompt),
       frozenPrefix: params.frozenPrefix ?? '',
       dynamicTail: params.dynamicTail,
       estimatedTailTokens: params.estimatedTailTokens,
       withdrawalVersion: params.withdrawalVersion,
-      deliveredByPromptBuild: false,
-      deliveredByModelRequest: false,
-      handledByFallback: false,
+      deliveredByPromptBuild: isSameTurn && existing ? existing.deliveredByPromptBuild : false,
+      deliveredByModelRequest: isSameTurn && existing ? existing.deliveredByModelRequest : false,
+      handledByFallback: isSameTurn && existing ? existing.handledByFallback : false,
+      assembleCount: isSameTurn && existing ? existing.assembleCount + 1 : 1,
       expectedMode: params.expectedMode,
-      createdAtMs: Date.now(),
+      createdAtMs: isSameTurn && existing ? existing.createdAtMs : Date.now(),
     };
     if (this.order.length >= COORDINATOR_SESSION_CAP) {
       const evicted = this.order.shift();
@@ -458,6 +614,7 @@ export class TurnTailCoordinator {
     }
     if (!bindOrVerifyTurnId(entry, params.turnId)) return undefined;
     if (this.effectiveMode(params) !== 'prompt_build') return undefined;
+    if (entry.deliveredByPromptBuild || entry.deliveredByModelRequest) return undefined;
     const formatted = formatEphemeralTurnTail(entry.dynamicTail);
     if (!formatted) return undefined;
     entry.deliveredByPromptBuild = true;
@@ -466,13 +623,14 @@ export class TurnTailCoordinator {
   }
 
   resolveForModelRequest(params: SessionRef & { turnId: string | null }): string | null {
+    if (this.effectiveMode(params) !== 'model_request') return null;
     const entry = this.findEntry(params);
     if (!entry || !entry.dynamicTail.trim()) return null;
     if (entry.withdrawalVersion !== currentWithdrawalVersion()) {
       this.clearSession(params);
       return null;
     }
-    if (entry.deliveredByPromptBuild) return null;
+    if (entry.expectedMode !== 'model_request' || entry.deliveredByPromptBuild) return null;
     if (!bindOrVerifyTurnId(entry, params.turnId)) return null;
     return entry.dynamicTail;
   }

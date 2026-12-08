@@ -1374,3 +1374,368 @@ describe('Same-turn TurnMemory memoization and pre-folding budget accounting', (
     }
   });
 });
+
+describe('OpenClaw 2026.12.4 double-assemble() lifecycle regressions (GST-5785)', () => {
+  function countTurnContextBlocks(payload: unknown): number {
+    const serialized = JSON.stringify(payload);
+    return (serialized.match(/<gbrain_turn_context>/g) ?? []).length;
+  }
+
+  test('3-turn OpenClaw 2026.12.4 double-assemble() with hasPrompt=true and no turnId keeps Layout A (model_request), 0 SQLite prompt_build leakage, and strictly 1 <gbrain_turn_context> per turn', async () => {
+    const ws = makeWorkspace(['Turn 1 live task']);
+    const hooks: Record<string, (event: any, ctx?: any) => unknown> = {};
+    let engineFactory!: (ctx?: Record<string, unknown>) => ReturnType<typeof createGBrainContextEngine>;
+
+    pluginEntry.register({
+      pluginConfig: { workspaceDir: ws, promptCacheMode: 'tail_ephemeral', contextFolding: false },
+      config: {
+        plugins: {
+          entries: {
+            'gbrain-context-engine': {
+              enabled: true,
+              hooks: { allowModelRequest: true, allowConversationAccess: true, allowPromptModification: true },
+            },
+          },
+        },
+      },
+      registerContextEngine: (id, factory) => {
+        if (id === 'gbrain-context-engine') engineFactory = factory;
+      },
+      on: (name, handler) => {
+        hooks[name] = handler;
+      },
+    });
+
+    try {
+      const engine = engineFactory({ workspaceDir: ws });
+      const sid = 'sess-oc-124';
+      const skey = 'agent:main:main';
+      // Simulated persisted SQLite transcript (stored messages across turns)
+      const persistedTranscript: Array<{ role: string; content: string }> = [];
+
+      const runTurn = async (opts: {
+        turnNum: number;
+        prompt: string;
+        secondAssemblePrompt?: string;
+        taskLabel: string;
+        includePromptlessStep?: boolean;
+        includeDeferredToolStep?: boolean;
+        hookRunId?: string;
+      }) => {
+        writeFileSync(join(ws, 'ops', 'tasks.md'), `## Today\n- [ ] ${opts.taskLabel}\n`);
+        const historySnapshot = persistedTranscript.map((m) => ({ ...m }));
+
+        // Call #1: pre-turn assemble() BEFORE before_prompt_build (hasPrompt=true, NO turnId/runId)
+        const pre = await engine.assemble({
+          sessionId: sid,
+          sessionKey: skey,
+          messages: historySnapshot,
+          prompt: opts.prompt,
+        });
+        expect(pre.systemPromptAddition ?? '').not.toContain(opts.taskLabel);
+
+        // Hook 1: before_prompt_build MUST stay silent in Layout A so OpenClaw persists 0 bytes to SQLite
+        const bpb = hooks.before_prompt_build(
+          { prompt: opts.prompt, messages: historySnapshot },
+          { sessionId: sid, sessionKey: skey, ...(opts.hookRunId ? { runId: opts.hookRunId } : {}) },
+        ) as { appendContext?: string } | undefined;
+        expect(bpb).toBeUndefined();
+
+        // Simulate OpenClaw persisting any before_prompt_build appendContext into the stored user turn
+        const persistedUserText = bpb?.appendContext ? `${opts.prompt}\n\n${bpb.appendContext}` : opts.prompt;
+
+        // Call #2: post-before_prompt_build assemble() BEFORE before_model_request
+        // (OpenClaw 2026.12.4 passes hasPrompt=true, identical messages.length, NO turnId/runId)
+        const post = await engine.assemble({
+          sessionId: sid,
+          sessionKey: skey,
+          messages: historySnapshot,
+          prompt: opts.secondAssemblePrompt ?? opts.prompt,
+        });
+        expect(post.systemPromptAddition).toBe(pre.systemPromptAddition);
+
+        // Outbound wire payload contains stored history + current user message
+        const buildWirePayload = () => ({
+          model: 'gemini-4-neon',
+          contents: [
+            ...persistedTranscript.map((m) => ({
+              role: m.role === 'assistant' ? 'model' : 'user',
+              parts: [{ text: m.content }],
+            })),
+            { role: 'user', parts: [{ text: persistedUserText }] },
+          ],
+          config: { systemInstruction: post.systemPromptAddition ?? 'Frozen system' },
+        });
+
+        // Hook 2: before_model_request injects strictly 1 <gbrain_turn_context> block
+        const step1 = hooks.before_model_request(
+          {
+            runtime: 'embedded',
+            requestKind: 'turn',
+            provider: 'google',
+            model: 'gemini-4-neon',
+            payload: buildWirePayload(),
+            messages: [],
+          },
+          { sessionId: sid, sessionKey: skey, ...(opts.hookRunId ? { runId: opts.hookRunId } : {}) },
+        ) as { payload: { contents: unknown[]; config: { systemInstruction: string } } } | undefined;
+        expect(step1).toBeDefined();
+        expect(countTurnContextBlocks(step1!.payload)).toBe(1);
+        expect(JSON.stringify(step1!.payload.contents)).toContain(opts.taskLabel);
+
+        // Mid-turn prompt-less re-assemble (hasPrompt=false) still preserves Layout A + strictly 1 tail
+        if (opts.includePromptlessStep) {
+          const mid = await engine.assemble({
+            sessionId: sid,
+            sessionKey: skey,
+            messages: historySnapshot,
+          });
+          expect(mid.systemPromptAddition).toBe(pre.systemPromptAddition);
+          const step2 = hooks.before_model_request(
+            {
+              runtime: 'embedded',
+              requestKind: 'turn',
+              provider: 'google',
+              model: 'gemini-4-neon',
+              payload: {
+                model: 'gemini-4-neon',
+                contents: [
+                  ...buildWirePayload().contents,
+                  { role: 'model', parts: [{ functionCall: { name: 'search', args: {} } }] },
+                  { role: 'user', parts: [{ functionResponse: { name: 'search', response: { ok: true } } }] },
+                ],
+                config: { systemInstruction: mid.systemPromptAddition ?? 'Frozen system' },
+              },
+              messages: [],
+            },
+            { sessionId: sid, sessionKey: skey, ...(opts.hookRunId ? { runId: opts.hookRunId } : {}) },
+          ) as { payload: unknown } | undefined;
+          expect(step2).toBeDefined();
+          expect(countTurnContextBlocks(step2!.payload)).toBe(1);
+        }
+
+        // OpenClaw 2026.12.4 deferredTurn multi-step tool loop calls assemble() again with hasPrompt=true & same messages.length
+        if (opts.includeDeferredToolStep) {
+          const toolAssemble = await engine.assemble({
+            sessionId: sid,
+            sessionKey: skey,
+            messages: historySnapshot,
+            prompt: opts.secondAssemblePrompt ?? opts.prompt,
+          });
+          expect(toolAssemble.systemPromptAddition).toBe(pre.systemPromptAddition);
+          const toolStep = hooks.before_model_request(
+            {
+              runtime: 'embedded',
+              requestKind: 'turn',
+              provider: 'google',
+              model: 'gemini-4-neon',
+              payload: {
+                model: 'gemini-4-neon',
+                contents: [
+                  ...buildWirePayload().contents,
+                  { role: 'model', parts: [{ functionCall: { name: 'get_page', args: {} } }] },
+                  { role: 'user', parts: [{ functionResponse: { name: 'get_page', response: { ok: true } } }] },
+                ],
+                config: { systemInstruction: toolAssemble.systemPromptAddition ?? 'Frozen system' },
+              },
+              messages: [],
+            },
+            { sessionId: sid, sessionKey: skey, ...(opts.hookRunId ? { runId: opts.hookRunId } : {}) },
+          ) as { payload: unknown } | undefined;
+          expect(toolStep).toBeDefined();
+          expect(countTurnContextBlocks(toolStep!.payload)).toBe(1);
+        }
+
+        // Turn completes: OpenClaw persists user + assistant messages (+2)
+        persistedTranscript.push(
+          { role: 'user', content: persistedUserText },
+          { role: 'assistant', content: `Reply for turn ${opts.turnNum}` },
+        );
+        expect(persistedUserText).not.toContain(TURN_TAIL_OPEN_TAG);
+        return pre.systemPromptAddition;
+      };
+
+      const prefix1 = await runTurn({
+        turnNum: 1,
+        prompt: 'Check my morning tasks',
+        taskLabel: 'Turn 1 live task',
+        includePromptlessStep: true,
+        hookRunId: 'run-oc-1',
+      });
+      const prefix2 = await runTurn({
+        turnNum: 2,
+        prompt: 'What changed since turn 1?',
+        taskLabel: 'Turn 2 live task',
+        includeDeferredToolStep: true,
+        hookRunId: 'run-oc-2',
+      });
+      // Simulate another before_prompt_build plugin (e.g. gbrain-turn-rule) prepending context on Turn 3
+      const prefix3 = await runTurn({
+        turnNum: 3,
+        prompt: 'Summarize the plan',
+        secondAssemblePrompt: 'Before answering any turn, check GBrain first.\n\nSummarize the plan',
+        taskLabel: 'Turn 3 live task',
+      });
+      expect(prefix2).toBe(prefix1);
+      expect(prefix3).toBe(prefix1);
+      expect(JSON.stringify(persistedTranscript)).not.toContain(TURN_TAIL_OPEN_TAG);
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  test('direct coordinator stays model_request across 3 double-assemble turns (with and without hook runId) and preserves genuine cross-turn Layout B fallback without double injection', async () => {
+    const ws = makeWorkspace(['Coordinator task']);
+    try {
+      // 1. Healthy 3-turn double-assemble with NO runId anywhere -> effectiveMode stays model_request
+      const healthyCoord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const healthyEng = createGBrainContextEngine({
+        workspaceDir: ws,
+        contextFolding: false,
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: healthyCoord,
+      });
+      const ref = { sessionId: 's-healthy', sessionKey: 'agent:main:main' };
+      const msgs: Array<{ role: string; content: string }> = [];
+      for (let t = 1; t <= 3; t += 1) {
+        const prompt = `Prompt turn ${t}`;
+        await healthyEng.assemble({ ...ref, messages: [...msgs], prompt });
+        expect(healthyCoord.effectiveMode(ref)).toBe('model_request');
+        expect(healthyCoord.handleBeforePromptBuild({ ...ref, turnId: null })).toBeUndefined();
+        await healthyEng.assemble({ ...ref, messages: [...msgs], prompt });
+        expect(healthyCoord.effectiveMode(ref)).toBe('model_request');
+        const tail = healthyCoord.resolveForModelRequest({ ...ref, turnId: null });
+        expect(tail).toContain('Coordinator task');
+        healthyCoord.markModelRequestDelivered(ref);
+        msgs.push({ role: 'user', content: prompt }, { role: 'assistant', content: `Done ${t}` });
+      }
+      expect(healthyCoord.effectiveMode(ref)).toBe('model_request');
+
+      // 2. Missed before_model_request on Turn 1 -> Turn 2 degrades cleanly to prompt_build,
+      //    and once degraded, resolveForModelRequest returns null both before and after assemble() Call #2!
+      const fallbackCoord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const fallbackEng = createGBrainContextEngine({
+        workspaceDir: ws,
+        contextFolding: false,
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: fallbackCoord,
+      });
+      const fbRef = { sessionId: 's-fb', sessionKey: 'agent:main:main' };
+      // Turn 1: double-assemble, before_model_request NEVER fires
+      await fallbackEng.assemble({ ...fbRef, messages: [], prompt: 'Turn 1 silent' });
+      expect(fallbackCoord.handleBeforePromptBuild({ ...fbRef, turnId: 'run:fb-1' })).toBeUndefined();
+      await fallbackEng.assemble({ ...fbRef, messages: [], prompt: 'Turn 1 silent' });
+      // No premature degradation during Turn 1 itself
+      expect(fallbackCoord.effectiveMode(fbRef)).toBe('model_request');
+
+      // Turn 2 arrives with messages.length incremented (+2) -> genuinely degrades to prompt_build!
+      const t2History = [
+        { role: 'user', content: 'Turn 1 silent' },
+        { role: 'assistant', content: 'Turn 1 reply' },
+      ];
+      await fallbackEng.assemble({ ...fbRef, messages: t2History, prompt: 'Turn 2 recovered' });
+      expect(fallbackCoord.effectiveMode(fbRef)).toBe('prompt_build');
+      // Strictly gated on effectiveMode === 'model_request': returns null EVEN before before_prompt_build runs!
+      expect(fallbackCoord.resolveForModelRequest({ ...fbRef, turnId: 'run:fb-2' })).toBeNull();
+
+      // before_prompt_build delivers Layout B once
+      const bpb2 = fallbackCoord.handleBeforePromptBuild({ ...fbRef, turnId: 'run:fb-2' });
+      expect(bpb2?.appendContext).toContain('Coordinator task');
+      expect(bpb2?.appendContext).toContain(TURN_TAIL_OPEN_TAG);
+      // Idempotent if before_prompt_build fires again on same turn
+      expect(fallbackCoord.handleBeforePromptBuild({ ...fbRef, turnId: 'run:fb-2' })).toBeUndefined();
+
+      // Turn 2 assemble() Call #2 (even with appendContext wrapped around prompt) MUST preserve deliveredByPromptBuild
+      // and resolveForModelRequest MUST still return null (zero double injection!)
+      await fallbackEng.assemble({
+        ...fbRef,
+        messages: t2History,
+        prompt: `Turn 2 recovered\n\n${bpb2!.appendContext}`,
+      });
+      expect(fallbackCoord.effectiveMode(fbRef)).toBe('prompt_build');
+      expect(fallbackCoord.resolveForModelRequest({ ...fbRef, turnId: 'run:fb-2' })).toBeNull();
+
+      // Mid-turn tool-loop assemble() Call #3 in Layout B preserves deliveredByPromptBuild too
+      await fallbackEng.assemble({ ...fbRef, messages: t2History, prompt: 'Turn 2 recovered' });
+      expect(fallbackCoord.resolveForModelRequest({ ...fbRef, turnId: 'run:fb-2' })).toBeNull();
+
+      // Turn 3 arrives with messages.length incremented (+2) -> stays prompt_build (no false legacy drop) and delivers once
+      const t3History = [
+        ...t2History,
+        { role: 'user', content: 'Turn 2 recovered' },
+        { role: 'assistant', content: 'Turn 2 reply' },
+      ];
+      await fallbackEng.assemble({ ...fbRef, messages: t3History, prompt: 'Turn 3 steady' });
+      expect(fallbackCoord.effectiveMode(fbRef)).toBe('prompt_build');
+      const bpb3 = fallbackCoord.handleBeforePromptBuild({ ...fbRef, turnId: 'run:fb-3' });
+      expect(bpb3?.appendContext).toContain('Coordinator task');
+      await fallbackEng.assemble({ ...fbRef, messages: t3History, prompt: 'Turn 3 steady' });
+      expect(fallbackCoord.resolveForModelRequest({ ...fbRef, turnId: 'run:fb-3' })).toBeNull();
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  test('sliding-window history shift still triggers missed-delivery fallback while earlier folded tool output keeps same-turn identity', async () => {
+    const ws = makeWorkspace(['Boundary task']);
+    try {
+      // 1. Sliding window keeps messages.length === 2, but last message changed -> detected as new turn!
+      const swCoord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const swEng = createGBrainContextEngine({
+        workspaceDir: ws,
+        contextFolding: false,
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: swCoord,
+      });
+      const swRef = { sessionId: 's-sw', sessionKey: 'agent:main:main' };
+      await swEng.assemble({
+        ...swRef,
+        messages: [
+          { role: 'user', content: 'Old 1' },
+          { role: 'assistant', content: 'Reply 1' },
+        ],
+        prompt: 'Same prompt',
+      });
+      // Silent before_model_request on Turn 1; next turn has same length=2 but shifted history!
+      await swEng.assemble({
+        ...swRef,
+        messages: [
+          { role: 'user', content: 'Same prompt' },
+          { role: 'assistant', content: 'Reply 2' },
+        ],
+        prompt: 'Same prompt',
+      });
+      expect(swCoord.effectiveMode(swRef)).toBe('prompt_build');
+
+      // 2. Earlier tool result folded between assemble() #1 and #2 (last message unchanged, same length) -> still same turn!
+      const foldCoord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const foldEng = createGBrainContextEngine({
+        workspaceDir: ws,
+        contextFolding: false,
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: foldCoord,
+      });
+      const fRef = { sessionId: 's-fold-same', sessionKey: 'agent:main:main' };
+      await foldEng.assemble({
+        ...fRef,
+        messages: [
+          { role: 'toolResult', content: 'HUGE RAW OUTPUT'.repeat(100) },
+          { role: 'assistant', content: 'Prior reply' },
+        ],
+        prompt: 'Continue analysis',
+      });
+      await foldEng.assemble({
+        ...fRef,
+        messages: [
+          { role: 'toolResult', content: '[folded f1 read_file 1500B — unfold("f1")]' },
+          { role: 'assistant', content: 'Prior reply' },
+        ],
+        prompt: 'Continue analysis',
+      });
+      expect(foldCoord.effectiveMode(fRef)).toBe('model_request');
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+});
+

@@ -11,6 +11,7 @@ import { formatEphemeralTurnTail } from './model-request-tail.ts';
 import { classifySessionOwnerScope, readScopeContextFromRecords, type SessionScopePolicy } from './session-scope.ts';
 import { currentWithdrawalVersion } from './withdrawal-version.ts';
 import {
+  computePreTurnHistoryDigest,
   deriveTurnMemoryBrainPartition,
   extractExplicitTurnId,
   resolvePromptCacheMode,
@@ -47,6 +48,7 @@ export interface AssembleTurnParams {
   messages: AssembleAgentMessage[];
   effectiveMessages: AssembleAgentMessage[];
   hasCurrentPrompt: boolean;
+  currentPrompt?: string;
   tokenBudget?: number;
   availableTools?: Set<string>;
   runtimeContext?: Record<string, unknown>;
@@ -78,6 +80,23 @@ export interface AssembleTurnResult {
 
 
 
+function resolveCurrentPromptText(params: AssembleTurnParams): string | null {
+  if (typeof params.currentPrompt === 'string' && params.currentPrompt.trim()) {
+    return params.currentPrompt;
+  }
+  if (!params.hasCurrentPrompt) return null;
+  const last = params.effectiveMessages[params.effectiveMessages.length - 1];
+  if (!last || last.role !== 'user') return null;
+  if (typeof last.content === 'string' && last.content.trim()) return last.content;
+  if (Array.isArray(last.content)) {
+    const parts = last.content
+      .map((part) => (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string' ? (part as { text: string }).text : ''))
+      .filter(Boolean);
+    if (parts.length > 0) return parts.join('\n');
+  }
+  return null;
+}
+
 function estimateWrappedTailTokens(rawTail: string): number {
   const wrapped = formatEphemeralTurnTail(rawTail);
   return wrapped ? Math.ceil(wrapped.length / 4) : 0;
@@ -108,6 +127,8 @@ async function assembleTailEphemeral(
   params: AssembleTurnParams,
   scope: { sessionClass: string; agentId: string | null },
   deliveryMode: EphemeralDeliveryMode,
+  historyDigest: string,
+  currentPrompt: string | null,
   attempt = 0,
 ): Promise<AssembleTurnResult> {
   const coordinator = params.tailCoordinator!;
@@ -219,7 +240,7 @@ async function assembleTailEphemeral(
   // by omitting private additions and not staging stale content.
   if (currentWithdrawalVersion() !== withdrawalVersion) {
     if (attempt < 1) {
-      return assembleTailEphemeral(params, scope, deliveryMode, attempt + 1);
+      return assembleTailEphemeral(params, scope, deliveryMode, historyDigest, currentPrompt, attempt + 1);
     }
     coordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
     return {
@@ -239,6 +260,9 @@ async function assembleTailEphemeral(
     sessionKey: params.sessionKey,
     turnId: explicitTurnId,
     preTurnMessageCount: params.messages.length,
+    preTurnHistoryDigest: historyDigest,
+    prompt: currentPrompt,
+    hasPrompt: params.hasCurrentPrompt,
     frozenPrefix,
     dynamicTail: bundle.dynamicTail,
     estimatedTailTokens: bundle.estimatedTailTokens,
@@ -301,6 +325,8 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
       runtimeContext: params.runtimeContext,
       messages: params.effectiveMessages,
     });
+    const historyDigest = computePreTurnHistoryDigest(params.messages);
+    const currentPrompt = resolveCurrentPromptText(params);
     const preserved = params.tailCoordinator.getPreservedMidTurnTail({
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,
@@ -313,9 +339,15 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
       : params.tailCoordinator.checkPreviousTurnLiveness(
         { sessionId: params.sessionId, sessionKey: params.sessionKey },
         explicitTurnId,
+        {
+          hasPrompt: params.hasCurrentPrompt,
+          messageCount: params.messages.length,
+          historyDigest,
+          prompt: currentPrompt,
+        },
       );
     if (deliveryMode !== 'legacy') {
-      return assembleTailEphemeral(params, scope, deliveryMode);
+      return assembleTailEphemeral(params, scope, deliveryMode, historyDigest, currentPrompt);
     }
   }
 
