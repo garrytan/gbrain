@@ -10,6 +10,20 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.822.0] - 2026-12-08
+
+**Fix Anthropic direct-API HTTP 400 failures when OpenClaw appends a trailing turn-scoped system message.**
+
+**Keep Postgres vector fallback tests passing on pgvector 1.0.0.**
+
+### Fixed
+- Updated `injectAnthropicMessages` in `src/core/context/model-request-tail.ts` to walk backward past trailing system-role entries (such as OpenClaw's turn-scoped `clear_at` runtime context) and append the ephemeral `<gbrain_turn_context>` block into the preceding user-role message, or insert a new user-role message immediately before the trailing system entries when no user message precedes them, while keeping retrieved brain context strictly at user privilege and preserving prior `cache_control` markers and caller immutability.
+- Skipped tail injection safely when a paused assistant continuation has an active prior `clear_at` system boundary that a synthetic user message would clear, or when a trailing system message carries its own `cache_control` breakpoint, keeping `src/openclaw-context-engine.ts` Layout A intact on unaffected turns and sessions.
+- Updated `isAnthropicMessagesPayload` to recognize Anthropic mid-conversation system-role entries carrying `clear_at`, `output_config`, `cache_control`, `tool_addition`, or `tool_removal` blocks when no explicit provider hint is passed, so those requests route to the Anthropic Messages injector instead of OpenAI Chat Completions.
+- Added regression coverage for single and multiple trailing `clear_at` system messages, string and block-array user turns with `cache_control`, assistant-only and system-only histories, directive-only `output_config` and tool-change system entries, paused-turn `clear_at` boundaries, trailing cached system messages, providerless format autodetection, and end-to-end `before_model_request` plugin hook delivery.
+
+- Explicitly disabled `hnsw.iterative_scan` when supported by the installed extension in the two pre-0.8 fallback tests in `test/e2e/vector-candidate-safety-postgres.test.ts`, wrapped session overrides in `try`/`finally`, and reset it on exit so both tests exercise the exact fallback when pgvector 1.0.0 enables iterative scans by default (Fixes #11274).
+
 ## [0.60.821.0] - 2026-12-08
 
 **Updated Trunk Dynamic CI in pull-request workflows to v0.1.13 while keeping workflow enforcement wiring unchanged, and allowlisted two synthetic redb fixture tokens in `.gitleaks.toml`.**
