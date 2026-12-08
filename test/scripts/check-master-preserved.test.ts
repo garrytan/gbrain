@@ -282,6 +282,16 @@ test('a later chmod on master does not hide a restored old body, nor a later edi
   f.git('switch', '-q', 'part'); f.commit('keep.txt', 'master three');
   r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain(executable);
 });
+test('a discarded side restore does not hide a later master body or mode change from a component rollback', () => {
+  const chmod = (f: ReturnType<typeof fixture>, mode: number, message: string) => { chmodSync(join(f.root, 'keep.txt'), mode); f.git('add', '--', 'keep.txt'); f.git('commit', '-qm', message); return f.git('rev-parse', 'HEAD'); };
+  const discardSide = (f: ReturnType<typeof fixture>) => { f.git('switch', '-q', 'side'); f.commit('keep.txt', 'side z'); f.commit('keep.txt', 'master two'); f.git('switch', '-q', 'master'); f.git('merge', '-q', '-s', 'ours', '--no-edit', 'side'); f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); };
+  let f = fixture(); f.git('switch', '-q', 'master'); f.git('branch', 'side'); const body = f.commit('keep.txt', 'master three'); chmod(f, 0o755, 'executable'); discardSide(f);
+  writeFileSync(join(f.root, 'keep.txt'), 'master two'); chmod(f, 0o755, 'old body');
+  let r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain(body);
+  f = fixture(); f.git('switch', '-q', 'master'); f.git('branch', 'side'); const executable = chmod(f, 0o755, 'executable'); f.commit('keep.txt', 'master three'); discardSide(f);
+  f.commit('keep.txt', 'master three');
+  r = f.run(); expect(r.exitCode).toBe(1); expect(r.stdout.toString()).toContain(executable);
+});
 test('a non-ancestor allowlist row is reported and ignored, not an abort', () => {
   const f = fixture(); f.git('rm', 'keep.txt'); const stray = f.commit('stray.txt', 'not on master'); trustedPolicy(f, null);
   f.git('switch', '-q', 'master'); const row = JSON.parse(f.git('show', 'HEAD:scripts/master-preserved-allowlist.json'))[0];

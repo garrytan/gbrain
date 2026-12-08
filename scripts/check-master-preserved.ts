@@ -176,16 +176,6 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     const combinedRollback = history.find(row => row.oldBlob !== row.blob && row.oldMode !== row.mode
       && ((blob === row.oldBlob && mode === row.mode) || (mode === row.oldMode && blob === row.blob)));
     if (combinedRollback && !names(combinedRollback.commit)) { staleCopies.push(path); record(combinedRollback.commit, path); }
-    // Content and mode also roll back alone: a later chmod must not hide a restored old body, nor a later edit a restored old mode.
-    const [currentMode, , currentBlob] = (current ?? '').split(' ');
-    if (current && !history.some(row => row.blob === blob && row.mode === mode)) {
-      for (const [held, changed] of [[(row: typeof history[number]) => row.blob === blob && blob !== currentBlob, (row: typeof history[number]) => row.oldBlob !== row.blob],
-        [(row: typeof history[number]) => row.mode === mode && mode !== currentMode, (row: typeof history[number]) => row.oldMode !== row.mode]] as const) {
-        const at = history.findIndex(held);
-        const denied = at < 0 ? [] : history.slice(0, at).filter(changed).map(row => row.commit).filter(undone => !names(undone));
-        if (denied.length) { if (!staleCopies.includes(path)) staleCopies.push(path); for (const undone of denied) record(undone, path); }
-      }
-    }
     // First-parent rows omit a merge that kept its first parent over a side carrying this revision; it discarded it.
     const ancestor = (a: string, b: string) => spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd: root }).status === 0;
     const same = (a: string, b: string) => spawnSync('git', ['--literal-pathspecs', 'diff', '--quiet', a, b, '--', path], { cwd: root }).status === 0;
@@ -193,6 +183,18 @@ export function inspectMasterPreserved(root: string, headRef = 'HEAD', masterRef
     const discards = (revision: string) => mainline().has(revision) ? [] : git(root, '--literal-pathspecs', 'log', '--merges', '--full-history', '--ancestry-path', '--format=%H %P', `${revision}..${master}`, '--', path)
       .trim().split('\n').filter(Boolean).map(line => line.split(' ')).filter(([merge, first, ...sides]) => !ancestor(revision, first!)
         && same(first!, merge!) && sides.some(side => ancestor(revision, side) && !same(side, merge!))).map(([merge]) => merge!);
+    // Content and mode also roll back alone: a later chmod must not hide a restored old body, nor a later edit a restored old mode.
+    const [currentMode, , currentBlob] = (current ?? '').split(' ');
+    if (current && !history.some(row => row.blob === blob && row.mode === mode)) {
+      for (const [held, changed] of [[(row: typeof history[number]) => row.blob === blob && blob !== currentBlob, (row: typeof history[number]) => row.oldBlob !== row.blob],
+        [(row: typeof history[number]) => row.mode === mode && mode !== currentMode, (row: typeof history[number]) => row.oldMode !== row.mode]] as const) {
+        // A side row that a later merge discarded is not master's effective history: it neither holds nor changes a component.
+        const kept = (row: typeof history[number]) => discards(row.commit).length === 0;
+        const at = history.findIndex(row => held(row) && kept(row));
+        const denied = at < 0 ? [] : history.slice(0, at).filter(row => changed(row) && kept(row)).map(row => row.commit).filter(undone => !names(undone));
+        if (denied.length) { if (!staleCopies.includes(path)) staleCopies.push(path); for (const undone of denied) record(undone, path); }
+      }
+    }
     const newer: string[] = [];
     for (const revision of history) {
       if (revision.blob === blob && revision.mode === mode) {
