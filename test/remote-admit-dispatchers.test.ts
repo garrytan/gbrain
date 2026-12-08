@@ -957,7 +957,7 @@ const REACH: Record<string, { reason: string; reach: string[] }> = {
   },
   "served/remote-arg-scope.ts": {
     reason: "guard reads that decide what a remote caller may see (page refs, bounded default-core page classification, core-edit notices, name variants, belief history, writer rows); they run after remoteCallRefusal, under the caller's scope",
-    reach: ['engine.filterPageIdsByFrontmatter', 'engine.getPage', 'engine.listPageRefsByIds x3', 'engine.listPendingCoreEditNotices', 'engine.listVisibleNameVariantCandidates', 'engine.pageAwaitsRederive', 'engine.readBeliefHistoryRows', 'engine.readLocalWriterRow'],
+    reach: ['engine.filterPageIdsByFrontmatter', 'engine.getPage', 'engine.listPageRefsByIds x3', 'engine.listPendingCoreEditNotices', 'engine.listVisibleNameVariantCandidates', 'engine.pageAwaitsRederive', 'engine.readBeliefHistoryRows', 'engine.readLocalWriterRow', 'engine.readPageSnapshot'],
   },
   "served/post-call-recheck.ts": {
     reason: "the storeless HTTP front rechecks its admitted owner key after the call, withholding a moved credential's answer",
@@ -966,10 +966,6 @@ const REACH: Record<string, { reason: string; reach: string[] }> = {
   "served/remote-claim.ts": {
     reason: "guard reads of the stored write grant and live member binding of a token or OAuth client, to build the caller's claim after remoteCallRefusal",
     reach: ['engine.readAccessTokenWriteGrant', 'engine.readCredentialMemberId', 'engine.readLiveMember', 'engine.readOAuthClientWriteGrant'],
-  },
-  "served/remote-fact-guard.ts": {
-    reason: "guard reads that prove caller-supplied fact ids are readable before the guarded remote member runs",
-    reach: ['engine.factReadableUnder', 'engine.listFactRowsByIds'],
   },
   "served/remote-fact-readable.ts": {
     reason: "guard reads that decide which fact rows a remote caller may see, after remoteCallRefusal",
