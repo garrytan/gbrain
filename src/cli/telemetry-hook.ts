@@ -12,7 +12,7 @@
 import { CLI_COMMANDS } from './command-table.ts';
 import { cliCommandOf } from './cli-error.ts';
 import { parseGlobalFlags } from '../core/cli-options.ts';
-import { installBeforeProcessExitHook, jsonRequested } from '../core/cli-force-exit.ts';
+import { installBeforeProcessExitHook, jsonRequested, shouldForceExitAfterMain } from '../core/cli-force-exit.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import { codeEntry } from '../core/error-catalogue.ts';
 import { loadConfigFileOnly } from '../core/config.ts';
@@ -100,9 +100,12 @@ export function recordCliExitOnce(exitCode: number, crash?: unknown, rawArgv: re
   telemetryAfterCli(exitCode, crash, rawArgv);
 }
 
-/** Installs the canonical pre-exit telemetry hook so direct process.exit and exitCliError record once per process. */
+/** Installs the canonical pre-exit telemetry hook so one-shot direct process.exit and exitCliError record once per process. */
 export function armCliTelemetryExitHook(): void {
-  installBeforeProcessExitHook((code) => recordCliExitOnce(code));
+  installBeforeProcessExitHook((code) => {
+    if (!shouldForceExitAfterMain()) return;
+    recordCliExitOnce(code);
+  });
 }
 
 /** Once per one-shot command, after it finished (crash: the fatal error, when it threw). */

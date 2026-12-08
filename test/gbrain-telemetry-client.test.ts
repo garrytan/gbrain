@@ -878,4 +878,39 @@ describe('gbrain telemetry client: a consent change is final for what came befor
       s.stop();
     }
   });
+
+  it('armCliTelemetryExitHook skips daemon command serve while recording one-shot process.exit calls', () => {
+    setTier('anonymous');
+    const origArgv = process.argv;
+    const origExit = process.exit;
+    const exits: Array<number | string | null | undefined> = [];
+    try {
+      (process as { exit: typeof process.exit }).exit = ((code?: number | string | null) => {
+        exits.push(code);
+      }) as typeof process.exit;
+      telemetryHook._resetCliTelemetryOnceForTests();
+      telemetryHook.armCliTelemetryExitHook();
+
+      process.argv = ['bun', 'gbrain', 'serve'];
+      process.exit(0);
+      expect(exits).toEqual([0]);
+      const countsAfterServe = existsSync(dir('counts')) ? readdirSync(dir('counts')) : [];
+      expect(countsAfterServe).toEqual([]);
+
+      telemetryHook._resetCliTelemetryOnceForTests();
+      telemetryHook.armCliTelemetryExitHook();
+      process.argv = ['bun', 'gbrain', 'doctor'];
+      process.exit(0);
+      expect(exits).toEqual([0, 0]);
+      const files = readdirSync(dir('counts'));
+      expect(files.length).toBe(1);
+      const data = JSON.parse(readFileSync(join(dir('counts'), files[0]), 'utf8')) as Record<string, { command_counts?: Record<string, number> }>;
+      const totalDoctor = Object.values(data).reduce((n, b) => n + (b.command_counts?.doctor ?? 0), 0);
+      expect(totalDoctor).toBe(1);
+    } finally {
+      process.argv = origArgv;
+      process.exit = origExit;
+      telemetryHook._resetCliTelemetryOnceForTests();
+    }
+  });
 });

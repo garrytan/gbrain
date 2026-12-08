@@ -815,8 +815,8 @@ export function installStdoutPipeDelivery(opts: { json?: 'document' | 'ndjson' }
   const realExit = process.exit.bind(process);
   const patchedExit = ((code?: number | string | null): never => {
     const exitCode = normalizeExitCode(code);
-    invokeBeforeProcessExitHook(exitCode);
     writeJsonFallbackIfMissing(exitCode);
+    invokeBeforeProcessExitHook(exitCode);
     if (stdoutTailPending > 0) drainStdoutQueueSync();
     return realExit(code as number);
   }) as typeof process.exit;
