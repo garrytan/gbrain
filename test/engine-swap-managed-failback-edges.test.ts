@@ -306,7 +306,7 @@ for (const arm of arms) {
       await writeManagedAfterSwap(w.rust);
       await w.rust.putPage('notes/request-page', NOTE('Request page'), { sourceId: 'work-example' });
       await rustManaged(w.rust);
-      await execProtocol2(w.rust, `UPDATE persistence_requests SET slug = 'notes/request-page', page_id = 5000 WHERE request_id = $1::uuid`, [REQ(1)]);
+      await execProtocol2(w.rust, `UPDATE persistence_requests SET slug = 'notes/request-page', page_id = (SELECT id FROM pages WHERE source_id = 'work-example' AND slug = 'notes/request-page') WHERE request_id = $1::uuid`, [REQ(1)]);
       await execProtocol2(w.rust, 'UPDATE persistence_requests SET page_id = 5001 WHERE request_id = $1::uuid', [REQ(2)]);
       const plan = await inHome(w, () => planFailback(w.deps));
       expect(plan.managed!.losses.request_page_id_cleared).toBe(1);
@@ -318,9 +318,10 @@ for (const arm of arms) {
     scenario(arm, 'C6: a request naming a page deleted on the Rust engine: the plan and the run both clear its page id', async w => {
       await w.rust.putPage('notes/request-page', NOTE('Request page'), { sourceId: 'work-example' });
       await withFailbackWrite(w.primary, RUN, ['work-example'], tx => tx.putPage('notes/request-page', NOTE('Request page'), { sourceId: 'work-example' }));
+      const requestPage = (await w.rust.getPage('notes/request-page', { sourceId: 'work-example' }))!.id;
       await w.rust.deletePage('notes/request-page', { sourceId: 'work-example' });
       await rustManaged(w.rust);
-      await execProtocol2(w.rust, `UPDATE persistence_requests SET slug = 'notes/request-page', page_id = 5000 WHERE request_id = $1::uuid`, [REQ(1)]);
+      await execProtocol2(w.rust, `UPDATE persistence_requests SET slug = 'notes/request-page', page_id = $2 WHERE request_id = $1::uuid`, [REQ(1), requestPage]);
       const plan = await inHome(w, () => planFailback(w.deps));
       expect(plan.managed!.losses.request_page_id_cleared).toBe(1);
       const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
@@ -332,7 +333,7 @@ for (const arm of arms) {
       await writeManagedAfterSwap(w.rust);
       await w.rust.putPage('notes/request-page', NOTE('Request page'), { sourceId: 'work-example' });
       await rustManaged(w.rust);
-      await execProtocol2(w.rust, `UPDATE persistence_requests SET slug = 'notes/request-page', page_id = 5000 WHERE request_id = $1::uuid`, [REQ(1)]);
+      await execProtocol2(w.rust, `UPDATE persistence_requests SET slug = 'notes/request-page', page_id = (SELECT id FROM pages WHERE source_id = 'work-example' AND slug = 'notes/request-page') WHERE request_id = $1::uuid`, [REQ(1)]);
       const plan = await inHome(w, () => planFailback(w.deps));
       w.deps.progress = line => { if (/^engine failback: managed .* copied$/.test(line)) throw new Error('stopped_after_copy'); };
       await rejection(inHome(w, () => runFailback(w.deps, plan.plan_hash)));
@@ -344,7 +345,7 @@ for (const arm of arms) {
     scenario(arm, 'C6: the export digest stays stable after only one of two new pages reaches the primary', async w => {
       for (const slug of ['notes/a-partial', 'notes/z-partial']) await w.rust.putPage(slug, NOTE(slug), { sourceId: 'work-example' });
       await rustManaged(w.rust);
-      await execProtocol2(w.rust, `UPDATE persistence_requests SET slug = 'notes/a-partial', page_id = 5000 WHERE request_id = $1::uuid`, [REQ(1)]);
+      await execProtocol2(w.rust, `UPDATE persistence_requests SET slug = 'notes/a-partial', page_id = (SELECT id FROM pages WHERE source_id = 'work-example' AND slug = 'notes/a-partial') WHERE request_id = $1::uuid`, [REQ(1)]);
       const plan = await inHome(w, () => planFailback(w.deps));
       const put = w.primary.putPage;
       w.primary.putPage = (async function (this: BrainEngine, ...args: Parameters<typeof put>) {

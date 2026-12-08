@@ -215,14 +215,14 @@ function rekeyRecord(text: string | null | undefined, id: string | null): string
  */
 async function expectedRows(ctx: ManagedCtx, relation: string, rows: readonly Row[]): Promise<{ rows: Row[]; cleared: number }> {
   if (relation === 'persistence_requests') {
-    const live = new Set([...ctx.pages.rust.values()].map(refKey));
     const named = rows.filter(r => r.page_id != null && r.source_id != null && r.slug != null).map(r => ({ source_id: r.source_id!, slug: r.slug! }));
     const ids = await primaryIds(ctx, named);
     let cleared = 0;
     const out = rows.map(r => {
       if (r.page_id == null) return r;
-      const ref = r.source_id != null && r.slug != null ? { source_id: r.source_id, slug: r.slug } : undefined;
-      const id = ctx.pages.mode === 'plan' ? (ref && live.has(refKey(ref)) ? pageIdFor(ctx, ref, ids) : null) : pageIdFor(ctx, ref, ids);
+      const live = ctx.pages.rust.get(Number(r.page_id));
+      const ref = live && live.source_id === r.source_id && live.slug === r.slug ? live : undefined;
+      const id = pageIdFor(ctx, ref, ids);
       if (id === null) cleared++;
       return { ...r, page_id: id };
     });
