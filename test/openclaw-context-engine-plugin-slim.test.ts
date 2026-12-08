@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
+  buildSchemaPackResolverStub,
   buildSlimPluginFiles,
+  GENERATED_BANNER,
   SLIM_PLUGIN_MAX_BYTES,
   SLIM_PLUGIN_MAX_FILES,
   SLIM_PLUGIN_REL_DIR,
@@ -15,6 +17,9 @@ import {
 import {
   buildSlimPostgresPoolOptions,
   createEngine as createSlimPostgresEngine,
+  resolveSlimPoolSize,
+  resolveSlimRlsScopesValue,
+  runWithSlimRlsScope,
   SlimPostgresContextEngine,
 } from '../scripts/lib/openclaw-slim-postgres.ts';
 import {
@@ -22,6 +27,17 @@ import {
   materializeSegmentedBody,
 } from '../scripts/lib/openclaw-slim-segmented.ts';
 import { stampOnly } from '../scripts/release-restamp.ts';
+import {
+  applyCheckpointPollResult,
+  CHECKPOINT_DEFERRED_REPOLL_MS,
+  CHECKPOINT_DEFERRED_WINDOW_MS,
+  CHECKPOINT_POLL_LIMIT,
+  markMemoDeferred,
+  resetMemoForNewSegment,
+  resolveCorpusDirValue,
+  shouldPollCheckpointMemo,
+  type CheckpointMemo,
+} from '../src/core/context/checkpoint-policy.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const ROOT = join(import.meta.dir, '..');
@@ -432,6 +448,13 @@ console.log(JSON.stringify({
     expect(typeof direct.onnotice).toBe('function');
     expect((direct.types as Record<string, unknown>).bigint).toBeDefined();
 
+    // Honor GBRAIN_POOL_SIZE when configured by operator (default 4).
+    expect(resolveSlimPoolSize(cleanEnv)).toBe(4);
+    expect(resolveSlimPoolSize({ GBRAIN_POOL_SIZE: '2' })).toBe(2);
+    expect(resolveSlimPoolSize({ GBRAIN_POOL_SIZE: '1' })).toBe(1);
+    const capped = buildSlimPostgresPoolOptions('postgresql://db.example.com:5432/gbrain', { GBRAIN_POOL_SIZE: '2' });
+    expect(capped.max).toBe(2);
+
     // Supabase transaction pooler (:6543) MUST disable prepared statements + implicit pipelining (#6543) while capping tx batches.
     const pooler = buildSlimPostgresPoolOptions('postgresql://aws-0-us-west-2.pooler.supabase.com:6543/postgres', {
       GBRAIN_STATEMENT_TIMEOUT: '30s',
@@ -446,6 +469,190 @@ console.log(JSON.stringify({
     const indexJs = readFileSync(join(ROOT, SLIM_INDEX_PATH), 'utf8');
     expect(indexJs).toContain('sweep_deferred');
     expect(indexJs).toContain('gbrain-base');
+  });
+
+  it('runWithSlimRlsScope binds app.scopes inside a READ ONLY transaction when GBRAIN_RLS_SCOPE_BINDING is enabled', async () => {
+    expect(resolveSlimRlsScopesValue(['source-a', 'source-b'], 'ignored')).toBe('source-a,source-b');
+    expect(resolveSlimRlsScopesValue(undefined, 'source-a')).toBe('source-a');
+    expect(resolveSlimRlsScopesValue(undefined, undefined)).toBe('*');
+
+    const calls: Array<{ mode: string; query: string; params?: unknown[] }> = [];
+    const fakeSql = {
+      async unsafe(query: string, params?: unknown[]) {
+        calls.push({ mode: 'pool', query, params });
+        return [{ ok: 1 }];
+      },
+      async begin<T>(options: string, cb: (tx: { unsafe: (q: string, p?: unknown[]) => Promise<Iterable<unknown>> }) => Promise<T>): Promise<T> {
+        const tx = {
+          async unsafe(query: string, params?: unknown[]) {
+            calls.push({ mode: `tx:${options}`, query, params });
+            return [{ ok: 1 }];
+          },
+        };
+        return cb(tx);
+      },
+    };
+
+    // Flag off: pure pool pass-through (zero extra transactions).
+    await withEnv({ GBRAIN_RLS_SCOPE_BINDING: undefined }, async () => {
+      calls.length = 0;
+      const rows = await runWithSlimRlsScope(fakeSql, ['source-a'], undefined, (exec) => exec('SELECT 1'));
+      expect(rows).toEqual([{ ok: 1 }]);
+      expect(calls).toEqual([{ mode: 'pool', query: 'SELECT 1', params: [] }]);
+    });
+
+    // Flag on: READ ONLY transaction sets transaction-local app.scopes before snapshot query.
+    await withEnv({ GBRAIN_RLS_SCOPE_BINDING: '1' }, async () => {
+      calls.length = 0;
+      const rows = await runWithSlimRlsScope(fakeSql, ['source-a', 'source-b'], undefined, (exec) => exec('SELECT id FROM pages WHERE slug = $1', ['alice-example']));
+      expect(rows).toEqual([{ ok: 1 }]);
+      expect(calls).toEqual([
+        { mode: 'tx:read only', query: "SELECT set_config('app.scopes', $1, true)", params: ['source-a,source-b'] },
+        { mode: 'tx:read only', query: 'SELECT id FROM pages WHERE slug = $1', params: ['alice-example'] },
+      ]);
+    });
+  });
+
+  it('Direct Postgres compact() returns banked/sweep_deferred quickly even when DB is unreachable and honors DB corpus dir precedence', async () => {
+    // DB override beats file config and default (matching src/core/sweep.ts:746).
+    expect(resolveCorpusDirValue('/db/corpus', '/file/corpus', '/default/corpus', (p) => p.startsWith('/'))).toBe('/db/corpus');
+    expect(resolveCorpusDirValue(null, '/file/corpus', '/default/corpus', (p) => p.startsWith('/'))).toBe('/file/corpus');
+    expect(resolveCorpusDirValue(null, null, '/default/corpus', (p) => p.startsWith('/'))).toBe('/default/corpus');
+    expect(CHECKPOINT_DEFERRED_REPOLL_MS).toBeGreaterThan(0);
+    expect(CHECKPOINT_DEFERRED_WINDOW_MS).toBeGreaterThan(CHECKPOINT_DEFERRED_REPOLL_MS);
+
+    // Deferred sweep checkpoints stay eligible for bounded time-based re-poll past CHECKPOINT_POLL_LIMIT.
+    const memo: CheckpointMemo = { links: [], polls: 0, expectSeg: null, settled: false };
+    resetMemoForNewSegment(memo, 'seg-new');
+    markMemoDeferred(memo, 1_000_000);
+    for (let i = 0; i < CHECKPOINT_POLL_LIMIT; i += 1) {
+      expect(shouldPollCheckpointMemo(memo, 1_000_000 + i * 1000)).toBe(true);
+      applyCheckpointPollResult(memo, [{ slug: 'old', title: 'Old', seg: 'seg-old' }], 1_000_000 + i * 1000);
+    }
+    expect(memo.settled).toBe(false);
+    // Immediate next turn (< 60s) skips polling; after 60s re-polls and settles when sweep publishes seg-new.
+    expect(shouldPollCheckpointMemo(memo, 1_000_000 + 10_000)).toBe(false);
+    expect(shouldPollCheckpointMemo(memo, 1_000_000 + CHECKPOINT_DEFERRED_REPOLL_MS + 10_000)).toBe(true);
+    applyCheckpointPollResult(memo, [{ slug: 'new', title: 'New', seg: 'seg-new' }], 1_000_000 + CHECKPOINT_DEFERRED_REPOLL_MS + 10_000);
+    expect(memo.settled).toBe(true);
+    expect(memo.deferred).toBe(false);
+
+    // Run isolated Node compact() against an unreachable Direct Postgres URL:
+    // deferInlineExtraction must trigger BEFORE opening PG for inline harvest so compact() banks fast.
+    const isolated = makeTempDir('gbrain-slim-pg-defer-');
+    const captureDir = join(isolated, 'capture');
+    const homeDir = join(isolated, 'home');
+    const workspace = join(isolated, 'workspace');
+    const sessionFile = join(isolated, 'sess-pg.jsonl');
+    cpSync(SLIM_DIR, captureDir, { recursive: true });
+    mkdirSync(join(homeDir, '.gbrain'), { recursive: true });
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(
+      join(homeDir, '.gbrain', 'config.json'),
+      JSON.stringify({ engine: 'postgres', database_url: 'postgresql://127.0.0.1:1/unreachable' }),
+    );
+    writeFileSync(
+      sessionFile,
+      [
+        JSON.stringify({ type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'Remember pg-defer-canary.' }] } }),
+        JSON.stringify({ type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'Noted pg-defer-canary.' }] } }),
+      ].join('\n') + '\n',
+    );
+    const runner = join(isolated, 'pg-defer.mjs');
+    writeFileSync(
+      runner,
+      [
+        "import { existsSync, readdirSync } from 'node:fs';",
+        "import { join } from 'node:path';",
+        "import { pathToFileURL } from 'node:url';",
+        `const mod = await import(pathToFileURL(${JSON.stringify(join(captureDir, 'index.js'))}).href);`,
+        "const engines = new Map();",
+        "mod.default.register({",
+        `  pluginConfig: { workspaceDir: ${JSON.stringify(workspace)} },`,
+        "  config: {},",
+        "  registerContextEngine(id, f) { engines.set(id, f); },",
+        "  on() {},",
+        "  registerTool() {},",
+        "  logger: { info() {}, warn() {}, error() {}, debug() {} },",
+        "});",
+        `const engine = engines.get('gbrain-context-engine')({ workspaceDir: ${JSON.stringify(workspace)} });`,
+        "const t0 = performance.now();",
+        "const res = await engine.compact({",
+        "  sessionId: 'sess-pg-defer',",
+        "  sessionKey: 'agent:main:main',",
+        `  sessionFile: ${JSON.stringify(sessionFile)},`,
+        "  messages: [{ role: 'user', content: 'Remember pg-defer-canary.' }],",
+        "  tokenBudget: 1000,",
+        "  currentTokenCount: 900,",
+        "});",
+        "const elapsedMs = performance.now() - t0;",
+        `const corpusDir = join(${JSON.stringify(homeDir)}, '.gbrain', 'transcripts', 'corpus');`,
+        "const spooled = existsSync(corpusDir) ? readdirSync(corpusDir, { recursive: true }).map(String).filter((f) => f.endsWith('.txt')) : [];",
+        "console.log(JSON.stringify({ elapsedMs: +elapsedMs.toFixed(1), checkpoint: res?.result?.gbrain_checkpoint ?? null, spooledCount: spooled.length }));",
+      ].join('\n'),
+    );
+    const raw = execFileSync('node', [runner], {
+      cwd: isolated,
+      encoding: 'utf8',
+      env: { ...process.env, HOME: homeDir, GBRAIN_HOME: homeDir },
+    });
+    const out = JSON.parse(raw.trim());
+    expect(out.checkpoint).toEqual({ status: 'banked', reason: 'sweep_deferred' });
+    expect(out.spooledCount).toBeGreaterThanOrEqual(1);
+    // gstack-timing-ok: GST-5882 unreachable-DB compact must return sweep_deferred well under 8s compact budget
+    expect(out.elapsedMs).toBeLessThan(3000);
+  });
+
+  it('bundled schema-pack resolver honors GBRAIN_SCHEMA_PACK precedence, dotted pack names, and borrow_from', async () => {
+    const tempHome = makeTempDir('gbrain-slim-pack-');
+    const dottedName = 'acme.custom.pack.v2.' + 'x'.repeat(55);
+    const packDir = join(tempHome, '.gbrain', 'schema-packs', dottedName);
+    mkdirSync(packDir, { recursive: true });
+    writeFileSync(
+      join(packDir, 'pack.json'),
+      JSON.stringify({
+        name: dottedName,
+        extends: 'base-donor',
+        borrow_from: [{ pack: 'extra-donor', types: ['deal'] }],
+        page_types: [{ name: 'custom_entity', primitive: 'entity', aliases: ['ce'] }],
+      }),
+    );
+
+    const stubCode = buildSchemaPackResolverStub({
+      'base-donor': { name: 'base-donor', extends: null, page_types: [{ name: 'person', primitive: 'entity' }] },
+      'extra-donor': { name: 'extra-donor', extends: null, page_types: [{ name: 'deal', primitive: 'entity' }, { name: 'ignored_type', primitive: 'note' }] },
+    });
+    const jsYamlEntry = join(ROOT, 'node_modules/js-yaml/dist/js-yaml.mjs');
+    const stubFile = join(tempHome, 'resolver.mjs');
+    writeFileSync(stubFile, stubCode.replace('from "js-yaml"', `from ${JSON.stringify(jsYamlEntry)}`), 'utf8');
+    const mod = await import(pathToFileURL(stubFile).href);
+
+    await withEnv({ HOME: tempHome, GBRAIN_HOME: tempHome, GBRAIN_SCHEMA_PACK: dottedName }, async () => {
+      const fakeEngine = { async getConfig() { return 'base-donor'; } };
+      const resolved = await mod.loadActivePackForEngine(fakeEngine, { sourceId: 'src-a' });
+      expect(resolved.manifest.name).toBe(dottedName);
+      const names = resolved.manifest.page_types.map((pt: { name: string }) => pt.name).sort();
+      expect(names).toEqual(['custom_entity', 'deal', 'person']);
+    });
+
+    // Traversal name must be rejected cleanly.
+    await withEnv({ HOME: tempHome, GBRAIN_HOME: tempHome, GBRAIN_SCHEMA_PACK: '../escape' }, async () => {
+      const resolved = await mod.loadActivePackForEngine({ async getConfig() { return null; } }, {});
+      expect(resolved.manifest.page_types).toEqual([]);
+    });
+  });
+
+  it('docs/mcp/OPENCLAW.md documents gbrain sweep --once and .gitattributes keeps index.js scannable by gitleaks', () => {
+    const doc = readFileSync(join(ROOT, 'docs/mcp/OPENCLAW.md'), 'utf8');
+    expect(doc).toContain('gbrain sweep --once');
+    expect(doc).not.toMatch(/scheduled `gbrain sweep`(?! --once)/);
+
+    const gitattrs = readFileSync(join(ROOT, '.gitattributes'), 'utf8');
+    const line = gitattrs.split('\n').find((l) => l.startsWith('plugins/gbrain-context-engine/index.js '));
+    expect(line).toBeDefined();
+    expect(line).toContain('-merge');
+    expect(line).toContain('linguist-generated=true');
+    expect(line).not.toContain('-diff');
   });
 
   it('slim segmented body materializer reconstructs plain and withdrawn segmented core pages without tripping throwing getters', async () => {
@@ -519,28 +726,48 @@ console.log(JSON.stringify({
     expect(snap?.page.timeline).toBe('2026-12-08: milestone');
   });
 
-  it('writeDirectoryAtomic refuses non-empty foreign directories and publishes cleanly to target dirs', () => {
+  it('writeDirectoryAtomic verifies plugin ownership by content, cleans stale temp files, and refuses unrelated JS packages', () => {
     const foreignDir = makeTempDir('gbrain-slim-foreign-');
     writeFileSync(join(foreignDir, 'README.md'), 'keep me safe\n', 'utf8');
-    expect(() => writeDirectoryAtomic(foreignDir, { 'index.js': 'a', 'openclaw.plugin.json': '{}', 'package.json': '{}' }))
+    expect(() => writeDirectoryAtomic(foreignDir, { 'index.js': `${GENERATED_BANNER}\n`, 'openclaw.plugin.json': '{"id":"gbrain-context-engine"}', 'package.json': '{}' }))
       .toThrow(/unrelated entries/i);
     expect(readFileSync(join(foreignDir, 'README.md'), 'utf8')).toBe('keep me safe\n');
 
+    // Unrelated JS package containing ONLY package.json + index.js (no openclaw.plugin.json) MUST be refused.
+    const unrelatedJsDir = makeTempDir('gbrain-slim-unrelated-js-');
+    writeFileSync(join(unrelatedJsDir, 'package.json'), '{"name":"unrelated-app"}\n', 'utf8');
+    writeFileSync(join(unrelatedJsDir, 'index.js'), 'console.log("do not overwrite");\n', 'utf8');
+    expect(() => writeDirectoryAtomic(unrelatedJsDir, { 'index.js': `${GENERATED_BANNER}\n`, 'openclaw.plugin.json': '{"id":"gbrain-context-engine"}', 'package.json': '{}' }))
+      .toThrow(/missing openclaw\.plugin\.json/i);
+    expect(readFileSync(join(unrelatedJsDir, 'index.js'), 'utf8')).toBe('console.log("do not overwrite");\n');
+
+    // Directory with wrong manifest id or non-generated index.js MUST also be refused.
+    const wrongIdDir = makeTempDir('gbrain-slim-wrong-id-');
+    writeFileSync(join(wrongIdDir, 'openclaw.plugin.json'), '{"id":"other-plugin"}\n', 'utf8');
+    expect(() => writeDirectoryAtomic(wrongIdDir, { 'index.js': `${GENERATED_BANNER}\n`, 'openclaw.plugin.json': '{"id":"gbrain-context-engine"}', 'package.json': '{}' }))
+      .toThrow(/expected "gbrain-context-engine"/i);
+
+    const handEditedIndexDir = makeTempDir('gbrain-slim-hand-index-');
+    writeFileSync(join(handEditedIndexDir, 'openclaw.plugin.json'), '{"id":"gbrain-context-engine"}\n', 'utf8');
+    writeFileSync(join(handEditedIndexDir, 'index.js'), '// custom hand-written file\n', 'utf8');
+    expect(() => writeDirectoryAtomic(handEditedIndexDir, { 'index.js': `${GENERATED_BANNER}\n`, 'openclaw.plugin.json': '{"id":"gbrain-context-engine"}', 'package.json': '{}' }))
+      .toThrow(/generator banner/i);
+
+    // Valid empty dir -> populated -> stale crashed temp file left behind -> cleanly removed and updated.
     const cleanDir = makeTempDir('gbrain-slim-atomic-');
     writeDirectoryAtomic(cleanDir, {
-      'index.js': '// v1\n',
+      'index.js': `${GENERATED_BANNER}\n// v1\n`,
       'openclaw.plugin.json': '{"id":"gbrain-context-engine"}\n',
       'package.json': '{"name":"gbrain-context-engine"}\n',
     });
-    expect(readFileSync(join(cleanDir, 'index.js'), 'utf8')).toBe('// v1\n');
-    // Re-writing into a valid slim-plugin dir updates changed files cleanly and leaves no temp files behind.
+    writeFileSync(join(cleanDir, '.index.js.99999.1700000000000.tmp'), 'partial', 'utf8');
     writeDirectoryAtomic(cleanDir, {
-      'index.js': '// v2\n',
+      'index.js': `${GENERATED_BANNER}\n// v2\n`,
       'openclaw.plugin.json': '{"id":"gbrain-context-engine"}\n',
       'package.json': '{"name":"gbrain-context-engine"}\n',
     });
     expect(readdirSync(cleanDir).sort()).toEqual(['index.js', 'openclaw.plugin.json', 'package.json']);
-    expect(readFileSync(join(cleanDir, 'index.js'), 'utf8')).toBe('// v2\n');
+    expect(readFileSync(join(cleanDir, 'index.js'), 'utf8')).toBe(`${GENERATED_BANNER}\n// v2\n`);
   });
 
   it('release-restamp --stamp-only syncs slim openclaw.plugin.json version without touching index.js', () => {

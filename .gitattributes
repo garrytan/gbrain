@@ -47,4 +47,4 @@ src/core/schema-migrations/registry.generated.ts linguist-generated=true
 
 # Slim standalone OpenClaw context-engine bundle: regenerate (bun run build:openclaw-plugin),
 # never auto-merge minified identifiers across concurrent branches.
-plugins/gbrain-context-engine/index.js -merge -diff linguist-generated=true
+plugins/gbrain-context-engine/index.js -merge linguist-generated=true

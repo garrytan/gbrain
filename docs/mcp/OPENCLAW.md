@@ -45,9 +45,9 @@ Before switching an existing installation from the repo root to
 - **Direct Postgres compaction extraction defers to sweep:** on Direct Postgres
   the slim plugin spools each compaction window durably to the gateway's local
   corpus (`status: "banked"`, `reason: "sweep_deferred"`) and defers LLM fact
-  extraction to `gbrain sweep` or `gbrain serve`'s background sweep so the
-  standalone bundle carries no AI provider SDKs. Run `gbrain serve` or a
-  scheduled `gbrain sweep` on the gateway host (or keep the repo-root load path
+  extraction to `gbrain sweep --once` or `gbrain serve`'s background sweep so
+  the standalone bundle carries no AI provider SDKs. Run `gbrain serve` or a
+  scheduled `gbrain sweep --once` on the gateway host (or keep the repo-root load path
   if you require inline compact-time extraction without a local sweeper). Root
   `openclaw.plugin.json` stays backward compatible for legacy checkouts and
   skillpack installs (carrying `mcpServers.gbrain` via `.agents/gbrain-launcher

@@ -55,6 +55,7 @@ import {
 } from '../../src/core/page-snapshot-batch.ts';
 import { readPageSnapshot as readPageSnapshotSql } from '../../src/core/page-state/snapshot.ts';
 import { withPgTls } from '../../src/core/pg-tls.ts';
+import { rlsScopeBindingEnabled } from '../../src/core/postgres-engine/rls-scope-binding.ts';
 import { readAliases } from '../../src/core/search/read-enrichment.ts';
 import type { BrainEngine, PageTrustLookup, RowTrustLookup, SourceRow } from '../../src/core/engine.ts';
 import type { PageSnapshotOptions } from '../../src/core/page-state/types.ts';
@@ -62,11 +63,67 @@ import type { EngineConfig, PageReadScope } from '../../src/core/types.ts';
 
 const TRANSACTION_POOLER_PORTS = new Set(['6543']);
 const TRANSACTION_PIPELINE_DEPTH = 100;
+const DEFAULT_SLIM_POOL_SIZE = 4;
 const FALLBACK_CONNECT_TIMEOUT_S = 10;
 const MAX_CONNECT_TIMEOUT_S = Math.floor(0x7fffffff / 1000);
 const DEFAULT_STATEMENT_TIMEOUT = '5min';
 const DEFAULT_IDLE_TX_TIMEOUT = '5min';
 const DEFAULT_STUCK_GRACE_MS = 30_000;
+
+export function resolveSlimPoolSize(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const raw = env.GBRAIN_POOL_SIZE;
+  if (raw) {
+    const parsed = parseInt(raw, 10);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return DEFAULT_SLIM_POOL_SIZE;
+}
+
+/** Precedence matches PostgresEngine.withScopedReadTransaction: federated array > scalar > '*'. */
+export function resolveSlimRlsScopesValue(
+  sourceIds?: readonly string[],
+  sourceId?: string,
+): string {
+  return sourceIds && sourceIds.length > 0 ? sourceIds.join(',') : (sourceId || '*');
+}
+
+type SlimScopedSqlHandle = {
+  unsafe: (query: string, params?: unknown[]) => Promise<Iterable<unknown>>;
+  begin: <T>(
+    options: string,
+    cb: (tx: { unsafe: (query: string, params?: unknown[]) => Promise<Iterable<unknown>> }) => Promise<T>,
+  ) => Promise<T>;
+};
+
+/**
+ * Mirror PostgresEngine.withScopedReadTransaction for opt-in RLS defense-in-depth
+ * (`GBRAIN_RLS_SCOPE_BINDING=1|true`). When disabled, runs directly on the pool
+ * with zero extra transactions; when enabled, binds transaction-local `app.scopes`
+ * inside a READ ONLY transaction before executing the snapshot queries.
+ */
+export async function runWithSlimRlsScope<T>(
+  sql: SlimScopedSqlHandle,
+  sourceIds: readonly string[] | undefined,
+  sourceId: string | undefined,
+  fn: (exec: <R = Row>(query: string, params?: unknown[]) => Promise<R[]>) => Promise<T>,
+): Promise<T> {
+  if (!rlsScopeBindingEnabled()) {
+    return fn(async <R = Row>(query: string, params?: unknown[]): Promise<R[]> => {
+      const rows = await sql.unsafe(query, params ?? []);
+      return Array.from(rows) as R[];
+    });
+  }
+  const scopesValue = resolveSlimRlsScopesValue(sourceIds, sourceId);
+  return sql.begin('read only', async (tx) => {
+    await tx.unsafe("SELECT set_config('app.scopes', $1, true)", [scopesValue]);
+    return fn(async <R = Row>(query: string, params?: unknown[]): Promise<R[]> => {
+      const rows = await tx.unsafe(query, params ?? []);
+      return Array.from(rows) as R[];
+    });
+  });
+}
 
 export function resolveSlimPrepareFlag(
   url: string,
@@ -201,7 +258,7 @@ export function buildSlimPostgresPoolOptions(
   const txnPipelineOff = env.GBRAIN_PG_TXN_PIPELINE === '0' || env.GBRAIN_PG_TXN_PIPELINE === 'false';
   const timeouts = resolveSlimSessionTimeouts(env);
   const opts: Record<string, unknown> = {
-    max: 4,
+    max: resolveSlimPoolSize(env),
     idle_timeout: 20,
     connect_timeout: resolveSlimConnectTimeout(url),
     max_lifetime: resolveSlimMaxLifetimeSeconds(env),
@@ -431,14 +488,21 @@ export class SlimPostgresContextEngine {
   }
 
   async readPageSnapshot(slug: string, opts?: PageSnapshotOptions) {
-    return readPageSnapshotSql(this.executeRaw.bind(this), slug, opts);
+    const sql = this.requireSql() as unknown as SlimScopedSqlHandle;
+    return runWithSlimRlsScope(sql, opts?.sourceIds, opts?.sourceId, (exec) =>
+      readPageSnapshotSql(exec, slug, opts),
+    );
   }
 
   async readPageSnapshotsBatch(
     refs: ReadonlyArray<{ slug: string; sourceId: string }>,
     opts?: { maxBytes?: number; includeDeleted?: boolean; absentIsNull?: boolean },
   ): Promise<PageSnapshotBatch> {
-    return readPageSnapshotsBatchSql(this.executeRaw.bind(this), refs, opts);
+    const sql = this.requireSql() as unknown as SlimScopedSqlHandle;
+    const sourceIds = [...new Set(refs.map((ref) => ref.sourceId))];
+    return runWithSlimRlsScope(sql, sourceIds.length ? sourceIds : undefined, undefined, (exec) =>
+      readPageSnapshotsBatchSql(exec, refs, opts),
+    );
   }
 
   async readManifest(
