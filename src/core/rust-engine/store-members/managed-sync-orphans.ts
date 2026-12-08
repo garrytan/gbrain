@@ -12,7 +12,6 @@ import type {
 import { CHECKPOINT_MOVED_MESSAGE } from '../../persistence/sync-slug-mode.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall, type StoreMember } from './common.ts';
-import type { ContentReceiptBinding } from '../../engine-sql/owned-content.ts';
 
 /** A SQL boolean: true, false or unknown (null). */
 type Bool3 = boolean | null;
@@ -441,9 +440,6 @@ export const deleteManagedSyncManifest: StoreMember<[runId: string], boolean> = 
   await storeCall({ member }, () => brain.deleteOpCheckpoint('managed-sync-manifest', runId));
   return true;
 };
-
-/** No writer binding exists, so no content receipt is bound. */
-export const readContentReceiptBinding: StoreMember<[sourceId: string], ContentReceiptBinding | null> = async () => null;
 
 /** The config value; the store serializes its writes, so there is no row lock to take. */
 export const readConfigForUpdate: StoreMember<[key: string], string | null> = (brain, key) =>
