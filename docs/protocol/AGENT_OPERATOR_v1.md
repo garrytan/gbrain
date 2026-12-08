@@ -774,7 +774,7 @@ interface RenderedNotice {
   fix?: RenderedAction;
   user_message?: string;
   decisions?: { id: string; question: string; options: { id: string; label: string; argv?: string[] }[];
-                default: string; default_reason: string }[];
+                default: string; default_reason: string; recommended?: string }[];
   contract_version: 1;
 }
 ```
