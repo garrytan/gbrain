@@ -199,6 +199,16 @@ impl Store {
         let _run = RunScope::open(run_id);
         self.write(|tx| match read(&*tx)? {
             Some(f) if f.run_id == run_id => {
+                if f.state == SwapFenceState::Fenced
+                    && let Some(carry) = get_json::<serde_json::Value>(&*tx, &keys::meta(CARRY_STATE))?
+                    && (carry.get("run_id").and_then(serde_json::Value::as_str) != Some(run_id)
+                        || tx.get(&keys::meta("carry_finish"))?.is_none())
+                {
+                    return Err(StoreError::new(
+                        INVALID_STATE,
+                        "carry_unverified: finish the owning carry after its last write before acceptance",
+                    ));
+                }
                 let fence = SwapFence {
                     state: SwapFenceState::Accepted,
                     ..f
@@ -238,7 +248,10 @@ impl Store {
                 INVALID_STATE,
                 format!("run {run_id}'s route probe passed; its swap fence is accepted and stays"),
             )),
-            Some(_) => tx.delete(&keys::meta(SWAP_FENCE_RECORD)),
+            Some(_) => {
+                tx.delete(&keys::meta("carry_finish"))?;
+                tx.delete(&keys::meta(SWAP_FENCE_RECORD))
+            }
         })
     }
 }

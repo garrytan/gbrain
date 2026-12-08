@@ -120,8 +120,15 @@ fn ship_accept_refuses_a_carry_batch_that_invalidated_finish() {
     let s = store();
     put_one(&s, "persistence_worktrees", worktree_row(&s, U1));
     finish(&s);
-    put_one(&s, "persistence_requests", request(&s, U3, U4, "1", "queued"));
+    put_one(
+        &s,
+        "persistence_requests",
+        request(&s, U3, U4, "1", "queued"),
+    );
     let error = s.accept_swap_fence(RUN).unwrap_err();
     assert_eq!(error.code, INVALID_STATE);
-    assert_eq!(s.swap_fence().unwrap().unwrap().state, crate::swap_fence::SwapFenceState::Fenced);
+    assert_eq!(
+        s.swap_fence().unwrap().unwrap().state,
+        crate::swap_fence::SwapFenceState::Fenced
+    );
 }
