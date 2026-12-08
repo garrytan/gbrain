@@ -26,7 +26,7 @@ function fixture() {
   return { root, git, commit, base, first, second, run };
 }
 // A routed fixture must reach inspection: no skip line, and no crash (exit 2) hiding behind an absent skip line.
-const inspected = (r: { exitCode: number | null; stdout: Buffer }) => { expect([0, 1]).toContain(r.exitCode); expect(r.stdout.toString()).not.toContain('not a Rust PR'); };
+const inspected = (r: { exitCode: number; stdout: Buffer }) => { expect([0, 1]).toContain(r.exitCode); expect(r.stdout.toString()).not.toContain('not a Rust PR'); };
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 test('reports both commits against current master content, not intermediate content', () => {

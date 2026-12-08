@@ -111,10 +111,10 @@ Named limit: a template path with an interpolated segment before `/../` can norm
 An import path that holds a backslash escape or a line continuation selects inspection, because this text match does not decode escapes.
 Named limit: comments between `import`/`from` and the quoted path can bypass this text-based selector.
 Named limit: a byte-identical move (same mode and blob at a path the other tree lacks) is not an undo and passes. Moves match one to one among paths the PR touched, so one new copy cannot excuse two removed paths, and a master file the branch merely lacks is no move source. A split into several files, an edited move, a deleted duplicate and a deliberate delete stay flagged as `UNLISTED_DELETION`. To record an intended delete, land a row in master's `scripts/master-preserved-allowlist.json` first (candidate rows are ignored after rollout): `{"path":"<path>","masterBlob":"<git rev-parse origin/master:<path>>","masterMode":"100644","headBlob":null,"headMode":null,"masterCommit":"<a master commit at or after the path's last change>","reason":"<why>"}`. The row expires once master changes the path again.
-Content and mode also roll back separately. Restoring an old body under a later mode, or an old mode under a later body, is reported against the commits that changed it.
-Named limit: the move exemption does not judge where a file moves. A byte-identical move of `package.json` or of a workflow file passes this check, and review has to catch a harmful move.
-Named limit: the base workflow runs on pull request events, so a master change that expires an approval does not rerun the check on an unchanged PR head. The merge of current master into the PR before landing reruns it.
-Named limit: the checker reads master's whole raw history into one 128 MiB buffer. If that history grows past the buffer, every selected PR fails closed until the cap is raised.
+Old content or an old mode restored alone is reported against the commits that changed it.
+Named limit: moves are not judged by destination, so a byte-identical move of `package.json` or a workflow passes; review must catch it.
+Named limit: a master change does not rerun the check on an unchanged PR head; merging current master before landing reruns it.
+Named limit: master history is read into one 128 MiB buffer; past that, selected PRs fail closed until the cap is raised.
 The checker compares the merge-base-to-head file list for plain branch names. With criss-cross history (several best merge bases) it routes on what merging the candidate would change in master (`git merge-tree`, every conflicted path included), so an unselected PR still passes; a selected one fails closed with `multiple_merge_bases`.
 Other files, including transitive-only addon importers, are outside scope. This is a named limit unless another selector matches.
 Conservative import text matches can select comments or strings; this can cause extra inspection, not execution.
