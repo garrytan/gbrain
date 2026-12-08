@@ -115,7 +115,7 @@ export async function upsertMarker(engine: Exec, m: { sourceId: string; intent: 
 }
 
 /** Names the queued job that will drain a marker, only while the marker is still the generation the submitter wrote. */
-export async function attachMarkerJob(engine: Exec, sourceId: string, intent: MarkerIntent, generation: number, jobId: number): Promise<void> {
+export async function attachMarkerJob(engine: Exec, sourceId: string, intent: MarkerIntent, generation: number, jobId: number | null): Promise<void> {
   await engine.executeRaw('UPDATE sync_wanted_markers SET job_id = $4 WHERE source_id = $1 AND intent = $2 AND generation = $3', [sourceId, intent, generation, jobId]);
 }
 

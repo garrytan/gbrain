@@ -284,7 +284,7 @@ delete the row from the page's Facts fence (step 5), like a take.
 
 - **Staging-copy path:** editing the copied markdown is the removal; the team
   DB is built fresh from the export in Phase 5 Step 0.
-- **In-place shared-brain path:** run `gbrain sync` (re-imports the page), then
+- **In-place shared-brain path:** run `gbrain sync --source <id> --no-pull` (or `gbrain sync trigger --source <id>` when autopilot is live) to re-import the page, then
   reconcile the facts index: sync's convergence contract covers page import
   only (`src/commands/sync.ts`, "CONVERGENCE CONTRACT"), so the DB serves the
   deleted row until the extract-facts reconcile runs. Trigger it (`gbrain sweep`,
