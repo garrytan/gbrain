@@ -110,7 +110,7 @@ const NOT_READ_BEHAVIOR = new Set([
   'GBRAIN_OPENCLAW_GATEWAY_URL', 'GBRAIN_OPENCLAW_GATEWAY_TOKEN',
   'GBRAIN_PG_ALLOW_MD5_AUTH',
   // Opt-in usage telemetry: only the telemetry client reads these, after a command ends; no read's answer depends on them.
-  'GBRAIN_TELEMETRY', 'GBRAIN_TELEMETRY_KEY', 'GBRAIN_TELEMETRY_SOURCE', 'GBRAIN_TELEMETRY_URL',
+  'GBRAIN_TELEMETRY', 'GBRAIN_TELEMETRY_KEY', 'GBRAIN_TELEMETRY_SOURCE', 'GBRAIN_TELEMETRY_URL', 'GBRAIN_TEST_BLOCK_LIVE_TELEMETRY',
   // Rust engine addon path: only the addon loader reads it, and no read path calls the loader yet.
   // Move it to READ_BEHAVIOR_ENV when a brain can be served by the Rust engine.
   'GBRAIN_RUST_ENGINE_ADDON',

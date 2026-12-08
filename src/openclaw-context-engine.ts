@@ -7,6 +7,9 @@
  *
  * Enable in openclaw.json:
  *   plugins.slots.contextEngine: "gbrain-context-engine"
+ * For tail_ephemeral Layout A on OpenClaw >= 2026.12.4 (where before_model_request
+ * carries conversationAccess: true), also set both hooks.allowModelRequest: true and
+ * hooks.allowConversationAccess: true under plugins.entries.gbrain-context-engine.
  *
  * @module
  */
@@ -216,6 +219,14 @@ function createPassThroughContextEngine(): ContextEngine {
   };
 }
 
+/**
+ * Resolve hook delivery permissions from openclaw.json. OpenClaw >= 2026.12.4
+ * marks before_model_request with conversationAccess: true, so operators should
+ * set hooks.allowConversationAccess: true alongside hooks.allowModelRequest: true
+ * (or accept contracts.conversationAccess: ["read"] at plugin install). Leaving
+ * allowConversationAccess undefined stays allowed here so --accept-capabilities
+ * installs and older OpenClaw versions keep working.
+ */
 function readHookCapabilities(api: PluginApi): {
   canModelRequest: boolean;
   canPromptBuild: boolean;

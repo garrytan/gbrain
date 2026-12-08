@@ -193,23 +193,126 @@ export interface SessionRef {
   sessionKey?: string | null;
 }
 
+interface PromptSignature {
+  hash: string;
+  length: number;
+  head: string;
+  tail: string;
+}
+
+const MAX_PROMPT_WRAP_CANDIDATES = 4;
+
+export interface TurnAssembleBoundary {
+  turnId?: string | null;
+  hasPrompt?: boolean;
+  messageCount?: number;
+  historyDigest?: string | null;
+  rawMessageCount?: number;
+  rawHistoryDigest?: string | null;
+  prompt?: string | null;
+}
+
 export interface StagedTurnTail {
   primaryKey: string;
   aliasKey: string | null;
   sessionId: string | null;
   sessionKey: string | null;
+  assembleTurnId: string | null;
   boundTurnId: string | null;
   boundRunId: string | null;
   preTurnMessageCount: number;
+  preTurnHistoryDigest: string | null;
+  rawMessageCount: number;
+  rawHistoryDigest: string | null;
+  promptSig: PromptSignature | null;
+  partitionKey: string | null;
   frozenPrefix: string;
   dynamicTail: string;
   estimatedTailTokens: number;
+  pendingOneShotNotices: string[];
   withdrawalVersion: number;
   deliveredByPromptBuild: boolean;
   deliveredByModelRequest: boolean;
   handledByFallback: boolean;
+  provisionalRunRebind: boolean;
+  assembleCount: number;
   expectedMode: EphemeralDeliveryMode;
   createdAtMs: number;
+}
+
+function normalizePromptForSignature(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw.replace(/\r\n/g, '\n').trim();
+  return normalized.length > 0 ? normalized : null;
+}
+
+function buildPromptSignature(raw: string | null | undefined): PromptSignature | null {
+  const normalized = normalizePromptForSignature(raw);
+  if (!normalized) return null;
+  return {
+    hash: createHash('sha256').update(normalized).digest('hex'),
+    length: normalized.length,
+    head: normalized.slice(0, 512),
+    tail: normalized.slice(-64),
+  };
+}
+
+function promptsMatchSameTurn(prev: PromptSignature | null, nextRaw: string | null | undefined): boolean {
+  if (!prev) return false;
+  const next = normalizePromptForSignature(nextRaw);
+  if (!next) return false;
+  if (next.length === prev.length) {
+    return createHash('sha256').update(next).digest('hex') === prev.hash;
+  }
+  if (next.length < prev.length) return false;
+  let from: number = 0;
+  let hashChecks = 0;
+  const maxStart = next.length - prev.length;
+  while (from <= maxStart) {
+    const idx: number = next.indexOf(prev.head, from);
+    if (idx < 0 || idx > maxStart) return false;
+    const beforeOk = idx === 0 || next[idx - 1] === '\n';
+    const afterIdx = idx + prev.length;
+    const afterOk = afterIdx === next.length || next[afterIdx] === '\n';
+    if (beforeOk && afterOk && next.startsWith(prev.tail, afterIdx - prev.tail.length)) {
+      if (hashChecks >= MAX_PROMPT_WRAP_CANDIDATES) return false;
+      hashChecks += 1;
+      const candidate = next.slice(idx, afterIdx);
+      if (createHash('sha256').update(candidate).digest('hex') === prev.hash) {
+        return true;
+      }
+    }
+    from = idx + 1;
+  }
+  return false;
+}
+
+/**
+ * Compact pre-turn history tail boundary digest. Hashes only the message count
+ * and trailing message so earlier folded tool outputs do not invalidate
+ * same-turn identity while appends, truncations, and sliding-window shifts do.
+ */
+export function computePreTurnHistoryDigest(messages: readonly unknown[]): string {
+  const len = messages.length;
+  if (len === 0) return '0';
+  const last = messages[len - 1];
+  let role = '';
+  let body = '';
+  if (last && typeof last === 'object' && !Array.isArray(last)) {
+    const rec = last as Record<string, unknown>;
+    role = typeof rec.role === 'string' ? rec.role : '';
+    if (typeof rec.content === 'string') {
+      body = rec.content;
+    } else if (rec.content !== undefined) {
+      try {
+        body = JSON.stringify(rec.content) ?? '';
+      } catch {
+        body = String(rec.content);
+      }
+    }
+  }
+  const digest = createHash('sha256').update(`${role}\0${body}`).digest('hex').slice(0, 16);
+  return `${len}:${digest}`;
 }
 
 function sessionLookupKeys(ref: SessionRef): { primary: string; alias: string | null } | null {
@@ -340,11 +443,15 @@ export class TurnTailCoordinator {
     return this.degraded.size;
   }
 
+  private sessionDegradedMode(ref: SessionRef): EphemeralDeliveryMode | null {
+    const keys = sessionLookupKeys(ref);
+    if (!keys) return null;
+    return this.degraded.get(keys.primary) ?? (keys.alias ? this.degraded.get(keys.alias) : undefined) ?? null;
+  }
+
   effectiveMode(ref: SessionRef): EphemeralDeliveryMode {
     const baseline = this.globalFallbackMode ? strictestMode(this.initialMode, this.globalFallbackMode) : this.initialMode;
-    const keys = sessionLookupKeys(ref);
-    if (!keys) return baseline;
-    const d = this.degraded.get(keys.primary) ?? (keys.alias ? this.degraded.get(keys.alias) : undefined);
+    const d = this.sessionDegradedMode(ref);
     return d ? strictestMode(baseline, d) : baseline;
   }
 
@@ -364,14 +471,112 @@ export class TurnTailCoordinator {
   getPreservedMidTurnTail(params: SessionRef & {
     turnId: string | null;
     hasPrompt: boolean;
+    hasInBandUserMessage?: boolean;
     messageCount: number;
+    historyDigest?: string | null;
+    rawMessageCount?: number;
+    rawHistoryDigest?: string | null;
+    partitionKey?: string | null;
   }): StagedTurnTail | null {
     if (params.hasPrompt || params.turnId) return null;
     const existing = this.findEntry(params);
-    if (!existing || !existing.boundTurnId) return null;
+    if (!existing || (!existing.boundTurnId && !existing.deliveredByModelRequest && !existing.deliveredByPromptBuild)) {
+      return null;
+    }
     if (existing.withdrawalVersion !== currentWithdrawalVersion()) return null;
-    if (params.messageCount > existing.preTurnMessageCount) return null;
+    if (params.partitionKey !== undefined && existing.partitionKey !== params.partitionKey) {
+      return null;
+    }
+    const matchesPreTurn =
+      !params.hasInBandUserMessage &&
+      params.messageCount <= existing.preTurnMessageCount &&
+      (existing.preTurnHistoryDigest === null ||
+        params.historyDigest === undefined ||
+        params.historyDigest === null ||
+        params.historyDigest === existing.preTurnHistoryDigest);
+    const matchesRaw =
+      params.rawMessageCount !== undefined &&
+      params.rawMessageCount === existing.rawMessageCount &&
+      existing.rawHistoryDigest !== null &&
+      params.rawHistoryDigest !== undefined &&
+      params.rawHistoryDigest !== null &&
+      params.rawHistoryDigest === existing.rawHistoryDigest;
+    if (!matchesPreTurn && !matchesRaw) return null;
     return existing;
+  }
+
+  /** Arm run-ID retry rebinding when a prompt-less reassemble reuses an already-delivered tail. */
+  armPreservedRetryRebind(ref: SessionRef): void {
+    const existing = this.findEntry(ref);
+    if (existing && (existing.deliveredByModelRequest || existing.deliveredByPromptBuild)) {
+      existing.provisionalRunRebind = true;
+    }
+  }
+
+  /**
+   * Return undelivered one-shot notices staged by an earlier assemble() on the
+   * same turn, partition, and withdrawal version so a second pre-delivery
+   * assemble() (OpenClaw 2026.12.4) never drops learned/at-risk/pressure/backup
+   * notices before either hook delivers them.
+   */
+  getPendingOneShotNotices(params: SessionRef & TurnAssembleBoundary & { partitionKey: string }): string[] {
+    const existing = this.findEntry(params);
+    if (!existing || existing.pendingOneShotNotices.length === 0) return [];
+    if (existing.deliveredByModelRequest || existing.deliveredByPromptBuild || existing.handledByFallback) return [];
+    if (existing.withdrawalVersion !== currentWithdrawalVersion()) return [];
+    if (existing.partitionKey !== params.partitionKey) return [];
+    if (!this.isSameTurnReassemble(existing, params)) return [];
+    return existing.pendingOneShotNotices.slice();
+  }
+
+  private isSameTurnReassemble(existing: StagedTurnTail, incoming: TurnAssembleBoundary): boolean {
+    const incomingTurnId = incoming.turnId ?? null;
+    if (incomingTurnId) {
+      if (sameTurnId(existing, incomingTurnId)) return true;
+      const incomingNs = turnNamespaceOf(incomingTurnId);
+      const conflictsWithExisting =
+        (existing.assembleTurnId !== null && turnNamespaceOf(existing.assembleTurnId) === incomingNs) ||
+        (incomingNs === 'run'
+          ? existing.boundRunId !== null
+          : existing.boundTurnId !== null && turnNamespaceOf(existing.boundTurnId) === incomingNs);
+      if (conflictsWithExisting) return false;
+      // First-time ID learned on assemble #2: fall through to history + prompt boundary check.
+    }
+    if (typeof incoming.messageCount !== 'number') {
+      return false;
+    }
+    if (existing.handledByFallback) {
+      return false;
+    }
+    const matchesPreTurn =
+      incoming.messageCount === existing.preTurnMessageCount &&
+      (existing.preTurnHistoryDigest === null ||
+        incoming.historyDigest === undefined ||
+        incoming.historyDigest === null ||
+        incoming.historyDigest === existing.preTurnHistoryDigest);
+    const matchesRaw =
+      incoming.rawMessageCount !== undefined &&
+      incoming.rawMessageCount === existing.rawMessageCount &&
+      existing.rawHistoryDigest !== null &&
+      incoming.rawHistoryDigest !== undefined &&
+      incoming.rawHistoryDigest !== null &&
+      incoming.rawHistoryDigest === existing.rawHistoryDigest;
+    if (!matchesPreTurn && !matchesRaw) {
+      return false;
+    }
+    const incomingPrompt = normalizePromptForSignature(incoming.prompt);
+    if (existing.promptSig || incomingPrompt) {
+      if (!promptsMatchSameTurn(existing.promptSig, incomingPrompt)) {
+        return false;
+      }
+    } else if (!incoming.hasPrompt) {
+      return false;
+    }
+    const delivered = existing.deliveredByModelRequest || existing.deliveredByPromptBuild;
+    if (!delivered && existing.assembleCount >= 2) {
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -379,9 +584,15 @@ export class TurnTailCoordinator {
    * If the previous turn staged a non-empty tail expecting hook delivery and
    * neither hook ever fired, degrade one tier starting on the next turn.
    */
-  checkPreviousTurnLiveness(ref: SessionRef, nextTurnId?: string | null): EphemeralDeliveryMode {
+  checkPreviousTurnLiveness(
+    ref: SessionRef,
+    nextTurnId?: string | null,
+    boundary?: Omit<TurnAssembleBoundary, 'turnId'>,
+  ): EphemeralDeliveryMode {
     const existing = this.findEntry(ref);
-    const isSameTurn = Boolean(existing && sameTurnId(existing, nextTurnId));
+    const isSameTurn = Boolean(
+      existing && this.isSameTurnReassemble(existing, { ...boundary, turnId: nextTurnId ?? null }),
+    );
     if (
       existing &&
       !isSameTurn &&
@@ -397,20 +608,44 @@ export class TurnTailCoordinator {
       const escalateProcessWide = !this.everDeliveredHook && this.silentTurnsWithoutDelivery >= 2;
       this.degradeSession(ref, existing.expectedMode, escalateProcessWide);
     }
+    if (isSameTurn && existing && !existing.handledByFallback) {
+      const sessionDeg = this.sessionDegradedMode(ref);
+      return sessionDeg ? strictestMode(existing.expectedMode, sessionDeg) : existing.expectedMode;
+    }
     return this.effectiveMode(ref);
   }
 
   stageTurnTail(params: SessionRef & {
     turnId: string | null;
     preTurnMessageCount: number;
+    preTurnHistoryDigest?: string | null;
+    rawMessageCount?: number;
+    rawHistoryDigest?: string | null;
+    prompt?: string | null;
+    hasPrompt?: boolean;
+    partitionKey?: string | null;
     frozenPrefix?: string;
     dynamicTail: string;
     estimatedTailTokens: number;
+    pendingOneShotNotices?: string[];
     withdrawalVersion: number;
     expectedMode: EphemeralDeliveryMode;
   }): void {
     const keys = sessionLookupKeys(params);
     if (!keys) return;
+    const existing = this.findEntry(params);
+    const isSameTurn = Boolean(
+      existing &&
+      this.isSameTurnReassemble(existing, {
+        turnId: params.turnId,
+        hasPrompt: params.hasPrompt ?? Boolean(normalizePromptForSignature(params.prompt)),
+        messageCount: params.preTurnMessageCount,
+        historyDigest: params.preTurnHistoryDigest ?? null,
+        rawMessageCount: params.rawMessageCount ?? params.preTurnMessageCount,
+        rawHistoryDigest: params.rawHistoryDigest ?? params.preTurnHistoryDigest ?? null,
+        prompt: params.prompt ?? null,
+      }),
+    );
     for (const k of [keys.primary, keys.alias]) {
       if (!k) continue;
       const prev = this.staged.get(k);
@@ -422,23 +657,47 @@ export class TurnTailCoordinator {
     }
     const normSid = typeof params.sessionId === 'string' && params.sessionId.trim() ? params.sessionId.trim() : null;
     const normKey = typeof params.sessionKey === 'string' && params.sessionKey.trim() ? params.sessionKey.trim() : null;
+    const incomingRunId = params.turnId && turnNamespaceOf(params.turnId) === 'run' ? params.turnId : null;
     const entry: StagedTurnTail = {
       primaryKey: keys.primary,
       aliasKey: keys.alias,
       sessionId: normSid,
       sessionKey: normKey,
-      boundTurnId: params.turnId,
-      boundRunId: params.turnId && turnNamespaceOf(params.turnId) === 'run' ? params.turnId : null,
+      assembleTurnId: isSameTurn && existing ? (existing.assembleTurnId ?? params.turnId) : params.turnId,
+      boundTurnId: isSameTurn && existing
+        ? (existing.boundTurnId && turnNamespaceOf(existing.boundTurnId) !== 'run'
+            ? existing.boundTurnId
+            : (params.turnId ?? existing.boundTurnId))
+        : params.turnId,
+      boundRunId: isSameTurn && existing ? (incomingRunId ?? existing.boundRunId) : incomingRunId,
       preTurnMessageCount: params.preTurnMessageCount,
+      preTurnHistoryDigest: params.preTurnHistoryDigest ?? (isSameTurn && existing ? existing.preTurnHistoryDigest : null),
+      rawMessageCount: params.rawMessageCount ?? params.preTurnMessageCount,
+      rawHistoryDigest: params.rawHistoryDigest ?? params.preTurnHistoryDigest ?? (isSameTurn && existing ? existing.rawHistoryDigest : null),
+      promptSig: isSameTurn && existing ? (existing.promptSig ?? buildPromptSignature(params.prompt)) : buildPromptSignature(params.prompt),
+      partitionKey: params.partitionKey ?? null,
       frozenPrefix: params.frozenPrefix ?? '',
       dynamicTail: params.dynamicTail,
       estimatedTailTokens: params.estimatedTailTokens,
+      pendingOneShotNotices: params.pendingOneShotNotices ? params.pendingOneShotNotices.slice() : [],
       withdrawalVersion: params.withdrawalVersion,
-      deliveredByPromptBuild: false,
-      deliveredByModelRequest: false,
-      handledByFallback: false,
-      expectedMode: params.expectedMode,
-      createdAtMs: Date.now(),
+      deliveredByPromptBuild: isSameTurn && existing ? existing.deliveredByPromptBuild : false,
+      deliveredByModelRequest: isSameTurn && existing ? existing.deliveredByModelRequest : false,
+      handledByFallback: isSameTurn && existing ? existing.handledByFallback : false,
+      provisionalRunRebind: Boolean(
+        isSameTurn &&
+        existing &&
+        !incomingRunId &&
+        (existing.deliveredByPromptBuild || existing.deliveredByModelRequest || existing.provisionalRunRebind),
+      ),
+      assembleCount: isSameTurn && existing ? existing.assembleCount + 1 : 1,
+      expectedMode: isSameTurn && existing && !existing.handledByFallback
+        ? (() => {
+          const sessionDeg = this.sessionDegradedMode(params);
+          return sessionDeg ? strictestMode(existing.expectedMode, sessionDeg) : existing.expectedMode;
+        })()
+        : params.expectedMode,
+      createdAtMs: isSameTurn && existing ? existing.createdAtMs : Date.now(),
     };
     if (this.order.length >= COORDINATOR_SESSION_CAP) {
       const evicted = this.order.shift();
@@ -449,6 +708,30 @@ export class TurnTailCoordinator {
     this.order.push(entry);
   }
 
+  private bindVerifyOrRebindRetry(entry: StagedTurnTail, candidate: string | null): boolean {
+    const candIsRun = Boolean(candidate && turnNamespaceOf(candidate) === 'run');
+    // Try normal bind/verify first so learning a cross-namespace run ID (e.g.
+    // after binding a msg: ID) never resets delivery state for the same attempt.
+    if (bindOrVerifyTurnId(entry, candidate)) {
+      if (candIsRun) entry.provisionalRunRebind = false;
+      return true;
+    }
+    if (entry.provisionalRunRebind && candIsRun && candidate && (entry.boundTurnId || entry.boundRunId)) {
+      if (entry.boundTurnId && turnNamespaceOf(entry.boundTurnId) !== 'run') {
+        entry.boundRunId = candidate;
+      } else {
+        entry.boundTurnId = candidate;
+        entry.boundRunId = candidate;
+      }
+      entry.deliveredByPromptBuild = false;
+      entry.deliveredByModelRequest = false;
+      entry.assembleCount = 1;
+      entry.provisionalRunRebind = false;
+      return true;
+    }
+    return false;
+  }
+
   handleBeforePromptBuild(params: SessionRef & { turnId: string | null }): { appendContext: string } | undefined {
     const entry = this.findEntry(params);
     if (!entry) return undefined;
@@ -456,11 +739,18 @@ export class TurnTailCoordinator {
       this.clearSession(params);
       return undefined;
     }
-    if (!bindOrVerifyTurnId(entry, params.turnId)) return undefined;
-    if (this.effectiveMode(params) !== 'prompt_build') return undefined;
+    const sessionDeg = this.sessionDegradedMode(params);
+    if (sessionDeg === 'legacy') {
+      this.clearSession(params);
+      return undefined;
+    }
+    if (entry.expectedMode !== 'prompt_build') return undefined;
+    if (!this.bindVerifyOrRebindRetry(entry, params.turnId)) return undefined;
+    if (entry.deliveredByPromptBuild || entry.deliveredByModelRequest) return undefined;
     const formatted = formatEphemeralTurnTail(entry.dynamicTail);
     if (!formatted) return undefined;
     entry.deliveredByPromptBuild = true;
+    entry.pendingOneShotNotices = [];
     this.everDeliveredHook = true;
     return { appendContext: formatted };
   }
@@ -472,14 +762,21 @@ export class TurnTailCoordinator {
       this.clearSession(params);
       return null;
     }
-    if (entry.deliveredByPromptBuild) return null;
-    if (!bindOrVerifyTurnId(entry, params.turnId)) return null;
+    if (entry.expectedMode !== 'model_request' || entry.deliveredByPromptBuild || entry.handledByFallback) {
+      return null;
+    }
+    const sessionDeg = this.sessionDegradedMode(params);
+    if (sessionDeg && sessionDeg !== 'model_request') return null;
+    if (!this.bindVerifyOrRebindRetry(entry, params.turnId)) return null;
     return entry.dynamicTail;
   }
 
   markModelRequestDelivered(ref: SessionRef): void {
     const entry = this.findEntry(ref);
-    if (entry) entry.deliveredByModelRequest = true;
+    if (entry) {
+      entry.deliveredByModelRequest = true;
+      entry.pendingOneShotNotices = [];
+    }
     this.everDeliveredHook = true;
   }
 

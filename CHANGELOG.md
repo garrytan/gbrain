@@ -10,6 +10,53 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.821.0] - 2026-12-08
+
+**Updated Trunk Dynamic CI in pull-request workflows to v0.1.13 while keeping workflow enforcement wiring unchanged, and allowlisted two synthetic redb fixture tokens in `.gitleaks.toml`.**
+
+**Fix bare `gbrain sync` bypassing the live-autopilot guard on env-configured Postgres hosts.**
+
+**The engine nightly now reports whether import, search, query, get, remember and recall work on brand-new PGLite and Rust brains, through both the CLI and MCP.**
+
+Add a report-only fresh-init diagnostic to the existing engine nightly. It uses public init and the C1 seven-page fixture to report import, search, query, get, remember and recall on CLI and MCP for PGLite and Rust. MCP import uses put_pages on a separate empty brain. The diagnostic publishes per-call outcomes and comparison results without changing existing gates or thresholds.
+
+### Changed
+- Bumped the pinned `trunk-io/dynamic-ci` action commit SHA from v0.1.12 (`09739668b8d766d05e3dbf6f3eb0159da6597aaf`) to v0.1.13 (`4b18b7fc95c1ebbdb6474c7268a62030538be8ef`) across `test.yml`, `persistence-validation.yml`, `tla-spec.yml`, and `scale-tier.yml`.
+- Documented the v0.1.13 pin, non-2xx API error diagnostics on fail-open, and updated Trunk API key permission wording in `docs/ci-event-parity.md`.
+
+### Fixed
+- Allowlisted the exact synthetic `shared_skill_state.token_secret` entries inside `test/fixtures/shadow-empty-store-format20/records.redb` and `test/fixtures/shadow-seed-without-format-record/records.redb` in `.gitleaks.toml` so full-worktree secret scans pass on Ubicloud CI gates.
+
+- Recorded non-secret engine kind, persistence brain UUID, and a credential-free SHA-256 database URL fingerprint on `autopilot.heartbeat.json` (written mode `0600`, refreshed per cycle) so `probeLiveAutopilot` can verify which database a live local autopilot daemon targets without reading credentials from disk.
+- Updated `src/commands/sync/autopilot-guard.ts` to match live local autopilot daemons and local `gbrain jobs work` workers on Postgres hosts configured through `~/.gbrain/.env` or container environment variables (`DATABASE_URL` / `GBRAIN_DATABASE_URL`), including pre-restart daemons via persisted `.env` values and PID-pinned database corroboration, while failing closed on cross-database, cross-engine, and unparseable target overrides and preserving same-host pause/disable checks.
+- Added regression coverage for `.env`-configured and pure container-env Postgres hosts, managed drain-lease follow skipping, local worker queue discovery, `GBRAIN_SYNC_NO_DELEGATE=1` and explicit flag opt-outs, and cross-database override isolation.
+
+## [0.60.820.0] - 2026-12-08
+
+**Rust cuts expose stale master copies.** A base-owned CI check reports older master blobs and unlisted deletions in selected Rust pull requests. New shared-file edits pass. Exact change-bound exceptions become inactive when their bound master entry differs, cover only the undone master commits they name, and do not come back when master later restores a path. Commented `tsconfig.json` files, criss-cross history and byte-identical file moves no longer fail pull requests. Candidate checker and workflow edits cannot weaken the base check after rollout. Addon routing covers `src/commands/rust-*` and literal direct addon-loader imports, with the named limits in `docs/TESTING.md`.
+
+**Wire the live default opt-in telemetry endpoint after backend deployment.**
+
+<!-- behavior-change: opt_in_telemetry_live_default_gst5723 -->
+
+**Upgraded 20 bundled GBrain skills from the cross-modal eval loop with stricter safety gates, runnable workflows, and verified CLI/MCP flags.**
+
+**Prevent OpenClaw 2026.12.4 double-assemble turns from falsely degrading prompt caching or duplicating turn context, and declare conversationAccess in openclaw.plugin.json.**
+
+### Changed
+- Point `src/core/telemetry/endpoint.ts` at the live shared Supabase telemetry project (`frugpmstpnojnhfyimgv.supabase.co`) with its public publishable key while keeping usage telemetry off by default until the user explicitly chooses `anonymous` or `community`.
+- Keep all test runs isolated from the live telemetry origin when `GBRAIN_TEST_BLOCK_LIVE_TELEMETRY=1` or `NODE_ENV=test` is set (including explicit overrides pointing at production), bind consent and install IDs to the chosen endpoint so custom-server or pre-default installs never silently sync or forget against production, allow an explicit empty `GBRAIN_TELEMETRY_URL` to disable the endpoint, and fail closed when quarantining `GBRAIN_TELEMETRY_URL` or `GBRAIN_TEST_BLOCK_LIVE_TELEMETRY` from repository `.env` files.
+- Update `docs/guides/telemetry.md` and `internal/archive/TODOS.md` to reflect the live backend deployment and first-run opt-in prompt.
+
+- Updated 20 bundled skills (`academic-verify`, `article-enrichment`, `ask-user`, `blog-ingest`, `brain-pdf`, `briefing`, `bulk-ingestion` with `MANIFEST-PATTERN.md`, `citation-graph-ingest`, `cold-start`, `company-brainify` with `HISTORY-PURGE.md`, `conversation-archive`, `daily-task-manager`, `daily-task-prep`, `fact-check`, `meeting-ingestion`, `perplexity-research`, `research-compendium`, `two-tier-extraction`, `voice-note-ingest`, and `webhook-transforms` with companion `RUNNER.md`) from the GST-5707 eval-loop handoff while preserving all GBrain conformance, owner-audience, large-page, attendance-template, and brain-first contracts.
+- Fixed fresh-shell `env.sh` persistence and repeatable Step 1 backup handling in `company-brainify` and `HISTORY-PURGE.md`, restored personal-PII sweeps, and updated `test/company-brainify-export-purge.test.ts` to execute the v2.1.0 shell blocks directly.
+- Removed 6 stale `skills/skill-budgets.tsv` rows for skills that dropped below the 16,384-byte default cap (`bulk-ingestion`, `conversation-archive`, `fact-check`, `meeting-ingestion`, `research-compendium`, and `two-tier-extraction`) and regenerated `skills/skills.lock.json`, bundled skills, and plugin trees.
+
+### Fixed
+- Track pre-turn history boundary digests and prompt signatures in `TurnTailCoordinator` so OpenClaw 2026.12.4 same-turn double `assemble()` calls without `turnId` or `runId` stay in Layout A (`model_request`) instead of degrading to `prompt_build` on Turn 1 and writing `<gbrain_turn_context>` into stored transcripts.
+- Gate `TurnTailCoordinator.resolveForModelRequest()` strictly on `effectiveMode === "model_request"` and preserve `deliveredByPromptBuild` and `deliveredByModelRequest` across same-turn re-assembles so `before_prompt_build` and `before_model_request` never double-inject on the same turn while genuine missed-delivery fallback still works across turns.
+- Declare `contracts.conversationAccess: ["read"]` in `openclaw.plugin.json` (and the real e2e plugin fixture) and document enabling `hooks.allowConversationAccess: true` alongside `hooks.allowModelRequest: true` for OpenClaw `>= 2026.12.4`.
+
 ## [0.60.819.0] - 2026-12-08
 
 **The nightly engine check now keeps its embedding cache and its copy of the LongMemEval-S test set between runs, even when the run fails, so it no longer starts cold every night.**
