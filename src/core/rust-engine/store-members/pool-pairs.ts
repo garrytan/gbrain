@@ -62,3 +62,16 @@ export const listCallOffCueFacts: Member<'listCallOffCueFacts'> = async (brain, 
   }));
   return rows(found);
 };
+
+export const listNearestFacts: Member<'listNearestFacts'> = async (brain, q) => {
+  const member = 'listNearestFacts';
+  if (q.vector.type !== 'halfvec') refuseMember(member, 'a vector-typed facts embedding column');
+  const pool = poolArgs(member, q.scope, q.filters);
+  const found: Row[] = await storeCall({ member }, () => brain.listNearestFacts({
+    pool,
+    vector: { literal: q.vector.literal, model: q.vector.model, dims: q.vector.dims },
+    declared: q.declared,
+    limit: q.limit,
+  }));
+  return rows(found);
+};
