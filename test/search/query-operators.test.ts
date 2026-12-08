@@ -938,7 +938,8 @@ describe('live PGLite websearch_to_tsquery parity + hybrid/search/query/recall i
 
     // #4: CJK alias on ASCII entity MUST NOT silently drop exclusions in compileAliasOrWebsearchQuery or match:"keyword".
     const aliasCompiled = compileAliasOrWebsearchQuery(['Acme Corp', 'アクメ'], parseQueryOperators('acme -draft'));
-    expect(aliasCompiled).toContain('-draft');
+    expect(aliasCompiled.query).toContain('-draft');
+    expect(aliasCompiled.exclusionsOmitted).toBe(false);
     await engine.transaction(async (tx) => {
       await importFromContent(
         tx,
@@ -1002,6 +1003,106 @@ describe('live PGLite websearch_to_tsquery parity + hybrid/search/query/recall i
     } finally {
       await engine.setConfig('search.crag_think', 'false');
     }
+  });
+
+  test('Capy review hardening: stopword-only entity alias, >4096-char alias overflow refusal, and positive-only keyword_total suppression', async () => {
+    await engine.transaction(async (tx) => {
+      await importFromContent(
+        tx,
+        'people/william-example',
+        '---\ntitle: William Example\ntype: person\naliases: ["Will"]\n---\n# William Example\n\nWilliam Example leads platform architecture.\n',
+        { sourceId: 'default', noEmbed: true, forceRechunk: true },
+      );
+      await importFromContent(
+        tx,
+        'docs/william-draft',
+        '---\ntitle: William Example Draft\ntype: note\n---\n# William Example Draft\n\nWilliam Example draft roadmap.\n',
+        { sourceId: 'default', noEmbed: true, forceRechunk: true },
+      );
+      await importFromContent(
+        tx,
+        'docs/unrelated-garden',
+        '---\ntitle: Garden Notes\ntype: note\n---\n# Garden Notes\n\nTomatoes and basil need sunlight.\n',
+        { sourceId: 'default', noEmbed: true, forceRechunk: true },
+      );
+      await importFromContent(
+        tx,
+        'companies/overflow-example',
+        '---\ntitle: Overflow Example\ntype: company\naliases: ["Overflow Co", "Overflow Corp"]\n---\n# Overflow Example\n\nOverflow Example status update.\n',
+        { sourceId: 'default', noEmbed: true, forceRechunk: true },
+      );
+    });
+
+    // 1. Stopword-only alias ("Will") MUST NOT receive -draft and turn OR into corpus-wide | !'draft'.
+    const { ctx: willCtx } = makeCtx(engine);
+    const willRows = await operationsByName.search.handler(willCtx, {
+      query: 'William Example -draft',
+      match: 'keyword',
+      limit: 20,
+    }) as SearchResult[];
+    const willSlugs = willRows.map(r => r.slug);
+    expect(willSlugs).toContain('people/william-example');
+    expect(willSlugs).not.toContain('docs/william-draft');
+    expect(willSlugs).not.toContain('docs/unrelated-garden');
+
+    const willRes = compileAliasOrWebsearchQuery(['William Example', 'Will'], parseQueryOperators('William Example -draft'));
+    expect(willRes).toEqual({ query: '"William Example" -draft', exclusionsOmitted: false });
+    const allStopAlias = compileAliasOrWebsearchQuery(['Will', 'The'], parseQueryOperators('William -draft'));
+    expect(allStopAlias.exclusionsOmitted).toBe(true);
+
+    // 2. Alias expansion >4096 chars MUST flag exclusionsOmitted and refuse match:"keyword" instead of dropping exclusions.
+    const longExclTokens = Array.from({ length: 16 }, (_, i) => `-${String.fromCharCode(97 + i)}${'x'.repeat(119)}`).join(' ');
+    const longQuery = `Overflow Example ${longExclTokens}`;
+    const longOps = parseQueryOperators(longQuery);
+    expect(longOps.ftsExclusionsOmitted).toBe(false);
+    const overflowCompiled = compileAliasOrWebsearchQuery(['Overflow Example', 'Overflow Co', 'Overflow Corp'], longOps);
+    expect(overflowCompiled.exclusionsOmitted).toBe(true);
+
+    let overflowErr: unknown;
+    try {
+      await operationsByName.search.handler(willCtx, {
+        query: longQuery,
+        match: 'keyword',
+        source_id: 'default',
+        limit: 10,
+      });
+    } catch (e) {
+      overflowErr = e;
+    }
+    expect(overflowErr).toBeInstanceOf(OperationError);
+    expect((overflowErr as OperationError).code).toBe('invalid_params');
+    expect((overflowErr as OperationError).fix?.ask_user).toBe(true);
+    expect((overflowErr as OperationError).fix?.consent).toContain('egress');
+
+    // 3. Positive-only compiledWebsearchQuery (ftsExclusionsOmitted=true, e.g. CJK) MUST suppress inflated keyword_total on search, query, and mcp_keyword_only.
+    const { ctx: cjkSearchCtx, metas: cjkSearchMetas } = makeCtx(engine);
+    await operationsByName.search.handler(cjkSearchCtx, { query: '认证 -草稿', limit: 10 });
+    const cjkSearchRet = cjkSearchMetas.find(m => m.key === 'retrieval')?.value as Record<string, unknown> | undefined;
+    expect(cjkSearchRet?.keyword_total).toBeUndefined();
+    expect(cjkSearchRet?.keyword_truncated).toBeUndefined();
+
+    const { ctx: cjkQueryCtx, metas: cjkQueryMetas } = makeCtx(engine);
+    await operationsByName.query.handler(cjkQueryCtx, { query: '认证 -草稿', limit: 10 });
+    const cjkQueryRet = cjkQueryMetas.find(m => m.key === 'retrieval')?.value as Record<string, unknown> | undefined;
+    expect(cjkQueryRet?.keyword_total).toBeUndefined();
+    expect(cjkQueryRet?.keyword_truncated).toBeUndefined();
+
+    await engine.setConfig('search.mcp_keyword_only', 'true');
+    try {
+      const { ctx: kwOnlyCtx, metas: kwOnlyMetas } = makeCtx(engine);
+      await operationsByName.search.handler(kwOnlyCtx, { query: '认证 -草稿', limit: 10 });
+      const kwOnlyRet = kwOnlyMetas.find(m => m.key === 'retrieval')?.value as Record<string, unknown> | undefined;
+      expect(kwOnlyRet?.keyword_total).toBeUndefined();
+      expect(kwOnlyRet?.keyword_truncated).toBeUndefined();
+    } finally {
+      await engine.setConfig('search.mcp_keyword_only', 'false');
+    }
+
+    // Sanity check: English FTS with pushed-down exclusions (ftsExclusionsOmitted=false) STILL reports exact keyword_total.
+    const { ctx: enCtx, metas: enMetas } = makeCtx(engine);
+    await operationsByName.search.handler(enCtx, { query: 'auth -oauth', limit: 10 });
+    const enRet = enMetas.find(m => m.key === 'retrieval')?.value as Record<string, unknown> | undefined;
+    expect(typeof enRet?.keyword_total).toBe('number');
   });
 
 });

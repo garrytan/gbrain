@@ -790,7 +790,9 @@ const search: Operation = {
         : paging.cursor ? paging.cursor.names ?? null
         : await setup(() => wholeQueryEntityNames(ctx.engine, ops.cleanQuery, { ...scope, excludePrivate }));
       if (paging.match === 'keyword' && names && ops.hasExclusions && names.some(hasCJK)) refuseCjkKeywordExclusions(ctx, p, ops, true);
-      const pageParams = names && !paging.cursor ? { ...p, query: compileAliasOrWebsearchQuery(names, ops) } : (!paging.cursor ? { ...p, query: ops.compiledWebsearchQuery } : p);
+      const compiledAlias = names && !paging.cursor ? compileAliasOrWebsearchQuery(names, ops) : null;
+      if (paging.match === 'keyword' && compiledAlias?.exclusionsOmitted) refuseCjkKeywordExclusions(ctx, p, ops, true);
+      const pageParams = compiledAlias ? { ...p, query: compiledAlias.query } : (!paging.cursor ? { ...p, query: ops.compiledWebsearchQuery } : p);
       const page = paging.match === 'keyword' ? await timings.stage('lexical', () => readKeywordPage(ctx.engine, pageParams, keywordOpts, paging, Math.min(limit, searchLimitCap()), names)) : null;
       if (page && names) {
         if (!paging.cursor) page.meta.match_names = names;
@@ -801,7 +803,7 @@ const search: Operation = {
         }
       }
       const lexicalDone = Promise.withResolvers<void>();
-      const keywordCount = page ? null : timings.overlap('keyword_count', startKeywordCount(ctx.engine, ops.compiledWebsearchQuery, undefined, keywordOpts, lexicalDone.promise));
+      const keywordCount = page || ops.ftsExclusionsOmitted ? null : timings.overlap('keyword_count', startKeywordCount(ctx.engine, ops.compiledWebsearchQuery, undefined, keywordOpts, lexicalDone.promise));
       let keywordBound: DegradedStageEntry | undefined;
       const bounds = page ? {} : await keywordOnlyBounds(ctx.engine, ops.compiledWebsearchQuery, bound => { keywordBound = bound; }, setup);
       const kwLimit = !page && ops.hasExclusions ? Math.min(limit * 2, searchLimitCap()) : limit;
@@ -810,12 +812,12 @@ const search: Operation = {
       await stampKeywordRows(ctx, results, { ...scope, excludePrivate }, queryText, startedAt, timings, paging.match === 'keyword' && !names);
       return evidenceOutput(ctx, p, results, plan, { ...scope, excludePrivate }, null, snippetCap, timings,
         async (rows, operatorMeetings) => withCountMeta(withCountMeta(await buildRetrievalResponseMeta(ctx, scope, ops.cleanQuery, rows, null, { conceptHint: true, types, typeFilterNotice: typeFilter.notice, filterHintFor: { op: 'search', p }, timings, operatorMeetings, operators: ops }),
-          page ?? keywordCountMeta(await timings.part('response', 'keyword_count', () => keywordCount!), offset + limit)), { meta: {}, degraded: keywordBound ?? page?.bound }), page !== null, undefined, ops);
+          page ?? (keywordCount ? keywordCountMeta(await timings.part('response', 'keyword_count', () => keywordCount), offset + limit) : { meta: {} })), { meta: {}, degraded: keywordBound ?? page?.bound }), page !== null, undefined, ops);
     }
 
     let capturedMeta: HybridSearchMeta | null = null;
     const searchDone = Promise.withResolvers<void>();
-    const keywordCount = timings.overlap('keyword_count', startKeywordCount(ctx.engine, ops.compiledWebsearchQuery, types, readOpts, searchDone.promise));
+    const keywordCount = ops.ftsExclusionsOmitted ? null : timings.overlap('keyword_count', startKeywordCount(ctx.engine, ops.compiledWebsearchQuery, types, readOpts, searchDone.promise));
     const resolving = offset === 0 ? startEntityResolution(ctx, ops.cleanQuery, { ...scope, excludePrivate }) : undefined;
     const explainPrep = await setup(() => prepareExplainTarget(ctx, p, scope, excludePrivate, 'search'));
     const pageCap = await setup(() => remotePageCap(ctx, p));
@@ -862,7 +864,7 @@ const search: Operation = {
     maybeCaptureSearch(ctx, queryText, results, latency_ms, true, capturedMeta);
     return evidenceOutput(ctx, p, results, plan, { ...scope, excludePrivate }, capturedMeta, snippetCap, timings,
       async (rows, operatorMeetings) => withCountMeta(withExplainTarget({ ...(await buildRetrievalResponseMeta(ctx, scope, ops.cleanQuery, rows, capturedMeta, { conceptHint: true, types, typeFilterNotice: typeFilter.notice, declarations, feedbackOp: 'search', entity: fanned.entity, filterHintFor: { op: 'search', p }, timings, operatorMeetings, operators: ops })), ...(fanned.fanout ? { fanout: fanned.fanout } : {}), ...(capped.meta ? { page_cap: capped.meta } : {}) }, finishExplainTarget(ctx, p, explainPrep, results, 'search', capturedMeta?.degraded)),
-        keywordCountMeta(await timings.part('response', 'keyword_count', () => keywordCount), offset + limit, !!(fanned.entity || fanned.fanout))), false, page.delivered, ops);
+        keywordCount ? keywordCountMeta(await timings.part('response', 'keyword_count', () => keywordCount), offset + limit, !!(fanned.entity || fanned.fanout)) : { meta: {} }), false, page.delivered, ops);
   },
   scope: 'read', mutating: false,
   cliHints: { name: 'search', positional: ['query'] },
@@ -1061,7 +1063,7 @@ const query: Operation = {
     emitQueryOperatorNotices(ctx, ops);
     const typeFilter = await setup(() => reconcileTypeFilter(ctx, querySourceScope, excludePrivate, types));
     types = typeFilter.types;
-    let capturedMeta: HybridSearchMeta | null = null; let queryEmbedding: Float32Array | null = null; const resolving = startEntityResolution(ctx, ops.cleanQuery, { ...querySourceScope, excludePrivate }), searchDone = Promise.withResolvers<void>(), keywordCount = timings.overlap('keyword_count', startKeywordCount(ctx.engine, ops.compiledWebsearchQuery, types, { excludePrivate, requireSafeChunks: ctx.remote !== false, ...querySourceScope, ...queryKeywordCountFilters(p, where) }, searchDone.promise));
+    let capturedMeta: HybridSearchMeta | null = null; let queryEmbedding: Float32Array | null = null; const resolving = startEntityResolution(ctx, ops.cleanQuery, { ...querySourceScope, excludePrivate }), searchDone = Promise.withResolvers<void>(), keywordCount = ops.ftsExclusionsOmitted ? null : timings.overlap('keyword_count', startKeywordCount(ctx.engine, ops.compiledWebsearchQuery, types, { excludePrivate, requireSafeChunks: ctx.remote !== false, ...querySourceScope, ...queryKeywordCountFilters(p, where) }, searchDone.promise));
     const [explainPrep, pageCap] = await setup(() => Promise.all([prepareExplainTarget(ctx, p, querySourceScope, excludePrivate, 'query'), remotePageCap(ctx, p)]));
     // v0.32.x search-lite: route the query op through hybridSearchCached so
     // token budget and intent weighting apply at the operation boundary.
@@ -1274,7 +1276,7 @@ const query: Operation = {
     // #3800: cap AFTER capture/meta/CRAG so every internal consumer graded
     // and recorded the real payload; only the returned envelope is snipped.
     return evidenceOutput(ctx, p, results, plan, queryScope, capturedMeta, snippetCap, timings,
-      async (rows, operatorMeetings) => withCountMeta(withExplainTarget({ ...(await buildRetrievalResponseMeta(ctx, querySourceScope, ops.cleanQuery, rows, capturedMeta, { types, typeFilterNotice: typeFilter.notice, declarations, feedbackOp: 'query', entity: fanned.entity, filterHintFor: { op: 'query', p }, timings, operatorMeetings, operators: ops })), crag, ...(fanned.fanout ? { fanout: fanned.fanout } : {}), ...(pageCapMeta ? { page_cap: pageCapMeta } : {}) }, finishExplainTarget(ctx, p, explainPrep, results, 'query', capturedMeta?.degraded)), keywordCountMeta(await timings.part('response', 'keyword_count', () => keywordCount), ((p.offset as number) || 0) + results.length, !!(fanned.entity || fanned.fanout), queryUnlistedCountFilters(p))), false, 'delivered' in page ? page.delivered : undefined, ops);
+      async (rows, operatorMeetings) => withCountMeta(withExplainTarget({ ...(await buildRetrievalResponseMeta(ctx, querySourceScope, ops.cleanQuery, rows, capturedMeta, { types, typeFilterNotice: typeFilter.notice, declarations, feedbackOp: 'query', entity: fanned.entity, filterHintFor: { op: 'query', p }, timings, operatorMeetings, operators: ops })), crag, ...(fanned.fanout ? { fanout: fanned.fanout } : {}), ...(pageCapMeta ? { page_cap: pageCapMeta } : {}) }, finishExplainTarget(ctx, p, explainPrep, results, 'query', capturedMeta?.degraded)), keywordCount ? keywordCountMeta(await timings.part('response', 'keyword_count', () => keywordCount), ((p.offset as number) || 0) + results.length, !!(fanned.entity || fanned.fanout), queryUnlistedCountFilters(p)) : { meta: {} }), false, 'delivered' in page ? page.delivered : undefined, ops);
   },
   scope: 'read', mutating: false,
   cliHints: { name: 'query', positional: ['query'] },

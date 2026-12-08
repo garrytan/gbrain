@@ -700,18 +700,40 @@ export function compileVariantWebsearchQuery(variant: string, ops: ParsedQueryOp
   return compiled.length <= MAX_COMPILED_WEBSEARCH_CHARS ? compiled : trimmed;
 }
 
-/** Compile a whole-query entity alias OR query (match: "keyword") preserving exclusions on every branch. */
-export function compileAliasOrWebsearchQuery(aliases: readonly string[], ops: ParsedQueryOperators): string {
+export interface CompiledAliasWebsearch {
+  query: string;
+  exclusionsOmitted: boolean;
+}
+
+/** Compile a whole-query entity alias OR query (match: "keyword") preserving exclusions on every non-stopword branch. */
+export function compileAliasOrWebsearchQuery(aliases: readonly string[], ops: ParsedQueryOperators): CompiledAliasWebsearch {
   const activeAliases = ops.hasExclusions ? aliases.filter(n => !hasCJK(n)) : aliases;
-  const phrased = activeAliases.map(n => `"${n.replace(/"/g, ' ').trim()}"`).filter(s => s !== '""');
-  if (!ops.hasExclusions) return phrased.join(' OR ');
-  if (phrased.length === 0) return ops.compiledWebsearchQuery;
-  if (!isEnglishFts()) return phrased.join(' OR ');
+  const cleaned = activeAliases.map(n => n.replace(/"/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const phrased = cleaned.map(n => `"${n}"`);
+  if (!ops.hasExclusions) return { query: phrased.join(' OR '), exclusionsOmitted: false };
+  if (phrased.length === 0) return { query: ops.compiledWebsearchQuery, exclusionsOmitted: ops.ftsExclusionsOmitted };
+  const positiveOnly = capCompiled(phrased.join(' OR '));
+  if (!isEnglishFts()) return { query: positiveOnly, exclusionsOmitted: true };
   const exclTokens = websearchExclusionTokens(ops.excludeTerms, ops.excludePhrases);
-  if (exclTokens.length === 0) return phrased.join(' OR ');
+  if (exclTokens.length === 0) return { query: positiveOnly, exclusionsOmitted: true };
   const exclSuffix = exclTokens.join(' ');
-  const compiled = phrased.map(p => `${p} ${exclSuffix}`).join(' OR ');
-  return compiled.length <= MAX_COMPILED_WEBSEARCH_CHARS ? compiled : phrased.join(' OR ');
+  const branches: string[] = [];
+  let projectedChars = 0;
+  for (const n of cleaned) {
+    if (!textHasNonStopwordLexeme(n)) continue;
+    const branch = `"${n}" ${exclSuffix}`;
+    const addedLen = branch.length + (branches.length > 0 ? 4 : 0);
+    if (projectedChars + addedLen > MAX_COMPILED_WEBSEARCH_CHARS) {
+      return { query: positiveOnly, exclusionsOmitted: true };
+    }
+    projectedChars += addedLen;
+    branches.push(branch);
+  }
+  if (branches.length === 0) return { query: positiveOnly, exclusionsOmitted: true };
+  return {
+    query: branches.join(' OR '),
+    exclusionsOmitted: exclTokens.length < ops.excludeTerms.length + ops.excludePhrases.length,
+  };
 }
 
 function isWordCharAt(str: string, idx: number): boolean {

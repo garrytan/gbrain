@@ -93,8 +93,8 @@ export function refuseCjkKeywordExclusions(
   if (typeof p.limit === 'number' && Number.isFinite(p.limit)) argv.push('--limit', String(p.limit));
   throw opError(
     'invalid_params',
-    'search: inline exclusions (-term / -"phrase") are not yet supported with match: "keyword" on CJK queries, CJK aliases, or CJK exclusions.',
-    'Confirm rerunning without match: "keyword" (hybrid mode enforces CJK exclusions across every arm and may call the configured embedding provider).',
+    'search: inline exclusions (-term / -"phrase") cannot be pushed down in match: "keyword" for this query (CJK, non-English FTS, stopword-only aliases, or compiled query length limit).',
+    'Confirm rerunning without match: "keyword" (hybrid mode enforces exclusions across every arm and may call the configured embedding provider).',
     {
       reason: 'cjk_keyword_exclusions_unsupported',
       fix: {
@@ -103,8 +103,8 @@ export function refuseCjkKeywordExclusions(
         mcp: { tool: 'search', arguments: retryArgs },
         consent: ['egress'],
         actor: 'agent',
-        why: 'Hybrid search enforces CJK exclusions across every arm and may send the positive query to the configured embedding provider.',
-        user_message: 'Inline exclusions with CJK require hybrid search instead of keyword-only mode, which may call the configured embedding provider. Confirm before rerunning.',
+        why: 'Hybrid search enforces inline exclusions across every arm and may send the positive query to the configured embedding provider.',
+        user_message: 'Inline exclusions on this query require hybrid search instead of keyword-only mode, which may call the configured embedding provider. Confirm before rerunning.',
         requires_exclusive: false,
       },
     },
