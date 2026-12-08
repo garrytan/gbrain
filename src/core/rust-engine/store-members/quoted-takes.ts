@@ -48,3 +48,11 @@ export const expireFenceFacts: Member<'expireFenceFacts'> = async (brain, source
 export const refreshFenceFactFields: Member<'refreshFenceFactFields'> = async (brain, sourceId, slug, fieldRows) => {
   await storeCall({ member: 'refreshFenceFactFields', slug, sourceId }, () => brain.refreshFenceFactFields(sourceId, slug, fieldRows));
 };
+
+export const detachFenceFactRows: Member<'detachFenceFactRows'> = async (brain, ids) => {
+  await storeCall({ member: 'detachFenceFactRows' }, () => brain.detachFenceFactRows([...ids]));
+};
+
+export const moveGuardedFenceRows: Member<'moveGuardedFenceRows'> = async (brain, moves) => {
+  await storeCall({ member: 'moveGuardedFenceRows' }, () => brain.moveGuardedFenceRows(JSON.stringify(moves)));
+};

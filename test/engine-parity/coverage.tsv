@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 663/905
+# covered: 665/907
+# fence_position_writes_direct: 2/2
 # fence_fact_writes_direct: 2/2
 # fence_trust_reads_direct: 4/4
 # fence_projection_reads_direct: 4/4
@@ -207,6 +208,8 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+moveGuardedFenceRows	fence_position_writes_direct	yes	1	no	yes	yes	serves
+detachFenceFactRows	fence_position_writes_direct	yes	1	no	yes	yes	serves
 refreshFenceFactFields	fence_fact_writes_direct	yes	1	no	yes	yes	serves
 expireFenceFacts	fence_fact_writes_direct	yes	1	no	yes	yes	serves
 listFactsAboveWriter	fence_trust_reads_direct	yes	1	no	yes	yes	serves

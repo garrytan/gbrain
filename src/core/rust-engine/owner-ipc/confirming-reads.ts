@@ -195,6 +195,8 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  moveGuardedFenceRows: 'ask the operator to inspect the selected fact rows before another attempt; page body reads alone cannot confirm projected fields',
+  detachFenceFactRows: 'ask the operator to inspect the selected fact rows before another attempt; page body reads alone cannot confirm projected fields',
   refreshFenceFactFields: 'ask the operator to inspect the selected fact rows before another attempt; page body reads alone cannot confirm projected fields',
   expireFenceFacts: 'ask the operator to inspect the selected fact rows before another attempt; page body reads alone cannot confirm projected fields',
   writeAccessTokenPrivateGrant: 'ask the operator to inspect the stored token grant and revision before another attempt; liveness alone cannot confirm a grant write',

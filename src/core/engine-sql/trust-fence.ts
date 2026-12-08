@@ -67,3 +67,18 @@ export async function listFactsAboveWriter(raw: Pick<BrainEngine, 'executeRaw'>,
   if (params.length) throw new Error('listFactsAboveWriter: the statement must bind no fragment values');
   return raw.executeRaw<{ id: number; trust_tier: string }>(text, [sourceId, slug]);
 }
+
+const DETACH_FENCE_ROWS_SQL = 'UPDATE facts SET row_num = NULL WHERE id = ANY($1::bigint[])';
+
+const MOVE_GUARDED_ROWS_SQL = `UPDATE facts f SET row_num = m.row_num, visibility = m.visibility FROM jsonb_to_recordset($1::text::jsonb) AS m(id bigint, row_num integer, visibility text)
+    WHERE f.id = m.id`;
+
+export interface FenceRowMove { id: number; row_num: number; visibility: string }
+
+export async function detachFenceFactRows(raw: Pick<BrainEngine, 'executeRaw'>, ids: readonly number[]): Promise<void> {
+  await raw.executeRaw(DETACH_FENCE_ROWS_SQL, [`{${ids.join(',')}}`]);
+}
+
+export async function moveGuardedFenceRows(raw: Pick<BrainEngine, 'executeRaw'>, moves: readonly FenceRowMove[]): Promise<void> {
+  await raw.executeRaw(MOVE_GUARDED_ROWS_SQL, [JSON.stringify(moves)]);
+}
