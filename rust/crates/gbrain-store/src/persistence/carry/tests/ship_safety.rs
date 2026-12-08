@@ -246,3 +246,17 @@ fn ship_sync_claims_observe_rows_not_the_allocation_floor() {
     assert_eq!(s.stamp_write_claim(&stamp).unwrap().unwrap()["seen_sequence"], "9");
     assert_eq!(s.stamp_lane_head_claim(&stamp).unwrap().unwrap()["seen_sequence"], "9");
 }
+
+#[test]
+fn ship_retention_matches_sql_like_and_nulls_first_ordering() {
+    let s = store();
+    put_one(&s, "persistence_brain", brain_row_u5(&s));
+    put_one(&s, "persistence_worktrees", worktree_row(&s, U1));
+    let mut row = request(&s, U3, U4, "1", "committed");
+    row.insert("worktree_id".into(), Some(U1.into()));
+    row.insert("completed_at".into(), Some(TS.into()));
+    row.insert("intent".into(), Some(r#"{"kind":"managedXsync_tail"}"#.into()));
+    put_one(&s, "persistence_requests", row);
+    let all = crate::persistence::all_requests(&*s.read().unwrap()).unwrap();
+    assert!(crate::persistence::receipt_compaction::newest_sync_receipts(&all).contains(U3));
+}
