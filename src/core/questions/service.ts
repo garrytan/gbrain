@@ -9,6 +9,7 @@
  * paid preapproval (consent.preapprove.paid.max_usd_per_run) covers it. A pin
  * never installs a scheduler.
  */
+import { refusePinStore } from '../rust-engine/question-stops.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
 import { hostOnlyError, invalidParam, readFix } from '../ops/op-fix.ts';
@@ -88,8 +89,8 @@ async function parseScope(ctx: OperationContext, raw: unknown, op: string): Prom
   const source = typeof s.source === 'string' && s.source.trim() ? s.source.trim() : defaultSource(ctx);
   if (!/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(source)) throw invalidParam(ctx, op, 'scope', `${op}: scope.source is not a valid source id.`, { example: { source: 'default' } });
   assertSourceInCallerScope(ctx, source);
-  const [live] = await ctx.engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE id = $1 AND NOT archived', [source]);
-  if (!live) {
+  const live = await ctx.engine.readSourceRow(source);
+  if (!live || live.archived) {
     throw opError('not_found', `Unknown source: ${source}`, 'Pass a source id from sources_list.',
       { fix: readFix('Lists the sources this connection can read.', { argv: ['gbrain', 'sources', 'list'], mcp: { tool: 'sources_list', arguments: {} } }) });
   }
@@ -185,6 +186,9 @@ export async function pinQuestion(ctx: OperationContext, p: Record<string, unkno
     if (!local) assertSourceInCallerWriteScope(ctx, scope.source);
     const slug = questionSlug(question, scope);
     if (!local) enforceClientSlugFence(ctx, slug, 'questions_pin');
+    // A pin writes its row, then reads and writes its question page and may refresh: refuse before the insert where a
+    // later step would refuse, so no engine holds a pin without its page.
+    refusePinStore(ctx.engine, 'pin (the question page read and the refresh need the page generation and the answer writes)');
     ({ row: pin, created } = await insertPin(ctx.engine, {
       sourceId: scope.source, slug, question, scope, state: desired.state, inactiveReason: desired.inactiveReason,
       publishMode: 'publish', createdBy: local ? 'cli' : `mcp:${ctx.auth?.clientId ?? ctx.transport ?? 'stdio'}`,

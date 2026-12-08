@@ -141,6 +141,12 @@ export const PAGES_MEMBERS = {
   listPageRefsForSlugs: 'pages',
   markPagesExtractedBatch: 'pages',
   markPagesAttendanceBlocked: 'pages',
+  // the extraction watermark and partial-input receipt (engine-sql/page-extraction-state.ts; rust/docs/store/page_extraction_state.md)
+  readPageExtractionWatermark: 'pages',
+  commitPageExtraction: 'pages',
+  readPageExtractionReceipt: 'pages',
+  clearPageExtractionState: 'pages',
+  writePageExtractionReceipt: 'pages',
   countStaleFrontmatterKeyPages: 'pages',
   listStaleFrontmatterKeyPages: 'pages',
   stripStaleFrontmatterKeys: 'pages',
@@ -161,6 +167,7 @@ export const PAGES_MEMBERS = {
   listLinkPageMetadata: 'pages',
   listLinkPageMetadataForSlugs: 'pages',
   listAttendedOriginSlugs: 'links',
+  filterPagesAtRevision: 'pages',
   readDatabaseClock: 'pages',
   hasExtractedEvents: 'pages',
   // sources
@@ -515,4 +522,16 @@ export const PAGES_MEMBERS = {
   readPageNameText: 'pages',
   listFrontmatterAliasNorms: 'pages',
   listRejectedDeclarationPages: 'pages',
+  // The pinned-question reads (engine-sql/question-reads.ts); the unserved ones name their stop (rust-engine/question-stops.ts).
+  listQuestionCandidatePages: 'pages',
+  listPublishedQuestionAnswers: 'pages',
+  listQuestionEvidenceFacts: 'facts',
+  listQuestionEvidenceTimeline: 'pages',
+  listQuestionEvidenceTakes: 'pages',
+  readQuestionEvidenceClock: 'pages',
+  readQuestionPageRow: 'pages',
+  listQuestionEvidenceJoin: 'pages',
+  hasNewQuestionPages: 'pages',
+  hasNewQuestionFacts: 'facts',
+  lockQuestionEvidenceRows: 'pages',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;
