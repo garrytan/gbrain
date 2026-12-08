@@ -3,6 +3,7 @@ import type * as TrustWithdrawalsSql from '../engine-sql/trust-withdrawals.ts';
 import type * as TrustWriteGateSql from '../engine-sql/trust-write-gate.ts';
 
 export interface GovernanceMembers {
+  isFactWithdrawn(sourceId: string, visibility: string | null, claim: string, entitySlug: string | null, memberPage: string | null): Promise<boolean>;
   hasCoveringFactWithdrawal(sourceId: string, visibility: string, factHash: string, claim: string, subject: string): Promise<boolean>;
   /** Records a withdrawal of `claim` (by its fingerprint) for `subject`, at `withdrawnAt` (an ISO time) or now; false when that withdrawal was already recorded. */
   insertFactWithdrawal(sourceId: string, visibility: string, claim: string, subject: string, withdrawnAt: string | null): Promise<boolean>;

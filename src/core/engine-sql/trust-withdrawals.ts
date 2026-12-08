@@ -64,3 +64,12 @@ export async function hasCoveringFactWithdrawal(exec: LegacyUnscopedRead, source
   [sourceId, visibility, factHash, subject, claim]);
   return rows.length > 0;
 }
+
+export async function isFactWithdrawn(exec: LegacyUnscopedRead, sourceId: string, visibility: string | null, claim: string, entitySlug: string | null, memberPage: string | null): Promise<boolean> {
+  const rows = await exec.executeRaw(`SELECT 1 FROM fact_withdrawals
+    WHERE source_id=$1 AND ($2::text IS NULL OR visibility=$2) AND fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3))
+      AND (subject = '*' OR subject = $4::text OR subject = $5::text)
+    UNION ALL SELECT 1 FROM fact_purges WHERE source_id=$1 AND ($2::text IS NULL OR visibility=$2) AND fact_hash IN (gbrain_fact_fingerprint($3))
+      AND (subject = '*' OR subject = $4::text) LIMIT 1`, [sourceId, visibility, claim, entitySlug, memberPage]);
+  return rows.length > 0;
+}
