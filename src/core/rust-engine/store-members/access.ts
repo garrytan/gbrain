@@ -7,3 +7,6 @@ import { storeCall, type StoreMember } from './common.ts';
 
 export const hasNonOwnerAccessHolder: StoreMember<[ownerMemberId: string], boolean> = (brain, ownerMemberId) =>
   storeCall({ member: 'hasNonOwnerAccessHolder' }, () => brain.hasNonOwnerAccessHolder(ownerMemberId));
+
+export const readAccessStoreConfig: StoreMember<[sourceId: string], { store: string | null } | null> = (brain, sourceId) =>
+  storeCall({ member: 'readAccessStoreConfig', sourceId }, () => brain.readAccessStoreConfig(sourceId));

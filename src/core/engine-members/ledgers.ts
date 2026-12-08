@@ -10,6 +10,7 @@ import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 
 export interface LedgerMembers {
+  readAccessStoreConfig(sourceId: string): Promise<{ store: string | null } | null>;
   readSearchStats(cutoffDate: string): Promise<SearchTelemetryRow[]>;
   recordSearchTelemetry(bucket: SearchTelemetryBucket): Promise<void>;
   applyRetrievalRatings(args: RetrievalFeedbackSql.RetrievalRatingBatch): Promise<RetrievalFeedbackSql.AppliedRatingRow[]>;

@@ -1,3 +1,4 @@
+import * as accessPolicyImpl from './engine-sql/access-policy.ts';
 import * as ontologyRepairImpl from './engine-sql/ontology-repair.ts';
 import * as doctorAccImpl from './engine-sql/doctor-acc.ts';
 import * as telemetryImpl from './engine-sql/telemetry.ts';
@@ -1624,6 +1625,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   repointSupersededToKept(ids: number[], keeps: number[]) { return ontologyRepairImpl.repointSupersededToKept(this.executeRaw.bind(this), ids, keeps); }
   deleteRekeyLosers(ids: number[]) { return ontologyRepairImpl.deleteRekeyLosers(this.executeRaw.bind(this), ids); }
   listRekeyLosers(sourceId: string, move: ontologyRepairImpl.RekeyMove) { return ontologyRepairImpl.listRekeyLosers(this.executeRaw.bind(this), sourceId, move); }
+  readAccessStoreConfig(sourceId: string) { return accessPolicyImpl.readAccessStoreConfig(this, sourceId); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this, { executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => this.executeRawDirect<T>(sql, params) }); }
