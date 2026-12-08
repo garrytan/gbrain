@@ -1,3 +1,4 @@
+import type {TimelineVersionWitness,TimelineVersionBody} from '../../engine-sql/timeline-repair-reads.ts';
 import type {TimelineRepairPage,TimelineHistoryQuery} from '../../engine-sql/timeline-repair-reads.ts';
 import {refuseMember,storeCall,type StoreMember} from './common.ts';
 function integer(member: string, what: string, n: number): number {
@@ -17,3 +18,16 @@ export const listTimelineHistoryPages: StoreMember<[sourceIds: readonly string[]
     const rows: TimelineRepairPage[] = await storeCall({ member }, () => brain.listTimelineHistoryPages(input));
     return rows.map(page);
   };
+
+export const listTimelineVersionWitnesses: StoreMember<[sourceId: string, slug: string], TimelineVersionWitness[]> = async (brain, sourceId, slug) => {
+  const rows: TimelineVersionWitness[] = await storeCall({ member: 'listTimelineVersionWitnesses' }, () => brain.listTimelineVersionWitnesses(sourceId, slug));
+  return rows.map(r => ({ id: Number(r.id), body_storage: r.body_storage, page_id: Number(r.page_id),
+    generation: r.generation === null || r.generation === undefined ? null : Number(r.generation), content_hash: r.content_hash ?? null }));
+};
+
+export const readTimelineVersionBody: StoreMember<[pageId: number, versionId: number], TimelineVersionBody | null> = async (brain, pageId, versionId) => {
+  const member = 'readTimelineVersionBody';
+  const ids = [integer(member, 'a page id', pageId), integer(member, 'a version id', versionId)] as const;
+  const body: TimelineVersionBody | null = await storeCall({ member }, () => brain.readTimelineVersionBody(...ids));
+  return body ?? null;
+};

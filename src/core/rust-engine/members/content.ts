@@ -3,6 +3,8 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const CONTENT_MEMBERS = {
+  readTimelineVersionBody: 'timeline',
+  listTimelineVersionWitnesses: 'timeline',
   readLinkRelationshipEvidence: 'links',
   listVectorlessChunkIndexes: 'page_body',
   listTimelineHistoryPages: 'timeline',
