@@ -438,6 +438,7 @@
     "maintenance_owned_by_autopilot",
     "maintenance_owned_by_serve",
     "malformed_request",
+    "managed_extract_stub_unavailable",
     "managed_failure_unsettled",
     "managed_pull_skipped",
     "managed_remedy_unavailable",
