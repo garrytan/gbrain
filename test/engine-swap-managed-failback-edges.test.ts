@@ -91,6 +91,10 @@ for (const arm of arms) {
         SELECT id, 'git', '{"path": "c.md"}'::jsonb, 'queued', 'work-example' FROM persistence_requests WHERE request_id = $1::uuid`, [REQ(5)]);
       await expectRefused(w, 'failback_unavailable', 'managed_not_drained');
     });
+    scenario(arm, 'C2: a failed effect without recovery still refuses managed_not_drained', async w => {
+      await execReplica(w.rust, `UPDATE persistence_effects SET state = 'failed', recovery = NULL`);
+      await expectRefused(w, 'failback_unavailable', 'managed_not_drained');
+    });
     scenario(arm, 'C2: a worktree refresh not finished on the Rust engine refuses managed_not_drained', async w => {
       await execReplica(w.rust, `UPDATE persistence_worktree_refreshes SET state = 'fenced', completed_at = NULL WHERE id = $1::uuid`, [WT(8)]);
       await expectRefused(w, 'failback_unavailable', 'managed_not_drained');
