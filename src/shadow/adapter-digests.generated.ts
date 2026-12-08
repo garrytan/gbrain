@@ -99,7 +99,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/persistence-identity.ts", "3f94872be99a845f2ea13c985a9dbdb95d59721dd00a7e41c76b111ed3361c43"],
 
-  ["store-members/persistence.ts", "395050dfbea9dc86a1b9682f988b63a9002ba682ad90545866bed78915547a45"],
+  ["store-members/persistence.ts", "dab15fd2d30235f8e952e496bc92e9a9627de5f39aaeee077dac9a85bb495551"],
 
   ["store-members/private-provenance.ts", "49ece49cfdf38bf779158eafd2f6a6ec90bbbd2de5af702f9aa0ff5fdf5352b1"],
 
@@ -131,5 +131,5 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/writer-admin.ts", "e62be825192f815a2d1ead0f17a181c1d0622c2ac3b79c665dbda83a43e30f44"],
 
-  ["store.ts", "96cf0a6cbd8c66c9bd6440eebb79e7c14dcc297e639565f25f211aa9f39acae5"],
+  ["store.ts", "ffee902d008fa32d158e1be4e137a5d3063be6e4acca1b698d9507e455aa3053"],
 ];
