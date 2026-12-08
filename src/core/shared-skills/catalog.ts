@@ -4,6 +4,7 @@ import { hostFix } from '../ops/op-fix.ts';
 import { catalogFix, skillHeadFix } from './fixes.ts';
 import { sourceScopeOpts } from '../ops/context.ts';
 import { authGrantRevision } from '../grants/token-revision.ts';
+import { grantFromTokenRow } from '../grants/model.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { approvedFiles, authorizeSkillRead, legacySharedSkillPolicy, normalizePolicy, publicationEnabled, readSharedSkillPolicy, skillPrincipal } from './policy.ts';
 import { skillName, skillPath, skillToolsDeclared } from './manifest.ts';
@@ -35,7 +36,7 @@ function encodeCursor(secret: string, value: unknown): string {
   const content = Buffer.concat([cipher.update(stableJson(value), 'utf8'), cipher.final()]);
   return Buffer.concat([nonce, cipher.getAuthTag(), content]).toString('base64url');
 }
-function decodeCursor(secret: string, value: string): { auth: string; view: string; offset: number; limit: number; expires: number } {
+function decodeCursor(secret: string, value: string): { auth: string; view: string; offset: number; limit: number; expires: number; observed?: number; legacy?: boolean } {
   try {
     if (value.length > 4096) throw new Error();
     const data = Buffer.from(value, 'base64url');
@@ -85,10 +86,21 @@ async function readSnapshot(ctx: OperationContext, selector: SharedSkillSelector
       delivery: complete ? 'complete' : 'prose_only', usable: complete && unavailable.length === 0,
       usable_tools: inherits ? [...availableTools] : tools.filter(t => availableTools.has(t)), unavailable_tools: inherits ? [] : tools.filter(t => !availableTools.has(t)), unavailable_requirements: unavailable });
   }
+  let observed = authGrantRevision(ctx.auth), publicRevision = ctx.auth?.grantRevision, legacy = false;
+  let grantAxes: unknown;
+  if (ctx.remote !== false && ctx.auth?.principal?.kind === 'legacy_token') {
+    const row = await ctx.engine.readAccessTokenMemberGrant(ctx.auth.principal.id, { lock: false });
+    if (!row) throw opError('permission_denied', 'The catalog reader token was revoked.', 'Reconnect with an active token.');
+    const { revision, shape, principal: _principal, ...axes } = grantFromTokenRow(row);
+    observed = revision;
+    legacy = shape === 'legacy_permissions' && !axes.permissionsMalformed;
+    publicRevision = revision + (legacy ? 1 : 0);
+    grantAxes = axes;
+  }
   const auth = opaque(brain.token_secret, { principal, sources: sourceIds, scopes: ctx.auth?.scopes,
-    operations: ctx.auth?.allowedOperations, surface: ctx.auth?.effectiveSurface, grant_revision: authGrantRevision(ctx.auth), serving_epoch: brain.serving_epoch });
+    operations: ctx.auth?.allowedOperations, surface: ctx.auth?.effectiveSurface, grant_revision: publicRevision, grant_axes: grantAxes, serving_epoch: brain.serving_epoch });
   const view = opaque(brain.token_secret, { auth, skills });
-  return { brain, auth, view, skills, enabled, principal };
+  return { brain, auth, view, skills, enabled, principal, observed, legacy };
 }
 async function catalogRead<T>(ctx: OperationContext, operation: string, run: (ctx: OperationContext) => Promise<T>): Promise<T> {
   try {
@@ -110,7 +122,9 @@ export async function listSharedSkills(ctx: OperationContext, params: { limit?: 
     let offset = 0;
     if (params.cursor) {
       const cursor = decodeCursor(snapshot.brain.token_secret, params.cursor);
-      if (cursor.auth !== snapshot.auth || cursor.view !== view || cursor.limit !== limit || cursor.expires < Date.now() || !Number.isSafeInteger(cursor.offset) || cursor.offset < 0) {
+      const revisionMatches = cursor.observed === snapshot.observed || cursor.legacy === true && !snapshot.legacy &&
+        cursor.observed !== undefined && snapshot.observed === cursor.observed + 1;
+      if (!revisionMatches || cursor.auth !== snapshot.auth || cursor.view !== view || cursor.limit !== limit || cursor.expires < Date.now() || !Number.isSafeInteger(cursor.offset) || cursor.offset < 0) {
         throw opError('full_resync_required', 'The authorized catalog changed; restart enumeration.',
           'The catalog or this connection\'s grant changed since the cursor was issued (or it expired after 15 minutes). Restart with list_skills schema_version 2, the same limit and no cursor, and replace every page read so far.',
           { fix: catalogFix(params.source_id) });
@@ -157,7 +171,7 @@ export async function listSharedSkills(ctx: OperationContext, params: { limit?: 
     return { schema_version: 2, brain_id: snapshot.brain.brain_id, view_token: view, skills: skills.slice(offset, offset + limit),
       ...(sourceStatus !== undefined ? { source_status: sourceStatus } : {}),
       ...(offset + limit < skills.length ? { next_cursor: encodeCursor(snapshot.brain.token_secret,
-        { auth: snapshot.auth, view, offset: offset + limit, limit, expires: Date.now() + 15 * 60_000 }) } : {}) };
+        { auth: snapshot.auth, observed: snapshot.observed, legacy: snapshot.legacy, view, offset: offset + limit, limit, expires: Date.now() + 15 * 60_000 }) } : {}) };
   });
 }
 function selectSkill(skills: SharedSkillSummary[], params: SharedSkillSelector): SharedSkillSummary {

@@ -19,6 +19,7 @@ import { TOKEN_GRANT_ROW_COLUMNS } from '../../grants/model.ts';
 import { assertStoreSerializedTransactions, storeCall, type StoreMember } from './common.ts';
 import { readOauthClient } from './jobs-oauth-clients.ts';
 import { readAccessTokenWriteGrant, readLocalWriterRow } from './persistence.ts';
+import { readCredentialMemberId } from './access-members.ts';
 import { readPersistenceBrainId } from './persistence-identity.ts';
 
 /** An OAuth client's receipt grant, deleted or not. `lock` skips the FOR SHARE while explicit transactions hold the writer (`serialized_transactions`); it asserts that. */
@@ -40,7 +41,7 @@ export const readOAuthClientMemberGrant: StoreMember<[clientId: string, opts?: {
   if (opts?.lock) assertStoreSerializedTransactions(brain, 'readOAuthClientMemberGrant');
   const row = await readOauthClient(brain, clientId);
   if (!row || row.deleted_at != null) return undefined;
-  return { scope: row.scope as string, source_id: row.source_id as string, federated_read: row.federated_read, allowed_operations: row.allowed_operations, grant_revision: row.grant_revision };
+  return { member_id: (row.member_id as string | null | undefined) ?? null, scope: row.scope as string, source_id: row.source_id as string, federated_read: row.federated_read, allowed_operations: row.allowed_operations, grant_revision: row.grant_revision };
 };
 
 /** A live access token's membership grant (the grant columns the store keeps: all of them); `lock` as in readOAuthClientReceiptGrant. Undefined for a missing or revoked token. */
@@ -48,7 +49,9 @@ export const readAccessTokenMemberGrant: StoreMember<[tokenId: string, opts?: { 
   if (opts?.lock) assertStoreSerializedTransactions(brain, 'readAccessTokenMemberGrant');
   const row = await readAccessTokenWriteGrant(brain, tokenId);
   if (!row || row.revoked_at != null) return undefined;
-  return Object.fromEntries(TOKEN_GRANT_ROW_COLUMNS.map(c => [c, (row as Record<string, unknown>)[c]])) as MemberTokenGrant;
+  // The store's grant read names no member, so the binding comes from the same read readCredentialMemberId answers.
+  const member_id = await readCredentialMemberId(brain, { kind: 'token', id: tokenId });
+  return { ...Object.fromEntries(TOKEN_GRANT_ROW_COLUMNS.map(c => [c, (row as Record<string, unknown>)[c]])), member_id } as MemberTokenGrant;
 };
 
 /** The local writer's grant ceiling and revoked_at, revoked or not (the caller refuses a revoked writer). */

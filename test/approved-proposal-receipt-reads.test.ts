@@ -82,6 +82,8 @@ describe('approved proposal receipts', () => {
     const own = await callQm(ALICE, 'get_write_request', { request_id: aliceRequest });
     expect({ code: own.code, id: own.request_id, state: own.state }).toEqual({ code: undefined, id: aliceRequest, state: 'committed' });
     expect((await callQm(BOB, 'get_write_request', { request_id: aliceRequest })).code).toBe('not_found');
+    expect((await callQm(ALICE, 'list_write_requests', { source_id: 'default' })).requests
+      .map((row: { request_id: string }) => row.request_id)).toContain(aliceRequest);
   }, 60_000);
 
   test('the proposer still reads it after memory_propose leaves the credential\'s attest operations', async () => {

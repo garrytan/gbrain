@@ -33,7 +33,7 @@ export interface BriefWorldFactRow { id: number; fact: string; trust_tier: unkno
 export interface BriefEditPageRow { id: number; compiled_truth: string | null; timeline: string | null; trust_tier: unknown; write_origin: unknown }
 
 /** The newest timeline entry of a page (`date` as YYYY-MM-DD text). */
-export interface BriefTimelineEntryRow { id: number; date: string; summary: string; detail: string; created_at: Date }
+export interface BriefTimelineEntryRow { id: number; date: string; source: string; summary: string; detail: string; created_at: Date }
 
 /** A page revision. `compiled_truth` is null when the revision passes the byte ceiling (or is a segmented shell). */
 export interface BriefPageVersionRow { id: number; compiled_truth: string | null; timeline: string | null; snapshot_at: Date; is_deleted: boolean }
@@ -96,7 +96,7 @@ export async function readBriefEditPage(raw: EngineRawRead, sourceId: string, sl
 export async function readBriefTimelineEntry(raw: EngineRawRead, pageId: number, since: string,
   opts: BriefEditReadOpts): Promise<BriefTimelineEntryRow | null> {
   const privacy = opts.privacy === 'none' ? 'TRUE' : opts.privacy === 'caller' ? privateTimelineEventFilterForCaller('te') : privateTimelineEventFilterFragment('te');
-  const { text, params } = renderFragment(sqlFragment`SELECT te.id, te.date::text AS date, te.summary, te.detail, te.created_at FROM timeline_entries te
+  const { text, params } = renderFragment(sqlFragment`SELECT te.id, te.date::text AS date, te.source, te.summary, te.detail, te.created_at FROM timeline_entries te
         WHERE te.page_id = ${pageId} AND te.created_at >= ${since}::timestamptz AND te.date >= ${since}::timestamptz::date
           AND ${trustedSql(privacy)}
           AND ${trustedSql(projectionEligibleSql('timeline_entries', 'te', opts.eligibility))}

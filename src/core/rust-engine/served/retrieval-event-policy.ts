@@ -53,11 +53,9 @@ function checked(args: readonly unknown[], claim: MemberClaim): { events: Raw[];
   if (args.length !== 1 || !Array.isArray(events) || events.length < 1 || events.length > MAX_EVENTS) throw refused('event_malformed', `the batch is not 1 to ${MAX_EVENTS} events`);
   const ids = new Set<string>();
   const refs = new Map<string, Ref>();
-  // A listed allowlist replaces the scalar source, as the served reads take it (remote-arg-scope.ts grantedSources): an
-  // empty list grants no source, so the batch stores nothing. With no allowlist the claim's scalar source may be the
-  // 'default' a claim fills in for an unscoped caller, so no source is checked; page readability still is.
-  const allowed = claim.allowedSources ? new Set(claim.allowedSources) : null;
-  if (allowed && allowed.size === 0) throw refused('source_out_of_scope', 'the caller\'s grant names no source');
+  // A listed allowlist replaces the scalar source; absent one grants only claim.sourceId, as served reads do.
+  const allowed = new Set(claim.allowedSources ?? [claim.sourceId]);
+  if (allowed.size === 0) throw refused('source_out_of_scope', 'the caller\'s grant names no source');
   const note = (source: unknown, slug: unknown): void => {
     if (!isText(source) || !isText(slug)) throw refused('event_malformed', 'a page or link names no source and slug');
     if (allowed && !allowed.has(source)) throw refused('source_out_of_scope', 'a page or link names a source outside the caller\'s sources');

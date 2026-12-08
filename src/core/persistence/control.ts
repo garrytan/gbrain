@@ -7,7 +7,7 @@ import { declarePersistenceProtocol } from './protocol.ts';
 
 export async function listWriteRequests(engine: BrainEngine, principal: Principal,
   opts: { sourceId: string; before?: string; limit?: number; slugPrefixes?: string[]; operations?: string[]; slugAllowList?: string[];
-    authorize?: (row: WriteRequest) => Promise<boolean> }): Promise<{ requests: WriteRequest[]; next: string | null }> {
+    authorizationRow?: (row: WriteRequest) => Promise<WriteRequest>; authorize?: (row: WriteRequest) => Promise<boolean> }): Promise<{ requests: WriteRequest[]; next: string | null }> {
   const limit = Math.min(100, Math.max(1, Math.floor(opts.limit ?? 25)));
   if (opts.before !== undefined && !/^\d+$/.test(opts.before)) throw opError('invalid_params', 'Invalid write request cursor.', 'Pass the next cursor exactly as the previous page returned it (a numeric sequence), or omit it to start from the newest requests.');
   // Principal/source restrictions are applied before SQL pagination. Additional
@@ -24,7 +24,7 @@ export async function listWriteRequests(engine: BrainEngine, principal: Principa
         'Narrow the source or inspect a known request_id; the owner can inspect malformed historical authority records.');
       before = String(row.sequence);
       let allowed = false;
-      try { await authorizeStoredRequest(engine, row); allowed = !opts.authorize || await opts.authorize(row); }
+      try { await authorizeStoredRequest(engine, await opts.authorizationRow?.(row) ?? row); allowed = !opts.authorize || await opts.authorize(row); }
       // A row whose person is unlinked, disabled or no longer attested is another caller's: hidden like any row this caller may not see.
       catch (error) { if (!(error instanceof OperationError && ['permission_denied','source_changed','page_not_found','actor_unlinked','actor_not_attested'].includes(error.code))) throw error; }
       if (allowed) visible.push(row);

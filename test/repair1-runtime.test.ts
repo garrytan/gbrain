@@ -109,6 +109,15 @@ test('explicit empty claim retrieval consumer: deny-all must refuse with no side
   expect(await engine.readRetrievalEvent(open.id)).not.toBeNull();
 });
 
+test('scalar source retrieval consumer: a readable page outside the scalar grant is refused', async () => {
+  const id = 'ans_01ARZ3NDEKTSV4RRFFQ69G5FB0';
+  await engine.executeRaw("INSERT INTO sources(id, name) VALUES('repair1-other', 'repair1-other')");
+  await engine.putPage('notes/repair1-other', { type: 'note', title: 'Other source', compiled_truth: 'Public body', timeline: '', frontmatter: {} }, { sourceId: 'repair1-other' });
+  const event = { id, client_id: 'repair1-client', op: 'query', pages: [{ source_id: 'repair1-other', slug: 'notes/repair1-other', content_hash: null, rank: 0, cited: true }], links: [] };
+  const outcome = await reader({ ...claim, allowedSources: null }, () => invoke('insertRetrievalEvents', [event])).then(() => 'accepted', (e: any) => e.code);
+  expect({ outcome, stored: (await engine.readRetrievalEvent(id)) !== null }).toEqual({ outcome: 'permission_denied', stored: false });
+});
+
 test('trust floor runtime: both empty fact-id reads should reach their existing floor-aware guard', async () => {
   const outcomes: Record<string, unknown> = {};
   for (const member of ['listFactHoldingRefs', 'listFactSourcePages']) {

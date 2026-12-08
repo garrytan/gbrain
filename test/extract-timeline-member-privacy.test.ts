@@ -13,12 +13,15 @@ import { openRustBrain, closeRustBrain } from './engine-parity/rust-arm.ts';
 import { memberKey, rawCall } from './engine-parity/member-hidden-fixture.ts';
 import { FIXTURE_OWNER } from './engine-parity/bound-key.ts';
 import { startServeHttp } from './helpers/live-mcp-servers.ts';
+import { buildEntityCard } from '../src/core/verbs/entity-card.ts';
+import { assembleBrief } from '../src/core/context/proactive-brief.ts';
 
 const HIDDEN = 'meetings/mw-c11-private';
 const ENTITY = 'people/cedar-example';
 const TITLE = 'zqc11title';
 const SUMMARY = 'zqc11summary';
 const TEXT = `Cedar Example discussed ${TITLE} and ${SUMMARY}.`;
+const MARKUP_SECRET = 'zqmanaged-markup-private-excerpt';
 const arms = ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : []), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])];
 async function open(arm: string): Promise<{ engine: BrainEngine; close(): Promise<void> }> {
   if (arm === 'postgres') return isolatedPersistencePostgres(process.env.DATABASE_URL!);
@@ -57,13 +60,91 @@ for (const arm of arms) for (const extractor of ['operator', 'member'] as const)
       expect(answer.ok).toBe(true);
       for (const secret of [HIDDEN, TITLE, SUMMARY]) expect(answer.text).not.toContain(secret);
       for (const include_timeline_entries of [false, true]) {
-        const page = await rawCall(live.base, 'get_page', { slug: ENTITY, include_timeline_entries });
+        const page = await rawCall(live.base, 'get_page', { slug: ENTITY, include_timeline_entries, include_content: true });
         expect(page.ok).toBe(true);
         for (const secret of [HIDDEN, TITLE, SUMMARY]) expect(page.text).not.toContain(secret);
       }
     } finally { await live?.close(); await close(); }
   }, 180_000);
 }
+
+for (const arm of arms) test.todo(`${arm}: managed entity body excludes an unreadable extracted source mention`, async () => {
+  const { engine, close } = await open(arm);
+  let live: Awaited<ReturnType<typeof startServeHttp>> | undefined;
+  try {
+    await memberKey(engine);
+    await engine.putPage(HIDDEN, { type: 'meeting', title: 'Private meeting', compiled_truth: 'Private.', timeline: '', frontmatter: { visibility: 'private', readable_by: [FIXTURE_OWNER] } });
+    await engine.putPage(ENTITY, { type: 'person', title: 'Cedar Example', compiled_truth: 'Public person.', timeline: `- **2026-12-01** | ${HIDDEN} — ${MARKUP_SECRET}`, frontmatter: {} });
+    live = await startServeHttp(engine, { surface: 'full' });
+
+    const page = await rawCall(live.base, 'get_page', { slug: ENTITY, include_content: true });
+    expect(page.ok).toBe(true);
+    expect(page.text).not.toContain(MARKUP_SECRET);
+  } finally { await live?.close(); await close(); }
+}, 180_000);
+
+for (const arm of arms) test(`${arm}: entity card excludes an unreadable extracted source mention`, async () => {
+  const { engine, close } = await open(arm);
+  try {
+    await engine.putPage(ENTITY, { type: 'person', title: 'Cedar Example', compiled_truth: 'Public person.', timeline: '', frontmatter: {} });
+    await engine.putPage(HIDDEN, { type: 'meeting', title: 'Private meeting', compiled_truth: 'Private.', timeline: '', frontmatter: { visibility: 'private' } });
+    await engine.addTimelineEntry(ENTITY, { date: '2026-12-01', source: HIDDEN, summary: 'zqentity-card-private-excerpt' }, { sourceId: 'default' });
+
+    const card = await buildEntityCard(engine, 'default', ENTITY, { remote: true });
+    expect(card.card?.open_threads.map(thread => thread.text)).not.toContain('zqentity-card-private-excerpt');
+  } finally { await close(); }
+}, 180_000);
+
+for (const arm of arms) test(`${arm}: proactive brief excludes an unreadable extracted source mention`, async () => {
+  const { engine, close } = await open(arm);
+  try {
+    await engine.putPage(ENTITY, { type: 'person', title: 'Cedar Example', compiled_truth: 'Public person.', timeline: '', frontmatter: {} });
+    await engine.putPage(HIDDEN, { type: 'meeting', title: 'Private meeting', compiled_truth: 'Private.', timeline: '', frontmatter: { visibility: 'private' } });
+    await engine.addTimelineEntry(ENTITY, { date: new Date().toISOString().slice(0, 10), source: HIDDEN, summary: 'zqbrief-private-excerpt' }, { sourceId: 'default' });
+
+    const now = Date.now();
+    const brief = await assembleBrief(engine, { trigger: 'pull', local: false,
+      counterparties: [{ slug: ENTITY, source_id: 'default', display: 'Cedar Example', confidence: 1 }], clock: { now, stopAt: now + 30_000 } });
+    expect(brief?.text ?? '').not.toContain('zqbrief-private-excerpt');
+  } finally { await close(); }
+}, 180_000);
+
+for (const arm of arms) test(`${arm}: renamed hidden source stays hidden from timeline`, async () => {
+  const { engine, close } = await open(arm);
+  let live: Awaited<ReturnType<typeof startServeHttp>> | undefined;
+  try {
+    await memberKey(engine);
+    await engine.putPage(ENTITY, { type: 'person', title: 'Cedar Example', compiled_truth: 'Public person.', timeline: '', frontmatter: {} });
+    await engine.putPage(HIDDEN, { type: 'meeting', title: 'Private meeting', compiled_truth: 'Private.', timeline: '', frontmatter: { visibility: 'private', readable_by: [FIXTURE_OWNER] } });
+    await engine.addTimelineEntry(ENTITY, { date: '2026-12-01', source: HIDDEN, summary: 'zqrenamed-private-excerpt' }, { sourceId: 'default' });
+    await engine.updateSlug(HIDDEN, 'meetings/mw-c11-renamed', { sourceId: 'default' });
+    live = await startServeHttp(engine, { surface: 'full' });
+
+    const answer = await rawCall(live.base, 'get_timeline', { slug: ENTITY });
+    expect(answer.ok).toBe(true);
+    expect(answer.text).not.toContain('zqrenamed-private-excerpt');
+  } finally { await live?.close(); await close(); }
+}, 180_000);
+
+// TRUNK5: preserve the red repro until all engines apply source visibility before the SQL/Rust limit.
+// Do not fetch an unbounded timeline and filter in the formatter: limit must remain a backend resource bound.
+for (const arm of arms) test.todo(`${arm}: visible timeline history fills a limit after hidden mentions`, async () => {
+  const { engine, close } = await open(arm);
+  let live: Awaited<ReturnType<typeof startServeHttp>> | undefined;
+  try {
+    await memberKey(engine);
+    await engine.putPage(ENTITY, { type: 'person', title: 'Cedar Example', compiled_truth: 'Public person.', timeline: '', frontmatter: {} });
+    await engine.putPage(HIDDEN, { type: 'meeting', title: 'Private meeting', compiled_truth: 'Private.', timeline: '', frontmatter: { visibility: 'private', readable_by: [FIXTURE_OWNER] } });
+    await engine.addTimelineEntry(ENTITY, { date: '2026-12-02', source: HIDDEN, summary: 'zqlimit-hidden-excerpt' }, { sourceId: 'default' });
+    await engine.addTimelineEntry(ENTITY, { date: '2026-12-01', source: 'manual', summary: 'zqlimit-public-excerpt' }, { sourceId: 'default' });
+    live = await startServeHttp(engine, { surface: 'full' });
+
+    const answer = await rawCall(live.base, 'get_timeline', { slug: ENTITY, limit: 1 });
+    expect(answer.ok).toBe(true);
+    expect(answer.text).toContain('zqlimit-public-excerpt');
+    expect(answer.text).not.toContain('zqlimit-hidden-excerpt');
+  } finally { await live?.close(); await close(); }
+}, 180_000);
 
 for (const arm of arms) test(`${arm}: source filtering preserves public, missing, URL and manual references in the entity source`, async () => {
   const { engine, close } = await open(arm);

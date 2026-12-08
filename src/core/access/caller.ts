@@ -83,7 +83,7 @@ export function identityLookupUnavailable(error: unknown): OperationError | null
 }
 
 /** An engine that reads a live member: a typed engine, or a narrow executeRaw caller (the same SQL over it). */
-export type LiveMemberEngine = (Pick<BrainEngine, 'readLiveMember'> | Pick<BrainEngine, 'executeRaw'>) & Partial<Pick<BrainEngine, 'readAccessMembers'>>;
+export type LiveMemberEngine = (Pick<BrainEngine, 'readLiveMember'> | Pick<BrainEngine, 'executeRaw'>) & Partial<Pick<BrainEngine, 'readAccessMembers' | 'readAccessTokenMemberGrant' | 'readOAuthClientMemberGrant'>>;
 /** The typed-only form (a Rust brain without raw SQL, every persistence SqlEngine view): this line's name for what LiveMemberEngine accepts first. */
 export type MemberLookupEngine = Pick<BrainEngine, 'readLiveMember'>;
 
@@ -147,8 +147,16 @@ export async function boundMemberNotLive(engine: Pick<BrainEngine, 'readCredenti
  * takes effect.
  */
 export async function memberIdentityFor(engine: LiveMemberEngine, auth: Pick<AuthInfo, 'member'> & { principal?: { kind: string; id: string }; stdioMember?: string } | undefined): Promise<string[]> {
-  if (auth?.member !== undefined) return auth.member ? liveIdentity(engine, 'member', auth.member.id) : [];
   const principal = auth?.principal;
+  if (auth?.member !== undefined) {
+    if (!auth.member) return [];
+    // The current binding comes from the principal-keyed grant reads a served owner wire supports (readCredentialMemberId is not one).
+    if (principal?.kind === 'legacy_token' && engine.readAccessTokenMemberGrant
+      && (await engine.readAccessTokenMemberGrant(principal.id, { lock: false }))?.member_id !== auth.member.id) return [];
+    if (principal?.kind === 'oauth_client' && engine.readOAuthClientMemberGrant
+      && (await engine.readOAuthClientMemberGrant(principal.id, { lock: false }))?.member_id !== auth.member.id) return [];
+    return liveIdentity(engine, 'member', auth.member.id);
+  }
   if (principal?.kind === 'local_stdio') return auth?.stdioMember !== undefined ? liveIdentity(engine, 'member', auth.stdioMember)
     : liveIdentity(engine, 'stdio_config', STDIO_MEMBER_KEY);
   if (!principal || (principal.kind !== 'legacy_token' && principal.kind !== 'oauth_client')) return [];

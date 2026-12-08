@@ -8,7 +8,7 @@ import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transc
  * `slug` names the quoted page: one page's slug, or each row's own (the chronicle reads span pages). The entry's free-text
  * `source` is quoted with it (#8384). GST-4961: a verified operator-authored meeting's entries are quoted by their tier alone.
  */
-export async function quoteTimelineRows<T extends { page_id: number; summary: string; detail?: string | null; source?: string | null; trust_tier: string | null }>(
+export async function quoteTimelineRows<T extends { page_id: number; summary: string; detail?: string | null; source?: string | null; trust_tier?: string | null }>(
   ctx: Pick<OperationContext, 'engine' | 'remote' | 'applyRemoteReadPolicy'>, slug: string | ((row: T) => string), rows: T[],
 ): Promise<Array<T | (T & { quoted: 'transcript' })>> {
   // A readable entity does not make the source of its extracted mention readable.
@@ -21,8 +21,9 @@ export async function quoteTimelineRows<T extends { page_id: number; summary: st
       if (!row.source) { visible.push(row); continue; }
       const sourceId = sourceByPage.get(row.page_id);
       if (sourceId === undefined) continue;
-      const key = `${sourceId}\u0000${row.source}`;
-      if (!hidden.has(key)) hidden.set(key, await remoteTargetHidden(ctx.engine, true, sourceId, row.source));
+      const source = await ctx.engine.resolveSlugWithAlias(row.source, sourceId);
+      const key = `${sourceId}\u0000${source}`;
+      if (!hidden.has(key)) hidden.set(key, await remoteTargetHidden(ctx.engine, true, sourceId, source));
       if (!hidden.get(key)) visible.push(row);
     }
     rows = visible;
