@@ -80,10 +80,11 @@ cargo test
 cargo deny check      # licenses, sources, advisories; needs `cargo install cargo-deny --locked`
 ```
 
-From the repo root, `node rust/scripts/check-store-boundaries.mjs` (plain Node, no Rust needed, under a second)
-fails when a file in `crates/gbrain-store` adds an import across the planned crate-split boundaries that
-`rust/scripts/store-boundaries/allowlist.tsv` does not list; `--self-test` runs its fixtures. CI runs both as the
-first step of the Rust engine workflow. The plan: [docs/designs/RUST_STORE_CRATE_BOUNDARIES.md](../docs/designs/RUST_STORE_CRATE_BOUNDARIES.md).
+From the repo root, `node rust/scripts/check-store-boundaries.mjs` (plain Node, no Rust needed, about 4 seconds
+on an 8-core Linux machine) fails when a file in `crates/gbrain-store` adds an import across the planned crate-split
+boundaries that `rust/scripts/store-boundaries/allowlist.tsv` does not list; `--self-test` runs its fixtures. CI runs
+both as the first step of the Rust engine workflow, then runs the bypass regression tests in
+`test/rust-engine-store-boundaries.test.ts` with Bun. The plan: [docs/designs/RUST_STORE_CRATE_BOUNDARIES.md](../docs/designs/RUST_STORE_CRATE_BOUNDARIES.md).
 
 ## Build times
 
