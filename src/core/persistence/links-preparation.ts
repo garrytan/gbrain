@@ -103,7 +103,9 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
   // One settings snapshot for the whole extraction; publication validates it (derived-links.ts). An unreadable
   // setting leaves the page's links unpublished (stale) rather than extracted under defaults.
   const settings: LineGrammarSettings | null = await readLineGrammarSettings(engine).catch(() => null);
+  const policy = await loadLinkSourcePolicy(engine, sourceId);
   const opts = { globalBasename: await isGlobalBasenameEnabled(engine),
+    ...(policy.skipBodyLinks ? { skipBodyLinks: true } : {}),
     lineGrammar: { enabled: settings?.enabled ?? false, allowUndeclaredTypes: settings?.allowUndeclaredTypes ?? false },
     pack: (await loadActivePackForLocalEngine(engine, { sourceId }))?.manifest ?? null };
   if (!opts.pack || !settings) return { pageKeys: [{ sourceId, slug }], attendanceComplete: true, settings,
@@ -123,17 +125,21 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
     return extractSegmentedPageLinks(engine, segmented, resolver, { ...o, roleText });
   };
   const referenced = new Set([slug]);
-  const initial = await extract({ ...opts, onResolvedFrontmatterTarget: target => referenced.add(target) });
+  const foreignTargets = new Set<string>();
+  const initial = await extract({ ...opts, onResolvedFrontmatterTarget: (target, targetSrc) => {
+    referenced.add(target);
+    if (targetSrc && targetSrc !== sourceId) foreignTargets.add(target);
+  } });
   // A link written against a renamed page's old slug follows its slug alias, like get_page does.
   const aliases = await liveSlugAliases(engine, sourceId, initial.candidates.map(c => c.targetSlug));
   const retarget = <T extends { targetSlug: string; targetSourceId?: string }>(c: T): T =>
     aliases.has(c.targetSlug) && (c.targetSourceId ?? sourceId) === sourceId ? { ...c, targetSlug: aliases.get(c.targetSlug)! } : c;
   const keys = [...new Set([...referenced, ...initial.candidates.map(retarget).flatMap(c => [c.targetSlug, c.fromSlug ?? slug])])].sort();
+  for (const c of initial.candidates) if (c.targetSourceId && c.targetSourceId !== sourceId) foreignTargets.add(c.targetSlug);
   // Another source's same-slug page only decides a slug the origin lacks (a counted cross_source drop) or one a link names there.
   const endpointRows = await engine.executeRaw<{ slug: string; source_id: string; type: string; knowledge_revision: string; updated_at_iso?: string | null }>(LINK_ENDPOINTS_SQL,
-    [sourceId, keys, [...new Set(initial.candidates.filter(c => c.targetSourceId && c.targetSourceId !== sourceId).map(c => c.targetSlug))]]);
+    [sourceId, keys, [...foreignTargets]]);
   const endpoints = indexLinkSources(endpointRows);
-  const policy = await loadLinkSourcePolicy(engine, sourceId);
   const metadata = new Map(endpointRows.map(row => [`${row.source_id}\0${row.slug}`, row]));
   endpoints.allSlugs.add(slug);
   endpoints.slugToSources.set(slug, [...new Set([sourceId, ...(endpoints.slugToSources.get(slug) ?? [])])]);

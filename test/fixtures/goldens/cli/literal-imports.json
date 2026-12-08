@@ -288,6 +288,9 @@
       ],
       "whoknows": [
         "./commands/whoknows.ts"
+      ],
+      "works": [
+        "./commands/works.ts"
       ]
     }
   },

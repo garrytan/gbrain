@@ -64,7 +64,7 @@ export function isSensitiveConfigKey(key: string): boolean {
  * `unset` to the DB plane). */
 const FILE_PLANE_DOTTED_KEYS: ReadonlySet<string> = new Set([
   'push.allow_unverified_remote',
-  'hooks.stop_push_debounce_min',
+  'hooks.stop_push_debounce_min', 'context.prompt_cache_mode',
   'secrets.on_push', // GST-2988: every publisher reads it engine-free (git/redact-unpushed.ts onPushMode)
   'secrets.on_write', // the brain host's operator alone sets it (persistence/write-secrets.ts onWriteMode)
   'backup.check_enabled',
@@ -582,6 +582,7 @@ async function setFilePlaneKey(key: string, value: string, tail: string[]): Prom
           'gbrain config set push.allow_unverified_remote false',
       );
     }
+  } else if (key === 'context.prompt_cache_mode') { const r = (await import('../core/context/turn-tail.ts')).setFilePromptCacheMode(cfg, value, saveConfig); if (!r.ok) { console.error(r.error); process.exit(1); } console.log(r.message);
   } else if (key === 'secrets.on_push') {
     if (value !== 'redact' && value !== 'refuse') {
       console.error(`[config] ${key} must be redact (the default: secrets in unpushed commits are replaced by store markers before the push) or refuse (the push is held instead)`);

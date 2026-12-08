@@ -136,9 +136,10 @@ describe('gbrain schema CLI (Phase C)', () => {
     // v1.3.0 (entity recall): +account page type (alias crm).
     // v1.4.0 (#6742): +question page type (the pinned-question writer's).
     // v1.7.0 (GST-2731): +facts page type (the facts starter pages').
+    // GST-5495 (published-works): +hosted +appeared_in — 17 link verbs became 19.
     expect(r.stdout).toContain('gbrain-base-v2 v1.7.0');
     expect(r.stdout).toContain('Page types (');
-    expect(r.stdout).toContain('Link verbs (17)');
+    expect(r.stdout).toContain('Link verbs (19)');
   });
 
   test('schema active loads configured gbrain-recommended with real types', async () => {

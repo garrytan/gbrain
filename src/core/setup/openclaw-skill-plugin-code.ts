@@ -299,9 +299,9 @@ const LOADER_JS = String.raw`// Managed by gbrain setup openclaw; a re-run rewri
 import { Worker } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { appendFileSync, closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
 import { appendFile, readFile, stat } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 
 const HOME = __HOME__;
 const LIB_DIR = __LIB_DIR__;
@@ -1440,10 +1440,12 @@ export default {
     pruneLogs();
     const daily = setInterval(pruneLogs, 86_400_000);
     if (daily.unref) daily.unref();
-    const on = (event, fn) => { try { api.on(event, fn); } catch { /* an older host without this event */ } };
+    const excluded = new Set([...(Array.isArray(api?.pluginConfig?.excludedAgentIds) ? api.pluginConfig.excludedAgentIds : []), ...(Array.isArray(api?.config?.plugins?.entries?.['gbrain-context-engine']?.config?.excludedAgentIds) ? api.config.plugins.entries['gbrain-context-engine'].config.excludedAgentIds : [])].filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim().toLowerCase()));
+    const sentinel = (ev, cx) => { const ws = (cx && typeof cx.workspaceDir === 'string' && cx.workspaceDir.trim()) || (ev && typeof ev.workspaceDir === 'string' && ev.workspaceDir.trim()) || ''; if (!ws || !isAbsolute(ws)) return false; try { lstatSync(join(ws, '.gbrain-context-disabled')); return true; } catch (e) { return !(e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')); } };
+    const on = (event, fn) => { try { api.on(event, event === 'before_prompt_build' || event === 'after_compaction' || event === 'before_reset' ? (ev, cx) => (excluded.has(agentIdOf(ev, cx).toLowerCase()) || sentinel(ev, cx) ? undefined : fn(ev, cx)) : fn); } catch { /* an older host without this event */ } };
     on('before_prompt_build', async (event, ctx) => { try { return await resolveTurn(event, ctx, {}); } catch { return undefined; } });
     on('before_tool_call', onBeforeToolCall);
-    on('after_tool_call', (event, ctx) => { onToolCall(event, ctx); onPolicyAfter(event, ctx); });
+    on('after_tool_call', (event, ctx) => { if (!excluded.has(agentIdOf(event, ctx).toLowerCase())) onToolCall(event, ctx); onPolicyAfter(event, ctx); });
     on('after_compaction', onCompaction);
     on('before_reset', onReset);
     on('skill_changed', onSkillChanged);
