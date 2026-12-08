@@ -179,9 +179,18 @@ export interface RustStore {
    * with the floors it left. Idempotent.
    */
   carryManagedFinish(seedId: string, runId: string, primaryNow?: string): Promise<ManagedCarryFinish>;
+  /**
+   * The managed failback's read (rust/docs/store/persistence.md, "Export (failback)"): up to `limit` (at most 1000) rows of a
+   * carried `rows` relation, read back from the native records as the primary's rows in Postgres text, in native key order,
+   * after the hex key `after`. `next` is the key to resume after, null on the last page. A derived or unknown relation rejects
+   * `invalid_argument`. Read only: it takes no seed and no swap fence state refuses it. Not a BrainEngine member.
+   */
+  carryManagedExport(relation: string, after: string | null, limit: number): Promise<ManagedExportPage>;
   close(): Promise<void>;
 }
 
+/** One page of `carryManagedExport`: the rows as Postgres text and the key to resume after (null on the last page). */
+export interface ManagedExportPage { rows: Array<Record<string, string | null>>; next: string | null }
 /** `managedCarryPlan`: one relation of the managed carry. */
 export interface ManagedCarryRelation { relation: string; key: string[]; columns: string[]; carry: 'rows' | 'derived' }
 export interface ManagedCarryPlan { version: 1; relations: ManagedCarryRelation[] }
@@ -440,6 +449,7 @@ export async function openRustStore(addon: object, databasePath: string, options
     carryManagedEntries: (seedId, relation, sorts) => call('carryManagedEntries', () => brain.carryManagedEntries(seedId, relation, sorts)),
     carryManagedDigest: (seedId, relation) => call('carryManagedDigest', () => brain.carryManagedDigest(seedId, relation)),
     carryManagedFinish: (seedId, runId, primaryNow) => call('carryManagedFinish', () => brain.carryManagedFinish(seedId, runId, primaryNow)),
+    carryManagedExport: (relation, after, limit) => call('carryManagedExport', () => brain.carryManagedExport(relation, after, limit)),
     async close() {
       try { await brain.close(); } finally { await pool.shutdown(STORE_SHUTDOWN_WAIT_MS).catch(() => undefined); }
     },
@@ -453,7 +463,7 @@ export async function openRustStore(addon: object, databasePath: string, options
 }
 
 /** The store members that call the addon's managed carry. */
-const CARRY_MEMBERS = ['managedCarryPlan', 'carryManagedRows', 'carryManagedDelete', 'carryManagedClear', 'carryManagedEntries', 'carryManagedDigest', 'carryManagedFinish'] as const;
+const CARRY_MEMBERS = ['managedCarryPlan', 'carryManagedRows', 'carryManagedDelete', 'carryManagedClear', 'carryManagedEntries', 'carryManagedDigest', 'carryManagedFinish', 'carryManagedExport'] as const;
 
 /**
  * Reads the brain directory `dir` (a snapshot target, or the copy of a stopped store) without opening it the normal

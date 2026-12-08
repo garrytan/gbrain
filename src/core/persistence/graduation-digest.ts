@@ -23,7 +23,7 @@ export function quoteIdent(name: string): string {
 const TIMESTAMP_TZ = 'timestamp with time zone';
 const ISO_TS = /^(\d{4,})-(\d\d)-(\d\d)[ T](\d\d):(\d\d):(\d\d)(?:\.(\d+))?(Z|[+-]\d\d(?::?\d\d)?)?( BC)?$/;
 
-function isoTimestamp(text: string): string {
+export function isoTimestamp(text: string): string {
   const m = ISO_TS.exec(text);
   if (!m) return text;
   const [, y, mo, d, h, mi, s, frac = '', zone = 'Z', bc = ''] = m;
