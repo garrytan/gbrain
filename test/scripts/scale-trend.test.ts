@@ -36,8 +36,13 @@ test('fewer than five nights, one night over a ceiling, or a noisy metric is not
 });
 
 test('calibrated budgets in the reports are judged with the ceilings', () => {
-  const withBudget = () => [{ ...report('pglite', 10_000, 200, 400), budgets_ms: { 'search (MCP path, remote)': 150 } }];
-  expect(assessCeilings(runs(5, withBudget)).stable).toBe(false);
+  // Both engines report, so the budget is the only thing that can make these nights unstable.
+  const steady = () => [report('pglite', 10_000, 200, 400), report('postgres', 10_000, 200, 400)];
+  expect(assessCeilings(runs(5, steady)).stable).toBe(true);
+  const withBudget = () => [{ ...report('pglite', 10_000, 200, 400), budgets_ms: { 'search (MCP path, remote)': 150 } }, report('postgres', 10_000, 200, 400)];
+  const verdict = assessCeilings(runs(5, withBudget));
+  expect(verdict.stable).toBe(false);
+  expect(verdict.lines.find(l => l.startsWith('pglite:10000 search (MCP path, remote)'))).toContain('limit 150 ms; 5 over');
 });
 
 test('nightly sizes: 10k + 20k until the 20k rate gate passes five nights in a row, then 50k, sticky', () => {
@@ -118,7 +123,8 @@ function runNightlyPlan(stubs: { bun?: string; gh?: string }): { exitCode: numbe
     writeFileSync(output, '');
     const r = Bun.spawnSync(['bash', '-c', planStep().run!], {
       cwd: tree, stdout: 'pipe', stderr: 'pipe',
-      env: { PATH: `${bin}:${process.env.PATH}`, HOME: tree, EVENT: 'schedule', GITHUB_OUTPUT: output, GH_TOKEN: 'stub' },
+      // TMPDIR: the planner's download folders go inside tree and are removed with it.
+      env: { PATH: `${bin}:${process.env.PATH}`, HOME: tree, TMPDIR: tree, EVENT: 'schedule', GITHUB_OUTPUT: output, GH_TOKEN: 'stub' },
     });
     return { exitCode: r.exitCode ?? -1, output: readFileSync(output, 'utf8'), log: r.stdout.toString() + r.stderr.toString() };
   } finally {
@@ -187,8 +193,9 @@ function trendWithGh(listJson: string, downloadBody: string): { exitCode: number
   try {
     writeFileSync(join(tree, 'gh'), `#!/usr/bin/env bash\nif [ "$2" = list ]; then echo '${listJson}'; exit 0; fi\n${downloadBody}\n`);
     chmodSync(join(tree, 'gh'), 0o755);
+    // TMPDIR: the planner's download folders go inside tree and are removed with it.
     const r = Bun.spawnSync([process.execPath, join(workflowRoot, 'scripts/scale/trend.ts'), '--json'], {
-      stdout: 'pipe', stderr: 'pipe', env: { ...process.env, PATH: `${tree}:${process.env.PATH}` },
+      stdout: 'pipe', stderr: 'pipe', env: { ...process.env, PATH: `${tree}:${process.env.PATH}`, TMPDIR: tree },
     });
     return { exitCode: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
   } finally {
@@ -253,4 +260,30 @@ test('a null, negative or non-numeric timing or budget is not a measurement', ()
   const badBudget = assessCeilings(runs(5, () => [{ ...report('pglite', 10_000, 200, 400), budgets_ms: { get_health: null as unknown as number } }, report('postgres', 10_000, 100, 300)]));
   expect(badBudget.stable).toBe(false);
   expect(badBudget.lines.join('\n')).toContain('not a usable budget');
+});
+
+test('the nightly plan refuses sizes the runner would not read as the same whole number', () => {
+  // jq keeps a number's literal text: 1e400 reaches the runner as 1E+400 (Infinity), and
+  // 9007199254740993 reaches it as 9007199254740992. Sizes must be plain digits within 2^53.
+  for (const tiers of ['[1e400]', '[1E+20]', '[20.0]', '[9007199254740993]']) {
+    const r = runNightlyPlan({ bun: `echo '{"tiers":${tiers}}'` });
+    expect({ tiers, exitCode: r.exitCode === 0 ? 0 : 'nonzero' }).toEqual({ tiers, exitCode: 'nonzero' });
+    expect({ tiers, output: r.output }).toEqual({ tiers, output: '' });
+  }
+  expect(runNightlyPlan({ bun: `echo '{"tiers":[20,50000]}'` }).output).toContain('pages=[20,50000]');
+});
+
+test('only report-<engine>-<pages>-seed<n>.json must parse; another broken report-*.json does not stop the planner', () => {
+  const tree = mkdtempSync(join(tmpdir(), 'gbrain-scale-dir-'));
+  try {
+    mkdirSync(join(tree, '9', 'scale-report-pglite-10000'), { recursive: true });
+    writeFileSync(join(tree, '9', 'scale-report-pglite-10000', 'report-pglite-10000-seed1.json'),
+      JSON.stringify({ harness: 'gbrain-scale', ...report('pglite', 10_000, 200, 400) }));
+    writeFileSync(join(tree, '9', 'scale-report-pglite-10000', 'report-summary.json'), '{"truncated');
+    const r = Bun.spawnSync([process.execPath, join(workflowRoot, 'scripts/scale/trend.ts'), '--json', '--dir', tree], { stdout: 'pipe', stderr: 'pipe' });
+    expect({ exitCode: r.exitCode, stderr: r.stderr.toString() }).toEqual({ exitCode: 0, stderr: '' });
+    expect(JSON.parse(r.stdout.toString())).toMatchObject({ runs: [{ id: '9', reports: 1 }], tiers: [10_000, 20_000] });
+  } finally {
+    rmSync(tree, { recursive: true, force: true });
+  }
 });

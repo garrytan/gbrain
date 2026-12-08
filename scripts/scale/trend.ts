@@ -142,7 +142,7 @@ function reportsUnder(dir: string): TrendReport[] {
     if (!name.endsWith('.json')) continue;
     // A scale report (scripts/scale/run.ts writes report-<engine>-<pages>-seed<n>.json) must
     // read: a truncated one is a broken night, not a missing one. Other JSON may be anything.
-    const isReport = /^report-.*\.json$/.test(name);
+    const isReport = /^report-[a-z]+-\d+-seed\d+\.json$/.test(name);
     let parsed: TrendReport & { harness?: string };
     try {
       parsed = JSON.parse(readFileSync(path, 'utf8')) as TrendReport & { harness?: string };
