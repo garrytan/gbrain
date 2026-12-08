@@ -36,11 +36,12 @@ import { recordUpstreamObservation } from '../sync-upstream.ts';
 import { checkpointRetryCommand } from './checkpoint-validation.ts';
 import { persistenceHome, hostIdFor, existingHostIdFor } from './identity.ts';
 import { acquireNativeLock, tryAcquireNativeLock, type NativeLockHandle } from './native-lock.ts';
-import { getWorktreeBinding, managedPersistenceEnabled, WORKTREE_BINDING_SQL, type WorktreeBinding } from './ownership.ts';
+import { getWorktreeBinding, managedPersistenceEnabled, type WorktreeBinding } from './ownership.ts';
+import { withReadDeadline } from '../read-deadline.ts';
 import { isPhysicalRootMetadata } from './physical-root-record.ts';
 import { startPersistenceConsumer } from './service.ts';
 import { lockTopologyPrincipal, lockTopologyRows, topologyPrincipal, withTopologyLocks } from './topology-locks.ts';
-import { ACTIVE_REFRESH_STATES_SQL, CHECKOUT_EFFECT_KINDS_SQL, RELEASED_DEFERRED, type WorktreeRefreshState } from './worktree-refresh-schema.ts';
+import type { WorktreeRefreshState } from './worktree-refresh-schema.ts';
 import { gitChildEnv } from '../git-env.ts';
 import type { QuarantineEntry } from '../git/commit-push.ts';
 import { noteBacklog, notePhase, timedLock, timedPhase, withRefreshRun, type RefreshRun, type RefreshRunReport } from './refresh-run.ts';
@@ -53,14 +54,10 @@ import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint
 import { ledgerLocation, readLedger } from '../git/commit-ledger.ts';
 import { upstreamBeforeFetch, upstreamRewriteReason } from '../git/upstream-history.ts';
 import { gitDurabilityPolicy, isOwnGitCheckoutRoot } from './git-durability-policy.ts';
+import { sqlRefreshStore, type RefreshRow } from '../engine-sql/refresh-store.ts';
+import { managesWorktrees, requireRawSql } from '../rust-engine/errors.ts';
 
-export interface WorktreeRefreshRow {
-  id: string; worktree_id: string; source_ids: string[]; principal_id: string; owner_epoch: string | number;
-  topology_generation: string | number; state: WorktreeRefreshState; old_head: string; target_head: string; upstream_ref: string;
-  preserved_uncommitted: string[]; outcome: Record<string, unknown>; created_at: string | Date; updated_at: string | Date; completed_at: string | Date | null;
-  /** The newest write request sequence when the row was inserted: a managed-sync request past it was admitted after the refresh began. */
-  barrier_sequence?: string | number | null;
-}
+export type WorktreeRefreshRow = RefreshRow;
 export type RefreshBoundary = 'drained' | 'fenced' | 'merged' | 'syncing' | 'synced';
 export interface RefreshHooks { boundary?: (point: RefreshBoundary, row: WorktreeRefreshRow) => Promise<void> | void; backlog?: (sourceId: string) => Promise<void> | void }
 export interface RefreshOptions {
@@ -118,10 +115,7 @@ const retryInTick = (error: OperationError) => Object.assign(error, { [RETRY_IN_
  * of merge-base --is-ancestor) counts as past.
  */
 async function membersPastStart(engine: BrainEngine, row: Pick<WorktreeRefreshRow, 'source_ids' | 'old_head' | 'barrier_sequence'>, root: string): Promise<string[]> {
-  const members = await engine.executeRaw<{ id: string; last_commit: string | null; imported: boolean }>(`SELECT s.id,s.last_commit,
-    EXISTS (SELECT 1 FROM persistence_requests r WHERE r.source_id=s.id AND $2::bigint IS NOT NULL AND r.sequence > $2::bigint
-      AND r.intent->>'kind' IN ('managed_sync_import','managed_sync_delete') AND r.state NOT IN ('failed','conflict','cancelled')) AS imported
-    FROM sources s WHERE s.id = ANY($1::text[]) ORDER BY s.id`, [row.source_ids, row.barrier_sequence == null ? null : String(row.barrier_sequence)]);
+  const members = await (await engine.refreshStore()).membersPastStart(row.source_ids, row.barrier_sequence == null ? null : String(row.barrier_sequence));
   const moved = members.filter(member => member.imported || (member.last_commit !== null && member.last_commit !== row.old_head));
   return withGit(async git => {
     const past: string[] = [];
@@ -138,7 +132,7 @@ async function membersPastStart(engine: BrainEngine, row: Pick<WorktreeRefreshRo
  */
 type WayOut = { kind: 'forward'; head: string } | { kind: 'diverged'; tips: string[] } | { kind: 'unplaced'; members: Array<{ source_id: string; commit: string }> };
 async function keepPagesWayOut(engine: BrainEngine, row: Pick<WorktreeRefreshRow, 'source_ids' | 'old_head' | 'target_head'>, root: string): Promise<WayOut> {
-  const members = (await engine.executeRaw<{ id: string; last_commit: string | null }>('SELECT id,last_commit FROM sources WHERE id = ANY($1::text[]) ORDER BY id', [row.source_ids]))
+  const members = (await (await engine.refreshStore()).sourceCommits(row.source_ids))
     .filter((member): member is { id: string; last_commit: string } => !!member.last_commit);
   const unplaced = (commits: string[]): WayOut => ({ kind: 'unplaced', members: members.filter(member => commits.includes(member.last_commit)).map(member => ({ source_id: member.id, commit: member.last_commit })) });
   return withGit(async git => {
@@ -176,7 +170,7 @@ async function ancestry(git: Git, root: string, ancestor: string, descendant: st
  * an uninterrupted refresh completes on, so it does not hold the row.
  */
 async function memberOutsideHead(engine: BrainEngine, git: Git, root: string, row: Pick<WorktreeRefreshRow, 'source_ids' | 'old_head'>, head: string): Promise<boolean> {
-  for (const member of await engine.executeRaw<{ last_commit: string | null }>('SELECT last_commit FROM sources WHERE id = ANY($1::text[])', [row.source_ids])) {
+  for (const member of await (await engine.refreshStore()).memberCommits(row.source_ids)) {
     if (!member.last_commit || member.last_commit === head || await ancestry(git, root, member.last_commit, head) === true) continue;
     if (await ancestry(git, root, row.old_head, member.last_commit) !== false) return true;
   }
@@ -220,12 +214,11 @@ async function replanOnOwnCommits(engine: BrainEngine, git: Git, root: string, r
   if (upstream.code !== 0 || upstream.stdout.trim() !== row.upstream_ref) return null;
   const target = await revParse(git, root, '@{upstream}');
   if (!target || (target !== head && !await isAncestor(git, root, head, target)) || !await isAncestor(git, root, row.target_head, target)) return null;
-  const [replanned] = await engine.transaction(async tx => {
-    await tx.executeRaw("SELECT set_config('synchronous_commit','on',true)");
-    return tx.executeRaw<WorktreeRefreshRow>(`UPDATE persistence_worktree_refreshes SET old_head=$2,target_head=$3,updated_at=now()
-      WHERE id=$1::uuid AND state='fenced' AND (outcome->>'merge_started') IS DISTINCT FROM 'true' RETURNING *`, [row.id, head, target]);
+  return engine.transaction(async tx => {
+    const store = await tx.refreshStore();
+    await store.settings('synchronous_commit');
+    return store.replan(row.id, head, target);
   });
-  return replanned ?? null;
 }
 /**
  * GBEV-44, GST-1674: a `fenced` row whose merge never started (`outcome.merge_started` is still false; it turns true, durably, just before
@@ -431,12 +424,10 @@ async function configuredMs(engine: BrainEngine, flag: number | undefined, env: 
 export function refreshLockPath(worktreeId: string): string { return join(persistenceHome(), 'locks', `refresh-${worktreeId}.lock`); }
 
 async function readActiveRefresh(engine: BrainEngine, worktreeId: string): Promise<WorktreeRefreshRow | null> {
-  const [row] = await engine.executeRaw<WorktreeRefreshRow>(`SELECT * FROM persistence_worktree_refreshes
-    WHERE worktree_id=$1::uuid AND state IN ${ACTIVE_REFRESH_STATES_SQL}`, [worktreeId]);
-  return row ?? null;
+  return (await engine.refreshStore()).readActive(worktreeId);
 }
 async function readRefresh(engine: BrainEngine, id: string): Promise<WorktreeRefreshRow> {
-  const [row] = await engine.executeRaw<WorktreeRefreshRow>('SELECT * FROM persistence_worktree_refreshes WHERE id=$1::uuid', [id]);
+  const row = await (await engine.refreshStore()).read(id);
   if (!row) {
     throw opError('not_found', 'The worktree refresh record disappeared.',
       `Refresh ${id}'s record is gone, so another process finished or removed it. Check the writer status before refreshing again.`,
@@ -447,10 +438,7 @@ async function readRefresh(engine: BrainEngine, id: string): Promise<WorktreeRef
 /** Conditional transition: returns false when another process already moved the row. */
 async function transition(tx: BrainEngine, row: WorktreeRefreshRow, from: WorktreeRefreshState[], to: WorktreeRefreshState, outcome: Record<string, unknown> = {}): Promise<boolean> {
   const terminal = to === 'completed' || to === 'aborted';
-  const changed = await tx.executeRaw(`UPDATE persistence_worktree_refreshes SET state=$3,outcome=outcome||$4::text::jsonb,updated_at=now(),
-    completed_at=CASE WHEN $5::boolean THEN now() ELSE completed_at END WHERE id=$1::uuid AND state=ANY($2::text[]) RETURNING id`,
-  [row.id, from, to, JSON.stringify(outcome), terminal]);
-  return changed.length === 1;
+  return (await tx.refreshStore()).transition(row.id, from, to, outcome, terminal);
 }
 function refusalOutcome(error: OperationError): Record<string, unknown> {
   return { refusal: { code: error.code, cause: error.message, fix: error.suggestion, docs: error.docs } };
@@ -511,8 +499,7 @@ async function precheck(engine: BrainEngine, git: Git, sourceId: string, fetchTi
     `gbrain sources writer status ${sourceId}, let the owner finish recovery, then gbrain sources refresh ${sourceId}`);
   if (active) throw inProgress(`Refresh ${active.id} of this worktree is ${active.state}, held by ${describeHolder(holderOf(active))}; only one refresh per worktree runs at a time.`,
     sourceId, active.id);
-  const members = (await engine.executeRaw<{ source_id: string }>('SELECT source_id FROM persistence_source_bindings WHERE worktree_id=$1::uuid ORDER BY source_id',
-    [binding.worktree_id])).map(row => row.source_id);
+  const members = await (await engine.refreshStore()).memberIds(binding.worktree_id);
   await assertNoUnfinishedSync(engine, members);
   if (classifyGitCheckout(root) !== 'unknown' && !isOwnGitCheckoutRoot(root)) throw refusal('refresh_no_upstream',
     `The checkout ${root} is not a Git checkout, so there is no upstream to fast-forward to; gbrain never initializes Git on its own.`,
@@ -535,9 +522,7 @@ async function precheck(engine: BrainEngine, git: Git, sourceId: string, fetchTi
   const upstreamRef = upstream.stdout.trim();
   const remote = (await read(['config', '--get', `branch.${branch}.remote`], 1)).stdout.trim();
   const merge = (await read(['config', '--get', `branch.${branch}.merge`], 1)).stdout.trim();
-  const before = publishDiverged ? await upstreamBeforeFetch(read, (await engine.executeRaw<{ target_head: string }>(
-    `SELECT target_head FROM persistence_worktree_refreshes WHERE worktree_id=$1::uuid AND upstream_ref=$2 AND state='completed' ORDER BY created_at DESC LIMIT 100`,
-    [binding.worktree_id, upstreamRef])).map(r => r.target_head)) : null;
+  const before = publishDiverged ? await upstreamBeforeFetch(read, await (await engine.refreshStore()).completedTargets(binding.worktree_id, upstreamRef)) : null;
   if (remote && remote !== '.') {
     const fetched = await timedPhase(run, 'fetch', () => git(['-C', root, '-c', 'core.logAllRefUpdates=true', 'fetch', '--no-tags', '--quiet', remote, merge || branch], fetchTimeoutMs));
     if (fetched.code !== 0) throw refusal('fetch_failed',
@@ -657,12 +642,7 @@ function dirtyRefusal(sourceId: string, overlap: string[], refreshId?: string): 
  * Topology recovery always refuses.
  */
 async function worktreeRecoveryPending(engine: BrainEngine, binding: WorktreeBinding): Promise<boolean> {
-  const probe = async () => (await engine.executeRaw<{ publication: boolean; topology: boolean }>(`SELECT
-    EXISTS (SELECT 1 FROM persistence_requests WHERE worktree_id=$1::uuid AND recovery IS NOT NULL
-      AND NOT (state='running' AND claim_expires_at > now()))
-    OR EXISTS (SELECT 1 FROM persistence_effects WHERE worktree_id=$1::uuid AND recovery IS NOT NULL
-      AND NOT (state='running' AND claim_expires_at > now())) AS publication,
-    EXISTS (SELECT 1 FROM persistence_topology_changes WHERE recovery IS NOT NULL AND recovery->>'worktreeId'=$1::text) AS topology`, [binding.worktree_id]))[0];
+  const probe = async () => (await engine.refreshStore()).recoveryProbe(binding.worktree_id);
   const first = await probe();
   if (first?.topology === true) return true;
   if (first?.publication !== true || !binding.coordination_path) return first?.publication === true;
@@ -678,10 +658,7 @@ async function worktreeRecoveryPending(engine: BrainEngine, binding: WorktreeBin
  * cursors refuse: a company brain's, and a legacy one the first pass has not retired yet.
  */
 async function assertNoUnfinishedSync(engine: BrainEngine, members: string[]): Promise<void> {
-  const [cursor] = await engine.executeRaw<{ source_id: string; header: Record<string, unknown> }>(`SELECT c.completed_keys->0->>'sourceId' AS source_id,
-    c.completed_keys->0 AS header
-    FROM op_checkpoints c WHERE c.op='managed-sync' AND COALESCE(c.completed_keys->0->>'done','false')<>'true'
-    AND c.completed_keys->0->>'sourceId'=ANY($1::text[]) ORDER BY c.updated_at LIMIT 1`, [members]);
+  const cursor = await (await engine.refreshStore()).unfinishedSyncCursor(members);
   if (!cursor) return;
   const header = cursor.header as { processingOptions?: Record<string, boolean>; syncOptions?: Parameters<typeof checkpointRetryCommand>[0]['syncOptions'] };
   const resume = checkpointRetryCommand({ sourceId: cursor.source_id, processingOptions: header.processingOptions, syncOptions: header.syncOptions ?? null });
@@ -690,12 +667,7 @@ async function assertNoUnfinishedSync(engine: BrainEngine, members: string[]): P
 }
 
 async function drainCounts(engine: BrainEngine, worktreeId: string): Promise<{ requests: number; effects: number; recovery: number }> {
-  const [row] = await engine.executeRaw<{ requests: number; effects: number; recovery: number }>(`SELECT
-    (SELECT count(*) FROM persistence_requests r WHERE r.worktree_id=$1::uuid AND (r.state IN ('queued','running','recovering') OR ${RELEASED_DEFERRED('r')}))::int AS requests,
-    (SELECT count(*) FROM persistence_effects WHERE worktree_id=$1::uuid AND kind IN ${CHECKOUT_EFFECT_KINDS_SQL} AND state IN ('queued','running'))::int AS effects,
-    ((SELECT count(*) FROM persistence_requests WHERE worktree_id=$1::uuid AND recovery IS NOT NULL)
-      +(SELECT count(*) FROM persistence_effects WHERE worktree_id=$1::uuid AND recovery IS NOT NULL))::int AS recovery`, [worktreeId]);
-  return { requests: Number(row.requests), effects: Number(row.effects), recovery: Number(row.recovery) };
+  return (await engine.refreshStore()).drainCounts(worktreeId);
 }
 
 async function headOf(git: Git, root: string): Promise<string | null> { return revParse(git, root, 'HEAD'); }
@@ -703,13 +675,13 @@ async function headOf(git: Git, root: string): Promise<string | null> { return r
 /** Step 5: `merged` and the lane B upstream observation, then `syncing`, in one transaction. */
 async function bookkeeping(engine: BrainEngine, row: WorktreeRefreshRow): Promise<void> {
   await engine.transaction(async tx => {
-    await tx.executeRaw("SELECT set_config('synchronous_commit','on',true)");
+    await (await tx.refreshStore()).settings('synchronous_commit');
     if (!await transition(tx, row, ['fenced', 'merged', 'recovery_required'], 'merged')) {
       throw opError('source_changed', 'The refresh record changed under its own lock.',
         `Another process moved refresh ${row.id} for ${row.source_ids.join(', ')} while this one held its lock, so this run stopped after the merge without recording it. Check the writer status, then converge with gbrain sources refresh ${row.source_ids[0]} --resume, which adopts only a HEAD it can verify.`,
         { fix: writerStatusFix(`Shows refresh ${row.id}'s state and the member sources' heads, read-only.`, row.source_ids[0]) });
     }
-    await tx.executeRaw(`UPDATE sources SET upstream_checked_at=now(),upstream_commit=$2,upstream_behind=0 WHERE id=ANY($1::text[])`, [row.source_ids, row.target_head]);
+    await (await tx.refreshStore()).recordMergedUpstream(row.source_ids, row.target_head);
     await transition(tx, row, ['merged'], 'syncing');
   });
 }
@@ -805,8 +777,7 @@ async function boundedMemberSync(budgetMs: number, run?: RefreshRun) {
   };
 }
 async function lastCommit(engine: BrainEngine, sourceId: string): Promise<string | null> {
-  const [row] = await engine.executeRaw<{ last_commit: string | null }>('SELECT last_commit FROM sources WHERE id=$1', [sourceId]);
-  return row?.last_commit ?? null;
+  return (await engine.refreshStore()).sourceLastCommit(sourceId);
 }
 
 function finished(row: WorktreeRefreshRow, sync: { synced: RefreshMemberSync[]; blocked: RefreshSyncBlocked[]; atTarget: boolean }, preserved = row.preserved_uncommitted): WorktreeRefreshResult {
@@ -824,6 +795,8 @@ function finished(row: WorktreeRefreshRow, sync: { synced: RefreshMemberSync[]; 
  * host only; refusals throw catalogue errors (`code`, cause, literal fix, docs). Callers omit `run`, the record of one run (GST-3107).
  */
 export async function refreshWorktree(engine: BrainEngine, sourceId: string, opts: RefreshOptions = {}, run?: RefreshRun): Promise<WorktreeRefreshResult> {
+  // An engine that serves neither raw SQL nor managed worktrees (a user's Rust brain, while the hold is on) refuses by name, before any step.
+  if (!managesWorktrees(engine)) requireRawSql(engine, 'the refresh writer (persistence/worktree-refresh.ts): gbrain sources refresh writes no refresh row here');
   if (!run) return withRefreshRun(engine, { beforeDrain: opts.hooks?.backlog, redact }, next => refreshWorktree(engine, sourceId, opts, next));
   let result: WorktreeRefreshResult;
   try { result = await runRefresh(engine, sourceId, opts, run); }
@@ -861,8 +834,7 @@ async function syncAfterUnfinishedRefresh(engine: BrainEngine, sourceId: string,
   const binding = await getWorktreeBinding(engine, sourceId, hostId);
   if (!binding || binding.owner_host_id !== hostId || !binding.local_path) return NO_OWED_SYNC;
   const root = binding.local_path;
-  const [newest] = await engine.executeRaw<Pick<WorktreeRefreshRow, 'state' | 'source_ids'>>(
-    'SELECT state,source_ids FROM persistence_worktree_refreshes WHERE worktree_id=$1::uuid ORDER BY created_at DESC LIMIT 1', [binding.worktree_id]);
+  const newest = await (await engine.refreshStore()).newest(binding.worktree_id);
   if (newest?.state !== 'aborted') return NO_OWED_SYNC;
   const head = await withGit(git => headOf(git, root));
   if (!head) return NO_OWED_SYNC;
@@ -903,17 +875,21 @@ const redact = (text: string) => {
 };
 const LOOKUP_MS = 3_000;
 /**
- * A best-effort diagnostic read on a refusal path, bounded at LOOKUP_MS: each raw statement (the writer binding's too, not its typed
- * member, which would run past the bound on the engine's own connection) runs under a transaction-local statement_timeout and a
- * signal that cancels it at the bound, so neither the refusal nor a pooled connection waits on it. A read pending at the bound resolves null.
+ * A best-effort diagnostic read on a refusal path, bounded at LOOKUP_MS: each raw statement runs under a transaction-local
+ * statement_timeout and a signal that cancels it at the bound, so neither the refusal nor a pooled connection waits on it.
+ * A read still pending at the bound resolves null.
  */
 async function boundedLookup<T>(engine: BrainEngine, read: (engine: BrainEngine) => Promise<T>): Promise<T | null> {
   const controller = new AbortController();
   const deadlineAt = Date.now() + LOOKUP_MS;
-  const bounded: BrainEngine = new Proxy(engine, { get(target, key) {
+  const bounded = new Proxy(engine, { get(target, key) {
     if (key === 'executeRaw') return (sql: string, params?: unknown[], opts?: object) =>
       target.executeRaw(sql, params, { ...opts, signal: controller.signal, timeoutMs: LOOKUP_MS, deadlineAt });
-    if (key === 'getWorktreeBinding') return (sourceId: string, hostId: string | null) => bounded.executeRaw<WorktreeBinding>(WORKTREE_BINDING_SQL, [sourceId, hostId]).then(([row]) => row ?? null);
+    // The refresh rows are a typed member too: the SQL engines send them through the bounded statement; the Rust store answers them as they are.
+    if (key === 'refreshStore') return async () => target.kind === 'rust' ? target.refreshStore() : sqlRefreshStore(bounded as BrainEngine);
+    // The writer-binding read is a typed member: the engine ends it at the same bound and on the same signal.
+    if (key === 'getWorktreeBinding') return (sourceId: string, hostId: string | null) =>
+      withReadDeadline(deadlineAt, () => target.getWorktreeBinding(sourceId, hostId), controller.signal);
     const value = Reflect.get(target, key, target);
     return typeof value === 'function' ? value.bind(target) : value;
   } });
@@ -1037,7 +1013,8 @@ async function refreshOnce(engine: BrainEngine, sourceId: string, opts: RefreshO
 /** Step 2: native topology + worktree locks, then one transaction inserting the `draining` row. */
 async function fenceDraining(engine: BrainEngine, sourceId: string, plan: Plan, principal: string): Promise<WorktreeRefreshRow> {
   return withTopologyLocks(engine, sourceId, async bindings => engine.transaction(async tx => {
-    await tx.executeRaw("SELECT set_config('synchronous_commit','on',true),set_config('lock_timeout','5s',true)");
+    const store = await tx.refreshStore();
+    await store.settings('fence');
     await lockTopologyPrincipal(tx, principal);
     const sources = await lockTopologyRows(tx, sourceId, bindings);
     const current = bindings.find(binding => binding.worktree_id === plan.binding.worktree_id);
@@ -1045,12 +1022,9 @@ async function fenceDraining(engine: BrainEngine, sourceId: string, plan: Plan, 
       || sources.join(',') !== plan.members.join(',')) {
       throw refusal('refresh_source_changed', 'The worktree ownership or source membership changed after the refresh precheck; nothing moved.', `Retry gbrain sources refresh ${sourceId}`);
     }
-    const [row] = await tx.executeRaw<WorktreeRefreshRow>(`INSERT INTO persistence_worktree_refreshes
-      (worktree_id,source_ids,principal_id,owner_epoch,topology_generation,state,old_head,target_head,upstream_ref,preserved_uncommitted,outcome,barrier_sequence)
-      VALUES($1::uuid,$2::text[],$3::uuid,$4,$5,'draining',$6,$7,$8,$9::text[],$10::text::jsonb,(SELECT max(sequence) FROM persistence_requests)) RETURNING *`,
-    [plan.binding.worktree_id, plan.members, principal, String(current.owner_epoch), String(current.topology_generation),
-      plan.oldHead, plan.targetHead, plan.upstreamRef, plan.preserved, JSON.stringify({ holder: refreshHolder(engine) })]);
-    return row;
+    return store.insertDraining({ worktreeId: plan.binding.worktree_id, sourceIds: plan.members, principalId: principal, ownerEpoch: String(current.owner_epoch),
+      topologyGeneration: String(current.topology_generation), oldHead: plan.oldHead, targetHead: plan.targetHead, upstreamRef: plan.upstreamRef, preserved: plan.preserved,
+      outcome: { holder: refreshHolder(engine) } });
   })).catch(async error => {
     if ((error as { code?: string }).code === '23505' && !classifyOriginUniqueViolation(error)) throw inProgress('Another refresh of this worktree started first.', sourceId);
     if ((error as { code?: string }).code === LOCK_NOT_AVAILABLE) throw await lockTimeoutRefusal(engine, sourceId);
@@ -1072,7 +1046,7 @@ async function lockTimeoutRefusal(engine: BrainEngine, sourceId: string, refresh
         AND EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid = a.pid AND l.granted AND l.mode <> 'AccessShareLock'
           AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
           AND l.relation IN ('persistence_brain'::regclass, 'persistence_worktrees'::regclass, 'sources'::regclass, 'persistence_worktree_refreshes'::regclass))
-      ORDER BY a.xact_start LIMIT 5`));
+      ORDER BY a.xact_start, a.pid LIMIT 5`));
   const error = refusal('refresh_lock_timeout', `The refresh fence of source ${sourceId} waited past its 5 s lock timeout for a brain, worktree, source or refresh row another database transaction holds; nothing moved.`,
     `Retry gbrain sources refresh ${sourceId}. If it repeats, a transaction holding one of those rows is stuck: why lists the oldest candidates, which may not include it, so confirm the blocker on the brain host before ending any transaction.`, refreshId);
   error.why = holders === null ? 'The lookup of open transactions holding those rows failed or took longer than 3 s.'
@@ -1090,7 +1064,7 @@ async function fenceAndMerge(engine: BrainEngine, git: Git, sourceId: string, pl
   try {
     fenced = await withTopologyLocks(engine, sourceId, async bindings => {
       await engine.transaction(async tx => {
-        await tx.executeRaw("SELECT set_config('synchronous_commit','on',true),set_config('lock_timeout','5s',true)");
+        await (await tx.refreshStore()).settings('fence');
         const sources = await lockTopologyRows(tx, sourceId, bindings, row.id);
         const current = bindings.find(binding => binding.worktree_id === row.worktree_id);
         if (!current || String(current.owner_epoch) !== String(row.owner_epoch) || String(current.topology_generation) !== String(row.topology_generation)
@@ -1123,10 +1097,11 @@ async function fenceAndMerge(engine: BrainEngine, git: Git, sourceId: string, pl
         if (dirt.overlap.length) await abort(engine, current, ['fenced'], dirtyRefusal(sourceId, dirt.overlap));
         // GST-1623: the merge runs only when this marked the row; a row recovery moved off `fenced` meanwhile is not merged over.
         const marked = await engine.transaction(async tx => {
-          await tx.executeRaw("SELECT set_config('synchronous_commit','on',true)");
-          return tx.executeRaw(`UPDATE persistence_worktree_refreshes SET outcome=outcome||jsonb_build_object('merge_started',true,'merge_started_at',$2::bigint),updated_at=now() WHERE id=$1::uuid AND state='fenced' RETURNING id`, [row.id, Date.now()]);
+          const store = await tx.refreshStore();
+          await store.settings('synchronous_commit');
+          return store.markMergeStarted(row.id, Date.now());
         });
-        if (!marked.length) throw refusal('refresh_source_changed', 'The refresh record was moved by recovery before the merge; nothing was merged.', `gbrain sources refresh ${sourceId} --resume`, row.id);
+        if (!marked) throw refusal('refresh_source_changed', 'The refresh record was moved by recovery before the merge; nothing was merged.', `gbrain sources refresh ${sourceId} --resume`, row.id);
         let merge = await git(['-C', plan.root, 'merge', '--ff-only', '--no-edit', '--quiet', row.target_head], 120_000);
         let after = await headOf(git, plan.root);
         for (let attempt = 1; attempt < INDEX_LOCK_ATTEMPTS && merge.code !== 0 && after === row.old_head && INDEX_LOCKED.test(merge.stderr); attempt++) {
@@ -1164,7 +1139,7 @@ async function fenceAndMerge(engine: BrainEngine, git: Git, sourceId: string, pl
     const stored = await readRefresh(engine, row.id);
     if (stored.state === 'draining' && error instanceof OperationError) {
       await engine.transaction(async tx => {
-        await tx.executeRaw("SELECT set_config('lock_timeout','5s',true)");
+        await (await tx.refreshStore()).settings('lock_timeout');
         await transition(tx, stored, ['draining'], 'aborted', refusalOutcome(error));
       }).catch(abortError => {
         if ((abortError as { code?: string }).code !== LOCK_NOT_AVAILABLE) throw abortError;
@@ -1178,9 +1153,7 @@ async function fenceAndMerge(engine: BrainEngine, git: Git, sourceId: string, pl
 }
 
 async function hostRoot(engine: BrainEngine, worktreeId: string, hostId = hostIdFor(engine)): Promise<string | null> {
-  const [row] = await engine.executeRaw<{ local_path: string | null }>(
-    'SELECT local_path FROM persistence_host_bindings WHERE worktree_id=$1::uuid AND host_id=$2::uuid', [worktreeId, hostId]);
-  return row?.local_path ?? null;
+  return (await engine.refreshStore()).hostLocalPath(worktreeId, hostId);
 }
 
 /**
@@ -1240,18 +1213,14 @@ export async function resumeWorktreeRefreshes(engine: BrainEngine, opts: { hostI
   const host = opts.hostId ?? hostIdFor(engine);
   const budgetMs = await configuredMs(engine, undefined, 'GBRAIN_REFRESH_SYNC_BUDGET_MS', 'sources.refresh_sync_budget_ms', SYNC_BUDGET_MS).catch(() => SYNC_BUDGET_MS);
   // #9649: a syncing row that has not moved for a whole sync budget is listed even while its members lag (completeSyncedOrphan).
-  const rows = await engine.executeRaw<WorktreeRefreshRow & { stale: boolean }>(`SELECT f.*,f.updated_at<now()-($2::double precision*interval '1 millisecond') AS stale FROM persistence_worktree_refreshes f
-    JOIN persistence_worktrees w ON w.id=f.worktree_id WHERE w.owner_host_id=$1::uuid AND f.state IN ('draining','fenced','merged','syncing') AND (f.state<>'syncing'
-      OR f.updated_at<now()-($2::double precision*interval '1 millisecond') OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id=ANY(f.source_ids) AND (s.last_commit IS NULL OR s.last_commit=f.old_head)))
-    ORDER BY f.state='syncing', f.created_at LIMIT 16`, [host, budgetMs]);
+  const rows = await engine.listResumableRefreshes<WorktreeRefreshRow>(host, budgetMs);
   const listed = new Set(rows.map(row => row.id));
   for (const cache of [laggingSyncing, unreadableHeadLogged]) for (const id of cache.keys()) if (!listed.has(id)) cache.delete(id);
   let moved = 0;
   for (const row of rows) {
     const root = await hostRoot(engine, row.worktree_id, host);
     if (!root) continue;
-    const commits = row.state === 'syncing' ? (await engine.executeRaw<{ last_commit: string | null }>(
-      'SELECT last_commit FROM sources WHERE id=ANY($1::text[]) ORDER BY id', [row.source_ids])).map(source => source.last_commit ?? '').join(',') : null;
+    const commits = row.state === 'syncing' ? (await engine.listSourceLastCommits(row.source_ids)).map(source => source.last_commit ?? '').join(',') : null;
     const lagging = commits === null || row.stale ? undefined : laggingSyncing.get(row.id);
     if (lagging?.commits === commits && Date.now() - lagging.at < LAGGING_RECHECK_MS) continue;
     try {
@@ -1397,8 +1366,7 @@ async function resumeOrAbandon(engine: BrainEngine, sourceId: string, opts: Refr
  * #7679: the caller becomes the row's holder; `previous_holder` keeps the first holder replaced (the refresher that died), so a refused --resume never hides it.
  */
 async function resumeHeld(engine: BrainEngine, git: Git, sourceId: string, refreshId: string, root: string, head: string | null, empty: WorktreeRefreshResult, syncBudgetMs: number, unattended = false, run?: RefreshRun): Promise<WorktreeRefreshResult> {
-  await engine.executeRaw(`UPDATE persistence_worktree_refreshes SET outcome=outcome||jsonb_build_object('holder',$2::text::jsonb,'previous_holder',COALESCE(outcome->'previous_holder',outcome->'holder'))
-    WHERE id=$1::uuid AND state IN ${ACTIVE_REFRESH_STATES_SQL}`, [refreshId, JSON.stringify(refreshHolder(engine))]);
+  await (await engine.refreshStore()).setHolder(refreshId, refreshHolder(engine));
   let row = await withTopologyLocks(engine, sourceId, async () => recoverOne(engine, git, await readRefresh(engine, refreshId), root, unattended), undefined, 30_000);
   if (row.state === 'recovery_required' && head !== null) {
     const moved = await membersPastStart(engine, row, root);
@@ -1464,8 +1432,7 @@ async function adoptOrphanedRefresh(engine: BrainEngine, sourceId: string, syncB
  * freezes a cursor against the pre-refresh HEAD; the next cycle retries.
  */
 export async function assertManagedSyncAllowed(engine: BrainEngine, worktreeId: string, sourceId: string): Promise<void> {
-  const [refresh] = await engine.executeRaw<{ id: string; state: string }>(`SELECT id,state FROM persistence_worktree_refreshes
-    WHERE worktree_id=$1::uuid AND state IN ('draining','fenced','merged','recovery_required')`, [worktreeId]);
+  const refresh = await (await engine.refreshStore()).blocking(worktreeId);
   if (!refresh) return;
   if (refresh.state === 'recovery_required') throw refusal('refresh_recovery_required',
     `Refresh ${refresh.id} could not verify the checkout HEAD of source ${sourceId}; sync stays fenced.`,
@@ -1543,12 +1510,7 @@ export async function refreshHolderReport(engine: BrainEngine, row: Pick<Worktre
 
 /** `gbrain sources writer status`: active refreshes (optionally of one source's worktree) with their holder and the command that moves each on. */
 export async function activeWorktreeRefreshes(engine: BrainEngine, sourceId?: string): Promise<Array<Record<string, unknown>>> {
-  const rows = await engine.executeRaw<WorktreeRefreshRow & { owner_host_id: string | null; deferred_count: number; deferred_oldest_ms: number | null }>(`SELECT f.*,w.owner_host_id::text AS owner_host_id,
-    (SELECT count(*)::int FROM persistence_requests d WHERE d.deferred_refresh_id=f.id AND d.state='deferred') AS deferred_count,
-    (SELECT (EXTRACT(EPOCH FROM now()-min(d.created_at))*1000)::bigint FROM persistence_requests d WHERE d.deferred_refresh_id=f.id AND d.state='deferred') AS deferred_oldest_ms
-    FROM persistence_worktree_refreshes f
-    LEFT JOIN persistence_worktrees w ON w.id=f.worktree_id WHERE f.state IN ${ACTIVE_REFRESH_STATES_SQL}
-    AND ($1::text IS NULL OR $1=ANY(f.source_ids)) ORDER BY f.created_at`, [sourceId ?? null]);
+  const rows = await engine.listActiveWorktreeRefreshRows(sourceId ?? null);
   return Promise.all(rows.map(async row => {
     const report = await refreshHolderReport(engine, row);
     return { refresh_id: row.id, worktree_id: row.worktree_id, state: row.state, source_ids: row.source_ids,
@@ -1564,6 +1526,5 @@ export async function activeWorktreeRefreshes(engine: BrainEngine, sourceId?: st
 
 /** Doctor `worktree_refresh_stuck`: active refreshes older than `minutes`. */
 export async function stuckWorktreeRefreshes(engine: BrainEngine, minutes = 15): Promise<Array<Pick<WorktreeRefreshRow, 'id' | 'state' | 'source_ids' | 'updated_at'>>> {
-  return engine.executeRaw(`SELECT id,state,source_ids,updated_at FROM persistence_worktree_refreshes
-    WHERE state IN ${ACTIVE_REFRESH_STATES_SQL} AND created_at < now()-($1::double precision*interval '1 minute') ORDER BY created_at`, [minutes]);
+  return engine.listStuckWorktreeRefreshes(minutes) as Promise<Array<Pick<WorktreeRefreshRow, 'id' | 'state' | 'source_ids' | 'updated_at'>>>;
 }

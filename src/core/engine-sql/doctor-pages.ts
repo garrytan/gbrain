@@ -7,6 +7,8 @@
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
 
+export type { EngineRawRead } from './cli-reads-ops.ts';
+
 /**
  * The members of this file. Each replaced a statement doctor ran through its deadline-bound executeRaw, so
  * src/core/statement-deadline.ts keeps that bound on them (BOUNDED_TYPED_READS).
@@ -16,12 +18,19 @@ export const DOCTOR_PAGES_MEMBERS: readonly string[] = [
   'countUnverifiedExtractions', 'listContentHashDuplicates', 'countTranscriptImportPages', 'countPageRows',
   'countPagesBySlugPrefix', 'countLivePages', 'readOldestPageCreatedAt', 'countPageTrustTiers', 'countPagesWithMentionLinks',
   'countImageModalityMismatches', 'readImagePageCoverage', 'listFactsPageBodies', 'listBracketPathPages', 'listSlugPathCandidates',
+  'probeSlugSources',
 ];
+
+/** Rows `listOversizedPages` reads: the list limit of the oversized_pages check plus one (a full list means a floor). */
+export const OVERSIZED_PAGE_ROWS = 101;
+/** Candidate rows `listSlugPathCandidates` reads: `SLUG_PATH_SCAN_LIMIT` of the slug_path_mismatch check plus one. */
+export const SLUG_PATH_CANDIDATE_ROWS = 20_001;
 /** Every slug slugifyPath changes matches: a hyphen run or edge hyphen, an empty segment, any character outside a-z0-9/._- (a superset: a CJK slug matches and derives unchanged). */
 export const SLUG_PATH_CANDIDATE_PATTERN = '[^a-z0-9/._-]|--|-/|/-|^-|-$|//';
 
 export interface OversizedPageRow { slug: string; source_id: string; bytes: number }
-export interface ScraperJunkRow { slug: string; source_id: string; title: string; body_head: string | null; tl_head: string; frontmatter: Record<string, unknown> | null }
+/** `segmented`: the page keeps its body in segments, so `body_head` is NULL and only its title is assessed. */
+export interface ScraperJunkRow { slug: string; source_id: string; title: string; body_head: string | null; tl_head: string; frontmatter: Record<string, unknown> | null; segmented: boolean }
 export interface RawProvenanceGaps { count: number; slugs: string[] }
 export interface ContentHashDuplicateRow { source_id: string; content_hash: string; slugs: string }
 export interface TrustTierCount { tier: string | null; n: number }
@@ -29,6 +38,8 @@ export interface ImagePageCoverage { image_pages: number; without_image_vector: 
 export interface FactsPageBody { slug: string; source_id: string; segmented: boolean; body: string | null }
 export interface BracketPathPage { slug: string; source_id: string; source_path: string }
 export interface SlugPathCandidate { source_id: string; slug: string; source_path: string }
+/** One candidate slug and a source among `default` and the probed source holding a live page at it; `source_id` null: neither does. */
+export interface SlugSourceRow { slug: string; source_id: string | null }
 /** A frontmatter key doctor counts pages by. */
 export type PageMarker = 'quarantine' | 'content_flag';
 
@@ -44,7 +55,7 @@ const OVERSIZED_PAGES_SQL = `SELECT p.slug, p.source_id,
 const SCRAPER_JUNK_LIMITED_SQL = `SELECT p.slug, p.source_id, p.title,
                   LEFT(p.compiled_truth, 2048) AS body_head,
                   LEFT(COALESCE(p.timeline, ''), 1024) AS tl_head,
-                  p.frontmatter
+                  p.frontmatter, p.body_storage = 'segmented' AS segmented
              FROM pages p
             WHERE p.deleted_at IS NULL
             ORDER BY p.updated_at DESC
@@ -53,7 +64,7 @@ const SCRAPER_JUNK_LIMITED_SQL = `SELECT p.slug, p.source_id, p.title,
 const SCRAPER_JUNK_ALL_SQL = `SELECT p.slug, p.source_id, p.title,
                   LEFT(p.compiled_truth, 2048) AS body_head,
                   LEFT(COALESCE(p.timeline, ''), 1024) AS tl_head,
-                  p.frontmatter
+                  p.frontmatter, p.body_storage = 'segmented' AS segmented
              FROM pages p
             WHERE p.deleted_at IS NULL`;
 
@@ -140,6 +151,17 @@ const IMAGE_PAGE_COVERAGE_SQL = `SELECT count(*)::int AS image_pages,
 const FACTS_PAGE_BODIES_SQL = `SELECT p.slug, p.source_id, p.body_storage = 'segmented' AS segmented, left(coalesce(p.compiled_truth, p.truth_lead), 65536) AS body
          FROM pages p WHERE p.type = 'facts' AND p.deleted_at IS NULL ORDER BY p.source_id COLLATE "C", p.slug COLLATE "C"`;
 
+/** The multi_source_drift existence probe (src/core/multi-source-drift.ts `batchProbeExistence`), byte for byte. */
+const SLUG_SOURCE_PROBE_SQL = `
+    WITH candidates(slug) AS (SELECT unnest($1::text[]))
+    SELECT c.slug, p.source_id
+    FROM candidates c
+    LEFT JOIN pages p
+      ON p.slug = c.slug AND p.deleted_at IS NULL
+         AND p.source_id IN ('default', $2::text)
+    ORDER BY c.slug, p.source_id
+  `;
+
 const BRACKET_PATH_PAGES_SQL = `SELECT slug, source_id, source_path FROM pages
           WHERE source_path IS NOT NULL AND deleted_at IS NULL
             AND (source_path LIKE '%[%' OR source_path LIKE '%]%'
@@ -152,6 +174,34 @@ const SLUG_PATH_CANDIDATES_SQL = `SELECT p.source_id, p.slug, p.source_path FROM
 const SLUG_PATH_CANDIDATES_IN_SOURCES_SQL = `SELECT p.source_id, p.slug, p.source_path FROM pages p JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE
         WHERE p.deleted_at IS NULL AND NULLIF(btrim(p.source_path), '') IS NOT NULL AND p.slug ~ $1 AND p.source_id = ANY($2::text[])
         ORDER BY p.id LIMIT 20001`;
+
+/** The statement of each read, for the test that pins them to the text the checks built. */
+export const DOCTOR_PAGES_SQL = {
+  oversizedPages: OVERSIZED_PAGES_SQL,
+  scraperJunkLimited: SCRAPER_JUNK_LIMITED_SQL,
+  scraperJunkAll: SCRAPER_JUNK_ALL_SQL,
+  markedPages: MARKED_PAGES_SQL,
+  oversizedCorePages: OVERSIZED_CORE_PAGES_SQL,
+  rawProvenanceCount: RAW_PROVENANCE_COUNT_SQL,
+  rawProvenanceSample: RAW_PROVENANCE_SAMPLE_SQL,
+  unverifiedExtractions: UNVERIFIED_EXTRACTIONS_SQL,
+  unverifiedExtractionsInSource: UNVERIFIED_EXTRACTIONS_IN_SOURCE_SQL,
+  contentHashDuplicates: CONTENT_HASH_DUPLICATES_SQL,
+  transcriptImportPages: TRANSCRIPT_IMPORT_PAGES_SQL,
+  pageRows: PAGE_ROWS_SQL,
+  pagesBySlugPrefix: PAGES_BY_SLUG_PREFIX_SQL,
+  livePages: LIVE_PAGES_SQL,
+  oldestPage: OLDEST_PAGE_SQL,
+  pageTrustTiers: PAGE_TRUST_TIERS_SQL,
+  pagesWithMentions: PAGES_WITH_MENTIONS_SQL,
+  imageModalityMismatch: IMAGE_MODALITY_MISMATCH_SQL,
+  imagePageCoverage: IMAGE_PAGE_COVERAGE_SQL,
+  factsPageBodies: FACTS_PAGE_BODIES_SQL,
+  bracketPathPages: BRACKET_PATH_PAGES_SQL,
+  slugSourceProbe: SLUG_SOURCE_PROBE_SQL,
+  slugPathCandidates: SLUG_PATH_CANDIDATES_SQL,
+  slugPathCandidatesInSources: SLUG_PATH_CANDIDATES_IN_SOURCES_SQL,
+} as const;
 
 /** Live pages without an `embed_skip` marker whose body and timeline together are over `minBytes`, largest first (at most 101). */
 export async function listOversizedPages(raw: EngineRawRead, minBytes: number): Promise<OversizedPageRow[]> {
@@ -268,4 +318,12 @@ export async function listSlugPathCandidates(raw: EngineRawRead, sourceIds: stri
   return sourceIds
     ? raw<SlugPathCandidate>(SLUG_PATH_CANDIDATES_IN_SOURCES_SQL, [SLUG_PATH_CANDIDATE_PATTERN, sourceIds])
     : raw<SlugPathCandidate>(SLUG_PATH_CANDIDATES_SQL, [SLUG_PATH_CANDIDATE_PATTERN]);
+}
+
+/**
+ * For each of `slugs` (one row per candidate, a slug given twice answers twice), each source among `default` and
+ * `sourceId` with a live page at it, or one row with a null `source_id` when neither has one; by slug, then source.
+ */
+export async function probeSlugSources(raw: EngineRawRead, slugs: readonly string[], sourceId: string): Promise<SlugSourceRow[]> {
+  return raw<SlugSourceRow>(SLUG_SOURCE_PROBE_SQL, [[...slugs], sourceId]);
 }

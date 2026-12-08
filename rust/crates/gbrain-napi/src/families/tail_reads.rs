@@ -12,7 +12,7 @@ use napi_derive::napi;
 use serde_json::Value;
 
 use crate::store_binding::{Brain, required};
-use gbrain_store::tail_reads::{LiveChunksInput, LiveTakesInput};
+use gbrain_store::tail_reads::{LiveChunksInput, LiveTakesInput, VersionHistoryPagesInput};
 
 #[napi]
 impl Brain {
@@ -54,6 +54,20 @@ impl Brain {
         self.run(env, move |s| {
             let ids: Vec<i64> = required(page_ids, "readPagesForVersionHistory pageIds")?;
             s.read_pages_for_version_history(&ids)
+        })
+    }
+
+    /// `readVersionHistoryPageRows({ ids, slug, sourceId, sourceIds })`: `[{ id, source_id, deleted }]`.
+    #[napi]
+    pub fn read_version_history_page_rows<'env>(
+        &self,
+        env: &'env Env,
+        input: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let input: VersionHistoryPagesInput =
+                required(input, "readVersionHistoryPageRows input")?;
+            s.read_version_history_page_rows(&input)
         })
     }
 }

@@ -11,6 +11,8 @@ import { CONNECTOR_KIND_LIST_SQL } from '../persistence/connector-kinds.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 
+export type { EngineRawRead } from './cli-reads-ops.ts';
+
 /**
  * The members of this file. Each replaced a statement doctor ran through its deadline-bound executeRaw, so
  * src/core/statement-deadline.ts keeps that bound on them (BOUNDED_TYPED_READS).
@@ -100,7 +102,7 @@ export async function countLegacyUnknownBySource(raw: EngineRawRead, ceilings: L
 /** A column of one of the tables the trust backfill classifies. */
 export interface TrustColumnRow { table_name: string; column_name: string }
 
-const TRUST_COLUMN_TABLES = ['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests'];
+const TRUST_COLUMN_TABLES = ['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests', 'derivation_inputs', 'page_projection_jobs'];
 
 const LIST_TRUST_COLUMNS_SQL = `SELECT table_name, column_name FROM information_schema.columns
       WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`;
@@ -143,7 +145,11 @@ const CLAIM_LIFTED_SQL = {
   timeline_entries: "SELECT count(*) AS n FROM timeline_entries WHERE write_origin->>'channel' IN ('trust_claim', 'trust_backfill', 'trust_relower') AND write_origin->'owner_decision' IS NULL",
 } as const;
 
-/** Rows of `table` eligible for relower (`trust_claim`, `trust_backfill`, or `trust_relower` with no `owner_decision`), whatever their source. */
+/**
+ * Rows of `table` eligible for relower: written by a source claim, a trust backfill or a relower (`write_origin.channel`
+ * `trust_claim`, `trust_backfill`, `trust_relower`) that no owner decision (`trust confirm`, `trust lower`) has settled
+ * since, whatever their source: the rows `trust claim-sources --relower` may lower (#10178, #11106).
+ */
 export async function countClaimLiftedRows(raw: EngineRawRead, table: ClaimLiftTable): Promise<number> {
   const [row] = await raw<{ n: number | string }>(CLAIM_LIFTED_SQL[table]);
   return Number(row?.n ?? 0);

@@ -9,6 +9,7 @@ pub mod doctor_acc;
 pub mod doctor_brain;
 pub mod doctor_checkpoints;
 pub mod doctor_derived;
+pub mod doctor_derived_cover;
 pub mod doctor_derived_health;
 pub mod doctor_derived_ledgers;
 pub mod doctor_drift;
