@@ -563,7 +563,7 @@ for (const backend of testBackends()) {
       expect(recEntry.legacy_unknown).toBe(0);
       expect(recEntry.claimable).toBe(false);
       expect(recEntry.blocker).toBe('no_legacy_rows');
-      expect(typeof await hasUnclaimedLegacySources({ executeRaw: (sql, params) => engine.executeRaw(sql, params) })).toBe('boolean');
+      expect(typeof await hasUnclaimedLegacySources(engine)).toBe('boolean');
 
       // Adding a non-lowering write_origin unknown page (e.g. put_page before trust classification) restores legacy_unknown = 1
       // and allows runTrustBackfill to classify it while leaving the three explicitly lowered unknown rows at unknown.

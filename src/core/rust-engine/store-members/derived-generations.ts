@@ -1,0 +1,65 @@
+/**
+ * The generation ledger statements (engine-sql/derived-generations.ts) on a Rust brain: the store's `derived_generations`
+ * family (rust/crates/gbrain-store/src/generations.rs) holds the rows and items. Each member is one store write or read,
+ * so a member that throws writes nothing; inside `transaction` its writes commit or roll back with the transaction.
+ * The attempt counters (`derived_generation_attempts`) and the retirement valve (`derived_generation_valve`) live in
+ * the same family.
+ */
+import type { GenerationRowKey, LiveGenerationRow } from '../../engine-sql/derived-generations.ts';
+import type { LedgerScrubCounts } from '../../engine-sql/generation-ledger.ts';
+import { checkedRepairFilter } from '../../engine-sql/generation-repair.ts';
+import type { GenerationRepairFilter, HeldGenerationListRow } from '../../engine-sql/generation-repair.ts';
+import { checkGenerationPageRowsQuery, type GenerationPageRow, type GenerationPageRowsQuery } from '../../engine-sql/generation-page-rows.ts';
+import { checkGenerationVersionProducer, type AtomOriginInputRow, type AtomWriteReceiptRow, type GenerationVersionProducer, type ProducerVersionRow }
+  from '../../engine-sql/generation-atom-reads.ts';
+import { storeCall, type StoreMember } from './common.ts';
+
+/** The live generation of `key` with its owned items, or null. */
+export const readLiveGenerationRow: StoreMember<[key: GenerationRowKey], LiveGenerationRow | null> = async (brain, key) =>
+  storeCall({ member: 'readLiveGenerationRow', sourceId: key.sourceId }, () => brain.readLiveGenerationRow(key));
+
+/** Whether the key's live row is a restore. */
+export const readGenerationRestored: StoreMember<[key: GenerationRowKey], boolean> = async (brain, key) =>
+  storeCall({ member: 'readGenerationRestored', sourceId: key.sourceId }, () => brain.readGenerationRestored(key));
+
+/** Deletes the `tie` held rows of `kind` in `sourceId` whose owner key starts with `ownerPrefix`. */
+export const clearTieHeldGenerationRows: StoreMember<[sourceId: string, kind: string, ownerPrefix: string], void> = async (brain, sourceId, kind, ownerPrefix) => {
+  await storeCall({ member: 'clearTieHeldGenerationRows', sourceId }, () => brain.clearTieHeldGenerationRows(sourceId, kind, ownerPrefix));
+};
+
+/** The page purge scrub of `slug` (held fence rows of `fenceKinds`, preimages, proposals and fence blocks). */
+export const scrubGenerationPageRows: StoreMember<[sourceId: string, fenceKinds: readonly string[], slug: string], LedgerScrubCounts> =
+  async (brain, sourceId, fenceKinds, slug) =>
+    storeCall({ member: 'scrubGenerationPageRows', sourceId }, () => brain.scrubGenerationPageRows(sourceId, [...fenceKinds], slug));
+
+/** The fact purge scrub: every preimage, held proposal, held context and fence block that carries a lowercase needle. */
+export const scrubGenerationTextRows: StoreMember<[sourceId: string, needles: readonly string[]], LedgerScrubCounts> = async (brain, sourceId, needles) =>
+  storeCall({ member: 'scrubGenerationTextRows', sourceId }, () => brain.scrubGenerationTextRows(sourceId, [...needles]));
+
+/** The held rows of `kind`, filtered, in id order. */
+export const listHeldGenerationRows: StoreMember<[sourceIds: readonly string[], kind: string, filter: GenerationRepairFilter], HeldGenerationListRow[]> =
+  async (brain, sourceIds, kind, filter) => {
+    const checked = checkedRepairFilter(filter);
+    return storeCall({ member: 'listHeldGenerationRows' }, () => brain.listHeldGenerationRows([...sourceIds], kind, { ...checked }));
+  };
+
+/** The page rows a page generation adapter reads, deleted rows included, by slug (`generations/page_rows.rs`). */
+export const readGenerationPageRows: StoreMember<[query: GenerationPageRowsQuery], GenerationPageRow[]> = async (brain, query) => {
+  checkGenerationPageRowsQuery(query);
+  return storeCall({ member: 'readGenerationPageRows', sourceId: query.sourceId }, () => brain.readGenerationPageRows(query));
+};
+
+/** A live page origin's input pin row, or null (`generations/atom_reads.rs`). */
+export const readAtomOriginInput: StoreMember<[sourceId: string, slug: string], AtomOriginInputRow | null> = async (brain, sourceId, slug) =>
+  storeCall({ member: 'readAtomOriginInput', sourceId }, () => brain.readAtomOriginInput(sourceId, slug));
+
+/** The stored versions `producer` wrote of the pages `slugs`, in no set order. */
+export const listProducerVersionRows: StoreMember<[sourceId: string, slugs: readonly string[], producer: GenerationVersionProducer], ProducerVersionRow[]> =
+  async (brain, sourceId, slugs, producer) => {
+    checkGenerationVersionProducer(producer);
+    return storeCall({ member: 'listProducerVersionRows', sourceId }, () => brain.listProducerVersionRows(sourceId, [...slugs], producer));
+  };
+
+/** The committed managed atom write receipts with content of the pages `slugs`, in no set order. */
+export const listAtomWriteReceipts: StoreMember<[sourceId: string, slugs: readonly string[]], AtomWriteReceiptRow[]> = async (brain, sourceId, slugs) =>
+  storeCall({ member: 'listAtomWriteReceipts', sourceId }, () => brain.listAtomWriteReceipts(sourceId, [...slugs]));

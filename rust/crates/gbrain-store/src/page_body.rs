@@ -46,6 +46,7 @@ use crate::pages::{
 use crate::{Result, Store, StoreError, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub mod derivation_sweep;
@@ -1463,17 +1464,27 @@ impl Store {
         options: &ShellOptions,
     ) -> Result<Value> {
         let slug = validate_slug(slug)?;
+        // The INSERT draws its page id while it builds the row, so every refusal the database makes
+        // (a missing value, the source's foreign key, a taken slug or origin) comes after the draw;
+        // only a value that cannot be bound (a date, a smallint) refuses before it.
         let source_id = options.source_id.clone().ok_or_else(|| {
             violation("null value in column \"source_id\" of relation \"pages\" violates not-null constraint")
-        })?;
-        let page_type = meta_type(meta)?;
+        });
+        let page_type = meta_type(meta);
         let effective_date = meta
             .effective_date
             .as_deref()
             .map(|d| parse_time(d, "createSegmentedPageShell effective_date"))
             .transpose()?;
+        let chunker_version = smallint_chunker_version(meta)?.unwrap_or(0);
         let now = self.env.now_micros();
-        self.write(|tx| {
+        let drawn = Cell::new(false);
+        let out = self.write(|tx| {
+            drawn.set(false);
+            let drawn_id = next_id(tx, NEXT_PAGE_ID)?;
+            drawn.set(true);
+            let source_id = source_id.clone()?;
+            let page_type = page_type.clone()?;
             if crate::sources::read_source(&*tx, &source_id)?.is_none() {
                 return Err(violation(format!(
                     "insert into \"pages\" violates foreign key: source \"{source_id}\" does not exist"
@@ -1487,7 +1498,7 @@ impl Store {
             // One live page per recorded origin (PGLite's pages_live_origin_key).
             crate::pages::assert_origin_unclaimed(&*tx, &source_id, &slug, None, meta.source_path.as_deref())?;
             let record = PageRecord {
-                id: next_id(tx, NEXT_PAGE_ID)?,
+                id: drawn_id,
                 source_id: source_id.clone(),
                 slug: slug.clone(),
                 page_type: page_type.clone(),
@@ -1498,7 +1509,7 @@ impl Store {
                 timeline: PageText::null(),
                 frontmatter: meta.frontmatter.clone().unwrap_or_default().into(),
                 content_hash: None,
-                chunker_version: Some(smallint_chunker_version(meta)?.unwrap_or(0)),
+                chunker_version: Some(chunker_version),
                 source_path: meta.source_path.clone(),
                 knowledge_revision: self.env.new_uuid(),
                 text_projection_revision: None,
@@ -1530,7 +1541,11 @@ impl Store {
             };
             put_json(tx, &body_key(record.id), &state)?;
             Ok(json!({ "id": record.id }))
-        })
+        });
+        if out.is_err() {
+            self.burn_page_id(&drawn);
+        }
+        out
     }
 
     /// `flipBodyGeneration(input)`: publishes the staging's rows as generation

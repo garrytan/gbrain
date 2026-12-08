@@ -62,6 +62,7 @@ import {
   copyMigrationSources, copyPageLinksToTarget, copyPageToTarget,
 } from '../src/commands/migrate-engine.ts';
 import { deleteSourceRow } from '../src/core/source-delete.ts';
+import { readMigrationRederiveState, readMigrationRows } from '../src/core/engine-sql/engine-migration.ts';
 import { v348 } from '../src/core/schema-migrations/v348-backfill-needs-rederive-source-id.ts';
 import { structuralExactLookup } from '../src/core/search/exact-lookup.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
@@ -799,19 +800,30 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
   }), 120_000);
 
   test('a failed column probe stops the facts and open-loop copies instead of reading as a missing table', async () => {
-    const failing = { executeRaw: async () => { throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }); } } as unknown as BrainEngine;
-    const noTable = { executeRaw: async () => [] } as unknown as BrainEngine;
-    const withTable = { executeRaw: async (sql: string) => (sql.includes('information_schema') ? [{ column_name: 'id' }] : []) } as unknown as BrainEngine;
+    // The source side reads through the typed members (readMigrationRows, getLinks, readMigrationRederiveState), so a mock
+    // source answers them with the real statements over its own executeRaw: a failed probe still throws, a missing table still reads as none.
+    const typed = (executeRaw: (sql: string) => Promise<unknown[]>) => ({
+      executeRaw,
+      readMigrationRows: (table: Parameters<typeof readMigrationRows>[1]) => readMigrationRows({ executeRaw } as never, table),
+      readMigrationRederiveState: () => readMigrationRederiveState({ executeRaw } as never),
+    }) as unknown as BrainEngine;
+    const timeout = () => Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+    const failing = typed(async () => { throw timeout(); });
+    const noTable = typed(async () => []);
+    const withTable = typed(async (sql: string) => (sql.includes('information_schema') ? [{ column_name: 'id' }] : []));
     await expect(copyMigrationFacts(failing, noTable)).rejects.toThrow('statement timeout');
     await expect(copyMigrationFacts(withTable, failing)).rejects.toThrow('statement timeout');
     await expect(copyMigrationSimpleTable(failing, noTable, 'open_loops')).rejects.toThrow('statement timeout');
     await expect(copyMigrationSimpleTable(withTable, failing, 'open_loops')).rejects.toThrow('statement timeout');
     expect(await copyMigrationFacts(noTable, noTable)).toMatchObject({ copied: 0, table_missing: true });
     expect(await copyMigrationSimpleTable(noTable, noTable, 'open_loops')).toMatchObject({ copied: 0, table_missing: true });
-    const failingLinks = { executeRaw: failing.executeRaw, getLinks: async () => [] } as unknown as BrainEngine;
+    const failingLinks = { executeRaw: failing.executeRaw, getLinks: async () => { throw timeout(); } } as unknown as BrainEngine;
     await expect(copyPageLinksToTarget(failingLinks, noTable, { slug: 'notes/a', source_id: 'default' })).rejects.toThrow('statement timeout');
-    const missingFacts = { executeRaw: async () => { throw Object.assign(new Error('relation "facts" does not exist'), { code: '42P01' }); } } as unknown as BrainEngine;
-    const missingRederive = { executeRaw: async () => { throw Object.assign(new Error('relation "needs_rederive" does not exist'), { code: '42P01' }); } } as unknown as BrainEngine;
+    const missingFacts = typed(async () => { throw Object.assign(new Error('relation "facts" does not exist'), { code: '42P01' }); });
+    const missingRederive = typed(async (sql: string) => {
+      if (!sql.includes('needs_rederive')) return [];
+      throw Object.assign(new Error('relation "needs_rederive" does not exist'), { code: '42P01' });
+    });
     await expect(copyMigrationNeedsRederive(missingFacts, noTable)).rejects.toThrow('facts');
     expect(await copyMigrationNeedsRederive(missingRederive, noTable)).toBe(0);
   });

@@ -35,58 +35,63 @@
  */
 import { relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import type { SourceStateOptions } from '../engine-sql/write-misc.ts';
+import { PAGE_PURGE_TOMBSTONES_SQL } from '../engine-sql/page-purge.ts';
+import { SOURCE_PURGE_EPOCH_SQL } from '../engine-sql/sync-reason-reads.ts';
 import { isBulkConfigExcludedKey } from '../config-snapshot.ts';
 import { OperationError } from '../ops/contract.ts';
 import { withoutReadDeadline } from '../read-deadline.ts';
 import { authorizeStoredRequest, sharedWriterRow, storedAuthorizationReads } from './authority.ts';
 import { hostIdFor } from './identity.ts';
-import { acquireWorktree, acquireWorktreeShared, getWorktreeBinding, guardOwnership, joinWorktreeLease, MANAGED_MODE_SQL } from './ownership.ts';
+import { acquireWorktree, acquireWorktreeShared, getWorktreeBinding, guardOwnership, joinWorktreeLease, MANAGED_MODE_SQL, sharedWorktreeBinding } from './ownership.ts';
 import { isLockOpenFailure, type NativeLockHandle } from './native-lock.ts';
-import { awaitLaneBegin, awaitLaneTurn, LaneAbort, laneApplyBegin, laneClaimed, laneFinished, lanePolicy, stepDownLanes, type LaneState } from './sync-lanes.ts';
-import { laneFaultBlockedReason, windowPredecessor } from './sync-window.ts';
-import { clearResolvedRecoveries, ENSURE_COUNTERS_SQL, getWriteRequestById, LOCK_COUNTERS_SQL, markDispatched, markRecovering, prepareRecoveries,
+import { clearResolvedRecoveries, getWriteRequestById, markDispatched, markRecovering, prepareRecoveries,
   foregroundPriority, independentGroup, publicationGroupKey, reclaimReleasedWrite, releaseUnpublishedClaim, renewGroupClaims, syncGroup } from './journal.ts';
 import { principalKey, requestPrincipal, type FileRecoveryRecord, type WriteRequest } from './model.ts';
 import { CLAIM_LOST, DEFAULT_CLAIM_LEASE_TIMING, endLostLease, holdClaimForPublication, startClaimLease, type ClaimLeaseTiming } from './claim-lease.ts';
 import { claimPhaseStamp, enterClaimPhase, startClaimPhase, type ClaimPhaseClock } from './claim-phase.ts';
 import { DEFAULT_PREPARATION_POLICY, preparationBudgetMs, startPreparation, type PreparationPolicy, type PreparationRun } from './preparation-budget.ts';
-import { setMemberAttribution, withCoordinatedWrite } from './context.ts';
+import { setMemberAttributionIn, withCoordinatedWrite } from './context.ts';
+import { SOURCE_TRUST_CONFIG_SQL } from '../trust/channel.ts';
 import { publicationAttribution } from './attribution.ts';
-import { tryAcquirePublicationCapacity } from './pool-capacity.ts';
 import { queuePublicationEffects, queuesMentionLinks, reconcileFinishedBatch } from './effect-journal.ts';
 import { timePublicationStep } from './publication-timing.ts';
 import { assertUnboundPublication, classifyUnboundPage } from './unbound-source.ts';
 import { boundPublication, declarePublication, publicationLeaseMs, publicationTransaction, type PublicationBound } from './publication-deadline.ts';
-import { classifyMirrorPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
-import { commitThroughDoor, doorMarker, sourceCanonicalGit, strictChanged } from './git-door.ts';
 import { settleGroupCommitNotes } from './change-reason.ts';
 import { assertNoPrivateCommit, declareStrictPublication } from './git-declared.ts';
 import { authorizePageVisibility } from './page-visibility.ts';
-import { withFilesystemPublication } from './filesystem-guard.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
-import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
 import { isStreamedContent } from './large-file.ts';
-import { sharedReadFailure } from './bounded-reads.ts';
 import { chargedInterruption, decoratePublicationOutcome, finishPreparationStalled, finishUnpublishedFailure, pageRecoveryRecord, persistenceFileHash, preparationAbortReason,
   publicationPostimage, publishMutation, publishPersistenceFile, recoverPublication, releaseChargedInterruption, type PreparedMutation, type PublicationHooks } from './coordinator.ts';
 import { withAttempt } from './publication-failure.ts';
 import { chargedInterruptionDetail, transientInterruption, type TransientInterruption } from './transient-retry.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { jsonBytes } from './digest.ts';
-import { EFFECT_BYTES_SQL, retainedReceiptBytes, TRUE_UP_CLAMP_SQL } from './receipt-bytes.ts';
-import { readJournalLimits } from './limits.ts';
+import { retainedReceiptBytes } from './receipt-bytes.ts';
 import type { JournalLimits } from './model.ts';
 import { writerStamp } from './writer-versions.ts';
 import { recordPublicationFenceTrend } from '../fence-repair/census-store.ts';
 import { faultHookInstalled, faultPoint, type PublicationBoundary } from './fault-points.ts';
 import { assertMutationProtocol } from './protocol.ts';
 import { writeSwitchOn } from './switches.ts';
-import { importGroupReads, type ImportGroupReads } from './import-reads.ts';
 import { withScreeningPaths } from './screening-paths.ts';
 import { publicationBeliefOptions, withBeliefBatch } from '../belief/ledger.ts';
-import { markBeliefCommits } from '../belief/append.ts';
 import { PAGE_CHANGED_DURING_PREPARATION_MESSAGE } from './verb-errors.ts';
-import type { SourceStateOptions } from '../engine-sql/write-misc.ts';
+import { awaitLaneBegin, awaitLaneTurn, LaneAbort, laneApplyBegin, laneClaimed, laneFinished, lanePolicy, stepDownLanes } from './sync-lanes.ts';
+import type { LaneState } from './sync-lanes.ts';
+import { laneFaultBlockedReason, windowPredecessor } from './sync-window.ts';
+import { tryAcquirePublicationCapacity } from './pool-capacity.ts';
+import { classifyMirrorPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
+import { commitThroughDoor, doorMarker, sourceCanonicalGit, strictChanged } from './git-door.ts';
+import { withFilesystemPublication } from './filesystem-guard.ts';
+import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
+import { sharedReadFailure } from './bounded-reads.ts';
+import { readJournalLimits } from './limits.ts';
+import { importGroupReads } from './import-reads.ts';
+import type { ImportGroupReads } from './import-reads.ts';
+import { markBeliefCommits } from '../belief/append.ts';
 
 /** A `put_pages` or managed import group publishes at most this many pages per transaction, so one commit stays a few seconds long. */
 export const PAGE_BATCH_GROUP_MAX = 8;
@@ -168,6 +173,11 @@ function groupReads(tx: BrainEngine): BrainEngine {
       STABLE_IN_GROUP.has(flat(sql)) ? once(JSON.stringify([flat(sql), params ?? null]), () => target.executeRaw(sql, params, opts)) : target.executeRaw(sql, params, opts);
     // The typed owner-binding read (the effect journal's Git target) shares the HOST_BINDING_SQL answer, so the group
     // reads the binding once whichever way it is asked first.
+    // The group's store sends the owner binding's statement through the same once-per-group answer.
+    if (key === 'groupPublishStore') return async () => {
+      const store = await target.groupPublishStore();
+      return { ...store, hostBinding: (worktreeId: string) => once<{ local_path: string | null }[]>(JSON.stringify([flat(HOST_BINDING_SQL), [worktreeId]]), () => store.hostBinding(worktreeId)) };
+    };
     if (key === 'readOwnerHostBinding') return (worktreeId: string) =>
       once<{ local_path: string | null }[]>(JSON.stringify([flat(HOST_BINDING_SQL), [worktreeId]]),
         () => target.readOwnerHostBinding(worktreeId).then(path => path === null ? [] : [{ local_path: path }]))
@@ -189,9 +199,9 @@ function groupReads(tx: BrainEngine): BrainEngine {
 /**
  * #5984: reads a claimed group's preparation repeats for every member and that
  * publication checks again inside the group transaction (the local writer, the
- * source root, the coordinator switch, the shared skill packs, still raw in
- * knowledge-guard.ts); the source's own row (`getSource`, `readSourceState`)
- * and its worktree binding (`getWorktreeBinding`) are typed reads, below.
+ * source root, the coordinator switch); the source's own row (`getSource`,
+ * `readSourceState`), its worktree binding (`getWorktreeBinding`) and the shared
+ * skill packs are typed reads, below.
  * Plain reads only; a locking read is never answered here.
  */
 const STABLE_IN_PREPARATION = new Set([
@@ -202,8 +212,15 @@ const STABLE_IN_PREPARATION = new Set([
   'SELECT p.source_id,p.source_incarnation,s.local_path AS source_root, h.local_path AS worktree_root,b.relative_path FROM shared_skill_packs p JOIN sources s ON s.id=p.source_id AND s.incarnation=p.source_incarnation LEFT JOIN persistence_source_bindings b ON b.source_id=p.source_id AND b.source_incarnation=p.source_incarnation LEFT JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$1::uuid',
 ]);
 /**
+ * Typed members whose one statement is a plain read a caller can name in `also` by its text: when that text is stable,
+ * the member is answered once per argument list, as its text was while it ran through `executeRaw`.
+ */
+const TYPED_STABLE_READS: Readonly<Record<string, string>> = {
+  listPagePurgeTombstones: PAGE_PURGE_TOMBSTONES_SQL,
+};
+/**
  * #5984: the engine a claimed group's members are prepared with. The reads
- * above, source rows (`getSource`) and config values (`getConfig`, `getAllConfig`) are answered once for
+ * above, source rows (`getSource`), worktree bindings (`getWorktreeBinding`) and config values (`getConfig`, `getAllConfig`) are answered once for
  * the whole preparation, as if every member were prepared at the same moment;
  * publication re-checks what it relies on under its locks. It lives only for
  * one group's preparation; a failed read is not kept. `also` adds plain reads a
@@ -225,6 +242,16 @@ export function preparationReads(engine: BrainEngine, imports?: ImportGroupReads
     if (key === 'executeRaw') return (sql: string, params?: unknown[], opts?: { signal?: AbortSignal; timeoutMs?: number }) =>
       stable.has(flat(sql)) && (!opts?.signal || opts.timeoutMs !== undefined)
         ? once(JSON.stringify([flat(sql), params ?? null]), () => target.executeRaw(sql, params)) : target.executeRaw(sql, params, opts);
+    // The typed purge-epoch read (reason-trailers.ts) shares the SOURCE_PURGE_EPOCH_SQL answer when that read is stable here,
+    // so a screen reads the epoch once whichever way it is asked first.
+    if (key === 'readSourcePurgeEpoch' && stable.has(flat(SOURCE_PURGE_EPOCH_SQL))) return (sourceId: string) =>
+      once<{ purge_epoch: string | number }[]>(JSON.stringify([flat(SOURCE_PURGE_EPOCH_SQL), [sourceId]]),
+        () => target.readSourcePurgeEpoch(sourceId).then(epoch => epoch === null ? [] : [{ purge_epoch: epoch }]))
+        .then(rows => rows[0]?.purge_epoch ?? null);
+    if (typeof key === 'string' && Object.hasOwn(TYPED_STABLE_READS, key) && stable.has(flat(TYPED_STABLE_READS[key]!))) {
+      const member = Reflect.get(target, key, target) as ((...args: unknown[]) => Promise<unknown>) | undefined;
+      if (typeof member === 'function') return (...args: unknown[]) => once(JSON.stringify([key, ...args]), () => member.apply(target, args));
+    }
     // GBRA-75 wave 10: every config key a member reads comes from one config read for the group (the same value per key).
     // Keys excluded from bulk config reads (archive ledgers) fall through live so single-key reads never see a false null.
     if (key === 'getConfig') return (name: string, opts?: { timeoutMs?: number }) => isBulkConfigExcludedKey(name)
@@ -232,9 +259,27 @@ export function preparationReads(engine: BrainEngine, imports?: ImportGroupReads
       : once('config:*', () => target.getAllConfig()).then(all => Object.hasOwn(all, name) ? all[name]! : null);
     // The authorization's plain writer read (once LOCAL_WRITER_SQL above, now the typed member), once for the group.
     if (key === 'readLocalWriterRow') return sharedWriterRow(target, reads, once);
+    // The owner trust config read, once per source when a caller names its statement stable (sync-convergence.ts's screen).
+    if (key === 'groupPublishStore') return async () => {
+      const store = await target.groupPublishStore();
+      return !stable.has(flat(SOURCE_TRUST_CONFIG_SQL)) ? store : { ...store,
+        sourceTrustConfig: (sourceId: string) => once(JSON.stringify([flat(SOURCE_TRUST_CONFIG_SQL), [sourceId]]), () => store.sourceTrustConfig(sourceId)) };
+    };
     if (key === 'getAllConfig') return () => once('config:*', () => target.getAllConfig()).then(all => ({ ...all }));
     // The source row (contextual retrieval policy) is one read per source for the group, taking no member's deadline or signal.
     if (key === 'getSource') return (sourceId: string) => once(`source:${sourceId}`, () => withoutReadDeadline(() => target.getSource(sourceId)));
+    // The source's unlocked state and the shared skill packs (engine-sql/write-misc.ts), once for the group.
+    if (key === 'readSourceState') return (sourceId: string, opts?: SourceStateOptions) =>
+      opts?.lock ? target.readSourceState(sourceId, opts) : once(JSON.stringify([key, sourceId]), () => target.readSourceState(sourceId));
+    // The source's purge epoch (cachedSyncReasonScan) is the typed form of SOURCE_PURGE_EPOCH_SQL: a caller that names
+    // that statement stable (sync-convergence.ts's screen) has it answered once per source too.
+    if (key === 'readSourcePurgeEpoch' && stable.has(flat(SOURCE_PURGE_EPOCH_SQL))) return (sourceId: string) =>
+      once(JSON.stringify([key, sourceId]), () => target.readSourcePurgeEpoch(sourceId));
+    // Taking no member's deadline or signal: a member that times out never fails a sibling's read of the shared packs.
+    if (key === 'sharedSkillPackTablePresent') return () => once(key, () => withoutReadDeadline(() => target.sharedSkillPackTablePresent()));
+    if (key === 'listSharedSkillPackRoots') return (hostId: string) => once(JSON.stringify([key, hostId]), () => withoutReadDeadline(() => target.listSharedSkillPackRoots(hostId)));
+    // The worktree binding, once per source and host for the group, taking no member's deadline or signal (an absence is read again).
+    if (key === 'getWorktreeBinding') return sharedWorktreeBinding(reads, once, (sourceId, hostId) => withoutReadDeadline(() => target.getWorktreeBinding(sourceId, hostId)));
     if (imports && key === 'readPageSnapshot') return (slug: string, opts?: Parameters<BrainEngine['readPageSnapshot']>[1]) =>
       imports.snapshot(slug, opts) ?? target.readPageSnapshot(slug, opts);
     if (imports && key === 'findDuplicatePage') return (sourceId: string, opts: Parameters<NonNullable<BrainEngine['findDuplicatePage']>>[1]) => imports.findDuplicate(sourceId, opts);
@@ -307,13 +352,13 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
     // The recovery check and the journal limits the recovery record is sized against go out together.
     // A lane group passes the recovery record of a foreground write this process publishes beside it (Phase 4.5,
     // another page); any other record still blocks it, and the group releases its claims to retry.
+    // The store is opened first: each statement of the pipeline below is sent in its place, ahead of any later call's.
+    const recoveryStore = await engine.groupPublishStore();
     const [blocked, limits] = await pipelined(engine, [
-      () => engine.executeRaw(`SELECT 1 FROM persistence_requests WHERE worktree_id=$1::uuid AND NOT (id=ANY($2::uuid[])) AND recovery IS NOT NULL
-      UNION ALL SELECT 1 FROM persistence_effects WHERE worktree_id=$1::uuid AND recovery IS NOT NULL LIMIT 1`,
-      [head.worktree_id, [...rows.map(row => row.id), ...(lane ? publishingBeside : [])]]),
+      () => recoveryStore.recoveryBlocked(head.worktree_id!, [...rows.map(row => row.id), ...(lane ? publishingBeside : [])]),
       () => prepared.some(member => member.file && !member.noop) ? readJournalLimits(engine) : Promise.resolve(undefined),
-    ]) as [unknown[], JournalLimits | undefined];
-    if (blocked.length) return lane ? { ...none, reason: 'busy' } : none;
+    ]) as [boolean, JournalLimits | undefined];
+    if (blocked) return lane ? { ...none, reason: 'busy' } : none;
     releaseCapacity = tryAcquirePublicationCapacity(engine, lane ? lane.effective + 1 : joined ? Number.POSITIVE_INFINITY : undefined);
     if (!releaseCapacity) return { ...none, reason: 'busy' };
     const files = new Map<number, { row: WriteRequest; record: FileRecoveryRecord; bytes: number }>();
@@ -349,18 +394,20 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
       const members = [...recorded.values()].map(member => member.row);
       const keys = rows.flatMap((row, i) => [{ sourceId: row.source_id, slug: row.slug, incarnation: row.source_incarnation },
         ...(prepared[i]!.additionalPageKeys ?? []).map(key => key.sourceId === row.source_id ? { ...key, incarnation: row.source_incarnation } : key)]);
+      // Opened before the pipeline, so guardOwnership sends its worktree lock ahead of lockPageKeys' source locks.
+      const journal = await tx.publicationJournalStore();
+      const groupStore = await tx.groupPublishStore();
       const ready = pipelined(tx, [
         () => declarePublication(tx, opened),
-        () => guardOwnership(tx, head, hostId),
+        () => guardOwnership(tx, journal, head, hostId),
         // A published file needs recovery even if this transaction rolls back; claims are verified first.
-        () => members.length ? tx.executeRaw(`UPDATE persistence_requests r SET publication_started=true FROM unnest($1::uuid[],$2::uuid[]) AS t(id,token)
-          WHERE r.id=t.id AND r.execution_token=t.token AND r.state='running' RETURNING r.id`, [members.map(row => row.id), members.map(row => row.execution_token)]) : Promise.resolve([]),
+        () => members.length ? groupStore.startPublication(members.map(row => ({ id: row.id, token: row.execution_token! }))) : Promise.resolve([]),
         () => prepared.some(member => member.file) ? sourceMirrorReadOnly(tx, head.source_id, true) : Promise.resolve(false),
         // A group prepared strict rechecks its flag under the source lock; one prepared without it publishes as before.
         () => strict ? sourceCanonicalGit(tx, head.source_id, true) : Promise.resolve(false),
         () => tx.lockPageKeys(keys),
         // The owner's host binding every file member's Git effect records (a STABLE_IN_GROUP read), fetched with the guards.
-        () => prepared.some(member => member.file && !member.noop) ? tx.executeRaw(HOST_BINDING_SQL, [head.worktree_id]) : Promise.resolve([]),
+        () => prepared.some(member => member.file && !member.noop) ? groupStore.hostBinding(head.worktree_id!) : Promise.resolve([]),
         ...storedAuthorizationReads(tx, rows, true),
       ]).then(results => {
         const [, live, started, readOnly, strictNow] = results as [unknown, Awaited<ReturnType<typeof guardOwnership>>, unknown[], boolean, boolean];
@@ -406,7 +453,7 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
                 return snapshot;
               },
               async () => { if (sync) await member.validate?.(tx); },
-              async () => { if (!file && attribute) await setMemberAttribution(tx, publicationAttribution(row, member.trust)); },
+              async () => { if (!file && attribute) await setMemberAttributionIn(groupStore, publicationAttribution(row, member.trust)); },
             ]) as [unknown, Awaited<ReturnType<BrainEngine['readPageSnapshot']>>];
             if (!sync) await member.validate?.(tx);
             // G7a (git-declared.ts): a strict member never writes or commits a private page's bytes; one refusal rolls the group back.
@@ -416,7 +463,7 @@ export async function publishGroup(engine: BrainEngine, rows: WriteRequest[], pr
               await seam('before_publication', row);
               await withFilesystemPublication([file.record.root], async () => publishPersistenceFile(member.file!, file.record.staging?.publication?.path));
               await seam('after_publication', row);
-              if (attribute) await setMemberAttribution(tx, publicationAttribution(row, member.trust));
+              if (attribute) await setMemberAttributionIn(groupStore, publicationAttribution(row, member.trust));
             }
             member.postimage = undefined;
             const outcome = await withBeliefBatch(tx, publicationBeliefOptions(row, member.additionalPageKeys, beliefReport),
@@ -564,8 +611,7 @@ async function laneFallback(engine: BrainEngine, rows: WriteRequest[], reason: G
   const laneFault = reason === 'lock_timeout' || reason === 'statement_timeout' ? reason : null;
   if (laneFault) stepDownLanes(rows[0]!.worktree_id!, `${reason} on a lane group`);
   const after = windowPredecessor(rows[0]!);
-  const prior = after ? await engine.executeRaw<{ state: string }>('SELECT state FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND request_id=$3::uuid',
-    [rows[0]!.principal_kind, rows[0]!.principal_id, after]).then(found => found[0]?.state ?? null) : 'committed';
+  const prior = after ? await (await engine.groupPublishStore()).requestState(rows[0]!.principal_kind, rows[0]!.principal_id, after) : 'committed';
   // A group that found the worktree busy (another holder or no publication capacity) releases its claims and is
   // claimed again as a lane head; publishing its members one at a time would hold the lanes back.
   if (prior !== null && ['committed', 'failed', 'conflict', 'cancelled'].includes(prior) && reason !== 'busy') return null;
@@ -622,39 +668,12 @@ export async function completeGroup(tx: BrainEngine, rows: WriteRequest[], outco
   const ids = rows.map(row => row.id);
   const keys = [...new Set(['brain', ...rows.map(row => principalKey(requestPrincipal(row))), `worktree:${rows[0]!.worktree_id}`])].sort();
   const stamp = writerStamp({ engine: tx });
-  const [, , completed] = await pipelined(tx, [
-    () => tx.executeRaw(ENSURE_COUNTERS_SQL, [keys]),
-    () => tx.executeRaw(LOCK_COUNTERS_SQL, [keys]),
-    () => tx.executeRaw<WriteRequest & { principal_key: string }>(`WITH m AS (
-        SELECT * FROM unnest($1::uuid[],$2::uuid[],$3::text[],$4::bigint[],$5::text[],$8::bigint[]) AS m(id,token,outcome,need,principal_key,retained)
-      ), e AS (
-        SELECT request_id,SUM(${EFFECT_BYTES_SQL}) AS bytes,bool_or(state<>'committed') AS unfinished FROM persistence_effects WHERE request_id=ANY($1::uuid[]) GROUP BY request_id
-      ), prior AS (
-        SELECT r.id,r.terminal_reservation FROM persistence_requests r JOIN m ON m.id=r.id
-      ), done AS (
-        UPDATE persistence_requests r SET state='committed',outcome=m.outcome::jsonb,error_code=NULL,error_message=NULL,
-          completed_at=now(),updated_at=now(),claim_expires_at=NULL,blocked_reason=NULL,
-          consumer_version=$6,consumer_host_id=$7::uuid,consumer_segment_reader=true,published_at=now(),preparation_attempts=0,
-          terminal_reservation=CASE WHEN COALESCE(e.unfinished,false) THEN r.terminal_reservation
-            ELSE LEAST(r.terminal_reservation,m.retained+COALESCE(e.bytes,0)) END
-        FROM m LEFT JOIN e ON e.request_id=m.id
-        WHERE r.id=m.id AND r.execution_token=m.token AND r.state='running' AND m.need+COALESCE(e.bytes,0)<=r.terminal_reservation
-        RETURNING r.*,m.principal_key
-      ), d AS (
-        SELECT k.key,count(*) AS n,SUM(done.intent_bytes) AS bytes,SUM(prior.terminal_reservation-done.terminal_reservation) AS freed
-        FROM done JOIN prior ON prior.id=done.id CROSS JOIN LATERAL (VALUES ('brain'),(done.principal_key)) AS k(key) GROUP BY k.key
-      ), released AS (
-        UPDATE persistence_counters c SET outstanding_count=c.outstanding_count-d.n,intent_bytes=c.intent_bytes-d.bytes,
-          terminal_bytes=c.terminal_bytes-LEAST(d.freed,c.terminal_bytes)
-        FROM d WHERE c.key=d.key
-      ), ${TRUE_UP_CLAMP_SQL('SELECT count(*) FROM d JOIN persistence_counters c ON c.key=d.key WHERE d.freed>c.terminal_bytes')}
-      SELECT * FROM done`, [ids, rows.map(row => row.execution_token), outcomes.map(outcome => JSON.stringify(outcome)),
-      rows.map((row, i) => jsonBytes(outcomes[i]) + jsonBytes(row.authority) + 1024),
-      rows.map(row => principalKey(requestPrincipal(row))), stamp.version, stamp.hostId,
-      // #6696 (A1): each member's true-up target, sized down at commit once none of its effects is unfinished.
-      rows.map((row, i) => retainedReceiptBytes({ intent: row.intent, authority: row.authority, outcome: outcomes[i], error_detail: row.error_detail,
-        client_request_id: row.client_request_id }, { stage: 'terminal' }))]),
-  ]) as [unknown, unknown, Array<WriteRequest & { principal_key: string }>];
+  // The counters are created and locked, then the members complete in one step (the group publish store).
+  const completed = await (await tx.groupPublishStore()).completeGroup(rows.map((row, i) => ({ id: row.id, token: row.execution_token!, outcome: JSON.stringify(outcomes[i]),
+    need: jsonBytes(outcomes[i]) + jsonBytes(row.authority) + 1024, principalKey: principalKey(requestPrincipal(row)),
+    // #6696 (A1): each member's true-up target, sized down at commit once none of its effects is unfinished.
+    retained: retainedReceiptBytes({ intent: row.intent, authority: row.authority, outcome: outcomes[i], error_detail: row.error_detail,
+      client_request_id: row.client_request_id }, { stage: 'terminal' }) })), keys, stamp.version, stamp.hostId);
   if (completed.length !== rows.length) throw new OperationError('write_claim_lost', 'A group member failed its claim or terminal-reservation check before publication.',
     'The group rolls back and its members publish one at a time, where each member reports its own outcome; inspect the requests rather than resubmitting.');
   const byId = new Map(completed.map(({ principal_key: _key, ...row }) => [row.id, row as WriteRequest]));

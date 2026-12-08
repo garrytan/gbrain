@@ -4,24 +4,26 @@
  * (listLinkSources), the ranking signals (getBacklinkCounts, getAdjacencyBoosts), the relational walks
  * (relationalFanout, relationalChainHop), orphan detection (findOrphanPages), rewriteLinks (a no-op on every engine)
  * and the link reads of hybrid search's ranking stage (hasSupersedeEdges, supersedingPageSlugs, pagesLinkingTo; the
- * SQL is src/core/engine-sql/search-reads.ts).
+ * SQL is src/core/engine-sql/search-reads.ts), and the link reads of src/core/engine-sql/link-reads.ts (inboundLinkCoverage,
+ * listJunkEntityHubs, countEntityPages, entityGraphCoverage, entityFeatureCoverage, countDatedMeetingPages, countForeignEdges, listLivePageSummaries, countInboundLinks, readEntityInboundEdges,
+ * listLinkEndpointPages, listPagesTitledIn, probePageTypes, readLongPageSizes, wordLexemes, readLinkContextMatches, readLinkContextOriginPages).
  *
  * Export only BrainEngine members from this file, each a `StoreMember` named after the member it serves (see tags.ts):
  * index.ts spreads the whole module into STORE_MEMBERS, so every export is served. Row decoders and other helpers stay
  * unexported.
  *
- * The store models the source filter and the live test of the read policy (src/core/search/read-policy-sql.ts), and
- * for getBacklinkCounts, getAdjacencyBoosts and supersedingPageSlugs the page policy `excludePrivate` adds, over every
- * page the read judges (the target, the linking page and the page that authored the edge). relationalFanout and
- * relationalChainHop also model `requireSafeChunks` (the canonical chunk's safe fence and the chain's evidence text gate,
- * `takesHoldersAllowList` included). Any other privacy, trust, flag, safe-chunk or temporal policy refuses with `engine_capability_missing`, as does `excludePrivate` on the other
- * members and a derived-link option that needs state the store does not keep (wanted pages, line-grammar ranges,
- * temporal evidence). See rust/docs/store/link_queries.md.
+ * The store models the source filter, the page privacy policy (storePagePolicy), the trust floor and flag suppression
+ * (`minTrust`, `suppressFlagged`: the page's stamped tier and its write-gate receipts) and the live test of the read
+ * policy (src/core/search/read-policy-sql.ts). relationalFanout and relationalChainHop serve the temporal edge policy
+ * (relationshipFilterSql, src/core/link-validity.ts) over the store's relationship rows, and also model `requireSafeChunks`
+ * (the canonical chunk's safe fence and the chain's evidence text gate, `takesHoldersAllowList` included). A privacy
+ * policy the store does not model or a temporal policy on another member refuses with `engine_capability_missing`. A derived-link
+ * replacement serves every option PGLite takes: the origin snapshot and the line-grammar generation are checked before
+ * the store call, and the wanted pages and the origin's temporal evidence (link-temporal-apply.ts) are written after it,
+ * as separate store calls. See rust/docs/store/link_queries.md and rust/docs/store/link_temporal.md.
  */
-import {
-  DerivedLinkEndpointChangedError, DerivedLinkRepairRequiredError,
-  type DerivedLinkBatchItem, type DerivedLinkOrigin, type DerivedLinkReplacementOptions,
-} from '../../derived-links.ts';
+import { DerivedLinkEndpointChangedError, DerivedLinkRepairRequiredError } from '../../derived-links.ts';
+import type { DerivedLinkBatchItem, DerivedLinkOrigin, DerivedLinkReplacementOptions } from '../../derived-links.ts';
 import type { LinkBatchInput } from '../../engine.ts';
 import { PageRevisionConflictError } from '../../page-state/types.ts';
 import type {
@@ -29,20 +31,26 @@ import type {
 } from '../../types.ts';
 import { mapStoreError, storeErrorCode } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
-import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, storeFtsConfig, takeOptions, type StoreMember } from './common.ts';
 import { HYBRID_BAG_KEYS, storePagePolicy } from './private-provenance.ts';
 import { ownerWidened } from '../../search/private-visibility.ts';
 import { requiresSafeChunks } from '../../search/safe-chunks.ts';
 
 /** The read-policy keys the store models: the source filter. */
 const SCOPE_KEYS = ['sourceId', 'sourceIds'] as const;
+/** The source filter plus `excludePrivate`, the page policy `privatePagesFilterForCaller` (storePagePolicy). */
+const POLICY_SCOPE_KEYS = [...SCOPE_KEYS, 'excludePrivate'] as const;
 /**
  * Keys `pageReadFilter` never reads. The ranking reads ignore them, as the SQL engines do; the relational walks read
  * them for the canonical chunk's safe fence and relationalChainHop's evidence text gate (`chainTextGate`).
  */
 const UNREAD_BY_FILTER = ['requireSafeChunks', 'takesHoldersAllowList'] as const;
+/** `pageReadFilter`'s trust options: `pageEligibleSql` over the page's stamped tier and its write-gate receipts. */
+const TRUST_KEYS = ['minTrust', 'suppressFlagged'] as const;
+/** The policy keys plus the trust options, for the members whose SQL is `pageReadFilter` over the whole scope. */
+const READ_SCOPE_KEYS = [...POLICY_SCOPE_KEYS, ...TRUST_KEYS] as const;
 /** For relationalFanout the unread keys still turn the live filter on, through `hasReadPolicy`. */
-const POLICY_KEYS = [...SCOPE_KEYS, ...UNREAD_BY_FILTER] as const;
+const POLICY_KEYS = [...SCOPE_KEYS,...READ_SCOPE_KEYS, ...UNREAD_BY_FILTER] as const;
 const INT32_MAX = 2 ** 31 - 1;
 
 /** `hasReadPolicy` of read-policy-sql.ts over the options takeOptions kept (the refused keys are absent or false). */
@@ -60,6 +68,7 @@ function int32Ids(member: string, ids: readonly number[], label?: string): numbe
   return ids as number[];
 }
 
+/** The wire scope: the source filter and, under `excludePrivate`, the store page policy (null otherwise). */
 const scopeOf = (o: Record<string, unknown>) => ({ sourceId: o.sourceId, sourceIds: o.sourceIds });
 
 /**
@@ -75,10 +84,9 @@ function chainTextGate(opts: ChainHopOpts): 'body' | 'takes' | undefined {
 }
 
 /**
- * The scope of a ranking read hybridSearch hands its whole option bag: the source filter, the bag's own keys (ignored,
- * as PGLite reads only the page policy out of the bag) and `excludePrivate` as the page policy `pageReadFilter` adds
- * (private-provenance.ts `storePagePolicy`, which refuses a caller whose policy is wider than the store's). The trust
- * filters still refuse. `scoped` says a policy object was passed at all, which turns on the live filter.
+ * The scope of a ranking read hybridSearch hands its whole option bag: the source filter, the page policy and the trust
+ * options, plus the bag's own keys (ignored, as PGLite reads only the page policy out of the bag). `scoped` says a
+ * policy object was passed at all, which turns on the live filter.
  */
 function rankingScope(member: string, opts: PageReadPolicy | undefined): Record<string, unknown> {
   const options = takeOptions(member, opts, SCOPE_KEYS, [...UNREAD_BY_FILTER, 'excludePrivate', ...HYBRID_BAG_KEYS]);
@@ -131,7 +139,11 @@ function derivedLinkRows(origin: DerivedLinkOrigin, links: LinkBatchInput[], opt
   return { producers, rows: [...unique.values()] };
 }
 
-/** One origin as the store reads it, after the options the store cannot honour refused. */
+/**
+ * One origin as the store reads it. `lineGrammar`, `wanted` and `temporalBody` are applied around the store call
+ * (prepareDerived, finishDerived); `semanticsPrimed` is read by prepareDerived, which primes the pack relation semantics
+ * for an origin whose caller did not.
+ */
 function derivedItem(member: string, origin: DerivedLinkOrigin, links: LinkBatchInput[], opts: DerivedLinkReplacementOptions | undefined) {
   const options = takeOptions(member, opts, ['includeFrontmatter', 'preserveExisting', 'includeLegacyNullProducer', 'expectedEndpoints'],
     ['semanticsPrimed']) as DerivedLinkReplacementOptions;
@@ -191,6 +203,12 @@ export const replaceDerivedLinks: StoreMember<[origin: DerivedLinkOrigin, links:
     return result!;
   };
 
+/**
+ * The whole batch runs in ONE store transaction, as PGLite runs it: the links, wanted pages, temporal evidence and
+ * relationship state of every origin commit together, with one durable sync, and the call resolves only after that
+ * commit. Any failure rolls the whole batch back (the caller, `replaceDerivedLinksBatchOrReplay`, then replays it
+ * page by page). Already inside a transaction (a bound clone), the batch is a savepoint of it (see atomically).
+ */
 export const replaceDerivedLinksBatch: StoreMember<[items: readonly DerivedLinkBatchItem[]], Counts[]> =
   async (brain, items) => {
     const wire = items.map(item => derivedItem('replaceDerivedLinksBatch', item.origin, item.links, item.opts));
@@ -329,4 +347,12 @@ export const pagesLinkingTo: StoreMember<[fromIds: number[], toIds: number[]], n
     const to = pageIdsOnly(int32Ids('pagesLinkingTo', toIds));
     const rows: number[] = await storeCall({ member: 'pagesLinkingTo' }, () => brain.pagesLinkingTo(from, to));
     return rows.map(Number);
+  };
+
+/** Each word to its lexemes under the configured full-text search configuration (`english` or `german`; others refuse). */
+export const wordLexemes: StoreMember<[words: string[]], Map<string, string[]>> =
+  async (brain, words) => {
+    const config = storeFtsConfig('wordLexemes');
+    const rows: Array<{ w: string; lexemes: string[] }> = await storeCall({ member: 'wordLexemes' }, () => brain.wordLexemes(words, config));
+    return new Map(rows.map(r => [r.w, r.lexemes]));
   };
