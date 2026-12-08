@@ -120,6 +120,22 @@ pub(crate) fn has_fact_purges(read: &dyn KvRead, source_id: &str) -> Result<bool
     Ok(found)
 }
 
+/// Whether a tombstone of `source_id` covers the page `slug`: its subject is `*` or the slug, at any
+/// visibility (the `fact_purges` arm of `listCorePageRows`'s `withdrawn`, src/core/engine-sql/trust-tier-reads.ts).
+pub(crate) fn purge_covers_page(read: &dyn KvRead, source_id: &str, slug: &str) -> Result<bool> {
+    let prefix = key(&[source_id]);
+    let mut found = false;
+    scan_prefix(read, &prefix, false, &mut |k, _| {
+        // The rest of the key is `visibility \0 subject \0 fact_hash \0`.
+        let mut parts = k[prefix.len()..].split(|b| *b == 0);
+        found = parts
+            .nth(1)
+            .is_some_and(|s| s == b"*" || s == slug.as_bytes());
+        !found
+    })?;
+    Ok(found)
+}
+
 /// `SELECT fact_hash FROM fact_purges WHERE source_id = $source AND fact_hash = ANY($hashes)`: the
 /// hashes among `hashes` that a tombstone of the source names, at any visibility and under any
 /// subject (`*` included), each once (the belief ledger's `readBeliefTombstones`).
