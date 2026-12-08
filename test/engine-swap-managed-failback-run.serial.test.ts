@@ -30,6 +30,8 @@ import { submissionAuthority } from '../src/core/persistence/authority.ts';
 import { admitWrite } from '../src/core/persistence/journal.ts';
 import { cancelWriteRequest } from '../src/core/persistence/control.ts';
 import { carry, configEngine, HAVE_ADDON, inHome, managedRows, open, runManaged, WT, type World } from './helpers/managed-carry-run.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { withFailbackWrite } from '../src/core/engine-swap/managed-failback.ts';
 
 // The addon guard in this file, where the addon job's census reads it (scripts/trunk/addon-job-census.ts): with
 // GBRAIN_TEST_RUST_ADDON_REQUIRED=1 a missing addon is an error, not a skip.
@@ -127,6 +129,17 @@ const heartbeat = async (engine: BrainEngine): Promise<string | null> =>
     await inHome(w, () => runFailback(w.failback, plan.plan_hash));
     const rows = await w.primary.executeRaw<{ page_id: number | null }>('SELECT page_id FROM persistence_requests WHERE request_id = $1::uuid', [JOURNAL_REQUEST]);
     expect(rows[0]!.page_id).toBeNull();
+  }, 240_000);
+
+  test('E: the real Rust store refuses a non-owner before content reads, then the owner sees complete content', async () => {
+    const w = carry.world = await swappedAndWritten();
+    const record = readSwapRecord(w.failback.recordPath)!;
+    await withFailbackWrite(w.primary, record.run_id, ['default'], tx => tx.putPage('notes/owner-only-old', { type: 'note', title: 'Private old page', compiled_truth: 'Owner-only evidence.', timeline: '' }));
+    await expect(withCallerAccess({ owner: false, identity: ['member:other-example'] }, () => planFailback(w.failback))).rejects.toMatchObject({ code: 'permission_denied' });
+    const plan = await inHome(w, () => planFailback(w.failback));
+    expect(plan.pages.added).toBeGreaterThan(0);
+    expect(plan.pages.removed).toBe(1);
+    expect(plan.managed).toBeDefined();
   }, 240_000);
 
   test('the Rust engine\'s page edits, new page and worktree heartbeat reach the old primary, which reads as managed again; the Rust store is not changed', async () => {

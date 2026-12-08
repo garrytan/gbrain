@@ -275,6 +275,12 @@ mismatches. A brain whose facts hold none of those characters is not affected an
 <a id="failback"></a>
 ## Failback: back to the old engine
 
+Failback reads content through the owner connection. Only the brain owner's local CLI can start the operation.
+Postgres uses the existing saved database credential and verifies exact database and table ownership before content reads.
+An absent or non-owner credential refuses without role changes, restricted-role fallback, or a new stored secret.
+PGLite owns its local database by construction; Rust requires the store owner, not an owner-socket client.
+The owner connection stays inside failback. The command withholds content from progress logs and errors.
+
 After a swap, the old engine is not kept current; failback copies the Rust store back under a write fence.
 
 ```bash

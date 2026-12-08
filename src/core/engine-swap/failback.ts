@@ -33,6 +33,7 @@ import { copyBack, diffBrains, mismatchesOf, type FailbackDiff, type Mismatch } 
 import type { PageRef } from './failback-read.ts';
 import { copyManaged, failbackSourceIds, managedGate, managedMismatch, managedPart, managedStop, verifyManaged, withFailbackWrite, writeMode, type ManagedCtx, type ManagedFailbackDeps, type ManagedPart } from './managed-failback.ts';
 import { FACT_COLUMNS_WITHOUT_READ, failbackLosses, hashOf, MANAGED_FAILBACK_RELATIONS, isSegmented, refKey, UnboundedReadError, type FailbackLosses } from './failback-read.ts';
+import { withFailbackOwner, type FailbackOwnerDeps } from './failback-owner.ts';
 
 /** The losses failback accepts and shows with counts before it writes; every other loss is named in `losses`. */
 export const FAILBACK_ACCEPTED_LOSSES = ['page_version_collapse', 'new_row_ids'] as const;
@@ -61,7 +62,7 @@ export const FINGERPRINT_RULE_TEXT = 'Fingerprint rule (the probe\'s own rule, b
 /** Stated in the swap plan: after a swap the old engine falls behind, and failback is the way back. */
 export const WAY_BACK_TEXT = 'After a swap, the old engine is not kept current; failback (gbrain engine swap --to <old engine>) copies the Rust store back under a write fence.';
 
-export interface FailbackDeps extends ManagedFailbackDeps {
+export interface FailbackDeps extends ManagedFailbackDeps, FailbackOwnerDeps {
   /** The old primary, connected as the swap run (its connect gate exempts the run). */
   primary: BrainEngine;
   /** The Rust engine at the swap's store (any engine that serves the same read calls, in tests). */
@@ -199,6 +200,10 @@ async function currentPlan(deps: FailbackDeps, record: SwapRecord): Promise<{ pl
 
 /** Read only: the preconditions, what differs, the closed loss list and the plan hash. */
 export async function planFailback(deps: FailbackDeps): Promise<FailbackPlan> {
+  return withFailbackOwner(deps, planFailbackOwned);
+}
+
+async function planFailbackOwned(deps: FailbackDeps): Promise<FailbackPlan> {
   const record = await checkedRecord(deps);
   return (await currentPlan(deps, record)).plan;
 }
@@ -327,6 +332,10 @@ function planChanged(engine: string, current: string, expect: string): Operation
  * the switch, or after the config moved back and before the record said `switched`.
  */
 export async function runFailback(deps: FailbackDeps, expect: string): Promise<SwapRecord> {
+  return withFailbackOwner(deps, owned => runFailbackOwned(owned, expect));
+}
+
+async function runFailbackOwned(deps: FailbackDeps, expect: string): Promise<SwapRecord> {
   const record = await checkedRecord(deps);
   const previous = record.switch!.previous;
   const saved = { runDir: deps.runDir, runId: record.run_id };
@@ -399,7 +408,7 @@ export async function runFailback(deps: FailbackDeps, expect: string): Promise<S
   });
   // A managed run's change tracking is removed before it succeeds; one an earlier build left writes a row for every write the old engine takes.
   if (record.managed === true) {
-    await dropCarryTracking(deps.primary, record.run_id).catch((error: unknown) => deps.progress?.(`engine swap: the managed carry's change tracking could not be removed from the old engine (${(error as Error).message})`));
+    await dropCarryTracking(deps.primary, record.run_id).catch(() => deps.progress?.('engine swap: the managed carry change tracking could not be removed from the old engine'));
   }
   await deps.beforeProbe?.();
   const probe = await deps.prober();
@@ -415,6 +424,8 @@ export async function runFailback(deps: FailbackDeps, expect: string): Promise<S
 
 /** Compares both engines through every read call failback makes. Read only. */
 export async function verifyFailback(rust: BrainEngine, primary: BrainEngine): Promise<{ ok: boolean; mismatches: Mismatch[] }> {
+  return withFailbackOwner({ rust, primary }, async () => {
   const mismatches = mismatchesOf(await diffBrains(rust, primary));
   return { ok: mismatches.length === 0, mismatches };
+  });
 }

@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { loadConfigFileOnly, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import { noBrainError } from '../core/engine-connect.ts';
-import { opError } from '../core/ops/contract.ts';
+import { opError, OperationError } from '../core/ops/contract.ts';
 import { inspectLockHolder } from '../core/pglite-lock.ts';
 import { registerGraduationRunInProcess } from '../core/persistence/graduation-custody.ts';
 import { postgresSessionsInUse } from '../core/engine-swap/pg-checkpoint.ts';
@@ -25,6 +25,7 @@ import { FINGERPRINT_RULE_TEXT, planFailback, runFailback, strandedAfterRestore,
 import type { ManagedExport } from '../core/engine-swap/managed-failback.ts';
 import { shadowBrainKey } from '../shadow/state.ts';
 import type { ServiceDefinition } from '../core/engine-swap/plan.ts';
+import { assertFailbackOwner } from '../core/engine-swap/failback-owner.ts';
 
 export interface FailbackCliDeps {
   /** Opens the old primary as the swap run (default: the recorded engine, path and saved database_url). */
@@ -60,6 +61,8 @@ async function defaultOpenPrimary(record: SwapRecord): Promise<BrainEngine> {
   // The old primary records this run at cutover, so its connect gate refuses every connection but the run's own.
   registerGraduationRunInProcess(record.run_id);
   const url = previous.database_url_saved ? savedDatabaseUrl({ runDir: swapRunDir(record.brain.key), runId: record.run_id }) : null;
+  if (previous.engine === 'postgres' && !url) throw opError('permission_denied',
+    'The existing configured database-owner credential is absent. No restricted-role fallback is allowed.', 'Restore the owner configuration; no new credential is stored.');
   if (previous.database_url_saved && !url) throw swapRefusal('failback_unavailable', 'the database_url the swap saved for the old primary is missing.', 'Failback cannot open the old Postgres primary without it. Nothing was written.');
   const config = { engine: previous.engine, ...(url ? { database_url: url } : { database_path: previous.database_path }) } as GBrainConfig;
   const { createEngine } = await import('../core/engine-factory.ts');
@@ -127,6 +130,7 @@ function usage(message: string) {
 
 /** Runs failback; throws typed errors for the caller's writeError. Returns the exit code on success. */
 export async function runEngineFailback(args: FailbackArgs, io: FailbackIo, deps: FailbackCliDeps = {}): Promise<number> {
+  assertFailbackOwner();
   // The config file, not the environment: the file is what the swap switched, and an environment override of the
   // route is refused separately (route_override) before any write.
   const config = loadConfigFileOnly();
@@ -156,7 +160,7 @@ export async function runEngineFailback(args: FailbackArgs, io: FailbackIo, deps
       writers: writersOf(rust, primary, record, deps),
       prober: deps.prober ?? subprocessProber(),
       routeCheck: () => routeOverrideRefusal(io.envNames, io.services),
-      progress: line => io.err(line),
+      progress: line => io.err(line.startsWith('engine failback:') ? 'engine failback: step completed' : 'engine failback: copy in progress'),
       beforeProbe: close,
       managedExport: deps.managedExport ? deps.managedExport(rust) : (relation, after, limit) => engineManagedExport(rust!, relation, after, limit),
       hostId: localHostId(),
@@ -185,6 +189,14 @@ export async function runEngineFailback(args: FailbackArgs, io: FailbackIo, deps
     io.out(args.json ? JSON.stringify({ schema_version: 1, run: done }, null, 2)
       : `Failback ${done.failback!.plan_hash}: ${done.failback!.copy?.pages ?? 0} page(s), ${done.failback!.copy?.facts ?? 0} fact(s) copied back and verified.\nThe brain runs on the ${previous.engine} engine again; the Rust store at ${join(record.rust_store)} is kept unchanged as a recovery point.`);
     return 0;
+  } catch (error) {
+    // postgres.js errors include parameter values; even a typed mismatch can name a private slug.
+    const typed = error instanceof OperationError ? error : null;
+    const diagnostic = typed && /\b(managed_not_drained|managed_identity_changed|managed_publication_changed|managed_source_identity|managed_unbounded|managed_export_unserved|failback_managed_mismatch)\b/.exec(typed.message)?.[1];
+    const safe = new OperationError(typed?.code ?? 'permission_denied', `Failback did not complete${diagnostic ? `: ${diagnostic}` : ''}. Content and connection details are withheld.`,
+      'Read the owner-only swap status on the brain host.');
+    safe.reason = typed?.reason;
+    throw safe;
   } finally {
     await close();
   }

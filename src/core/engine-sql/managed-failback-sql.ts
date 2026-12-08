@@ -10,6 +10,26 @@ import { disableRowSecurityForTransaction } from './managed-carry-reads.ts';
 type Db = Pick<BrainEngine, 'executeRaw'>;
 type Text = Record<string, string | null>;
 
+/** Exact login ownership, not membership, SUPERUSER, BYPASSRLS, or SET ROLE. Returns no owner names or content. */
+export async function verifyFailbackDatabaseOwner(db: Db): Promise<boolean> {
+  const [row] = await db.executeRaw<{ owned: boolean }>(`SELECT
+    session_user = current_user AND current_user = pg_catalog.pg_get_userbyid(d.datdba)
+    AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c
+      WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r','p')
+      AND (c.relowner <> d.datdba OR pg_catalog.row_security_active(c.oid))) AS owned
+    FROM pg_catalog.pg_database d WHERE d.datname = current_database()`);
+  return row?.owned === true;
+}
+
+/** Connection identity only; never returned to the caller or recorded in evidence. */
+export async function failbackDatabaseIdentity(db: Db): Promise<string> {
+  const [row] = await db.executeRaw<{ identity: string }>(`SELECT current_database() || ':' ||
+    COALESCE(inet_server_addr()::text, 'local') || ':' || COALESCE(inet_server_port()::text, 'local') || ':' ||
+    (SELECT brain_id::text FROM persistence_brain WHERE singleton = 1) AS identity`);
+  if (!row?.identity) throw new Error('failback owner identity unavailable');
+  return row.identity;
+}
+
 /**
  * The primary's `persistence_brain` identity and publication columns as text (an empty object when the row is missing).
  * The cutoff is ISO-8601 in UTC whatever the session's TimeZone and DateStyle.

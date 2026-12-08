@@ -75,6 +75,21 @@ const pageId = async (engine: BrainEngine, slug: string): Promise<string> =>
 
 for (const arm of arms) {
   describe(`managed failback edges, ${arm.name} primary`, () => {
+    scenario(arm, 'E: only the owner plans complete content and a rejected member gains no private read', async w => {
+      await withFailbackWrite(w.primary, RUN, ['default'], tx => tx.putPage('notes/owner-only-old', NOTE('Private old page')));
+      const original = w.deps.primary.getPage;
+      let reads = 0;
+      w.deps.primary.getPage = (async (...args: Parameters<typeof original>) => { reads++; return original.apply(w.deps.primary, args); }) as typeof original;
+      try {
+        const error = await rejection(withCallerAccess({ owner: false, identity: ['member:other-example'], hidePrivate: true }, () => planFailback(w.deps)));
+        expect(error.code).toBe('permission_denied');
+        expect(reads).toBe(0);
+        expect(JSON.stringify(error)).not.toContain('Private old page');
+        const plan = await inHome(w, () => planFailback(w.deps));
+        expect(plan.managed).toBeDefined();
+        expect(plan.pages.removed).toBe(1);
+      } finally { w.deps.primary.getPage = original; }
+    });
     // C1 / N1: the verify must read the primary even when the export holds no row of a relation.
     scenario(arm, 'C1: a relation emptied on the Rust engine after the copy fails the verify', async w => {
       await writeManagedAfterSwap(w.rust);
@@ -354,7 +369,7 @@ for (const arm of arms) {
         return put.apply(this, args);
       }) as typeof put;
       try {
-        expect((await rejection(inHome(w, () => runFailback(w.deps, plan.plan_hash)))).message).toContain('stop_partial_content');
+        expect((await rejection(inHome(w, () => runFailback(w.deps, plan.plan_hash)))).code).toBe('permission_denied');
       } finally { w.primary.putPage = put; }
       expect(await w.primary.getPage('notes/a-partial', { sourceId: 'work-example' })).not.toBeNull();
       expect(await w.primary.getPage('notes/z-partial', { sourceId: 'work-example' })).toBeNull();
@@ -565,7 +580,8 @@ if (URL_) {
         if (content) {
           const logs: string[] = [];
           w.deps.progress = line => logs.push(line);
-          const ownerDeps = { ...w.deps, openOwnerPrimary: async () => ({ engine: w.primary, close: async () => {} }) };
+          let closed = 0;
+          const ownerDeps = { ...w.deps, openOwnerPrimary: async () => ({ engine: w.primary, close: async () => { closed++; } }) };
           let opened = false;
           const denied = await rejection(withCallerAccess({ owner: false, identity: ['member:other-example'] }, () => planFailback({
             ...ownerDeps, openOwnerPrimary: async () => { opened = true; return { engine: w.primary, close: async () => {} }; },
@@ -573,6 +589,17 @@ if (URL_) {
           expect(denied.code).toBe('permission_denied');
           expect(opened).toBe(false);
           expect(await login.getPage('notes/hidden-old-only')).toBeNull();
+          const noOwner = await rejection(inHome(w, () => planFailback(w.deps)));
+          expect(noOwner.code).toBe('permission_denied');
+          const missing = await rejection(inHome(w, () => planFailback({ ...w.deps,
+            openOwnerPrimary: async () => { throw new Error('Private old page'); },
+          })));
+          expect(missing.code).toBe('permission_denied');
+          expect(missing.message).not.toContain('Private old page');
+          const badOwner = await rejection(inHome(w, () => planFailback({ ...w.deps,
+            openOwnerPrimary: async () => ({ engine: login, close: async () => { closed++; } }),
+          })));
+          expect(badOwner.code).toBe('permission_denied');
           w.deps.openOwnerPrimary = ownerDeps.openOwnerPrimary;
           const plan = await inHome(w, () => planFailback(w.deps));
           // The hidden old-only page must participate in the content image, not survive an apparent equality.
@@ -583,12 +610,16 @@ if (URL_) {
             const error = await rejection(inHome(w, () => planFailback(w.deps)));
             expect(JSON.stringify(error) + error.message + logs.join('')).not.toContain('Private old page');
           } finally { w.primary.getPage = get; }
+          expect(closed).toBe(3);
+          const done = await inHome(w, () => runFailback(w.deps, plan.plan_hash));
+          expect(done.failback!.state).toBe('succeeded');
+          expect(JSON.stringify(done) + logs.join('')).not.toContain('Private old page');
           expect(await login.getPage('notes/hidden-old-only')).toBeNull();
           return;
         }
         const error = await rejection(runPlanned(w));
         // The stop is the policy itself (row security off on a role without BYPASSRLS), not a later difference.
-        expect(String((error as Error).message)).toContain('row-level security');
+        expect(String((error as Error).message)).toContain('database-owner credential');
         expect(configEngine(w)).toBe('rust');
         expect(await primaryFenced(w.primary, RUN)).toBe(true);
       } finally {
