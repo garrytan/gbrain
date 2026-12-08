@@ -8,6 +8,18 @@ import type * as FactsTrustSql from '../engine-sql/facts-trust.ts';
 import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts';
 
 export interface FactsStatementMembers {
+  planFactPurgeIds(sourceId: string, visibility: string, factHash: string, subject: string): Promise<Array<{ id: number }>>;
+  listPagesForPurgeRewrite(sourceId: string, pageIds: number[]): Promise<Array<Record<string, unknown>>>;
+  updatePageBodyForPurge(sourceId: string, pageId: number, compiled: string, timeline: string, hash: string): Promise<void>;
+  lockPurgeSource(sourceId: string): Promise<FactsPurgeSql.PurgeSourceLock | null>;
+  deletePurgedTakes(takeIds: number[]): Promise<number>;
+  deletePurgeTrustProposals(sourceId: string, factIds: number[], takeIds: number[]): Promise<number>;
+  deletePurgeOpenLoops(sourceId: string, factIds: number[]): Promise<number>;
+  deletePurgeWriteGateHolds(sourceId: string, factHash: string): Promise<string[]>;
+  deletePurgeWriteGateReceipts(factIds: string[], takeIds: string[], holdIds: string[]): Promise<number>;
+  blankPurgeCoreEditNotices(sourceId: string, loweredFact: string): Promise<number>;
+  deletePurgedFacts(factIds: number[], sourceId: string): Promise<number>;
+  deletePurgedChunks(pageIds: number[]): Promise<number>;
   /** The live page's stored body, or null for no live page. `lock` takes the row lock (inside a transaction). */
   readLiveStoredBody(sourceId: string, slug: string, lock?: boolean): Promise<FactsCycleSql.StoredBodyRow | null>;
 

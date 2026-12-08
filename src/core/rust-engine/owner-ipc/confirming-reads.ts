@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'planFactPurgeIds', 'lockPurgeSource', 'listPagesForPurgeRewrite',
   'listLocalWriters', 'readWriteRequestProgress', 'countOutstandingBySource', 'readTopologyChange', 'listTopologyRecoveries',
   'readGitHoldRow', 'countGitHolds', 'readSyncPassRow', 'readLiveSyncPassRows', 'readGitHoldRecords', 'readGitHoldListingRows', 'readGitHoldCodeCountRows', 'readGitImageHoldCountRows', 'readSyncConversionRows', 'readGitHoldRetryRequest', 'readGitHoldReportInputs',
   'readWorktreeAdmission', 'hasDeferralRoom', 'readRefreshTiming', 'countHeldBehindImport',
@@ -64,6 +65,16 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  deletePurgedTakes: 'getPage for the affected source and slug; do not repeat an unknown write',
+  deletePurgeTrustProposals: 'getPage for the affected source and slug; do not repeat an unknown write',
+  deletePurgeOpenLoops: 'getPage for the affected source and slug; do not repeat an unknown write',
+  deletePurgeWriteGateHolds: 'getPage for the affected source and slug; do not repeat an unknown write',
+  deletePurgeWriteGateReceipts: 'getPage for the affected source and slug; do not repeat an unknown write',
+  blankPurgeCoreEditNotices: 'getPage for the affected source and slug; do not repeat an unknown write',
+  deletePurgedFacts: 'getPage for the affected source and slug; do not repeat an unknown write',
+  deletePurgedChunks: 'getPage for the affected source and slug; do not repeat an unknown write',
+  updatePageBodyForPurge: 'getPage for the affected source and slug; do not repeat an unknown write',
+
   revokeLocalWriterRow: 'readLocalWriterRow for that writer id',
   lockGitHoldSummary: 'readOpCheckpointRecord for that operation and fingerprint',
   adjustGitHoldSummary: 'readOpCheckpointRecord for that operation and fingerprint',
