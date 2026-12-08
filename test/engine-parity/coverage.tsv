@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 520/762
+# covered: 521/763
+# withdrawal_coverage_direct: 1/1
 # source_write_row_direct: 1/1
 # unattributed_facts_direct: 1/1
 # fence_retire_direct: 1/1
@@ -124,6 +125,7 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+hasCoveringFactWithdrawal	withdrawal_coverage_direct	yes	2	no	yes	yes	serves
 readSourceWriteRow	source_write_row_direct	yes	2	no	yes	yes	serves
 listUnattributedFacts	unattributed_facts_direct	yes	2	no	yes	yes	serves
 listFenceRetireCandidates	fence_retire_direct	yes	2	no	yes	yes	serves
