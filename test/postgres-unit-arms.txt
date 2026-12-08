@@ -219,6 +219,7 @@ test/engine-parity/ignored-privacy-label-reads.test.ts
 test/engine-parity/import-command.test.ts
 test/engine-parity/import-path.test.ts
 test/engine-parity/import-writes.test.ts
+test/engine-parity/issue-tokens-direct.test.ts
 test/engine-parity/jobs-health.test.ts
 test/engine-parity/journal-group-direct.test.ts
 test/engine-parity/journal-receipt-reads-direct.test.ts

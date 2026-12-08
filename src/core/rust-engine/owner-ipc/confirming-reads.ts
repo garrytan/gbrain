@@ -160,6 +160,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  issueOauthTokens: 'readOauthRefreshTokenForUpdate for refresh rows; access-token counts cannot confirm each token, so ask the operator to inspect the receipt before another attempt',
   deleteOauthRefreshToken: 'readOauthRefreshTokenForUpdate with the same hash and client before another attempt',
   setOauthClientReadSharedRevision: 'readOauthClientForUpdate for the same client before another attempt',
   softDeleteOauthClient: 'readOauthClientForUpdate for the same client before another attempt',

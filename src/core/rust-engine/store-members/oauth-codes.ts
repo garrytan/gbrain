@@ -1,3 +1,5 @@
+import type {OauthTokenInsert} from '../../engine-sql/access-credentials.ts';
+import {refuseMember} from './common.ts';
 import {normalizeOauthTokenRow,type OauthTokenRow} from '../../engine-sql/access-credentials.ts';
 import {normalizeOauthCodeRow,type OauthCodeInsert,type OauthCodeRow} from '../../engine-sql/access-credentials.ts';
 import {storeCall,type StoreMember} from './common.ts';
@@ -23,3 +25,5 @@ export const readOauthRefreshTokenForUpdate: StoreMember<[tokenHash: string, cli
 export const deleteOauthRefreshToken: StoreMember<[tokenHash: string, clientId: string], void> = async (brain, tokenHash, clientId) => {
   await storeCall({ member: 'deleteOauthRefreshToken' }, () => brain.deleteOauthRefreshToken(tokenHash, clientId));
 };
+
+export const issueOauthTokens:StoreMember<[rows:readonly OauthTokenInsert[]],void>=async(brain,rows)=>{if(rows.some(r=>r.family_id!==undefined))refuseMember('issueOauthTokens','refresh family IDs not yet kept by the native store');await refusing('issueOauthTokens',()=>brain.issueOauthTokens(rows.map(row=>({...row,scopes:[...row.scopes]}))));};

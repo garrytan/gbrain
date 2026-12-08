@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 601/843
+# covered: 602/844
+# issue_tokens_direct: 1/1
 # saved_match_direct: 1/1
 # uncomparable_facts_direct: 1/1
 # link_evidence_direct: 1/1
@@ -184,6 +185,7 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+issueOauthTokens	issue_tokens_direct	yes	2	no	yes	yes	serves
 matchSavedFacts	saved_match_direct	yes	2	no	yes	yes	serves
 countUncomparableFacts	uncomparable_facts_direct	yes	2	no	yes	yes	serves
 readLinkRelationshipEvidence	link_evidence_direct	yes	2	no	yes	yes	serves

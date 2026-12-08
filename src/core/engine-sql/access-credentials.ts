@@ -237,3 +237,39 @@ export async function readOauthRefreshTokenForUpdate(tx: Raw, tokenHash: string,
 export async function deleteOauthRefreshToken(tx: Raw, tokenHash: string, clientId: string): Promise<void> {
   await tx.executeRaw(OAUTH_REFRESH_SQL.delete, [tokenHash, clientId]);
 }
+
+export const OAUTH_TOKEN_SQL = {
+  insert_grant: `INSERT INTO oauth_tokens (token_hash, token_type, client_id, scopes, expires_at, resource, created_at, grant_type)
+          VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7), $8)`,
+  insert_plain: `INSERT INTO oauth_tokens (token_hash, token_type, client_id, scopes, expires_at, resource, created_at)
+          VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7))`,
+  // v338: a token of a refresh family (OAuthGrants.issue, #9364) carries the family id the replay of a rotated token revokes by.
+  insert_family: `INSERT INTO oauth_tokens (token_hash, token_type, client_id, scopes, expires_at, resource, created_at, grant_type, family_id)
+          VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7), $8, $9)`,
+} as const;
+
+export interface OauthTokenInsert {
+  token_hash: string;
+  token_type: 'access' | 'refresh';
+  client_id: string;
+  scopes: readonly string[];
+  /** Epoch seconds. */
+  expires_at: number;
+  resource: string | null;
+  /** Epoch seconds (the issue time, `to_timestamp`). */
+  created_at: number;
+  grant_type?: 'authorization_code' | 'refresh_token' | 'client_credentials';
+  /** The sign-in family (v338 `oauth_tokens.family_id`); set only with `grant_type`, and only on a brain with raw SQL (the Rust store keeps no families). */
+  family_id?: string;
+}
+
+export async function insertOauthToken(tx: Raw, row: OauthTokenInsert): Promise<void> {
+  const common = [row.token_hash, row.token_type, row.client_id, oauthPgArray(row.scopes), row.expires_at, row.resource, row.created_at];
+  if (row.family_id !== undefined) await tx.executeRaw(OAUTH_TOKEN_SQL.insert_family, [...common, row.grant_type ?? null, row.family_id]);
+  else if (row.grant_type === undefined) await tx.executeRaw(OAUTH_TOKEN_SQL.insert_plain, common);
+  else await tx.executeRaw(OAUTH_TOKEN_SQL.insert_grant, [...common, row.grant_type]);
+}
+
+export async function issueOauthTokens(tx: Raw, rows: readonly OauthTokenInsert[]): Promise<void> {
+  for (const row of rows) await insertOauthToken(tx, row);
+}
