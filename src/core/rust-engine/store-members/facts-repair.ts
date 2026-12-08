@@ -36,6 +36,10 @@ function wholeIds(member: string, ids: readonly number[] | null): void {
 export const listActiveSourceIds: Member<'listActiveSourceIds'> = (brain) =>
   storeCall({ member: 'listActiveSourceIds' }, () => brain.listActiveSourceIds());
 
+/** `listPagelessEntityFacts`: per page-less entity of the sources, its database-only fact ids and its fenced count. */
+export const listPagelessEntityFacts: Member<'listPagelessEntityFacts'> = (brain, sourceIds) =>
+  storeCall({ member: 'listPagelessEntityFacts' }, () => brain.listPagelessEntityFacts({ sourceIds }));
+
 /**
  * `listWorldFactsFromPrivateSources`: by id. `honorAliases` is read off the rendered snapshot filter, the one process
  * setting the statement carries. A folder rule is never read: the store holds no access tables.
@@ -46,15 +50,41 @@ export const listWorldFactsFromPrivateSources: Member<'listWorldFactsFromPrivate
   return storeCall({ member: 'listWorldFactsFromPrivateSources' }, () => brain.listWorldFactsFromPrivateSources({ sourceIds, ids, honorAliases }));
 };
 
+/**
+ * `countPurgedPageFacts`: the store lists, for up to `LIMIT cap + 1` gone-page facts, whether a purge record is the
+ * evidence; this member keeps the first `cap` and counts them, as the SQL does. A cap that is not an integer, or one whose
+ * `LIMIT` would be negative, refuses.
+ */
+export const countPurgedPageFacts: Member<'countPurgedPageFacts'> = (brain, sourceIds, cap) => {
+  const m = 'countPurgedPageFacts';
+  if (!Number.isSafeInteger(cap) || cap + 1 < 0) refuseMember(m, 'a cap that is not an integer of -1 or more');
+  return storeCall({ member: m }, async () => {
+    const rows = (await brain.countPurgedPageFacts({ sourceIds, limit: cap + 1 })) as boolean[];
+    const kept = rows.slice(0, Math.max(cap, 0));
+    const evidenced = kept.filter(Boolean).length;
+    return { evidenced, ambiguous: kept.length - evidenced, capped: rows.length > cap };
+  });
+};
+
+/**
+ * The previews of `gbrain repair consolidate-ties`, `facts-rehome`, `ontology-facts` and `duplicate-facts`: the store reads its
+ * facts (and pages and withdrawals) and answers the rows of the SQL in its order. Text columns order by byte, as the lowercase
+ * ids, slugs and hex fingerprints they hold do under a database collation.
+ */
+export const listClosedConsolidationTies: Member<'listClosedConsolidationTies'> = (brain, sourceIds) =>
+  storeCall({ member: 'listClosedConsolidationTies' }, () => brain.listClosedConsolidationTies({ sourceIds }));
+
+export const listDuplicateFactRows: Member<'listDuplicateFactRows'> = (brain, sourceIds, excludedSources) =>
+  storeCall({ member: 'listDuplicateFactRows' }, () => brain.listDuplicateFactRows({ sourceIds, excludedSources }));
+
+/** `listPurgedPageFactCandidates`: the store answers the rows of the SQL in its order; `purged` reads its `page_purges` ledger, which no member writes on Rust. */
+export const listPurgedPageFactCandidates: Member<'listPurgedPageFactCandidates'> = (brain, sourceIds, ids) => {
+  wholeIds('listPurgedPageFactCandidates', ids);
+  return storeCall({ member: 'listPurgedPageFactCandidates' }, () => brain.listPurgedPageFactCandidates({ sourceIds, ids }));
+};
+
 export const readFactSnapshots: Member<'readFactSnapshots'> = (brain, sourceId, ids, lock) => {
   if (lock) refuseMember('readFactSnapshots', 'a row lock (FOR UPDATE)');
   wholeIds('readFactSnapshots', ids);
   return storeCall({ member: 'readFactSnapshots' }, () => brain.readFactSnapshots({ sourceId, ids }));
 };
-
-export const listDuplicateFactRows: Member<'listDuplicateFactRows'> = (brain, sourceIds, excludedSources) =>
-  storeCall({ member: 'listDuplicateFactRows' }, () => brain.listDuplicateFactRows({ sourceIds, excludedSources }));
-export const listPagelessEntityFacts: Member<'listPagelessEntityFacts'> = (brain, sourceIds) =>
-  storeCall({ member: 'listPagelessEntityFacts' }, () => brain.listPagelessEntityFacts({ sourceIds }));
-export const listClosedConsolidationTies: Member<'listClosedConsolidationTies'> = (brain, sourceIds) =>
-  storeCall({ member: 'listClosedConsolidationTies' }, () => brain.listClosedConsolidationTies({ sourceIds }));

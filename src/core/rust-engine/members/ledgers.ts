@@ -20,6 +20,12 @@ export const LEDGER_MEMBERS = {
   findTakeId: 'takes',
   readChronicleBackfillBatch: 'pages',
   listTakeHoldersAtRows: 'takes',
+  // take_horizons: `gbrain takes horizon` and the forecast journal (store A 0x06, takes/horizons.rs).
+  readTakeClaim: 'takes',
+  upsertTakeHorizon: 'takes',
+  deleteTakeHorizon: 'takes',
+  listTakeHorizons: 'takes',
+  listHorizonScanRows: 'takes',
   readOpCheckpointDoc: 'takes',
   listGuardedTakeRows: 'takes',
   listQuotedTakeRows: 'takes',
@@ -160,6 +166,8 @@ export const LEDGER_MEMBERS = {
   listPurgeCarrierVersions: 'belief_ledger',
   listKnownBeliefSubjectKeys: 'belief_ledger',
   releasePurgeRedactionsForField: 'belief_ledger',
+  replayPagePurges: 'facts',
+  readPurgeReplaySchema: 'belief_ledger',
   listVersionTrustTiers: 'page_versions',
   listVersionReasonWriters: 'page_versions',
   listPageRefsByIds: 'pages',
@@ -195,14 +203,4 @@ export const LEDGER_MEMBERS = {
   listManualLinkTransitions: 'links',
   countLiveTimelineEntries: 'timeline',
   readMigrationRederiveState: 'timeline',
-
-upsertTakeHorizon: 'takes',
-
-readTakeClaim: 'takes',
-
-listTakeHorizons: 'takes',
-
-listHorizonScanRows: 'takes',
-
-deleteTakeHorizon: 'takes',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

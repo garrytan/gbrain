@@ -32,6 +32,12 @@ type Row = Record<string, unknown>;
 const FACT_DATES = ['valid_from', 'valid_until', 'expired_at', 'consolidated_at', 'embedded_at', 'created_at', 'last_written_at'] as const;
 const FENCE_DATES = ['valid_from', 'valid_until'] as const;
 
+export const countFactFingerprintLeftovers: Member<'countFactFingerprintLeftovers'> = (brain, sourceId, factHash, visibility, subject) =>
+  storeCall({ member: 'countFactFingerprintLeftovers' }, () => brain.countFactFingerprintLeftovers({ sourceId, factHash, visibility, subject }));
+
+export const loadPurgeTarget: Member<'loadPurgeTarget'> = (brain, id, sourceId) =>
+  storeCall({ member: 'loadPurgeTarget' }, () => brain.loadPurgeTarget({ id, sourceId }));
+
 export const planFactPurgeIds: Member<'planFactPurgeIds'> = (brain, sourceId, visibility, factHash, subject) =>
   storeCall({ member: 'planFactPurgeIds' }, () => brain.planFactPurgeIds({ sourceId, visibility, factHash, subject }));
 
@@ -103,6 +109,9 @@ export const listWithdrawalSlugs: Member<'listWithdrawalSlugs'> = (brain, source
 
 export const expireFactsByWithdrawal: Member<'expireFactsByWithdrawal'> = (brain, sourceId, visibility, fact, subject) =>
   storeCall({ member: 'expireFactsByWithdrawal' }, () => brain.expireFactsByWithdrawal({ sourceId, visibility, fact, subject }));
+
+export const insertFactPurge: Member<'insertFactPurge'> = (brain, row) =>
+  storeCall({ member: 'insertFactPurge', sourceId: row.sourceId }, () => brain.insertFactPurge(row));
 
 export const upsertPagePurges: Member<'upsertPagePurges'> = async (brain, row) => {
   await storeCall({ member: 'upsertPagePurges', sourceId: row.sourceId }, () => brain.upsertPagePurges(row));

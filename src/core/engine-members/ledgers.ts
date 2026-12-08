@@ -65,6 +65,10 @@ export interface LedgerMembers {
   registerPurgeRedaction(row: BeliefPurgeSql.PurgeRedactionInsert): Promise<void>;
   /** Releases one field's suppressions on a subject to the hash of its current text; the purge request of each released row, no set order. Write. */
   releasePurgeRedactionsForField(row: BeliefPurgeSql.PurgeRedactionRelease): Promise<string[]>;
+  /** The restore replay's page purge tombstones under the slug; a hash already tombstoned takes the new slug and request and keeps its time. Write. */
+  replayPagePurges(row: BeliefPurgeSql.ReplayPagePurges): Promise<void>;
+  /** What the restored archive has that the purge replay probes: which of `stores` exist, page_versions.change_reason, persistence_brain, derivation_inputs, belief_events. */
+  readPurgeReplaySchema(stores: readonly string[]): Promise<BeliefPurgeSql.PurgeReplaySchema>;
   // The belief-ledger half of a purge (engine-sql/belief-purge-ledger.ts). Each runs the statement belief/purge.ts or belief/preimages.ts ran through executeRaw.
   /** The stream slug of each derived row of the source, as `facts:<id>`, `takes:<id>` and `pages:<id>` refs. No set order. */
   listDerivedStreamSlugs(sourceId: string, factIds: readonly number[], takeIds: readonly number[], pageIds: readonly number[]): Promise<Array<{ ref: string; slug: string }>>;

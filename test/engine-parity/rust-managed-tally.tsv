@@ -44,6 +44,8 @@ test/engine-parity/decide-proposals.test.ts	8	0
 test/engine-parity/decide-store.test.ts	35	0
 test/engine-parity/delegated-grant.test.ts	2	0
 test/engine-parity/delete-page-if-unchanged.test.ts	5	0
+test/engine-parity/derivation-purge-record.test.ts	5	0
+test/engine-parity/derivation-sweep.test.ts	4	0
 test/engine-parity/doctor-acc.test.ts	9	0
 test/engine-parity/doctor-brain.test.ts	5	0
 test/engine-parity/doctor-checkpoints.test.ts	11	0
@@ -67,12 +69,13 @@ test/engine-parity/fact-future-order.test.ts	1	0
 test/engine-parity/fact-insert-guard.test.ts	2	0
 test/engine-parity/fact-page-delete.test.ts	2	0
 test/engine-parity/fact-pool-widening.test.ts	2	0
+test/engine-parity/fact-purge-ledger.test.ts	3	0
 test/engine-parity/fact-recall-pool-widening.test.ts	2	0
 test/engine-parity/fact-relink-attempts.test.ts	3	0
 test/engine-parity/fact-relink-writes.test.ts	4	0
 test/engine-parity/fact-trajectory-widening.test.ts	3	0
 test/engine-parity/fact-visibility-widening.test.ts	4	1
-test/engine-parity/facts-conversation-sites.test.ts	22	1	Purge tombstone fixture still requires loadPurgeTarget from 7.3.
+test/engine-parity/facts-conversation-sites.test.ts	23	0
 test/engine-parity/facts-cycle.test.ts	15	0
 test/engine-parity/facts.test.ts	34	0
 test/engine-parity/family-tail-sites.test.ts	4	0
@@ -84,6 +87,7 @@ test/engine-parity/guest-promote.test.ts	3	0
 test/engine-parity/guest-sources.test.ts	6	0
 test/engine-parity/guests-grant-owner-clients.test.ts	2	0
 test/engine-parity/hidden-exact-identity.test.ts	10	0
+test/engine-parity/holding-page-purges.test.ts	3	0
 test/engine-parity/identity-auto-sweeps.test.ts	3	0
 test/engine-parity/identity-finder.test.ts	5	0
 test/engine-parity/ignored-privacy-label-reads.test.ts	4	0
@@ -135,6 +139,11 @@ test/engine-parity/owner-recovery-scans.test.ts	5	0
 test/engine-parity/page-embedding-budget.test.ts	9	0
 test/engine-parity/page-id-draws.test.ts	1	0
 test/engine-parity/page-lock-anchors.test.ts	1	0
+test/engine-parity/page-purge-journal.test.ts	7	0
+test/engine-parity/page-purge-reads.test.ts	12	0
+test/engine-parity/page-purge-scrubs.test.ts	4	0
+test/engine-parity/page-purge-sweep.test.ts	6	2
+test/engine-parity/page-purge.test.ts	0	1
 test/engine-parity/page-read-options.test.ts	3	0
 test/engine-parity/page-snapshot-alias.test.ts	2	0
 test/engine-parity/page-twin.test.ts	6	0
@@ -146,6 +155,10 @@ test/engine-parity/pages.test.ts	46	2
 test/engine-parity/persistence-binding-reads.test.ts	3	0
 test/engine-parity/person-duplicates.test.ts	5	0
 test/engine-parity/private-page-reads.test.ts	3	0
+test/engine-parity/purge-dry-run.test.ts	1	1
+test/engine-parity/purge-receipt-members.test.ts	3	0
+test/engine-parity/purge-verify.test.ts	3	0
+test/engine-parity/purge-writes.test.ts	5	0
 test/engine-parity/put-source-fork.test.ts	3	0
 test/engine-parity/raw-sql.test.ts	0	5
 test/engine-parity/read-shared-revision.test.ts	3	0
@@ -184,6 +197,9 @@ test/engine-parity/sync-restored-file-holds.test.ts	0	1
 test/engine-parity/sync-stamp.test.ts	1	1
 test/engine-parity/sync-status-reads.test.ts	10	0
 test/engine-parity/take-horizon-foundation.test.ts	1	0
+test/engine-parity/take-purge-ledger.test.ts	4	0
+test/engine-parity/take-purge-loop-mute-keys.test.ts	2	0
+test/engine-parity/take-purge-overlay.test.ts	2	0
 test/engine-parity/takes-prepare.test.ts	5	0
 test/engine-parity/takes.test.ts	24	2
 test/engine-parity/timeline-reads.test.ts	4	0
@@ -199,6 +215,7 @@ test/engine-parity/unrestricted-fact-list-reads.test.ts	2	0
 test/engine-parity/unrestricted-member-page-reads.test.ts	1	0
 test/engine-parity/valid-time-member-reads.test.ts	0	3
 test/engine-parity/versions-raw.test.ts	11	0
+test/engine-parity/volunteer-events.test.ts	6	0
 test/engine-parity/wanted-links.test.ts	5	0
 test/engine-parity/withdrawal-discovery-reads.test.ts	5	0
 test/engine-parity/write-attribution.test.ts	11	0

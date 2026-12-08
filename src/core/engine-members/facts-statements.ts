@@ -10,6 +10,8 @@ import type { FactRelinkAttempt, FactRelinkOutcome, FactRelinkUpsertOpts } from 
 import type * as FactsConversationSql from '../engine-sql/facts-conversation.ts';
 import type * as FactsCycleSql from '../engine-sql/facts-cycle.ts';
 import type * as FactsDoctorSql from '../engine-sql/facts-doctor.ts';
+import type * as FactsPurgePlanSql from '../engine-sql/facts-purge-plan.ts';
+import type * as FactsPurgeSql from '../engine-sql/facts-purge.ts';
 import type * as FactsRecallSql from '../engine-sql/facts-recall.ts';
 import type * as FactsRepairSql from '../engine-sql/facts-repair.ts';
 import type * as RepairAppliesSql from '../engine-sql/repair-applies.ts';
@@ -32,8 +34,6 @@ import type * as PurgeReceiptSql from '../engine-sql/purge-receipt.ts';
 import type * as PurgeStoresSql from '../engine-sql/purge-stores.ts';
 import type { DerivedOriginPark } from '../persistence/derived-origin-hold.ts';
 import type { OriginRefInput } from '../engine-sql/label-door.ts';
-import type * as FactsPurgePlanSql from '../engine-sql/facts-purge-plan.ts';
-import type * as FactsPurgeSql from '../engine-sql/facts-purge.ts';
 
 export interface FactsStatementMembers {
   // Facts statements, doctor checks (engine-sql/facts-doctor.ts). Each runs the statement its caller ran through executeRaw.
@@ -219,6 +219,8 @@ export interface FactsStatementMembers {
   listGitEffectsCarryingReason(sourceId: string, needle: string, escaped: string, foldedJson: string): Promise<FactsPurgeSql.PurgeGitEffectRow[]>;
   /** The slug's Git effects that carry a commit line or trailers, in id order, locked for the strip. Reads persistence_effects. */
   listPageGitEffectsForStrip(sourceId: string, slug: string): Promise<FactsPurgeSql.PurgeGitEffectRow[]>;
+  /** Replaces one effect's data (`effectId` is the bigint id as text). Writes persistence_effects. */
+  setPurgeEffectData(effectId: string, data: Record<string, unknown>): Promise<void>;
   /** The change reasons the page's versions and its requests (intent and outcome) recorded, each once, null included. Reads page_versions and persistence_requests. */
   listPageChangeReasons(sourceId: string, slug: string, pageId: number): Promise<Array<{ reason: string | null }>>;
   /** The slug's requests whose intent or outcome records a reason, oldest first (10000 at most). Reads persistence_requests. */
@@ -496,7 +498,7 @@ export interface FactsStatementMembers {
   /** The rows a purge verification probe finds, at most `rows + 1`. */
   countPurgeProbe(probe: FactsPurgePlanSql.PurgeProbe, rows: number): Promise<number>;
   /** The first 20 rows a named or effect-payload purge probe lists (link, timeline and raw data rows, or effects, still carrying the claim). */
-  listPurgeProbeItems(probe: FactsPurgePlanSql.PurgeProbe & { kind: 'named' }): Promise<string[]>;
+  listPurgeProbeItems(probe: FactsPurgePlanSql.PurgeItemsProbe): Promise<string[]>;
 
   // A projection rebuild's queue, keep-plan and seal statements (engine-sql/projection-rebuild.ts). Each runs the statement its caller ran through executeRaw.
   /** The queue rows of live inline pages of active sources, filtered, in walk order (updated_at, incarnation, slug in the C collation), at most `limit`. */
@@ -577,6 +579,8 @@ export interface FactsStatementMembers {
   listPagelessEntityFacts(sourceIds: string[]): Promise<FactsRepairSql.PagelessEntityRow[]>;
   /** Active facts sharing a source, visibility, speaker and fingerprint with another, less the audit sources `excludedSources`, in (source, visibility, fingerprint, speaker, fenced first, created_at, id) order. Backs `gbrain repair duplicate-facts`' preview. */
   listDuplicateFactRows(sourceIds: string[], excludedSources: string[]): Promise<FactsRepairSql.DuplicateFactRow[]>;
+  /** Every candidate fact of a purged page of these sources (or only `ids`) with its exclusion flags and whether a purge record names its page, in (source, slug, id) order. Reads page_purges, fact_withdrawals and open_loops. Backs `gbrain repair purged-page-facts`. */
+  listPurgedPageFactCandidates(sourceIds: string[], ids: number[] | null): Promise<FactsRepairSql.PurgedCandidateRow[]>;
   /** Whole fact rows of a source as comparable snapshots, by id; `lock` takes FOR UPDATE (a SQL transaction only). Backs the approved-set digests of the maintenance repairs. */
   readFactSnapshots(sourceId: string, ids: number[], lock: boolean): Promise<FactsRepairSql.FactSnapshotRow[]>;
   /** The live synthesized concepts of these sources (only `conceptIds` when given) with their stored visibility and size, by id, under a `timeoutMs` statement bound. Backs `gbrain repair visibility`'s lineage class. */
@@ -591,6 +595,8 @@ export interface FactsStatementMembers {
   listChronicleEventVisibilityRows(sourceIds: string[], ids: number[] | null, timeoutMs: number): Promise<VisibilityScansSql.VisibilityEventRow[]>;
   /** visibility: the pages of these sources a privacy alias alone makes private, by id. Reads pages. */
   listAliasOnlyPrivatePages(sourceIds: string[], ids: number[] | null, timeoutMs: number): Promise<VisibilityScansSql.VisibilityDerivedRow[]>;
+  /** The bounded count of facts of a purged page, by class, capped at `cap`. Reads page_purges, fact_withdrawals and open_loops. */
+  countPurgedPageFacts(sourceIds: string[], cap: number): Promise<{ evidenced: number; ambiguous: number; capped: boolean }>;
   /** Active `world` facts held in, or extracted from, a page that is private by its visibility, declared lineage or a privacy alias, optionally only `ids`, in id order; `readable` is whether the holding page hides the row from a remote caller. */
   listWorldFactsFromPrivateSources(sourceIds: string[], ids: number[] | null): Promise<FactsRepairSql.WorldFactFromPrivateSourceRow[]>;
   /** The ids of the sources that are not archived, in id order (the repair previews that name `--source` when more than one). */
@@ -814,6 +820,12 @@ export interface FactsStatementMembers {
   // Repair apply rechecks and writes (engine-sql/repair-applies.ts). Each runs the statement its caller ran through executeRaw.
   /** consolidate-ties: reopens the previewed tie's fact when it is still exactly as previewed; true when it did. Writes facts. */
   restoreConsolidationTie(tie: RepairAppliesSql.ConsolidationTieRestore): Promise<boolean>;
+  /** extractor-facts: the named facts that are active and positioned. Reads facts. */
+  listActivePositionedFactIds(factIds: readonly number[]): Promise<number[]>;
+  /** purged-page-facts: locks the named facts of the source for the rest of the transaction. Reads facts FOR UPDATE. */
+  lockApprovedFacts(sourceId: string, factIds: readonly number[]): Promise<void>;
+  /** purged-page-facts: expires the named unexpired facts and clears their fence row number; the ids it expired. Writes facts. */
+  expireApprovedFacts(sourceId: string, factIds: readonly number[]): Promise<number[]>;
   /** visibility: makes the named database-only world facts private; the ids it changed. Writes facts. */
   tightenDatabaseFactVisibility(sourceId: string, factIds: readonly number[]): Promise<number[]>;
   /** visibility: a fact's visibility and whether it is unexpired, in any source. Reads facts. */

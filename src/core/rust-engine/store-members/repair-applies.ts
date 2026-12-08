@@ -27,6 +27,17 @@ export const restoreConsolidationTie: Member<'restoreConsolidationTie'> = (brain
   storeCall({ member: 'restoreConsolidationTie' }, () => brain.restoreConsolidationTie({ source_id: tie.source_id, id: tie.id,
     entity_slug: tie.entity_slug, take_id: tie.take_id, valid_from: timeText(tie.valid_from) }));
 
+export const listActivePositionedFactIds: Member<'listActivePositionedFactIds'> = (brain, ids) =>
+  storeCall({ member: 'listActivePositionedFactIds' }, () => brain.listActivePositionedFactIds(wholeIds('listActivePositionedFactIds', ids)));
+
+/** No store call: a store write transaction holds the whole store until it ends, as the SQL's `FOR UPDATE` holds the rows. */
+export const lockApprovedFacts: Member<'lockApprovedFacts'> = async (_brain, _sourceId, ids) => {
+  wholeIds('lockApprovedFacts', ids);
+};
+
+export const expireApprovedFacts: Member<'expireApprovedFacts'> = (brain, sourceId, ids) =>
+  storeCall({ member: 'expireApprovedFacts' }, () => brain.expireApprovedFacts({ sourceId, ids: wholeIds('expireApprovedFacts', ids) }));
+
 export const readFactLiveVisibility: Member<'readFactLiveVisibility'> = async (brain, factId) =>
   ((await storeCall({ member: 'readFactLiveVisibility' }, () => brain.readFactLiveVisibility(factId))) ?? undefined) as { visibility: string; live: boolean } | undefined;
 export const tightenFencedFactVisibility: Member<'tightenFencedFactVisibility'> = (brain, sourceId, factId, rowNum) =>

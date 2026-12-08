@@ -9,6 +9,7 @@
  * getVersions reads it as `replaced_because` (the trusted read; `excludePrivate` is refused). `revertToVersion` is not
  * served: it reads pages through raw SQL. readPageVersionRow is the version row `revert_version` reverts to.
  */
+import type { VersionReasonRow } from '../../engine-sql/version-reasons.ts';
 import type { PageVersion, GetVersionsOpts, PageVersionRows } from '../../page-state/version-types.ts';
 import type { VersionHistory } from '../../page-state/versions.ts';
 import type { OverwriteCandidateRow, OverwriteLiveRow, OverwriteVersionRow } from '../../engine-sql/overwrite-reads.ts';
@@ -121,3 +122,20 @@ export const readPageVersionRow: StoreMember<[versionId: number, pageId: number]
 export const listPurgeVersionBodies: StoreMember<[query: PurgeVersionBodyQuery], PurgeVersionBodyRow[]> = async (brain, query) =>
   storeCall({ member: 'listPurgeVersionBodies' }, () => brain.listPurgeVersionBodies({ sourceId: query.sourceId, pageIds: [...query.pageIds],
     after: query.after, needle: query.needle, escaped: query.escaped }));
+
+/** The source's versions whose change reason is one of `reasons`, by id (repair_versions.rs). */
+export const listVersionsByChangeReason: StoreMember<[sourceId: string, reasons: readonly string[]], VersionReasonRow[]> = async (brain, sourceId, reasons) => {
+  const member = 'listVersionsByChangeReason';
+  if (reasons.some(reason => typeof reason !== 'string')) refuseMember(member, 'a reason that is not text');
+  const rows: VersionReasonRow[] = await storeCall({ member }, () => brain.listVersionsByChangeReason({ sourceId, reasons: [...reasons] }));
+  return rows.map(row => ({ id: Number(row.id), slug: row.slug, source_path: row.source_path ?? null, reason: row.reason }));
+};
+
+/** Sets `replacement` on each named version still holding its named reason; the ids set, by id (repair_versions.rs). */
+export const replaceVersionChangeReasons: StoreMember<[sourceId: string, rows: ReadonlyArray<{ id: number; reason: string }>, replacement: string], number[]> =
+  async (brain, sourceId, rows, replacement) => {
+    const member = 'replaceVersionChangeReasons';
+    for (const row of rows) requireInteger(member, 'version id', row.id);
+    const ids: number[] = await storeCall({ member }, () => brain.replaceVersionChangeReasons({ sourceId, rows: rows.map(row => ({ id: row.id, reason: row.reason })), replacement }));
+    return ids.map(Number);
+  };

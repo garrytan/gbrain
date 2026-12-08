@@ -17,6 +17,8 @@ export const CONTENT_MEMBERS = {
   readLatestVersionId: 'page_versions',
   readLatestVersionIdAtTier: 'page_versions',
   stampVersionChangeReason: 'page_versions',
+  listVersionsByChangeReason: 'page_versions',
+  replaceVersionChangeReasons: 'page_versions',
   listOverwriteCandidates: 'page_versions',
   listVersionsAfter: 'page_versions',
   moveTwinRelationships: 'links',

@@ -299,7 +299,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
 
   // facts_purge: purge, withdrawal, relink and fence repair
 
-  facts_purge: ['countFactFingerprintLeftovers', 'loadPurgeTarget', 'planFactPurgeIds', 'listSimilarActiveFacts', 'findActiveSingleFact', 'listSingleFactMetadata', 'listUnfencedFactRows', 'countUnfencedFactGroups',
+  facts_purge: ['countPurgedPageFacts', 'expireApprovedFacts', 'listActivePositionedFactIds', 'listExpiredArchivedSources', 'listFileTombstones', 'listPurgedPageFactCandidates', 'listSourceOAuthClients', 'listUnverifiedArchivedSourceIds', 'listVersionsByChangeReason', 'lockApprovedFacts', 'readPurgeReplaySchema', 'readSourceDeleteImpact', 'replaceVersionChangeReasons', 'replayPagePurges', 'restoreArchivedSource', 'setPurgeEffectData', 'writeReasonPurgeTombstones', 'countFactFingerprintLeftovers', 'loadPurgeTarget', 'planFactPurgeIds', 'listSimilarActiveFacts', 'findActiveSingleFact', 'listSingleFactMetadata', 'listUnfencedFactRows', 'countUnfencedFactGroups',
     'listHeldFenceFactRows', 'listWithdrawalSlugs', 'expireFactsByWithdrawal', 'insertFactPurge', 'upsertPagePurges', 'readPurgeSourceLocalPath', 'listGitEffectsCarryingReason', 'listPageGitEffectsForStrip', 'listPageChangeReasons', 'listRequestsRecordingReasons', 'listSegmentedPageBodies',
     'listSegmentedVersionBodies', 'setPurgeProbeTimeout', 'probePurgeDerivations', 'listBeliefEventsForPurgeProbe',
     'listFactContextsForPurgeProbe', 'listPageSourcePathsForPurge', 'listNearestFactsForPurge',

@@ -1,3 +1,5 @@
+import * as factsHoldingPurges from './facts-holding-purges.ts';
+import * as factsPurgeTx from './facts-purge-tx.ts';
 import * as factsHeld from './facts-held.ts';
 import * as factsCycleFence from './facts-cycle-fence.ts';
 import * as factRelinkWrites from './fact-relink-writes.ts';
@@ -230,6 +232,7 @@ const { readBrainMode: _brainModeHelper, ...writerReleaseMembers } = writerRelea
 const { readManagedSyncOrphanRows: _orphanRowsHelper, ...managedSyncOrphanMembers } = managedSyncOrphans;
 
 export const STORE_MEMBERS = {
+  ...factsHoldingPurges, ...factsPurgeTx,
   ...factRelinkWrites, ...factsCycleFence, ...factsHeld,
   ...factsQuoted,
   ...factRelinkAttempts,
