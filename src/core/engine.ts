@@ -1,3 +1,6 @@
+import * as SegmentedWritesSql from './engine-sql/segmented-writes.ts';
+import * as segmentedWritesImpl from './engine-sql/segmented-writes.ts';
+import type {SegmentedLivePageRow,SegmentedRechunkPageRow,SegmentedRewritePageRow,SegmentedStaleRowsOpts,SegmentedStaleRowRow,LiveEmbedSegmentRow,SegmentChunkRowRow} from './engine-sql/segmented-writes.ts';
 import type { FenceProjectionTarget } from './engine-sql/facts.ts';
 import type { RevivalPageRow } from './engine-sql/write-guards.ts';
 import type { SyncCheckpointAdvance } from './engine-sql/sources.ts';
@@ -2967,6 +2970,15 @@ export interface BrainEngine extends ListReadMembers, ReadStatementMembers, Fact
   addAccessGroupMembers(groupId: string, memberIds: readonly string[]): Promise<boolean>;
   removeAccessGroupMembers(groupId: string, memberIds: readonly string[]): Promise<void>;
   deleteAccessGroup(id: string): Promise<void>;
+  readSegmentedLivePage(pageId: number): Promise<SegmentedLivePageRow | null>;
+  readSegmentedRechunkPage(pageId: number): Promise<SegmentedRechunkPageRow | null>;
+  readSegmentedRewritePage(pageId: number): Promise<SegmentedRewritePageRow | null>;
+  hasLiveSegmentedPage(sourceId: string, slug: string): Promise<boolean>;
+  countSegmentedEmbedRows(pageId: number, column: string): Promise<{ total: number; stale: number }>;
+  listSegmentedStaleRows(pageId: number, column: string, opts: SegmentedStaleRowsOpts): Promise<SegmentedStaleRowRow[]>;
+  readSegmentChunkInputHashes(pageId: number, chunkIndexes: readonly number[]): Promise<Array<{ chunk_index: number; embedding_input_hash: string | null }>>;
+  listLiveEmbedSegments(pageId: number): Promise<LiveEmbedSegmentRow[]>;
+  listSegmentChunkRows(pageId: number, occurrenceId: number): Promise<SegmentChunkRowRow[]>;
   createVersion(slug: string, opts?: { sourceId?: string; preimage?: PageSnapshot } & import('./page-state/versions.ts').VersionHistory): Promise<PageVersion>;
   /**
    * v0.31.8 (D12 + D16): `opts.sourceId` source-scopes the page-id lookup.

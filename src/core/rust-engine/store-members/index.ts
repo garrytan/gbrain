@@ -1,3 +1,4 @@
+import * as segmentedReads from './segmented-reads.ts';
 import * as catalogHoldTriple from './catalog-hold-triple.ts';
 import * as poolPairs from './pool-pairs.ts';
 import * as originPurgeReads from './origin-purge-reads.ts';
@@ -129,6 +130,7 @@ import * as doctorCheckpoints from './doctor-checkpoints.ts';
 const initSchema: StoreMember<[], void> = async () => undefined;
 
 export const STORE_MEMBERS = {
+  ...segmentedReads,
   ...catalogHoldTriple,
   initSchema,
   ...config, ...sources, ...tags, ...versions, ...chunks, ...search, ...links, ...graph, ...timeline,

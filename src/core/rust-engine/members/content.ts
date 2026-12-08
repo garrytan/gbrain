@@ -3,6 +3,15 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const CONTENT_MEMBERS = {
+  listSegmentChunkRows: 'page_body',
+  listLiveEmbedSegments: 'page_body',
+  readSegmentChunkInputHashes: 'page_body',
+  listSegmentedStaleRows: 'page_body',
+  countSegmentedEmbedRows: 'page_body',
+  hasLiveSegmentedPage: 'page_body',
+  readSegmentedRewritePage: 'page_body',
+  readSegmentedRechunkPage: 'page_body',
+  readSegmentedLivePage: 'page_body',
   insertCanonicalTimelineRows: 'timeline',
   listStoredTimelineRows: 'timeline',
   readTimelineVersionBody: 'timeline',
