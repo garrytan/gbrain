@@ -1,3 +1,4 @@
+import type { CallerPageAccessRow, PagePolicyPart } from '../engine-sql/page-visibility.ts';
 import type { PrivateOnlySlugScope } from '../engine-sql/page-visibility.ts';
 import type { WantedPageRow } from '../engine-sql/cli-reads-ops.ts';
 import type { ExactScanOpts, ExactBatchRow } from '../search/exact-scan.ts';
@@ -11,6 +12,9 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  readPageWorldVisible(sourceId: string, slug: string): Promise<boolean>;
+  readCallerPageAccess(pages: readonly { source_id: string; slug: string }[], opts: { policy: PagePolicyPart }): Promise<CallerPageAccessRow[]>;
+  readPageHiddenFromCaller(sourceId: string, slug: string, opts: { policy: PagePolicyPart }): Promise<boolean>;
   readPrivateOnlySlugs(slugs: readonly string[], scope?: PrivateOnlySlugScope, opts?: { includeDeleted?: boolean }): Promise<string[]>;
   listWantedPages(opts: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number }): Promise<{ total: number; rows: WantedPageRow[] }>;
   scanExactBatch(opts: ExactScanOpts, afterPageId: number, batchPages: number, timeoutMs: number): Promise<ExactBatchRow[] | null>;

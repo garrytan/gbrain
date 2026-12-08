@@ -1,3 +1,4 @@
+import { callerAccessAllowedSql, privatePagesFilterFragment } from '../search/private-visibility.ts';
 import type { TimedRawRead } from './entity-reads.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { renderFragment } from './fragment.ts';
@@ -70,4 +71,28 @@ export async function readPrivateOnlySlugs(exec: TimedRawRead, slugs: readonly s
       HAVING bool_and(NOT (${trustedSql(privatePagesFilterForCaller('p'))}))`);
   const rows = await exec.executeRaw<{ slug: string }>(text, params);
   return rows.map(r => r.slug);
+}
+
+export type PagePolicyPart = 'read' | 'access';
+
+export interface CallerPageAccessRow { source_id: string; slug: string; readable: boolean }
+
+export async function readPageHiddenFromCaller(exec: LegacyUnscopedRead, sourceId: string, slug: string, opts: { policy: PagePolicyPart }): Promise<boolean> {
+  const { rows } = await exec.run(
+    sqlFragment`SELECT 1 FROM pages WHERE source_id=${sourceId} AND slug=${slug} AND NOT ${trustedSql(opts.policy === 'access' ? callerAccessAllowedSql('pages') : privatePagesFilterForCaller('pages'))} LIMIT 1`);
+  return rows.length > 0;
+}
+
+export async function readPageWorldVisible(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<boolean> {
+  const { rows: [page] } = await exec.run<{ world: boolean }>(
+    sqlFragment`SELECT ${trustedSql(privatePagesFilterFragment('p'))} AS world FROM pages p WHERE p.source_id = ${sourceId} AND p.slug = ${slug} AND p.deleted_at IS NULL`);
+  return page?.world === true;
+}
+
+export async function readCallerPageAccess(exec: LegacyUnscopedRead, pages: readonly { source_id: string; slug: string }[], opts: { policy: PagePolicyPart }): Promise<CallerPageAccessRow[]> {
+  const { rows } = await exec.run<CallerPageAccessRow>(sqlFragment`SELECT p.source_id, p.slug,
+      bool_or(p.deleted_at IS NULL AND ${trustedSql(opts.policy === 'access' ? callerAccessAllowedSql('p') : privatePagesFilterForCaller('p'))}) AS readable FROM pages p
+    JOIN unnest(${pages.map(p => p.source_id)}::text[], ${pages.map(p => p.slug)}::text[]) AS t(source_id, slug) ON p.source_id = t.source_id AND p.slug = t.slug
+    GROUP BY p.source_id, p.slug`);
+  return rows.map(r => ({ source_id: r.source_id, slug: r.slug, readable: r.readable === true }));
 }

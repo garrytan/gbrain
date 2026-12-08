@@ -3,6 +3,9 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PAGES_MEMBERS = {
+  readPageWorldVisible: 'pages',
+  readCallerPageAccess: 'pages',
+  readPageHiddenFromCaller: 'pages',
   readPrivateOnlySlugs: 'pages',
   requestGitHoldRetry: 'persistence_journal',
   hasSharedSkillPack: 'sources',

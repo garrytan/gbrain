@@ -11,6 +11,9 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readPageWorldVisible',
+  'readCallerPageAccess',
+  'readPageHiddenFromCaller',
   'isFactWithdrawn',
   'readPrivateOnlySlugs',
   'listWantedPages',
