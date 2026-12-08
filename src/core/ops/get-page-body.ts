@@ -40,6 +40,7 @@ import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { federatedSearchScope, parseSourceIdParam, readHolders } from './context.ts';
 import { readPageEvents } from '../belief/page-at-time.ts';
 import { dropHeldFenceRows } from '../eligibility/stamp.ts';
+import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import type { OperationContext, ParamDef } from './contract.ts';
 import { opError, OperationError } from './contract.ts';
 import { invalidParam, readFix } from './op-fix.ts';
@@ -263,7 +264,8 @@ export async function readHistoricalWithLineAnchor(
         if (ctx.remote !== false || (err instanceof OperationError && (err.reason === 'backfill_only' || err.reason === 'backfill_incomplete'))) throw err;
         const rawSlug = String(p.slug);
         const scope = federatedSearchScope(ctx, parseSourceIdParam(p.source_id, 'get_page', { allowAll: true }));
-        if (await ctx.engine.readPageSnapshot(rawSlug, { includeDeleted: true, ...scope, resolveAlias: true })) throw err;
+        const litSnap = await ctx.engine.readPageSnapshot(rawSlug, { includeDeleted: true, ...scope, resolveAlias: true });
+        if (litSnap && !(await isPageHiddenByRederive(ctx.engine, litSnap.page, { includeDeleted: true }))) throw err;
         const sources = scope.sourceId ? [scope.sourceId] : scope.sourceIds?.length ? scope.sourceIds : ['default'];
         for (const src of sources) {
           if ((await readPageEvents(ctx.engine, src, rawSlug, new Date())).length > 0) throw err;
