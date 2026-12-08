@@ -102,11 +102,14 @@ For addon code, selection covers files matching `src/commands/rust-*` or directl
 candidate, merge-base and current-master blobs, including type imports, dynamic imports, re-exports, `require` and `require.resolve` calls; it never executes them.
 Scanning master also selects deleted or renamed importers and removed imports. Each side's committed
 `tsconfig.json` supplies `compilerOptions.paths` and `baseUrl`, including `@/*` to `src/*`.
-Exact and single-wildcard aliases resolve before loader matching. Only absent, `.` or `./` baseUrl is supported; other values and unsupported paths shapes fail closed with named errors. Non-object config or compilerOptions also fails closed. Invalid JSON/config fails closed;
+Exact and single-wildcard aliases resolve before loader matching. Only absent, `.` or `./` baseUrl is supported; other values and unsupported paths shapes fail closed with named errors. Non-object config or compilerOptions also fails closed. Invalid JSON/config fails closed.
 Named limit: tsconfig comments or trailing commas, valid for TypeScript, also fail closed.
 Named limit: tsconfig `extends` is not resolved. Nonliteral imports and transitive-only importers are outside this bounded rule.
 Quoted and backtick literal paths count. Literal loader spellings normalize `.ts`, `.js`, no extension and `/index` forms before matching.
-Named limit: the alias test pins the split/join expansion form; no fixture routes a `$`-bearing alias end to end.
+Named limit: the `$&` and `$1` alias fixtures run end to end, but path normalization drops the affected segment, so they cannot tell split/join expansion from `String.replace` token expansion.
+Named limit: a single- or double-quoted path that contains a backtick is cut at the backtick, so an alias importer of that form can skip selection. Backtick path support added this gap.
+Named limit: a template path with an interpolated segment before `/../` can normalize to the loader and select an unrelated PR (fails safe).
+Named limit: the backtick fixture only checks that the skip message is absent, not the exit code.
 Named limit: comments between `import`/`from` and the quoted path can bypass this text-based selector.
 The checker compares the merge-base-to-head file list for plain branch names.
 Other files, including transitive-only addon importers, are outside scope: a named limit unless another selector matches.
