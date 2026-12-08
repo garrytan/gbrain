@@ -15,7 +15,9 @@ import postgres from '#postgres';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import type { SearchOpts } from '../../src/core/types.ts';
 import { hybridSearch } from '../../src/core/search/hybrid.ts';
+import { withReadDeadline } from '../../src/core/read-deadline.ts';
 import { withRequestSignal } from '../../src/core/request-signal.ts';
+import { holdSearchConnection, SEARCH_CONNECTION_LIMIT, withSearchConnectionBudget } from '../../src/core/search/connection-budget.ts';
 import { countKeywordMatches, KEYWORD_COUNT_TIMEOUT_MS, startKeywordCount } from '../../src/core/search/keyword-paging.ts';
 import { buildKeywordCountStatement, buildKeywordPagesStatement } from '../../src/core/search/keyword-statement.ts';
 import { installFixtureChunks } from '../helpers/page-projection.ts';
@@ -119,6 +121,9 @@ describe('Postgres countKeywordPages GIN fence + timeout cancel + probe decoupli
       const executed = nodes.filter(n => (n['Actual Loops'] ?? 0) > 0);
       expect(executed.some(n => n['Index Name'] === 'idx_chunks_search_vector'), label).toBe(true);
       expect(executed.some(n => n['Index Name'] === 'idx_chunks_page'), label).toBe(false);
+      // No full-table Seq Scan over pages in broadScopeShareSql when pg_stats is populated (any bounded OFFSET 1000 LIMIT 1 probe stops near 1001 rows, never scanning all 15k pages).
+      const fullPagesScan = executed.some(n => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === 'pages' && (n['Actual Rows'] ?? 0) > 1500);
+      expect(fullPagesScan, label).toBe(false);
     }
   }, 120_000);
 
@@ -312,6 +317,53 @@ describe('Postgres countKeywordPages GIN fence + timeout cancel + probe decoupli
     } finally {
       await pool1.disconnect();
     }
+  }, 45_000);
+
+  test('RLS-on withReadDeadline without signal is enforced server-side and signalled counts honor the search connection budget', async () => {
+    const prevRls = process.env.GBRAIN_RLS_SCOPE_BINDING;
+    process.env.GBRAIN_RLS_SCOPE_BINDING = '1';
+    const release = await holdTableLock();
+    try {
+      const started = performance.now();
+      await expect(
+        withReadDeadline(Date.now() + 350, () => engine.countKeywordPages('midterm', { sourceId: 'default', excludePrivate: true })),
+      ).rejects.toThrow(/statement timeout|canceling statement|read_deadline|deadline/i);
+      // gstack-timing-ok: verifies RLS-on deadline read without signal is bounded near 350 ms rather than hanging 25 s
+      expect(performance.now() - started).toBeLessThan(2000);
+      expect(await waitForZeroActive(1500)).toBe(true);
+    } finally {
+      await release();
+      if (prevRls === undefined) delete process.env.GBRAIN_RLS_SCOPE_BINDING;
+      else process.env.GBRAIN_RLS_SCOPE_BINDING = prevRls;
+    }
+
+    await withSearchConnectionBudget(async () => {
+      const releases: Array<() => void> = [];
+      const held: Array<Promise<void>> = [];
+      const acquired: Array<Promise<void>> = [];
+      for (let i = 0; i < SEARCH_CONNECTION_LIMIT; i++) {
+        let markAcquired!: () => void;
+        let releaseSlot!: () => void;
+        acquired.push(new Promise<void>(r => { markAcquired = r; }));
+        releases.push(() => releaseSlot());
+        held.push(holdSearchConnection(async () => {
+          markAcquired();
+          await new Promise<void>(r => { releaseSlot = r; });
+        }));
+      }
+      await Promise.all(acquired);
+      try {
+        const started = performance.now();
+        const blocked = await countKeywordMatches(engine, 'midterm', { sourceIds: ['tiny-live'], excludePrivate: true }, 200);
+        // gstack-timing-ok: verifies budget-queued signalled count aborts near 200 ms instead of bypassing the 4-slot budget
+        expect(performance.now() - started).toBeGreaterThanOrEqual(150);
+        expect(blocked).toEqual({ unavailable: 'timeout' });
+      } finally {
+        for (const r of releases) r();
+        await Promise.all(held);
+      }
+      expect(await countKeywordMatches(engine, 'midterm', { sourceIds: ['tiny-live'], excludePrivate: true }, 2000)).toEqual({ total: 3, capped: false });
+    });
   }, 45_000);
 
   test('hybridSearch on Postgres with search.keywordOrFallback=false still rescues identifierProbe and slugHandles', async () => {

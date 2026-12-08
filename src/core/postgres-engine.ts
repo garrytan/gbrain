@@ -496,7 +496,7 @@ export class PostgresEngine implements BrainEngine {
       const settings = this.rlsScopeBindingEnabled ? { 'app.scopes': scopesValue, ...base } : base;
       return withSearchSettings(tx, this._pageTransaction, settings, () => callback(tx), VECTOR_SETTING_DEFAULTS);
     };
-    return signal ? runDeadlineRead(this.sql, deadlineAt, runScoped, this.checkoutGauge, cancelSettleMs(), signal) : this.readTransaction(runScoped);
+    return signal || deadlineAt !== undefined ? runDeadlineRead(this.sql, deadlineAt, runScoped, this.checkoutGauge, cancelSettleMs(), signal) : this.readTransaction(runScoped);
   }
 
   /**
