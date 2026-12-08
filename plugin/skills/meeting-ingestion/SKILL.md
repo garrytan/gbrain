@@ -115,15 +115,13 @@ source_url: "..."              # link back to the source platform, if any
   summarization). Both layers confabulate. Verify before writing anything
   from it into the brain.
 
-Retain the raw transcript when the source provides one: file it as a sidecar
-page with `type: source` at `sources/meetings/YYYY-MM-DD-{slug}-transcript`
-(the default pack files raw evidence as `source` under `sources/`; never
-invent `meeting-transcript`, and don't write the `transcript` alias) or keep
-the source file reachable, and link it from the meeting page. The transcript is the canonical
-evidence for every quote and claim check downstream. Put
-`facts_backstop: false` in the sidecar's frontmatter: automatic fact
-extraction would otherwise mine the raw transcript, garbles and banter
-included, beside the verified meeting page (Phase 5).
+Retain the raw transcript as a sidecar `type: source` page at
+`sources/meetings/YYYY-MM-DD-{slug}-transcript` (never invent
+`meeting-transcript` or the `transcript` alias) linked from the meeting page;
+it is canonical evidence for downstream quotes and claim checks. Put
+`facts_backstop: false` in the sidecar's frontmatter (plus `subtype: transcript`)
+so fact extraction skips raw banter while deterministic `attended` links still
+resolve (backfill: `gbrain repair backfill-attended`).
 
 **Redact before you retain.** A raw transcript routinely captures pasted
 secrets and PII (a read-aloud API key, a screen-shared token, a private phone

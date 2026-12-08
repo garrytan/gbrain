@@ -112,7 +112,7 @@ export function findUnknownOpFlag(op: OperationMeta, args: string[]): string | n
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--') break;
-    const m = /^--([a-z0-9][a-z0-9-]*)(?:=(.*))?$/i.exec(a);
+    const m = /^--([a-z0-9][a-z0-9-]*)(?:=(.*))?$/is.exec(a);
     if (!m) continue;
     // Casing typo = unknown flag (see findUnknownFlag).
     if (/[A-Z]/.test(m[1])) return `--${m[1]}`;

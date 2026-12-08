@@ -46,6 +46,7 @@ export function gatewayStopReason(stop: ToolLoopStopReason): SubagentStopReason 
     case 'end': return 'end_turn';
     case 'length': return 'max_tokens';
     case 'max_turns': return 'max_turns';
+    case 'doom_loop': return 'doom_loop';
     case 'refusal':
     case 'content_filter':
       return 'refusal';

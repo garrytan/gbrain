@@ -18,7 +18,7 @@ import { requirePostgresTestDatabase, testBackends } from './helpers/test-backen
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { parseTranscript } from '../src/core/transcripts/claude-code-jsonl.ts';
 import { assembleContextPack, assembleTurnContext, TURN_CONTEXT_ENVELOPE } from '../src/core/context/turn-context.ts';
-import { composeSessionStartOutput } from '../src/core/context/session-start-output.ts';
+import { composeSessionStartOutput, SESSION_START_TRIM_MARKER } from '../src/core/context/session-start-output.ts';
 import { __resetHotMemoryCacheForTests } from '../src/core/facts/meta-hook.ts';
 
 const CORE = '## Core memory\n- Bob Example owns the roadmap (people/bob-example)';
@@ -107,6 +107,67 @@ for (const backend of testBackends()) {
       // Core memory sits before the envelope, so its slug does not suppress the pointer.
       expect(turn.pointers.map((x) => x.slug)).toContain('people/bob-example');
       expect(parsed.injectedContextBlocks).toEqual([pack.text]);
+    });
+
+    test('trimmed session-start pack keeps trim marker outside envelope, suppresses surviving fact #1, and surfaces shed fact #2 on turn 1', async () => {
+      await engine.executeRaw(
+        `INSERT INTO pages (slug, source_id, type, title, compiled_truth, timeline) VALUES ($1, 'default', 'person', $2, $3, '')`,
+        ['people/bob-example', 'Bob Example', 'Bob Example owns the roadmap at acme-example.'],
+      );
+      const fact1 = 'TRIM-FACT-ONE deploy freeze starts Wednesday morning for the release train';
+      const fact2 = 'TRIM-FACT-TWO staging database cutover moves to Friday afternoon';
+      await engine.insertFact(
+        { fact: fact1, kind: 'fact', entity_slug: 'companies/acme-example', source: 'test', visibility: 'world' },
+        { source_id: 'default' },
+      );
+      await engine.insertFact(
+        { fact: fact2, kind: 'fact', entity_slug: 'companies/acme-example', source: 'test', visibility: 'world' },
+        { source_id: 'default' },
+      );
+      const pack = await assembleContextPack(engine, { sourceId: 'default', sessionId: 'sess-7026-trim' });
+      expect(pack.factsCount).toBe(2);
+      // Extract the exact fact order rendered in Hot memory so factA is first (survives) and factB is second (shed).
+      const packLines = pack.text.split('\n');
+      const hotIdx = packLines.indexOf('## Hot memory (recent facts)');
+      expect(hotIdx).toBeGreaterThan(-1);
+      const firstRenderedLine = packLines[hotIdx + 1]!;
+      const secondRenderedLine = packLines[hotIdx + 2]!;
+      const survivingFact = firstRenderedLine.includes(fact1) ? fact1 : fact2;
+      const shedFact = firstRenderedLine.includes(fact1) ? fact2 : fact1;
+
+      // Size core so that core + trim marker + envelope + hot header + firstRenderedLine fits under 10,000 chars,
+      // while adding secondRenderedLine overflows 10,000 chars.
+      const minimalWithOne = `${SESSION_START_TRIM_MARKER}\n\n${TURN_CONTEXT_ENVELOPE}\n\n## Hot memory (recent facts)\n${firstRenderedLine}`;
+      const coreBudget = 10_000 - 1 - minimalWithOne.length - 2 - Math.floor(secondRenderedLine.length / 2);
+      const bigCore = '## Core memory (always loaded) — 1/6,000 chars\n\n' + 'x'.repeat(Math.max(100, coreBudget - 49));
+      const composed = composeSessionStartOutput(bigCore, [pack.text]);
+
+      expect((composed + '\n').length).toBeLessThanOrEqual(10_000);
+      expect(composed).toContain(SESSION_START_TRIM_MARKER);
+      expect(composed).toContain(survivingFact);
+      expect(composed).not.toContain(shedFact);
+      // Trim marker MUST sit before TURN_CONTEXT_ENVELOPE so parseTranscript never captures it.
+      expect(composed.indexOf(SESSION_START_TRIM_MARKER)).toBeLessThan(composed.indexOf(TURN_CONTEXT_ENVELOPE));
+
+      const p = transcript([
+        sessionStartLine('SessionStart', composed),
+        userLine('what is Bob Example working on'),
+      ]);
+      const parsed = parseTranscript(p);
+      expect(parsed.injectedContextBlocks).toHaveLength(1);
+      expect(parsed.injectedContextBlocks[0]).not.toContain(SESSION_START_TRIM_MARKER);
+      expect(parsed.injectedContextBlocks[0]).toContain(survivingFact);
+      expect(parsed.injectedContextBlocks[0]).not.toContain(shedFact);
+
+      __resetHotMemoryCacheForTests();
+      const turn = await assembleTurnContext(engine, {
+        sourceId: 'default',
+        sessionId: 'sess-7026-trim',
+        window: parsed.turns,
+        priorContextText: parsed.injectedContextBlocks.join('\n\n'),
+      });
+      expect(turn.text).not.toContain(survivingFact);
+      expect(turn.text).toContain(shedFact);
     });
   });
 }

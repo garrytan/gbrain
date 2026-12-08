@@ -98,14 +98,16 @@ test/codex-plugin-manifest.test.ts	variant ${def.plugin_name} (persona ${persona
 test/company-brainify-export-purge.test.ts	company-brainify copies	1	readFileSync
 test/compile-context-core.serial.test.ts	compile-context core arm	5	readFileSync
 test/compile-view.test.ts	compileView — determinism	3	readFileSync
-test/compile-view.test.ts	compileView — source isolation + read errors	3	readFileSync
+test/compile-view.test.ts	compileView — source isolation + read errors	5	readFileSync
 test/config.test.ts	config source correctness	1	readFileSync
 test/connection-resilience.test.ts	Eng-review D3 — executeRaw has no per-call retry wrapper	3	readFileSync,source-surface-helper
 test/connector-install-links.test.ts	docs carry the hosted gbrain.io links the helpers build	2	readFileSync
 test/context-audit-skill.test.ts	#4988 context-audit skill token estimate	2	readFileSync
 test/contextual-retrieval-service-pure.test.ts	inline import contextual synopsis containment	1	readFileSync
 test/conversation-facts-type-allowlist-drift.test.ts	(file-level)	18	readFileSync
+test/converters/capture-import-admission.test.ts	Pillar 2 — Managed git-backed brain converted-document admission	1	readFileSync
 test/coordinated-write-census.test.ts	(file-level)	2	readFileSync
+test/creds-set-status.test.ts	gbrain creds CLI subprocess end-to-end	8	readFileSync
 test/cycle-abort.test.ts	#1972 — complete cooperative-abort coverage	3	readFileSync
 test/cycle-abort.test.ts	#4077 — synthesize/patterns cooperative-abort threading	3	readFileSync
 test/cycle-abort.test.ts	CycleOpts.signal contract (v0.20.5)	3	readFileSync
@@ -262,7 +264,7 @@ test/migrate.test.ts	migrate v14 — pages_updated_at_index (handler-based, engi
 test/migrate.test.ts	migrate v20 — sources_table_additive	6	readFileSync
 test/migrate.test.ts	migrate v23 — files_source_id_page_id_ledger	6	readFileSync
 test/migrate.test.ts	migrate v36 — subagent_provider_neutral_persistence_v0_27	7	source-surface-helper
-test/migrate.test.ts	migrate v66 — embed_stale_partial_index (D6)	4	readFileSync,source-surface-helper
+test/migrate.test.ts	migrate v66 — embed_stale_partial_index (D6)	3	readFileSync,source-surface-helper
 test/migrate.test.ts	migrate v89 — round-trip on PGLite	4	readFileSync
 test/migrate.test.ts	migrate — DROP INDEX CONCURRENTLY invalid-remnant cleanup (#1178, file-wide)	3	source-surface-helper
 test/migrate.test.ts	migrate — runner behavioral (v14 handler + v15 backfill)	2	readFileSync
@@ -272,6 +274,7 @@ test/migrate.test.ts	resolvePoolSize — env var + explicit override	4	source-su
 test/migrate.test.ts	resolveSessionTimeouts — env var overrides	5	source-surface-helper
 test/migrate.test.ts	v117 — context_volunteer_events_table	5	readFileSync,source-surface-helper
 test/migration-resume.test.ts	Bug 3 — orchestrator no longer writes the ledger directly	6	bun-file
+test/migrations-static-metadata-registry.test.ts	v0.13.0 — Frontmatter relationship indexing migration	6	readFileSync
 test/migrations-v0_11_0.test.ts	AGENTS.md marker injection	6	readFileSync
 test/migrations-v0_11_0.test.ts	GBRAIN_HOME resolution (#5549)	2	readFileSync
 test/migrations-v0_11_0.test.ts	cron manifest rewrite — gbrain builtins only	8	readFileSync
@@ -380,6 +383,7 @@ test/scripts/e2e-runner.test.ts	second	5	readFileSync
 test/scripts/e2e-runner.test.ts	sequential E2E runner (GITHUB_ACTIONS=${githubActions})	9	readFileSync
 test/scripts/e2e-shard-budget.test.ts	E2E shard-time budget	4	readFileSync
 test/scripts/e2e-wiring.test.ts	(file-level)	14	readFileSync
+test/scripts/engine-pregate-issue.test.ts	engine pre-gate issue routing	11	readFileSync
 test/scripts/engine-raw-sql-ratchet.test.ts	check-engine-raw-sql-ratchet.ts: shrink-only baseline	11	readFileSync
 test/scripts/fix-wave-gate.test.ts	fix-wave gate workflow	3	readFileSync
 test/scripts/full-ci-workflow.test.ts	full CI on pull requests	8	readFileSync
@@ -395,9 +399,9 @@ test/scripts/native-setup-toolchain.test.ts	scripts/native/setup-toolchain.ts do
 test/scripts/nightly-e2e.test.ts	full E2E shard classification (#6040)	2	readFileSync
 test/scripts/nightly-e2e.test.ts	nightly E2E scheduling	4	readFileSync
 test/scripts/nightly-issue.test.ts	.github/nightly-known-red.tsv	2	readFileSync
-test/scripts/nightly-issue.test.ts	master-red: push-to-master runs	29	readFileSync
+test/scripts/nightly-issue.test.ts	master-red: push-to-master runs	30	readFileSync
 test/scripts/nightly-issue.test.ts	nightly-watch coverage ratchet	2	readFileSync
-test/scripts/nightly-issue.test.ts	nightly-watch incidents	9	readFileSync
+test/scripts/nightly-issue.test.ts	nightly-watch incidents	10	readFileSync
 test/scripts/nightly-issue.test.ts	nightly-watch routing and guard	9	readFileSync
 test/scripts/nightly-issue.test.ts	operator messages carry docs anchors that resolve	1	readFileSync
 test/scripts/openclaw-cell-receipts.test.ts	(file-level)	2	readFileSync
@@ -438,6 +442,7 @@ test/serve-http-github-webhook.test.ts	handler wiring (source pin)	1	source-surf
 test/serve-http-mcp-transport-cleanup.test.ts	POST /mcp transport cleanup (#2844)	2	source-surface-helper
 test/serve-http-metrics.test.ts	serve-http.ts wiring (structural — the two defects of the original PR)	2	source-surface-helper
 test/serve-stdin-eof-drain.test.ts	serve-sync-runner stays off the boot path (#4409)	1	readFileSync
+test/session-start-budget-fitter.test.ts	import-allowlist & engine-free guard	1	readFileSync
 test/setup-brain-layout-personal.test.ts	setup --shape personal	9	readFileSync
 test/setup-household.test.ts	setup --shape household	3	readFileSync
 test/setup-migrations.test.ts	gbrain setup: setup migrations on the brain it creates (Cat 41 run 4)	4	readFileSync

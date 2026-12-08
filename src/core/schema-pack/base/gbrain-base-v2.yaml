@@ -147,6 +147,9 @@ page_types:
       - name: blog
         when:
           path_pattern: "^(blog|posts)/"
+      - name: talk
+        when:
+          path_pattern: "^talks/"
     aliases:
       - article
       - video
@@ -495,6 +498,10 @@ link_types:
     inverse: attended_by
   - name: authored
     inverse: authored_by
+  - name: hosted
+    inverse: hosted_by
+  - name: appeared_in
+    inverse: features
   - name: attributed_to
 
 mapping_rules:

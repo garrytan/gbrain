@@ -247,7 +247,7 @@ describe('checkDanglingAliases (F12 source-scoped JOIN)', () => {
     expect(result.check.status).toBe('ok');
   });
 
-  it('warns when a free-text alias points at a soft-deleted page', async () => {
+  it('reports ok/info with no repair fix when a free-text alias points only at a soft-deleted page', async () => {
     await seedPages(['note']);
     await engine.executeRaw(
       `INSERT INTO page_aliases (source_id, alias_norm, slug)
@@ -255,8 +255,11 @@ describe('checkDanglingAliases (F12 source-scoped JOIN)', () => {
     );
     await engine.softDeletePage('p0', { sourceId: 'default' });
     const result = await checkDanglingAliases(engine);
-    expect(result.check.status).toBe('warn');
+    expect(result.check.status).toBe('ok');
+    expect(result.check.severity).toBe('info');
+    expect(result.check.fix).toBeUndefined();
     expect(result.check.message).toContain('1 free-text page aliases');
+    expect(result.check.message).toContain('soft-deleted');
   });
 
   it('does not let another source satisfy a free-text alias target', async () => {

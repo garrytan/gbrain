@@ -103,6 +103,33 @@ describe('nightly-watch incidents', () => {
     expect(String(changed.calls.find(c => c.path.endsWith('/comments'))!.body!.body)).toContain('Failing set changed');
   });
 
+  test('a partially cancelled run retains an earlier failure until that job passes', async () => {
+    const first = fakeClient(heavy());
+    const initial = await watchRun({ client: first.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: true });
+    const previous = initial.plan.record!.failing[0]!;
+    const cancelled = fakeClient({
+      run: { ...heavy().run, conclusion: 'cancelled' },
+      jobs: { total_count: 2, jobs: [
+        { id: 9001, name: previous.job, conclusion: 'cancelled', steps: [] },
+        { id: 9002, name: 'new failure', conclusion: 'failure', steps: [{ number: 1, name: 'test', conclusion: 'failure' }] },
+      ] },
+      issues: [issueWith('open', { ...initial.plan.record!, failing: [previous] })],
+    });
+    const updated = await watchRun({ client: cancelled.client, repo: REPO, runId: 2, rows: [], today: TODAY, dryRun: true });
+    expect(updated.plan.record!.failing.map(f => f.job).sort()).toEqual([previous.job, 'new failure'].sort());
+    const green = fakeClient({
+      run: { ...heavy().run, conclusion: 'success' },
+      jobs: { total_count: 2, jobs: [
+        { id: 9003, name: previous.job, conclusion: 'skipped', steps: [] },
+        { id: 9004, name: 'new failure', conclusion: 'success', steps: [] },
+      ] },
+      issues: [issueWith('open', updated.plan.record!)],
+    });
+    const kept = await watchRun({ client: green.client, repo: REPO, runId: 3, rows: [], today: TODAY, dryRun: true });
+    expect(kept.plan.action).toBe('none');
+    expect(kept.plan.reason).toBe('green but previously failing jobs did not run');
+  });
+
   test('a closed incident that goes red again reopens with the run attempt (flap)', async () => {
     const { client, calls } = fakeClient({ ...heavy(), issues: [issueWith('closed', { failing: [] })] });
     const { plan } = await watchRun({ client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
@@ -238,7 +265,7 @@ describe('.github/nightly-known-red.tsv', () => {
  */
 const UNWATCHED_SCHEDULED: Record<string, string> = {
   'Vorflux notify': 'a notifier, not a test scope: its 30-minute digest run shows red on its own, and the next run re-reads the window it missed',
-  'Engine pre-gate nightly': 'red every night until the Rust engine parts land; a failure shows only as a red scheduled run, no issue is filed',
+  'Engine pre-gate nightly': 'red every night until the Rust engine parts land; its own issue job files issues (scripts/engine-pregate-issue.ts), so nightly-watch must not',
 };
 
 describe('nightly-watch coverage ratchet', () => {
@@ -740,6 +767,30 @@ describe('master-red: push-to-master runs', () => {
     const kept = await watchRun({ client: open.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
     expect(kept.plan.action).toBe('none');
     expect(open.calls.some(c => c.method === 'PATCH')).toBe(false);
+  });
+
+  test('nightly-red: a cancelled scheduled run whose jobs failed or timed out opens the incident; one with only cancelled jobs changes nothing', async () => {
+    const h = heavy();
+    const cancelledRun = { ...h.run, conclusion: 'cancelled' };
+    const failedJobs = fakeClient({ ...h, run: cancelledRun });
+    const r1 = await watchRun({ client: failedJobs.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(r1.assessment.state).toBe('red');
+    expect(r1.plan.action).toBe('create');
+    expect(failedJobs.calls.some(c => c.method === 'POST' && c.path === 'repos/{repo}/issues')).toBe(true);
+
+    const shard = { id: 7201, name: 'race-hunt (3)', conclusion: 'cancelled', steps: [] } as unknown as JobInfo;
+    const others = h.jobs.jobs.map(j => (j.conclusion === 'failure' ? { ...j, conclusion: 'cancelled' } : j));
+    const notes: Record<number, unknown[]> = Object.fromEntries(others.filter(j => j.conclusion === 'cancelled').map(j => [j.id, [{ annotation_level: 'failure', message: 'The run was canceled by @someone.' }]]));
+    notes[shard.id] = [{ annotation_level: 'failure', message: 'The job running on runner GitHub Actions 12 has exceeded the maximum execution time of 65 minutes.' }];
+    const timedOut = fakeClient({ run: cancelledRun, jobs: { total_count: others.length + 1, jobs: [...others, shard] }, annotations: notes });
+    const r2 = await watchRun({ client: timedOut.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(r2.assessment.failures.map(f => `${f.job}:${f.conclusion}`)).toEqual(['race-hunt (3):timed_out']);
+    expect(r2.plan.action).toBe('create');
+
+    const quiet = fakeClient({ run: cancelledRun, jobs: { total_count: others.length, jobs: others }, annotations: notes });
+    const r3 = await watchRun({ client: quiet.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(r3.plan.action).toBe('none');
+    expect(quiet.calls.some(c => c.method !== 'GET')).toBe(false);
   });
 
   test('incomplete evidence (unreadable manifest or annotations) never closes and is reported, never read as zero failures', async () => {

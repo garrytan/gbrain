@@ -18,8 +18,9 @@
  * became private leaves the checkout. A page whose content changed upstream,
  * or that was deleted upstream, retires the facts extracted from it.
  */
+import { createHash } from 'node:crypto';
 import { join, relative } from 'node:path';
-import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import type { SyncOpts, SyncResult } from '../../commands/sync.ts';
 import { OperationError } from '../ops/contract.ts';
@@ -29,9 +30,17 @@ import { ConnectorAccessDeniedError, ConnectorAuthError, ConnectorRateLimitedErr
 import { atomicWriteFileSync } from '../atomic-write.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { slugifyPath } from '../sync.ts';
-import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { assertInlineBody, isSegmentedPage } from '../page-body/page-shape.ts';
 import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
+import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
+import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../facts-fence.ts';
+import { isSeparatorRow, parseRowCells } from '../fence-shared.ts';
+import { protectedRegions } from '../fence-scan.ts';
+import { literalPathspecs } from '../git-env.ts';
+import { folderRestricted, isDerivationPrivate } from '../search/private-visibility.ts';
+import { contentHash } from '../utils.ts';
+import type { PreparedContentImport } from '../persistence/prepared-import.ts';
 
 export const DAY_MS = 86_400_000;
 
@@ -62,6 +71,14 @@ export function closeCoverageWindow(state: CoverageState, lookbackDays: number):
 export function connectorDryRunResult(label: string, sourceId: string): SyncResult {
   process.stderr.write(`[sync] ${sourceId}: a ${label} source has no preview; nothing was fetched or written. Run gbrain sync --source ${sourceId} without --dry-run to sync it.\n`);
   return { status: 'dry_run', fromCommit: null, toCommit: '', added: 0, modified: 0, deleted: 0, renamed: 0, chunksCreated: 0, embedded: 0, pagesAffected: [] };
+}
+
+/**
+ * The run's lease or its source is gone (the lock was lost, or the source was archived, replaced or reconfigured
+ * mid-run): nothing more is written under it, so no item or feed handler holds this error and carries on.
+ */
+export function isLeaseLoss(error: unknown): boolean {
+  return ((error as { name?: string } | null)?.name ?? '').startsWith('Lock') || (error instanceof OperationError && error.code === 'source_changed');
 }
 
 /** Errors that stop the whole run (credential, permission, quota, budget, cancel) rather than hold one item. */
@@ -103,6 +120,109 @@ export interface PublishSummary {
   added: number; modified: number; deleted: number; chunksCreated: number; embedded: number; pagesAffected: string[]; factsRetired: number;
 }
 
+export interface StagedConnectorWrite {
+  slug: string;
+  relPath: string;
+  filePath: string;
+  markdown: string;
+  created: boolean;
+  expectedFileSha: string | null;
+  retireReason: string;
+  onStage?: (stage: 'committed' | 'imported') => Promise<void> | void;
+}
+
+/** One read of a working-tree file: the byte SHA and the text both come from the same buffer, so what was checked is what the SHA names. */
+function readWorkingFile(filePath: string): { sha: string; text: string } | null {
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(filePath);
+  } catch (error) {
+    if ((error as { code?: string }).code === 'ENOENT') return null;
+    throw error;
+  }
+  return { sha: createHash('sha256').update(bytes).digest('hex'), text: bytes.toString('utf8') };
+}
+
+function sha256FileIfExists(filePath: string): string | null {
+  return readWorkingFile(filePath)?.sha ?? null;
+}
+
+/** The content hash the index stores for a page, computed from markdown text. */
+function markdownContentHash(text: string, relPath: string): string {
+  return contentHash({ ...parseMarkdown(text, relPath) });
+}
+
+type GitRunner = typeof import('../git/git-run.ts').git;
+
+/**
+ * True when the working-tree file holds exactly the blob HEAD has at its path (hashed as `git add` would), so its
+ * bytes stay in Git history whatever replaces them. An untracked file, or one with any uncommitted change, is not.
+ */
+function isCommittedBlob(git: GitRunner, root: string, path: string): boolean {
+  const head = git(root, ['rev-parse', '--verify', '--quiet', `HEAD:${path}`]);
+  const disk = git(root, ['hash-object', '--', path]);
+  return head.code === 0 && disk.code === 0 && head.stdout.trim() !== '' && head.stdout.trim() === disk.stdout.trim();
+}
+
+/** The message of the newest commit that touched the path ('' when there is none). */
+function lastCommitMessage(git: GitRunner, root: string, path: string): string {
+  const commit = git(root, ['rev-list', '-n', '1', 'HEAD', '--', ...literalPathspecs([path])]);
+  const raw = commit.code === 0 && commit.stdout.trim() ? git(root, ['cat-file', 'commit', commit.stdout.trim()]) : null;
+  const body = raw && raw.code === 0 ? raw.stdout.indexOf('\n\n') : -1;
+  return body === -1 ? '' : raw!.stdout.slice(body + 2);
+}
+
+/**
+ * Whether the staged batch may replace or delete the file now at `filePath` without losing anyone's bytes. The file
+ * is byte-for-byte the incoming render (a write that reached the tree before its commit), or it is the blob HEAD
+ * holds and either parses to the indexed page or was last committed by this connector (`<tag>(<source>):`, a commit
+ * that landed before its database import). Equal parsed content is never enough: a YAML comment is in no content
+ * hash, so a file that only parses the same and is not in HEAD is an operator's work and refuses `revision_conflict`.
+ */
+async function assertReplaceableWorkingFile(
+  ctx: ConnectorPublishCtx,
+  root: string,
+  relPath: string,
+  disk: { sha: string; text: string },
+  incoming: string,
+  indexedHash: string | null | undefined,
+  indexed: boolean,
+): Promise<void> {
+  if (disk.text === incoming) return;
+  if (ctx.dir) {
+    const { git } = await import('../git/git-run.ts');
+    const path = checkoutPath(root, ctx.dir, relPath);
+    if (isCommittedBlob(git, root, path)) {
+      if (indexedHash && markdownContentHash(disk.text, relPath) === indexedHash) return;
+      if (lastCommitMessage(git, root, path).startsWith(`${ctx.tag}(${ctx.sourceId}):`)) return;
+    }
+  }
+  throw new OperationError(
+    'revision_conflict',
+    indexed ? `Working-tree file ${relPath} has unindexed local edits.` : `Unindexed file ${relPath} already exists in the working tree.`,
+    indexed
+      ? `Import or discard local edits to ${relPath} before re-running gbrain sync --source ${ctx.sourceId}.`
+      : `Move or remove ${relPath} (commit it first to keep its bytes in history) before re-running gbrain sync --source ${ctx.sourceId}.`,
+  );
+}
+
+export interface StagedConnectorRemoval {
+  relPath: string;
+  filePath: string;
+  expectedFileSha: string | null;
+  commitMessage: string;
+}
+
+/** Opt-in staged batch buffer for unmanaged Git connector runs (0 bytes before privacy/gate pass, 1 commit per flush). */
+export interface StagedConnectorGitBatch {
+  writes: StagedConnectorWrite[];
+  removals: StagedConnectorRemoval[];
+}
+
+export function createStagedConnectorGitBatch(): StagedConnectorGitBatch {
+  return { writes: [], removals: [] };
+}
+
 export interface ConnectorPublishCtx {
   engine: BrainEngine; sourceId: string; managed: ManagedConnectorSync | null; summary: PublishSummary;
   /** The kind as people name it in messages ("Meetings", "Slack"), and the lower-case tag in commit subjects and logs. */
@@ -110,6 +230,8 @@ export interface ConnectorPublishCtx {
   record: 'git' | 'database'; dir: string | null;
   /** An unmanaged import passes the external-untrusted write gate, as every managed connector import does. */
   gated?: boolean;
+  /** Opt-in staged unmanaged-Git mode: screens fences/privacy/writeGate before touching disk, batches into 1 Git commit. */
+  stagedGit?: StagedConnectorGitBatch;
 }
 
 export interface ConnectorPage {
@@ -121,6 +243,82 @@ export interface ConnectorPage {
   privateMessage: string;
   /** Recorded on the retired facts when the page changed. */
   retireReason: string;
+  /** Optional stage callback for staged unmanaged-Git mode. */
+  onStage?: (stage: 'committed' | 'imported') => Promise<void> | void;
+}
+
+const FACTS_PAIR = [{ begin: FACTS_FENCE_BEGIN, end: FACTS_FENCE_END }] as const;
+
+function markerCount(text: string, marker: string): number {
+  let count = 0;
+  for (let at = text.indexOf(marker); at !== -1; at = text.indexOf(marker, at + marker.length)) count++;
+  return count;
+}
+
+/**
+ * Whether every nonblank line between the fence markers is a table row the parser read: the header, a separator, or
+ * one of the `factCount` rows it returned. The parser skips a line it cannot read as a row without a warning (a row
+ * that lost its leading pipe, prose, a comment), and that line's text would still be committed.
+ */
+function factsFenceFullyRead(inner: string, factCount: number): boolean {
+  let header = false;
+  let rows = 0;
+  for (const line of inner.split('\n')) {
+    if (!line.trim()) continue;
+    const cells = parseRowCells(line);
+    if (!cells) return false;
+    if (!header) header = true;
+    else if (!isSeparatorRow(cells)) rows++;
+  }
+  return rows === factCount;
+}
+
+/**
+ * True unless the text's facts fence is provably all-world: no marker at all, or exactly one balanced fence that
+ * parses without a warning, holds only world rows, and has no line the parser did not read. The parser reports a
+ * malformed fence as warnings with few or no rows instead of throwing, and skips an unreadable line in silence, so a
+ * warning, an unread line, a repeated or unpaired marker, or a marker quoted in code all hold the page out of Git: a
+ * private row can sit behind any of them.
+ */
+function hasPrivateFactsRow(text: string | null | undefined): boolean {
+  if (!text || (!text.includes(FACTS_FENCE_BEGIN) && !text.includes(FACTS_FENCE_END))) return false;
+  try {
+    if (markerCount(text, FACTS_FENCE_BEGIN) !== 1 || markerCount(text, FACTS_FENCE_END) !== 1) return true;
+    const { regions, truncatedAt } = protectedRegions(text, FACTS_PAIR);
+    if (truncatedAt !== -1 || regions.length !== 1) return true;
+    const parsed = parseFactsFence(text.slice(regions[0]!.start, regions[0]!.end));
+    if (parsed.warnings.length > 0 || parsed.facts.some((f) => f.visibility !== 'world')) return true;
+    return !factsFenceFullyRead(text.slice(text.indexOf(FACTS_FENCE_BEGIN) + FACTS_FENCE_BEGIN.length, text.indexOf(FACTS_FENCE_END)), parsed.facts.length);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Queues the removal of a private or quarantined page's working-tree file. The file is read once and must hold bytes
+ * the removal cannot lose (assertReplaceableWorkingFile), so an operator's uncommitted or unindexed edit refuses
+ * `revision_conflict` instead of being deleted. A write staged for the page earlier in the batch is dropped, and a path
+ * queued twice keeps its first preimage.
+ */
+async function stagePrivateRemoval(
+  ctx: ConnectorPublishCtx,
+  root: string,
+  target: { slug: string; relPath: string; filePath: string; markdown: string; indexedHash: string | null | undefined; indexed: boolean; commitMessage: string },
+): Promise<void> {
+  const batch = ctx.stagedGit!;
+  const { relPath, filePath, commitMessage } = target;
+  const queued = batch.removals.some((r) => r.relPath === relPath);
+  const writeIdx = batch.writes.findIndex((w) => w.slug === target.slug);
+  if (writeIdx >= 0) {
+    const [dropped] = batch.writes.splice(writeIdx, 1);
+    if (!queued && dropped!.expectedFileSha !== null) batch.removals.push({ relPath, filePath, expectedFileSha: dropped!.expectedFileSha, commitMessage });
+    return;
+  }
+  if (queued) return;
+  const disk = readWorkingFile(filePath);
+  if (!disk) return;
+  await assertReplaceableWorkingFile(ctx, root, relPath, disk, target.markdown, target.indexedHash, target.indexed);
+  batch.removals.push({ relPath, filePath, expectedFileSha: disk.sha, commitMessage });
 }
 
 /** Publishes one page in the source's record mode; counts it and retires the facts of a changed page. */
@@ -136,6 +334,99 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     const result = await managed.importMarkdown(relPath, markdown);
     status = result.status; created = result.created;
     summary.chunksCreated += result.chunks;
+  } else if (ctx.stagedGit) {
+    const existing = await engine.getPage(slug, { sourceId });
+    if (existing) assertInlineBody(existing, `${ctx.tag} staged connector publish`);
+    markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
+    const parsed = parseMarkdown(markdown, relPath);
+    const folderRestr = await folderRestricted(engine, sourceId, slug);
+    const hasPrivateFence = hasPrivateFactsRow(parsed.compiled_truth) || hasPrivateFactsRow(parsed.timeline)
+      || (existing ? (hasPrivateFactsRow(existing.compiled_truth) || hasPrivateFactsRow(existing.timeline)) : false);
+    const isPrivate = hasPrivateFence
+      || isDerivationPrivate({ type: parsed.type, frontmatter: parsed.frontmatter, folder_restricted: folderRestr })
+      || (existing ? isDerivationPrivate({ type: existing.type, frontmatter: existing.frontmatter, folder_restricted: folderRestr }) : false);
+
+    const { importFromContent } = await import('../import-file.ts');
+    const existingFm = (existing?.frontmatter ?? {}) as Record<string, unknown>;
+    if (existing && isPrivate) {
+      const mergedFm: Record<string, unknown> = { ...parsed.frontmatter };
+      for (const key of ['visibility', 'readable_by', 'readers', 'private_reason', 'access', 'confidentiality', 'pinned_question'] as const) {
+        if (existingFm[key] !== undefined) mergedFm[key] = existingFm[key];
+      }
+      // A privacy alias counts only while `visibility` is absent, so the render's `visibility: world` must not appear on a page that had none.
+      if (existingFm.visibility === undefined) delete mergedFm.visibility;
+      markdown = serializePageToMarkdown({
+        ...existing,
+        type: parsed.type,
+        title: parsed.title,
+        compiled_truth: parsed.compiled_truth,
+        timeline: parsed.timeline || '',
+        frontmatter: mergedFm,
+      }, parsed.tags);
+    }
+    const importOpts = {
+      noEmbed: true,
+      sourceId,
+      sourcePath: relPath,
+      preserveGateMarkers: true,
+      holdNoncanonicalPrivate: true,
+      content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
+      ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}),
+    };
+    let prepared: PreparedContentImport | undefined;
+    const screenRes = await importFromContent(engine, slug, markdown, {
+      ...importOpts,
+      holdNoncanonicalPrivate: true,
+      prepare: async (p) => { prepared = p; return p.result; },
+    });
+    if (screenRes.status === 'error' || screenRes.error) throw new Error(screenRes.error ?? `Import failed for ${relPath}`);
+    const quarantined = screenRes.quarantined === true;
+    const isNoop = prepared ? prepared.noop : screenRes.status === 'skipped';
+
+    if (ctx.record === 'git') {
+      const root = await gitCheckoutOf(ctx.dir);
+      if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, sourceId);
+      const filePath = join(ctx.dir, relPath);
+      if (!isWriteTargetContained(filePath, ctx.dir)) throw new OperationError('invalid_params', `${relPath} resolves outside the source directory.`, 'This is a gbrain defect; report it.');
+      if (isPrivate || quarantined) {
+        await stagePrivateRemoval(ctx, root, { slug, relPath, filePath, markdown, indexedHash: existing?.content_hash, indexed: !!existing, commitMessage: page.privateMessage });
+        // DB-only import so 0 bytes are written to working tree or Git history (markdown already carries preserved access frontmatter).
+        const dbRes = await importFromContent(engine, slug, markdown, { ...importOpts, holdNoncanonicalPrivate: true });
+        if (dbRes.status === 'error' || dbRes.error) throw new Error(dbRes.error ?? `Import failed for ${relPath}`);
+        status = dbRes.status === 'imported' ? 'imported' : 'skipped';
+        created = !existing;
+        summary.chunksCreated += dbRes.chunks;
+      } else if (isNoop) {
+        return 'unchanged';
+      } else {
+        const idx = ctx.stagedGit.writes.findIndex((w) => w.slug === slug);
+        const removalIdx = ctx.stagedGit.removals.findIndex((r) => r.relPath === relPath);
+        let expectedFileSha: string | null;
+        if (idx >= 0) expectedFileSha = ctx.stagedGit.writes[idx]!.expectedFileSha;
+        else if (removalIdx >= 0) expectedFileSha = ctx.stagedGit.removals[removalIdx]!.expectedFileSha;
+        else {
+          // One read: the bytes that pass the check are the bytes the flush expects to find.
+          const disk = readWorkingFile(filePath);
+          if (disk && (!existing || existing.content_hash)) {
+            await assertReplaceableWorkingFile(ctx, root, relPath, disk, markdown, existing?.content_hash, !!existing);
+          }
+          expectedFileSha = disk?.sha ?? null;
+        }
+        if (removalIdx >= 0) ctx.stagedGit.removals.splice(removalIdx, 1);
+        const entry: StagedConnectorWrite = { slug, relPath, filePath, markdown, created: !existing, expectedFileSha, retireReason: page.retireReason, onStage: page.onStage };
+        if (idx >= 0) ctx.stagedGit.writes[idx] = entry;
+        else ctx.stagedGit.writes.push(entry);
+        return existing ? 'modified' : 'added';
+      }
+    } else {
+      if (isNoop) return 'unchanged';
+      const dbRes = await importFromContent(engine, slug, markdown, { ...importOpts, holdNoncanonicalPrivate: true });
+      if (dbRes.status === 'error' || dbRes.error) throw new Error(dbRes.error ?? `Import failed for ${relPath}`);
+      status = dbRes.status === 'imported' ? 'imported' : 'skipped';
+      created = !existing;
+      summary.chunksCreated += dbRes.chunks;
+      await page.onStage?.('imported');
+    }
   } else {
     const existing = await engine.getPage(slug, { sourceId });
     markdown = await carryStoredFences(sourceId, slug, relPath, existing, markdown, `${ctx.tag} connector fence carry`);
@@ -173,6 +464,109 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
 }
 
 /**
+ * Flush a staged unmanaged-Git batch: re-verifies lease if supplied, writes accepted files and removes
+ * turned-private files, creates ONE batched `commitPathsLocked` commit, then imports every accepted page to DB.
+ */
+export async function flushStagedConnectorGit(
+  ctx: ConnectorPublishCtx,
+  commitMessage: string,
+  opts: { assertLease?: () => Promise<void> } = {},
+): Promise<{ committed: number; imported: number }> {
+  const batch = ctx.stagedGit;
+  if (!batch || (batch.writes.length === 0 && batch.removals.length === 0)) {
+    return { committed: 0, imported: 0 };
+  }
+  if (ctx.managed || ctx.record !== 'git') return { committed: 0, imported: 0 };
+  await opts.assertLease?.();
+  const root = await gitCheckoutOf(ctx.dir);
+  if (!root || !ctx.dir) throw connectorBindingMissing(ctx.label, ctx.sourceId);
+
+  const commitPaths: string[] = [];
+  const written = new Set(batch.writes.map((w) => w.relPath));
+  const removalsToApply = new Map<string, StagedConnectorRemoval>();
+  for (const r of batch.removals) {
+    if (written.has(r.relPath) || removalsToApply.has(r.relPath)) continue;
+    if (isWriteTargetContained(r.filePath, ctx.dir) && existsSync(r.filePath)) {
+      removalsToApply.set(r.relPath, r);
+      commitPaths.push(checkoutPath(root, ctx.dir, r.relPath));
+    }
+  }
+  for (const w of batch.writes) {
+    if (!isWriteTargetContained(w.filePath, ctx.dir)) {
+      throw new OperationError('invalid_params', `${w.relPath} resolves outside the source directory.`, 'This is a gbrain defect; report it.');
+    }
+    commitPaths.push(checkoutPath(root, ctx.dir, w.relPath));
+  }
+  if (commitPaths.length > 0) {
+    const uniquePaths = [...new Set(commitPaths)];
+    const { commitPathsLocked } = await import('../git/commit-push.ts');
+    commitPathsLocked(ctx.dir, uniquePaths, commitMessage, {
+      lockWaitMs: 30_000,
+      beforeCommit: () => {
+        // Every path is checked against its staged preimage before any file changes, so a conflict leaves the tree as it was.
+        for (const w of batch.writes) {
+          const liveSha = sha256FileIfExists(w.filePath);
+          if (liveSha !== w.expectedFileSha) {
+            throw new OperationError(
+              'revision_conflict',
+              `Working-tree file ${w.relPath} changed while the staged batch was running.`,
+              `Commit or discard local changes to ${w.relPath} and re-run gbrain sync --source ${ctx.sourceId}.`,
+            );
+          }
+        }
+        for (const r of removalsToApply.values()) {
+          const liveSha = sha256FileIfExists(r.filePath);
+          if (liveSha !== r.expectedFileSha) {
+            throw new OperationError(
+              'revision_conflict',
+              `Working-tree file ${r.relPath} changed before private removal could commit.`,
+              `Commit or discard local changes to ${r.relPath} and re-run gbrain sync --source ${ctx.sourceId}.`,
+            );
+          }
+        }
+        for (const r of removalsToApply.values()) rmSync(r.filePath, { force: true });
+        for (const w of batch.writes) {
+          mkdirSync(join(w.filePath, '..'), { recursive: true, mode: 0o700 });
+          atomicWriteFileSync(w.filePath, w.markdown, { mode: 0o600 });
+        }
+      },
+    });
+  }
+  const writes = [...batch.writes];
+  batch.writes.length = 0;
+  batch.removals.length = 0;
+
+  let imported = 0;
+  const { importFromContent } = await import('../import-file.ts');
+  for (const w of writes) {
+    await w.onStage?.('committed');
+    const result = await importFromContent(ctx.engine, w.slug, w.markdown, {
+      noEmbed: true,
+      sourceId: ctx.sourceId,
+      sourcePath: w.relPath,
+      preserveGateMarkers: true,
+      holdNoncanonicalPrivate: true,
+      content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
+      ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: w.relPath }, requestId: null } } : {}),
+    });
+    if (result.status === 'error' || result.error) throw new Error(result.error ?? `Import failed for ${w.relPath}`);
+    ctx.summary.chunksCreated += result.chunks;
+    if (result.status === 'imported') {
+      ctx.summary.pagesAffected.push(w.slug);
+      if (w.created) ctx.summary.added++;
+      else {
+        ctx.summary.modified++;
+        const retired = await retireFactsFromPage(ctx.engine, { sourceId: ctx.sourceId, slug: w.slug, reason: w.retireReason, managed: false });
+        ctx.summary.factsRetired += retired.retired;
+      }
+      imported++;
+    }
+    await w.onStage?.('imported');
+  }
+  return { committed: commitPaths.length, imported };
+}
+
+/**
  * Deletes one page whose item was deleted upstream, after retiring its facts. `soft` (apple-contacts) soft-deletes the
  * database row, so `gbrain restore` brings it back within the purge window; the default removes it.
  */
@@ -204,6 +598,15 @@ export async function deleteConnectorPage(ctx: ConnectorPublishCtx, relPath: str
     else await engine.deletePages([slug], { sourceId });
     summary.deleted++;
   }
+}
+
+/**
+ * Restore a soft-deleted unmanaged connector page inside a maintenance transaction (within the purge window).
+ * Managed sources re-ingest on next sync once their suppression tombstone is cleared.
+ */
+export async function restoreConnectorPage(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
+  const { maintenanceTransaction } = await import('../persistence/attribution.ts');
+  return maintenanceTransaction(engine, tx => tx.restorePage(slug, { sourceId }));
 }
 
 /** A connector run queues fact extraction for at most this many pages; the cycle's backfill covers the rest. */

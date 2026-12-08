@@ -11,7 +11,16 @@ import { isIdentityEntity } from '../entities/resolve.ts';
 import { normalizeAlias } from './alias-normalize.ts';
 import { isPrivatePageForCaller } from './private-visibility.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { contentTokenCount } from './title-match.ts';
+import {
+  THIN_CONTACT_MAX_BODY_CHARS,
+  isPersonOnlyTypeFilter,
+  isThinContactStubRow,
+  isThinContactStubText,
+  isTopicalQueryForPersonRow,
+} from './stub-hygiene.ts';
 
 // T3 — free-text alias hop tuning.
 const ALIAS_HOP_PRESENT_BOOST = 1.10; // bounded boost when canonical already in results
@@ -65,6 +74,12 @@ export interface IdentityTierOpts {
   /** The caller's shape filters (#4480, #9923): `type` and `types` AND-applied, both empty = no gate. */
   type?: string;
   types?: string[];
+}
+
+/** Internal hygiene callbacks passed from hybrid search into applyAliasHopLookup (kept off exported IdentityTierOpts). */
+export interface AliasHopHygieneOpts {
+  onVerifiedNonStub?: (pageId: number) => void;
+  onFullQueryAliasHit?: (sourceId: string, slug: string) => void;
 }
 
 /** True when an identity injection may add a page of `type` under the caller's type filters. */
@@ -163,14 +178,14 @@ export async function applyAliasHopLookup(
   engine: import('../engine.ts').BrainEngine,
   results: SearchResult[],
   lookup: AliasHopLookup | null,
-  opts: IdentityTierOpts,
+  opts: IdentityTierOpts & AliasHopHygieneOpts,
 ): Promise<SearchResult[]> {
   if (!lookup) return results;
   const refs = lookup.fullQuery ? lookup.aliasMap.get(lookup.qNorm) : undefined;
   if (!refs || refs.length === 0) {
     const led = await applyQualifiedAliasHop(engine, results, lookup, opts);
     if (led) return led;
-    return lookup.tokens.length > 0 ? applyAliasTokenHop(engine, results, lookup.tokens, lookup.aliasMap, opts) : results;
+    return lookup.tokens.length > 0 ? applyAliasTokenHop(engine, results, lookup.tokens, lookup.aliasMap, opts, lookup.qNorm) : results;
   }
 
   // Deterministic + capped. Source-scoped: each canonical is a (source_id, slug)
@@ -184,6 +199,7 @@ export async function applyAliasHopLookup(
     let idx = out.findIndex(r => r.slug === ref.slug && (r.source_id ?? 'default') === ref.source_id);
     if (idx >= 0) {
       const hit = out[idx];
+      opts.onFullQueryAliasHit?.(ref.source_id, ref.slug);
       if (Number.isFinite(hit.score)) hit.score *= ALIAS_HOP_PRESENT_BOOST;
       hit.alias_hit = true;
       // Bubble the boosted row past lower-scored rows directly above it; never
@@ -198,6 +214,7 @@ export async function applyAliasHopLookup(
     }
     const page = await fetchAliasCanonical(engine, ref, opts);
     if (!page) continue;
+    opts.onFullQueryAliasHit?.(page.source_id ?? ref.source_id, page.slug);
     injectScore += 1e-6;
     out.unshift(await aliasInjectedRow(engine, page, ref, injectScore));
   }
@@ -229,7 +246,7 @@ async function applyQualifiedAliasHop(
   engine: import('../engine.ts').BrainEngine,
   results: SearchResult[],
   lookup: AliasHopLookup,
-  opts: IdentityTierOpts,
+  opts: IdentityTierOpts & AliasHopHygieneOpts,
 ): Promise<SearchResult[] | null> {
   const ref = qualifiedAliasCanonical(lookup, opts);
   if (!ref) return null;
@@ -238,11 +255,15 @@ async function applyQualifiedAliasHop(
   if (idx >= 0) {
     const out = [...results];
     const [hit] = out.splice(idx, 1);
-    return [{ ...hit, score, qualified_alias_hit: true }, ...out];
+    const verified = await verifyPresentNonStub(engine, hit, ref, opts);
+    const cleaned = verified ? clearStubPrior(hit) : hit;
+    return [{ ...cleaned, score, qualified_alias_hit: true }, ...out];
   }
   const page = await fetchAliasCanonical(engine, ref, opts);
   if (!page) return null;
-  return [await aliasInjectedRow(engine, page, ref, score, 'qualified_alias_hit'), ...results];
+  const check = await isSkippedThinContactHop(engine, page, lookup.qNorm, results, opts);
+  if (check.skip) return null;
+  return [await aliasInjectedRow(engine, page, ref, score, 'qualified_alias_hit', check.lead), ...results];
 }
 
 /** Cap on pages the single-token alias hop moves or injects per query. */
@@ -260,7 +281,8 @@ async function applyAliasTokenHop(
   results: SearchResult[],
   tokens: string[],
   aliasMap: Map<string, Array<{ slug: string; source_id: string }>>,
-  opts: IdentityTierOpts,
+  opts: IdentityTierOpts & AliasHopHygieneOpts,
+  qNorm = '',
 ): Promise<SearchResult[]> {
   const out = [...results];
   let injectScore = topOrganicScore(out);
@@ -277,14 +299,18 @@ async function applyAliasTokenHop(
     if (idx >= 0) {
       const hit = out[idx];
       if (!isIdentityEntity(hit.slug, hit.type)) continue;
+      const verified = await verifyPresentNonStub(engine, hit, ref, opts);
+      const cleaned = verified ? clearStubPrior(hit) : hit;
       out.splice(idx, 1);
-      out.unshift({ ...hit, score: injectScore, alias_hit: true });
+      out.unshift({ ...cleaned, score: injectScore, alias_hit: true });
       hopped.add(key);
       continue;
     }
     const page = await fetchAliasCanonical(engine, ref, opts);
     if (!page || !isIdentityEntity(page.slug, page.type)) continue;
-    out.unshift(await aliasInjectedRow(engine, page, ref, injectScore));
+    const check = await isSkippedThinContactHop(engine, page, qNorm, results, opts);
+    if (check.skip) continue;
+    out.unshift(await aliasInjectedRow(engine, page, ref, injectScore, 'alias_hit', check.lead));
     hopped.add(key);
   }
   return out;
@@ -316,9 +342,89 @@ async function fetchAliasCanonical(
   return page;
 }
 
+function clearStubPrior(hit: SearchResult): SearchResult {
+  if (hit.rank_prior == null && hit.rank_score == null) return hit;
+  const { rank_prior: _rp, rank_score: _rs, ...rest } = hit;
+  return rest;
+}
+
+/**
+ * When a present person row carries a thin contact header excerpt, check whether
+ * the underlying page has safe timeline or substantive chunks so post-collapse
+ * priors do not mistakenly re-demote a timeline-rich person page.
+ */
+async function verifyPresentNonStub(
+  engine: import('../engine.ts').BrainEngine,
+  hit: SearchResult,
+  ref: { source_id: string },
+  opts: IdentityTierOpts & AliasHopHygieneOpts,
+): Promise<boolean> {
+  if (!opts.onVerifiedNonStub || hit.type !== 'person' || !isThinContactStubRow(hit)) return false;
+  if (typeof engine.getChunks !== 'function') return false;
+  try {
+    const chunks = await engine.getChunks(hit.slug, {
+      sourceId: hit.source_id ?? ref.source_id,
+      excludePrivate: opts.excludePrivate,
+      requireSafeChunks: opts.requireSafeChunks,
+    });
+    if (chunks.some(c => c.chunk_source === 'timeline' || (c.chunk_text.trim().length > 0 && !isThinContactStubText(c.chunk_text, hit.title, hit.slug, hit.source_id)))) {
+      opts.onVerifiedNonStub(hit.page_id);
+      return true;
+    }
+  } catch (err) { // silent-read-ok: best-effort chunk inspection falls back to bounded-lead stub check
+    rethrowCapabilityRefusal(err);
+  }
+  return false;
+}
+
+/** Skip injecting an ultra-thin contact stub on a non-contact topical query when real results exist; segmented-page safe. */
+async function isSkippedThinContactHop(
+  engine: import('../engine.ts').BrainEngine,
+  page: import('../types.ts').Page,
+  query: string,
+  results: SearchResult[],
+  opts: IdentityTierOpts & AliasHopHygieneOpts,
+): Promise<{ skip: boolean; lead?: string | null }> {
+  if (
+    results.length === 0
+    || page.type !== 'person'
+    || !query
+    || isPersonOnlyTypeFilter(opts)
+    || !isTopicalQueryForPersonRow(query, page)
+  ) {
+    return { skip: false };
+  }
+  if (isSegmentedPage(page) || (typeof page.body_bytes === 'number' && page.body_bytes > THIN_CONTACT_MAX_BODY_CHARS)) {
+    opts.onVerifiedNonStub?.(page.id);
+    return { skip: false };
+  }
+  const lead = await pageLeadSource(engine, page);
+  if (!isThinContactStubText(lead ?? '', page.title, page.slug, page.source_id)) {
+    return { skip: false, lead };
+  }
+  // A contact-seeded person page with timeline chunks or additional substantive chunks is not a thin stub.
+  if (typeof engine.getChunks === 'function') {
+    try {
+      const chunks = await engine.getChunks(page.slug, {
+        sourceId: page.source_id,
+        excludePrivate: opts.excludePrivate,
+        requireSafeChunks: opts.requireSafeChunks,
+      });
+      if (chunks.some(c => c.chunk_source === 'timeline' || (c.chunk_text.trim().length > 0 && !isThinContactStubText(c.chunk_text, page.title, page.slug, page.source_id)))) {
+        opts.onVerifiedNonStub?.(page.id);
+        return { skip: false, lead };
+      }
+    } catch (err) { // silent-read-ok: best-effort chunk inspection falls back to bounded-lead stub check
+      rethrowCapabilityRefusal(err);
+    }
+  }
+  return { skip: true, lead };
+}
+
 async function aliasInjectedRow(
   engine: import('../engine.ts').BrainEngine, page: import('../types.ts').Page, ref: { source_id: string }, score: number,
   stamp: 'alias_hit' | 'qualified_alias_hit' = 'alias_hit',
+  leadSource?: string | null,
 ): Promise<SearchResult> {
   return {
     // #2339-sibling: include page_id. The `as SearchResult` cast hid its
@@ -331,7 +437,7 @@ async function aliasInjectedRow(
     type: page.type,
     source_id: page.source_id ?? ref.source_id,
     // Large pages: a bounded, withdrawal-overlaid prefix is sanitized, never the whole body.
-    chunk_text: (await projectedLead(engine, { slug: page.slug, source_id: page.source_id ?? ref.source_id, compiled_truth: await pageLeadSource(engine, page) })).slice(0, 200),
+    chunk_text: (await projectedLead(engine, { slug: page.slug, source_id: page.source_id ?? ref.source_id, compiled_truth: leadSource !== undefined ? leadSource : await pageLeadSource(engine, page) })).slice(0, 200),
     chunk_index: 0,
     chunk_id: 0,
     score,

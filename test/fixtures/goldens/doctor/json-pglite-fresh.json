@@ -575,7 +575,7 @@
               "explicit_retention_days": null,
               "over_target": false,
               "target_bytes": 8589934592,
-              "used_bytes": 19195
+              "used_bytes": "<volatile>"
             },
             "inspected": 2,
             "outstanding": [],
@@ -585,7 +585,7 @@
             "verify": "gbrain doctor --only persistence_capacity --json"
           },
           "elapsed_ms": "<volatile>",
-          "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds 19195 reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
+          "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds <reserved-bytes> reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
           "name": "persistence_capacity",
           "priority": "hygiene",
           "status": "ok"
@@ -1445,7 +1445,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "Active pack: gbrain-base-v2 v1.7.0 (28 types, 17 link verbs)",
+          "message": "Active pack: gbrain-base-v2 v1.7.0 (28 types, 19 link verbs)",
           "name": "schema_pack_active",
           "priority": "hygiene",
           "status": "ok"
@@ -3874,6 +3874,32 @@
           "status": "ok"
         },
         {
+          "category": "brain",
+          "details": {
+            "checked": 0,
+            "confirmed": [],
+            "docs": "docs/guides/checkpoint-compaction.md"
+          },
+          "elapsed_ms": "<volatile>",
+          "message": "No tracked compiled summaries.",
+          "name": "compiled_context_withdrawal_stale",
+          "priority": "p0",
+          "status": "ok"
+        },
+        {
+          "category": "brain",
+          "details": {
+            "checked": 0,
+            "docs": "docs/guides/checkpoint-compaction.md",
+            "issues": []
+          },
+          "elapsed_ms": "<volatile>",
+          "message": "No compiled summary hygiene issues.",
+          "name": "compiled_context_withdrawal_hygiene",
+          "priority": "hygiene",
+          "status": "ok"
+        },
+        {
           "category": "ops",
           "details": {
             "consumers": [],
@@ -4912,7 +4938,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "Active pack gbrain-base-v2@1.7.0+f1691ae3 is current (no successor declared)",
+          "message": "Active pack gbrain-base-v2@1.7.0+c897d4c4 is current (no successor declared)",
           "name": "pack_upgrade_available",
           "priority": "hygiene",
           "status": "ok"

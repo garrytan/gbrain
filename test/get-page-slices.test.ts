@@ -477,6 +477,26 @@ for (const kind of testBackends()) {
         expect(crlfRead.duplicate_headings_count).toBe(2);
       });
     });
+
+    describe('slug#line=N[-M] anchors', () => {
+      test('bare #line=N and range #line=N-M match across inline and segmented pages and reject conflicts', async () => {
+        for (const anchor of ['#line=42', '#line=42-60']) {
+          for (const remote of [false, true]) {
+            const seg = await get({ slug: `logs/days-segmented${anchor}` }, remote);
+            const inl = await get({ slug: `logs/days-inline${anchor}` }, remote);
+            expect(seg.body_storage).toBe('segmented');
+            expect(seg.line_start).toBe(inl.line_start);
+            expect(seg.line_end).toBe(inl.line_end);
+            expect(seg.focus_line).toBe(inl.focus_line);
+            expect(seg.window.text).toBe(inl.window.text);
+          }
+        }
+        for (const extra of [{ section: 'Goals' }, { grep: 'widget' }, { lines: { from: 1, count: 2 } }, { view: 'markdown' }, { body: 'full' }]) {
+          const err = await refusal(get({ slug: 'notes/sections#line=5', ...extra }, true));
+          expect({ extra, code: err.code }).toEqual({ extra, code: 'invalid_params' });
+        }
+      });
+    });
   });
 }
 

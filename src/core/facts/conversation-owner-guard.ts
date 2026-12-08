@@ -97,6 +97,11 @@ export async function ownerCardNames(engine: BrainEngine, sourceId: string, iden
 const GENERIC_OWNER_SELF_REFS = new Set(['user', 'owner', 'self', 'me', 'the user', 'the owner']);
 const ASSISTANT_SPEAKER_LABELS = new Set(['assistant', 'ai', 'system', 'claude', 'codex', 'chatgpt', 'gemini', 'model', 'bot']);
 
+/** True when a speaker label is a known 1-on-1 AI assistant display label (only admitted on session_user/export_user pages). */
+export function isAssistantSpeakerLabel(speaker: string): boolean {
+  return ASSISTANT_SPEAKER_LABELS.has(speaker.trim().toLowerCase());
+}
+
 /** Whether a subject is the owner: the owner entity or another page that counts as the owner. */
 export const isOwnerSubject = (owner: Omit<ConversationOwner, 'label'>, slug: string | null | undefined): boolean =>
   !!slug && (slug === owner.entity || owner.also.includes(slug));
@@ -142,9 +147,9 @@ export async function conversationOwner(engine: BrainEngine, sourceId: string, p
 
 /** One fact row after the guard; `inferred` marks a subject mention inference supplied. A kept owner fact goes to the owner entity. */
 export function guardOwnerFact<T extends { entity_slug?: string | null; attributed_to?: FactAttribution | null; context?: string | null }>(
-  row: T, owner: ConversationOwner, seg: Pick<ConversationSegment, 'messages'>, inferred: boolean): T {
+  row: T, owner: ConversationOwner, seg: Pick<ConversationSegment, 'messages'>, inferred: boolean, opts?: { ownerSpoke?: boolean }): T {
   if (!isOwnerSubject(owner, row.entity_slug)) return row;
-  const spoke = ownerSpokeInSegment(owner, seg);
+  const spoke = opts?.ownerSpoke ?? ownerSpokeInSegment(owner, seg);
   const thirdParty = row.attributed_to === 'assistant' || row.attributed_to === 'other';
   if (!inferred && owner.label !== null && (thirdParty || spoke)) return { ...row, entity_slug: owner.entity };
   const context = appendContextNote(row.context, SPEAKER_UNKNOWN_NOTE);

@@ -33,6 +33,7 @@ import { MIN_ALIAS_LENGTH, isCommonAliasWord } from '../mentions/aliases.ts';
 import { extractCandidatesFromWindow, isCommonCapitalizedWord, isStopword } from './entity-salience.ts';
 import { resolveEntitiesToPointers, type ReflexPointer } from './retrieval-reflex.ts';
 import { TURN_CONTEXT_ENVELOPE } from './turn-context.ts';
+import { BRIEF_HEADER, BRIEF_PULL_HEADER } from './pack-headings.ts';
 
 export const PROACTIVE_BRIEF_KEY = 'context.proactive_brief';
 export const BRIEF_MAX_ITEMS = 3;
@@ -46,8 +47,7 @@ export const BRIEF_MAX_COUNTERPARTIES = 2;
 export const BRIEF_SOURCE_STALE_MS = 24 * 60 * 60 * 1000;
 /** A page edit or timeline entry older than this (recorded, or dated) is not a recent change. */
 export const BRIEF_EDIT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
-export const BRIEF_HEADER = '## Before you start';
-export const BRIEF_PULL_HEADER = '## Before you start (pulled on request)';
+export { BRIEF_HEADER, BRIEF_PULL_HEADER };
 /** Brief work stops this long into a turn_context request (of its 400ms server budget; the legacy block runs first). */
 export const TURN_BRIEF_CUTOFF_MS = 300;
 /** Brief work stops this long into a SessionStart context_pack request (the pack runs first under its 600ms deadline; the IPC backstop is 800ms). */

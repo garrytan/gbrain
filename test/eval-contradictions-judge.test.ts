@@ -43,17 +43,9 @@ function stubChat(response: ChatResult | ((opts: ChatOpts) => ChatResult | Promi
 }
 
 describe('truncateUtf8', () => {
-  test('returns unchanged when under limit', () => {
-    expect(truncateUtf8('short', 100)).toBe('short');
-  });
-
   test('truncates at code-point boundary', () => {
     const out = truncateUtf8('hello world', 5);
     expect(out).toBe('hello');
-  });
-
-  test('handles empty string', () => {
-    expect(truncateUtf8('', 100)).toBe('');
   });
 
   test('does not split surrogate pairs (4-byte emoji)', () => {

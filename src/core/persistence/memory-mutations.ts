@@ -397,7 +397,10 @@ async function resolveRememberEntity(ctx: OperationContext, sourceId: string, en
  */
 export async function submitForgetMutation(ctx: OperationContext, operation: 'forget' | 'forget_fact', params: Record<string, unknown>, waitMs?: number): Promise<Record<string, unknown>> {
   const sub = await submission(ctx, operation, params);
-  if (sub.prior) return withSimilarActive(ctx, operation, sub.sourceId, sub.p, writeResponse(await waitForWrite(ctx.engine, sub.prior, ctx.config, waitMs ?? ctx.writeWaitMs)));
+  if (sub.prior) {
+    const replayed = await waitForWrite(ctx.engine, sub.prior, ctx.config, waitMs ?? ctx.writeWaitMs);
+    return withStaleCompiledViews(ctx, replayed, await withSimilarActive(ctx, operation, sub.sourceId, sub.p, writeResponse(replayed)));
+  }
   const { p, sourceId, principal, callerIntent, requestId, clientRequestId } = sub;
   const id = Number(p.id);
   const rawId = String(p.id).trim();
@@ -504,7 +507,39 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
     intent: { ...callerIntent, reason, semantic_review: !ownPage && p.semantic_review !== false, ...(ownPage ? { member_page: ownPage } : {}), ...(ownerReach ? { owner_reach: true } : {}) }, authority,
     worktreeId: binding?.worktree_id ?? null, topologyGeneration: binding?.topology_generation ?? null, deferrable: true });
   const written = await waitForWrite(ctx.engine, row, ctx.config, waitMs ?? ctx.writeWaitMs);
-  return withSimilarActive(ctx, operation, sourceId, p, writeResponse(written));
+  const affectedSlugs = plan ? [...new Set([...plan.slugs, ...(heldOn ? [heldOn] : [])])] : (slug ? [slug] : []);
+  return withStaleCompiledViews(ctx, written, await withSimilarActive(ctx, operation, sourceId, p, writeResponse(written)), affectedSlugs);
+}
+
+/**
+ * Local-only post-commit check for tracked compiled summary files affected by a
+ * committed world withdrawal. Remote callers (`ctx.remote !== false`) return
+ * immediately with zero filesystem reads and no `stale_compiled_views` field.
+ */
+async function withStaleCompiledViews(
+  ctx: OperationContext,
+  written: WriteRequest,
+  response: Record<string, unknown>,
+  affectedSlugs: readonly string[] = [],
+): Promise<Record<string, unknown>> {
+  if (ctx.remote !== false || written.state !== 'committed') return response;
+  const affected = (written.outcome as { _affected_withdrawal?: { subject?: string; visibility?: string; pages?: string[]; pages_truncated?: boolean } } | null)?._affected_withdrawal;
+  if (!affected || affected.visibility !== 'world') return response;
+  try {
+    const { findStaleCompiledViewsForWithdrawal } = await import('../context/compiled-core.ts');
+    const storedPages = Array.isArray(affected.pages) ? affected.pages : [];
+    const mergedPages = [...new Set([...affectedSlugs, ...storedPages, ...(written.slug ? [written.slug] : [])])];
+    const stale = await findStaleCompiledViewsForWithdrawal(ctx.engine, {
+      sourceId: written.source_id,
+      subject: affected.pages_truncated && affectedSlugs.length === 0 ? '*' : (affected.subject ?? '*'),
+      visibility: 'world',
+      pages: mergedPages,
+    });
+    return stale.length > 0 ? { ...response, stale_compiled_views: stale } : response;
+  } catch {
+    // silent-read-ok: best-effort post-commit local compiled-view warning must never fail a committed forget
+    return response;
+  }
 }
 
 /** `forget` responses carry `similar_active` (ids and scores only, zero model calls); best-effort, never fails the forget. */

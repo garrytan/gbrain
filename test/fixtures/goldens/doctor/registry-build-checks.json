@@ -1186,6 +1186,14 @@
         "name": "core_memory"
       },
       {
+        "category": "brain",
+        "name": "compiled_context_withdrawal_stale"
+      },
+      {
+        "category": "brain",
+        "name": "compiled_context_withdrawal_hygiene"
+      },
+      {
         "category": "ops",
         "name": "two_consumers_on_host"
       },

@@ -4,9 +4,9 @@
  * kind list and kind branch reads these: a literal kind list elsewhere fails
  * test/connector-kind-routing.test.ts.
  */
-export type ConnectorKind = 'google' | 'github' | 'meetings' | 'slack' | 'imessage' | 'apple-contacts';
+export type ConnectorKind = 'google' | 'github' | 'meetings' | 'slack' | 'imessage' | 'apple-contacts' | 'published-works';
 
-export const CONNECTOR_SOURCE_KINDS: readonly ConnectorKind[] = ['google', 'github', 'meetings', 'slack', 'imessage', 'apple-contacts'];
+export const CONNECTOR_SOURCE_KINDS: readonly ConnectorKind[] = ['google', 'github', 'meetings', 'slack', 'imessage', 'apple-contacts', 'published-works'];
 /** A connector source kind (`sources.config.kind`). */
 export function isConnectorSourceKind(kind: unknown): kind is ConnectorKind { return CONNECTOR_SOURCE_KINDS.includes(kind as ConnectorKind); }
 /** The `sources.config` key holding a connector source's directory. */
@@ -18,6 +18,22 @@ export function connectorDirKey(kind: ConnectorKind): string {
     case 'slack': return 's_dir';
     case 'imessage': return 'i_dir';
     case 'apple-contacts': return 'ac_dir';
+    case 'published-works': return 'pw_dir';
+    default: { const unhandled: never = kind; throw new Error(`Unhandled connector kind: ${String(unhandled)}`); }
+  }
+}
+/** Exhaustive check: kinds whose unmanaged cursor lives in op_checkpoints (db-cursor.ts), never in a state file. */
+export function connectorUsesDbCursor(kind: ConnectorKind): boolean {
+  switch (kind) {
+    case 'google':
+    case 'github':
+      return false;
+    case 'meetings':
+    case 'slack':
+    case 'imessage':
+    case 'apple-contacts':
+    case 'published-works':
+      return true;
     default: { const unhandled: never = kind; throw new Error(`Unhandled connector kind: ${String(unhandled)}`); }
   }
 }

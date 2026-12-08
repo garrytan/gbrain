@@ -85,7 +85,8 @@ export function keywordMatches(meta: Record<string, unknown> | null): KeywordMat
 export function searchTimingsDocument(results: unknown[], meta: Record<string, unknown> | null): unknown {
   if (!getCliOptions().timings) return results;
   const matches = keywordMatches(meta);
-  return { results, timings_ms: cliSearchTimings(meta?.timings as SearchTimingsMeta | undefined), cost: (meta?.cost as SearchCostMeta | undefined) ?? { calls: 0 }, ...(matches ? { keyword_matches: matches } : {}) };
+  const termEvidence = meta?.term_evidence && typeof meta.term_evidence === 'object' ? meta.term_evidence : undefined;
+  return { results, timings_ms: cliSearchTimings(meta?.timings as SearchTimingsMeta | undefined), cost: (meta?.cost as SearchCostMeta | undefined) ?? { calls: 0 }, ...(matches ? { keyword_matches: matches } : {}), ...(termEvidence ? { term_evidence: termEvidence } : {}) };
 }
 
 /** The human `--timings` stderr line; empty without `--timings`. */

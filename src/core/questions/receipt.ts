@@ -11,7 +11,7 @@ import type { Action, McpCall } from '../agent-output.ts';
 import { autopilotInstallIdPath, autopilotPaused } from '../autopilot-paths.ts';
 import { chatKeyFix } from '../interop-notices.ts';
 import { evaluateAnswer, newEvidenceSinceWatermark, type EvaluatedSentence } from './freshness.ts';
-import { ANSWER_TOO_LONG_ERROR, MAX_OUTPUT_TOKENS_KEY, answerTooLongCap, chatKeyAvailable, resolveMaxOutputTokens, resolveQuestionModel, type BlockedReason, type RefreshOutcome } from './refresh.ts';
+import { ANSWER_TOO_LONG_ERROR, MAX_OUTPUT_TOKENS_KEY, answerTooLongCap, chatKeyAvailable, isFullRefresh, resolveMaxOutputTokens, resolveQuestionModel, type BlockedReason, type RefreshMode, type RefreshOutcome } from './refresh.ts';
 import { pinId, pinScope, type PinRow } from './store.ts';
 import { worldOnlyFacts } from '../search/private-visibility.ts';
 import type { QuestionScope } from './identity.ts';
@@ -141,11 +141,13 @@ export async function buildReceipt(engine: BrainEngine, pin: PinRow, view: {
   if (pin.state === 'inactive') blocked = 'awaiting_consent';
   else if (pin.state === 'active' && freshness !== 'refreshing') {
     const needsRefresh = freshness === 'stale' || freshness === 'awaiting_refresh';
-    if (!chatKeyAvailable(await resolveQuestionModel(engine, pin))) blocked = needsRefresh || lastAttemptFailed(pin, 'no_model_key') ? 'no_model_key' : null;
+    const nextMode: RefreshMode = isFullRefresh(pin, evaluation.needsFull) ? 'full' : 'incremental';
+    const hasKey = chatKeyAvailable(await resolveQuestionModel(engine, pin, { mode: nextMode }));
+    if (!hasKey && (needsRefresh || lastAttemptFailed(pin, 'no_model_key'))) blocked = 'no_model_key';
     else if (lastAttemptFailed(pin, 'budget_exhausted')) blocked = 'budget_exhausted';
     else if (lastAttemptFailed(pin, ANSWER_TOO_LONG_ERROR) && (answerTooLongCap(pin.last_error) ?? 0) >= await resolveMaxOutputTokens(engine)) blocked = 'answer_too_long';
     else if (lastAttemptFailed(pin, 'refresh_failed')) blocked = 'refresh_failed';
-    else if ((needsRefresh || newEvidence) && !(await scheduledRefreshAvailable(engine))) blocked = 'no_worker';
+    else if (hasKey && (needsRefresh || newEvidence) && !(await scheduledRefreshAvailable(engine))) blocked = 'no_worker';
   }
   const id = pinId(pin);
   return {
