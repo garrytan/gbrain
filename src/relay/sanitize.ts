@@ -78,6 +78,8 @@ const EXEMPT_ID_RES = [
 const HOST_PATH_RE = /(?:^|[\s"'(=:])\/(?:home|Users|data|root|var|workspace)\//i;
 const WINDOWS_PATH_RE = /(?:^|[\s"'(=])[A-Za-z]:\\(?:Users|Documents and Settings)\\/;
 const RELAY_BEARER_RE = /gbrain_rl_[0-9a-f]{16}/i;
+const LABELED_ASSIGNMENT_RE =
+  /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret[_-]?key|private[_-]?key|client[_-]?secret|bearer)\s*[:=]\s*["']?[A-Za-z0-9+/=_-]{16,}/i;
 const MIN_HOST_DIR_CHARS = 4;
 
 function hostDirs(): string[] {
@@ -97,7 +99,14 @@ function stringBlocked(text: string, needles: readonly string[], dirs: readonly 
   if (text.length === 0) return false;
   for (const needle of needles) if (text.includes(needle)) return true;
   for (const dir of dirs) if (text.includes(dir)) return true;
-  if (HOST_PATH_RE.test(text) || WINDOWS_PATH_RE.test(text) || RELAY_BEARER_RE.test(text)) return true;
+  if (
+    HOST_PATH_RE.test(text) ||
+    WINDOWS_PATH_RE.test(text) ||
+    RELAY_BEARER_RE.test(text) ||
+    LABELED_ASSIGNMENT_RE.test(text)
+  ) {
+    return true;
+  }
   if (EXEMPT_ID_RES.some((re) => re.test(text))) return false;
   if (stripUrlSecrets(text) !== text) return true;
   return scanText(text, { highEntropy: true, labeledCredentials: true }).length > 0;

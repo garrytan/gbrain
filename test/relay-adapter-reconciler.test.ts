@@ -1030,4 +1030,151 @@ describe('10-minute undoable_until reconciler + undo-reopen + OpenClawAdapter', 
     writeFileSync(badPolicyPath, JSON.stringify({ schedule: { leo: { wrong_field: 123 } } }), { mode: 0o600 });
     expect(() => loadRelayPolicyFile(badPolicyPath)).toThrow(/schema validation/);
   });
+
+  test('Capy PR review fixes: atomic generation CAS fences stale finalizers after concurrent undo, and approved reward.redeem debits star ledger', async () => {
+    const t0 = Date.parse('2026-12-07T23:45:00.000Z');
+    const ipc = await startUpstreamIpcServer({ store, dir: relayDir, now: () => t0 + 20 * 60_000 });
+    try {
+      const ipcTransport = createIpcBackedTransport(createUpstreamIpcClient({ dir: relayDir }));
+      const leoTok = store.mintToken({ device_id: 'ipad-leo', child_id: 'leo', role: 'kid_agent' });
+      const leoP = store.authenticateToken(leoTok.token)!;
+
+      // 1. Concurrent undo race: stale finalizer reading generation 1 is fenced atomically when Undo advances generation to 2!
+      const chore = queueAndAwait('leo', 'bobochang.chore.checkin.v1', {
+        rule_id: 'piano-race',
+        local_date: '2026-12-07',
+        completed_at: new Date(t0).toISOString(),
+      }, t0);
+      const approveEntry = {
+        queue_id: chore.queue_id,
+        op_id: 'ghome-race-1',
+        action: 'approve',
+        decision: 'yes' as const,
+        resolved_at: new Date(t0 + 60_000).toISOString(),
+        undoable_until: new Date(t0 + 11 * 60_000).toISOString(),
+      };
+      // Observe at gen 1 inside undo window
+      expect(await reconcileSingleSyncEntry({ backend: ipcTransport, entry: approveEntry, nowMs: t0 + 2 * 60_000 })).toBe('observed');
+      expect(store.getReconcilerState(chore.queue_id)?.generation).toBe(1);
+
+      // Wrap backend so that right after reconciler A reads generation 1, a concurrent Undo advances generation to 2!
+      let undoInjected = false;
+      const racingBackend = {
+        ...ipcTransport,
+        getReconcilerState: async (queueId: string) => {
+          const rec = await ipcTransport.getReconcilerState(queueId);
+          if (!undoInjected && queueId === chore.queue_id && rec?.generation === 1) {
+            undoInjected = true;
+            await reconcileSingleSyncEntry({
+              backend: ipcTransport,
+              entry: { ...approveEntry, undone_at: new Date(t0 + 5 * 60_000).toISOString(), status: 'undone' },
+              nowMs: t0 + 5 * 60_000,
+            });
+          }
+          return rec;
+        },
+      };
+      const staleRes = await reconcileSingleSyncEntry({
+        backend: racingBackend,
+        entry: approveEntry,
+        nowMs: t0 + 15 * 60_000,
+      });
+      expect(staleRes).toBe('ignored');
+      expect(store.getMessageForChild('leo', chore.message_id, t0 + 15 * 60_000)?.status).toBe('awaiting_parent');
+      expect(store.getStarBalance('leo').total_stars).toBe(0);
+      expect(store.getReconcilerState(chore.queue_id)?.state).toBe('undone');
+
+      // 2. Approved reward.redeem atomically debits relay_star_ledger and increments balance_version while keeping flat response=null
+      store.applyChoreStarAward({ child_id: 'leo', op_id: 'a'.repeat(32), stars_delta: 20, local_date: '2026-12-07', nowMs: t0 });
+      expect(store.getStarBalance('leo')).toMatchObject({ total_stars: 20, balance_version: 1 });
+
+      const redeemRetry = ['idem', 'redeem', '10stars', '01'].join('-');
+      const redeemCreated = store.createMessage({
+        principal: leoP,
+        kind: 'workflow',
+        intent: 'bobochang.reward.redeem.v1',
+        payload: { redemption_id: 'red-01', reward_id: 'lego-mini', cost_stars: 10 },
+        text: null,
+        idempotency_key: redeemRetry,
+        request_hash: 'h-redeem-10-1',
+        ttl_seconds: 86_400,
+      }, t0 + 1000);
+      expect(redeemCreated.kind).toBe('created');
+      const [redeemWork] = store.pullUpstreamWork({ endpoint_id: 'listener-test', limit: 1, lease_ms: 60_000, nowMs: t0 + 1000 });
+      expect(store.markUpstreamProgress({ op_id: redeemWork!.op_id, lease_epoch: redeemWork!.lease_epoch, status: 'awaiting_parent', nowMs: t0 + 1000 })).toBe(true);
+
+      const redeemOutcome = await reconcileSingleSyncEntry({
+        backend: ipcTransport,
+        entry: {
+          queue_id: redeemWork!.queue_id,
+          op_id: 'ghome-redeem-1',
+          action: 'approve',
+          decision: 'yes',
+          resolved_at: new Date(t0 + 2000).toISOString(),
+          undoable_until: new Date(t0 + 2000).toISOString(),
+        },
+        nowMs: t0 + 5000,
+      });
+      expect(redeemOutcome).toBe('finalized');
+      const redeemMsg = store.getMessageForChild('leo', redeemWork!.message_id, t0 + 5000);
+      expect(redeemMsg?.status).toBe('answered');
+      expect(redeemMsg?.response).toBeNull();
+      expect(store.getStarBalance('leo')).toMatchObject({ total_stars: 10, balance_version: 2 });
+
+      // Live rewards.balance via RelayListener reflects the debited 10-star balance!
+      const adapter = new OpenClawAdapter({ ghomeDir });
+      const listener = new RelayListener({ transport: ipcTransport, adapter, defaultUndoWindowMs: 0 });
+      await listener.register();
+      const balRetry = ['idem', 'bal', 'after', 'debit'].join('-');
+      const balCreated = store.createMessage({
+        principal: leoP,
+        kind: 'workflow',
+        intent: 'bobochang.rewards.balance.v1',
+        payload: {},
+        text: null,
+        idempotency_key: balRetry,
+        request_hash: 'h-bal-after-debit',
+        ttl_seconds: 86_400,
+      }, t0 + 6000);
+      const tickBal = await listener.runOnce(t0 + 7000);
+      expect(tickBal.answered).toBe(1);
+      expect(store.getMessageForChild('leo', balCreated.kind === 'created' ? balCreated.output.message_id : '', t0 + 7000)?.response).toMatchObject({
+        total_stars: 10,
+        balance_version: 2,
+      });
+
+      // 3. Insufficient star balance fails cleanly with insufficient_stars without going negative!
+      const overRetry = ['idem', 'redeem', 'over', '01'].join('-');
+      store.createMessage({
+        principal: leoP,
+        kind: 'workflow',
+        intent: 'bobochang.reward.redeem.v1',
+        payload: { redemption_id: 'red-02', reward_id: 'bike', cost_stars: 15 },
+        text: null,
+        idempotency_key: overRetry,
+        request_hash: 'h-redeem-over-1',
+        ttl_seconds: 86_400,
+      }, t0 + 8000);
+      const [overWork] = store.pullUpstreamWork({ endpoint_id: 'listener-test', limit: 1, lease_ms: 60_000, nowMs: t0 + 8000 });
+      expect(store.markUpstreamProgress({ op_id: overWork!.op_id, lease_epoch: overWork!.lease_epoch, status: 'awaiting_parent', nowMs: t0 + 8000 })).toBe(true);
+      const overOutcome = await reconcileSingleSyncEntry({
+        backend: ipcTransport,
+        entry: {
+          queue_id: overWork!.queue_id,
+          op_id: 'ghome-redeem-2',
+          action: 'approve',
+          decision: 'yes',
+          resolved_at: new Date(t0 + 9000).toISOString(),
+          undoable_until: new Date(t0 + 9000).toISOString(),
+        },
+        nowMs: t0 + 10_000,
+      });
+      expect(overOutcome).toBe('finalized');
+      const overMsg = store.getMessageForChild('leo', overWork!.message_id, t0 + 10_000);
+      expect(overMsg?.status).toBe('failed');
+      expect(store.getStarBalance('leo')).toMatchObject({ total_stars: 10, balance_version: 2 });
+    } finally {
+      await ipc.stop();
+    }
+  });
 });

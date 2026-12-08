@@ -667,7 +667,8 @@ describe('fail-closed secret and path masking', () => {
 
   test('provider keys, labeled credentials, bearer tokens and relay tokens are blocked both ways', () => {
     const relayToken = `gbrain_rl_${randomBytes(32).toString('hex')}`;
-    for (const leak of [`my key is ${FAKE_PROVIDER_KEY}`, `password: ${'hunter'.repeat(2)}2`, `Authorization: Bearer ${b64url(30)}`, relayToken, `API_KEY=${b64url(24)}`]) {
+    const digitlessKey = `API_KEY=${'AbCdEfGh_IjKlMnOp-QrStUvWxYzAbCd'}`;
+    for (const leak of [`my key is ${FAKE_PROVIDER_KEY}`, `password: ${'hunter'.repeat(2)}2`, `Authorization: Bearer ${b64url(30)}`, relayToken, `API_KEY=${b64url(24)}`, digitlessKey]) {
       for (const direction of ['inbound', 'outbound'] as const) {
         expect(relaySanitize({ payload: { note: { text: leak } } }, direction, opts)).toEqual(BLOCKED);
         expect(relaySanitize([leak], direction, opts)).toEqual(BLOCKED);

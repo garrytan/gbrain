@@ -555,6 +555,30 @@ export class SqliteRelayMessages {
     return row.lease_epoch === lease_epoch ? row : 'stale_epoch';
   }
 
+  /**
+   * Atomic CAS check on relay_reconciler_state inside the settlement transaction so a
+   * concurrent parent Undo (which advances generation without bumping lease_epoch) always
+   * fences out a stale finalizer BEFORE message or star-ledger mutations commit.
+   * - undefined: caller is not a reconciler finalizer -> allow.
+   * - -1: finalizer observed no prior reconciler row -> require still absent.
+   * - >=0: require row present, non-undone/non-terminal, and matching exact generation.
+   */
+  protected assertReconcilerGeneration(op_id: string, expectedGeneration: number | undefined): boolean {
+    if (expectedGeneration === undefined) return true;
+    const row = this.stmt('SELECT state, record_json FROM relay_reconciler_state WHERE queue_id = ?').get(
+      `bobochang:${op_id}`,
+    ) as { state: string; record_json: string } | null;
+    if (expectedGeneration === -1) return row === null;
+    if (!row) return false;
+    if (row.state === 'undone' || row.state === 'finalized' || row.state === 'expired_mismatch') return false;
+    try {
+      const parsed = JSON.parse(row.record_json) as { generation?: number };
+      return parsed.generation === expectedGeneration;
+    } catch { // silent-read-ok: malformed reconciler row fails closed
+      return false;
+    }
+  }
+
   markUpstreamProgress(opts: { op_id: string; lease_epoch: number; status: 'dispatched' | 'awaiting_parent'; lease_extend_ms?: number; nowMs?: number }): boolean {
     const nowMs = opts.nowMs ?? Date.now();
     return this.tx(() => {
@@ -571,6 +595,9 @@ export class SqliteRelayMessages {
 
   respondUpstreamWork(input: RelayUpstreamRespondInput, nowMs: number = Date.now()): { applied: boolean; reason?: 'not_found' | 'stale_epoch' | 'terminal_status' } {
     return this.tx(() => {
+      if (!this.assertReconcilerGeneration(input.op_id, input.expected_reconciler_generation)) {
+        return { applied: false, reason: 'stale_epoch' as const };
+      }
       const row = this.leasedRow(input.op_id, input.lease_epoch, nowMs);
       if (typeof row === 'string') return { applied: false, reason: row };
       if (row.message_id !== input.message_id) return { applied: false, reason: 'not_found' as const };

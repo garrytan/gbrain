@@ -7,13 +7,13 @@ export const RELAY_FORBIDDEN_IMPORTS_CLEAN: boolean = true;
 export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["canary.ts", "de66e00cb45c9008c4cfbf8d4c119540183238628707880290b784d69a503b61"],
 
-  ["harness/ghome-reconciler.ts", "ddd68057aacc3c04030f78515d69455eedb1b9e048d4e8e18b8912ba4a8f6701"],
+  ["harness/ghome-reconciler.ts", "3737182fd9a3b2d0a7e845cb5ed80e387ed3537902fc6dc24c66d38c2b94dfbc"],
 
   ["harness/openclaw-adapter.ts", "f6cc0d68ee80ed927f684cb0bb178d8eb4ada5e0e35eb3e1b1c0fc149309181c"],
 
   ["harness/types.ts", "f3f4fba6ddb787737e806cdcbe95fcb55b74300fc7b4de7fbed8b2052b9007c4"],
 
-  ["listener.ts", "7ec898832d54e66d524e7da020dff884e5d5711fc11e247c01a193d711612283"],
+  ["listener.ts", "2b09f47fd91fac858b4c0c5018e6c32a4cf7e60d0c20d3e96c2ea58efb46975c"],
 
   ["mcp-server.ts", "beb66ab3ee7e89cc721ee54cf1035ec8c71f42fe33ab362ca107e32dfcf64da4"],
 
@@ -23,23 +23,23 @@ export const RELAY_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["relay-files.ts", "c8826a42b6e59595ee12fab93ca477f6095020d06d3605abf5d4c46f6f5e701a"],
 
-  ["sanitize.ts", "d20f459d06a612c2250a047e51675bb82649332718bb0369919fdafb7676a99f"],
+  ["sanitize.ts", "92b95ab03111727bedbd7b95499c45bc8555a16ed23223337ca57e3a9b8f0a4d"],
 
   ["schema-contract.ts", "cf6e02693a37e0f27d3c35fd2acbb0efa468416b2e94597dfc38d30e912edf9a"],
 
-  ["schema.ts", "04ebccb41ae171dd62722708a56fdf20698f59ecd8ee5c7e0804c0225829469c"],
+  ["schema.ts", "0dc3fc24f624830458e977fadae9d92d62df90d1e03432d50e26ee091f2e67da"],
 
-  ["store-sqlite-messages.ts", "cb8328b28218514ef7a639798ef9a0185a20cd51193619ef15555fe834bb7e2c"],
+  ["store-sqlite-messages.ts", "5cae79af9347e2620ec1e406dac905502b5cc4c8126628e8f58ec53d8168eda4"],
 
   ["store-sqlite-open.ts", "9706f630af8e5fb9938caa1ce6927619432d30fe17b73d5a14a63efd5ffc8abc"],
 
-  ["store-sqlite.ts", "1a7df4e0a426415cafdc3317ae6193e1341c34b8350decc6587a0e74498d1144"],
+  ["store-sqlite.ts", "08c5dc6cb3ac333191304f3ff21a17ef6f19480b89c623795ef32e0e483a4780"],
 
   ["store.ts", "b32fb769b963be53b3a4985389acc20375755823f7aefa9c791833edb2eea7d1"],
 
-  ["types.ts", "a0567a536380450b5a0cd76fe3050d9302287b28345802e9ab9ad4622d6c3e99"],
+  ["types.ts", "576a13323460d66fb867bea9d691741c5bd2177be0c2c3a863827d98b611a099"],
 
-  ["upstream-ipc.ts", "d40bc069a7bbfb05d9f14b63ad10b71fe7d3af739b44d6383807f155ab06433d"],
+  ["upstream-ipc.ts", "cb82bec3e105ab12a7a4a5a8825efde7969fae419a6c867baea3a339a79ee32a"],
 
   ["youtube-catalog.ts", "5569a37efd0b86e926ec7b4f394dbcc4c55f073e1671ace48901d4832f9e7847"],
 

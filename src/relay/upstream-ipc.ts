@@ -27,6 +27,7 @@ import {
   type RelayEndpointRecord,
   type RelayReconcilerRecord,
   type RelayRespondChoreCheckinInput,
+  type RelayRespondRewardRedeemInput,
   type RelayStarBalance,
   type RelayStore,
   type RelayStoredCatalog,
@@ -78,6 +79,7 @@ const bad = (error = 'invalid_request'): Reply => ({ status: 400, body: { error 
 const isObject = (v: unknown): v is Body => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isId = (v: unknown): v is string => typeof v === 'string' && ID_RE.test(v);
 const isCount = (v: unknown, max = Number.MAX_SAFE_INTEGER): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= max;
+const isReconcilerGen = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= -1 && v <= Number.MAX_SAFE_INTEGER;
 const isShort = (v: unknown, max = 128): v is string => typeof v === 'string' && v.length <= max;
 const isTime = (v: unknown): v is string => typeof v === 'string' && isRfc3339DateTime(v);
 const isCalendarDate = (v: unknown): v is string => {
@@ -205,19 +207,46 @@ class UpstreamIpcRoutes {
   }
 
   private respond(body: Body): Reply {
-    if (typeof body.op_id !== 'string' || !isId(body.message_id) || !isCount(body.lease_epoch) || !['awaiting_parent', 'answered', 'failed'].includes(body.status as string)) return bad();
+    if (
+      typeof body.op_id !== 'string' ||
+      !isId(body.message_id) ||
+      !isCount(body.lease_epoch) ||
+      !['awaiting_parent', 'answered', 'failed'].includes(body.status as string) ||
+      !optional(body.expected_reconciler_generation, isReconcilerGen)
+    ) {
+      return bad();
+    }
     const input = body as unknown as RelayUpstreamRespondInput;
+    const expectedGen = typeof body.expected_reconciler_generation === 'number' ? body.expected_reconciler_generation : undefined;
     const work = this.store.getWorkByOpId(input.op_id);
     if (!work || work.message_id !== input.message_id) return ok({ applied: false, reason: 'not_found' });
     if (validateUpstreamResponse(input, work, this.sanitizeOpts) !== null) {
       const marked = this.store.respondUpstreamWork(
-        { op_id: input.op_id, message_id: input.message_id, lease_epoch: input.lease_epoch, status: 'failed', response: null, result_chunks: null, error_code: RELAY_UPSTREAM_REJECTED_CODE },
+        {
+          op_id: input.op_id,
+          message_id: input.message_id,
+          lease_epoch: input.lease_epoch,
+          status: 'failed',
+          response: null,
+          result_chunks: null,
+          error_code: RELAY_UPSTREAM_REJECTED_CODE,
+          expected_reconciler_generation: expectedGen,
+        },
         this.now(),
       );
       return { status: 422, body: { applied: false, reason: 'response_rejected', marked_failed: marked.applied } };
     }
     const outcome = this.store.respondUpstreamWork(
-      { op_id: input.op_id, message_id: input.message_id, lease_epoch: input.lease_epoch, status: input.status, response: input.response ?? null, result_chunks: input.result_chunks ?? null, error_code: input.error_code ?? null },
+      {
+        op_id: input.op_id,
+        message_id: input.message_id,
+        lease_epoch: input.lease_epoch,
+        status: input.status,
+        response: input.response ?? null,
+        result_chunks: input.result_chunks ?? null,
+        error_code: input.error_code ?? null,
+        expected_reconciler_generation: expectedGen,
+      },
       this.now(),
     );
     return ok(outcome);
@@ -231,7 +260,8 @@ class UpstreamIpcRoutes {
       !isCount(body.lease_epoch) ||
       typeof body.accepted !== 'boolean' ||
       !isCount(body.stars_delta, 500) ||
-      !optional(body.local_date, isCalendarDate)
+      !optional(body.local_date, isCalendarDate) ||
+      !optional(body.expected_reconciler_generation, isReconcilerGen)
     ) {
       return bad();
     }
@@ -243,6 +273,33 @@ class UpstreamIpcRoutes {
         accepted: body.accepted,
         stars_delta: body.stars_delta,
         local_date: (body.local_date as string | null | undefined) ?? null,
+        expected_reconciler_generation:
+          typeof body.expected_reconciler_generation === 'number' ? body.expected_reconciler_generation : undefined,
+      },
+      this.now(),
+    );
+    return ok(outcome);
+  }
+
+  private respondRewardRedeem(body: Body): Reply {
+    if (
+      typeof body.op_id !== 'string' ||
+      !/^[0-9a-f]{32}$/.test(body.op_id) ||
+      !isId(body.message_id) ||
+      !isCount(body.lease_epoch) ||
+      typeof body.approved !== 'boolean' ||
+      !optional(body.expected_reconciler_generation, isReconcilerGen)
+    ) {
+      return bad();
+    }
+    const outcome = this.store.respondRewardRedeem(
+      {
+        op_id: body.op_id,
+        message_id: body.message_id,
+        lease_epoch: body.lease_epoch,
+        approved: body.approved,
+        expected_reconciler_generation:
+          typeof body.expected_reconciler_generation === 'number' ? body.expected_reconciler_generation : undefined,
       },
       this.now(),
     );
@@ -284,6 +341,8 @@ class UpstreamIpcRoutes {
         return this.respond(body);
       case 'POST /respond-chore':
         return this.respondChore(body);
+      case 'POST /respond-reward-redeem':
+        return this.respondRewardRedeem(body);
       case 'GET /awaiting-parent': {
         const limit = Number(query.get('limit') ?? '100');
         const afterCreated = query.get('after_created_at');
@@ -476,6 +535,7 @@ export interface UpstreamIpcClient {
   progress(input: { op_id: string; lease_epoch: number; status: 'dispatched' | 'awaiting_parent'; lease_extend_ms?: number }): Promise<boolean>;
   respond(input: RelayUpstreamRespondInput): Promise<{ applied: boolean; reason?: 'not_found' | 'stale_epoch' | 'terminal_status' | 'response_rejected' }>;
   respondChoreCheckin(input: RelayRespondChoreCheckinInput): Promise<{ applied: boolean; reason?: 'not_found' | 'stale_epoch' | 'terminal_status' | 'intent_mismatch'; response?: ChoreCheckinResponse }>;
+  respondRewardRedeem(input: RelayRespondRewardRedeemInput): Promise<{ applied: boolean; reason?: 'not_found' | 'stale_epoch' | 'terminal_status' | 'intent_mismatch'; insufficient_stars?: boolean; balance?: RelayStarBalance }>;
   awaitingParent(limit?: number, after?: RelayAwaitingParentCursor): Promise<RelayUpstreamWorkItem[]>;
   getWorkByOpId(opId: string): Promise<RelayUpstreamWorkItem | null>;
   getStarBalance(childId: string): Promise<RelayStarBalance>;
@@ -518,6 +578,8 @@ export function createUpstreamIpcClient(opts: { dir?: string; socketPath?: strin
     },
     respondChoreCheckin: async (input) =>
       call<{ applied: boolean; reason?: 'not_found' | 'stale_epoch' | 'terminal_status' | 'intent_mismatch'; response?: ChoreCheckinResponse }>('POST', '/respond-chore', input),
+    respondRewardRedeem: async (input) =>
+      call<{ applied: boolean; reason?: 'not_found' | 'stale_epoch' | 'terminal_status' | 'intent_mismatch'; insufficient_stars?: boolean; balance?: RelayStarBalance }>('POST', '/respond-reward-redeem', input),
     awaitingParent: async (limit, after) => {
       const qs = new URLSearchParams();
       if (limit !== undefined) qs.set('limit', String(limit));

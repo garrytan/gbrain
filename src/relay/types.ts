@@ -438,6 +438,15 @@ export interface RelayRespondChoreCheckinInput {
   accepted: boolean;
   stars_delta: number;
   local_date?: string | null;
+  expected_reconciler_generation?: number;
+}
+
+export interface RelayRespondRewardRedeemInput {
+  op_id: string;
+  message_id: string;
+  lease_epoch: number;
+  approved: boolean;
+  expected_reconciler_generation?: number;
 }
 
 export interface RelayEndpointRecord {
@@ -476,6 +485,7 @@ export interface RelayUpstreamRespondInput {
   response?: Record<string, unknown> | null;
   result_chunks?: string[] | null;
   error_code?: string | null;
+  expected_reconciler_generation?: number;
 }
 
 export interface RelayReconcilerRecord {
@@ -670,6 +680,15 @@ export interface RelayStore {
     applied: boolean;
     reason?: 'not_found' | 'stale_epoch' | 'terminal_status' | 'intent_mismatch';
     response?: ChoreCheckinResponse;
+  };
+  respondRewardRedeem(
+    input: RelayRespondRewardRedeemInput,
+    nowMs?: number,
+  ): {
+    applied: boolean;
+    reason?: 'not_found' | 'stale_epoch' | 'terminal_status' | 'intent_mismatch';
+    insufficient_stars?: boolean;
+    balance?: RelayStarBalance;
   };
 
   // YouTube channel title cache & per-child quota

@@ -37,12 +37,20 @@ export function isRfc3339DateTime(value: string): boolean {
   return day <= monthDays[month - 1]!;
 }
 
-const patternCache = new Map<string, RegExp>();
+const CONTRACT_PATTERNS: Readonly<Record<string, RegExp>> = {
+  '^\\d{4}-\\d{2}-\\d{2}$': /^\d{4}-\d{2}-\d{2}$/u,
+  '^UC[A-Za-z0-9_-]{22}$': /^UC[A-Za-z0-9_-]{22}$/u,
+  '^[A-Za-z0-9_-]{11}$': /^[A-Za-z0-9_-]{11}$/u,
+  '^https://': /^https:\/\//u,
+  '^[a-f0-9]{64}$': /^[a-f0-9]{64}$/u,
+};
+
 function compiled(pattern: string): RegExp {
-  let re = patternCache.get(pattern);
+  const re = Object.prototype.hasOwnProperty.call(CONTRACT_PATTERNS, pattern)
+    ? CONTRACT_PATTERNS[pattern]
+    : undefined;
   if (!re) {
-    re = new RegExp(pattern, 'u');
-    patternCache.set(pattern, re);
+    throw new Error(`Unknown relay contract regex pattern: ${pattern}`);
   }
   return re;
 }

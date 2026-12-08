@@ -24,6 +24,8 @@ import type {
   RelayIntentName,
   RelayReconcilerRecord,
   RelayRespondChoreCheckinInput,
+  RelayRespondRewardRedeemInput,
+  RelayStarBalance,
   RelayUpstreamRespondInput,
   RelayUpstreamWorkItem,
 } from '../types.ts';
@@ -364,6 +366,12 @@ export interface ReconcilerBackend {
   ):
     | Promise<{ applied: boolean; reason?: string; response?: ChoreCheckinResponse }>
     | { applied: boolean; reason?: string; response?: ChoreCheckinResponse };
+  respondRewardRedeem?(
+    input: RelayRespondRewardRedeemInput,
+    nowMs?: number,
+  ):
+    | Promise<{ applied: boolean; reason?: string; insufficient_stars?: boolean; balance?: RelayStarBalance }>
+    | { applied: boolean; reason?: string; insufficient_stars?: boolean; balance?: RelayStarBalance };
   applyChoreStarAward?(opts: {
     child_id: string;
     op_id: string;
@@ -514,6 +522,7 @@ async function commitDecisionForWork(opts: {
   ghomeOpId: string | null;
   resolvedAt: string | null;
   deadlineIso: string;
+  expectedReconcilerGeneration: number;
   nextGeneration: number;
   supersededResolvedAt: string | null;
   undoneOpIds: string[];
@@ -523,7 +532,7 @@ async function commitDecisionForWork(opts: {
   nowIso: string;
   choreStarsResolver?: (work: RelayUpstreamWorkItem) => number;
 }): Promise<'finalized' | 'expired_mismatch' | 'ignored'> {
-  const { backend, work, decision, parentNote, ghomeOpId, resolvedAt, deadlineIso, nextGeneration, nowMs, nowIso } = opts;
+  const { backend, work, decision, parentNote, ghomeOpId, resolvedAt, deadlineIso, expectedReconcilerGeneration, nextGeneration, nowMs, nowIso } = opts;
   const intent = work.intent as RelayIntentName;
   const cleanNote = sanitizeReconcilerNote(parentNote);
   let res: { applied: boolean; reason?: string };
@@ -541,6 +550,7 @@ async function commitDecisionForWork(opts: {
           accepted: decision === 'yes',
           stars_delta: starsDelta,
           local_date: localDate,
+          expected_reconciler_generation: expectedReconcilerGeneration,
         },
         nowMs,
       );
@@ -564,10 +574,22 @@ async function commitDecisionForWork(opts: {
           status: mapped.status,
           response: mapped.response,
           error_code: mapped.error_code,
+          expected_reconciler_generation: expectedReconcilerGeneration,
         },
         nowMs,
       );
     }
+  } else if (work.intent === 'bobochang.reward.redeem.v1' && backend.respondRewardRedeem) {
+    res = await backend.respondRewardRedeem(
+      {
+        op_id: work.op_id,
+        message_id: work.message_id,
+        lease_epoch: work.lease_epoch,
+        approved: decision === 'yes',
+        expected_reconciler_generation: expectedReconcilerGeneration,
+      },
+      nowMs,
+    );
   } else {
     const mapped = buildIntentResponseForDecision(work, decision, cleanNote);
     res = await backend.respond(
@@ -578,6 +600,7 @@ async function commitDecisionForWork(opts: {
         status: mapped.status,
         response: mapped.response,
         error_code: mapped.error_code,
+        expected_reconciler_generation: expectedReconcilerGeneration,
       },
       nowMs,
     );
@@ -735,6 +758,7 @@ export async function reconcileResolvedEntries(opts: {
             ghomeOpId: prev.ghome_op_id,
             resolvedAt: prev.resolved_at,
             deadlineIso: new Date(deadlineMs).toISOString(),
+            expectedReconcilerGeneration: prev.generation,
             nextGeneration: prev.generation,
             supersededResolvedAt: prev.superseded_resolved_at ?? null,
             undoneOpIds: prev.undone_ghome_op_ids ?? [],
@@ -1159,6 +1183,7 @@ async function processSingleEntry(opts: {
     ghomeOpId,
     resolvedAt,
     deadlineIso,
+    expectedReconcilerGeneration: prev ? prev.generation : -1,
     nextGeneration,
     supersededResolvedAt,
     undoneOpIds,

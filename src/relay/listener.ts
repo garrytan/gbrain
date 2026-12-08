@@ -103,6 +103,7 @@ export function createStoreBackedTransport(store: RelayStore): RelayUpstreamTran
             response: null,
             result_chunks: null,
             error_code: 'upstream_response_rejected',
+            expected_reconciler_generation: input.expected_reconciler_generation,
           },
           nowMs,
         );
@@ -111,6 +112,7 @@ export function createStoreBackedTransport(store: RelayStore): RelayUpstreamTran
       return store.respondUpstreamWork(input, nowMs);
     },
     respondChoreCheckin: (input, nowMs) => store.respondChoreCheckin(input, nowMs),
+    respondRewardRedeem: (input, nowMs) => store.respondRewardRedeem(input, nowMs),
     getStarBalance: (child_id) => store.getStarBalance(child_id),
     listAwaitingParent: (limit?: number, after?: RelayAwaitingParentCursor) => store.listAwaitingParentWork(limit, after),
     getWorkByOpId: (op_id: string) => store.getWorkByOpId(op_id),
@@ -133,6 +135,7 @@ export function createIpcBackedTransport(client: UpstreamIpcClient): RelayUpstre
     progress: (opts) => client.progress(opts),
     respond: (input) => client.respond(input),
     respondChoreCheckin: (input) => client.respondChoreCheckin(input),
+    respondRewardRedeem: (input) => client.respondRewardRedeem(input),
     getStarBalance: (child_id) => client.getStarBalance(child_id),
     listAwaitingParent: (limit, after) => client.awaitingParent(limit, after),
     getWorkByOpId: (op_id) => client.getWorkByOpId(op_id),

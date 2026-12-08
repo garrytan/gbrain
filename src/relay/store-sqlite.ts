@@ -21,6 +21,7 @@ import {
   type RelayMintedToken,
   type RelayReconcilerRecord,
   type RelayRespondChoreCheckinInput,
+  type RelayRespondRewardRedeemInput,
   type RelayRole,
   type RelayStarBalance,
   type RelayStore,
@@ -443,6 +444,9 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
     response?: ChoreCheckinResponse;
   } {
     return this.tx(() => {
+      if (!this.assertReconcilerGeneration(input.op_id, input.expected_reconciler_generation)) {
+        return { applied: false, reason: 'stale_epoch' as const };
+      }
       const row = this.leasedRow(input.op_id, input.lease_epoch, nowMs);
       if (typeof row === 'string') return { applied: false, reason: row };
       if (row.message_id !== input.message_id) return { applied: false, reason: 'not_found' as const };
@@ -492,6 +496,130 @@ export class SqliteRelayStore extends SqliteRelayMessages implements RelayStore 
         throw new Error(`respondChoreCheckin failed after lease check: ${outcome.reason ?? 'unknown'}`);
       }
       return { applied: true, response };
+    });
+  }
+
+  /**
+   * Atomically verify reconciler generation and live lease, debit the child's
+   * star ledger idempotently per op_id on approval (failing cleanly with
+   * insufficient_stars if balance < cost_stars), and commit the flat terminal
+   * response in ONE SQLite transaction.
+   */
+  respondRewardRedeem(
+    input: RelayRespondRewardRedeemInput,
+    nowMs: number = Date.now(),
+  ): {
+    applied: boolean;
+    reason?: 'not_found' | 'stale_epoch' | 'terminal_status' | 'intent_mismatch';
+    insufficient_stars?: boolean;
+    balance?: RelayStarBalance;
+  } {
+    return this.tx(() => {
+      if (!this.assertReconcilerGeneration(input.op_id, input.expected_reconciler_generation)) {
+        return { applied: false, reason: 'stale_epoch' as const };
+      }
+      const row = this.leasedRow(input.op_id, input.lease_epoch, nowMs);
+      if (typeof row === 'string') return { applied: false, reason: row };
+      if (row.message_id !== input.message_id) return { applied: false, reason: 'not_found' as const };
+      if (row.intent !== 'bobochang.reward.redeem.v1') return { applied: false, reason: 'intent_mismatch' as const };
+      if (row.status === 'queued' || row.lease_epoch <= 0) return { applied: false, reason: 'stale_epoch' as const };
+      if (row.status === 'dispatched' && (!row.lease_expires_at || row.lease_expires_at <= isoAt(nowMs))) {
+        return { applied: false, reason: 'stale_epoch' as const };
+      }
+
+      if (!input.approved) {
+        const declined = this.respondUpstreamWork(
+          {
+            op_id: input.op_id,
+            message_id: input.message_id,
+            lease_epoch: input.lease_epoch,
+            status: 'failed',
+            response: null,
+            error_code: 'parent_declined',
+          },
+          nowMs,
+        );
+        if (!declined.applied) {
+          throw new Error(`respondRewardRedeem decline failed: ${declined.reason ?? 'unknown'}`);
+        }
+        return { applied: true, balance: this.getStarBalance(row.child_id) };
+      }
+
+      let costStars = 0;
+      if (row.payload_json) {
+        try {
+          const parsed = JSON.parse(row.payload_json) as { cost_stars?: unknown };
+          if (typeof parsed.cost_stars === 'number' && Number.isInteger(parsed.cost_stars) && parsed.cost_stars >= 1 && parsed.cost_stars <= 10_000) {
+            costStars = parsed.cost_stars;
+          }
+        } catch { // silent-read-ok: malformed payload_json leaves costStars=0 and fails closed below
+          costStars = 0;
+        }
+      }
+      if (costStars < 1) {
+        const badCost = this.respondUpstreamWork(
+          {
+            op_id: input.op_id,
+            message_id: input.message_id,
+            lease_epoch: input.lease_epoch,
+            status: 'failed',
+            response: null,
+            error_code: 'invalid_redemption_cost',
+          },
+          nowMs,
+        );
+        if (!badCost.applied) {
+          throw new Error(`respondRewardRedeem bad cost failed: ${badCost.reason ?? 'unknown'}`);
+        }
+        return { applied: true, balance: this.getStarBalance(row.child_id) };
+      }
+
+      const nowIso = isoAt(nowMs);
+      const priorDebit = this.stmt('SELECT op_id FROM relay_star_awards WHERE op_id = ?').get(row.op_id) as { op_id: string } | null;
+      if (!priorDebit) {
+        const cur = this.getStarBalance(row.child_id);
+        if (cur.total_stars < costStars) {
+          const failed = this.respondUpstreamWork(
+            {
+              op_id: input.op_id,
+              message_id: input.message_id,
+              lease_epoch: input.lease_epoch,
+              status: 'failed',
+              response: null,
+              error_code: 'insufficient_stars',
+            },
+            nowMs,
+          );
+          if (!failed.applied) {
+            throw new Error(`respondRewardRedeem insufficient_stars failed: ${failed.reason ?? 'unknown'}`);
+          }
+          return { applied: true, insufficient_stars: true, balance: cur };
+        }
+        const nextTotal = cur.total_stars - costStars;
+        const nextVer = cur.balance_version + 1;
+        this.stmt(
+          'UPDATE relay_star_ledger SET total_stars = ?, balance_version = ?, updated_at = ? WHERE child_id = ?',
+        ).run(nextTotal, nextVer, nowIso, row.child_id);
+        this.stmt(
+          'INSERT INTO relay_star_awards (op_id, child_id, stars_awarded, balance_version, total_stars, streak_days, applied_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        ).run(row.op_id, row.child_id, -costStars, nextVer, nextTotal, cur.streak_days, nowIso);
+      }
+
+      const settled = this.respondUpstreamWork(
+        {
+          op_id: input.op_id,
+          message_id: input.message_id,
+          lease_epoch: input.lease_epoch,
+          status: 'answered',
+          response: null,
+          error_code: null,
+        },
+        nowMs,
+      );
+      if (!settled.applied) {
+        throw new Error(`respondRewardRedeem settle failed: ${settled.reason ?? 'unknown'}`);
+      }
+      return { applied: true, balance: this.getStarBalance(row.child_id) };
     });
   }
 
