@@ -9,12 +9,13 @@
  * getVersions reads it as `replaced_because` (the trusted read; `excludePrivate` is refused). `revertToVersion` is not
  * served: it reads pages through raw SQL. readPageVersionRow is the version row `revert_version` reverts to.
  */
-import type { VersionReasonRow } from '../../engine-sql/version-reasons.ts';
 import type { PageVersion, GetVersionsOpts, PageVersionRows } from '../../page-state/version-types.ts';
 import type { VersionHistory } from '../../page-state/versions.ts';
-import type { OverwriteContentRow, OverwriteCandidateRow, OverwriteLiveRow, OverwriteVersionRow } from '../../engine-sql/overwrite-reads.ts';
+import type { VersionReasonRow } from '../../engine-sql/version-reasons.ts';
+import type { OverwriteCandidateRow, OverwriteContentRow, OverwriteLiveRow, OverwriteVersionRow } from '../../engine-sql/overwrite-reads.ts';
 import { toCreatedVersion, toVersion } from '../store-codec.ts';
 import { refuseLegacySpelling, refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+import { storePagePolicy } from './private-provenance.ts';
 import type { PageSnapshot } from '../../page-state/types.ts';
 import { isSegmentedPage } from '../../page-body/page-shape.ts';
 import type { PurgeVersionBodyQuery, PurgeVersionBodyRow } from '../../engine-sql/segmented-purge-writes.ts';
@@ -54,8 +55,12 @@ export const createVersion: StoreMember<[slug: string, opts?: { sourceId?: strin
 };
 
 export const getVersions: StoreMember<[slug: string, opts?: GetVersionsOpts<boolean>], PageVersionRows<boolean>> = async (brain, slug, opts) => {
-  const scope = takeOptions('getVersions', opts, ['sourceId', 'sourceIds', 'limit', 'includeBody']);
-  const rows: PageVersion[] = await storeCall({ member: 'getVersions', slug }, () => brain.getVersions(slug, scope));
+  // The SQL reads only these five options; the rest of the read policy the MCP tool passes changes nothing there.
+  const scope = takeOptions('getVersions', opts, ['sourceId', 'sourceIds', 'limit', 'includeBody', 'excludePrivate'],
+    ['requireSafeChunks', 'minTrust', 'suppressFlagged', 'takesHoldersAllowList']);
+  // The page policy judges the page; the store judges each version by the same identity, grant and flags.
+  const excludePrivate = storePagePolicy('getVersions', scope.excludePrivate, { callerReaders: true }) ?? null;
+  const rows: PageVersion[] = await storeCall({ member: 'getVersions', slug }, () => brain.getVersions(slug, { ...scope, excludePrivate }));
   return rows.map((row) => toVersion(row)) as PageVersionRows<boolean>;
 };
 
@@ -70,6 +75,19 @@ export const pruneHoldingPageVersions: StoreMember<[pageId: number], number> = a
   const member = 'pruneHoldingPageVersions';
   requireInteger(member, 'page id', pageId);
   return storeCall({ member }, () => brain.pruneHoldingPageVersions(pageId));
+};
+
+/** #9737: the versions a `gbrain pages prune-history` plan named, removed when the page is still the one the plan named (engine-sql/version-prune.ts pruneInlineVersionsById); answers how many it deleted. */
+export const pruneInlineVersionsById: StoreMember<[page: { pageId: number; sourceId: string; slug: string; type?: string | null; keep?: number | null }, versionIds: readonly number[]], number> = async (brain, page, versionIds) => {
+  const member = 'pruneInlineVersionsById';
+  requireInteger(member, 'page id', page.pageId);
+  if (typeof page.sourceId !== 'string' || typeof page.slug !== 'string') refuseMember(member, 'a source or slug that is not text');
+  if (page.type != null && typeof page.type !== 'string') refuseMember(member, 'a type that is not text');
+  if (page.keep != null) requireInteger(member, 'keep', page.keep);
+  for (const id of versionIds) requireInteger(member, 'version id', id);
+  return storeCall({ member }, () => brain.pruneInlineVersionsById({
+    pageId: page.pageId, sourceId: page.sourceId, slug: page.slug, type: page.type ?? null, keep: page.keep ?? null, versionIds: [...versionIds],
+  }));
 };
 
 /** The page's newest version id stamped with `tier`, or null (engine-sql/version-reasons.ts readLatestVersionIdAtTier). */

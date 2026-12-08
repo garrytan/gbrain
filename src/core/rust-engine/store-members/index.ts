@@ -142,6 +142,7 @@ import * as ownerScans from './owner-scans.ts';
 import * as effectWorker from './effect-worker.ts';
 import * as noopSettle from './noop-settle.ts';
 import * as pageEmbeddingBudget from './page-embedding-budget.ts';
+import * as pageExtractionState from './page-extraction-state.ts';
 import * as embeddingInstall from './embedding-install.ts';
 import * as persistenceIdentity from './persistence-identity.ts';
 import * as writeMisc from './write-misc.ts';
@@ -217,6 +218,7 @@ import * as beliefLedger from './belief-ledger.ts';
 import * as cycleReads from './cycle-reads.ts';
 import * as repairBookkeeping from './repair-bookkeeping.ts';
 import * as managedSyncOrphans from './managed-sync-orphans.ts';
+import * as ownedContent from './owned-content.ts';
 import * as repairPageReads from './repair-page-reads.ts';
 import * as aliasOrphans from './alias-orphans.ts';
 import * as repairPageScans from './repair-page-scans.ts';
@@ -322,7 +324,7 @@ export const STORE_MEMBERS = {
   // The commit notifier's host lease and host source list (rust/docs/store/persistence.md, "Commit notifier").
   ...notifier,
   // The page embedding ledger on the paid path (rust/docs/store/embeddings.md).
-  ...pageEmbeddingBudget,
+  ...pageEmbeddingBudget, ...pageExtractionState,
   ...embeddingInstall,
   ...writeMisc,
   // The write-time chronicle ledger decision (rust/docs/store/chronicle-ledger.md).
@@ -358,6 +360,7 @@ export const STORE_MEMBERS = {
   ...repairBookkeeping,
   // Managed-sync orphans and owned content (rust/docs/store/repair-bookkeeping.md).
   ...managedSyncOrphanMembers,
+  ...ownedContent,
   ...repairPageReads,
   ...aliasOrphans,
   ...repairPageScans, ...repairFenceScans,

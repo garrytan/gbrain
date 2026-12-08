@@ -59,6 +59,7 @@ import type { FenceFactRow, FenceRowsTarget, GuardedTakeRow, GuardedTakeRowsQuer
 import type { PageBodySizes } from './engine-sql/large-page.ts';
 import type { TrustTable } from './trust/schema.ts';
 import type { NewTrustProposal, TrustProposalFilter, TrustProposalRow } from './engine-sql/trust-proposals.ts';
+import type { PageExtractionCommit, PageExtractionPipeline, PageExtractionWatermarkRow } from './engine-sql/page-extraction-state.ts';
 import type { ImportedPageSeal, InlinePageRegionsRow, LivePageBodyRow, OriginClaimRow, PageIndexingState, PageIngestStamp, PageOriginRow, PageOriginTarget, RevivalPageRow } from './engine-sql/write-guards.ts';
 import type { PageEmbeddingBudgetRow, PageEmbeddingReservation, PageEmbeddingReserveInput } from './engine-sql/page-embedding-budget.ts';
 import type { EmbeddingCompletionOpts, EmbeddingCompletionRow } from './engine-sql/embedding-install.ts';
@@ -134,7 +135,8 @@ import type { AliasTarget } from './engine-sql/alias-orphans.ts';
 import type { AtomFenceCandidate, AtomFenceQuery, ContactRowQuery, RepairPageRef, SplitFactsPages } from './engine-sql/repair-fence-scans.ts';
 import type { AttributionTable, DriftConflictBounds, DriftConflictDetails, DriftConflictGroups, DriftConflictQuery, FailedWriteQuery, FailedWriteRow, OriginPathPageRow, SourceHoldQuery, SourceHoldRecordRow, UntiledPage, UntiledPageQuery } from './engine-sql/repair-plan-scans.ts';
 import type { ConnectorSourceRow, LoopFactState, OrphanBinding, OrphanCheckpointBounds, OrphanCheckpointRow } from './engine-sql/repair-bookkeeping.ts';
-import type { ContentReceiptBinding, OwnedContentRow } from './engine-sql/owned-content.ts';
+import type { ContentReceiptBinding } from './engine-sql/owned-content.ts';
+import type { OwnedContentRow } from './engine-sql/doctor-sources.ts';
 import type { FileTombstone, FileTombstoneQuery, LegacyOriginPair, LiveOriginPage, OriginClaimantRow, OriginTwinGroupRow, RepairScanPage, RepairScanQuery, SafeChunksPendingRow, TwinMergeLosers, UnreviewedSyncTombstone } from './engine-sql/repair-page-scans.ts';
 import type { LinkTargetPage, LinksRearm, OwnedLink, WriterReadPolicy } from './engine-sql/remote-links.ts';
 import type { ManagedSyncOrphanRows, ManagedSyncRetireMode, ManagedSyncRetireTarget, SourceManagedSyncFailure } from './engine-sql/managed-sync-orphans.ts';
@@ -2046,6 +2048,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   listAttendedOriginSlugs(sourceId: string, slugs?: readonly string[]): Promise<string[]>;
   /** A page's stored non-event timeline rows, in no particular order. */
   listStoredTimelineRows(sourceId: string, slug: string): Promise<StoredTimelineRow[]>;
+  /** The live pages among `refs` still at the knowledge revision each names, in no particular order. */
+  filterPagesAtRevision(refs: readonly PageAtRevisionRef[]): Promise<Array<{ slug: string; source_id: string }>>;
 
   /**
    * v0.37.0 — prefix-stratified page sampling for `gbrain brainstorm` / `gbrain lsd`
@@ -2097,8 +2101,11 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   hasSegmentedHistory(pageId: number): Promise<boolean>;
   /** The live page of a source holding the meeting (frontmatter `meeting_id`), lowest id first; null when none (SQL in engine-sql/meeting-pages.ts). */
   readMeetingPage(sourceId: string, meetingId: string): Promise<import('./engine-sql/meeting-pages.ts').MeetingPageRow | null>;
-  /** At most two live person pages of a source an attendee name can mean: by slug, lower(title) or a lower(alias) (SQL in engine-sql/attendance-pages.ts). */
-  listAttendanceMatches(sourceId: string, slugs: readonly string[], name: string): Promise<string[]>;
+  /** Ranked live person pages of a source an attendee can mean (SQL in engine-sql/attendance-pages.ts). */
+  listAttendanceMatches(
+    sourceId: string,
+    query: import('./engine-sql/attendance-pages.ts').AttendanceMatchQuery,
+  ): Promise<import('./engine-sql/attendance-pages.ts').AttendanceMatch[]>;
   /** Stamps a source's first connector sync attempt once (`seed` for a new state row); false for an unknown source (SQL in engine-sql/connector-attempts.ts). */
   recordConnectorSyncAttempt(sourceId: string, at: string, seed: readonly unknown[]): Promise<boolean>;
   /** Writes an unmanaged connector's cursor row, keeping its last run when `record` has no `last_run` key (SQL in engine-sql/connector-db-cursor.ts). */
@@ -3870,6 +3877,13 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
    */
   pruneHoldingPageVersions(pageId: number): Promise<number>;
   /**
+   * #9737 (engine-sql/version-prune.ts): removes exactly the inline (not segmented) saved versions an approved `gbrain pages
+   * prune-history` plan named, under the caller's page lock, and marks the history it cut. Nothing goes when the page is no
+   * longer live at the named source and slug (or of the `type` a --type plan selected) or is an agent_policy page; `keep`
+   * also spares the page's newest `keep` versions. Answers how many it deleted.
+   */
+  pruneInlineVersionsById(page: { pageId: number; sourceId: string; slug: string; type?: string | null; keep?: number | null }, versionIds: readonly number[]): Promise<number>;
+  /**
    * v0.31.8 (D12): `opts.sourceId` source-scopes both the version lookup
    * and the page revert. Without it, multi-source brains can revert the
    * wrong row when the slug exists in 2+ sources.
@@ -4047,6 +4061,16 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   openPageEmbeddingHold(pageId: number): Promise<void>;
   reservePageEmbedding(pageId: number, input: PageEmbeddingReserveInput): Promise<PageEmbeddingReservation>;
   settlePageEmbeddingReservation(pageId: number, settle: { window: string | null; reservedUsd: number; bookedUsd: number; unpricedCalls: number }): Promise<void>;
+  /**
+   * The extraction watermark and partial-input receipt (engine-sql/page-extraction-state.ts; extraction-watermark.ts owns
+   * the policy), one row per page and pipeline: the live page's id with its stored watermark, the commit of a successful
+   * extraction, the receipt read, the row delete and the receipt upsert. A hard page delete and a source delete remove the rows.
+   */
+  readPageExtractionWatermark(sourceId: string, slug: string, pipeline: PageExtractionPipeline): Promise<PageExtractionWatermarkRow | null>;
+  commitPageExtraction(commit: PageExtractionCommit): Promise<void>;
+  readPageExtractionReceipt(pageId: number, pipeline: PageExtractionPipeline): Promise<Record<string, unknown> | null>;
+  clearPageExtractionState(pageId: number, pipeline: PageExtractionPipeline): Promise<void>;
+  writePageExtractionReceipt(pageId: number, pipeline: PageExtractionPipeline, pipelineVersion: number, receipt: Record<string, unknown>): Promise<void>;
   /**
    * The embedding effect's install path (engine-sql/embedding-install.ts): the page's visible chunks and which carry a
    * current vector, the effect claim under its row lock, the embedding switch's share lock and one batch of the install.
