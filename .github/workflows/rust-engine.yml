@@ -322,7 +322,11 @@ jobs:
     name: Format, clippy, unit tests, cargo-deny
     needs: scope
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # 45 minutes on the multi-user trunk only (master: 25). The cause is the "Unit tests, optimistic store" step below, which
+    # master does not have: with it this job was cancelled at its 25-minute limit at 2b5da620d5 (run 48106056597) and at 24bdd34c60.
+    # Named speed loss: trunk Rust checks take about 19+ minutes of unit tests against 12 on master (master has no optimistic step).
+    # The master landing re-decides this limit; it does not inherit it silently.
+    timeout-minutes: 45
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
