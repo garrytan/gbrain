@@ -355,7 +355,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   salience_enrich: ['batchLoadEmotionalInputs', 'setEmotionalWeightBatch', 'getRecentSalience', 'listEnrichCandidates',
     'findAnomalies', 'countZeroWeightWithTakes'],
   trust: ['hasCoveringFactWithdrawal', 'insertFactWithdrawal', 'isFactWithdrawn', 'isFactPurged', 'listGlobalPurgeWithdrawals', 'listPurgedTakeRows',
-    'listFactWithdrawalDates', 'moveFactWithdrawalSubject', 'listFactWithdrawalKeys', 'upsertWriteGateReceipt', 'upsertPageWriteGateReceipt',
+    'listFactWithdrawalDates', 'moveFactWithdrawalSubject', 'hasFactWithdrawalForSubject', 'listFactWithdrawalKeys', 'upsertWriteGateReceipt', 'upsertPageWriteGateReceipt',
     'deleteStalePageWriteGateReceipts', 'listWriteGateReceiptsFor', 'deleteStaleWriteGateReceipts',
     'upsertWriteGateHold', 'listWriteGateHoldRows', 'getWriteGateHoldRow', 'decideWriteGateHold',
     'listTrustAllowRuleRows', 'addTrustAllowRule', 'removeTrustAllowRule', 'readTrustAllowRule', 'readSourcePurgeFlags', 'lockFactForWithdrawal', 'readPageRevisions', 'appendFactForgetReason'],

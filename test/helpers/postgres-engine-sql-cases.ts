@@ -273,6 +273,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'removeLoopSuppression': OOS.loopMutes, 'listLoopSuppressions': OOS.loopMutes, 'listMuteRecheckThreads': OOS.loopMutes, 'closeMutedLoops': OOS.loopMutes, 'requeueMutedLoops': OOS.loopMutes, 'closeThreadLoops': OOS.loopMutes,
   'settleMuteRecheck': OOS.loopMutes, 'archiveSource': OOS.sourceArchive, 'listArchivedSourceRows': OOS.sourceArchive,
   'hasCoveringFactWithdrawal': OOS.trustWithdrawals,
+  'hasFactWithdrawalForSubject': OOS.trustWithdrawals,
   'insertFactWithdrawal': OOS.trustWithdrawals,
   'isFactWithdrawn': OOS.trustWithdrawals,
   'isFactPurged': OOS.trustWithdrawals,

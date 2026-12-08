@@ -275,7 +275,8 @@ async function hasUnsealedPagesInScope(ctx: OperationContext, scope: SourceScope
   // The same page filters the search itself applied: a withheld page it could never return is not a gap.
   try {
     return await ctx.engine.hasUnsealedPages({ ...scope, excludePrivate, types: filters.types, excludeSlugPrefixes: filters.excludeSlugPrefixes });
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
     return false;
   }
 }
@@ -350,7 +351,7 @@ export class DeclarationMemo {
  * notice when the resolved entity's source is not fully indexed yet (its
  * aliases may be incomplete until the catch-up sweep finishes).
  */
-async function emitFanoutNotices(ctx: OperationContext, fanout: FanoutMeta | undefined, scope: SourceScope): Promise<void> {
+async function emitFanoutNotices(ctx: OperationContext, fanout: FanoutMeta | undefined, scope: SourceScope, excludePrivate: boolean): Promise<void> {
   if (!fanout) return;
   if (fanout.truncated) {
     const notice: Notice = { code: 'alias_fanout', kind: 'info',
@@ -358,7 +359,7 @@ async function emitFanoutNotices(ctx: OperationContext, fanout: FanoutMeta | und
     ctx.emitNotice?.(notice);
   }
   if (!fanout.resolved_entity) return;
-  const coverage = await readMentionCoverage(ctx.engine, scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? ctx.sourceId ?? 'default']).catch(() => null);
+  const coverage = await readMentionCoverage(ctx.engine, scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? ctx.sourceId ?? 'default'], { excludePrivate }).catch(() => null);
   const notice = coverage ? mentionCoverageNotice(coverage) : null;
   if (notice) ctx.emitNotice?.(notice);
 }
@@ -853,7 +854,7 @@ const search: Operation = {
           { excludePrivate, requireSafeChunks: ctx.remote !== false, ...(types ? { types } : {}), ...scope }, () => declarations.scan(primary, ops.cleanQuery), resolving))
         : { results: primary };
       let results = filterExcludedRows(fanned.results.map(r => ({ ...r })), ops);
-      if (first) await emitFanoutNotices(ctx, fanned.fanout, scope);
+      if (first) await emitFanoutNotices(ctx, fanned.fanout, scope, excludePrivate);
       results = filterExcludedRows(await keepFrontmatterMatches(ctx.engine, await timings.stage('anchoring', () => anchorOpResults(ctx.engine, p, ops.cleanQuery, results, { ...scope, excludePrivate, requireSafeChunks: ctx.remote !== false, filtered: !!types || !!where, evidencePlan: !!plan })), where), ops);
       stampDeepResearchIds(results);
       return { capped, declarations, fanned, results };
@@ -880,7 +881,7 @@ function queryOpStages(ctx: OperationContext, p: Record<string, unknown>, queryT
     const declarations = new DeclarationMemo();
     const fanned = await timings.stage('alias_fanout', () => withAliasFanOut(ctx.engine, primaryRows, queryText, { ...querySourceScope, excludePrivate },
       { excludePrivate, requireSafeChunks: ctx.remote !== false, ...(types ? { types } : {}), ...querySourceScope }, () => declarations.scan(primaryRows, queryText), resolving));
-    if (first) await emitFanoutNotices(ctx, fanned.fanout, querySourceScope);
+    if (first) await emitFanoutNotices(ctx, fanned.fanout, querySourceScope, excludePrivate);
     const results = await applyQueryArms(ctx.engine, p, queryText, filterExcludedRows(fanned.results, operators), { ...querySourceScope, excludePrivate, requireSafeChunks: ctx.remote !== false, filtered: !!types || !!where, evidencePlan: !!plan, evidenceBudget: plan?.budgetTokens, remote: ctx.remote !== false, queryEmbedding, rowCap: () => resolveEffectiveLimit(ctx, p), timer: timings, operators });
     return { pageCapMeta, declarations, fanned, results, grade: gradeRetrievalConfidence(results, { query: queryText }) };
   };

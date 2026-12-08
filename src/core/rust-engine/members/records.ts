@@ -80,6 +80,7 @@ export const RECORDS_MEMBERS = {
   findAnomalies: 'health',
   // raw_data
   putRawData: 'raw_data',
+  getRawData: 'raw_data',
   // eval_capture
   logEvalCandidate: 'eval_capture',
   listEvalCandidates: 'eval_capture',

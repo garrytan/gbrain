@@ -17,6 +17,7 @@ import { cjkMatchTerms, hasCJK, splitCJKQueryTerms } from '../../cjk.ts';
 import { clampSearchLimit } from '../../engine.ts';
 import { CJK_CANDIDATE_CAP, PGLITE_CJK_CAPPED_CHUNKS, type CjkKeywordMeta } from '../../engine-sql/cjk-search.ts';
 import { rankByRarity } from '../../engine-sql/titles.ts';
+import { markKeywordTier } from '../../search/cjk-keyword-sql.ts';
 import { normalizeAlias } from '../../search/alias-normalize.ts';
 import { getFtsLanguage } from '../../fts-language.ts';
 import { searchLimitCap } from '../../search/eval-pool-depth.ts';
@@ -107,7 +108,7 @@ function keywordOptions(member: Member, query: string, opts: (SearchOpts & { tim
   if (o.afterDate) out.afterDate = { micros: dateMicros(member, o.afterDate), inclusive: Boolean(o.afterDateInclusive) };
   if (o.beforeDate) out.beforeDate = { micros: dateMicros(member, o.beforeDate), inclusive: Boolean(o.beforeDateInclusive) };
   const sourceIds = o.sourceIds as string[] | undefined;
-  if (sourceIds && sourceIds.length > 0) out.sources = sourceIds.map(String);
+  if (Array.isArray(sourceIds)) out.sources = sourceIds.map(String);
   else if (o.sourceId) out.sources = [String(o.sourceId)];
   out.hardExcludes = resolveHardExcludes(o.exclude_slug_prefixes as string[] | undefined, o.include_slug_prefixes as string[] | undefined);
   out.boosts = boostPairs((o.source_boosts as Record<string, number> | undefined) ?? resolveBoostMap(), o.detail);
@@ -174,7 +175,7 @@ async function searchCjk(
       : out.capHit ? { incomplete: true, reason: 'candidate_budget', capped: true } : { incomplete: false, capped: true };
     bounded.onMeta?.({ ...meta, arm_ms: Math.round(performance.now() - started) });
   }
-  return out.rows.map(rowToSearchResult);
+  return out.rows.map(row => markKeywordTier(rowToSearchResult(row), row.match_tier));
 }
 
 export const searchKeywordChunks: StoreMember<[query: string, opts?: SearchOpts], SearchResult[]> = async (brain, query, opts) => {

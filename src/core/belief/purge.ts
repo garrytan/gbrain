@@ -351,7 +351,8 @@ export async function appendDerivedHidden(tx: BrainEngine, input: { sourceId: st
     if (!source) continue;
     const group = bySource.get(targetSource)!;
     const keys = [...new Set(group.map(t => t.draft.subjectKey))];
-    const known = new Set(await tx.listKnownBeliefSubjectKeys(targetSource, keys));
+    const known = new Set((await tx.executeRaw<{ subject_key: string }>(`SELECT DISTINCT subject_key FROM belief_events WHERE source_id = $1 AND subject_key = ANY($2::text[])`,
+      [targetSource, keys])).map(r => r.subject_key));
     const active = coverageActive(source.coverage);
     const seen = new Set<string>();
     const kept: DerivedTarget[] = [];

@@ -500,6 +500,7 @@ export const FACTS_MEMBERS = {
   listGlobalPurgeWithdrawals: 'facts',
   listFactWithdrawalDates: 'facts',
   moveFactWithdrawalSubject: 'facts',
+  hasFactWithdrawalForSubject: 'facts',
   listFactWithdrawalKeys: 'facts',
   readFactCacheWatermark: 'facts',
   readTrustGeneration: 'facts',
