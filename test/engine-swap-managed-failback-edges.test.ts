@@ -182,6 +182,23 @@ for (const arm of arms) {
       expect(rows.map(r => r.same)).toEqual([true]);
     });
 
+    scenarioWith(arm, 'C5: a skill request survives a worktree that later starts draining', async e => {
+      for (const engine of [e.primary, e.rust]) {
+        await execReplica(engine, 'UPDATE persistence_brain SET writer_protocol_floor = 2, skill_bundles_enabled = true WHERE singleton = 1');
+        await execReplica(engine, `INSERT INTO persistence_writer_protocols (worktree_id, host_id, owner_epoch, protocol_version)
+          SELECT id, owner_host_id, owner_epoch, 2 FROM persistence_worktrees WHERE id = $1::uuid`, [WT(1)]);
+      }
+    }, async w => {
+      await execReplica(w.rust, `INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest,
+          authority, intent_bytes, terminal_reservation, intent, worktree_id, state, outcome, completed_at, target_kind, protocol_version)
+        VALUES ('local_cli', 'managed-failback', $1::uuid, 'put_skill', 'work-example', (SELECT incarnation FROM sources WHERE id = 'work-example'), 'skills/example', $1::text,
+          '{}'::jsonb, 0, 0, '{"n": 1}'::jsonb, $2::uuid, 'committed', '{"ok": true}'::jsonb, now(), 'skill_bundle', 2)`, [REQ(7), WT(1)]);
+      await execReplica(w.rust, `UPDATE persistence_worktrees SET state = 'draining' WHERE id = $1::uuid`, [WT(1)]);
+      await rustManaged(w.rust);
+      expect((await runPlanned(w)).failback!.state).toBe('succeeded');
+      await expectManagedEqual(w.primary, w.rust);
+    });
+
     // C6 / N5: the plan counts and digests what the run writes, whatever the old primary holds before the copy.
     scenario(arm, 'C6: a request naming a page made on the Rust engine: the plan and the run both keep its page id', async w => {
       await writeManagedAfterSwap(w.rust);
