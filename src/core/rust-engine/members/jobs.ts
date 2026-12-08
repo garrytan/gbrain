@@ -3,6 +3,8 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const JOBS_MEMBERS = {
+  recordSearchTelemetry: 'telemetry',
+  readSearchStats: 'telemetry',
   applyRetrievalRatings: 'telemetry',
   readRetrievalEvent: 'telemetry',
   insertRetrievalEvents: 'telemetry',

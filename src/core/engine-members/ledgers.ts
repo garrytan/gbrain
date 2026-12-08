@@ -1,3 +1,4 @@
+import type { SearchTelemetryBucket,SearchTelemetryRow } from '../engine-sql/telemetry.ts';
 import type * as RetrievalFeedbackSql from '../engine-sql/retrieval-feedback.ts';
 import type * as BeliefPurgeSql from '../engine-sql/belief-purge.ts';
 
@@ -9,6 +10,8 @@ import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 
 export interface LedgerMembers {
+  readSearchStats(cutoffDate: string): Promise<SearchTelemetryRow[]>;
+  recordSearchTelemetry(bucket: SearchTelemetryBucket): Promise<void>;
   applyRetrievalRatings(args: RetrievalFeedbackSql.RetrievalRatingBatch): Promise<RetrievalFeedbackSql.AppliedRatingRow[]>;
   readRetrievalEvent(id: string): Promise<RetrievalFeedbackSql.RetrievalEventRead | null>;
   insertRetrievalEvents(events: RetrievalFeedbackSql.RetrievalEventInsert[]): Promise<void>;

@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 543/785
+# covered: 545/787
+# search_telemetry_direct: 2/2
 # retrieval_feedback_direct: 3/3
 # oauth_token_count_direct: 1/1
 # withdrawal_claim_direct: 1/1
@@ -143,6 +144,8 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readSearchStats	search_telemetry_direct	yes	2	no	yes	yes	serves
+recordSearchTelemetry	search_telemetry_direct	yes	2	no	yes	yes	serves
 applyRetrievalRatings	retrieval_feedback_direct	yes	1	no	yes	yes	serves
 readRetrievalEvent	retrieval_feedback_direct	yes	1	no	yes	yes	serves
 insertRetrievalEvents	retrieval_feedback_direct	yes	2	no	yes	yes	serves
