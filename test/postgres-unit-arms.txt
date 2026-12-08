@@ -255,6 +255,7 @@ test/engine-parity/owner-only-marks.test.ts
 test/engine-parity/owner-scans-direct.test.ts
 test/engine-parity/pack-presence-direct.test.ts
 test/engine-parity/page-guards-direct.test.ts
+test/engine-parity/page-metadata-direct.test.ts
 test/engine-parity/page-purge-journal-direct.test.ts
 test/engine-parity/page-purge-scrubs-direct.test.ts
 test/engine-parity/page-tier-reads-direct.test.ts

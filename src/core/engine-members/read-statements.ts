@@ -1,3 +1,4 @@
+import type {InlinePageRegionsRow} from '../engine-sql/write-guards.ts';
 import type {PageTierRef} from '../engine-sql/takes-reads.ts';
 import type {TimelineVersionWitness,TimelineVersionBody} from '../engine-sql/timeline-repair-reads.ts';
 import type {PurgedSlugStoreRows} from '../engine-sql/purge-slug-stores.ts';
@@ -24,6 +25,8 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  readInlinePageRegions(pageId: number): Promise<InlinePageRegionsRow | null>;
+  readPageChunkerVersion(pageId: number): Promise<{ chunker_version: number | null } | null>;
   pageHasFrontmatterKey(pageId: number, key: string): Promise<boolean>;
   readPageTierRows(ids: readonly number[]): Promise<Array<PageTierRef & { id: number }>>;
   readPageTierRef(pageId: number): Promise<PageTierRef | null>;

@@ -3,6 +3,8 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PAGES_MEMBERS = {
+  readInlinePageRegions: 'pages',
+  readPageChunkerVersion: 'pages',
   deleteSourceRecord: 'sources',
   recordConnectorSyncAttempt: 'persistence_journal',
   listPagesByOriginPath: 'pages',

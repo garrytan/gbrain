@@ -42,3 +42,7 @@ export const readSiblingGroupRows: StoreMember<[sourceId: string, slugs: readonl
 
 export const findExactSlug: StoreMember<[sourceId: string, slugs: readonly string[], opts?: { retired?: boolean }], string | null> = (brain, sourceId, slugs, opts) =>
   storeCall({ member: 'findExactSlug', sourceId }, () => brain.findExactSlug(sourceId, [...slugs], opts?.retired ?? null));
+
+export const readPageChunkerVersion: StoreMember<[pageId: number], { chunker_version: number | null } | null> =
+  async (brain, pageId) =>
+    (await storeCall({ member: 'readPageChunkerVersion' }, () => brain.readPageChunkerVersion(pageId)) as { chunker_version: number | null } | null) ?? null;

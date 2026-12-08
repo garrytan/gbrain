@@ -95,3 +95,8 @@ export async function findExactSlug(exec: LegacyUnscopedRead, sourceId: string, 
   const [row] = await exec.executeRaw<{ slug: string }>(text, params);
   return row?.slug ?? null;
 }
+
+export async function readPageChunkerVersion(exec: TimedRawRead, pageId: number): Promise<{ chunker_version: number | null } | null> {
+  const [row] = await exec.executeRaw<{ chunker_version: number | null }>('SELECT chunker_version FROM pages WHERE id = $1', [pageId]);
+  return row ? { chunker_version: row.chunker_version === null ? null : Number(row.chunker_version) } : null;
+}
