@@ -68,6 +68,7 @@ import { ACTIVE_REFRESH_STATES_SQL } from '../src/core/persistence/worktree-refr
 import { APPLE_CONTACTS_PENDING_DELETES_OP, APPLE_CONTACTS_REVIEW_OP } from '../src/core/apple-contacts/review-status.ts';
 import { identityDowngradeOpen } from '../src/core/sync-identity-downgrades.ts';
 import { EFFECT_BYTES_SQL } from '../src/core/persistence/receipt-bytes.ts';
+import { ruleCoversSql } from '../src/core/access/folder-rules.ts';
 import { exactIdentityStatement } from '../src/core/engine-sql/exact-identity.ts';
 import { extractedFromPageSql } from '../src/core/facts/gone-page-facts.ts';
 import { holdAppliesToPageSql } from '../src/core/write-gate-binding.ts';
@@ -212,6 +213,20 @@ const PINS: Pin[] = [
     case: { method: 'readGuestRefPages', variant: 'excludePrivate', run: e => e.readGuestRefPages([1], [{ source_id: 'guests', slug: 'notes/a' }], true) },
     texts: () => [`SELECT p.id, p.source_id, p.slug, p.type, p.frontmatter FROM pages p
       WHERE (p.id = ANY($1::int[]) OR (p.source_id, p.slug) IN (SELECT u.s, u.g FROM unnest($2::text[], $3::text[]) AS u(s, g))) AND ${privatePagesFilterForCaller('p')}`],
+  },
+  // The refusal-swallow sites (lane 8's triage) whose statements moved verbatim into typed members, at b7b18e5ab3.
+  {
+    from: 'src/commands/extract-explain.ts:169 the kind rollup (at b7b18e5ab3)',
+    case: { method: 'readExtractKindRollup7d', variant: 'default', run: e => e.readExtractKindRollup7d('meeting') },
+    texts: [`SELECT
+         SUM(cost_usd) AS cost_7d_usd,
+         SUM(eval_pass_count)::text AS eval_pass_count,
+         SUM(eval_fail_count)::text AS eval_fail_count,
+         SUM(halt_count)::text AS halt_count,
+         SUM(round_completed_count)::text AS round_completed_count,
+         MAX(updated_at) AS last_updated_at
+       FROM extract_rollup_7d
+       WHERE day >= CURRENT_DATE - 7 AND kind = $1`],
   },
   {
     from: 'src/core/mentions/siblings.ts:110 siblingCanonical (at b7b18e5ab3)',
@@ -2872,6 +2887,17 @@ const PINS: Pin[] = [
     WHERE source_id = $1 ORDER BY subject COLLATE "C", claim_hash COLLATE "C"`],
   },
   {
+    from: 'src/core/sync-pending.ts:168 readEmbedBacklog (the per-source embed backlog; at a597e7a6c6)',
+    case: { method: 'readEmbedBacklogRows', variant: 'default', run: e => e.readEmbedBacklogRows('embedding', ['default']) },
+    // The caller's interpolations (the quoted column and chunkGenerationFilter) are rebuilt from their builders, so a drift in either fails.
+    texts: () => [`SELECT p.source_id, count(*)::int AS pending, count(*) FILTER (WHERE cc.embedding_pending_since IS NULL)::int AS unaged,
+            min(cc.embedding_pending_since) AS oldest
+       FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+      WHERE cc.${quoteIdentifier('embedding')} IS NULL AND p.deleted_at IS NULL AND p.source_id = ANY($1::text[]) AND ${chunkGenerationFilter('p', 'cc')}
+        AND NOT jsonb_exists(COALESCE(p.frontmatter, '{}'::jsonb), 'embed_skip')
+      GROUP BY p.source_id`],
+  },
+  {
     from: 'src/core/persistence/concept-rebuild.ts:140 statedKinds (STATED_SQL; at 7c85d5696f)',
     case: { method: 'readConceptStatedKinds', variant: 'default', run: e => e.readConceptStatedKinds(7, 'default', 'concepts/a', { derivedLinkSources: ['markdown'], statedLabelKeys: ['readable_by'], synthesisKeys: ['type'] }) },
     // The caller's interpolations are rebuilt here from their builders, so a drift in either fails.
@@ -3990,6 +4016,22 @@ const PINS: Pin[] = [
     from: 'src/commands/doctor/checks/access-pages-read-by-nobody.ts:35 the group memberships (at 3c72fae727)',
     case: { method: 'listAccessGroupMemberships', variant: 'default', run: e => e.listAccessGroupMemberships() },
     texts: ['SELECT group_id, member_id FROM access_group_members'],
+  },
+  {
+    from: 'src/commands/doctor/checks/access-pages-read-by-nobody.ts:42 the labelled pages no enabled member reads (at 3c72fae727)',
+    case: { method: 'listPagesReadByNobody', variant: 'default', run: e => e.listPagesReadByNobody(['member:alice-example'], { timeoutMs: 5000 }) },
+    // The caller passed { timeoutMs } to executeRaw, so the statement runs in its bounded transaction, as before.
+    texts: ['BEGIN READ WRITE; SET LOCAL statement_timeout = 5000',
+      'SELECT source_id, slug, page_readers AS readers FROM pages WHERE deleted_at IS NULL AND page_readers IS NOT NULL AND NOT (page_readers && $1::text[]) AND NOT ($2 = ANY(page_readers)) AND NOT starts_with(slug, $3)',
+      'COMMIT'],
+  },
+  {
+    from: 'src/commands/doctor/checks/access-pages-read-by-nobody.ts:50 the pages a folder rule covers that no admitted member reads (at 3c72fae727; the caller spliced ruleCoversSql in, rendered here the same way)',
+    case: { method: 'listRulePagesReadByNobody', variant: 'default', run: e => e.listRulePagesReadByNobody('default', 'people/', 1, ['member:alice-example'], { timeoutMs: 5000 }) },
+    texts: () => ['BEGIN READ WRITE; SET LOCAL statement_timeout = 5000',
+      'SELECT source_id, slug, page_readers AS readers FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND ' + ruleCoversSql('slug', '$2') +
+      ' AND NOT starts_with(slug, $5) AND (page_readers IS NULL OR NOT ($4 = ANY(page_readers))) AND ($3::int = 0 OR (page_readers IS NOT NULL AND NOT (page_readers && $6::text[])))',
+      'COMMIT'],
   },
   {
     from: 'src/core/identity/owner.ts:77 the Google sources and their bound members (at 3c72fae727)',

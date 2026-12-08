@@ -80,6 +80,12 @@ export const listFactsAboveWriter: Member<'listFactsAboveWriter'> = async (brain
   return rows.map(r => ({ id: Number(r.id), trust_tier: r.trust_tier }));
 };
 
+export const readRowTrustTier: Member<'readRowTrustTier'> = (brain, table, id) =>
+  storeCall({ member: 'readRowTrustTier' }, () => brain.readRowTrustTier(table, id));
+
+export const setRowTrustTier: Member<'setRowTrustTier'> = async (brain, table, id, tier, decision) =>
+  nums(await storeCall({ member: 'setRowTrustTier' }, () => brain.setRowTrustTier(table, id, tier, decision)));
+
 export const readTierProjectionPage: Member<'readTierProjectionPage'> = (brain, table, id) =>
   storeCall({ member: 'readTierProjectionPage' }, () => brain.readTierProjectionPage(table, id));
 

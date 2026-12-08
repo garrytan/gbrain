@@ -16,13 +16,11 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
+import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { sanitizeRemoteBody } from './remote-body.ts';
-import { privatePagesFilterForCaller, remoteReadFloorSql } from './search/private-visibility.ts';
-import { quarantineFilterFragment } from './quarantine.ts';
 import { compareTrust, OWNER_TIER_FLOOR, type TrustTier } from './trust/tier.ts';
 import type { ReadEligibility } from './eligibility/policy.ts';
 import { proactiveEligibility } from './eligibility/registry.ts';
-import { activationSuppressedSql, pageEligibleSql, rederiveHiddenSql } from './eligibility/sql.ts';
 import { compactTrustLabel, needsDataEnvelope, renderTrustedText, trustFields } from './eligibility/labels.ts';
 import { PAGE_MAX_BYTES } from './page-size-policy.ts';
 import { heldRowsForCaller } from './eligibility/fence-overlay.ts';
@@ -144,10 +142,13 @@ export function coreChars(pages: readonly Pick<CorePage, 'chars'>[]): number {
   return pages.reduce((sum, p, i) => sum + p.chars + (i > 0 ? 2 : 0), 0);
 }
 
-/** Session order: `default` first, then other sources; within a source by priority then slug. */
+/** UTF-8 byte order, as `COLLATE "C"` sorts text; never the process locale. */
+const byteOrder = (a: string, b: string): number => Buffer.compare(Buffer.from(a), Buffer.from(b));
+
+/** Session order: `default` first, then other sources; within a source by priority then slug. Text in byte order. */
 export function orderCorePages<T extends Pick<CorePage, 'source_id' | 'slug' | 'priority'>>(pages: readonly T[]): T[] {
   return [...pages].sort((a, b) => (a.source_id === 'default' ? 0 : 1) - (b.source_id === 'default' ? 0 : 1)
-    || a.source_id.localeCompare(b.source_id) || a.priority - b.priority || a.slug.localeCompare(b.slug));
+    || byteOrder(a.source_id, b.source_id) || a.priority - b.priority || byteOrder(a.slug, b.slug));
 }
 
 export interface CoreBlock {
@@ -244,43 +245,24 @@ export interface ListCorePagesOpts {
   remote?: boolean;
 }
 
-interface CoreRow { id: number | string; source_id: string; slug: string; title: string | null; compiled_truth: string | null; frontmatter: unknown; withdrawn: boolean;
-  revision: string | null; body_storage: string | null; body_bytes: number | string | null;
-  trust_tier?: string; write_origin?: unknown; suppressed?: boolean }
-
 /**
  * Live core pages. Bounded: the cap leaves headroom over CORE_MAX_PAGES so
  * the renderer can still report what it left out.
  */
 export async function listCorePages(exec: RawExec, opts: ListCorePagesOpts = {}): Promise<Array<CorePage & { suppressed?: boolean }>> {
-  const params: unknown[] = [];
-  const where = [`p.deleted_at IS NULL`, rederiveHiddenSql('pages', 'p'), `p.frontmatter @> '{"always_load": true}'::jsonb`];
-  if (opts.sourceIds) {
-    params.push([...opts.sourceIds]);
-    where.push(`p.source_id = ANY($${params.length}::text[])`);
-  }
-  if (opts.exclude) {
-    params.push(opts.exclude.sourceId, opts.exclude.slug);
-    where.push(`NOT (p.source_id = $${params.length - 1} AND p.slug = $${params.length})`);
-  }
-  if (opts.excludePrivate) where.push(opts.forCaller ? privatePagesFilterForCaller('p') : remoteReadFloorSql('p'));
   const policy = opts.eligibility;
-  if (policy) where.push(quarantineFilterFragment('p'), pageEligibleSql('p', { floor: policy.floor }));
-  const trustCols = policy
-    ? `p.trust_tier, p.write_origin, ${policy.suppressFlagged ? activationSuppressedSql('pages', 'p') : 'false'} AS suppressed,` : '';
-  const rows = await exec.executeRaw<CoreRow>(
-    `SELECT p.id, p.source_id, p.slug, p.title, p.compiled_truth, p.frontmatter, p.body_storage, p.body_bytes,
-        p.knowledge_revision::text AS revision, ${trustCols}
-        (EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = p.source_id AND (w.subject = '*' OR w.subject = p.slug))
-          OR EXISTS (SELECT 1 FROM fact_purges fp WHERE fp.source_id = p.source_id AND (fp.subject = '*' OR fp.subject = p.slug))) AS withdrawn
-      FROM pages p WHERE ${where.join(' AND ')} ORDER BY p.source_id, p.slug LIMIT ${CORE_MAX_PAGES * 4}`, params);
+  const rows = await exec.listCorePageRows({
+    ...(opts.sourceIds ? { sourceIds: opts.sourceIds } : {}), ...(opts.exclude ? { exclude: opts.exclude } : {}),
+    ...(opts.excludePrivate ? { excludePrivate: true, forCaller: opts.forCaller === true } : {}),
+    ...(policy ? { eligibility: policy } : {}), limit: CORE_MAX_PAGES * 4,
+  });
   const pages: Array<CorePage & { suppressed?: boolean }> = [];
   for (const r of rows) {
     if (r.suppressed === true) { pages.push({ ...toCorePage({ source_id: r.source_id, slug: r.slug, title: r.title ?? r.slug, compiled_truth: '' }), suppressed: true }); continue; }
-    const segmented = r.body_storage === 'segmented';
+    const segmented = r.segmented;
     // Wave B decision #1: a body stored in segments is read back whole up to PAGE_MAX_BYTES (24 MiB); a larger one
     // is left out of the list, never read, and doctor's core_memory check reports it (skipped_segmented).
-    if (segmented && Number(r.body_bytes ?? 0) > PAGE_MAX_BYTES) continue;
+    if (segmented && (r.body_bytes ?? 0) > PAGE_MAX_BYTES) continue;
     let compiled = r.compiled_truth ?? '';
     // Withdrawn facts (forget) are applied by the canonical snapshot read,
     // not by the stored body, so core never shows text get_page withholds.
@@ -291,12 +273,12 @@ export async function listCorePages(exec: RawExec, opts: ListCorePagesOpts = {})
         ? (await (await import('./persistence/segmented-apply.ts')).materializedSnapshot(exec, snap))!.page.compiled_truth ?? ''
         : snap.page.compiled_truth ?? '';
     } else if (segmented) {
-      compiled = (await (await import('./page-body/ingest.ts')).materializeSegmentedBody(exec, Number(r.id), r.source_id)).compiled_truth;
+      compiled = (await (await import('./page-body/ingest.ts')).materializeSegmentedBody(exec, r.id, r.source_id)).compiled_truth;
     }
     const omitRows = opts.remote === undefined ? undefined : await heldRowsForCaller(exec, opts.remote, { sourceId: r.source_id, slug: r.slug, compiled_truth: compiled });
     pages.push(toCorePage({
       source_id: r.source_id, slug: r.slug, title: r.title ?? r.slug, compiled_truth: compiled, ...(omitRows?.size ? { omitRows } : {}),
-      frontmatter: typeof r.frontmatter === 'string' ? JSON.parse(r.frontmatter) : r.frontmatter,
+      frontmatter: r.frontmatter,
       revision: r.revision ?? null,
       ...(policy ? trustFields(r.trust_tier, r.write_origin) : {}),
     }));
@@ -359,13 +341,12 @@ export async function applyCoreSensitivity(pages: readonly CorePage[]): Promise<
 }
 
 /** Pending remote-edit notices for the given sources, newest first (notify policy). */
-export async function pendingCoreNotices(exec: Pick<BrainEngine, 'executeRaw'>, sourceIds?: readonly string[]): Promise<Array<{ source_id: string; slug: string; revision: string | null; actor: string; created_at: string }>> {
+export async function pendingCoreNotices(exec: Pick<BrainEngine, 'listPendingCoreEditNotices'>, sourceIds?: readonly string[]): Promise<Array<{ source_id: string; slug: string; revision: string | null; actor: string; created_at: string }>> {
   try {
-    return await exec.executeRaw(
-      `SELECT DISTINCT ON (source_id, slug) source_id, slug, revision, actor, created_at::text AS created_at
-         FROM core_edit_notices WHERE acked_at IS NULL ${sourceIds ? 'AND source_id = ANY($1::text[])' : ''}
-        ORDER BY source_id, slug, id DESC LIMIT 50`, sourceIds ? [[...sourceIds]] : []);
-  } catch {
+    return await exec.listPendingCoreEditNotices(sourceIds ?? null);
+  } catch (e) {
+    // A brain before the notice table has none; an engine that cannot read it refuses instead of hiding them.
+    rethrowCapabilityRefusal(e);
     return [];
   }
 }

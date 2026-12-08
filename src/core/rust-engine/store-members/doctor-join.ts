@@ -5,7 +5,7 @@
  * rust/docs/store/cli-reads-doctor-join.md.
  */
 import type { BrainEngine, SourceRow } from '../../engine.ts';
-import type { AccessMemberStatus, SourceOwnerRecordRow } from '../../engine-sql/doctor-join.ts';
+import type { AccessMemberStatus, PageReadersRow, SourceOwnerRecordRow } from '../../engine-sql/doctor-join.ts';
 import { sourceConfigText } from '../../source-rows.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
@@ -27,6 +27,15 @@ export const listAccessGroupMemberships: Member<'listAccessGroupMemberships'> = 
   const groups = await storeCall({ member: 'listAccessGroupMemberships' }, () => brain.readAccessGroups(null)) as Array<{ id: string; members: string[] }>;
   return groups.flatMap(g => g.members.map(member_id => ({ group_id: g.id, member_id })));
 };
+
+/** The labelled live pages no principal in `live` reads; the store has no statement to bound, so `timeoutMs` is unused. */
+export const listPagesReadByNobody: Member<'listPagesReadByNobody'> = async (brain, live) =>
+  await storeCall({ member: 'listPagesReadByNobody' }, () => brain.listPagesReadByNobody([...live])) as PageReadersRow[];
+
+/** The live pages a folder rule covers that none of `admitted` reads; `timeoutMs` is unused, as above. */
+export const listRulePagesReadByNobody: Member<'listRulePagesReadByNobody'> = async (brain, sourceId, prefix, admittedCount, admitted) =>
+  await storeCall({ member: 'listRulePagesReadByNobody', sourceId }, () =>
+    brain.listRulePagesReadByNobody(sourceId, prefix, admittedCount, [...admitted])) as PageReadersRow[];
 
 /**
  * The Google sources that are not archived (`config->>'kind' = 'google'`), by id in byte order, with their account

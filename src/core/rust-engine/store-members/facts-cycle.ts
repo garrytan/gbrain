@@ -20,8 +20,23 @@ type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infe
 export const listActiveFactsForEntity: Member<'listActiveFactsForEntity'> = (brain, sourceId, entitySlug, limit) =>
   storeCall({ member: 'listActiveFactsForEntity' }, () => brain.listActiveFactsForEntity({ sourceId, entitySlug, limit }));
 
+export const listFreshExtractionOutcomes: Member<'listFreshExtractionOutcomes'> = (brain, sourceId, slugs, sources, preferredSource) =>
+  storeCall({ member: 'listFreshExtractionOutcomes' }, () => brain.listFreshExtractionOutcomes({ sourceId, slugs, sources, preferredSource }));
+
+export const listFenceRowGroups: Member<'listFenceRowGroups'> = (brain) =>
+  storeCall({ member: 'listFenceRowGroups' }, () => brain.listFenceRowGroups());
+
 export const readFactSubject: Member<'readFactSubject'> = (brain, id) =>
   storeCall({ member: 'readFactSubject' }, () => brain.readFactSubject(id));
+
+export const factsOrAliasesMayMatch: Member<'factsOrAliasesMayMatch'> = (brain, sourceId, slugTokens, aliasNorms) =>
+  storeCall({ member: 'factsOrAliasesMayMatch' }, () => brain.factsOrAliasesMayMatch({ sourceId, slugTokens: [...slugTokens], aliasNorms: [...aliasNorms] }));
+
+/** `expired_at` comes back from PGLite as a `Date`. */
+export const readFactForForget: Member<'readFactForForget'> = async (brain, id) => {
+  const row: Record<string, unknown> | null = await storeCall({ member: 'readFactForForget' }, () => brain.readFactForForget(id));
+  return row === null ? null : withDates(row, ['expired_at']) as unknown as Awaited<ReturnType<BrainEngine['readFactForForget']>>;
+};
 
 /** `valid_from`, `valid_until` and `expired_at` come back from PGLite as `Date`s. */
 export const listFactsForPage: Member<'listFactsForPage'> = async (brain, sourceId, slug) => {
@@ -32,10 +47,23 @@ export const listFactsForPage: Member<'listFactsForPage'> = async (brain, source
 export const readPageFileOrigin: Member<'readPageFileOrigin'> = (brain, sourceId, slug, opts) =>
   storeCall({ member: 'readPageFileOrigin' }, () => brain.readPageFileOrigin({ sourceId, slug, includeDeleted: opts?.includeDeleted ?? false }));
 
+export const countLegacyFactsPending: Member<'countLegacyFactsPending'> = (brain, sourceId) =>
+  storeCall({ member: 'countLegacyFactsPending' }, () => brain.countLegacyFactsPending(sourceId));
+
 export const countUnconsolidatedFactsBySource: Member<'countUnconsolidatedFactsBySource'> = (brain, opts) =>
   storeCall({ member: 'countUnconsolidatedFactsBySource' }, () => brain.countUnconsolidatedFactsBySource({
     sourceId: opts.sourceId ?? null, worldOnly: opts.worldOnly, minPerBucket: opts.minPerBucket,
   }));
+
+export const findBulkFactDays: Member<'findBulkFactDays'> = async (brain, sourceIds, rule) => {
+  const member = 'findBulkFactDays';
+  if (!Number.isInteger(rule.min_facts) || !Number.isInteger(rule.min_entities)) refuseMember(member, 'a count threshold that is not an integer');
+  if (!Number.isFinite(rule.min_share)) refuseMember(member, 'a share threshold that is not finite');
+  return storeCall({ member }, () => brain.findBulkFactDays({
+    sourceIds: sourceIds ?? null,
+    rule: { minFacts: rule.min_facts, minShare: rule.min_share, minEntities: rule.min_entities },
+  }));
+};
 
 export const maxFenceRowNum: Member<'maxFenceRowNum'> = (brain, sourceId, slug) =>
   storeCall({ member: 'maxFenceRowNum' }, () => brain.maxFenceRowNum({ sourceId, slug }));
