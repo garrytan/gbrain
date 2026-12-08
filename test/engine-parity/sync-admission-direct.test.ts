@@ -43,5 +43,5 @@ parityTest('sync admission stamps preserve value and database time with isolated
     sourceId: 'default', incarnation: 'c0000000-0000-4000-8000-000000000002', kinds: ['delete'] };
   expect(await engine.readSyncAdmissionEffects(input)).toEqual({ pinned: false, destructive: false });
   expect(await engine.readSyncAdmissionEffects({ ...input, setAt: null, kinds: [] })).toEqual({ pinned: false, destructive: false });
-  return { value: row!.completed_keys.map((r: any) => r.value), effects: await engine.readSyncAdmissionEffects(input) };
+  return { value: (row!.completed_keys as Array<{ value: string }>).map(r => r.value), effects: await engine.readSyncAdmissionEffects(input) };
 });
