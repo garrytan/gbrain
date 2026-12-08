@@ -127,7 +127,9 @@ sanitized text exists.
    - `search { query: "<id>", match: "keyword" }` (finds Branch B inline
      `<!-- source_id: <id> -->` markers inside appended sections)
 3. Derive every write's idempotency key deterministically:
-   `request_id = "<source_id>:<target-slug>:<op>"`. If an earlier run partially
+   `request_id = "vn-" + sha256("<source_id>:<target-slug>:<op>").slice(0, 32)`
+   (35 printable ASCII chars; stays within GBrain's 128-char `request_id`
+   limit even with a 64-char SHA-256 `source_id`). If an earlier run partially
    completed, reconcile missing primary/backlink/timeline effects without
    duplicating completed ones.
 
@@ -185,9 +187,12 @@ Show the user one compact preview before writing:
 
 ## Step 5: Write Page First (Branch A or Branch B)
 
-- **Branch A (New Page):** write via `gbrain put <slug> --file <path>` or
-  `put_page` (with `content_origin: "tool_output"` and deterministic
-  `request_id`), including `source_id` in frontmatter and the sanitized
+- **Branch A (New Page):** write via `gbrain put <slug> --file <path> --content-origin tool_output` or
+  `put_page` (with deterministic `request_id`; pass
+  `content_origin: "tool_output"` on the `full` MCP surface only — on narrow
+  `starter`/`core` surfaces where `put_page.content_origin` returns
+  `param_not_on_surface`, widen via `request_tools` when permitted or omit
+  `content_origin`), including `source_id` in frontmatter and the sanitized
   verbatim quote block.
 - **Branch B (Append to Existing Page):** include an explicit marker
   `<!-- source_id: <id> -->` inside the appended dated block so future dedup

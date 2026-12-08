@@ -143,6 +143,10 @@ export function ingest(routeSource, rawBodyBuf, headers) {
   try {
     const prev = readLedger(doc.source).get(doc.eventId) || { eventId: doc.eventId, status: "new", timeline_done: [] };
     if (prev.status === "complete") return { http: 200, status: "duplicate_noop", slug: doc.slug };
+    if (prev.status === "dead_lettered") {
+      // Never auto-complete or silently retry a dead-lettered write; require explicit requeueDeadLetter() after inspection.
+      return { http: 503, status: "dead_lettered", error_code: "previously_dead_lettered" };
+    }
 
     const syncSource = prev.sync_source ?? resolveSyncSource();
     const env = gbrainEnv(syncSource);
@@ -151,7 +155,7 @@ export function ingest(routeSource, rawBodyBuf, headers) {
     if (prev.status === "write_pending") {
       if (!prev.request_id) {
         const dl = writeDeadLetter(doc.source, doc.eventId, "write_request_missing_id");
-        appendLedger(doc.source, { ...prev, status: "new", request_id: null });
+        appendLedger(doc.source, { ...prev, status: "dead_lettered", request_id: null });
         return { http: 503, status: "dead_lettered", error_code: "write_request_missing_id", dead_letter: dl };
       }
       let st;
@@ -206,6 +210,9 @@ export function ingest(routeSource, rawBodyBuf, headers) {
       appendLedger(doc.source, prev);
     }
 
+    if (prev.status !== "page_written") {
+      throw new Error(`unexpected_ledger_state:${prev.status}`);
+    }
     return finishPageAndSync({ ...doc, sync_source: syncSource }, prev, pendingPath);
   } catch (err) {
     const c = classifyError(err);
@@ -252,6 +259,22 @@ function finishPageAndSync(doc, prev, pendingPath) {
   fs.rmSync(pendingPath, { force: true });
   appendLedger(doc.source, { ...prev, status: "complete" });
   return { http: 200, status: "complete", slug: doc.slug };
+}
+
+// Explicit operator replay transition after inspecting dead-letter/<source>/ and pending/replay/
+export function requeueDeadLetter(source, eventId) {
+  ensureDirs();
+  const lockPath = path.join(BASE, "locks", `${eventKey(source, eventId)}.lock`);
+  const lock = acquireLock(lockPath);
+  if (!lock) return { status: "busy", eventId };
+  try {
+    const prev = readLedger(source).get(eventId);
+    if (!prev || prev.status !== "dead_lettered") return { status: "not_dead_lettered", eventId };
+    appendLedger(source, { ...prev, status: "new", request_id: null });
+    return { status: "requeued", eventId };
+  } finally {
+    releaseLock(lockPath, lock);
+  }
 }
 
 // Local reconciler for write_pending deliveries (isolated per file; not_found scoped ONLY to write-request)

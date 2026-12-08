@@ -248,7 +248,10 @@ and extraction settings — and explicitly offer a **meeting-only save** option
 
 Maintain a local JSON journal (`~/.cache/meeting-ingestion/<source_id>/journal.json`)
 keyed by `source_id` with per-effect `{ op, slug, request_id, state }`
-(`request_id = "<source_id>:<slug>:<op>"`). Await terminal completion of any
+(`request_id = "mi-" + sha256("<source_id>:<slug>:<op>").slice(0, 32)` — 35
+printable ASCII chars, staying within GBrain's 128-char `request_id` limit
+even for 64-char SHA-256 `source_id`s and long slugs). Await terminal
+completion of any
 pending write request (`get_write_request`) before running dependent writes.
 
 Commit strictly in **referential order**:
