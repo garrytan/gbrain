@@ -706,7 +706,6 @@ cli_reads	owner_only_marks
 cli_reads	trust
 cli_reads	write_receipt
 jobs	access_members
-jobs	access_record
 jobs	owner_only
 jobs	owner_only_marks
 persistence	guest_sources

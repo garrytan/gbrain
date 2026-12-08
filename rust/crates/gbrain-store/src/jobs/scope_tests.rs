@@ -184,7 +184,7 @@ fn a_rebind_after_the_last_check_never_becomes_the_reader() {
     let id = token(&s, "alice-key", "secret-alice", Some("alice-example"));
     let p = s.authenticate_bearer("secret-alice").unwrap();
     let scope = Scope::from_principal(&s, &p).unwrap();
-    let inputs = crate::access_record::RecordInputs::default();
+    let inputs = Default::default();
     let record = s
         .scope_caller_record(scope.principal().unwrap(), &inputs)
         .unwrap();

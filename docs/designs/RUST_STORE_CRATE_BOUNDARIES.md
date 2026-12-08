@@ -1083,7 +1083,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `volunteer_events` | `page_ops` | 1 | `page_ops` | dep ops → pages |
 | `volunteer_events` | `pages` | 3 | `pages`, `pages::PageInput`, `pages::PutPageOptions` | dep ops → pages |
 
-### ops → access (17 module pairs, allowed direction)
+### ops → access (16 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
@@ -1094,7 +1094,6 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `cli_reads` | `trust` | 12 | `trust::RowTrust`, `trust::TrustPolicy`, `trust::TrustTier`, `trust::activation_suppressed`, +2 | dep ops → access |
 | `cli_reads` | `write_receipt` | 1 | `write_receipt::ActorColumns` | dep ops → access |
 | `jobs` | `access_members` | 2 | `access_members::any_member`, `access_members::member_not_removed` | dep ops → access |
-| `jobs` | `access_record` | 1 (test) | `access_record::RecordInputs::default` | dep ops → access; multi-user: the scope tests, which build tokens, sit in `jobs` (see "Multi-user modules") |
 | `jobs` | `owner_only` | 1 | `owner_only::owner_only_config` | dep ops → access |
 | `jobs` | `owner_only_marks` | 1 | `owner_only_marks::hold` | dep ops → access |
 | `persistence` | `guest_sources` | 2 | `guest_sources::refuse_local_path_on_guest` | dep ops → access |
