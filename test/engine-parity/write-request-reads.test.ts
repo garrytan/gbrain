@@ -105,8 +105,12 @@ async function seedServedRequest(engine: BrainEngine, requestId: string, slug: s
  * then runs the operation handlers against that served client with the verified credential. The member claim only
  * carries the client-side call's principal shape; the server reconstructs access from the authenticated member token.
  */
-async function assertRealServedMemberReceipts(route: 'env' | 'config'): Promise<Record<string, unknown>> {
-  const savedMultiuser = process.env.GBRAIN_RUST_MULTIUSER;
+function assertRealServedMemberReceipts(route: 'env' | 'config'): Promise<Record<string, unknown>> {
+  // The env route turns multiuser on through the environment; the config route must find it unset and read the stored setting.
+  return withEnv({ GBRAIN_RUST_MULTIUSER: route === 'env' ? '1' : undefined }, () => runRealServedMemberReceipts(route));
+}
+
+async function runRealServedMemberReceipts(route: 'env' | 'config'): Promise<Record<string, unknown>> {
   const dir = mkdtempSync(join(tmpdir(), `gbrain-served-receipts-${route}-`));
   let seed: RustEngine | undefined;
   let owner: RustEngine | undefined;
@@ -114,13 +118,12 @@ async function assertRealServedMemberReceipts(route: 'env' | 'config'): Promise<
   let listener: ServedListener | undefined;
   try {
     if (route === 'config') {
-      delete process.env.GBRAIN_RUST_MULTIUSER;
       seed = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir });
       await seed.connect({ engine: 'rust', database_path: dir } as never);
       await seed.setConfig('engine.rust.multiuser', 'true');
       await seed.disconnect();
       seed = undefined;
-    } else process.env.GBRAIN_RUST_MULTIUSER = '1';
+    }
 
     owner = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, servedOptions: { verify: { memberWire: () => true }, transactions: () => true } });
     await owner.connect({ engine: 'rust', database_path: dir } as never);
@@ -169,8 +172,6 @@ async function assertRealServedMemberReceipts(route: 'env' | 'config'): Promise<
     await owner?.disconnect().catch(() => undefined);
     await seed?.disconnect().catch(() => undefined);
     rmSync(dir, { recursive: true, force: true });
-    if (savedMultiuser === undefined) delete process.env.GBRAIN_RUST_MULTIUSER;
-    else process.env.GBRAIN_RUST_MULTIUSER = savedMultiuser;
   }
 }
 
