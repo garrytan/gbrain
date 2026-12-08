@@ -488,7 +488,9 @@ export class PostgresEngine implements BrainEngine {
     const signal = this._pageTransaction ? undefined : (readDeadlineSignal() && requestSignal() ? AbortSignal.any([readDeadlineSignal()!, requestSignal()!]) : readDeadlineSignal() ?? requestSignal());
     // Flag off + no pre-existing transaction need: call through on the shared pool; under a read deadline take its reserved transaction.
     if (deadlineAt !== undefined && !this.rlsScopeBindingEnabled) return await runDeadlineRead(this.sql, deadlineAt, tx => withSearchSettings(tx, false, deadlineReadSettings(opts, deadlineAt), () => callback(tx)), this.checkoutGauge, cancelSettleMs(), signal);
-    if (!this.rlsScopeBindingEnabled && !opts?.alwaysTransaction) return await callback(this.sql);
+    if (!this.rlsScopeBindingEnabled && !opts?.alwaysTransaction) {
+      return await callback(this.sql);
+    }
     // Precedence matches sourceScopeOpts: federated array > scalar > '*'.
     const scopesValue = sourceIds && sourceIds.length > 0 ? sourceIds.join(',') : (sourceId || '*');
     const runScoped = (tx: ReturnType<typeof postgres>) => {

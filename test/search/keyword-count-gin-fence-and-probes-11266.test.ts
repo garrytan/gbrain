@@ -53,6 +53,16 @@ describe('#11266: GIN candidate fence SQL shape in keyword-statement.ts', () => 
     }
   });
 
+  test('no-pg_stats RLS fallback is strictly bounded (reltuples <= 40000 and LEAST(10000, ...)) and never scans proportionally to large tables', () => {
+    const scoped = buildKeywordCountStatement('budget', { sourceId: 'default', excludePrivate: true })!;
+    expect(scoped.sql).toContain('<= 40000');
+    expect(scoped.sql).toContain('LEAST(10000');
+    expect(scoped.sql).toContain('NOT EXISTS (SELECT 1 FROM sources ls');
+    const typed = buildKeywordCountStatement('budget', { types: ['note'], excludePrivate: true })!;
+    expect(typed.sql).toContain('<= 40000');
+    expect(typed.sql).toContain('LEAST(10000');
+  });
+
   test('handle UNION count fences the text arm with OFFSET 0', () => {
     const stmt = buildKeywordCountStatement('dan-example', { excludePrivate: true })!;
     expect(stmt.sql).toContain('UNION');

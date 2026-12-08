@@ -267,6 +267,9 @@ describe('Postgres countKeywordPages GIN fence + timeout cancel + probe decoupli
     const domExecuted = domNodes.filter(n => (n['Actual Loops'] ?? 0) > 0);
     expect(domExecuted.some(n => n['Index Name'] === 'idx_chunks_search_vector')).toBe(true);
     expect(domExecuted.some(n => n['Index Name'] === 'idx_chunks_page')).toBe(false);
+    // Fallback bound when pg_stats is unavailable (e.g. RLS) is strictly capped at 40,000 rows / OFFSET 10,000.
+    expect(domStmt.sql).toContain('<= 40000');
+    expect(domStmt.sql).toContain('LEAST(10000');
   }, 120_000);
 
   test('expired queued count on a saturated pool cancels at checkout without discarding the live backend connection', async () => {
