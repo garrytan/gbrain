@@ -27,6 +27,7 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  listUntiledSegmentedPages(opts?:import('../engine-sql/repair-plan-scans.ts').UntiledPageQuery):Promise<import('../engine-sql/repair-plan-scans.ts').UntiledPage[]>;
   logMcpRequest(row:import('../engine-sql/telemetry.ts').McpRequestLogRow):Promise<void>;
   readOpCheckpointDoc(op: string, fingerprint: string): Promise<unknown>;
   listSourceIds(): Promise<string[]>;

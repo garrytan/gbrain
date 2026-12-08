@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 681/923
+# covered: 682/924
+# untiled_scan_direct: 1/1
 # chat_census_direct: 1/1
 # mcp_log_direct: 1/1
 # wake_watch_state_direct: 3/3
@@ -216,6 +217,7 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+listUntiledSegmentedPages	untiled_scan_direct	yes	1	no	yes	yes	serves
 readChatCensusRows	chat_census_direct	yes	1	no	yes	yes	serves
 logMcpRequest	mcp_log_direct	yes	1	no	yes	yes	serves
 settleWakeWatch	wake_watch_state_direct	yes	1	no	yes	yes	serves
