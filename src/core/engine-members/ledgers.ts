@@ -1,3 +1,4 @@
+import type * as BeliefPurgeSql from '../engine-sql/belief-purge.ts';
 
 import type { AccessMemberLookup, AccessMemberRow, AudiencePrincipalRows, FolderAccessRows, LiveMemberRow, MayActForVia, MemberBindingVia } from '../engine-sql/access-control.ts';
 import type { ScopeSourceLock } from '../engine-sql/access-credentials.ts';
