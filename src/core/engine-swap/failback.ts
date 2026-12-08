@@ -119,7 +119,7 @@ export function strandedAfterRestore(record: SwapRecord): boolean {
   if (!file || String(file.engine ?? '') !== previous.engine) return false;
   if (!previous.database_path) {
     const key = file.database_url ? shadowBrainKey(toEngineConfig(file)) : null;
-    return key === null || key === record.brain.key;
+    return key !== null && key === record.brain.key;
   }
   return typeof file.database_path === 'string' && resolve(file.database_path) === resolve(previous.database_path);
 }
@@ -389,9 +389,7 @@ export async function runFailback(deps: FailbackDeps, expect: string): Promise<S
     const route = deps.routeCheck?.();
     if (route) throw undoSwitch(record, deps, saved, route);
     if (expect !== record.failback?.plan_hash) {
-      let current: string | null = null;
-      try { current = (await currentPlan(deps, record)).plan.plan_hash; } catch { current = null; }
-      if (current !== expect) throw undoSwitch(record, deps, saved, planChanged(previous.engine, current ?? 'unreadable', expect));
+      throw undoSwitch(record, deps, saved, planChanged(previous.engine, record.failback?.plan_hash ?? 'unreadable', expect));
     }
     await lastCheck(record, deps, Boolean(record.failback?.managed), saved);
   }
@@ -420,4 +418,3 @@ export async function verifyFailback(rust: BrainEngine, primary: BrainEngine): P
   const mismatches = mismatchesOf(await diffBrains(rust, primary));
   return { ok: mismatches.length === 0, mismatches };
 }
-

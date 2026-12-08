@@ -21,7 +21,7 @@ export const arms: FailbackArm[] = [
 ];
 if (URL_) {
   arms.push({ name: 'Postgres', previous: { key: 'managed-failback-postgres', engine: 'postgres', database_path: '' },
-    open: async () => { const r = await isolatedPersistencePostgres(URL_, 'instance', 4, { collation: 'icu-en-US' }); return { engine: r.engine, close: r.close }; } });
+    open: async () => { const r = await isolatedPersistencePostgres(URL_, 'instance', 4, { collation: 'icu-en-US' }); return { engine: r.engine, databaseUrl: r.databaseUrl, close: r.close }; } });
 }
 
 export const inHome = <T>(w: FailbackWorld, fn: () => Promise<T>): Promise<T> => withEnv({ GBRAIN_HOME: w.home }, fn);

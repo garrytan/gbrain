@@ -485,7 +485,7 @@ for (const arm of arms) {
       await strand(w);
       await execReplica(w.rust, 'UPDATE persistence_counters SET lifetime_ids = lifetime_ids + 1');
       const preview = await inHome(w, () => planFailback(w.deps));
-      expect((await rejection(inHome(w, () => runFailback(w.deps, preview.plan_hash)))).reason).toBe('plan_changed');
+      expect((await rejection(inHome(w, () => runFailback(w.deps, preview.plan_hash)))).code).toBe('preview_changed');
       expect(configEngine(w)).toBe('rust');
       expect(await primaryFenced(w.primary, RUN)).toBe(true);
     }, () => ({ fs: stopBeforeSwitched(stranded) }));
