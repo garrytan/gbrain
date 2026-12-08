@@ -52,6 +52,9 @@ describe('served parity: pinned questions and entity ranking on a relaxed brain 
       ranked: stable(await call(engine, 'rank_entities', { types: ['person'] })),
     };
     assertNotRefused(answers, { card: 'Alice Example', ranked: 'people/alice-example' });
+    // Leave the registry clean too: a later file's strict brain in the same Bun process would otherwise run under this
+    // brain's relaxation, and its Rust store would refuse the held-row read (readHeldRowVisibility).
+    __resetPrivateVisibilityCacheForTests();
     return answers;
   });
 });
