@@ -13,8 +13,8 @@
 - A managed brain's failback with the switch off now refuses `managed_storage` at stage `failback` and writes nothing. An unmanaged brain's failback, plan and output are unchanged.
 
 ### Known limits
-- `persistence_consumers` is not copied, and `persistence_writer_protocols` keeps the rows it had at the swap.
-- `persistence_requests.page_id` is cleared when the page is not on the old primary; the plan counts these as `request_page_id_cleared`.
+- `persistence_consumers` is not copied. Failback registers protocol 2 again for active worktrees of carried skill requests; other `persistence_writer_protocols` rows keep their swap-time values.
+- `persistence_requests.page_id` follows a live Rust page to its id on the old primary; failback clears the id for a deleted page. The plan counts these as `request_page_id_cleared`. Sync holds and import provenance follow their page ids; failback drops provenance for a deleted page.
 - `sync_wanted_markers.job_id` comes back null, and `op_checkpoint_paths.created_at` is not exported (a kept row keeps the primary's value; a new row gets the column default).
-- A jsonb SQL NULL and a JSON `null` read the same on export. A trigger disabled and enabled again inside one owner transaction cannot be detected.
+- In nullable jsonb columns, SQL NULL and JSON `null` read the same on export. Required jsonb columns preserve JSON `null`. A trigger disabled and enabled again inside one owner transaction cannot be detected.
 - Failback does not rebind a worktree to another host and does not fence the Rust store while it copies. The storage format does not change.

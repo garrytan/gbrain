@@ -348,7 +348,7 @@ A managed failback refuses `failback_unavailable` when it cannot copy safely. Th
 
 | Reason | Meaning |
 |---|---|
-| `managed_not_drained` | The Rust engine holds unfinished work: a queued or running request, an effect under recovery, a binding of another host, or a locked writer administration. Finish or stop it. |
+| `managed_not_drained` | The Rust engine holds unfinished work: a queued or running request or effect, an effect under recovery, an unfinished worktree refresh, a binding of another host, or a locked writer administration. Finish or stop it. |
 | `managed_identity_changed` | The Rust store's brain identity is not the old primary's. |
 | `managed_publication_changed` | The Rust store's writer protocol floor or shared-skill publication differs from the old primary's. |
 | `managed_source_identity` | A request or binding names a source whose incarnation differs on the old primary, or a source added since the swap. |
@@ -357,14 +357,16 @@ A managed failback refuses `failback_unavailable` when it cannot copy safely. Th
 
 The plan names what a managed failback does not reproduce exactly. None of these is a refusal.
 
-- `persistence_requests.page_id` is the old primary's page id for the request's page. When the page is not on the old
-  primary the id is cleared; the plan counts these as `request_page_id_cleared`.
-- `persistence_consumers` is not copied, and `persistence_writer_protocols` keeps the rows it had at the swap.
+- `persistence_requests.page_id` follows the page to its id on the old primary. When the page is not live on Rust,
+  failback clears the id; the plan counts these as `request_page_id_cleared`.
+- A sync hold or import provenance record follows its page to the old primary's id. Failback drops provenance for a deleted page.
+- `persistence_consumers` is not copied. Failback registers protocol 2 again for active worktrees of carried skill requests.
+  Other `persistence_writer_protocols` rows keep their swap-time values.
 - A request's or effect's terminal JSON is copied as the Rust store holds it.
 - `sync_wanted_markers.job_id` comes back null: the Rust store does not hold the primary's job id.
 - `op_checkpoint_paths.created_at` is not exported. A row the old primary keeps keeps its value; a new row gets the
   column default.
-- A jsonb SQL NULL and a JSON `null` read the same on export.
+- In nullable jsonb columns, SQL NULL and JSON `null` read the same on export. Required jsonb columns preserve JSON `null`.
 - A trigger that the table owner or a superuser disables and enables again inside one transaction cannot be detected, so
   the writes made while it was off are not seen.
 - Failback does not rebind a worktree to another host and does not fence the Rust store while it copies (the export
