@@ -63,6 +63,8 @@ export function telemetryDir(): string {
 }
 // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- every caller passes a fixed file name; telemetryDir() is configDir()/telemetry
 const file = (name: string) => join(telemetryDir(), name);
+// nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- day is strictly YYYY-MM-DD from countDays() (DAY_RE) or dayOf()
+const countFile = (day: string) => join(file('counts'), `${day}.json`);
 
 function writeAtomic(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -213,7 +215,7 @@ function maxOnDiskEpoch(): number {
   let max = 0;
   for (const e of readQueue()) max = Math.max(max, rowEpoch(e));
   for (const day of countDays()) {
-    const r = readJsonObjectAt<DayCounts>(join(file('counts'), `${day}.json`));
+    const r = readJsonObjectAt<DayCounts>(countFile(day));
     if (!r.ok) continue;
     for (const b of Object.values(r.value)) {
       if (isPlainObject(b)) max = Math.max(max, rowEpoch(b));
@@ -482,7 +484,7 @@ export function flushCounts(): void {
   pending = {};
   if (!Object.keys(batch).length || !telemetryEndpoint()) return;
   try {
-    const path = join(file('counts'), `${dayOf(Date.now())}.json`);
+    const path = countFile(dayOf(Date.now()));
     const restorePending = () => {
       if (pendingEpoch !== epoch) return;
       for (const [bucketKey, add] of Object.entries(batch)) {
@@ -573,7 +575,7 @@ export function buildBatch(settings: Settings = readSettings(), now = Date.now()
     if (row) candidates.push({ row, qid: String(e.qid) });
   }
   for (const day of countDays().filter(d => d < today && d > oldest)) {
-    const read = readJsonObjectAt<DayCounts>(join(file('counts'), `${day}.json`));
+    const read = readJsonObjectAt<DayCounts>(countFile(day));
     if (!read.ok) continue;
     for (const [bucketKey, counts] of Object.entries(read.value)) {
       const row = buildRollupRow(day, bucketKey, counts, settings, stamp);
@@ -605,7 +607,7 @@ function removeSent(batch: Batch, now: number, settings: Settings, sentWith?: nu
     const today = dayOf(now);
     const oldest = dayOf(now - EVENT_TTL_MS);
     for (const day of countDays()) {
-      const path = join(file('counts'), `${day}.json`);
+      const path = countFile(day);
       if (day <= oldest) { rmSync(path, { force: true }); continue; }
       const read = readJsonObjectAt<DayCounts>(path);
       if (!read.ok) {
@@ -954,7 +956,7 @@ export function telemetryStatus(now = Date.now()): TelemetryStatus {
     queued_events: currentTier() === 'off' ? 0 : readQueue().filter(e => freshAt(now)(e) && rowEpoch(e) === epochOf(settings)).length,
     held_events: heldEvents(now).length,
     count_days: currentTier() === 'off' ? 0 : countDays().filter((day) => {
-      const stored = readJsonAt<DayCounts>(join(file('counts'), `${day}.json`), {});
+      const stored = readJsonAt<DayCounts>(countFile(day), {});
       return Object.values(stored).some((b) => b && typeof b === 'object' && rowEpoch(b) === epochOf(settings));
     }).length,
     last_attempt_at: state.last_attempt_at ?? null,
