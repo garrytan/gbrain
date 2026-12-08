@@ -66,6 +66,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  persistenceUpkeepStore: 'readWriteRequest for the affected request; confirm effect state before another attempt',
   redactPurgedBeliefKeys: 'readBeliefEventValue for the affected source and event; do not repeat an unknown write',
   rewriteBeliefEventFields: 'readBeliefEventValue for the affected source and event; do not repeat an unknown write',
   rechainBeliefPriorHash: 'readBeliefEventValue for the affected source and event; do not repeat an unknown write',

@@ -20,6 +20,7 @@ import type { SegmentedGateEvidenceRow } from '../engine-sql/writer-versions.ts'
 import type { TerminalIntentCompaction } from '../engine-sql/persistence-journal.ts';
 
 export interface PersistenceMembers {
+  persistenceUpkeepStore(): Promise<import('../engine-sql/persistence-upkeep.ts').PersistenceUpkeepStore>;
   readWriteRequestProgress(id: string, opts?: { signal?: AbortSignal }): Promise<WriteRequestProgress | null>;
   countOutstandingBySource(principalKind: string, principalId: string): Promise<OutstandingBySource[]>;
   listTopologyRecoveries(hostId: string, after: string | null, limit: number): Promise<TopologyChange[]>;
