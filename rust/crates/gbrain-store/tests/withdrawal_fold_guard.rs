@@ -123,7 +123,7 @@ fn raw_fingerprint_functions_stay_private_and_native_shim_is_test_only() {
     let text =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/trust/fingerprint.rs"))
             .unwrap();
-    let production = text.split("#[cfg(test)]").next().unwrap();
+    let production = text.split("pub(crate) mod native {").next().unwrap();
     for name in ["fact_normalize", "fact_fingerprint", "fact_fingerprint_v1"] {
         assert!(production.contains(&format!("\nfn {name}(")));
         assert!(!production.contains(&format!("pub(crate) fn {name}(")));
