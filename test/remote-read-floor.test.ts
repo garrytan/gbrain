@@ -1,17 +1,8 @@
-/**
- * GBRA-108 design 1: which call sites read through the remote read floor.
- * 1. Protects: a remote read gate that is not caller-aware uses remoteReadFloorSql / remoteProvenanceFloorSql, which keep
- *    a labelled-only caller to pages that name it; only the write-side, maintenance, egress and classification sites
- *    listed here keep the plain privatePagesFilterFragment / privateProvenanceFilterFragment, each with its reason.
- * 2. Fails when: a new call of either plain fragment appears outside src/core/search/private-visibility.ts without a
- *    row here (use the floor, or add a row with the reason it is not a remote read), a listed site moves to another
- *    function, or the floor stops being byte-identical to the plain fragment for a caller that is not labelled-only.
- * 3. Real seams: the source tree as shipped, and the SQL the helpers emit inside caller records.
- */
+
+import { privatePagesFilterFragment, privateProvenanceFilterFragment, remoteProvenanceFloorSql, remoteReadFloorSql, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { privatePagesFilterFragment, privateProvenanceFilterFragment, remoteProvenanceFloorSql, remoteReadFloorSql, withCallerAccess } from '../src/core/search/private-visibility.ts';
 
 /** file, enclosing top-level declaration, fragment: why it stays plain. */
 const PLAIN: Record<string, string> = {
@@ -21,6 +12,7 @@ const PLAIN: Record<string, string> = {
   'src/core/ai/decide/egress.ts visiblePages privatePagesFilterFragment': 'egress policy: which pages may leave the machine, judged as world',
   'src/core/belief/backfill.ts preparePage privatePagesFilterFragment': 'maintenance: stamps the ledger visibility of each page',
   'src/core/cycle/synthesize-concepts.ts runPhaseSynthesizeConcepts privatePagesFilterFragment': 'dream cycle: marks a concept private when an input is',
+  'src/core/rust-engine/store-members/belief-ledger.ts readBeliefStateRows privatePagesFilterFragment': 'the Rust ledger state read: the stored world visibility, not a caller view',
   'src/core/engine-sql/dream-cycle.ts listDreamAtomPages privatePagesFilterFragment': 'dream cycle: marks a concept private when an input is (moved from cycle/synthesize-concepts.ts runPhaseSynthesizeConcepts)',
   'src/core/engine-sql/link-temporal.ts readLinkRelationshipEvidence privatePagesFilterFragment': 'write-side: records whether a link origin is public',
   'src/core/engine-sql/identity-decisions.ts listRestrictedIdentityMembers privatePagesFilterFragment': 'write-side: which duplicate-decision members may be written into the home repository, judged as world; local dedupe only',
@@ -42,6 +34,7 @@ const PLAIN: Record<string, string> = {
   'src/core/published-works/linker.ts validateOwnerSlug privatePagesFilterFragment': 'write-side: validates that the configured catalog owner entity is world-visible before writing catalog frontmatter',
   'src/core/published-works/sync.ts findExistingUrlCollision privatePagesFilterFragment': 'write-side: detects public URL collisions and validates stored alias targets before emitting catalog related links',
   'src/core/published-works/works-ops.ts worksAdopt privatePagesFilterFragment': 'write-side: verifies the adoption target page is world-visible before copying metadata into a public catalog entry',
+  'src/core/rust-engine/store-members/trust-tier-reads.ts listValidTimeIdentities privatePagesFilterFragment': 'the Rust store derives the world flag of the page under the same policy; the read itself is gated by privatePagesFilterForCaller',
   'src/core/rust-engine/store-members/entity-identities.ts listRestrictedIdentityMembers privatePagesFilterFragment': 'write-side: the Rust store judges which duplicate-decision members may be written into the home repository under the same world policy as the SQL member; local dedupe only',
   'src/core/rust-engine/store-members/repair-page-scans.ts listOriginClaimants privatePagesFilterFragment': 'maintenance: the Rust store classifies twin pages as private under the same policy',
   'src/core/rust-engine/store-members/link-temporal.ts originPolicy privatePagesFilterFragment': 'write-side: the Rust store records whether a link origin is public under the same policy',

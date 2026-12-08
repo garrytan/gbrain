@@ -20,7 +20,14 @@ export const LEDGER_MEMBERS = {
   findTakeId: 'takes',
   readChronicleBackfillBatch: 'pages',
   listTakeHoldersAtRows: 'takes',
+  // take_horizons: `gbrain takes horizon` and the forecast journal (store A 0x06, takes/horizons.rs).
+  readTakeClaim: 'takes',
+  upsertTakeHorizon: 'takes',
+  deleteTakeHorizon: 'takes',
+  listTakeHorizons: 'takes',
+  listHorizonScanRows: 'takes',
   readOpCheckpointDoc: 'takes',
+  writeOpCheckpointDoc: 'takes',
   listGuardedTakeRows: 'takes',
   listQuotedTakeRows: 'takes',
   listPageTakeRowNums: 'takes',
@@ -128,6 +135,8 @@ export const LEDGER_MEMBERS = {
   hasBeliefBaseline: 'belief_ledger',
   listBeliefBaselinePending: 'belief_ledger',
   countBeliefBaselineSlugs: 'belief_ledger',
+  listBeliefDriftCandidates: 'belief_ledger',
+  readNewestBeliefEvent: 'belief_ledger',
   listOrphanLifetimes: 'belief_ledger',
   // the cycle's changed-page window (engine-sql/cycle-reads.ts)
   readCycleListingInstant: 'pages',
@@ -139,6 +148,9 @@ export const LEDGER_MEMBERS = {
   markBeliefCommits: 'belief_ledger',
   readOpenBeliefLifetimes: 'belief_ledger',
   endBeliefLifetime: 'belief_ledger',
+  mintBeliefLifetime: 'belief_ledger',
+  renameBeliefLifetime: 'belief_ledger',
+  readMovedBeliefLifetimes: 'belief_ledger',
   readBeliefStateRows: 'belief_ledger',
   readBeliefFactsById: 'belief_ledger',
   bumpSourcePurgeEpoch: 'facts',
@@ -163,6 +175,8 @@ export const LEDGER_MEMBERS = {
   listVersionTrustTiers: 'page_versions',
   listVersionReasonWriters: 'page_versions',
   listPageRefsByIds: 'pages',
+  listFlaggedPages: 'pages',
+  listActivationSuppressedPageIds: 'pages',
   listPageQuoteTiers: 'pages',
   listPageTrustTiersByKey: 'pages',
   lockLivePagesByKey: 'pages',
@@ -195,14 +209,4 @@ export const LEDGER_MEMBERS = {
   listManualLinkTransitions: 'links',
   countLiveTimelineEntries: 'timeline',
   readMigrationRederiveState: 'timeline',
-
-upsertTakeHorizon: 'takes',
-
-readTakeClaim: 'takes',
-
-listTakeHorizons: 'takes',
-
-listHorizonScanRows: 'takes',
-
-deleteTakeHorizon: 'takes',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;
