@@ -984,6 +984,10 @@ plan: `seed.rs` `GROUPS`, `plan()` and `not_copied` are unchanged, and the carry
 seed-trust write for one run, so it is refused with `engine_swap_write_fenced` while another run's fence is installed
 and runs after `release`.
 
+Accepted, named loss: a trigger on a carried SQL relation that is disabled and enabled again inside one owner
+transaction cannot be detected by the change tracking: a change made while it was off is not in the delta. The swap
+does not defend against a table owner who does this.
+
 | Member | What it does |
 | --- | --- |
 | `managedCarryPlan()` | `{ version: 1, relations: [{ relation, key, columns, carry }] }`. `carry` is `rows` (stored as records) or `derived` (validated and digested, nothing stored per row). Read only; needs no seed. |
@@ -1000,6 +1004,9 @@ Which relations are `rows` and which are `derived`:
   stored), `persistence_brain`, `persistence_host_bindings`, `persistence_counters`, `persistence_effects`,
   `persistence_local_writers`, `persistence_requests`, `persistence_source_bindings`, `persistence_topology_changes`,
   `persistence_worktree_refreshes`, `persistence_worktrees`, `sync_wanted_markers`.
+- `sync_wanted_markers`: the marker's `job_id` is not carried (stored null): the primary's `minion_jobs` ids name no job
+  in the Rust store, and a Rust job that took the same id would read as this marker's sync job. The row's digest entry
+  still covers the `job_id` the primary holds.
 - `persistence_brain`: `enabled`, `mode_epoch` and `activated_at` go to the brain mode record. The shared-skill flag
   record is not written per row: finish adopts it (see "The shared-skill flag"). `brain_id` and `writer_version_cutoff` are adopted by finish into the store's format record: a different
   id sets `rotated_from`, `created_at_us` becomes the cutoff, and `FORMAT` on disk follows.
@@ -1018,12 +1025,17 @@ Which relations are `rows` and which are `derived`:
 - every `rows` relation's native records match its digest entries: each entry's record exists, and the relation holds no
   other record under its prefix, so the counts are equal. A mismatch refuses with `invalid_state` and a message that
   starts `carry_native_mismatch: <relation>: <n> digest entries, <m> native records` and names the first sort key (or
-  record key) at fault. This is an existence and count check; it does not compare column values. `persistence_brain`
-  checks the mode record only (not the shared-skill flag record);
+  record key) at fault. Each entry also holds the SHA-256 of the native record as the carry wrote it, and finish
+  compares it with the record it finds: a record a native writer changed after the copy (a mode change, a counter bump,
+  a request that moved state) refuses with `invalid_state` and a message that starts `carry_native_changed: <relation>:`
+  and names the record key and entry sort. An entry an earlier build wrote has no fingerprint and refuses the same way
+  (carry the relation again). A derived relation holds no record, so it has none. `persistence_brain` checks the mode
+  record only (not the shared-skill flag record);
 - `floors` is `{ next_sequence, max_sequence, requests, outstanding, effects, max_effect_id, brain_id, shared_publication, stale_consumers }`.
 
 The `rows` and `digest` it returns per relation are computed from the digest entries the caller sent, not from the native
-records re-encoded as Postgres text; the native-record check above ties the two together by existence and count. Several relations are lossy natively, so a re-encode could not match the
+records re-encoded as Postgres text; the native-record check above ties the two together by existence, count and the
+fingerprint of each record. Several relations are lossy natively, so a re-encode could not match the
 primary's digest; the run compares these with the primary's own digests. Foreign keys other than the ones named above
 (request to worktree, binding to worktree) are not checked.
 
@@ -1044,25 +1056,36 @@ finish to refuse.
 
 ### Seal and receipt
 
-Once the engine swap fence is `accepted` (`rust/docs/store/swap-fence.md`) the carry is sealed: rows, delete and clear
-refuse with `invalid_state` and a message that starts `carry_sealed:`, so a replayed pre-copy batch cannot overwrite what
-a native writer has moved on. Finish stores its answer as the `carry_finish` receipt at the end of its transaction.
-After `accept`, a finish retry returns that receipt; with no receipt it refuses with `carry_sealed`. Any rows, delete or
-clear write deletes the receipt. Carry writes under a `fenced` marker are still refused with `engine_swap_write_fenced`,
-so the carry runs before the fence is installed.
+Finish installs the run's own `fenced` swap marker (`rust/docs/store/swap-fence.md`) in the transaction that verifies the
+carry, so no native write lands between the checks and the fence, and none follows. The run's own carry calls (rows,
+delete, clear, finish) open the run's scope and go on behind it; another run's fence refuses them with
+`engine_swap_write_fenced`. A finish that finds another run's `fenced` marker refuses the same way.
+
+When the fence is accepted, the same transaction writes the `carry_seal` record (when the store holds a carry). From then
+on the carry is sealed: rows, delete and clear refuse with `invalid_state` and a message that starts `carry_sealed:`, so a
+replayed pre-copy batch cannot overwrite what a native writer has moved on. The seal is its own record, so a later run
+that installs, replaces or releases the fence marker does not unseal it. Finish stores its answer as the `carry_finish`
+receipt at the end of its transaction. On a sealed carry a finish retry returns that receipt; with no receipt it refuses
+with `carry_sealed`. Any rows, delete or clear write deletes the receipt.
 
 Every finish, a retry and a sealed one included, then compares the format record committed in the store with the open
 handle's brain id and with `FORMAT`, and rewrites whichever is behind. A finish whose `FORMAT` rename failed therefore
-fails again until `FORMAT` is repaired, instead of reporting success on the retry.
+fails again until `FORMAT` is repaired, instead of reporting success on the retry. A `FORMAT` that is missing from a
+disk-backed store's directory is `store_io` (`FORMAT is missing from the brain directory ... reopen the store to rebuild
+it`), as it is for the seeded-format publish: a store without it would not carry the committed identity.
 
 ### The shared-skill flag
 
 `persistence_brain` rows do not write the flag. Finish adopts the carried `(skill_bundles_enabled, writer_protocol_floor)`
-only when the primary's own rule for publishing holds: every source binding that names a live source (same incarnation,
-not archived) has an `active` worktree whose current `owner_host_id` and `owner_epoch` have a protocol-2 row in
-`persistence_writer_protocols` (`assertSharedSkillPersistence` and the SQL activation guard). Otherwise it stores the
+only when the primary's own rule for publishing holds: every live source with a local path (not archived, not the
+storage shelf) has a source binding of its incarnation, and the bound worktree is `active` with a current
+`owner_host_id` and `owner_epoch` that have a protocol-2 row in `persistence_writer_protocols`
+(`assertSharedSkillPersistence` and the SQL activation guard). A live source with a local path and no binding fails the
+rule: the primary refuses a publication for it. Otherwise it stores the
 flag off at the carried floor. `floors.shared_publication` says which: `adopted`, `not_adopted` or `off` (the row does
-not want skills). A `persistence_writer_protocols` row with a protocol other than 2 is refused, as the table's check does.
+not want skills). The swap run refuses a `not_adopted` answer (`carry_shared_publication_not_adopted`,
+`src/core/engine-swap/managed-carry-publication.ts`) and the old engine keeps authority. Owners can change after the
+cutover, and the flag then stays as the carry left it. A `persistence_writer_protocols` row with a protocol other than 2 is refused, as the table's check does.
 
 ### Consumers
 
@@ -1072,7 +1095,7 @@ so a running primary's consumers do not stop the pre-copy. Finish refuses a cons
 their rows through `carryManagedDelete`, then finishes again). A row whose `renewed_at` is 60 s or more behind
 `primaryNow` (`CONSUMER_LAPSED_MS`, `src/core/persistence/consumer-heartbeat.ts`) is a dead process's leftover: it is not
 refused, and `floors.stale_consumers` counts them. Their entries stay in the relation's `rows` and `digest`, so the
-finish digest equals the primary's. Without `primaryNow` every row counts as live.
+finish digest equals the primary's. Without `primaryNow` every row counts as live. A `primaryNow` that is not an ASCII ISO-8601 instant is `invalid_argument` (a non-ASCII text never reaches the byte-offset parse), and the shadow child refuses a non-string one with `invalid_argument` rather than read it as absent.
 
 ### Numbers in jsonb columns
 

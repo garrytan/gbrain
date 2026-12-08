@@ -20,7 +20,13 @@ One meta record, `engine_swap.fence`, holds `{ "run_id": <run>, "state": "fenced
 | `Store::accept_swap_fence(run)` / `swapFence('accept', run)` | Turns `run`'s `fenced` marker into `accepted`. No marker, or one for another run, refuses with `invalid_state`. |
 | `Store::release_swap_fence(run)` / `swapFence('release', run)` | Deletes `run`'s `fenced` marker, for a run that ends before the switch took effect (nothing to switch, or it stops before the route probe). No marker is a no-op. Another run's marker (either state) and `run`'s own `accepted` marker refuse with `invalid_state` and stay. |
 
-Once a marker is `accepted` the managed carry is sealed (`rust/docs/store/persistence.md`, "Seal and receipt"): its rows, delete and clear refuse with `carry_sealed`, and a finish returns its stored receipt.
+The managed carry's finish installs the run's `fenced` marker itself, in the transaction that verifies the carry
+(`swap_fence::fence_in`, the same rule as `install`), so no native write lands between the verification and the install;
+the run's own carry calls open the run's scope and go on behind it. When `accept` writes `accepted` on a store that holds a
+carry, the same transaction writes the `carry_seal` record, so the managed carry is sealed for good
+(`rust/docs/store/persistence.md`, "Seal and receipt"): its rows, delete and clear refuse with `carry_sealed`, and a
+finish returns its stored receipt. The seal is its own record: a later run that replaces the `accepted` marker with its
+own install, and releases it, does not unseal the carry.
 
 `accepted` stays in the store: it is the proof that the probe passed, so a run resumed after a kill finishes and never
 rolls back.

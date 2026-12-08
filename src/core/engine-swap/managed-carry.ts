@@ -26,6 +26,7 @@ import {
   carryLayoutProblems, CarryTrackingError, installCarryTracking, MANAGED_CARRY_KEYS, MANAGED_CARRY_RELATIONS, readCarryDelta,
   dropCarryTracking, type CarryChange,
 } from '../engine-sql/managed-carry-tracking.ts';
+import { refuseUnadoptedPublication } from './managed-carry-publication.ts';
 import type { ManagedCarryRecord, SwapRecord } from './record.ts';
 import type { Rpc } from './verify.ts';
 
@@ -293,7 +294,8 @@ export async function carryAndVerifyManaged(d: CarryDeps, record: SwapRecord, pl
   carry.delta = { changes, carried, deleted, recopied: [...recopy].sort(), at: d.now().toISOString() };
   d.save();
 
-  const finish = await d.rpc<{ relations: Array<{ relation: string; rows: number; digest: string }> }>('carryManagedFinish', { runId: d.runId, primaryNow: await primaryNow(d.primary) }, CALL_MS);
+  const finish = await d.rpc<{ relations: Array<{ relation: string; rows: number; digest: string }>; floors?: { shared_publication?: string } }>('carryManagedFinish', { runId: d.runId, primaryNow: await primaryNow(d.primary) }, CALL_MS);
+  refuseUnadoptedPublication(finish);
   const finished = new Map(finish.relations.map(f => [f.relation, f]));
   const verified: NonNullable<ManagedCarryRecord['verified']>['relations'] = [];
   for (const r of relations) {

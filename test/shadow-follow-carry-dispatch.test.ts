@@ -108,4 +108,45 @@ describe('follow child carry dispatch', () => {
     expect(JSON.stringify(lines[0])).not.toContain('row 3');
     expect(lines[5]).toMatchObject({ ok: false, error: { code: 'carry_member_missing' } });
   });
+
+  test('a refusal that names a column keeps it: a json column, an unknown column and a missing column', async () => {
+    const refuse = (code: string, message: string) => (async () => { throw Object.assign(new Error(message), { code }); }) as never;
+    const lines = await run({
+      carryManagedRows: refuse('invalid_argument', 'carry_json_inexact: persistence_requests.authority: the number 1e400 loses digits (row 2)'),
+      carryManagedDelete: refuse('invalid_argument', 'carry persistence_worktrees: unknown column colour'),
+      carryManagedClear: refuse('invalid_argument', 'carry persistence_worktrees: missing column owner_epoch'),
+      carryManagedDigest: refuse('invalid_state', 'carry_native_changed: persistence_requests: the native record under key 00 is no longer the record the carry wrote'),
+      carryManagedEntries: refuse('invalid_argument', 'carry_json_inexact: not_a_relation.secret: x'),
+    }, [
+      ['carryManagedRows', { runId: 'r', relation: 'persistence_requests', rows: [], digests: [] }],
+      ['carryManagedDelete', { runId: 'r', relation: 'persistence_worktrees', sorts: [] }],
+      ['carryManagedClear', { runId: 'r', relation: 'persistence_worktrees' }],
+      ['carryManagedDigest', { relation: 'persistence_requests' }],
+      ['carryManagedEntries', { relation: 'x', sorts: [] }],
+    ]);
+    expect(lines[0]).toMatchObject({ ok: false, error: { reason: 'carry_json_inexact', relation: 'persistence_requests', column: 'authority' } });
+    expect(lines[1]).toMatchObject({ ok: false, error: { relation: 'persistence_worktrees', column: 'colour' } });
+    expect(lines[2]).toMatchObject({ ok: false, error: { relation: 'persistence_worktrees', column: 'owner_epoch' } });
+    expect(lines[3]).toMatchObject({ ok: false, error: { reason: 'carry_native_changed', relation: 'persistence_requests' } });
+    expect((lines[3].error as Record<string, unknown>).column).toBeUndefined();
+    // Neither a relation nor a column the plan does not hold is repeated.
+    expect((lines[4].error as Record<string, unknown>).relation).toBeUndefined();
+    expect((lines[4].error as Record<string, unknown>).column).toBeUndefined();
+  });
+
+  test('a primaryNow that is not a string is refused, never read as absent', async () => {
+    const seen: unknown[] = [];
+    const finish = (async (_id: string, _run: string, now?: string) => { seen.push(now); return {}; }) as never;
+    const lines = await run({ carryManagedFinish: finish }, [
+      ['carryManagedFinish', { runId: 'r', primaryNow: 12345 }],
+      ['carryManagedFinish', { runId: 'r', primaryNow: { at: 'now' } }],
+      ['carryManagedFinish', { runId: 'r' }],
+      ['carryManagedFinish', { runId: 'r', primaryNow: '2026-01-02T03:04:05Z' }],
+    ]);
+    expect(lines[0]).toMatchObject({ ok: false, error: { code: 'invalid_argument' } });
+    expect(lines[1]).toMatchObject({ ok: false, error: { code: 'invalid_argument' } });
+    expect(lines[2]).toMatchObject({ ok: true });
+    expect(lines[3]).toMatchObject({ ok: true });
+    expect(seen).toEqual([undefined, '2026-01-02T03:04:05Z']);
+  });
 });

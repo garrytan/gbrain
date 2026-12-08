@@ -399,7 +399,7 @@ export async function openRustStore(addon: object, databasePath: string, options
       throw mapStoreError(error, { member });
     }
   };
-  return {
+  const store: RustStore = {
     brain,
     // An addon built before the held record cannot keep it or the global marks: it refuses by name, whether or not this
     // primary is held, rather than seed a store that a later hold or global mark would leave reading open.
@@ -444,7 +444,16 @@ export async function openRustStore(addon: object, databasePath: string, options
       try { await brain.close(); } finally { await pool.shutdown(STORE_SHUTDOWN_WAIT_MS).catch(() => undefined); }
     },
   };
+  // An addon built before the managed carry has none of these: the member is absent, not a wrapper over an undefined
+  // method, so the shadow child refuses the call by name (`carry_member_missing`) instead of failing inside it.
+  for (const name of CARRY_MEMBERS) {
+    if (typeof (brain as unknown as Record<string, unknown>)[name] !== 'function') delete (store as Partial<RustStore>)[name];
+  }
+  return store;
 }
+
+/** The store members that call the addon's managed carry. */
+const CARRY_MEMBERS = ['managedCarryPlan', 'carryManagedRows', 'carryManagedDelete', 'carryManagedClear', 'carryManagedEntries', 'carryManagedDigest', 'carryManagedFinish'] as const;
 
 /**
  * Reads the brain directory `dir` (a snapshot target, or the copy of a stopped store) without opening it the normal

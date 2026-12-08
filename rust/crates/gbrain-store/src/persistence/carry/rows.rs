@@ -623,8 +623,11 @@ fn put_wanted_marker(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
         "first_due_at_us": req_ts(row, "first_due_at")?,
         "updated_at_us": req_ts(row, "updated_at")?,
         "requested_by": row.req("requested_by")?,
-        "job_id": row.i64("job_id")?,
+        // The primary's `minion_jobs` ids are not carried, so the job the marker names does not exist here: a Rust job
+        // that took the same id would otherwise read as this marker's sync job. The marker is due again on its own.
+        "job_id": Value::Null,
     });
+    row.i64("job_id")?;
     put_json(tx, &key, &record)
 }
 
