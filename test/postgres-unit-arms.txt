@@ -177,6 +177,7 @@ test/engine-parity/config-ingest.test.ts
 test/engine-parity/cycle-locks.test.ts
 test/engine-parity/decide-proposals.test.ts
 test/engine-parity/decide-store.test.ts
+test/engine-parity/derivation-record-direct.test.ts
 test/engine-parity/doctor-fence-census.test.ts
 test/engine-parity/duplicate-import.test.ts
 test/engine-parity/extraction.test.ts

@@ -1,3 +1,4 @@
+import * as purgeReceiptImpl from './engine-sql/purge-receipt.ts';
 import * as fenceHoldsImpl from './engine-sql/fence-holds.ts';
 import * as remirrorEffects from './engine-sql/segmented-mirror-effects.ts';
 import * as versionReasons from './engine-sql/version-reasons.ts';
@@ -1876,6 +1877,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   listRevivalPages(slug: string, sourceId: string | null) { return writeGuardsImpl.listRevivalPages(unscopedExecutor(this.engineSql, 'origin guard: revival read ran unscoped through executeRaw'), slug, sourceId); }
   readDatabaseClock() { return cliReadsImpl.readDatabaseClock(this); }
   setLocalStatementTimeout(ms: number) { return transactionSettingsImpl.setLocalStatementTimeout(this, ms); }
+  readDerivationPurgeState(requestId: string) { return purgeReceiptImpl.readDerivationPurgeState(this, requestId); }
+  recordDerivationPurgeRow(row: purgeReceiptImpl.DerivationPurgeRecord) { return purgeReceiptImpl.recordDerivationPurgeRow(this, row); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this); }

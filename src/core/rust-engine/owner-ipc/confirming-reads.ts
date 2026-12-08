@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readDerivationPurgeState',
   'readDatabaseClock',
   'hasSegmentStorage', 'listRevivalPages',
   'readSyncAdmissionSettingRow',
@@ -90,6 +91,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  recordDerivationPurgeRow: 'readDerivationPurgeState for the same request before another attempt',
   setLocalStatementTimeout: 'transaction-local only; start a new transaction before another attempt',
   advanceSyncCheckpoint: 'getSource for the same source before another attempt',
   lockGenerationKey: 'listFenceHoldRows for the affected source before another attempt',

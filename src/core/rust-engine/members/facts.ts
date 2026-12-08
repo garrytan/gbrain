@@ -3,6 +3,8 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const FACTS_MEMBERS = {
+  readDerivationPurgeState: 'pages',
+  recordDerivationPurgeRow: 'pages',
   listActiveFactsForEntity: 'facts',
   readFactSubject: 'facts',
   readFactPreimages: 'facts',

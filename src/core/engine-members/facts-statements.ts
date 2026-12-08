@@ -1,3 +1,4 @@
+import type * as PurgeReceiptSql from '../engine-sql/purge-receipt.ts';
 import type * as SegmentedPurgeWritesSql from '../engine-sql/segmented-purge-writes.ts';
 import type * as PurgeStoresSql from '../engine-sql/purge-stores.ts';
 
@@ -12,6 +13,8 @@ import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts'
 import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
 
 export interface FactsStatementMembers {
+  readDerivationPurgeState(requestId: string): Promise<PurgeReceiptSql.DerivationPurgeState | null>;
+  recordDerivationPurgeRow(row: PurgeReceiptSql.DerivationPurgeRecord): Promise<void>;
   listActiveFactsForEntity(sourceId: string, entitySlug: string, limit: number): Promise<FactsCycleSql.EvidenceFactRow[]>;
   readFactSubject(id: number): Promise<FactsCycleSql.FactSubjectRow | null>;
   expireFactSuperseded(factId: number, validUntil: string | null): Promise<void>;
