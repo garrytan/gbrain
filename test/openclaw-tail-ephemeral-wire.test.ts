@@ -271,6 +271,362 @@ describe('3-provider wire payload injection (model-request-tail)', () => {
     expect(out2.messages[0].content[1].text).toContain('Live tail');
   });
 
+  test('Anthropic Messages with trailing OpenClaw system(clear_at) messages: inserts strictly into/before trailing system block at user privilege (GST-5842)', () => {
+    const baseSystem = [{ type: 'text', text: 'Frozen Anthropic system', cache_control: { type: 'ephemeral' } }];
+    const runtimeSystem1 = {
+      role: 'system',
+      content: [{ type: 'text', text: 'OpenClaw runtime context: tz=America/Chicago' }],
+      clear_at: 'next_user_message',
+    };
+    const runtimeSystem2 = {
+      role: 'system',
+      content: [{ type: 'text', text: 'OpenClaw runtime context: channel=direct' }],
+      clear_at: 'next_user_message',
+    };
+    const tailText = '## Live Context\n- Location: Austin';
+
+    const assertAnthropicTrailingSystemInvariants = (
+      messages: Array<Record<string, unknown>>,
+      expectedTrailingSystemCount: number,
+      marker: string,
+    ) => {
+      // No trailing system message may be followed by a user message
+      let firstTrailingSystem = messages.length;
+      while (firstTrailingSystem > 0 && messages[firstTrailingSystem - 1]?.role === 'system') {
+        firstTrailingSystem -= 1;
+      }
+      expect(messages.length - firstTrailingSystem).toBe(expectedTrailingSystemCount);
+      for (let i = firstTrailingSystem; i < messages.length; i += 1) {
+        expect(messages[i]?.role).toBe('system');
+      }
+      for (let i = 0; i < messages.length; i += 1) {
+        const msg = messages[i]!;
+        const serialized = JSON.stringify(msg);
+        if (msg.role === 'system') {
+          expect(serialized).not.toContain(TURN_TAIL_OPEN_TAG);
+          expect(serialized).not.toContain(marker);
+          // Every non-directive role:system must precede assistant or end the array
+          if (i < messages.length - 1) {
+            const nextRole = messages[i + 1]?.role;
+            expect(nextRole === 'assistant' || nextRole === 'system').toBe(true);
+          }
+        }
+        if (i > 0 && msg.role === 'user') {
+          expect(messages[i - 1]?.role).not.toBe('user');
+        }
+      }
+      const userWithTail = messages.filter(
+        (m) => m.role === 'user' && JSON.stringify(m).includes(TURN_TAIL_OPEN_TAG) && JSON.stringify(m).includes(marker),
+      );
+      expect(userWithTail).toHaveLength(1);
+    };
+
+    // 1. [user (string), system(clear_at)]
+    const strWithTrailingSys = {
+      model: 'claude-opus-5-5',
+      max_tokens: 4096,
+      system: baseSystem,
+      tools: [{ name: 'get_page', input_schema: { type: 'object' } }],
+      messages: [
+        { role: 'user', content: 'Hello Claude' },
+        runtimeSystem1,
+      ],
+    };
+    const strSnap = JSON.stringify(strWithTrailingSys);
+    const strProtected = snapshotProtectedModelRequestFields(strWithTrailingSys);
+    const resStr = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'anthropic',
+      model: 'claude-opus-5-5',
+      payload: strWithTrailingSys,
+      dynamicTail: tailText,
+    });
+    expect(resStr.applied).toBe(true);
+    expect(resStr.format).toBe('anthropic-messages');
+    expect(JSON.stringify(strWithTrailingSys)).toBe(strSnap);
+    expect(snapshotProtectedModelRequestFields(resStr.payload)).toBe(strProtected);
+    const outStr = resStr.payload as { system: unknown; messages: Array<Record<string, unknown>> };
+    expect(outStr.system).toEqual(baseSystem);
+    expect(outStr.messages).toHaveLength(2);
+    expect(outStr.messages[0]).toEqual({
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Hello Claude' },
+        { type: 'text', text: formatEphemeralTurnTail(tailText) },
+      ],
+    });
+    expect(outStr.messages[1]).toEqual(runtimeSystem1);
+    assertAnthropicTrailingSystemInvariants(outStr.messages, 1, 'Location: Austin');
+
+    // Idempotent on second call
+    const resStrRepeat = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'anthropic',
+      model: 'claude-opus-5-5',
+      payload: resStr.payload,
+      dynamicTail: tailText,
+    });
+    expect(resStrRepeat.applied).toBe(true);
+    expect(resStrRepeat.alreadyPresent).toBe(true);
+    expect(resStrRepeat.payload).toBe(resStr.payload);
+
+    // 2. [user (array + cache_control + tool_result + image), system(clear_at)]
+    const arrWithTrailingSys = {
+      model: 'claude-opus-5-5',
+      max_tokens: 4096,
+      system: baseSystem,
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'Check Alice Example' }] },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'tu_1', name: 'get_page', input: { slug: 'people/alice-example' } }] },
+        {
+          role: 'user',
+          content: [
+            { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'CCCC' } },
+            { type: 'tool_result', tool_use_id: 'tu_1', content: 'Alice bio', cache_control: { type: 'ephemeral' } },
+          ],
+        },
+        runtimeSystem1,
+      ],
+    };
+    const arrSnap = JSON.stringify(arrWithTrailingSys);
+    const resArr = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'anthropic',
+      model: 'claude-opus-5-5',
+      payload: arrWithTrailingSys,
+      dynamicTail: tailText,
+    });
+    expect(resArr.applied).toBe(true);
+    expect(resArr.format).toBe('anthropic-messages');
+    expect(JSON.stringify(arrWithTrailingSys)).toBe(arrSnap);
+    const outArr = resArr.payload as { system: unknown; messages: Array<Record<string, unknown>> };
+    expect(outArr.system).toEqual(baseSystem);
+    expect(outArr.messages).toHaveLength(4);
+    expect(outArr.messages[0]).toEqual(arrWithTrailingSys.messages[0]);
+    expect(outArr.messages[1]).toEqual(arrWithTrailingSys.messages[1]);
+    const userBlocks = outArr.messages[2].content as Array<Record<string, unknown>>;
+    expect(userBlocks).toHaveLength(3);
+    expect(userBlocks[0]).toEqual((arrWithTrailingSys.messages[2].content as Array<Record<string, unknown>>)[0]);
+    expect(userBlocks[1]).toEqual((arrWithTrailingSys.messages[2].content as Array<Record<string, unknown>>)[1]);
+    expect(userBlocks[2]).toEqual({ type: 'text', text: formatEphemeralTurnTail(tailText) });
+    expect(userBlocks[2].cache_control).toBeUndefined();
+    expect(outArr.messages[3]).toEqual(runtimeSystem1);
+    assertAnthropicTrailingSystemInvariants(outArr.messages, 1, 'Location: Austin');
+
+    // 3. [user, system(clear_at), system(clear_at)] (multiple trailing system messages)
+    const multiTrailingSys = {
+      model: 'claude-opus-5-5',
+      system: baseSystem,
+      messages: [
+        {
+          role: 'user',
+          content: [{ type: 'text', text: 'Run check', cache_control: { type: 'ephemeral' } }],
+        },
+        runtimeSystem1,
+        runtimeSystem2,
+      ],
+    };
+    const multiSnap = JSON.stringify(multiTrailingSys);
+    const resMulti = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'anthropic',
+      model: 'claude-opus-5-5',
+      payload: multiTrailingSys,
+      dynamicTail: tailText,
+    });
+    expect(resMulti.applied).toBe(true);
+    expect(resMulti.format).toBe('anthropic-messages');
+    expect(JSON.stringify(multiTrailingSys)).toBe(multiSnap);
+    const outMulti = resMulti.payload as { messages: Array<Record<string, unknown>> };
+    expect(outMulti.messages).toHaveLength(3);
+    expect(outMulti.messages[0].role).toBe('user');
+    expect(outMulti.messages[0].content).toEqual([
+      { type: 'text', text: 'Run check', cache_control: { type: 'ephemeral' } },
+      { type: 'text', text: formatEphemeralTurnTail(tailText) },
+    ]);
+    expect(outMulti.messages[1]).toEqual(runtimeSystem1);
+    expect(outMulti.messages[2]).toEqual(runtimeSystem2);
+    assertAnthropicTrailingSystemInvariants(outMulti.messages, 2, 'Location: Austin');
+
+    // 4. [assistant, system(clear_at)] -> inserts user(tail) immediately before trailing system
+    const assistantTrailingSys = {
+      model: 'claude-opus-5-5',
+      system: baseSystem,
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'Turn 1' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Reply 1', cache_control: { type: 'ephemeral' } }] },
+        runtimeSystem1,
+      ],
+    };
+    const asstSnap = JSON.stringify(assistantTrailingSys);
+    const resAsst = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'anthropic',
+      model: 'claude-opus-5-5',
+      payload: assistantTrailingSys,
+      dynamicTail: tailText,
+    });
+    expect(resAsst.applied).toBe(true);
+    expect(resAsst.format).toBe('anthropic-messages');
+    expect(JSON.stringify(assistantTrailingSys)).toBe(asstSnap);
+    const outAsst = resAsst.payload as { messages: Array<Record<string, unknown>> };
+    expect(outAsst.messages).toHaveLength(4);
+    expect(outAsst.messages[0]).toEqual(assistantTrailingSys.messages[0]);
+    expect(outAsst.messages[1]).toEqual(assistantTrailingSys.messages[1]);
+    expect(outAsst.messages[2]).toEqual({ role: 'user', content: [{ type: 'text', text: formatEphemeralTurnTail(tailText) }] });
+    expect(outAsst.messages[3]).toEqual(runtimeSystem1);
+    assertAnthropicTrailingSystemInvariants(outAsst.messages, 1, 'Location: Austin');
+
+    // Idempotent on second call after splice
+    const resAsstRepeat = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'anthropic',
+      model: 'claude-opus-5-5',
+      payload: resAsst.payload,
+      dynamicTail: tailText,
+    });
+    expect(resAsstRepeat.applied).toBe(true);
+    expect(resAsstRepeat.alreadyPresent).toBe(true);
+    expect(resAsstRepeat.payload).toBe(resAsst.payload);
+
+    // 4b. Literal [assistant, system(clear_at)] with no prior user message -> inserts user(tail) at index 1
+    const bareAssistantTrailingSys = {
+      model: 'claude-opus-5-5',
+      system: baseSystem,
+      messages: [
+        { role: 'assistant', content: [{ type: 'text', text: 'Opening reply' }] },
+        runtimeSystem1,
+      ],
+    };
+    const resBareAsst = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'anthropic',
+      model: 'claude-opus-5-5',
+      payload: bareAssistantTrailingSys,
+      dynamicTail: tailText,
+    });
+    expect(resBareAsst.applied).toBe(true);
+    expect(resBareAsst.format).toBe('anthropic-messages');
+    const outBareAsst = resBareAsst.payload as { messages: Array<Record<string, unknown>> };
+    expect(outBareAsst.messages).toHaveLength(3);
+    expect(outBareAsst.messages[0]).toEqual(bareAssistantTrailingSys.messages[0]);
+    expect(outBareAsst.messages[1]).toEqual({ role: 'user', content: [{ type: 'text', text: formatEphemeralTurnTail(tailText) }] });
+    expect(outBareAsst.messages[2]).toEqual(runtimeSystem1);
+    assertAnthropicTrailingSystemInvariants(outBareAsst.messages, 1, 'Location: Austin');
+
+    // 5. [system(clear_at)] -> inserts user(tail) at index 0 before trailing system
+    const onlyTrailingSys = {
+      model: 'claude-opus-5-5',
+      system: baseSystem,
+      messages: [runtimeSystem1],
+    };
+    const onlySnap = JSON.stringify(onlyTrailingSys);
+    const resOnly = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'anthropic',
+      model: 'claude-opus-5-5',
+      payload: onlyTrailingSys,
+      dynamicTail: tailText,
+    });
+    expect(resOnly.applied).toBe(true);
+    expect(resOnly.format).toBe('anthropic-messages');
+    expect(JSON.stringify(onlyTrailingSys)).toBe(onlySnap);
+    const outOnly = resOnly.payload as { messages: Array<Record<string, unknown>> };
+    expect(outOnly.messages).toHaveLength(2);
+    expect(outOnly.messages[0]).toEqual({ role: 'user', content: [{ type: 'text', text: formatEphemeralTurnTail(tailText) }] });
+    expect(outOnly.messages[1]).toEqual(runtimeSystem1);
+    assertAnthropicTrailingSystemInvariants(outOnly.messages, 1, 'Location: Austin');
+
+    // 6. Unrecognized preceding user content fails safe without mutating or placing user after system
+    const badUserBeforeSys = {
+      model: 'claude-opus-5-5',
+      system: baseSystem,
+      messages: [{ role: 'user', content: 42 }, runtimeSystem1],
+    };
+    const resBad = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'anthropic',
+      payload: badUserBeforeSys,
+      dynamicTail: tailText,
+    });
+    expect(resBad.applied).toBe(false);
+    expect(resBad.reason).toBe('unrecognized_anthropic_content');
+    expect(resBad.payload).toBe(badUserBeforeSys);
+
+    // 7. Immutability: caller-owned user message & content array are never mutated in place
+    expect(outStr.messages[0]).not.toBe(strWithTrailingSys.messages[0]);
+    expect(outArr.messages[2]).not.toBe(arrWithTrailingSys.messages[2]);
+    expect(outArr.messages[2].content).not.toBe(arrWithTrailingSys.messages[2].content);
+
+    // 8. Directive-only trailing system message (content: [] with output_config) stays at the end untouched
+    const directiveTrailingSys = {
+      role: 'system',
+      content: [],
+      output_config: { effort: 'high' },
+    };
+    const resDirective = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'anthropic',
+      payload: {
+        model: 'claude-opus-5-5',
+        system: baseSystem,
+        messages: [{ role: 'user', content: '' }, directiveTrailingSys],
+      },
+      dynamicTail: tailText,
+    });
+    expect(resDirective.applied).toBe(true);
+    expect(resDirective.format).toBe('anthropic-messages');
+    const outDirective = resDirective.payload as { messages: Array<Record<string, unknown>> };
+    expect(outDirective.messages).toHaveLength(2);
+    expect(outDirective.messages[0]).toEqual({
+      role: 'user',
+      content: [{ type: 'text', text: formatEphemeralTurnTail(tailText) }],
+    });
+    expect(outDirective.messages[1]).toEqual(directiveTrailingSys);
+    assertAnthropicTrailingSystemInvariants(outDirective.messages, 1, 'Location: Austin');
+
+    // 9. Format autodetection without provider hint (with or without top-level system) classifies Anthropic system(clear_at) payloads as anthropic-messages
+    for (const noProviderAnthropic of [
+      {
+        model: 'claude-opus-5-5',
+        system: 'Frozen string system',
+        messages: [{ role: 'user', content: 'Hi' }, runtimeSystem1],
+      },
+      {
+        model: 'claude-opus-5-5',
+        messages: [{ role: 'user', content: 'Hi' }, runtimeSystem1],
+      },
+    ]) {
+      const resNoProv = injectDynamicTailIntoModelRequest({
+        runtime: 'embedded',
+        payload: noProviderAnthropic,
+        dynamicTail: tailText,
+      });
+      expect(resNoProv.applied).toBe(true);
+      expect(resNoProv.format).toBe('anthropic-messages');
+      const outNoProv = resNoProv.payload as { messages: Array<Record<string, unknown>> };
+      expect(outNoProv.messages).toHaveLength(2);
+      expect(outNoProv.messages[1]).toEqual(runtimeSystem1);
+      assertAnthropicTrailingSystemInvariants(outNoProv.messages, 1, 'Location: Austin');
+    }
+
+    // Plain OpenAI Chat Completions with role:system (no clear_at/output_config) still classifies as openai-completions
+    const noProviderOpenAi = {
+      model: 'gpt-6.2-astra',
+      messages: [
+        { role: 'system', content: 'You are helpful' },
+        { role: 'user', content: 'Hi' },
+      ],
+    };
+    const resNoProvOai = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      payload: noProviderOpenAi,
+      dynamicTail: tailText,
+    });
+    expect(resNoProvOai.applied).toBe(true);
+    expect(resNoProvOai.format).toBe('openai-completions');
+  });
+
   test('OpenAI Responses (input[]) and Chat Completions (messages[]): freeze instructions/system and preserve tool outputs & images', () => {
     // 1. OpenAI Responses — user turn with image + trailing function_call_output (explicit store: false required)
     const respUserPayload = {
@@ -534,6 +890,33 @@ describe('OpenClaw plugin Layout A, Layout B fallback, and legacy fallback', () 
       expect(modTurn2.payload.contents[0].parts[1].text).toContain('Updated task two');
       expect(modTurn2.payload.contents[0].parts[1].text).not.toContain('Initial task');
       expect(modTurn2.payload.contents[0].parts[1].text).not.toContain('people/alice-example');
+
+      // Direct Anthropic before_model_request with OpenClaw trailing system(clear_at) stays Layout A and keeps system(clear_at) trailing
+      const anthropicRuntimeSys = {
+        role: 'system',
+        content: [{ type: 'text', text: 'OpenClaw runtime context: tz=America/Chicago' }],
+        clear_at: 'next_user_message',
+      };
+      const anthropicTurn2Req = {
+        model: 'claude-opus-5-5',
+        max_tokens: 4096,
+        system: [{ type: 'text', text: turn2.systemPromptAddition ?? 'Base system', cache_control: { type: 'ephemeral' } }],
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: 'What is next?', cache_control: { type: 'ephemeral' } }] },
+          anthropicRuntimeSys,
+        ],
+      };
+      const modAnthropic = hooks.before_model_request(
+        { runtime: 'embedded', requestKind: 'turn', provider: 'anthropic', model: 'claude-opus-5-5', payload: anthropicTurn2Req, messages: [] },
+        { sessionId: 'sess-a', sessionKey: 'agent:main:main', runId: 'run-2' },
+      ) as { payload: { system: unknown; messages: Array<Record<string, unknown>> } };
+      expect(modAnthropic.payload.system).toEqual(anthropicTurn2Req.system);
+      expect(modAnthropic.payload.messages).toHaveLength(2);
+      expect(modAnthropic.payload.messages[0].role).toBe('user');
+      expect(JSON.stringify(modAnthropic.payload.messages[0])).toContain('Updated task two');
+      expect(JSON.stringify(modAnthropic.payload.messages[0])).toContain(TURN_TAIL_OPEN_TAG);
+      expect(modAnthropic.payload.messages[1]).toEqual(anthropicRuntimeSys);
+      expect(JSON.stringify(modAnthropic.payload.messages[1])).not.toContain(TURN_TAIL_OPEN_TAG);
     } finally {
       rmSync(ws, { recursive: true, force: true });
     }

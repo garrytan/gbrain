@@ -184,33 +184,43 @@ function injectGoogleInteractions(payload: PlainRecord, wrappedTail: string): In
 
 function injectAnthropicMessages(payload: PlainRecord, wrappedTail: string): InjectDynamicTailResult {
   const messages = payload.messages as unknown[];
-  const last = messages.length > 0 ? messages[messages.length - 1] : undefined;
   const nextMessages = messages.slice();
-  if (isPlainRecord(last) && last.role === 'user') {
-    if (typeof last.content === 'string') {
-      if (alreadyHasTailInText(last.content, wrappedTail)) {
+  let tailStart = nextMessages.length;
+  while (tailStart > 0) {
+    const candidate = nextMessages[tailStart - 1];
+    if (isPlainRecord(candidate) && candidate.role === 'system') {
+      tailStart -= 1;
+    } else {
+      break;
+    }
+  }
+  const targetIdx = tailStart - 1;
+  const target = targetIdx >= 0 ? nextMessages[targetIdx] : undefined;
+  if (isPlainRecord(target) && target.role === 'user') {
+    if (typeof target.content === 'string') {
+      if (alreadyHasTailInText(target.content, wrappedTail)) {
         return { applied: true, format: 'anthropic-messages', payload, alreadyPresent: true };
       }
-      const blocks = last.content.length > 0
-        ? [{ type: 'text', text: last.content }, { type: 'text', text: wrappedTail }]
+      const blocks = target.content.length > 0
+        ? [{ type: 'text', text: target.content }, { type: 'text', text: wrappedTail }]
         : [{ type: 'text', text: wrappedTail }];
-      nextMessages[nextMessages.length - 1] = { ...last, content: blocks };
+      nextMessages[targetIdx] = { ...target, content: blocks };
       return { applied: true, format: 'anthropic-messages', payload: { ...payload, messages: nextMessages } };
     }
-    if (Array.isArray(last.content)) {
-      const lastBlock = last.content[last.content.length - 1];
+    if (Array.isArray(target.content)) {
+      const lastBlock = target.content[target.content.length - 1];
       if (isPlainRecord(lastBlock) && lastBlock.type === 'text' && alreadyHasTailInText(lastBlock.text, wrappedTail)) {
         return { applied: true, format: 'anthropic-messages', payload, alreadyPresent: true };
       }
-      nextMessages[nextMessages.length - 1] = {
-        ...last,
-        content: [...last.content, { type: 'text', text: wrappedTail }],
+      nextMessages[targetIdx] = {
+        ...target,
+        content: [...target.content, { type: 'text', text: wrappedTail }],
       };
       return { applied: true, format: 'anthropic-messages', payload: { ...payload, messages: nextMessages } };
     }
     return { applied: false, format: 'unknown', payload, reason: 'unrecognized_anthropic_content' };
   }
-  nextMessages.push({ role: 'user', content: [{ type: 'text', text: wrappedTail }] });
+  nextMessages.splice(tailStart, 0, { role: 'user', content: [{ type: 'text', text: wrappedTail }] });
   return { applied: true, format: 'anthropic-messages', payload: { ...payload, messages: nextMessages } };
 }
 
@@ -321,12 +331,23 @@ function injectOpenAiCompletions(payload: PlainRecord, wrappedTail: string): Inj
   return { applied: true, format: 'openai-completions', payload: { ...payload, messages: nextMessages } };
 }
 
+function isAnthropicSystemMessage(message: unknown): boolean {
+  return (
+    isPlainRecord(message) &&
+    message.role === 'system' &&
+    (message.clear_at != null || message.output_config != null)
+  );
+}
+
 function messagesUseSystemOrDeveloperRole(messages: unknown[]): boolean {
-  return messages.some((m) => isPlainRecord(m) && (m.role === 'system' || m.role === 'developer'));
+  return messages.some(
+    (m) => isPlainRecord(m) && (m.role === 'developer' || (m.role === 'system' && !isAnthropicSystemMessage(m))),
+  );
 }
 
 function messagesContainAnthropicBlocks(messages: unknown[]): boolean {
   for (const m of messages) {
+    if (isAnthropicSystemMessage(m)) return true;
     if (!isPlainRecord(m) || !Array.isArray(m.content)) continue;
     for (const block of m.content) {
       if (!isPlainRecord(block)) continue;
