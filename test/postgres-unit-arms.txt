@@ -209,6 +209,7 @@ test/engine-parity/large-page.test.ts
 test/engine-parity/ledger-reads.test.ts
 test/engine-parity/lifecycle.test.ts
 test/engine-parity/links.test.ts
+test/engine-parity/live-slug-sources-direct.test.ts
 test/engine-parity/managed-sync-statements-direct.test.ts
 test/engine-parity/needs-rederive-pages.test.ts
 test/engine-parity/next-live-page-direct.test.ts

@@ -1,3 +1,4 @@
+import * as listReadsImpl from './engine-sql/list-reads.ts';
 import * as purgeReceiptImpl from './engine-sql/purge-receipt.ts';
 import * as fenceHoldsImpl from './engine-sql/fence-holds.ts';
 import * as remirrorEffects from './engine-sql/segmented-mirror-effects.ts';
@@ -1882,6 +1883,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   nextLivePageAfter(afterPageId: number) { return cliReadsOpsImpl.nextLivePageAfter(this.rawRead, afterPageId); }
   readFactActivity(id: number, sourceId: string) { return factsTrustImpl.readFactActivity(this.rawRead, id, sourceId); }
   readCurrentWriteTrust() { return transactionSettingsImpl.readCurrentWriteTrust(unscopedExecutor(this.engineSql, 'transaction settings: write trust read ran through the transaction executeRaw')); }
+  listLiveSlugSourceIds(slug: string) { return listReadsImpl.listLiveSlugSourceIds(this.rawRead, slug); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this); }
