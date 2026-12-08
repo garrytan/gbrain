@@ -63,6 +63,7 @@ import { derivedRetirementPurgeHold } from '../src/core/persistence/derived-reti
 import { derivedOriginPurgeHold } from '../src/core/persistence/derived-origin-hold.ts';
 import { syncDeleteOrigin } from '../src/core/persistence/sync-delete-tombstones.ts';
 import { syncAdmissionEffectSql, syncAdmissionSettingSql } from '../src/core/persistence/sync-admission.ts';
+import { GIT_PUSH_CODES } from '../src/core/persistence/git-push-holds.ts';
 import { ACTIVE_REFRESH_STATES_SQL } from '../src/core/persistence/worktree-refresh-schema.ts';
 import { APPLE_CONTACTS_PENDING_DELETES_OP, APPLE_CONTACTS_REVIEW_OP } from '../src/core/apple-contacts/review-status.ts';
 import { identityDowngradeOpen } from '../src/core/sync-identity-downgrades.ts';
@@ -542,6 +543,11 @@ const PINS: Pin[] = [
         AND (compiled_truth ILIKE $3 OR title ILIKE $3) LIMIT 50`]; },
   },
   {
+    from: 'src/core/sync-upstream.ts:71 recordUpstreamObservation',
+    case: { method: 'writeSourceUpstreamObservation', variant: 'default', run: e => e.writeSourceUpstreamObservation('default', { checkedAt: '2026-01-02T03:04:05.000Z', commit: 'c1', behind: 2 }) },
+    texts: ['UPDATE sources SET upstream_checked_at = CASE WHEN upstream_commit = $3 AND upstream_checked_at > $2::timestamptz THEN upstream_checked_at ELSE $2::timestamptz END,\n  upstream_commit=$3,upstream_behind=$4 WHERE id=$1'],
+  },
+  {
     from: 'src/core/persistence/soak-counters.ts:40 recordSoakEvent',
     case: { method: 'addSoakCounterEvent', variant: 'default', run: e => e.addSoakCounterEvent('sync-soak-counters', '2026-01-02', 'repair_apply', 1) },
     texts: [`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,jsonb_build_array(jsonb_build_object('day',$2::text,$3::text,$4::int)))
@@ -965,6 +971,16 @@ const PINS: Pin[] = [
       case: { method: 'readSoleSourceId', variant: 'default', run: e => e.readSoleSourceId() },
       texts: ['SELECT id FROM sources ORDER BY id LIMIT 2'],
     })),
+  ...(['src/core/persistence/deactivation.ts:298', 'src/core/persistence/pre-activation-release.ts:80']).map((from): Pin => ({
+    from: `${from} (at f579f07cfc)`,
+    case: { method: 'lockAllSourceRows', variant: 'update', run: e => e.lockAllSourceRows('update') },
+    texts: ['SELECT id FROM sources ORDER BY id FOR UPDATE'],
+  })),
+  {
+    from: 'src/core/persistence/skill-activation.ts:56 (at f579f07cfc)',
+    case: { method: 'lockAllSourceRows', variant: 'share', run: e => e.lockAllSourceRows('share') },
+    texts: ['SELECT id FROM sources ORDER BY id FOR SHARE'],
+  },
   {
     from: 'src/core/mentions/referrers.ts:414 hydrateRecords (at 97bf5544dd)',
     case: { method: 'readReferrerRecordPages', variant: 'default', run: e => e.readReferrerRecordPages([7, 3]) },
@@ -2194,6 +2210,28 @@ const PINS: Pin[] = [
     'SELECT max(sequence) AS sequence FROM persistence_requests'],
   },
   {
+    from: 'src/core/persistence/sync-movement.ts:159,160,163 readSourceMovement (at b7b18e5ab3)',
+    case: { method: 'readSourceMovementRows', variant: 'default', run: e => e.readSourceMovementRows({ source_id: 'default', worktree_id: '00000000-0000-4000-8000-000000000001', source_incarnation: '00000000-0000-4000-8000-000000000002' }) },
+    texts: [`SELECT
+        (SELECT r.completed_at FROM persistence_requests r WHERE r.worktree_id=$1::uuid AND r.state='committed' AND r.source_incarnation=$2::uuid
+           AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%' ORDER BY r.completed_at DESC LIMIT 1) AS last_commit_at,
+        (SELECT count(*) FROM persistence_requests r WHERE r.worktree_id=$1::uuid AND r.state IN ('queued','running') AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%') AS admitted,
+        (SELECT min(r.created_at) FROM persistence_requests r WHERE r.worktree_id=$1::uuid AND r.state IN ('queued','running') AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%') AS admitted_since`,
+      `SELECT request_id::text AS request_id, state, claim_phase, execution_token::text AS execution_token,
+        (claim_expires_at IS NOT NULL AND claim_expires_at < now()) AS claim_lapsed, publication_started
+      FROM persistence_requests WHERE worktree_id=$1::uuid AND state IN ('queued','running','recovering') ORDER BY (state <> 'running'), sequence LIMIT 1`,
+      `SELECT (completed_keys->0->>'count')::int AS count, (completed_keys->0->>'stalled')::int AS stalled,
+        (completed_keys->0->>'fences')::int AS fences, (completed_keys->0->>'concurrent')::int AS concurrent, updated_at
+      FROM op_checkpoints WHERE op='sync-hold-summary' AND completed_keys->0->>'source_id'=$1 AND completed_keys->0->>'incarnation'=$2 LIMIT 1`],
+  },
+  {
+    from: 'src/core/persistence/sync-movement.ts:133 liveSyncJob (at b7b18e5ab3)',
+    case: { method: 'readLiveSyncJobId', variant: 'default', run: e => e.readLiveSyncJobId('default') },
+    texts: [`SELECT id FROM minion_jobs WHERE name='sync' AND status='active' AND lock_until > now() AND queue <> 'gbrain-drain-lease'
+    AND (COALESCE(data->>'sourceId', data->>'source_id')=$1 OR (COALESCE(data->>'sourceId', data->>'source_id') IS NULL
+      AND (data->>'repoPath' IS NULL AND $1='default' OR data->>'repoPath'=(SELECT local_path FROM sources WHERE id=$1)))) ORDER BY started_at, id LIMIT 1`],
+  },
+  {
     from: 'src/core/persistence/applied-watermark.ts:104 readCheckoutRoot',
     case: { method: 'readSourceCheckoutRoot', variant: 'default', run: e => e.readSourceCheckoutRoot('default', null) },
     texts: [`SELECT s.incarnation::text AS incarnation,
@@ -2834,6 +2872,18 @@ const PINS: Pin[] = [
     WHERE source_id = $1 ORDER BY subject COLLATE "C", claim_hash COLLATE "C"`],
   },
   {
+    from: 'src/core/persistence/concept-rebuild.ts:140 statedKinds (STATED_SQL; at 7c85d5696f)',
+    case: { method: 'readConceptStatedKinds', variant: 'default', run: e => e.readConceptStatedKinds(7, 'default', 'concepts/a', { derivedLinkSources: ['markdown'], statedLabelKeys: ['readable_by'], synthesisKeys: ['type'] }) },
+    // The caller's interpolations are rebuilt here from their builders, so a drift in either fails.
+    texts: () => [conceptStatedSql()],
+  },
+  {
+    from: 'src/core/persistence/concept-rebuild.ts:176 readRebuildAccess (ACCESS_SQL; at 7c85d5696f)',
+    case: { method: 'readRebuildAccess', variant: 'default', run: e => e.readRebuildAccess(7) },
+    texts: () => [`SELECT ${privatePagesFilterFragment('p')} AS open, ${privacyPartSql('p')} AS public_part, gbrain_access_readers(p.frontmatter) AS readers,
+  p.page_readers, p.folder_rule_ids FROM pages p WHERE p.id = $1`],
+  },
+  {
     from: 'src/core/persistence/concept-rebuild.ts:319 readHeldConceptRows (the held-concept report; at 7c85d5696f)',
     case: { method: 'readHeldConceptRows', variant: 'default', run: e => e.readHeldConceptRows() },
     texts: () => [`SELECT p.id, p.source_id, p.slug,
@@ -3021,6 +3071,16 @@ const PINS: Pin[] = [
     from: 'src/core/persistence/sync-admitted.ts:38 readAdmitted (committed only)',
     case: { method: 'readAdmittedWriteRequests', variant: 'committed', run: e => e.readAdmittedWriteRequests('local_cli', 'writer-1', [ADMITTED_REQUEST], true) },
     texts: ["SELECT * FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND request_id=ANY($3::uuid[]) AND state='committed'"],
+  },
+  {
+    from: 'src/core/persistence/sync-concurrent-write.ts:30 concurrentWriteProof (the page; the same text as sync-page-fault.ts:76 pageChangeProof)',
+    case: { method: 'readPageRevisionWriter', variant: 'default', run: e => e.readPageRevisionWriter(7, 'default') },
+    texts: ['SELECT knowledge_revision::text AS revision, revision_write_request_id::text AS writer FROM pages WHERE id=$1 AND source_id=$2'],
+  },
+  {
+    from: 'src/core/persistence/sync-concurrent-write.ts:33 concurrentWriteProof (the writer; the same text as sync-page-fault.ts:79 and :99)',
+    case: { method: 'readRevisionWriterRequest', variant: 'default', run: e => e.readRevisionWriterRequest(ADMITTED_REQUEST) },
+    texts: [`SELECT request_id::text, operation, intent->>'kind' AS kind, state, source_incarnation::text AS incarnation, page_id FROM persistence_requests WHERE id=$1::uuid`],
   },
   {
     from: 'src/core/persistence/sync-admission.ts:98 writeSyncAdmission (the dating row)',
@@ -3261,6 +3321,28 @@ const PINS: Pin[] = [
     'SELECT max(sequence) AS sequence FROM persistence_requests'],
   },
   {
+    from: 'src/core/persistence/sync-movement.ts:159,160,163 readSourceMovement (at b7b18e5ab3)',
+    case: { method: 'readSourceMovementRows', variant: 'default', run: e => e.readSourceMovementRows({ source_id: 'default', worktree_id: '00000000-0000-4000-8000-000000000001', source_incarnation: '00000000-0000-4000-8000-000000000002' }) },
+    texts: [`SELECT
+        (SELECT r.completed_at FROM persistence_requests r WHERE r.worktree_id=$1::uuid AND r.state='committed' AND r.source_incarnation=$2::uuid
+           AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%' ORDER BY r.completed_at DESC LIMIT 1) AS last_commit_at,
+        (SELECT count(*) FROM persistence_requests r WHERE r.worktree_id=$1::uuid AND r.state IN ('queued','running') AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%') AS admitted,
+        (SELECT min(r.created_at) FROM persistence_requests r WHERE r.worktree_id=$1::uuid AND r.state IN ('queued','running') AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%') AS admitted_since`,
+      `SELECT request_id::text AS request_id, state, claim_phase, execution_token::text AS execution_token,
+        (claim_expires_at IS NOT NULL AND claim_expires_at < now()) AS claim_lapsed, publication_started
+      FROM persistence_requests WHERE worktree_id=$1::uuid AND state IN ('queued','running','recovering') ORDER BY (state <> 'running'), sequence LIMIT 1`,
+      `SELECT (completed_keys->0->>'count')::int AS count, (completed_keys->0->>'stalled')::int AS stalled,
+        (completed_keys->0->>'fences')::int AS fences, (completed_keys->0->>'concurrent')::int AS concurrent, updated_at
+      FROM op_checkpoints WHERE op='sync-hold-summary' AND completed_keys->0->>'source_id'=$1 AND completed_keys->0->>'incarnation'=$2 LIMIT 1`],
+  },
+  {
+    from: 'src/core/persistence/sync-movement.ts:133 liveSyncJob (at b7b18e5ab3)',
+    case: { method: 'readLiveSyncJobId', variant: 'default', run: e => e.readLiveSyncJobId('default') },
+    texts: [`SELECT id FROM minion_jobs WHERE name='sync' AND status='active' AND lock_until > now() AND queue <> 'gbrain-drain-lease'
+    AND (COALESCE(data->>'sourceId', data->>'source_id')=$1 OR (COALESCE(data->>'sourceId', data->>'source_id') IS NULL
+      AND (data->>'repoPath' IS NULL AND $1='default' OR data->>'repoPath'=(SELECT local_path FROM sources WHERE id=$1)))) ORDER BY started_at, id LIMIT 1`],
+  },
+  {
     from: 'src/core/persistence/applied-watermark.ts:104 readCheckoutRoot',
     case: { method: 'readSourceCheckoutRoot', variant: 'default', run: e => e.readSourceCheckoutRoot('default', null) },
     texts: [`SELECT s.incarnation::text AS incarnation,
@@ -3489,6 +3571,12 @@ const PINS: Pin[] = [
        UNION ALL SELECT client_id AS name, member_id FROM oauth_clients WHERE client_id = ANY($1::text[]) AND deleted_at IS NULL`],
   },
   {
+    from: 'src/core/access/member-facts.ts:170 ownMemberFactIds (a member caller), at 83c207dc3c',
+    case: { method: 'readOwnMemberFactIds', variant: 'member', run: e => withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true }, () => e.readOwnMemberFactIds('default', [1, 2])) },
+    texts: () => withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true }, () =>
+      [`SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND source_id = $2 AND ${memberFactAdmitSql('facts')}`]),
+  },
+  {
     from: 'src/core/link-reconciliation.ts:229 fileLinkOwnership attendance origins (at 90ede8f55a)',
     case: { method: 'listAttendedOriginSlugs', variant: 'default', run: e => e.listAttendedOriginSlugs('default') },
     texts: [`SELECT DISTINCT o.slug FROM links l
@@ -3505,6 +3593,18 @@ const PINS: Pin[] = [
                        AND (m.wanted_head IS NULL OR m.wanted_head IS DISTINCT FROM s.last_commit))) AS first_due_at
          FROM sources s LEFT JOIN sync_notifier_sources n ON n.source_id = s.id AND n.source_incarnation IS NOT DISTINCT FROM s.incarnation::text
         WHERE s.id = ANY($1::text[])`],
+  },
+  {
+    from: 'src/core/persistence/sync-status.ts:297 cursorHeader (at 21cd64e151)',
+    case: { method: 'readManagedSyncCursorHeader', variant: 'default', run: e => e.readManagedSyncCursorHeader('default', '1', 'k') },
+    texts: [`SELECT completed_keys->0 AS header, fingerprint AS key FROM op_checkpoints WHERE op='managed-sync' AND completed_keys->0->>'sourceId'=$1 AND completed_keys->0->>'incarnation'=$2
+      ORDER BY (fingerprint=$3) DESC, updated_at DESC LIMIT 1`],
+  },
+  {
+    from: 'src/core/persistence/sync-status.ts:304 retiredCursorStands (at 21cd64e151)',
+    case: { method: 'readRetiredManagedSyncCursor', variant: 'default', run: e => e.readRetiredManagedSyncCursor('default', '1') },
+    texts: [`SELECT to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS first_seen FROM op_checkpoints
+    WHERE op='managed-sync' AND completed_keys->0->>'sourceId'=$1 AND completed_keys->0->>'incarnation'<>$2 AND COALESCE(completed_keys->0->>'done','false')<>'true' ORDER BY updated_at LIMIT 1`],
   },
   {
     from: 'src/core/persistence/sync-status.ts:364 readSyncStatus (source row) (at 21cd64e151, with the Apple Contacts review columns main adds at c9e289dbed)',
@@ -3525,6 +3625,67 @@ const PINS: Pin[] = [
       ${admissionSql.joins}
       WHERE s.id=$1 AND s.archived IS NOT TRUE`];
     },
+  },
+  {
+    from: 'src/core/persistence/sync-status.ts:380 readSyncStatus (committed row) (at 21cd64e151)',
+    case: { method: 'readSyncStatusCommittedRow', variant: 'default', run: e => e.readSyncStatusCommittedRow('default') },
+    texts: () => [`SELECT count(*) AS n, EXISTS (SELECT 1 FROM persistence_effects e
+      WHERE e.source_id=$1 AND e.kind='git' AND e.state IN ('queued','running','failed') AND e.error_code IN ('targets_parked', ${GIT_PUSH_CODES.map(code => `'${code}'`).join(',')})
+        AND NOT (e.data ? 'settled')) AS git_push_held,
+      EXISTS (SELECT 1 FROM derived_generations g WHERE g.source_id=$1 AND g.kind IN ('fact_fence','take_fence') AND g.state='held') AS fence_held,
+      (SELECT max(r.completed_at) FROM persistence_source_bindings b JOIN persistence_requests r ON r.worktree_id=b.worktree_id AND r.source_incarnation=b.source_incarnation
+        WHERE b.source_id=$1 AND r.state='committed' AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%') AS last_committed_at
+    FROM persistence_requests WHERE source_id=$1 AND state='committed'
+    AND intent->>'kind' IN ('managed_sync_import','managed_sync_delete') AND completed_at > now() - interval '10 minutes'`],
+  },
+  {
+    from: 'src/core/persistence/sync-status.ts:589 recoveryProbe (at 21cd64e151)',
+    case: { method: 'readSyncRecoveryProbeRow', variant: 'default', run: e => e.readSyncRecoveryProbeRow('default', { timeoutMs: 2_000 }) },
+    // The `timeoutMs` option wraps the statement in the engine's statement-timeout transaction, as the caller's executeRaw did.
+    texts: ['BEGIN READ WRITE; SET LOCAL statement_timeout = 2000', `SELECT (SELECT count(*) FROM persistence_requests WHERE source_id=$1 AND recovery IS NOT NULL) AS n, f.request_id::text AS request_id, f.slug,
+         f.blocked_reason IN ('unexpected_staging_bytes','unexpected_file_bytes') AS blocked
+       FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT request_id, slug, blocked_reason FROM persistence_requests WHERE source_id=$1 AND recovery IS NOT NULL ORDER BY sequence LIMIT 1) f ON true`, 'COMMIT'],
+  },
+  {
+    from: 'src/core/persistence/sync-failures.ts:171 readManagedSyncFailures (at 21cd64e151)',
+    case: { method: 'readManagedSyncFailureRows', variant: 'default', run: e => e.readManagedSyncFailureRows(['default']) },
+    texts: [`
+    SELECT c.fingerprint AS cursor_key,jsonb_build_object('sourceId',s.id,'incarnation',s.incarnation,'runId',c.completed_keys->0->>'runId',
+      'index',c.completed_keys->0->'index','target',c.completed_keys->0->>'target',
+      'syncOptions',c.completed_keys->0->'syncOptions','processingOptions',c.completed_keys->0->'processingOptions',
+      'pending',jsonb_build_object('requestId',c.completed_keys->0->'pending'->>'requestId')) AS value,
+      CASE WHEN r.id IS NULL THEN NULL ELSE jsonb_build_object('state',r.state,'request_id',r.request_id,'error_code',r.error_code,'error_message',r.error_message,'error_detail',r.error_detail) END AS receipt,
+      f.completed_keys->0 AS failure,m.completed_keys->((c.completed_keys->0->>'index')::int)->>'path' AS path,c.updated_at
+    FROM op_checkpoints c
+    JOIN sources s ON s.id=c.completed_keys->0->>'sourceId' AND s.incarnation::text=c.completed_keys->0->>'incarnation'
+    LEFT JOIN persistence_requests r ON r.source_id=s.id AND r.source_incarnation=s.incarnation AND r.request_id=(c.completed_keys->0->'pending'->>'requestId')::uuid
+      AND r.principal_id=c.completed_keys->0->'authority'->'writer'->'principal'->>'id'
+      AND r.principal_kind=c.completed_keys->0->'authority'->'writer'->'principal'->>'kind'
+    LEFT JOIN op_checkpoints f ON f.op='managed-sync-failure' AND f.fingerprint=c.fingerprint
+    LEFT JOIN op_checkpoints m ON m.op='managed-sync-manifest' AND m.fingerprint=c.completed_keys->0->>'runId'
+    WHERE c.op='managed-sync' AND COALESCE(c.completed_keys->0->>'done','false')<>'true'
+      AND ($1::text[] IS NULL OR s.id=ANY($1::text[]))`],
+  },
+  {
+    from: 'src/core/persistence/sync-failures.ts:202 readManagedSyncFailures (orphaned failures) (at 21cd64e151)',
+    case: { method: 'readOrphanedManagedSyncFailureRows', variant: 'default', run: e => e.readOrphanedManagedSyncFailureRows(null) },
+    texts: [`
+    SELECT f.completed_keys->0 AS failure FROM op_checkpoints f
+    JOIN sources s ON s.id=f.completed_keys->0->>'source_id' AND s.incarnation::text=f.completed_keys->0->>'source_incarnation'
+    WHERE f.op='managed-sync-failure' AND ($1::text[] IS NULL OR s.id=ANY($1::text[]))
+      AND NOT EXISTS(SELECT 1 FROM op_checkpoints c WHERE c.op='managed-sync' AND c.fingerprint=f.fingerprint)`],
+  },
+  {
+    from: 'src/core/persistence/sync-drain.ts:807 engineStallProbe head (at 21cd64e151)',
+    case: { method: 'readSyncHeadRequestRow', variant: 'default', run: e => e.readSyncHeadRequestRow('default', { timeoutMs: 2_000 }) },
+    // The `timeoutMs` option wraps the statement in the engine's statement-timeout transaction, as the caller's executeRaw did.
+    texts: ['BEGIN READ WRITE; SET LOCAL statement_timeout = 2000', `SELECT h.state AS head_state, h.id::text AS head_request_id, h.request_id::text AS head_write_request_id, h.claim_phase AS head_claim_phase, h.execution_token::text AS head_token,
+           (h.claim_expires_at IS NOT NULL AND h.claim_expires_at < now()) AS head_lapsed, h.intent->>'kind' AS head_kind
+         FROM persistence_source_bindings b
+         JOIN sources s ON s.id = b.source_id AND s.incarnation = b.source_incarnation
+         JOIN LATERAL (SELECT e.id, e.request_id, e.state, e.claim_phase, e.execution_token, e.claim_expires_at, e.intent FROM persistence_requests e
+           WHERE e.worktree_id = b.worktree_id AND e.state IN ('queued','running','recovering') ORDER BY (e.state <> 'running'), e.sequence LIMIT 1) h ON true
+         WHERE b.source_id = $1`, 'COMMIT'],
   },
   {
     from: 'src/core/sync-identity-downgrades.ts:114 listIdentityDowngrades (at 21cd64e151)',
@@ -3738,6 +3899,79 @@ const PINS: Pin[] = [
         WHERE s.id = ANY($1::text[])`],
   },
   {
+    from: 'src/core/persistence/sync-status.ts:297 cursorHeader (at 21cd64e151)',
+    case: { method: 'readManagedSyncCursorHeader', variant: 'default', run: e => e.readManagedSyncCursorHeader('default', '1', 'k') },
+    texts: [`SELECT completed_keys->0 AS header, fingerprint AS key FROM op_checkpoints WHERE op='managed-sync' AND completed_keys->0->>'sourceId'=$1 AND completed_keys->0->>'incarnation'=$2
+      ORDER BY (fingerprint=$3) DESC, updated_at DESC LIMIT 1`],
+  },
+  {
+    from: 'src/core/persistence/sync-status.ts:304 retiredCursorStands (at 21cd64e151)',
+    case: { method: 'readRetiredManagedSyncCursor', variant: 'default', run: e => e.readRetiredManagedSyncCursor('default', '1') },
+    texts: [`SELECT to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS first_seen FROM op_checkpoints
+    WHERE op='managed-sync' AND completed_keys->0->>'sourceId'=$1 AND completed_keys->0->>'incarnation'<>$2 AND COALESCE(completed_keys->0->>'done','false')<>'true' ORDER BY updated_at LIMIT 1`],
+  },
+  {
+    from: 'src/core/persistence/sync-status.ts:380 readSyncStatus (committed row) (at 21cd64e151)',
+    case: { method: 'readSyncStatusCommittedRow', variant: 'default', run: e => e.readSyncStatusCommittedRow('default') },
+    texts: () => [`SELECT count(*) AS n, EXISTS (SELECT 1 FROM persistence_effects e
+      WHERE e.source_id=$1 AND e.kind='git' AND e.state IN ('queued','running','failed') AND e.error_code IN ('targets_parked', ${GIT_PUSH_CODES.map(code => `'${code}'`).join(',')})
+        AND NOT (e.data ? 'settled')) AS git_push_held,
+      EXISTS (SELECT 1 FROM derived_generations g WHERE g.source_id=$1 AND g.kind IN ('fact_fence','take_fence') AND g.state='held') AS fence_held,
+      (SELECT max(r.completed_at) FROM persistence_source_bindings b JOIN persistence_requests r ON r.worktree_id=b.worktree_id AND r.source_incarnation=b.source_incarnation
+        WHERE b.source_id=$1 AND r.state='committed' AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%') AS last_committed_at
+    FROM persistence_requests WHERE source_id=$1 AND state='committed'
+    AND intent->>'kind' IN ('managed_sync_import','managed_sync_delete') AND completed_at > now() - interval '10 minutes'`],
+  },
+  {
+    from: 'src/core/persistence/sync-status.ts:589 recoveryProbe (at 21cd64e151)',
+    case: { method: 'readSyncRecoveryProbeRow', variant: 'default', run: e => e.readSyncRecoveryProbeRow('default', { timeoutMs: 2_000 }) },
+    // The `timeoutMs` option wraps the statement in the engine's statement-timeout transaction, as the caller's executeRaw did.
+    texts: ['BEGIN READ WRITE; SET LOCAL statement_timeout = 2000', `SELECT (SELECT count(*) FROM persistence_requests WHERE source_id=$1 AND recovery IS NOT NULL) AS n, f.request_id::text AS request_id, f.slug,
+         f.blocked_reason IN ('unexpected_staging_bytes','unexpected_file_bytes') AS blocked
+       FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT request_id, slug, blocked_reason FROM persistence_requests WHERE source_id=$1 AND recovery IS NOT NULL ORDER BY sequence LIMIT 1) f ON true`, 'COMMIT'],
+  },
+  {
+    from: 'src/core/persistence/sync-failures.ts:171 readManagedSyncFailures (at 21cd64e151)',
+    case: { method: 'readManagedSyncFailureRows', variant: 'default', run: e => e.readManagedSyncFailureRows(['default']) },
+    texts: [`
+    SELECT c.fingerprint AS cursor_key,jsonb_build_object('sourceId',s.id,'incarnation',s.incarnation,'runId',c.completed_keys->0->>'runId',
+      'index',c.completed_keys->0->'index','target',c.completed_keys->0->>'target',
+      'syncOptions',c.completed_keys->0->'syncOptions','processingOptions',c.completed_keys->0->'processingOptions',
+      'pending',jsonb_build_object('requestId',c.completed_keys->0->'pending'->>'requestId')) AS value,
+      CASE WHEN r.id IS NULL THEN NULL ELSE jsonb_build_object('state',r.state,'request_id',r.request_id,'error_code',r.error_code,'error_message',r.error_message,'error_detail',r.error_detail) END AS receipt,
+      f.completed_keys->0 AS failure,m.completed_keys->((c.completed_keys->0->>'index')::int)->>'path' AS path,c.updated_at
+    FROM op_checkpoints c
+    JOIN sources s ON s.id=c.completed_keys->0->>'sourceId' AND s.incarnation::text=c.completed_keys->0->>'incarnation'
+    LEFT JOIN persistence_requests r ON r.source_id=s.id AND r.source_incarnation=s.incarnation AND r.request_id=(c.completed_keys->0->'pending'->>'requestId')::uuid
+      AND r.principal_id=c.completed_keys->0->'authority'->'writer'->'principal'->>'id'
+      AND r.principal_kind=c.completed_keys->0->'authority'->'writer'->'principal'->>'kind'
+    LEFT JOIN op_checkpoints f ON f.op='managed-sync-failure' AND f.fingerprint=c.fingerprint
+    LEFT JOIN op_checkpoints m ON m.op='managed-sync-manifest' AND m.fingerprint=c.completed_keys->0->>'runId'
+    WHERE c.op='managed-sync' AND COALESCE(c.completed_keys->0->>'done','false')<>'true'
+      AND ($1::text[] IS NULL OR s.id=ANY($1::text[]))`],
+  },
+  {
+    from: 'src/core/persistence/sync-failures.ts:202 readManagedSyncFailures (orphaned failures) (at 21cd64e151)',
+    case: { method: 'readOrphanedManagedSyncFailureRows', variant: 'default', run: e => e.readOrphanedManagedSyncFailureRows(null) },
+    texts: [`
+    SELECT f.completed_keys->0 AS failure FROM op_checkpoints f
+    JOIN sources s ON s.id=f.completed_keys->0->>'source_id' AND s.incarnation::text=f.completed_keys->0->>'source_incarnation'
+    WHERE f.op='managed-sync-failure' AND ($1::text[] IS NULL OR s.id=ANY($1::text[]))
+      AND NOT EXISTS(SELECT 1 FROM op_checkpoints c WHERE c.op='managed-sync' AND c.fingerprint=f.fingerprint)`],
+  },
+  {
+    from: 'src/core/persistence/sync-drain.ts:807 engineStallProbe head (at 21cd64e151)',
+    case: { method: 'readSyncHeadRequestRow', variant: 'default', run: e => e.readSyncHeadRequestRow('default', { timeoutMs: 2_000 }) },
+    // The `timeoutMs` option wraps the statement in the engine's statement-timeout transaction, as the caller's executeRaw did.
+    texts: ['BEGIN READ WRITE; SET LOCAL statement_timeout = 2000', `SELECT h.state AS head_state, h.id::text AS head_request_id, h.request_id::text AS head_write_request_id, h.claim_phase AS head_claim_phase, h.execution_token::text AS head_token,
+           (h.claim_expires_at IS NOT NULL AND h.claim_expires_at < now()) AS head_lapsed, h.intent->>'kind' AS head_kind
+         FROM persistence_source_bindings b
+         JOIN sources s ON s.id = b.source_id AND s.incarnation = b.source_incarnation
+         JOIN LATERAL (SELECT e.id, e.request_id, e.state, e.claim_phase, e.execution_token, e.claim_expires_at, e.intent FROM persistence_requests e
+           WHERE e.worktree_id = b.worktree_id AND e.state IN ('queued','running','recovering') ORDER BY (e.state <> 'running'), e.sequence LIMIT 1) h ON true
+         WHERE b.source_id = $1`, 'COMMIT'],
+  },
+  {
     from: 'src/core/sync-identity-downgrades.ts:114 listIdentityDowngrades (at 21cd64e151)',
     case: { method: 'readIdentityDowngradeRows', variant: 'default', run: e => e.readIdentityDowngradeRows(['default']) },
     texts: () => [`SELECT dg.completed_keys->0 AS record, np.slugs AS new_slugs FROM op_checkpoints dg JOIN pages p ON p.id::text = dg.fingerprint
@@ -3856,6 +4090,19 @@ const PINS: Pin[] = [
     JOIN pages o ON o.id=l.origin_page_id WHERE o.source_id=$1 AND l.link_source IN ('markdown','wikilink-resolved','frontmatter')
       AND l.link_type='attended' AND l.to_page_id=l.origin_page_id AND o.slug = ANY($2::text[])`],
   },
+  // The takes publication's prepare step and a remote takes write's holder check, copied verbatim from their callers.
+  {
+    from: 'src/core/persistence/takes-prepare.ts:276 the resolved_at stamp (at a6e972420c)',
+    case: { method: 'stampTakeResolvedAt', variant: 'default', run: e => e.stampTakeResolvedAt(1, 2, '2026-11-20') },
+    texts: ['UPDATE takes SET resolved_at=$3::timestamptz WHERE page_id=$1 AND row_num=$2'],
+  },
+  {
+    from: 'src/core/persistence/takes-prepare.ts:261 the request\'s takeHoldersUsed (at a6e972420c)',
+    case: { method: 'recordTakeHoldersUsed', variant: 'default', run: e => e.recordTakeHoldersUsed('00000000-0000-4000-8000-000000000001', ['world']) },
+    texts: [`UPDATE persistence_requests
+      SET authority=jsonb_set(authority,'{takeHoldersUsed}',$2::text::jsonb)
+      WHERE id=$1::uuid`],
+  },
   {
     from: 'src/core/persistence/authority.ts:279 authorizeStoredTakeHolders (at a6e972420c)',
     case: { method: 'listTakeHoldersAtRows', variant: 'default', run: e => e.listTakeHoldersAtRows(1, [2, 3]) },
@@ -3894,6 +4141,45 @@ const PINS: Pin[] = [
         ORDER BY p.id LIMIT 500`],
   },
   {
+    from: 'src/core/persistence/graduation-drain.ts:47 graduationBlockers (PENDING_REQUESTS_SQL; at 85ad984039)',
+    case: { method: 'listGraduationPendingRequests', variant: 'default', run: e => e.listGraduationPendingRequests() },
+    texts: [`SELECT r.request_id::text AS request_id, r.source_id, r.operation, r.state,
+    r.recovery IS NOT NULL AS recovering, r.blocked_reason, w.owner_host_id::text AS owner_host_id
+  FROM persistence_requests r LEFT JOIN persistence_worktrees w ON w.id = r.worktree_id
+  WHERE r.state IN ('queued', 'deferred', 'running', 'recovering') OR r.recovery IS NOT NULL
+  ORDER BY r.sequence`],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:61 graduationBlockers (the recovering topology changes; at 85ad984039)',
+    case: { method: 'listGraduationTopologyRecoveries', variant: 'default', run: e => e.listGraduationTopologyRecoveries() },
+    texts: ["SELECT id::text AS id, operation, source_id, request_id::text AS request_id, (state = 'recovering' AND recovery IS NULL) AS admission, COALESCE(outcome->>'expired_only', 'false') = 'true' AS automatic FROM persistence_topology_changes WHERE state = 'recovering' OR recovery IS NOT NULL ORDER BY created_at"],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:71 graduationBlockers (the recovering effects; at 85ad984039)',
+    case: { method: 'listGraduationEffectRecoveries', variant: 'default', run: e => e.listGraduationEffectRecoveries() },
+    texts: [`SELECT e.id::text AS id, e.kind, e.state, e.error_code, COALESCE(e.source_id, r.source_id) AS source_id, r.request_id::text AS request_id
+     FROM persistence_effects e JOIN persistence_requests r ON r.id = e.request_id WHERE e.recovery IS NOT NULL ORDER BY e.id`],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:81 graduationBlockers (the host bindings of other hosts; at 85ad984039)',
+    case: { method: 'listForeignHostBindings', variant: 'default', run: e => e.listForeignHostBindings('00000000-0000-4000-8000-000000000001') },
+    texts: [`SELECT b.worktree_id::text AS worktree_id, b.host_id::text AS host_id,
+       (SELECT s.source_id FROM persistence_source_bindings s WHERE s.worktree_id = b.worktree_id ORDER BY s.source_id COLLATE "C" LIMIT 1) AS source_id
+     FROM persistence_host_bindings b WHERE b.host_id <> $1::uuid ORDER BY b.worktree_id, b.host_id`],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:89 graduationBlockers (the bound_source_id column check; at 85ad984039)',
+    case: { method: 'hasOAuthBoundSourceColumn', variant: 'default', run: e => e.hasOAuthBoundSourceColumn() },
+    texts: [`SELECT EXISTS (SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'oauth_clients' AND column_name = 'bound_source_id') AS present`],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:92 graduationBlockers (the dangling OAuth clients; at 85ad984039)',
+    case: { method: 'listDanglingOAuthClients', variant: 'default', run: e => e.listDanglingOAuthClients() },
+    texts: [`SELECT c.client_id, c.client_name, c.bound_source_id
+      FROM oauth_clients c WHERE c.bound_source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = c.bound_source_id) ORDER BY c.client_id COLLATE "C"`],
+  },
+  {
     from: 'src/core/persistence/mirror-read-only.ts:50 isMirrorOnlyPage (the page\'s database-only reason; at 85ad984039)',
     case: { method: 'readPageDatabaseOnlyReason', variant: 'default', run: e => e.readPageDatabaseOnlyReason('default', 'notes/a') },
     texts: ['SELECT database_only_reason FROM pages WHERE source_id=$1 AND slug=$2'],
@@ -3902,6 +4188,11 @@ const PINS: Pin[] = [
     from: 'src/core/persistence/unbound-source.ts:181 isUnboundSourcePage (the same statement; at 85ad984039)',
     case: { method: 'readPageDatabaseOnlyReason', variant: 'unbound', run: e => e.readPageDatabaseOnlyReason('default', 'notes/b') },
     texts: ['SELECT database_only_reason FROM pages WHERE source_id=$1 AND slug=$2'],
+  },
+  {
+    from: 'src/core/persistence/recovery-resolve.ts:583 readResolutions (the finished resolutions of one preview hash; at 85ad984039)',
+    case: { method: 'listPreviewHashCheckpoints', variant: 'default', run: e => e.listPreviewHashCheckpoints('recovery-resolution', 'H') },
+    texts: ["SELECT completed_keys FROM op_checkpoints WHERE op=$1 AND completed_keys->0->>'preview_hash'=$2 ORDER BY fingerprint COLLATE \"C\""],
   },
   // The observed-date read of the facts arm and recall's date header (search/evidence-date.ts factObservationDates).
   {

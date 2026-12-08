@@ -1,15 +1,16 @@
-
+import type { HorizonBasis, HorizonScanRow, TakeHorizonRow } from '../engine-sql/takes-reads.ts';
 /**
  * The read-command, embedding-catalog, entity, takes, trust-tier and memory-mutation statements of BrainEngine.
  * Declarations moved verbatim out of engine.ts; `BrainEngine` extends this interface, so the member set is unchanged.
  */
-import type { AbandonedTakeRow, HolderResolvedTakeRow, PageTierRef, PurgeTakesSpec, TakePreimage, TakePreimageRead, TakeTrustRef, TakesLeavingFence } from '../engine-sql/takes-reads.ts';
+import type { AbandonedTakeRow, HeldFenceTakeRow, HeldFenceTakeSpec, HolderResolvedTakeRow, PageTierRef, PurgeTakesSpec, TakePreimage, TakePreimageRead, TakeTrustRef, TakesLeavingFence } from '../engine-sql/takes-reads.ts';
 import type { AmendmentNotAppliedRow, AmendmentsNotAppliedSpec, BeliefHistoryRowQuery, CoreEditNoticeRow, CorePageRow, CorePageRowSpec, CursorEditionRow, PageIdRef, PageVersionEditionRow, TrustScanRow, TrustScanRowSpec, TrustScanTable, UnscannedTrustSpec, ValidTimeIdentityRow, ValidTimeIdentitySpec, ValidTimePickSpec } from '../engine-sql/trust-tier-reads.ts';
 import type { BodyManifestMeta, BodyManifestOutline, BodyManifestRow, ExportPageKey, ExportPageKeyQuery, ExportPageRow, ExportWithdrawalRow, FactPurgeTombstone, TakePurgeTombstone, NormalizedFenceLines, SegmentedPageHead } from '../engine-sql/export-reads.ts';
 import type { BriefEntityPageOpts, BriefEntityPageRow, ReflexPageMatch, ReflexPageRow, ReflexScope } from '../engine-sql/reflex-reads.ts';
 import type * as BriefReadsSql from '../engine-sql/brief-reads.ts';
 import type * as ConceptRebuildSql from '../engine-sql/concept-rebuild.ts';
 import type * as EmbeddingCatalogSql from '../engine-sql/embedding-catalog.ts';
+import type * as GraduationDrainSql from '../engine-sql/graduation-drain.ts';
 import type * as FileClaimsSql from '../engine-sql/file-claims.ts';
 import type * as ChronicleReadsSql from '../engine-sql/chronicle-reads.ts';
 import type { CoverageCountOpts, EntityAnchoredPages, EntityCardMatch, EntityCardRow, ExtractionLagCounts, ExtractionLagQuery, FuzzyEntityCandidateRow, IgnoredLabelPageRow, InboundLinkerCountRow, LivePageTypeRow, MentionDueCountAt, MentionDueQuery, MentionIndexRecount, MentionIndexStatusRow, NameVariantCandidateQuery, NameVariantCandidateRow, PrefixCandidateQuery, PrefixCandidateRow, PrefixTitleRow, ResolverPrivacy, RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery, SiblingCandidateRow, SlugPatternPageRow, TextMentionPageRow, TrigramCandidateQuery, TrigramCandidateRow, VariantPageRow, NameVariantCardCandidateRow } from '../engine-sql/entity-reads.ts';
@@ -97,6 +98,24 @@ export interface ReadStatementMembers {
   listUnattributedFacts(opts: { sourceIds: string[]; worldOnly: boolean; excludePrivateProvenance: boolean; limit: number; offset: number }): Promise<UnattributedFactRow[]>;
   /** Missing link targets in scope, most-referenced first, with their total; `excludePrivate` drops private origins and private bare-name matches. */
   listWantedPages(opts: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number }): Promise<{ total: number; rows: WantedPageRow[] }>;
+
+  // The engine graduation drain's blocker reads (engine-sql/graduation-drain.ts) and the recovery-resolution replay read
+  // (engine-sql/op-checkpoint.ts). Each ran through executeRaw in its caller; the Rust engine answers from its journal,
+  // topology, worktree, client and checkpoint records.
+  /** The requests queued, deferred, running or recovering, or holding a recovery record, with their worktree's owner, by sequence. */
+  listGraduationPendingRequests(): Promise<GraduationDrainSql.GraduationPendingRequest[]>;
+  /** The topology changes that are recovering or hold a recovery record, oldest first. */
+  listGraduationTopologyRecoveries(): Promise<GraduationDrainSql.GraduationTopologyRecovery[]>;
+  /** The effects that hold a recovery record, by effect id. */
+  listGraduationEffectRecoveries(): Promise<GraduationDrainSql.GraduationEffectRecovery[]>;
+  /** The host bindings of every host but `hostId`, by worktree then host, each with its worktree's byte-first source. */
+  listForeignHostBindings(hostId: string): Promise<GraduationDrainSql.ForeignHostBinding[]>;
+  /** Whether `oauth_clients` has the `bound_source_id` column. */
+  hasOAuthBoundSourceColumn(): Promise<boolean>;
+  /** The OAuth clients bound to a source that does not exist, by client id in byte order. */
+  listDanglingOAuthClients(): Promise<GraduationDrainSql.DanglingOAuthClient[]>;
+  /** The checkpoint rows of `op` whose first record names `previewHash`, by fingerprint in byte order. */
+  listPreviewHashCheckpoints(op: string, previewHash: string): Promise<Array<{ completed_keys: unknown[] }>>;
   // The recorded-origin census (engine-sql/file-claims.ts): persistence/file-claims.ts findLiveFileClaimants ran both
   // through executeRaw. The Rust engine scans the source's page records with the same name predicates.
   /** The highest page id the source has ever kept (soft-deleted pages included), or 0 for a source with no page. */
@@ -249,6 +268,8 @@ export interface ReadStatementMembers {
   listWalkChunkRows(chunkIds: readonly number[]): Promise<import('../engine-sql/chunk-reads.ts').WalkChunkRow[]>;
   /** The takes a fact purge removes: consolidated from a purged fact, or echoing the purged claim. */
   planFactPurgeTakes(spec: PurgeTakesSpec): Promise<Array<{ id: number; page_id: number }>>;
+  /** The page's stored takes, row number to claim. */
+  listTakeRowsForPage(pageId: number): Promise<Array<{ row_num: number; claim: string }>>;
   /** The stored provenance (`facts.source`) of these facts of the source. */
   listFactProvenance(sourceId: string, ids: number[]): Promise<Array<{ id: number | string; source: string | null }>>;
   /** The takes generation adapter's before-states: the takes a write deletes (`gone`) or replaces at their row number, by row number. */
@@ -275,6 +296,22 @@ export interface ReadStatementMembers {
    * (FOR UPDATE, on the purge transaction) check one delete instant.
    */
   readHeldConcept(pageId: number): Promise<{ deleted_us: string } | null>;
+  isConceptStillHeld(pageId: number, deletedUs: string): Promise<boolean>;
+  lockHeldConcept(pageId: number, sourceId: string, slug: string, deletedUs: string): Promise<boolean>;
+  /** How many of `members` are live at their named revision (FOR SHARE on the publication transaction). */
+  lockLiveConceptMembers(sourceId: string, members: ReadonlyArray<{ slug: string; revision: string }>): Promise<number>;
+  /** The live pages among `slugs`, with their revisions. */
+  listLiveConceptMemberRevisions(sourceId: string, slugs: readonly string[]): Promise<Array<{ slug: string; revision: string }>>;
+  /** Links into the page from other live pages, except concept provenance, as JSON rows of the carried columns. */
+  listConceptIncomingLinks(pageId: number): Promise<unknown[]>;
+  /** Point `incoming` (from listConceptIncomingLinks of `oldId`) at the live page at `slug`; null when no page is live there. */
+  carryConceptIncomingLinks(sourceId: string, slug: string, incoming: readonly unknown[], oldId: number): Promise<{ id: number; carried: number } | null>;
+  /** When a tombstone's `hours` recovery window ends (ISO, UTC) and whether it has; null for a live or missing page. */
+  readTombstoneWindow(pageId: number, hours: number): Promise<{ until: string; past: boolean } | null>;
+  /** What on or about the concept row synthesis did not write (the stated kinds), with its bounded lead and segmented mark. */
+  readConceptStatedKinds(pageId: number, sourceId: string, slug: string, lists: ConceptRebuildSql.StatedKindLists): Promise<ConceptRebuildSql.ConceptStatedRow>;
+  /** Who may read the page row with the id, live or deleted, as the read predicate decides it; null when no row has it. */
+  readRebuildAccess(pageId: number): Promise<ConceptRebuildSql.RebuildAccess | null>;
   /** Every held concept, by source then slug, with whether it is private and whether a live member page is. */
   readHeldConceptRows(): Promise<ConceptRebuildSql.HeldConceptRow[]>;
   /**
@@ -284,6 +321,12 @@ export interface ReadStatementMembers {
    * foreign key constraints, refused by name on a store that keeps no list of its references.
    */
   listCatalogRelations(): Promise<GraduationCatalogSql.CatalogRelations>;
+  readCatalogSchemaVersion(): Promise<number | null>;
+  listCatalogForeignKeys(): Promise<GraduationCatalogSql.CatalogForeignKey[]>;
+  /** The page's stored takes by row number while its take_fence generation is held `fence_absent`; none otherwise. */
+  listHeldFenceTakeRows(spec: HeldFenceTakeSpec): Promise<HeldFenceTakeRow[]>;
+  /** The take at a page's row number with its claim and stored trust tier; null when the page has none there. */
+  readTakeRowTrust(pageId: number, rowNum: number): Promise<{ id: number; claim: string; trust_tier: string } | null>;
   /** A take by id with its page's source, its trust tier and origin, whether it is active and its page quarantined. */
   readTakeTrustRef(id: number): Promise<TakeTrustRef | null>;
   // `gbrain extract takes` reads and delete (engine-sql/takes-reads.ts).
@@ -389,4 +432,14 @@ export interface ReadStatementMembers {
   invalidateWithdrawnPages(sourceId: string, slugs: readonly string[]): Promise<Array<{ id: number; slug: string; knowledge_revision: string }>>;
   /** Whether a withdrawal or purge tombstone covers a claim of a malformed fence, for `subject` or any subject when null (engine-sql/withdrawal-fence.ts). */
   hasWithdrawnFenceClaim(sourceId: string, claims: ReadonlyArray<{ claim: string; visibility: string | null }>, subject: string | null): Promise<boolean>;
+
+upsertTakeHorizon(h: { takeId: number; claimSha256: string; horizonDate: string; basis: HorizonBasis }): Promise<void>;
+
+readTakeClaim(takeId: number): Promise<string | null>;
+
+listTakeHorizons(takeIds: readonly number[] | null): Promise<TakeHorizonRow[]>;
+
+listHorizonScanRows(sourceId: string | null): Promise<HorizonScanRow[]>;
+
+deleteTakeHorizon(takeId: number): Promise<boolean>;
 }

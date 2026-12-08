@@ -269,6 +269,16 @@ describe('fact reads sort source ids, slugs and subjects by byte', () => {
     expect(out).toEqual(['a-z', 'ab']);
     return out;
   });
+
+  parityTest('listFactWithdrawalKeys lists the keys of one claim by byte subject, and cuts by that order', {
+    methods: ['insertFactWithdrawal', 'listFactWithdrawalKeys'],
+  }, async (engine) => {
+    for (const subject of TEXT) await engine.insertFactWithdrawal('default', 'private', 'Same claim', subject, null);
+    const all = (await engine.listFactWithdrawalKeys('default', 100)).map((k) => k.subject);
+    const cut = (await engine.listFactWithdrawalKeys('default', 2)).map((k) => k.subject);
+    expect({ all, cut }).toEqual({ all: BYTES, cut: BYTES.slice(0, 2) });
+    return { all, cut };
+  });
 });
 
 describe('link and graph reads sort page slugs and provenance tags by byte', () => {

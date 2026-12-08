@@ -3,6 +3,10 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const FACTS_MEMBERS = {
+  listReadablePageSlugs: 'facts',
+  upsertFactRelinkAttempt: 'facts',
+  listFactRelinkOutcomes: 'facts',
+  deleteFactRelinkMemos: 'facts',
   // facts
   pageCollapseFacts: 'facts',
   insertFact: 'facts',
@@ -33,6 +37,7 @@ export const FACTS_MEMBERS = {
   readLiveFenceFactAt: 'facts',
   listFactsAboveWriter: 'facts',
   readTierProjectionPage: 'facts',
+  readPageInlineBody: 'facts',
   restorePageTrust: 'pages',
   listHeldFenceCells: 'facts',
   readFenceOverlayRows: 'facts',
@@ -52,6 +57,7 @@ export const FACTS_MEMBERS = {
   countUnconsolidatedFactsBySource: 'facts',
   maxFenceRowNum: 'facts',
   readFenceRowOccupant: 'facts',
+  listStoredFenceFactRows: 'facts',
   countWorldFacts: 'facts',
   listPhantomFactRows: 'facts',
   listCanonicalFenceRowNums: 'facts',
@@ -124,6 +130,11 @@ export const FACTS_MEMBERS = {
   listPageMirrorTakeHashes: 'facts',
   countPageCascadeRows: 'facts',
   listPageVersionSourcePaths: 'facts',
+  listPagePurgeTombstones: 'facts',
+  listPagePurgeRows: 'facts',
+  deletePagePurgeTombstones: 'facts',
+  deleteFactPurgesByRequests: 'facts',
+  deleteTakePurgesByRequests: 'facts',
   // The deletes and reads of a page purge's sweep and of its segment storage (engine-sql/page-purge-sweep.ts).
   deletePurgedPageTrustProposals: 'facts',
   deletePurgedPageHolds: 'facts',
@@ -134,6 +145,7 @@ export const FACTS_MEMBERS = {
   listPageSegmentShas: 'facts',
   countPageManifestRows: 'facts',
   deletePageStagings: 'facts',
+  deletePageSegmentTexts: 'facts',
   sweepPageTextsForClaims: 'facts',
   // The journal statements of a page purge's sweep and intent redaction (engine-sql/page-purge-journal.ts).
   listRequestsForSlugs: 'persistence_journal',
@@ -189,6 +201,7 @@ export const FACTS_MEMBERS = {
   updatePageBodyForPurge: 'facts',
   setPurgeVersionBody: 'facts',
   listPurgeVersionBodies: 'facts',
+  moveTwinFacts: 'facts',
   redactVersionChangeReasons: 'facts',
   listSegmentedVersionsForPurge: 'facts',
   abortPurgedStagings: 'facts',
@@ -220,6 +233,7 @@ export const FACTS_MEMBERS = {
   tightenDatabaseFactVisibility: 'facts',
   readFactLiveVisibility: 'facts',
   tightenFencedFactVisibility: 'facts',
+  listPageAccessKeys: 'access_control',
   listOpenTwinRows: 'access_control',
   listOpenFactsWindow: 'facts',
   countOpenFactReasons: 'facts',
@@ -228,6 +242,7 @@ export const FACTS_MEMBERS = {
   listClearDependents: 'pages',
   listContextualRetrievalModes: 'pages',
   listUnembeddedChunkPages: 'chunks',
+  readFactSnapshots: 'facts',
   listConceptLineageRows: 'pages',
   listConceptInputRows: 'pages',
   listNamedVisibilityRows: 'pages',
@@ -249,6 +264,7 @@ export const FACTS_MEMBERS = {
   listOwnerTierFacts: 'facts',
   listRestatedPrivateCopies: 'facts',
   countDerivedFactTaint: 'facts',
+  readFactEntitySlugById: 'facts',
   listLivePageTitles: 'facts',
   computeFactFingerprints: 'facts',
   listContestedProposalPairs: 'facts',
@@ -273,6 +289,7 @@ export const FACTS_MEMBERS = {
   listPoolUnbackedKeys: 'facts',
   listCallOffCueFacts: 'facts',
   listPoolEntityPairs: 'facts',
+  readOwnMemberFactIds: 'facts',
   listPooledFactRows: 'facts',
 
   // ontology
@@ -297,8 +314,12 @@ export const FACTS_MEMBERS = {
   listGlobalPurgeWithdrawals: 'facts',
   listFactWithdrawalDates: 'facts',
   moveFactWithdrawalSubject: 'facts',
+  listFactWithdrawalKeys: 'facts',
   readSourcePurgeFlags: 'facts',
   listPurgedTakeRows: 'facts',
+  // trust: the forget commit and the fact_withdrawn refusal (engine-sql/trust-withdrawals.ts)
+  lockFactForWithdrawal: 'facts',
+  readPageRevisions: 'facts',
   appendFactForgetReason: 'facts',
   // trust: the write gate's receipts and holds (engine-sql/trust-write-gate.ts)
   upsertWriteGateReceipt: 'facts',
@@ -308,6 +329,10 @@ export const FACTS_MEMBERS = {
   deleteStaleWriteGateReceipts: 'facts',
   upsertWriteGateHold: 'facts',
   listWriteGateHoldRows: 'facts',
+  listTrustAllowRuleRows: 'facts',
+  addTrustAllowRule: 'facts',
+  removeTrustAllowRule: 'facts',
+  readTrustAllowRule: 'facts',
   getWriteGateHoldRow: 'facts',
   decideWriteGateHold: 'facts',
   // trust: the trust decision queue (engine-sql/trust-proposals.ts)

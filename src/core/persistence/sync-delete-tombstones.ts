@@ -12,6 +12,7 @@
  * committed `managed_sync_delete` receipt; once that receipt is compacted it is no longer recognized.
  */
 import type { BrainEngine } from '../engine.ts';
+import { syncRows } from '../engine-sql/managed-sync-store.ts';
 
 export const SYNC_DELETE_TOMBSTONE_OP = 'sync-delete-tombstone';
 
@@ -21,12 +22,7 @@ export const SYNC_DELETE_TOMBSTONE_OP = 'sync-delete-tombstone';
  */
 export async function recordSyncDeleteTombstone(tx: Pick<BrainEngine, 'executeRaw'>,
   row: { source_id: string; source_incarnation: string; slug: string; request_id: string }, p: { passId?: string; runId?: string }): Promise<void> {
-  await tx.executeRaw(`INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
-    SELECT $1, p.id::text, jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'incarnation', $2::text, 'page_id', p.id, 'slug', p.slug,
-      'source_path', p.source_path, 'pass_id', $3::text, 'run_id', $4::text, 'request_id', $5::text, 'deleted_at', p.deleted_at)), now()
-    FROM pages p WHERE p.source_id = $6 AND p.slug = $7 AND p.deleted_at = now()
-    ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = now()`,
-  [SYNC_DELETE_TOMBSTONE_OP, row.source_incarnation, p.passId ?? null, p.runId ?? null, row.request_id, row.source_id, row.slug]);
+  await syncRows(tx, 'delete_tombstone_record', [SYNC_DELETE_TOMBSTONE_OP, row.source_incarnation, p.passId ?? null, p.runId ?? null, row.request_id, row.source_id, row.slug]);
 }
 
 /**
@@ -43,14 +39,9 @@ export const syncDeleteOrigin = (alias: string): string => `(EXISTS (SELECT 1 FR
  * Every tombstone a managed sync made whose content no live page of its source holds (`expired`: older than the cutoff),
  * whatever its age, so a purge that excludes them cannot race a tombstone across its cutoff.
  */
-export async function readUnreviewedSyncTombstones(engine: Pick<BrainEngine, 'executeRaw'>, olderThanHours: number):
+export async function readUnreviewedSyncTombstones(engine: Pick<BrainEngine, 'listUnreviewedSyncTombstones'>, olderThanHours: number):
   Promise<Array<{ id: number; source_id: string; slug: string; expired: boolean }>> {
-  const rows = await engine.executeRaw<{ id: number | string; source_id: string; slug: string; expired: boolean }>(
-    `SELECT p.id, p.source_id, p.slug, p.deleted_at < now() - ($1 || ' hours')::interval AS expired FROM pages p
-      WHERE p.deleted_at IS NOT NULL AND ${syncDeleteOrigin('p')}
-        AND NOT EXISTS (SELECT 1 FROM pages tw WHERE tw.source_id = p.source_id AND tw.deleted_at IS NULL AND tw.content_hash = p.content_hash)
-      ORDER BY p.deleted_at ASC, p.source_id ASC, p.slug ASC`, [String(Math.max(0, Math.floor(olderThanHours)))]);
-  return rows.map(row => ({ ...row, id: Number(row.id) }));
+  return engine.listUnreviewedSyncTombstones(olderThanHours);
 }
 
 /** The `blocked` entry of a tombstone an automatic purge keeps. */

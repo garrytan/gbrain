@@ -37,3 +37,32 @@ export const getWriteGateHoldRow: Member<'getWriteGateHoldRow'> = async (brain, 
 
 export const decideWriteGateHold: Member<'decideWriteGateHold'> = (brain, id, status, decidedBy) =>
   storeCall({ member: 'decideWriteGateHold' }, () => brain.decideWriteGateHold(id, status, decidedBy));
+
+const RULE_DATES = ['created_at', 'removed_at'];
+const toRule = (row: unknown): Record<string, unknown> | null =>
+  row === null || row === undefined ? null : withDates(row as Record<string, unknown>, RULE_DATES);
+
+/** A rule id as Postgres binds it to `bigint`: a fraction or a non-number fails the cast; `false` for a whole id below 1. */
+function ruleId(id: number): boolean {
+  if (!Number.isSafeInteger(id)) throw Object.assign(new Error(`invalid input syntax for type bigint: "${String(id)}"`), { code: '22P02' });
+  return id >= 1;
+}
+
+export const listTrustAllowRuleRows: Member<'listTrustAllowRuleRows'> = async (brain, opts = {}) => {
+  const rows = await storeCall({ member: 'listTrustAllowRuleRows' }, () => brain.listTrustAllowRules({
+    sourceIds: opts.sourceIds?.length ? opts.sourceIds : null, includeRemoved: opts.includeRemoved === true })) as unknown[];
+  return rows.map(row => toRule(row)!);
+};
+
+export const addTrustAllowRule: Member<'addTrustAllowRule'> = async (brain, rule) => {
+  const out = await storeCall({ member: 'addTrustAllowRule', sourceId: rule.sourceId }, () => brain.addTrustAllowRule({
+    sourceId: rule.sourceId, uriPrefix: rule.uriPrefix, reasonFamily: rule.reasonFamily, createdBy: rule.createdBy, reason: rule.reason,
+  })) as { source_active: boolean; row: unknown; created: boolean };
+  return { source_active: out.source_active, row: toRule(out.row), created: out.created };
+};
+
+export const removeTrustAllowRule: Member<'removeTrustAllowRule'> = async (brain, id, removedBy) =>
+  ruleId(id) ? toRule(await storeCall({ member: 'removeTrustAllowRule' }, () => brain.removeTrustAllowRule(id, removedBy))) : null;
+
+export const readTrustAllowRule: Member<'readTrustAllowRule'> = async (brain, id) =>
+  ruleId(id) ? toRule(await storeCall({ member: 'readTrustAllowRule' }, () => brain.readTrustAllowRule(id))) : null;
