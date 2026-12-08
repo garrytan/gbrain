@@ -4,7 +4,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { PAGES, fixedVector } from './fixture.ts';
-import { classify, compareRows, renderReport, importCommitted, hasSavedFact, writeFileAtomic, initEngineProblem, importCountProblem, writeRequestId, type ProbeRow } from './report.ts';
+import { classify, compareRows, renderReport, importCommitted, hasSavedFact, writeFileAtomic, initEngineProblem, importCountProblem, writeRequestId, pendingWriteRequestId, type ProbeRow } from './report.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
 const CLI = join(ROOT, 'src/cli.ts');
@@ -102,8 +102,9 @@ export async function runReport(out: string): Promise<ProbeRow[]> {
               const result = await client.callTool({ name: step.tool, arguments: step.args }, undefined, { timeout: 60_000 });
               let output = JSON.stringify(result), code = result.isError ? 1 : 0;
               const initial = JSON.parse((result.content as Array<{ text?: string }>)[0].text!);
-              const receiptId = writeRequestId(initial);
-              const pending = initial.code === 'write_pending' && receiptId !== undefined;
+              const pendingId = pendingWriteRequestId(initial);
+              const receiptId = pendingId ?? writeRequestId(initial);
+              const pending = result.isError && pendingId !== undefined;
               if ((!result.isError || pending) && (step.verb === 'import' || step.verb === 'remember')) {
                 code = 0;
                 const id = step.verb === 'import' ? request : receiptId;

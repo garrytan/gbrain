@@ -57,6 +57,17 @@ export function writeRequestId(body: Record<string, any>): string | undefined {
   const id = body.write_request?.request_id;
   return typeof id === 'string' ? id : undefined;
 }
+
+const FINISHED_WRITE_STATES = ['committed', 'conflict', 'failed', 'cancelled'];
+
+/** The receipt id of an admitted write still in flight. Frozen memory verbs report it as
+ * `error: 'unavailable'` with `write_error: 'write_pending'` (src/core/persistence/types.ts
+ * admittedPendingReceipt); a finished receipt or a refusal without one is not pending. */
+export function pendingWriteRequestId(body: Record<string, any>): string | undefined {
+  const flagged = [body.error, body.code, body.write_error].includes('write_pending');
+  const state = body.write_request?.state;
+  return flagged && !FINISHED_WRITE_STATES.includes(state) ? writeRequestId(body) : undefined;
+}
 const VOLATILE = new Set(['created_at', 'updated_at', 'recorded_at', 'elapsed_ms', 'duration_ms', 'latency_ms']);
 export function hasSavedFact(output: string): boolean {
   try {

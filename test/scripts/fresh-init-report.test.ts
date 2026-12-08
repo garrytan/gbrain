@@ -186,6 +186,27 @@ describe('fresh-init diagnostic second review round', () => {
     expect(polled.length).toBeGreaterThan(0);
     expect(polled.every(id => id === 'pending-nested')).toBe(true);
   });
+  test('a remember that outlives the commit wait is polled from the production pending envelope', async () => {
+    const polled: unknown[] = [];
+    const { rows } = await runStubbed({ tool: request => {
+      if (request.name === 'remember') return toolText({ error: 'unavailable', code: 'unavailable', write_error: 'write_pending', write_request: { request_id: 'pending-prod', state: 'queued', retry_after_ms: 250 } }, true);
+      if (request.name === 'get_write_request') { polled.push(request.arguments.request_id); return undefined; }
+      return undefined;
+    } });
+    expect(find(rows, 'pglite', 'mcp', 'remember').status).toBe('pass');
+    expect(polled.length).toBeGreaterThan(0);
+    expect(polled.every(id => id === 'pending-prod')).toBe(true);
+  });
+  test('a remember refused with a finished receipt is a failure and is not polled', async () => {
+    const polled: unknown[] = [];
+    const { rows } = await runStubbed({ tool: request => {
+      if (request.name === 'remember') return toolText({ error: 'unavailable', code: 'unavailable', write_error: 'storage_error', write_request: { request_id: 'failed-prod', state: 'failed', retry_after_ms: null } }, true);
+      if (request.name === 'get_write_request') { polled.push(request.arguments.request_id); return undefined; }
+      return undefined;
+    } });
+    expect(find(rows, 'pglite', 'mcp', 'remember').status).not.toBe('pass');
+    expect(polled).toEqual([]);
+  });
   test('a short import is failed in the checkpoint before the embedding wait starts', async () => {
     const seen: string[] = [];
     await runStubbed({ cli: (command, _args, out) => {
