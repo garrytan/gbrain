@@ -121,7 +121,7 @@ src/core/engine-connect.ts	kind_compare	1
 src/core/engine-open.ts	kind_compare	4
 src/core/engine-swap/collation-report.ts	kind_compare	1	the swap report names lists whose order changes only for a Postgres source; PGLite and Rust both sort text in byte order
 src/core/engine-swap/failback-owner.ts	kind_compare	2	Postgres verifies exact database ownership and database identity; PGLite owns its local store by construction and Rust checks ownerRole
-src/core/engine-swap/failback.ts	kind_compare	4	Postgres recovery binds the saved URL and fresh-process brain_ref; PGLite binds its path and Rust stays fenced
+src/core/engine-swap/failback.ts	kind_compare	3	Postgres recovery binds the saved URL and fresh-process brain_ref; PGLite binds its path and Rust stays fenced
 src/core/facts/drain-scheduler.ts	kind_compare	2
 src/core/facts/drain.ts	kind_compare	2
 src/core/facts/fts-index.ts	kind_compare	1
