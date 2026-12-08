@@ -180,6 +180,13 @@ for (const kind of testBackends()) describe('carried policy notes (' + kind + ',
     let fired = false;
     const original = engine.transaction.bind(engine);
     const late = (tx: BrainEngine) => new Proxy(tx, { get(target, key) {
+      // On the Rust trunk the locked read is the typed listExpiredPages (EXPIRED_PAGES_SQL, FOR UPDATE), so the late delete
+      // lands right after that read too.
+      if (key === 'listExpiredPages') return async (hours: string) => {
+        const out = await target.listExpiredPages(hours);
+        if (!fired) { fired = true; await target.executeRaw("UPDATE pages SET deleted_at = now() - interval '1 hour' WHERE slug = $1", ['notes/late-delete']); }
+        return out;
+      };
       if (key === 'executeRaw') return async (sql: string, params?: unknown[]) => {
         const out = await target.executeRaw(sql, params as never);
         if (!fired && /FROM pages WHERE deleted_at IS NOT NULL .* FOR UPDATE$/s.test(sql)) { fired = true; await target.executeRaw("UPDATE pages SET deleted_at = now() - interval '1 hour' WHERE slug = $1", ['notes/late-delete']); }

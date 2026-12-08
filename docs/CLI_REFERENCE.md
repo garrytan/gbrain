@@ -447,6 +447,7 @@ All 580 contracted configuration keys grouped by namespace (read/write via `gbra
 | `dream.*` | 40 |
 | `embed.*` | 6 |
 | `emotional_weight.*` | 2 |
+| `engine.*` | 1 |
 | `entity.*` | 4 |
 | `entity_identity.*` | 1 |
 | `eval.*` | 2 |

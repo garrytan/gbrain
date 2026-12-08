@@ -483,7 +483,7 @@ why the output changed. Regenerate generated files instead of merging them
 | A built-in Minion job handler | `src/core/minions/handlers/<name>.ts`, registered in `registerBuiltinHandlers` (`src/commands/jobs.ts`) | the body of `jobs.ts` |
 | A hybrid search step | the stage module in `src/core/search/hybrid/` that owns it | the body of `hybridSearch` |
 
-`bun run verify` also counts raw SQL outside the engines (`check:engine-raw-sql-ratchet`) and two-way engine-kind branches (`check:engine-kind-branches`), per file. Prefer a typed `BrainEngine` method, a capability check, or a switch over every engine kind that ends in a `never` check. A new or higher count needs a row with a reason in `scripts/engine-raw-sql-baseline.tsv` or `scripts/engine-kind-branches-baseline.tsv`; after you remove sites, lower the row with the script's `--prune`. See [CI guards](docs/ci-guards.md#engine-raw-sql-ratchet).
+`bun run verify` also counts raw SQL outside the engines (`check:engine-raw-sql-ratchet`) and two-way engine-kind branches (`check:engine-kind-branches`), per file. Prefer a typed `BrainEngine` method, a capability check, or a switch over every engine kind that ends in a `never` check. A new or higher count needs a row with a reason in `scripts/engine-raw-sql-baseline.tsv` or `scripts/engine-kind-branches-baseline.tsv`; after you remove sites, lower the row with the script's `--prune`. See [CI guards](docs/ci-guards.md#engine-raw-sql-ratchet). `check:rust-raw-reads` is stricter on the paths a Rust brain runs (operations, search, sources, sync, import): a raw call there needs a typed member or a baseline row with a reason, not only a note ([CI guards](docs/ci-guards.md#rust-raw-reads)).
 
 ### Worked example: an engine-sql read and write
 
