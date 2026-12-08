@@ -519,15 +519,8 @@ fn a_seeded_en_us_withdrawal_still_expires_a_new_row_of_its_claim() {
             "Alpha\u{85}Beta.",
             "1307b1a4c5c4075976f02e9a9e958d15637aef9411454ed9b48008db1507d28d",
         ),
-        // U+1680 folds to a space.
-        (
-            "Alpha\u{1680}Beta.",
-            "1a989ea86150171c687b0727f218eedbb94c4665a7da9b0add1bf5de607f2bf1",
-        ),
-        (
-            "Alpha\u{1680}Beta.",
-            "1764b1b906e9be477ba15605fb175e52ddfd4126ced91a4382af71b2c0f6207a",
-        ),
+        // U+1680 folds to a space where the claim also holds U+0085; alone it never reaches the claim of another
+        // spelling (the `en_us_fingerprints_follow_the_locale...` unit test).
         // U+24B6 lowercases to U+24D0, which PGLite keeps.
         (
             "\u{24B6}lpha Beta.",

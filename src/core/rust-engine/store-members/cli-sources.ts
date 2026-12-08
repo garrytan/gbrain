@@ -16,7 +16,7 @@
  * sources.rs).
  */
 import type { SourceRecordRow } from '../../engine.ts';
-import type { ActiveSourceConfigRow, DefaultSourceSplit, LiveIdentityHolderRow, LocalPathSourceRow, PageIdentityRow, PageSizeRow, ReasonPurgeTombstone, RenameIdentityRow, SourceCheckRow, SourceDeleteResult, SourceInsert, SourceRoutingRow, SourcePathRow } from '../../engine-sql/sources.ts';
+import type { ActiveSourceConfigRow, DefaultSourceSplit, LiveIdentityHolderRow, LocalPathSourceRow, PageIdentityRow, PageSizeRow, ReasonPurgeTombstone, RenameIdentityRow, SourceCheckRow, SourceDeleteResult, SourceInsert, SourceRoutingRow, SourceUpstreamObservation, SourcePathRow } from '../../engine-sql/sources.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import { refusing } from './constraint-errors.ts';
@@ -56,6 +56,9 @@ export const readSoleSourceId: StoreMember<[], string | null> = async (brain) =>
   const rows = (await storeCall({ member: 'readSoleSourceId' }, () => brain.listSourceRecords())) as SourceRecordRow[];
   return rows.length === 1 ? rows[0]!.id : null;
 };
+
+/** Takes no lock: the store's source records do not lock rows (like lockSourceRow). */
+export const lockAllSourceRows: StoreMember<[mode: 'update' | 'share'], void> = async () => {};
 
 async function sourceCheckRow(brain: StoreBrain, member: string, sourceId: string): Promise<SourceCheckRow | null> {
   const rows = (await storeCall({ member, sourceId }, () => brain.listSourceRecords())) as SourceRecordRow[];
@@ -112,6 +115,11 @@ export const readPageIdentity: StoreMember<[pageId: number], PageIdentityRow | n
 /** last_sync_at is the store's clock, not a database `now()` (rust/docs/store/sources.md). */
 export const advanceSourceCommit: StoreMember<[sourceId: string, commit: string, newestContentAt?: string | null], void> = async (brain, sourceId, commit, newestContentAt) => {
   await storeCall({ member: 'advanceSourceCommit', sourceId }, () => brain.advanceSourceCommit(sourceId, commit, newestContentAt !== undefined, newestContentAt ?? null));
+};
+
+export const writeSourceUpstreamObservation: StoreMember<[sourceId: string, observed: SourceUpstreamObservation], void> = async (brain, sourceId, observed) => {
+  await storeCall({ member: 'writeSourceUpstreamObservation', sourceId }, () =>
+    brain.writeSourceUpstreamObservation(sourceId, observed.checkedAt, observed.commit, observed.behind));
 };
 
 /**
