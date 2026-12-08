@@ -1584,4 +1584,20 @@ return finalSixCases;
     if (c.absent) expect(out).not.toContain(c.absent);
   });
 
+  // Final review: a module file is confined to a regular file under rust/ before any read,
+  // including the inner #![cfg(test)] probe. A short timeout turns a hang into a failure.
+  for (const shape of ['outside-fifo', 'outside-dir', 'inside-fifo'] as const) it.skipIf(process.platform === 'win32')(`refuses ${shape} module source before reading it`, () => {
+    const root = copyOfGood();
+    const src = join(root, STORE_SRC);
+    appendFileSync(join(src, 'kv.rs'), '\nmod outside;\n');
+    mkdirSync(join(src, 'kv'));
+    const target = join(src, 'kv', 'outside.rs');
+    if (shape === 'outside-dir') { mkdirSync(join(root, 'outside_dir')); spawnSync('ln', ['-s', join(root, 'outside_dir'), target]); }
+    else if (shape === 'outside-fifo') { spawnSync('mkfifo', [join(root, 'outside.rs')]); spawnSync('ln', ['-s', join(root, 'outside.rs'), target]); }
+    else spawnSync('mkfifo', [target]);
+    const r = spawnSync(process.execPath, [SCRIPT, '--root', root], { cwd: REPO_ROOT, encoding: 'utf8', timeout: 10_000, env: { ...process.env, GBRAIN_GUARD_ROOT: '' } });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain(shape === 'inside-fifo' ? '[source_not_file]' : '[source_outside_rust]');
+  });
+
 });

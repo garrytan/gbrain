@@ -236,6 +236,10 @@ export function analyzeCrate(crateDir) {
     entries.push(entry);
     scope.bindings.set(name, entries);
   };
+  // Only a regular file whose real path stays under rust/ is ever read; load() reports a refusal.
+  const rustRoot = realpathSync(resolve(crateDir, '../..'));
+  const outsideRust = (physical) => { const c = relative(rustRoot, physical); return c === '..' || c.startsWith('../') || c.startsWith('..\\'); };
+  const readableSource = (file) => { const physical = realpathSync(file); return !outsideRust(physical) && statSync(physical).isFile(); };
   const tokensFor = (file) => {
     if (cache.has(file)) return cache.get(file);
     const src = readFileSync(file, 'utf8');
@@ -255,10 +259,12 @@ export function analyzeCrate(crateDir) {
       return;
     }
     const physical = realpathSync(file);
-    const rustRoot = realpathSync(resolve(crateDir, '../..'));
-    const confined = relative(rustRoot, physical);
-    if (confined === '..' || confined.startsWith('../') || confined.startsWith('..\\')) {
+    if (outsideRust(physical)) {
       diagnostics.push({ file: relative(crateDir, file), line: 1, code: 'source_outside_rust', message: 'loaded source must remain under rust/' });
+      return;
+    }
+    if (!statSync(physical).isFile()) {
+      diagnostics.push({ file: relative(crateDir, file), line: 1, code: 'source_not_file', message: 'loaded source must be a regular file' });
       return;
     }
     if (activeFiles.has(physical)) {
@@ -463,7 +469,7 @@ export function analyzeCrate(crateDir) {
           const form = toks[i + 2]?.t;
           if (form !== '{' && form !== ';') continue;
           const fileTargets = form === ';' && !pathAttrs.length ? [join(dir, name + '.rs'), join(dir, name, 'mod.rs')].filter(existsSync) : [];
-          const modTest = test() || (form === '{' && innerTest(toks, i + 3)) || (fileTargets.length > 0 && fileTargets.every(t => innerTest(tokensFor(t).toks, 0)));
+          const modTest = test() || (form === '{' && innerTest(toks, i + 3)) || (fileTargets.length > 0 && fileTargets.every(t => readableSource(t) && innerTest(tokensFor(t).toks, 0)));
           const atRoot = current === root || (current.module === root && form === ';');
           const topLevel = atRoot && !modTest;
           if (topLevel || (atRoot && form === ';' && domainOf.has(name))) topModules.add(name);
