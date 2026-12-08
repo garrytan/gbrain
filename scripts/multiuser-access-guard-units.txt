@@ -47,3 +47,8 @@ test/multiuser-lock-skips.serial.test.ts
 # config keys its class lets it read, on both served call paths. The served file needs the addon, which this job builds.
 test/rust-served-config-classes.test.ts
 test/rust-served-member-source-config.serial.test.ts
+# The remote read admit paths (multi-user lane L3, slice g4): the guard sweep lists every remote read with an argument and
+# no pin, class or guard, and the other two pin every other way a member reaches the engine for a remote caller.
+test/remote-read-guard-sweep.test.ts
+test/remote-admit-paths.test.ts
+test/remote-admit-dispatchers.test.ts
