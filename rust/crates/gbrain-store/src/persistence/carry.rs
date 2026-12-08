@@ -633,6 +633,14 @@ impl Store {
         primary_now: Option<&str>,
         primary_sequence_floor: Option<&str>,
     ) -> Result<CarryFinish> {
+        // Identity publication changes the shared handle and FORMAT outside the transaction.
+        // An outer rollback cannot undo either, so refuse before staging any carry writes.
+        if self.bound.is_some() {
+            return Err(StoreError::new(
+                INVALID_STATE,
+                "carry finish changes the brain identity and cannot run inside a transaction",
+            ));
+        }
         let floor = match primary_sequence_floor {
             None => None,
             Some(text) => Some(text.parse::<u64>().map_err(|_| {
