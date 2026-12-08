@@ -363,7 +363,7 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
         fail(record, deps, state, repin ? 'seed_plan_changed' : error instanceof SwapVerifyError ? reason : 'verify_failed', reason);
         throw swapRefusal(reason, `the final verification stopped: ${error instanceof SwapVerifyError ? error.message : 'the Rust store did not answer'}.`,
           repin
-            ? 'The primary keeps authority and stays fenced. Read the plan (gbrain engine swap --to rust --plan), then approve it for this run with gbrain engine swap --to rust --resume --expect <plan hash>: the run then verifies against this build\'s seed plan. To give the run up instead, run gbrain engine swap --to rust --abort.'
+            ? `The primary keeps authority and stays fenced. Read the plan (gbrain engine swap --to rust --plan), then approve it for this run with gbrain engine swap --to rust --resume --expect <plan hash>: the run then verifies against this build's seed plan.${managed ? ' To give the run up instead, run gbrain engine swap --to rust --abort.' : ''}`
             : `The primary keeps authority and stays fenced; the diagnostics are kept in the run record.${managed ? ' If the verification cannot pass, give the run up: gbrain engine swap --to rust --abort drops the write fence and the old engine keeps the brain.' : ''}`);
       } finally {
         await rust.close();
