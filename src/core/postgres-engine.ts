@@ -1,3 +1,4 @@
+import * as oauthRevocation from './engine-sql/oauth-revocation.ts';
 import * as connectorAttempts from './engine-sql/connector-attempts.ts';
 import * as clientGrants from './engine-sql/client-grants.ts';
 import type {OauthCodeInsert} from './engine-sql/access-credentials.ts';
@@ -1667,6 +1668,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   recordConnectorSyncAttempt(sourceId: string, at: string, seed: readonly unknown[]) { return connectorAttempts.recordConnectorSyncAttempt(this, sourceId, at, seed); }
   async listOauthClients() { return oauthClients.listOauthClients(this); }
   readOauthClientForUpdate(clientId: string) { return clientGrants.readOauthClientForUpdate(this, clientId); }
+  softDeleteOauthClient(clientId: string) { return oauthRevocation.softDeleteOauthClient(this, clientId); }
+  setOauthClientReadSharedRevision(clientId: string, revision: number | null) { return oauthRevocation.setOauthClientReadSharedRevision(this, clientId, revision); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this, { executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => this.executeRawDirect<T>(sql, params) }); }

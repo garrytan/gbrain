@@ -234,6 +234,7 @@ test/engine-parity/mcp-lifetime-direct.test.ts
 test/engine-parity/needs-rederive-pages.test.ts
 test/engine-parity/next-live-page-direct.test.ts
 test/engine-parity/oauth-client-reads-direct.test.ts
+test/engine-parity/oauth-client-state-direct.test.ts
 test/engine-parity/oauth-codes-direct.test.ts
 test/engine-parity/oauth-token-count-direct.test.ts
 test/engine-parity/ontology-writes-direct.test.ts

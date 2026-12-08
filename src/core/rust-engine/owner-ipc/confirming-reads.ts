@@ -146,6 +146,8 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  setOauthClientReadSharedRevision: 'readOauthClientForUpdate for the same client before another attempt',
+  softDeleteOauthClient: 'readOauthClientForUpdate for the same client before another attempt',
   recordConnectorSyncAttempt: 'readOpCheckpointRecord for the source incarnation connector state before another attempt',
   deleteOauthCode: 'readOauthCodeForUpdate with the same code hash and client before another attempt',
   insertOauthCode: 'readOauthCodeForUpdate with the same code hash and client before another attempt',

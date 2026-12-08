@@ -6,3 +6,11 @@ export const listOauthClients: StoreMember<[], OauthClientRow[]> = async (brain)
 };
 
 export const readOauthClientForUpdate:StoreMember<[clientId:string],OauthClientRow|null>=async(brain,clientId)=>{const row=await storeCall({member:'readOauthClientForUpdate'},()=>brain.readOauthClient(clientId)) as Record<string,unknown>|null;return row?normalizeOauthClientRow(row):null;};
+
+export const softDeleteOauthClient: StoreMember<[clientId: string], void> = async (brain, clientId) => {
+  await storeCall({ member: 'softDeleteOauthClient' }, () => brain.softDeleteOauthClient(clientId));
+};
+
+export const setOauthClientReadSharedRevision: StoreMember<[clientId: string, revision: number | null], void> = async (brain, clientId, revision) => {
+  await storeCall({ member: 'setOauthClientReadSharedRevision' }, () => brain.setOauthClientReadSharedRevision(clientId, revision));
+};
