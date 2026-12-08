@@ -348,6 +348,13 @@ fn remove_request(tx: &mut dyn KvWrite, id: &SeedRow) -> Result<()> {
 // ---- persistence_effects -------------------------------------------------------------------
 
 fn put_effect(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
+    let recovery = json_value(row, "recovery")?;
+    // SQL JSON null still blocks effect execution; Option<Value> cannot preserve that barrier.
+    if recovery.as_ref().is_some_and(serde_json::Value::is_null) {
+        return Err(StoreError::invalid(
+            "carry persistence_effects.recovery: JSON null cannot preserve the recovery barrier",
+        ));
+    }
     let state = row.req("state")?;
     one_of(
         row,
@@ -372,7 +379,7 @@ fn put_effect(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
         attempts: req_i64(row, "attempts")?,
         error_code: row.text("error_code"),
         outcome: json_value(row, "outcome")?.filter(|v| !v.is_null()),
-        recovery: json_value(row, "recovery")?.filter(|v| !v.is_null()),
+        recovery,
         recovery_bytes: req_i64(row, "recovery_bytes")?,
         claim_owner: json_value(row, "claim_owner")?.filter(|v| !v.is_null()),
     };

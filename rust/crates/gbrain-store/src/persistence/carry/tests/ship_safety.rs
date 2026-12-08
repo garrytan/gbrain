@@ -41,11 +41,9 @@ fn ship_json_null_effect_recovery_refuses_without_writing_the_batch() {
     assert_eq!(error.code, crate::error::INVALID_ARGUMENT);
     assert!(error.message.contains("recovery"), "{error:?}");
     assert_eq!(native_count(&s, "persistence_effects"), 0);
-    assert_eq!(
-        s.carry_managed_digest(SEED, "persistence_effects")
-            .unwrap()
-            .rows,
-        0
+    assert!(
+        s.read().unwrap().get(&keys::meta(STATE)).unwrap().is_none(),
+        "the failed batch must not claim a carry run"
     );
 }
 
