@@ -41,6 +41,7 @@ import type { GenerationRepairFilter, HeldGenerationListRow } from '../engine-sq
 import type { IncompleteSyncReceiptSpec, OpenPassWorkSpec, IncompleteSyncReceiptRow } from '../engine-sql/checkpoint-validation.ts';
 
 export interface PersistenceMembers {
+  recordRenameAlias(sourceId: string, oldSlug: string, newSlug: string): Promise<void>;
   readGraduationGateRow(opts?: { withRunSetting?: boolean }): Promise<GraduationGateRow | null>;
   probeIdleWork(spec: IdleProbeSpec, opts?: { signal?: AbortSignal; lane?: ReservedConnection; direct?: boolean }): Promise<IdleProbeRow | null>;
   stampEffectClaim<R = Record<string, unknown>>(claim: EffectClaim): Promise<R | null>;

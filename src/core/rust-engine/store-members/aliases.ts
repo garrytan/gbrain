@@ -109,3 +109,8 @@ export const aliasCanonicalRefs: StoreMember<[refs: AliasRef[], policy?: PageRea
       exclude_private: excludePrivate ?? null,
     }));
   };
+
+export const recordRenameAlias: StoreMember<[sourceId: string, oldSlug: string, newSlug: string], void> = async (brain, sourceId, oldSlug, newSlug) => {
+  if (oldSlug === newSlug) return;
+  await storeCall({ member: 'recordRenameAlias', sourceId }, () => brain.recordRenameAlias(sourceId, oldSlug, newSlug));
+};

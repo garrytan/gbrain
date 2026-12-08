@@ -3,6 +3,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PAGES_MEMBERS = {
+  recordRenameAlias: 'pages',
   readSiblingGroupRows: 'pages',
   readIdentitySiblingCandidates: 'pages',
   findExactSlug: 'pages',
