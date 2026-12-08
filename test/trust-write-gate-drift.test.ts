@@ -104,6 +104,7 @@ const EXEMPT: Record<string, string> = {
   'src/core/facts/write-single.ts': 'callers gate first (loops-extract decides; remember gates in memory-prepare); it records a passed decision\'s flag receipt',
   'src/core/output/writer.ts': 'gbrain integrity auto-repair (owner-run local CLI) rewrites citations and back-links of existing pages',
   'src/core/persistence/prepared-maintenance.ts': 'consolidation takes gate in takes-prepare; pending: derived maintenance pages carry intent.derivation for the page-prepare gate',
+  'src/core/persistence/fast-import-head.ts': 'fast_import_head imports the committed Git HEAD blob through prepareRepairPublication (file-repair.ts), which passes ownerGateInput writeGate to importFromContent; its own page_versions write only stamps change_reason = sync_fast_import',
 };
 
 function inventory(): string[] {

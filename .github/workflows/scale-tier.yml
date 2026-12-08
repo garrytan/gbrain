@@ -64,7 +64,7 @@ jobs:
       scale: ${{ steps.dynamic-ci.outputs.scale }}
     steps:
       - id: dynamic-ci
-        uses: trunk-io/dynamic-ci@09739668b8d766d05e3dbf6f3eb0159da6597aaf  # v1 (v0.1.12)
+        uses: trunk-io/dynamic-ci@4b18b7fc95c1ebbdb6474c7268a62030538be8ef  # v1 (v0.1.13)
         continue-on-error: true
         timeout-minutes: 3
         with:
@@ -132,7 +132,10 @@ jobs:
               ;;
             schedule)
               run=true
-              plan=$(bun scripts/scale/trend.ts --json) || plan='{}'
+              # No fallback: trend.ts already treats unreadable history as empty, so a
+              # non-zero exit is a crash and must fail this job (a swallowed crash kept
+              # every nightly on the default sizes from 2026-10-13 to 2026-12-06).
+              plan=$(bun scripts/scale/trend.ts --json)
               echo "trend: $plan"
               pages=$(printf '%s' "$plan" | jq -c '.tiers // [10000,20000]')
               ;;

@@ -7,7 +7,7 @@
 import { loadConfig, type GBrainConfig } from '../config.ts';
 import { getCliOptions } from '../cli-options.ts';
 import { PENDING_WRITE_EXIT_CODE } from '../exit-codes.ts';
-import { OperationError } from '../ops/contract.ts';
+import { OperationError, provesNotAdmitted } from '../ops/contract.ts';
 import { pinRouting, type FixRouting } from '../fix-routing.ts';
 import { admittedPendingReceipt, type WriteReceipt } from './types.ts';
 import { WIRE_WRITE_WAIT_MAX_MS } from './params.ts';
@@ -152,6 +152,27 @@ export function pollCommand(requestId: string, fix?: { argv?: readonly string[] 
  * (same request_id, so nothing new is admitted) until it settles or the wait
  * is spent. Only an admitted pending receipt is replayed.
  */
+/**
+ * GST-5715: delay from a pre-admission retryable wait refusal (`not_admitted: true`, `retryable: true`,
+ * `detail: "retry_after_ms=<n>"`). Null for any admitted/terminal or non-retryable refusal.
+ */
+export function retryableNotAdmittedDelayMs(error: unknown): number | null {
+  const jsonFn = (error as { toJSON?: () => unknown } | null)?.toJSON;
+  if (typeof jsonFn !== 'function') return null;
+  let body: Record<string, unknown> | null = null;
+  try { body = jsonFn.call(error) as Record<string, unknown> | null; } catch { return null; }
+  if (!body || typeof body !== 'object') return null;
+  const notAdmitted = provesNotAdmitted(error) || body.not_admitted === true;
+  if (!notAdmitted || body.retryable !== true) return null;
+  const isUncommittedWait = (body.code === 'source_changed' || body.error === 'source_changed')
+    && body.reason === 'uncommitted_local_edit';
+  if (!isUncommittedWait) return null;
+  const match = /^retry_after_ms=(\d+)$/.exec(String(body.detail ?? ''));
+  if (!match) return null;
+  const ms = Number(match[1]);
+  return Number.isFinite(ms) && ms > 0 ? ms : null;
+}
+
 export async function replayWhilePending<T>(send: () => Promise<T>, waitMs: number,
   sleep: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms))): Promise<T> {
   const deadline = Date.now() + waitMs;
@@ -160,8 +181,31 @@ export async function replayWhilePending<T>(send: () => Promise<T>, waitMs: numb
     catch (error) {
       const receipt = pendingReceiptOf(error);
       const remaining = deadline - Date.now();
-      if (!receipt || remaining <= 0) throw error;
-      await sleep(Math.min(Math.max(receipt.retry_after_ms ?? 1000, 50), remaining));
+      if (receipt) {
+        if (remaining <= 0) throw error;
+        await sleep(Math.min(Math.max(receipt.retry_after_ms ?? 1000, 50), remaining));
+        continue;
+      }
+      const notAdmittedDelay = retryableNotAdmittedDelayMs(error);
+      if (notAdmittedDelay === null || remaining <= 0 || notAdmittedDelay > remaining) throw error;
+      await sleep(Math.max(notAdmittedDelay, 50));
     }
   }
+}
+
+/** GST-5715: direct CLI execution helper that pins a stable request_id and replays pre-admission retryable waits. */
+export async function runDirectOpWithWriteWait<T>(
+  op: { name: string; mutating?: boolean },
+  params: Record<string, unknown>,
+  runDirect: () => Promise<T>,
+): Promise<T> {
+  if (!op.mutating || params.dry_run === true) return runDirect();
+  const [{ isPersistenceIpcMutation }, { parseWriteRequestId }] = await Promise.all([
+    import('./ipc.ts'),
+    import('./preconditions.ts'),
+  ]);
+  if (!isPersistenceIpcMutation(op.name)) return runDirect();
+  if (params.request_id === undefined) params.request_id = (await import('node:crypto')).randomUUID();
+  else params.request_id = parseWriteRequestId(params.request_id) ?? params.request_id;
+  return replayWhilePending(runDirect, currentCliWriteWait().waitMs);
 }

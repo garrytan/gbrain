@@ -213,6 +213,8 @@ export function extractToolErrorDetail(message: string): RemoteMcpErrorDetail {
     if (typeof envelope.why === 'string') detail.why = envelope.why;
     if (envelope.fix && typeof envelope.fix === 'object' && !Array.isArray(envelope.fix)) detail.fix = envelope.fix as Record<string, unknown>;
     if (Array.isArray(envelope.notices)) detail.notices = envelope.notices.filter(n => n && typeof n === 'object') as Array<Record<string, unknown>>;
+    if (typeof envelope.retryable === 'boolean') detail.retryable = envelope.retryable;
+    if (envelope.not_admitted === true) detail.not_admitted = true;
     if (envelope.contract_version === 1) detail.contract_version = 1;
     if (isWriteReceipt(envelope.write_request)) detail.write_request = publicWriteReceipt(envelope.write_request);
     if (isWriteErrorCode(envelope.write_error)) detail.write_error = envelope.write_error;

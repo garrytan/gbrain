@@ -48,7 +48,7 @@ import type { Notice } from '../agent-output.ts';
 import { literalPathspecs } from '../git-env.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { commitMessage, commitMessageArgs, fileDigests, git, gitBytes, gitFailure, gitStepTimeoutMs, ignoredTargetError, reclaimAbandonedIndexLock, stripspace, withSession, type GitSession } from './effect-git.ts';
-import { adoptedBy, type GitCommitNote } from './effect-model.ts';
+import { adoptedBy, type GitCommitNote, type GitHeadPin } from './effect-model.ts';
 import { persistenceHome } from './identity.ts';
 import { ignoreCandidates } from './ignore-rules.ts';
 import { hashFile } from './large-file.ts';
@@ -99,6 +99,8 @@ export interface DoorFile {
   /** The planned state: the sha256 of the bytes the publication wrote at `path`, or null for a removal. */
   planned: string | null;
   note?: GitCommitNote;
+  /** GST-5715: pre-publication HEAD baseline pin verified under the writer lock on every attempt. */
+  expectedHeadPin?: GitHeadPin;
 }
 
 /**
@@ -129,7 +131,7 @@ export async function commitThroughDoor(root: string, files: DoorFile[], writerL
 }
 
 interface TreeEntry { mode: string; oid: Buffer }
-interface Target { rel: string; name: string; dir: string; planned: string | null; note?: GitCommitNote; mode?: string; oid?: string; head?: string }
+interface Target { rel: string; name: string; dir: string; planned: string | null; note?: GitCommitNote; expectedHeadPin?: GitHeadPin; mode?: string; oid?: string; head?: string }
 /** The index entries of the targets (`<mode> <oid>`, or `unmerged`) and the index file's identity when they were read. */
 interface IndexSnapshot { signature: string; entries: Map<string, string> }
 
@@ -223,8 +225,9 @@ async function doorCommit(session: GitSession, root: string, files: DoorFile[], 
     const rel = relative(root, nativeFileTarget(root, file.path, 'git_target_unsafe')).split(sep).join('/');
     const full = `${prefix}${rel}`;
     const slash = full.lastIndexOf('/');
-    const target = targets.get(rel) ?? { rel, dir: slash < 0 ? '' : full.slice(0, slash), name: latin1(full.slice(slash + 1)), planned: file.planned };
+    const target = targets.get(rel) ?? { rel, dir: slash < 0 ? '' : full.slice(0, slash), name: latin1(full.slice(slash + 1)), planned: file.planned, expectedHeadPin: file.expectedHeadPin };
     target.note ??= file.note;
+    target.expectedHeadPin ??= file.expectedHeadPin;
     targets.set(rel, target);
   }
   const start = await git(session, ['rev-parse', '-q', '--verify', `${branch}^{commit}`]);
@@ -257,9 +260,12 @@ async function doorCommit(session: GitSession, root: string, files: DoorFile[], 
       const head = resolved.stdout.trim();
       if (head !== start.stdout.trim()) {
         const [before, now] = [await committed(start.stdout.trim()), await committed(head)];
+        fileModeTrusted ??= (await git(session, ['config', '--type=bool', '--default=true', 'core.fileMode'])).stdout.trim() !== 'false';
         const moved = [...targets.values()].filter(target => {
           const key = `${prefix}${target.rel}`, entry = now.get(key);
-          return entry !== before.get(key) && (target.oid ? !entry?.endsWith(` ${target.oid}`) : entry !== undefined);
+          if (entry === before.get(key)) return false;
+          if (!target.oid) return entry !== undefined;
+          return fileModeTrusted ? entry !== `${target.mode} blob ${target.oid}` : !(entry === `100644 blob ${target.oid}` || entry === `100755 blob ${target.oid}`);
         }).map(target => target.rel);
         if (moved.length) throw targetChanged(root, moved, 'changed in a commit that landed while this write was being committed');
       }
@@ -297,10 +303,25 @@ async function doorCommit(session: GitSession, root: string, files: DoorFile[], 
 
       const changed: Target[] = [];
       const fresh: Target[] = [];
+      const pinMismatched: string[] = [];
       for (const target of targets.values()) {
         const dir = dirs.get(target.dir)!;
         const before = dir.found.get(target.name);
         const indexMode = before && /^100[0-7]{3}$/.test(before.mode) ? (parseInt(before.mode, 8) & 0o100 ? '100755' : '100644') : before?.mode;
+        const beforeOid = before && before.mode !== TREE_MODE ? before.oid.toString('hex') : null;
+        if (target.expectedHeadPin) {
+          // GST-5715: verify HEAD baseline pin on EVERY attempt (attempt 0 + ref-CAS retry), never mistaking a tree entry for absent.
+          const alreadyLanded = target.oid
+            ? Boolean(before && before.mode !== TREE_MODE && indexMode === target.mode && beforeOid === target.oid)
+            : !before;
+          if (!alreadyLanded) {
+            const pin = target.expectedHeadPin;
+            const matchesPin = pin.mode === 'absent'
+              ? !before
+              : Boolean(before && before.mode !== TREE_MODE && indexMode === pin.mode && beforeOid === pin.head_blob_before);
+            if (!matchesPin) pinMismatched.push(target.rel);
+          }
+        }
         target.head = before && before.mode !== TREE_MODE ? `${indexMode} ${before.oid.toString('hex')}` : undefined;
         if (target.oid) {
           if (!before || before.mode === TREE_MODE) fresh.push(target);
@@ -316,6 +337,7 @@ async function doorCommit(session: GitSession, root: string, files: DoorFile[], 
         }
         changed.push(target);
       }
+      if (pinMismatched.length) throw targetChanged(root, pinMismatched, 'HEAD changed away from the prepared baseline blob before this write could commit');
       if (fresh.length) await refuseIgnored(session, root, fresh);
       const indexed = await readIndex(session, index, [...targets.values()]);
       const staged = [...targets.values()].filter(target => indexed.entries.get(target.rel) !== target.head);

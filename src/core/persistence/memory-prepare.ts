@@ -182,22 +182,27 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   // The fact is published as a row of its entity page's facts fence, file before facts row (facts/fence-fact-append.ts).
   // #10288: the fence cell holds only a stated date; an empty one is indexed at the page's fact date there.
   const cellFact = p.valid_from == null ? { ...fact, valid_from: null } : fact;
+  // GST-5715 (Loop 3 #5): derive multiPageTargets BEFORE the first prepareFileTarget so remember-with-companion never triggers single-page fast-import.
+  const supersededCandidate = status === 'superseded' ? decision.candidate! : null;
+  const willRetireCompanion = Boolean(supersededCandidate && isHoldingSlug(supersededCandidate.source_markdown_slug) && row.slug !== supersededCandidate.source_markdown_slug && supersededCandidate.row_num != null);
   let fence: FenceFactAppend | undefined;
   if (p.fence === true && (snapshot || isHoldingSlug(row.slug))) {
     const old = decision.candidate;
     fence = await prepareFenceFactAppend(engine, row, config, snapshot, { fact: cellFact, pendingTier: fenceAppendPendingTier(writerTier), ...(widening ? { storedVisibility: widening.from } : {}),
+      ...(willRetireCompanion ? { multiPageTargets: true } : {}),
       supersede: status === 'superseded' && old?.source_markdown_slug === row.slug && old.row_num != null ? { rowNum: Number(old.row_num), validUntil: retiredUntil } : undefined }, signal);
   } else if (p.fence === true && p.member_page === true) {
     fence = await prepareFenceFactCreate(engine, row, config, { fact: cellFact, pendingTier: fenceAppendPendingTier(writerTier), ...(widening ? { storedVisibility: widening.from } : {}),
+      ...(willRetireCompanion ? { multiPageTargets: true } : {}),
       frontmatter: memberPageFrontmatter(row.slug.slice(MEMBER_PAGE_PREFIX.length), new Date(row.created_at)), heading: `# Memory of ${row.slug.slice(MEMBER_PAGE_PREFIX.length)}` }, signal);
   } else if (p.fence === true && p.scope_page === true) {
     fence = await prepareFenceFactCreate(engine, row, config, { fact: cellFact, pendingTier: fenceAppendPendingTier(writerTier), ...(widening ? { storedVisibility: widening.from } : {}),
+      ...(willRetireCompanion ? { multiPageTargets: true } : {}),
       frontmatter: scopePageFrontmatter(new Date(row.created_at)), heading: '# Scope memory' }, signal);
   }
   // GBRA-190 G4: linking a fact saved without an entity retires its holding row in the same publication.
-  const old = status === 'superseded' ? decision.candidate! : null;
-  const linkedRow = old && isHoldingSlug(old.source_markdown_slug) && row.slug !== old.source_markdown_slug && old.row_num != null
-    ? await prepareFenceRowRetirement(engine, row, config, old.source_markdown_slug!, { rowNum: Number(old.row_num), note: `linked to ${input.entity_slug}`, validUntil: retiredUntil }, signal) : null;
+  const linkedRow = willRetireCompanion
+    ? await prepareFenceRowRetirement(engine, row, config, supersededCandidate!.source_markdown_slug!, { rowNum: Number(supersededCandidate!.row_num), note: `linked to ${input.entity_slug}`, validUntil: retiredUntil, multiPageTargets: true }, signal) : null;
   // The belief ledger records the superseded fact in its own stream, so that stream's page key is held too.
   const supersededStream = status === 'superseded' ? decision.candidate!.source_markdown_slug ?? decision.candidate!.entity_slug ?? null : null;
   const additionalPageKeys = supersededStream && supersededStream !== row.slug && !linkedRow ? [{ sourceId: row.source_id, slug: supersededStream }] : undefined;
