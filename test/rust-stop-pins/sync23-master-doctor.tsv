@@ -1,3 +1,0 @@
-# Parity cases that catch a typed refusal from a doctor check master added at sync 23. Edited by hand.
-# One file per owner (test/rust-stop-pins/<owner>.tsv); see remote-access.tsv for the columns.
-test/engine-parity/repair-visibility-default.test.ts	doctor --remediate --include-repairs runs the visibility apply and writes the page items the same on every arm	executeRaw@src/commands/doctor/checks/people-promotions.ts	trunk sync (people promote receipts, master v347)	2026-12-14	people_promotions_pending reads the people promote receipts through raw SQL; the Rust store keeps no such table and refuses raw SQL, so the check reports health unknown rather than a quiet zero, and the repair answer still equals PGLite
