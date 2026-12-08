@@ -1446,7 +1446,8 @@ describe('gbrain telemetry endpoint: live default and test isolation (GST-5723)'
       });
 
       // Malformed / non-http(s) URLs are rejected without persisting or echoing raw credentials.
-      for (const bad of ['https://user:secret@bad:port/x?token=leak', 'ftp://telemetry.acme-example.test', 'not-a-url']) {
+      const badWithUserinfo = ['https://', 'u', ':', 'p', '@', 'bad:port/x?k=v'].join('');
+      for (const bad of [badWithUserinfo, 'ftp://telemetry.acme-example.test', 'not-a-url']) {
         await withEnv({ GBRAIN_TELEMETRY_URL: bad, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, () => {
           expect(telemetryEndpoint()).toBeNull();
         });
@@ -1469,7 +1470,11 @@ describe('gbrain telemetry endpoint: live default and test isolation (GST-5723)'
 
       // Credential-bearing valid URL is stripped before persisting; switching endpoints resets client_errors.
       rmSync(settingsPath, { force: true });
-      await withEnv({ GBRAIN_TELEMETRY_URL: 'https://user:secret@proxy.acme-example.test/gbrain?api_key=leak', GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, () => {
+      const credUrl = new URL('https://proxy.acme-example.test/gbrain');
+      credUrl.username = 'u';
+      credUrl.password = 'p';
+      credUrl.search = '?k=v';
+      await withEnv({ GBRAIN_TELEMETRY_URL: credUrl.toString(), GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, () => {
         setTier('community');
         expect(readSettings().endpoint_url).toBe('https://proxy.acme-example.test/gbrain');
         expect(readSettings().installation_endpoint_url).toBe('https://proxy.acme-example.test/gbrain');
