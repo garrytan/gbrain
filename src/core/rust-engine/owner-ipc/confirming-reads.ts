@@ -11,6 +11,10 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'listOwedPurgeRecords',
+  'listReleasedPurgeOrigins',
+  'listRederiveHeldConceptIds',
+  'listExpiredPageIds',
   'listPageTimelineReceipts',
   'listPageSegmentShas',
   'countPageManifestRows',
@@ -245,6 +249,13 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  upsertDerivedOriginPark: 'readOpCheckpointDoc for op derived-origin-park and the fingerprint <page id>: the park document it holds is the one written',
+  recordOwedPurgeRows: 'readOpCheckpointDoc for op owed-page-purge and the fingerprint <page id> (its request_id and deleted_us are the ones written), and for op derived-origin-park and the same fingerprint (its held_deleted_us is bound to that tombstone)',
+  pruneOwedPurgeRecords: 'listOwedPurgeRecords for op owed-page-purge: every record it lists has its tombstone, and a pruned one reads null in readOpCheckpointDoc',
+  pruneOriginParkRecords: 'listDerivedOriginParks for op derived-origin-park: a pruned park is the one whose page is no tombstone',
+  recordPurgeFailureRecord: 'readOpCheckpointDoc for op purge-deleted-park and the key: its failures count is the one written (a lost reply then a rerun counts one more, as a repeated failure does)',
+  prunePurgeParkRecords: 'readOpCheckpointDoc for op purge-deleted-park and each key: a pruned record reads null, a kept one names its current tombstone',
+  markPurgeParksInactive: 'readOpCheckpointDoc for op purge-deleted-park and each key of the source: a marked record carries inactive_seen',
   deletePurgedPageGateReceipts: 'listWriteGateReceiptsFor each named target before another attempt',
   deletePurgedPageFiles: 'listFilesForPage for the page before another attempt; detached records naming the slug need the operator to inspect the purge receipt',
   deletePageStagings: 'ask the operator to inspect the purge receipt before another attempt; countPageManifestRows reads the manifest, not the stagings',

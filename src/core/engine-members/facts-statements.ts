@@ -15,6 +15,9 @@ import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts'
 import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
 import type * as PagePurgeSql from '../engine-sql/page-purge.ts';
 import type * as PagePurgeSweepSql from '../engine-sql/page-purge-sweep.ts';
+import type * as RetentionPurgeSql from '../engine-sql/retention-purge.ts';
+import type * as OriginHoldsSql from '../engine-sql/origin-holds.ts';
+import type { DerivedOriginPark } from '../persistence/derived-origin-hold.ts';
 
 export interface FactsStatementMembers {
   deletePurgedPageHolds(sourceId: string, slug: string, pageId?: number | null): Promise<string[]>;
@@ -26,6 +29,28 @@ export interface FactsStatementMembers {
   listPoolEntityPairs(scope: FactsTrustSql.FactPoolScope, filters: FactsTrustSql.FactPoolFilters): Promise<Array<{ source_id: string; entity_slug: string }>>;
   readFactsEmbeddingColumn(): Promise<{ type: string; dims: number } | null>;
   releaseStaleOriginParkHolds(op: string): Promise<void>;
+  /** Writes the park of a page; one that held an owner's purge keeps it when the new park names none. Writes op_checkpoints; run it in the purge transaction. */
+  upsertDerivedOriginPark(pageId: number, park: DerivedOriginPark): Promise<void>;
+  /** Records the owner's purge owed for a tombstone and binds the park that holds the request to it; rows written per record. Writes op_checkpoints; run it in the purge transaction. */
+  recordOwedPurgeRows(pageId: number, requestId: string): Promise<OriginHoldsSql.OwedPurgeRows>;
+  /** The owed-purge records of `op` whose tombstone still exists as recorded, by fingerprint. Reads op_checkpoints and pages. */
+  listOwedPurgeRecords(op: string): Promise<Array<{ owed: RetentionPurgeSql.OwedPurgeRecord | string }>>;
+  /** Drops the owed-purge records of `op` whose tombstone changed. Writes op_checkpoints. */
+  pruneOwedPurgeRecords(op: string): Promise<void>;
+  /** Drops the parks of `op` whose page is no tombstone. Writes op_checkpoints. */
+  pruneOriginParkRecords(op: string): Promise<void>;
+  /** Drops the failure records of `op` whose tombstone changed. Writes op_checkpoints. */
+  prunePurgeParkRecords(op: string): Promise<void>;
+  /** Records one more failure of a tombstone. Writes op_checkpoints. */
+  recordPurgeFailureRecord(row: RetentionPurgeSql.PurgeFailureRow): Promise<void>;
+  /** Marks the failure records of a source whose writer is not active. Writes op_checkpoints. */
+  markPurgeParksInactive(op: string, sourceId: string): Promise<void>;
+  /** The parked origins a manual purge's preview counts as released, under the purge's other holds. Reads pages and op_checkpoints. */
+  listReleasedPurgeOrigins(release: readonly number[], excludeIds: readonly number[], hours: string): Promise<RetentionPurgeSql.ReleasedPurgeOrigin[]>;
+  /** The concept tombstones whose re-derive mark is open at their delete (purge-deleted.ts readRederiveHeldConcepts). */
+  listRederiveHeldConceptIds(): Promise<number[]>;
+  /** The ids of every tombstone expired past `hours` (purge-deleted.ts purgeExpired, the in-purge recheck's read). */
+  listExpiredPageIds(hours: string): Promise<number[]>;
   listPurgeOrigins(ids:readonly number[],recheckParked:boolean):Promise<import('../engine-sql/origin-purge-reads.ts').OriginRefInput[]>;
   readSharedSkillServingEpoch(): Promise<string | null>;
   recordDerivationEdges(derived: FactsTrustSql.DerivationEdgeRef, sourceId: string | null, edges: readonly FactsTrustSql.DerivationEdgeRef[]): Promise<void>;

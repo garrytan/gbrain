@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 762/996
+# covered: 773/1007
+# retention_purge_direct: 11/11
 # page_purge_sweep_direct: 7/7
 # page_purge_reads_direct: 13/13
 # handover_counts_direct: 6/6
@@ -236,6 +237,17 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+upsertDerivedOriginPark	retention_purge_direct	yes	3	no	yes	yes	serves
+recordOwedPurgeRows	retention_purge_direct	yes	2	no	yes	yes	serves
+listOwedPurgeRecords	retention_purge_direct	yes	1	no	yes	yes	serves
+pruneOwedPurgeRecords	retention_purge_direct	yes	1	no	yes	yes	serves
+pruneOriginParkRecords	retention_purge_direct	yes	1	no	yes	yes	serves
+prunePurgeParkRecords	retention_purge_direct	yes	1	no	yes	yes	serves
+recordPurgeFailureRecord	retention_purge_direct	yes	1	no	yes	yes	serves
+markPurgeParksInactive	retention_purge_direct	yes	1	no	yes	yes	serves
+listReleasedPurgeOrigins	retention_purge_direct	yes	1	no	yes	yes	serves
+listRederiveHeldConceptIds	retention_purge_direct	yes	2	no	yes	yes	serves
+listExpiredPageIds	retention_purge_direct	yes	1	no	yes	yes	serves
 deletePurgedPageGateReceipts	page_purge_sweep_direct	yes	2	no	yes	yes	serves
 deletePurgedPageFiles	page_purge_sweep_direct	yes	2	no	yes	yes	serves
 listPageTimelineReceipts	page_purge_sweep_direct	yes	3	no	yes	yes	serves
@@ -317,7 +329,7 @@ endWakeWatches	wake_watch_state_direct	yes	1	no	yes	yes	serves
 settleWakeForget	wake_forgets_direct	yes	2	no	yes	yes	serves
 claimWakeForgets	wake_forgets_direct	yes	2	no	yes	yes	serves
 queueWakeForget	wake_forgets_direct	yes	2	no	yes	yes	serves
-readOpCheckpointDoc	source_checkpoint_reads_direct	yes	1	no	yes	yes	serves
+readOpCheckpointDoc	source_checkpoint_reads_direct	yes	4	no	yes	yes	serves
 listSourceIds	source_checkpoint_reads_direct	yes	1	no	yes	yes	serves
 insertCanonicalTimelineRows	timeline_stored_direct	yes	2	no	yes	yes	serves
 listStoredTimelineRows	timeline_stored_direct	yes	2	no	yes	yes	serves
@@ -732,7 +744,7 @@ listFactProvenance	facts_trust	no	0	no	-	-	-
 expireDerivedFacts	facts_trust	no	0	no	-	-	-
 deactivateDerivedTakes	facts_trust	no	0	no	-	-	-
 softDeleteDerivedPages	facts_trust	no	0	no	-	-	-
-markNeedsRederive	facts_trust	yes	2	no	yes	yes	refuses:pages
+markNeedsRederive	facts_trust	yes	3	no	yes	yes	refuses:pages
 listRequestsHoldingStagings	purge_plan	no	0	no	-	-	-
 countPurgeProbe	purge_plan	no	0	no	-	-	-
 listPurgeProbeItems	purge_plan	no	0	no	-	-	-
@@ -810,19 +822,19 @@ transaction	lifecycle	yes	30	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	67	yes	yes	yes	serves
+getPage	pages	yes	72	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	258	yes	yes	yes	serves
+putPage	pages	yes	263	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	23	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	64	yes	yes	yes	serves
+softDeletePage	pages	yes	69	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
-restorePage	pages	yes	8	yes	yes	yes	serves
+restorePage	pages	yes	10	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves
 listPages	pages	yes	15	yes	yes	yes	serves
 findPages	pages	yes	2	no	yes	yes	serves
