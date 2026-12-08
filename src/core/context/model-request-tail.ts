@@ -182,6 +182,28 @@ function injectGoogleInteractions(payload: PlainRecord, wrappedTail: string): In
   return { applied: true, format: 'google-interactions', payload: { ...payload, input: nextInput } };
 }
 
+function hasTrailingSystemCacheControl(messages: unknown[], tailStart: number): boolean {
+  for (let i = tailStart; i < messages.length; i += 1) {
+    const msg = messages[i];
+    if (!isPlainRecord(msg)) continue;
+    if (msg.cache_control != null) return true;
+    if (Array.isArray(msg.content) && msg.content.some((block) => isPlainRecord(block) && block.cache_control != null)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasActiveTurnScopedSystemBeforeTail(messages: unknown[], tailStart: number): boolean {
+  for (let i = tailStart - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (!isPlainRecord(msg)) continue;
+    if (msg.role === 'user') return false;
+    if (msg.role === 'system' && msg.clear_at === 'next_user_message') return true;
+  }
+  return false;
+}
+
 function injectAnthropicMessages(payload: PlainRecord, wrappedTail: string): InjectDynamicTailResult {
   const messages = payload.messages as unknown[];
   const nextMessages = messages.slice();
@@ -193,6 +215,9 @@ function injectAnthropicMessages(payload: PlainRecord, wrappedTail: string): Inj
     } else {
       break;
     }
+  }
+  if (hasTrailingSystemCacheControl(nextMessages, tailStart)) {
+    return { applied: false, format: 'anthropic-messages', payload, reason: 'anthropic_trailing_system_cache_control' };
   }
   const targetIdx = tailStart - 1;
   const target = targetIdx >= 0 ? nextMessages[targetIdx] : undefined;
@@ -219,6 +244,9 @@ function injectAnthropicMessages(payload: PlainRecord, wrappedTail: string): Inj
       return { applied: true, format: 'anthropic-messages', payload: { ...payload, messages: nextMessages } };
     }
     return { applied: false, format: 'unknown', payload, reason: 'unrecognized_anthropic_content' };
+  }
+  if (hasActiveTurnScopedSystemBeforeTail(nextMessages, tailStart)) {
+    return { applied: false, format: 'anthropic-messages', payload, reason: 'anthropic_active_clear_at_boundary' };
   }
   nextMessages.splice(tailStart, 0, { role: 'user', content: [{ type: 'text', text: wrappedTail }] });
   return { applied: true, format: 'anthropic-messages', payload: { ...payload, messages: nextMessages } };
@@ -332,11 +360,16 @@ function injectOpenAiCompletions(payload: PlainRecord, wrappedTail: string): Inj
 }
 
 function isAnthropicSystemMessage(message: unknown): boolean {
-  return (
-    isPlainRecord(message) &&
-    message.role === 'system' &&
-    (message.clear_at != null || message.output_config != null)
-  );
+  if (!isPlainRecord(message) || message.role !== 'system') return false;
+  if (message.clear_at != null || message.output_config != null || message.cache_control != null) return true;
+  if (Array.isArray(message.content)) {
+    return message.content.some(
+      (block) =>
+        isPlainRecord(block) &&
+        (block.type === 'tool_addition' || block.type === 'tool_removal' || block.cache_control != null),
+    );
+  }
+  return false;
 }
 
 function messagesUseSystemOrDeveloperRole(messages: unknown[]): boolean {
@@ -351,7 +384,15 @@ function messagesContainAnthropicBlocks(messages: unknown[]): boolean {
     if (!isPlainRecord(m) || !Array.isArray(m.content)) continue;
     for (const block of m.content) {
       if (!isPlainRecord(block)) continue;
-      if (block.type === 'tool_result' || block.type === 'tool_use' || 'cache_control' in block) return true;
+      if (
+        block.type === 'tool_result' ||
+        block.type === 'tool_use' ||
+        block.type === 'tool_addition' ||
+        block.type === 'tool_removal' ||
+        'cache_control' in block
+      ) {
+        return true;
+      }
     }
   }
   return false;

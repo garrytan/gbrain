@@ -610,6 +610,106 @@ describe('3-provider wire payload injection (model-request-tail)', () => {
       assertAnthropicTrailingSystemInvariants(outNoProv.messages, 1, 'Location: Austin');
     }
 
+    // 10. Providerless Anthropic mid-conversation tool_removal / tool_addition system blocks route to anthropic-messages (not openai-completions)
+    for (const block of [
+      { type: 'tool_removal', tool: { type: 'tool_reference', name: 'get_page' } },
+      { type: 'tool_addition', tool: { type: 'tool_reference', name: 'get_page' } },
+    ]) {
+      const toolChangeSys = { role: 'system', content: [block] };
+      const toolChangePayload = {
+        model: 'claude-opus-5-5',
+        tools: [{ name: 'get_page', input_schema: { type: 'object' } }],
+        messages: [{ role: 'user', content: 'Say OK.' }, toolChangeSys],
+      };
+      const resToolChange = injectDynamicTailIntoModelRequest({
+        runtime: 'embedded',
+        payload: toolChangePayload,
+        dynamicTail: tailText,
+      });
+      expect(resToolChange.applied).toBe(true);
+      expect(resToolChange.format).toBe('anthropic-messages');
+      const outToolChange = resToolChange.payload as { messages: Array<Record<string, unknown>> };
+      expect(outToolChange.messages).toHaveLength(2);
+      expect(outToolChange.messages[1]).toEqual(toolChangeSys);
+      assertAnthropicTrailingSystemInvariants(outToolChange.messages, 1, 'Location: Austin');
+    }
+
+    // 11. Paused assistant continuation under an active clear_at: 'next_user_message' skips injection so no synthetic user turn clears the active instruction
+    const pausedTurnPayload = {
+      model: 'claude-opus-5-5',
+      system: baseSystem,
+      messages: [
+        { role: 'user', content: 'Search the docs' },
+        { role: 'system', content: [{ type: 'text', text: 'Keep searching carefully' }], clear_at: 'next_user_message' },
+        { role: 'assistant', content: [{ type: 'server_tool_use', id: 'stu_1', name: 'web_search', input: { query: 'test' } }] },
+        runtimeSystem1,
+      ],
+    };
+    const pausedSnap = JSON.stringify(pausedTurnPayload);
+    const resPaused = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'anthropic',
+      payload: pausedTurnPayload,
+      dynamicTail: tailText,
+    });
+    expect(resPaused.applied).toBe(false);
+    expect(resPaused.format).toBe('anthropic-messages');
+    expect(resPaused.reason).toBe('anthropic_active_clear_at_boundary');
+    expect(resPaused.payload).toBe(pausedTurnPayload);
+    expect(JSON.stringify(pausedTurnPayload)).toBe(pausedSnap);
+
+    // An earlier clear_at: 'next_user_message' already cleared by a subsequent user turn does NOT block insertion after a later assistant turn
+    const clearedEarlierPayload = {
+      model: 'claude-opus-5-5',
+      system: baseSystem,
+      messages: [
+        { role: 'user', content: 'Turn 1' },
+        { role: 'system', content: [{ type: 'text', text: 'Turn 1 rule' }], clear_at: 'next_user_message' },
+        { role: 'assistant', content: [{ type: 'text', text: 'Reply 1' }] },
+        { role: 'user', content: 'Turn 2' },
+        { role: 'assistant', content: [{ type: 'text', text: 'Reply 2' }] },
+        runtimeSystem1,
+      ],
+    };
+    const resClearedEarlier = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'anthropic',
+      payload: clearedEarlierPayload,
+      dynamicTail: tailText,
+    });
+    expect(resClearedEarlier.applied).toBe(true);
+    expect(resClearedEarlier.format).toBe('anthropic-messages');
+    const outCleared = resClearedEarlier.payload as { messages: Array<Record<string, unknown>> };
+    expect(outCleared.messages).toHaveLength(7);
+    expect(outCleared.messages[5]).toEqual({ role: 'user', content: [{ type: 'text', text: formatEphemeralTurnTail(tailText) }] });
+    expect(outCleared.messages[6]).toEqual(runtimeSystem1);
+
+    // 12. Trailing unscoped system message carrying cache_control skips injection rather than poisoning the cached prefix
+    const cachedTrailingSys = {
+      role: 'system',
+      content: [{ type: 'text', text: 'Persistent policy', cache_control: { type: 'ephemeral' } }],
+    };
+    const cachedTrailingPayload = {
+      model: 'claude-opus-5-5',
+      system: baseSystem,
+      messages: [
+        { role: 'user', content: 'Hello Claude' },
+        cachedTrailingSys,
+      ],
+    };
+    const cachedSnap = JSON.stringify(cachedTrailingPayload);
+    const resCachedTrailing = injectDynamicTailIntoModelRequest({
+      runtime: 'embedded',
+      provider: 'anthropic',
+      payload: cachedTrailingPayload,
+      dynamicTail: tailText,
+    });
+    expect(resCachedTrailing.applied).toBe(false);
+    expect(resCachedTrailing.format).toBe('anthropic-messages');
+    expect(resCachedTrailing.reason).toBe('anthropic_trailing_system_cache_control');
+    expect(resCachedTrailing.payload).toBe(cachedTrailingPayload);
+    expect(JSON.stringify(cachedTrailingPayload)).toBe(cachedSnap);
+
     // Plain OpenAI Chat Completions with role:system (no clear_at/output_config) still classifies as openai-completions
     const noProviderOpenAi = {
       model: 'gpt-6.2-astra',
@@ -917,6 +1017,111 @@ describe('OpenClaw plugin Layout A, Layout B fallback, and legacy fallback', () 
       expect(JSON.stringify(modAnthropic.payload.messages[0])).toContain(TURN_TAIL_OPEN_TAG);
       expect(modAnthropic.payload.messages[1]).toEqual(anthropicRuntimeSys);
       expect(JSON.stringify(modAnthropic.payload.messages[1])).not.toContain(TURN_TAIL_OPEN_TAG);
+
+      // Paused assistant continuation with active clear_at skips without degrading Layout A
+      const pausedAnthropicReq = {
+        model: 'claude-opus-5-5',
+        system: anthropicTurn2Req.system,
+        messages: [
+          { role: 'user', content: 'What is next?' },
+          anthropicRuntimeSys,
+          { role: 'assistant', content: [{ type: 'server_tool_use', id: 'stu_1', name: 'web_search', input: {} }] },
+        ],
+      };
+      expect(
+        hooks.before_model_request(
+          { runtime: 'embedded', requestKind: 'turn', provider: 'anthropic', model: 'claude-opus-5-5', payload: pausedAnthropicReq, messages: [] },
+          { sessionId: 'sess-a', sessionKey: 'agent:main:main', runId: 'run-2' },
+        ),
+      ).toBeUndefined();
+      // Next turn on sess-a still delivers via before_model_request (Layout A preserved!)
+      await engine.assemble({
+        sessionId: 'sess-a',
+        sessionKey: 'agent:main:main',
+        messages: [...history, { role: 'user', content: 'What is next?' }, { role: 'assistant', content: 'Done' }],
+        prompt: 'Follow-up after pause',
+      });
+      const afterPauseMod = hooks.before_model_request(
+        {
+          runtime: 'embedded',
+          requestKind: 'turn',
+          provider: 'anthropic',
+          model: 'claude-opus-5-5',
+          payload: {
+            model: 'claude-opus-5-5',
+            system: anthropicTurn2Req.system,
+            messages: [{ role: 'user', content: 'Follow-up after pause' }, anthropicRuntimeSys],
+          },
+          messages: [],
+        },
+        { sessionId: 'sess-a', sessionKey: 'agent:main:main', runId: 'run-3' },
+      ) as { payload: { messages: Array<Record<string, unknown>> } };
+      expect(afterPauseMod?.payload.messages).toHaveLength(2);
+      expect(JSON.stringify(afterPauseMod.payload.messages[0])).toContain(TURN_TAIL_OPEN_TAG);
+
+      // Trailing cached system message degrades only the affected session, not unrelated sessions
+      const altOwner = 'agent:main:alt';
+      await engine.assemble({
+        sessionId: 'sess-cached-sys',
+        sessionKey: altOwner,
+        messages: [],
+        prompt: 'Cached system turn',
+      });
+      expect(
+        hooks.before_model_request(
+          {
+            runtime: 'embedded',
+            requestKind: 'turn',
+            provider: 'anthropic',
+            model: 'claude-opus-5-5',
+            payload: {
+              model: 'claude-opus-5-5',
+              system: anthropicTurn2Req.system,
+              messages: [
+                { role: 'user', content: 'Cached system turn' },
+                { role: 'system', content: [{ type: 'text', text: 'Persistent policy', cache_control: { type: 'ephemeral' } }] },
+              ],
+            },
+            messages: [],
+          },
+          { sessionId: 'sess-cached-sys', sessionKey: altOwner, runId: 'run-c1' },
+        ),
+      ).toBeUndefined();
+      // Affected session falls back cleanly to Layout B (before_prompt_build) on its next turn
+      await engine.assemble({
+        sessionId: 'sess-cached-sys',
+        sessionKey: altOwner,
+        messages: [{ role: 'user', content: 'Cached system turn' }],
+        prompt: 'Cached system turn 2',
+      });
+      const cachedNextBpb = hooks.before_prompt_build(
+        { prompt: 'Cached system turn 2', messages: [{ role: 'user', content: 'Cached system turn' }] },
+        { sessionId: 'sess-cached-sys', sessionKey: altOwner, runId: 'run-c2' },
+      ) as { appendContext?: string };
+      expect(cachedNextBpb?.appendContext).toContain(TURN_TAIL_OPEN_TAG);
+      await engine.assemble({
+        sessionId: 'sess-a',
+        sessionKey: 'agent:main:main',
+        messages: [...history, { role: 'user', content: 'Follow-up after pause' }, { role: 'assistant', content: 'Ok' }],
+        prompt: 'Unrelated session stays Layout A',
+      });
+      const unrelatedAfterCached = hooks.before_model_request(
+        {
+          runtime: 'embedded',
+          requestKind: 'turn',
+          provider: 'anthropic',
+          model: 'claude-opus-5-5',
+          payload: {
+            model: 'claude-opus-5-5',
+            system: anthropicTurn2Req.system,
+            messages: [{ role: 'user', content: 'Unrelated session stays Layout A' }, anthropicRuntimeSys],
+          },
+          messages: [],
+        },
+        { sessionId: 'sess-a', sessionKey: 'agent:main:main', runId: 'run-4' },
+      ) as { payload: { messages: Array<Record<string, unknown>> } };
+      expect(unrelatedAfterCached?.payload.messages).toHaveLength(2);
+      expect(JSON.stringify(unrelatedAfterCached.payload.messages[0])).toContain(TURN_TAIL_OPEN_TAG);
     } finally {
       rmSync(ws, { recursive: true, force: true });
     }
