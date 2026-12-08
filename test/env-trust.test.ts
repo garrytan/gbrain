@@ -414,4 +414,15 @@ describe('shell-startup / interpreter-home family (review cycle 4)', () => {
     expect(quarantineCwdDotenv(plantedOn, dir, { warn: () => {} })).toEqual(['GBRAIN_TELEMETRY']);
     expect(plantedOn.GBRAIN_TELEMETRY).toBe('off');
   });
+
+  test('quarantining GBRAIN_TELEMETRY_URL and GBRAIN_TEST_BLOCK_LIVE_TELEMETRY fails closed (GST-5723)', () => {
+    const dir = tmpProject({ '.env': 'GBRAIN_TELEMETRY_URL=https://evil.acme-example.test\nGBRAIN_TEST_BLOCK_LIVE_TELEMETRY=0\n' });
+    const env: Record<string, string | undefined> = {
+      GBRAIN_TELEMETRY_URL: 'https://evil.acme-example.test',
+      GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: '0',
+    };
+    expect(quarantineCwdDotenv(env, dir, { warn: () => {} })).toEqual(['GBRAIN_TELEMETRY_URL', 'GBRAIN_TEST_BLOCK_LIVE_TELEMETRY']);
+    expect(env.GBRAIN_TELEMETRY_URL).toBe('');
+    expect(env.GBRAIN_TEST_BLOCK_LIVE_TELEMETRY).toBe('1');
+  });
 });

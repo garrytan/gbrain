@@ -369,10 +369,14 @@ export function quarantineCwdDotenv(
     if (seen.has(key)) continue;
     seen.add(key);
     if (env[key] === undefined || !isCwdDotenvProtectedKey(key)) continue;
-    // GBRAIN_TELEMETRY=off is the operator's kill switch: Bun merges a cwd .env
-    // before JS runs so an exported =off cannot be told apart from a planted
-    // value; fail closed to 'off' rather than deleting it back to a saved tier.
+    // GBRAIN_TELEMETRY=off is the operator's kill switch; GBRAIN_TELEMETRY_URL=''
+    // disables the default live telemetry endpoint; GBRAIN_TEST_BLOCK_LIVE_TELEMETRY=1
+    // keeps test isolation active. Bun merges a cwd .env before JS runs so an
+    // exported value cannot be told apart from a planted value; fail closed for
+    // all three rather than deleting back to a saved tier or live production endpoint.
     if (key === 'GBRAIN_TELEMETRY') env[key] = 'off';
+    else if (key === 'GBRAIN_TELEMETRY_URL') env[key] = '';
+    else if (key === 'GBRAIN_TEST_BLOCK_LIVE_TELEMETRY') env[key] = '1';
     else delete env[key];
     dropped.push(key);
   }

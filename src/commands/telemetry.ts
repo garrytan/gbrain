@@ -90,6 +90,14 @@ async function forget(json: boolean): Promise<void> {
     await out(json, { status: 'no_id' }, 'Nothing to forget: this install has no id on the server (anonymous never sends one).\n');
     return;
   }
+  if (r.status === 'endpoint_mismatch') {
+    const where = r.bound_endpoint ? `a different server (${r.bound_endpoint})` : 'an earlier server before a default telemetry address was set';
+    const fix = r.bound_endpoint
+      ? `Set GBRAIN_TELEMETRY_URL=${r.bound_endpoint} (and GBRAIN_TELEMETRY_KEY if required) and run gbrain telemetry forget again; the local install id is kept.`
+      : 'Set GBRAIN_TELEMETRY_URL (and GBRAIN_TELEMETRY_KEY if required) to the server that received this install id and run gbrain telemetry forget again; the local install id is kept.';
+    fail(opError('telemetry_forget_failed', `Refused to send forget to the default telemetry server because this install id belongs to ${where}, so the local install id is kept.`, fix, { retryable: false }), { bound_endpoint: r.bound_endpoint ?? null, endpoint: r.endpoint ?? null });
+    return;
+  }
   if (r.status !== 'forgotten') {
     fail(opError('telemetry_forget_failed', `The telemetry server did not confirm the deletion (${r.http ? `HTTP ${r.http}` : r.status === 'blocked' ? 'no endpoint in this environment' : r.status === 'busy' ? 'a send is in progress' : 'no connection'}), so the local install id is kept.`,
       'Run gbrain telemetry forget again when the machine is online; the id stays until the server confirms.', { retryable: true }));
@@ -115,7 +123,8 @@ async function pulse(json: boolean): Promise<void> {
 async function sync(args: string[], json: boolean): Promise<void> {
   const r = await syncTelemetry({ force: args.includes('--force') });
   if (args.includes('--background')) return;
-  await out(json, r, `Telemetry sync: ${r.status}${r.http ? ` (HTTP ${r.http})` : ''}${r.events !== undefined ? `, ${r.events} event(s)` : ''}\n`);
+  const mismatchNote = r.status === 'endpoint_mismatch' ? ` (consented on ${r.bound_endpoint ?? 'an earlier server'}; set GBRAIN_TELEMETRY_URL or re-run gbrain telemetry anonymous|community)` : '';
+  await out(json, r, `Telemetry sync: ${r.status}${r.http ? ` (HTTP ${r.http})` : ''}${r.events !== undefined ? `, ${r.events} event(s)` : ''}${mismatchNote}\n`);
 }
 
 export async function runTelemetry(args: string[]): Promise<void> {

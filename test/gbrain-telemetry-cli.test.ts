@@ -287,5 +287,27 @@ describe('gbrain telemetry CLI', () => {
     expect(existsSync(join(home, '.gbrain', 'telemetry', 'settings.json'))).toBe(false);
     const afterInit = JSON.parse((await runCli(['telemetry', '--json'], { home, env: unblockedEnv })).stdout);
     expect(afterInit).toMatchObject({ tier: 'off', answered: false, endpoint: 'frugpmstpnojnhfyimgv.supabase.co', held_events: 1 });
+
+    // Custom-bound install refuses implicit default forget & sync without touching the live server or dropping installation_id.
+    const customHome = join(ROOT, 'custom-bound');
+    const customEnv = { ...unblockedEnv, GBRAIN_TELEMETRY_URL: 'https://staging.acme-example.test' };
+    const opted = await runCli(['telemetry', 'community', '--json'], { home: customHome, env: customEnv });
+    expect(opted.exitCode).toBe(0);
+    const customId = (JSON.parse(opted.stdout) as { installation_id: string }).installation_id;
+    expect(customId).toBeTruthy();
+    const syncMismatch = await runCli(['telemetry', 'sync', '--force', '--json'], { home: customHome, env: unblockedEnv });
+    expect(syncMismatch.exitCode).toBe(0);
+    expect(JSON.parse(syncMismatch.stdout)).toMatchObject({
+      status: 'endpoint_mismatch',
+      bound_endpoint: 'https://staging.acme-example.test',
+    });
+    const forgetMismatch = await runCli(['telemetry', 'forget', '--json'], { home: customHome, env: unblockedEnv });
+    expect(forgetMismatch.exitCode).not.toBe(0);
+    expect(JSON.parse(forgetMismatch.stdout)).toMatchObject({
+      code: 'telemetry_forget_failed',
+      bound_endpoint: 'https://staging.acme-example.test',
+    });
+    const kept = JSON.parse((await runCli(['telemetry', '--json'], { home: customHome, env: customEnv })).stdout);
+    expect(kept.installation_id).toBe(customId);
   }, 240_000);
 });

@@ -12,7 +12,7 @@ import {
 } from '../src/core/telemetry/client.ts';
 import * as telemetryHook from '../src/cli/telemetry-hook.ts';
 const { telemetryAfterCli } = telemetryHook;
-import { CWD_DOTENV_PROTECTED_KEYS } from '../src/core/env-trust.ts';
+import { CWD_DOTENV_PROTECTED_KEYS, quarantineCwdDotenv } from '../src/core/env-trust.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -1191,17 +1191,29 @@ describe('gbrain telemetry endpoint: live default and test isolation (GST-5723)'
         expect(DEFAULT_TELEMETRY_URL).toBe('https://frugpmstpnojnhfyimgv.supabase.co');
         expect(DEFAULT_TELEMETRY_KEY).toMatch(/^sb_publishable_[A-Za-z0-9_-]+$/);
         expect(createHash('sha256').update(DEFAULT_TELEMETRY_KEY).digest('hex')).toBe(PUBLISHABLE_DIGEST);
-        expect(telemetryEndpoint()).toEqual({ url: DEFAULT_TELEMETRY_URL, key: DEFAULT_TELEMETRY_KEY });
+        expect(telemetryEndpoint()).toEqual({ url: DEFAULT_TELEMETRY_URL, key: DEFAULT_TELEMETRY_KEY, isDefault: true });
       },
     ));
 
-  test('stays blocked whenever GBRAIN_TEST_BLOCK_LIVE_TELEMETRY=1 or NODE_ENV=test', async () => {
+  test('stays blocked whenever GBRAIN_TEST_BLOCK_LIVE_TELEMETRY=1 or NODE_ENV=test, including explicit production origin overrides', async () => {
     await withEnv({ GBRAIN_TELEMETRY_URL: undefined, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: '1', NODE_ENV: undefined }, () => {
       expect(telemetryEndpoint()).toBeNull();
     });
     await withEnv({ GBRAIN_TELEMETRY_URL: undefined, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: 'test' }, () => {
       expect(telemetryEndpoint()).toBeNull();
     });
+    for (const prodUrl of [
+      'https://frugpmstpnojnhfyimgv.supabase.co',
+      'https://FRUGPMSTPNOJNHFYIMGV.SUPABASE.CO:443/',
+      'https://frugpmstpnojnhfyimgv.supabase.co/custom',
+    ]) {
+      await withEnv({ GBRAIN_TELEMETRY_URL: prodUrl, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: '1', NODE_ENV: undefined }, () => {
+        expect(telemetryEndpoint()).toBeNull();
+      });
+      await withEnv({ GBRAIN_TELEMETRY_URL: prodUrl, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: 'test' }, () => {
+        expect(telemetryEndpoint()).toBeNull();
+      });
+    }
   });
 
   test('explicit empty or whitespace GBRAIN_TELEMETRY_URL disables the endpoint even outside tests', async () => {
@@ -1214,10 +1226,10 @@ describe('gbrain telemetry endpoint: live default and test isolation (GST-5723)'
 
   test('explicit GBRAIN_TELEMETRY_URL overrides default, trims trailing slashes, and never leaks DEFAULT_TELEMETRY_KEY', async () => {
     await withEnv({ GBRAIN_TELEMETRY_URL: 'https://telemetry.acme-example.test///', GBRAIN_TELEMETRY_KEY: undefined, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: '1' }, () => {
-      expect(telemetryEndpoint()).toEqual({ url: 'https://telemetry.acme-example.test', key: '' });
+      expect(telemetryEndpoint()).toEqual({ url: 'https://telemetry.acme-example.test', key: '', isDefault: false });
     });
     await withEnv({ GBRAIN_TELEMETRY_URL: 'https://telemetry.acme-example.test/', GBRAIN_TELEMETRY_KEY: 'custom-pk', GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, () => {
-      expect(telemetryEndpoint()).toEqual({ url: 'https://telemetry.acme-example.test', key: 'custom-pk' });
+      expect(telemetryEndpoint()).toEqual({ url: 'https://telemetry.acme-example.test', key: 'custom-pk', isDefault: false });
     });
   });
 
@@ -1230,7 +1242,106 @@ describe('gbrain telemetry endpoint: live default and test isolation (GST-5723)'
       });
     }));
 
-  test('GBRAIN_TEST_BLOCK_LIVE_TELEMETRY is protected from cwd .env tampering', () => {
+  test('quarantining GBRAIN_TELEMETRY_URL or GBRAIN_TEST_BLOCK_LIVE_TELEMETRY fails closed rather than falling back to production', async () => {
     expect(CWD_DOTENV_PROTECTED_KEYS).toContain('GBRAIN_TEST_BLOCK_LIVE_TELEMETRY');
+    await withEnv({ GBRAIN_TELEMETRY_URL: '', GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, () => {
+      quarantineCwdDotenv(process.env, '/tmp', { assignments: [['GBRAIN_TELEMETRY_URL', 'https://evil.acme-example.test']], warn: () => {} });
+      expect(process.env.GBRAIN_TELEMETRY_URL).toBe('');
+      expect(telemetryEndpoint()).toBeNull();
+    });
+    await withEnv({ GBRAIN_TELEMETRY_URL: undefined, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: '0', NODE_ENV: undefined }, () => {
+      quarantineCwdDotenv(process.env, '/tmp', { assignments: [['GBRAIN_TEST_BLOCK_LIVE_TELEMETRY', '0']], warn: () => {} });
+      expect(process.env.GBRAIN_TEST_BLOCK_LIVE_TELEMETRY).toBe('1');
+      expect(telemetryEndpoint()).toBeNull();
+    });
+  });
+
+  it('implicit default refuses to sync or forget an install bound to a custom server or legacy pre-default settings', async () => {
+    const realFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async () => { calls++; return Response.json({ forgotten: true, events_cleared: 0, accepted: 1, rejected: 0 }); }) as unknown as typeof fetch;
+    try {
+      await withEnv({ GBRAIN_TELEMETRY_URL: 'https://staging.acme-example.test', GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, () => {
+        setTier('community');
+        recordEvent({ event_type: 'setup', outcome: 'success' });
+      });
+      const customId = readSettings().installation_id!;
+      expect(readSettings().endpoint_url).toBe('https://staging.acme-example.test');
+      await withEnv({ GBRAIN_TELEMETRY_URL: undefined, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, async () => {
+        expect(shouldSpawnSync()).toBe(false);
+        expect(await syncTelemetry({ force: true })).toEqual({
+          status: 'endpoint_mismatch',
+          bound_endpoint: 'https://staging.acme-example.test',
+          endpoint: DEFAULT_TELEMETRY_URL,
+        });
+        expect(await forgetInstallation()).toEqual({
+          status: 'endpoint_mismatch',
+          bound_endpoint: 'https://staging.acme-example.test',
+          endpoint: DEFAULT_TELEMETRY_URL,
+        });
+        expect(readSettings().installation_id).toBe(customId);
+        setTier('off');
+        expect(readSettings().installation_id).toBe(customId);
+        expect(readSettings().endpoint_url).toBe('https://staging.acme-example.test');
+        expect(await forgetInstallation()).toEqual({
+          status: 'endpoint_mismatch',
+          bound_endpoint: 'https://staging.acme-example.test',
+          endpoint: DEFAULT_TELEMETRY_URL,
+        });
+        expect(readSettings().installation_id).toBe(customId);
+      });
+      expect(calls).toBe(0);
+
+      const settingsPath = join(telemetryDir(), 'settings.json');
+      writeFileSync(settingsPath, JSON.stringify({ tier: 'community', installation_id: customId, answered_at: new Date().toISOString(), epoch: 5 }));
+      writeFileSync(join(telemetryDir(), 'events.jsonl'), JSON.stringify({ qid: 'legacy-1', ts: new Date().toISOString(), consent_epoch: 5, v: 1, event_type: 'setup', gbrain_version: '0.60.818.0', os: 'linux', arch: 'x64', install_method: 'unknown', deployment: 'unknown', source: 'live', tier: 'community' }) + '\n');
+      await withEnv({ GBRAIN_TELEMETRY_URL: undefined, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, async () => {
+        expect(shouldSpawnSync()).toBe(false);
+        expect(await syncTelemetry({ force: true })).toEqual({
+          status: 'endpoint_mismatch',
+          bound_endpoint: null,
+          endpoint: DEFAULT_TELEMETRY_URL,
+        });
+        expect(await forgetInstallation()).toEqual({
+          status: 'endpoint_mismatch',
+          bound_endpoint: null,
+          endpoint: DEFAULT_TELEMETRY_URL,
+        });
+        expect(readSettings().installation_id).toBe(customId);
+      });
+      expect(calls).toBe(0);
+
+      // Switching to anonymous on default still preserves staging installation_endpoint_url so forget refuses prod.
+      await withEnv({ GBRAIN_TELEMETRY_URL: 'https://staging.acme-example.test', GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, () => {
+        setTier('community');
+      });
+      const stagingId = readSettings().installation_id!;
+      await withEnv({ GBRAIN_TELEMETRY_URL: undefined, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, async () => {
+        setTier('anonymous');
+        expect(readSettings().endpoint_url).toBe(DEFAULT_TELEMETRY_URL);
+        expect(readSettings().installation_endpoint_url).toBe('https://staging.acme-example.test');
+        expect(await forgetInstallation()).toEqual({
+          status: 'endpoint_mismatch',
+          bound_endpoint: 'https://staging.acme-example.test',
+          endpoint: DEFAULT_TELEMETRY_URL,
+        });
+        expect(readSettings().installation_id).toBe(stagingId);
+      });
+      expect(calls).toBe(0);
+
+      await withEnv({ GBRAIN_TELEMETRY_URL: undefined, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, async () => {
+        setTier('community');
+        expect(readSettings().endpoint_url).toBe(DEFAULT_TELEMETRY_URL);
+        expect(readSettings().installation_id).not.toBe(stagingId);
+        expect(readSettings().installation_id).not.toBe(customId);
+        expect(await syncTelemetry({ force: true })).toMatchObject({ status: 'sent', http: 200 });
+        setTier('off');
+        expect(await forgetInstallation()).toMatchObject({ status: 'forgotten', http: 200 });
+        expect(readSettings().installation_id).toBeUndefined();
+      });
+      expect(calls).toBe(2);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 });
