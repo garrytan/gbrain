@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 577/819
+# covered: 580/822
+# oauth_codes_direct: 3/3
 # unbound_tokens_direct: 1/1
 # lexical_reads_direct: 2/2
 # access_prefix_direct: 1/1
@@ -166,6 +167,9 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+deleteOauthCode	oauth_codes_direct	yes	2	no	yes	yes	serves
+readOauthCodeForUpdate	oauth_codes_direct	yes	2	no	yes	yes	serves
+insertOauthCode	oauth_codes_direct	yes	2	no	yes	yes	serves
 listUnboundTokenNames	unbound_tokens_direct	yes	2	no	yes	yes	serves
 wordLexemes	lexical_reads_direct	yes	1	no	yes	yes	serves
 matchHeadStems	lexical_reads_direct	yes	1	no	yes	yes	serves

@@ -133,3 +133,73 @@ export async function countOauthAccessTokens(tx: Raw, from: number, to: number |
   const rows = await tx.executeRaw<{ count: number | string }>(to === null ? OAUTH_TOKEN_COUNT_SQL.after : OAUTH_TOKEN_COUNT_SQL.between, to === null ? [from] : [from, to]);
   return Number(rows[0]?.count ?? 0);
 }
+
+export function oauthPgArray(values: readonly string[]): string {
+  return `{${values.map(s => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`).join(',')}}`;
+}
+
+export const OAUTH_CODE_SQL = {
+  insert: `
+          INSERT INTO oauth_codes (code_hash, client_id, scopes, code_challenge,
+            code_challenge_method, redirect_uri, state, resource, expires_at)
+          VALUES ($1, $2, $3,
+            $4, $5, $6,
+            $7, $8, $9)
+        `,
+  for_update: 'SELECT * FROM oauth_codes WHERE code_hash = $1 AND client_id = $2 FOR UPDATE',
+  delete: 'DELETE FROM oauth_codes WHERE code_hash = $1 AND client_id = $2',
+  challenge: `
+      SELECT code_challenge FROM oauth_codes
+      JOIN oauth_clients ON oauth_clients.client_id = oauth_codes.client_id
+      WHERE (to_jsonb(oauth_clients)->>'deleted_at') IS NULL
+        AND code_hash = $1
+        AND oauth_codes.client_id = $2
+        AND oauth_codes.expires_at > $3
+    `,
+} as const;
+
+export interface OauthCodeInsert {
+  code_hash: string;
+  client_id: string;
+  scopes: readonly string[];
+  code_challenge: string;
+  code_challenge_method: 'S256';
+  redirect_uri: string;
+  state: string | null;
+  resource: string | null;
+  expires_at: number;
+}
+
+export interface OauthCodeRow {
+  code_hash: string;
+  client_id: string;
+  scopes: string[] | null;
+  code_challenge: string;
+  code_challenge_method: string;
+  redirect_uri: string;
+  state: string | null;
+  resource: string | null;
+  expires_at: number;
+  created_at: Date;
+}
+
+export function normalizeOauthCodeRow(raw: Record<string, unknown>): OauthCodeRow {
+  const row = { ...raw };
+  if (row.created_at != null && !(row.created_at instanceof Date)) row.created_at = new Date(String(row.created_at));
+  if (row.expires_at != null) row.expires_at = Number(row.expires_at);
+  return row as unknown as OauthCodeRow;
+}
+
+export async function insertOauthCode(tx: Raw, row: OauthCodeInsert): Promise<void> {
+  await tx.executeRaw(OAUTH_CODE_SQL.insert, [row.code_hash, row.client_id, oauthPgArray(row.scopes), row.code_challenge,
+    row.code_challenge_method, row.redirect_uri, row.state, row.resource, row.expires_at]);
+}
+
+export async function readOauthCodeForUpdate(tx: Raw, codeHash: string, clientId: string): Promise<OauthCodeRow | null> {
+  const [row] = await tx.executeRaw<Record<string, unknown>>(OAUTH_CODE_SQL.for_update, [codeHash, clientId]);
+  return row ? normalizeOauthCodeRow(row) : null;
+}
+
+export async function deleteOauthCode(tx: Raw, codeHash: string, clientId: string): Promise<void> {
+  await tx.executeRaw(OAUTH_CODE_SQL.delete, [codeHash, clientId]);
+}

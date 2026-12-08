@@ -1,3 +1,4 @@
+import type {OauthCodeInsert,OauthCodeRow} from '../engine-sql/access-credentials.ts';
 import type * as ReadSharedSourcesSql from '../engine-sql/read-shared-sources.ts';
 import type {AccessGroupRow} from '../engine-sql/access-control.ts';
 import type * as AccessMembersSql from '../engine-sql/access-members.ts';
@@ -13,6 +14,9 @@ import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 
 export interface LedgerMembers {
+  deleteOauthCode(codeHash: string, clientId: string): Promise<void>;
+  readOauthCodeForUpdate(codeHash: string, clientId: string): Promise<OauthCodeRow | null>;
+  insertOauthCode(row: OauthCodeInsert): Promise<void>;
   listUnboundTokenNames(): Promise<string[]>;
   listAccessPrefixSlugs(sourceId: string, prefixes: string | readonly string[]): Promise<string[]>;
   readSharedSourceRows(): Promise<ReadSharedSourcesSql.ReadSharedSourceRow[]>;

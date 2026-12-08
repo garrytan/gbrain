@@ -3,6 +3,9 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const JOBS_MEMBERS = {
+  deleteOauthCode: 'minion_queue',
+  readOauthCodeForUpdate: 'minion_queue',
+  insertOauthCode: 'minion_queue',
   readMcpLifetimeUsage: 'telemetry',
   readSharedSourceRows: 'access_control',
   recordSearchTelemetry: 'telemetry',

@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readOauthCodeForUpdate',
   'listUnboundTokenNames',
   'matchHeadStems',
   'wordLexemes',
@@ -142,6 +143,8 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  deleteOauthCode: 'readOauthCodeForUpdate with the same code hash and client before another attempt',
+  insertOauthCode: 'readOauthCodeForUpdate with the same code hash and client before another attempt',
   archiveSource: 'listArchivedSourceRows for the source before another attempt',
   deletePurgedPageTrustProposals: 'listTrustProposals for the affected source before another attempt',
   insertAccessMember: 'listAccessMemberRows for the member and groups before another attempt',

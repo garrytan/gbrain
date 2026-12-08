@@ -1,3 +1,4 @@
+import type {OauthCodeInsert} from './engine-sql/access-credentials.ts';
 import * as accessSetupImpl from './engine-sql/access-setup.ts';
 import * as repairPlanScansImpl from './engine-sql/repair-plan-scans.ts';
 import * as readSharedSources from './engine-sql/read-shared-sources.ts';
@@ -1658,6 +1659,9 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   wordLexemes(words: string[]) { return linkReadsImpl.wordLexemes(this.linkRead, words); }
   matchHeadStems(heads: readonly string[], terms: readonly string[]) { return factsTrustImpl.matchHeadStems(this.executeRaw.bind(this), heads, terms); }
   listUnboundTokenNames() { return accessSetupImpl.listUnboundTokenNames(this); }
+  insertOauthCode(row: OauthCodeInsert) { return accessCredentials.insertOauthCode(this, row); }
+  readOauthCodeForUpdate(codeHash: string, clientId: string) { return accessCredentials.readOauthCodeForUpdate(this, codeHash, clientId); }
+  deleteOauthCode(codeHash: string, clientId: string) { return accessCredentials.deleteOauthCode(this, codeHash, clientId); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this, { executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => this.executeRawDirect<T>(sql, params) }); }

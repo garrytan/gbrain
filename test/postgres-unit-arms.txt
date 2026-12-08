@@ -232,6 +232,7 @@ test/engine-parity/managed-sync-statements-direct.test.ts
 test/engine-parity/mcp-lifetime-direct.test.ts
 test/engine-parity/needs-rederive-pages.test.ts
 test/engine-parity/next-live-page-direct.test.ts
+test/engine-parity/oauth-codes-direct.test.ts
 test/engine-parity/oauth-token-count-direct.test.ts
 test/engine-parity/ontology-writes-direct.test.ts
 test/engine-parity/op-checkpoint.test.ts
