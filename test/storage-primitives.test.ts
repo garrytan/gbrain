@@ -267,6 +267,9 @@ describe('LocalStorage privateMode', () => {
     chmodSync(childUnderGroup, 0o700);
     expect(() => new LocalStorage(childUnderGroup, { privateMode: true })).toThrow(StorageNotPrivateError);
     expect(() => new LocalStorage(join(groupWritableParent, 'uncreated-child'), { privateMode: true })).toThrow(StorageNotPrivateError);
+    const symInGroup = join(groupWritableParent, 'sym-to-safe');
+    symlinkSync(safeTarget, symInGroup);
+    expect(() => new LocalStorage(symInGroup, { privateMode: true })).toThrow(StorageNotPrivateError);
 
     // 10b. Existing 0o700 dir inside a world-writable parent WITH sticky bit (0o1777) is accepted
     const stickyParent = join(suiteRoot, 'sticky-parent');
@@ -502,6 +505,10 @@ describe('LocalStorage uploadExclusive, downloadBounded, listWithMeta', () => {
       await expect(storage.delete('tenant-a/pivot/secret.txt')).rejects.toThrow('Path traversal blocked');
       await expect(storage.hashObject('tenant-a/pivot/secret.txt')).rejects.toThrow('Path traversal blocked');
       await expect(storage.uploadExclusive('traces/.gbrain-stage.0123456789abcdef01234567.partial', Buffer.from('x')))
+        .rejects.toThrow('reserved staging filename');
+      await expect(storage.download('traces/.gbrain-stage.0123456789abcdef01234567.partial'))
+        .rejects.toThrow('reserved staging filename');
+      await expect(storage.delete('traces/.gbrain-stage.0123456789abcdef01234567.partial'))
         .rejects.toThrow('reserved staging filename');
 
       // 4. Directory path rejected cleanly
@@ -998,7 +1005,7 @@ describe('SupabaseStorage uploadExclusive, downloadBounded, listWithMeta', () =>
       calledForBad++;
       return new Response(new Uint8Array([1, 2]), { status: 200 });
     });
-    for (const badPath of ['../other-bucket/secret', 'a/../b', 'a/./b', '.', '..', '/abs', 'a//b', 'a#frag', 'a?query=1', 'a%20b']) {
+    for (const badPath of ['../other-bucket/secret', 'a/../b', 'a/./b', '.', '..', '/abs', 'a//b', 'a#frag', 'a?query=1', 'a%20b', 'a\\..\\..\\other-bucket\\secret', 'a/\t../x', 'a/\n../x']) {
       await expect(guardStorage.uploadExclusive(badPath, Buffer.from('x'))).rejects.toThrow(/Path traversal blocked|Invalid Supabase/);
       await expect(guardStorage.downloadBounded(badPath, 10)).rejects.toThrow(/Path traversal blocked|Invalid Supabase/);
     }
@@ -1013,6 +1020,22 @@ describe('SupabaseStorage uploadExclusive, downloadBounded, listWithMeta', () =>
     await expect(offOriginStorage.uploadExclusive('traces/huge-redirect.bin', new Uint8Array(100 * 1024 * 1024)))
       .rejects.toThrow('off-origin Location');
     expect(offOriginCalls.length).toBe(1);
+
+    // Relative TUS Location resolves against the TUS POST URL and sets redirect: 'error' on POST/PATCH
+    const relCalls: Array<{ url: string; method?: string; redirect?: RequestRedirect }> = [];
+    const relTusStorage = new SupabaseStorage(SUPABASE_CONFIG, async (url, init) => {
+      relCalls.push({ url, method: init.method, redirect: init.redirect });
+      if (init.method === 'POST') {
+        return new Response(null, { status: 201, headers: { Location: 'resumable/session-rel-1' } });
+      }
+      const reqOffset = Number((init.headers as Record<string, string>)['Upload-Offset']);
+      const bodyLen = (init.body as Uint8Array).byteLength;
+      return new Response(null, { status: 204, headers: { 'Upload-Offset': String(reqOffset + bodyLen) } });
+    });
+    await relTusStorage.uploadExclusive('traces/huge-rel.bin', new Uint8Array(100 * 1024 * 1024));
+    expect(relCalls[0]!.redirect).toBe('error');
+    expect(relCalls[1]!.url).toBe(SUPABASE_URL + '/storage/v1/upload/resumable/session-rel-1');
+    expect(relCalls[1]!.redirect).toBe('error');
   });
 
   test('downloadBounded aborts on Content-Length > maxBytes and mid-stream without buffering full payload', async () => {
@@ -1325,8 +1348,8 @@ describe('prefixedStorage forwarding & prefix stripping', () => {
     expect(await scoped.listWithMeta!('traces/ns-1/')).toEqual(listed);
     expect(await scoped.listWithMeta!('')).toEqual(listed);
 
-    // Traversal inputs blocked on all 3 forwarded methods
-    for (const bad of ['../escape', '/abs', '/', '///', 'a//b', 'a/../b']) {
+    // Traversal inputs (including Windows backslashes) blocked on all 3 forwarded methods
+    for (const bad of ['../escape', '/abs', '/', '///', 'a//b', 'a/../b', 'a\\..\\..\\brain-b\\x']) {
       await expect(scoped.uploadExclusive!(bad, Buffer.from('x'))).rejects.toThrow('Path traversal blocked');
       await expect(scoped.downloadBounded!(bad, 10)).rejects.toThrow('Path traversal blocked');
       await expect(scoped.listWithMeta!(bad)).rejects.toThrow('Path traversal blocked');

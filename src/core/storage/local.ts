@@ -29,6 +29,10 @@ function isWorldWritable(mode: number): boolean {
   return process.platform !== 'win32' && (mode & 0o002) !== 0;
 }
 
+function isWritableNonSticky(mode: number): boolean {
+  return process.platform !== 'win32' && (mode & 0o022) !== 0 && (mode & 0o1000) === 0;
+}
+
 function tryLstat(target: string): Stats | null {
   try {
     return lstatSync(target);
@@ -124,8 +128,8 @@ function initPrivateBasePath(basePath: string): string {
   if (existing !== null) {
     if (existing.isSymbolicLink() && process.platform !== 'win32') {
       const parentSt = statSync(dirname(resolved));
-      if (isWorldWritable(parentSt.mode)) {
-        throw new StorageNotPrivateError(basePath, 'refusing symlink inside world-writable directory');
+      if (isWorldWritable(parentSt.mode) || isWritableNonSticky(parentSt.mode)) {
+        throw new StorageNotPrivateError(basePath, 'refusing symlink inside group- or world-writable directory');
       }
     }
     const canonical = realpathSync(resolved);
@@ -163,8 +167,9 @@ function initPrivateBasePath(basePath: string): string {
   const ancestorLst = tryLstat(cur);
   if (ancestorLst?.isSymbolicLink() && process.platform !== 'win32') {
     const ancestorParent = dirname(cur);
-    if (ancestorParent !== cur && isWorldWritable(statSync(ancestorParent).mode)) {
-      throw new StorageNotPrivateError(basePath, 'refusing symlink ancestor inside world-writable directory');
+    const parentMode = ancestorParent !== cur ? statSync(ancestorParent).mode : 0;
+    if (ancestorParent !== cur && (isWorldWritable(parentMode) || isWritableNonSticky(parentMode))) {
+      throw new StorageNotPrivateError(basePath, 'refusing symlink ancestor inside group- or world-writable directory');
     }
   }
   const ancestorCanonical = realpathSync(cur);
@@ -211,6 +216,9 @@ export class LocalStorage implements StorageBackend {
     if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) {
       throw new Error('Path traversal blocked: ' + path + ' resolves outside storage root');
     }
+    if (full !== this.canonicalBase && PARTIAL_FILE_RE.test(basename(full))) {
+      throw new Error('Invalid storage key: reserved staging filename ' + path);
+    }
     return full;
   }
 
@@ -218,9 +226,6 @@ export class LocalStorage implements StorageBackend {
     const full = this.contained(path);
     if (full === this.canonicalBase) {
       throw new Error('Invalid storage key: ' + path + ' resolves to storage root');
-    }
-    if (PARTIAL_FILE_RE.test(basename(full))) {
-      throw new Error('Invalid storage key: reserved staging filename ' + path);
     }
     return full;
   }
@@ -336,7 +341,7 @@ export class LocalStorage implements StorageBackend {
   async downloadBounded(path: string, maxBytes: number): Promise<Buffer> {
     validateMaxBytes(maxBytes);
     const full = this.containedKey(path);
-    this.assertNoSymlinkSegments(dirname(full), path);
+    this.assertNoSymlinkSegments(full, path);
     const openFlags = process.platform !== 'win32'
       ? (fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
       : fsConstants.O_RDONLY;

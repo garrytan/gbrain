@@ -91,7 +91,7 @@ export class SupabaseStorage implements StorageBackend {
   }
 
   private assertSafePrimitivePath(path: string): void {
-    if (!path || path.includes('\0') || path.startsWith('/') || path.endsWith('/')) {
+    if (!path || path.startsWith('/') || path.endsWith('/') || /[\x00-\x1f\x7f\\]/.test(path)) {
       throw new Error(`Invalid Supabase storage object path: ${path}`);
     }
     if (/[#?%]/.test(path)) {
@@ -102,11 +102,22 @@ export class SupabaseStorage implements StorageBackend {
         throw new Error(`Path traversal blocked in Supabase storage object path: ${path}`);
       }
     }
+    const base = new URL(this.projectUrl);
+    const parsed = new URL(this.url(path));
+    const expectedPathname = `/storage/v1/object/${this.bucket}/${path}`;
+    if (
+      parsed.origin !== base.origin
+      || parsed.pathname !== expectedPathname
+      || parsed.search !== ''
+      || parsed.hash !== ''
+    ) {
+      throw new Error(`Path traversal blocked in Supabase storage object path: ${path}`);
+    }
   }
 
-  private resolveSameOriginTusLocation(location: string): string {
+  private resolveSameOriginTusLocation(location: string, baseUrl: string): string {
     const expectedOrigin = new URL(this.projectUrl).origin;
-    const resolved = new URL(location, this.projectUrl);
+    const resolved = new URL(location, baseUrl);
     if (resolved.origin !== expectedOrigin) {
       throw new Error(`Supabase TUS upload refused off-origin Location: ${resolved.origin}`);
     }
@@ -205,6 +216,7 @@ export class SupabaseStorage implements StorageBackend {
     // Step 1: Create the upload session
     const createRes = await this.fetchImpl(tusUrl, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         ...this.headers(),
         'Tus-Resumable': '1.0.0',
@@ -228,7 +240,7 @@ export class SupabaseStorage implements StorageBackend {
 
     const rawLocation = createRes.headers.get('Location');
     if (!rawLocation) throw new Error('TUS create did not return Location header');
-    const uploadUrl = this.resolveSameOriginTusLocation(rawLocation);
+    const uploadUrl = this.resolveSameOriginTusLocation(rawLocation, tusUrl);
 
     // Step 2: Upload chunks
     let offset = 0;
@@ -242,6 +254,7 @@ export class SupabaseStorage implements StorageBackend {
           if (attempt > 0) {
             const headRes = await this.fetchImpl(uploadUrl, {
               method: 'HEAD',
+              redirect: 'error',
               headers: { ...this.headers(), 'Tus-Resumable': '1.0.0' },
             });
             if (headRes.ok) {
@@ -264,6 +277,7 @@ export class SupabaseStorage implements StorageBackend {
 
           const patchRes = await this.fetchImpl(uploadUrl, {
             method: 'PATCH',
+            redirect: 'error',
             headers: {
               ...this.headers(),
               'Tus-Resumable': '1.0.0',

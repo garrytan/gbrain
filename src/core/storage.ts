@@ -324,6 +324,9 @@ export async function settingsStorage(engine: object): Promise<StorageBackend | 
 export function prefixedStorage(backend: StorageBackend, prefix: string | undefined): StorageBackend {
   if (!prefix) return backend;
   const key = (path: string, listing = false) => {
+    if (path.includes('\\') || path.includes('\0')) {
+      throw new Error(`Path traversal blocked: ${path} resolves outside storage prefix ${prefix}`);
+    }
     const segments = listing && path === '' ? [] : path.split('/');
     if (segments.some(segment => segment === '' || segment === '.' || segment === '..')) {
       throw new Error(`Path traversal blocked: ${path} resolves outside storage prefix ${prefix}`);
