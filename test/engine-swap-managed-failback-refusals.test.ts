@@ -78,7 +78,8 @@ for (const arm of arms) {
     // T8: the managed-swap switch.
     scenario(arm, 'T8: the switch off refuses managed_storage at stage failback and names how to turn it on', async w => {
       const before = await managedSnapshot(w.primary);
-      for (const run of [() => planFailback(w.deps), () => runFailback(w.deps, 'anyhash')]) {
+      const runs: Array<() => Promise<unknown>> = [() => planFailback(w.deps), () => runFailback(w.deps, 'anyhash')];
+      for (const run of runs) {
         const error = await rejection(inHome(w, run));
         expect(error.code).toBe('engine_swap_refused');
         expect(error.reason).toBe('managed_storage');
