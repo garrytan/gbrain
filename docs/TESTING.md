@@ -89,9 +89,8 @@ comes first, vCPU-minutes second.
 `rust-master-preserved-base.yml` runs `Rust master preserved (base)` on
 `pull_request_target` to master. Its YAML and checker come from master. The job
 fetches candidate objects as data and never checks out or executes candidate code.
-It uses only read-only contents permission and no secrets. Its one package installation is master's frozen
-lockfile with scripts disabled, before any candidate object is fetched, so the checker parses TypeScript with
-master's locked compiler. The checker never lets Bun fetch a package version on its own.
+It has read-only contents permission and no secrets, and installs only master's frozen lockfile (scripts off)
+before any candidate fetch, so the checker parses with master's TypeScript.
 
 `rust-master-preserved.yml` keeps `Rust master preserved (advisory)` on
 `pull_request`. Candidate YAML controls this extra signal, so it is not the
@@ -100,22 +99,19 @@ merged; until then the in-PR job is the only signal.
 
 Both workflows select matching Rust branches or the checker's explicit Rust paths and engine-wiring set.
 For addon code, selection covers files matching `src/commands/rust-*` or directly importing
-`src/core/rust-engine/addon-loader.ts`. The checker parses committed
-candidate, merge-base and current-master blobs with the TypeScript compiler API and never executes them. A file is a direct
-importer when an import or export declaration (type-only too), `import x = require()`, `typeof import()`, a triple-slash path
-reference, or any argument of any call or `new` names the loader. Calls include every spelling of `import()`, `require` and
-`require.resolve` (spaces, optional chaining, non-null `!`, parentheses, element access), `module.require`,
-`import.meta.resolve`, `createRequire()()` and `new URL()`. String literals, templates, `+` and values bound to a same-file
-name fold to text; the parser decodes escapes and line continuations. Comments and plain strings that only mention the loader do not select.
-The checker loads `typescript` from its own tree, then from the `--repo` checkout; if neither has it, a scan fails closed with `typescript_unavailable`.
+`src/core/rust-engine/addon-loader.ts`. The checker parses committed candidate, merge-base and current-master
+blobs with the TypeScript compiler API and never executes them. A file is a direct importer when an import or export
+(type-only too), `import x = require()`, `typeof import()`, a triple-slash path, or any argument of any call or `new`
+names the loader (any `import()`, `require` or `require.resolve` spelling, `module.require`, `import.meta.resolve`,
+`createRequire()()`, `new URL()`). Literals, templates, `+` and same-file bindings fold; escapes decode. Comments and
+plain strings do not select. Without `typescript` (own tree, then `--repo`) a scan fails closed: `typescript_unavailable`.
 Scanning master also selects deleted or renamed importers and removed imports. Each side's committed
 `tsconfig.json` supplies `compilerOptions.paths` and `baseUrl`, including `@/*` to `src/*`.
 Exact and single-wildcard aliases resolve before loader matching. Only absent, `.` or `./` baseUrl is supported; other values and unsupported paths shapes fail closed with named errors. Non-object config or compilerOptions also fails closed. `tsconfig.json` is read as JSONC (comments and trailing commas allowed); invalid JSONC/config fails closed.
-Named limit: tsconfig `extends` is not resolved. Transitive-only importers are outside this bounded rule. A path computed at run time
-that does not fold selects inspection only when its text holds `addon-loader` (fails safe); other computed paths are outside the rule.
+Named limit: tsconfig `extends` is not resolved. A computed path that does not fold selects only when its text
+holds `addon-loader`, so a template such as `${x}/../addon-loader.ts` can select an unrelated PR (fails safe).
 Quoted and backtick literal paths count. Literal loader spellings normalize `.ts`, `.js`, no extension and `/index` forms before matching.
 Named limit: the `$&` and `$1` alias fixtures run end to end, but path normalization drops the affected segment, so they cannot tell split/join expansion from `String.replace` token expansion.
-Named limit: a template path with an interpolated segment that does not fold, such as one before `/../`, selects an unrelated PR when its text holds `addon-loader` (fails safe).
 Named limit: a byte-identical move (same mode and blob at a path the other tree lacks) is not an undo and passes. Moves match one to one among paths the PR touched, so one new copy cannot excuse two removed paths, and a master file the branch merely lacks is no move source. A split into several files, an edited move, a deleted duplicate, an empty file and a deliberate delete stay flagged as `UNLISTED_DELETION`. To record an intended delete, land a row in master's `scripts/master-preserved-allowlist.json` first (candidate rows are ignored after rollout): `{"path":"<path>","masterBlob":"<git rev-parse origin/master:<path>>","masterMode":"100644","headBlob":null,"headMode":null,"masterCommit":"<a master commit at or after the path's last change>","reason":"<why>"}`. The row expires once master changes the path again.
 Old content or an old mode restored alone is reported against the commits that changed it.
 Named limit: moves are not judged by destination, so a byte-identical move of `package.json` or a workflow passes; review must catch it.
@@ -123,7 +119,7 @@ Named limit: a master change does not rerun the check on an unchanged PR head; m
 Named limit: master history is read into one 128 MiB buffer; past that, selected PRs fail closed until the cap is raised.
 The checker compares the merge-base-to-head file list for plain branch names. With criss-cross history (several best merge bases) it routes on what merging the candidate would change in master (`git merge-tree`, every conflicted path included), so an unselected PR still passes; a selected one fails closed with `multiple_merge_bases`.
 Other files, including transitive-only addon importers, are outside scope. This is a named limit unless another selector matches.
-Any call argument that folds to the loader path selects, even when the call does not load it (for example a file read); this can cause extra inspection, not execution.
+A call argument naming the loader selects even when the call only reads the file (extra inspection, never execution).
 Unselected PRs report success without content inspection. Making the base check required is a separate repository setting.
 
 `bun scripts/check-master-preserved.ts` fetches master and inspects committed Git
