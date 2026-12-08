@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Community issues
+    url: https://github.com/garrytan/gbrain/issues?q=is%3Aissue%20is%3Aopen%20-label%3Aagent-filed
+    about: Open issues from the community, without the ones our own agents and CI file (label agent-filed). Check here before you file a duplicate.
+  - name: Planning a pull request?
+    url: https://github.com/garrytan/gbrain/blob/master/CONTRIBUTING.md#welcome-prs
+    about: How outside pull requests work — welcomed as repros, reference implementations, and design proposals; accepted code fixes are rebuilt and verified internally with full credit.

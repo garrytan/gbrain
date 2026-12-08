@@ -1,0 +1,4 @@
+---
+kind: default
+---
+Upgrading @ai-sdk/openai to 3.0.147 preserves reasoningEffort on GPT-6 models instead of dropping it with an unsupported warning. Under thinking off, exact undated gpt-6-luna, gpt-6-sol, and gpt-6.1-terra send reasoningEffort none, while other non-chat GPT-6 models (including gpt-6.1-sol, gpt-6.2-sol, gpt-6*-astra, and dated snapshots) send reasoningEffort low and keep the caller's requested output cap. The default judge panels for gbrain eval takes-quality and gbrain eval cross-modal now follow the model-config.ts defaults (openai:gpt-6.2-sol and anthropic:claude-opus-5-5 instead of openai:gpt-5.2 and anthropic:claude-opus-4-7), with Opus 5.5 judges using adaptive thinking at low effort and a 4,096-token output cap floor. Pass --models or --slot-a-model and --slot-b-model to pin an older panel.

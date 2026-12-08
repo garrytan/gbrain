@@ -1,0 +1,53 @@
+name: Fix-wave closeout
+
+# When a fix wave (a same-repo PR) merges into master, close every pull request
+# its body names on a `Supersedes #N` line, with a thank-you comment linking the
+# wave (docs/RELEASING.md, "Fix-wave closeout"). `Fixes #N` closes issues
+# through GitHub itself.
+#
+# Runs on pull_request (closed) only after a same-repo PR merges into master,
+# and sparse-checks-out scripts/fix-wave-closeout.ts explicitly from ref: master.
+# It reads only event metadata and the REST API: it NEVER checks out, builds or
+# runs PR code.
+
+on:
+  pull_request:
+    branches: [master]
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  close-superseded:
+    if: github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          ref: master
+          persist-credentials: false
+          sparse-checkout: scripts/fix-wave-closeout.ts
+          sparse-checkout-cone-mode: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          ref: master
+          persist-credentials: false
+          sparse-checkout: scripts/fix-wave-closeout.ts
+          sparse-checkout-cone-mode: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Close superseded PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun scripts/fix-wave-closeout.ts

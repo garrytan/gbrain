@@ -1,0 +1,228 @@
+# Pluggable Engine Architecture
+
+Every GBrain operation goes through `BrainEngine`. Swap the storage engine and keep the CLI, MCP server, skills, and search pipeline unchanged.
+
+## Choosing an engine
+
+Two production engines ship today, plus a third experimental engine that stays off by default:
+
+- **`PGLiteEngine` (`kind: 'pglite'`)** — embedded Postgres via WASM (`@electric-sql/pglite`), the zero-config keyless default. No server, no Docker, no account.
+- **`PostgresEngine` (`kind: 'postgres'`)** — Supabase or self-hosted Postgres + `pgvector`, for large brains (10K+ pages or >200K chunks) and multi-user concurrency.
+- **`RustEngine` (`kind: 'rust'`)** — experimental native store, off by default ([status](../internal/docs/designs/rust-engine/status.md), [internals and shadow mode](reference/engines-internals.md#the-rust-engine-shell)).
+
+| Need | Recommended engine |
+|---|---|
+| Getting started, zero config, keyless | `PGLiteEngine` (default) |
+| Local single-user brain (< 200K chunks) | `PGLiteEngine` |
+| Large brain (10K+ pages, > 200K chunks) | `PostgresEngine` + Supabase or self-hosted |
+| Multi-user / team access, RLS, concurrent writes | `PostgresEngine` |
+| Testing experimental Rust parity (opt-in) | `RustEngine` via [shadow mode](reference/engines-internals.md#rust-engine-shadow-mode) |
+
+Move between production engines with `gbrain migrate --to postgres` ([walkthrough](guides/move-to-postgres.md)) or `gbrain migrate --to pglite` (history-free brains only).
+
+## Capability matrix
+
+| Capability | `PGLiteEngine` (default) | `PostgresEngine` | `RustEngine` (experimental, off by default) |
+|---|---|---|---|
+| Setup | `gbrain init --pglite` (keyless) | Connection URL (Supabase / Docker / local) | Hand-edited config + native addon |
+| Full-text & fuzzy search | `tsvector` + `ts_rank`, `pg_trgm` | Same SQL | Rust port of `ts_rank` / trigram |
+| Vector search | `pgvector` HNSW (up to ~250K chunks) | `pgvector` HNSW (no WASM ceiling) | Exact cosine scan |
+| Graph traversal | Recursive CTE (BFS) | Same SQL | Native graph queries |
+| Concurrency | Single process (kernel lock) | Pooled multi-process + RLS | Single owner process + Unix socket clients |
+| Largest page | 128 MiB (segmented) | 256 MiB (segmented) | See [status](../internal/docs/designs/rust-engine/status.md) |
+| Raw SQL / migrations | Full | Full | Refuses `raw_sql` (`engine_capability_missing`) |
+
+## The interface
+
+**The single source of truth is `export interface BrainEngine` in `src/core/engine.ts`.** Read the interface directly rather than any prose copy; `test/e2e/engine-parity.test.ts` and `test/pglite-engine.test.ts` verify parity across engines.
+
+- **Lifecycle + identity** — `connect` / `disconnect` / `reconnect`, `initSchema`, `transaction`, `withReservedConnection`, and the `kind` discriminator (`'pglite' | 'postgres' | 'rust'`, where `'rust'` is the experimental off-by-default Rust engine) for the rare engine-specific branch.
+- **Core domains** — pages CRUD (slug-based API, never database IDs), keyword/vector/takes search, chunks & embeddings, typed graph links & traversals, tags/timeline/versions, takes/facts/eval/salience, stats/health/config/migrations.
+- **Shared SQL layer** — both SQL engines delegate migrated domains to `src/core/engine-sql/<domain>.ts` ([storage domains and engine-sql](reference/engines-internals.md#storage-domains-and-engine-sql)).
+
+## PGLiteEngine
+
+Embedded Postgres compiled to WASM (`@electric-sql/pglite`), stored at `~/.gbrain/brain.pglite` (configurable). Speaks the same Postgres SQL dialect as `PostgresEngine`, supports `pgvector` HNSW, `tsvector`, and `pg_trgm`, and falls back to keyword-only search when no embedding key is configured.
+
+### PGLite vector index ceiling
+
+PGLite caps WASM memory at 2 GiB, and `pgvector` builds its HNSW graph inside `maintenance_work_mem` (~4.7 KB per 1,024-dim chunk; ~1.16 GiB at 250K chunks). gbrain launches PGLite with `max_parallel_maintenance_workers=0` and `max_wal_size=8GB`, and sizes `maintenance_work_mem` automatically during `gbrain migrate embeddings` and `gbrain reindex --vectors` (`withHnswBuildMemory` in `src/core/vector-index.ts`).
+
+- **Build ceiling:** graphs past the 1.5 GiB budget (~300K chunks at 1,024 dims) refuse with `pglite_vector_index_too_large`; vector search keeps working via exact scan, and the fix is `gbrain migrate --to postgres --plan --json`.
+- **Early warning:** `gbrain doctor` (`pglite_scale`) warns at 65% of the build budget (~200K chunks, roughly 30K ordinary note pages) so you can migrate before hitting the wall.
+- **Database-only state:** the belief ledger (`belief_events`) lives only in the database, not Markdown. Back up the database file itself; after restoring a backup, replay subsequent purges (`gbrain doctor --only belief_ledger_coverage`).
+- **Graduation:** `gbrain migrate --to postgres` prints a read-only plan (exit 3) without `--yes`, then `--yes --expect <plan_hash>` drains pending writes, copies every table verbatim with primary keys, verifies counts/digests, runs `gbrain doctor`, and flips routing ([walkthrough](guides/move-to-postgres.md)). The old data dir stays as `<path>.graduated-<run_id>`.
+
+<a id="engine-migration-refused"></a>**Engine migration refused (`writer_coordinator_required`).** The legacy copier (used for `--to pglite`, history-free Windows brains, or when `migrate.graduation` is `false`) refuses brains with durable write history, withdrawals, page versions (`reason: page_history`), or a belief ledger; verify any branch with `gbrain doctor --no-migrate --json`:
+
+| Refusing side | `fix.next` | Next step |
+|---|---|---|
+| PGLite with history + graduation off | `ask_user` (`egress`) | Re-enable graduation (`gbrain config unset migrate.graduation`) and preview `gbrain migrate --to postgres --url-env GBRAIN_TARGET_URL --plan --json`, or stay on PGLite and share via `gbrain mcp expose`. |
+| Postgres moving to PGLite | `report` | Stay on Postgres; moving down would drop write history. |
+| Target already holds persistence history | `tell_user_to_run` | Rerun against an empty target database (`--path` for PGLite). |
+
+On Windows, a PGLite brain with history returns `graduation_unsupported_platform`; keep it on PGLite and share with `gbrain mcp expose`.
+
+<a id="graduation-writer-held"></a>**Graduation refused: brain is held (`graduation_source_writer_held`).** Graduation needs the PGLite kernel lock. A live stdio `gbrain serve` hands off automatically and autopilot pauses; if another holder (HTTP serve, daemon, CLI) stays attached past 30 s, graduation refuses and names its PID and transport (`fix.next: tell_user_to_run`). Stop that process, rerun `gbrain migrate`, and verify with `gbrain migrate --status --json`.
+
+### Troubleshooting: startup abort (`RuntimeError: Aborted()`)
+
+**Cause:** torn WAL/checkpoint state in `brain.pglite` after an unclean shutdown (for example an OS reboot mid-write), not a macOS/WASM incompatibility.
+
+**Recovery ladder:**
+
+1. **Auto-repair (default):** `PGLiteEngine.connect()` backs up `pg_wal/` and `pg_control` to `<dataDir>.wal-repair-backup-<ts>/` (last 3 retained), resets the WAL in place, and retries once. Afterwards run `gbrain reindex --vectors` and `gbrain doctor`. Kill switch: `GBRAIN_PGLITE_WAL_REPAIR=off`; cooldown: `GBRAIN_PGLITE_WAL_REPAIR_COOLDOWN_SECONDS` (default 3600).
+2. **Manual repair:** `gbrain pglite-repair --dry-run` (read-only), then `gbrain pglite-repair --yes` (refuses if another gbrain process holds the brain).
+3. **Rebuild (required for catalog corruption / 58P01):** `gbrain reinit-pglite` wipes and recreates the PGLite brain from your synced sources, or move `brain.pglite` aside and run `gbrain init --pglite`, `gbrain sync`, `gbrain embed`.
+4. **Switch to Postgres:** `gbrain init --supabase` or self-hosted Postgres (below). `gbrain doctor` (`pglite_data_dir`) flags recurring repairs so you know when to switch.
+
+<a id="pglite-live-serve"></a>
+### PGLite while `gbrain serve` runs (`pglite_busy` reason `live_serve`)
+
+Only one process opens a PGLite brain at a time. While `gbrain serve` (stdio or `--http`) runs, everyday CLI reads (`find`, `list`, `search`, `query`, `get`, `tags`, `links`, `backlinks`, `timeline`, `history`, `graph`, `whois`, `entity`, `search-exact`, `waiting`) and `put`/`remember` forward through the live server. Admin commands (`access`, `sources`, `auth`) and other exclusive commands refuse with `pglite_busy` (`reason: live_serve`) naming the server's PID: stop the server, run the command, and restart it (never delete the lock of a running server). For multi-person `serve --http` brains, migrate to Postgres ([guide](guides/move-to-postgres.md)) so admin commands run alongside the server.
+
+<a id="legacy-pglite-lock"></a>
+### Legacy PGLite lock (`pglite_busy` reason `legacy_owner_unverified`)
+
+Current gbrain uses the sibling kernel lock `<data-dir>.gbrain-owner.lock`. An old `<data-dir>/.gbrain-lock/` folder is cleaned up automatically only when the recorded PID is proven dead in this namespace since boot; otherwise open refuses with `pglite_busy` (`reason: legacy_owner_unverified`, exit 3):
+
+1. **Preview:** `gbrain pglite-repair --legacy-lock --dry-run --json [--path <dir>]` inspects recorded PID, open handles, and filesystem locality, printing `plan_hash` and the apply command.
+2. **Apply (after user agrees):** `gbrain pglite-repair --legacy-lock --path <dir> --yes --expect <plan_hash>` re-verifies under the kernel lock (refusing live holders or network/unverified filesystems), moves the legacy folder aside with `receipt.json` and a restore command, and restores normal opens.
+
+## PostgresEngine
+
+Uses `postgres` (porsager/postgres) and `pgvector` for `tsvector` + GIN, HNSW vector search, `pg_trgm` fuzzy slugs, recursive CTE graph traversal, JSONB GIN, and connection pooling (Supabase Supavisor port 6543 or self-hosted PgBouncer). Managed hosting: Supabase Pro ($25/mo, pgvector built in).
+
+### Local Postgres
+
+**Homebrew (macOS):**
+
+```bash
+brew install postgresql@17 && brew services start postgresql@17
+createdb gbrain
+cd /tmp && git clone --branch v0.8.0 https://github.com/pgvector/pgvector.git && cd pgvector && make && make install
+psql gbrain -c "CREATE EXTENSION IF NOT EXISTS vector;"
+gbrain init --url postgresql://localhost:5432/gbrain && gbrain doctor
+```
+
+To repoint an existing brain without re-initializing, run `gbrain config set database_url <conn>` (works even while the current DB is unreachable).
+
+**Harness auto-selection:** `gbrain init --prefer-postgres` tries an env URL, Supabase Management API, a local server (`PG*` env or `--local-postgres`; `--allow-create-db` to create `gbrain`), or with `--allow-docker` gbrain's loopback container `gbrain-postgres` (`pgvector/pgvector:pg16`, port 5434, volume `gbrain-pgdata`) before falling back to PGLite. It refuses over an already-configured brain (use `gbrain db-repair` during outages).
+
+### TLS and authentication for Postgres connections
+
+Every Postgres TLS connection defaults to **TLS 1.3 minimum** (`minVersion: 'TLSv1.3'`), negotiates **`SCRAM-SHA-256-PLUS`** TLS channel binding (`tls-server-end-point`) when offered, and **refuses legacy MD5 password authentication** (`AuthenticationMD5Password`) by default (`src/core/pg-tls.ts`, `vendor/postgres`). Explicit URL and libpq environment settings (`PGSSLMODE`, `PGSSLROOTCERT`, `PGSSLMINPROTOCOLVERSION`, `PGCHANNELBINDING`) are honored and stripped from Postgres startup parameters.
+
+| URL / host setting | Behavior |
+|---|---|
+| No `sslmode`, local host (`localhost`, `127.0.0.0/8`, `::1`, Unix socket) | Plaintext (driver default) |
+| No `sslmode`, Supabase (`*.pooler.supabase.com`, `*.pooler.supabase.co`, `db.*.supabase.co`) | `sslmode=verify-full` + TLS 1.3 using system CAs (`NODE_EXTRA_CA_CERTS` included) plus the bundled Supabase Root 2021 CA |
+| No `sslmode`, Neon (`*.neon.tech`) | `sslmode=verify-full` + TLS 1.3 using system CAs |
+| No `sslmode`, other remote/RDS/Render-internal/Docker host | `sslmode=require` + TLS 1.3 (encrypted; supply `sslmode=verify-full&sslrootcert=/path/to/ca.pem` to verify private CAs such as AWS RDS) |
+| `?sslmode=verify-full&sslrootcert=<path\|system>` | Encrypted + CA and hostname/IP verification |
+| `?sslmode=verify-ca&sslrootcert=<path>` | Encrypted + CA verification (skips hostname match) |
+| `?ssl_min_protocol_version=TLSv1.2` (or `PGSSLMINPROTOCOLVERSION=TLSv1.2`) | Explicit opt-out for TLS 1.2-only endpoints (such as older RDS Postgres <= 15) |
+| `?allow_md5_auth=true` (or `GBRAIN_PG_ALLOW_MD5_AUTH=1`) | Explicit opt-in for legacy servers that still request MD5 password authentication |
+| `?channel_binding=prefer\|require\|disable` (or `PGCHANNELBINDING`) | Defaults to `prefer` (`SCRAM-SHA-256-PLUS` when offered, `y,,` downgrade detection on TLS otherwise); `require` rejects unbound auth |
+| `?sslmode=disable` | Plaintext opt-out on a trusted network |
+
+Coded refusals never silently downgrade: [`postgres_tls_required`](guides/error-codes.md#postgres_tls_required), [`postgres_tls_cert_untrusted`](guides/error-codes.md#postgres_tls_cert_untrusted), [`postgres_tls13_unsupported`](guides/error-codes.md#postgres_tls13_unsupported), [`postgres_md5_auth_refused`](guides/error-codes.md#postgres_md5_auth_refused), and [`postgres_channel_binding_required`](guides/error-codes.md#postgres_channel_binding_required). Check active posture with `gbrain doctor --only postgres_tls`.
+
+### Vector index sizing
+
+At 1,024 dimensions, the chunk HNSW index uses ~7.6 GiB per million chunks (`m=16`, `ef_construction=64`). Before large deferred builds (`gbrain migrate embeddings`, `gbrain reindex --vectors`), set `maintenance_work_mem` to the index size + ~10% and `max_parallel_maintenance_workers` to ~half your cores so `CREATE INDEX CONCURRENTLY` stays in memory.
+
+### Vector index prewarm
+
+<a id="vector-index-prewarm"></a>
+
+After a Postgres restart or cache eviction, cold HNSW walks can add 1.2–2.7 s per unseen query. `gbrain embeddings prewarm` loads every HNSW index into `shared_buffers` via `pg_prewarm` (opt-in, brain host only; requires total index size <= half of `shared_buffers`):
+
+| Command | Does |
+|---|---|
+| `gbrain embeddings prewarm --dry-run --json` | Reports index sizes, `shared_buffers`, budget, and fit (read-only) |
+| `gbrain embeddings prewarm` | Loads indexes when they fit and `pg_prewarm` is installed |
+| `gbrain config set serve.vector_prewarm true` | Prewarms in the background at each `gbrain serve` start |
+
+Refusals: `vector_prewarm_wont_fit` (raise `shared_buffers` to >= 2x index size), `vector_prewarm_extension_missing` (`CREATE EXTENSION IF NOT EXISTS pg_prewarm;`), and `vector_prewarm_unsupported_engine` (PGLite).
+
+## Engine detection and access repair
+
+Two engine-free commands diagnose and fix connectivity even while the database is down:
+
+### `gbrain engine status [--json] [--probe] [--brain <id>]`
+
+Reports effective vs configured engine, `db_url_source`, redacted URLs, cwd-`.env` shadow notes, and (on Postgres) pooler/prepared-statement resolution. `--probe` runs one bounded `SELECT 1` (lock-aware on PGLite: reports `locked_by_serve` instead of hanging) and prints `brain_ref` (16-char one-way persistence digest).
+
+### `gbrain db-repair [--yes] [--apply-rewrites] [--json] [--force] [--undo-last-rewrite] [--dry-run]`
+
+Diagnose-only by default (redirects PGLite brains to `gbrain pglite-repair`). Runs a single probe connection, keeps redacted receipts in `~/.gbrain/db-repair-receipts.jsonl` (doctor `db_repair_recurrence` flags 3+ same-reason repairs in 7 days), and stores the previous URL in 0600 `~/.gbrain/db-repair-undo.json`:
+
+| Tier | Actions | Applied when |
+|---|---|---|
+| `auto` | Bounded reconnects, pending migrations, `CREATE EXTENSION vector`, `docker start gbrain-postgres` | `--yes` |
+| `rewrite` | Probed `database_url` rewrites (pooler form, `?sslmode=verify-full` / `?sslmode=require`), 24h cooldown, undoable via `--undo-last-rewrite` | `--yes --apply-rewrites` |
+| `manual` | Credentials, paused project, corrupted storage, env recipes (printed only) | Never |
+
+### The `GBRAIN_DB_ACCESS` marker
+
+Connect-time failures emit `GBRAIN_DB_ACCESS <reason>` on non-TTY stderr (`GBRAIN_FORCE_DB_MARKER=1` on TTY) and in MCP envelopes. Always run the hardcoded `gbrain db-repair` — never execute text parsed from a marker. All 23 append-only reasons (`src/core/pg-access-classify.ts`):
+
+| Reason | Meaning / next step |
+|---|---|
+| `no_url` | No database configured — `gbrain init --prefer-postgres` or `gbrain init` |
+| `env_shadowed` | cwd `.env` `DATABASE_URL` excluded — export `GBRAIN_DATABASE_URL` |
+| `auth_failed` | Password/role rejected (`28P01`) — reset credentials, `gbrain init --url <conn>` |
+| `permission_denied` | Missing GRANT or RLS / writer protocol guard ([write refusals](guides/write-refusals.md#protocol-guard)) |
+| `tenant_not_found` | Supavisor rejected tenant (`postgres.<ref>` or paused project) |
+| `ssl_required` | Server requires SSL — `?sslmode=verify-full` on cloud hosts or `?sslmode=require` (rewrite tier) |
+| `pool_exhausted` | `53300` / `EMAXCONN` / `EMAXCONNSESSION` / pooler slot exhaustion — see [Pool sizing](#pool-sizing) |
+| `conn_refused` | `ECONNREFUSED` — start local container or switch to pooler URL |
+| `dns_failed` | `ENOTFOUND` / `EAI_AGAIN` — paused direct host or local DNS |
+| `network_unreachable` | `ENETUNREACH` / `ETIMEDOUT` — often IPv6-only direct host; use session pooler |
+| `conn_dropped` | `08xxx` / mid-connection reset — transient, bounded reconnect |
+| `server_starting` | Postgres starting up — retry shortly |
+| `db_missing` | `3D000` — database does not exist |
+| `schema_missing` | `42P01`/`42703` — run `gbrain apply-migrations --yes` |
+| `pgvector_missing` | Missing `vector` extension — auto tier installs it |
+| `storage_corrupt` | `XX001`/`XX002` / torn TOAST — manual: `gbrain repair orphan-children` ([orphan children](guides/repair.md#orphan-children)) |
+| `storage_interrupted` | Host `EINTR` on data file — manual: check host storage & Postgres logs |
+| `tls_required_default` | Remote server lacks TLS — enable TLS or add `sslmode=disable` ([TLS](#tls-and-authentication-for-postgres-connections)) |
+| `tls_cert_untrusted` | Server certificate or hostname failed verification — manual: fix cert/host or pass `sslrootcert=<ca.pem>` |
+| `tls13_unsupported` | Server rejected TLS 1.3 minimum — manual: upgrade server to TLS 1.3 or set `ssl_min_protocol_version=TLSv1.2` |
+| `md5_auth_refused` | Server demanded legacy MD5 auth — manual: migrate role to `scram-sha-256` or opt in via `allow_md5_auth=true` |
+| `channel_binding_required` | `channel_binding=require` could not negotiate `SCRAM-SHA-256-PLUS` — manual: use a TLS + PLUS endpoint |
+| `unknown` | Unclassified — redacted error + `gbrain doctor` |
+
+### Degraded-mode serve
+
+If Postgres is unreachable at `gbrain serve` startup, serve boots on a lazy-reconnect engine (at most one reconnect attempt every ~5 s), returns classified envelopes until recovery, returns `GBRAIN_RECOVERED_RETRY` to the triggering call, and emits `tools/list_changed`. Kill switch: `GBRAIN_SERVE_DEGRADED=0`. (Postgres startup only; PGLite keeps die-on-startup.)
+
+### Pool sizing
+
+<a id="pool-sizing"></a>Each process opens `GBRAIN_POOL_SIZE` connections (default 10; env var only). Long-running processes (`serve`, `autopilot`, `jobs work`) need at least **6**; one-shot commands can use `2` (or `1` for DDL/maintenance only). Size your pooler for:
+
+```text
+long-running processes * GBRAIN_POOL_SIZE
+  + processes hitting the pooler via direct route * direct pool
+  + concurrent one-shot commands * their pool + parallel import workers * 2
+  <= pooler client limit (Supabase Supavisor pool_size)
+```
+
+Use `GBRAIN_MAX_CONNECTIONS` to cap sync worker fan-out. For direct-pool sizing by command and all 15 Postgres pool/transaction diagnostic codes, see [Direct pool sizing and transaction diagnostics](reference/engines-internals.md#direct-pool-sizing-and-transaction-diagnostics).
+
+## Internals and contributor reference
+
+Deep contributor documentation, verbatim Postgres RLS SQL recipes, pool/transaction diagnostics, and experimental Rust engine internals live in **[Engine internals and operator reference](reference/engines-internals.md)**:
+
+| Topic / anchor | Summary | Reference section |
+|---|---|---|
+| <a id="the-idea"></a><a id="why-this-matters"></a><a id="key-design-choices"></a><a id="how-search-works-across-engines"></a><a id="storage-domains-and-engine-sql"></a>`engine-sql` & search | Pluggable engine design, shared SQL domains, `SqlExecutor`, RLS brands, hybrid search diagram | [Storage domains and engine-sql](reference/engines-internals.md#storage-domains-and-engine-sql) |
+| <a id="opt-in-rls-source-scope-binding-gbrain_rls_scope_binding"></a><a id="owner-only-delete-triggers"></a><a id="owner-only-marks-privileges"></a><a id="purge-and-withdrawal-guards"></a><a id="writer-protocol-fences"></a><a id="derived-state-maintainers"></a><a id="folder-access-tables"></a>Postgres RLS & recipes | `GBRAIN_RLS_SCOPE_BINDING`, segmented/owner-only/ledger/maintainer/access SQL recipes | [Opt-in RLS source-scope binding](reference/engines-internals.md#opt-in-rls-source-scope-binding-gbrain_rls_scope_binding) |
+| <a id="opening-an-engine-from-settings-experimental"></a><a id="upgrading-an-embedded-host"></a>`openEngine(settings)` | Embedded multi-brain host API (`gbrain/engine-open`) and embedded host upgrades | [Opening an engine from settings](reference/engines-internals.md#opening-an-engine-from-settings-experimental) |
+| <a id="canonical-schema-sources"></a>Canonical schema sources | `src/schema.sql`, TS fragments, `build:schema`, bootstrap forward-refs | [Canonical schema sources](reference/engines-internals.md#canonical-schema-sources) |
+| <a id="direct-pool-by-command"></a><a id="serve-boot-timeout"></a><a id="pool-and-transaction-diagnostics"></a><a id="pg-connection-poisoned"></a><a id="schema-lock-blocked"></a><a id="pg-connection-stuck"></a><a id="pg-connection-desync"></a><a id="pg-connection-recovery-failed"></a><a id="pg-statement-build-failed"></a><a id="pg-pool-stalled"></a><a id="serve-deep-health"></a><a id="serve-unhealthy-exit"></a><a id="backfill-rollback-failed"></a><a id="backfill-commit-indeterminate"></a><a id="backfill-skipped-rows"></a><a id="persistence-consumer-log"></a><a id="persistence-claim-phase"></a>Pool & transaction diagnostics | Direct pool limits, serve health/timeouts, `pg_connection_*`, backfill & consumer logs | [Direct pool sizing and transaction diagnostics](reference/engines-internals.md#direct-pool-sizing-and-transaction-diagnostics) |
+| <a id="jsonb-writes-never-double-encode"></a>JSONB writes | Never double-encode JSONB across PGLite and Postgres | [JSONB writes](reference/engines-internals.md#jsonb-writes-never-double-encode) |
+| <a id="the-rust-engine-shell"></a><a id="what-a-rust-brain-serves-now"></a>Rust engine shell | Experimental `kind: 'rust'` engine, capabilities, single-owner socket model | [The Rust engine shell](reference/engines-internals.md#the-rust-engine-shell) |
+| <a id="rust-engine-shadow-mode"></a><a id="shadow-reseed"></a>Rust shadow mode & reseed | Off-by-default shadow mirroring, write comparisons, reconcile, reseed | [Rust engine shadow mode](reference/engines-internals.md#rust-engine-shadow-mode) |
+| <a id="adding-a-new-engine"></a><a id="what-you-dont-need-to-touch"></a><a id="what-you-do-need-to-implement"></a><a id="future-engine-ideas"></a>Adding a new engine | Contributor checklist for new `BrainEngine` implementations and future engine ideas | [Adding a new engine](reference/engines-internals.md#adding-a-new-engine) |

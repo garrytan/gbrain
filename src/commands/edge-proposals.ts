@@ -1,0 +1,143 @@
+/**
+ * `gbrain edge-proposals` — review and apply relationship-contradiction
+ * proposals from the edge_contradictions dream phase (host-local).
+ *
+ *   gbrain edge-proposals list [--status proposed|applied|...|all] [--limit N] [--json]
+ *   gbrain edge-proposals show <id> [--json]
+ *   gbrain edge-proposals accept <id>     append the closure line and re-derive
+ *   gbrain edge-proposals reject <id>
+ *   gbrain edge-proposals undo <id> | --all-applied
+ *   gbrain edge-proposals date <id> <YYYY-MM-DD>   date an undated pair: writes "Started <type> [[target]]"
+ *   gbrain edge-proposals retry <id> | --all-held  clear a judge error so the next cycle judges the pair again
+ *
+ * Every proposal names the subject page, the relationship that ends, the close
+ * date (from relationship-specific evidence) and why. gbrain never invents a
+ * date: undated pairs wait for `date`.
+ */
+import type { BrainEngine } from '../core/engine.ts';
+import { applyEdgeProposal, rejectEdgeProposal, undoEdgeProposal, DREAM_TIMELINE_SOURCE } from '../core/cycle/edge-contradictions.ts';
+import { isCalendarDate, dateKey } from '../core/link-validity.ts';
+import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+import { intFlagValue } from '../cli/flag-values.ts';
+import { EDGE_PROPOSALS_SUBCOMMANDS, ROUTERS, subcommandHelpRequested } from '../cli/subcommands.ts';
+import { bigintToStringReplacer } from '../core/utils.ts';
+import type { EdgeProposalCliFilter, EdgeProposalCliRow } from '../core/engine-sql/contradictions-cycle.ts';
+
+const STATUSES = ['proposed', 'applied', 'rejected', 'undone', 'stale', 'reverted_by_user', 'undated_unresolved', 'ambiguous_same_date', 'compatible', 'error'];
+
+type Row = EdgeProposalCliRow;
+
+function usage(): string {
+  return [
+    'Usage: gbrain edge-proposals <list|show|accept|reject|undo|date|retry> [args]',
+    '  list [--status <status|all>] [--limit N] [--json]   default status: proposed + undated_unresolved',
+    '  show <id> [--json]',
+    '  accept <id>             write the closure line on the subject page and re-derive its links',
+    '  reject <id>             keep both relationships',
+    '  undo <id> | --all-applied   remove the closure line(s) this phase wrote',
+    '  date <id> <YYYY-MM-DD>  record when the newer relationship started (undated pairs), then re-run the dream cycle',
+    '  retry <id> | --all-held clear a judge error (held after 3 attempts) so the next dream cycle judges the pair again',
+  ].join('\n');
+}
+
+/** Postgres returns `bigint` ids as BigInt (#6193): a safe integer stays a number, anything larger an exact string. */
+function normalizeId(id: unknown): number | string {
+  const n = Number(id);
+  return Number.isSafeInteger(n) ? n : String(id);
+}
+
+async function rows(engine: BrainEngine, filter: EdgeProposalCliFilter, limit = 50): Promise<Row[]> {
+  const raw = await engine.listEdgeProposalCliRows(filter, Math.max(1, Math.min(1000, limit)));
+  return raw.map(r => ({ ...r, id: normalizeId(r.id) }));
+}
+
+function describe(r: Row): string {
+  const pair = `${r.subject}: ${r.link_type} ${r.a_target} vs ${r.b_target}`;
+  if (r.status === 'proposed' || r.status === 'applied') {
+    return `#${r.id} [${r.status}] ${pair} → ${r.ending} ended ${dateKey(r.close_date)}${r.born_closed ? ' (recorded out of order)' : ''}`;
+  }
+  if (r.status === 'undated_unresolved') return `#${r.id} [undated] ${pair} → cannot both hold, but a start date is missing; run: gbrain edge-proposals date ${r.id} <YYYY-MM-DD>`;
+  return `#${r.id} [${r.status}] ${pair}`;
+}
+
+export { EDGE_PROPOSALS_SUBCOMMANDS as SUBCOMMANDS } from '../cli/subcommands.ts';
+
+export function printUsage(): void {
+  console.log(usage());
+}
+
+export async function runEdgeProposals(engine: BrainEngine, args: string[]): Promise<void> {
+  if (subcommandHelpRequested(args, ROUTERS['edge-proposals'])) { printUsage(); return; }
+  const [sub, ...rest] = args as [(typeof EDGE_PROPOSALS_SUBCOMMANDS)[number] | undefined, ...string[]];
+  const json = rest.includes('--json');
+  const flag = (name: string) => {
+    const at = rest.findIndex(a => a === name || a.startsWith(`${name}=`));
+    if (at < 0) return undefined;
+    return rest[at] === name ? rest[at + 1] ?? '' : rest[at]!.slice(name.length + 1);
+  };
+  const id = Number(rest.find(a => /^\d+$/.test(a)));
+  const out = (value: unknown, text: string) => console.log(json ? JSON.stringify(value, bigintToStringReplacer, 2) : text);
+
+  if (!sub) { printUsage(); return; }
+  if (sub === 'list') {
+    const status = flag('--status');
+    if (status && status !== 'all' && !STATUSES.includes(status)) { console.error(`Unknown status ${status}. One of: ${STATUSES.join(', ')}, all`); setCliExitVerdict(2); return; }
+    const rawLimit = flag('--limit');
+    const limit = rawLimit === undefined ? 50 : intFlagValue(rawLimit, '--limit', { min: 1, example: 50 });
+    const list = status === 'all' ? await rows(engine, { kind: 'all' }, limit)
+      : await rows(engine, { kind: 'statuses', statuses: status ? [status] : ['proposed', 'undated_unresolved'] }, limit);
+    out(list, list.length ? list.map(describe).join('\n') + '\n\nNext: gbrain edge-proposals accept <id> | reject <id>' : 'No open relationship proposals.');
+    return;
+  }
+  if (sub === 'retry' && rest.includes('--all-held')) {
+    const cleared = await engine.deleteHeldEdgeProposalErrors();
+    out({ cleared: cleared.map(r => normalizeId(r.id)) }, `${cleared.length} held judge error(s) cleared; the next dream cycle judges those pairs again.`);
+    return;
+  }
+  if (!Number.isSafeInteger(id) || id <= 0) { console.error(`${usage()}\n\nA proposal id is required (gbrain edge-proposals list shows them).`); setCliExitVerdict(2); return; }
+  if (sub === 'show') {
+    const [r] = await rows(engine, { kind: 'id', id });
+    if (!r) { console.error(`No proposal #${id}.`); setCliExitVerdict(1); return; }
+    out(r, `${describe(r)}\nmodel: ${r.model ?? '-'}  confidence: ${r.confidence ?? '-'}\n${r.generated_line ? `line: - **${dateKey(r.close_date)}** | ${DREAM_TIMELINE_SOURCE} — ${r.generated_line}` : ''}`);
+    return;
+  }
+  if (sub === 'accept' || sub === 'reject' || sub === 'undo') {
+    if (sub === 'undo' && rest.includes('--all-applied')) {
+      const applied = await engine.listAppliedEdgeProposalIds();
+      const results = [];
+      for (const a of applied) results.push({ id: Number(a.id), ...(await undoEdgeProposal(engine, Number(a.id))) });
+      out(results, `${results.filter(r => r.status === 'undone').length} applied proposal(s) undone.`);
+      return;
+    }
+    const result = sub === 'accept' ? await applyEdgeProposal(engine, id) : sub === 'reject' ? await rejectEdgeProposal(engine, id) : await undoEdgeProposal(engine, id);
+    out({ id, ...result }, `#${id}: ${result.status}${result.reason ? ` — ${result.reason}` : ''}`);
+    if (!['applied', 'rejected', 'undone'].includes(result.status)) setCliExitVerdict(1);
+    return;
+  }
+  if (sub === 'retry') {
+    const cleared = await engine.deleteEdgeProposalError(id);
+    if (!cleared.length) { console.error(`No judge error #${id}.`); setCliExitVerdict(1); return; }
+    out({ id, status: 'cleared' }, `#${id}: cleared; the next dream cycle judges the pair again.`);
+    return;
+  }
+  if (sub === 'date') {
+    const date = rest.find(a => /^\d{4}-\d{2}-\d{2}$/.test(a));
+    if (!isCalendarDate(date)) { console.error('date needs a calendar date YYYY-MM-DD: when the newer relationship started.'); setCliExitVerdict(2); return; }
+    const [r] = await rows(engine, { kind: 'undated', id });
+    if (!r) { console.error(`No undated proposal #${id}.`); setCliExitVerdict(1); return; }
+    const target = rest.find(a => a.includes('/')) ?? r.b_target;
+    const { operations } = await import('../core/operations.ts');
+    const op = operations.find(o => o.name === 'add_timeline_entry')!;
+    const sourceId = await engine.readEdgeProposalSourceId(id);
+    if (sourceId === null) { console.error(`No undated proposal #${id}.`); setCliExitVerdict(1); return; }
+    await op.handler({ engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId, logger: { info() {}, warn() {}, error() {} } } as never,
+      { slug: r.subject, date, summary: `Started ${r.link_type} [[${target}]]`, source: 'gbrain edge-proposals' });
+    const { autoLinkWrittenPage } = await import('../core/ops/pages.ts');
+    await autoLinkWrittenPage(engine, r.subject, { sourceId });
+    await engine.markEdgeProposalDated(id);
+    out({ id, status: 'dated', target, date }, `#${id}: recorded "Started ${r.link_type} [[${target}]]" on ${date}. The next dream cycle re-judges the pair with this date.`);
+    return;
+  }
+  console.error(usage());
+  setCliExitVerdict(2);
+}

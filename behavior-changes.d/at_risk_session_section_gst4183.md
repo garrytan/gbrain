@@ -1,0 +1,4 @@
+---
+kind: default
+---
+New, on by default: at the start of each session your agent gets a short "Needs you this week" block listing up to 5 home or team records that are overdue or at risk (bills, renewals, deadlines, invoices, supplies, birthdays, returns, credits); it appears only when something is overdue or at risk, and every proposed step still needs your yes. Turn it off with gbrain config set context.at_risk off. Ask for the full list with gbrain at-risk (the at_risk tool, now on the starter tool list), and context_pack with at_risk: true returns the same block. Each reader sees only records it may read: a team member never sees another team's titles or counts. New record kind renewal (gbrain household add renewal --cancel-by <date>), and team records for brains that serve several people (gbrain household add <kind> --team <group>, read by the owner and that access group). household_due still answers for home only.

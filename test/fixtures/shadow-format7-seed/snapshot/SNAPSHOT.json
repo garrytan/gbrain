@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "brain_id": "eb13b4d0-1c12-48a8-83db-9213a1beea14",
+  "generation": 3,
+  "engine_format_version": 7,
+  "schema_version": 319,
+  "keys": 12,
+  "bytes": 820,
+  "tags": {
+    "43": {
+      "keys": 4,
+      "sha256": "2a13101158ff8267a738f03ffd11b75a0f2b21fd498812fa35d260ad67f0cda6"
+    },
+    "4d": {
+      "keys": 5,
+      "sha256": "8be1db178b2774866e334b5983e10785d7a612992684a2471ab8c73b9f78ecc5"
+    },
+    "52": {
+      "keys": 1,
+      "sha256": "eff54111d927db2d1c6409a05bc060d64e6a94b47d14aac540aaa8dda8bc2233"
+    },
+    "53": {
+      "keys": 1,
+      "sha256": "48181be61365191dafa3a01c3a0440a6f7d9c056a114b15303576fb0d0115595"
+    },
+    "78": {
+      "keys": 1,
+      "sha256": "d0c0531c54a8ee6afd9a6b13fde53875b4180513610810f6635d56401033d85c"
+    }
+  },
+  "relations": {
+    "config": {
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "created_at_us": 1796206954939452
+}

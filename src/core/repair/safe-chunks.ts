@@ -1,0 +1,69 @@
+/**
+ * `gbrain repair safe-chunks` (#5050/#5247): re-seal pages of every kind that
+ * were chunked before the safe-chunk fence (chunker v4). Remote reads withhold
+ * their chunks until then. Each item rebuilds the page's chunks from its
+ * unchanged canonical body through the projection installer: no page write,
+ * version, journal admission or lifetime ID, so it is safe on a managed brain.
+ * Vectors of unchanged embedding inputs are kept; the rest are embedded after
+ * the re-seal unless --no-embed is passed (then `gbrain embed --stale` does it).
+ *
+ * It also retries the pages the v0.60.31 credential re-chunk held
+ * (page-state/credential-reseal.ts, GBRA-130 A-27), whatever their chunker.
+ *
+ * Code pages need their recorded source path to re-chunk; pages without one,
+ * and page kinds the projection installer cannot rebuild (images), are counted
+ * as residuals and left for their importer.
+ *
+ * A page whose re-seal throws item-scoped (its chunker refuses the body, the
+ * chunk install fails a constraint) is a `held` outcome with reason
+ * `projection_unbuildable`, the classified code and message: its old chunks
+ * stay withheld and the next run retries it. A run-scoped failure (a lost
+ * connection, a failed transaction, a held writer) stops the run.
+ */
+import type { BrainEngine } from '../engine.ts';
+import { resealSafeChunks } from '../page-state/projections.ts';
+import { PageRevisionConflictError } from '../page-state/types.ts';
+import { embedStalePages } from '../embed-stale.ts';
+import { afterCursor, type RepairCursor, type RepairHandler, type RepairItem, type RepairScope } from './core.ts';
+import { classifyItemFailure } from '../item-failure.ts';
+import { redactConnectionInfo } from '../audit/redact-connection-info.ts';
+
+export const safeChunksRepair: RepairHandler = {
+  kind: 'safe-chunks',
+  publication: 'projection',
+  async plan(engine: BrainEngine, scope: RepairScope, after: RepairCursor | null) {
+    const rows = await engine.listSafeChunksPending(scope.source_ids);
+    const items: RepairItem[] = rows.filter(row => row.rebuildable)
+      .map(row => ({ cursor: { phase: 0, id: row.id }, source_id: row.source_id, slug: row.slug, chars: row.chars,
+        action: `re-seal ${row.page_kind} chunks` }))
+      .filter(item => afterCursor(item.cursor, after));
+    const kept = rows.filter(row => !row.rebuildable);
+    return { items, residuals: {
+      code_without_source_path: kept.filter(row => row.page_kind === 'code').length,
+      unsupported_page_kind: kept.filter(row => row.page_kind !== 'code').length,
+    } };
+  },
+  async apply(ctx, item, opts) {
+    let resealed: Awaited<ReturnType<typeof resealSafeChunks>>;
+    try {
+      resealed = await resealSafeChunks(ctx.engine, item.slug, item.source_id);
+    } catch (error) {
+      // A page edited since planning is re-sealed by its own write.
+      if (error instanceof PageRevisionConflictError) return false;
+      // GBRA-130 A-26: a page whose projection cannot be built is held (its chunks stay withheld) and the kind goes on; a run-scoped failure stops it.
+      const failure = classifyItemFailure(error);
+      if (failure.scope !== 'item') throw error;
+      return { applied: false, outcome: 'held', reason: 'projection_unbuildable', failure: error, detail: { code: failure.code, message: redactConnectionInfo(failure.message).slice(0, 500),
+        fix: { argv: ['gbrain', 'repair', 'safe-chunks', '--source', item.source_id], consent: [], actor: 'agent', requires_exclusive: false,
+          why: 'Previews safe-chunks for this source (read-only); it lists the held page with its current state, and its printed apply command re-seals it once the cause is fixed.' } } };
+    }
+    if (!resealed) return false;
+    if (opts?.embed && resealed.pendingChunks > 0) {
+      const embedded = await embedStalePages(ctx.engine, [item.slug], item.source_id);
+      // The re-seal stands; vectors the provider did not return stay in the ordinary stale backlog.
+      if (embedded.pagesProcessed === 0) ctx.logger.warn(`[repair safe-chunks] ${item.source_id}:${item.slug} re-sealed, but some chunks were not embedded. `
+        + `Run: gbrain embed --stale --source ${item.source_id}`);
+    }
+    return true;
+  },
+};

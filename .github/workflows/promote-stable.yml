@@ -1,0 +1,132 @@
+name: Promote stable
+
+# Maintainer-only promotion of a published release to the stable channel
+# (docs/RELEASING.md#stable-channel-promotion). Weekly or manual promotions
+# both go through this dispatch; there is no schedule.
+#
+# scripts/promote-stable.ts refuses unless: the actor has the admin or
+# maintain role; v<version> is an existing release tag; soak_run_url is a
+# successful completed run of the workflow named by the STABLE_SOAK_WORKFLOW
+# repository variable; that run's head commit has the release's exact git
+# tree; matrix_run_url, when given, is a green upgrade matrix run of master's
+# harness on this release's exact tag and tree; and the version is newer than
+# the current stable (an older one only with rollback=true and a reason). It then creates the immutable annotated
+# record tag stable-v<version> (first promotion only) and moves the annotated
+# `stable` tag to the release commit, both carrying the same key: value body,
+# and commits the evidence record stable.json (version, commit, tree, soak run,
+# known_bad) to the stable-record branch, all in one atomic push. Clients read
+# raw.githubusercontent.com/<repo>/stable-record/stable.json and check it
+# against refs/tags/stable^{} (src/core/stable-channel.ts). Dispatching the
+# current stable version again moves no tag and writes the record from the
+# stable tag's message when the published one does not name it (the one-time
+# backfill for promotions made before the record existed, GBRA-346).
+#
+# Inputs reach the script through env only, never interpolated into run:
+# (script injection). No dependency install runs in this job, so the
+# checkout credentials that push the tags are only ever used by git.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release VERSION to promote (an existing v<VERSION> tag), e.g. 0.60.361.0
+        required: true
+        type: string
+      soak_run_url:
+        description: GitHub Actions run URL of the passed soak on this release's tree
+        required: true
+        type: string
+      matrix_run_url:
+        description: GitHub Actions run URL of a green upgrade matrix run on this release's tag and tree (empty promotes on your decision, recorded as matrix_run null)
+        required: false
+        type: string
+        default: ''
+      scoreboard_url:
+        description: Scoreboard URL (defaults to soak_run_url)
+        required: false
+        type: string
+        default: ''
+      rollback:
+        description: Allow moving stable to an older release
+        required: false
+        type: boolean
+        default: false
+      reason:
+        description: Why (required when rollback is true)
+        required: false
+        type: string
+        default: ''
+      withdraw:
+        description: Versions to add to the stable record's known_bad list, comma-separated (clients on them are offered the current stable)
+        required: false
+        type: string
+        default: ''
+      not_promotable:
+        description: Versions the daily check must never soak or promote, comma-separated (clients ignore this list)
+        required: false
+        type: string
+        default: ''
+      not_promotable_reason:
+        description: Why those versions are bad (required with not_promotable)
+        required: false
+        type: string
+        default: ''
+      not_promotable_fixed_in:
+        description: The release that fixes them (required with not_promotable)
+        required: false
+        type: string
+        default: ''
+      not_promotable_remove:
+        description: Versions to take off the not_promotable list, comma-separated
+        required: false
+        type: string
+        default: ''
+      canary_waiver:
+        description: Why to promote a release the install canary failed or has not tested yet (recorded in stable.json; empty refuses such a release)
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write  # create and push the stable-v<version> and stable tags and the stable-record branch
+  actions: read    # read the soak run and the upgrade matrix run's receipt
+  statuses: read   # read the install canary's gbrain/install-canary status on the release commit
+
+concurrency:
+  group: promote-stable
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          # Full history and every tag: the script resolves v<version>,
+          # peels the current stable tag and compares trees locally.
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Promote the release to stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STABLE_SOAK_WORKFLOW: ${{ vars.STABLE_SOAK_WORKFLOW }}
+          STABLE_CANARY_POSTERS: ${{ vars.STABLE_CANARY_POSTERS }}
+          PROMOTE_VERSION: ${{ inputs.version }}
+          PROMOTE_SOAK_RUN_URL: ${{ inputs.soak_run_url }}
+          PROMOTE_MATRIX_RUN_URL: ${{ inputs.matrix_run_url }}
+          PROMOTE_SCOREBOARD_URL: ${{ inputs.scoreboard_url }}
+          PROMOTE_ROLLBACK: ${{ inputs.rollback }}
+          PROMOTE_REASON: ${{ inputs.reason }}
+          PROMOTE_WITHDRAW: ${{ inputs.withdraw }}
+          PROMOTE_NOT_PROMOTABLE: ${{ inputs.not_promotable }}
+          PROMOTE_NOT_PROMOTABLE_REASON: ${{ inputs.not_promotable_reason }}
+          PROMOTE_NOT_PROMOTABLE_FIXED_IN: ${{ inputs.not_promotable_fixed_in }}
+          PROMOTE_NOT_PROMOTABLE_REMOVE: ${{ inputs.not_promotable_remove }}
+          PROMOTE_CANARY_WAIVER: ${{ inputs.canary_waiver }}
+        run: |
+          git config user.name "gbrain-release-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          bun run scripts/promote-stable.ts

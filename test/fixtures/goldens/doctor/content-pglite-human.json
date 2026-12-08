@@ -1,0 +1,46 @@
+{
+  "golden": {
+    "args": [
+      "doctor",
+      "--skills-dir",
+      "<home>/skills"
+    ],
+    "exit_code": 1,
+    "report": null,
+    "stderr": [
+      "[gbrain] reading doctor checks; large brains can take minutes. Progress prints here every 10 s; the result prints on stdout when it is ready.",
+      "[doctor.db_checks] start",
+      "[doctor.db_checks] done"
+    ],
+    "stdout": [
+      "GBrain Health Check",
+      "===================",
+      "Top issues (ranked by cause):",
+      "  [FAIL] sync_freshness → gbrain sync --source notes --no-pull --brain host",
+      "  [WARN] brain_score → gbrain doctor --remediation-plan --json --brain host",
+      "  [WARN] frontmatter_integrity → gbrain repair frontmatter --source notes --brain host",
+      "  [WARN] frontmatter_repairable → gbrain repair frontmatter --source notes --brain host",
+      "  [WARN] link_resolution_opportunity → 6 of 8 bare wikilinks (75%) would resolve to 2 distinct page(s) under global_basename mode. Enable with: gbrain config set link_resolution.global_basename true",
+      "  +1 more — see full list below",
+      "  [WARN] skill_currency: 65 new built-in skill(s) available that this workspace hasn't installed: academic-verify, archive-crawler, article-enrichment, ask-user, blog-ingest, book-mirror, brain-ingest-gate, brain-link-discipline, … +57 more. Add them with `gbrain skillpack sync`.",
+      "  [WARN] brain_score: Brain score 55/100 (embed off by choice, links 5/25, timeline density (entity and event pages) 15/15, orphans 6/15, dead-links 10/10)",
+      "    Fix: gbrain doctor --remediation-plan --json --brain host",
+      "  [WARN] frontmatter_integrity: 1 frontmatter issue(s). notes: 1 (YAML_PARSE=1). Fix: gbrain repair frontmatter --source <id> previews the line fix for every file it can repair (and names the manual fix for the rest, such as a missing opening ---); on an unmanaged checkout gbrain frontmatter validate <source-path> --fix applies the same safe fixes",
+      "    Fix: gbrain repair frontmatter --source notes --brain host",
+      "  [WARN] frontmatter_repairable: 1 file(s) have frontmatter gbrain repair frontmatter can fix: notes: 1 (needs_interpretation=1). Preview with gbrain repair frontmatter --source notes (writes nothing; add --include-ambiguous for interpretations after the safe pass).",
+      "    Fix: gbrain repair frontmatter --source notes --brain host",
+      "  [FAIL] sync_freshness: Source 'notes': no successful sync recorded; no attempt recorded; run `gbrain sync --source notes --no-pull`. 1 writer-owned canonical content source(s): upstream sync is not applicable; see canonical_content_writes for publication status",
+      "    Fix: gbrain sync --source notes --no-pull --brain host",
+      "  [WARN] link_resolution_opportunity: 6 of 8 bare wikilinks (75%) would resolve to 2 distinct page(s) under global_basename mode. Enable with: gbrain config set link_resolution.global_basename true",
+      "  311 passing, info, or skipped checks hidden (317 total) — re-run with `--verbose` to list all checks.",
+      "Brain checks:  60/100  (category penalty)",
+      "Skill checks:  95/100",
+      "Ops checks:    100/100",
+      "Meta checks:   100/100",
+      "Priority:      P0 0 failed, 0 warning(s); hygiene 1 failed, 5 warning(s), 1 unknown",
+      "Weighted brain score: [WARN] Brain score 55/100 (embed off by choice, links 5/25, timeline density (entity and event pages) 15/15, orphans 6/15, dead-links 10/10)",
+      "Overall health score: 55/100. Failed checks found."
+    ]
+  },
+  "normalizer": "doctor-json-v1"
+}

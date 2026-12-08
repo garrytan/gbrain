@@ -1,0 +1,1793 @@
+name: E2E Tests
+
+on:
+  push:
+    branches: [master]
+  # Merge queue (inert until the queue is enabled on master): the PR profile.
+  # prepare-e2e classifies the queued change from the compare API (base_sha...
+  # head_sha). docs/RELEASING.md#merge-queue.
+  merge_group:
+  # Event parity (docs/TESTING.md#event-parity): the concurrency suffix below only
+  # separates a full_corpus dispatch; the schedule-only full-corpus lanes are a
+  # named exception documented at the coverage pipeline.
+  schedule:
+    - cron: '0 6 * * *'  # Nightly at 6am UTC
+  workflow_dispatch:
+    inputs:
+      full_corpus:
+        description: Run the complete scheduled coverage profile
+        type: boolean
+        default: false
+      order_hunt:
+        description: Run the order hunt (E2E files in a seeded random order on one shared database)
+        type: boolean
+        default: false
+      order_seed:
+        description: Order hunt seed (empty = the UTC day number)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+# Cancel a superseded run when a newer commit lands on the same PR/branch.
+# PR number for pull_request events (fork-safe), github.ref fallback for
+# push runs. Scheduled runs get their own `-nightly` group (as in test.yml):
+# sharing refs/heads/master with push runs let the next merge cancel the
+# nightly full corpus mid-shard (#6040).
+# A push to master is keyed by its commit, so a newer push never cancels it: the Release gate
+# (scripts/release-gate.ts) publishes only the release commit's own green runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.full_corpus && '-full-corpus' || '' }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
+  cancel-in-progress: true
+
+jobs:
+  # Test results are never cached; selection and live-provider state vary by run.
+  jsonb-parity:
+    # Dedicated required guard for the JSONB double-encode bug-class (#2339).
+    # PGLite parses a double-encoded jsonb string silently, so this assertion can
+    # ONLY be made on real Postgres — a normal gated e2e file would skip without
+    # DATABASE_URL and let the bug ship green (as #2339 did). This job provisions
+    # Postgres and HARD-FAILS if DATABASE_URL is missing, so the guard can never
+    # silently skip.
+    name: JSONB parity (#2339 regression guard)
+    needs: [prepare-e2e]
+    if: ${{ needs.prepare-e2e.outputs.reuse != 'true' }}
+    runs-on: ubicloud-standard-4-ubuntu-2404
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: gbrain_test
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size=1g
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-cache-${{ runner.os }}-
+      # PGLite snapshot (restore-only; test.yml's serial-tests job saves).
+      # run-e2e.sh builds it when absent/stale — this just avoids paying the
+      # build once per job. KEY: byte-identical with the homes in test.yml.
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            test/fixtures/pglite-snapshot.tar
+            test/fixtures/pglite-snapshot.version
+          key: pglite-snapshot-${{ runner.os }}-${{ hashFiles('src/core/**/*.ts', 'test/helpers/legacy-embedding-config.ts', 'scripts/build-pglite-snapshot.ts') }}
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      # This job runs bare `bun test` (not run-e2e.sh), so the snapshot must
+      # be activated here or the restored tar is never read (the engine gates
+      # on the env var). Absolutized for varying-cwd CLI children.
+      - name: Ensure PGLite snapshot (build-or-validate, non-fatal)
+        run: |
+          . scripts/lib/test-env.sh
+          ensure_pglite_snapshot jsonb-parity
+          # Export absolute (CLI children spawn with varying cwd); keep an
+          # already-absolute inherited path as-is; export nothing on build failure.
+          if [ -n "${GBRAIN_PGLITE_SNAPSHOT:-}" ]; then
+            case "$GBRAIN_PGLITE_SNAPSHOT" in
+              /*) echo "GBRAIN_PGLITE_SNAPSHOT=$GBRAIN_PGLITE_SNAPSHOT" >> "$GITHUB_ENV" ;;
+              *)  echo "GBRAIN_PGLITE_SNAPSHOT=$PWD/$GBRAIN_PGLITE_SNAPSHOT" >> "$GITHUB_ENV" ;;
+            esac
+          fi
+      - name: Require DATABASE_URL (no silent skip)
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::DATABASE_URL must be set for the jsonb-parity job — the #2339 guard would silently skip (the exact failure PGLite hides). Failing the job." >&2
+            exit 1
+          fi
+      - name: Run JSONB double-encode parity tests on real Postgres
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          # #3485 preload guard: this job intentionally tests against a DB.
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+        # --timeout also raises bun's 5s default hook budget (beforeAll/afterAll
+        # do NOT inherit a test's third-arg timeout; verified on bun 1.3.x).
+        # Every runner script in scripts/ passes it; bare invocations must too.
+        # phantom-redirect rides this job: its Postgres arm is the other
+        # engine-parity backstop and no other CI lane carries DATABASE_URL to it
+        # (the unit wrappers strip the URL per #3485).
+        run: bash scripts/run-with-receipt.sh jsonb-parity guard -- bun test --timeout=60000 test/e2e/op-checkpoint-jsonb-parity.test.ts test/e2e/jsonb-roundtrip.test.ts test/phantom-redirect-engine-parity.test.ts
+      - name: Upload receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: receipts-jsonb-parity
+          path: ${{ runner.temp }}/receipts
+          retention-days: 14
+          if-no-files-found: warn
+          overwrite: true
+
+  # Freeze selection before setup; each worker owns a separate Postgres service.
+  # A doc-only pull request selects nothing; every other change selects the
+  # whole corpus minus E2E_EXCLUSIONS (diff narrowing is retired, C6). The
+  # changed files come from the GitHub API, so the checkout stays shallow; an
+  # incomplete list fails closed to the whole corpus.
+  prepare-e2e:
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      reuse: ${{ steps.reuse.outputs.reuse }}
+      reuse-source-run-id: ${{ steps.reuse.outputs.source_run_id }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      # Master-push reuse (P2, scripts/ci-reuse.ts): a push whose tree equals the
+      # tree of a passed full-suite run skips every full lane and records the
+      # reused run. Any doubt, a crash included, leaves reuse unset: a full run.
+      - id: reuse
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun scripts/ci-reuse.ts --workflow e2e --sha "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY" --output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY" --record "$RUNNER_TEMP/reuse.json"
+      - if: steps.reuse.outputs.reuse == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: reused-full-suite
+          path: ${{ runner.temp }}/reuse.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Restore E2E shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/e2e-weights.json
+            .context/shard-weights/e2e-weights.history.json
+            .context/shard-weights/e2e-weights.metadata.json
+          key: ${{ format('shard-weights-v1-e2e-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-e2e-
+      - name: Restore unit shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/test-weights.json
+            .context/shard-weights/test-weights.history.json
+            .context/shard-weights/test-weights.metadata.json
+          key: ${{ format('shard-weights-v1-unit-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-unit-
+      - name: Restore serial shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/serial-weights.json
+            .context/shard-weights/serial-weights.history.json
+            .context/shard-weights/serial-weights.metadata.json
+          key: ${{ format('shard-weights-v1-serial-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-serial-
+      - name: Freeze shard weights for this run
+        run: mkdir -p .context/shard-weights && touch .context/shard-weights/.frozen
+      - name: Upload frozen shard weights
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: shard-weights
+          path: |
+            .context/shard-weights/.frozen
+            .context/shard-weights/*-weights.json
+          include-hidden-files: true
+          retention-days: 14
+          overwrite: true
+      - name: Select and freeze E2E files
+        id: select
+        shell: bash
+        env:
+          GBRAIN_SHARD_WEIGHTS_DIR: .context/shard-weights
+          FULL_CORPUS: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus) }}
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        # Named exception (docs/TESTING.md#event-parity): a doc-only pull request
+        # selects no E2E file; every push to master runs the whole corpus (no
+        # PR context, so ci-changed-files.sh fails closed) and the nightly
+        # schedule runs the full-corpus lanes.
+        run: |
+          if [ "$FULL_CORPUS" = "true" ]; then
+            # Full-profile coverage carries the complete E2E corpus separately.
+            : > "$RUNNER_TEMP/selected.txt"
+          elif bash scripts/ci-changed-files.sh > "$RUNNER_TEMP/changed-files.txt"; then
+            bun scripts/select-e2e.ts --changed-files "$RUNNER_TEMP/changed-files.txt" > "$RUNNER_TEMP/selected.txt"
+          else
+            echo "Changed-file list incomplete; selecting the full E2E corpus (fail closed)."
+            bun scripts/select-e2e.ts --changed-files /dev/null > "$RUNNER_TEMP/selected.txt"
+          fi
+          matrix=$(bun scripts/e2e-matrix.ts prepare < "$RUNNER_TEMP/selected.txt")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$matrix" > "$RUNNER_TEMP/e2e-selection.json"
+      - name: Upload frozen selection
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: e2e-selection
+          path: ${{ runner.temp }}/e2e-selection.json
+          retention-days: 14
+          overwrite: true
+
+  selected-e2e:
+    name: Selected E2E (diff-relevant) ${{ matrix.shard }}
+    needs: [prepare-e2e]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare-e2e.outputs.matrix) }}
+    # 2 vCPUs, up to 32 shards (C1; 14 since GBRA-135 L2, 20 since GST-4289: fourteen shards ran 10.6 to 18.3
+    # minutes on full run 46329013433, the longest job of a full CI run; 32 since GST-4399: twenty ran 557 to 769 s
+    # on full runs 46462115173 and 46464219209, the E2E critical path): run-e2e.sh runs one bun process at a
+    # time, and a 25-file sample took 442s on 2 cores vs 455s on 4. Weights re-mined from the newest three
+    # master runs (scripts/mine-shard-weights.ts --lane e2e --latest 3).
+    if: ${{ needs.prepare-e2e.outputs.reuse != 'true' }}
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: gbrain_test
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size=1g
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-cache-${{ runner.os }}-
+      # PGLite snapshot (restore-only; test.yml's serial-tests job saves).
+      # run-e2e.sh builds it when absent/stale — this just avoids paying the
+      # build once per job. KEY: byte-identical with the homes in test.yml.
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            test/fixtures/pglite-snapshot.tar
+            test/fixtures/pglite-snapshot.version
+          key: pglite-snapshot-${{ runner.os }}-${{ hashFiles('src/core/**/*.ts', 'test/helpers/legacy-embedding-config.ts', 'scripts/build-pglite-snapshot.ts') }}
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Run frozen E2E partition
+        shell: bash
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+          E2E_MATRIX_ROW: ${{ toJSON(matrix) }}
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+        run: bun scripts/capture-test-log.ts --job 'Selected E2E (diff-relevant) ${{ matrix.shard }}' --out "$RUNNER_TEMP/e2e.log" -- bun scripts/e2e-matrix.ts run
+      # An empty (doc-only) selection launches nothing; record that the lane
+      # was declared empty so the identity ledger does not read it as missing.
+      - name: Record declared-empty selection
+        if: ${{ matrix.empty }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/receipts"
+          printf '%s\n' version=1 lane=e2e kind=primary tag=declared-empty shard= of= arm= "sha=$GITHUB_SHA" \
+            "run_id=$GITHUB_RUN_ID" "run_attempt=$GITHUB_RUN_ATTEMPT" "job=$GITHUB_JOB" "started=$(date +%s)" declared_empty=1 exit=0 \
+            > "$RUNNER_TEMP/receipts/e2e--declared-empty--primary.receipt"
+          : > "$RUNNER_TEMP/receipts/e2e--declared-empty--primary.files"
+      - name: Upload receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: receipts-e2e-${{ matrix.shard }}
+          path: ${{ runner.temp }}/receipts
+          retention-days: 14
+          if-no-files-found: warn
+          overwrite: true
+      - name: Upload E2E timing log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: timings-e2e-${{ matrix.shard }}
+          path: ${{ runner.temp }}/e2e.log
+          retention-days: 14
+          overwrite: true
+
+  tier1:
+    name: Tier 1 (Mechanical)
+    # Tier 1 stays on 16 vCPUs: on 4 its CLI `init --url` spawns in
+    # mechanical.test.ts went from ~2s to past their 15-30s kill timeouts
+    # (measured September 29, 2026), while every other E2E lane ran as fast.
+    needs: [prepare-e2e]
+    if: ${{ needs.prepare-e2e.outputs.reuse != 'true' }}
+    runs-on: ubicloud-standard-16-ubuntu-2404
+    timeout-minutes: 70
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: gbrain_test
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size=1g
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      pgbouncer:
+        image: edoburu/pgbouncer:latest
+        env:
+          DB_HOST: postgres
+          DB_PORT: '5432'
+          DB_USER: postgres
+          DB_PASSWORD: postgres
+          POOL_MODE: transaction
+          AUTH_TYPE: plain
+          MAX_CLIENT_CONN: '200'
+          DEFAULT_POOL_SIZE: '10'
+          IGNORE_STARTUP_PARAMETERS: extra_float_digits,statement_timeout,idle_in_transaction_session_timeout,search_path
+        ports:
+          - 55433:5432
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-cache-${{ runner.os }}-
+      # PGLite snapshot (restore-only; test.yml's serial-tests job saves).
+      # run-e2e.sh builds it when absent/stale — this just avoids paying the
+      # build once per job. KEY: byte-identical with the homes in test.yml.
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            test/fixtures/pglite-snapshot.tar
+            test/fixtures/pglite-snapshot.version
+          key: pglite-snapshot-${{ runner.os }}-${{ hashFiles('src/core/**/*.ts', 'test/helpers/legacy-embedding-config.ts', 'scripts/build-pglite-snapshot.ts') }}
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      # Bare `bun test` job — activate the restored snapshot (see jsonb-parity).
+      - name: Ensure PGLite snapshot (build-or-validate, non-fatal)
+        run: |
+          . scripts/lib/test-env.sh
+          ensure_pglite_snapshot tier1
+          # Export absolute (CLI children spawn with varying cwd); keep an
+          # already-absolute inherited path as-is; export nothing on build failure.
+          if [ -n "${GBRAIN_PGLITE_SNAPSHOT:-}" ]; then
+            case "$GBRAIN_PGLITE_SNAPSHOT" in
+              /*) echo "GBRAIN_PGLITE_SNAPSHOT=$GBRAIN_PGLITE_SNAPSHOT" >> "$GITHUB_ENV" ;;
+              *)  echo "GBRAIN_PGLITE_SNAPSHOT=$PWD/$GBRAIN_PGLITE_SNAPSHOT" >> "$GITHUB_ENV" ;;
+            esac
+          fi
+      - name: Run Tier 1 E2E tests
+        # job-isolation rides tier1 deliberately: e2e.yml runs only explicitly
+        # NAMED files (no glob) — an unwired e2e file is silent coverage loss.
+        # sync-reconcile-postgres joins for the same reason (#4568): it only
+        # ran nightly via the coverage-full-e2e schedule-only glob, so a
+        # regression in the reconcile's real-Postgres array-parameter
+        # binding path could reach master with every PR lane green. It
+        # already uses the same setupDB/teardownDB TRUNCATE-reset pattern
+        # (test/e2e/helpers.ts) as the other DB-backed files on this line.
+        # Also added to the E2E_EXCLUSIONS in scripts/e2e-matrix.ts so a PR
+        # touching sync.ts doesn't run it a second time there.
+        run: bash scripts/run-with-receipt.sh tier1 mechanical -- bun test --timeout=60000 test/e2e/mechanical.test.ts test/e2e/job-isolation.test.ts test/e2e/sync-reconcile-postgres.test.ts
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          # #3485 preload guard: this job intentionally tests against a DB.
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+      - name: Run engine parity suite
+        # The behavioral parity pin for the two engines (containment-sprint
+        # engine peels lean on it). Own invocation line: this suite has only
+        # ever run one-process-per-file via run-e2e.sh — do not fold it into
+        # the shared-process tier1 line above.
+        run: bash scripts/run-with-receipt.sh tier1 engine-parity -- bun test --timeout=60000 test/e2e/engine-parity.test.ts
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+      - name: Run multi-agent serve suite
+        # cathedral-6 (T7): multi-agent continuity + isolation over a real
+        # `gbrain serve --http`. Own invocation line (engine-parity
+        # precedent): the file spawns two serves on fixed ports
+        # (19133/19134) and SIGKILLs one mid-hammer — never fold it into the
+        # shared-process tier1 line above. Named files only, no glob.
+        run: bash scripts/run-with-receipt.sh tier1 serve-http-multi-agent -- bun test --timeout=60000 test/e2e/serve-http-multi-agent.test.ts
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+      - name: Create isolated database for the bootstrap suite
+        # The bootstrap suite rewinds the schema ledger and replays every
+        # migration; replayed constraint-adds (e.g. facts_source_id_fkey)
+        # break on rows earlier tier1 suites legitimately leave in
+        # gbrain_test (the suite's own TRUNCATE list predates facts). The
+        # nightly lane masks this via preceding files' TRUNCATE CASCADE —
+        # here it gets a database of its own instead.
+        run: PGPASSWORD=postgres psql -h localhost -U postgres -d gbrain_test -c 'CREATE DATABASE gbrain_bootstrap_test'
+      - name: Run Postgres bootstrap suite
+        # Forward-reference bootstrap on REAL Postgres (#366/#375/#378, the
+        # v121/#2626 wedge class, v0.46.26 private-queue lifecycle incl. the
+        # token-only probe). Previously reachable only via the nightly
+        # coverage-full-e2e glob, so a broken PostgresEngine bootstrap block
+        # could reach master with every PR lane green. Own invocation line
+        # and its OWN database (see the step above). Named files only, no glob.
+        run: bash scripts/run-with-receipt.sh tier1 postgres-bootstrap -- bun test --timeout=60000 test/e2e/postgres-bootstrap.test.ts
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_bootstrap_test
+          # #3485 preload guard: this job intentionally tests against a DB.
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+      - name: Run serve-delegated sync suite
+        # Serve-delegated sync (PGLite): a real `gbrain serve` owns the
+        # single-writer lock while real `gbrain sync` subprocesses delegate
+        # through its IPC socket, get SIGKILLed mid-run, and resume. Own
+        # invocation line, and deliberately NO DATABASE_URL — the suite is
+        # PGLite-only (env DATABASE_URL is a live gbrain config source and
+        # would flip the sandboxed brain to Postgres; the file also
+        # self-strips). Named files only, no glob.
+        run: bash scripts/run-with-receipt.sh tier1 sync-delegation -- bun test --timeout=240000 test/e2e/sync-delegation-under-serve.serial.test.ts
+        env:
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+      - name: Run PGLite inline subagent drain suite
+        # dream-synthesize-pglite pins the inline drain's per-child lease
+        # keepalive (v0.46.26 private-queue lifecycle) — previously nightly-
+        # glob-only, where the keepalive pin broke silently. Deliberately NO
+        # DATABASE_URL: the suite is PGLite-only. Named files only, no glob.
+        run: bash scripts/run-with-receipt.sh tier1 dream-synthesize -- bun test --timeout=120000 test/e2e/dream-synthesize-pglite.test.ts
+        env:
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+      - name: Upload receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: receipts-tier1
+          path: ${{ runner.temp }}/receipts
+          retention-days: 14
+          if-no-files-found: warn
+          overwrite: true
+
+  # PGLite -> Postgres graduation (docs/guides/move-to-postgres.md), split
+  # from Tier 1 (GBRA-135 L2): the files run one at a time, so the step took
+  # about 891 s on 16 vCPUs and set the E2E critical path. On 8 vCPUs it took
+  # 712-958 s whole (GBRA-135 pilot), so two weighted shards on 8 vCPUs halved
+  # it; at 568-601 s a shard they were the E2E critical path again (GST-4399),
+  # so three shards bring each to ~400 s of mined weight. Same 15 named files, same direct Postgres and PgBouncer targets, same
+  # receipt lane (tier1).
+  tier1-graduation:
+    name: Tier 1 graduation (direct + PgBouncer) ${{ matrix.shard }}/3
+    needs: [prepare-e2e]
+    if: ${{ needs.prepare-e2e.outputs.reuse != 'true' }}
+    runs-on: ubicloud-standard-8-ubuntu-2404
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: gbrain_test
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size=1g
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      pgbouncer:
+        image: edoburu/pgbouncer:latest
+        env:
+          DB_HOST: postgres
+          DB_PORT: '5432'
+          DB_USER: postgres
+          DB_PASSWORD: postgres
+          POOL_MODE: transaction
+          AUTH_TYPE: plain
+          MAX_CLIENT_CONN: '200'
+          DEFAULT_POOL_SIZE: '10'
+          IGNORE_STARTUP_PARAMETERS: extra_float_digits,statement_timeout,idle_in_transaction_session_timeout,search_path
+        ports:
+          - 55433:5432
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      # No cache restores: run-e2e.sh builds the PGLite snapshot itself in
+      # seconds, and the bounded install covers a cold Bun cache.
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Download frozen shard weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shard-weights
+      - name: Run engine graduation suites (direct Postgres and PgBouncer)
+        # The agent flow, stale clients and respawned serves, SIGKILL at every
+        # custody boundary, faults, and the legacy copier. Every PR, with the
+        # transaction-mode pooler as a second target route (pooledUrl).
+        # Excluded from the selected matrix (scripts/e2e-matrix.ts) so they
+        # run once. Named files only, no glob; run-e2e.sh splits them by
+        # weight (SHARD).
+        shell: bash
+        run: bash scripts/run-e2e.sh test/e2e/graduation-cli.test.ts test/e2e/graduation-cli-topologies.test.ts test/e2e/graduation-cli-history.test.ts test/e2e/graduation-cli-zero-mutation-1.test.ts test/e2e/graduation-cli-zero-mutation-2.test.ts test/e2e/graduation-cli-zero-mutation-3.test.ts test/e2e/graduation-clients.test.ts test/e2e/graduation-clients-serve.test.ts test/e2e/graduation-crash-run-1.test.ts test/e2e/graduation-crash-run-2.test.ts test/e2e/graduation-crash-run-3.test.ts test/e2e/graduation-crash-rollback-1.test.ts test/e2e/graduation-crash-rollback-2.test.ts test/e2e/graduation-faults.test.ts test/e2e/graduation-legacy-copy.test.ts
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          GBRAIN_PGBOUNCER_URL: postgresql://postgres:postgres@localhost:55433/gbrain_test?prepare=false
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+          GBRAIN_TEST_DB: '1'
+          E2E_FILE_TIMEOUT_SECS: '900'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          GBRAIN_TEST_RECEIPT_LANE: tier1
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
+          SHARD: ${{ matrix.shard }}/3
+      # #8003: the graduation files skip without DATABASE_URL and run-e2e.sh
+      # exits 0 on an all-skip run, so a shard with a broken database env
+      # fails here instead of passing with nothing executed.
+      - name: Require every graduation test to run
+        run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" tier1
+      - name: Upload receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: receipts-tier1-graduation-${{ matrix.shard }}
+          path: ${{ runner.temp }}/receipts
+          retention-days: 14
+          if-no-files-found: warn
+          overwrite: true
+
+  # The backend matrix (scripts/e2e-backend-matrix.txt) runs each file on
+  # direct Postgres and again through transaction-mode PgBouncer, one file at
+  # a time, so it needs no more than 4 vCPUs (C5). Split from Tier 1, which
+  # keeps 16 vCPUs for its CLI-spawn timing. It is the PR owner of every
+  # listed test/e2e/ file: scripts/e2e-matrix.ts excludes them from Selected
+  # E2E (C3).
+  tier1-backend-matrix:
+    name: Tier 1 backend matrix (direct + PgBouncer) ${{ matrix.shard }}/2
+    needs: [prepare-e2e]
+    if: ${{ needs.prepare-e2e.outputs.reuse != 'true' }}
+    runs-on: ubicloud-standard-4-ubuntu-2404
+    # Two weighted shards: the whole matrix took 715s on one 4-vCPU runner
+    # (the PR critical path); files run sequentially, so a split halves it.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: gbrain_test
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size=1g
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      # Transaction-mode pooler (same settings as docker-compose.ci.yml and
+      # persistence-validation.yml).
+      pgbouncer:
+        image: edoburu/pgbouncer:latest
+        env:
+          DB_HOST: postgres
+          DB_PORT: '5432'
+          DB_USER: postgres
+          DB_PASSWORD: postgres
+          POOL_MODE: transaction
+          AUTH_TYPE: plain
+          MAX_CLIENT_CONN: '200'
+          DEFAULT_POOL_SIZE: '10'
+          IGNORE_STARTUP_PARAMETERS: extra_float_digits,statement_timeout,idle_in_transaction_session_timeout,search_path
+        ports:
+          - 55433:5432
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-cache-${{ runner.os }}-
+      # PGLite snapshot (restore-only; test.yml's serial-tests job saves).
+      # run-e2e.sh builds it when absent/stale — this just avoids paying the
+      # build once per job. KEY: byte-identical with the homes in test.yml.
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            test/fixtures/pglite-snapshot.tar
+            test/fixtures/pglite-snapshot.version
+          key: pglite-snapshot-${{ runner.os }}-${{ hashFiles('src/core/**/*.ts', 'test/helpers/legacy-embedding-config.ts', 'scripts/build-pglite-snapshot.ts') }}
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Download frozen shard weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shard-weights
+      - name: Run backend matrix (direct Postgres, then PgBouncer)
+        # scripts/e2e-backend-matrix.txt: the E5 executor binding matrix and the
+        # engine parity files, each run on direct Postgres and again through the
+        # transaction-mode pooler with an explicit prepare mode (the 6543
+        # auto-detect port is not used here). run-e2e.sh fails a file whose
+        # executed-test counts differ between the two backends.
+        shell: bash
+        run: |
+          export DATABASE_URL="postgresql://postgres:${PGPASSWORD}@localhost:5432/gbrain_test"
+          export GBRAIN_PGBOUNCER_E2E_URL="postgresql://postgres:${PGPASSWORD}@localhost:55433/gbrain_test?prepare=false"
+          export GBRAIN_PGBOUNCER_DIRECT_URL="$DATABASE_URL"
+          mapfile -t files < <(grep -v -e '^#' -e '^!' -e '^$' scripts/e2e-backend-matrix.txt | cut -f1)
+          bash scripts/run-e2e.sh "${files[@]}"
+        env:
+          PGPASSWORD: postgres
+          GBRAIN_CI_REQUIRE_PGBOUNCER: '1'
+          GBRAIN_TEST_DB: '1'
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          GBRAIN_TEST_RECEIPT_LANE: backend-matrix
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
+          SHARD: ${{ matrix.shard }}/2
+      - name: Upload receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: receipts-tier1-backend-matrix-${{ matrix.shard }}
+          path: ${{ runner.temp }}/receipts
+          retention-days: 14
+          if-no-files-found: warn
+          overwrite: true
+
+  postgres15-compat:
+    # #7112: gbrain supports Postgres 15, but PGLite runs 17 and every other
+    # Postgres lane 16, so SQL only 16+ parses (IS JSON) shipped green and
+    # wedged managed sync on 15. Runs the targeted write, sync, jobs and
+    # migration files of scripts/e2e-postgres15.txt on a pg15 server wherever
+    # the gated E2E jobs run, and gates e2e-status (so e2e-full-suite).
+    name: Postgres 15 compatibility (#7112)
+    needs: [prepare-e2e]
+    if: ${{ needs.prepare-e2e.outputs.reuse != 'true' }}
+    runs-on: ubicloud-standard-4-ubuntu-2404
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: gbrain_test
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size=1g
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-cache-${{ runner.os }}-
+      # PGLite snapshot (restore-only; test.yml's serial-tests job saves).
+      # KEY: byte-identical with the homes in test.yml.
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            test/fixtures/pglite-snapshot.tar
+            test/fixtures/pglite-snapshot.version
+          key: pglite-snapshot-${{ runner.os }}-${{ hashFiles('src/core/**/*.ts', 'test/helpers/legacy-embedding-config.ts', 'scripts/build-pglite-snapshot.ts') }}
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Require a Postgres 15 server
+        run: |
+          version=$(psql "postgresql://postgres:postgres@localhost:5432/gbrain_test" -Atc "SELECT current_setting('server_version_num')::int / 10000")
+          echo "server major version: $version"
+          if [ "$version" != 15 ]; then echo "::error::postgres15-compat must run on Postgres 15 (got $version)"; exit 1; fi
+      - name: Run the Postgres 15 list
+        shell: bash
+        run: |
+          export DATABASE_URL="postgresql://postgres:${PGPASSWORD}@localhost:5432/gbrain_test"
+          mapfile -t files < <(grep -v -e '^#' -e '^$' scripts/e2e-postgres15.txt)
+          bash scripts/run-e2e.sh "${files[@]}"
+        env:
+          PGPASSWORD: postgres
+          GBRAIN_TEST_DB: '1'
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          GBRAIN_TEST_RECEIPT_LANE: postgres15-compat
+      - name: Upload receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: receipts-postgres15-compat
+          path: ${{ runner.temp }}/receipts
+          retention-days: 14
+          if-no-files-found: warn
+          overwrite: true
+
+  tier2:
+    name: Tier 2 (LLM Skills)
+    # Named exception: keyed, on the nightly E2E schedule (or a full_corpus
+    # dispatch) only (docs/TESTING.md#event-parity). Its three tests need the
+    # provider keys, which other events withhold; a keyless run skipped all of
+    # them and still went green (GBRA-237), so other events skip the job and
+    # e2e-status says Tier 2 did not run. Runs in PARALLEL with tier1 (own
+    # postgres service). The jsonb-parity gate (~40s) stays in front as the
+    # broken-build SPEND gate: this job burns real OpenAI/Anthropic tokens
+    # and must not fire when the build can't even pass the cheapest DB guard.
+    # #5903: the repository variable GBRAIN_PAID_LANES='0' switches every
+    # paid lane off (this job, the hermes door's paid leg and the OpenCode
+    # credentialed lane in heavy-tests.yml) for forks and spend freezes.
+    # Unset or any other value keeps them on. e2e-status accepts this job as
+    # `skipped` only when that exact variable is '0' and says so in the step
+    # summary; any other skip, failure or cancellation still fails the aggregate.
+    # format() keeps the comparison on strings: an unset variable is null, and
+    # GitHub's `!=` coerces null and '0' both to the number 0, which would skip
+    # this job on every repository that never set the variable.
+    needs: jsonb-parity
+    if: format('{0}', vars.GBRAIN_PAID_LANES) != '0' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus))
+    runs-on: ubicloud-standard-4-ubuntu-2404
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: gbrain_test
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size=1g
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: ~/.bun/install/cache
+          key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-cache-${{ runner.os }}-
+      # PGLite snapshot (restore-only; test.yml's serial-tests job saves).
+      # run-e2e.sh builds it when absent/stale — this just avoids paying the
+      # build once per job. KEY: byte-identical with the homes in test.yml.
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            test/fixtures/pglite-snapshot.tar
+            test/fixtures/pglite-snapshot.version
+          key: pglite-snapshot-${{ runner.os }}-${{ hashFiles('src/core/**/*.ts', 'test/helpers/legacy-embedding-config.ts', 'scripts/build-pglite-snapshot.ts') }}
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      # Bare `bun test` job — activate the restored snapshot (see jsonb-parity).
+      - name: Ensure PGLite snapshot (build-or-validate, non-fatal)
+        run: |
+          . scripts/lib/test-env.sh
+          ensure_pglite_snapshot tier2
+          # Export absolute (CLI children spawn with varying cwd); keep an
+          # already-absolute inherited path as-is; export nothing on build failure.
+          if [ -n "${GBRAIN_PGLITE_SNAPSHOT:-}" ]; then
+            case "$GBRAIN_PGLITE_SNAPSHOT" in
+              /*) echo "GBRAIN_PGLITE_SNAPSHOT=$GBRAIN_PGLITE_SNAPSHOT" >> "$GITHUB_ENV" ;;
+              *)  echo "GBRAIN_PGLITE_SNAPSHOT=$PWD/$GBRAIN_PGLITE_SNAPSHOT" >> "$GITHUB_ENV" ;;
+            esac
+          fi
+      - name: Install OpenClaw
+        # Bound + retry the install (scripts/ci-install-openclaw.sh): a transient
+        # npm/registry stall here used to hang unbounded and (since the v0.42.50.0
+        # job timeout) burn the entire 30m Tier 2 budget before failing — even
+        # though the install normally finishes in well under a minute. `timeout`
+        # kills a hung attempt fast; up to 3 attempts ride out a flaky registry,
+        # and a registry race (ETARGET/E404 on a dependency version published
+        # moments ago) gets up to 4 attempts 20/40/80 s apart. Step cap is a backstop.
+        timeout-minutes: 8
+        run: scripts/ci-install-openclaw.sh
+      # #8002: OpenClaw reads MCP servers from mcp.servers in
+      # ~/.openclaw/openclaw.json; the script saves gbrain there with
+      # `openclaw mcp set`, fails unless `openclaw mcp show` reads it back,
+      # and puts scripts/ci-mcp-tap.sh in front of the server so the test step
+      # can require a gbrain tool call.
+      - name: Configure OpenClaw MCP
+        run: bash scripts/ci-openclaw-mcp.sh
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          GBRAIN_TEST_TIER2_MCP_TAP_LOG: ${{ runner.temp }}/gbrain-mcp-tap.jsonl
+      - name: Run Tier 2 skill tests
+        run: bash scripts/run-with-receipt.sh tier2 skills -- bun test --timeout=60000 test/e2e/skills.test.ts
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          # #3485 preload guard: this job intentionally tests against a DB.
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Keyed by decision (GBRA-108: Tier 2 keyed nightly, about $2 a week).
+          GBRAIN_TEST_KEEP_PROVIDER_KEYS: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          # Each test requires a gbrain tool call in this log (#8002).
+          GBRAIN_TEST_TIER2_MCP_TAP_LOG: ${{ runner.temp }}/gbrain-mcp-tap.jsonl
+      # bun test exits 0 when every test skips (an empty secret, a missing
+      # openclaw agent), so a keyless or all-skip run fails here instead.
+      - name: Require every Tier 2 test to run
+        run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" tier2
+      - name: Upload receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: receipts-tier2
+          path: ${{ runner.temp }}/receipts
+          retention-days: 14
+          if-no-files-found: warn
+          overwrite: true
+      # The test step passes the keys (GBRAIN_TEST_KEEP_PROVIDER_KEYS=1); this
+      # notice names an empty secret when there is one.
+      - name: Provider-key coverage notice
+        if: ${{ !cancelled() }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GBRAIN_TEST_KEEP_PROVIDER_KEYS: '1'
+        run: bash scripts/e2e-provider-key-notice.sh
+
+  openclaw-skill-resolver:
+    name: OpenClaw skill resolver (real gateway, ${{ matrix.openclaw }})
+    # Keyless: gbrain's skill-resolver plugin inside a real OpenClaw gateway
+    # (test/e2e/openclaw-skill-resolver-real.test.ts), with a loopback fake
+    # model and a fake Telegram Bot API, so no key and no paid call. Runs on
+    # the full-corpus profile (nightly, or a full_corpus dispatch) at the
+    # newest OpenClaw it was checked on, the one before it and npm's
+    # extended-stable. Tier 2 keeps its own pin (2026.4.9), where setup asks
+    # for capability consent (exit 3) and `openclaw agent` has no
+    # --session-key, so this test cannot run there. Bump a cell by editing it.
+    # GBRAIN_TEST_REQUIRE_OPENCLAW=1 makes a missing CLI fail, and the receipt
+    # check fails an all-skip run. Each cell's receipts carry the arm
+    # openclaw-<version>, so the manifest keeps one entry per cell and a later
+    # passing cell never hides an earlier failing one.
+    # Event parity (docs/TESTING.md#event-parity): a named exception like the
+    # full-corpus coverage lanes; pull requests skip it, and e2e-status
+    # requires it only on the full-corpus profile.
+    needs: jsonb-parity
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
+    runs-on: ubicloud-standard-4-ubuntu-2404
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        openclaw: ['2026.11.5', '2026.11.4', '2026.10.33']
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.18.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Install OpenClaw
+        timeout-minutes: 8
+        run: scripts/ci-install-openclaw.sh
+        env:
+          OPENCLAW_SPEC: openclaw@${{ matrix.openclaw }}
+      - name: Run the real-gateway skill-resolver tests
+        run: bash scripts/run-with-receipt.sh openclaw-skill-resolver real-gateway -- bun test --timeout=900000 test/e2e/openclaw-skill-resolver-real.test.ts
+        env:
+          GBRAIN_TEST_REQUIRE_OPENCLAW: '1'
+          GBRAIN_TEST_OPENCLAW_EXPECT_VERSION: ${{ matrix.openclaw }}
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          GBRAIN_TEST_RECEIPT_ARM: openclaw-${{ matrix.openclaw }}
+      - name: Require every test to run
+        run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" openclaw-skill-resolver
+      - name: Upload receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: receipts-openclaw-skill-resolver-${{ matrix.openclaw }}
+          path: ${{ runner.temp }}/receipts
+          retention-days: 14
+          if-no-files-found: warn
+          overwrite: true
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Full coverage pipeline (scheduled or explicitly dispatched). The honest
+  # "unit + serial + E2E merged" number the containment sprint mandates:
+  # every lane runs WITH coverage inside THIS workflow (no cross-workflow
+  # artifact fetch — that channel is racy by construction), then one merge
+  # job compares against the fullCorpus baseline and uploads the trend
+  # artifact. PR runs never pay this cost; the full-profile gate on every job
+  # below is load-bearing.
+  # Named exception (docs/TESTING.md#event-parity): the full-corpus coverage
+  # lanes and their e2e-status checks run on the nightly E2E schedule (and an
+  # explicit full_corpus dispatch); pull requests run every E2E file through
+  # Selected E2E instead.
+  # ──────────────────────────────────────────────────────────────────────
+  coverage-full-unit:
+    needs: [prepare-e2e]
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
+    runs-on: ubicloud-standard-4-ubuntu-2404
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64]
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Download frozen shard weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shard-weights
+      - name: Coverage shard ${{ matrix.shard }}/64
+        run: scripts/test-shard.sh ${{ matrix.shard }} 64
+        env:
+          COVERAGE_DIR: ${{ runner.temp }}/coverage
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          GBRAIN_TEST_RECEIPT_LANE: full-unit
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
+      - name: Upload receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: receipts-full-unit-${{ matrix.shard }}
+          path: ${{ runner.temp }}/receipts
+          retention-days: 14
+          if-no-files-found: warn
+          overwrite: true
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: coverage-full-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/coverage
+          retention-days: 14
+          if-no-files-found: ignore
+          overwrite: true
+
+  # Order hunt: every E2E file in a seeded random order, sequential on one
+  # shared database per shard, to catch a file that leaks state into the next
+  # (per-iteration fresh databases in the stress gate and race hunt cannot).
+  # Keyless, outside e2e-status. Docs: docs/ci-red-runbook.md#order-hunt
+  order-hunt:
+    # Named exception: nightly E2E schedule and order_hunt dispatch only (docs/TESTING.md#event-parity).
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.order_hunt)
+    runs-on: ubicloud-standard-4-ubuntu-2404
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: gbrain_test
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size=1g
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Plan this shard's order
+        shell: bash
+        env:
+          ORDER_SEED: ${{ inputs.order_seed }}
+          HUNT_SHARD: ${{ matrix.shard }}
+        run: |
+          seed="${ORDER_SEED:-$(( $(date -u +%s) / 86400 ))}"
+          case "$seed" in ''|*[!0-9]*) echo "::error::order_seed must be digits, got '$seed'"; exit 2 ;; esac
+          seed=$(( seed * 4 + HUNT_SHARD ))
+          bun scripts/order-hunt.ts plan --seed "$seed" --shard "$HUNT_SHARD" --of 4 > "$RUNNER_TEMP/order.txt"
+          echo "order hunt: seed $seed, shard $HUNT_SHARD/4, $(wc -l < "$RUNNER_TEMP/order.txt") files" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Run the files in that order on one database
+        id: run
+        continue-on-error: true
+        shell: bash
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+          GBRAIN_CI_DISABLE_TEST_ENV_FILE: '1'
+          GBRAIN_MODEL_DISCOVERY: 'off'
+        run: |
+          mapfile -t files < "$RUNNER_TEMP/order.txt"
+          bash scripts/run-e2e.sh "${files[@]}" 2>&1 | tee "$RUNNER_TEMP/order-hunt.log"
+      - name: Classify failures (order-dependent vs failing alone)
+        if: steps.run.outcome == 'failure'
+        shell: bash
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+          GBRAIN_CI_DISABLE_TEST_ENV_FILE: '1'
+          GBRAIN_MODEL_DISCOVERY: 'off'
+        run: bun scripts/order-hunt.ts classify --order "$RUNNER_TEMP/order.txt" --log "$RUNNER_TEMP/order-hunt.log"
+
+  coverage-full-serial:
+    # Named exception: nightly E2E schedule only (docs/TESTING.md#event-parity).
+    needs: [prepare-e2e]
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
+    runs-on: ubicloud-standard-8-ubuntu-2404
+    timeout-minutes: 30
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Download frozen shard weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shard-weights
+      - run: bun run test:serial
+        env:
+          COVERAGE_DIR: ${{ runner.temp }}/coverage
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          GBRAIN_TEST_RECEIPT_LANE: full-serial
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
+      - name: Upload receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: receipts-full-serial
+          path: ${{ runner.temp }}/receipts
+          retention-days: 14
+          if-no-files-found: warn
+          overwrite: true
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: coverage-full-serial
+          path: ${{ runner.temp }}/coverage
+          retention-days: 14
+          if-no-files-found: ignore
+          overwrite: true
+
+  coverage-full-slow:
+    # Named exception: nightly E2E schedule only (docs/TESTING.md#event-parity).
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
+    runs-on: ubicloud-standard-4-ubuntu-2404
+    timeout-minutes: 35
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      # Separate coverage dirs per bun process (a reused dir is overwritten).
+      - run: bun test test/entity-resolve-perf.slow.test.ts --timeout=300000 --coverage --coverage-reporter=lcov --coverage-dir=${{ runner.temp }}/coverage/slow-b
+      - run: bun test test/entity-card-perf.slow.test.ts --timeout=300000 --coverage --coverage-reporter=lcov --coverage-dir=${{ runner.temp }}/coverage/slow-c
+      - run: bun test test/eval-brainbench-e2e.slow.test.ts --timeout=300000 --coverage --coverage-reporter=lcov --coverage-dir=${{ runner.temp }}/coverage/slow-d
+      - run: bun test test/enrich-owner-contact-perf.slow.test.ts --timeout=300000 --coverage --coverage-reporter=lcov --coverage-dir=${{ runner.temp }}/coverage/slow-g
+      # Coverage only: the 100,001-page scale and the PGLite crash gate run in
+      # test.yml and persistence-validation.yml on every push.
+      - run: bun test test/export-scale.slow.test.ts --timeout=900000 --coverage --coverage-reporter=lcov --coverage-dir=${{ runner.temp }}/coverage/slow-e
+        env:
+          GBRAIN_TEST_EXPORT_SCALE_PAGES: '10001'
+      - run: bun test test/reconcile-crash-*.slow.test.ts --timeout=180000 --coverage --coverage-reporter=lcov --coverage-dir=${{ runner.temp }}/coverage/slow-f
+      - name: Write coverage lane manifest
+        run: |
+          printf '{"lane":"slow","sha":"%s","lcovCount":%s,"complete":true}\n' \
+            "$GITHUB_SHA" "$(find "$RUNNER_TEMP/coverage" -name lcov.info | wc -l | tr -d ' ')" \
+            > "$RUNNER_TEMP/coverage/lane-manifest.json"
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: coverage-full-slow
+          path: ${{ runner.temp }}/coverage
+          retention-days: 14
+          if-no-files-found: ignore
+          overwrite: true
+
+  coverage-full-e2e:
+    # Named exception: nightly E2E schedule only (docs/TESTING.md#event-parity).
+    needs: [prepare-e2e]
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
+    runs-on: ubicloud-standard-4-ubuntu-2404
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: gbrain_test
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size=1g
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      # PGLite snapshot (restore-only; test.yml's serial-tests job saves).
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            test/fixtures/pglite-snapshot.tar
+            test/fixtures/pglite-snapshot.version
+          key: pglite-snapshot-${{ runner.os }}-${{ hashFiles('src/core/**/*.ts', 'test/helpers/legacy-embedding-config.ts', 'scripts/build-pglite-snapshot.ts') }}
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Bootstrap isolated E2E schema
+        shell: bash
+        run: |
+          bootstrap_home=$(mktemp -d "$RUNNER_TEMP/e2e-bootstrap.XXXXXX")
+          trap 'rm -rf "$bootstrap_home"' EXIT
+          unset GBRAIN_DATABASE_URL GBRAIN_E2E_ALLOW_DB
+          HOME="$bootstrap_home" GBRAIN_HOME="$bootstrap_home" \
+            GBRAIN_TEST_KEEP_AMBIENT_ENV=0 GBRAIN_TEST_KEEP_PROVIDER_KEYS=0 \
+            bun --no-env-file \
+              --preload ./test/helpers/operator-env-preload.ts \
+              --preload ./test/helpers/provider-keys-preload.ts \
+              -e 'import { setupLegacyEmbeddingDB, teardownDB } from "./test/e2e/helpers.ts"; try { await setupLegacyEmbeddingDB(); } finally { await teardownDB(); }'
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          GBRAIN_CI_DISABLE_TEST_ENV_FILE: '1'
+          GBRAIN_MODEL_DISCOVERY: 'off'
+      - name: Download frozen shard weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shard-weights
+      - name: Full e2e shard ${{ matrix.shard }}/4 with coverage
+        # run-e2e.sh redirects HOME, so COVERAGE_DIR must be absolute; its
+        # env scrub keeps non-GBRAIN vars, so COVERAGE_DIR and
+        # E2E_FILE_TIMEOUT_SECS survive. 300s/file absorbs instrumentation
+        # overhead on the slowest files (the default cap is 180s).
+        run: bash scripts/run-e2e.sh
+        env:
+          SHARD: ${{ matrix.shard }}/4
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+          COVERAGE_DIR: ${{ runner.temp }}/coverage
+          E2E_FILE_TIMEOUT_SECS: '300'
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          GBRAIN_TEST_RECEIPT_LANE: full-e2e
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
+          GBRAIN_E2E_TIMINGS_OUT: ${{ runner.temp }}/timings/e2e-timings.json
+      - name: Upload full E2E timings
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: timings-full-e2e-${{ matrix.shard }}
+          path: ${{ runner.temp }}/timings/e2e-timings.json
+          retention-days: 14
+          if-no-files-found: ignore
+          overwrite: true
+      - name: Upload receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: receipts-full-e2e-${{ matrix.shard }}
+          path: ${{ runner.temp }}/receipts
+          retention-days: 14
+          if-no-files-found: warn
+          overwrite: true
+      - name: Provider-key coverage notice
+        if: ${{ !cancelled() }}
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # scripts/run-e2e.sh passes the keys to its tests (it exports this).
+          GBRAIN_TEST_KEEP_PROVIDER_KEYS: '1'
+        run: bash scripts/e2e-provider-key-notice.sh
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: coverage-full-e2e-${{ matrix.shard }}
+          path: ${{ runner.temp }}/coverage
+          retention-days: 14
+          if-no-files-found: ignore
+          overwrite: true
+      - name: Upload execution receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: e2e-full-execution-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/coverage/lane-manifest.json
+            ${{ runner.temp }}/coverage/executed-files.txt
+          retention-days: 14
+          if-no-files-found: error
+          overwrite: true
+
+  coverage-full-report:
+    needs: [coverage-full-unit, coverage-full-serial, coverage-full-slow, coverage-full-e2e]
+    # Named exception: nightly E2E schedule only (docs/TESTING.md#event-parity).
+    if: always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus))
+    runs-on: ubicloud-standard-4-ubuntu-2404
+    # actions + checks: the shard classifier reads this run's jobs and their annotations.
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    timeout-minutes: 15
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 6
+        continue-on-error: true
+        with:
+          fetch-depth: 0  # baseline gate reads git show origin/master:
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 6
+        with:
+          fetch-depth: 0  # baseline gate reads git show origin/master:
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Download per-lane coverage artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: coverage-full-*
+          path: ${{ runner.temp }}/coverage-artifacts
+      # A run cancelled by a newer run in its concurrency group or by a user
+      # reports its cancelled shards as cancelled (no coverage, not a test
+      # failure). A shard that failed or hit timeout-minutes in a run nobody
+      # cancelled stays a failure. cancelled() cannot tell (it is false in an
+      # always() job started after the cancel), so the script reads the shard
+      # jobs' annotations. docs/operations/verify-and-nightly-e2e.md#full-corpus-report-states
+      - name: Classify full E2E shards
+        id: shards
+        env:
+          FULL_E2E_RESULT: ${{ needs.coverage-full-e2e.result }}
+          GH_TOKEN: ${{ github.token }}
+        run: bun scripts/classify-full-e2e-shards.ts
+      - name: Download frozen shard weights
+        if: steps.shards.outputs.state == 'complete'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shard-weights
+      - name: Merge full corpus
+        if: steps.shards.outputs.state == 'complete'
+        env:
+          COVERAGE_CORPUS: fullCorpus
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
+        run: |
+          bun scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/coverage-artifacts" 4 "$GITHUB_SHA"
+          bun scripts/merge-lcov.ts \
+            --out-lcov "$RUNNER_TEMP/coverage-full-merged/lcov.info" \
+            --out-json "$RUNNER_TEMP/coverage-full-merged/summary.json" \
+            --manifest-expect shard-1,shard-2,shard-3,shard-4,shard-5,shard-6,shard-7,shard-8,shard-9,shard-10,shard-11,shard-12,shard-13,shard-14,shard-15,shard-16,shard-17,shard-18,shard-19,shard-20,shard-21,shard-22,shard-23,shard-24,shard-25,shard-26,shard-27,shard-28,shard-29,shard-30,shard-31,shard-32,shard-33,shard-34,shard-35,shard-36,shard-37,shard-38,shard-39,shard-40,shard-41,shard-42,shard-43,shard-44,shard-45,shard-46,shard-47,shard-48,shard-49,shard-50,shard-51,shard-52,shard-53,shard-54,shard-55,shard-56,shard-57,shard-58,shard-59,shard-60,shard-61,shard-62,shard-63,shard-64,serial,slow,e2e-1,e2e-2,e2e-3,e2e-4 \
+            "$RUNNER_TEMP/coverage-artifacts"
+      - name: Coverage summary → step summary
+        if: steps.shards.outputs.state == 'complete'
+        run: bun scripts/render-coverage-summary.ts --summary "$RUNNER_TEMP/coverage-full-merged/summary.json" --structural scripts/structural-suites.tsv >> "$GITHUB_STEP_SUMMARY"
+      - name: Baseline gate (fullCorpus, like-for-like)
+        if: steps.shards.outputs.state == 'complete'
+        # shell: bash → pipefail, so tee can't mask the gate's exit code.
+        shell: bash
+        env:
+          COVERAGE_GATE_ENFORCE: '0'
+        run: bun scripts/coverage-baseline-gate.ts --summary "$RUNNER_TEMP/coverage-full-merged/summary.json" --corpus fullCorpus | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload merged full-corpus coverage (trend artifact)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: coverage-full-merged
+          path: ${{ runner.temp }}/coverage-full-merged
+          retention-days: 30
+          if-no-files-found: ignore
+          overwrite: true
+
+  # Report-only executed-test ledger (X2) plus the A9 missing-key line: every
+  # lane's receipts in one identity table (step summary + JSON artifact). Not
+  # in e2e-status; baseline comparisons run locally with
+  #   bun scripts/ci-executed-counts.ts --base-run <id> --head-run <id>
+  executed-receipts:
+    needs: [prepare-e2e, jsonb-parity, tier1, tier1-graduation, tier1-backend-matrix, postgres15-compat, tier2, selected-e2e, coverage-full-unit, coverage-full-serial, coverage-full-e2e, openclaw-skill-resolver]
+    if: ${{ needs.prepare-e2e.outputs.reuse != 'true' && always() }}
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Download receipts
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: receipts-*
+          path: ${{ runner.temp }}/receipts
+      - name: Executed-test identities and missing-key skips → step summary (report-only)
+        # Selected E2E never receives provider keys; Tier 2 and the nightly
+        # full E2E receive the repo secrets, which may be unset (A9).
+        env:
+          OPENAI_SET: ${{ secrets.OPENAI_API_KEY != '' }}
+          ANTHROPIC_SET: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/receipts"
+          state() { [ "$1" = true ] && echo set || echo unset; }
+          echo "Provider secrets: OPENAI_API_KEY $(state "$OPENAI_SET"), ANTHROPIC_API_KEY $(state "$ANTHROPIC_SET"). Selected E2E runs without provider keys by design." >> "$GITHUB_STEP_SUMMARY"
+          bun scripts/ci-executed-counts.ts --head-dir "$RUNNER_TEMP/receipts" --report-only \
+            --expect-attempt "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" --missing-keys OPENAI_API_KEY,ANTHROPIC_API_KEY \
+            --summary "$GITHUB_STEP_SUMMARY" --json "$RUNNER_TEMP/executed-identities.json" > /dev/null
+      - name: Upload identity ledger
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: executed-identities
+          path: ${{ runner.temp }}/executed-identities.json
+          retention-days: 14
+          if-no-files-found: ignore
+          overwrite: true
+      # Versioned failure and execution manifest bound to this SHA, run and
+      # attempt; nightly-watch reads it to list every failing test and to
+      # prove a file ran and passed before it clears a master-red failure.
+      - name: Failure and execution manifest (nightly-watch evidence)
+        if: always()
+        run: bun scripts/ci-manifest.ts --receipts-dir "$RUNNER_TEMP/receipts" --out "$RUNNER_TEMP/ci-manifest.json" --summary "$GITHUB_STEP_SUMMARY"
+      - name: Upload failure manifest
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ci-manifest
+          path: ${{ runner.temp }}/ci-manifest.json
+          retention-days: 30
+          if-no-files-found: warn
+          overwrite: true
+
+  # The stable aggregate includes full-profile execution lanes when requested.
+  # Coverage reporting itself remains advisory; failed tests never do.
+  # Named exception (docs/TESTING.md#event-parity): FULL_CORPUS adds the
+  # full-corpus lanes to the aggregate on the nightly schedule only, and
+  # Tier 2 (keyed) is required there; other events accept its skip with a
+  # "not run: keys withheld" notice.
+  e2e-status:
+    needs: [jsonb-parity, tier1, tier1-graduation, tier1-backend-matrix, postgres15-compat, tier2, prepare-e2e, selected-e2e, coverage-full-unit, coverage-full-serial, coverage-full-slow, coverage-full-e2e, openclaw-skill-resolver]
+    if: ${{ needs.prepare-e2e.outputs.reuse != 'true' && always() }}
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      # The job results come in through env so test/paid-lanes-switch-5903.test.ts
+      # can run this exact script under bash with every result combination.
+      - name: Aggregate result
+        env:
+          FULL_CORPUS: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus) }}
+          JSONB: ${{ needs.jsonb-parity.result }}
+          TIER1: ${{ needs.tier1.result }}
+          GRADUATION: ${{ needs.tier1-graduation.result }}
+          BACKEND_MATRIX: ${{ needs.tier1-backend-matrix.result }}
+          POSTGRES15: ${{ needs.postgres15-compat.result }}
+          TIER2: ${{ needs.tier2.result }}
+          PREPARE: ${{ needs.prepare-e2e.result }}
+          SELECTED: ${{ needs.selected-e2e.result }}
+          FULL_UNIT: ${{ needs.coverage-full-unit.result }}
+          FULL_SERIAL: ${{ needs.coverage-full-serial.result }}
+          FULL_SLOW: ${{ needs.coverage-full-slow.result }}
+          FULL_E2E: ${{ needs.coverage-full-e2e.result }}
+          OPENCLAW_SKILL_RESOLVER: ${{ needs.openclaw-skill-resolver.result }}
+          EVENT: ${{ github.event_name }}
+          # #5903: the one value that authorizes a skipped tier2.
+          GBRAIN_PAID_LANES: ${{ vars.GBRAIN_PAID_LANES }}
+        run: |
+          echo "event=$EVENT"
+          echo "jsonb-parity=$JSONB  tier1=$TIER1  tier1-graduation=$GRADUATION  tier1-backend-matrix=$BACKEND_MATRIX  postgres15-compat=$POSTGRES15  tier2=$TIER2  prepare-e2e=$PREPARE  selected-e2e=$SELECTED"
+          if [ "$TIER2" = "skipped" ] && [ "$GBRAIN_PAID_LANES" = "0" ]; then
+            echo "tier2 skipped: paid lanes disabled by the repository variable GBRAIN_PAID_LANES='0' (not green coverage of Tier 2)"
+            echo "::notice::Tier 2 (LLM Skills) skipped: paid lanes disabled by GBRAIN_PAID_LANES='0'"
+            {
+              echo "## Tier 2 (LLM Skills): skipped, paid lanes disabled"
+              echo "The repository variable \`GBRAIN_PAID_LANES\` is \`0\`, so no paid lane ran. This is not green coverage of Tier 2; unset the variable (or set it to \`1\`) to run it."
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            TIER2="success"
+          fi
+          if [ "$TIER2" = "skipped" ] && [ "$FULL_CORPUS" != "true" ]; then
+            echo "tier2 not run: provider keys are withheld outside the nightly E2E schedule (not green coverage of Tier 2)"
+            echo "::notice::Tier 2 (LLM Skills) not run: keys withheld; it runs keyed on the nightly E2E schedule"
+            {
+              echo "## Tier 2 (LLM Skills): not run, keys withheld"
+              echo "Tier 2 runs keyed on the nightly E2E schedule and on a \`full_corpus\` dispatch only. This is not green coverage of Tier 2."
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            TIER2="success"
+          fi
+          for r in "$JSONB" "$TIER1" "$GRADUATION" "$BACKEND_MATRIX" "$POSTGRES15" "$TIER2" "$PREPARE" "$SELECTED"; do
+            if [ "$r" != "success" ]; then
+              echo "✗ gated e2e job did not succeed (got $r) — E2E fail"
+              exit 1
+            fi
+          done
+          if [ "$FULL_CORPUS" = "true" ]; then
+            echo "full-unit=$FULL_UNIT full-serial=$FULL_SERIAL full-slow=$FULL_SLOW full-e2e=$FULL_E2E openclaw-skill-resolver=$OPENCLAW_SKILL_RESOLVER"
+            for r in "$FULL_UNIT" "$FULL_SERIAL" "$FULL_SLOW" "$FULL_E2E" "$OPENCLAW_SKILL_RESOLVER"; do
+              if [ "$r" != "success" ]; then
+                echo "✗ full-corpus job did not succeed (got $r) — E2E fail"
+                exit 1
+              fi
+            done
+          fi
+          echo "✓ all required e2e jobs succeeded"
+      - id: checkout
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
+        with:
+          bun-version: 1.4.4
+      - name: Download frozen shard weights
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shard-weights
+      - name: Download nightly execution receipts
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: e2e-full-execution-*
+          path: ${{ runner.temp }}/e2e-execution
+      - name: Verify complete nightly execution
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
+        env:
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
+        run: bun scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/e2e-execution" 4 "$GITHUB_SHA"
+
+  # Full CI on pull requests (docs/ci-event-parity.md#full-ci-on-pull-requests): the E2E
+  # check merge-train reads. E2E does not run on pull_request events; it runs
+  # in the full-ci dispatch on a pull request's head, on every push to master,
+  # in the merge queue and on the nightly schedule. It succeeds only when
+  # e2e-status did on the same run. Its artifact records the tested tree for
+  # master-push reuse (scripts/ci-reuse.ts).
+  # Event parity (docs/TESTING.md#event-parity): the same job on every event;
+  # EVENT only labels the recorded tree.
+  e2e-full-suite:
+    needs: [prepare-e2e, e2e-status, executed-receipts]
+    if: ${{ needs.prepare-e2e.outputs.reuse != 'true' && always() }}
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      - name: Require e2e-status
+        env:
+          E2E_STATUS: ${{ needs.e2e-status.result }}
+        run: |
+          if [ "$E2E_STATUS" != success ]; then
+            echo "::error::e2e-full-suite requires e2e-status to succeed on this run (got $E2E_STATUS)"
+            exit 1
+          fi
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci-full-suite-tree.sh
+          sparse-checkout-cone-mode: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci-full-suite-tree.sh
+          sparse-checkout-cone-mode: false
+      # The executed-file list in tree.json (run evidence, docs/ci-event-parity.md#remote-gate-reuse)
+      # comes from this run's manifest; without it the record carries no files.
+      - name: Download the execution manifest
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: ci-manifest
+          path: ${{ runner.temp }}/ci-manifest
+      - name: Record the tested tree
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/full-suite
+          MANIFEST: ${{ runner.temp }}/ci-manifest/ci-manifest.json
+          EXECUTED_RECEIPTS: ${{ needs.executed-receipts.result }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          WORKFLOW: ${{ github.workflow }}
+          EVENT: ${{ github.event_name }}
+        run: bash scripts/ci-full-suite-tree.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: e2e-full-suite-tree
+          path: ${{ runner.temp }}/full-suite/tree.json
+          retention-days: 30
+          overwrite: true
+
+  # Master-push reuse marker (scripts/ci-reuse.ts, scripts/release-gate.ts): exists
+  # only in a push run that reused a passed full-suite run of its exact tree; the
+  # release gate reads its reuse.json.
+  reused-full-suite:
+    needs: [prepare-e2e]
+    if: ${{ needs.prepare-e2e.outputs.reuse == 'true' }}
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 2
+    steps:
+      - env:
+          SOURCE: ${{ needs.prepare-e2e.outputs.reuse-source-run-id }}
+        run: echo "Reused full-suite run $SOURCE (identical tree)"
+
+  # Event parity (docs/TESTING.md#event-parity): master push and nightly schedule
+  # only; refreshes the rolling E2E shard-weight cache from green shard timings
+  # without committing to git. Advisory (continue-on-error: true).
+  save-shard-weights:
+    needs: [prepare-e2e, selected-e2e, coverage-full-e2e]
+    if: ${{ !cancelled() && needs.prepare-e2e.outputs.reuse != 'true' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Restore prior E2E shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/e2e-weights.json
+            .context/shard-weights/e2e-weights.history.json
+            .context/shard-weights/e2e-weights.metadata.json
+          key: ${{ format('shard-weights-v1-e2e-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-e2e-
+      - name: Download selected E2E timing logs
+        if: github.event_name == 'push'
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: timings-e2e-*
+          path: ${{ runner.temp }}/timings-e2e
+      - name: Download full E2E timings
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: timings-full-e2e-*
+          path: ${{ runner.temp }}/timings-e2e
+      - name: Update rolling E2E shard weights
+        id: update-weights
+        env:
+          E2E_PROFILE: ${{ github.event_name == 'schedule' && 'full' || 'selected' }}
+        run: bun scripts/ci-shard-weights.ts update --lane e2e --from-dir "$RUNNER_TEMP/timings-e2e" --out-dir .context/shard-weights --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --e2e-profile "$E2E_PROFILE" --github-output-key e2e_updated
+      - name: Save E2E shard weights
+        if: steps.update-weights.outputs.e2e_updated == 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/e2e-weights.json
+            .context/shard-weights/e2e-weights.history.json
+            .context/shard-weights/e2e-weights.metadata.json
+          key: ${{ format('shard-weights-v1-e2e-{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}

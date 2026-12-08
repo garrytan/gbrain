@@ -1,0 +1,96 @@
+/** Detach restored execution configuration without deleting memory or history. */
+import type { BrainEngine } from '../engine.ts';
+import { BULK_CONFIG_EXCLUDED_WHERE } from '../config-snapshot.ts';
+import { parseSourceConfig } from '../sources-load.ts';
+import { AgentInstallError, checkedRelativePath, confinedPath } from '../agent-install/state.ts';
+import { posix, win32 } from 'node:path';
+
+export interface RestoredSource { id: string; local_path: string | null; managed_relative_path: string | null }
+export interface RestoreQuarantine {
+  sources: Array<{ id: string; local_path: string | null; config: unknown }>;
+  settings: Array<{ key: string; value: string }>;
+  reconnect: string[];
+}
+
+export function relativeBackupPath(root: string, value: string): string | null {
+  const windows = /^(?:[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/i;
+  const paths = windows.test(root) ? win32 : posix;
+  if (!paths.isAbsolute(root) || !paths.isAbsolute(value)
+    || (paths === win32 && !windows.test(value))
+    || [root, value].some(path => /[\x00-\x1f\x7f]/.test(path))
+    || paths.dirname(root) === root
+    || [root, value].some(path => path.split(paths === win32 ? /[\\/]/ : '/').some(p => p === '.' || p === '..'))) return null;
+  const rel = paths.relative(root, value).split(paths.sep).join('/');
+  if (!rel) return '';
+  try { return checkedRelativePath(rel); } catch { return null; }
+}
+
+export function rebaseRestorePath(value: string, originalRoot: string, root: string, managedPaths: readonly string[]): string | null {
+  const rel = relativeBackupPath(originalRoot, value);
+  if (!rel || !managedPaths.some(p => rel === p || rel.startsWith(p + '/'))) return null;
+  return confinedPath(root, rel);
+}
+
+/** Called inside the single restore transaction. Original settings are also
+ * retained under an inert DB key, so another full backup preserves the record. */
+export async function quarantineRestoredExecution(tx: BrainEngine, options: {
+  sources: readonly RestoredSource[]; originalRoot: string; root: string;
+  managedPaths: readonly string[]; restoreId: string;
+}): Promise<RestoreQuarantine> {
+  const inventory: RestoreQuarantine = { sources: [], settings: [], reconnect: [] };
+  const rows = await tx.executeRaw<{ id: string; local_path: string | null; config: unknown }>('SELECT id, local_path, config FROM sources ORDER BY id COLLATE "C"');
+  const declared = new Map(options.sources.map(s => [s.id, s]));
+  if (declared.size !== options.sources.length || rows.length !== declared.size || rows.some(row => !declared.has(row.id) || declared.get(row.id)!.local_path !== row.local_path)) {
+    throw new AgentInstallError('invalid_backup', 'Source inventory does not match the archived database.');
+  }
+  for (const row of rows) {
+    const source = declared.get(row.id)!;
+    const config = parseSourceConfig(row.config);
+    const rebased = source.managed_relative_path ? confinedPath(options.root, source.managed_relative_path) : null;
+    // API materializers and managed git clones can recreate missing paths or
+    // invoke credential commands. Clearing only local_path is insufficient.
+    const external = (row.local_path !== null && rebased === null)
+      || typeof config.kind === 'string' || typeof config.remote_url === 'string';
+    if (external) {
+      inventory.sources.push(row);
+      const detached = {
+        ...(typeof config.federated === 'boolean' ? { federated: config.federated } : {}),
+        ...(typeof config.strategy === 'string' ? { strategy: config.strategy } : {}),
+        ...(config.qm_scope === true ? { qm_scope: true } : {}),
+        syncEnabled: false, restore_detached: options.restoreId,
+      };
+      await tx.executeRaw('UPDATE sources SET local_path = NULL, config = $1::text::jsonb WHERE id = $2', [JSON.stringify(detached), row.id]);
+      inventory.reconnect.push(`Source ${row.id}: external connector/checkout detached; review its private restore inventory and explicitly reconnect before enabling sync.`);
+    } else {
+      await tx.executeRaw('UPDATE sources SET local_path = $1 WHERE id = $2', [rebased, row.id]);
+    }
+    if (rebased && source.local_path && !external) {
+      const pages = await tx.executeRaw<{ id: number; source_path: string }>('SELECT id, source_path FROM pages WHERE source_id = $1 AND source_path IS NOT NULL', [row.id]);
+      let preserved = 0;
+      for (const page of pages) {
+        const rel = relativeBackupPath(source.local_path, page.source_path);
+        // origin-guard-ok: a restore rebases every origin of the source one-to-one onto the new root, so it creates no twin
+        if (rel) await tx.executeRaw('UPDATE pages SET source_path = $1 WHERE id = $2', [confinedPath(rebased, rel), page.id]);
+        else if (posix.isAbsolute(page.source_path) || win32.isAbsolute(page.source_path)) preserved++;
+      }
+      if (preserved) inventory.reconnect.push(`Source ${row.id}: ${preserved} legacy absolute page origins were preserved unchanged because they could not be safely rebased; review before syncing. Remembered text is unchanged.`);
+    }
+  }
+
+  const settings = await tx.executeRaw<{ key: string; value: string }>(`SELECT key, value FROM config WHERE ${BULK_CONFIG_EXCLUDED_WHERE}`);
+  const paths = new Set(['sync.repo_path', 'mcp.skills_dir', 'dream.synthesize.session_corpus_dir', 'dream.synthesize.meeting_transcripts_dir']);
+  for (const setting of settings) {
+    let next: string | null | undefined;
+    if (/^connectors\.[^.]+\.auto_sync$/.test(setting.key)
+      || /^autopilot\..+\.enabled$/.test(setting.key)) next = 'false';
+    if (paths.has(setting.key)) next = rebaseRestorePath(setting.value, options.originalRoot, options.root, options.managedPaths);
+    if (setting.key === 'storage') next = null; // file-plane managed local storage is restored separately
+    if (next === undefined || next === setting.value) continue;
+    inventory.settings.push(setting);
+    if (next === null) await tx.executeRaw('DELETE FROM config WHERE key = $1', [setting.key]);
+    else await tx.executeRaw('UPDATE config SET value = $1 WHERE key = $2', [next, setting.key]);
+    inventory.reconnect.push(`Database setting ${setting.key}: ${next === null ? 'detached' : paths.has(setting.key) ? 'rebased to restored managed files' : 'disabled'}; prior value retained in the private restore inventory.`);
+  }
+  await tx.executeRaw('INSERT INTO config (key, value) VALUES ($1, $2)', [`restore.${options.restoreId}.detached_execution`, JSON.stringify(inventory)]);
+  return inventory;
+}

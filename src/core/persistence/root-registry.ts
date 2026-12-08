@@ -1,0 +1,329 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { configDir } from '../config.ts';
+import { flushDirectory } from '../fs-durable.ts';
+import { gitChildEnv } from '../git-env.ts';
+import { HARDENED_GIT_ARGS, noLazyFetchEnv, unbornHead } from '../hardened-git.ts';
+import { execFileSync } from '../spawn.ts';
+import { opError, OperationError } from '../ops/contract.ts';
+
+export interface ManagedRootRecord {
+  local_path: string;
+  source_id?: string;
+  source_incarnation?: string;
+  worktree_id?: string;
+  topology_generation?: string | number;
+  /** #7338: the brain's own database path, marked in its own directory: it is not a checkout, so no enclosing repository is marked. */
+  datastore?: true;
+}
+function registryDirectory(): string { return join(configDir(), 'persistence', 'managed-roots'); }
+function gitMetadataDirectory(root: string): string | null {
+  const git = join(root, '.git');
+  if (!existsSync(git)) return null;
+  if (statSync(git).isDirectory()) return git;
+  const match = /^gitdir:\s*(.+)\s*$/m.exec(readFileSync(git, 'utf8'));
+  return match ? resolve(root, match[1]) : null;
+}
+/** The git metadata directory of the checkout enclosing `root` (walks up to a `.git` directory or `gitdir:` file). */
+export function enclosingGitMetadata(root: string): string | null {
+  let current = root;
+  for (;;) {
+    const metadata = gitMetadataDirectory(current);
+    if (metadata) return metadata;
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+/**
+ * #7988: the git metadata directory of the checkout `root` belongs to: its own `.git`, or an enclosing checkout whose HEAD
+ * tracks `root` (a committed subdirectory). A directory a checkout only encloses (a connector clone or a plain directory
+ * under a dotfiles home) belongs to none, and so does a `.git`, its own or an enclosing one, that is not a repository
+ * (#9430). A Git read that fails for another reason keeps the enclosing checkout, unless the root has its own invalid
+ * `.git`: an empty file or a gitdir file pointing nowhere fails every Git read there, so nothing proves the enclosing
+ * checkout tracks it. An enclosing repository with no commit yet (a fresh `git init`) tracks nothing and excludes
+ * nothing, so its directories stay with it.
+ */
+export function checkoutGitMetadata(root: string): string | null {
+  const own = gitMetadataDirectory(root);
+  if (own && isGitDirectory(own)) return own;
+  const enclosing = enclosingGitMetadata(dirname(root));
+  if (!enclosing) return null;
+  try { execFileSync('git', [...HARDENED_GIT_ARGS, '-C', root, 'rev-parse', '--verify', '--quiet', 'HEAD:./'], { stdio: 'ignore', timeout: 10_000, env: gitChildEnv(noLazyFetchEnv()) }); }
+  catch (error) {
+    if (existsSync(join(root, '.git')) || !isGitDirectory(enclosing)) return null;
+    if ((error as { status?: unknown }).status === 1 && !unbornHead(root)) return null;
+  }
+  return enclosing;
+}
+/** True when `root` itself holds a valid `.git` repository or linked worktree (#9430: not a stray empty `.git` dir or dangling `gitdir:` file). */
+export function isOwnGitCheckoutRoot(root: string): boolean {
+  const own = gitMetadataDirectory(root);
+  return own !== null && isGitDirectory(own);
+}
+/** True when `root` itself has a non-directory `.git` file (such as a linked-worktree `gitdir:` file), where Git stops instead of walking up (#6210). */
+export function hasOwnGitFile(root: string): boolean {
+  const git = join(root, '.git');
+  return existsSync(git) && !statSync(git).isDirectory();
+}
+export function belongsToGitCheckout(root: string): boolean {
+  return checkoutGitMetadata(root) !== null;
+}
+/** True when an enclosing Git repository holds `commit` (a source previously synced from that enclosing repo before upgrade). */
+export function enclosingRepoHasCommit(root: string, commit: string | null | undefined): boolean {
+  if (!commit || !/^[0-9a-f]{7,64}$/i.test(commit) || !enclosingGitMetadata(dirname(root))) return false;
+  try {
+    execFileSync('git', [...HARDENED_GIT_ARGS, '-C', root, 'cat-file', '-e', `${commit}^{commit}`], { stdio: 'ignore', timeout: 10_000, env: gitChildEnv(noLazyFetchEnv()) });
+    return true;
+  } catch (error) { return (error as { status?: unknown }).status === 0; }
+}
+export function supportsVerifiedForeignMarkerRead(): boolean {
+  return constants.O_NOFOLLOW !== undefined;
+}
+/** #9430: Git's own test for a repository directory: HEAD, plus objects/ and refs/ in its common directory (`commondir` in a linked worktree). */
+function isGitDirectory(metadata: string): boolean {
+  if (!existsSync(join(metadata, 'HEAD'))) return false;
+  let common = metadata;
+  try { common = resolve(metadata, readFileSync(join(metadata, 'commondir'), 'utf8').trim()); } catch { /* not a linked worktree */ }
+  return existsSync(join(common, 'objects')) && existsSync(join(common, 'refs'));
+}
+/** An idle refresh must not touch inode metadata, so chmod only when the mode differs (#5297). */
+function ensureMode(path: string, mode: number): void {
+  if ((statSync(path).mode & 0o777) !== mode) chmodSync(path, mode);
+}
+/** Returns whether the record changed; a changed record is already durable with its directory entry. */
+function writePrivateRecord(file: string, value: string): boolean {
+  if (existsSync(file) && readFileSync(file, 'utf8') === value) { ensureMode(file, 0o600); return false; }
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  const fd = openSync(temporary, 'wx', 0o600);
+  try { writeFileSync(fd, value); fsyncSync(fd); } finally { closeSync(fd); }
+  try { renameSync(temporary, file); flushDirectory(dirname(file)); }
+  finally { try { unlinkSync(temporary); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
+  return true;
+}
+function markerExists(path: string): boolean {
+  try { lstatSync(path); return true; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw opError('writer_coordinator_required', 'Managed-root marker cannot be inspected.',
+      `gbrain could not read ${path} (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}), so it cannot tell whether this checkout is managed and refuses the write. Fix the path's permissions for this user, then run the command again.`);
+  }
+}
+/** Shared refusal marker helps installations with separate homes. It NEVER grants ownership. */
+export function hasManagedRootMarker(path: string): boolean {
+  return managedRootMarkerFor(path) !== null;
+}
+/** The nearest ownership marker covering `path`: the root it marks and the marker file that proves it. */
+export function managedRootMarkerFor(path: string): { root: string; marker: string } | null {
+  const first = coveringRootMarkers(path).next();
+  return first.done ? null : { root: first.value.root, marker: first.value.marker };
+}
+function* coveringRootMarkers(path: string): Generator<{ root: string; marker: string; kind: 'reservation' | 'stamp' | 'managed' }, void> {
+  let current = canonicalFilesystemPath(path);
+  for (;;) {
+    // A prepared claim is already a durable refusal, including when its target
+    // directory does not yet exist. Ownership still requires SQL/native proof.
+    const reservation = join(dirname(current), `.gbrain-owner-${createHash('sha256').update(current).digest('hex')}.json`);
+    if (markerExists(reservation)) yield { root: current, marker: reservation, kind: 'reservation' };
+    if (existsSync(current) && statSync(current).isDirectory()) {
+      for (const [name, kind] of [['.gbrain-owner.json', 'stamp'], ['.gbrain-managed', 'managed']] as const) {
+        const marker = join(current, name);
+        if (markerExists(marker)) yield { root: current, marker, kind };
+      }
+      const metadata = gitMetadataDirectory(current);
+      if (metadata && markerExists(join(metadata, 'gbrain-managed.json'))) yield { root: current, marker: join(metadata, 'gbrain-managed.json'), kind: 'managed' };
+    }
+    const parent = dirname(current);
+    if (parent === current) return;
+    current = parent;
+  }
+}
+const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UNSIGNED_INT = /^\d+$/;
+const SIGNED_INODE = /^-?\d+$/;
+const nullableInt = (value: unknown, signed = false) => value === null || typeof value === 'string' && (signed ? SIGNED_INODE : UNSIGNED_INT).test(value);
+export function isRootBrainId(value: unknown): value is string {
+  return typeof value === 'string' && CANONICAL_UUID.test(value);
+}
+function readVerifiedRecord(file: string, privateMode: boolean) {
+  if (!lstatSync(file).isFile() || constants.O_NOFOLLOW === undefined) throw new Error('Not a verifiable regular file');
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size > 16_384 || privateMode && (info.mode & 0o077) !== 0) throw new Error('Invalid ownership record');
+    const bytes = Buffer.alloc(info.size + 1);
+    let offset = 0;
+    for (;;) {
+      const n = readSync(fd, bytes, offset, bytes.length - offset, null);
+      if (n === 0) break;
+      offset += n;
+      if (offset > info.size) throw new Error('Ownership record grew during inspection');
+    }
+    if (offset !== info.size) throw new Error('Ownership record shrank during inspection');
+    return JSON.parse(bytes.toString('utf8', 0, info.size));
+  } finally { closeSync(fd); }
+}
+function validForeignMarker(kind: 'reservation' | 'stamp' | 'managed', root: string, value: Record<string, unknown> | null, foreign: (id: unknown) => boolean): boolean {
+  if (!value || value.version !== 1) return false;
+  if (kind === 'managed') return value.managed === true && foreign(value.brain_id);
+  if (!isRootBrainId(value.token) || !foreign(value.brainId) || !isRootBrainId(value.worktreeId)) return false;
+  if (kind === 'stamp') {
+    if (value.root !== root || typeof value.device !== 'string' || !UNSIGNED_INT.test(value.device)
+      || typeof value.inode !== 'string' || !SIGNED_INODE.test(value.inode)
+      || typeof value.birth !== 'string' || !UNSIGNED_INT.test(value.birth)) return false;
+    // A stamp is evidence only for the directory it was written in: a copy carried to another directory names another root,
+    // inode or birth time (the birth tolerance is samePhysicalBirth's, physical-root-record.ts). A failed stat throws: no evidence.
+    const info = statSync(root, { bigint: true }), birth = BigInt(value.birth);
+    const drift = birth > info.birthtimeNs ? birth - info.birthtimeNs : info.birthtimeNs - birth;
+    return value.device === info.dev.toString() && value.inode === info.ino.toString()
+      && (drift === 0n || birth !== 0n && info.birthtimeNs !== 0n && drift <= 1_000n);
+  }
+  return isRootBrainId(value.hostId) && value.root === root
+    && typeof value.coordinationPath === 'string' && isAbsolute(value.coordinationPath) && !value.coordinationPath.includes('\0')
+    && nullableInt(value.initialDevice) && nullableInt(value.initialInode, true) && nullableInt(value.initialBirth);
+}
+export function verifiedForeignRootEvidence(path: string, brainId: string, registeredOwners: unknown[], matchedRoots: readonly string[] = []): boolean {
+  const foreign = (id: unknown) => isRootBrainId(id) && id.toLowerCase() !== brainId.toLowerCase();
+  if (!registeredOwners.every(foreign)) return false;
+  const canonicalTarget = canonicalFilesystemPath(path);
+  const targets = new Set<string>([canonicalTarget]);
+  for (const matched of matchedRoots) targets.add(canonicalFilesystemPath(matched));
+  const seen = new Set<string>();
+  let totalVerified = 0;
+  for (const target of targets) {
+    let targetVerified = 0;
+    for (const { root, marker, kind } of coveringRootMarkers(target)) {
+      if (!seen.has(marker)) {
+        let valid: boolean;
+        try {
+          const value: unknown = readVerifiedRecord(marker, kind !== 'managed');
+          valid = validForeignMarker(kind, root, value && typeof value === 'object' ? value as Record<string, unknown> : null, foreign);
+        } catch (error) { if (error instanceof Error) return false; throw error; }
+        if (!valid) return false;
+        seen.add(marker);
+      }
+      targetVerified += 1;
+      totalVerified += 1;
+    }
+    if (target !== canonicalTarget && targetVerified === 0) return false;
+  }
+  return totalVerified > 0;
+}
+/** Resolve existing ancestors too, so an alias to a managed tree cannot bypass the fence. */
+export function canonicalFilesystemPath(path: string): string {
+  return resolveFilesystemPath(path, realpathSync);
+}
+export function nativeFilesystemPath(path: string): string {
+  return resolveFilesystemPath(path, realpathSync.native);
+}
+function resolveFilesystemPath(path: string, realpath: (path: string) => string): string {
+  let current = resolve(path);
+  const missing: string[] = [];
+  for (;;) {
+    try { return resolve(realpath(current), ...missing.reverse()); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      const parent = dirname(current);
+      if (parent === current) throw error;
+      missing.push(basename(current)); current = parent;
+    }
+  }
+}
+/** #10122: a recorded root this user cannot traverse (EACCES/EPERM) keeps fencing by its literal path; any other failure throws. */
+function recordedRootPath(root: string): string {
+  try { return canonicalFilesystemPath(root); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EACCES' || code === 'EPERM') return resolve(root);
+    throw error;
+  }
+}
+const rootRank = (record: ManagedRootRecord) => [record.worktree_id ? 0 : 1, record.worktree_id, record.source_id, record.source_incarnation, record.topology_generation]
+  .map(value => value == null ? '\u{10FFFF}' : String(value));
+/**
+ * #7203: one record per filesystem identity. Aliases of one directory (a
+ * symlink, macOS /var vs /private/var, a case variant) collapse to its
+ * canonical path, and a bound worktree row outranks an unbound source path
+ * regardless of spelling or input order.
+ */
+export function canonicalManagedRoots(records: ManagedRootRecord[]): ManagedRootRecord[] {
+  const byRoot = new Map<string, ManagedRootRecord>();
+  for (const record of records) {
+    const root = recordedRootPath(record.local_path);
+    const held = byRoot.get(root);
+    if (held) {
+      const [next, current] = [rootRank(record), rootRank(held)];
+      const at = next.findIndex((value, i) => value !== current[i]);
+      if (at < 0 || next[at]! > current[at]!) continue;
+    }
+    byRoot.set(root, { ...record, local_path: root });
+  }
+  return [...byRoot.values()];
+}
+/**
+ * One private immutable path identity per brain/root; topology metadata can be
+ * refreshed but stale roots stay fenced until an explicit verified drain clears
+ * them. Per-root files prevent independent registration from dropping siblings.
+ * Returns the canonical records it holds, one per root.
+ */
+export function recordManagedRoots(brainId: string, records: ManagedRootRecord[], modeEpoch?: number): ManagedRootRecord[] {
+  if (!/^[a-f0-9-]{36}$/i.test(brainId)) {
+    throw opError('storage_error', 'Invalid managed-root brain identity.',
+      'The managed-root registry was given a brain identity that is not a UUID, so nothing was recorded. This is an internal fault: run gbrain doctor --json and report it to the user.');
+  }
+  const canonical = canonicalManagedRoots(records);
+  if (!canonical.length) return canonical;
+  const directory = registryDirectory(); mkdirSync(directory, { recursive: true, mode: 0o700 }); ensureMode(directory, 0o700);
+  let changed = false;
+  for (const record of canonical) {
+    const root = record.local_path;
+    const key = createHash('sha256').update(root).digest('hex');
+    const file = join(directory, `${brainId}.${key}.json`);
+    const value = JSON.stringify({ version: 1, brain_id: brainId, root, ...record, local_path: root,
+      ...(record.topology_generation != null ? { topology_generation: String(record.topology_generation) } : {}),
+      ...(modeEpoch !== undefined ? { mode_epoch: modeEpoch } : {}) });
+    changed = writePrivateRecord(file, value) || changed;
+    if (existsSync(root) && statSync(root).isDirectory()) {
+      // #7338/#7988: a datastore, or a root no checkout tracks, is marked in its own directory, never in the metadata of a
+      // repository that only encloses it.
+      const metadata = record.datastore ? null : checkoutGitMetadata(root);
+      const marker = metadata ? join(metadata, 'gbrain-managed.json') : join(root, '.gbrain-managed');
+      if (!existsSync(marker)) writePrivateRecord(marker, JSON.stringify({ version: 1, managed: true, brain_id: brainId, ...(modeEpoch !== undefined ? { mode_epoch: modeEpoch } : {}) }));
+    }
+  }
+  if (changed) flushDirectory(directory);
+  return canonical;
+}
+/** Available before connect, including while another process owns local PGLite. */
+export function registeredManagedRoots(): string[] {
+  return registeredManagedRootRecords().map(record => record.root);
+}
+/** The registry records with the source each root was recorded for (when the binding named one). */
+export function registeredManagedRootRecords(verifyOwners = false): Array<{ root: string; source_id?: string; brain_id?: string }> {
+  const directory = registryDirectory();
+  let files: string[];
+  try { files = readdirSync(directory); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return [];
+    // GST-1623: an unlistable registry is a typed refusal, never a raw error.
+    throw opError('writer_coordinator_required', 'Managed-root ownership records cannot be listed.',
+      `gbrain could not read ${directory} (${code ?? 'unknown error'}), so it cannot tell which checkouts this brain manages and refuses the command. Fix the path's permissions for this user (or move aside a file standing where that directory belongs), then run the command again.`);
+  }
+  const records: Array<{ root: string; source_id?: string; brain_id?: string }> = [];
+  for (const file of files.filter(file => file.endsWith('.json'))) {
+    try {
+      const path = join(directory, file);
+      const value = verifyOwners ? readVerifiedRecord(path, false) : JSON.parse(readFileSync(path, 'utf8'));
+      if (value.version !== 1 || typeof value.root !== 'string' || !isAbsolute(value.root)) throw new Error('invalid record');
+      records.push({ root: recordedRootPath(value.root), ...(verifyOwners ? { brain_id: value.brain_id } : {}),
+        ...(typeof value.source_id === 'string' ? { source_id: value.source_id } : {}) });
+    } catch (error) {
+      const cause = (error as NodeJS.ErrnoException).code ?? (error instanceof Error ? error.message : String(error));
+      throw new OperationError('writer_coordinator_required', 'Managed-root ownership records are unreadable.',
+        `gbrain could not read the managed-root record ${join(directory, file)} (${cause}). Repair the local persistence registry through writer administration before running filesystem maintenance.`);
+    }
+  }
+  return records;
+}

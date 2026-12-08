@@ -1,0 +1,42 @@
+{
+  "$schema": "https://github.com/garrytan/gstack/docs/pregate.md#generated-v1",
+  "entries": [
+    {
+      "id": "skills-manifest",
+      "command": "bun run scripts/generate-skills-manifest.ts",
+      "outputs": [
+        "skills/skills.lock.json"
+      ],
+      "inputs": [
+        "skills/**",
+        "src/core/skills-integrity.ts",
+        "scripts/generate-skills-manifest.ts"
+      ],
+      "note": "sha256 of every bundled skill file; regenerate, never hand-merge. The append-only skills.lock.history.json stays hand-reviewed (scripts/check-skills-lock-history.ts)."
+    },
+    {
+      "id": "bundled-skills",
+      "command": "bun run scripts/generate-bundled-skills.ts",
+      "outputs": [
+        "src/core/skills/bundled-skills.generated.ts"
+      ],
+      "inputs": [
+        "skills/**",
+        "scripts/generate-bundled-skills.ts"
+      ]
+    },
+    {
+      "id": "llms",
+      "command": "bun run scripts/build-llms.ts",
+      "outputs": [
+        "llms.txt",
+        "llms-full.txt"
+      ],
+      "inputs": [
+        "**/*.md",
+        "scripts/llms-config.ts",
+        "scripts/build-llms.ts"
+      ]
+    }
+  ]
+}

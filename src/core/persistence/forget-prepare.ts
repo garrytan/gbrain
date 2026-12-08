@@ -1,0 +1,216 @@
+/**
+ * GBRA-190 G4: forget and forget_fact are fence edits. Git is the parent, so a withdrawal is one coordinated
+ * publication: its preparation strikes the claim (`withdrawnFact`: `~~claim~~` and `forgotten: ...`, the overlay's
+ * rendering) in the file of every page that carries it, the coordinator publishes those files under one recovery
+ * record and one Git commit (the request's page plus a CompanionPage per other page, coordinator.ts), and the
+ * publication transaction then writes the ledger row, the expiries and the chunk invalidation (recordFactWithdrawal's
+ * `publication` mode). No withdrawal-mirror effect is queued for it; that effect only drains rows queued before.
+ *
+ * A page's file is struck when the withdrawal applies to it (its subject is '*' or the page's slug, as the read overlay
+ * applies it) and the page has a canonical file; a deleted page, or one whose file is missing, gets no file, as the
+ * mirror never resurrected one. A file that differs from the database refuses the forget (the uncoordinated-edit
+ * refusal every coordinated page write gives) instead of leaving it unstruck.
+ */
+import { ruleOwnerOnly } from '../rules/admission.ts';
+import { isRuleSlug } from '../rules/record.ts';
+import { existsSync } from 'node:fs';
+import type { BrainEngine } from '../engine.ts';
+import type { GBrainConfig } from '../config.ts';
+import type { PageSnapshot, PageWithdrawal } from '../page-state/types.ts';
+import { verbError } from '../ops/contract.ts';
+import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
+import { serializePageToMarkdown } from '../markdown.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { planFactWithdrawal, recordFactWithdrawal } from '../facts/withdrawal.ts';
+import { rebuildPendingPageProjections } from '../page-state/projections.ts';
+import { resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { folderAccessForAll, memberIdentityFor } from '../access/caller.ts';
+import { remoteForgetRaced, supersessionGuarded } from '../trust/supersede-handlers.ts';
+import { materializedPage } from './segmented-apply.ts';
+import { prepareFileTarget, snapshotLedger, unreadPageFile } from './page-prepare.ts';
+import { pageIdentityError } from './page-identity.ts';
+import { withTrustKeep } from './context.ts';
+import { MEMBER_PAGE_PREFIX } from '../access/member-facts.ts';
+import { storedOwnerSpeaksForItself } from './page-visibility.ts';
+import type { CompanionPage, PageMutationFile, PreparedMutation } from './coordinator.ts';
+import type { WriteAuthority, WriteRequest } from './model.ts';
+import { isHoldingSlug } from '../facts-fence.ts';
+import { prepareFenceRowRetirement } from '../facts/fence-fact-append.ts';
+
+interface ForgetTarget { id: number; entity_slug: string | null; trust_tier?: string | null }
+
+/**
+ * A fact saved without an entity says nothing about whom it concerns, so its
+ * withdrawal reaches the claim under every entity. When that claim is active
+ * on entity-linked facts, forgetting the unlinked copy would silently withdraw
+ * them too, and a withdrawn claim cannot be remembered again; refuse and name them. GBRA-574: a fact on an unbacked
+ * name key withdraws source-wide the same way, so it is checked against every other entity's copy.
+ * A caller that cannot read private pages never withdraws an active copy it
+ * cannot see: the refusal is then one fixed text that names no fact.
+ */
+export async function refuseForgetReachingOtherCopies(tx: BrainEngine, sourceId: string, fact: ForgetTarget, remote: boolean, excludePrivate: boolean): Promise<void> {
+  const id = fact.id;
+  const unbacked = fact.entity_slug !== null && await tx.isFactEntityUnbacked(id, sourceId);
+  if (fact.entity_slug === null || unbacked) {
+    const linked = await tx.readLinkedFactCopies({ id, sourceId, worldOnly: remote, remoteFloor: excludePrivate });
+    if (linked.length) {
+      const named = linked.map(row => `#${row.id} (${row.entity_slug})`).join(', ');
+      throw verbError('invalid_params',
+        `claim_linked: fact #${id} was saved ${unbacked ? `on the name tag ${fact.entity_slug}, which has no page` : 'without an entity'}, and the same claim is active as ${named}. Forgetting #${id} would withdraw those facts too, so nothing was forgotten.`,
+        `Keep the linked ${linked.length === 1 ? 'fact' : 'facts'}: the copy without an entity needs no cleanup (remember the claim with entity and replaces: "${id}" retires it). To withdraw the claim everywhere, forget ${linked.map(row => `#${row.id}`).join(', ')} first, then #${id}.`);
+    }
+  }
+  if (!excludePrivate) return;
+  if (!await tx.hasHiddenFactCopy({ id, sourceId })) return;
+  throw verbError('invalid_params',
+    `claim_linked: the same claim as fact #${id} is active elsewhere in this brain. Forgetting #${id} would withdraw it there too, so nothing was forgotten.`,
+    'Keep the fact. To withdraw the claim everywhere, ask the user to forget it on the brain host.');
+}
+
+/** The owner's member identity and the folder rules it satisfies, as ownerReachesFact judges them. */
+export interface OwnerReader { identity: readonly string[]; satisfied: readonly string[] }
+
+/** GST-2346: the OwnerReader of a stored write's principal, re-resolved live (a member disabled or unbound reads as nobody). */
+export async function storedOwnerReader(engine: BrainEngine, authority: WriteAuthority): Promise<OwnerReader> {
+  const identity = await memberIdentityFor(engine, authority);
+  return { identity, satisfied: (await folderAccessForAll(engine, [identity])).satisfiedRuleIds };
+}
+
+/**
+ * GST-2346 D1: whether fact id is one the brain owner's own credential withdraws besides the facts every remote caller
+ * reads and the facts on its member page: a fact on no member or scope page whose source page and entity page (each
+ * where one exists) the owner both reads under GST-2490's owner read rule and may write as a member (readers that name
+ * it, folder rules it satisfies, no private visibility). A fact on or about a private page, another member's page or a
+ * page whose readers leave the owner out stays with the brain host; the owner opt-in to read such pages never widens this.
+ */
+export async function ownerReachesFact(engine: BrainEngine, id: number, sourceId: string, owner: OwnerReader): Promise<boolean> {
+  return engine.ownerReachesFact({ id, sourceId, identity: owner.identity, satisfied: owner.satisfied });
+}
+
+/**
+ * The fact a forget names, under the caller's visibility (locked inside a transaction when `lock`); null when it is not
+ * visible. GST-359 D: a member's forget (`ownPage`, its member page) reads only the private facts on that page while
+ * the page names the member among its readers; the coordinator checks the page's visibility to the stored writer.
+ */
+export async function readForgetTarget(engine: BrainEngine, id: number, sourceId: string, remote: boolean, excludePrivate: boolean, lock = false, ownPage: string | null = null) {
+  return engine.readForgetTarget({ id, sourceId, worldOnly: remote, remoteFloor: excludePrivate, lock, ownPage });
+}
+
+export async function prepareForgetMutation(engine: BrainEngine, row: WriteRequest, _config: GBrainConfig, signal?: AbortSignal): Promise<PreparedMutation> {
+  signal?.throwIfAborted();
+  const p = row.intent ?? {};
+  const id = Number(p.id);
+  const rawId = String(p.id ?? '').trim();
+  const sourceId = row.source_id;
+  const remote = row.authority.remote !== false;
+  if (remote && isRuleSlug(row.slug)) throw ruleOwnerOnly(row.slug);
+  const reason = typeof p.reason === 'string' && p.reason.trim() ? p.reason.trim() : null;
+  // GST-359 D: a member's withdrawal of a fact on its own member page (submitForgetMutation records the page).
+  const ownPage = remote && typeof p.member_page === 'string' && p.member_page === row.slug && row.slug.startsWith(MEMBER_PAGE_PREFIX) ? row.slug : null;
+  // GST-2346 D1: the owner's withdrawal of a fact off its member page that other remote callers do not reach
+  // (submitForgetMutation marks it). The owner and the fact's page are judged again here from the stored principal, so a
+  // request whose writer is no longer the owner, or whose page no longer names it, reads the fact as any remote caller
+  // does: not found. The fact itself is judged by ownerReachesFact; another copy of the claim on a page kept from remote
+  // writers still refuses the withdrawal.
+  const ownerReach = remote && !ownPage && p.owner_reach === true && Number.isSafeInteger(id) && id > 0
+    && await storedOwnerSpeaksForItself(engine, row.authority) && await ownerReachesFact(engine, id, sourceId, await storedOwnerReader(engine, row.authority));
+  const worldOnly = remote && !ownerReach;
+  const excludePrivate = !ownerReach && await resolveExcludePrivatePages(engine, remote);
+  const copiesHidden = ownerReach || excludePrivate;
+  const missing = () => verbError(row.operation === 'forget' ? 'not_found' : 'fact_not_found',
+    `No fact with id "${rawId}".`, 'Ids come from remember/recall. Recall the entity first to find the right fact.');
+  if (!Number.isSafeInteger(id) || id <= 0) throw missing();
+  const fact = await readForgetTarget(engine, id, sourceId, worldOnly, excludePrivate, false, ownPage);
+  if (!fact) throw missing();
+  const plan = await planFactWithdrawal(engine, id, sourceId, worldOnly, ownPage ? undefined : excludePrivate, ownPage);
+  if (!plan) throw missing();
+  // The files are struck with this timestamp, and the ledger row records it, so the file and the read overlay agree.
+  const withdrawnAt = new Date().toISOString();
+  const withdrawal: PageWithdrawal = { visibility: plan.visibility, fact_hash: plan.fact_hash, withdrawn_at: withdrawnAt };
+  const struck = new Set(plan.affected.map(page => page.slug));
+  const strike = async (slug: string, snapshot: PageSnapshot | null): Promise<PageMutationFile | undefined> => {
+    if (!snapshot || snapshot.page.deleted_at || !row.worktree_id || !struck.has(slug) || (plan.subject !== '*' && plan.subject !== slug)) return undefined;
+    const target = { source_id: sourceId, worktree_id: row.worktree_id, slug, operation: row.operation };
+    if (isSegmentedPage(snapshot.page)) {
+      // A segmented page's file is streamed from its segments under the ledger plus this withdrawal (export's overlay),
+      // never rendered as one string, so a page of any size can be struck.
+      const struckFile = await unreadPageFile(engine, snapshot, undefined, { ...snapshotLedger(snapshot), withdrawals: [...snapshot.withdrawals, withdrawal] });
+      if (struckFile.hash === (await unreadPageFile(engine, snapshot)).hash) return undefined;
+      const file = await prepareFileTarget(engine, target, snapshot, struckFile, undefined, { allowMissing: true, remote });
+      return file && file.content !== null && existsSync(file.path) ? file : undefined;
+    }
+    const page = await materializedPage(engine, snapshot.page);
+    const query = <T,>(sql: string, params?: unknown[]) => engine.executeRaw<T & Record<string, unknown>>(sql, params) as Promise<T[]>;
+    const bodies = await overlayCanonicalBodies(query, page.compiled_truth, page.timeline ?? '', [...snapshot.withdrawals, withdrawal],
+      { sourceId, marker: snapshot.globalPurges });
+    if (bodies.compiled_truth === page.compiled_truth && bodies.timeline === (page.timeline ?? '')) return undefined;
+    const file = await prepareFileTarget(engine, target, snapshot, serializePageToMarkdown({ ...page, ...bodies }, snapshot.tags), undefined, { allowMissing: true, remote });
+    // A removal (a strict page turning private, git-declared.ts) is that transition's own write, never a withdrawal's.
+    return file && file.content !== null && existsSync(file.path) ? file : undefined;
+  };
+  const own = await engine.readPageSnapshot(row.slug, { sourceId, includeDeleted: true });
+  if ((own?.page.id ?? null) !== row.page_id) throw pageIdentityError(own != null || row.page_id === null, 'The page of the forgotten fact was deleted or recreated.');
+  // GST-2492: a fact held on a holding page for an entity with no page is struck at its own row, in the file and the
+  // page, so a rebuild from Git does not bring it back; the claim-wide strike would also reach other entities' rows there.
+  const held = isHoldingSlug(row.slug) && fact.source_markdown_slug === row.slug && fact.entity_slug !== null && fact.row_num !== null
+    && plan.subject !== '*' && own && !own.page.deleted_at && row.worktree_id
+    ? await prepareFenceRowRetirement(engine, row, _config, row.slug, { rowNum: Number(fact.row_num), note: 'memory withdrawn', validUntil: new Date(withdrawnAt), forgotten: true }, signal)
+    : null;
+  const file = held ? held.file : await strike(row.slug, own);
+  const companions: CompanionPage[] = [];
+  for (const slug of plan.slugs) {
+    if (slug === row.slug) continue;
+    signal?.throwIfAborted();
+    const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+    const companionFile = await strike(slug, snapshot);
+    companions.push({ slug, pageId: snapshot?.page.id ?? null, observedRevision: snapshot?.revision ?? null,
+      ...(companionFile ? { file: companionFile } : {}), apply: async () => undefined });
+  }
+  let pages: string[] = [];
+  return { observedRevision: held ? held.observedRevision : own?.revision ?? null, ...(file ? { file } : {}), ...(companions.length ? { companions } : {}),
+    // #8636: forget_fact on an already-expired fact still publishes its withdrawal, then answers fact_already_expired.
+    ...(row.operation === 'forget_fact' && fact.expired_at !== null ? { failure: { code: 'fact_already_expired', message: `Fact id ${id} already expired.` } } : {}),
+    validate: async tx => {
+      // Under the publication's locks: the fact is still visible, no more trusted than a remote caller, and reaches no other copy.
+      const current = await readForgetTarget(tx, id, sourceId, worldOnly, excludePrivate, true, ownPage);
+      if (!current || (ownerReach && !(await storedOwnerSpeaksForItself(tx, row.authority)
+        && await ownerReachesFact(tx, id, sourceId, await storedOwnerReader(tx, row.authority))))) throw missing();
+      if (remote && supersessionGuarded('agent_written', current.trust_tier)) throw remoteForgetRaced(id);
+      if (!ownPage) await refuseForgetReachingOtherCopies(tx, sourceId, current, worldOnly, copiesHidden);
+      await held?.validate?.(tx);
+    },
+    apply: async (tx, preimage) => {
+      if (held) await held.apply(tx, preimage ?? null);
+      // Even an expired legacy fact acquires a ledger row (forget_fact then finishes failed), so a stale import cannot reactivate it.
+      const publication = { withdrawnAt, expectedSlugs: plan.slugs };
+      const commitMeta: { subject?: string; visibility?: string } = {};
+      const commit = await recordFactWithdrawal(tx, id, sourceId, worldOnly, ownPage
+        ? { requestId: row.id, semanticReview: false, memberPage: ownPage, publication, commitMeta }
+        : { requestId: row.id, semanticReview: p.semantic_review !== false, excludePrivate, publication, commitMeta });
+      pages = commit.pages.map(page => page.slug);
+      // #9739: the reason annotates the withdrawal and authors no claim, so the fact keeps its stored trust tier.
+      if (reason) await withTrustKeep(tx, ['facts'], () => tx.appendFactForgetReason(id, sourceId, `forgotten: ${reason}`));
+      // Internal post-commit signal for local-only compiled-summary staleness warnings;
+      // receiptFor() strips _affected_withdrawal unconditionally so remote/public receipts never see it.
+      // Pages are capped at 32 slugs (~2 KiB max) to stay strictly inside the 16 KiB journal outcome reservation.
+      const MAX_AFFECTED_PAGES = 32;
+      const affectedWithdrawal = commit.withdrawn && !remote && commitMeta.visibility === 'world'
+        ? {
+            subject: commitMeta.subject ?? '*',
+            visibility: 'world' as const,
+            pages: pages.slice(0, MAX_AFFECTED_PAGES),
+            ...(pages.length > MAX_AFFECTED_PAGES ? { pages_truncated: true as const } : {}),
+          }
+        : undefined;
+      return row.operation === 'forget'
+        ? { id: rawId, expired: fact.expired_at === null, reason, protocol_version: 1, ...(affectedWithdrawal ? { _affected_withdrawal: affectedWithdrawal } : {}) }
+        : { id, expired: true, path: 'legacy_db', reason: reason ?? 'forgotten', ...(affectedWithdrawal ? { _affected_withdrawal: affectedWithdrawal } : {}) };
+    },
+    // The publication removed the withdrawn pages' chunks; rebuild them now, as a CLI process exits without a
+    // resident projection worker. A failed rebuild stays queued as durable projection work.
+    afterCommit: async committed => {
+      for (let start = 0; start < pages.length; start += 100) {
+        await rebuildPendingPageProjections(committed, 100, { pages: { sourceId, slugs: pages.slice(start, start + 100) } }).catch(() => undefined);
+      }
+    } };
+}

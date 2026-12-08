@@ -1,0 +1,252 @@
+{
+ "note": "Frozen outputs of gbrain-skill-lex-v2 (CamelCase splitting, iterative suffix stripping with consonant undoubling and silent-e normalization, non-plural -s preservation). CJK runs become overlapping bigrams.",
+ "tokenizer": "gbrain-skill-lex-v2",
+ "vectors": [
+  {
+   "input": "Summarize the meeting notes and email the attendees",
+   "expected": [
+    "summariz",
+    "meet",
+    "not",
+    "email",
+    "attendee"
+   ]
+  },
+  {
+   "input": "running tests, fixing builds; deployed services",
+   "expected": [
+    "run",
+    "test",
+    "fix",
+    "build",
+    "deploy",
+    "servic"
+   ]
+  },
+  {
+   "input": "The QUICK brown fox jumps over the lazy dogs!",
+   "expected": [
+    "quick",
+    "brown",
+    "fox",
+    "jump",
+    "lazy",
+    "dog"
+   ]
+  },
+  {
+   "input": "policies companies studies parties",
+   "expected": [
+    "policy",
+    "company",
+    "study",
+    "party"
+   ]
+  },
+  {
+   "input": "boxes matches wishes buzzes quizzes",
+   "expected": [
+    "box",
+    "match",
+    "wish",
+    "buzz",
+    "quizz"
+   ]
+  },
+  {
+   "input": "class bus analysis status gas",
+   "expected": [
+    "class",
+    "bus",
+    "analysis",
+    "status",
+    "gas"
+   ]
+  },
+  {
+   "input": "is it a an the and or of to for in on at",
+   "expected": []
+  },
+  {
+   "input": "meeting-ingestion brain_ops gbrain:briefing",
+   "expected": [
+    "meet",
+    "ingestion",
+    "brain",
+    "ops",
+    "gbrain",
+    "brief"
+   ]
+  },
+  {
+   "input": "v1.2.3 2026-11-07 42 x 7z",
+   "expected": [
+    "v1",
+    "2026",
+    "11",
+    "07",
+    "42",
+    "7z"
+   ]
+  },
+  {
+   "input": "Café résumé naïve façade",
+   "expected": [
+    "café",
+    "résumé",
+    "naïv",
+    "façad"
+   ]
+  },
+  {
+   "input": "Привет мир, встреча завтра",
+   "expected": [
+    "привет",
+    "мир",
+    "встреча",
+    "завтра"
+   ]
+  },
+  {
+   "input": "emoji 👍 test 🚀 launch",
+   "expected": [
+    "emoji",
+    "test",
+    "launch"
+   ]
+  },
+  {
+   "input": "don't won't it's user's",
+   "expected": [
+    "don",
+    "won",
+    "user"
+   ]
+  },
+  {
+   "input": "URL https://example.com/path?q=1&r=2",
+   "expected": [
+    "url",
+    "http",
+    "exampl",
+    "com",
+    "path"
+   ]
+  },
+  {
+   "input": "CamelCaseWord snake_case_word kebab-case-word",
+   "expected": [
+    "camelcaseword",
+    "camel",
+    "cas",
+    "word",
+    "snak",
+    "cas",
+    "word",
+    "kebab",
+    "cas",
+    "word"
+   ]
+  },
+  {
+   "input": "aa a bb b",
+   "expected": [
+    "aa",
+    "bb"
+   ]
+  },
+  {
+   "input": "ingest ingested ingesting ingests",
+   "expected": [
+    "ingest",
+    "ingest",
+    "ingest",
+    "ingest"
+   ]
+  },
+  {
+   "input": "shipping shipped ships ship",
+   "expected": [
+    "ship",
+    "ship",
+    "ship",
+    "ship"
+   ]
+  },
+  {
+   "input": "ranked ranking ranks",
+   "expected": [
+    "rank",
+    "rank",
+    "rank"
+   ]
+  },
+  {
+   "input": "  leading and trailing  ",
+   "expected": [
+    "lead",
+    "trail"
+   ]
+  },
+  {
+   "input": "",
+   "expected": []
+  },
+  {
+   "input": "please just also any all some them they their there here its",
+   "expected": []
+  },
+  {
+   "input": "what which who how when where why",
+   "expected": []
+  },
+  {
+   "input": "Ünïcödé ÀÉÎÕÜ",
+   "expected": [
+    "ünïcödé",
+    "àéîõü"
+   ]
+  },
+  {
+   "input": "tabs\tand\nnewlines\r\nhere",
+   "expected": [
+    "tab",
+    "newlin"
+   ]
+  }
+ ],
+ "cjk_inputs": [
+  {
+   "input": "会议纪要整理",
+   "prototype": [
+    "会议纪要整理"
+   ]
+  },
+  {
+   "input": "meeting会议notes",
+   "prototype": [
+    "meeting会议note"
+   ]
+  },
+  {
+   "input": "東京の天気を調べて",
+   "prototype": [
+    "東京の天気を調べて"
+   ]
+  },
+  {
+   "input": "회의록 정리해줘",
+   "prototype": [
+    "회의록",
+    "정리해줘"
+   ]
+  },
+  {
+   "input": "API文档 update",
+   "prototype": [
+    "api文档",
+    "update"
+   ]
+  }
+ ]
+}

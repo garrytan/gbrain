@@ -1,0 +1,75 @@
+/**
+ * #6696 (A1): the settlement-time true-up. A terminal request whose effects
+ * have all settled (none `queued` or `running`) keeps only
+ * `retainedReceiptBytes` of its admission reservation; the rest goes back to
+ * the brain and principal counters.
+ *
+ * Effects settle on many paths (the effect runner's complete/fail/park, the
+ * bulk embedding settles, `retry-effects`, restore's bulk fail), several of
+ * them inside transactions that lock effect rows and page keys before any
+ * counter. So the true-up never runs inside them: each path calls
+ * `trueUpRequests` after its own transaction commits, and it takes its own
+ * short transaction under the established lock order, counters first in
+ * their collated order, then a compare-and-set on the request rows (the
+ * reservation it read and the effect bytes it sized are unchanged, no effect
+ * re-armed). A decrement larger than a counter clamps at zero and is counted
+ * in `persistence.true_up.clamped`. Calling it twice changes nothing.
+ * `test/persistence-true-up-sites.test.ts` fails when an effect state change
+ * site does not reach it.
+ */
+import type { BrainEngine } from '../engine.ts';
+import { lockCounters } from './journal.ts';
+import { requireTransactions } from '../rust-engine/errors.ts';
+import { principalKey, type WriteRequest } from './model.ts';
+import { declarePersistenceProtocol, isPersistenceDeclaration } from './protocol.ts';
+import { retainedReceiptBytes } from './receipt-bytes.ts';
+
+type Candidate = Pick<WriteRequest, 'id' | 'intent' | 'authority' | 'outcome' | 'error_message' | 'error_detail' | 'client_request_id'
+  | 'terminal_reservation' | 'principal_kind' | 'principal_id'> & { compacted: boolean; effect_bytes: string; unfinished: boolean };
+
+/** Shrinks each settled terminal request's reservation to what its receipt keeps; returns the bytes given back. */
+export async function trueUpRequests(engine: BrainEngine, requestIds: Iterable<string>): Promise<number> {
+  const ids = [...new Set(requestIds)];
+  if (!ids.length) return 0;
+  const rows = await engine.listTrueUpRequests<Candidate>(ids);
+  const shrink = rows.flatMap(row => {
+    if (row.unfinished) return [];
+    const old = Number(row.terminal_reservation);
+    const kept = retainedReceiptBytes(row, { stage: row.compacted ? 'compacted' : 'terminal', effects: Number(row.effect_bytes) });
+    return kept < old ? [{ row, old, kept }] : [];
+  });
+  if (!shrink.length) return 0;
+  const keys = ['brain', ...shrink.map(({ row }) => principalKey({ kind: row.principal_kind, id: row.principal_id }))];
+  requireTransactions(engine, 'trueUpRequests', 'it locks the counters and compare-and-sets the reservations in one transaction');
+  return engine.transaction(async tx => {
+    await declarePersistenceProtocol(tx);
+    await lockCounters(tx, keys);
+    return tx.trueUpReservations(shrink.map(({ row, old, kept }) => ({ id: row.id, old, kept, effects: row.effect_bytes })));
+  }, { pipelineFirst: isPersistenceDeclaration });
+}
+
+/** Config row: the sequence the one-shot compacted-receipt sweep has walked through (`done` once it reached the end). */
+export const COMPACTED_SWEEP_KEY = 'persistence.true_up.compacted_through';
+
+/**
+ * #6696: receipts compacted before this release (redacted for purged content,
+ * or compacted by an older formula) can still hold their full admission
+ * reservation. One bounded pass walks `scan` rows of the sequence index past
+ * the stored cursor and trues up the compacted ones; the cursor reaches
+ * `done` at the end of the journal, after which the pass costs one config
+ * read. Receipts compacted from now on shrink at compaction. Returns the bytes
+ * given back.
+ */
+export async function sweepCompactedReservations(engine: BrainEngine, scan = 1000): Promise<{ freed_bytes: number; done: boolean }> {
+  const cursor = await engine.getConfig(COMPACTED_SWEEP_KEY);
+  if (cursor === 'done') return { freed_bytes: 0, done: true };
+  const after = cursor && /^\d+$/.test(cursor) ? cursor : '0';
+  const window = await engine.listReservationsAfter(after, scan);
+  if (!window.length) {
+    await engine.setConfig(COMPACTED_SWEEP_KEY, 'done');
+    return { freed_bytes: 0, done: true };
+  }
+  const freed = await trueUpRequests(engine, window.filter(row => row.compacted).map(row => row.id));
+  await engine.setConfig(COMPACTED_SWEEP_KEY, window[window.length - 1]!.sequence);
+  return { freed_bytes: freed, done: false };
+}

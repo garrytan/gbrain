@@ -1,0 +1,335 @@
+/**
+ * loops-store — SQL accessors for the open_loops + loop_suppressions tables.
+ *
+ * The upsert, list, close, mute and thread-verdict statements are engine members
+ * (engine-sql/open-loops.ts and engine-sql/loop-mutes.ts, served on Rust too);
+ * this module lower-cases mute values and shapes the rows. The staleness pass and
+ * the sender list still run through engine.executeRaw with the same SQL on both
+ * SQL engines.
+ *
+ * JSONB discipline: evidence binds through `$N::text::jsonb` (the sanctioned
+ * positional pattern) — never a bare `::jsonb` cast over JSON.stringify.
+ *
+ * Loops CLOSE by state transition, never delete: reply-driven auto-close
+ * flips status to 'done' and stamps closed_by, keeping the audit trail.
+ */
+
+import type { BrainEngine } from '../engine.ts';
+import { throwIfRequestAborted } from '../request-signal.ts';
+
+export type LoopType =
+  | 'commitment_owed_by_me'
+  | 'commitment_owed_to_me'
+  | 'unanswered_inbound'
+  | 'unanswered_outbound'
+  | 'decision_pending';
+
+export type LoopStatus = 'open' | 'done' | 'dropped' | 'stale';
+export type LoopDetector = 'deterministic_thread' | 'llm_extract' | 'manual';
+
+export interface LoopEvidence {
+  message_id?: string;
+  page_slug?: string;
+  quote?: string;
+}
+
+export interface OpenLoopUpsert {
+  sourceId: string;
+  dedupKey: string;
+  loopType: LoopType;
+  counterpartySlug?: string | null;
+  /**
+   * Source of the page `counterpartySlug` names (#5504). Omitted or null
+   * means the loop's own source, which is how every reader treats a NULL
+   * column (rows written before v236).
+   */
+  counterpartySourceId?: string | null;
+  counterpartyEmail?: string | null;
+  summary: string;
+  evidence: LoopEvidence[];
+  threadId?: string | null;
+  pageSlug?: string | null;
+  dueAt?: string | null;
+  detector: LoopDetector;
+  confidence?: number;
+  factId?: number | null;
+  /** Loop activity time (newest evidence message), ISO. Defaults to now(). */
+  lastActivityAt?: string | null;
+  /**
+   * When the obligation began (the oldest unanswered message), ISO. Defaults
+   * to now(). An open row keeps the earlier of its stored and the incoming
+   * value; a reopened row takes the incoming one.
+   */
+  openedAt?: string | null;
+}
+
+export interface OpenLoopRow {
+  id: number;
+  source_id: string;
+  dedup_key: string;
+  loop_type: LoopType;
+  counterparty_slug: string | null;
+  /** Source of the counterparty page; NULL on pre-v236 rows (read as `source_id`). */
+  counterparty_source_id: string | null;
+  counterparty_email: string | null;
+  summary: string;
+  evidence: LoopEvidence[];
+  thread_id: string | null;
+  page_slug: string | null;
+  due_at: string | null;
+  status: LoopStatus;
+  detector: LoopDetector;
+  confidence: number;
+  fact_id: number | null;
+  opened_at: string;
+  last_activity_at: string;
+  closed_at: string | null;
+  closed_by: string | null;
+}
+
+/** Engines return timestamptz as a JS Date (PGLite, postgres.js default) —
+ *  normalize to the ISO strings OpenLoopRow declares, or every downstream
+ *  `.slice(0, 10)` on due_at/last_activity_at crashes at runtime. */
+function toIsoOrNull(v: unknown): string | null {
+  if (v === null || v === undefined) return null;
+  if (v instanceof Date) return v.toISOString();
+  if (typeof v === 'string') return v;
+  return String(v);
+}
+
+function normalizeRow(r: Record<string, unknown>): OpenLoopRow {
+  const ev = r.evidence;
+  return {
+    ...(r as unknown as OpenLoopRow),
+    // postgres.js returns BIGSERIAL/BIGINT as STRINGS ("1") while PGLite
+    // returns numbers — without coercion, id equality (`loops show <id>`,
+    // close-by-id checks) silently fails on real Postgres only.
+    id: Number(r.id),
+    counterparty_source_id: typeof r.counterparty_source_id === 'string' ? r.counterparty_source_id : null,
+    fact_id: r.fact_id === null || r.fact_id === undefined ? null : Number(r.fact_id),
+    confidence: Number(r.confidence ?? 1),
+    evidence:
+      typeof ev === 'string'
+        ? (JSON.parse(ev) as LoopEvidence[])
+        : Array.isArray(ev)
+          ? (ev as LoopEvidence[])
+          : [],
+    due_at: toIsoOrNull(r.due_at),
+    opened_at: toIsoOrNull(r.opened_at) ?? new Date(0).toISOString(),
+    last_activity_at: toIsoOrNull(r.last_activity_at) ?? new Date(0).toISOString(),
+    closed_at: toIsoOrNull(r.closed_at),
+  };
+}
+
+export async function upsertOpenLoop(
+  engine: BrainEngine,
+  loop: OpenLoopUpsert,
+): Promise<{ id: number; created: boolean; applied: boolean }> {
+  // The statement and its manual-close guard live in engine-sql/open-loops.ts. Master ran it through executeRaw, which
+  // refuses a request that was already cancelled; the member does not, so the check stays here.
+  throwIfRequestAborted();
+  return engine.upsertOpenLoop(loop);
+}
+
+/** Close one loop by id (scoped to its source). Returns the row, or null. */
+export async function closeOpenLoop(
+  engine: BrainEngine,
+  sourceId: string | null,
+  id: number,
+  status: Exclude<LoopStatus, 'open'>,
+  closedBy: string,
+): Promise<OpenLoopRow | null> {
+  throwIfRequestAborted();
+  const row = await engine.closeOpenLoop(sourceId, id, status, closedBy);
+  return row ? normalizeRow(row) : null;
+}
+
+/**
+ * Close every open thread-detector loop for a thread (reply auto-close). A
+ * loop an unmute queued for re-check closes the same way: the thread's turn
+ * flipped, so the owner answered it.
+ */
+export async function closeThreadLoops(
+  engine: BrainEngine,
+  sourceId: string,
+  threadId: string,
+  closedBy: string,
+  only?: LoopType[],
+): Promise<number> {
+  return engine.closeThreadLoops(sourceId, threadId, closedBy, only && only.length > 0 ? only : null);
+}
+
+export interface ListLoopsOpts {
+  sourceIds?: string[];
+  status?: LoopStatus;
+  loopType?: LoopType;
+  counterparty?: string;
+  /**
+   * With `counterparty`, the source the counterparty page lives in (#5504):
+   * a slug match counts only when the loop's counterparty source (its own
+   * source for a pre-v236 row) is this one. An email match is unaffected.
+   */
+  counterpartySourceId?: string;
+  /**
+   * Restrict the read to the loop with this primary key. It is ANDed with
+   * every other filter, so the source scope above still bounds the result.
+   */
+  loopId?: number;
+  limit?: number;
+}
+
+export async function listOpenLoops(
+  engine: BrainEngine,
+  opts: ListLoopsOpts = {},
+): Promise<OpenLoopRow[]> {
+  throwIfRequestAborted();
+  const rows = await engine.listOpenLoops(opts);
+  return rows.map(normalizeRow);
+}
+
+/**
+ * Staleness pass (v1 close semantics for commitment loops): overdue by >14d,
+ * or >90 days without activity — aligned with HALFLIFE_DAYS.commitment.
+ */
+export async function markStaleLoops(engine: BrainEngine, sourceId: string): Promise<number> {
+  const rows = await engine.executeRaw<{ id: number }>(
+    `UPDATE open_loops
+       SET status = 'stale', closed_at = now(), closed_by = 'staleness', updated_at = now()
+     WHERE source_id = $1 AND status = 'open' AND detector = 'llm_extract'
+       AND (
+         -- Overdue alone isn't stale: an actively-discussed commitment
+         -- (fresh last_activity_at) must not ping-pong stale->open->stale
+         -- against the upsert's reopen on every sweep.
+         (due_at IS NOT NULL AND due_at < now() - interval '14 days'
+            AND last_activity_at < now() - interval '14 days')
+         OR last_activity_at < now() - interval '90 days'
+       )
+     RETURNING id`,
+    [sourceId],
+  );
+  return rows.length;
+}
+
+// ── Suppressions (`gbrain loops mute`) ───────────────────────────────────────
+
+/** #5012: `closed_by` of a reply-owed loop a mute closed (status `dropped`). */
+export const MUTED = 'muted';
+/** #5012: `closed_by` of a muted loop an unmute queued for re-check on the next Gmail sweep. */
+export const MUTE_RECHECK = 'mute_recheck';
+/** #5012: `closed_by` of a muted loop whose re-check found nothing owed, or that has no thread to re-check. */
+export const UNMUTED = 'unmuted';
+
+/**
+ * #5012: the reply-owed loops a sender or thread mute covers: open
+ * `unanswered_inbound` loops (and ones still queued from an earlier unmute).
+ * `apply` closes them as `dropped` / `muted`; otherwise they are only listed.
+ */
+export async function closeMutedLoops(
+  engine: BrainEngine,
+  sourceId: string,
+  kind: 'sender' | 'thread',
+  value: string,
+  apply: boolean,
+): Promise<number[]> {
+  return engine.closeMutedLoops(sourceId, kind, value.toLowerCase(), apply);
+}
+
+/**
+ * #5012: the loops an unmute hands back to detection: those this mute closed
+ * that no remaining suppression still covers. Loops on a thread are queued
+ * for re-check (`mute_recheck`): the next Gmail sweep re-fetches the thread
+ * and reopens a loop only when nothing answered it since. A loop without a
+ * thread cannot be re-checked and stays closed (`unmuted`). Manual closes are
+ * never touched. Without `apply` the loops are only listed.
+ */
+export async function requeueMutedLoops(
+  engine: BrainEngine,
+  sourceId: string,
+  kind: 'sender' | 'thread',
+  value: string,
+  apply: boolean,
+): Promise<{ requeued: number[]; unverifiable: number[] }> {
+  const rows = await engine.requeueMutedLoops(sourceId, kind, value.toLowerCase(), apply);
+  const ids = (pick: (r: { thread_id: string | null }) => boolean) =>
+    rows.filter(pick).map((r) => Number(r.id)).sort((a, b) => a - b);
+  return { requeued: ids((r) => r.thread_id !== null), unverifiable: ids((r) => r.thread_id === null) };
+}
+
+/** #5012: every open reply-owed loop from one sender (`gbrain loops drop sender`), oldest id first. */
+export async function listSenderInboundLoops(
+  engine: BrainEngine,
+  email: string,
+  sourceIds: string[] | null,
+): Promise<Array<{ id: number; source_id: string }>> {
+  const rows = await engine.executeRaw<{ id: number; source_id: string }>(
+    `SELECT id, source_id FROM open_loops
+      WHERE status = 'open' AND loop_type = 'unanswered_inbound' AND counterparty_email = $1
+        AND ($2::text IS NULL OR source_id = ANY(string_to_array($2, ',')))
+      ORDER BY id`,
+    [email.toLowerCase(), sourceIds && sourceIds.length > 0 ? sourceIds.join(',') : null],
+  );
+  return rows.map((r) => ({ id: Number(r.id), source_id: r.source_id }));
+}
+
+/** #5012: a re-checked thread whose verdict neither reopened nor answered its queued loops: they stay closed. */
+export async function settleMuteRecheck(engine: BrainEngine, sourceId: string, threadId: string): Promise<number> {
+  return engine.settleMuteRecheck(sourceId, threadId);
+}
+
+/** #5012: threads with loops an unmute queued for re-check (the sweep re-fetches each). */
+export async function muteRecheckThreads(engine: BrainEngine, sourceId: string): Promise<Array<{ thread_id: string; page_slug: string | null }>> {
+  return engine.listMuteRecheckThreads(sourceId);
+}
+
+export async function addSuppression(
+  engine: BrainEngine,
+  sourceId: string,
+  kind: 'sender' | 'thread',
+  value: string,
+): Promise<void> {
+  await engine.addLoopSuppression(sourceId, kind, value.toLowerCase());
+}
+
+/**
+ * Remove one exact suppression row (`gbrain loops unmute`).
+ *
+ * The symmetric counterpart to addSuppression, and deliberately narrow: it
+ * matches the SAME (source_id, kind, value) triple the insert wrote, with the
+ * same lower-casing, so an unmute can never remove a sibling source's row or a
+ * different kind. Returns the number of rows removed — 0 is the ordinary
+ * "already not muted" answer, not an error, which keeps a repeated unmute
+ * idempotent for callers that retry.
+ *
+ * Suppressions only gate NEW loop creation (see loop-detect), so removing one
+ * changes future detection only; it never reopens or mutates existing loops.
+ */
+export async function removeSuppression(
+  engine: BrainEngine,
+  sourceId: string,
+  kind: 'sender' | 'thread',
+  value: string,
+): Promise<number> {
+  return engine.removeLoopSuppression(sourceId, kind, value.toLowerCase());
+}
+
+export interface SuppressionSet {
+  senders: Set<string>;
+  threads: Set<string>;
+  /** #5012: threads with loops an unmute queued for re-check. */
+  recheckThreads?: Set<string>;
+}
+
+export async function loadSuppressions(
+  engine: BrainEngine,
+  sourceId: string,
+): Promise<SuppressionSet> {
+  const rows = await engine.listLoopSuppressions(sourceId);
+  const senders = new Set<string>();
+  const threads = new Set<string>();
+  for (const r of rows) {
+    if (r.kind === 'sender') senders.add(r.value);
+    else threads.add(r.value);
+  }
+  const recheckThreads = new Set((await muteRecheckThreads(engine, sourceId)).map((r) => r.thread_id));
+  return { senders, threads, recheckThreads };
+}

@@ -1,0 +1,154 @@
+import type { BrainEngine } from '../engine.ts';
+import { OperationError } from '../ops/contract.ts';
+import { getCode } from '../retry-matcher.ts';
+import { parseRowCells, isSeparatorRow, stripStrikethrough } from '../fence-shared.ts';
+import { WITHDRAWAL_LIMITS, ambiguousWithdrawalFenceSegments, chunkJsonRows, withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
+import { fenceTooLargeError, readStoredFence } from '../page-body/read-range.ts';
+import { FENCE_MAX_BYTES } from '../page-body/limits.ts';
+import type { BodyRegion } from '../page-body/types.ts';
+import type { WithdrawalDiscoveryCandidate, WithdrawalDiscoveryKey } from '../engine-sql/withdrawal-discovery.ts';
+
+export { WITHDRAWAL_LIMITS, chunkJsonRows, withdrawalMatchBatches };
+export interface WithdrawalTarget { slug: string; page_id: number; revision: string }
+/** `subject` is the ledger subject ('*' = every entity); `claim` is the fact text when the caller already holds it. */
+export interface WithdrawalClaim { visibility: string; fact_hash: string; subject?: string | null; claim?: string | null }
+interface KeyedClaim { visibility: string; fact_hash: string; subject: string; norm: string | null }
+
+const RECOVERY = 'See docs/guides/concurrent-writes.md#withdrawal-recovery.';
+
+function refuse(code = 'withdrawal_capacity'): never {
+  throw new OperationError(code, 'Withdrawal discovery could not prove a bounded complete target set. This attempt committed no withdrawal or page changes; earlier durable intent remains retained.',
+    `Do not retry unchanged or split/delete the source. Keep mutation workers quiesced and inspect the source with the host operator; repair malformed fact fences before retrying. ${RECOVERY}`);
+}
+
+async function refuseAffected(engine: BrainEngine, sourceId: string, affected: Set<number>): Promise<never> {
+  const sample = await engine.readWithdrawalDiscovery({ kind: 'sample_slugs', sourceId, ids: [...affected] });
+  throw new OperationError('withdrawal_capacity',
+    `This claim is carried by more than ${WITHDRAWAL_LIMITS.targets} pages (${affected.size} matched before discovery stopped), the bound for one atomic withdrawal. Source size is not the limit. Nothing was committed; earlier durable intent remains retained.`,
+    `Reduce the pages that carry this claim, then retry: forget the entity-scoped copies of the fact first (each changes only its own entity's pages), or edit the claim out of pages that should not carry it. Matched pages include: ${sample.map(row => row.slug).join(', ')}. ${RECOVERY}`);
+}
+
+export function ambiguousFenceClaims(body: string): Array<{ claim: string; visibility: string | null }> {
+  const claims: Array<{ claim: string; visibility: string | null }> = [];
+  for (const segment of ambiguousWithdrawalFenceSegments(body)) for (const line of segment.split('\n')) {
+    const cells = parseRowCells(line);
+    if (!cells || isSeparatorRow(cells) || cells[1]?.trim().toLowerCase() === 'claim') continue;
+    const { text, struck } = stripStrikethrough((cells[1] ?? '').trim());
+    if (!struck && text) claims.push({ claim: text, visibility: ['private', 'world'].includes(cells[4]?.toLowerCase()) ? cells[4].toLowerCase() : null });
+  }
+  return claims;
+}
+
+/** A fence's claims as discovery matches them: every row of a clean block, and every ambiguous row. */
+function fenceClaims(id: number, slug: string, body: string): Array<{ id: number; slug: string; claim: string; visibility: string | null; ambiguous: boolean }> {
+  return [
+    ...withdrawalFenceBlocks(body).filter(block => !block.parsed.warnings.length).flatMap(block => block.parsed.facts.map(f => ({ id, slug, claim: f.claim, visibility: f.visibility, ambiguous: false }))),
+    ...ambiguousFenceClaims(body).map(f => ({ id, slug, ...f, ambiguous: true })),
+  ];
+}
+
+/**
+ * Wave B (spec 11): every live facts fence of a segmented page that a forced
+ * cut split (its slots carry `open_start`), read from its begin marker through
+ * its end marker across the cuts (readStoredFence: a cut inside either marker
+ * leaves part of it outside every slot) and kept when its lowered text holds
+ * every token of a claim keyed to the page. Private rows never reach chunks, so
+ * this is the only scan that sees them. A fence above FENCE_MAX_BYTES is
+ * refused, never skipped. Keyset by (page, region, fence start); one fence in
+ * memory.
+ */
+async function* splitFactsFences(engine: BrainEngine, sourceId: string, keyed: readonly KeyedClaim[], subjects: string[] | null, deadline: number):
+  AsyncIterable<{ id: number; slug: string; fence: string }> {
+  for (let after: [number, string, number] = [0, '', -1]; ;) {
+    if (performance.now() > deadline) refuse();
+    const fences = await engine.readWithdrawalDiscovery({ kind: 'split_fence_slots', sourceId, subjects, after, limit: WITHDRAWAL_LIMITS.batch });
+    for (const f of fences) {
+      if (performance.now() > deadline) refuse();
+      // Its slots hold part of the fence (a cut inside a marker leaves the marker's bytes outside them), so slots over the
+      // bound prove the fence is, before any of it is read.
+      if (Number(f.bytes) > FENCE_MAX_BYTES) throw fenceTooLargeError(f.slug, sourceId, Number(f.bytes));
+      const fence = await readStoredFence(engine, { id: Number(f.page_id), slug: f.slug, sourceId }, f.region as BodyRegion, Number(f.open_start));
+      const lowered = fence.toLowerCase();
+      if (keyed.some(k => (k.subject === '*' || k.subject === f.slug) && (k.norm ?? '').split(' ').filter(Boolean).every(token => lowered.includes(token)))) {
+        yield { id: Number(f.page_id), slug: f.slug, fence };
+      }
+    }
+    if (fences.length < WITHDRAWAL_LIMITS.batch) return;
+    const last = fences[fences.length - 1]!;
+    after = [Number(last.page_id), last.region, Number(last.open_start)];
+  }
+}
+
+/**
+ * Claim-keyed discovery. Every fence row, chunk row or whole chunk whose
+ * fingerprint equals the claim contains each of the claim's normalized tokens
+ * as a substring of its lowercased text (normalization only turns punctuation
+ * and whitespace into token boundaries), so pages and chunks are shortlisted
+ * in SQL by those tokens, streamed by keyset, then verified exactly. Work and
+ * the target bound scale with the claim's affected set, never with source size.
+ */
+export async function discoverWithdrawalTargets(engine: BrainEngine, sourceId: string, claims: readonly WithdrawalClaim[]): Promise<WithdrawalTarget[]> {
+  if (!claims.length) return [];
+  if (claims.length > WITHDRAWAL_LIMITS.targets) refuse();
+  const deadline = performance.now() + WITHDRAWAL_LIMITS.scanMs;
+  const keyed: KeyedClaim[] = await engine.readWithdrawalDiscovery({ kind: 'claim_keys', sourceId,
+    claims: claims.map(c => ({ visibility: c.visibility, fact_hash: c.fact_hash, subject: c.subject ?? '*', claim: c.claim ?? null })) });
+  const keys: WithdrawalDiscoveryKey[] = keyed.map(k => ({ ...k,
+    patterns: (k.norm ? k.norm.split(' ').filter(Boolean) : []).map(token => `%${token.replace(/[\\%_]/g, '\\$&')}%`),
+  }));
+  const subjects = keyed.some(k => k.subject === '*') ? null : [...new Set(keyed.map(k => k.subject))];
+  const affected = new Set<number>();
+  const provenance = await engine.readWithdrawalDiscovery({ kind: 'provenance_pages', sourceId, keys });
+  for (const row of provenance) affected.add(row.id);
+  if (affected.size > WITHDRAWAL_LIMITS.targets) await refuseAffected(engine, sourceId, affected);
+  const match = async (candidates: WithdrawalDiscoveryCandidate[]) => {
+    for (const incoming of withdrawalMatchBatches(candidates)) {
+      if (performance.now() > deadline) refuse();
+      const matches = await engine.readWithdrawalDiscovery({ kind: 'claim_matches', incoming, keys });
+      if (matches.some(row => row.ambiguous)) refuse('withdrawal_provenance');
+      for (const row of matches) affected.add(row.id);
+      if (affected.size > WITHDRAWAL_LIMITS.targets) await refuseAffected(engine, sourceId, affected);
+    }
+  };
+  for (let after = 0; ;) {
+    if (performance.now() > deadline) refuse();
+    const pages = await engine.readWithdrawalDiscovery({ kind: 'inline_fence_pages', sourceId, keys, after, limit: WITHDRAWAL_LIMITS.batch, subjects });
+    await match(pages.flatMap(page => [page.compiled_truth, page.timeline].flatMap(body => fenceClaims(page.id, page.slug, body))));
+    if (pages.length < WITHDRAWAL_LIMITS.batch) break;
+    after = pages[pages.length - 1].id;
+  }
+  // Wave B (spec 11): a segmented page's fences live in its segments; only live rows flagged with facts slots are
+  // read, and only each slot's bytes; a fence split by a forced cut is joined across it (splitFactsFences).
+  for (let after: [number, number] = [0, 0]; ;) {
+    if (performance.now() > deadline) refuse();
+    const rows = await engine.readWithdrawalDiscovery({ kind: 'segment_fence_rows', sourceId, keys, after, limit: WITHDRAWAL_LIMITS.batch, subjects });
+    await match(rows.flatMap(row => row.fences.flatMap(fence => fenceClaims(Number(row.id), row.slug, fence))));
+    if (rows.length < WITHDRAWAL_LIMITS.batch) break;
+    after = [Number(rows[rows.length - 1].id), Number(rows[rows.length - 1].occurrence_id)];
+  }
+  for await (const split of splitFactsFences(engine, sourceId, keyed, subjects, deadline)) await match(fenceClaims(split.id, split.slug, split.fence));
+  for (let after = 0; ;) {
+    if (performance.now() > deadline) refuse();
+    const chunks = await engine.listWithdrawalChunks(sourceId, keys, { after, limit: WITHDRAWAL_LIMITS.batch, subjects });
+    await match(chunks.flatMap(chunk => {
+      const rows = [{ id: chunk.page_id, slug: chunk.slug, claim: chunk.chunk_text, visibility: null as string | null, ambiguous: false }];
+      for (const line of chunk.chunk_text.split('\n')) {
+        const cells = parseRowCells(line.slice(Math.max(0, line.indexOf('|'))));
+        if (!cells || isSeparatorRow(cells) || !cells[1]) continue;
+        const { text, struck } = stripStrikethrough(cells[1]);
+        if (!struck) rows.push({ id: chunk.page_id, slug: chunk.slug, claim: text, visibility: ['private', 'world'].includes(cells[4]) ? cells[4] : null, ambiguous: false });
+      }
+      return rows;
+    }));
+    if (chunks.length < WITHDRAWAL_LIMITS.batch) break;
+    after = chunks[chunks.length - 1].id;
+  }
+  const targets: WithdrawalTarget[] = await engine.readWithdrawalDiscovery({ kind: 'target_pages', sourceId, ids: [...affected] });
+  if (performance.now() > deadline || Buffer.byteLength(JSON.stringify(targets)) > WITHDRAWAL_LIMITS.targetBytes) refuse();
+  return targets.sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);
+}
+
+export function withdrawalDiscoveryFailure(error: unknown): never {
+  if (getCode(error) === '57014') refuse();
+  throw error;
+}

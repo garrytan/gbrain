@@ -1,0 +1,4 @@
+---
+kind: add
+---
+The action ledger now adds up the minutes your agents saved. gbrain ledger and the ledger tool report minutes in two buckets, confirmed by you and estimated, and the totals and weekly digest open with one line such as "Time saved: 45 min confirmed by you; agents estimate 2 h more over 6 actions". Minutes count as confirmed only when you run gbrain ledger confirm <action_id> --minutes <n> with the number the action records; confirming the amounts alone, and every action confirmed before this release, leaves the minutes estimated. One action adds at most 480 minutes to a total. Agents can now read one action back with get_action (by action_id, or by the request_id they sent, after a lost response) and list actions with ledger_entries; gbrain ledger get and gbrain ledger entries do the same in your terminal. No minutes are converted to money and nothing is annualized.

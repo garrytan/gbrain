@@ -1,0 +1,264 @@
+/**
+ * #5575 write gate persistence: verdict receipts (`write_gate_receipts`) and
+ * the holding table for quarantined facts and takes (`write_gate_holds`),
+ * DDL in `write-gate-schema.ts`.
+ *
+ * A hold remembers its page's permanent id (`page_id`), so renaming the page
+ * cannot lift it; a hold recorded before any page took its slug stays unbound
+ * and matches by slug until a page is created there (engine-sql/hold-binding.ts
+ * binds it). The readers and sweeps share `write-gate-binding.ts`.
+ *
+ * Writers record inside their publication transaction (pass the `tx`), so a
+ * rolled-back write leaves no orphan receipt. Only flag and quarantine
+ * verdicts are recorded; `allow` and `reject` write nothing here. Owner
+ * review (`gbrain trust release|drop`, `gbrain quarantine list`) reads and
+ * decides holds through the list/release/drop functions; releasing a hold
+ * returns its payload so the confirm path can publish it at `user_confirmed`
+ * in the same transaction.
+ */
+import { createHash } from 'node:crypto';
+import type { BrainEngine } from './engine.ts';
+import type { WriteGateHoldRow, WriteGateReceiptFields } from './engine-sql/trust-write-gate.ts';
+import { noteBelief } from './belief/ledger.ts';
+import {
+  assessFactForGate, assessTakeForGate, normalizeForGate,
+  type GateFactRow, type GateTakeRow, type WriteGateAssessment, type WriteGateConfig, type WriteGateInput, type WriteGateOrigin, type WriteGateReasonFamily,
+} from './write-gate.ts';
+
+type Exec = Pick<BrainEngine, 'upsertWriteGateReceipt' | 'upsertPageWriteGateReceipt' | 'deleteStalePageWriteGateReceipts'
+  | 'deleteStaleWriteGateReceipts' | 'upsertWriteGateHold' | 'listWriteGateHoldRows' | 'getWriteGateHoldRow' | 'decideWriteGateHold'>;
+
+export type WriteGateTargetTable = 'pages' | 'facts' | 'takes' | 'timeline_entries' | 'write_gate_holds';
+export type WriteGateHoldKind = 'fact' | 'take';
+export type WriteGateHoldStatus = 'held' | 'released' | 'dropped';
+
+/** Receipts not seen again for this long are pruned. */
+export const WRITE_GATE_RECEIPT_RETENTION_DAYS = 365;
+
+const RECORDED: ReadonlySet<string> = new Set(['flag', 'quarantine']);
+const recorded = (a: WriteGateAssessment): a is WriteGateAssessment & { contentHash: string } => RECORDED.has(a.verdict) && a.contentHash !== null;
+
+function reasonList(a: WriteGateAssessment): string[] {
+  return a.hits.map(h => `${h.field}:${h.pattern}`);
+}
+
+function receiptFields(a: WriteGateAssessment & { contentHash: string }, requestId: string | null | undefined): WriteGateReceiptFields {
+  return {
+    content_hash: a.contentHash, tier: a.tier, detector_version: a.detectorVersion, verdict: a.verdict as WriteGateReceiptFields['verdict'],
+    reason_families: a.families, reasons: reasonList(a), detector_error: a.detectorError, request_id: requestId ?? null,
+  };
+}
+
+/** Record a flag or quarantine verdict on a persisted row; returns the receipt id (null for allow/reject). */
+export async function recordWriteGateReceipt(tx: Exec, input: {
+  targetTable: WriteGateTargetTable; targetId: string | number; sourceId?: string | null; assessment: WriteGateAssessment; requestId?: string | null;
+}): Promise<number | null> {
+  if (!recorded(input.assessment)) return null;
+  return tx.upsertWriteGateReceipt({
+    target_table: input.targetTable, target_id: String(input.targetId), source_id: input.sourceId ?? null, ...receiptFields(input.assessment, input.requestId),
+  });
+}
+
+/** Record a page verdict, resolving the live page id by (source_id, slug) inside the caller's transaction. */
+export async function recordPageGateReceipt(tx: Exec, input: {
+  slug: string; sourceId: string; assessment: WriteGateAssessment; requestId?: string | null;
+}): Promise<number | null> {
+  if (!recorded(input.assessment)) return null;
+  return tx.upsertPageWriteGateReceipt(input.sourceId, input.slug, receiptFields(input.assessment, input.requestId));
+}
+
+/**
+ * ENG-11 (L1b contract): a page rewrite the gate assessed again replaces the
+ * verdict of the content it replaced, so receipts on the page for any other
+ * content hash are removed (an allowed benign rewrite stops being suppressed).
+ */
+export async function clearStalePageGateReceipts(tx: Exec, input: { slug: string; sourceId: string; contentHash: string | null }): Promise<void> {
+  await tx.deleteStalePageWriteGateReceipts(input.sourceId, input.slug, input.contentHash);
+}
+
+/** Dedupe key for a held row: its kind plus the normalized text of every gated field. */
+export function holdFingerprint(kind: WriteGateHoldKind, texts: ReadonlyArray<string | null | undefined>): string {
+  return createHash('sha256').update(`${kind}\u0000${texts.map(t => normalizeForGate(t ?? '').toLowerCase().replace(/\s+/g, ' ').trim()).join('\u0001')}`).digest('hex');
+}
+
+export interface WriteGateHoldInput {
+  kind: WriteGateHoldKind;
+  sourceId: string;
+  /** The page the row would have landed on ('' when not page-bound). */
+  slug?: string | null;
+  /**
+   * The permanent id of that page, when the producer already read it before gating. The hold is bound to this page
+   * whatever it is called by the time the hold is written; when the page no longer exists, or the producer holds no
+   * page, the page at (sourceId, slug) is looked up inside the same INSERT, and with no page there the hold stays
+   * unbound and matches by slug until a page is created.
+   */
+  pageId?: number | null;
+  /** The row exactly as the writer would have inserted it. */
+  payload: Record<string, unknown>;
+  /** Gated text fields of the row, for the dedupe fingerprint. */
+  texts: ReadonlyArray<string | null | undefined>;
+  assessment: WriteGateAssessment;
+  origin?: WriteGateOrigin | null;
+  requestId?: string | null;
+}
+
+/**
+ * Hold a quarantined fact or take instead of inserting it, plus its receipt.
+ * The same content arriving again for the same page (bound hold) or the same
+ * slug (unbound hold), with the same fingerprint and detector version,
+ * re-opens the existing hold rather than adding a row. The page is the id the
+ * producer passed, else the page at (source, slug) found inside the INSERT, so
+ * no page lock is taken.
+ */
+export async function recordWriteGateHold(tx: Exec, input: WriteGateHoldInput): Promise<{ holdId: number; receiptId: number | null }> {
+  const a = input.assessment;
+  const fingerprint = holdFingerprint(input.kind, input.texts);
+  const holdId = await tx.upsertWriteGateHold({
+    kind: input.kind, source_id: input.sourceId, slug: input.slug ?? '', fingerprint, detector_version: a.detectorVersion, tier: a.tier,
+    reason_families: a.families, reasons: reasonList(a), detector_error: a.detectorError, payload: input.payload,
+    write_origin: input.origin ? { ...input.origin } : null, request_id: input.requestId ?? null, page_id: input.pageId ?? null,
+  });
+  noteBelief({ kind: 'held', holdKind: input.kind, fingerprint, holdId, slug: input.slug ?? '', tier: a.tier, valueHash: fingerprint });
+  const receiptId = await recordWriteGateReceipt(tx, { targetTable: 'write_gate_holds', targetId: holdId, sourceId: input.sourceId, assessment: { ...a, verdict: 'quarantine' }, requestId: input.requestId });
+  return { holdId, receiptId };
+}
+
+export interface WriteGateHold {
+  id: number;
+  ref: string;
+  kind: WriteGateHoldKind;
+  source_id: string;
+  slug: string;
+  /** The page's permanent id; null for a hold no page was tied to (it matches by slug, or by `page_candidates`). */
+  page_id: number | null;
+  /** Pages an upgrade could not choose between; the hold is held for each. Null for every hold a writer recorded. */
+  page_candidates: number[] | null;
+  tier: string;
+  detector_version: number;
+  detector_error: boolean;
+  reason_families: WriteGateReasonFamily[];
+  reasons: string[];
+  payload: Record<string, unknown>;
+  write_origin: WriteGateOrigin | null;
+  request_id: string | null;
+  status: WriteGateHoldStatus;
+  seen_count: number;
+  created_at: string;
+  last_seen_at: string;
+  decided_at: string | null;
+  decided_by: string | null;
+}
+
+/** Seconds-precision UTC ISO time, as the owner surfaces print it. */
+const isoSeconds = (d: Date): string => `${d.toISOString().slice(0, 19)}Z`;
+
+function toHold(row: WriteGateHoldRow): WriteGateHold {
+  return {
+    ...row, ref: `h${row.id}`, reason_families: row.reason_families as WriteGateReasonFamily[], write_origin: row.write_origin as WriteGateOrigin | null,
+    created_at: isoSeconds(row.created_at), last_seen_at: isoSeconds(row.last_seen_at), decided_at: row.decided_at ? isoSeconds(row.decided_at) : null,
+  };
+}
+
+/** `h12` (or `12`) -> 12; null when the ref is not a hold ref. */
+export function parseHoldRef(ref: string): number | null {
+  const m = /^h?(\d{1,18})$/.exec(ref.trim());
+  return m ? Number(m[1]) : null;
+}
+
+export interface ListWriteGateHoldsOpts {
+  status?: WriteGateHoldStatus | 'all';
+  kind?: WriteGateHoldKind;
+  sourceId?: string;
+  sourceIds?: string[];
+  /** Keyset: only holds with id below this (newest first). */
+  beforeId?: number;
+  limit?: number;
+}
+
+/** Holds, newest first; default status `held`, limit 200. */
+export async function listWriteGateHolds(engine: Pick<BrainEngine, 'listWriteGateHoldRows'>, opts: ListWriteGateHoldsOpts = {}): Promise<WriteGateHold[]> {
+  const limit = Math.max(1, Math.min(opts.limit ?? 200, 1000));
+  const rows = await engine.listWriteGateHoldRows({
+    status: opts.status ?? 'held', kind: opts.kind, sourceIds: opts.sourceIds, sourceId: opts.sourceId, beforeId: opts.beforeId, limit,
+  });
+  return rows.map(toHold);
+}
+
+export async function getWriteGateHold(engine: Pick<BrainEngine, 'getWriteGateHoldRow'>, id: number): Promise<WriteGateHold | null> {
+  const row = await engine.getWriteGateHoldRow(id);
+  return row ? toHold(row) : null;
+}
+
+async function decideHold(tx: Exec, id: number, status: Exclude<WriteGateHoldStatus, 'held'>, decidedBy: string): Promise<WriteGateHold | null> {
+  return await tx.decideWriteGateHold(id, status, decidedBy) ? getWriteGateHold(tx, id) : null;
+}
+
+/**
+ * Mark a held row released and return it (payload included) so the caller's
+ * confirm path publishes it at `user_confirmed` in the same transaction. Null
+ * when the hold does not exist or was already decided. Authorization (TTY
+ * confirmation or `memory_confirm`, CEO-9) is the caller's job.
+ */
+export function releaseWriteGateHold(tx: Exec, id: number, decidedBy: string): Promise<WriteGateHold | null> {
+  return decideHold(tx, id, 'released', decidedBy);
+}
+
+/** Mark a held row dropped (kept as a decided record, payload included). Null when not held. */
+export function dropWriteGateHold(tx: Exec, id: number, decidedBy: string): Promise<WriteGateHold | null> {
+  return decideHold(tx, id, 'dropped', decidedBy);
+}
+
+/** Delete receipts not seen for `olderThanDays` (default 365). Holds keep their receipts while held. */
+export async function pruneWriteGateReceipts(engine: Pick<BrainEngine, 'deleteStaleWriteGateReceipts'>, olderThanDays = WRITE_GATE_RECEIPT_RETENTION_DAYS): Promise<number> {
+  return engine.deleteStaleWriteGateReceipts(olderThanDays);
+}
+
+/**
+ * What a fact or take writer does with one row (B3/B4):
+ *   - `insert`: write the row; when `assessment.verdict` is `flag`, call
+ *     `recordFlaggedRow` with the inserted id in the same transaction.
+ *   - `hold`: do not insert; call `recordWriteGateHold(tx, hold)` and return
+ *     the verb error `write_held` (`writeHeldError`).
+ *   - `reject`: do not insert; refuse with `writeGateRejectedError`.
+ */
+export interface GatedRowDecision {
+  assessment: WriteGateAssessment;
+  action: 'insert' | 'hold' | 'reject';
+  hold: WriteGateHoldInput | null;
+  requestId: string | null;
+}
+
+export interface GatedRowContext {
+  sourceId: string;
+  slug?: string | null;
+  /** The permanent id of the page, when the caller already read it (see WriteGateHoldInput.pageId). */
+  pageId?: number | null;
+  /** The row exactly as the writer would insert it (kept in the hold). */
+  payload: Record<string, unknown>;
+  input: WriteGateInput;
+  cfg: WriteGateConfig;
+}
+
+function decide(kind: WriteGateHoldKind, assessment: WriteGateAssessment, texts: ReadonlyArray<string | null | undefined>, ctx: GatedRowContext): GatedRowDecision {
+  const requestId = ctx.input.requestId ?? null;
+  if (assessment.verdict === 'reject') return { assessment, action: 'reject', hold: null, requestId };
+  if (assessment.verdict !== 'quarantine') return { assessment, action: 'insert', hold: null, requestId };
+  return {
+    assessment, action: 'hold', requestId,
+    hold: { kind, sourceId: ctx.sourceId, slug: ctx.slug ?? '', pageId: ctx.pageId ?? null, payload: ctx.payload, texts, assessment, origin: ctx.input.origin ?? null, requestId: ctx.input.requestId ?? null },
+  };
+}
+
+export function decideFactWrite(row: GateFactRow, ctx: GatedRowContext): GatedRowDecision {
+  return decide('fact', assessFactForGate(row, ctx.input, ctx.cfg), [row.fact, row.context, row.value], ctx);
+}
+
+export function decideTakeWrite(row: GateTakeRow, ctx: GatedRowContext): GatedRowDecision {
+  return decide('take', assessTakeForGate(row, ctx.input, ctx.cfg), [row.claim, row.source, row.evidence], ctx);
+}
+
+/** Record a flagged row's receipt after insert (no-op unless the verdict is `flag`). */
+export function recordFlaggedRow(tx: Exec, decision: GatedRowDecision, target: { table: 'facts' | 'takes' | 'timeline_entries'; id: string | number; sourceId: string }): Promise<number | null> {
+  if (decision.assessment.verdict !== 'flag') return Promise.resolve(null);
+  return recordWriteGateReceipt(tx, { targetTable: target.table, targetId: target.id, sourceId: target.sourceId, assessment: decision.assessment, requestId: decision.requestId });
+}

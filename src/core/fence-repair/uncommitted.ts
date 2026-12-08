@@ -1,0 +1,93 @@
+/**
+ * #6188 (T2): "uncommitted fence repair" notices. A legacy (unmanaged)
+ * source has no Git effect, so when the fence repair rewrites one of its
+ * files it backs the file up, imports it, and records a notice here naming
+ * the path, the backup and the exact `gbrain git commit-push` step. The
+ * notice stays until that path is committed: every read checks
+ * `git status --porcelain -- <path>` and drops the notices whose path is
+ * clean. `gbrain sources status` and doctor `fence_integrity` show them.
+ *
+ * One row per (source, incarnation, path) in `op_checkpoints`
+ * (`fence-repair-uncommitted`); the record carries source_id and
+ * incarnation, so the checkpoint purge keeps it while the source lives.
+ * Location, hashes and the fix classes only, never a cell value.
+ */
+import { execFileSync } from '../spawn.ts';
+import { existsSync } from 'node:fs';
+import type { BrainEngine } from '../engine.ts';
+import { commitPushCommand } from '../git/commit-push.ts';
+import type { FenceRepairReceipt } from './receipt.ts';
+import { fenceRepairCommitSubject } from './receipt.ts';
+import { gitChildEnv } from '../git-env.ts';
+import { FENCE_UNCOMMITTED_OP } from './uncommitted-op.ts';
+
+type Exec = Pick<BrainEngine, 'writeOpCheckpointRecord' | 'listSourceCheckpointRecords'>;
+
+export { FENCE_UNCOMMITTED_OP };
+
+export interface UncommittedFenceRepair {
+  source_id: string;
+  incarnation: string;
+  path: string;
+  root: string;
+  repaired_at: string;
+  backup: string | null;
+  /** The exact command that commits the repaired file. */
+  commit_step: string;
+  receipt: FenceRepairReceipt;
+}
+
+const fingerprint = (sourceId: string, incarnation: string, path: string) => `${sourceId}:${incarnation}:${path}`;
+
+/** The commit step printed for a legacy repair: commit and push only this path with the fence-repair subject and the `gbrain-repair:` trailer the Git effect would write. */
+export function legacyCommitStep(root: string, path: string, classes: readonly string[], tier: FenceRepairReceipt['tier'] = 'deterministic'): string {
+  return commitPushCommand(root, [path], [fenceRepairCommitSubject(path, classes), `gbrain-repair: invalid_fence ${tier} high`]);
+}
+
+export async function recordUncommittedFenceRepair(engine: Exec, notice: UncommittedFenceRepair): Promise<void> {
+  await engine.writeOpCheckpointRecord(FENCE_UNCOMMITTED_OP, fingerprint(notice.source_id, notice.incarnation, notice.path), [notice]);
+}
+
+/** True when the path has no uncommitted change in its checkout (a path outside Git is never "committed"). */
+function committed(root: string, path: string): boolean {
+  if (!existsSync(root)) return true;
+  try {
+    const status = execFileSync('git', ['-C', root, 'status', '--porcelain', '--untracked-files=all', '--', path], { env: gitChildEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    if (status.trim()) return false;
+    execFileSync('git', ['-C', root, 'ls-files', '--error-unmatch', '--', path], { env: gitChildEnv(), stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Outstanding notices of the scoped sources (all when unscoped); a notice whose path is now committed is dropped on read. */
+export async function readUncommittedFenceRepairs(engine: Exec, sourceIds?: readonly string[]): Promise<UncommittedFenceRepair[]> {
+  const rows = await engine.listSourceCheckpointRecords<UncommittedFenceRepair>(FENCE_UNCOMMITTED_OP, sourceIds ?? null);
+  const out: UncommittedFenceRepair[] = [];
+  for (const row of rows) {
+    if (committed(row.record.root, row.record.path)) {
+      await engine.writeOpCheckpointRecord(FENCE_UNCOMMITTED_OP, row.fingerprint, null);
+      continue;
+    }
+    out.push(row.record);
+  }
+  return out;
+}
+
+/** What `gbrain sources status` shows per source (JSON `fence_repairs_uncommitted`); a read error shows nothing. */
+export interface UncommittedFenceRepairView { path: string; repaired_at: string; backup: string | null; commit_step: string; classes: string[] }
+
+export async function uncommittedFenceRepairsBySource(engine: Exec, sourceIds: readonly string[]): Promise<Map<string, UncommittedFenceRepairView[]>> {
+  const out = new Map<string, UncommittedFenceRepairView[]>();
+  for (const notice of await readUncommittedFenceRepairs(engine, sourceIds).catch(() => [])) {
+    out.set(notice.source_id, [...(out.get(notice.source_id) ?? []),
+      { path: notice.path, repaired_at: notice.repaired_at, backup: notice.backup, commit_step: notice.commit_step, classes: notice.receipt.classes }]);
+  }
+  return out;
+}
+
+export function uncommittedFenceRepairLines(sourceId: string, notices: readonly UncommittedFenceRepairView[]): string[] {
+  return [`  ${sourceId}: ${notices.length} uncommitted fence repair(s); gbrain rewrote and imported them (backups kept), commit each when you are ready:`,
+    ...notices.map(notice => `    ${notice.path} (${notice.classes.join(', ')}): ${notice.commit_step}`)];
+}

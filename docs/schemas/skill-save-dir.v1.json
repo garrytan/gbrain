@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "skill-save-dir.v1.json",
+  "title": "gbrain skill save folder: gbrain skills save-dir --json (schema_version 1)",
+  "description": "Where an agent should save a new skill. With --skill, also skill, skill_dir, recorded and (when recorded) cursor. Readers ignore unknown fields and unknown scope values.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "dir",
+    "source",
+    "scope",
+    "harness",
+    "agent",
+    "loaded_by"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "dir": {
+      "type": "string",
+      "description": "Absolute; the realpath of its nearest existing folder plus the rest. Nothing is created."
+    },
+    "source": {
+      "type": "string"
+    },
+    "scope": {
+      "type": "string",
+      "description": "explicit, openclaw_workspace, project, gbrain_repo, configured or harness_user."
+    },
+    "harness": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "agent": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "loaded_by": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The harnesses that load this folder by themselves; empty when none is known."
+    },
+    "skill": {
+      "type": "string"
+    },
+    "skill_dir": {
+      "type": "string"
+    },
+    "recorded": {
+      "type": "boolean"
+    },
+    "cursor": {
+      "type": "string"
+    }
+  }
+}

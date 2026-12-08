@@ -1,0 +1,186 @@
+/**
+ * Request-log retention (#6770 rewrite; proposed by @lubosxyz): prunes
+ * `mcp_request_log` rows older than `cycle.purge.mcp_request_log_retention_days`
+ * (default 90 days; 0 or off disables retention; never fewer than 30 days, so
+ * every built-in 30-day usage window stays complete).
+ *
+ * Each batch is ONE statement (`engine.pruneMcpRequestLogBatch`, SQL in
+ * engine-sql/telemetry.ts): pick the oldest rows past the cutoff (index
+ * order on created_at, FOR UPDATE SKIP LOCKED so two prunes never take the
+ * same row), delete them, and add them to the per-token tally
+ * `mcp_request_log_rollup` (count, newest time, pruned_through). A failed
+ * tally rolls its delete back, so lifetime totals (kept rows plus the tally)
+ * stay exact. Audit rows (AUDIT_LOG_OPERATIONS) are never pruned. A NULL
+ * token_name counts under ''. The cutoff is fixed once per run.
+ *
+ * It runs in two places: the cycle purge phase (Postgres, and PGLite with no
+ * live serve), and a resident hourly ticker in the process that holds a PGLite
+ * brain's lock (`gbrain serve` and `gbrain serve --http`), under a small
+ * wall-clock budget that yields between batches so live MCP traffic keeps the
+ * single connection. Each run records its time, count and cap state
+ * (`cycle.purge.mcp_request_log_last_prune`) for doctor's
+ * `mcp_request_log_retention` check.
+ *
+ * Operational data only: it never touches git or page content, and a
+ * repo-less brain behaves the same. Deletion caps growth; it does not shrink
+ * a PGLite file that already grew (that needs VACUUM FULL).
+ */
+import type { BrainEngine } from './engine.ts';
+import { AUDIT_LOG_OPERATIONS } from './mcp-usage.ts';
+
+export const MCP_LOG_RETENTION_KEY = 'cycle.purge.mcp_request_log_retention_days';
+export const MCP_LOG_LAST_PRUNE_KEY = 'cycle.purge.mcp_request_log_last_prune';
+export const DEFAULT_MCP_LOG_RETENTION_DAYS = 90;
+export const MIN_MCP_LOG_RETENTION_DAYS = 30;
+export const MAX_MCP_LOG_RETENTION_DAYS = 3650;
+export const MCP_LOG_PRUNE_BATCH = 2_000;
+/** 200 batches of 2,000: at most 400,000 rows per run; the next run continues. */
+export const MCP_LOG_PRUNE_MAX_BATCHES = 200;
+export const MCP_LOG_PRUNE_TICK_MS = 60 * 60_000;
+export const MCP_LOG_PRUNE_RESIDENT_BUDGET_MS = 3_000;
+
+const OFF_VALUES = new Set(['0', 'off']);
+
+/** Days in effect (default 90 when unset), or null when explicitly off (0/off, or a legacy blank row) or unreadable. */
+export function parseMcpLogRetentionDays(raw: string | null | undefined): number | null {
+  if (raw === null || raw === undefined) return DEFAULT_MCP_LOG_RETENTION_DAYS;
+  const text = raw.trim().toLowerCase();
+  if (text === '' || OFF_VALUES.has(text)) return null;
+  const days = Number(text);
+  return Number.isInteger(days) && days >= MIN_MCP_LOG_RETENTION_DAYS && days <= MAX_MCP_LOG_RETENTION_DAYS ? days : null;
+}
+
+/** `config set` refusal text, or null when the value is valid. */
+export function mcpLogRetentionRefusal(value: string): string | null {
+  const text = value.trim().toLowerCase();
+  if (OFF_VALUES.has(text)) return null;
+  if (text !== '' && parseMcpLogRetentionDays(text) !== null) return null;
+  return `${MCP_LOG_RETENTION_KEY} must be a whole number of days from ${MIN_MCP_LOG_RETENTION_DAYS} to ${MAX_MCP_LOG_RETENTION_DAYS} ` +
+    `(or 0 / off for no retention; default is ${DEFAULT_MCP_LOG_RETENTION_DAYS}); nothing was written. Example: gbrain config set ${MCP_LOG_RETENTION_KEY} 90`;
+}
+
+/** Retention in effect; a config read failure reads as off. */
+export async function readMcpLogRetentionDays(engine: BrainEngine): Promise<number | null> {
+  try { return parseMcpLogRetentionDays(await engine.getConfig(MCP_LOG_RETENTION_KEY)); } catch { return null; }
+}
+
+export interface McpLogPruneResult {
+  deleted: number;
+  /** True when the run stopped at its batch cap or wall-clock budget with rows still past the cutoff. */
+  capped: boolean;
+  skipped: 'no_rollup_table' | null;
+  /** ISO time of the newest row this run pruned (null when it pruned nothing). */
+  pruned_through: string | null;
+}
+
+export interface McpLogPruneOpts {
+  batchSize?: number;
+  maxBatches?: number;
+  /** Stop after this much wall-clock time (the resident ticker); the cycle runs to the batch cap. */
+  budgetMs?: number;
+  /** Yield to the event loop between batches (the resident ticker shares PGLite's one connection). */
+  yieldBetweenBatches?: boolean;
+}
+
+const iso = (v: unknown): string => (v instanceof Date ? v : new Date(String(v))).toISOString();
+
+/** Prune rows older than `days` in bounded batches. Throws on a database error (each batch's statement rolls back whole). */
+export async function pruneMcpRequestLog(engine: BrainEngine, days: number, opts: McpLogPruneOpts = {}): Promise<McpLogPruneResult> {
+  const started = Date.now();
+  const { rollup_present, cutoff } = await engine.readMcpLogPruneCutoff(days);
+  if (!rollup_present) {
+    console.warn('[mcp-request-log] retention is on but mcp_request_log_rollup does not exist yet (run gbrain apply-migrations); nothing was pruned');
+    return { deleted: 0, capped: false, skipped: 'no_rollup_table', pruned_through: null };
+  }
+  const batchSize = opts.batchSize ?? MCP_LOG_PRUNE_BATCH;
+  const maxBatches = opts.maxBatches ?? MCP_LOG_PRUNE_MAX_BATCHES;
+  const cutoffIso = iso(cutoff);
+  const audit = [...AUDIT_LOG_OPERATIONS];
+  let deleted = 0;
+  let newest: string | null = null;
+  for (let batch = 0; batch < maxBatches; batch++) {
+    const row = await engine.pruneMcpRequestLogBatch(cutoffIso, audit, batchSize);
+    const n = row.deleted;
+    deleted += n;
+    const batchNewest = n > 0 && row.newest ? iso(row.newest) : null;
+    if (batchNewest !== null && (newest === null || batchNewest > newest)) newest = batchNewest;
+    if (n < batchSize) return { deleted, capped: false, skipped: null, pruned_through: newest };
+    if (opts.budgetMs !== undefined && Date.now() - started >= opts.budgetMs) break;
+    if (opts.yieldBetweenBatches) await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  return { deleted, capped: true, skipped: null, pruned_through: newest };
+}
+
+export interface McpLogLastPrune { at: string; deleted: number; capped: boolean }
+
+/** The last recorded run, or null (never ran, or an unreadable record). */
+export async function readLastMcpLogPrune(engine: BrainEngine): Promise<McpLogLastPrune | null> {
+  try {
+    const parsed = JSON.parse((await engine.getConfig(MCP_LOG_LAST_PRUNE_KEY)) ?? 'null') as Partial<McpLogLastPrune> | null;
+    if (!parsed || typeof parsed.at !== 'string' || Number.isNaN(Date.parse(parsed.at))) return null;
+    return { at: parsed.at, deleted: Number(parsed.deleted) || 0, capped: parsed.capped === true };
+  } catch { return null; }
+}
+
+/** One retention run: null when retention is off; records the run for doctor. Throws on a database error. */
+export async function runMcpLogRetention(engine: BrainEngine, opts: McpLogPruneOpts = {}): Promise<McpLogPruneResult | null> {
+  const days = await readMcpLogRetentionDays(engine);
+  if (days === null) return null;
+  const result = await pruneMcpRequestLog(engine, days, opts);
+  if (!result.skipped) {
+    await engine.setConfig(MCP_LOG_LAST_PRUNE_KEY, JSON.stringify({ at: new Date().toISOString(), deleted: result.deleted, capped: result.capped }));
+  }
+  return result;
+}
+
+/**
+ * Lifetime requests and last use per token: the rows still in the log plus
+ * the pruned tally (`engine.readMcpLifetimeUsage`). Before the tally table
+ * exists, the log alone (nothing was pruned).
+ */
+export async function lifetimeUsage(engine: BrainEngine, tokenNames: string[]): Promise<Map<string, { requests: number; last_used_at: string | null }>> {
+  if (tokenNames.length === 0) return new Map();
+  const rows = await engine.readMcpLifetimeUsage(tokenNames);
+  return new Map(rows.map((r) => [r.token_name, { requests: r.requests, last_used_at: r.last_used_at ? iso(r.last_used_at) : null }]));
+}
+
+export interface McpLogPruneTickerOpts {
+  tickMs?: number;
+  budgetMs?: number;
+  /** Owner veto for this tick (a delegated sync owns the event loop). */
+  canRun?: () => boolean | Promise<boolean>;
+  setInterval?: (fn: () => unknown, ms: number) => unknown;
+  clearInterval?: (handle: unknown) => void;
+  log?: (line: string) => void;
+}
+
+export interface McpLogPruneTicker {
+  tick(): Promise<McpLogPruneResult | null>;
+  stop(): void;
+}
+
+/**
+ * The lock owner's resident prune: PGLite only (Postgres brains prune in the
+ * cycle purge phase). One run in flight at a time; its own unref'd timer.
+ */
+export function startMcpLogPruneTicker(engine: BrainEngine, opts: McpLogPruneTickerOpts = {}): McpLogPruneTicker {
+  let inflight: Promise<McpLogPruneResult | null> | null = null;
+  let stopped = false;
+  const tick = async (): Promise<McpLogPruneResult | null> => {
+    if (stopped || inflight || engine.kind !== 'pglite') return null;
+    try { if (opts.canRun && !(await opts.canRun())) return null; } catch { return null; }
+    inflight = runMcpLogRetention(engine, { budgetMs: opts.budgetMs ?? MCP_LOG_PRUNE_RESIDENT_BUDGET_MS, yieldBetweenBatches: true })
+      .then((result) => {
+        if (result && result.deleted > 0) opts.log?.(`[mcp-request-log] pruned ${result.deleted} request-log row(s) past retention${result.capped ? ' (more remain; the next tick continues)' : ''}`);
+        return result;
+      })
+      .catch((e: unknown) => { opts.log?.(`[mcp-request-log] prune failed: ${e instanceof Error ? e.message : String(e)}`); return null; })
+      .finally(() => { inflight = null; });
+    return inflight;
+  };
+  const set = opts.setInterval ?? ((fn: () => unknown, ms: number) => setInterval(fn, ms));
+  const clear = opts.clearInterval ?? ((h: unknown) => clearInterval(h as ReturnType<typeof setInterval>));
+  const handle = engine.kind === 'pglite' ? set(() => tick(), opts.tickMs ?? MCP_LOG_PRUNE_TICK_MS) : null;
+  (handle as { unref?: () => void } | null)?.unref?.();
+  return { tick, stop: () => { stopped = true; if (handle !== null) clear(handle); } };
+}

@@ -1,0 +1,298 @@
+{
+  "golden": {
+    "switchCaseImports": {
+      "access": [
+        "./commands/access.ts"
+      ],
+      "advisor": [
+        "./commands/advisor.ts"
+      ],
+      "agent": [
+        "./commands/agent.ts"
+      ],
+      "anomalies": [
+        "./commands/anomalies.ts"
+      ],
+      "apple-contacts": [
+        "./commands/apple-contacts.ts"
+      ],
+      "autopilot": [
+        "./commands/autopilot.ts"
+      ],
+      "backfill": [
+        "./commands/backfill.ts"
+      ],
+      "beliefs": [
+        "./commands/beliefs.ts"
+      ],
+      "book-mirror": [
+        "./commands/book-mirror.ts"
+      ],
+      "brainstorm": [
+        "./commands/brainstorm.ts"
+      ],
+      "calibration": [
+        "./commands/calibration.ts"
+      ],
+      "claims": [
+        "./commands/claims.ts"
+      ],
+      "code-callees": [
+        "./commands/code-callees.ts"
+      ],
+      "code-callers": [
+        "./commands/code-callers.ts"
+      ],
+      "code-def": [
+        "./commands/code-def.ts"
+      ],
+      "code-refs": [
+        "./commands/code-refs.ts"
+      ],
+      "config": [
+        "./commands/config.ts"
+      ],
+      "connectors": [
+        "./commands/connectors/index.ts"
+      ],
+      "conversation-parser": [
+        "./commands/conversation-parser.ts"
+      ],
+      "core": [
+        "./commands/core.ts"
+      ],
+      "correct": [
+        "./commands/correct.ts"
+      ],
+      "dedupe": [
+        "./commands/dedupe.ts"
+      ],
+      "diag": [
+        "./commands/diag.ts"
+      ],
+      "edge-proposals": [
+        "./commands/edge-proposals.ts"
+      ],
+      "edges-backfill": [
+        "./commands/edges-backfill.ts"
+      ],
+      "embed": [
+        "./commands/embed-slug-args.ts",
+        "./commands/embed.ts",
+        "./core/held-embedding.ts"
+      ],
+      "enrich": [
+        "./commands/enrich.ts"
+      ],
+      "eval": [
+        "./commands/eval-takes-quality.ts",
+        "./commands/eval.ts"
+      ],
+      "export": [
+        "./commands/export.ts"
+      ],
+      "extract": [
+        "./commands/extract.ts"
+      ],
+      "extract-conversation-facts": [
+        "./commands/extract-conversation-facts.ts"
+      ],
+      "features": [
+        "./commands/features.ts"
+      ],
+      "feedback": [
+        "./commands/feedback.ts"
+      ],
+      "files": [
+        "./commands/files.ts"
+      ],
+      "founder": [
+        "./commands/founder-scorecard.ts"
+      ],
+      "graph-query": [
+        "./commands/graph-query.ts"
+      ],
+      "guests": [
+        "./commands/guests.ts"
+      ],
+      "household": [
+        "./commands/household.ts"
+      ],
+      "identity": [
+        "./commands/identity.ts",
+        "./core/cli-options.ts"
+      ],
+      "import": [
+        "./commands/import.ts",
+        "./core/agent-output.ts",
+        "./core/agent-markers.ts",
+        "./core/interaction.ts"
+      ],
+      "jobs": [
+        "./commands/jobs.ts"
+      ],
+      "ledger": [
+        "./commands/ledger.ts"
+      ],
+      "loops": [
+        "./commands/loops.ts"
+      ],
+      "lsd": [
+        "./commands/lsd.ts"
+      ],
+      "maintain": [
+        "./commands/maintain.ts"
+      ],
+      "mcp": [
+        "./commands/mcp.ts"
+      ],
+      "memory-proposals": [
+        "./commands/memory-proposals.ts"
+      ],
+      "migrate": [
+        "./commands/migrate-embeddings.ts",
+        "./commands/migrate-graduation.ts",
+        "./commands/migrate-engine.ts"
+      ],
+      "models": [
+        "./commands/models.ts"
+      ],
+      "notability-eval": [
+        "./commands/notability-eval.ts"
+      ],
+      "onboard": [
+        "./commands/onboard.ts"
+      ],
+      "onboarding": [
+        "./commands/onboarding.ts"
+      ],
+      "orphans": [
+        "./commands/orphans.ts"
+      ],
+      "pages": [
+        "./commands/pages.ts"
+      ],
+      "people": [
+        "./commands/people.ts"
+      ],
+      "policy": [
+        "./commands/policy.ts"
+      ],
+      "pricing": [
+        "./commands/pricing.ts"
+      ],
+      "profile": [
+        "./commands/profile.ts"
+      ],
+      "propose": [
+        "./commands/propose.ts"
+      ],
+      "quarantine": [
+        "./commands/trust.ts",
+        "./commands/quarantine.ts"
+      ],
+      "questions": [
+        "./commands/questions.ts"
+      ],
+      "recall": [
+        "./commands/recall.ts"
+      ],
+      "reconcile-links": [
+        "./commands/reconcile-links.ts"
+      ],
+      "reindex": [
+        "./commands/reindex.ts",
+        "./commands/reindex-multimodal.ts",
+        "./core/sync-concurrency.ts",
+        "./commands/reindex-synopsis.ts",
+        "./core/oversized-backfill.ts",
+        "./commands/reindex-vectors.ts",
+        "./commands/reindex-aliases.ts",
+        "./commands/reindex.ts",
+        "./core/consent.ts",
+        "./core/ops/contract.ts"
+      ],
+      "reindex-code": [
+        "./commands/reindex-code.ts"
+      ],
+      "reindex-frontmatter": [
+        "./commands/reindex-frontmatter.ts"
+      ],
+      "reindex-search-vector": [
+        "./commands/reindex-search-vector.ts"
+      ],
+      "repair": [
+        "./commands/repair.ts"
+      ],
+      "repos": [
+        "./commands/sources.ts"
+      ],
+      "retrieval-upgrade": [
+        "./commands/migrate-embeddings.ts"
+      ],
+      "rules": [
+        "./commands/rules.ts"
+      ],
+      "salience": [
+        "./commands/salience.ts"
+      ],
+      "secrets": [
+        "./commands/secrets.ts"
+      ],
+      "serve": [
+        "./core/serve-log.ts",
+        "./commands/serve.ts"
+      ],
+      "skillopt": [
+        "./commands/skillopt.ts"
+      ],
+      "sources": [
+        "./commands/sources.ts"
+      ],
+      "status": [
+        "./commands/status.ts"
+      ],
+      "storage": [
+        "./commands/storage.ts"
+      ],
+      "sweep": [
+        "./commands/sweep.ts"
+      ],
+      "sync": [
+        "./commands/sync.ts"
+      ],
+      "takes": [
+        "./commands/takes.ts"
+      ],
+      "think": [
+        "./commands/think.ts"
+      ],
+      "transcripts": [
+        "./commands/transcripts.ts"
+      ],
+      "trust": [
+        "./commands/trust-claim.ts",
+        "./core/eligibility/explain.ts",
+        "./core/eligibility/scan.ts",
+        "./core/trust/label-lowerings.ts",
+        "./core/trust/backfill.ts"
+      ],
+      "value": [
+        "./commands/value.ts"
+      ],
+      "wakeshift": [
+        "./commands/wakeshift.ts"
+      ],
+      "watch": [
+        "./commands/watch.ts"
+      ],
+      "whoknows": [
+        "./commands/whoknows.ts"
+      ],
+      "works": [
+        "./commands/works.ts"
+      ]
+    }
+  },
+  "normalizer": "cli-ast-v1"
+}

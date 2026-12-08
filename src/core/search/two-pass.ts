@@ -1,0 +1,200 @@
+/**
+ * v0.20.0 Cathedral II Layer 7 (A2) — two-pass structural retrieval.
+ *
+ * Given an anchor set of chunks (either from a keyword/vector anchor
+ * search OR from a --near-symbol qualified-name lookup), walk
+ * code_edges_chunk + code_edges_symbol up to walkDepth hops and collect
+ * structural neighbors. Score each neighbor as anchor_score * 1/(1+hop).
+ *
+ * Default OFF. Activation:
+ *   - opts.walkDepth > 0 → walk N hops from the anchors.
+ *   - opts.nearSymbol set → anchor set includes chunks whose
+ *     symbol_name_qualified matches, in addition to the keyword/vector
+ *     anchors.
+ *
+ * Caps (per codex F5 resolution):
+ *   - depth capped at 2 (neighborhood blast radius)
+ *   - neighbor cap 50 per hop (high-fan-out protection)
+ *
+ * Returns a flat merged list: anchors (score preserved) + neighbors
+ * (scored by 1/(1+hop) * anchor_score). Caller feeds this back into
+ * the RRF-deduped pipeline.
+ */
+
+import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import type { SearchResult } from '../types.ts';
+import { readEdgeResolution } from '../chunkers/symbol-resolver.ts';
+
+const MAX_WALK_DEPTH = 2;
+const NEIGHBOR_CAP_PER_HOP = 50;
+
+export interface TwoPassOpts {
+  /** 1 or 2 — capped at 2. 0 or undefined → no-op (returns anchors as-is). */
+  walkDepth?: number;
+  /** When set, find chunks whose symbol_name_qualified matches; add to anchor set. */
+  nearSymbol?: string;
+  /** Filter expansion to one source. When unset, crosses sources. */
+  sourceId?: string;
+}
+
+interface ChunkWithScore {
+  chunk_id: number;
+  score: number;
+  hop: number;
+  source: 'anchor' | 'neighbor';
+}
+
+/**
+ * Expand an anchor set through structural edges. Returns every chunk
+ * ID that lands in the walk window, keyed with a score that combines
+ * the original anchor score with hop distance decay.
+ */
+export async function expandAnchors(
+  engine: BrainEngine,
+  anchors: SearchResult[],
+  opts: TwoPassOpts = {},
+): Promise<ChunkWithScore[]> {
+  const depth = Math.min(Math.max(opts.walkDepth ?? 0, 0), MAX_WALK_DEPTH);
+  if (depth === 0 && !opts.nearSymbol) {
+    return anchors.map(a => ({
+      chunk_id: a.chunk_id,
+      score: a.score,
+      hop: 0,
+      source: 'anchor' as const,
+    }));
+  }
+
+  const seen = new Map<number, ChunkWithScore>();
+  for (const a of anchors) {
+    seen.set(a.chunk_id, {
+      chunk_id: a.chunk_id,
+      score: a.score,
+      hop: 0,
+      source: 'anchor',
+    });
+  }
+
+  // --near-symbol: add chunks whose symbol_name_qualified matches as
+  // additional anchors. Best-effort — if none found, fall through.
+  //
+  // v0.34 (Codex finding #2): when opts.sourceId is set, scope the
+  // symbol lookup to that source. Pre-v0.34 this WAS unscoped despite the
+  // TwoPassOpts.sourceId field being declared — multi-source brains
+  // cross-contaminated structural retrieval. Now: opts.sourceId set →
+  // filter; undefined → cross-source (matches the documented contract).
+  if (opts.nearSymbol) {
+    try {
+      const ids = await engine.listSymbolChunkIds('near_symbol', [opts.nearSymbol], opts.sourceId || undefined); // engine-sql/chunk-reads.ts
+      const baseScore = anchors.length > 0 ? anchors[0]!.score : 1.0;
+      for (const id of ids) {
+        if (!seen.has(id)) {
+          seen.set(id, { chunk_id: id, score: baseScore, hop: 0, source: 'anchor' });
+        }
+      }
+    } catch (e) {
+      // Execution continues without the near-symbol anchors; an engine that cannot run the lookup refuses instead.
+      rethrowCapabilityRefusal(e);
+    }
+  }
+
+  // Walk N hops. Frontier advances each iteration; each expansion adds
+  // unseen chunks with decayed scores.
+  let frontier = Array.from(seen.values()).filter(c => c.hop === 0).map(c => c.chunk_id);
+  for (let hop = 1; hop <= depth; hop++) {
+    if (frontier.length === 0) break;
+    const nextFrontier = new Set<number>();
+    const decay = 1 / (1 + hop);
+
+    for (const chunkId of frontier) {
+      const current = seen.get(chunkId);
+      if (!current) continue;
+
+      let edges: import('../types.ts').CodeEdgeResult[] = [];
+      try {
+        edges = await engine.getEdgesByChunk(chunkId, {
+          direction: 'both',
+          limit: NEIGHBOR_CAP_PER_HOP,
+        });
+      } catch (e) {
+        rethrowCapabilityRefusal(e);
+        continue;
+      }
+
+      // Three kinds of neighbors to visit:
+      //   1. Resolved edges with to_chunk_id: direct chunk follow.
+      //   2. Symbol edges the within-file resolver already answered:
+      //      follow the resolved chunk_id / ambiguous candidates directly
+      //      (same page as the caller). The name lookup below would pull
+      //      in EVERY file defining the symbol, the aliasing the resolver
+      //      exists to prevent.
+      //   3. Genuinely unresolved edges: resolve by
+      //      symbol_name_qualified = to_symbol_qualified, then follow.
+      const directChunkIds: number[] = [];
+      const unresolvedTargets: string[] = [];
+      for (const e of edges) {
+        if (e.to_chunk_id != null) {
+          directChunkIds.push(e.to_chunk_id);
+          continue;
+        }
+        const res = readEdgeResolution(e.edge_metadata);
+        if (res.kind === 'resolved') directChunkIds.push(res.chunk_id);
+        else if (res.kind === 'ambiguous') directChunkIds.push(...res.candidate_chunk_ids);
+        else if (e.to_symbol_qualified) unresolvedTargets.push(e.to_symbol_qualified);
+      }
+      // Resolve unresolved edges by looking up chunks whose
+      // symbol_name_qualified matches. One batch query per frontier node.
+      //
+      // v0.34 (Codex finding #2): scope by opts.sourceId when set. Pre-v0.34
+      // this lookup was unscoped, letting structural retrieval cross source
+      // boundaries silently in multi-source brains.
+      if (unresolvedTargets.length > 0) {
+        try {
+          const resolved = await engine.listSymbolChunkIds('edge_targets', unresolvedTargets, opts.sourceId || undefined); // engine-sql/chunk-reads.ts
+          directChunkIds.push(...resolved);
+        } catch (e) {
+          // best-effort, but an engine that cannot run the lookup refuses
+          rethrowCapabilityRefusal(e);
+        }
+      }
+
+      for (const tid of directChunkIds) {
+        if (seen.has(tid)) continue;
+        const nbScore = current.score * decay;
+        seen.set(tid, { chunk_id: tid, score: nbScore, hop, source: 'neighbor' });
+        nextFrontier.add(tid);
+      }
+    }
+
+    frontier = Array.from(nextFrontier);
+  }
+
+  return Array.from(seen.values());
+}
+
+/**
+ * Fetch SearchResult rows for a set of chunk IDs. Used to hydrate
+ * two-pass neighbor IDs into full result rows the hybrid pipeline
+ * expects. Missing chunk IDs (chunk deleted between the edge walk
+ * and the fetch) are silently skipped.
+ */
+export async function hydrateChunks(
+  engine: BrainEngine,
+  chunkIds: number[],
+): Promise<SearchResult[]> {
+  if (chunkIds.length === 0) return [];
+  const rows = await engine.listWalkChunkRows(chunkIds); // engine-sql/chunk-reads.ts: visible chunks, in chunkIds order
+  return rows.map((r) => ({
+    slug: r.slug,
+    page_id: r.page_id,
+    title: r.title,
+    type: r.type as import('../types.ts').PageType,
+    chunk_text: r.chunk_text,
+    chunk_source: r.chunk_source as 'compiled_truth' | 'timeline',
+    chunk_id: r.chunk_id,
+    chunk_index: r.chunk_index,
+    score: 0, // two-pass caller assigns scores.
+    stale: false,
+    source_id: r.source_id,
+  } as SearchResult));
+}

@@ -1,0 +1,210 @@
+/**
+ * Segmented page projection (Wave B, lane 1d): chunk every live manifest
+ * occurrence that has no chunk rows at the page's live body generation, stage
+ * them, retire rows of occurrences no longer live, and seal the text
+ * projection when the page is still at `expectedRevision` (or its current
+ * revision). Reads one segment batch at a time. Used after a segmented create
+ * (whose chunks cannot be staged before the page row exists), by the
+ * projection job for a page left unsealed (crash, deferred retirement), and by
+ * rebuilds.
+ *
+ * One process builds a page's projection at a time: it claims the page's
+ * queue row (`SEGMENTED_PROJECTION_CLAIM`, renewed with each chunk batch), so
+ * a write's post-commit build and the resident's queue route do not both
+ * chunk the whole body; a claim left by a dead process lapses after
+ * SEGMENTED_PROJECTION_LEASE_SECONDS, and a build that throws releases it
+ * at once (the resident's queue route then marks its own failures
+ * `rebuild_failed`). The claim is this build's while the row's reason is
+ * the token it wrote (`SEGMENTED_PROJECTION_CLAIM:<uuid>`, one per
+ * acquisition, never the lease timestamp two claims can share): each renewal,
+ * the seal and the release match that token, so a build that outlived its
+ * claim and lost it to another process stops at its next batch (`claimLost`)
+ * without staging, sealing or releasing over the new owner's claim. Within a process, calls for one page
+ * also run one after another, and a page an earlier call sealed returns at
+ * once (#6143).
+ *
+ * Retirement runs in bounded statements and deletes, as the flip does: rows of
+ * occurrences outside the live generation, inline rows a promotion deferred,
+ * and older duplicates of a live occurrence (a projection that raced a flip).
+ * GC would delete a marked row at once, and a delete leaves the HNSW index
+ * alone where marking rewrote each row's entry.
+ */
+import { randomUUID } from 'node:crypto';
+import type { BrainEngine } from '../engine.ts';
+import { STALE_CHUNKS_SQL, type SegmentedProjectionPage } from '../engine-sql/segmented-writes.ts';
+import { isQuarantined } from '../quarantine.ts';
+import { faultPoint } from '../persistence/fault-points.ts';
+import { sealSegmentedPage } from '../persistence/segmented-apply.ts';
+import { SEGMENTED_PROJECTION_CLAIM, type ProjectionRebuildFailure } from '../page-state/projections.ts';
+import { occurrencesWithoutChunks, stageOccurrenceChunks } from './ingest.ts';
+import { PROJECTION_RETIRE_MAX_ROWS } from './limits.ts';
+import { assertGenerationTiles } from './body-tiling.ts';
+
+/** `claimLost`: another process took the page's claim over (or a write re-queued the page) during the build, which stopped unsealed. */
+export interface SegmentedProjectionResult { chunks: number; retired: number; sealed: boolean; claimLost?: true }
+
+type ProjectionPage = SegmentedProjectionPage;
+
+function readProjectionPage(engine: Pick<BrainEngine, 'readSegmentedProjectionPage'>, ref: { sourceId: string; slug: string }): Promise<ProjectionPage | null> {
+  return engine.readSegmentedProjectionPage(ref.sourceId, ref.slug);
+}
+
+/** The statement the stale-chunk probe and retirement run on PGLite and Postgres (engine-sql/segmented-writes.ts). */
+export { STALE_CHUNKS_SQL };
+
+/** The occurrence ids of page $1's manifest at generation $2. */
+export async function liveOccurrenceIds(engine: Pick<BrainEngine, 'readBodyManifestRows'>, pageId: number, generation: number): Promise<number[]> {
+  return (await engine.readBodyManifestRows(pageId, generation)).map(row => Number(row.occurrence_id));
+}
+
+/** The page still stores a chunk row its live generation does not hold (a deferred retirement): sealing it would show the row. */
+export async function hasStaleChunks(engine: Pick<BrainEngine, 'hasStaleSegmentChunks'>, pageId: number, generation: number, live: readonly number[]): Promise<boolean> {
+  return engine.hasStaleSegmentChunks(pageId, generation, live);
+}
+
+/**
+ * Delete, in batches of PROJECTION_RETIRE_MAX_ROWS, chunk rows the live generation does not hold: other occurrences, inline
+ * rows, older duplicates. Each batch re-reads the page under its page lock and deletes only while the page is still segmented at
+ * `generation` (a demotion's inline rows are the page's live chunks); `moved` when it was not.
+ */
+async function retireStaleChunks(engine: BrainEngine, ref: { sourceId: string; slug: string }, pageId: number, generation: number,
+  live: readonly number[]): Promise<{ retired: number; moved: boolean }> {
+  let retired = 0;
+  for (;;) {
+    const deleted = await engine.transaction(async tx => {
+      await tx.lockPageKeys([ref]);
+      const page = await tx.readSegmentedPageHead(pageId);
+      if (page?.body_storage !== 'segmented' || Number(page.body_generation) !== generation) return null;
+      return tx.retireStaleSegmentChunks(pageId, generation, live, PROJECTION_RETIRE_MAX_ROWS);
+    });
+    if (deleted === null) return { retired, moved: true };
+    retired += deleted;
+    if (deleted < PROJECTION_RETIRE_MAX_ROWS) return { retired, moved: false };
+    if (engine.kind === 'pglite') await new Promise(resolve => setImmediate(resolve));
+  }
+}
+
+/** This build's claim: the queue reason it wrote, `SEGMENTED_PROJECTION_CLAIM:<uuid>`, unique to this acquisition. Null for a page built unclaimed. */
+type ProjectionClaim = string | null;
+
+/** Claim the page's queue row; false when another process holds it. A page with no queued row is built unclaimed (null). */
+async function claimProjection(engine: Pick<BrainEngine, 'claimSegmentedProjection'>, ref: { sourceId: string; slug: string }): Promise<ProjectionClaim | false> {
+  const claim = `${SEGMENTED_PROJECTION_CLAIM}:${randomUUID()}`;
+  const outcome = await engine.claimSegmentedProjection(ref, claim);
+  return outcome === 'absent' ? null : outcome === 'claimed' ? claim : false;
+}
+
+/**
+ * Renew this build's claim in `tx` (`clock_timestamp()`: a transaction that waited never renews with its start time),
+ * holding the row until `tx` ends so no other process claims it meanwhile; false when the row no longer carries this
+ * claim (another process took it over, or a write re-queued the page), changing nothing.
+ */
+async function renewClaim(tx: Pick<BrainEngine, 'renewSegmentedProjectionClaim'>, ref: { sourceId: string; slug: string }, claim: ProjectionClaim): Promise<boolean> {
+  if (!claim) return true;
+  return tx.renewSegmentedProjectionClaim(ref, claim);
+}
+
+/** The projections of each engine's pages running in this process, by source and slug: the newest call of each page. */
+const projecting = new WeakMap<BrainEngine, Map<string, Promise<unknown>>>();
+
+/**
+ * #6143: one projection of a page at a time in this process. A segmented
+ * create's publication projects the page after commit while the resident
+ * drain picks up the job its unsealed commit queued; run side by side, both
+ * chunk the whole body and pin a pooled connection each, one waiting on the
+ * other's page guard, for every batch. A call for a page another call is
+ * projecting waits for it, and a page that call sealed has nothing left to project.
+ */
+export async function buildSegmentedProjection(engine: BrainEngine, ref: { sourceId: string; slug: string },
+  opts: { expectedRevision?: string } = {}): Promise<SegmentedProjectionResult> {
+  let pages = projecting.get(engine);
+  if (!pages) projecting.set(engine, pages = new Map());
+  const key = JSON.stringify([ref.sourceId, ref.slug]);
+  const run = (pages.get(key) ?? Promise.resolve()).catch(() => undefined).then(() => projectSegmentedPage(engine, ref, opts));
+  pages.set(key, run);
+  try { return await run; }
+  finally { if (pages.get(key) === run) pages.delete(key); }
+}
+
+async function projectSegmentedPage(engine: BrainEngine, ref: { sourceId: string; slug: string },
+  opts: { expectedRevision?: string }): Promise<SegmentedProjectionResult> {
+  const page = await readProjectionPage(engine, ref);
+  if (!page || (opts.expectedRevision !== undefined && page.knowledge_revision !== opts.expectedRevision)) return { chunks: 0, retired: 0, sealed: false };
+  // A sealed page holding a retired occurrence's row (sealed by an older binary over a deferred retirement) is built again to retire it.
+  if (page.text_projection_revision === page.knowledge_revision
+    && !await hasStaleChunks(engine, Number(page.id), Number(page.body_generation), await liveOccurrenceIds(engine, Number(page.id), Number(page.body_generation)))) {
+    return { chunks: 0, retired: 0, sealed: true };
+  }
+  const claim = await claimProjection(engine, ref);
+  if (claim === false) return { chunks: 0, retired: 0, sealed: false };
+  try {
+    return await buildClaimedProjection(engine, ref, page, claim);
+  } catch (error) {
+    if (claim) await engine.releaseSegmentedProjectionClaim(ref, claim).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function buildClaimedProjection(engine: BrainEngine, ref: { sourceId: string; slug: string }, page: ProjectionPage,
+  claim: ProjectionClaim): Promise<SegmentedProjectionResult> {
+  const generation = Number(page.body_generation);
+  const pageId = Number(page.id);
+  const liveRows = await engine.readManifest(pageId, { generation });
+  await assertGenerationTiles(engine, pageId, generation, liveRows, Number(page.body_bytes));
+  const { retired, moved } = await retireStaleChunks(engine, ref, pageId, generation, liveRows.map(row => Number(row.occurrenceId)));
+  if (moved) return { chunks: 0, retired, sealed: false };
+  const frontmatter = page.frontmatter ?? {};
+  const quarantined = isQuarantined(frontmatter);
+  const unchunked = await occurrencesWithoutChunks(engine, pageId, generation, liveRows);
+  let claimLost = false;
+  const staged = await stageOccurrenceChunks(engine, { pageId, sourceId: ref.sourceId, slug: ref.slug, generation, occurrences: unchunked, title: page.title,
+    frontmatter, flags: page.body_flags ?? {}, chunking: { quarantined, corpusGeneration: null, tier: 'none' }, retiredOccurrences: [], guarded: true,
+    renew: async tx => { claimLost = !await renewClaim(tx, ref, claim); return !claimLost; } });
+  if (claimLost) return { chunks: staged.rows, retired, sealed: false, claimLost: true };
+  await faultPoint('segmented:projection_staged', { sourceId: ref.sourceId, slug: ref.slug });
+  const sealed = await engine.transaction(async tx => {
+    await tx.lockPageKeys([{ sourceId: ref.sourceId, slug: ref.slug }]);
+    const current = await readProjectionPage(tx, ref);
+    if (!current || current.knowledge_revision !== page.knowledge_revision || Number(current.body_generation) !== generation) return false;
+    if (current.text_projection_revision === current.knowledge_revision) return true;
+    if (!await renewClaim(tx, ref, claim)) { claimLost = true; return false; }
+    await sealSegmentedPage(tx, pageId, current.timeline_lead ?? '');
+    return true;
+  });
+  return claimLost ? { chunks: staged.rows, retired, sealed: false, claimLost: true } : { chunks: staged.rows, retired, sealed };
+}
+
+/**
+ * The projection queue's segmented route: the queued rows of live segmented
+ * pages (failed rows after their retry window, unless `retryCooldown` is
+ * false; never a row another process's live claim holds), rebuilt by
+ * `buildSegmentedProjection` at the queued revision. A failure marks the row
+ * `rebuild_failed` like the inline route; a page whose revision moved is
+ * left to the row the trigger queued for its new revision. `listed` names
+ * every row this call took (`<source_incarnation>/<slug>`), for a caller that
+ * tries each row once (`exclude`: `gbrain projections drain`).
+ */
+export async function rebuildPendingSegmentedProjections(engine: BrainEngine, limit: number,
+  opts: { deadlineMs?: number; now?: () => number; notAfter?: string; reasons?: readonly string[]; retryCooldown?: boolean; exclude?: readonly string[];
+    onFailure?: (failure: ProjectionRebuildFailure) => void } = {}): Promise<{ rebuilt: number; failed: number; listed: string[] }> {
+  const now = opts.now ?? Date.now;
+  const startedAt = now();
+  const jobs = await engine.listPendingSegmentedProjections({ limit, notAfter: opts.notAfter, reasons: opts.reasons, exclude: opts.exclude,
+    retryCooldown: opts.retryCooldown });
+  let rebuilt = 0, failed = 0;
+  const listed: string[] = [];
+  for (const [index, job] of jobs.entries()) {
+    if (opts.deadlineMs !== undefined && index > 0 && now() - startedAt >= opts.deadlineMs) break;
+    listed.push(`${job.source_incarnation}/${job.slug}`);
+    try {
+      if (!(await buildSegmentedProjection(engine, { sourceId: job.source_id, slug: job.slug }, { expectedRevision: job.revision })).sealed) continue;
+      rebuilt++;
+      await engine.deleteProjectionJob({ sourceIncarnation: job.source_incarnation, slug: job.slug, revision: job.revision });
+    } catch (error) {
+      failed++;
+      await engine.markProjectionRebuildFailed({ sourceIncarnation: job.source_incarnation, slug: job.slug, revision: job.revision });
+      opts.onFailure?.({ source_id: job.source_id, slug: job.slug, reason: (error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 300) });
+    }
+  }
+  return { rebuilt, failed, listed };
+}

@@ -1,0 +1,42 @@
+name: Doc deletion guard
+
+# Fails a pull request that deletes a large share of CHANGELOG.md or any
+# markdown doc (root *.md, docs/**/*.md) unless the PR carries the explicit
+# `allow-large-doc-deletion` label. Pure renames (`git mv`) are recognized via
+# `git diff --numstat -M` and pass without a label.
+#
+# Runs on free GitHub-hosted ubuntu-latest with zero package installs
+# (scripts/ci-doc-deletion-guard.ts imports only node:* built-ins) and reports
+# on every pull request so it can be enforced as a required check.
+
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  doc-deletion-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          fetch-depth: 2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Check for large CHANGELOG or doc deletions
+        env:
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: bun scripts/ci-doc-deletion-guard.ts

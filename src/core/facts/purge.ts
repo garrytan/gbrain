@@ -1,0 +1,629 @@
+/**
+ * `purge_fact` (#5575 Part C): remove a fact's text from every live store the
+ * deletion inventory sweeps, block its return, and hand back a receipt that
+ * lists residuals first.
+ *
+ * Purge is a separate owner-only operation, never a mode of the frozen
+ * `forget` verb (MEMORY_VERBS_v1: forget expires, never deletes). It runs only
+ * from the trusted local CLI on the brain host, directly or through the
+ * resident owner's 0600 socket. Its journaled intent holds the fact id, the
+ * claim fingerprint and the reason, never the claim text.
+ *
+ * One transaction, in the global lock order (source -> counters -> requests ->
+ * page keys -> facts): a text-free tombstone (fact_purges, take_purges), the
+ * hidden derived rows (derivation_inputs -> needs_rederive), the deleted fact
+ * and verbatim take rows, fence rows dropped from the stored page bodies and
+ * from every page_versions snapshot, chunks deleted for rebuild, carried
+ * request intents redacted, legacy query cache rows and the fact's P8 review
+ * rows dropped. Post-commit effects rewrite the canonical file and commit it
+ * as `gbrain: purge fact <hash8>`; verification then probes each store.
+ */
+
+import { randomUUID } from 'node:crypto';
+import type { BrainEngine } from '../engine.ts';
+import type { OperationContext } from '../ops/contract.ts';
+import { opError, OperationError } from '../ops/contract.ts';
+import { readFix } from '../ops/op-fix.ts';
+import { faultPoint } from '../persistence/fault-points.ts';
+import { scrubCapturedPages } from '../persistence/capture-scrub.ts';
+import { contentHash, rowToPage } from '../utils.ts';
+import { rewriteLiveSegmentedFences, rewriteSegmentedGeneration, segmentedBodyContains } from '../page-body/segment-rewrite.ts';
+import { continueDerivationPurges, derivationPurgeState, recordDerivationPurge } from '../page-body/segment-derive.ts';
+import { discoverWithdrawalTargets, withdrawalDiscoveryFailure } from './withdrawal-discovery.ts';
+import { dropPurgedFenceRows } from './purge-overlay.ts';
+import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from './derivation-inputs.ts';
+import { initializeLocalPersistence, requestPrincipalForContext } from '../persistence/page-mutations.ts';
+import { authorizeStoredRequest, submissionAuthority } from '../persistence/authority.ts';
+import { admitWriteInTransaction, assertPageRequestIdentity, assertReplayIntent, completeWrite, getWriteRequest, intentDigest, lockCounters } from '../persistence/journal.ts';
+import { assertPersistenceAccepting } from '../persistence/service.ts';
+import { declareDurablePersistence } from '../persistence/protocol.ts';
+import { parseWriteRequestId } from '../persistence/preconditions.ts';
+import { withCoordinatedWrite } from '../persistence/context.ts';
+import { requestAttribution } from '../persistence/attribution.ts';
+import { isTerminal, principalKey, type WriteRequest } from '../persistence/model.ts';
+import { retryWriteAdmission } from '../persistence/admission-retry.ts';
+import { cancelRequestsHoldingStagings, findRequestsCarrying, findRequestsHoldingStagings, redactionCounterKeys, redactRequestIntents } from '../persistence/intent-redaction.ts';
+import { withPageTierKept } from '../trust/fence-append.ts';
+import { rebuildPendingPageProjections } from '../page-state/projections.ts';
+import { buildSegmentedProjection } from '../page-body/projection.ts';
+import { escapeFenceCell } from '../fence-shared.ts';
+import { carriesClaimSql, claimNeedles, purgeCompletion, reasonNeedle, verifyFactPurge, type PurgeReceipt, type StoreCount } from './purge-verify.ts';
+import { noteBelief, withBeliefBatch } from '../belief/ledger.ts';
+import { markBeliefCommits } from '../belief/append.ts';
+import { appendPurgeCommitted, appendPurgeIntent } from '../belief/purge-mirror.ts';
+import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
+import { recordReasonTombstones, redactGitEffectReasons, scanPurgeTrailers } from './purge-reasons.ts';
+import { clearReasonScanCache } from '../reason-trailers.ts';
+import { sweepPeopleStores } from '../people/purge.ts';
+import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
+import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, derivedStreamSlugs, redactCarryingFields, redactPurgedKeys, registerLiveCarriers, registerVersionCarriers, sourceHasBeliefEvents,
+  type LedgerPurgeReport } from '../belief/purge.ts';
+
+export const PURGE_OPERATION = 'purge_fact';
+const PURGE_TERMINAL_RESERVATION = 64 * 1024;
+
+export interface PurgeTarget {
+  id: number; source_id: string; visibility: 'private' | 'world'; fact: string; entity_slug: string | null;
+  source_markdown_slug: string | null; fact_hash: string; embedding: string | null; embedding_model: string | null;
+}
+
+/** The scope a purge covers: every same-fingerprint fact row in the source, visibility and subject. */
+export interface PurgePlan {
+  subject: string;
+  factIds: number[];
+  takes: Array<{ id: number; page_id: number }>;
+  pages: Array<{ slug: string; page_id: number; revision: string }>;
+  versions: number;
+  requests: Awaited<ReturnType<typeof findRequestsCarrying>>;
+  /** Live stagings whose staged segment texts or upload parts hold the claim (aborted by the purge). */
+  stagings: string[];
+  /** Unfinished requests whose `intent.body_ref` names one of `stagings` (cancelled with purged_content). */
+  held: Awaited<ReturnType<typeof findRequestsHoldingStagings>>;
+  derived: Awaited<ReturnType<typeof derivedRowsFrom>>;
+  reviewRows: number;
+  /** Per review table: rows naming the purged facts (all dropped by the purge). */
+  review: Record<'decide_review_queue' | 'decide_review_proposals' | 'decide_proposals', number>;
+  /** A digest of the target set; a confirmation binds to it. */
+  revision: string;
+}
+
+/** The refusal every route but the trusted local CLI gets (same envelope on stdio, HTTP and thin clients). */
+export function purgeHostOnly(id: unknown): OperationError {
+  const ref = typeof id === 'string' || typeof id === 'number' ? String(id) : '<fact-id>';
+  return opError('trusted_local_only', 'purge_fact runs only from the trusted local CLI on the brain host, not over MCP.',
+    `Ask the user to run \`gbrain forget ${ref} --purge\` on the brain host. It prints a dry-run receipt first and asks before removing anything.`,
+    { legacy_error: 'permission_denied', fix: { argv: ['gbrain', 'forget', ref, '--purge'], consent: ['destructive'], actor: 'user', requires_exclusive: false,
+      why: 'Purge removes text from the brain and cannot be undone, so only the owner on the brain host may run it.' } });
+}
+
+function notFound(rawId: string): OperationError {
+  return opError('fact_not_found', `No fact with id "${rawId}" in this source.`,
+    'Ids come from remember or recall. A purged fact no longer exists; check an earlier purge by its request id with --status.',
+    { fix: readFix('Lists recent facts with their ids, read-only.', { argv: ['gbrain', 'recall', '--json'] }) });
+}
+
+async function loadTarget(engine: BrainEngine, id: number, sourceId: string): Promise<PurgeTarget | null> {
+  return engine.loadPurgeTarget(id, sourceId);
+}
+
+/** @internal Work the cross-part staging scan does, for its bound test: parts visited and bytes read. Counts, not time. */
+export const purgeStagingWork = { parts: 0, bytes: 0 };
+
+const STAGING_PART_BATCH = 1000;
+
+/**
+ * Live stagings of the source whose upload parts hold `claim`'s exact bytes across a part boundary (a claim inside one
+ * part is matched in SQL). Parts are walked in order per staging carrying the stream's last (claim bytes - 1) bytes,
+ * and only each part's head and tail of that length are read, never a whole part.
+ */
+async function stagingsWithClaimAcrossParts(engine: BrainEngine, sourceId: string, claim: string): Promise<string[]> {
+  const needle = Buffer.from(claim, 'utf8');
+  const keep = needle.length - 1;
+  if (keep < 1) return [];
+  const hits = new Set<string>();
+  let carry = Buffer.alloc(0);
+  let previous: { id: string; part: number } = { id: '00000000-0000-0000-0000-000000000000', part: -1 };
+  for (;;) {
+    const parts = await engine.listStagingPartEdges(sourceId, keep, previous);
+    for (const part of parts) {
+      const head = Buffer.from(part.head), tail = Buffer.from(part.tail);
+      purgeStagingWork.parts++;
+      purgeStagingWork.bytes += head.length + tail.length;
+      if (part.id !== previous.id || Number(part.part_no) !== previous.part + 1) carry = Buffer.alloc(0);
+      if (!hits.has(part.id) && carry.length && Buffer.concat([carry, head]).includes(needle)) hits.add(part.id);
+      carry = Buffer.concat([carry, tail]).subarray(-keep);
+      previous = { id: part.id, part: Number(part.part_no) };
+    }
+    if (parts.length < STAGING_PART_BATCH) break;
+  }
+  return [...hits];
+}
+
+/**
+ * The live stagings of the source holding `claim` (aborted by a purge of it) and the unfinished requests that would
+ * publish them. A live staging that recorded a text holding the claim, plain or as a fence cell (page_body_staging_texts:
+ * a create holds its manifest rows in memory until it publishes), is one of them: the purge deletes that text and the
+ * create refuses cleanly (body_staging_expired) instead of failing on the manifest's text foreign key.
+ */
+export async function stagingsHoldingClaim(engine: BrainEngine, sourceId: string, claim: string): Promise<Pick<PurgePlan, 'stagings' | 'held'>> {
+  const stagings = [...new Set([...(await engine.listStagingsHoldingClaim(sourceId, claim)),
+  ...await stagingsWithClaimAcrossParts(engine, sourceId, claim)])].sort();
+  return { stagings, held: await findRequestsHoldingStagings(engine, sourceId, stagings) };
+}
+
+/** Read-only: everything a purge of `target` would touch. Inside the purge transaction it runs under the source lock. */
+export async function planFactPurge(engine: BrainEngine, target: PurgeTarget, allSubjects: boolean): Promise<PurgePlan> {
+  // GBRA-574 A1: a fact on an unbacked name key (no live page) purges source-wide, and every purge of the claim reaches such rows.
+  const unbacked = !allSubjects && !!target.entity_slug && !target.entity_slug.includes('/') && !(await engine.purgeSubjectPageLive(target.source_id, target.entity_slug));
+  const subject = allSubjects || unbacked ? '*' : target.entity_slug ?? '*';
+  const facts = await engine.planFactPurgeIds(target.source_id, target.visibility, target.fact_hash, subject);
+  const factIds = facts.map(f => Number(f.id));
+  const takes = await engine.planFactPurgeTakes({ sourceId: target.source_id, factIds, factHash: target.fact_hash, subject });
+  const discovered = await discoverWithdrawalTargets(engine, target.source_id,
+    [{ visibility: target.visibility, fact_hash: target.fact_hash, subject, claim: target.fact }]).catch(withdrawalDiscoveryFailure);
+  const known = new Set(discovered.map(p => p.page_id));
+  const extra = takes.map(t => t.page_id).filter(id => !known.has(id));
+  const takePages = extra.length ? await engine.listPurgePagesById(target.source_id, extra) : [];
+  const pages = [...discovered, ...takePages.map(p => ({ ...p, page_id: Number(p.page_id) }))].sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);
+  const [needle, escaped] = claimNeedles(target.fact);
+  const versions = await engine.countPurgeVersionsCarryingClaim(target.source_id, needle, escaped, reasonNeedle(target.fact));
+  const { stagings, held } = await stagingsHoldingClaim(engine, target.source_id, target.fact);
+  // #6511 [R5]: a statement timeout of this unindexable substring search is deterministic on a large journal, not contention: the typed code, not a retry.
+  const requests = await faultPoint('purge:carrying_lookup', { sourceId: target.source_id, operation: PURGE_OPERATION })
+    .then(() => findRequestsCarrying(engine, target.source_id, target.fact, reasonNeedle(target.fact))).catch(error => {
+    if ((error as { code?: unknown } | null)?.code !== '57014') throw error;
+    throw opError('purge_lookup_timeout', 'This purge could not finish; nothing was purged. Do not assume the requested content was erased.',
+      `The lookup of historical write requests carrying fact ${target.id} in source ${target.source_id} exceeded its statement budget while the purge was planned, so no plan was made and nothing was removed, tombstoned or redacted. `
+      + 'Run the dry run again later (a smaller or compacted journal finishes it); if it times out again, report it with the persistence_request_indexes and persistence_request_growth entries of gbrain doctor --json.',
+      { fix: readFix('Lists the request-table indexes and their state, read-only.', { argv: ['gbrain', 'repair', 'request-indexes', '--json'] }) });
+  });
+  const inputs: DerivationRef[] = [...factIds.map(id => ({ table: 'facts', id })), ...takes.map(t => ({ table: 'takes', id: t.id }))];
+  const derived = await derivedRowsFrom(engine, inputs);
+  const review = await engine.countPurgeReviewRows(target.source_id, factIds.map(String), factIds);
+  const { createHash } = await import('node:crypto');
+  const revision = createHash('sha256').update(JSON.stringify({ subject, factIds, takes: takes.map(t => t.id),
+    pages: pages.map(p => [p.page_id, p.revision]), requests: requests.map(r => r.id), stagings })).digest('hex').slice(0, 16);
+  return { subject, factIds, takes, pages, versions, requests, stagings, held, derived,
+    reviewRows: review.decide_review_queue + review.decide_review_proposals + review.decide_proposals, review, revision };
+}
+
+/** The belief streams a fact purge batches: each purged fact's stream, the rewritten pages, and each derived row's stream. */
+async function factPurgeStreams(tx: BrainEngine, sourceId: string, plan: PurgePlan): Promise<string[]> {
+  const facts = await tx.listPurgeStreamSlugs(plan.factIds);
+  const derived = await derivedStreamSlugs(tx, sourceId, plan.derived.rows);
+  return [...new Set([...facts, ...plan.pages.map(page => page.slug), ...derived.values()])].sort();
+}
+
+/** The ledger redaction's statement timeout refuses the whole purge with the typed code, as the journal lookup does (#6511). */
+async function ledgerLookup<T>(fn: () => Promise<T>, factId: number, sourceId: string): Promise<T> {
+  try { return await fn(); } catch (error) {
+    if ((error as { code?: unknown } | null)?.code !== '57014') throw error;
+    throw opError('purge_lookup_timeout', 'This purge could not finish; nothing was purged. Do not assume the requested content was erased.',
+      `The belief ledger's redaction scan for fact ${factId} in source ${sourceId} exceeded the purge transaction's statement budget, so the transaction rolled back and nothing was removed, tombstoned or redacted. `
+      + 'Run the purge again with a new request id; if it times out again, report it with the belief_ledger_coverage entry of gbrain doctor --json.',
+    { fix: readFix('Lists the request-table indexes and their state, read-only.', { argv: ['gbrain', 'repair', 'request-indexes', '--json'] }) });
+  }
+}
+
+/** A statement timeout recording the derivation sweep refuses the whole purge with the typed code, as the ledger redaction does. */
+async function derivationSweep(fn: () => Promise<void>, factId: number, sourceId: string): Promise<void> {
+  try { return await fn(); } catch (error) {
+    if ((error as { code?: unknown } | null)?.code !== '57014') throw error;
+    throw opError('purge_lookup_timeout', 'This purge could not finish; nothing was purged. Do not assume the requested content was erased.',
+      `Recording the sweep of stored derivation results holding fact ${factId} in source ${sourceId} exceeded the purge transaction's statement budget, so the transaction rolled back and nothing was removed, tombstoned or redacted. `
+      + 'Run the purge again with a new request id; if it times out again, report it with the output of gbrain doctor --json.',
+    { fix: readFix('Reports the brain\'s health, read-only.', { argv: ['gbrain', 'doctor', '--json'] }) });
+  }
+}
+
+/** Pages with a pending recovery record or an unfinished mirror refuse a purge, as effects refuse other writes. */
+async function assertNoPendingPublication(tx: BrainEngine, sourceId: string, pages: PurgePlan['pages'], ownRequest: string): Promise<void> {
+  if (!pages.length) return;
+  const blocked = await tx.findPurgeBlockedPublication(sourceId, pages.map(p => p.slug), ownRequest);
+  if (blocked) throw opError('purge_blocked_pending_recovery', 'A page this purge rewrites has a pending write or recovery, so nothing was purged.',
+    `Request ${blocked.request_id} on ${blocked.slug} is ${blocked.state} or still recovering; its publication must finish first. Retry the purge with the same request id once it is final.`,
+    { fix: { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'], consent: [], actor: 'agent', requires_exclusive: false,
+      why: 'Shows the source\'s pending and recovering writes, read-only.' } });
+}
+
+/** What the body rewrites changed: slugs rewritten, segmented pages touched, and the segment texts they stopped referencing. */
+interface BodyRewrites { rewritten: string[]; segmented: number[]; unsealed: string[]; replaced: Uint8Array[]; derivations: number }
+
+/**
+ * Drop purged rows from each affected page's stored body. Each page is versioned first (the rewrite advances its
+ * revision), and `redactPageVersions` then redacts that version like every other one; a segmented page publishes a new
+ * generation (spec 11), and its version of the old revision references that generation.
+ */
+export async function rewritePageBodies(tx: BrainEngine, sourceId: string, pages: PurgePlan['pages']): Promise<BodyRewrites> {
+  const out: BodyRewrites = { rewritten: [], segmented: [], unsealed: [], replaced: [], derivations: 0 };
+  if (!pages.length) return out;
+  const rows = await tx.listPagesForPurgeRewrite(sourceId, pages.map(p => p.page_id));
+  for (const row of rows) {
+    if (row.body_storage === 'segmented') {
+      const slug = String(row.slug);
+      out.segmented.push(Number(row.id));
+      const preimage = await tx.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+      const done = await rewriteLiveSegmentedFences(tx, Number(row.id), fence => dropPurgedFenceRows(tx, sourceId, fence, slug));
+      if (!done) continue;
+      // The version of the revision the flip moved off references the new generation: that is the revision's body as a
+      // reader sees it under this purge's tombstone, as the inline preimage is read, so no generation holding the claim stays pinned.
+      if (preimage) await tx.createVersion(slug, { sourceId, preimage });
+      out.rewritten.push(slug);
+      out.replaced.push(...done.replaced);
+      out.derivations += done.derivations;
+      if (!done.sealed) out.unsealed.push(slug);
+      continue;
+    }
+    const page = rowToPage(row);
+    const compiled = await dropPurgedFenceRows(tx, sourceId, page.compiled_truth, page.slug);
+    const timeline = await dropPurgedFenceRows(tx, sourceId, page.timeline ?? '', page.slug);
+    if (compiled === page.compiled_truth && timeline === (page.timeline ?? '')) continue;
+    const preimage = await tx.readPageSnapshot(page.slug, { sourceId, includeDeleted: true });
+    if (preimage) await tx.createVersion(page.slug, { sourceId, preimage });
+    const hash = contentHash({ ...page, compiled_truth: compiled, timeline, tags: row.purge_tags as string[] });
+    // #5575 ENG-1: dropping a fence row is a gbrain-managed fence edit, not authorship: the page keeps its tier and origin.
+    await withPageTierKept(tx, { sourceId, slug: page.slug }, () => tx.updatePageBodyForPurge(sourceId, page.id, compiled, timeline, hash));
+    out.rewritten.push(page.slug);
+  }
+  // The shadow write capture copied each affected page's old bodies, purged rows included: those copies go in this transaction (nothing without a
+  // capture). Every affected page, rewritten or not: an earlier edit may have dropped the row from the live body while its old body stays captured.
+  await scrubCapturedPages(tx, sourceId, pages.map(p => p.slug), pages.map(p => p.page_id));
+  return out;
+}
+
+const VERSION_REDACTION_BATCH = 5000;
+
+type VersionBodyRow<X> = X & { id: number; slug: string; compiled_truth: string; timeline: string | null };
+/** The versions to edit: a raw-SQL `where` over source $1, or a typed engine read of one batch after a version id (VERSION_REDACTION_BATCH rows). */
+type VersionBodyQuery<X> = { keepNullTimeline?: boolean } & ({ columns?: string; where: string; params: (after: number) => unknown[]; lock?: boolean }
+  | { read: (after: number) => Promise<Array<VersionBodyRow<X>>> });
+
+/**
+ * The one reader and rewriter of inline saved-version bodies, for purge's redaction and the held-fact move
+ * (fence-fact-append.ts heldRowsInVersions): the inline versions of source $1 matching `where` in keyset batches by id,
+ * `edit` applied to each body part, and the version rewritten when either part changed, unless `write` is false (a
+ * preview). `visit` sees each version's edited parts. `keepNullTimeline` (the held-row edit) writes a NULL timeline back as
+ * NULL. Segmented versions are each caller's own pass.
+ */
+export async function rewriteVersionBodies<X extends object>(tx: BrainEngine,
+  query: VersionBodyQuery<X>,
+  edit: (text: string, slug: string) => Promise<string> | string,
+  visit: (v: X & { id: number; slug: string }, edited: [string, string], changed: boolean) => void, write = true): Promise<void> {
+  for (let after = 0; ;) {
+    const rows = 'read' in query ? await query.read(after)
+      : await tx.executeRaw<VersionBodyRow<X>>(`SELECT v.id,p.slug,v.compiled_truth,v.timeline${query.columns ? `,${query.columns}` : ''}
+      FROM page_versions v JOIN pages p ON p.id=v.page_id
+      WHERE p.source_id=$1 AND v.body_storage='inline' AND ${query.where}
+      ORDER BY v.id LIMIT ${VERSION_REDACTION_BATCH}${query.lock ? ' FOR UPDATE OF v' : ''}`, query.params(after));
+    if (!rows.length) break;
+    after = Number(rows[rows.length - 1].id);
+    for (const v of rows) {
+      const compiled = await edit(v.compiled_truth, v.slug);
+      const timeline = await edit(v.timeline ?? '', v.slug);
+      const changed = compiled !== v.compiled_truth || timeline !== (v.timeline ?? '');
+      if (changed && write) await tx.setPurgeVersionBody(v.id, compiled,
+        query.keepNullTimeline && v.timeline === null && timeline === '' ? null : timeline);
+      visit(v, [compiled, timeline], changed);
+    }
+    if (rows.length < VERSION_REDACTION_BATCH) break;
+  }
+}
+
+/** Redact the row from every retained snapshot that carries the claim; returns redacted and still-carrying (prose) counts. */
+export async function redactPageVersions(tx: BrainEngine, sourceId: string, claim: string, pageIds: number[]):
+  Promise<{ redacted: number; prose: Array<{ slug: string; version_id: number }>; segmentedPages: number[]; replaced: Uint8Array[] }> {
+  const [needle, escaped] = claimNeedles(claim);
+  // GBRA-217 (A7): a change reason quoting the claim, on inline and segmented snapshots alike, wherever its page is.
+  const reasons = new Set(await tx.redactVersionChangeReasons(sourceId, needle, reasonNeedle(claim)));
+  let redacted = reasons.size;
+  const prose: Array<{ slug: string; version_id: number }> = [];
+  await rewriteVersionBodies<{ metadata: boolean }>(tx, {
+    read: after => tx.listPurgeVersionBodies({ sourceId, pageIds, after, needle, escaped }),
+  }, (text, slug) => dropPurgedFenceRows(tx, sourceId, text, slug), (v, [compiled, timeline], changed) => {
+    if (changed && !reasons.has(Number(v.id))) redacted++;
+    if (v.metadata || compiled.toLowerCase().includes(needle) || timeline.toLowerCase().includes(needle)) prose.push({ slug: v.slug, version_id: Number(v.id) });
+  });
+  // Wave B (spec 11): a segmented version references a generation; that generation is rebuilt with the rows dropped,
+  // once per generation (versions sharing one share its rebuild and its prose probe), in the same keyset batches.
+  const carries = new Map<string, boolean>();
+  const segmentedPages = new Set<number>();
+  const replaced: Uint8Array[] = [];
+  for (let after = 0; ;) {
+    const segmented = await tx.listSegmentedVersionsForPurge(sourceId, needle, pageIds, after);
+    if (!segmented.length) break;
+    after = Number(segmented[segmented.length - 1].id);
+    for (const v of segmented) {
+      const pageId = Number(v.page_id), generation = Number(v.generation), key = `${pageId}:${generation}`;
+      segmentedPages.add(pageId);
+      if (!carries.has(key)) {
+        const shas = await rewriteSegmentedGeneration(tx, pageId, generation, fence => dropPurgedFenceRows(tx, sourceId, fence, v.slug),
+          { title: v.title, type: v.type, frontmatter: v.frontmatter ?? {}, tags: v.tags ?? [] });
+        if (shas) { redacted++; replaced.push(...shas); }
+        carries.set(key, await segmentedBodyContains(tx, pageId, sourceId, [claim], { generation }) === true);
+      }
+      if (carries.get(key)) prose.push({ slug: v.slug, version_id: Number(v.id) });
+    }
+    if (segmented.length < VERSION_REDACTION_BATCH) break;
+  }
+  return { redacted, prose, segmentedPages: [...segmentedPages], replaced };
+}
+
+/**
+ * Wave B (spec 11), after the body and version rewrites: stagings holding the claim are aborted (their upload parts
+ * deleted, requests that reference them cancelled with purged_content), closed manifest rows outside every GC root
+ * go, and every segment text the rewrites replaced, or that still holds the claim (plain, or as a fence cell stores it:
+ * escapeFenceCell, the forms stagingsHoldingClaim matches), is deleted once nothing references it, in this transaction
+ * (purge never waits for GC). A live staging that recorded such a text was aborted
+ * by the plan (`stagingsHoldingClaim`), so no write in flight still needs it. The restore-time purge replay runs it too.
+ */
+export async function purgeSegmentStorage(tx: BrainEngine, sourceId: string, claim: string, plan: Pick<PurgePlan, 'stagings' | 'held'>, pageIds: number[],
+  replaced: Uint8Array[], ownRequest: string):
+  Promise<{ texts: number; stagings: number; parts: number; cancelled: number }> {
+  const cancelled = await cancelRequestsHoldingStagings(tx, plan.held, ownRequest);
+  let parts = 0;
+  const staged: number[] = [];
+  if (plan.stagings.length) {
+    staged.push(...await tx.abortPurgedStagings(plan.stagings));
+    parts = await tx.deletePurgedStagingParts(plan.stagings);
+  }
+  for (const pageId of new Set([...pageIds, ...staged])) await tx.sweepSegments({ pageId });
+  // The cached view digests (sizes and sha256 of a read view) of the rewritten bodies describe pre-purge text.
+  if (pageIds.length) await tx.deletePageViewDigests(pageIds);
+  const texts = await tx.deleteUnreferencedPurgedTexts(sourceId, replaced, claim);
+  return { texts, stagings: plan.stagings.length, parts, cancelled };
+}
+
+interface PurgeParams { id: number; rawId: string; sourceId: string; reason: string | null; allSubjects: boolean; requestId: string; reasonScanLimit?: number }
+
+function parseParams(ctx: OperationContext, params: Record<string, unknown>): PurgeParams {
+  const rawId = String(params.id ?? '').trim();
+  const id = Number(rawId);
+  if (!Number.isSafeInteger(id) || id <= 0) throw notFound(rawId);
+  const reason = typeof params.reason === 'string' && params.reason.trim() ? params.reason.trim().slice(0, 200) : null;
+  const limit = params.reason_scan_limit === undefined ? undefined : Number(params.reason_scan_limit);
+  if (limit !== undefined && (!Number.isSafeInteger(limit) || limit <= 0)) throw opError('invalid_params', 'reason_scan_limit must be a positive whole number.', 'Pass the number of newest commits to check, or omit it.');
+  return { id, rawId, reason, allSubjects: params.all_subjects === true,
+    sourceId: typeof params.source_id === 'string' ? params.source_id : ctx.sourceId ?? 'default',
+    requestId: parseWriteRequestId(params.request_id) ?? randomUUID(), ...(limit !== undefined ? { reasonScanLimit: limit } : {}) };
+}
+
+/** `--match`: candidate facts for a text, so the owner picks an id (purge always needs a ref). Owner-only output. */
+async function matchCandidates(engine: BrainEngine, sourceId: string, text: string): Promise<Record<string, unknown>> {
+  const rows = await engine.listPurgeMatchCandidates(sourceId, text);
+  return { action: 'purge_fact', match: true, candidates: rows.map(r => ({ ...r, id: Number(r.id) })),
+    next: rows.length ? 'Pick one id and run gbrain forget <id> --purge; --match never purges.' : 'No fact in this source contains that text.' };
+}
+
+/**
+ * `--status`: the stored receipt and the current completion of an earlier purge request. Never re-reads claim text. With
+ * `--continue` it first continues the request's derivation sweep (a stalled one is tried again), then the source's others.
+ */
+async function purgeStatus(ctx: OperationContext, requestId: string, resume: boolean): Promise<Record<string, unknown>> {
+  const principal = await requestPrincipalForContext(ctx);
+  const row = await getWriteRequest(ctx.engine, principal, requestId);
+  if (!row || row.operation !== PURGE_OPERATION) throw opError('not_found', `No purge request ${requestId} for this caller.`,
+    'Pass the --request-id a purge printed. Status reads only purges this CLI submitted.');
+  if (resume && row.state === 'committed') await continueDerivationPurges(ctx.engine, row.source_id, { first: row.id, retry: row.id });
+  return { ...(row.outcome ?? {}), request_id: row.request_id, state: row.state, ...await purgeCompletion(ctx.engine, row) };
+}
+
+export function purgeConfirmToken(target: Pick<PurgeTarget, 'fact_hash'>): string { return target.fact_hash.slice(0, 8); }
+
+/**
+ * The purge_fact handler. `dry_run` (or ctx.dryRun) returns the receipt with
+ * would-remove counts and the confirmation token; a real run needs
+ * `confirm` equal to that token (the fingerprint's first 8 hex), and an
+ * `expected_revision` from the dry run when given must still match.
+ */
+export async function submitPurgeFactMutation(ctx: OperationContext, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  if (ctx.remote !== false) throw purgeHostOnly(params.id);
+  assertPersistenceAccepting(ctx.engine);
+  await initializeLocalPersistence(ctx);
+  if (params.status === true) {
+    const requestId = parseWriteRequestId(params.request_id);
+    if (!requestId) throw opError('invalid_params', '--status needs --request-id.', 'Pass the request id the purge printed with --request-id, together with --status.');
+    return purgeStatus(ctx, requestId, params.continue === true);
+  }
+  const sourceIdForMatch = typeof params.source_id === 'string' ? params.source_id : ctx.sourceId ?? 'default';
+  if (typeof params.match === 'string') return matchCandidates(ctx.engine, sourceIdForMatch, params.match);
+  const p = parseParams(ctx, params);
+  const principal = await requestPrincipalForContext(ctx);
+  const callerIntent = { id: p.rawId, reason: p.reason, all_subjects: p.allSubjects };
+  const dryRun = ctx.dryRun === true || params.dry_run === true;
+  if (!dryRun) {
+    await assertPageRequestIdentity(ctx.engine, principal, p.requestId);
+    const prior = await getWriteRequest(ctx.engine, principal, p.requestId);
+    if (prior) {
+      assertReplayIntent(prior, intentDigest({ operation: PURGE_OPERATION, sourceId: p.sourceId, slug: prior.slug, callerIntent }));
+      if (prior.state === 'committed') await continueDerivationPurges(ctx.engine, prior.source_id, { first: prior.id });
+      const replayedOut: Record<string, unknown> = { ...(prior.outcome ?? {}), request_id: prior.request_id, state: prior.state, replayed: true, ...await purgeCompletion(ctx.engine, prior) };
+      if (ctx.remote === false && prior.state === 'committed') {
+        const meta = (prior.outcome as { purge?: { subject?: string; visibility?: string } } | null)?.purge;
+        if (meta?.visibility === 'world') {
+          return attachPurgeStaleCompiledViews(ctx, prior.source_id, meta.subject ?? '*', prior.slug ? [prior.slug] : [], replayedOut);
+        }
+      }
+      return replayedOut;
+    }
+  }
+  const target = await loadTarget(ctx.engine, p.id, p.sourceId);
+  if (!target) throw notFound(p.rawId);
+  const token = purgeConfirmToken(target);
+  const plan = await planFactPurge(ctx.engine, target, p.allSubjects);
+  if (dryRun) {
+    const receipt = await verifyFactPurge(ctx.engine, { target, plan, dryRun: true });
+    return { dry_run: true, action: 'purge_fact', request_id: p.requestId, confirm_token: token, expected_revision: plan.revision, ...receipt };
+  }
+  if (params.confirm !== token) throw opError('confirmation_required', 'Purge needs a confirmation bound to this fact.',
+    `Run the dry run first (gbrain forget ${p.rawId} --purge --dry-run), review its receipt with the user, then confirm with the fact's token (the first 8 characters of its fingerprint).`,
+    { fix: { argv: ['gbrain', 'forget', p.rawId, '--purge', '--dry-run', '--json'], consent: [], actor: 'agent', requires_exclusive: false,
+      why: 'Prints what the purge would remove and the confirmation token, without changing anything.' } });
+  // GBRA-217 (A7): while the claim still exists, the commits whose change reason quotes it (rechecked inside the transaction).
+  const trailers = await scanPurgeTrailers(ctx.engine, { sourceId: p.sourceId, claim: target.fact, rawId: p.rawId, ...(p.reasonScanLimit ? { limit: p.reasonScanLimit } : {}) });
+  const { similarActiveAfterForget } = await import('./similar-active.ts');
+  const similar = await similarActiveAfterForget(ctx.engine, { sourceId: p.sourceId, factId: p.id, remote: false, committed: true, semanticReview: false })
+    .then(s => ({ ...s, candidates: s.candidates.filter(c => !plan.factIds.includes(Number(c.fact_id))) })).catch(() => null);
+
+  let committedPlan = plan;
+  let rewritten: string[] = [];
+  let unsealed: string[] = [];
+  let counts: StoreCount = {};
+  let prose: Array<{ slug: string; version_id: number }> = [];
+  let ledger = null as LedgerPurgeReport | null;
+  let derivedHidden: Awaited<ReturnType<typeof hideDerivedRows>> = { hidden: {}, markedOnly: {} };
+  const beliefReport = { appended: 0 };
+  const row = await retryWriteAdmission(p.requestId, remaining => ctx.engine.transaction(async tx => {
+    await declareDurablePersistence(tx, `${Math.min(2000, remaining)}ms`, '30s');
+    const source = await tx.lockPurgeSource(p.sourceId);
+    if (!source || source.archived) throw opError('source_changed', 'The purge source is not active.', `Source ${p.sourceId} is archived or missing, so nothing was purged.`);
+    const prior = await getWriteRequest(tx, principal, p.requestId);
+    if (prior) {
+      await authorizeStoredRequest(tx, prior, true);
+      assertReplayIntent(prior, intentDigest({ operation: PURGE_OPERATION, sourceId: p.sourceId, slug: prior.slug, callerIntent }));
+      return prior;
+    }
+    const current = await loadTarget(tx, p.id, p.sourceId);
+    if (!current) throw notFound(p.rawId);
+    committedPlan = await planFactPurge(tx, current, p.allSubjects);
+    if (typeof params.expected_revision === 'string' && params.expected_revision !== committedPlan.revision) {
+      throw opError('revision_conflict', 'What this purge would remove changed since its dry run.',
+        'Run the dry run again, review the new receipt, and confirm that one.');
+    }
+    const slug = current.source_markdown_slug ?? current.entity_slug ?? 'memory/unattributed';
+    await lockCounters(tx, ['brain', principalKey(principal), ...redactionCounterKeys([...committedPlan.requests, ...committedPlan.held])]);
+    const authority = await submissionAuthority({ ...ctx, engine: tx }, PURGE_OPERATION, p.sourceId, source.incarnation, slug);
+    const admitted = await admitWriteInTransaction(tx, { principal, operation: PURGE_OPERATION, sourceId: p.sourceId, sourceIncarnation: source.incarnation,
+      slug, requestId: p.requestId, callerIntent, intent: { ...callerIntent, fact_hash: current.fact_hash }, authority, terminalReservation: PURGE_TERMINAL_RESERVATION });
+    if (isTerminal(admitted)) return admitted;
+    return withCoordinatedWrite(tx, [p.sourceId], async () => {
+      const plan = committedPlan;
+      await assertNoPendingPublication(tx, p.sourceId, plan.pages, admitted.id);
+      const effectReasons = await redactGitEffectReasons(tx, p.sourceId, current.fact);
+      const reasonTombstones = await recordReasonTombstones(tx, { sourceId: p.sourceId, claim: current.fact, rawId: p.rawId, plan: trailers });
+      const intents = await redactRequestIntents(tx, plan.requests, admitted.id, { needles: [current.fact, reasonNeedle(current.fact)] });
+      const ledgerPresent = await sourceHasBeliefEvents(tx, p.sourceId);
+      const streams = ledgerPresent ? await factPurgeStreams(tx, p.sourceId, plan) : [];
+      await tx.lockPageKeys([...new Set([...plan.pages.map(page => page.slug), ...streams])].map(slug => ({ sourceId: p.sourceId, slug })));
+      const epoch = await bumpPurgeEpoch(tx, p.sourceId);
+      const derivedTargets = ledgerPresent ? await ledgerLookup(() => derivedBeliefTargets(tx, p.sourceId, plan.derived.rows), current.id, p.sourceId) : [];
+      const walk = plan.derived.truncated ? 'truncated' as const : 'complete' as const;
+      const purgeCause = { purge_request: admitted.id, ...(walk === 'truncated' ? { derived_walk: walk } : {}) };
+      await withBeliefBatch(tx, { sourceId: p.sourceId, slugs: streams, publicationId: admitted.id, op: PURGE_OPERATION, remote: false, cause: purgeCause, report: beliefReport }, async () => {
+      noteBelief({ kind: 'purged', table: 'facts', ids: plan.factIds, request: admitted.id });
+      noteBelief({ kind: 'purged', table: 'takes', ids: plan.takes.map(t => t.id), request: admitted.id });
+      // Derived rows are hidden while their evidence still exists.
+      const derived = await hideDerivedRows(tx, plan.derived.rows, { sourceId: p.sourceId, requestId: admitted.id, reason: `purge:${token}` });
+      await tx.insertFactPurge({ sourceId: p.sourceId, visibility: current.visibility, subject: plan.subject, factHash: current.fact_hash,
+        requestId: admitted.id, actor: `${principal.kind}:${principal.id}`, reason: p.reason });
+      // GST-2492: a fact a holding page holds for an entity with no page is purged from that holding page as well.
+      if (plan.subject !== '*') await tx.insertHoldingPagePurges(p.sourceId, current.visibility, current.fact_hash, admitted.id, `${principal.kind}:${principal.id}`, p.reason, plan.factIds);
+      await tx.insertTakePurge({ sourceId: p.sourceId, subject: plan.subject, claimHash: current.fact_hash, requestId: admitted.id });
+      const takes = plan.takes.length ? await tx.deletePurgedTakes(plan.takes.map(t => t.id)) : 0;
+      const ids = plan.factIds;
+      const review = await tx.deletePurgeReviewQueue(p.sourceId, ids.map(String))
+        + await tx.deletePurgeReviewProposals(p.sourceId, ids.map(String))
+        + await tx.deletePurgeDecideProposals(p.sourceId, ids)
+        + await tx.deletePurgeTrustProposals(p.sourceId, ids, plan.takes.map(t => t.id));
+      const loops = await tx.deletePurgeOpenLoops(p.sourceId, ids);
+      // #5575: held writes carrying the claim (fact text or take claim) and the gate receipts naming purged rows or those holds.
+      const holdIds = await tx.deletePurgeWriteGateHolds(p.sourceId, current.fact_hash);
+      const gateReceipts = await tx.deletePurgeWriteGateReceipts(ids.map(String), plan.takes.map(t => String(t.id)), holdIds);
+      const proposals = await tx.deletePurgeTakeProposals(p.sourceId, current.fact_hash);
+      const notices = await tx.blankPurgeCoreEditNotices(p.sourceId, current.fact.toLowerCase());
+      const facts = await tx.deletePurgedFacts(ids, p.sourceId);
+      await sweepPeopleStores(tx, p.sourceId, { factIds: ids });
+      const bodies = await rewritePageBodies(tx, p.sourceId, plan.pages);
+      ({ rewritten, unsealed } = bodies);
+      const pageIds = plan.pages.map(page => page.page_id);
+      // The rows a rewrite could not place are swept after the commit, in batches of their own (continueDerivationPurges).
+      await derivationSweep(() => faultPoint('purge:derivation_sweep', { sourceId: p.sourceId, operation: PURGE_OPERATION })
+        .then(() => recordDerivationPurge(tx, admitted.id, p.sourceId, pageIds, [current.fact, escapeFenceCell(current.fact)])), current.id, p.sourceId);
+      // A segmented page's flip already retired only the chunks of the occurrences it rewrote.
+      const inline = pageIds.filter(id => !bodies.segmented.includes(id));
+      // Deleting a page's chunks voids the seal that certified them (#8502), also on a page whose body held no purged row.
+      const chunks = inline.length ? await tx.deletePurgedChunks(inline) : 0;
+      const versions = await redactPageVersions(tx, p.sourceId, current.fact, pageIds);
+      const ledger = await (await import('../generations/ledger-scrub.ts')).scrubGenerationLedger(tx, p.sourceId, { needles: [current.fact] });
+      prose = versions.prose;
+      const segments = await purgeSegmentStorage(tx, p.sourceId, current.fact, plan, [...new Set([...bodies.segmented, ...versions.segmentedPages])],
+        [...bodies.replaced, ...versions.replaced], admitted.id);
+      const cache = (await clearRebuildableCache(tx, 'query_cache')) ?? 0;
+      const pages = pageIds.length ? await tx.listPurgedPageRevisions(p.sourceId, pageIds) : [];
+      await tx.insertPurgeEffects(admitted.id, p.sourceId, { version: 2, mode: 'purge',
+        commit_subject: `gbrain: purge fact ${token}`, commit_line: `purge fact ${token}`,
+        targets: pages.map(page => ({ slug: page.slug, page_id: Number(page.id), revision: page.knowledge_revision })) });
+      counts = { facts, takes, chunks, page_versions: versions.redacted, pages: rewritten.length, persistence_requests: intents, persistence_effects: effectReasons,
+        reason_purge_tombstones: reasonTombstones,
+        query_cache: cache, decide_review: review, open_loops: loops, take_proposals: proposals, core_edit_notices: notices, ...ledger,
+        write_gate_holds: holdIds.length, write_gate_receipts: gateReceipts, page_segment_texts: segments.texts, page_segment_derivations: bodies.derivations,
+        page_body_stagings: segments.stagings, page_body_staging_parts: segments.parts, persistence_requests_cancelled: segments.cancelled,
+        derived_hidden: Object.values(derived.hidden).reduce((a, b) => a + b, 0) };
+      derivedHidden = derived;
+      });
+      ledger = ledgerPresent ? await ledgerLookup(async () => ({
+        purged_events: await redactPurgedKeys(tx, { sourceId: p.sourceId, claimFps: [current.fact_hash], lifetimes: [], claims: [current.fact] }),
+        redacted_fields: await redactCarryingFields(tx, { sourceId: p.sourceId, request: admitted.id, claims: [current.fact] }),
+        live_carriers: await registerLiveCarriers(tx, { sourceId: p.sourceId, request: admitted.id, claims: [current.fact] }),
+        version_carriers: await registerVersionCarriers(tx, { sourceId: p.sourceId, request: admitted.id, claims: [current.fact], versionIds: prose.map(v => v.version_id) }),
+        derived_hidden: await appendDerivedHidden(tx, { sourceId: p.sourceId, request: admitted.id, publicationId: admitted.id, op: PURGE_OPERATION,
+          targets: derivedTargets, truncated: walk === 'truncated' }),
+        derived_walk: walk }), current.id, p.sourceId) : null;
+      counts.belief_events = ledger ? ledger.purged_events + ledger.redacted_fields.length : 0;
+      appendPurgeIntent({ request: admitted.id, request_id: p.requestId, source_id: p.sourceId, source_incarnation: source.incarnation, scope: 'fact',
+        purge_epoch: epoch, facts: [{ fact_hash: current.fact_hash, visibility: current.visibility, subject: plan.subject }], takes: [], lifetimes: [] });
+      return completeWrite(tx, admitted, 'committed', { purge: { fact_id: p.id, hash8: token, fact_hash: current.fact_hash, subject: plan.subject,
+        visibility: current.visibility, removed: counts, derived: { ...derivedHidden, truncated: plan.derived.truncated }, pages: rewritten.length,
+        ...(ledger ? { ledger: { purged_events: ledger.purged_events, redacted_fields: ledger.redacted_fields.length, live_carriers: ledger.live_carriers.length, version_carriers: ledger.version_carriers?.length ?? 0, derived_hidden: ledger.derived_hidden, derived_walk: ledger.derived_walk } } : {}) },
+        persistence: { mode: 'database' } });
+    }, requestAttribution(admitted));
+  }), 30_000);
+  bumpWithdrawalVersion();
+  // Chunks of rewritten pages were deleted; rebuild them from the purged bodies before acknowledging.
+  const slugs = committedPlan.pages.map(page => page.slug);
+  for (let start = 0; start < slugs.length; start += 100) {
+    await rebuildPendingPageProjections(ctx.engine, 100, { pages: { sourceId: p.sourceId, slugs: slugs.slice(start, start + 100) } }).catch(() => undefined);
+  }
+  for (const slug of unsealed) await buildSegmentedProjection(ctx.engine, { sourceId: p.sourceId, slug }).catch(() => undefined);
+  if (row.state !== 'committed') return { ...(row.outcome ?? {}), request_id: row.request_id, state: row.state, error: row.error_code };
+  appendPurgeCommitted(row.id);
+  counts.page_segment_derivations = (counts.page_segment_derivations ?? 0) + await continueDerivationPurges(ctx.engine, p.sourceId, { first: row.id, inline: true });
+  if (beliefReport.appended || ledger?.derived_hidden) await markBeliefCommits(ctx.engine, [row.id]).catch(() => undefined);
+  const sweepVerified = !await derivationPurgeState(ctx.engine, row.id);
+  clearReasonScanCache();
+  const receipt: PurgeReceipt = await verifyFactPurge(ctx.engine, { target, plan: committedPlan, dryRun: false, removed: counts, prose,
+    vacuum: params.vacuum === true, ledger, sweepVerified,
+    reasonCommits: trailers.sourceRoot ? { tombstoned: counts.reason_purge_tombstones ?? 0, commits: trailers.commits, limited: trailers.limited } : undefined });
+  if (sweepVerified && receipt.stores.some(s => s.store === 'page_segment_derivations' && s.status === 'incomplete')) {
+    await recordDerivationPurge(ctx.engine, row.id, p.sourceId, committedPlan.pages.map(page => page.page_id), [target.fact, escapeFenceCell(target.fact)]);
+  }
+  const result: Record<string, unknown> = { ...receipt, purge: (row.outcome as { purge?: unknown } | null)?.purge, request_id: row.request_id, state: row.state, similar_active: similar,
+    ...await purgeCompletion(ctx.engine, row as WriteRequest, receipt) };
+  if (ctx.remote === false && target.visibility === 'world') {
+    return attachPurgeStaleCompiledViews(ctx, p.sourceId, committedPlan.subject, slugs, result);
+  }
+  return result;
+}
+
+/** Post-commit, local-only compiled-summary staleness check after a committed world fact purge. */
+async function attachPurgeStaleCompiledViews(
+  ctx: OperationContext,
+  sourceId: string,
+  subject: string,
+  pages: readonly string[],
+  response: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  if (ctx.remote !== false) return response;
+  try {
+    const { findStaleCompiledViewsForWithdrawal } = await import('../context/compiled-core.ts');
+    const stale = await findStaleCompiledViewsForWithdrawal(ctx.engine, {
+      sourceId,
+      subject,
+      visibility: 'world',
+      pages,
+    });
+    return stale.length > 0 ? { ...response, stale_compiled_views: stale } : response;
+  } catch {
+    // silent-read-ok: best-effort post-commit local compiled-view warning must never fail a committed purge
+    return response;
+  }
+}

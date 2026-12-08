@@ -1,0 +1,6211 @@
+{
+  "golden": {
+    "count": 349,
+    "gaps": [
+      17,
+      18,
+      19,
+      100
+    ],
+    "helpers": {
+      "ACTIVATION_SERVED_REVISION": "4ae2affe24656313c50011f09ed465dd8a9bc48b6d5af255ff39a06070d82e66",
+      "ALIAS_TABLES": "cddd37c636af42d862c08ca7754a57dfe9d12576b769fa8f74a5f02c803f67a0",
+      "BELIEF_FACTS_STREAM_INDEX": "9e4491eb9e0b94924a58deea3feff1b315ec0efd25a77a4e6515b362beffbc92",
+      "BOUNDED_TIMELINE_CHECKPOINT": "385c4da3e28732343148795d6e9a86670813a7a7cfa1e52f8a5bb494680a3c0d",
+      "CHECKPOINT": "3c6ff909363c4ba1c9d730e748654ab90aa07549ddf4bf36b8f93c5f4ea3680b",
+      "CONTENT_CHUNKS_GENERATION_INDEX": "c434b3a4acdad499cf3b9f170d9f9967b8e3e8218c829db99f3ecba3b53c8b5d",
+      "CONTENT_CHUNKS_OCCURRENCE_GENERATION_INDEX": "b4f73db97ad878ef7256128ddef83fd11e2e08fd215e389d9e921a0daf04853d",
+      "CONTENT_CHUNKS_OCCURRENCE_INDEX": "7b692ba777b30399ab5a3b100eb40b3b9d1b3fb2322dc4dc808ba8a4d667912c",
+      "EXEMPT_RE": "e8b623114f4f77fc3abcfc479abec1442dbf41bc607e046d124b44572d59953c",
+      "FACTS_SUPERSEDED_BY_INDEX": "555c2b267989359a078de0f82cea830584bc0a268be6796bf526c0a9bed45905",
+      "FACT_PURGES_ALL_SUBJECTS_INDEX": "99e2eb6c24134b539cb4cfd6e5ff66a724463525d09e9ba1fdde3c13f5787b6c",
+      "FACT_PURGES_SUBJECT_INDEX": "f4fba07082f2e26da3fa51b0b689f3fe78a3d09afd20c1924dbc2fbe6b1560f1",
+      "FACT_RELINK_TABLE_SQL": "1fdde4b99d0077365274096f294be64a992961c7b4544af794224de238b03630",
+      "FACT_UNLINKED_INDEX_SQL": "87dcf23c3fa570d93bfb214b6bbb024faa9ff9bff227aa78869a29580be03298",
+      "FTS_CJK_BOUNDARY_REGEX": "e8605bc0f2c6f3ecd2b451cbc8a4fe27ae0974d048f0bea655533cf37e0ff88d",
+      "FTS_INPUT_FUNCTION_SQL": "66e1b0698e456974839b80fa07d18a530048633a4f0e31ec9633ef0449d3eb58",
+      "INGEST_LOG_MARKED_INDEX": "1099f19af7873878974239a9a6f1a627827221eebd75aea01896246e0809e91c",
+      "INGEST_LOG_UNMARKED_INDEX": "c94e6b009f830527d2f1d6af1683bee94189474e8e67aa4c60165ab4abbd8726",
+      "ISSUANCE_CLOCK_SLACK_SECONDS": "8f36c80392df6f9b9c754826289b63969d9d41ca8955213291e4413d614dce35",
+      "LEGACY_TITLE_BTREE_INDEX": "e686c5cb1a0f1773e0f925e35f477f20f7709e745b0e0e41092c4301bd1b65ea",
+      "LINKS_SUPERSEDES_INDEX": "a1353995111ef65c1347f295081cf8336dd5da955db7e0e330558d34fd21a4c6",
+      "LINK_TRANSITIONS_IDENTITY_INDEX": "2d5e1c6cc9cf17721591e55a364017be841c85022d300e8dbc3e4109353ebf96",
+      "LINK_TRANSITIONS_IDENTITY_NEXT_INDEX": "d83de92fbee21a623b16f8ba4cfb35d4f51478717265323962920133ea029139",
+      "MANAGED_ATOM_PAGE_CHECKPOINT_INDEX": "645f231e3c07ee5dbb0deec6d26b2eb879d05a9d39debe82a57d5037311e2b12",
+      "MANAGED_READ_INDEXES": "f086786701bc5a52d11f176d71b52553fe0a2d6745c99ffab3994e9f56629bde",
+      "OPEN_LOOPS_COUNTERPARTY_SOURCE_INDEX": "e9b472d9db37733e908ea40512ad3f9520d7a6729ce207b0d279d43d3beb5b2f",
+      "PAGES_FOLDER_RULE_IDS_INDEX": "f0929fed2e69d1045a1e3a6e8b4267e4323d658c6305e5ae1f568fc71195f684",
+      "PAGES_NAME_LOOKUP_INDEXES": "6095ac01105dc3f441ba85d6a3f8fd4fdf5b224b963e38fb1de9bfd98edb2866",
+      "PAGES_PAGE_READERS_INDEX": "01a92fc19f866e0791bde647e7220a4666561b94888dccaa1643276c384ba057",
+      "PAGES_PROJECTION_WAITING_WORDS_INDEX": "ed8676df69c7e974495cd01ca3fce7bc2665aa187b54b7f38a422a29307987ad",
+      "PAGES_RECONCILE_NAME_INDEXES": "8805e35341b22324b932b1cc05030cc8f2bfc95532bf810ec35330783f29c59a",
+      "PAGES_SEGMENTED_BODY_BYTES_INDEX": "c904a4f68cf190cce6bc68c03219c7b62d05b77eeb557db946a4f58a4f965e57",
+      "PAGES_SOURCE_CREATED_INDEX": "33411b4d6fc2287ee8fa37b1ebf2cc36a076101dbd3f3f6ac492aed06288513a",
+      "PAGES_SOURCE_SLUG_BYTE_ORDER_INDEX": "ebd5d8a2fa256c980f5342bc93ab7370eaeac958acaa945d62aea79aff6c2b00",
+      "PAGES_TITLE_SEARCH_INDEX": "27e8e1a6c9a2069ee6c6af6fa99b9a7e9e9c118c7a933ffa80ba1864bf68baa3",
+      "PAGE_PROJECTION_JOBS_BYTE_ORDER_INDEX": "92ba3b31896201b4f1cd61fafe7035d84020efb904d14b95531528e212325d22",
+      "PAGE_TIMELINE_FTS_MAX_CHARS": "f7d29264f4144976bbe2e1ded0251095b638175f8e1d711c36f1e80d2263e172",
+      "PERSISTENCE_COMMITTED_SEEN_INDEX": "862acc1c7b18e7573e025d0a9f45809facb1e793b717f6b7b7f7f4df48863a8c",
+      "PERSISTENCE_COMMITTED_WATERMARK_INDEX": "f472fa0acb542c1caebaaa3bc69fb2da1647e5e201239429fc02ccef0d669533",
+      "PERSISTENCE_COMPACTABLE_INDEX": "25ee657878efb41ba9ea3a7624464ddcf66407d861659456c230366e57f230a0",
+      "PERSISTENCE_DATABASE_PENDING_INDEX_SQL": "6e0f618be33d037454933ea4dea11438413d45aef35d3bd4f33e89624d6e199e",
+      "PERSISTENCE_EFFECT_PARKED_INDEX_SQL": "0107863883415378d7c0dce7a0cbd5311c2c5a59fc0f81917cc8b767fd235cf2",
+      "PERSISTENCE_EFFECT_UNFINISHED_INDEX": "ed8e81607481d7d0ca8fe891e9b845bf1e09432cc530d1870e83c9ec6867b063",
+      "PERSISTENCE_FOREGROUND_COMMITTED_INDEX": "cb6bb9f8e9bcfd2524a04d05e5da865e92c69442bbcd438d8191d311f76d0663",
+      "PERSISTENCE_OPEN_INDEX": "7760f2e16960b587e041b19e2eb0b2688831f4a7ca509968a1acc0ca710fcc9c",
+      "PERSISTENCE_REQUEST_ATOM_RUN_INDEX": "0095f43f94e0a8ae7047ced3708caad2a31a647d92481df3527723bf400e11f5",
+      "PERSISTENCE_REQUEST_CREATED_INDEX": "248a56f257819c710d999f84eb9d0a53d1886de3f326ce43e1238303023b118e",
+      "PERSISTENCE_REQUEST_ID_INDEX": "2c5325e86cf395f617d93a39a45593931639cd8b14fd513b6d9e7d125f16c78f",
+      "PERSISTENCE_REQUEST_PASS_INDEX": "2315bcb26d9ed809a7d7f6de31d292cfa5dc6da1bfc81d9fcb0dddee3b5f2fae",
+      "PERSISTENCE_REQUEST_REPLAY_ID_INDEX": "b9ee7e914c0a8370a9aee053c68d78cdd83a20ffe30c5513d81acf04a3a91761",
+      "PERSISTENCE_REQUEST_SLUG_BYTE_ORDER_INDEX": "bd7a4bb42d8782306bc1152b52cefafbfea5b871421345c824d6164ec5853104",
+      "PERSISTENCE_REQUEST_SLUG_INTENT_INDEX": "5f2e4a3dde452e610fe7eaae949642c00d7c61a363b1cd344d7f0917db233aa5",
+      "PERSISTENCE_REQUEST_SLUG_SEQUENCE_INDEX": "4759eaf319a6ad8d99aae7648acb6556745ed7cba051175273e2f46927c77d52",
+      "PERSISTENCE_SYNC_RUN_INDEXES": "e1b12613c5fd2facb850e6857b0bddcf49b2478ec258fa226fe15e71e55df9c1",
+      "PERSISTENCE_SYNC_WATERMARK_INDEX": "93523954a30e8483717f07ec97a3e0cd062b15d8a60cc759281054b06c23bb40",
+      "PLANNER_REPAIR_TABLES": "008725595e099adba279d4292661eb4a59930b777c35db43c340220f7f12e093",
+      "POSTGRES_15_GATE": "09c990d8c0bd6e4ebeb3b897477748609035b0e695b5b2c6a9bf7539f7352193",
+      "SPELLING_KEY_INDEX": "b628f88d0108db25686d3d4f2c9ac694d4e65c015b771831162e60889e876ab1",
+      "SPELLING_KEY_INDEX_SQL": "33d4476063b14d9b8df54b55b659242f622ab796cc7f262549f1dff4907f5ae5",
+      "TABLES": "3fc77a0fccb525f9b791098f9eae27b19adaa3f5dadbabcff2a719137cbc3ef8",
+      "TOKEN_TTL_MAX_SECONDS": "f4a45bec6ec0bacc859dc57732ceb76cec7eb72f242b5a6c89d47190d0525ab4",
+      "TOKEN_TTL_MIN_SECONDS": "441d8ce6bd21f753de90abd3013eaa9992a469ea60c590f1005533618199aa25",
+      "analyzeAfterIndexBuild": "8d627df6b496e1c197a244f8519aeaf3aebcd23e3f7cf514576d453a4270e33a",
+      "analyzeDeferred": "e627ca5e77ce0b79cf5eae7c749a0c9275f04bc186704e3f3a6e05121bb78442",
+      "analyzeYieldingToVacuum": "edba1beff1547ea5c2e9f902efe44ab24e8d7016b2253603dcbba92d4137ca9a",
+      "backfillChunkVectors": "1c8cc09a28aa3e906fe2f112b71cd3aa61f750a99984e35a029cff9458272aa1",
+      "backfillPageVectors": "a325a5eee3bab49723af311f21b38a1ee4a0eaff1fb3c7e1539aa4dcb287ed66",
+      "buildHashIndex": "c34dfce66c3ac9d323ba298220dcad7c507a9481c663053f4833dbe158dfabe5",
+      "buildIndexOnline": "aea86be06da261a76f6fad15def8f417cb5318c7991d2ded3cd86aeed82fb2cc",
+      "buildIndexesOnlineOrStop": "eb8eac4e5ba3265ee09d2945c46787e02c45e2919b7b145a62495efd6b68cae2",
+      "buildOriginIndexIfClean": "cc6d16f50a4b5e303b87338700b9cded9784fc9cc9391c795bdd755e32385e6c",
+      "buildSpellingIndex": "5dc1389b1e2a6992bd0474c93830d6aad6a4155a534b20e211570a4c8185e9f7",
+      "checkpointKey": "337ef776b18f428542093e27c4d570249d6a5856e5a17e4499d26a22877af34b",
+      "chunkSearchVectorTriggerFnSql": "9ac61adf64b64fdef7c0b786d093bc7aeb51c561fd680823d2fc4fc720b2bc33",
+      "clampOAuthTokenTtls": "b1e94ea8f5b3c3870a56b0f6d00d0a274c2e9dcad912b828848aec250732645f",
+      "drainConcurrency": "cc9ad7c1c52f503c765eff106f9ac06ab3cb926d2dbced37ebc9a8682cdbada7",
+      "dropInvalidConcurrentIndex": "6864d844b7dfb2fbecdd0fb9c73e06248473376feb794b3fe58f036c70d2d44c",
+      "enableRlsSql": "b7901b3d5231fcfacd3260ce0f59d4701d8c0bee902808ff48b1d8affbd444b6",
+      "ensureFactsFtsIndex": "d7f6e213d96e27ef89a54fc57d0c68cf5e34a3604fbf36783c79f9c67246986a",
+      "failClosedLedgerGuards": "74df9a3b4ab0382c50c455a1097f4767bea811aa9cc8bdc79445df2eeb760b24",
+      "getFtsLanguage": "0d790b4c4af1f67a2a1bbd59470beb13f434917b381931baf8404a41c5d903db",
+      "grantFromRow": "5e476f2df993a1de223727c72ddad3351462a1981c9a02285a2d847f7c29188d",
+      "hardenFunctionSearchPaths": "ca7bce96a087bfb4644268e5c2ad0ace76532905ceffb4efdc69608e0ef11894",
+      "hnswMaxDimsForType": "a187cdcc520f813b7c39da97ce53da58509232ed9f851627ef41abfe1b68bd26",
+      "identityIndexHasSource": "ab7e4cad64ebf233f3a884816c114b0c582f4f2166c3bcf19ed8d92bcfcf3807",
+      "isLockTimeoutError": "52a3720e1ffb74ce381cc3269f78130c38a89c807e308283ec3d557bae2b89b1",
+      "lockTableForAnalyze": "b6e4f173cffd877d2cfd85af813aa694a6d2c32907eaea613c6879800d3a7b44",
+      "measuredRoundTripMs": "8a51ca0f3fe1b930929b64efe81541160bfc3fedc24f90c2af35dfd74ab1687d",
+      "migrateAutoThinkToPins": "34267fe3b1cc4ab2850ddcf9ba18ce73d959678233a53de238c85231e6b71470",
+      "migrateConnectorCheckpoints": "5c13e69a334bfc5275c7d555c4e7b28e034569f086dd4bd70b4b78fa4770dc7a",
+      "migrateLegacyTokens": "129b22ce1f5b0f88add515d698fd401b082da67ec0e08b18d4ee96e3b7bfc8f2",
+      "migrationNotice": "9a6607b26a9719ef1833571b137bc8ebfcd1e16d545e89ff8728cf3ccbcbb409",
+      "migrationStatementTimeoutMs": "2883be5073d2cd96cc17136e2f7d3223c6bdafebe3ef3c7a6836be320867251d",
+      "originTwinsRepairCommand": "fb3c721e48d9f2a98845ef91231836d4a37eb5929e9a9b62f8dfab5ce395c462",
+      "ownerOnlyTriggersLeftLine": "e2e038846f7bd002831fc04b96dfd907fda768129de2971f934f199c87a6e83c",
+      "pageSearchVectorTriggerFnSql": "2e418d7069473de186e9d38a726afa009b71902ce20d704638decf299f14757b",
+      "protectTables": "ca31d41dd1fbc1d0cc4a41855741b55f4ec3d428dc264fb2aaf5cd1592082a14",
+      "quietMigrationNotices": "4045c32034a8f46204dd5d89e185ff5c35e8073f560f14caa8b127f8a695957c",
+      "readExistingEmbeddingShape": "16d92d7cd52d8ebd7e89982f02e1bbdd8e8d08a6712a4ce57fbcf0952b7a6ca5",
+      "relationsWithoutRls": "1350afca7865e0a915bfd4c6c2614361705090fca4905f25ac3b38312065c99c",
+      "repairLegacyClientGrants": "c1dc6b1d0c4933c041583aa1c4eacaefc0ff0ae2a67f56cfad7534f87a5ab309",
+      "repairLegacyTimelineSourceRows": "405d4ae158482c020b029b93aff1ae4ac6854e6948cafaf82dbef473e6e5552e",
+      "resolveSchemaLockTimeoutMs": "944eadd479e8de6c6da7dfb5208eb3b140e84b318db97a644d08ae0054d69138",
+      "runMigrationStatement": "84ba969e61fe8e898dd50cf96e1643d237e521e04cd92b5ef43c5d6be75940c1",
+      "schemaLockBlockedError": "fcb368711708ca5535507b34fb296d8cdeda8b9977138d2c1cdb1f117e3abd26",
+      "seedConnectorDispatchAttempts": "c8d0e89e65d344d1b28378dcdf8e540dcf1125b49075f151910cfefdec201626",
+      "serverEncoding": "2d66a346f7ea8d68aaaa3f77beb345cd687ad81d11499b387b9bcbf391f24f46",
+      "slugifyPath": "401dbca23580865d8b168dd8d84db4a6c708c6610d7cb61abafc7d0ee9809063",
+      "sqlQueryForEngine": "f314e2f9124b5bca2adb693c784dcf3b496f000c989df3c1735785c4bd5dcb3d",
+      "swapIdentityIndex": "84ac62b697a16d244b2e0eecc962fb0558a24c2a26123bc7e77f1c7bec7c1066",
+      "tableRows": "906d2413b13d76a06d5910885e47ed5c544be4ff3a2266e83146715721b24270",
+      "textRebuildDuration": "72e388f0ffa80b1892a314ec7690ed196259ec396ddda3c729662cc17313ed45",
+      "verifyProjectionStatistics": "0d231b04ecfbc5a4109d6fca9567bf4e8c9e9db6c3fbbb35212e026579ed6f67",
+      "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
+      "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
+    },
+    "latest": 354,
+    "records": [
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "slugifyPath"
+          ],
+          "sha256": "05d778c2fbb2c528170fe2890d345cb9d181a258786418a253428e1ce192339f"
+        },
+        "idempotent": "absent",
+        "name": "slugify_existing_pages",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 2
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "unique_chunk_index",
+        "sql": {
+          "length": 350,
+          "sha256": "2b333cf5fcd02a79ec7a1f9bed1675001513fb12c9d68c376fa92a391d1f36cb"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 3
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "access_tokens_and_mcp_log",
+        "sql": {
+          "length": 712,
+          "sha256": "15053ce5291d4064ba5ed7fb74a196e32e87fc6721803affaeedf14edb7fae12"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 4
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "minion_jobs_table",
+        "sql": {
+          "length": 2666,
+          "sha256": "f03ea4074ee97581943f56a363a8aef7c60993e8ae953ec9f519ef827c014dcc"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 5
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "agent_orchestration_primitives",
+        "sql": {
+          "length": 1150,
+          "sha256": "1739dc7e23998dcc1fbad7737ced68378aa785d67eff34970686833d111fe2f5"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 6
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "agent_parity_layer",
+        "sql": {
+          "length": 3407,
+          "sha256": "a9e7b80c3e49cc4bae7004fec3e135bb1fc524bd2695f00a45b89ad91f5302e4"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 7
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "multi_type_links_constraint",
+        "sql": {
+          "length": 642,
+          "sha256": "781e3be46ccca1353a48ed6ab529850fbae94eaad1bbe1900615d4db8aa9db54"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 8
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "timeline_dedup_index",
+        "sql": {
+          "length": 474,
+          "sha256": "f59d831dacc561ce49d3598c317ac0de91c492af8eaad46f4385f0aed5df2a59"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 9
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "drop_timeline_search_trigger",
+        "sql": {
+          "length": 155,
+          "sha256": "00466047ddd7d52459b33ae97320702a3aae666668899dd5a37dcf712c7e8c51"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 10
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "links_provenance_columns",
+        "sql": {
+          "length": 2476,
+          "sha256": "7f91fbddd995dfa5812e0b4aee6e90f0f1b0820cab5cce33214d26eaf9783dfc"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 11
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "budget_ledger",
+        "sql": {
+          "length": 1109,
+          "sha256": "2a802b4143bcfc3758c32f7d7a520b0a2075f907024923dff1d08ab1290d8a9c"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 12
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "minion_quiet_hours_stagger",
+        "sql": {
+          "length": 280,
+          "sha256": "18e6a464206030a8fff45c68f5eadf5afb2cb91ffdb43e1857a8cc616664b256"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 13
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "dropInvalidConcurrentIndex"
+          ],
+          "sha256": "58112a286c7aad52f40a0b0acd0a2dadbefd573609db5bd94ae13ae654e83144"
+        },
+        "idempotent": "absent",
+        "name": "pages_updated_at_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 14
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [],
+          "sha256": "6a967aab4a16093ff273a5cac19cf6d527f077d9c1ace7df90b71cdae2e770eb"
+        },
+        "idempotent": "absent",
+        "name": "files_source_id_page_id_ledger",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 23
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "links_resolution_type",
+        "sql": {
+          "length": 414,
+          "sha256": "921e33a898abe8b9e4e514013a6365c2b07a8025033f30b6770fa05cf68a4774"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 22
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "pages_source_id_composite_unique",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 1069,
+            "sha256": "4da241450eb6d564e493f12b43b98b61f807caf48237f90a8c6114f02209e126"
+          },
+          "postgres": {
+            "length": 229,
+            "sha256": "209970c975eb71828857fd39f6f4028f7552085b660af55f7ec7ea36ef8aa36e"
+          }
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 21
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "sources_table_additive",
+        "sql": {
+          "length": 909,
+          "sha256": "71015298181ec32e2f417f6bd363313c9c491acba28efc29f403813ccec78ddc"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 20
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "minion_jobs_max_stalled_default_5",
+        "sql": {
+          "length": 241,
+          "sha256": "5574e36a43b5b1a26aa50d8ad7b91530ea241ceb26592ff7b2df9a1fdd71e651"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 15
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "cycle_locks_table",
+        "sql": {
+          "length": 348,
+          "sha256": "74787ae4324670faeafdb94ecfe45571369d002bd8ec98040c94a08f79e4f068"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 16
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "rls_backfill_missing_tables",
+        "sql": {
+          "length": 2970,
+          "sha256": "f4faa8706eeb8a4af023d7a9d95a583050533facd069513a2df6072e7f3faa65"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "postgres": "absent"
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 24
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "pages_page_kind",
+        "sql": {
+          "length": 155,
+          "sha256": "0006249a09f74552ca677b1efaccdef0e31ff052f5a44881cefc0e22319afaac"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 163,
+            "sha256": "ed57b856e2efd451684884d989c08a9b11f6b8cf879a5e9e31fecc57c79ce622"
+          },
+          "postgres": {
+            "length": 402,
+            "sha256": "cf91a487f9a08b2aecc8415bdbe0f226774f448b3c6cda4e51907b7c832a1767"
+          }
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 25
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "content_chunks_code_metadata",
+        "sql": {
+          "length": 536,
+          "sha256": "84bc61ff5ee1d815db52f5af6863d7e52dedbee5afbf221b901300e41a6a6827"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 26
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "cathedral_ii_foundation",
+        "sql": {
+          "length": 3844,
+          "sha256": "78bb6fe2c519bd659c275ad09f6acd64c0731d3fa52f9c04b981db14c837b344"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 27
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "cathedral_ii_chunk_fts_backfill",
+        "sql": {
+          "length": 331,
+          "sha256": "21a5176bae47c42e1c90e938b808a030bfe353e81cceb0ba77750b12e755f24c"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 28
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "cathedral_ii_code_edges_rls",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 59,
+            "sha256": "f34debc108f0a43456b430ebc19e9497f7cb73c31c40b057e6ee0edf36cb7523"
+          },
+          "postgres": {
+            "length": 938,
+            "sha256": "768846a37842c8acb8c990f00237e1b1fadb05a2795bb7b333165ee5afd57e09"
+          }
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 29
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "takes_and_synthesis_evidence",
+        "sql": {
+          "length": 2923,
+          "sha256": "394b8d66bdf11060677ead77921c339e06cf489467ac48945728a8a89ff6b7af"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 2517,
+            "sha256": "149824da4a008c4aa2ed06785d304feaa296d8b85b402cec4e42a57d4bea0bca"
+          },
+          "postgres": "absent"
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 37
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "access_tokens_permissions",
+        "sql": {
+          "length": 477,
+          "sha256": "12eb9db67b0d3b52de9caf9b9acc67f3631a1da970ace8b55ee4244e21f7dba4"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 38
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "dream_verdicts_table",
+        "sql": {
+          "length": 769,
+          "sha256": "644e0c658268d4ac99997064a9b78dad8b6d11d858e746545d1377473b3c631f"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 30
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "eval_capture_tables",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 1401,
+            "sha256": "668461616a5eeecaf0165eabd1f18df49eba033107859749961630f5faff799c"
+          },
+          "postgres": {
+            "length": 2380,
+            "sha256": "fbfe0fe3f8e31a08d8809d8012d22c3546eccc35dcb99569144c6617a4ecf079"
+          }
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 31
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "oauth_infrastructure",
+        "sql": {
+          "length": 2537,
+          "sha256": "f7f2e8578b1d211311dfa3195bd147f4b3cf5359ec6dbc6f240ab09dae511a87"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 32
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "admin_dashboard_columns_v0_26_3",
+        "sql": {
+          "length": 1357,
+          "sha256": "70415fabfb02cabf71f86cfacfaf1649873e8afeffc592ea5a7b11252a39797b"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 33
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "dropInvalidConcurrentIndex"
+          ],
+          "sha256": "2c8b4f5af20cc2383e908b306cf8fc74d83cfd6374cca63683f12df66f0630b9"
+        },
+        "idempotent": "absent",
+        "name": "destructive_guard_columns",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 34
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "auto_rls_event_trigger",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "postgres": {
+            "length": 4419,
+            "sha256": "16d324077d65bfa65e1da68cd0d18eee103d30fc147dacde3763698e8b259449"
+          }
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 35
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "subagent_provider_neutral_persistence_v0_27",
+        "sql": {
+          "length": 536,
+          "sha256": "a94ebe336ed7eb0f6c518673e1d6df9a40bd50d5eeefe278b740c6c53769e89b"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 36
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [],
+          "sha256": "4926e92799326cf9eb63c9d902e81be8d69b009511c2bf5203b3c25af0857990"
+        },
+        "idempotent": "absent",
+        "name": "multimodal_dual_column_v0_27_1",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 39
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "pages_emotional_weight",
+        "sql": {
+          "length": 106,
+          "sha256": "05dc829c38ad81b808596cefbf258e6135eb18adc04674dedd17198753f60b29"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 40
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "dropInvalidConcurrentIndex"
+          ],
+          "sha256": "54c70ca2b3c2da0744b16575edba862df819d9d84579f80155bbed5e49d98ec9"
+        },
+        "idempotent": "absent",
+        "name": "pages_recency_columns",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 41
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "eval_candidates_recency_capture",
+        "sql": {
+          "length": 593,
+          "sha256": "4ed03cca3a5ac13292c47d60774c0765d29b8fc4d6e22b213a2a989ddea2299f"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 42
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "takes_resolved_quality_and_drift_decisions",
+        "sql": {
+          "length": 3183,
+          "sha256": "b3606e313e861a1495908d136ac53f93f7c927adaa195c8e1f7f783087a532d0"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 1852,
+            "sha256": "351166fbcd79f2be509e39ca65ab345cac3e5222014aee7401fa0f6356b262a2"
+          },
+          "postgres": "absent"
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 43
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "pages_emotional_weight_recomputed_at",
+        "sql": {
+          "length": 98,
+          "sha256": "2b6515d9c7aac0aebadb6122f55a271d53fc87a636c44299976591d5bd0d785c"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 44
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "hnswMaxDimsForType",
+            "readExistingEmbeddingShape"
+          ],
+          "sha256": "1b22afdd03af9314166bfa2f3c8aea71aa5825be6721405a1b7a2d48478b032c"
+        },
+        "idempotent": "absent",
+        "name": "facts_hot_memory_v0_31",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 45
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "mcp_request_log_params_jsonb_normalize",
+        "sql": {
+          "length": 167,
+          "sha256": "24813662043f237199a8d6ed52bfc8c78170ce7ce8a31b76c4b79086a24e4d39"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 46
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "facts_notability_alter",
+        "sql": {
+          "length": 444,
+          "sha256": "e2991bbb43c503389928dc71928af2f196ca662900cef8c89bce31c1190b8cfa"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 47
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "takes_weight_round_to_grid",
+        "sql": {
+          "length": 786,
+          "sha256": "c4a5a3eb5fe156fd70f627959c891fcf7b33f28593c51d7936a1c8f49973a089"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 48
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "eval_takes_quality_runs",
+        "sql": {
+          "length": 1049,
+          "sha256": "27dda4b6643de314dbea82323f1a439259059acc62273ad8ddf3b45a4e6f1ff6"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 49
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "ingest_log_source_id",
+        "sql": {
+          "length": 236,
+          "sha256": "9c1d742d4b66b172572bbfaa398e6c20ae8a1970f504a4101e96437ef5c031c6"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 50
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "facts_fence_columns",
+        "sql": {
+          "length": 316,
+          "sha256": "830014a906881e3724f509befd8a8bc0b444729acef91a039fb0ab1d9fd85c32"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 51
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "eval_contradictions_cache",
+        "sql": {
+          "length": 705,
+          "sha256": "5cc4b27ec688644d6ec6be7ac315479c019133c829a9a72290dd1dc1f493e30e"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 52
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "eval_contradictions_runs",
+        "sql": {
+          "length": 1120,
+          "sha256": "c971ba5e371094e9bfdae9817f23a0898a285598e5a8215dfc863f0ec4bb5789"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 53
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "cjk_wave_pages_chunker_version_and_source_path",
+        "sql": {
+          "length": 409,
+          "sha256": "a9890b4cf6360d1b7d22e78391b5512ef8f0b04b69e02b50d05cf9b6afdb5263"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 54
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "code_traversal_cache_v0_34",
+        "sql": {
+          "length": 683,
+          "sha256": "0c0692a686a69193fec6840d45fa08762753e9cd1f1f39ffb44268f9f135fa8a"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 59
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "edges_backfilled_at_v0_33_2",
+        "sql": {
+          "length": 558,
+          "sha256": "227a2c4a4096892c7eec6f2d8f0f72b9a57b0a3cafc748b13f436ffc469dda58"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 58
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "hnswMaxDimsForType",
+            "readExistingEmbeddingShape"
+          ],
+          "sha256": "93ded971b91c2543ab09caa25632b5facfa625a226fe7b1e8c1e50f6fd04f867"
+        },
+        "idempotent": "absent",
+        "name": "query_cache_search_lite",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 55
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "query_cache_knobs_hash",
+        "sql": {
+          "length": 212,
+          "sha256": "5af566e9380fce7a99b6d9dcac32aa89cfb136188681a57c30c8cd6592659097"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 56
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "search_telemetry_rollup",
+        "sql": {
+          "length": 857,
+          "sha256": "7ac7f65a15af3a217d7d85c93c1b4fe05c66fbdc94d7bbf770a21d91d9139001"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 57
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "oauth_clients_source_id_fk",
+        "sql": {
+          "length": 2681,
+          "sha256": "ed583593d9ba98c7b7105e93df4aa3e9be4d967690a85fb3835344af920028b5"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 60
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "oauth_clients_federated_read_column",
+        "sql": {
+          "length": 107,
+          "sha256": "bf23aed0ad1f9ee4c68e03a585d1010270e80aecc2990f862b3df3cd1bb75b6b"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 61
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "oauth_clients_federated_read_backfill",
+        "sql": {
+          "length": 196,
+          "sha256": "a0d5d9bd6c3632e0d06900dd4be485a82424cd3f7b3747dab671ef2cb2bfb56a"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 62
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "oauth_clients_federated_read_validate",
+        "sql": {
+          "length": 475,
+          "sha256": "8244252192ae5c052b707f8e28cbca31677b6a5cb802d71f95c8e4e9ffce71dc"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 63
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "oauth_clients_source_id_fk_restrict",
+        "sql": {
+          "length": 436,
+          "sha256": "a5947e016c7954e6e4259fa63ad9e6887327a3abe773f16a23d9ed70412d99da"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 64
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "oauth_clients_federated_read_gin_index",
+        "sql": {
+          "length": 124,
+          "sha256": "b069e5174bf49c4c84ce8418e757aa14244c252d8817853292f503ff689ff1b5"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 65
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "embedding_multimodal_column",
+        "sql": {
+          "length": 98,
+          "sha256": "a52f387bb50fc937c2c5ef2b1528f411a9e1afa901df43bb521bdf990b4798ba"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 102,
+            "sha256": "056cbf27eab96bc6c72087cfdce0d1f19353ff28f113e90ac8ef52b87a26b2a5"
+          },
+          "postgres": "absent"
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 78
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "mcp_spend_log",
+        "sql": {
+          "length": 864,
+          "sha256": "59b6e19b9f1e8e245196db03afa0417ffa56bdd0c4a9cc674e383090fc741c0c"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 584,
+            "sha256": "64c2539632d8b936fc4466bf0546905d702cb53149019fc0e302e8787aa393b5"
+          },
+          "postgres": "absent"
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 77
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "dropInvalidConcurrentIndex"
+          ],
+          "sha256": "c0b2ad23e3eca0531e5b189e07064e7ba8772c9c1edfd8a30d72fd2ffef1e8b3"
+        },
+        "idempotent": true,
+        "name": "embed_stale_partial_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 66
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "facts_typed_claim_columns",
+        "sql": {
+          "length": 406,
+          "sha256": "d9f81e4ac743275fcbf91e3176074a9b07625407f2ed9f89f0442dbd0e6fe3b6"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 67
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "calibration_profiles_v0_36",
+        "sql": {
+          "length": 1576,
+          "sha256": "2fbc2af57169cfd23fad7815ab927b64645bbd51694f008fc6b96c3df312411d"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 68
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "take_proposals_v0_36",
+        "sql": {
+          "length": 1817,
+          "sha256": "8aea4bad97b1fd24366fd5e3d392ba07efb947fbe809a6292b128a7040b156c4"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 69
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "take_grade_cache_v0_36",
+        "sql": {
+          "length": 1025,
+          "sha256": "60b2cd8ff5450e9f165fc90052239f885f97a623ed673f43c15318ac6a3ee211"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 70
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "take_nudge_log_v0_36",
+        "sql": {
+          "length": 1130,
+          "sha256": "bf5deb5ac669651aa50b34832e3da79304c8e3c053da4bd4c3ce672aa39d797d"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 71
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "dropInvalidConcurrentIndex"
+          ],
+          "sha256": "3a223cdd911e6f1d83a58dac8ffffd02a3bc06cbe7a730629f3dbb06a861c40c"
+        },
+        "idempotent": true,
+        "name": "takes_resolved_at_trend_idx_v0_36",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 72
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "think_ab_results_v0_36",
+        "sql": {
+          "length": 760,
+          "sha256": "023e34229d7baee3f395c8da5eb692901fda7066bfbc09b9185118b38b7ff211"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 73
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "eval_candidates_embedding_column",
+        "sql": {
+          "length": 95,
+          "sha256": "b872e9b70e969160e94a3d1d40bcf0d1058c31f17478d4eae9c8d0b66be4e6a6"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 101,
+            "sha256": "ca966c0a267895210ccfbc5d7a71e8e065576b1773001f104b185b54d2181ca0"
+          },
+          "postgres": "absent"
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 74
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "op_checkpoints_table",
+        "sql": {
+          "length": 380,
+          "sha256": "7588de8f676084793e43da0cde789f761fd9804818f192534e4248a2ca052463"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 75
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "minion_jobs_doctor_run_id_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "postgres": {
+            "length": 169,
+            "sha256": "0899e4a280fedccab3443c3c33fc2316d8aa68e723ba52422b9cc36040b22c13"
+          }
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 76
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "pages_last_retrieved_at",
+        "sql": {
+          "length": 189,
+          "sha256": "e6116d9fe6eb863e91db707d7d82b9f148fb84b41d15f665ce6d10544bdf29dd"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 79
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "takes_unresolvable_quality_v0_37_2_0",
+        "sql": {
+          "length": 1040,
+          "sha256": "cc2a2415d75d7cbb158881f20ed862640c76d3025a63b4bd6ad775549d608fd5"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 80
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "pages_provenance_columns",
+        "sql": {
+          "length": 300,
+          "sha256": "5da37c13dafd92d96580eda31791367a26c446289b837fff9cc48a1e7e2e4a04"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 81
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "subagent_tool_executions_stable_id",
+        "sql": {
+          "length": 509,
+          "sha256": "9b5d68be90432f8e351df115a129429af5c28f33e2c07e1213056abb9f8ae94b"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 480,
+            "sha256": "31fbf1678a3ed707b55f8b209997a4772c38d2e8c9e2aa211d864472179d6530"
+          },
+          "postgres": "absent"
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 82
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "mcp_spend_reservations",
+        "sql": {
+          "length": 882,
+          "sha256": "82b8417e38003481c5a34b2d957317a0e9648dfc7a08288e4bf34815f65cf015"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 83
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "oauth_clients_budget_usd_per_day",
+        "sql": {
+          "length": 110,
+          "sha256": "08ba6dcc414d31d4b4c4f2f64977878e1085b3410f3e4fdee86e161c5ef3f8fe"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 84
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "oauth_clients_agent_binding",
+        "sql": {
+          "length": 834,
+          "sha256": "c06b2dbfe916f5f4bcf0abd469bb52ff48c9b29dd416d89b9a995a6e67e0018d"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 512,
+            "sha256": "c312a70c74676089e5fa84283c42b94b183c1d87b90b67ac1cc3ab7e0ca0b7d1"
+          },
+          "postgres": "absent"
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 85
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "page_links_view_alias",
+        "sql": {
+          "length": 104,
+          "sha256": "68c0641e6730fd130ccb9f4a57e46bfc6c47c33467e9a42f369926d3da60b1cf"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 86
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "takes_kind_drop_check",
+        "sql": {
+          "length": 73,
+          "sha256": "acfa597fbd4132c8238a3139201fd6fbf99df136db58a11f4bb2a923e6039127"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 87
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "eval_candidates_schema_pack_per_source",
+        "sql": {
+          "length": 107,
+          "sha256": "48043c0a95bb75b3fba10bc9e7d14e7affc77436d07cda1d5dcd135275a4a6d2"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 88
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "facts_event_type_column",
+        "sql": {
+          "length": 71,
+          "sha256": "38e4ec26a3e1382e1eaf677034db5de60065ed81001b7b78eac21b27f642b060"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 89
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "contextual_retrieval_columns",
+        "sql": {
+          "length": 476,
+          "sha256": "08eb084f347f5ee25f1765aa479a1c8eec02aa64460a178954cbfa8e8164a587"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 90
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "dropInvalidConcurrentIndex"
+          ],
+          "sha256": "e87972b59b9ca8c2d9710e8bd6a5c1e39be1b9f9b9393f09922f3304da44f7d7"
+        },
+        "idempotent": true,
+        "name": "pages_generation_trigger_and_bookmark",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 91
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "sources_github_repo_index",
+        "sql": {
+          "length": 146,
+          "sha256": "42fe528f27339c732023e6570f5545b3e7b2768f6d88527c02c631358efd05ff"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 92
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "minions_v0_41_audit_and_budget",
+        "sql": {
+          "length": 2648,
+          "sha256": "b4cd59281dec1e4bf674724e83564a009762ebd797b85b18b2ab59f07e08c550"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 93
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "take_domain_assignments",
+        "sql": {
+          "length": 1013,
+          "sha256": "66d17ddd1290c821a7cd93388f4dc1bef1503f58776b6dc6bd2b0641b623c044"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 602,
+            "sha256": "37f6153558d5ca6c740af4aa6844fa50f62225927da03a02ccedb885a40a9c35"
+          },
+          "postgres": "absent"
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 94
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "links_link_source_check_includes_mentions",
+        "sql": {
+          "length": 248,
+          "sha256": "7f0d5b2472947272decc7ee4074966a563bcf2fd55a3e9f6ca87fa52740ebe05"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 256,
+            "sha256": "d0c11a195cbea50c3f49c7114ff68a47a618ad69da71987cbae039187122569d"
+          },
+          "postgres": "absent"
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 95
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "dropInvalidConcurrentIndex"
+          ],
+          "sha256": "5927fb7afed18ae5e1b433cc73e9d919afa7aab9da83f5d18b1ec11515b6eec7"
+        },
+        "idempotent": "absent",
+        "name": "facts_extract_conversation_session_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 96
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "dropInvalidConcurrentIndex"
+          ],
+          "sha256": "851385140fa8af0e7295c3df4ccddbe163a8d7adfdadf98948d875078cd7b580"
+        },
+        "idempotent": "absent",
+        "name": "pages_dedup_partial_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 97
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "gbrain_cycle_locks_last_refreshed_at",
+        "sql": {
+          "length": 193,
+          "sha256": "85608658197e23bab912f3fcd634f331466a32e4131807ac3195b8d7ebb399b2"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 98
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "conversation_parser_llm_cache_table",
+        "sql": {
+          "length": 507,
+          "sha256": "ad3751c297e695e0ed158c59f461cfd7ec231bfd459365968b4c2738d8b96d39"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 529,
+            "sha256": "739a5c0debbf5865992761dffb94428eeeff3a9297085fd5b790adcb35d49542"
+          },
+          "postgres": "absent"
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 99
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "links_link_kind_column",
+        "sql": {
+          "length": 143,
+          "sha256": "4d8963d1d8d7fc06f6dcff167654f72d8981f398d0dc90e917797cf2a3be790f"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 149,
+            "sha256": "e4fec8e2fb6a8d8316cfdf436addf334addc02a89d00bc1588e19420a2312e01"
+          },
+          "postgres": "absent"
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 101
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "timeline_entries_source_in_dedup",
+        "sql": {
+          "length": 172,
+          "sha256": "c7a48193dfc3c16cfe8fcb3787e2e042ce79ae9b7839d8f5e847232507465898"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 180,
+            "sha256": "b655661df34f746823411e24733a86220b2cdfc8d3439a8e9a5d68b3d06c3a7e"
+          },
+          "postgres": "absent"
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 102
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "dropInvalidConcurrentIndex"
+          ],
+          "sha256": "9be33dd868c0fd38696f66fc8e9eabf63064df14f454ac2e75cac71c5167cd64"
+        },
+        "idempotent": "absent",
+        "name": "migration_impact_log_and_priority_recent_idx",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 103
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "dropInvalidConcurrentIndex"
+          ],
+          "sha256": "ae6981d0217625e147058f4098b3c4a6626fb732a7027834327ad3b00d66b6df"
+        },
+        "idempotent": "absent",
+        "name": "pages_atom_source_hash_idx",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 104
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [],
+          "sha256": "e888d93686bdb9096bda4cf28fde19d6a424cc2fee5166091e8df98a7b2377d6"
+        },
+        "idempotent": "absent",
+        "name": "slug_aliases",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 105
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "extract_rollup_7d_table",
+        "sql": {
+          "length": 637,
+          "sha256": "3286dd7eee5628bbf5934f1cd2a3c18feabfe8839f306279fd968931aa18b9c7"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 106
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "page_generation_clock_and_statement_trigger",
+        "sql": {
+          "length": 818,
+          "sha256": "38c3d95d7215658fe7a74a41dafdd7cb905a9cc8faf82c2abbbec1fe41e18a7c"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 107
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "pages_embedding_signature",
+        "sql": {
+          "length": 85,
+          "sha256": "010bebc671bca941c6c3e2452149aaee90c1a7ffecf0fe927aaba5b3dc187826"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 108
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "sources_newest_content_at",
+        "sql": {
+          "length": 74,
+          "sha256": "5376215a2839755486f465abe15ed129b8e89e3e6502e531ef873a4a5bf841b0"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 109
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "page_aliases",
+        "sql": {
+          "length": 544,
+          "sha256": "51eac3f15fbc7d5c2fcb1abe9de097c89cb5fb44dac01ae64fd439ac82edcccb"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 110
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "search_telemetry_rank1_columns",
+        "sql": {
+          "length": 520,
+          "sha256": "3c4f96d8510d99c96d1beaa7e005a4f7c5a77aa34e4df8ed46e8bf13959155bb"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 111
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "dropInvalidConcurrentIndex"
+          ],
+          "sha256": "d163eaf372e4245cfe3de589a42829d9e7208b57b56b6cae597c5a4e598109ee"
+        },
+        "idempotent": "absent",
+        "name": "pages_links_extracted_at",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 112
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "links_link_source_widen_for_wikilink_basename",
+        "sql": {
+          "length": 269,
+          "sha256": "0a9beb44da9f5005d1d9619e0ae6c6947eb3ef46d3b26334b9b2d14c700d13f6"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 277,
+            "sha256": "f94aa9175873928b9a62d265f40cd963ef4511a1d1c7ffb678479adcea51503d"
+          },
+          "postgres": "absent"
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 113
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "links_link_source_check_kebab_regex",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 274,
+            "sha256": "503b075b4f4fd52465b297ba5762b4225ab18880cea8ecd9d9d0bb6292060803"
+          },
+          "postgres": {
+            "length": 355,
+            "sha256": "0ad8f3532d7859fe87ae79710ddee4d54bc874e959659bafcdb7760f1a467c02"
+          }
+        },
+        "transaction": false,
+        "verify": "absent",
+        "version": 114
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "op_checkpoint_paths_append_table",
+        "sql": {
+          "length": 426,
+          "sha256": "8140c6c0374cc6f032002c7e5b0dd2817f30675119a98ac80966e22d39f2054d"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 115
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "code_edges_source_backfill_and_callee_index",
+        "sql": {
+          "length": 711,
+          "sha256": "19e2bc023c0c9d827243140ae2639e56f8250e66c4453f0b55258f7ffdfdeea5"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 116
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "context_volunteer_events_table",
+        "sql": {
+          "length": 770,
+          "sha256": "bd39b4b3f0afaaf40873bb142e49c2ba4219a95acb049c658cdb87e0022749f3"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 117
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "page_generation_clock_sequence_swap",
+        "sql": {
+          "length": 867,
+          "sha256": "7a4645e59b9a006eafbecd224d33b0d0404a6d9a645400d367395ca8199dd42d"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 118
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "op_checkpoints_completed_keys_array_check",
+        "sql": {
+          "length": 623,
+          "sha256": "5570b519c54e7a0221d70d635dd6f2607a72596fdd30fc1c520baa6a8de2c345"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 119
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "schema_lint_hardening_search_path_security_invoker",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 638,
+            "sha256": "dbb2c8a78c2ec59f5c501029a220b2080a956687a598ee043cc7db4a89976a18"
+          },
+          "postgres": {
+            "length": 726,
+            "sha256": "9d28b897c52b6496cad2b1e61b463790192700b9d3bbfbf507a92f4f15e99948"
+          }
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 120
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "timeline_entries_event_page_id",
+        "sql": {
+          "length": 805,
+          "sha256": "6431e537ac621bafef47d94267e4ae9a0ea724af8c044dd86262aecd2b14f8b3"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 121
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "facts_ontology_dimension",
+        "sql": {
+          "length": 640,
+          "sha256": "74a77a788a6951911bba0e484821710975bbb9af86c1e16a93608a528f49805e"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 122
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "getFtsLanguage",
+            "migrationNotice",
+            "quietMigrationNotices"
+          ],
+          "sha256": "9198c92ae907502a51d4f61c5bf0092f2747cef69d9e30db2a7e2a0179f43e4c"
+        },
+        "idempotent": "absent",
+        "name": "configurable_fts_language",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 123
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "getFtsLanguage",
+            "migrationNotice",
+            "quietMigrationNotices"
+          ],
+          "sha256": "fcc3cf30e9562fbb2a23be6725dadb9c134082eea9a4a462d850afba269a3d14"
+        },
+        "idempotent": "absent",
+        "name": "page_search_vector_drop_compiled_truth",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 124
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "take_proposals_per_claim_idempotency",
+        "sql": {
+          "length": 232,
+          "sha256": "184cc87470e62a43a4447acc2184793f2360808495dceff67bd729ec97fddabc"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 125
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "session_context_state",
+        "sql": {
+          "length": 604,
+          "sha256": "a5bb4bea7f4da28048bfaaf207e21dc88b4284df8201aecae073acf8a546dc30"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 126
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "oauth_client_surface_and_minion_queue_index",
+        "sql": {
+          "length": 276,
+          "sha256": "9a0994127a4f1cc91962fdd0dc4e78a9f25b555843d4398e147b82e50f8c3b6d"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 127
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "minion_jobs_timeout_backfill_and_duplicate_cycle_cleanup",
+        "sql": {
+          "length": 2049,
+          "sha256": "f63778da2f0e0ba04254caff47522cf4149e341507f3e4a6d3808f32e6b7e673"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 128
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "dream_verdicts_triage_v1_columns",
+        "sql": {
+          "length": 460,
+          "sha256": "68458c653f5a9d2dc58649659149fc2197fbd77831bbb60c4b599867920fb6ab"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 129
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "minion_jobs_lock_duration_ms",
+        "sql": {
+          "length": 338,
+          "sha256": "f1c5cc9d90f541483329024016b26ebab89595fe602581d98427160c1c066b87"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 130
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "drop_job_wide_subagent_tool_use_id_unique",
+        "sql": {
+          "length": 110,
+          "sha256": "70d96d6072cfd90652b5c49759936a17a7ba224ab3c384c4c38d8e904e243a8b"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 131
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "session_context_state_checkpoint_manifest",
+        "sql": {
+          "length": 126,
+          "sha256": "06f680a746f6e8445d834791a26e586a7390c14fc7fe0217dd44166d430f16aa"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 132
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "content_chunks_embedded_text_hash",
+        "sql": {
+          "length": 88,
+          "sha256": "dbad93f23098b206335854c432d34a0796d56e6fd0c47933f3ba86195b8f9b73"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 133
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "dropInvalidConcurrentIndex"
+          ],
+          "sha256": "6ff82ba7b13e4f389e18260879297cbe9ddc06c8eb42810d82277598bde49a5a"
+        },
+        "idempotent": "absent",
+        "name": "restore_chunks_embedding_null_partial_indexes",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 134
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "facts_event_time_index",
+        "sql": {
+          "length": 169,
+          "sha256": "265f67417717536c85ba7857278c37caa3b0ba6cc1433e10481ac208ebdad278"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 135
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "minion_private_queue_owner_metadata",
+        "sql": {
+          "length": 754,
+          "sha256": "c109eaef77f3e5633f8ca57b1dfd8fd715cb76bbaeaea4532c4f58db2ce2d970"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 136
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "entity_identities",
+        "sql": {
+          "length": 810,
+          "sha256": "975308f3280d1131bd46ae119a1ca1adb3f286ce1da38f043fb11db82bb8301b"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 137
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "timeline_dedup_md5_summary",
+        "sql": {
+          "length": 177,
+          "sha256": "1a567353987c1ed294fb1cd1fd5bec5692d792b9ae461fc19b6b3c2cb3261ee5"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 138
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "migrationNotice",
+            "quietMigrationNotices",
+            "repairLegacyTimelineSourceRows"
+          ],
+          "sha256": "6d830d41fc69551ec524a791124a576bdcbb49be56a221eb6f5084b311589a19"
+        },
+        "idempotent": true,
+        "name": "timeline_legacy_source_split_repair",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 139
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "chat_usage_log",
+        "sql": {
+          "length": 754,
+          "sha256": "dcbb68de096010412c9c72cc6cf7d9007bebb9322490fbe44ae3939f4c5477e0"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 140
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "extract_rollup_expected_limit",
+        "sql": {
+          "length": 123,
+          "sha256": "11c55343d48451b34bf24573d2636dbb99e8f5b50d614f3391e9139d60620870"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 141
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "hnswMaxDimsForType"
+          ],
+          "sha256": "f5a35e2d7171eb5d7241e33efe083b456ca6f7ceafcbce043e0d7a99f5b53569"
+        },
+        "idempotent": true,
+        "name": "takes_embedding_dimension_matches_config",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 142
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "dream_verdicts_ttl",
+        "sql": {
+          "length": 491,
+          "sha256": "e8589ced1c87791339c4e1af424b72488ef5b92ad5cea6273eb256c0484783bb"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 143
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "hnswMaxDimsForType"
+          ],
+          "sha256": "7460967662667d789d270cfb23111f1aebb07cf187f9292ccc3b85e56b4da021"
+        },
+        "idempotent": true,
+        "name": "open_loops",
+        "sql": {
+          "length": 2903,
+          "sha256": "3acc82533bf34c0f96005b13e5659773c69bc1dac601de95b395ac1348281b3c"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 144
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "facts_kind_idea_alter",
+        "sql": {
+          "length": 422,
+          "sha256": "964096f9a3c92bb0666a0028d75157fe8caed86cd3793035fe672ad1373c4ee3"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 145
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "extract_atoms_transcript_state_table",
+        "sql": {
+          "length": 692,
+          "sha256": "6267484dca484a94771f9f204fbfa14b18f942ac9b340160972a540bdadfd201"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 146
+      },
+      {
+        "handler": {
+          "form": "identifier",
+          "helpers": [
+            "repairLegacyClientGrants"
+          ],
+          "sha256": "54399b580e29f8f9b53a071c1e4971339cb4ceb8608c4ae227b8216490522a4b"
+        },
+        "idempotent": "absent",
+        "name": "oauth_client_capability_grants",
+        "sql": {
+          "length": 1111,
+          "sha256": "3738308de991923f759ef68108cc85fd7dc50e31f71cbe68ea198aeccf3c86a2"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 147
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "durable_fact_withdrawals",
+        "sql": {
+          "length": 7119,
+          "sha256": "2fadb7562ef1fe8faf31d345b44f0a2679e9631aa2873261ae0d3f4df6482a4c"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 148
+      },
+      {
+        "handler": "absent",
+        "idempotent": "absent",
+        "name": "minion_submission_authority",
+        "sql": {
+          "length": 1613,
+          "sha256": "f08bb247e1c6089ec1cc6d8c0f9d5b0182a3fbe30ea8cb9cfb556a63b5258172"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 149
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "canonical_page_revisions_and_guards",
+        "sql": {
+          "length": 5838,
+          "sha256": "70f4622c58b9c64472f914a31e0517a56e508358f51ea8264ee3cd81aa948802"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 150
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "durable_concurrent_persistence",
+        "sql": {
+          "length": 15869,
+          "sha256": "d0b1075dace5e6e8f3b487591986a2b201ae243ab763c3b5996f1c7dbf7d691d"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 151
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "unique_lock_acquisition_tokens",
+        "sql": {
+          "length": 118,
+          "sha256": "d6c3916676df73d411bdf4fab91ff4b432d4b9f4a89d5aa2fa8b9594f4975a8b"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 152
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "ACTIVATION_SERVED_REVISION",
+            "drainConcurrency",
+            "measuredRoundTripMs",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "textRebuildDuration"
+          ],
+          "sha256": "71f3c55940d2df4e75ea88bc106f433c4973855cc92a0e8f6ff26bccc76c6c27"
+        },
+        "idempotent": true,
+        "name": "verified_text_projection_activation",
+        "sql": {
+          "length": 7981,
+          "sha256": "e3d42430bc12655abf281a9e75ec2b68bace3e99ae30ff84fe28db8d0f8a33a8"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 153
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "preserve_sanitized_page_search_vectors",
+        "sql": {
+          "length": 6994,
+          "sha256": "94518706999daa7b1a65c7ae44f2ebaf63de0365bd13e3c9fb3b3eca443f3824"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 154
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "recoverable_postcommit_persistence_effects",
+        "sql": {
+          "length": 2388,
+          "sha256": "61fd2a509a9628fb3c9df5027993ca3daf179eb2a7d867b292da263a3b228b1f"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 155
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "managed_alias_and_source_checkpoint_guards",
+        "sql": {
+          "length": 9045,
+          "sha256": "f7d3b59ba5c21da19d9afa0ef0b5bff01aa735ce9f4b3137d1f293283f13a459"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 156
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "recoverable_source_topology",
+        "sql": {
+          "length": 1025,
+          "sha256": "e5ab627da1b133fc2cfab26f219ee2706360459bfb3e3d001200338d80e76805"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 157
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "canonical_version_deletion_state",
+        "sql": {
+          "length": 70,
+          "sha256": "76d7f8c60bf0ca1b38e2e56d7f58a12f57eb99aac78f85bae78c95752b1cc460"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 158
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "index_retained_publication_recovery",
+        "sql": {
+          "length": 132,
+          "sha256": "e22267d1ebbd9d6eb834bb094feb616efab36455f1e02f66dfdb8b16330d60ba"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 159
+      },
+      {
+        "handler": {
+          "form": "identifier",
+          "helpers": [
+            "verifyProjectionStatistics"
+          ],
+          "sha256": "7178baed9f8041210a6663f8d111176fad1df659b3fabee72642cdde30af387c"
+        },
+        "idempotent": true,
+        "name": "current_text_projection_planner_statistics",
+        "sql": {
+          "length": 197,
+          "sha256": "3f535ed343555b3fbbfcf749eb6a3fe9983862b95ee1b0b9c7551a9f987dfd93"
+        },
+        "sqlFor": {
+          "pglite": "absent",
+          "postgres": {
+            "length": 264,
+            "sha256": "dfea678633ca5f4abe3104cd717452d19d9ce30bec8457d910a9b78571abb912"
+          }
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 160
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "index_pending_text_projections",
+        "sql": {
+          "length": 195,
+          "sha256": "a7151f0c669007c208cccb411c74cdefcfadf494fa3c00ef8513c479f12045f7"
+        },
+        "sqlFor": {
+          "pglite": "absent",
+          "postgres": {
+            "length": 275,
+            "sha256": "1e7d4881726a481d58f0f17196c292fd7bbe64d9993edba5d816cd5b1e9ce21f"
+          }
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 161
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "source_ingestion_receipts_with_policy",
+        "sql": {
+          "length": 2377,
+          "sha256": "a8d3db42b3730d9e2978d2e8ef4373e8b847894be44f64e65998de88e43fbff9"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 162
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "derived_atom_page_scan_state",
+        "sql": {
+          "length": 3009,
+          "sha256": "e2bf98ab12a9b9cb899413a1fff66c3432d63875ac338845d7f5dc094fc00cc8"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 163
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "shared_brain_skills_and_membership",
+        "sql": {
+          "length": 16782,
+          "sha256": "090ecc3e540eef46283dae087eff9e3aec0f54b0379820c43238b01cd3cc15c7"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": {
+          "form": "arrow",
+          "helpers": [],
+          "sha256": "b3406b23ba3f1c0147ab1522bbaa4710886c4686f005e32d71dff920ee4ea88e"
+        },
+        "version": 164
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PERSISTENCE_DATABASE_PENDING_INDEX_SQL",
+            "dropInvalidConcurrentIndex"
+          ],
+          "sha256": "e05c480fcd77263a1548e6b71b2d96f63da1c3e760806da1ad29e098076e3118"
+        },
+        "idempotent": true,
+        "name": "index_database_only_pending_writes",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 165
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "fact_embedding_identity",
+        "sql": {
+          "length": 9190,
+          "sha256": "ef492dcb34e0030b656ec7fde289df1a5ae6604738181cd55e1ac9d3ccb35b8e"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 166
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "facts_superseded_by_set_null",
+        "sql": {
+          "length": 302,
+          "sha256": "189cf70f27cd78f19d92478f04592133698894a7ae643b365dddf0b8a0245233"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 167
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "dream_synthesis_completions",
+        "sql": {
+          "length": 255,
+          "sha256": "612f7b714b0ac979069aac1dbfdb0218eb79121a53fe92e1e75216a54c265fe5"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 168
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "fact_withdrawal_subject",
+        "sql": {
+          "length": 7091,
+          "sha256": "bca3218195679b2303adc09d1e2e795b11afa2c92f5014e8fc352b87ce8929b1"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 169
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PERSISTENCE_EFFECT_PARKED_INDEX_SQL",
+            "dropInvalidConcurrentIndex"
+          ],
+          "sha256": "5684db9df02f16f290502792de7ec89fbffd41e9469f474f9b15456c706568e5"
+        },
+        "idempotent": true,
+        "name": "index_parked_persistence_effects",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 170
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "content_chunks_embedding_input_hash",
+        "sql": {
+          "length": 90,
+          "sha256": "44ccfcd6357eb43252a98065a35ae1576429e9583ac0a941b9129b4c782d627b"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 171
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "dropInvalidConcurrentIndex"
+          ],
+          "sha256": "df76ce97f1179c046abe29b80c04ef75c653f630f540699d3386e3adfdcb9c99"
+        },
+        "idempotent": true,
+        "name": "pages_safe_chunk_pending_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 172
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "dropInvalidConcurrentIndex"
+          ],
+          "sha256": "aa321180cd2b75e4fb92b5b15a5672e1098580bb10eb8095d0db31bce4eee4d7"
+        },
+        "idempotent": true,
+        "name": "minion_jobs_dead_subagent_finished_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 173
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "fact_withdrawal_normalized_fingerprint",
+        "sql": {
+          "length": 7835,
+          "sha256": "709332a33224829c406288bd80f0ac57c294034bf3601c62f3e99cd398e68857"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 174
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "tags_tag_source",
+        "sql": {
+          "length": 58,
+          "sha256": "79f9311a329170e6259ebe0bbe3479dd75456e70f5e9d227ff820cab4727710d"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 175
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "migrateConnectorCheckpoints"
+          ],
+          "sha256": "d639ba21d5c97dd017859e9a80e343515a2d6ba9934cd96f4c88c82fee2575a2"
+        },
+        "idempotent": true,
+        "name": "connector_checkpoint_stable_identity",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 176
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "pages_database_only_reason",
+        "sql": {
+          "length": 69,
+          "sha256": "81db09b58d42602c4991e28536e778617f218f4fb59b70b6a583ab71cee0e4f4"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 177
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "persistence_writer_version_stamps",
+        "sql": {
+          "length": 639,
+          "sha256": "485b3cb73e1fd064c1117a2696c0a55dcc94849876b08075c8b430d1f927f1bf"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 178
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PERSISTENCE_SYNC_RUN_INDEXES",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "7e7a8d3d5494a28590a5cc062f05cd090a735bf35aadb8a56c5f3cbb2687c8a1"
+        },
+        "idempotent": true,
+        "name": "persistence_request_sync_run_indexes",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 179
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "pages_links_attendance_blocked",
+        "sql": {
+          "length": 178,
+          "sha256": "bc97634375148dbcba33e7cdb868a34f93b15ae61f7aea17325a60d81ea5b4de"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 180
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "seedConnectorDispatchAttempts"
+          ],
+          "sha256": "c34d9364fedc5bd039311806871c09bbf172363920a9d7c6f8c2b370194a9ff5"
+        },
+        "idempotent": true,
+        "name": "connector_dispatch_attempts",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 181
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "page_versions_source_path",
+        "sql": {
+          "length": 68,
+          "sha256": "1a4363f67e3f224fd6b967c18c4cf83befb6516ff7d4f7bbadcf08929262d11b"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 182
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "persistence_mode_epoch",
+        "sql": {
+          "length": 365,
+          "sha256": "10f53615c02f94bc339aa4b533ebee27c9f907206b4b5a7c9d507af49772e7ce"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 183
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "decision_receipts",
+        "sql": {
+          "length": 2716,
+          "sha256": "52fbd2953179f3124604362c4c2cd200349d5e45a14bc5866a41fafe537fd9bb"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 184
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "decide_calibrations",
+        "sql": {
+          "length": 1274,
+          "sha256": "bd2193c2b2bb6ca8c856a1ba9b1adb731c3bb1949ecd6c95fcaa307568872931"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 185
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "decide_proposals",
+        "sql": {
+          "length": 1578,
+          "sha256": "a6b48e0223120c874556adf9e38fd6a435287730dd417ee578d0fe71db090687"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 186
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "FACT_RELINK_TABLE_SQL",
+            "FACT_UNLINKED_INDEX_SQL",
+            "dropInvalidConcurrentIndex"
+          ],
+          "sha256": "b4d519036887e9ba4f75e78b94982150f0f1b26a5f2c01ae5c7796d0cfdceed8"
+        },
+        "idempotent": true,
+        "name": "fact_relink_attempts",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 187
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "facts_ontology_stint_dedup",
+        "sql": {
+          "length": 264,
+          "sha256": "4b1e09f341664813647809462824659f7eea74998e3a4be8600d251428127bf5"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 188
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "pages_credential_projection_pending",
+        "sql": {
+          "length": 757,
+          "sha256": "8aa1667978e6e6f065afd4e0344cf0547bc03665a549ed7a5a8fdcd984cb14f5"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 189
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "sources_upstream_observation",
+        "sql": {
+          "length": 230,
+          "sha256": "ceb897a20d7e90a9a8cb07d6961337edf718671815ff71ff4655a56d125c96a7"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 190
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "ALIAS_TABLES"
+          ],
+          "sha256": "45224f500afd55c6199d9f667887c44bba7a3d463e925334e4486c7d18117a28"
+        },
+        "idempotent": true,
+        "name": "alias_source_cascade",
+        "sql": {
+          "length": 1559,
+          "sha256": "7cb560db434807adbc5c12519cd113046ddfebc8e033b6fc0a13f4be9deb8d56"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": {
+          "form": "arrow",
+          "helpers": [
+            "ALIAS_TABLES"
+          ],
+          "sha256": "052f104e335dfd940101c094e4d3aff16229d0ef5cf8ae59334eb9341a66d95a"
+        },
+        "version": 191
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "take_embedding_identity",
+        "sql": {
+          "length": 9190,
+          "sha256": "ca435c0a121d0b75dbc0d143fda1cfa3495d539a0bdc5a040832703731c120e9"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 192
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "f1_write_attribution",
+        "sql": {
+          "length": 19984,
+          "sha256": "2fdfb7f56caa18883a6c69bce7f1a54d6c9280a1c161a696373aacdfdfd3d274"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 193
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "f0_worktree_refreshes",
+        "sql": {
+          "length": 1096,
+          "sha256": "19344005bafce35a597dfde19cb4d8cfc69ef384040c4c457db09a676af2184a"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 194
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "f3_access_token_grants",
+        "sql": {
+          "length": 526,
+          "sha256": "bc3bdf2bd654361bc702eee485a7c80366c1600c83c29d351d32b7491ee7589b"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 195
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "f4_planner_stats",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 3861,
+            "sha256": "883c394d57cff1da1713c2f5796ffd9222a6233ae9fc9f963ffe9c536c260568"
+          },
+          "postgres": "absent"
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 196
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "managed_guard_null_source_fallback",
+        "sql": {
+          "length": 8505,
+          "sha256": "aa65360fad64b34f449a9acab91aecc587ed16b7317cd3798a478cdbece59b7f"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 197
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "publication_failure_detail",
+        "sql": {
+          "length": 8596,
+          "sha256": "7d3e4f5a515b7b28607bca82779c42c2c3e29a77b398f84b3dcd7c788fbebd2e"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 198
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "chronicle_page_state",
+        "sql": {
+          "length": 2006,
+          "sha256": "61460c4cefdcc4a6552ee0fe5595d1bb72a3f15012d89d01cf363cc62ab6f18b"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 199
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "sync_hold_page_index",
+        "sql": {
+          "length": 142,
+          "sha256": "0b4978889af397294e5793f9f68968c06c5d52aeb7dc51dcfe7536e2a90e5e43"
+        },
+        "sqlFor": {
+          "pglite": "absent",
+          "postgres": {
+            "length": 216,
+            "sha256": "c61746809b754cfdae37a083465277079995534ec15223eccc81bccefc97f7ac"
+          }
+        },
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 200
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "persistence_graduation",
+        "sql": {
+          "length": 1544,
+          "sha256": "31f8ee106899654c171734f7862df85b9916da59f1c06a4442ad071daa454553"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 201
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "migrateLegacyTokens",
+            "migrationNotice",
+            "quietMigrationNotices"
+          ],
+          "sha256": "c9c0d95a39855d618deba658ac99c5294047183f38f8abbb92c49d0196021b01"
+        },
+        "idempotent": true,
+        "name": "legacy_token_grant_conversion",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 202
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "oauth_client_grant_axes",
+        "sql": {
+          "length": 179,
+          "sha256": "3bc9490443e69f225bf65df711dbe889a52300ae2b1d5ab977206456c6ed22c8"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 203
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "links_temporal_state",
+        "sql": {
+          "length": 4769,
+          "sha256": "15e280730953a6e77a011b5a70ae657ff77442168adf7993f2ea4db8ddef6d88"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 204
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "minion_spend_authorization",
+        "sql": {
+          "length": 2517,
+          "sha256": "2cbd58159c902a81c6364652154e2b09995714dfbd380d035eb3bdfc889c002b"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 205
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "entity_mention_index",
+        "sql": {
+          "length": 2442,
+          "sha256": "c76f74797f3bcc52158c7d8be80ab16bbbd2820d1732203aeaa796f4fec339b6"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 206
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "retrieval_feedback",
+        "sql": {
+          "length": 2490,
+          "sha256": "d1e3de98a671e85253ee73b0e67ccf297ba16c663832560c20f88788c1c43600"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 207
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "delta_per_arm_cursor",
+        "sql": {
+          "length": 449,
+          "sha256": "7ffafdab8ee63691d5fc45ad459540579285f21ad929e022a79100006e2e11e5"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 208
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "page_facts_reconcile",
+        "sql": {
+          "length": 588,
+          "sha256": "f29640b05b0676eaa08c2bb65e8bfd1525021b8548848247761233d8b309b93a"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 209
+      },
+      {
+        "handler": {
+          "form": "identifier",
+          "helpers": [
+            "ISSUANCE_CLOCK_SLACK_SECONDS",
+            "TOKEN_TTL_MAX_SECONDS",
+            "TOKEN_TTL_MIN_SECONDS",
+            "clampOAuthTokenTtls",
+            "grantFromRow",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "sqlQueryForEngine"
+          ],
+          "sha256": "76aab609fde72769fdac91a4ae5cca12d693bcc4eda22ce76ce253b7439926bb"
+        },
+        "idempotent": true,
+        "name": "clamp_oauth_token_ttl",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 210
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "function_search_path",
+        "sql": {
+          "length": 3592,
+          "sha256": "8fa476fd41a3c386239b5d69c77fe5c6a8f32c005add1b9ff96d518c6fbceeb6"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 211
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "decide_review_proposals",
+        "sql": {
+          "length": 1700,
+          "sha256": "8a20d8dac7096056bb53512bcb34316d15d44582b7d9b0f4f6fff3891c9daac3"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 212
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "core_edit_notices",
+        "sql": {
+          "length": 721,
+          "sha256": "d025431d38cc094b0f5ea0b852fa2a8c288a67c10c61cdb5a16c72bee8e7dd1f"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 213
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "wanted_links",
+        "sql": {
+          "length": 1422,
+          "sha256": "9f86606532990d1946206c23c7dcb0134bfbde881c5a63653b442d355d6042d8"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 214
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "facts_attributed_to",
+        "sql": {
+          "length": 11066,
+          "sha256": "84a3ea306d0aba68e6c9da9e1aa392344ad01f58aae41009b9fd6af658d9a130"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 215
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "chronicle_campaign_stamps",
+        "sql": {
+          "length": 559,
+          "sha256": "a8eccca165c3a93ce31f7f1f77cd28f4a0968b0498ba962d07c199bc680942a8"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 216
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "persistence_request_claim_phase",
+        "sql": {
+          "length": 84,
+          "sha256": "830bd460b2c241fe7d09818ad43f630956bc53a9f3e2d66bca5d62750c6d55dd"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 217
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "purge_legacy_worktree_manifest_files",
+        "sql": {
+          "length": 798,
+          "sha256": "60e812f52a977b94f1c0a3fa3657a3ec9394f09ff48dbef04550eb2b89f7d084"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 218
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PAGES_RECONCILE_NAME_INDEXES",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "307c6ea0c0366c8664ee6bf04782a136d9e07daf3d88606ce168d30a0e20bf81"
+        },
+        "idempotent": true,
+        "name": "pages_reconcile_name_indexes",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 219
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "persistence_request_preparation_attempts",
+        "sql": {
+          "length": 148,
+          "sha256": "c33c596845b68c9a58cde204e44ae082e6d664bc7fe31f9a2a6f21b50231c190"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 220
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "chunk_embedding_pending_since",
+        "sql": {
+          "length": 897,
+          "sha256": "ba56b68f73e85332abfab79b4d36b2bd174ca57886d9191e05a21d14c3a38144"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 221
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PERSISTENCE_COMMITTED_WATERMARK_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "2c85f48116c5262f6ddff8e57665135247fc5867480c069d70c835e3c27e837d"
+        },
+        "idempotent": true,
+        "name": "persistence_consumers",
+        "sql": {
+          "length": 687,
+          "sha256": "6fb93119db92219ea691ec8ad27a664f8f369628779932ef94709318e33fe542"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 222
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PERSISTENCE_COMPACTABLE_INDEX",
+            "PERSISTENCE_SYNC_WATERMARK_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "f7130a17b685dfd2443826ec7959856c9195334273870f1233a8fb1547c1e5b2"
+        },
+        "idempotent": true,
+        "name": "persistence_serve_loop_indexes",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 223
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [],
+          "sha256": "7aeee57a0203b07ab0548523ddcfbe459f0e49f2a17d7df32647a965c7787453"
+        },
+        "idempotent": true,
+        "name": "page_retrievals",
+        "sql": {
+          "length": 939,
+          "sha256": "ad15e7b001f794e4ef42aa5936e3797588bd1e3f2d296579e92705a672a42d3a"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 224
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [],
+          "sha256": "2659c6afb6f5c7aa3e5b10c5d5b26b635325ff9e918b8837437027d777eeb8f2"
+        },
+        "idempotent": true,
+        "name": "drop_duplicate_embedding_null_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 225
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "trust_tiers",
+        "sql": {
+          "length": 25288,
+          "sha256": "c34f05b4e89e3f72009622761a5adc15b170754a4d4dc7bf3bc3ba19082c2285"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 226
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "write_gate",
+        "sql": {
+          "length": 4007,
+          "sha256": "03a18d3c54ff533a8cbd2c7e021f98736714bcebeb491499edc1bf46cafc095e"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 227
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "memory_purge",
+        "sql": {
+          "length": 11534,
+          "sha256": "01c8c5b22a29f06b375eed76f3b7074ae0a8c5b48d72bab4fdaf631eefee06b3"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 228
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "trust_allow_rules",
+        "sql": {
+          "length": 889,
+          "sha256": "6c71ed5e5a86cb2b06ecf4430d6568fa32dcf89c2fa5fffa9a40dc694304ae5c"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 229
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "trust_generation",
+        "sql": {
+          "length": 7382,
+          "sha256": "eaeaef719418d8122b4c3676e46bef42b37987c8ed135e6cdd2bbb32c36f1848"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 230
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "FACT_PURGES_ALL_SUBJECTS_INDEX",
+            "FACT_PURGES_SUBJECT_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "13e51e81b20b251087af7c0e7b59f1dac434dbde7eedebc0f8312b346932f3f6"
+        },
+        "idempotent": true,
+        "name": "fact_purge_lookup_indexes",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 231
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "CHECKPOINT",
+            "FTS_CJK_BOUNDARY_REGEX",
+            "FTS_INPUT_FUNCTION_SQL",
+            "backfillChunkVectors",
+            "backfillPageVectors",
+            "checkpointKey",
+            "chunkSearchVectorTriggerFnSql",
+            "getFtsLanguage",
+            "migrationNotice",
+            "pageSearchVectorTriggerFnSql",
+            "quietMigrationNotices"
+          ],
+          "sha256": "b7a73381f45a5bcdc68e07cd45b2126cd7091140747f69e224abfc39bf8c7959"
+        },
+        "idempotent": true,
+        "name": "fts_cjk_boundary",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 232
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "oauth_client_registered_via",
+        "sql": {
+          "length": 489,
+          "sha256": "5767fc58a79405b9ff3bbcc291a988f42e6f41553a1bbf062c132b3306f04ba3"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 233
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "persistence_git_durability",
+        "sql": {
+          "length": 131,
+          "sha256": "7d1ffa9ac4f3f4a8ea7213dd1b49e23d485f193665eac9fdf14077c6680c7291"
+        },
+        "sqlFor": {
+          "pglite": "absent",
+          "postgres": {
+            "length": 205,
+            "sha256": "254cf68f1c5924bf19bbe7ed7951d8e83d9704a2f55611721ca5f08d6e5ff394"
+          }
+        },
+        "transaction": "absent",
+        "verify": {
+          "form": "arrow",
+          "helpers": [],
+          "sha256": "22a7e9ac067d3d7821610d62f4f60f1343fd127a8715c0e9ec4c47dd475bdac8"
+        },
+        "version": 234
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "migrateAutoThinkToPins"
+          ],
+          "sha256": "6538d483dacf5b76e4eb837603082e0c8611c613f6c534007fa2f2b197e1e1ed"
+        },
+        "idempotent": true,
+        "name": "pinned_questions",
+        "sql": {
+          "length": 2746,
+          "sha256": "07ff5ebf8abd16f5edf1bb76318ef541e7a74a3c275a78dac04acb103858e93b"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 235
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "OPEN_LOOPS_COUNTERPARTY_SOURCE_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "a9803cb770c09bf6fd1bb6a71cffb9059312aa46aeb42283a4108547942ba778"
+        },
+        "idempotent": true,
+        "name": "open_loops_counterparty_source",
+        "sql": {
+          "length": 76,
+          "sha256": "1976b6a28a5078fa1879722e27fdd7778d9524810212c1e4953a6b9cf0b78d70"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 236
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "ensureFactsFtsIndex",
+            "getFtsLanguage",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "a12195bd1365d15b7ace35de35648a71abb4cf2774893823b97941d91c956b2e"
+        },
+        "idempotent": true,
+        "name": "facts_question_recall_indexes",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 237
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "persistence_client_request_id",
+        "sql": {
+          "length": 88,
+          "sha256": "59694a9b9ad91af2199acb78cf50bbc2ac5c502bc76aadce59c4c011f4bed6c6"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 238
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "extract_rollup_halt_reasons",
+        "sql": {
+          "length": 117,
+          "sha256": "75898ef6f707541c890079219b85e0ea1e85cf35cc87a2952917086f24a719a1"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 239
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PAGES_NAME_LOOKUP_INDEXES",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "476ec7dc4afa4da607d46eb7edbbd3c3bb68de4115722582eb14eab300e73e79"
+        },
+        "idempotent": true,
+        "name": "pages_name_lookup_indexes",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 240
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PERSISTENCE_REQUEST_SLUG_INTENT_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "5239bc4332339df6f5d39e58b0785e7e508d013d842338082406055fca2560b0"
+        },
+        "idempotent": true,
+        "name": "persistence_request_slug_intent_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 241
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "extract_atoms_partial_input",
+        "sql": {
+          "length": 211,
+          "sha256": "fca4778c549c2441c058f76d9b4dd756dbe4568c8d478d9485dca342b3d45bb7"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 242
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "persistence_consumer_process_start",
+        "sql": {
+          "length": 163,
+          "sha256": "10a330a9e1287db4f47bf4f2a70456fa3fa62dbdca8dde2ff2b8f876333e6e6d"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 243
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "chunk_projected_spans",
+        "sql": {
+          "length": 171,
+          "sha256": "abc04e738f487873c5c7f676ca01643d0f2554204dda36799a093fc7bc02d988"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 244
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "BOUNDED_TIMELINE_CHECKPOINT",
+            "PAGE_TIMELINE_FTS_MAX_CHARS",
+            "backfillPageVectors",
+            "checkpointKey",
+            "getFtsLanguage",
+            "migrationNotice",
+            "pageSearchVectorTriggerFnSql",
+            "quietMigrationNotices"
+          ],
+          "sha256": "fd60ac122a6cc9ccc3986dad825d76b1322eaf2760689c6523198165aa4a4d22"
+        },
+        "idempotent": true,
+        "name": "page_search_vector_bounded_timeline",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 245
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "page_embedding_budget",
+        "sql": {
+          "length": 785,
+          "sha256": "ec11068c49b813afcfb5c4497f5423f8bf71eb5f24c0ae196326bb2175f66680"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 246
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "page_extraction_state",
+        "sql": {
+          "length": 644,
+          "sha256": "f2189cbc318857938dc6d8081c53e93e5ec6372a9402f34029ee9cbf7c376934"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 247
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "CONTENT_CHUNKS_OCCURRENCE_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "f534fe8c1c2a21a072644ff97155d6298e87245cf293fbf25b94c0713f6f4a66"
+        },
+        "idempotent": true,
+        "name": "segmented_page_storage",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 8864,
+            "sha256": "babdb6c72bd3a5455ac7a023eec6d2c854b1efa79e7e376cffc07df0d3fbe134"
+          },
+          "postgres": {
+            "length": 9073,
+            "sha256": "35ec50c3d2cff158605dc4c19c09ae0afcfe81f81f9e9270b3f917b0722d0c12"
+          }
+        },
+        "transaction": false,
+        "verify": "absent",
+        "version": 248
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "BELIEF_FACTS_STREAM_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "48c7bc5cb1a62090ed3b9f4e3426a3314453ee34e1fbaea990e7a87c929fb923"
+        },
+        "idempotent": true,
+        "name": "belief_ledger",
+        "sql": {
+          "length": 4645,
+          "sha256": "8a5992e82eebda6cc28a91dd588d2b0e9d58fd2d5207ddb1b83e771e50519048"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 249
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PERSISTENCE_REQUEST_ID_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "58a55290a23bae9e57c04871a1d470402ef4846361802e4d9fa53f827e34815b"
+        },
+        "idempotent": true,
+        "name": "persistence_request_id_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 250
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "take_horizons",
+        "sql": {
+          "length": 414,
+          "sha256": "43fb123a615e4eb3a77b021b2e8766e85093bfb80e8ef4f1dbc86dcc01658137"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 251
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "CONTENT_CHUNKS_GENERATION_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "604e3a9c174d9044d7bc0bcbda4be6676aa71838578a04b35ae75428664c4067"
+        },
+        "idempotent": true,
+        "name": "segmented_chunk_gc_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 252
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "page_view_digests",
+        "sql": {
+          "length": 541,
+          "sha256": "3e55a55d18791008b209f7c47bef94f470f507b67ba104e78478f8376aded9ce"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 253
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "INGEST_LOG_UNMARKED_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "b866693f397acc867b33c646f818d985a4b44cac584b0a7d2848113686edf51c"
+        },
+        "idempotent": true,
+        "name": "segment_reader_marks",
+        "sql": {
+          "length": 509,
+          "sha256": "04b3dadaac36924326a2137aed4b774bd38c045085813eec8a63e53cfdb63d8e"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 254
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "page_body_staging_texts",
+        "sql": {
+          "length": 424,
+          "sha256": "8ab1b335cd497dba1d2a9840a846f704d39bb27924a6baac455d3801ac112788"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 255
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "CONTENT_CHUNKS_OCCURRENCE_GENERATION_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "8745c346ffcacab52acb30d4c1fb6b78d5af2c48a69d0d71a23713b782e92800"
+        },
+        "idempotent": true,
+        "name": "chunk_retirement_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 256
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "buildOriginIndexIfClean",
+            "migrationNotice",
+            "originTwinsRepairCommand",
+            "quietMigrationNotices"
+          ],
+          "sha256": "9a476af6261b0466bcee14b083411ddd376cacf124d8bcbc2648077e62a8944e"
+        },
+        "idempotent": true,
+        "name": "pages_live_origin_key",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 257
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "pages_links_extract_failure",
+        "sql": {
+          "length": 79,
+          "sha256": "076f0d516a37d225deec04c581a0176a4551351e08cc052acd5d79c89ca8dd4d"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 258
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "INGEST_LOG_MARKED_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "0d85538d5d8481866342b45c8872e889d1f0c8dcffe114ab833c9209effc42dc"
+        },
+        "idempotent": true,
+        "name": "ingest_log_marked_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 259
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PAGES_SEGMENTED_BODY_BYTES_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "35f2cceeba8abac07df01b2da479d76e6594ccc62b62a760a3cc7f3c846a73e9"
+        },
+        "idempotent": true,
+        "name": "segmented_page_size_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 260
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "persistence_request_transient_retries",
+        "sql": {
+          "length": 208,
+          "sha256": "3ab9a442fb2e2c6999cbca77df5bf5acf77aed37cf3c3de8547becbd7addeff0"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 261
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "commit_notifier",
+        "sql": {
+          "length": 1716,
+          "sha256": "92b10ec00767e181fc76c3e945a9085e37c16f06ba6235512ae6b55c409ba695"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 262
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "try_jsonb_function",
+        "sql": {
+          "length": 241,
+          "sha256": "ca16373eb5df962e15b59ed33ebffd4469d09ee873039600929e1b9145638272"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 263
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "set_based_fact_insert_guards",
+        "sql": {
+          "length": 15605,
+          "sha256": "003c624df0a440908cd5e0cce8d8363a6ba90c62716f21af7fda91a2154b5819"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 264
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "derived_generations",
+        "sql": {
+          "length": 2832,
+          "sha256": "8f07eb75b6de03f1be543c4236cb47d50bb85bbd5e8d9e47c9f776e0cb514872"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 265
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "derived_generation_activations",
+        "sql": {
+          "length": 1151,
+          "sha256": "a33706dbe93948e527af3f692ece4aed3ab7d41f6789ddb552e75fcf39e6055c"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 266
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PAGES_TITLE_SEARCH_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "08f633af1c107eb453085b9027b8cad8d2ba1595147c44acf4296aa4e5410b3d"
+        },
+        "idempotent": true,
+        "name": "pages_title_search_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 267
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "effect_claim_owner",
+        "sql": {
+          "length": 83,
+          "sha256": "1342d23315a82e4b650358cc8ddd08a1197a2da8ddd3be107a2c96976a032a7f"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 268
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "LINKS_SUPERSEDES_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "e7d77bcf13643b56d3b80e2d5cea59a1e35f94e47ede80dbb9bad76dd04cf4fc"
+        },
+        "idempotent": true,
+        "name": "links_supersedes_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 269
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PAGES_SOURCE_CREATED_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "61bbcf074ff9a40f227b7836eb1b4fefb5cc3ec22c4845c556c9e1f4e3e92b3b"
+        },
+        "idempotent": true,
+        "name": "pages_source_created_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 270
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "FACTS_SUPERSEDED_BY_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "da2e5f805da6de37f972aa014bc83ce70e66c6f2d7f0485497efef6ae16f656b"
+        },
+        "idempotent": true,
+        "name": "facts_superseded_by_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 271
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "git_canonical_declared",
+        "sql": {
+          "length": 11074,
+          "sha256": "78350a402afc9e3b632074ab4486469a1d21cceb720d5568aaa9579dd262f3f6"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 272
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "migrationStatementTimeoutMs",
+            "runMigrationStatement",
+            "withSchemaLockTimeout"
+          ],
+          "sha256": "c0b02932c7327d8a0e02f2211a6e4f12ff860ae8aabece9c841ff537a1961d7a"
+        },
+        "idempotent": true,
+        "name": "segment_derivations",
+        "sql": {
+          "length": 10961,
+          "sha256": "c35e78d10772e3d7f36e15f3dc39030a617d000bf25f87a3d9e82731149b755f"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 273
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "pages_withheld_source_path",
+        "sql": {
+          "length": 77,
+          "sha256": "42dd9471b93c51d33f563e1da50966237e919dd84440787a3021822b6f59a379"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 274
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "EXEMPT_RE",
+            "TABLES",
+            "enableRlsSql",
+            "isLockTimeoutError",
+            "migrationStatementTimeoutMs",
+            "protectTables",
+            "relationsWithoutRls",
+            "resolveSchemaLockTimeoutMs",
+            "schemaLockBlockedError"
+          ],
+          "sha256": "f43f901e13f5306d5dc2736eb4a03691e75eb2608858aca24bf38672e47a5dc1"
+        },
+        "idempotent": true,
+        "name": "rls_backfill_unguarded_tables",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 275
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PERSISTENCE_FOREGROUND_COMMITTED_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "6216cb939d9e686a3386b406051d172d78e86f55edb629f7672b9602926d0484"
+        },
+        "idempotent": true,
+        "name": "persistence_foreground_committed_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 276
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "hardenFunctionSearchPaths"
+          ],
+          "sha256": "ce9a7f794d0d7180e1220ba9fd6986a9e6df7fc43f9a700299419c941da169d4"
+        },
+        "idempotent": true,
+        "name": "function_search_path_pg_temp",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 277
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "writer_fence_fail_closed",
+        "sql": {
+          "length": 14684,
+          "sha256": "5178c247505dcb9aef90613cf507ae0d4e9e1a882d94550479fcaff600664274"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 278
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "outcome_markers_skip_purge_guard",
+        "sql": {
+          "length": 9581,
+          "sha256": "c005a39dbcc3860235fd1670fc66d295256060eb52788782792bfff976df2b10"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 279
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "principal_private_pages",
+        "sql": {
+          "length": 301,
+          "sha256": "c6fa4543ca075ca6b40c8bd8cba619b266d4ecf388f6d50cd349f4819dd312e4"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 280
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "getFtsLanguage",
+            "pageSearchVectorTriggerFnSql"
+          ],
+          "sha256": "0c2020653af736793a16dd8466337977343e7821aa9349a8cec68ffa2209fedf"
+        },
+        "idempotent": true,
+        "name": "derived_state_maintainers_fail_closed",
+        "sql": {
+          "length": 14676,
+          "sha256": "3a858d548042dc116ab8184e729e6697675270bd64c95bec3f639e18e2037483"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 281
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "member_read_access",
+        "sql": {
+          "length": 6267,
+          "sha256": "101166818b4179ee7c13602d76f4ff02bd0b6c4a1872678ff2da427327b88224"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 282
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "folder_access_rules",
+        "sql": {
+          "length": 10034,
+          "sha256": "8994df295d61b39e1de8954100e42b85347c25abf9ed1152b6ad005e0596718c"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 283
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PAGES_FOLDER_RULE_IDS_INDEX",
+            "PAGES_PAGE_READERS_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "23a4395ab195e12db78bf63b05213617ae553bbb5af02c23393b1c8ed205af71"
+        },
+        "idempotent": true,
+        "name": "access_page_indexes",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 284
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "slug_rename_history",
+        "sql": {
+          "length": 4735,
+          "sha256": "968c36b28c95a4eb7b1324771770968b39d38c67d70188ff97e1f1ca16ea5a1c"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 285
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "qm_actor_links",
+        "sql": {
+          "length": 1073,
+          "sha256": "ce07be19659fb418a83d6bffe655e9cf112e523daeb40d3eca69781a4321ad81"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 286
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "multi_page_recovery_record",
+        "sql": {
+          "length": 2892,
+          "sha256": "1488202103a7bb671140619ddcfca160160f5c52f8981095af4d20fa097708da"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 287
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "decide_proposals_claim_pair_index",
+        "sql": {
+          "length": 450,
+          "sha256": "bf5ffae249862b1e7c1e5ea12f9238425d32b7394891c2540dddf0939437ee13"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 288
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "page_change_reasons",
+        "sql": {
+          "length": 798,
+          "sha256": "de2c9cb2f617e8d250b9e2b7cc786ed74f1fece1232b56e8073ded60e24bd5a3"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 289
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "wake_subscriptions",
+        "sql": {
+          "length": 1533,
+          "sha256": "91e0ec08e0714f7536fd2b0cb36cefb28a4d513a8e1825e4a8e19c9fcf7222f4"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 290
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PERSISTENCE_REQUEST_REPLAY_ID_INDEX",
+            "PERSISTENCE_REQUEST_SLUG_SEQUENCE_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "8b1e45df596f4bc7afcace9328cb586f6020cce7819fee175cd315982e8b8a25"
+        },
+        "idempotent": true,
+        "name": "persistence_request_replay_indexes",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 291
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PERSISTENCE_OPEN_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "migrationStatementTimeoutMs",
+            "quietMigrationNotices",
+            "runMigrationStatement",
+            "tableRows",
+            "withSchemaLockTimeout"
+          ],
+          "sha256": "3d7a66d6651b2f2309a1c52b0cc76cdc79ce9553bdda2b8096c8aea1a96d934b"
+        },
+        "idempotent": true,
+        "name": "refresh_write_barrier",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": {
+          "pglite": {
+            "length": 2684,
+            "sha256": "042e36e067f6244954b6d5cd895b944ed5a0e3aa3de52b56e1f774f6720e9d7b"
+          },
+          "postgres": {
+            "length": 3056,
+            "sha256": "e1546db362bf52ca97c2e1d0068c1a7cad3ca5d53763352d7322f2160c97f61e"
+          }
+        },
+        "transaction": false,
+        "verify": "absent",
+        "version": 292
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "qm_attest_sources",
+        "sql": {
+          "length": 149,
+          "sha256": "0f0c37619839efe212cdd64cf8df61e8a88633d441b5070d1974d619d1b008b2"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 293
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "refresh_barrier_import_deferral",
+        "sql": {
+          "length": 1530,
+          "sha256": "26c97caa36ce1c4a05bcda4d16aed85a3b3f152064b92cd43d97f3444d28b1cb"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 294
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "refresh_retry_hint_history_index",
+        "sql": {
+          "length": 172,
+          "sha256": "54d86ce498bfefd77a6fd28bc2dd0af898fa785544e3f8005508bd3f7949ab23"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 295
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "ingest_applied_captures",
+        "sql": {
+          "length": 1228,
+          "sha256": "71295828e31d9b61202fc5e8b05d78f25041b7509c65bef1aeed7e046e761e4c"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 296
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "chronicle_judge_window",
+        "sql": {
+          "length": 441,
+          "sha256": "c9c5914995a27a7ed7724a433c42565f8aca86cd633c5a9d38930319b4f7bf05"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 297
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "attest_read",
+        "sql": {
+          "length": 139,
+          "sha256": "17083c8352b9c8b501aa46e7ba59eb4e3fcfb37566616820bb48a735f3adeb8b"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 298
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "access_member_sources",
+        "sql": {
+          "length": 573,
+          "sha256": "63da00dc6df6d19b1da78d752ab0e5566c1511a1cff16a2838e54b5fbf701ff9"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 299
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "memory_proposals",
+        "sql": {
+          "length": 1783,
+          "sha256": "4c55717114ac37759287596768d2dbe2b36b20a57b3ce9605b8ccaa8aef741ef"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 300
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "member_email",
+        "sql": {
+          "length": 247,
+          "sha256": "1b29d7c6c2eb5da8c9a81d5580526d5e408a6dd1405b24e0aa24a153d30944c9"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 301
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "LINK_TRANSITIONS_IDENTITY_INDEX",
+            "LINK_TRANSITIONS_IDENTITY_NEXT_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "POSTGRES_15_GATE",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "identityIndexHasSource",
+            "isLockTimeoutError",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "migrationStatementTimeoutMs",
+            "quietMigrationNotices",
+            "resolveSchemaLockTimeoutMs",
+            "runMigrationStatement",
+            "schemaLockBlockedError",
+            "swapIdentityIndex",
+            "tableRows",
+            "widenIdentityIndex",
+            "withSchemaLockTimeout"
+          ],
+          "sha256": "87903f662200da288ef292c9c3fc5ecc65de4a361aeb39aef82dc5e1da577d80"
+        },
+        "idempotent": true,
+        "name": "link_transitions_source",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 302
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "access_page_rules",
+        "sql": {
+          "length": 1458,
+          "sha256": "6d87eb892ce92feefb55572fc52c793a2581b26afc3d8a1e5c724745182d58f7"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 303
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "access_owner_origin",
+        "sql": {
+          "length": 4188,
+          "sha256": "6f153b23e8d7bde011ed8dd88649e3a1343c741349ef36b27ec7a60ae17712f6"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 304
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "access_lineage_designs",
+        "sql": {
+          "length": 9778,
+          "sha256": "f893b1ba189ad260c2503b589fe097af29938504419ae56a6865ad95a80e1332"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 305
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "member_page_withdrawal_scope",
+        "sql": {
+          "length": 12726,
+          "sha256": "05f32d6a7294026db8550fa4357fcc3dcd1456aca3fdc682a5cf6421a105d20d"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 306
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "page_label_guards",
+        "sql": {
+          "length": 537,
+          "sha256": "3aca0f590ee8af3dcbf4a3c220150b62b59b41721df00f4e56a96ebd52475e7d"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 307
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "access_labelled_only",
+        "sql": {
+          "length": 5308,
+          "sha256": "95654c03d34eb123551f0dcb816969e40f2fe9d48f70d8a5a07a03c00590315a"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 308
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "requester_scope",
+        "sql": {
+          "length": 2428,
+          "sha256": "75441aab57e3ac5caa6fd0e344cdf4a34ec015a54307c0274d4aebd060a74f04"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 309
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "mcp_request_log_rollup",
+        "sql": {
+          "length": 415,
+          "sha256": "fbbd86c93e5131171c0749954ad969cd518b0d08f0acd45743360f2dfd5b1210"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 310
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "concept_inputs_private",
+        "sql": {
+          "length": 1486,
+          "sha256": "076b907ad3a003957d757094637cf36835a53e1c5b4938ab1958a55858dc2357"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 311
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "guest_notes",
+        "sql": {
+          "length": 18614,
+          "sha256": "3e4edce6a5b53e1fa0ed80b9af0a62d981fe4e085dc2f9890587c8a4eef478a9"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 312
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "wake_events",
+        "sql": {
+          "length": 1942,
+          "sha256": "52ee16786f69608de107d1e9df7d13841b65654ee954fbca8fbc87fa0cbdcb4e"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 313
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "guest_notes_fail_closed",
+        "sql": {
+          "length": 19508,
+          "sha256": "17627b13248a21b59cf335f5caee8e29e5103188e107c6a7714b9e202a8bb4f1"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 314
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "fc5b4d215592b0754cf07f8622fc2631e6dc4064d68bc3e49a6aaf1eb6fbf690"
+        },
+        "idempotent": true,
+        "name": "facts_context_head_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 315
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "20e9ffa5e24ca7daff6ac6d7117a56854b18dd1c836161bb7dd37df29bb4b2b6"
+        },
+        "idempotent": true,
+        "name": "pages_source_type_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 316
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "ACTIVATION_SERVED_REVISION",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "247e56b25c60144716ebde796118016cc9e24c1a17e338d47df750101917e8a7"
+        },
+        "idempotent": true,
+        "name": "pages_projection_waiting_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 317
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "failClosedLedgerGuards"
+          ],
+          "sha256": "91dfb9029c2d14bbed0f3325ea2fe2c364d9aae52c788e86d9b218d18b8cc729"
+        },
+        "idempotent": true,
+        "name": "guard_ledgers_fail_closed",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 318
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "principal_private_facts",
+        "sql": {
+          "length": 301,
+          "sha256": "af474ba82428e4e78e45de2dc84b8d016b954d920ab0e4285d47a2261db08669"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 319
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "owner_only_lineage",
+        "sql": {
+          "length": 2394,
+          "sha256": "3bce883ac217867e891d839a7254747b8aa1d2c1a42ef9f7a123dbc14fd39422"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 320
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "failClosedLedgerGuards"
+          ],
+          "sha256": "dda05e2e1849dbaac55e036330c44c55c6c701a745e6aa2366c81592434ec01d"
+        },
+        "idempotent": true,
+        "name": "unbacked_entity_keys_guards",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 321
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "ownerOnlyTriggersLeftLine"
+          ],
+          "sha256": "89c7fa05473ad788506d98a1422230a436f7cb7e8e0f9fc4fd1a2eadb5b49b0b"
+        },
+        "idempotent": true,
+        "name": "owner_only_marks",
+        "sql": {
+          "length": 13860,
+          "sha256": "4be1dc8cb37baa18683a5cc52747bf29cd47cfd3db6e9d350c397593dee9ea92"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 322
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "token_read_shared",
+        "sql": {
+          "length": 173,
+          "sha256": "e277245cb7ddc3d040b7c8a179f8a8b5fe732958eabb5f40c91ce31b0f9ad1df"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 323
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "secret_store",
+        "sql": {
+          "length": 1783,
+          "sha256": "429f1081f3455a9961b9f5735b46fea7f12242a3d21c25674b8c82fe20e2dcde"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 324
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "entity_identity_reviews",
+        "sql": {
+          "length": 914,
+          "sha256": "a2e6230cbf67352383307889e2b18aefd1f6a98396c98ec769c04d605d05dc1c"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 325
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "LEGACY_TITLE_BTREE_INDEX",
+            "PAGES_NAME_LOOKUP_INDEXES",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildHashIndex",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "migrationStatementTimeoutMs",
+            "quietMigrationNotices",
+            "runMigrationStatement",
+            "tableRows",
+            "withSchemaLockTimeout"
+          ],
+          "sha256": "87148f1195d5caf8077eb0e9a6abf7380ac4412a37a5ab99dbbeb2c237cbfa59"
+        },
+        "idempotent": true,
+        "name": "pages_title_lower_hash_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 326
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "access_handovers",
+        "sql": {
+          "length": 936,
+          "sha256": "6fabcd3509232e6cadf252a3b5797f72a3835f71b5cb7a68db8389b1deb52fe8"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 327
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "owner_only_reads_complete",
+        "sql": {
+          "length": 4368,
+          "sha256": "be7268671a0dae503f88067a019c7f7af2181566b695b85f1fd9a241cbf25c6c"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 328
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "serves_since_subsecond",
+        "sql": {
+          "length": 1208,
+          "sha256": "eb377bc3f69f25e3ccdbd89318c6983e8e3cc4481c6a6e0f1dfd9eac8ff2d387"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 329
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "entity_identity_reviews_evidence",
+        "sql": {
+          "length": 76,
+          "sha256": "cfd412d76b130532bedb41fc3e13f315be7f0b853c7306cc73a339a4c1059524"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 330
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "access_read_log",
+        "sql": {
+          "length": 796,
+          "sha256": "f6f4eedb7a8b84ae342f434d490c4481f3b99ca67eff4d2e9e91ca56276030fc"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 331
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "engine_writer_observations",
+        "sql": {
+          "length": 4019,
+          "sha256": "26fa8ac4134ddb50f21c31fe1406aeef7461f346c0f07d0f30a7c13f41aa466d"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 332
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "hold_page_id",
+        "sql": {
+          "length": 4358,
+          "sha256": "60e825768d1388056a1310a19a3d3cf639a8bebda3334f78b4f319d98434f924"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 333
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "learning_items",
+        "sql": {
+          "length": 1300,
+          "sha256": "452befb84aff2e089f1cb62b2a220222badef1996be01e691495bf5ee152df83"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 334
+      },
+      {
+        "handler": {
+          "form": "identifier",
+          "helpers": [
+            "PLANNER_REPAIR_TABLES",
+            "SPELLING_KEY_INDEX",
+            "SPELLING_KEY_INDEX_SQL",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildSpellingIndex",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "serverEncoding",
+            "tableRows"
+          ],
+          "sha256": "d6b1cdfce72d12e59df6e4aedeb541b8ec914615b4e1a0defe7c9f2bec8d4711"
+        },
+        "idempotent": true,
+        "name": "pages_spelling_key_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 335
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "files_follow_page_slug",
+        "sql": {
+          "length": 188,
+          "sha256": "b9e49542a84f5e85a80793885b1c09597f62752a7596552e66e6b23efa848565"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 336
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "write_gate_hold_rechecks",
+        "sql": {
+          "length": 788,
+          "sha256": "773cdc50685a4fb6523f38ebf7a03b8da33596421f48bb4c7caa95dddb76b17f"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 337
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "oauth_refresh_rotations",
+        "sql": {
+          "length": 1068,
+          "sha256": "9406039c9a23a8e1d2fe8d266c2b773e25e3b6c7d7c1a4f195d826359b02d1ae"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 338
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "facts_valid_from_nullable",
+        "sql": {
+          "length": 241,
+          "sha256": "dd6f72061b3e5339570d9d0933568be17d043206a77ed2750946612c2f77dc61"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 339
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "engine_writer_observations_write_protocol",
+        "sql": {
+          "length": 95,
+          "sha256": "2b8225456331306a06692012b83ab698ed678e65fb452ac88f061777c0b93113"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 340
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "atom_scan_input_digest",
+        "sql": {
+          "length": 94,
+          "sha256": "4d0561b9d7b02f2b210da5dd5c3c8b90352e3e8624f5c0519e82e29f194993d0"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 341
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "content_author_attribution",
+        "sql": {
+          "length": 2385,
+          "sha256": "1e4a00cf482d28d8d1ea4f720e043aac9af8129d677a4487bb78304b86cfc830"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 342
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "content_author_backfill",
+        "sql": {
+          "length": 3729,
+          "sha256": "9ab78512cb825965344a1e6db9470758c162bc703236b6e5ce2e30f2fbb8341b"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 343
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PERSISTENCE_COMMITTED_SEEN_INDEX",
+            "PERSISTENCE_REQUEST_CREATED_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "22742017a97994efe9de44d78e60e2feeaeb46e6ed6c6ecd26c27eed0990b8c9"
+        },
+        "idempotent": true,
+        "name": "persistence_request_window_indexes",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 344
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "MANAGED_ATOM_PAGE_CHECKPOINT_INDEX",
+            "MANAGED_READ_INDEXES",
+            "PERSISTENCE_REQUEST_ATOM_RUN_INDEX",
+            "PERSISTENCE_REQUEST_PASS_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "26556cdc8ad4313f84c200cf4d16224395c7bea6e6e4973ce34ec0dcb7d2eebe"
+        },
+        "idempotent": true,
+        "name": "managed_read_indexes",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 345
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "model_batches",
+        "sql": {
+          "length": 2916,
+          "sha256": "20b143c88d06c262fc6b46ca15dabab50f9c7a4324fa482e081a1050d5b7ae11"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 346
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "people_candidates",
+        "sql": {
+          "length": 2299,
+          "sha256": "ab1c4559e9412aab8f1dce28e769b469ced1f974d175357b142fbc1e27967e8c"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 347
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "backfill_needs_rederive_source_id",
+        "sql": {
+          "length": 1961,
+          "sha256": "a74d493474f87ac73e4d7c9cccc94b805bb96fa0b6062d1aaed55b8779b1efbf"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 348
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PERSISTENCE_EFFECT_UNFINISHED_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "fac8da7d9631b7a3e4701d09828f894c699a9fa1b1a1be47dea5b0cb0a91e5b2"
+        },
+        "idempotent": true,
+        "name": "index_unfinished_persistence_effects",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 349
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PAGES_SOURCE_SLUG_BYTE_ORDER_INDEX",
+            "PERSISTENCE_REQUEST_SLUG_BYTE_ORDER_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "1436360a03a57d180892a9404422c4f356c2d16fa7f6360edc93bb200b4b11c6"
+        },
+        "idempotent": true,
+        "name": "byte_order_slug_indexes",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 350
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PAGE_PROJECTION_JOBS_BYTE_ORDER_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "c6ea829b6c9b267773383142538f481509403cd1ef5ff6938ea4cd168b04ccfa"
+        },
+        "idempotent": true,
+        "name": "projection_jobs_byte_order_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 351
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "ACTIVATION_SERVED_REVISION",
+            "PAGES_PROJECTION_WAITING_WORDS_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "eb298de73127048740f9eb259ef939800e711341b8364502075a4d11d34ec02c"
+        },
+        "idempotent": true,
+        "name": "pages_projection_waiting_haystack_trgm",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 352
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "failClosedLedgerGuards"
+          ],
+          "sha256": "7b04df2c2f3370d3b76940e6523fee5da67eeba937219dd2a3ba526fb467c5f6"
+        },
+        "idempotent": true,
+        "name": "fact_fingerprint_v3",
+        "sql": {
+          "length": 8510,
+          "sha256": "3eec74f99b6ae4fcc7ac307b8b0a541446db43b943edeaede84ed5c6163df4f1"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 353
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "repair_needs_rederive_source_id",
+        "sql": {
+          "length": 1961,
+          "sha256": "a74d493474f87ac73e4d7c9cccc94b805bb96fa0b6062d1aaed55b8779b1efbf"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 354
+      }
+    ],
+    "versions": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      23,
+      22,
+      21,
+      20,
+      15,
+      16,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      37,
+      38,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      39,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      59,
+      58,
+      55,
+      56,
+      57,
+      60,
+      61,
+      62,
+      63,
+      64,
+      65,
+      78,
+      77,
+      66,
+      67,
+      68,
+      69,
+      70,
+      71,
+      72,
+      73,
+      74,
+      75,
+      76,
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87,
+      88,
+      89,
+      90,
+      91,
+      92,
+      93,
+      94,
+      95,
+      96,
+      97,
+      98,
+      99,
+      101,
+      102,
+      103,
+      104,
+      105,
+      106,
+      107,
+      108,
+      109,
+      110,
+      111,
+      112,
+      113,
+      114,
+      115,
+      116,
+      117,
+      118,
+      119,
+      120,
+      121,
+      122,
+      123,
+      124,
+      125,
+      126,
+      127,
+      128,
+      129,
+      130,
+      131,
+      132,
+      133,
+      134,
+      135,
+      136,
+      137,
+      138,
+      139,
+      140,
+      141,
+      142,
+      143,
+      144,
+      145,
+      146,
+      147,
+      148,
+      149,
+      150,
+      151,
+      152,
+      153,
+      154,
+      155,
+      156,
+      157,
+      158,
+      159,
+      160,
+      161,
+      162,
+      163,
+      164,
+      165,
+      166,
+      167,
+      168,
+      169,
+      170,
+      171,
+      172,
+      173,
+      174,
+      175,
+      176,
+      177,
+      178,
+      179,
+      180,
+      181,
+      182,
+      183,
+      184,
+      185,
+      186,
+      187,
+      188,
+      189,
+      190,
+      191,
+      192,
+      193,
+      194,
+      195,
+      196,
+      197,
+      198,
+      199,
+      200,
+      201,
+      202,
+      203,
+      204,
+      205,
+      206,
+      207,
+      208,
+      209,
+      210,
+      211,
+      212,
+      213,
+      214,
+      215,
+      216,
+      217,
+      218,
+      219,
+      220,
+      221,
+      222,
+      223,
+      224,
+      225,
+      226,
+      227,
+      228,
+      229,
+      230,
+      231,
+      232,
+      233,
+      234,
+      235,
+      236,
+      237,
+      238,
+      239,
+      240,
+      241,
+      242,
+      243,
+      244,
+      245,
+      246,
+      247,
+      248,
+      249,
+      250,
+      251,
+      252,
+      253,
+      254,
+      255,
+      256,
+      257,
+      258,
+      259,
+      260,
+      261,
+      262,
+      263,
+      264,
+      265,
+      266,
+      267,
+      268,
+      269,
+      270,
+      271,
+      272,
+      273,
+      274,
+      275,
+      276,
+      277,
+      278,
+      279,
+      280,
+      281,
+      282,
+      283,
+      284,
+      285,
+      286,
+      287,
+      288,
+      289,
+      290,
+      291,
+      292,
+      293,
+      294,
+      295,
+      296,
+      297,
+      298,
+      299,
+      300,
+      301,
+      302,
+      303,
+      304,
+      305,
+      306,
+      307,
+      308,
+      309,
+      310,
+      311,
+      312,
+      313,
+      314,
+      315,
+      316,
+      317,
+      318,
+      319,
+      320,
+      321,
+      322,
+      323,
+      324,
+      325,
+      326,
+      327,
+      328,
+      329,
+      330,
+      331,
+      332,
+      333,
+      334,
+      335,
+      336,
+      337,
+      338,
+      339,
+      340,
+      341,
+      342,
+      343,
+      344,
+      345,
+      346,
+      347,
+      348,
+      349,
+      350,
+      351,
+      352,
+      353,
+      354
+    ]
+  },
+  "normalizer": "migrations-record-v1"
+}
