@@ -229,6 +229,7 @@ ADMIN
                                      certification, local usage stats + TTHW
   storage status [--repo <path>]     Storage tier status and health
         [--json]                     (git-tracked vs supabase-only)
+  relay <serve|listen|token|canary>  Standalone isolated MCP relay surface (POST /relay/mcp)
   serve                              MCP server (stdio)
     --surface verbs|core|starter|full  Tool surface: 7 memory verbs, 25-tool core
                                      memory profile (<5K tokens), starter, or full
