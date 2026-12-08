@@ -66,7 +66,7 @@ import type { PageEmbeddingBudgetRow, PageEmbeddingReservation, PageEmbeddingRes
 import type { EmbeddingCompletionOpts, EmbeddingCompletionRow } from './engine-sql/embedding-install.ts';
 import type { CallerPageAccessRow, PagePolicyPart, WriteVisibilityProbe } from './engine-sql/page-visibility.ts';
 import type { PageDateFieldsByIdRow, PageDateFieldsRow, PageRefRow, RelationalPageRow } from './engine-sql/relational-reads.ts';
-import type { ActiveSourceConfigRow, DefaultSourceSplit, ImportOriginDirRow, LiveIdentityHolderRow, LocalPathSourceRow, RenameIdentityRow, SourceCheckRow, SourceInsert, SourceUpstreamObservation, PageIdentityRow, PageSizeRow, ReasonPurgeTombstone, SlugSampleRow, SourceRoutingRow, SourcePathRow } from './engine-sql/sources.ts';
+import type { ActiveSourceConfigRow, DefaultSourceSplit, ImportOriginDirRow, LiveIdentityHolderRow, LocalPathSourceRow, PlainSyncSourceRow, RenameIdentityRow, SourceCheckRow, SourceInsert, SourcesNotReadableOpts, SourceUpstreamObservation, PageIdentityRow, PageSizeRow, ReasonPurgeTombstone, SourcePathPageRow, SlugSampleRow, SourceRoutingRow, SourcePathRow } from './engine-sql/sources.ts';
 import type {
   Coverage as NotifierCoverage, MarkerIntent, NotifierHostSourceRow, NotifierLeaseClaim, NotifierLeaseClaimInput, NotifierLeaseHolder,
   NotifierSourceRow, NotifierStatusRow, PendingWantedMarker, StatePatch as NotifierStatePatch, WantedMarker, WantedMarkerInput, FirstDueRow,
@@ -136,7 +136,8 @@ import type { AliasTarget } from './engine-sql/alias-orphans.ts';
 import type { AtomFenceCandidate, AtomFenceQuery, ContactRowQuery, RepairPageRef, SplitFactsPages } from './engine-sql/repair-fence-scans.ts';
 import type { AttributionTable, DriftConflictBounds, DriftConflictDetails, DriftConflictGroups, DriftConflictQuery, FailedWriteQuery, FailedWriteRow, OriginPathPageRow, SourceHoldQuery, SourceHoldRecordRow, UntiledPage, UntiledPageQuery } from './engine-sql/repair-plan-scans.ts';
 import type { ConnectorSourceRow, LoopFactState, OrphanBinding, OrphanCheckpointBounds, OrphanCheckpointRow } from './engine-sql/repair-bookkeeping.ts';
-import type { ContentReceiptBinding, OwnedContentRow } from './engine-sql/owned-content.ts';
+import type { ContentReceiptBinding } from './engine-sql/owned-content.ts';
+import type { OwnedContentRow } from './engine-sql/doctor-sources.ts';
 import type { FileTombstone, FileTombstoneQuery, LegacyOriginPair, LiveOriginPage, OriginClaimantRow, OriginTwinGroupRow, RepairScanPage, RepairScanQuery, SafeChunksPendingRow, TwinMergeLosers, UnreviewedSyncTombstone } from './engine-sql/repair-page-scans.ts';
 import type { LinkTargetPage, LinksRearm, OwnedLink, WriterReadPolicy } from './engine-sql/remote-links.ts';
 import type { ManagedSyncOrphanRows, ManagedSyncRetireMode, ManagedSyncRetireTarget, SourceManagedSyncFailure } from './engine-sql/managed-sync-orphans.ts';
@@ -1550,6 +1551,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   listLocalPathSources(): Promise<LocalPathSourceRow[]>;
   /** Every source with a local path as `{ id, local_path }` (the API-backed `sources add` overlap check). */
   listSourcePathRows(): Promise<SourcePathRow[]>;
+  /** The registered path, last commit and config of a source that is not archived, or null (plain-directory sync). */
+  readPlainSyncSource(sourceId: string): Promise<PlainSyncSourceRow | null>;
   /** Owner-only reads (access/owner-only.ts): does any source carry the owner-only rule; one source's raw config, or null. */
   readOwnerOnlySourcesPresent(): Promise<boolean>;
   readOwnerOnlySourceConfig(sourceId: string): Promise<{ config: unknown } | null>;
@@ -1570,6 +1573,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   listSourceIds(): Promise<string[]>;
   /** The only source's id, or null when there are none or several (engine-sql/sources.ts). */
   readSoleSourceId(): Promise<string | null>;
+  /** `default` when it exists, else the lowest source id in byte order, else null (engine-sql/sources.ts). */
+  readFirstSourceId(): Promise<string | null>;
   /** Locks every source row FOR UPDATE or FOR SHARE until the transaction ends (engine-sql/sources.ts). */
   lockAllSourceRows(mode: 'update' | 'share'): Promise<void>;
   /** One source's id, local_path, raw config and archived flag, or null; `lockSourceRow` reads it FOR UPDATE (engine-sql/sources.ts). */
@@ -1585,6 +1590,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   setSourceChunkerVersion(sourceId: string, version: string): Promise<void>;
   /** Advances the sync anchor: last_commit, last_sync_at and, when given, newest_content_at (null clears it); an unknown source changes nothing (engine-sql/sources.ts). */
   advanceSourceCommit(sourceId: string, commit: string, newestContentAt?: string | null): Promise<void>;
+  /** The 0-change sync heartbeat: `last_sync_at` = now, the commit anchor untouched. An unknown source changes nothing. */
+  writeSourceSyncHeartbeat(sourceId: string): Promise<void>;
   /** The sync's upstream observation of the source's checkout (engine-sql/sources.ts); an unknown source changes nothing. */
   writeSourceUpstreamObservation(sourceId: string, observed: SourceUpstreamObservation): Promise<void>;
   /** The frontmatter `id` and title of live page `pageId`; null for a missing or soft-deleted page. */
@@ -1597,6 +1604,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   advanceSyncCheckpoint(input: SyncCheckpointAdvance): Promise<{ advanced: boolean; pinnedSlugMode: string | null }>;
   /** Pages of one source, soft-deleted pages only with `includeDeleted`; an unknown source has none (engine-sql/sources.ts). */
   countSourcePages(sourceId: string, opts?: { includeDeleted?: boolean }): Promise<number>;
+  /** An unscoped remote read's `sources_not_readable` test: nothing visible in `readable`, pages elsewhere (engine-sql/sources.ts). */
+  readSourcesNotReadable(readable: readonly string[], opts: SourcesNotReadableOpts): Promise<boolean>;
   /** Inserts one source row (id, name, local_path, config); a taken id or name throws and writes nothing. */
   insertSource(row: SourceInsert): Promise<void>;
   /**
@@ -1616,6 +1625,12 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   readReasonPurgeTombstones(sourceId: string, pair?: ReasonPurgeTombstone): Promise<ReasonPurgeTombstone[]>;
   /** Stores the purged (commit, path) change-reason pairs of a source; returns how many were new. */
   writeReasonPurgeTombstones(sourceId: string, pairs: readonly ReasonPurgeTombstone[]): Promise<number>;
+  /** The same store with the pairs spread into two lists (a fact purge's receipt hits). */
+  insertReasonPurgeTombstones(sourceId: string, commits: string[], paths: string[]): Promise<number>;
+  /** Adds one to the source's purge epoch and returns the new value as stored, or null for an unknown source (engine-sql/sources.ts). */
+  advanceSourcePurgeEpoch(sourceId: string): Promise<string | number | null>;
+  /** The live pages of one source that have a source_path, in no set order (engine-sql/sources.ts). */
+  listSourcePathPages(sourceId: string): Promise<SourcePathPageRow[]>;
   /** The slugs of one source's live quarantined pages, in no set order (engine-sql/sources.ts). */
   listQuarantinedSlugs(sourceId: string): Promise<string[]>;
   /** The live pages of one source whose source_path is in `paths` or whose slug is in `slugs`, in no set order (engine-sql/sources.ts). */
@@ -3127,8 +3142,20 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   listFilesForPage(pageId: number): Promise<FileRow[]>;
   /** One page slug's files (any source) by filename, or every file by page slug then filename; at most `limit` (`files list`). */
   listFiles(opts: ListFilesOptions): Promise<FileRow[]>;
+
+  // The files commands' and file operations' statements (engine-sql/files-ops.ts).
+  /** Whether a files row already holds this hash at this storage path (`gbrain files upload` and `sync` skip it). Reads files. */
+  hasFileWithHash(contentHash: string, storagePath: string): Promise<boolean>;
   /** `gbrain files verify`: every file by storage path, at most 1000. Reads files. */
   listFileRowsForVerify(): Promise<FilesOpsSql.FileRecord[]>;
+  /** A source's checkout path for `gbrain files verify`, null when it has none or the source is unknown. Reads sources. */
+  readSourceLocalPathForVerify(sourceId: string): Promise<string | null>;
+  /** The files write of `gbrain files upload` (standard and smart): inserts the row, or on the same storage path takes the new hash, size and type and merges the metadata. Writes files. */
+  upsertCliFileRow(row: FilesOpsSql.FileRowScalars, metadata: FilesOpsSql.FileMetadata): Promise<void>;
+  /** The files write of the git lane of `gbrain files upload`: the same upsert naming the source. Writes files. */
+  upsertRawFileRow(row: FilesOpsSql.FileRowScalars & { source_id: string }, metadata: FilesOpsSql.FileMetadata): Promise<void>;
+  /** The files write of `gbrain files sync`: the same upsert as `upsertCliFileRow`. Writes files. */
+  upsertSyncFileRow(row: FilesOpsSql.FileRowScalars, metadata: FilesOpsSql.FileMetadata): Promise<void>;
   /** Whether a source with this id exists. Reads sources. */
   sourceIdExists(sourceId: string): Promise<boolean>;
   /** The id of the page at this slug in this source, null when it has none. Reads pages. */

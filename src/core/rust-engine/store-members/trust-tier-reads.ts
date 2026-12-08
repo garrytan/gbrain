@@ -280,6 +280,9 @@ export const pageAwaitsRederive: Member<'pageAwaitsRederive'> = async (brain, pa
 export const beginSnapshotRead = async function beginSnapshotRead(this: RustEngine, _brain: StoreBrain, opts?: { readOnly?: boolean }): Promise<void> {
   const scope = this._txScope;
   if (scope?.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'beginSnapshotRead' });
+  if (scope && scope.statements > 0) {
+    throw Object.assign(new Error('SET TRANSACTION ISOLATION LEVEL must be called before any query'), { code: '25001' });
+  }
   if (!scope || opts?.readOnly !== true) return;
   try {
     await scope.brain.setTransactionReadOnly();

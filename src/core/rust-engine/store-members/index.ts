@@ -219,12 +219,15 @@ import * as beliefLedger from './belief-ledger.ts';
 import * as cycleReads from './cycle-reads.ts';
 import * as repairBookkeeping from './repair-bookkeeping.ts';
 import * as managedSyncOrphans from './managed-sync-orphans.ts';
+import * as ownedContent from './owned-content.ts';
 import * as repairPageReads from './repair-page-reads.ts';
 import * as aliasOrphans from './alias-orphans.ts';
 import * as repairPageScans from './repair-page-scans.ts';
 import * as repairFenceScans from './repair-fence-scans.ts';
 import * as repairPlanScans from './repair-plan-scans.ts';
 import * as gitHolds from './git-holds.ts';
+import * as headBlocker from './head-blocker.ts';
+import * as gitGapCensus from './git-gap-census.ts';
 import * as synopsisTier from './synopsis-tier.ts';
 import * as sourceCrMode from './source-cr-mode.ts';
 import * as remoteLinks from './remote-links.ts';
@@ -281,6 +284,8 @@ export const STORE_MEMBERS = {
   ...trustTierReads,
   // Belief ledger writes and the append's reads (rust/docs/store/trust.md, "The belief ledger").
   ...beliefLedger, ...cycleReads,
+  // The reads remember and forget make before admission (rust/docs/store/memory_mutation_reads.md).
+  ...headBlocker,
   ...checkpointValidation,
   ...labelDoor,
   // The reads and tombstone edits of a page purge (rust/docs/store/facts.md).
@@ -356,6 +361,7 @@ export const STORE_MEMBERS = {
   ...repairBookkeeping,
   // Managed-sync orphans and owned content (rust/docs/store/repair-bookkeeping.md).
   ...managedSyncOrphanMembers,
+  ...ownedContent,
   ...repairPageReads,
   ...aliasOrphans,
   ...repairPageScans, ...repairFenceScans,
@@ -447,6 +453,8 @@ export const STORE_MEMBERS = {
   ...volunteerEvents,
   // The retrieval event log, its read and a rating batch (rust/docs/store/retrieval-feedback.md).
   ...retrievalFeedback,
+  // The Git-gap census reads (rust/docs/store/git-gap-census.md).
+  ...gitGapCensus,
   // The page-list, slug-source, access and connector-status reads (rust/docs/store/list-reads.md).
   ...listReads,
   // The dream cycle's persistence journal reads (rust/docs/store/dream.md, "Dream cycle statements").

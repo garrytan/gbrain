@@ -154,6 +154,7 @@ export const FACTS_MEMBERS = {
   listPurgeProbeItems: 'pages',
   expireFactsOfGonePages: 'facts',
   readPurgeSourceLocalPath: 'facts',
+  insertReasonPurgeTombstones: 'sources',
   listGitEffectsCarryingReason: 'facts',
   listPageGitEffectsForStrip: 'facts',
   setPurgeEffectData: 'facts',
