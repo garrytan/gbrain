@@ -4,9 +4,9 @@
  * Served from the store (rust/crates/gbrain-store/src/cli_reads/doctor_persistence.rs): the reads over the request
  * journal and the counters, which the store keeps, the stale embedding effects (persistence/embedding_candidates.rs),
  * the effect and movement reads (persistence/writer_status_queue.rs) and the worktree binding reads
- * (persistence/binding_reads.rs) and the derivation sweep records (page_body/purge_sweep_list.rs). Answered in
- * TypeScript with no store call: the reads over a relation the store has no writer for (consumers), which holds no row
- * on this engine, so each answers the empty state the same read gives on a PGLite brain with none. rust/docs/store/cli-reads-doctor-per.md names each member and the reason.
+ * (persistence/binding_reads.rs). Answered in TypeScript with no store call: the reads over a relation the store has no
+ * writer for (consumers, derivation sweeps), which hold no row on this engine, so each answers the empty state the same
+ * read gives on a PGLite brain with none. rust/docs/store/cli-reads-doctor-per.md names each member and the reason.
  */
 import type { BrainEngine } from '../../engine.ts';
 import { storeCall, type StoreMember } from './common.ts';
@@ -163,9 +163,8 @@ export const listStuckWorktreeRefreshes = async function listStuckWorktreeRefres
  */
 export const listRecentPurgeRequests: Member<'listRecentPurgeRequests'> = (brain, days, cap) =>
   storeCall({ member: 'listRecentPurgeRequests' }, () => brain.listRecentPurgeRequests(days, cap));
-/** The sweep records of fact purges, oldest first (page_body/purge_sweep_list.rs). */
-export const listDerivationPurgeSweeps: Member<'listDerivationPurgeSweeps'> = async (brain) =>
-  await storeCall({ member: 'listDerivationPurgeSweeps' }, () => brain.listDerivationPurgeSweeps()) as Awaited<ReturnType<BrainEngine['listDerivationPurgeSweeps']>>;
+/** The store records no derivation-result sweep of a fact purge. */
+export const listDerivationPurgeSweeps: Member<'listDerivationPurgeSweeps'> = async () => [];
 /** Served from the store's page, source, binding and config records (write_guards.rs list_unbound_source_pages). */
 export const listUnboundSourcePages: Member<'listUnboundSourcePages'> = async (brain) =>
   await storeCall({ member: 'listUnboundSourcePages' }, () => brain.listUnboundSourcePages()) as Awaited<ReturnType<BrainEngine['listUnboundSourcePages']>>;

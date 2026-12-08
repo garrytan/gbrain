@@ -875,26 +875,6 @@ impl Store {
             .collect())
     }
 
-    /// `listPageSecretOccurrences(pageIds)`: the page-level occurrences (no commit) recorded on these pages, as
-    /// `{ id, page_id }` with the occurrence id as text, in id order (the SQL has no order; recording order is what a
-    /// serial id gives). A page named twice, or one with no occurrence, adds nothing.
-    pub fn list_page_secret_occurrences(&self, page_ids: &[i64]) -> Result<Vec<Value>> {
-        let read = self.read()?;
-        let mut found: Vec<(u64, u64)> = Vec::new();
-        let wanted: std::collections::BTreeSet<u64> =
-            page_ids.iter().copied().filter_map(id_of).collect();
-        for page in wanted {
-            for id in page_occurrence_ids(&*read, page)? {
-                found.push((id, page));
-            }
-        }
-        found.sort_unstable();
-        Ok(found
-            .into_iter()
-            .map(|(id, page)| json!({ "id": id.to_string(), "page_id": page }))
-            .collect())
-    }
-
     /// `listSecretEntrySummaries({ sourceId, slug, limit })`: entries of the source (or every source) that occur at the
     /// slug (when given), oldest first then by id, at most `limit`, each with its occurrence count and distinct slugs.
     pub fn list_secret_entry_summaries(

@@ -48,10 +48,6 @@ Where the statements differ from what Postgres does, the store follows the effec
 - `listRunningRequestStalls` reports `no_root_progress` and `waiting` as the SQL does for a request with no worktree.
 - Postgres rejects a malformed uuid or bigint argument in a cast. The store compares text and does not reproduce that
   error, except `floor`, which must parse as an integer.
-- `listDerivationPurgeSweeps()` lists the sweep records `recordDerivationPurgeRow` keeps (`page_body/purge_record.rs`),
-  oldest first, from `page_body/purge_sweep_list.rs`. Each row carries the client request id of the persistence
-  request that keyed the record (null when that request row is gone), the source and the record's age. The store walks
-  no sweep under a statement budget or a scope lock, so `stalled` is false and the two reasons are null.
 - `readCounterDrift` sums the receipt and topology bytes for the `brain` row as Postgres does; the topology bytes come
   from `topology_terminal_bytes` in `persistence/topology.rs`.
 
@@ -70,6 +66,7 @@ effect, request, binding, worktree and source records: see "Writer status" in [p
 | --- | --- | --- |
 | `readLiveConsumerSummary()` | `{ live: "0", oldest_hours: null }` | no consumer heartbeat is recorded |
 | `listConsumerOwners()`, `listStuckWorktreeRefreshes()` | `[]` | the store records no consumer or refresh row |
+| `listDerivationPurgeSweeps()` | `[]` | no derivation-result sweep of a fact purge is recorded |
 | `listOverwriteCandidates()` | `[]` | page versions carry no link to the request that wrote them |
 | `readWriterVersionCutoff()` | the epoch | the store has no migration cutoff, so every request counts as after it |
 

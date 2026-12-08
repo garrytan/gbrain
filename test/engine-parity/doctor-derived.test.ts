@@ -183,7 +183,7 @@ describe('doctor-derived reads', () => {
 
   parityTest(
     'listRestorableAtomRetirements groups restorable re-extraction retirements per source',
-    { methods: ['putPage', 'softDeletePage', 'listRestorableAtomRetirements'] },
+    { methods: ['putPage', 'deletePage', 'listRestorableAtomRetirements'] },
     async (engine) => {
       const empty = await engine.listRestorableAtomRetirements(SRC);
       await put(engine, 'notes/origin');
@@ -191,10 +191,8 @@ describe('doctor-derived reads', () => {
       await engine.putPage('atoms/a1', { type: 'atom', title: 'a1', compiled_truth: 'a1', timeline: '', frontmatter: retired } as never);
       await engine.putPage('atoms/a2', { type: 'atom', title: 'a2', compiled_truth: 'a2', timeline: '', frontmatter: { ...retired, source_hash: 'pending:h1' } } as never);
       await engine.putPage('atoms/a3', { type: 'atom', title: 'a3', compiled_truth: 'a3', timeline: '', frontmatter: { ...retired, source_slug: 'notes/missing' } } as never);
-      for (const slug of ['atoms/a1', 'atoms/a2', 'atoms/a3']) await engine.softDeletePage(slug);
-      // The hold end is the soft-delete time plus 30 days, and each arm deleted at its own moment: its shape is compared.
-      const rows = (await engine.listRestorableAtomRetirements(SRC)).map(r => ({ ...r, hold_until: /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(r.hold_until ?? '') }));
-      expect(rows.length).toBeGreaterThan(0);
+      for (const slug of ['atoms/a1', 'atoms/a2', 'atoms/a3']) await engine.deletePage(slug);
+      const rows = await engine.listRestorableAtomRetirements(SRC);
       const other = await engine.listRestorableAtomRetirements(['nowhere']);
       return { empty, rows, other };
     },
@@ -254,81 +252,11 @@ describe('doctor-derived reads', () => {
   );
 
   parityTest(
-    'listOrphanGenerationCandidates lists the create members of pending activations whose page is live and that no live generation owns',
-    { methods: ['transaction', 'putPage', 'recordGenerationActivation', 'activateGenerationRows', 'markGenerationActivated', 'listOrphanGenerationCandidates'] },
-    async (engine) => {
-      const empty = await engine.listOrphanGenerationCandidates(SRC, 'atom');
-      const ACT = (n: number) => `00000000-0000-8000-a000-00000000ad0${n}`;
-      const keyOf = (ownerKey: string) => ({ sourceId: 'default', kind: 'atom', ownerKey });
-      await put(engine, 'atoms/owned');
-      await put(engine, 'atoms/pending-b');
-      await put(engine, 'atoms/pending-a');
-      await put(engine, 'atoms/other-kind');
-      const record = (n: number, ownerKey: string, kind: string, members: Array<{ slug: string; action: string }>) =>
-        engine.transaction(tx => tx.recordGenerationActivation({ sourceId: 'default', kind, ownerKey },
-          { activationId: ACT(n), expectedGeneration: 0, inputPin: 'p', setHash: 'h', members: members.map(m => ({ ...m, identity: `id-${m.slug}`, before: null })) }));
-      // One activation lands: its member is owned by a live generation, so it is no orphan.
-      await record(1, 'owner:one', 'atom', [{ slug: 'atoms/owned', action: 'create' }]);
-      await engine.transaction(async tx => {
-        const made = await tx.activateGenerationRows(keyOf('owner:one'), null, { generation: 1, runId: null, operationId: 'op-orphan-1', inputPin: 'p', inputSize: 1,
-          completeness: '{}', setHash: 'h', restoreOf: null, activationId: ACT(1), locator: null },
-          [{ item_key: 'atoms/owned', identity_hash: 'id-atoms/owned', action: 'published', preimage: null, preimage_bytes: null, pending: false }]);
-        await tx.markGenerationActivated(ACT(1), made);
-      });
-      // Pending activations: two orphans (listed by owner, then slug), an overwrite member, a missing page and another kind.
-      await record(2, 'owner:two', 'atom', [{ slug: 'atoms/pending-b', action: 'create' }, { slug: 'atoms/pending-a', action: 'create' }, { slug: 'atoms/missing', action: 'create' }, { slug: 'atoms/owned', action: 'overwrite' }]);
-      await record(3, 'owner:three', 'atom', [{ slug: 'atoms/owned', action: 'create' }]);
-      await record(4, 'owner:four', 'other_kind', [{ slug: 'atoms/other-kind', action: 'create' }]);
-      const rows = await engine.listOrphanGenerationCandidates(SRC, 'atom');
-      const every = await engine.listOrphanGenerationCandidates(SRC, null);
-      const nowhere = await engine.listOrphanGenerationCandidates(['nowhere'], 'atom');
-      // The age differs per arm: its presence is compared.
-      const named = (list: typeof rows) => list.map(({ created_at, ...row }) => ({ ...row, aged: typeof created_at === 'string' && created_at.length > 0 }));
-      expect(rows.map(r => `${r.owner_key}/${r.slug}`)).toEqual(['owner:two/atoms/pending-a', 'owner:two/atoms/pending-b']);
-      expect(every.map(r => r.kind)).toEqual(['atom', 'atom', 'other_kind']);
-      return { empty, rows: named(rows), every: named(every), nowhere };
-    },
-  );
-
-  parityTest(
-    'countLedgerCoveredAtomRetirements counts the restorable retirements a live atom generation retired by slug',
-    { methods: ['transaction', 'putPage', 'softDeletePage', 'activateGenerationRows', 'listRestorableAtomRetirements', 'countLedgerCoveredAtomRetirements'] },
-    async (engine) => {
-      const none = await engine.countLedgerCoveredAtomRetirements(SRC);
-      await put(engine, 'notes/origin');
-      await put(engine, 'notes/origin-two');
-      const retiredFm = (origin: string, hash: string) => ({ retired_by: 'managed-reextract', source_slug: origin, source_hash: hash, retired_at: '2026-01-01T00:00:00.000Z' });
-      const retire = async (slug: string, origin: string, hash: string) => {
-        await engine.putPage(slug, { type: 'atom', title: slug, compiled_truth: slug, timeline: '', frontmatter: retiredFm(origin, hash) } as never);
-        await engine.softDeletePage(slug);
-      };
-      await retire('atoms/covered', 'notes/origin', 'h1');
-      await retire('atoms/bare', 'notes/origin-two', 'h2');
-      await retire('atoms/superseded', 'notes/origin-two', 'h2');
-      const ledger = (item_key: string, action: string) => ({ item_key, identity_hash: `id-${item_key}`, action, preimage: null, preimage_bytes: null, pending: false });
-      const activation = (generation: number, operationId: string) => ({ generation, runId: null, operationId, inputPin: `pin-${generation}`, inputSize: 1,
-        completeness: '{}', setHash: `set-${generation}`, restoreOf: null, activationId: null, locator: null });
-      // owner:live retired atoms/covered in its live generation; owner:old retired atoms/superseded in a generation a newer one superseded.
-      await engine.transaction(async tx => {
-        await tx.activateGenerationRows({ sourceId: 'default', kind: 'atom', ownerKey: 'owner:live' }, null, activation(1, 'op-cover-1'), [ledger('atoms/covered', 'retired')]);
-        const first = await tx.activateGenerationRows({ sourceId: 'default', kind: 'atom', ownerKey: 'owner:old' }, null, activation(1, 'op-cover-2'), [ledger('atoms/superseded', 'retired')]);
-        await tx.activateGenerationRows({ sourceId: 'default', kind: 'atom', ownerKey: 'owner:old' }, first, activation(2, 'op-cover-3'), [ledger('atoms/elsewhere', 'kept')]);
-      });
-      const covered = await engine.countLedgerCoveredAtomRetirements(SRC);
-      const other = await engine.countLedgerCoveredAtomRetirements(['nowhere']);
-      const restorable = (await engine.listRestorableAtomRetirements(SRC)).map(({ hold_until: _held, ...row }) => row);
-      expect(typeof covered).toBe('number');
-      expect(restorable.length).toBeGreaterThan(0);
-      expect(covered).toBe(1);
-      return { none, covered, other, restorable };
-    },
-  );
-
-  parityTest(
-    'the reads of ledgers a brain holds no row of answer their empty state on a brain that holds pages (listRecordedTombstones is answered empty by design)',
+    'the reads of tables the Rust store does not keep answer empty on a brain that holds pages',
     {
       methods: ['putPage', 'listRecordedTombstones', 'listBudgetLimitedRows', 'readBudgetHoldAge', 'listAmbiguousExtractionInputs',
-        'listLiveGenerationRetirements', 'listHeldGenerations', 'readExtractRollup7d', 'listRecordedHaltReasons7d'],
+        'countLedgerCoveredAtomRetirements', 'listLiveGenerationRetirements', 'listHeldGenerations',
+        'listOrphanGenerationCandidates', 'readExtractRollup7d', 'listRecordedHaltReasons7d'],
     },
     async (engine) => {
       await put(engine, 'notes/a');
@@ -337,12 +265,14 @@ describe('doctor-derived reads', () => {
       const limitedSource = await engine.listBudgetLimitedRows({ column: 'embedding', sourceId: 'default', signature: 'sig' });
       const hold = await engine.readBudgetHoldAge();
       const ambiguous = await engine.listAmbiguousExtractionInputs();
+      const covered = await engine.countLedgerCoveredAtomRetirements(SRC);
       const retirements = await engine.listLiveGenerationRetirements(SRC, 30);
       const held = await engine.listHeldGenerations(SRC);
+      const orphans = await engine.listOrphanGenerationCandidates(SRC, 'atom');
       const rollup = await engine.readExtractRollup7d(true);
       const rollupLegacy = await engine.readExtractRollup7d(false);
       const halts = await engine.listRecordedHaltReasons7d();
-      return { tombstones, limited, limitedSource, hold, ambiguous, retirements, held, rollup, rollupLegacy, halts };
+      return { tombstones, limited, limitedSource, hold, ambiguous, covered, retirements, held, orphans, rollup, rollupLegacy, halts };
     },
   );
 

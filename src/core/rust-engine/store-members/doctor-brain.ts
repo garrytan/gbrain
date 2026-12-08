@@ -3,10 +3,13 @@
  * (rust/crates/gbrain-store/src/cli_reads/doctor_brain.rs, rust/docs/store/cli-reads-doctor-brain.md).
  *
  * Served from the store: the interim stored-object count, the oldest source timestamp, the brain maturity row, the
- * visibility candidate pages (all read pages, tags, facts and sources the store keeps), the failed requests blocked
- * managed-sync cursors wait on (the checkpoint and request records, persistence/diagnostic_checkpoints.rs), the failed
- * requests one admitted pass left (the request records, persistence/pass_receipts.rs), the git holds of one
- * non-canonical spelling and the pages with a misspelled readers key.
+ * visibility candidate pages (all read pages, tags, facts and sources the store keeps) and the failed requests blocked
+ * managed-sync cursors wait on (the checkpoint and request records, persistence/diagnostic_checkpoints.rs).
+ *
+ * the git holds of one non-canonical spelling and the pages with a misspelled readers key.
+ *
+ * Empty: the receipts of one admitted pass answer the empty value without a store call (see
+ * rust/docs/store/cli-reads-doctor-brain.md).
  */
 import type { BrainEngine } from '../../engine.ts';
 import { storeCall, type StoreMember } from './common.ts';
@@ -21,9 +24,7 @@ export const countReadersNoncanonicalHolds: Member<'countReadersNoncanonicalHold
 /** The failed request each unfinished managed-sync cursor waits on (persistence/diagnostic_checkpoints.rs). */
 export const listContentBlockedReceipts: Member<'listContentBlockedReceipts'> = async (brain) =>
   await storeCall({ member: 'listContentBlockedReceipts' }, () => brain.listContentBlockedReceipts()) as Awaited<ReturnType<BrainEngine['listContentBlockedReceipts']>>;
-/** The failed, conflicted or cancelled requests of one source whose intent names the pass (persistence/pass_receipts.rs). */
-export const listPassAdmittedReceipts: Member<'listPassAdmittedReceipts'> = async (brain, sourceId, passId) =>
-  await storeCall({ member: 'listPassAdmittedReceipts', sourceId }, () => brain.listPassAdmittedReceipts(sourceId, passId)) as Awaited<ReturnType<BrainEngine['listPassAdmittedReceipts']>>;
+export const listPassAdmittedReceipts: Member<'listPassAdmittedReceipts'> = async () => [];
 export const listInterimStoredObjectCounts: Member<'listInterimStoredObjectCounts'> = (brain, type, shelfSourceId, prefix, adoptedTag) =>
   storeCall({ member: 'listInterimStoredObjectCounts' }, () => brain.listInterimStoredObjectCounts({ type, shelfSourceId, prefix, adoptedTag }));
 

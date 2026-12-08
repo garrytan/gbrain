@@ -8,12 +8,10 @@
  *    answers the same rows for an id window and a keyset page: only pages of the source with a `source_path`, in page id
  *    order, each record field folded to a flag when it repeats the page's, parsers compared as jsonb, `->>` / `::text`
  *    giving jsonb text for a non-string, and `sync_deleted` false for a deletion no managed sync made. The
- *    whole-source cursor answers the keyset's rows on every arm (on Rust it pages the keyset by id), also when the pass
- *    sends its fetches ahead of each other, and a fetch after its last row is an empty page. The expected parser
+ *    whole-source cursor answers the keyset's rows on every arm (on Rust it pages the keyset by id). The expected parser
  *    binds as an object, so a record with that parser reads `rec_parser_expected` true on Postgres too.
  *  - Regression: a wrong flag or field makes the classifier see a page as changed, unchanged or deleted by sync when it
- *    is not, so a pass re-imports, skips or holds the wrong file. A Rust cursor that let fetches sent ahead read the same
- *    keyset page, or refused a fetch after its last row, gave a pass duplicate rows or failed it.
+ *    is not, so a pass re-imports, skips or holds the wrong file.
  *  - Why existing coverage misses it: the read ran through `executeRaw`, which the Rust engine refuses, so no case
  *    compared it across engines; the statement texts are pinned by test/engine-sql-caller-raw-sql-pins.test.ts.
  *  - Seam: none. Page ids, revisions and request ids are generated, so rows name pages by slug and compare revisions to
@@ -147,22 +145,4 @@ parityTest('readSyncImportPageRows refuses a keyset page size that is not a posi
   // Control: the smallest valid size still answers the page.
   const one = (await engine.readSyncImportPageRows(Q, { after: 0, limit: 1 })).map(row => row.slug);
   return { refused, one };
-});
-
-parityTest('the sync pass cursor serves fetches sent ahead in their order, then empty pages after its last row, as FETCH does', {
-  methods: ['transaction', 'declareSyncImportPageCursor', 'fetchSyncImportPageCursor', 'readSyncImportPageRows'],
-}, async (engine) => {
-  const seeded = await seed(engine);
-  const keyset = await engine.readSyncImportPageRows(Q, { after: 0, limit: 100 });
-  // The pass sends its fetches without waiting for the one before (persistence/sync-pass.ts, POSTGRES_FETCHES_AHEAD), and
-  // waits for every queued fetch after the short page.
-  const pages = await engine.transaction(async (tx) => {
-    const declared = tx.declareSyncImportPageCursor(Q);
-    const ahead = Array.from({ length: 6 }, () => tx.fetchSyncImportPageCursor(2));
-    await declared;
-    return Promise.all(ahead);
-  });
-  const rows = view(pages.flat(), seeded).sort((a, b) => String(a.id).localeCompare(String(b.id)));
-  expect(rows).toEqual(view(keyset, seeded).sort((a, b) => String(a.id).localeCompare(String(b.id))));
-  return { sizes: pages.map(p => p.length), rows };
 });

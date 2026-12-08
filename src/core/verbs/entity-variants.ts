@@ -202,10 +202,8 @@ export async function readPossibleDuplicates<R extends VariantRow>(
     if (hasLeadingTitle(row.title ?? '') || hasLeadingTitle(basename)) {
       const target = await resolveRemainder(row);
       if (!target) return [];
-      // The variant arm found a live page the caller may read; the title read applies the caller's page policy again, so a
-      // page that turned private between the two reads is not named.
-      const callerOnly = mode === 'caller' || mode === 'card-caller';
-      const [t] = await engine.readVisibleVariantPages(sourceId, [target], callerOnly ? { excludePrivate: true } : undefined);
+      // The variant arm returns only a live page the caller may read, so the title read applies no page policy.
+      const [t] = await engine.readVisibleVariantPages(sourceId, [target]);
       return t ? [{ slug: t.slug, title: t.title ?? t.slug, reason: 'title_prefix' }] : [];
     }
     const core = parsePersonName(row.title || basename).core;

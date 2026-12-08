@@ -77,7 +77,7 @@ describe('engine parity: purge slug stores', () => {
         keptStores: await engine.deletePurgedSlugStoreRows(OTHER, ['notes/gone']),
         keptHolds: await engine.deletePurgedSlugHolds(SRC, [{ slug: 'notes/kept', id: Number(kept!.id) }]),
       };
-      // Whether the database has the secret store is the one answer that differs by engine: the Rust store scrubs its secret store inside the delete, so it answers false.
+      // Whether the database has the secret store is the one answer that differs by engine: the Rust store keeps none.
       const hasSecretStore = [seen.empty, seen.removed, seen.again, seen.keptStores].map(r => r.secretStore);
       expect(hasSecretStore).toEqual(Array(4).fill(backend !== 'rust'));
       const out = { ...seen, empty: seen.empty.removed, removed: seen.removed.removed, again: seen.again.removed, keptStores: seen.keptStores.removed };
@@ -95,47 +95,6 @@ describe('engine parity: purge slug stores', () => {
         holdsAgain: { write_gate_holds: 0, write_gate_receipts: 0 },
         keptStores: stores,
         keptHolds: { write_gate_holds: 1, write_gate_receipts: 1 },
-      });
-      return out;
-    },
-  );
-
-  parityTest(
-    'listPageSecretOccurrences names the uncommitted occurrences recorded on the pages asked for, as text ids',
-    { methods: ['putPage', 'insertSecretEntry', 'insertSecretOccurrence', 'listPageSecretOccurrences'] },
-    async engine => {
-      const first = await engine.putPage('notes/holds-one', note('holds-one'));
-      const second = await engine.putPage('notes/holds-two', note('holds-two'));
-      const third = await engine.putPage('notes/holds-none', note('holds-none'));
-      const sealed = { ciphertext: 'Y2lwaGVy', nonce: 'bm9uY2U=', tag: 'dGFn', keyId: 'ab'.repeat(8), keyHost: 'host-a' };
-      const entryId = `ss_${'ab'.repeat(6)}`;
-      await engine.insertSecretEntry({ id: entryId, sourceId: SRC, rule: 'github_token', valueMac: 'a'.repeat(64), ...sealed }, 'value');
-      const place = (pageId: number | null, slug: string, commit: string | null) => engine.insertSecretOccurrence({
-        entryId, sourceId: SRC, pageId, slug, field: 'compiled_truth', origin: 'repair', commit, path: null, line: null, preFieldSha256: null, createdBy: 'test',
-      });
-      await place(Number(first.id), 'notes/holds-one', null);
-      await place(Number(first.id), 'notes/holds-one', 'abc123'); // a commit's occurrence is not the page's
-      await place(Number(second.id), 'notes/holds-two', null);
-      await place(Number(second.id), 'notes/holds-two', null);
-      await place(null, 'notes/holds-none', null); // recorded on no page
-      const ids = [Number(first.id), Number(second.id), Number(third.id)];
-      const sort = (rows: Array<{ id: string; page_id: number }>) => [...rows].sort((a, b) => Number(a.id) - Number(b.id));
-      const all = sort(await engine.listPageSecretOccurrences(ids));
-      const onlyTwo = sort(await engine.listPageSecretOccurrences([Number(second.id)]));
-      const none = await engine.listPageSecretOccurrences([Number(third.id), 987654]);
-      // Row ids are the store's own: pin their shape (decimal text) and that they differ, then compare the pages they name.
-      for (const row of all) expect(row.id).toMatch(/^[1-9][0-9]*$/);
-      expect(new Set(all.map(r => r.id)).size).toBe(3);
-      expect(onlyTwo.map(r => r.id)).toEqual(all.filter(r => r.page_id === Number(second.id)).map(r => r.id));
-      const out = {
-        all: all.map(r => ({ page_id: r.page_id === Number(first.id) ? 'one' : r.page_id === Number(second.id) ? 'two' : r.page_id, idIsText: typeof r.id === 'string' && typeof r.page_id === 'number' })),
-        onlyTwo: onlyTwo.length,
-        none,
-      };
-      expect(out).toEqual({
-        all: [{ page_id: 'one', idIsText: true }, { page_id: 'two', idIsText: true }, { page_id: 'two', idIsText: true }],
-        onlyTwo: 2,
-        none: [],
       });
       return out;
     },

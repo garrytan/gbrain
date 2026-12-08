@@ -5,7 +5,6 @@
  * does not spread it.
  */
 import type { BrainEngine } from '../../engine.ts';
-import type { RustEngine } from '../../rust-engine.ts';
 import { refreshRelationships, type RelationshipKey } from '../../link-relationships.ts';
 import type { TemporalTx } from '../../link-temporal-apply.ts';
 import { temporalLinkTypes } from '../../link-validity.ts';
@@ -39,13 +38,4 @@ export function temporalStore(brain: StoreBrain): TemporalTx & Pick<BrainEngine,
     removeManualLinkTransitions: rel => temporal.removeManualLinkTransitions(brain, rel),
     linkRelationshipKeysForOrigin: pageId => temporal.linkRelationshipKeysForOrigin(brain, pageId),
   };
-}
-
-/**
- * Runs `body` in its own transaction, as derived-links.ts runs the SQL engines' replacement: on the engine itself a
- * write transaction, on a transaction-bound clone a savepoint. The edges, the wanted rows and the temporal and
- * relationship state commit together, or none do, even when a caller catches the failure inside its own transaction.
- */
-export function atomically<T>(engine: RustEngine, member: string, body: (brain: StoreBrain) => Promise<T>): Promise<T> {
-  return (engine as unknown as BrainEngine).transaction(tx => body((tx as unknown as RustEngine).openStore(member).brain));
 }

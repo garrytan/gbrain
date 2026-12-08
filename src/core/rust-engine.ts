@@ -31,7 +31,7 @@ import { isReadMember, SELF_ADMITTED_MEMBERS as SELF_ADMITTED } from './rust-eng
 import { isAbortedTransaction, mapStoreError, storeErrorCode } from './rust-engine/store-errors.ts';
 import { runServedCall } from './rust-engine/clone-calls.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
-import { seededStoreBrain, withSeededStore } from './rust-engine/seeded-store.ts';
+import { withSeededStore } from './rust-engine/seeded-store.ts';
 import { servedCapabilities } from './rust-engine/store-capabilities.ts';
 import { RECEIPT_STOP_OWNERS } from './rust-engine/receipt-stops.ts';
 import { QUESTION_STOP_OWNERS } from './rust-engine/question-stops.ts';
@@ -961,11 +961,8 @@ for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
       // On a transaction-bound clone the call keeps its order with the clone's nested transactions (clone-calls.ts).
       const run = () => runServedCall(this, member, async () => {
         const store = this.openStoreIfOpen(member) ?? await this.storeFor(member, args);
-        // A seeded engine's members get the guarded handle: a store call that turns flag suppression on is refused by
-        // name there (seeded-store.ts seededStoreBrain), as the seed holds none of the primary's write-gate receipts.
-        const brain = this.seeded ? seededStoreBrain(store.brain) : store.brain;
-        const call = () => (impl as (this: RustEngine, brain: unknown, ...rest: unknown[]) => Promise<unknown>).call(this, brain, ...args);
-        return this._runAdmitted(member, this.seeded ? () => withSeededStore(call, member) : call);
+        const call = () => (impl as (this: RustEngine, brain: unknown, ...rest: unknown[]) => Promise<unknown>).call(this, store.brain, ...args);
+        return this._runAdmitted(member, this.seeded ? () => withSeededStore(call) : call);
       });
       // A root transaction is counted here, before any await: `disconnect` bounds the ones called before it began.
       return !this._txScope && (member === 'transaction' || member === 'transactionDirect')

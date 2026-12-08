@@ -7,7 +7,6 @@
 import { MARKDOWN_CHUNKER_VERSION } from '../../chunkers/recursive.ts';
 import type { SyncImportPageQuery, SyncImportPageRow, SyncImportPageWindow } from '../../engine-sql/sync-pass-pages.ts';
 import { storeCall, type StoreMember } from './common.ts';
-import type { StoreBrain } from '../store.ts';
 import type { OpCheckpointRecord } from '../../engine-sql/write-misc.ts';
 
 /**
@@ -58,43 +57,25 @@ export const readSyncImportPageRows: StoreMember<[q: SyncImportPageQuery, window
 /**
  * The whole-source sync pass cursor (engine-sql/sync-pass-pages.ts `declareSyncImportPageCursor`, `FETCH n`). The store
  * has no SQL cursor: the declare records the query, and each fetch reads the next keyset page after the last id it
- * returned (readSyncImportPageRows), so the rows come in page id order, one of the orders the statement allows.
- *
- * A cursor belongs to the engine handle it was declared on (a transaction's clone, as a SQL cursor belongs to its
- * transaction), not to the store, so two passes never read each other's cursor. Fetches take turns in the order they
- * were sent: the pass sends several ahead (persistence/sync-pass.ts), and each must read after the page before it. A
- * fetch after the last row is an empty page, as FETCH is; a fetch with none declared refuses as FETCH does.
+ * returned (readSyncImportPageRows), so the rows come in page id order, one of the orders the statement allows. One cursor
+ * per open brain (a slot on the store handle), as one named cursor per transaction on SQL; a fetch with none declared refuses as FETCH does.
  */
-type SyncPassCursor = { q: SyncImportPageQuery; after: number; done: boolean; turn: Promise<unknown> };
-const syncPassCursors = new WeakMap<object, SyncPassCursor>();
+const SYNC_PASS_CURSOR = Symbol('gbrain.syncPassCursor');
+type SyncPassCursor = { q: SyncImportPageQuery; after: number };
+const cursorSlot = (brain: object) => brain as { [SYNC_PASS_CURSOR]?: SyncPassCursor };
 
-/** The cursor declared on `scope` or on an enclosing transaction's handle (a nested transaction's clone sees it). */
-function syncPassCursorOf(scope: object): SyncPassCursor | undefined {
-  for (let at: object | null = scope; at; at = Object.getPrototypeOf(at)) {
-    const cursor = syncPassCursors.get(at);
-    if (cursor) return cursor;
-  }
-  return undefined;
-}
-
-export const declareSyncImportPageCursor = async function declareSyncImportPageCursor(this: object, _brain: StoreBrain, q: SyncImportPageQuery): Promise<void> {
-  syncPassCursors.set(this, { q: { ...q }, after: 0, done: false, turn: Promise.resolve() });
+export const declareSyncImportPageCursor: StoreMember<[q: SyncImportPageQuery], void> = async (brain, q) => {
+  cursorSlot(brain)[SYNC_PASS_CURSOR] = { q: { ...q }, after: 0 };
 };
 
-export const fetchSyncImportPageCursor = async function fetchSyncImportPageCursor(this: object, brain: StoreBrain, rows: number): Promise<SyncImportPageRow[]> {
+export const fetchSyncImportPageCursor: StoreMember<[rows: number], SyncImportPageRow[]> = async (brain, rows) => {
   if (!Number.isFinite(rows) || !Number.isSafeInteger(rows) || rows < 1) throw new Error(`fetchSyncImportPageCursor: rows must be a positive integer, got ${rows}`);
-  const cursor = syncPassCursorOf(this);
+  const cursor = cursorSlot(brain)[SYNC_PASS_CURSOR];
   if (!cursor) throw new Error('fetchSyncImportPageCursor: no sync pass cursor is open (declareSyncImportPageCursor first)');
-  const read = cursor.turn.then(async () => {
-    if (cursor.done) return [];
-    const page = await readSyncImportPageRows(brain, cursor.q, { after: cursor.after, limit: rows });
-    if (page.length) cursor.after = Number(page[page.length - 1]!.id);
-    if (page.length < rows) cursor.done = true;
-    return page;
-  });
-  // A failed fetch does not stop the ones queued behind it from taking their turn; each caller sees its own failure.
-  cursor.turn = read.catch(() => undefined);
-  return read;
+  const page = await readSyncImportPageRows(brain, cursor.q, { after: cursor.after, limit: rows });
+  if (page.length) cursor.after = Number(page[page.length - 1]!.id);
+  if (page.length < rows) delete cursorSlot(brain)[SYNC_PASS_CURSOR];
+  return page;
 };
 
 

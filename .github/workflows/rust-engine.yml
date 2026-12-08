@@ -1062,10 +1062,6 @@ jobs:
           # A derived-link write on a cloned engine (a served write's view) waits for the root's earlier writes and joins its
           # transaction, as the root does.
           lane derived-links-on-clone "env $req bash scripts/run-with-receipt.sh rust-store derived-links-on-clone -- $t test/rust-engine-derived-links-on-clone.test.ts"
-          # A link write whose relationship-state refresh fails leaves no link change behind (one transaction).
-          lane link-write-atomic "env $req bash scripts/run-with-receipt.sh rust-store link-write-atomic -- $t test/rust-engine-link-write-atomic.test.ts"
-          # A seeded store refuses a suppressFlagged read by name instead of answering it unfiltered.
-          lane seeded-suppress-flagged "env $req bash scripts/run-with-receipt.sh rust-store seeded-suppress-flagged -- $t test/rust-engine-seeded-suppress-flagged.test.ts"
           # A read by a capitalized slug on a Rust brain whose source has a world `*` purge resolves the lowercase page, as on PGLite.
           lane spelling-probe-purge "env $req bash scripts/run-with-receipt.sh rust-store spelling-probe-purge -- $t test/rust-engine-spelling-probe-purge.test.ts"
           # A brain with a needs_rederive row seeds a store whose swap is refused and whose readiness fails: the seed does not

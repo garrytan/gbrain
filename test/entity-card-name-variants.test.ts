@@ -164,28 +164,6 @@ describe('read policy', () => {
     expect((remote.suggestions ?? []).map(s => s.slug)).not.toContain('people/carol-hidden');
   });
 
-  test('a remote caller never reads the title of a duplicate that went private after the variant read (excludePrivate on the title read)', async () => {
-    await engine.putPage('people/mayor-thistlewood', { title: 'Mayor Thistlewood', type: 'person', compiled_truth: 'Mayor of a fictional town.' } as never);
-    const open = await buildEntityCard(engine, 'default', 'Mayor Thistlewood', { remote: true, includeReferences: true, variants: true });
-    expect(open.card!.possible_duplicates).toEqual([{ slug: 'people/robert-thistlewood', title: 'Robert Thistlewood', reason: 'title_prefix' }]);
-    // The page turns private between the variant read that found it and the read of its title.
-    let flipped = false;
-    const racing = new Proxy(engine, { get(target, prop) {
-      const value = Reflect.get(target, prop, target);
-      if (prop !== 'readVisibleVariantPages' || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
-      return async (sourceId: string, slugs: string[], opts?: unknown) => {
-        if (!flipped && slugs.length === 1 && slugs[0] === 'people/robert-thistlewood') {
-          flipped = true;
-          await target.putPage('people/robert-thistlewood', { title: 'Robert Thistlewood', type: 'person', compiled_truth: 'Now private.', frontmatter: { visibility: 'private' } } as never);
-        }
-        return value.call(target, sourceId, slugs, opts);
-      };
-    } }) as PGLiteEngine;
-    const raced = await buildEntityCard(racing, 'default', 'Mayor Thistlewood', { remote: true, includeReferences: true, variants: true });
-    expect(flipped).toBe(true);
-    expect(raced.card!.possible_duplicates).toBeUndefined();
-  });
-
   test('a projection or predicate the typed reads do not serve throws instead of answering no variants', async () => {
     const base = { retirementPrivacy: 'none' as const, entityTypes: new Set(['person']) };
     await expect(resolveNameVariant(engine, 'default', 'Allie Example', { ...base, selectColumns: 'slug, title', privatePredicate: '' }))

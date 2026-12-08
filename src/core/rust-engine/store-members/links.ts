@@ -1,70 +1,58 @@
 /**
  * Link members (BrainEngine addLink, addLinksBatch, removeLink, getLinks, getBacklinks). A write that adds or removes a
  * temporal link refreshes the relationship state it touches, as engine-sql/links.ts does, through the shared builder
- * (link-relationships.ts) after the store call: the keys a delete can change are read before it. The link write and that
- * refresh commit together (link-refresh.ts `atomically`), as the SQL engines' one transaction does. The reads serve the
+ * (link-relationships.ts) after the store call: the keys a delete can change are read before it. The reads serve the
  * page policy, the temporal annotation and the keyset page of `LinkReadScope`.
  */
 import type { LinkBatchInput } from '../../engine.ts';
-import type { RustEngine } from '../../rust-engine.ts';
 import { annotateTemporalRow, isTemporalLinkType, type EdgeTemporalOpts, type LinkReadPage, type LinkReadScope } from '../../link-validity.ts';
 import type { Link } from '../../types.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
-import { atomically, linkRelationshipKeysTouching, refreshOnStore } from './link-refresh.ts';
+import { linkRelationshipKeysTouching, refreshOnStore } from './link-refresh.ts';
 import { checkTemporalDates } from './link-temporal-dates.ts';
 import { CALLER_RECORD, refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
 type EndpointSources = { fromSourceId?: string; toSourceId?: string; originSourceId?: string };
 
-export const addLink = async function addLink(this: RustEngine, brain: StoreBrain, from: string, to: string, context?: string, linkType?: string,
-  linkSource?: string, originSlug?: string, originField?: string, opts?: EndpointSources): Promise<void> {
-  const sources = takeOptions('addLink', opts, ['fromSourceId', 'toSourceId', 'originSourceId']);
-  const write = (store: StoreBrain) => storeCall({ member: 'addLink', slug: from }, () =>
-    store.addLink(from, to, { context, linkType, linkSource, originSlug, originField, ...sources }));
-  if (!isTemporalLinkType(linkType)) { await write(brain); return; }
-  await atomically(this, 'addLink', async store => {
-    await write(store);
-    await refreshOnStore(store, await linkRelationshipKeysTouching(store, 'addLink', { pairs: [{ from_slug: from,
-      from_source_id: opts?.fromSourceId ?? 'default', to_slug: to, to_source_id: opts?.toSourceId ?? 'default' }] }));
-  });
-};
+export const addLink: StoreMember<[from: string, to: string, context?: string, linkType?: string, linkSource?: string,
+  originSlug?: string, originField?: string, opts?: EndpointSources], void> =
+  async (brain, from, to, context, linkType, linkSource, originSlug, originField, opts) => {
+    const sources = takeOptions('addLink', opts, ['fromSourceId', 'toSourceId', 'originSourceId']);
+    await storeCall({ member: 'addLink', slug: from }, () =>
+      brain.addLink(from, to, { context, linkType, linkSource, originSlug, originField, ...sources }));
+    if (isTemporalLinkType(linkType)) {
+      await refreshOnStore(brain, await linkRelationshipKeysTouching(brain, 'addLink', { pairs: [{ from_slug: from,
+        from_source_id: opts?.fromSourceId ?? 'default', to_slug: to, to_source_id: opts?.toSourceId ?? 'default' }] }));
+    }
+  };
 
 const BATCH_FIELDS = ['from_slug', 'to_slug', 'link_type', 'context', 'link_source', 'origin_slug', 'origin_field',
   'from_source_id', 'to_source_id', 'origin_source_id', 'link_kind', 'resolution_type'] as const;
 
-export const addLinksBatch = async function addLinksBatch(this: RustEngine, brain: StoreBrain, links: LinkBatchInput[],
-  opts?: { auditSite?: unknown; signal?: AbortSignal }): Promise<number> {
+export const addLinksBatch: StoreMember<[links: LinkBatchInput[], opts?: { auditSite?: unknown; signal?: AbortSignal }], number> = async (brain, links, opts) => {
   takeOptions('addLinksBatch', opts, [], ['auditSite', 'signal']);
   throwIfAborted(opts?.signal);
   // The store keeps `link_kind` and `resolution_type` on the link record (gbrain-store links.rs `LinkRecord`) and
   // rejects a value outside their allowed sets with the same check-violation PGLite raises.
   for (const link of links) takeOptions('addLinksBatch', link, BATCH_FIELDS);
-  const write = (store: StoreBrain): Promise<number> => storeCall({ member: 'addLinksBatch' }, () => store.addLinksBatch(links));
+  const written: number = await storeCall({ member: 'addLinksBatch' }, () => brain.addLinksBatch(links));
   const pairs = links.filter(l => isTemporalLinkType(l.link_type)).map(l => ({ from_slug: l.from_slug,
     from_source_id: l.from_source_id ?? 'default', to_slug: l.to_slug, to_source_id: l.to_source_id ?? 'default' }));
-  if (!pairs.length) return write(brain);
-  return atomically(this, 'addLinksBatch', async store => {
-    const written = await write(store);
-    await refreshOnStore(store, await linkRelationshipKeysTouching(store, 'addLinksBatch', { pairs }));
-    return written;
-  });
+  await refreshOnStore(brain, await linkRelationshipKeysTouching(brain, 'addLinksBatch', { pairs }));
+  return written;
 };
 
-export const removeLink = async function removeLink(this: RustEngine, brain: StoreBrain, from: string, to: string, linkType?: string,
-  linkSource?: string, opts?: { fromSourceId?: string; toSourceId?: string }): Promise<number> {
-  const sources = takeOptions('removeLink', opts, ['fromSourceId', 'toSourceId']);
-  const remove = (store: StoreBrain): Promise<number> => storeCall({ member: 'removeLink', slug: from }, () => store.removeLink(from, to, { linkType, linkSource, ...sources }));
-  if (linkType !== undefined && !isTemporalLinkType(linkType)) return remove(brain);
-  // The keys a delete can change are read before it; the removal and the refresh commit together.
-  return atomically(this, 'removeLink', async store => {
-    const before = await linkRelationshipKeysTouching(store, 'removeLink', {
-      pairs: [{ from_slug: from, from_source_id: opts?.fromSourceId ?? 'default', to_slug: to, to_source_id: opts?.toSourceId ?? 'default' }] });
-    const removed = await remove(store);
-    if (removed) await refreshOnStore(store, before);
+export const removeLink: StoreMember<[from: string, to: string, linkType?: string, linkSource?: string,
+  opts?: { fromSourceId?: string; toSourceId?: string }], number> =
+  async (brain, from, to, linkType, linkSource, opts) => {
+    const sources = takeOptions('removeLink', opts, ['fromSourceId', 'toSourceId']);
+    const before = linkType === undefined || isTemporalLinkType(linkType) ? await linkRelationshipKeysTouching(brain, 'removeLink', {
+      pairs: [{ from_slug: from, from_source_id: opts?.fromSourceId ?? 'default', to_slug: to, to_source_id: opts?.toSourceId ?? 'default' }] }) : [];
+    const removed: number = await storeCall({ member: 'removeLink', slug: from }, () => brain.removeLink(from, to, { linkType, linkSource, ...sources }));
+    if (removed) await refreshOnStore(brain, before);
     return removed;
-  });
-};
+  };
 
 /**
  * `getLinks` / `getBacklinks`: the store applies the page policy, the keyset page and the temporal match, and returns

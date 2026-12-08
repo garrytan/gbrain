@@ -465,6 +465,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
 ];
 
 const nothingSetting = 'nothing: the setting lasts only for the call, so running it again repeats no write';
+const nothingCursor = 'nothing: the cursor lives only in the call\'s transaction, so running it again repeats no write';
 const nothingPurge = 'nothing: the purge deletes only what is past the age cutoff, so running it again deletes no more than what is still stale';
 const nothingRestamp = 'nothing: the restamp sets each page\'s folder rules to what the rules give, so running it again changes no page twice';
 const nothingUpsert = 'nothing: the write is an upsert keyed by its source and content hash, so running it again repeats no write';
@@ -845,6 +846,8 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   switchAccessMigration: 'readUnfinishedAccessMigration for that source',
   setEffectTransactionLimits: nothingSetting,
   lockAccessPolicy: nothingLock,
+  declareSyncImportPageCursor: nothingCursor,
+  fetchSyncImportPageCursor: nothingCursor,
   // The derived-generation ledger writes, the fence-evidence renumbering, the derived-row trust writes and the chronicle
   // event projection writes, each with the read that shows its row.
   activateGenerationRows: 'readLiveGenerationRow for that generation key',
@@ -970,6 +973,8 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   leaveSharedSkillMember: 'readSharedSkillMember for that member',
   lockOauthClientName: nothingLock,
   persistOauthClientGrant: 'readOAuthClientWriteGrant for that client',
+  publicationJournalStore: 'a SELECT of the rows the call writes',
+  persistenceUpkeepStore: 'a SELECT of the rows the call writes',
   runSyncStatement: 'a SELECT of the rows the call writes',
   queuePageProjectionJob: 'projectionRebuildProgress',
   rebindSharedSkillMember: 'readSharedSkillMember for that member',
@@ -1007,6 +1012,8 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   writeSourceSyncHeartbeat: 'getSource for that source id',
   writeSourceUpstreamObservation: 'getSource for that source id',
   writeTrustScanCursor: 'readTrustScanCursor',
+  writerReleaseStore: 'a SELECT of the rows the call writes',
+  chronicleStore: 'a SELECT of the rows the call writes',
   insertConfigIfAbsent: 'getConfig for that key',
   pruneChronicleReservations: nothingPurge,
   reserveChronicleJudgeSlot: 'countRecentChronicleReservations',

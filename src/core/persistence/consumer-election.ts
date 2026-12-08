@@ -161,7 +161,7 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
     this.schedule(0);
   }
   private schedule(ms: number): void {
-    if (this.stopping || this._mode === 'full' || this.ownsStore()) return;
+    if (this.stopping || this._mode === 'full') return;
     if (this.tickPromise) { if (ms === 0) this.wakeRequested = true; return; }
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => { this.timer = undefined; void this.probeTick(); }, ms);
@@ -176,15 +176,13 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
     if (this.tickPromise) return this.tickPromise;
     this.tickPromise = this.doTick().catch(() => undefined).finally(() => {
       this.tickPromise = undefined;
-      if (this.stopping || this._mode === 'full' || this.ownsStore()) return;
+      if (this.stopping || this._mode === 'full') return;
       const next = this.wakeRequested ? 0 : this.delayMs;
       this.wakeRequested = false;
       this.schedule(next);
     });
     return this.tickPromise;
   }
-  /** An owner-socket engine's owner consumes for good (a drain back never applies), so it needs no probe timer. */
-  private ownsStore(): boolean { return this.inner !== undefined && ownerSocketRole(this.engine) === 'owner'; }
   private backoff(): void { this.delayMs = Math.min(Math.max(this.delayMs, this.opts.pollMs ?? 250) * 2, Math.max(this.opts.pollMs ?? 250, this.opts.idleMaxMs ?? 5000)); }
   private log(line: string): void {
     if (this.opts.log) { this.opts.log(line); return; }
@@ -328,7 +326,7 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
       this.heartbeat = startConsumerHeartbeat(this.engine, this.opts.hostId, { kind: this.opts.kind, mode: () => this._mode, everyMs: this.opts.heartbeatEveryMs, deadlineMs: this.opts.phaseMs, identity: this.self,
         report: () => ({ restart_required: inner.restartRequired(), root_barrier_age_ms: inner.oldestRootBarrierAgeMs(), pool: this.opts.pool?.() ?? null }) });
       inner.start();
-      if (mode === 'full' || this.ownsStore()) { if (this.timer) clearTimeout(this.timer); this.timer = undefined; }
+      if (mode === 'full') { if (this.timer) clearTimeout(this.timer); this.timer = undefined; }
       if (reason !== 'no_live_owner' && reason !== 'single_consumer_off' && reason !== 'single_process_engine') this.log(`phase=consumer_probe reason=${mode} message="${reason}"`);
       if (reason.startsWith('forced:')) this.overlapRead = this.reportServeOverlap(reason);
     })().finally(() => { this.transition = undefined; });

@@ -282,12 +282,6 @@ impl Brain {
         })
     }
 
-    /// `listDerivationPurgeSweeps()`: resolves the recorded sweeps, oldest first.
-    #[napi]
-    pub fn list_derivation_purge_sweeps<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| s.list_derivation_purge_sweeps())
-    }
-
     /// `continueDerivationSweep(args)`: resolves `{ deleted, work }`, the rows the first walks deleted and per page the rows read.
     #[napi]
     pub fn continue_derivation_sweep<'env>(

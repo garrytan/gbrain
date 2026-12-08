@@ -8,7 +8,6 @@ import { submissionAuthority } from '../src/core/persistence/authority.ts';
 import { admitWrite, getWriteRequest } from '../src/core/persistence/journal.ts';
 import { sha256 } from '../src/core/persistence/digest.ts';
 import { persistenceUpkeepStore } from '../src/core/engine-sql/persistence-upkeep.ts';
-import { ownerIpcRefusal } from '../src/core/rust-engine/owner-ipc/routes.ts';
 
 
 const RECEIPTS = ['get_write_request', 'list_write_requests', 'cancel_write_request'];
@@ -89,29 +88,6 @@ describe('own-principal write receipt operations', () => {
     expect(JSON.stringify(result)).not.toContain('PRIVATE_');
     await expect(call('get_write_request', { request_id: randomUUID() }, foreign, context(proxy))).rejects.toMatchObject({ code: 'not_found' });
     expect(queries).toBe(1);
-  });
-  test('a second process whose upkeep store is refused gets a pending receipt without observed_at, never a fresh verdict', async () => {
-    // On a Rust brain a client of the owner refuses persistenceUpkeepStore (engine_capability_missing). The receipt
-    // then has no health evidence: it must omit observed_at (the protocol's "no fresh evidence" mark), claim no
-    // blocker it did not observe, and still ask the caller to poll.
-    await accept(foreign, 'PRIVATE_REFUSED_HEAD');
-    const own = await accept(owner, 'allowed/refused-follower');
-    const refused = new Proxy(engine, { get(target, key) {
-      if (key === 'persistenceUpkeepStore') return () => Promise.reject(ownerIpcRefusal('persistenceUpkeepStore', 'a store getter returns callbacks'));
-      const value = Reflect.get(target, key);
-      return typeof value === 'function' ? value.bind(target) : value;
-    } });
-    const receipt = await call('get_write_request', { request_id: own.request_id }, owner, context(refused));
-    expect(receipt.state).toBe('queued');
-    expect(receipt.diagnostic).not.toHaveProperty('observed_at');
-    expect(receipt.diagnostic).toMatchObject({ assessment: 'pending', reason: 'pending', next_action: 'poll' });
-    expect(typeof receipt.retry_after_ms).toBe('number');
-    const listed = await call('list_write_requests', {}, owner, context(refused));
-    const row = listed.requests.find((r: any) => r.request_id === own.request_id);
-    expect(row.diagnostic).not.toHaveProperty('observed_at');
-    const fresh = await call('get_write_request', { request_id: own.request_id });
-    expect(fresh.diagnostic.observed_at).toEqual(expect.any(String));
-    expect(fresh.diagnostic).toMatchObject({ assessment: 'blocked', reason: 'waiting_on_earlier_write' });
   });
   test('a foreign FIFO head yields only a coarse dependency after own authorization', async () => {
     const first = await accept(foreign, 'PRIVATE_FOREIGN_HEAD');

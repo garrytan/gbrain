@@ -51,7 +51,7 @@ import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, storeFtsConfig, takeOptions, type StoreMember } from './common.ts';
 import { getConfig, listConfigKeys } from './config.ts';
 import { primeRelationSemantics } from '../../link-semantics-pack.ts';
-import { atomically, linkRelationshipKeysTouching, refreshOnStore, temporalStore } from './link-refresh.ts';
+import { linkRelationshipKeysTouching, refreshOnStore, temporalStore } from './link-refresh.ts';
 import { readPageSnapshot } from './pages.ts';
 import { lockRegisteredSourceIds, replaceWantedLinkRows } from './wanted-links.ts';
 import { HYBRID_BAG_KEYS, storePagePolicy } from './private-provenance.ts';
@@ -272,6 +272,15 @@ async function publish(brain: StoreBrain, member: string, origins: DerivedLinkOr
     }
     throw mapStoreError(error, { member });
   }
+}
+
+/**
+ * Runs `body` in its own transaction, as derived-links.ts runs the SQL engines' replacement: on the engine itself a
+ * write transaction, on a transaction-bound clone a savepoint. The edges, the wanted rows and the temporal and
+ * relationship state commit together, or none do, even when a caller catches the failure inside its own transaction.
+ */
+function atomically<T>(engine: RustEngine, member: string, body: (brain: StoreBrain) => Promise<T>): Promise<T> {
+  return (engine as unknown as BrainEngine).transaction(tx => body((tx as unknown as RustEngine).openStore(member).brain));
 }
 
 export const replaceDerivedLinks = async function replaceDerivedLinks(this: RustEngine, _brain: StoreBrain, origin: DerivedLinkOrigin, links: LinkBatchInput[], opts?: DerivedLinkReplacementOptions): Promise<Counts> {

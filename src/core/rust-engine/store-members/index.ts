@@ -242,8 +242,6 @@ import * as evalHarnessReads from './eval-harness-reads.ts';
 import * as access from './access.ts';
 
 const { readBrainMode: _brainModeHelper, ...writerReleaseMembers } = writerRelease;
-// The orphan classification's shared reader (the doctor's rowsets pass their own refusal text); not a member.
-const { readManagedSyncOrphanRows: _orphanRowsHelper, ...managedSyncOrphanMembers } = managedSyncOrphans;
 
 export const STORE_MEMBERS = {
   // The mention pass and the gazetteer, extract snapshot and explain reads (rust/docs/store/mention-state.md).
@@ -368,7 +366,7 @@ export const STORE_MEMBERS = {
   // Repair bookkeeping: source incarnations, writer bindings, loop facts, connector checkpoints (rust/docs/store/repair-bookkeeping.md).
   ...repairBookkeeping,
   // Managed-sync orphans and owned content (rust/docs/store/repair-bookkeeping.md).
-  ...managedSyncOrphanMembers,
+  ...managedSyncOrphans,
   ...repairPageReads,
   ...aliasOrphans,
   ...repairPageScans, ...repairFenceScans,

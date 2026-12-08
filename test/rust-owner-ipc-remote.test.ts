@@ -20,7 +20,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { serveOwnerEngine, type OwnerEngineServer } from '../src/core/rust-engine/owner-ipc/server.ts';
 import { connectOwner, installOwnerClient } from '../src/core/rust-engine/owner-ipc/client.ts';
-import { OWNER_IPC_REMOTE_READS, OWNER_IPC_ROUTES, ownerMemberOnlyReads } from '../src/core/rust-engine/owner-ipc/routes.ts';
+import { OWNER_IPC_REMOTE_READS, OWNER_IPC_ROUTES } from '../src/core/rust-engine/owner-ipc/routes.ts';
 import { forwardWholeOperation } from '../src/core/rust-engine/owner-ipc/whole-op.ts';
 import { isRemoteCaller, withRemoteCaller } from '../src/core/remote-caller.ts';
 import { currentSubmissionAuthority, withSubmissionAuthority, APPLICATION_AUTHORITY, type SubmissionAuthority } from '../src/core/minions/submission-authority.ts';
@@ -70,7 +70,6 @@ describe('a client of the owner, for a remote caller', () => {
   test('every member of the remote read list is a forwarded member, and no write is on it', () => {
     const routes = OWNER_IPC_ROUTES as Record<string, string>;
     expect([...OWNER_IPC_REMOTE_READS].filter(member => routes[member] !== 'forward')).toEqual([]);
-    expect([...OWNER_IPC_REMOTE_READS].filter(member => !ownerMemberOnlyReads(member))).toEqual([]);
     for (const write of ['putPage', 'deletePage', 'executeRaw', 'executeRawDirect', 'setConfig', 'acquireCycleLock', 'resolveTake', 'applyTransactionSettings']) {
       expect(OWNER_IPC_REMOTE_READS.has(write)).toBe(false);
     }
@@ -190,49 +189,4 @@ describe('the MCP dispatch marks its handler remote or local', () => {
     expect(seen.length).toBeGreaterThan(0);
     expect(seen).not.toContain(true);
   });
-});
-
-describe('remote MCP reads on a client of the owner send only members of the remote read list', () => {
-  let engine: PGLiteEngine;
-  beforeAll(async () => {
-    engine = new PGLiteEngine();
-    await engine.connect({});
-    await engine.initSchema();
-    await engine.putPage('people/alice-example', { title: 'Alice Example', type: 'person', compiled_truth: 'Alice Example works at Acme Example with [[people/charlie-example]].' } as never);
-    await engine.putPage('people/charlie-example', { title: 'Charlie Example', type: 'person', compiled_truth: 'Charlie Example knows [[people/alice-example]].' } as never);
-    await engine.putPage('people/alice-example-jr', { title: 'Alice Example Jr', type: 'person', compiled_truth: 'Another Alice.' } as never);
-    await engine.addLink('people/charlie-example', 'people/alice-example', 'knows', 'mentions');
-    await engine.addLink('people/alice-example-jr', 'people/alice-example', 'related', 'mentions');
-  }, 120_000);
-  afterAll(async () => { await engine?.disconnect(); });
-
-  // Value: protects=each remote MCP read operation works through an owner client, which refuses a remote caller every
-  // forwarded member outside OWNER_IPC_REMOTE_READS; fails_when=an operation reads a member missing from the list (the client
-  // would refuse it and the operation fails or degrades); why_new=readNotifierStatusRows, the referrer reads, the entity card
-  // and name variant reads, rankEntities, readRankCoverage and readOwnMemberFactIds were missing; seam=a view of a PGLite engine records
-  // each forwarded member the operation calls under a remote caller; no_claim=operations not in the matrix
-  test.each([
-    ['search', { query: 'Alice Example' }],
-    ['entity', { name: 'Alice Example' }],
-    ['get_backlinks', { slug: 'people/alice-example' }],
-    ['rank_entities', {}],
-    ['memory_recall', { query: 'Alice Example' }],
-  ] as const)('%s', async (op, params) => {
-    const outside = new Set<string>();
-    const routes = OWNER_IPC_ROUTES as Record<string, string>;
-    // The operation sees the engine through this view; a member's own calls inside the engine use the engine itself, as
-    // they run on the owner, so only the operation's calls (the ones a client sends) are recorded.
-    const view = new Proxy(engine, {
-      get(target, prop, receiver) {
-        const value = Reflect.get(target, prop, receiver);
-        if (typeof prop !== 'string' || typeof value !== 'function' || routes[prop] !== 'forward') return value;
-        return (...args: unknown[]) => {
-          if (isRemoteCaller() && !OWNER_IPC_REMOTE_READS.has(prop)) outside.add(prop);
-          return (value as (...a: unknown[]) => unknown).apply(target, args);
-        };
-      },
-    });
-    await dispatchToolCall(view, op, params as Record<string, unknown>, { remote: true, transport: 'stdio', sourceId: 'default', takesHoldersAllowList: ['world'] });
-    expect([...outside].sort()).toEqual([]);
-  }, 120_000);
 });

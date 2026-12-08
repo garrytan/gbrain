@@ -10,9 +10,7 @@
  *    probes (null while the stored admission reads as normal; otherwise pinned only while an open pass row holds the
  *    live drain lease) and the Apple Contacts identity reviews and held deletes stored for that source; an archived or
  *    missing source has no row. A brain with no managed write has no committed page,
- *    held push or fence, head request, recovery record, cursor, failure or identity downgrade; once requests, Git
- *    effects, fences and refreshes exist, the committed row, head request, recovery probe, cursor receipt and the
- *    source row's failed writeback and open refresh read them on every arm. A managed-sync cursor
+ *    held push or fence, head request, recovery record, cursor, failure or identity downgrade. A managed-sync cursor
  *    reads with its failure and manifest path, the failed cursor first; an old incarnation's cursor counts as retired.
  *    The source row also carries the source's Apple Contacts identity-review and held-deletion checkpoints, raw.
  *    An identity-downgrade record reads while it is open (no disposition, its old page still soft-deleted at the
@@ -34,16 +32,13 @@ import { describe, expect } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { syncLockId } from '../../src/core/db-lock.ts';
-import { MANAGED_SYNC_PASS_OP } from '../../src/core/persistence/sync-pass-row.ts';
 import { writePassRow } from '../../src/core/persistence/sync-pass-row.ts';
 import { readManagedSyncFailures } from '../../src/core/persistence/sync-failures.ts';
 import { identityRemedyParts, listIdentityDowngrades, recordIdentityDowngrades } from '../../src/core/sync-identity-downgrades.ts';
 import { APPLE_CONTACTS_PENDING_DELETES_OP, APPLE_CONTACTS_REVIEW_OP } from '../../src/core/apple-contacts/review-status.ts';
-import { requireManagedPersistence } from '../../src/core/rust-engine/errors.ts';
 import { claimWorktreeBinding } from '../../src/core/engine-sql/worktree-claim.ts';
 import { DATABASE_ONLY_SOURCES_KEY } from '../../src/core/persistence/unbound-source.ts';
-import { createSource, parityArms, recordFenceRetirement, recordIdentityDowngrade, writeCheckpointAt } from './harness.ts';
-import { admit, claim, failGitEffect, recordRecovery, rid, settle, tokenOf, WRITER } from './managed-sync-fixtures.ts';
+import { createSource, parityArms, recordIdentityDowngrade, writeCheckpointAt } from './harness.ts';
 import { seedHostBinding, seedSource, seedSourceBinding, seedWorktree } from './persistence-fixtures.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -200,223 +195,6 @@ describe('engine parity: sync status reads', () => {
         ],
         orphaned: ['k-orphan'],
       });
-      return result;
-    });
-
-  parityTest('the committed row counts the source\'s managed-sync pages of the last ten minutes, and reports a held Git push, a held fence and the newest managed-sync commit',
-    { methods: ['readSyncStatusCommittedRow', 'readSourceMembership', 'insertWriteRequest', 'completeWriteRow', 'selectClaimableEffect', 'transaction'],
-      requires: 'managed_persistence', timeout: 60_000 },
-    async (engine, backend) => {
-      requireManagedPersistence(engine, 'the committed managed-sync read', 'a request names a worktree only on a brain that manages one');
-      const owner = randomUUID();
-      await createSource(engine, backend, 'repo', {}, '/srv/brain/repo');
-      await createSource(engine, backend, 'other', {}, '/srv/brain/other');
-      await createSource(engine, backend, 'idle', {}, '/srv/brain/idle');
-      const wt = { repo: await seedWorktree(engine, owner), other: await seedWorktree(engine, owner) };
-      await seedSourceBinding(engine, 'repo', await incarnationOf(engine, 'repo'), wt.repo);
-      await seedSourceBinding(engine, 'other', await incarnationOf(engine, 'other'), wt.other);
-      const read = async (id: string) => {
-        const row = await engine.readSyncStatusCommittedRow(id);
-        return { n: Number(row.n), git_push_held: row.git_push_held, fence_held: row.fence_held, last_committed_at: row.last_committed_at === null ? null : Number.isNaN(new Date(row.last_committed_at as string).getTime()) ? 'not a time' : 'time' };
-      };
-      const before = { repo: await read('repo'), idle: await read('idle') };
-      const settleAs = async (n: number, source: string, intent: Record<string, unknown>, state: 'committed' | 'failed', worktree: string) => {
-        const request = await admit(engine, n, source, intent, { worktreeId: worktree });
-        await settle(engine, request, state, state === 'failed' ? { code: 'storage_error', message: 'x' } : {});
-        return request;
-      };
-      const imported = await settleAs(1, 'repo', { kind: 'managed_sync_import' }, 'committed', wt.repo);
-      await settleAs(2, 'repo', { kind: 'managed_sync_delete' }, 'committed', wt.repo);
-      await settleAs(3, 'repo', { kind: 'put_page' }, 'committed', wt.repo);
-      await settleAs(4, 'repo', { kind: 'managed_sync_import' }, 'failed', wt.repo);
-      await settleAs(5, 'other', { kind: 'managed_sync_import' }, 'committed', wt.other);
-      // A pass checkpoint commits on the worktree: it dates the newest managed-sync commit but is not a page.
-      await settleAs(6, 'other', { kind: 'managed_sync_checkpoint', passId: 'p' }, 'committed', wt.other);
-      await admit(engine, 7, 'repo', { kind: 'managed_sync_import' }, { worktreeId: wt.repo });
-      const counted = { repo: await read('repo'), other: await read('other'), idle: await read('idle') };
-      // A Git push that did not land holds the source that owns the effect only, and only for a push code.
-      await failGitEffect(engine, imported, { sourceId: 'repo', worktreeId: wt.repo, owner, code: 'push_unconfirmed' });
-      const pushHeld = { repo: await read('repo'), other: await read('other') };
-      await recordFenceRetirement(engine, 'repo', 'notes/x', 1, { fact: 'a fact', visibility: 'world', state: 'held' });
-      const fenceHeld = { repo: await read('repo'), other: await read('other'), idle: await read('idle') };
-      const result = { before, counted, pushHeld, fenceHeld };
-      const time = 'time';
-      expect(result).toEqual({
-        before: { repo: { n: 0, git_push_held: false, fence_held: false, last_committed_at: null }, idle: { n: 0, git_push_held: false, fence_held: false, last_committed_at: null } },
-        counted: {
-          repo: { n: 2, git_push_held: false, fence_held: false, last_committed_at: time },
-          other: { n: 1, git_push_held: false, fence_held: false, last_committed_at: time },
-          idle: { n: 0, git_push_held: false, fence_held: false, last_committed_at: null },
-        },
-        pushHeld: { repo: { n: 2, git_push_held: true, fence_held: false, last_committed_at: time }, other: { n: 1, git_push_held: false, fence_held: false, last_committed_at: time } },
-        fenceHeld: {
-          repo: { n: 2, git_push_held: true, fence_held: true, last_committed_at: time },
-          other: { n: 1, git_push_held: false, fence_held: false, last_committed_at: time },
-          idle: { n: 0, git_push_held: false, fence_held: false, last_committed_at: null },
-        },
-      });
-      return result;
-    });
-
-  parityTest('the head request is the bound worktree\'s first unfinished request, a running one first, and is none when the source has no binding or nothing is unfinished',
-    { methods: ['readSyncHeadRequestRow', 'insertWriteRequest', 'stampWriteClaim', 'completeWriteRow'], requires: 'managed_persistence', timeout: 60_000 },
-    async (engine, backend) => {
-      requireManagedPersistence(engine, 'the head request read', 'a request names a worktree only on a brain that manages one');
-      await createSource(engine, backend, 'repo', {}, '/srv/brain/repo');
-      await createSource(engine, backend, 'unbound', {}, '/srv/brain/unbound');
-      const wt = { repo: await seedWorktree(engine), elsewhere: await seedWorktree(engine) };
-      await seedSourceBinding(engine, 'repo', await incarnationOf(engine, 'repo'), wt.repo);
-      const ids = new Map<string, string>();
-      const view = async (source: string) => {
-        const row = await engine.readSyncHeadRequestRow(source, { timeoutMs: 2_000 });
-        return row && { ...row, head_request_id: ids.get(row.head_request_id!) ?? row.head_request_id };
-      };
-      const open = (n: number, kind: string, worktree = wt.repo) => admit(engine, n, 'repo', { kind }, { worktreeId: worktree });
-      const noRequests = await view('repo');
-      const a = await open(1, 'managed_sync_import');
-      ids.set(a.id, 'request-1');
-      const queuedOnly = await view('repo');
-      const b = await open(2, 'managed_sync_delete');
-      ids.set(b.id, 'request-2');
-      const c = await open(3, 'put_page');
-      ids.set(c.id, 'request-3');
-      await claim(engine, b);
-      const runningFirst = await view('repo');
-      // Another worktree's open request is not this source's head.
-      const e = await open(4, 'put_page', wt.elsewhere);
-      await settle(engine, b, 'committed');
-      const queuedAgain = await view('repo');
-      await settle(engine, a, 'failed', { code: 'storage_error', message: 'x' });
-      await settle(engine, c, 'cancelled', { code: 'cancelled', message: 'c' });
-      const finished = await view('repo');
-      const result = { noRequests, queuedOnly, runningFirst, queuedAgain, finished, unbound: await view('unbound'), missing: await view('missing'), others: e.n };
-      expect(result).toEqual({
-        noRequests: null,
-        queuedOnly: { head_state: 'queued', head_request_id: 'request-1', head_write_request_id: rid(1), head_claim_phase: null, head_token: null, head_lapsed: false, head_kind: 'managed_sync_import' },
-        runningFirst: { head_state: 'running', head_request_id: 'request-2', head_write_request_id: rid(2), head_claim_phase: { phase: 'parity' }, head_token: tokenOf(2), head_lapsed: false, head_kind: 'managed_sync_delete' },
-        queuedAgain: { head_state: 'queued', head_request_id: 'request-1', head_write_request_id: rid(1), head_claim_phase: null, head_token: null, head_lapsed: false, head_kind: 'managed_sync_import' },
-        finished: null, unbound: null, missing: null, others: 4,
-      });
-      return result;
-    });
-
-  parityTest('the recovery probe counts the source\'s requests that hold a recovery record and names the first by sequence; none reads as a row of nulls',
-    { methods: ['readSyncRecoveryProbeRow', 'insertWriteRequest', 'stampWriteClaim', 'transaction'], requires: 'managed_persistence', timeout: 60_000 },
-    async (engine, backend) => {
-      requireManagedPersistence(engine, 'the recovery probe', 'a request names a worktree only on a brain that manages one');
-      await createSource(engine, backend, 'repo', {}, '/srv/brain/repo');
-      await createSource(engine, backend, 'other', {}, '/srv/brain/other');
-      const wt = await seedWorktree(engine);
-      const probe = async (source: string) => engine.readSyncRecoveryProbeRow(source, { timeoutMs: 2_000 }).then(row => ({ ...row, n: Number(row.n) }));
-      const none = await probe('repo');
-      const plain = await admit(engine, 1, 'repo', { kind: 'managed_sync_import' }, { worktreeId: wt });
-      const stray = await admit(engine, 2, 'other', { kind: 'managed_sync_import' }, { worktreeId: wt });
-      await claim(engine, stray);
-      await recordRecovery(engine, stray);
-      const unaffected = await probe('repo');
-      const first = await admit(engine, 3, 'repo', { kind: 'put_page' }, { worktreeId: wt, slug: 'notes/first' });
-      await claim(engine, first);
-      await recordRecovery(engine, first);
-      const second = await admit(engine, 4, 'repo', { kind: 'put_page' }, { worktreeId: wt, slug: 'notes/second' });
-      await claim(engine, second);
-      await recordRecovery(engine, second);
-      const result = { none, unaffected, held: await probe('repo'), other: await probe('other'), plain: plain.n };
-      expect(result).toEqual({
-        none: { n: 0, request_id: null, slug: null, blocked: null },
-        unaffected: { n: 0, request_id: null, slug: null, blocked: null },
-        held: { n: 2, request_id: rid(3), slug: 'notes/first', blocked: null },
-        other: { n: 1, request_id: rid(2), slug: 'notes/r2', blocked: null },
-        plain: 1,
-      });
-      return result;
-    });
-
-  parityTest('a managed-sync cursor carries the receipt of its pending request when the writer\'s principal matches, and none otherwise',
-    { methods: ['readManagedSyncFailureRows', 'insertWriteRequest', 'completeWriteRow', 'readSourceMembership'] },
-    async (engine, backend) => {
-      await createSource(engine, backend, 'repo', {}, '/srv/brain/repo');
-      await createSource(engine, backend, 'other', {}, '/srv/brain/other');
-      const inc = await incarnationOf(engine, 'repo');
-      const failed = await admit(engine, 1, 'repo', { kind: 'managed_sync_import' });
-      await settle(engine, failed, 'conflict', { code: 'revision_conflict', message: 'The page changed under the sync.', detail: { origin: 'parity', attempt: 2 } });
-      await admit(engine, 2, 'repo', { kind: 'managed_sync_import' });
-      await admit(engine, 3, 'other', { kind: 'managed_sync_import' });
-      const writer = (id: string, kind = 'local_cli') => ({ writer: { principal: { kind, id } } });
-      const cursor = (runId: string, requestId: string | null, authority: unknown, source = 'repo', incarnation = inc) =>
-        ({ sourceId: source, incarnation, runId, index: 1, target: 'abc', syncOptions: null, processingOptions: null, pending: { requestId }, authority });
-      const seeds: Array<[string, unknown]> = [
-        ['k-failed', cursor('run-1', rid(1), writer(WRITER))],
-        ['k-queued', cursor('run-2', rid(2), writer(WRITER))],
-        ['k-principal', cursor('run-3', rid(1), writer('someone-else'))],
-        ['k-kind', cursor('run-4', rid(1), writer(WRITER, 'service'))],
-        ['k-missing', cursor('run-5', rid(99), writer(WRITER))],
-        ['k-nopending', cursor('run-6', null, writer(WRITER))],
-        ['k-noauthority', cursor('run-7', rid(1), undefined)],
-        ['k-othersource', cursor('run-8', rid(3), writer(WRITER), 'other', await incarnationOf(engine, 'other'))],
-        ['k-crosssource', cursor('run-9', rid(3), writer(WRITER))],
-      ];
-      for (const [i, [key, value]] of seeds.entries()) await writeCheckpointAt(engine, backend, 'managed-sync', key, [value], `2026-01-01T00:00:0${i}.000Z`);
-      const receipts = (rows: Array<{ cursor_key: string; receipt: unknown }>) => Object.fromEntries(rows.map(r => [r.cursor_key, r.receipt]).sort(([a], [b]) => String(a).localeCompare(String(b))));
-      const all = receipts(await engine.readManagedSyncFailureRows(null));
-      const scoped = receipts(await engine.readManagedSyncFailureRows(['other']));
-      const result = { all, scoped };
-      expect(result).toEqual({
-        all: {
-          'k-crosssource': null, 'k-failed': { state: 'conflict', request_id: rid(1), error_code: 'revision_conflict', error_message: 'The page changed under the sync.', error_detail: { origin: 'parity', attempt: 2 } },
-          'k-kind': null, 'k-missing': null, 'k-noauthority': null, 'k-nopending': null,
-          'k-othersource': { state: 'queued', request_id: rid(3), error_code: null, error_message: null, error_detail: null },
-          'k-principal': null,
-          'k-queued': { state: 'queued', request_id: rid(2), error_code: null, error_message: null, error_detail: null },
-        },
-        scoped: { 'k-othersource': { state: 'queued', request_id: rid(3), error_code: null, error_message: null, error_detail: null } },
-      });
-      return result;
-    });
-
-  parityTest('the source row names the request of the pass\'s failed writeback and the open worktree refresh its source belongs to',
-    { methods: ['readSyncStatusSourceRow', 'insertWriteRequest', 'completeWriteRow', 'selectClaimableEffect', 'writeOpCheckpointRecord', 'refreshStore', 'transaction', 'readSourceMembership'],
-      requires: 'managed_persistence', timeout: 60_000 },
-    async (engine, backend) => {
-      requireManagedPersistence(engine, 'the writeback and refresh probes', 'a request names a worktree only on a brain that manages one');
-      const owner = randomUUID();
-      await createSource(engine, backend, 'repo', {}, '/srv/brain/repo');
-      await createSource(engine, backend, 'peer', {}, '/srv/brain/peer');
-      await createSource(engine, backend, 'other', {}, '/srv/brain/other');
-      const inc = await incarnationOf(engine, 'repo');
-      const worktree = await seedWorktree(engine, owner);
-      await seedSourceBinding(engine, 'repo', inc, worktree);
-      await seedSourceBinding(engine, 'peer', await incarnationOf(engine, 'peer'), worktree, 'peer');
-      const pick = async (id: string) => {
-        const row = (await sourceRow(engine, id))!;
-        const refresh = row.refresh as Record<string, unknown> | null;
-        return { writeback_failed: row.writeback_failed, refresh: refresh && {
-          ...refresh, id: typeof refresh.id, worktree_id: refresh.worktree_id === worktree, owner_host_id: refresh.owner_host_id === owner,
-          barrier_sequence: refresh.barrier_sequence === null ? null : Number.isFinite(Number(refresh.barrier_sequence)) ? 'sequence' : 'bad',
-          updated_at: Number.isNaN(new Date(refresh.updated_at as string).getTime()) ? 'bad' : 'time' } };
-      };
-      const none = { repo: await pick('repo'), other: await pick('other') };
-      // Two committed requests of the worktree are listed as the pass's writeback; only the one whose Git effect failed names itself.
-      const landed = await admit(engine, 1, 'repo', { kind: 'managed_sync_import' }, { worktreeId: worktree });
-      await settle(engine, landed, 'committed');
-      const held = await admit(engine, 2, 'repo', { kind: 'managed_sync_import' }, { worktreeId: worktree });
-      await settle(engine, held, 'committed');
-      await failGitEffect(engine, held, { sourceId: 'repo', worktreeId: worktree, owner, code: 'push_unconfirmed' });
-      const pass = (writeback: string[]) => [{ obligations: { converged: { writeback } }, telemetry: { pass_id: 'pass-1', outcome: 'open' } }];
-      await engine.writeOpCheckpointRecord(MANAGED_SYNC_PASS_OP, `repo:${inc}`, pass([landed.id]));
-      const unfailed = await pick('repo');
-      await engine.writeOpCheckpointRecord(MANAGED_SYNC_PASS_OP, `repo:${inc}`, pass([landed.id, held.id]));
-      const failed = await pick('repo');
-      await engine.transaction(async tx => (await tx.refreshStore()).insertDraining({ worktreeId: worktree, sourceIds: ['repo', 'peer'], principalId: randomUUID(), ownerEpoch: '1',
-        topologyGeneration: '1', oldHead: 'h1', targetHead: 'h2', upstreamRef: 'origin/main', preserved: [], outcome: { phase: 'parity' } }));
-      const refreshing = { repo: await pick('repo'), peer: await pick('peer'), other: await pick('other') };
-      const result = { none, unfailed, failed, refreshing };
-      const refresh = { id: 'string', worktree_id: true, state: 'draining', source_ids: ['repo', 'peer'], outcome: { phase: 'parity' }, old_head: 'h1', target_head: 'h2', owner_host_id: true, updated_at: 'time' };
-      expect(result.none).toEqual({ repo: { writeback_failed: null, refresh: null }, other: { writeback_failed: null, refresh: null } });
-      expect(result.unfailed).toEqual({ writeback_failed: null, refresh: null });
-      expect(result.failed).toEqual({ writeback_failed: rid(2), refresh: null });
-      expect(refreshing.repo).toMatchObject({ writeback_failed: rid(2), refresh });
-      expect(refreshing.peer).toMatchObject({ writeback_failed: null, refresh });
-      expect(refreshing.other).toEqual({ writeback_failed: null, refresh: null });
       return result;
     });
 

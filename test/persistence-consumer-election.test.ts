@@ -417,28 +417,3 @@ describe('WaiterOnlyConsumer mode machine', () => {
     await h.consumer.stop();
   });
 });
-
-describe('an owner-socket engine (Rust)', () => {
-  test('after a client-to-owner takeover no further probe tick is scheduled', async () => {
-    const fake = fakeEngine('pglite');
-    let role: 'client' | 'owner' = 'client';
-    let reads = 0;
-    Object.defineProperty(fake.engine, 'ownerRole', { get: () => { reads++; return role; } });
-    const made: ReturnType<typeof stubConsumer>[] = [];
-    const consumer = new WaiterOnlyConsumer(fake.engine, { engine: 'pglite' }, () => { const stub = stubConsumer(); made.push(stub); return stub.consumer; },
-      { kind: 'serve', hostId: 'h', pollMs: 5, idleMaxMs: 5, phaseMs: 200, heartbeatEveryMs: 1_000_000, log: () => {} });
-    consumer.start();
-    await consumer.probeTick();
-    expect(consumer.mode).toBe('waiter_only');
-    role = 'owner';
-    await consumer.probeTick();
-    expect(made).toHaveLength(1);
-    expect(consumer.mode).toBe('promoted');
-    // Let any scheduled timer fire: a probe tick reads the role, so the read count must stay put.
-    await new Promise(resolve => setTimeout(resolve, 60));
-    const settled = reads;
-    await new Promise(resolve => setTimeout(resolve, 60));
-    expect(reads).toBe(settled);
-    await consumer.stop();
-  });
-});

@@ -71,7 +71,6 @@ mod checkpoint_validation;
 mod connector_attempts;
 mod connector_orphans;
 mod diagnostic_checkpoints;
-mod doctor_checkpoint_rows;
 mod dream_reads;
 mod effect_retry_reads;
 mod effect_scans;
@@ -115,7 +114,6 @@ pub(crate) fn op_checkpoint_exists(read: &dyn KvRead, op: &str, fingerprint: &st
 }
 mod origin_holds;
 mod owner_scans;
-mod pass_receipts;
 pub(crate) mod projection_queue;
 mod projection_rebuild;
 mod publication;
@@ -129,7 +127,6 @@ mod sync_conversions;
 mod sync_orphan_reads;
 mod sync_pass_pages;
 mod sync_run_reads;
-mod sync_status_reads;
 pub(crate) mod topology;
 mod topology_store;
 pub(crate) use topology::purge_probe_rows as purge_probe_topology_rows;

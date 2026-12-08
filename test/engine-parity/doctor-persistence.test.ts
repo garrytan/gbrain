@@ -25,7 +25,6 @@ import { withEnv } from '../helpers/with-env.ts';
 import { createSource } from './harness.ts';
 import { claimWorktree } from '../../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
-import { continueDerivationPurges, derivationPurgeState, recordDerivationPurge, __setDerivationSweepLimitsForTests } from '../../src/core/page-body/segment-derive.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -290,48 +289,6 @@ describe('doctor persistence reads', () => {
       expect(answers.parked).toBe(0);
       expect(answers.staleCounts).toEqual({ count: 0, failed: 0, requeued: 0 });
       return answers;
-    },
-  );
-
-  parityTest(
-    'listDerivationPurgeSweeps names each recorded sweep with its request, source and age, oldest first',
-    { methods: ['transaction', 'lockPersistenceCounters', 'readSourceMembership', 'insertWriteRequest', 'recordDerivationPurgeRow',
-      'listDerivationClaimForms', 'readDerivationPurgeState', 'continueDerivationSweep', 'listDerivationPurgeSweeps'], timeout: 60_000 },
-    async (engine, backend) => {
-      await createSource(engine, backend, 'other');
-      // A sweep whose request row exists names the request's client id; one whose request is gone names none.
-      const admitted = await admitRow(engine, REQ_1, 'notes/a', 'purge_facts');
-      const GONE = 'd0000000-0000-4000-8000-0000000000d1';
-      const LATER = 'd0000000-0000-4000-8000-0000000000d2';
-      const record = (requestId: string, sourceId: string, claim: string) =>
-        engine.transaction(tx => recordDerivationPurge(tx, requestId, sourceId, [1], [claim]));
-      await record(GONE, 'other', 'Alice likes tea');
-      await record(admitted.id, 'default', 'Bob likes coffee');
-      await record(LATER, 'default', 'Carol likes milk');
-      const rows = await engine.listDerivationPurgeSweeps();
-      // Timestamps differ per arm: only their presence and order are compared.
-      const answers = rows.map(r => ({ ...r, created_at: typeof r.created_at === 'string' && r.created_at.length > 0 }));
-      expect(answers.map(r => r.source_id)).toEqual(['other', 'default', 'default']);
-      expect(answers[1]).toEqual({ request_id: REQ_1, source_id: 'default', stalled: false, reason: null, pending_reason: null, created_at: true });
-      expect(answers[0]!.request_id).toBeNull();
-      // The sweep that is still walking is what holds paid extraction back: each sweep the walk finishes leaves the list with its record.
-      const finish = async (source: string, id: string) => {
-        __setDerivationSweepLimitsForTests({ batchRows: 2, totalMs: 0 });
-        try {
-          for (let call = 0; call < 40 && (await derivationPurgeState(engine, id)) !== null; call++) await continueDerivationPurges(engine, source, { first: id });
-        } finally { __setDerivationSweepLimitsForTests(null); }
-        return derivationPurgeState(engine, id);
-      };
-      const stateBefore = await derivationPurgeState(engine, GONE);
-      const otherDone = await finish('other', GONE);
-      const afterOther = (await engine.listDerivationPurgeSweeps()).map(r => r.source_id);
-      const defaultDone = [await finish('default', admitted.id), await finish('default', LATER)];
-      const afterAll = await engine.listDerivationPurgeSweeps();
-      expect(stateBefore).toEqual({ state: 'pending', reason: null });
-      expect(otherDone).toBeNull();
-      expect(afterOther).toEqual(['default', 'default']);
-      expect(afterAll).toEqual([]);
-      return { answers, stateBefore, otherDone, afterOther, defaultDone, afterAll };
     },
   );
 

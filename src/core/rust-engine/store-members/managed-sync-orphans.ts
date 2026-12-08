@@ -224,97 +224,92 @@ function bySourceTimeKey<T extends { source_id: string; cursor_key: string }>(ro
     .map(r => r.row);
 }
 
-/** The five reads of the classification, with `movedMessage` the refusal text a moved checkpoint carries. */
-export async function readManagedSyncOrphanRows(
-  brain: StoreBrain, member: string, sourceIds: readonly string[] | null, movedMessage: string,
-): Promise<ManagedSyncOrphanRows> {
-  const snap = new Snapshot(brain, member);
-  const wanted = (s: SourceRow) => !s.archived && (sourceIds === null || sourceIds.includes(s.id));
-  const sources = (await snap.allSources()).filter(wanted);
-  const byId = new Map(sources.map(s => [s.id, s]));
-  const sync = await snap.checkpoints('managed-sync');
-  const failureRows = await snap.checkpoints('managed-sync-failure');
-  const passRows = await snap.checkpoints('managed-sync-pass');
-  const syncKeys = new Set(sync.map(c => c.fingerprint));
-  const openSyncKeys = new Set(sync.filter(c => notDone(first(c.completed_keys))).map(c => c.fingerprint));
-  const passKeys = new Set(passRows.map(p => p.fingerprint));
-
-  const cursors: Array<{ row: ManagedSyncCursorRow; us: number }> = [];
-  const retiredCursors: Array<{ row: ManagedSyncRetiredCursorRow; us: number }> = [];
-  for (const c of sync) {
-    const k0 = first(c.completed_keys);
-    const s = byId.get(text(k0, 'sourceId') ?? '');
-    const incarnation = text(k0, 'incarnation');
-    if (!s || !notDone(k0) || incarnation === null) continue;
-    const principalKind = text(k0, 'authority', 'writer', 'principal', 'kind');
-    const principalId = text(k0, 'authority', 'writer', 'principal', 'id');
-    const pendingRequestId = text(k0, 'pending', 'requestId');
-    const updatedAt = c.updated_at;
-    if (s.incarnation === incarnation) {
-      const r = await snap.request(s.id, pendingRequestId);
-      const pending = r && r.source_incarnation === s.incarnation && r.principal_id === principalId && r.principal_kind === principalKind ? r : undefined;
-      const superseded = sync.some(n => {
-        const n0 = first(n.completed_keys);
-        return n.fingerprint !== c.fingerprint && text(n0, 'sourceId') === s.id && text(n0, 'incarnation') === s.incarnation
-          && (text(n0, 'done') ?? 'false') === 'true' && n.updated_at_us > c.updated_at_us;
-      });
-      cursors.push({ us: c.updated_at_us, row: {
-        cursor_key: c.fingerprint, source_id: s.id, source_incarnation: s.incarnation, run_id: text(k0, 'runId'),
-        principal_kind: principalKind, principal_id: principalId, has_sync_options: hasKey(k0, 'syncOptions') as boolean,
-        pending_request_id: pendingRequestId, pending_state: pending?.state ?? null,
-        principal_live: await snap.principalLive(principalKind, principalId), superseded,
-        checkpoint_moved: await snap.checkpointMoved(s, k0, c.fingerprint, movedMessage) as boolean,
-        slug_mode_refused: await snap.slugModeRefused(s, k0, c.fingerprint) as boolean, updated_at: updatedAt,
-      } });
-    } else {
-      const r = await snap.request(s.id, pendingRequestId);
-      retiredCursors.push({ us: c.updated_at_us, row: {
-        cursor_key: c.fingerprint, source_id: s.id, source_incarnation: incarnation, run_id: text(k0, 'runId'),
-        principal_kind: principalKind, principal_id: principalId, pending_request_id: pendingRequestId,
-        pending_state: r?.state ?? null, updated_at: updatedAt,
-      } });
-    }
-  }
-
-  const failures: ManagedSyncFailureRow[] = [];
-  const retiredFailures: ManagedSyncFailureRow[] = [];
-  for (const f of failureRows) {
-    const k0 = first(f.completed_keys);
-    const s = byId.get(text(k0, 'source_id') ?? '');
-    const incarnation = text(k0, 'source_incarnation');
-    if (!s || incarnation === null) continue;
-    const row = { cursor_key: f.fingerprint, source_id: s.id, run_id: text(k0, 'run_id'), request_id: text(k0, 'request_id'), updated_at: f.updated_at };
-    if (s.incarnation === incarnation) {
-      if (!syncKeys.has(f.fingerprint) && !passKeys.has(f.fingerprint)) failures.push({ ...row, source_incarnation: s.incarnation });
-    } else if (!openSyncKeys.has(f.fingerprint)) {
-      retiredFailures.push({ ...row, source_incarnation: incarnation });
-    }
-  }
-  const byKey = (a: ManagedSyncFailureRow, b: ManagedSyncFailureRow) => byteCmp(a.source_id, b.source_id) || byteCmp(a.cursor_key, b.cursor_key);
-
-  const passes: ManagedSyncPassRow[] = [];
-  for (const p of passRows) {
-    const s = sources.find(x => p.fingerprint === `${x.id}:${x.incarnation}`);
-    if (!s) continue;
-    const k0 = first(p.completed_keys);
-    const passRequest = await snap.passStamp(s, k0);
-    if (!(await snap.passSlugModeRefused(s, k0, passRequest?.request_id ?? null))) continue;
-    passes.push({
-      cursor_key: p.fingerprint, source_id: s.id, source_incarnation: s.incarnation, run_id: text(k0, 'telemetry', 'pass_id') as string,
-      request_id: passRequest!.request_id, state: passRequest!.state, updated_at: p.updated_at,
-    });
-  }
-
-  return {
-    cursors: bySourceTimeKey(cursors), failures: failures.sort(byKey),
-    passes: passes.sort((a, b) => byteCmp(a.source_id, b.source_id)),
-    retiredCursors: bySourceTimeKey(retiredCursors), retiredFailures: retiredFailures.sort(byKey),
-  };
-}
-
 /** The five reads of the classification. */
 export const listManagedSyncOrphanRows: StoreMember<[sourceIds: readonly string[] | null], ManagedSyncOrphanRows> =
-  (brain, sourceIds) => readManagedSyncOrphanRows(brain, 'listManagedSyncOrphanRows', sourceIds, CHECKPOINT_MOVED_MESSAGE);
+  async (brain, sourceIds) => {
+    const snap = new Snapshot(brain, 'listManagedSyncOrphanRows');
+    const wanted = (s: SourceRow) => !s.archived && (sourceIds === null || sourceIds.includes(s.id));
+    const sources = (await snap.allSources()).filter(wanted);
+    const byId = new Map(sources.map(s => [s.id, s]));
+    const sync = await snap.checkpoints('managed-sync');
+    const failureRows = await snap.checkpoints('managed-sync-failure');
+    const passRows = await snap.checkpoints('managed-sync-pass');
+    const syncKeys = new Set(sync.map(c => c.fingerprint));
+    const openSyncKeys = new Set(sync.filter(c => notDone(first(c.completed_keys))).map(c => c.fingerprint));
+    const passKeys = new Set(passRows.map(p => p.fingerprint));
+
+    const cursors: Array<{ row: ManagedSyncCursorRow; us: number }> = [];
+    const retiredCursors: Array<{ row: ManagedSyncRetiredCursorRow; us: number }> = [];
+    for (const c of sync) {
+      const k0 = first(c.completed_keys);
+      const s = byId.get(text(k0, 'sourceId') ?? '');
+      const incarnation = text(k0, 'incarnation');
+      if (!s || !notDone(k0) || incarnation === null) continue;
+      const principalKind = text(k0, 'authority', 'writer', 'principal', 'kind');
+      const principalId = text(k0, 'authority', 'writer', 'principal', 'id');
+      const pendingRequestId = text(k0, 'pending', 'requestId');
+      const updatedAt = c.updated_at;
+      if (s.incarnation === incarnation) {
+        const r = await snap.request(s.id, pendingRequestId);
+        const pending = r && r.source_incarnation === s.incarnation && r.principal_id === principalId && r.principal_kind === principalKind ? r : undefined;
+        const superseded = sync.some(n => {
+          const n0 = first(n.completed_keys);
+          return n.fingerprint !== c.fingerprint && text(n0, 'sourceId') === s.id && text(n0, 'incarnation') === s.incarnation
+            && (text(n0, 'done') ?? 'false') === 'true' && n.updated_at_us > c.updated_at_us;
+        });
+        cursors.push({ us: c.updated_at_us, row: {
+          cursor_key: c.fingerprint, source_id: s.id, source_incarnation: s.incarnation, run_id: text(k0, 'runId'),
+          principal_kind: principalKind, principal_id: principalId, has_sync_options: hasKey(k0, 'syncOptions') as boolean,
+          pending_request_id: pendingRequestId, pending_state: pending?.state ?? null,
+          principal_live: await snap.principalLive(principalKind, principalId), superseded,
+          checkpoint_moved: await snap.checkpointMoved(s, k0, c.fingerprint, CHECKPOINT_MOVED_MESSAGE) as boolean,
+          slug_mode_refused: await snap.slugModeRefused(s, k0, c.fingerprint) as boolean, updated_at: updatedAt,
+        } });
+      } else {
+        const r = await snap.request(s.id, pendingRequestId);
+        retiredCursors.push({ us: c.updated_at_us, row: {
+          cursor_key: c.fingerprint, source_id: s.id, source_incarnation: incarnation, run_id: text(k0, 'runId'),
+          principal_kind: principalKind, principal_id: principalId, pending_request_id: pendingRequestId,
+          pending_state: r?.state ?? null, updated_at: updatedAt,
+        } });
+      }
+    }
+
+    const failures: ManagedSyncFailureRow[] = [];
+    const retiredFailures: ManagedSyncFailureRow[] = [];
+    for (const f of failureRows) {
+      const k0 = first(f.completed_keys);
+      const s = byId.get(text(k0, 'source_id') ?? '');
+      const incarnation = text(k0, 'source_incarnation');
+      if (!s || incarnation === null) continue;
+      const row = { cursor_key: f.fingerprint, source_id: s.id, run_id: text(k0, 'run_id'), request_id: text(k0, 'request_id'), updated_at: f.updated_at };
+      if (s.incarnation === incarnation) {
+        if (!syncKeys.has(f.fingerprint) && !passKeys.has(f.fingerprint)) failures.push({ ...row, source_incarnation: s.incarnation });
+      } else if (!openSyncKeys.has(f.fingerprint)) {
+        retiredFailures.push({ ...row, source_incarnation: incarnation });
+      }
+    }
+    const byKey = (a: ManagedSyncFailureRow, b: ManagedSyncFailureRow) => byteCmp(a.source_id, b.source_id) || byteCmp(a.cursor_key, b.cursor_key);
+
+    const passes: ManagedSyncPassRow[] = [];
+    for (const p of passRows) {
+      const s = sources.find(x => p.fingerprint === `${x.id}:${x.incarnation}`);
+      if (!s) continue;
+      const k0 = first(p.completed_keys);
+      const stamp = await snap.passStamp(s, k0);
+      if (!(await snap.passSlugModeRefused(s, k0, stamp?.request_id ?? null))) continue;
+      passes.push({
+        cursor_key: p.fingerprint, source_id: s.id, source_incarnation: s.incarnation, run_id: text(k0, 'telemetry', 'pass_id') as string,
+        request_id: stamp!.request_id, state: stamp!.state, updated_at: p.updated_at,
+      });
+    }
+
+    return {
+      cursors: bySourceTimeKey(cursors), failures: failures.sort(byKey),
+      passes: passes.sort((a, b) => byteCmp(a.source_id, b.source_id)),
+      retiredCursors: bySourceTimeKey(retiredCursors), retiredFailures: retiredFailures.sort(byKey),
+    };
+  };
 
 /** The ids of the archived sources. */
 export const listArchivedSourceIds: StoreMember<[], string[]> = async (brain) =>

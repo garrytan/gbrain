@@ -6,9 +6,11 @@
  * `slugModeRefusedSql`, `passSlugModeRefusedSql`, `passStampSql`) are inlined, and test/doctor-sync-sql.test.ts pins
  * each inlined text against the text that module composes.
  *
- * The Rust engine serves every member from its store (rust/docs/store/cli-reads-doctor-sync.md): the members that read
- * pages, sources and facts, and the managed-sync members, which read the cursor, failure and pass checkpoint rows and
- * the write requests the store keeps, and answer the empty value on a brain nothing has written to.
+ * The Rust engine answers each member in one of two ways (rust/docs/store/cli-reads-doctor-sync.md):
+ *  - served from its store: the members that read pages, sources and facts the store keeps;
+ *  - empty, no writer: managed-sync cursors, failure rows and pass rows are written only through `executeRaw`, which a
+ *    Rust brain refuses, so no such row exists there. The Rust member answers the empty value (`[]`) in TypeScript
+ *    without a store call, which is what the same read finds on a brain nothing has written to.
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import type { ManagedSyncFailure } from '../persistence/sync-failures.ts';

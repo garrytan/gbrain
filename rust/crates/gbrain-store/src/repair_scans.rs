@@ -12,9 +12,6 @@
 //! path counts, as SQL's `IS NOT NULL` counts it). Paths group and sort in byte order, as the
 //! SQL's `COLLATE "C"` does.
 
-/// The per-source origin twin counts (`listOriginTwinCounts`), read from the page records.
-pub mod twin_counts;
-
 use crate::Store;
 use crate::chunks::{SAFE_FENCE_CHUNKER_VERSION, segmented};
 use crate::cli_reads::pg_text::jsonb_text;

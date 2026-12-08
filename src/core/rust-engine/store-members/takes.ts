@@ -6,7 +6,7 @@
  *
  * A read-eligibility policy is honoured whole: the store hides the takes of soft-deleted and quarantined pages, as
  * `projectionEligibleSql` always does, and applies the trust floor and flag suppression over the tier each take write
- * recorded (rust/crates/gbrain-store/src/trust/row_trust.rs) and the take's write-gate receipts (trust/eligibility.rs).
+ * stamped (rust/crates/gbrain-store/src/takes/trust.rs) and the take's write-gate receipts.
  */
 import { clampSearchLimit } from '../../engine.ts';
 import type {

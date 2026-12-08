@@ -2,14 +2,16 @@
  * The row reads `gbrain sync status` makes (engine-sql/sync-status-reads.ts), answered from the store's sources, cycle
  * locks, config and op checkpoint rows (rust/docs/store/journal.md, "TypeScript journal members").
  *
- * The store keeps the write request, effect, worktree, source binding, worktree refresh and derived generation rows
- * that managed writes leave, and these reads answer from them as the SQL does: the committed row (the managed-sync pages
- * committed in the last ten minutes, a held Git push, a held fence generation and the newest managed-sync commit), the
- * head request of the source's bound worktree, the recovery probe, the receipt beside each managed-sync cursor, and the
- * failed writeback and open refresh of the source row (gbrain-store `persistence::sync_status_reads`). A brain nothing
- * has written to answers each one's empty state. The rest of the reads come from the source row, the drain lock, the
- * pass and withheld-delete rows, the admission setting and its pinned probe, and the managed-sync cursor, failure and
- * manifest checkpoint rows.
+ * The store keeps write request, effect, worktree, source binding, worktree refresh and derived generation rows, but on
+ * this engine nothing yet writes the ones these reads join (readManagedModeRows answers `enabled: false`): managed
+ * writes (the worktree-bound and managed-sync requests and their Git effects) are held until the managed-persistence
+ * capability flip, and no refresh, request-recovery or derived-generation writer has landed. A source binding can
+ * exist (a writer claim stores one), but no unfinished request names its worktree. So every part of these reads that
+ * joins those rows answers its empty state: no failed writeback, no open refresh, no committed managed-sync page, no
+ * held push or fence, no head request, no recovery record, and no receipt beside a cursor. These parts must become real
+ * reads at the capability flip. The parts the store does keep are read as the SQL reads them: the source row, the drain
+ * lock, the pass and withheld-delete rows, the admission setting and its pinned probe, and the managed-sync cursor,
+ * failure and manifest checkpoint rows.
  *
  * The identity-downgrade records are read with their page join in the store (gbrain-store
  * `persistence::identity_downgrade`; rust/docs/store/persistence.md, "Identity-downgrade read").
@@ -48,14 +50,6 @@ const text = (value: unknown): string | null =>
 
 /** `x->'name'`: the JSON value, null when missing. */
 const json = (value: unknown): unknown => (value === undefined ? null : value);
-
-/** The ids `p.completed_keys->0->'obligations'->'converged'->'writeback'` lists, as text: none unless it is an array. */
-function writebackIds(value: JsonObject | null): string[] {
-  const obligations = value?.obligations as JsonObject | null | undefined;
-  const converged = obligations && typeof obligations === 'object' ? obligations.converged as JsonObject | null | undefined : undefined;
-  const writeback = converged && typeof converged === 'object' ? converged.writeback : undefined;
-  return Array.isArray(writeback) ? writeback.map(text).filter((id): id is string => id !== null) : [];
-}
 
 /** `COALESCE(x->>'done','false')<>'true'`. */
 const unfinished = (record: JsonObject | null): boolean => (text(record?.done) ?? 'false') !== 'true';
@@ -116,22 +110,20 @@ export const readSyncStatusSourceRow: StoreMember<[sourceId: string], SyncStatus
       && (setAt === null || millis(text(telemetry?.started_at)) < millis(setAt));
     destructive = false;
   }
-  const extras: { writeback_failed: string | null; refresh: unknown } =
-    await storeCall({ member, sourceId }, () => brain.syncStatusSourceExtras(sourceId, writebackIds(first(pass))));
   const reviews = await readRow(brain, member, APPLE_CONTACTS_REVIEW_OP, sourceId);
   const heldDeletes = await readRow(brain, member, APPLE_CONTACTS_PENDING_DELETES_OP, sourceId);
   return {
     incarnation, last_commit: detail.last_commit, last_sync_at: detail.last_sync_at, drain_lock: locks.length > 0,
     pass_value: first(pass) as never, pass_updated_at: pass?.updated_at ?? null, pass_read_at: new Date().toISOString(), withheld: first(withheld) as never,
     admission_stored: stored, admission_row_value: rowValue, admission_set_at: text(dating?.set_at), admission_pinned: pinned, admission_destructive: destructive,
-    writeback_failed: extras.writeback_failed, refresh: extras.refresh as never, identity_reviews: reviews?.completed_keys ?? null, held_deletes: heldDeletes?.completed_keys ?? null,
+    writeback_failed: null, refresh: null, identity_reviews: reviews?.completed_keys ?? null, held_deletes: heldDeletes?.completed_keys ?? null,
     config: detail.config,
   };
 };
 
-/** Managed-sync pages committed in the last ten minutes, the held push and fence probes and the newest managed-sync commit (gbrain-store `persistence::sync_status_reads`). */
-export const readSyncStatusCommittedRow: StoreMember<[sourceId: string], SyncStatusCommittedRow> = (brain, sourceId) =>
-  storeCall({ member: 'readSyncStatusCommittedRow', sourceId }, () => brain.syncStatusCommittedRow(sourceId));
+/** No managed-sync request commits, and no Git effect or fence generation is written, while managed writes are held. */
+export const readSyncStatusCommittedRow: StoreMember<[sourceId: string], SyncStatusCommittedRow> = async () =>
+  ({ n: 0, git_push_held: false, fence_held: false, last_committed_at: null });
 
 /** The source incarnation's newest managed-sync cursor, the one keyed `failedKey` first. */
 export const readManagedSyncCursorHeader: StoreMember<[sourceId: string, incarnation: string, failedKey: string], { header: never; key: string } | null> =
@@ -164,7 +156,7 @@ function manifestPath(manifest: CheckpointRow | undefined, index: unknown): stri
   return entry && typeof entry === 'object' ? text(entry.path) : null;
 }
 
-/** The unfinished cursors of live source incarnations, each with its pending request's receipt, failure row and manifest path. */
+/** The unfinished cursors of live source incarnations, each with its failure row and manifest path (no receipt: no request exists). */
 export const readManagedSyncFailureRows: StoreMember<[sourceIds: readonly string[] | null], Array<ManagedSyncFailureRow<never, never, never>>> = async (brain, sourceIds) => {
   const member = 'readManagedSyncFailureRows';
   const sources = await sourceIncarnations(brain, member);
@@ -180,17 +172,11 @@ export const readManagedSyncFailureRows: StoreMember<[sourceIds: readonly string
     if (incarnation === undefined || incarnation !== text(c.incarnation)) continue;
     const pending = c.pending as JsonObject | undefined;
     const runId = text(c.runId);
-    const requestId = text(pending?.requestId);
-    const principal = ((c.authority as JsonObject | undefined)?.writer as JsonObject | undefined)?.principal as JsonObject | undefined;
-    const kind = text(principal?.kind);
-    const principalId = text(principal?.id);
-    const receipt = requestId === null || kind === null || principalId === null ? null
-      : await storeCall({ member, sourceId }, () => brain.syncCursorReceipt(sourceId, incarnation, requestId, kind, principalId));
     out.push({
       cursor_key: row.fingerprint,
       value: { sourceId, incarnation, runId, index: json(c.index), target: text(c.target), syncOptions: json(c.syncOptions), processingOptions: json(c.processingOptions),
         pending: { requestId: text(pending?.requestId) } } as never,
-      receipt: receipt as never, failure: first(failures.get(row.fingerprint)) as never,
+      receipt: null, failure: first(failures.get(row.fingerprint)) as never,
       path: manifestPath(runId === null ? undefined : manifests.get(runId), c.index), updated_at: row.updated_at,
     });
   }
@@ -219,16 +205,16 @@ export const readOrphanedManagedSyncFailureRows: StoreMember<[sourceIds: readonl
   return out;
 };
 
-/** The first unfinished request of the source's bound worktree, running first (gbrain-store `persistence::sync_status_reads`), or null. */
-export const readSyncHeadRequestRow: StoreMember<[sourceId: string, opts?: SyncStatusProbeOptions], SyncHeadRequestRow | null> = async (brain, sourceId, opts) => {
+/** No unfinished request names a bound worktree while managed writes are held, so there is no head request. */
+export const readSyncHeadRequestRow: StoreMember<[sourceId: string, opts?: SyncStatusProbeOptions], SyncHeadRequestRow | null> = async (_brain, _sourceId, opts) => {
   opts?.signal?.throwIfAborted();
-  return storeCall({ member: 'readSyncHeadRequestRow', sourceId }, () => brain.syncHeadRequestRow(sourceId));
+  return null;
 };
 
-/** How many of the source's requests hold a recovery record, and the first by sequence (gbrain-store `persistence::sync_status_reads`). */
-export const readSyncRecoveryProbeRow: StoreMember<[sourceId: string, opts?: SyncStatusProbeOptions], SyncRecoveryProbeRow> = async (brain, sourceId, opts) => {
+/** No request-recovery writer has landed, so no request holds a recovery record. */
+export const readSyncRecoveryProbeRow: StoreMember<[sourceId: string, opts?: SyncStatusProbeOptions], SyncRecoveryProbeRow> = async (_brain, _sourceId, opts) => {
   opts?.signal?.throwIfAborted();
-  return storeCall({ member: 'readSyncRecoveryProbeRow', sourceId }, () => brain.syncRecoveryProbeRow(sourceId));
+  return { n: 0, request_id: null, slug: null, blocked: null };
 };
 
 /** The soft-deleted page a downgrade record names (gbrain-store `persistence::identity_downgrade`), or null. */

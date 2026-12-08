@@ -5,18 +5,20 @@ Part of the store contract in [rust/README.md](../../README.md) ("The brain stor
 These are the statements that doctor checks, the repair scans and the purge ran through `executeRaw` (second set, after
 [cli-reads-doctor.md](cli-reads-doctor.md)). PGLite and Postgres run the same SQL as before
 (`src/core/engine-sql/doctor-derived.ts`; the text is pinned by `test/doctor-derived-sql.test.ts`). The store answers from the records
-each statement read (`crates/gbrain-store/src/cli_reads/doctor_derived.rs`, `doctor_derived_health.rs`, `doctor_derived_ledgers.rs` and `doctor_derived_cover.rs`) and has no keys of its own. The TypeScript side is
+each statement read (`crates/gbrain-store/src/cli_reads/doctor_derived.rs`, `doctor_derived_health.rs` and `doctor_derived_ledgers.rs`) and has no keys of its own. The TypeScript side is
 `src/core/rust-engine/store-members/doctor-derived.ts`.
 
 A doctor-derived member answers one of two ways on the Rust engine:
 
-1. Served from the store's records (the table below, and the generation ledger reads of
-   [generations.md](generations.md)).
-2. Empty, with no store call: `listRecordedTombstones` only. The store holds the belief events and the tombstones, but the
-   consumer (`persistence/purge-deleted.ts` `expireRecordedTombstones`) expires each listed tombstone as a belief
-   `page.expired` event through raw SQL inside a belief batch, and the store has no writer for that event: its typed purge
-   deletes the tombstones without one. A non-empty list would send `gbrain pages purge-deleted` down that raw path, so the
-   member stays empty until the store gains the writer (the guard is `purge-path-members.ts`).
+1. Served from the store's records (the table below).
+2. Empty, with no store call, because the store keeps no writer for a relation the statement reads. No Rust brain ever holds a
+   row there, so the empty answer is the one PGLite gives a brain that never wrote one. The relations: `belief_events`,
+   `page_extraction_state`, `derived_generations`, `derived_generation_items`,
+   `derived_generation_activations`, `extract_rollup_7d`. Members: `listRecordedTombstones`,
+   `listAmbiguousExtractionInputs`, `countLedgerCoveredAtomRetirements`, `listLiveGenerationRetirements`,
+   `listHeldGenerations`, `listPendingGenerationMembers`, `listOrphanGenerationCandidates`, `readExtractRollup7d`,
+   `readExtractKindRollup7d` (the one all-null aggregate row), `listRecordedHaltReasons7d`. If a Rust writer for one of these relations lands, its member must move to the first kind in the
+   same change.
 
 No member is refused any more: the nine that were (wave 1) are served now, and the table lists them.
 
@@ -44,8 +46,6 @@ No member is refused any more: the nine that were (wave 1) are served now, and t
 | `brain.listUntiledSegmentedPageRows(sourceIds?, slugs?, limit)` | live segmented pages whose published rows do not tile the body, by source and slug | `listUntiledSegmentedPageRows` |
 | `brain.listOntologyFactCandidates(sourceIds)` | facts an ontology stint wrote, in id order, with `withdrawn`, `consolidated` and `duplicate` verdicts | `listOntologyFactCandidates` |
 | `brain.listAmbiguousExtractionInputs()` | `{ page, grammars, total }` per live conversation page held for an undetected format, newest first, at most 20 | `listAmbiguousExtractionInputs` |
-| `brain.countLedgerCoveredAtomRetirements(sourceIds)` | how many of the restorable re-extraction retirements of those sources (the rule of `listRestorableAtomRetirements`) a live atom generation of the page's source records as an item with `action = 'retired'` and the page's slug as key (`cli_reads/doctor_derived_cover.rs`); a superseded generation's items do not count | `countLedgerCoveredAtomRetirements` |
-| `brain.listGenerationOrphanCandidates(sourceIds, kind)` | the `create` members of pending activations whose page is live and that no live generation of the owner holds (`generations/activations.rs`) | `listOrphanGenerationCandidates` |
 | `brain.listExtractionInputReceipts()` | `{ pipeline, kind, pages, samples }` per extraction-state or derivation receipt that says an extraction read only part of its input | `listExtractionInputReceipts` |
 | `brain.listUnpricedDerivationModels()` | `{ model, pipelines, pages, samples }` per model a derivation receipt says had no price | `listUnpricedDerivationModels` |
 

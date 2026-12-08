@@ -6,8 +6,8 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: each member returns the same answer on every engine arm (PGLite always; Postgres with DATABASE_URL; the
  *    Rust arm through test/engine-parity/harness.ts). The members the store serves are seeded through the engine's own
- *    writers (the receipts of one admitted pass come from real admitted and settled write requests); the relations a
- *    Rust brain has no writer for (git-hold, managed-sync and connector checkpoints) read as the empty brain on every arm.
+ *    writers; the relations a Rust brain has no writer for (git-hold, managed-sync and connector checkpoints) read as
+ *    the empty brain on every arm.
  *  - Regression: an engine whose read drifts (or does not serve it) gives a different doctor status or message per
  *    backend: a Rust brain warned that the storage shelf, the archive or the backup state "could not be read" where
  *    PGLite reported ok.
@@ -25,28 +25,6 @@ const { parityTest } = parityArms(testBackends());
 
 const page = (title: string, extra: Partial<PageInput> = {}): PageInput => ({ type: 'note', title, compiled_truth: `${title} body`, timeline: '', ...extra });
 const put = (engine: BrainEngine, slug: string, extra: Partial<PageInput> = {}, sourceId = 'default') => engine.putPage(slug, page(slug, extra), { sourceId });
-const KEYS = ['principal:local_cli:parity-writer', 'brain'];
-const PASS = '00000000-0000-4000-8000-000000000001';
-
-/** A real write request of `sourceId` carrying `intent`, admitted and then settled in `state` through the engine's own writers. */
-async function writeRequest(engine: BrainEngine, n: number, sourceId: string, intent: Record<string, unknown>, state: 'committed' | 'conflict' | 'failed' | 'cancelled', message: string): Promise<void> {
-  const source = await engine.readSourceMembership(sourceId);
-  await engine.lockPersistenceCounters(KEYS);
-  const row = await engine.insertWriteRequest({
-    principalKind: 'local_cli', principalId: 'parity-writer', requestId: `b0000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
-    operation: 'put_page', sourceId, sourceIncarnation: source!.incarnation, pageId: null, slug: `notes/r${n}`, worktreeId: null,
-    topologyGeneration: null, digest: 'd'.repeat(64), intent, authority: {}, intentBytes: 10, terminalReservation: 4096,
-    targetKind: 'page', protocolVersion: 1, admitterVersion: 'v-test', admitterHostId: null, counterKeys: KEYS,
-    clientRequestId: null, state: 'queued', deferredRefreshId: null,
-  });
-  await engine.completeWriteRow({
-    id: row.id, state, outcome: null, errorCode: state === 'committed' ? null : 'invalid_frontmatter',
-    errorMessage: state === 'committed' ? null : message, consumerVersion: 'v-consumer', consumerHostId: null,
-    errorDetail: state === 'failed' ? { origin: 'parity' } : null, resultBytes: 100, counterKeys: KEYS, intentBytes: 10,
-    retainedBytes: 512, terminalReservation: 4096, probePurges: false,
-  } as never);
-}
-
 const stamp = (value: string | Date | null) => (value === null ? null : Number.isFinite(new Date(value).getTime()));
 
 describe('doctor brain reads', () => {
@@ -132,31 +110,11 @@ describe('doctor brain reads', () => {
         holds: await engine.countVisibilityNoncanonicalHolds('git-hold', null),
         holdsScoped: await engine.countVisibilityNoncanonicalHolds('git-hold', ['default']),
         blocked: await engine.listContentBlockedReceipts(),
-        pass: await engine.listPassAdmittedReceipts('default', PASS),
+        pass: await engine.listPassAdmittedReceipts('default', '00000000-0000-4000-8000-000000000001'),
         orphans: await engine.listOrphanConnectorCheckpoints(['default:1'], { before: null, minAgeDays: 7, stateOp: 'managed-connector-state' }, 101),
       };
       expect(empty).toEqual({ holds: 0, holdsScoped: 0, blocked: [], pass: [], orphans: [] });
       return empty;
-    },
-  );
-
-  parityTest(
-    'listPassAdmittedReceipts names the failed, conflicted and cancelled requests one pass admitted into one source',
-    { methods: ['insertWriteRequest', 'completeWriteRow', 'listPassAdmittedReceipts'] },
-    async (engine, backend) => {
-      await createSource(engine, backend, 'other');
-      await writeRequest(engine, 1, 'default', { passId: PASS }, 'failed', 'first');
-      await writeRequest(engine, 2, 'default', { passId: PASS }, 'conflict', 'second');
-      await writeRequest(engine, 3, 'default', { passId: PASS, extra: 1 }, 'cancelled', 'third');
-      // None of these is named: a committed request, another pass, another source, no pass.
-      await writeRequest(engine, 4, 'default', { passId: PASS }, 'committed', 'unused');
-      await writeRequest(engine, 5, 'default', { passId: 'another-pass' }, 'failed', 'unused');
-      await writeRequest(engine, 6, 'other', { passId: PASS }, 'failed', 'unused');
-      await writeRequest(engine, 7, 'default', {}, 'failed', 'unused');
-      const rows = await engine.listPassAdmittedReceipts('default', PASS);
-      const none = await engine.listPassAdmittedReceipts('default', '00000000-0000-4000-8000-0000000000ff');
-      expect(rows.map((r) => r.error_message)).toEqual(['first', 'second', 'third']);
-      return { rows, none };
     },
   );
 });

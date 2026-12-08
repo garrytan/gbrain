@@ -39,12 +39,7 @@ const REFUSE: ReadonlySet<string> = new Set(['transaction', 'transactionDirect',
   'worktreeClaimStore', 'writerAdminStore',
   // The managed-mode stores answer an object of functions that run on the owner's store: a function does not cross the
   // socket, so a client refuses them by name instead of receiving an empty object (lane LM; managed mode runs in the owner).
-  'gitDurabilityStore', 'gitEffectStore', 'topologyStore', 'manualLinkStore', 'refreshStore', 'groupPublishStore',
-  // The same holds for every other store getter (test/rust-owner-ipc-store-getters.test.ts reads the list from the types).
-  'persistenceUpkeepStore', 'writerReleaseStore', 'publicationJournalStore', 'chronicleStore',
-  // The sync pass cursor belongs to the transaction that declared it (store-members/op-checkpoint.ts), and a transaction
-  // does not cross the socket.
-  'declareSyncImportPageCursor', 'fetchSyncImportPageCursor']);
+  'gitDurabilityStore', 'gitEffectStore', 'topologyStore', 'manualLinkStore', 'refreshStore', 'groupPublishStore']);
 
 export const OWNER_IPC_ROUTES: Readonly<Record<RustEngineMember, OwnerIpcRoute>> = Object.fromEntries(
   Object.keys(RUST_ENGINE_MEMBERS).map(member => [member, LOCAL.has(member) ? 'local' : REFUSE.has(member) ? 'refuse' : 'forward']),
@@ -98,16 +93,6 @@ export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   'resolveSlugWithAliasDetailed', 'resolveSlugs', 'resolveSlugsByPaths', 'searchKeyword', 'searchKeywordChunks',
   'searchKeywordPages', 'searchTakes', 'searchTakesVector', 'searchTitles', 'searchVector', 'slugsEndingIn',
   'sumStaleChunkChars', 'supersedingPageSlugs', 'traverseGraph', 'traversePaths', 'traversePathsDetailed',
-  // The reads of the remote search, entity, get_backlinks, rank_entities and memory_recall operations
-  // (test/rust-owner-ipc-remote.test.ts runs each one): the freshness notice, the referrer reads, the entity card and
-  // name variant reads, the rank reads and the fact recall reads.
-  'countInboundLinks', 'countLivePagesInSource', 'countReferrerRows', 'countWorldFacts', 'findExactSlug', 'hasGuestSource',
-  'listFactsForRelevance', 'listNameVariantCardCandidates', 'listPageStatusByRef', 'listPagesTitledIn', 'listReferrerTargetSources',
-  'listRelationshipNoteRows', 'listVisibleNameVariantCandidates', 'matchSavedFacts', 'rankEntities', 'readEntityAliasRows',
-  'readEntityCardRows', 'readEntityInboundEdges', 'readEntityNewestFacts', 'readIdentitySiblingCandidates', 'readLinkContextMatches',
-  'readLinkContextOriginPages', 'readMentionIndexStatus', 'readNotifierStatusRows', 'readOwnMemberFactIds', 'readPageAliasRows',
-  'readPageTitle', 'readPageTrustRows', 'readRankCoverage', 'readReferrerGroupRows', 'readReferrerPageDetails', 'readReferrerRows',
-  'readReferrerTargetCounts', 'readScopeSourceConfigs', 'readVisibleVariantPages', 'wordLexemes',
 ]);
 
 /** The capability family a member belongs to, for the refusal's `reason`. */

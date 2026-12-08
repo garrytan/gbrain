@@ -1,7 +1,8 @@
 //! The freshness samples of `gbrain sync status` (`listFreshnessTargets`,
 //! `src/core/engine-sql/sync-status-reads.ts` `FRESHNESS_SAMPLE_WHERE`): the commit targets of a
 //! worktree's committed `managed_sync_import` receipts in the window, read from the request
-//! records. The read evaluates every predicate the SQL tests.
+//! records. On this engine managed writes are held, so no such receipt is written yet; the read
+//! still evaluates every predicate the SQL tests.
 
 use super::{all_requests, uuid_param};
 use crate::Store;

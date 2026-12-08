@@ -85,16 +85,6 @@ impl Brain {
         self.run(env, move |s| s.list_secret_occurrences(&entry_id))
     }
 
-    /// `listPageSecretOccurrences(pageIds)`: resolves `{ id, page_id }` for the page-level occurrences of the pages.
-    #[napi]
-    pub fn list_page_secret_occurrences<'env>(
-        &self,
-        env: &'env Env,
-        page_ids: Vec<i64>,
-    ) -> napi::Result<Object<'env>> {
-        self.run(env, move |s| s.list_page_secret_occurrences(&page_ids))
-    }
-
     /// `listSecretEntrySummaries({ sourceId, slug, limit })`.
     #[napi]
     pub fn list_secret_entry_summaries<'env>(

@@ -344,9 +344,8 @@ describe('origin reads sort source ids by byte', () => {
   const page = (slug: string) => ({ type: 'note' as const, title: slug, compiled_truth: `body of ${slug}`, timeline: '' });
 
   // The Rust arm's stop, by design (RUST_ENGINE.md row 66): twin pages (two live pages of one source with one source_path)
-  // exist only on a SQL brain made before pages_live_origin_key, so the fixture drops that index through raw SQL, which the
-  // Rust arm cannot run. The Rust store refuses a second live origin in its writers (origin_claimed), so a twin reaches it
-  // only through the seed; its count is pinned by the store's own tests (repair_twin_counts.rs).
+  // exist only on a SQL brain made before pages_live_origin_key, so the fixture drops that index through raw SQL. The Rust
+  // store holds one live origin per source and refuses a second (origin_claimed), so it never has a twin to count.
   parityTest('originTwinCounts lists the sources holding twin pages by byte id, and its limit keeps the byte-first ones', {
     methods: ['executeRaw', 'putPage'], requires: 'raw_sql',
   }, async (engine, backend) => {

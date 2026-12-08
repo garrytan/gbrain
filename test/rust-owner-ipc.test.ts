@@ -228,16 +228,13 @@ describe('two or more client processes on one owner', () => {
   });
 
   // Value: protects=the two store getters hand a caller an object whose calls must run inside the owner's transaction, so a client refuses them at once and nothing runs; fails_when=worktreeClaimStore or writerAdminStore is forwarded (the owner would return a store the client cannot send) or refuses with another code; why_new=the two getters came with the port's typed members; seam=none; no_claim=what the owner's transaction does with them
-  test('the store getters and the sync pass cursor members refuse at once with engine_capability_missing, as transaction() does', async () => {
+  test('worktreeClaimStore() and writerAdminStore() refuse at once with engine_capability_missing, as transaction() does', async () => {
     const { engine, close } = await clientOf(ownerSocketPath(db));
     try {
       expect(OWNER_IPC_ROUTES.worktreeClaimStore).toBe('refuse');
       expect(OWNER_IPC_ROUTES.writerAdminStore).toBe('refuse');
-      // The other store getters answer an object of functions too, and the sync pass cursor belongs to its transaction.
-      for (const member of ['worktreeClaimStore', 'writerAdminStore', 'persistenceUpkeepStore', 'writerReleaseStore', 'publicationJournalStore',
-        'chronicleStore', 'declareSyncImportPageCursor', 'fetchSyncImportPageCursor'] as const) {
-        expect(OWNER_IPC_ROUTES[member]).toBe('refuse');
-        const error = await (engine[member] as (...args: unknown[]) => Promise<unknown>)({ sourceId: 'default', limit: 1 }).then(() => null, e => e);
+      for (const member of ['worktreeClaimStore', 'writerAdminStore'] as const) {
+        const error = await engine[member]().then(() => null, e => e);
         expect(error).toBeInstanceOf(OperationError);
         expect((error as OperationError).code).toBe('engine_capability_missing');
         expect((error as OperationError).detail).toContain(`member=${member}`);

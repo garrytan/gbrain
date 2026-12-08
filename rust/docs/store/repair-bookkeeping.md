@@ -132,8 +132,8 @@ store keeps:
 | `probeTornPages()` | `{ count: 0, named: [] }` | a page body is one record; no page row can lose its body |
 | `listAccessReaderDrift`, `countAccessReaderDrift` | `[]`, 0 | the store keeps no stored-readers column; `facts/privacy.rs` derives the readers from the frontmatter at every read |
 | `deriveAccessReaders(pageId)` | `false` | as above: nothing to derive |
-| `readOriginIndexState()` | `present` | `pages::assert_origin_unclaimed` enforces one live page per origin (`keys::page_origin`) in the guarded writers; the index itself is always there |
-| `listOriginTwinCounts(limit)` | the per-source twin counts, read from the page records (`repair_scans/twin_counts.rs`) | the seed (`seed/core.rs`) writes a page without the origin guard, so a Postgres brain whose `pages_live_origin_key` index was missing or invalid carries its twins into the store; a brain written only through the guarded writers answers `[]` |
+| `readOriginIndexState()` | `present` | `pages::assert_origin_unclaimed` enforces one live page per origin (`keys::page_origin`) on every write path |
+| `listOriginTwinCounts(limit)` | `[]` | as above: no two live pages share an origin |
 
 Both targets lists are checked on every arm: a target outside `PAGE_CHILD_FK_TARGETS` throws
 `not a page child column`. Pinned by `test/engine-parity/repair-page-reads.test.ts`.

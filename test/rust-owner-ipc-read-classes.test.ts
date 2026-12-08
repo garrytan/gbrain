@@ -84,8 +84,6 @@ const UNRESOLVED_OK: Readonly<Record<string, string>> = {
   listManagedSyncFailureKeys: 'reads checkpoint rows through the read-only Snapshot helper',
   listSourceManagedSyncFailures: 'reads checkpoint rows through the read-only Snapshot helper',
   listManagedSyncOrphanRows: 'reads the source list and checkpoint rows through the read-only Snapshot helper',
-  listManagedSyncOrphanRowsets: 'the doctor\'s copy of listManagedSyncOrphanRows: the same read-only Snapshot reads, with its own refusal text',
-  listDurableManagedSyncFailureKeys: 'the doctor\'s name for listManagedSyncFailureKeys: checkpoint rows through the read-only Snapshot helper',
   // The napi function is list_source_oauth_clients; the test's snake-case rule splits `OAuth` into o_auth.
   listSourceOAuthClients: 'its napi function list_source_oauth_clients only lists the source\'s OAuth clients',
 };
