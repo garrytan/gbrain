@@ -304,7 +304,7 @@ for any gbrain error `code`, exit code, `[AGENT]` block, or notice block:
 
 ## Anti-Patterns
 
-- Invoking non-existent `gbrain add-link` / `gbrain remove-link` or `--type`
+- Invoking non-existent `add-link` / `remove-link` subcommands or `--type`
   instead of `gbrain link` / `gbrain unlink` with `--link-type`.
 - Passing `source` instead of `source_id` to MCP `list_pages` / `get_page`,
   or writing MCP links when the connection's bound source differs from

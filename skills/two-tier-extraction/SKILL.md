@@ -42,7 +42,7 @@ proactive: on-request
 
 Run a deterministic pre-LLM privacy wall first, then route each surviving corpus item across three vendor-neutral tiers (`utility` -> `reasoning` -> `deep`) so noise is filtered cheaply while high-value writing gets full depth.
 
-Stream items directly from source to outputs (no redundant intermediate bulk JSONL dump); track resumable per-item state with a durable checkpoint manifest per [../bulk-ingestion/MANIFEST-PATTERN.md](../bulk-ingestion/MANIFEST-PATTERN.md) and follow [../_brain-filing-rules.md](../_brain-filing-rules.md) when filing into GBrain.
+Stream items directly from source to outputs (no redundant intermediate bulk JSONL dump); track resumable per-item state with a durable checkpoint manifest per [bulk-ingestion](../bulk-ingestion/SKILL.md) (`MANIFEST-PATTERN.md`) and follow [../_brain-filing-rules.md](../_brain-filing-rules.md) when filing into GBrain.
 
 ## What it needs
 
