@@ -44,9 +44,11 @@ type As = typeof asWorld;
 const GRANT = ['work', 'elsewhere'];
 /**
  * `as` with the member claim the credential `clientId` sends (operation-load.ts memberClaimOf): its client id is its legacy
- * token id or OAuth client id, and its token grant is GRANT. A remote write reads only its own credential's rows this way.
+ * token id or OAuth client id, its verified principal is that credential (`kind`), and its token grant is GRANT. A remote
+ * write reads only its own credential's rows this way: the server matches the read to the claim's principal, kind and id.
  */
-const own = (as: As, clientId: string): As => fn => as(() => withMemberClaim(memberClaimOf({ auth: { clientId, allowedSources: GRANT }, sourceId: 'work' }), fn));
+const own = (as: As, clientId: string, kind: 'legacy_token' | 'oauth_client' = 'legacy_token'): As => fn =>
+  as(() => withMemberClaim(memberClaimOf({ auth: { clientId, principal: { kind, id: clientId }, allowedSources: GRANT }, sourceId: 'work' }), fn));
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const ISO = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?/g;
 /** Keys in byte order, null and absent fields made one (the Rust store omits a null column). */
@@ -121,7 +123,7 @@ parityTest('a remote caller reads the persistence rows, write grants, slug fence
   const read = async (as: As) => {
     const me = own(as, mine.id);
     const them = own(as, other.id);
-    const client = (id: string) => own(as, id);
+    const client = (id: string) => own(as, id, 'oauth_client');
     return {
       membership: { work: await me(() => engine.readSourceMembership('work')), elsewhere: await me(() => engine.readSourceMembership('elsewhere')),
         missing: await me(() => engine.readSourceMembership('no-such-source')) },
@@ -130,7 +132,7 @@ parityTest('a remote caller reads the persistence rows, write grants, slug fence
       limits: await me(() => engine.readJournalLimitRows()),
       modes: await me(() => engine.readManagedModeRows()),
       binding: { host: await me(() => engine.getWorktreeBinding('work', hostIdFor(engine))), anyHost: await me(() => engine.getWorktreeBinding('work', null)) },
-      tokenGrant: { live: await me(() => engine.readAccessTokenWriteGrant(mine.id)), unknown: await client(unknown)(() => engine.readAccessTokenWriteGrant(unknown)) },
+      tokenGrant: { live: await me(() => engine.readAccessTokenWriteGrant(mine.id)), unknown: await own(as, unknown)(() => engine.readAccessTokenWriteGrant(unknown)) },
       clientGrant: { live: await client('client-writer')(() => engine.readOAuthClientWriteGrant('client-writer')),
         deleted: await client('client-deleted')(() => engine.readOAuthClientWriteGrant('client-deleted')),
         unknown: await client('no-such-client')(() => engine.readOAuthClientWriteGrant('no-such-client')) },
