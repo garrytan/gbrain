@@ -1,3 +1,4 @@
+import {mapStoreError,storeErrorCode} from '../store-errors.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { storeCall, refuseMember, type StoreMember } from './common.ts';
 import { withDates } from '../store-codec.ts';
@@ -51,4 +52,17 @@ export const listPagesForPurgeRewrite: Member<'listPagesForPurgeRewrite'> = asyn
 export const updatePageBodyForPurge: Member<'updatePageBodyForPurge'> = async (brain, sourceId, pageId, compiled, timeline, hash) => {
   if (!Number.isSafeInteger(pageId)) refuseMember('updatePageBodyForPurge', 'a page id that is not an integer');
   await storeCall({ member: 'updatePageBodyForPurge', sourceId }, () => brain.updatePageBodyForPurge(sourceId, pageId, compiled, timeline, hash));
+};
+
+export const recordDerivationEdges: Member<'recordDerivationEdges'> = async (brain, derived, sourceId, edges) => {
+  try {
+    await brain.recordDerivationInputs({
+      derived: { table: derived.table, id: derived.id }, sourceId, inputs: edges.map((e) => ({ table: e.table, id: e.id })) });
+  } catch (error) {
+    if (storeErrorCode(error) === 'source_not_found') {
+      throw Object.assign(new Error('insert or update on table "derivation_inputs" violates foreign key constraint "derivation_inputs_source_id_fkey"'),
+        { code: '23503' });
+    }
+    throw mapStoreError(error, { member: 'recordDerivationEdges' });
+  }
 };
