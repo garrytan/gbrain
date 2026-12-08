@@ -68,11 +68,11 @@ import type { RegistryCode } from '../../error-registry.ts';
 import { readFix } from '../../ops/op-fix.ts';
 import { currentVerifiedLocalWriter, registerLocalWriter, type LocalRegistration } from '../../persistence/identity.ts';
 import { capabilityMissing } from '../errors.ts';
-import { callEndCheck, rustOwnerServesPersistence } from './client.ts';
+import {
+  callEndCheck, callerIsRemote, ownerConnectionFor, ownerRejoinFor, rustOwnerServesPersistence, untilCallEnds, type OwnerConnection,
+} from './client.ts';
 import { ownerGone, ownerIpcRefusal } from './routes.ts';
 import { forwardedSettings, type ForwardedSettings } from './forward-settings.ts';
-import { callerIsRemote, ownerConnectionFor, ownerRejoinFor, untilCallEnds } from './client.ts';
-import type { OwnerConnection } from './client.ts';
 
 export type WholeOperationName =
   | 'importFromContent' | 'importFromFile' | 'importImageFile' | 'importManagedFiles' | 'snapshotStore' | 'snapshotStatus'
@@ -239,15 +239,15 @@ const NO_JOURNAL: ReadonlySet<WholeOperationName> = new Set<WholeOperationName>(
 export function forwardWholeOperation<T>(engine: object, name: WholeOperationName, args: unknown[]): Promise<T> | undefined {
   const connection = ownerConnectionFor(engine);
   if (!connection) return undefined;
-  if (callerIsRemote()) {
-    return Promise.reject(ownerIpcRefusal(name, 'a remote caller\'s whole operation is not sent to the brain owner'));
-  }
+  const rejoin = connection.closed ? ownerRejoinFor(connection) : undefined;
+  // A connection that is still open is checked now; the one the election finds is checked when it is known.
+  try { refuseUntrustedCaller(name); if (!rejoin) requireOwnerJournal(connection, name); }
+  catch (error) { return Promise.reject(error); }
   const sent = args.slice();
   for (const at of PATH_ARGS[name]) if (typeof sent[at] === 'string') sent[at] = resolve(sent[at] as string);
   if (name === 'importManagedFiles' && Array.isArray(sent[0])) {
     sent[0] = (sent[0] as Array<{ filePath: string }>).map(file => ({ ...file, filePath: resolve(file.filePath) }));
   }
-  const rejoin = connection.closed ? ownerRejoinFor(connection) : undefined;
   if (!rejoin) return connection.request('fn', name, sent) as Promise<T>;
   // The owner has gone: run the election again. A new owner elsewhere takes the operation; when this process became
   // the owner it cannot run it from here, so it is not sent and the caller's retry runs it in process. An election
@@ -258,7 +258,7 @@ export function forwardWholeOperation<T>(engine: object, name: WholeOperationNam
   });
   return elected.then(() => {
     const next: OwnerConnection | undefined = ownerConnectionFor(engine);
-    if (next && !next.closed) return next.request('fn', name, sent) as Promise<T>;
+    if (next && !next.closed) { requireOwnerJournal(next, name); return next.request('fn', name, sent) as Promise<T>; }
     throw ownerGone(name, connection.hello.pid, false);
   });
 }

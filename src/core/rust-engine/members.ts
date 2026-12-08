@@ -24,9 +24,6 @@ import { LEDGER_MEMBERS } from './members/ledgers.ts';
 export type MemberClass = 'implemented' | Capability;
 
 export const RUST_ENGINE_MEMBERS = {
-  markSourceSynced: 'sources',
-  // page_versions
-  createVersion: 'page_versions',
   getVersions: 'page_versions',
   // keyword_search
   searchKeyword: 'keyword_search',
@@ -35,21 +32,10 @@ export const RUST_ENGINE_MEMBERS = {
   searchTitles: 'keyword_search',
   searchKeywordChunks: 'keyword_search',
   searchVector: 'vector_search',
-  lockRegisteredSourceIds: 'links',
-  getLinks: 'links',
-  getBacklinks: 'links',
-  relationalFanout: 'graph',
-  findOrphanPages: 'graph',
   searchTakes: 'takes',
   searchTakesVector: 'takes',
   getScorecard: 'takes',
-  // salience
-  getSalienceScores: 'salience',
-  getRecentSalience: 'salience',
   getRawData: 'raw_data',
-  // Refused as the raw SQL it replaces until the Rust store serves it, so the reported capabilities stay as before.
-  listSegmentedPages: 'raw_sql',
-  invalidateWithdrawnPages: 'raw_sql',
   ...FOUNDATION_MEMBERS,
   ...PAGES_MEMBERS,
   ...CONTENT_MEMBERS,

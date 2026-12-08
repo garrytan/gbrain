@@ -4,11 +4,12 @@
  * BrainEngine calls through it (client.ts). The server takes any BrainEngine, so tests can host a PGLite engine as the
  * owner while the Rust store is still being built.
  *
- * - Calls run on a permit pool (OWNER_IPC_DEFAULT_PERMITS). A call over the limit waits in a FIFO queue (a call an
- *   orphan holds back, below, is passed over until it may run); at its
- *   `deadline_at` it ends with `timeout`: reason `not_started` when it never left the queue, `outcome_unknown` when it
- *   was running (the store does not observe the abort, so a running write can still commit). A `cancel` frame ends it
- *   with nothing more sent.
+ * - Calls run on a permit pool (OWNER_IPC_DEFAULT_PERMITS). A call over the limit waits in its connection's queue,
+ *   and a free permit goes to the connections in turn (round-robin, FIFO inside one connection; a call an orphan holds
+ *   back, below, is passed over until it may run), so one client that floods the owner does not starve another. At its
+ *   `deadline_at` a call ends with `timeout`: reason `not_started` when it never left the queue, `outcome_unknown` when
+ *   it was running (the store does not observe the abort, so a running write can still commit). A `cancel` frame ends
+ *   it with nothing more sent.
  * - Every call runs under its own AbortController: the request signal of the call (request-signal.ts), any
  *   AbortSignal argument the client sent, and the read deadline of the caller are restored in the owner.
  * - A permit is released only when the engine call itself settles, never when its reply is sent early (a timeout or
@@ -25,7 +26,7 @@
  *   once, waiting or running (`inflight_bytes`), or more than `maxConnections` open connections (`connections`, a
  *   `refused` frame, then the connection closes). A call's bytes and its queue slot come back exactly once: when its
  *   engine call settles, or when it leaves the queue without running (cancel, deadline, closed connection, close()).
- * - Peer identity: the owner reads each connecting process's uid from the kernel (cli-socket/peer-cred.ts) and refuses
+ * - Peer identity: the owner reads each connecting process's uid from the kernel (src/core/peer-cred.ts) and refuses
  *   any other uid, or one it cannot read, with a `refused` frame carrying `owner_ipc_peer_refused` (`peer_uid`); no
  *   frame of that connection is read. Peer uids are read on Linux x64 and arm64 and on macOS. On other Unix systems
  *   and other Linux architectures the private 0700 directory and the 0600 socket are the only guard; a Windows named
@@ -35,11 +36,16 @@
  *   exits therefore never leaves a started write running behind a new owner: `ownerGone` after the send stays final.
  * - Started writes: a write the owner started keeps running after its caller stops waiting (deadline, cancel, closed
  *   connection) and can still commit, and the owner may learn of the cancel after a read on another connection
- *   arrives. So until any started write settles, whether or not its caller still waits, the owner holds back every call to a member that would confirm it
+ *   arrives. So until a started write settles, the owner holds back every call to a member that would confirm it
  *   (confirming-reads.ts, membersWaitingFor: the members its confirming read names, or the write's own member when
- *   that read goes through it, as for executeRaw). The hold is by member, not by key, so an unrelated read of the same
- *   member waits too; other members run as before. A held call that reaches its deadline ends `owner_unavailable`,
- *   reason `earlier_call_running`, not retryable: it never ran and tells nothing about the earlier write yet.
+ *   that read goes through it, as for executeRaw), when the write was admitted before that call or its caller has
+ *   already stopped waiting (cancel, deadline, closed connection). A caller confirms a write it sent earlier, so its
+ *   read waits for that write. With two or more writers taking turns a held read would otherwise wait until all
+ *   writing stops, so a write admitted after the read no longer holds the read. The one case left open is a read on
+ *   another connection that the owner admits before the write it confirms and that runs before the owner reads that
+ *   write's cancel. The hold is by member, not by key, so an unrelated read of the same member waits too; other
+ *   members run as before. A held call that reaches its deadline ends `owner_unavailable`, reason
+ *   `earlier_call_running`, not retryable: it never ran and tells nothing about the earlier write yet.
  */
 import net, { type Server, type Socket } from 'node:net';
 import { chmodSync, lstatSync, unlinkSync } from 'node:fs';
@@ -48,7 +54,7 @@ import { withRequestSignal } from '../../request-signal.ts';
 import { withReadDeadline } from '../../read-deadline.ts';
 import { withCallerAccess, withoutCallerAccess, type CallerAccess } from '../../search/private-visibility.ts';
 import { claimLocalIpcBinding, isWindowsIpcPipe } from '../../context/ipc-path.ts';
-import { peerCredSupport, peerUid, type PeerCredSupport } from '../../cli-socket/peer-cred.ts';
+import { peerCredSupport, peerUid, type PeerCredSupport } from '../../peer-cred.ts';
 import { decodeValue, encodeError, encodeValue, type Wire } from './codec.ts';
 import {
   OWNER_IPC_DEFAULT_PERMITS, OWNER_IPC_MAX_CONNECTIONS, OWNER_IPC_MAX_FRAME_BYTES, OWNER_IPC_MAX_INFLIGHT_BYTES, OWNER_IPC_MAX_QUEUED, OWNER_IPC_REFUSED_DRAIN_MS, OWNER_IPC_REFUSED_LIMIT,
@@ -82,6 +88,8 @@ export interface OwnerServerOptions {
   serve?: boolean;
   /** Whole operations clients may forward, by name. */
   wholeOperations?: Readonly<Record<string, OwnerWholeOperation>>;
+  /** The registry operations the `runOperation` whole operation runs; the hello lists them (protocol.ts `operations`). */
+  forwardedOperations?: readonly string[];
   /** The frame cap; tests lower it to reach `response_too_large`. */
   maxFrameBytes?: number;
   /** Bounds on the owner's memory (OWNER_IPC_MAX_QUEUED and friends); tests lower them to reach `owner_busy`. */
@@ -108,11 +116,15 @@ export interface OwnerEngineServer {
 
 interface PendingCall {
   id: number;
+  /** Admission order on this owner: set when the call joins the queue, 0 for a call refused before it. */
+  seq: number;
   member: string;
   run: () => Promise<unknown>;
   controller: AbortController;
   done: boolean;
   queued: boolean;
+  /** The connection's call table: the key of the lane the call waits in. */
+  lane: object;
   /** Size of the call's frame, held against the in-flight byte budget until `released`. */
   bytes: number;
   released: boolean;
@@ -188,12 +200,15 @@ function expire(call: PendingCall, queued: boolean): void {
  * (its deadline, a cancel, a closed connection). The owner may learn of that stop late: the client gives up as soon
  * as it sends its cancel, and a read on another connection can arrive first. So a call that would read the outcome
  * of any started write waits until that write has settled, and a confirming read never answers "not there" for a
- * write that is about to commit (routes.ts, confirmingReadAdvice). Returns the earlier write's member, or undefined
- * when nothing holds `call` back.
+ * write that is about to commit (routes.ts, confirmingReadAdvice). Only a write admitted before `call`, or one whose
+ * caller already stopped waiting (`done` before `settled`), holds it: a write admitted after the read no longer holds
+ * the read, so writers that take turns cannot starve it. Returns the earlier write's member, or undefined when nothing
+ * holds `call` back.
  */
 function orphanAhead(started: ReadonlySet<PendingCall>, call: PendingCall): string | undefined {
   for (const other of started) {
-    if (other.write && !other.settled && membersWaitingFor(other.member).has(call.member)) return other.member;
+    if (!other.write || other.settled || (other.seq > call.seq && !other.done)) continue;
+    if (membersWaitingFor(other.member).has(call.member)) return other.member;
   }
   return undefined;
 }
@@ -211,14 +226,6 @@ function holdExpired(call: PendingCall, earlier: string): void {
  * In process neither waits for an open transaction, and a client's call must not wait for one either.
  */
 const WRITER_FREE_WHOLE_OPERATIONS: ReadonlySet<string> = new Set(['snapshotStore', 'snapshotStatus']);
-
-/** Queued live writes the writer gate holds back now (none without a gate). */
-function writerHeldCount(queue: readonly PendingCall[], writerGate: OwnerWriterGate | undefined): number {
-  if (!writerGate) return 0;
-  let held = 0;
-  for (const call of queue) if (!call.done && call.write && writerGate.waitFor(call.gateMember)) held++;
-  return held;
-}
 
 /**
  * Tells the pump whether a queued call is held back by the writer gate. While any call is held, one `wake` is booked for
@@ -259,6 +266,93 @@ function answerCall(call: PendingCall, settled: Promise<unknown>): Promise<void>
   );
 }
 
+/** Calls waiting for a permit: one FIFO lane per connection, keyed by its call table, in turn order. */
+type Lanes = Map<object, PendingCall[]>;
+
+/** Takes a call out of its lane; an empty lane goes with it. */
+function laneDequeue(lanes: Lanes, call: PendingCall): void {
+  const calls = lanes.get(call.lane);
+  if (!calls) return;
+  const at = calls.indexOf(call);
+  if (at !== -1) calls.splice(at, 1);
+  if (!calls.length) lanes.delete(call.lane);
+}
+
+/** How many calls wait; `live` leaves out the ones that already ended. */
+function queuedCount(lanes: Lanes, live = false): number {
+  let n = 0;
+  for (const calls of lanes.values()) n += live ? calls.filter(call => !call.done).length : calls.length;
+  return n;
+}
+
+/** Queued live writes the writer gate holds back now (none without a gate). */
+function writerHeldCount(lanes: Lanes, writerGate: OwnerWriterGate | undefined): number {
+  if (!writerGate) return 0;
+  let held = 0;
+  for (const calls of lanes.values()) {
+    for (const call of calls) if (!call.done && call.write && writerGate.waitFor(call.gateMember)) held++;
+  }
+  return held;
+}
+
+/**
+ * The next call to run, taking turns: the first lane (in turn order) whose `ready` finds a call able to run gives it up,
+ * and moves to the end of the order.
+ */
+function takeInTurn(lanes: Lanes, ready: (calls: PendingCall[]) => PendingCall | undefined): PendingCall | undefined {
+  for (const [lane, calls] of [...lanes]) {
+    const next = ready(calls);
+    if (!next) continue;
+    laneDequeue(lanes, next);
+    const rest = lanes.get(lane);
+    if (rest) { lanes.delete(lane); lanes.set(lane, rest); }
+    return next;
+  }
+  return undefined;
+}
+
+/**
+ * The first call of one lane that may run now. A call that ended, or ends here (the owner is closing, its deadline
+ * passed), leaves the queue on the way; a call an orphan holds back is passed over.
+ */
+function runnableCall(
+  calls: PendingCall[], closing: boolean, started: ReadonlySet<PendingCall>, leaveQueue: (call: PendingCall) => void,
+  heldByWriter: (call: PendingCall) => boolean,
+): PendingCall | undefined {
+  for (let at = 0; at < calls.length;) {
+    const call = calls[at]!;
+    if (call.done) { leaveQueue(call); continue; }
+    if (closing) { call.done = true; leaveQueue(call); call.controller.abort(new DOMException('The brain owner is closing.', 'AbortError')); continue; }
+    const earlier = orphanAhead(started, call);
+    // A timer fires on a later turn, so a call whose deadline passed while it waited is checked here, before it runs.
+    if (call.deadlineAt !== undefined && Date.now() >= call.deadlineAt) {
+      if (earlier) holdExpired(call, earlier); else expire(call, true);
+      leaveQueue(call);
+      continue;
+    }
+    if (earlier) { at++; continue; }
+    // A write that would wait for the engine's open transaction stays queued, so it holds no permit while it waits.
+    if (heldByWriter(call)) { at++; continue; }
+    return call;
+  }
+  return undefined;
+}
+
+/** The server's limits and peer check from its options, each falling back to its default. */
+function ownerServerLimits(opts: OwnerServerOptions) {
+  const uid = process.platform === 'win32' ? undefined : (opts.uid ?? (() => process.getuid?.()))();
+  return {
+    permits: Math.max(1, opts.permits ?? OWNER_IPC_DEFAULT_PERMITS),
+    maxFrameBytes: opts.maxFrameBytes ?? OWNER_IPC_MAX_FRAME_BYTES,
+    maxQueued: Math.max(0, opts.maxQueued ?? OWNER_IPC_MAX_QUEUED),
+    maxInflightBytes: opts.maxInflightBytes ?? OWNER_IPC_MAX_INFLIGHT_BYTES,
+    maxConnections: Math.max(1, opts.maxConnections ?? OWNER_IPC_MAX_CONNECTIONS),
+    uid,
+    peerCred: uid === undefined ? undefined : (opts.peerCred ?? peerCredSupport()),
+    wholeOperations: opts.wholeOperations ?? {},
+  };
+}
+
 export async function serveOwnerEngine(
   engine: BrainEngine,
   legacySocketPath: string,
@@ -268,16 +362,11 @@ export async function serveOwnerEngine(
   if (!binding) return null;
   const socketPath = binding.socketPath;
 
-  const permits = Math.max(1, opts.permits ?? OWNER_IPC_DEFAULT_PERMITS);
-  const maxFrameBytes = opts.maxFrameBytes ?? OWNER_IPC_MAX_FRAME_BYTES;
-  const maxQueued = Math.max(0, opts.maxQueued ?? OWNER_IPC_MAX_QUEUED);
-  const maxInflightBytes = opts.maxInflightBytes ?? OWNER_IPC_MAX_INFLIGHT_BYTES;
-  const maxConnections = Math.max(1, opts.maxConnections ?? OWNER_IPC_MAX_CONNECTIONS);
-  const uid = process.platform === 'win32' ? undefined : (opts.uid ?? (() => process.getuid?.()))();
-  const peerCred = uid === undefined ? undefined : (opts.peerCred ?? peerCredSupport());
-  const wholeOperations = opts.wholeOperations ?? {};
-  // Calls waiting for a permit. A call leaves it when it starts or as soon as it ends without running (leaveQueue).
-  const queue: PendingCall[] = [];
+  const { permits, maxFrameBytes, maxQueued, maxInflightBytes, maxConnections, uid, peerCred, wholeOperations } = ownerServerLimits(opts);
+  // Calls waiting for a permit, one FIFO lane per connection in turn order: the next permit goes to the first lane that
+  // has a call able to run, which then moves to the end. A call leaves its lane when it starts or as soon as it ends
+  // without running (leaveQueue).
+  const lanes: Lanes = new Map();
   const sockets = new Set<Socket>();
   // Connections refused before their hello, kept only until they close.
   const refused = new Set<Socket>();
@@ -289,6 +378,8 @@ export async function serveOwnerEngine(
   const running = new Set<Promise<unknown>>();
   // Calls whose engine work has started and not settled, so a later call can see an orphan among them.
   const started = new Set<PendingCall>();
+  // Admission counter for `seq`, so a held read waits only for writes admitted before it.
+  let admitted = 0;
 
   const releaseBytes = (call: PendingCall) => {
     if (call.released) return;
@@ -299,31 +390,19 @@ export async function serveOwnerEngine(
   const leaveQueue = (call: PendingCall) => {
     if (!call.queued) return;
     call.queued = false;
-    const at = queue.indexOf(call);
-    if (at !== -1) queue.splice(at, 1);
+    laneDequeue(lanes, call);
     releaseBytes(call);
   };
 
-  // Calls start in arrival order, except that a call an orphan holds back is passed over until the orphan settles.
+  // Calls start in turn order, one connection after another, except that a call an orphan holds back is passed over until
+  // the orphan settles.
   const writerGate = opts.writerGate;
   const heldByWriter = writerHold(writerGate, () => pump());
   const pump = () => {
-    for (let at = 0; active < permits && at < queue.length;) {
-      const call = queue[at]!;
-      if (call.done) { leaveQueue(call); continue; }
-      if (closing) { call.done = true; leaveQueue(call); call.controller.abort(new DOMException('The brain owner is closing.', 'AbortError')); continue; }
-      const earlier = orphanAhead(started, call);
-      // A timer fires on a later turn, so a call whose deadline passed while it waited is checked here, before it runs.
-      if (call.deadlineAt !== undefined && Date.now() >= call.deadlineAt) {
-        if (earlier) holdExpired(call, earlier); else expire(call, true);
-        leaveQueue(call);
-        continue;
-      }
-      if (earlier) { at++; continue; }
-      // A write that would wait for the engine's open transaction stays queued, so it holds no permit while it waits.
-      if (heldByWriter(call)) { at++; continue; }
-      queue.splice(at, 1);
-      start(call);
+    while (active < permits) {
+      const next = takeInTurn(lanes, calls => runnableCall(calls, closing, started, leaveQueue, heldByWriter));
+      if (!next) return;
+      start(next);
     }
   };
 
@@ -350,6 +429,7 @@ export async function serveOwnerEngine(
     t: 'hello', version: OWNER_IPC_VERSION, pid: process.pid, kind: String(engine.kind),
     capabilities: [...((engine as { capabilities?: Iterable<string> }).capabilities ?? [])].map(String),
     serve: opts.serve === true,
+    ...(opts.forwardedOperations && Object.hasOwn(wholeOperations, 'runOperation') ? { operations: [...opts.forwardedOperations] } : {}),
   };
 
   const onConnection = (socket: Socket) => {
@@ -450,10 +530,10 @@ export async function serveOwnerEngine(
       send({ t: 'result', id, ok: false, error: encodeError(ownerBusy(reason, member, limit)) }, member);
     if (inflightBytes + bytes > maxInflightBytes) { busy('inflight_bytes', maxInflightBytes); return; }
     // A call held behind an orphan waits with permits free, so a non-empty queue counts against the cap too.
-    if ((active >= permits || queue.length > 0) && queue.length >= maxQueued) { busy('queue_full', maxQueued); return; }
+    if ((active >= permits || lanes.size > 0) && queuedCount(lanes) >= maxQueued) { busy('queue_full', maxQueued); return; }
     const controller = new AbortController();
     const call: PendingCall = {
-      id, member, controller, done: false, queued: false, bytes, released: true, run: () => Promise.resolve(),
+      id, seq: 0, member, controller, done: false, queued: false, lane: calls, bytes, released: true, run: () => Promise.resolve(),
       write: frame.t === 'fn' ? !WRITER_FREE_WHOLE_OPERATIONS.has(member) : !ownerMemberOnlyReads(member),
       gateMember: frame.t === 'fn' ? null : member, settled: false,
       reply: out => { if (calls.get(id) === call) calls.delete(id); call.done = true; send(out, member); },
@@ -509,10 +589,12 @@ export async function serveOwnerEngine(
         controller.abort(timeoutReason());
       }, ms, { unref: true });
     }
+    call.seq = ++admitted;
     call.queued = true;
     call.released = false;
     inflightBytes += bytes;
-    queue.push(call);
+    const lane = lanes.get(calls);
+    if (lane) lane.push(call); else lanes.set(calls, [call]);
     pump();
   };
 
@@ -537,17 +619,19 @@ export async function serveOwnerEngine(
 
   return {
     socketPath,
-    stats: () => ({ active, queued: queue.filter(call => !call.done).length, connections: sockets.size, inflightBytes }),
-    writerHeld: () => writerHeldCount(queue, writerGate),
+    stats: () => ({ active, queued: queuedCount(lanes, true), connections: sockets.size, inflightBytes }),
+    writerHeld: () => writerHeldCount(lanes, writerGate),
     // Stops new work, aborts every queued and running call, and resolves only when the server is closed AND every
     // engine call that started has settled, so the caller cannot release the owner lock while old work still runs.
     // A second close() gets the same promise, so no caller can release the lock before the drain ends.
     close: () => (closed ??= (async () => {
       closing = true;
       const serverClosed = new Promise<void>(resolve => server.close(() => resolve()));
-      for (const call of [...queue]) {
-        leaveQueue(call);
-        if (!call.done) { call.done = true; call.controller.abort(new DOMException('The brain owner is closing.', 'AbortError')); }
+      for (const calls of [...lanes.values()]) {
+        for (const call of [...calls]) {
+          leaveQueue(call);
+          if (!call.done) { call.done = true; call.controller.abort(new DOMException('The brain owner is closing.', 'AbortError')); }
+        }
       }
       for (const socket of [...sockets, ...refused]) socket.destroy();
       while (running.size) await Promise.allSettled([...running]);

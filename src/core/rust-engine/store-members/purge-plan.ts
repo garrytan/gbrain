@@ -31,10 +31,80 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { escapeFenceCell } from '../../fence-shared.ts';
-import { storeCall } from './common.ts';
-import type { StoreMember } from './common.ts';
+import { purgeProbeShape } from '../../facts/purge-plan-statements.ts';
+import type { PurgeProbe } from '../../engine-sql/facts-purge-plan.ts';
+import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { RECEIPT_ABSENT_SLUG_STORES, STORE_ABSENT_PROBE_TABLES } from './purge-absent-stores.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
+
+/** The inventory tables the store probes (facts/purge_plan.rs `PurgeProbeArgs::hits`, facts/purge_probe.rs). */
+const STORE_PROBED_TABLES: ReadonlySet<string> = new Set([
+  'links', 'timeline_entries', 'raw_data', 'wanted_links', 'calibration_profiles', 'decision_receipts', 'dream_verdicts',
+  'eval_candidates', 'eval_contradictions_cache', 'eval_contradictions_runs', 'fact_relink_attempts', 'ingest_log',
+  'mcp_request_log', 'mention_gazetteer_entries', 'minion_attachments', 'minion_inbox', 'minion_jobs', 'persistence_topology_changes',
+  'subagent_messages', 'subagent_tool_executions', 'pinned_questions', 'context_volunteer_events',
+  // The swept stores a fact purge's receipt probes (facts/purge_probe.rs `for_each_table_row`).
+  'belief_events', 'derived_generations', 'derived_generation_items', 'files', 'open_loops', 'page_aliases', 'page_body_manifest', 'page_body_stagings',
+  'page_body_staging_texts', 'page_segment_texts', 'page_segment_derivations', 'page_segment_derivation_purges', 'persistence_effects', 'trust_proposals', 'write_gate_holds',
+]);
+
+type ProbeRoute = { kind: 'none' } | { kind: 'store'; args: Record<string, unknown> } | { kind: 'receipt'; probe: Record<string, unknown> };
+
+/**
+ * The store's arguments for a page purge receipt's store probe (facts/purge_store_probe.rs `StoreProbe`), or none when the
+ * store keeps no row of it. A probe of a store the store keeps must reach it: it never answers 0 for one.
+ */
+function receiptRoute(member: string, probe: Exclude<PurgeProbe, { kind: 'table' | 'named' }>): ProbeRoute {
+  switch (probe.kind) {
+    case 'query_cache': return { kind: 'none' };
+    case 'slug_key':
+      return RECEIPT_ABSENT_SLUG_STORES.has(probe.store) ? { kind: 'none' }
+        : { kind: 'receipt', probe: { kind: 'slug_key', store: probe.store, sourceId: probe.sourceId, slug: probe.slug } };
+    case 'page_rows': return { kind: 'receipt', probe: { kind: 'page_rows', store: probe.store, pageId: probe.pageId } };
+    case 'fact_refs':
+      return { kind: 'receipt', probe: { kind: 'fact_refs', store: probe.store, sourceId: probe.sourceId, factIds: [...probe.factIds] } };
+    case 'trust_proposals':
+      return { kind: 'receipt', probe: { kind: 'trust_proposals', sourceId: probe.sourceId, pageId: probe.pageId, factIds: [...probe.factIds] } };
+    case 'page_requests':
+      return { kind: 'receipt', probe: {
+        kind: 'page_requests', sourceId: probe.sourceId, slug: probe.slug, requestId: probe.requestId,
+        needles: probe.needles.map(n => n.toLowerCase()), reasons: probe.reasons.map(n => n.toLowerCase()) } };
+    case 'page_segment_texts':
+      return { kind: 'receipt', probe: { kind: 'page_segment_texts', sourceId: probe.sourceId, shas: [...probe.shas], forms: [...probe.forms] } };
+    case 'segment_texts':
+      return { kind: 'receipt', probe: { kind: 'segment_texts', sourceId: probe.sourceId, needles: [...probe.needles], referenced: probe.referenced } };
+    case 'effect_payload':
+      return { kind: 'receipt', probe: {
+        kind: 'effect_payload', sourceId: probe.sourceId, forms: [...probe.forms],
+        ...(probe.page ? { page: { slug: probe.page.slug, reasonForms: [...probe.page.reasonForms] } } : {}) } };
+    case 'fingerprint':
+      return { kind: 'receipt', probe: {
+        kind: 'fingerprint', store: probe.store, sourceId: probe.sourceId, factHash: probe.factHash,
+        visibility: probe.visibility, subject: probe.subject } };
+    case 'claim_text':
+      return probe.store === 'core_edit_notices' ? { kind: 'none' }
+        : { kind: 'receipt', probe: {
+          kind: 'claim_text', store: probe.store, sourceId: probe.sourceId, claim: probe.claim, json: probe.json,
+          reason: probe.reason, reasonJson: probe.reasonJson } };
+  }
+}
+
+/**
+ * Where a probe runs. An inventory probe of a table the store keeps runs there; one of a table it keeps no rows of
+ * finds nothing. A purge receipt's store probe (engine-sql/purge-verify.ts) runs there too, except the stores above.
+ */
+function probeRoute(member: string, probe: PurgeProbe): ProbeRoute {
+  if (probe.kind !== 'table' && probe.kind !== 'named') return receiptRoute(member, probe);
+  const shape = purgeProbeShape(probe);
+  if (!shape) return { kind: 'none' };
+  if (STORE_ABSENT_PROBE_TABLES.has(shape.table)) return { kind: 'none' };
+  if (!STORE_PROBED_TABLES.has(shape.table)) refuseMember(member, `the ${shape.table} probe`);
+  return { kind: 'store', args: {
+    table: shape.table, sourceId: shape.sourceId, columns: [...shape.bare], scoped: shape.scoped, binary: shape.binary,
+    needles: shape.needles.map(n => ({ text: n, lower: n.toLowerCase(), escaped: JSON.stringify(n).slice(1, -1).toLowerCase() })),
+  } };
+}
 
 /** (store `hasLivePageSlug`) */
 export const purgeSubjectPageLive: Member<'purgeSubjectPageLive'> = (brain, sourceId, slug) =>
@@ -60,6 +130,14 @@ export const listRequestsCarryingClaim: Member<'listRequestsCarryingClaim'> = (b
   storeCall({ member: 'listRequestsCarryingClaim' }, () => brain.listRequestsCarryingClaim({
     sourceId: q.sourceId, claimLower: q.claimLower, claimJson: q.claimJson, reason: q.reason, limit: q.limit }));
 
+/** (store `listSegmentedPurgeBodies`, the live pages) */
+export const listSegmentedPageBodies: Member<'listSegmentedPageBodies'> = (brain, sourceId, limit) =>
+  storeCall({ member: 'listSegmentedPageBodies' }, () => brain.listSegmentedPurgeBodies({ sourceId, store: 'pages', limit }));
+
+/** (store `listSegmentedPurgeBodies`, the saved versions) */
+export const listSegmentedVersionBodies: Member<'listSegmentedVersionBodies'> = (brain, sourceId, limit) =>
+  storeCall({ member: 'listSegmentedVersionBodies' }, () => brain.listSegmentedPurgeBodies({ sourceId, store: 'page_versions', limit }));
+
 /**
  * The claims' derivation forms: each claim normalized as the fact fingerprint does, then folded (a final sigma to sigma, a dotted
  * i to i), distinct, in byte order, none empty (store `listDerivationClaimForms`). No claim makes no store call.
@@ -68,4 +146,13 @@ export const listDerivationClaimForms: Member<'listDerivationClaimForms'> = asyn
   const list = [...new Set(claims.filter(Boolean))];
   if (!list.length) return [];
   return await storeCall({ member: 'listDerivationClaimForms' }, () => brain.listDerivationClaimForms({ claims: list })) as string[];
+};
+
+export const countPurgeProbe: Member<'countPurgeProbe'> = async (brain, probe, rows) => {
+  // The SQL arms refuse a bad bound before they build a statement (boundedCountSql); so does a probe the store never sees.
+  if (!Number.isSafeInteger(rows) || rows < 0) throw new Error('purge probe: the row bound must be a non-negative integer');
+  const route = probeRoute('countPurgeProbe', probe);
+  if (route.kind === 'none') return 0;
+  if (route.kind === 'receipt') return storeCall({ member: 'countPurgeProbe' }, () => brain.countPurgeStoreProbe({ probe: route.probe, rows }));
+  return storeCall({ member: 'countPurgeProbe' }, () => brain.countPurgeProbe({ ...route.args, rows }));
 };

@@ -6,7 +6,8 @@
  * engine-sql/access-credentials.ts, and so are the bearer check reads and the OAuth token insert (the store keeps the table:
  * rust/docs/store/oauth-tokens.md); no store call here returns a token hash (doctor's whole-row read does: doctor-acc.ts).
  */
-import type { AccessTokenInsert, AccessTokenScopeRow } from '../../engine-sql/access-tokens.ts';
+import type { AccessTokenInsert, AccessTokenScopeRow, ActiveAccessTokenRow } from '../../engine-sql/access-tokens.ts';
+import { normalizeOauthClientRow, type OauthClientRow } from '../../engine-sql/oauth-clients.ts';
 import { normalizeAccessTokenListRow, type AccessTokenGrantWrite, type AccessTokenListRow, type AccessTokenPrivateAxis, type ActiveTokenGrantField, type LegacyTokenGrantColumns, type OauthTokenInsert, type OauthTokenRung, type TokenByHashCaller, type ActiveTokenTarget, normalizeOauthCodeRow, type OauthCodeInsert, type OauthCodeRow, normalizeOauthTokenRow, type OauthTokenRow } from '../../engine-sql/access-credentials.ts';
 import { withDates, uuidText } from '../store-codec.ts';
 import { storeCall, type StoreMember } from './common.ts';
@@ -14,6 +15,13 @@ import { refusing } from './constraint-errors.ts';
 
 export const insertAccessToken: StoreMember<[row: AccessTokenInsert], { id: string }> = (brain, row) =>
   refusing('insertAccessToken', () => brain.insertAccessToken({ ...row, revoked_at: row.revoked_at?.toISOString() ?? null, created_at: row.created_at?.toISOString() ?? null })) as Promise<{ id: string }>;
+
+export const findActiveAccessTokens: StoreMember<[target: string], ActiveAccessTokenRow[]> = (brain, target) =>
+  storeCall({ member: 'findActiveAccessTokens' }, () => brain.findActiveAccessTokens(target)) as Promise<ActiveAccessTokenRow[]>;
+
+export const setAccessTokenMinTrust: StoreMember<[id: string, tier: string | null], void> = async (brain, id, tier) => {
+  await refusing('setAccessTokenMinTrust', () => brain.setAccessTokenMinTrust(id, tier));
+};
 
 export const listAccessTokens: StoreMember<[], AccessTokenListRow[]> = async (brain) => {
   const raw = await storeCall({ member: 'listAccessTokens' }, () => brain.listAccessTokens()) as Record<string, unknown>[];
@@ -64,12 +72,22 @@ export const touchAccessTokenLastUsed: StoreMember<[id: string, unified: boolean
   await storeCall({ member: 'touchAccessTokenLastUsed' }, () => brain.touchAccessTokenLastUsed(id, unified));
 };
 
+/** One OAuth token; a repeated hash and a client with no row are refused as 23505 and 23503, as the SQL engines refuse them. */
+export const insertOauthToken: StoreMember<[row: OauthTokenInsert], void> = async (brain, row) => {
+  await refusing('insertOauthToken', () => brain.insertOauthToken({ ...row, scopes: [...row.scopes] }));
+};
+
 /**
  * The expired-credential sweep: the store's OAuth tokens (any token type; a token with no expiry stays) and codes that
  * expired before `nowEpochSeconds`, in one write; the count of both, as the two DELETEs of the SQL engines count.
  */
 export const deleteExpiredOauthCredentials: StoreMember<[nowEpochSeconds: number], number> = async (brain, now) =>
   Number(await storeCall({ member: 'deleteExpiredOauthCredentials' }, () => brain.deleteExpiredOauthCredentials(now)));
+
+/** Every OAuth token and code expires (`expires_at = 0`), in one write. */
+export const expireAllOauthCredentials: StoreMember<[], void> = async (brain) => {
+  await storeCall({ member: 'expireAllOauthCredentials' }, () => brain.expireAllOauthCredentials());
+};
 
 /** One authorization code; a repeated hash and a client with no row are refused as 23505 and 23503, as the SQL engines refuse them. */
 export const insertOauthCode: StoreMember<[row: OauthCodeInsert], void> = async (brain, row) => {

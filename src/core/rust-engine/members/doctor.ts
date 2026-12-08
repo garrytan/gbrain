@@ -7,6 +7,9 @@ export const DOCTOR_MEMBERS = {
   countCredentialProjectionPending: 'health',
   listRecordedTombstones: 'health',
   countDerivedVisibility: 'health',
+  // doctor page reads (engine-sql/doctor-pages.ts)
+  listOversizedPages: 'health',
+  countPagesWithMentionLinks: 'health',
   listSchemaPackSourceOverrides: 'health',
   readProjectionBacklog: 'health',
   // doctor search and knowledge reads (engine-sql/doctor-search.ts)
@@ -39,8 +42,19 @@ export const DOCTOR_MEMBERS = {
   listFenceCandidateRecords: 'persistence_journal',
   listDerivedOriginParks: 'persistence_journal',
   listPurgeParks: 'persistence_journal',
+  readSoakCounterRows: 'persistence_journal',
+  listUnfinishedManagedSyncCursors: 'persistence_journal',
+  listManagedSyncPassStops: 'persistence_journal',
+  listManagedSyncBacklogHeaders: 'persistence_journal',
+  listCheckpointBlockedSources: 'persistence_journal',
+  listHeldManagedAtomRows: 'persistence_journal',
   listCredentialResealHoldRows: 'persistence_journal',
   readSyncAdmissionSettingRow: 'config',
+  // Doctor terminal reads: the grouped terminal write failure aggregate, its drill-down batch and the open-pass blocker statements doctor ran through executeRaw
+  readTerminalFailureGroups: 'persistence_journal',
+  listTerminalFailureBatch: 'persistence_journal',
+  listOpenPassCheckpointBlockers: 'persistence_journal',
+  listWorktreeBlockerRequests: 'persistence_journal',
   // The legacy_slug_spellings check: row security (the store has none) and the candidate page scan
   readRowSecurityTables: 'health',
   listSlugSpellingCandidates: 'health',

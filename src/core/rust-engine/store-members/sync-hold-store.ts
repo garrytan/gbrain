@@ -11,7 +11,9 @@
  * Fingerprints list in byte order, where the SQL orders by the database collation; the two agree on the ASCII paths
  * the parity tests hold.
  */
-import { GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP } from '../../engine-sql/persistence-journal.ts';
+import { GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP, type HeldCoverageRow, type HeldHitQuery, type HeldHitRow } from '../../engine-sql/persistence-journal.ts';
+import { COVERAGE_COUNT_CAP } from '../../search/retrieval-coverage.ts';
+import { coveragePatternWord } from './coverage-pattern.ts';
 import { GIT_HOLD_RETRY_OP, type GitHoldRecordsQuery, type GitHoldReportInputs, type GitHoldSummaryRow } from '../../engine-sql/sync-hold-reads.ts';
 import {
   GIT_HOLD_SUMMARY_COUNTERS, MANAGED_SYNC_PASS_OP, SYNC_CONVERSION_KEEP, SYNC_CONVERSION_OP, gitHoldFingerprint, summaryFingerprint,
@@ -171,6 +173,58 @@ export const writeSyncPassRow: StoreMember<[sourceId: string, incarnation: strin
     return storeCall({ member, sourceId }, () => brain.replaceOpCheckpointRow(MANAGED_SYNC_PASS_OP, fingerprint, row.completed_keys, [next]));
   };
 
+/** The current-incarnation hold rows naming these page ids, each with its page's revision (any source, deleted too). */
+export const readHeldPageRows: StoreMember<[pageIds: string[]], Array<{ record: never; revision: string | null }>> = async (brain, pageIds) => {
+  const member = 'readHeldPageRows';
+  const ids = new Set(pageIds.map(String));
+  if (ids.size === 0) return [];
+  const sources = await liveSources(brain, member);
+  const held = (await listRows(brain, member, GIT_HOLD_OP)).flatMap(row => {
+    const record = first(row);
+    const pageId = record ? text(record.page_id) : null;
+    return record && pageId !== null && ids.has(pageId) && holdSource(sources, record) ? [{ record, pageId }] : [];
+  });
+  const numeric = [...new Set(held.map(h => Number(h.pageId)).filter(Number.isSafeInteger))];
+  const revisions = numeric.length
+    ? await storeCall({ member }, () => brain.readPageRevisions(numeric)) as Array<{ id: number; knowledge_revision: string | number | null }>
+    : [];
+  const revisionOf = new Map(revisions.map(row => [String(row.id), row.knowledge_revision === null ? null : String(row.knowledge_revision)]));
+  return held.map(h => ({ record: h.record as never, revision: revisionOf.get(String(Number(h.pageId))) ?? null }));
+};
+
+/**
+ * The holds naming the hits' pages with their page revisions, by fingerprint, then the capped count of held files that
+ * could affect the read (persistence/diagnostic_checkpoints.rs). Each relevance pattern is sent as its query word.
+ */
+export const readHeldHitRows: StoreMember<[query: HeldHitQuery], Array<HeldHitRow<never>>> = async (brain, query) => {
+  const member = 'readHeldHitRows';
+  const terms = query.patterns.map(pattern => coveragePatternWord(member, pattern));
+  return await storeCall({ member }, () => brain.readHeldHitRows({
+    holdOp: GIT_HOLD_OP, pageIds: [...query.pageIds], sourceIds: [...query.sourceIds], types: [...query.types], terms, cap: COVERAGE_COUNT_CAP,
+  })) as Array<HeldHitRow<never>>;
+};
+
+/** The summary rows of unarchived sources' current incarnations with at least one held file, by source id. */
+export const readHeldCoverageRows: StoreMember<[sourceIds: string[] | null], HeldCoverageRow[]> = async (brain, sourceIds) => {
+  const member = 'readHeldCoverageRows';
+  const sources = await liveSources(brain, member);
+  const wanted = sourceIds ? new Set(sourceIds) : null;
+  const rows = await listRows(brain, member, GIT_HOLD_SUMMARY_OP);
+  const byFingerprint = new Map(rows.map(row => [row.fingerprint, row]));
+  const out: HeldCoverageRow[] = [];
+  for (const source of [...sources.values()].sort((a, b) => byText(a.id, b.id))) {
+    if (source.archived || (wanted && !wanted.has(source.id))) continue;
+    const row = byFingerprint.get(summaryFingerprint(source.id, source.incarnation));
+    const record = row ? first(row) : null;
+    if (!row || counter(record, 'count') <= 0) continue;
+    out.push({
+      source_id: source.id, count: counter(record, 'count'), stale: counter(record, 'stale'), fences: counter(record, 'fences'),
+      concurrent: counter(record, 'concurrent'), stalled: counter(record, 'stalled'), dirty: counter(record, 'dirty'), drift: counter(record, 'drift'),
+    });
+  }
+  return out;
+};
+
 /** The current-incarnation hold records, marked `read_only_checkout` on a read-only mirror, by source then fingerprint. */
 export const readGitHoldRecords: StoreMember<[opts?: GitHoldRecordsQuery], Array<{ record: never }>> = async (brain, opts = {}) => {
   const member = 'readGitHoldRecords';
@@ -277,6 +331,11 @@ export const readSyncConversionRows: StoreMember<[sourceIds: readonly string[]],
 export const recordConnectorSyncAttempt: StoreMember<[sourceId: string, at: string, seed: readonly unknown[]], boolean> =
   (brain, sourceId, at, seed) =>
     storeCall({ member: 'recordConnectorSyncAttempt', sourceId }, () => brain.recordConnectorSyncAttempt(sourceId, at, [...seed])) as Promise<boolean>;
+
+/** Writes an unmanaged connector's cursor row as engine-sql/connector-db-cursor.ts does: one store write (connector_attempts.rs). */
+export const writeConnectorDbCursor: StoreMember<[key: string, record: readonly unknown[]], void> = async (brain, key, record) => {
+  await storeCall({ member: 'writeConnectorDbCursor' }, () => brain.writeConnectorDbCursor(key, [...record]));
+};
 
 /**
  * Puts the conversion first in the source incarnation's log, keeping the newest SYNC_CONVERSION_KEEP: one store write

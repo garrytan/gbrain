@@ -58,11 +58,11 @@ import type { NativeLockHandle } from './native-lock.ts';
 import { recordCommitAsync } from '../git/commit-ledger.ts';
 import { supersededBy } from './import-deferral.ts';
 import { committedBlob, headBlob, headCommit } from './pending-import.ts';
+import { syncRows } from '../engine-sql/managed-sync-store.ts';
 
 /** Whether `sourceId` is a strict (git-canonical) source; `lock` reads its row FOR SHARE inside a publication. */
 export async function sourceCanonicalGit(engine: SqlEngine, sourceId: string, lock = false): Promise<boolean> {
-  const [row] = await engine.executeRaw<{ strict: boolean }>(
-    `SELECT COALESCE(config->>'canonical','')='git' AS strict FROM sources WHERE id=$1${ lock ? ' FOR SHARE' : ''}`, [sourceId]);
+  const [row] = await syncRows<{ strict: boolean }>(engine, lock ? 'source_canonical_git_shared' : 'source_canonical_git', [sourceId]);
   return row?.strict === true;
 }
 

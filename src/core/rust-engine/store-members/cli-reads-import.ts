@@ -4,13 +4,12 @@
  * page trust) and what each member answers for it: rust/docs/store/cli-reads-import.md. readSyncDispatchRow builds the
  * sync routing row from readSourceState and hasCompanyBrainReceipt.
  */
-import type { GuestSourceLookupRow, SourceIncarnationRow, SourceRecordRow, StoredTimelineRow } from '../../engine.ts';
+import type { GuestSourceLookupRow, LinkPageMetadataRow, PageTrustLookup, PageTrustRow, RowTrustLookup, RowTrustRow, SourceIncarnationRow, SourceRecordRow, StoredTimelineRow } from '../../engine.ts';
 import type { SyncDispatchRow } from '../../engine-sql/sync-dispatch.ts';
 import type { SourceStateRow } from '../../engine-sql/write-misc.ts';
 import { withDates } from '../store-codec.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import { readBrainMode } from './writer-release.ts';
-import { refuseMember } from './common.ts';
 
 export const listSourceRecords: StoreMember<[], SourceRecordRow[]> = async (brain) => {
   const rows: SourceRecordRow[] = await storeCall({ member: 'listSourceRecords' }, () => brain.listSourceRecords());
@@ -40,21 +39,41 @@ export const readSyncDispatchRow: StoreMember<[sourceId: string], SyncDispatchRo
 export const hasCompanyBrainReceipt: StoreMember<[sourceId: string], boolean> = (brain, sourceId) =>
   storeCall({ member: 'hasCompanyBrainReceipt', sourceId }, () => brain.hasCompanyBrainReceipt(sourceId));
 
-export const readGuestSourceRow: StoreMember<[sourceId: string], GuestSourceLookupRow> = async (brain, sourceId) => {
-  const guests: string[] = await storeCall({ member: 'readGuestSourceRow', sourceId }, () => brain.listGuestSourceIds([sourceId]));
-  if (guests.includes(sourceId)) refuseMember('readGuestSourceRow', `source ${sourceId} is a guest source (config guest: true) and the store keeps no guest_sources row for its writers`);
-  return storeCall({ member: 'readGuestSourceRow', sourceId }, () => brain.readGuestSourceRow(sourceId));
-};
+export const readGuestSourceRow: StoreMember<[sourceId: string], GuestSourceLookupRow> = (brain, sourceId) =>
+  storeCall({ member: 'readGuestSourceRow', sourceId }, () => brain.readGuestSourceRow(sourceId));
 
 /** Whether the source has a guest row (guest_sources.rs), the record `guests init` writes; config alone is not one. */
 export const hasGuestSourceRow: StoreMember<[sourceId: string], boolean> = (brain, sourceId) =>
   storeCall({ member: 'hasGuestSourceRow', sourceId }, () => brain.hasGuestSourceRow(sourceId));
 
+export const listGuestSourceIds: StoreMember<[sourceIds: readonly string[]], string[]> = async (brain, sourceIds) =>
+  sourceIds.length === 0 ? [] : storeCall({ member: 'listGuestSourceIds' }, () => brain.listGuestSourceIds([...sourceIds]));
+
 export const hasGuestSource: StoreMember<[], boolean> = (brain) =>
   storeCall({ member: 'hasGuestSource' }, () => brain.hasGuestSource());
 
+export const readPageTrustRows: StoreMember<[lookup: PageTrustLookup], PageTrustRow[]> = (brain, lookup) =>
+  storeCall({ member: 'readPageTrustRows' }, () => brain.readPageTrustRows({
+    ids: [...(lookup.ids ?? [])], keys: [...(lookup.keys ?? [])], includeDeleted: lookup.includeDeleted === true,
+  }));
+
+/** Timeline, fact and take rows read the tier, origin, activation flag and contested reference their writes stamped. */
+export const readRowTrustRows: StoreMember<[lookup: RowTrustLookup], RowTrustRow[]> = (brain, lookup) =>
+  storeCall({ member: 'readRowTrustRows' }, () => brain.readRowTrustRows({ table: lookup.table, ids: [...lookup.ids] }));
+
 export const readDatabaseClock: StoreMember<[], string> = (brain) =>
   storeCall({ member: 'readDatabaseClock' }, () => brain.readDatabaseClock());
+
+export const listLinkPageMetadata: StoreMember<[sourceId?: string], LinkPageMetadataRow[]> = (brain, sourceId) =>
+  storeCall({ member: 'listLinkPageMetadata', sourceId }, () => brain.listLinkPageMetadata(sourceId));
+
+export const listLinkPageMetadataForSlugs: StoreMember<[sourceId: string, slugs: readonly string[]], LinkPageMetadataRow[]> =
+  (brain, sourceId, slugs) => storeCall({ member: 'listLinkPageMetadataForSlugs', sourceId },
+    () => brain.readLinkPageMetadataForSlugs(sourceId, [...slugs]));
+
+export const listAttendedOriginSlugs: StoreMember<[sourceId: string, slugs?: readonly string[]], string[]> =
+  (brain, sourceId, slugs) => storeCall({ member: 'listAttendedOriginSlugs', sourceId },
+    () => brain.listAttendedOriginSlugs(sourceId, slugs ? [...slugs] : null));
 
 export const listStoredTimelineRows: StoreMember<[sourceId: string, slug: string], StoredTimelineRow[]> = (brain, sourceId, slug) =>
   storeCall({ member: 'listStoredTimelineRows', sourceId, slug }, () => brain.listStoredTimelineRows(sourceId, slug));

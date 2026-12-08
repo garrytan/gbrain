@@ -29,6 +29,9 @@
  *  - a limit, cursor or id that is not an integer, rather than guess at PGLite's bind error.
  */
 import type { BrainEngine } from '../../engine.ts';
+import type { RustEngine } from '../../rust-engine.ts';
+import type { StoreBrain } from '../store.ts';
+import { mapStoreError } from '../store-errors.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -69,4 +72,28 @@ export const listPageQuoteTiers: Member<'listPageQuoteTiers'> = async (brain, sp
   const rows: Array<{ id: number; type: string | null; trust_tier: string | null }> =
     await storeCall({ member }, () => brain.listPageQuoteTiers(args));
   return rows.map(r => ({ id: Number(r.id), type: r.type ?? null, trust_tier: r.trust_tier ?? null }));
+};
+
+/** Whether a purge marked the page in `needs_rederive` (generations/needs_rederive.rs); false for a missing page. */
+export const pageAwaitsRederive: Member<'pageAwaitsRederive'> = async (brain, pageId) => {
+  requireInteger('pageAwaitsRederive', 'page id', pageId);
+  return storeCall({ member: 'pageAwaitsRederive' }, () => brain.pageAwaitsRederive(pageId));
+};
+
+/**
+ * `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ [READ ONLY]`. A store transaction holds the store's one writer
+ * from its start, so its reads already see one state and there is no isolation level to set. `READ ONLY` makes the
+ * store refuse every later write in the transaction with `read_only_transaction`, which `mapStoreError` turns into
+ * Postgres's SQLSTATE 25006 refusal. Outside a transaction it does nothing, as `SET TRANSACTION` there only warns on
+ * Postgres. Refuses on a transaction that has ended, as the other transaction members do.
+ */
+export const beginSnapshotRead = async function beginSnapshotRead(this: RustEngine, _brain: StoreBrain, opts?: { readOnly?: boolean }): Promise<void> {
+  const scope = this._txScope;
+  if (scope?.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'beginSnapshotRead' });
+  if (!scope || opts?.readOnly !== true) return;
+  try {
+    await scope.brain.setTransactionReadOnly();
+  } catch (error) {
+    throw mapStoreError(error, { member: 'beginSnapshotRead' });
+  }
 };

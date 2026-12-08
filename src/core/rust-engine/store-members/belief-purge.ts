@@ -13,9 +13,21 @@ import { storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
+export const bumpSourcePurgeEpoch: Member<'bumpSourcePurgeEpoch'> = async (brain, sourceId) =>
+  (await storeCall({ member: 'bumpSourcePurgeEpoch', sourceId }, () => brain.bumpSourcePurgeEpoch(sourceId))) ?? null;
+
+export const hasBeliefEvents: Member<'hasBeliefEvents'> = (brain, sourceId) =>
+  storeCall({ member: 'hasBeliefEvents', sourceId }, () => brain.hasBeliefEvents(sourceId));
+
+export const listBeliefEventsForPurgeProbe: Member<'listBeliefEventsForPurgeProbe'> = (brain, sourceId, after) =>
+  storeCall({ member: 'listBeliefEventsForPurgeProbe', sourceId }, () => brain.listBeliefEventsForPurgeProbe(sourceId, after));
+
 export const registerPurgeRedaction: Member<'registerPurgeRedaction'> = async (brain, row) => {
   await storeCall({ member: 'registerPurgeRedaction', sourceId: row.sourceId }, () => brain.registerPurgeRedaction(row));
 };
 
 export const releasePurgeRedactionsForField: Member<'releasePurgeRedactionsForField'> = (brain, row) =>
   storeCall({ member: 'releasePurgeRedactionsForField', sourceId: row.sourceId }, () => brain.releasePurgeRedactionsForField(row));
+
+export const countPagePurgeTombstones: Member<'countPagePurgeTombstones'> = (brain, sourceId, slug) =>
+  storeCall({ member: 'countPagePurgeTombstones', sourceId }, () => brain.countPagePurgeTombstones(sourceId, slug));

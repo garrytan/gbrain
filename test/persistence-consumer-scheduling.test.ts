@@ -5,16 +5,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { ABANDONED_STOP_GRACE_MS, PersistenceConsumer } from '../src/core/persistence/consumer.ts';
+import { PreparationDeadlineError } from '../src/core/persistence/bounded-reads.ts';
 import { resetWriteSwitches } from '../src/core/persistence/switches.ts';
 import { admitWrite, getWriteRequestById, WRITE_PROGRESS_SQL } from '../src/core/persistence/journal.ts';
+import { cancelWriteRequest } from '../src/core/persistence/control.ts';
 import { publishMutation } from '../src/core/persistence/coordinator.ts';
 import { acquireWorktree } from '../src/core/persistence/ownership.ts';
 import { admission, assertCommittedSnapshot, assertConservation, fixtures, initializeFixtures, prepared, selectFixtureHost, type HarnessConfig } from '../scripts/persistence/harness.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 import { waitFor } from './helpers/wait-for.ts';
-import { PreparationDeadlineError } from '../src/core/persistence/bounded-reads.ts';
-import { cancelWriteRequest } from '../src/core/persistence/control.ts';
 import { awaitWrite, disposePersistenceConsumer, registerMutationPreparer, startPersistenceConsumer, waitForWrite, WRITE_POLL_START_MS } from '../src/core/persistence/service.ts';
 
 const home = mkdtempSync(join(tmpdir(), 'gbrain-consumer-scheduling-'));
@@ -1038,6 +1038,24 @@ test('an authentication failure during a wait is classified, not reported as sti
     const waited = await awaitWrite(proxy, row, { engine: 'pglite' }, { waitMs: 5000 });
     expect(performance.now() - started).toBeLessThan(2000);
     expect(waited).toMatchObject({ kind: 'read_failed', request_id: row.request_id, reason: 'auth_failed', transient: false, attempts: 1 });
+    expect(counts.progress).toBe(1);
+  } finally {
+    await disposePersistenceConsumer(proxy);
+    await cancelWriteRequest(engine, { kind: 'local_cli', id: config.principalIds[0] }, row.request_id);
+  }
+}), 10_000);
+
+test('a refused progress read ends the wait with the refusal instead of polling again', async () => withEnv(env, async () => {
+  const sources = await fixtures(engine, config);
+  const row = await admitWrite(engine, admission(config, sources[0], 'wait-capability-refused', 'refused body'));
+  // An engine that does not serve the progress read (the Rust engine before readWriteRequestProgress) refuses by name.
+  const refusal = capabilityMissing('persistence_journal', 'readWriteRequestProgress');
+  const { proxy, counts } = countingProxy(engine, sql => { if (sql === WRITE_PROGRESS_SQL) throw refusal; });
+  (startPersistenceConsumer(proxy, { engine: 'pglite' }) as unknown as { doTick(): Promise<void> }).doTick = async () => {};
+  try {
+    const started = performance.now();
+    await expect(awaitWrite(proxy, row, { engine: 'pglite' }, { waitMs: 3000 })).rejects.toBe(refusal);
+    expect(performance.now() - started).toBeLessThan(2000);
     expect(counts.progress).toBe(1);
   } finally {
     await disposePersistenceConsumer(proxy);

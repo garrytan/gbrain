@@ -185,6 +185,19 @@ describe('engine parity: cycle locks', () => {
     };
   });
 
+  parityTest('assertCycleLease holds only for the current token of an unexpired lease', { methods: ['acquireCycleLock', 'assertCycleLease'] }, async (engine) => {
+    await engine.acquireCycleLock('gbrain-fs:held', lease(101, TOKEN_A));
+    await engine.acquireCycleLock('gbrain-fs:expired', lease(102, TOKEN_B, { ttlMinutes: -1 }));
+    const result = {
+      holder: await engine.assertCycleLease('gbrain-fs:held', TOKEN_A),
+      stranger: await engine.assertCycleLease('gbrain-fs:held', TOKEN_B),
+      expired: await engine.assertCycleLease('gbrain-fs:expired', TOKEN_B),
+      missing: await engine.assertCycleLease('gbrain-fs:none', TOKEN_A),
+    };
+    expect(result).toEqual({ holder: true, stranger: false, expired: false, missing: false });
+    return result;
+  });
+
   parityTest('a page embedding lease is taken when free or expired, fenced by its token, and released with every expired one',
     { methods: ['takePageEmbeddingLease', 'renewPageEmbeddingLease', 'releasePageEmbeddingLease', 'readCycleLocks', 'acquireCycleLock'] }, async (engine) => {
       const take = (id: string, pid: number, token: string, ttlMinutes = 2) =>

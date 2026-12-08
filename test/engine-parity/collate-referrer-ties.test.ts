@@ -14,10 +14,10 @@
  *    en_US; run it against an en_US Postgres to see it fail.
  *  - Seam: none. Real engines and the production functions only. Every referrer has the same effective date.
  */
-import { describe } from 'bun:test';
+import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PageInput } from '../../src/core/types.ts';
-import type { ReferrerScope } from '../../src/core/mentions/referrers.ts';
+import { decodeCursor, readReferrerGroups, readReferrerPage, readTargetReferences, type ReferrerScope } from '../../src/core/mentions/referrers.ts';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { BYTE_SLUGS, byteOrder, MIXED_SLUGS } from '../helpers/byte-order.ts';
@@ -57,4 +57,34 @@ const BYTE_REFS = [...BYTE_SLUGS.map(slug => ['default', slug]), ...byteOrder(MI
   .sort((a, b) => (a[0]! < b[0]! ? -1 : a[0]! > b[0]! ? 1 : a[1]! < b[1]! ? -1 : a[1]! > b[1]! ? 1 : 0));
 
 describe('referrer date ties break by byte', () => {
+  parityTest('readReferrerPage lists a date tie by byte and pages through it without a skip',
+    { methods: ['putPage', 'addLinksBatch', 'countReferrerRows', 'readReferrerRows'] }, async (engine, backend) => {
+      await seed(engine, backend);
+      const all = await readReferrerPage(engine, scope(), { limit: 50 });
+      expect(all.rows.map(r => [r.source_id, r.slug])).toEqual(BYTE_REFS);
+      const paged: string[][] = [];
+      let cursor: [string | null, string, string] | null = null;
+      for (let i = 0; i < BYTE_REFS.length + 1; i++) {
+        const next = await readReferrerPage(engine, scope(), { limit: 2, cursor });
+        paged.push(...next.rows.map(r => [r.source_id, r.slug]));
+        if (!next.cursor) break;
+        cursor = decodeCursor(next.cursor);
+      }
+      expect(paged).toEqual(BYTE_REFS);
+    });
+
+  parityTest('readReferrerGroups lists a group\'s date tie by byte', { methods: ['putPage', 'addLinksBatch', 'readReferrerGroupRows'] }, async (engine, backend) => {
+    await seed(engine, backend);
+    const { groups } = await readReferrerGroups(engine, scope());
+    expect(groups.map(g => [g.canonical_type, g.rows.map(r => [r.source_id, r.slug])])).toEqual([['note', BYTE_REFS]]);
+  });
+
+  parityTest('readTargetReferences keeps a date tie\'s record rows by byte',
+    { methods: ['putPage', 'addLinksBatch', 'readReferrerTargetCounts', 'readReferrerRecordCandidates', 'readReferrerRecordPages'] }, async (engine, backend) => {
+      await seed(engine, backend);
+      const base = { referrerSources: SOURCES, excludePrivate: false, pack: null, keepVisibility: ['private', 'world'] as ('private' | 'world')[] };
+      const [refs] = await readTargetReferences(engine, base, [{ slug: ACME, sourceId: 'default' }], { recordTypes: ['note'], perTarget: 3 });
+      // Each source's `shared` page is titled `shared <source>`, so the titles show which sources the tie kept.
+      expect(refs!.records!.map(g => g.rows.map(r => r.title))).toEqual([BYTE_REFS.slice(0, 3).map(([src, slug]) => (src === 'default' ? slug! : `shared ${src}`))]);
+    });
 });

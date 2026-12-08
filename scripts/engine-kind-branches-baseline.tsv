@@ -128,9 +128,7 @@ src/core/link-source-check-repair.ts	kind_compare	1
 src/core/maintenance/run.ts	kind_compare	2
 src/core/mcp-request-log-retention.ts	kind_compare	2
 src/core/migrate.ts	kind_compare	4
-src/core/migration-orchestration-lock.ts	kind_compare	2
 src/core/migration-preludes.ts	kind_compare	3
-src/core/minions/budget-meter.ts	kind_compare	2
 src/core/minions/db-probe.ts	kind_compare	1
 src/core/minions/embed-backfill-admission.ts	kind_compare	4
 src/core/minions/no-worker.ts	kind_compare	2
@@ -148,7 +146,6 @@ src/core/page-state/projections.ts	kind_compare	1
 src/core/page-state/rebuild-estimate.ts	kind_compare	1
 src/core/page-state/transactions.ts	kind_compare	1
 src/core/persistence/bounded-reads.ts	kind_compare	2
-src/core/persistence/checkpoint-validation.ts	kind_compare	1
 src/core/persistence/consumer-diagnostics.ts	kind_compare	4
 src/core/persistence/consumer-election.ts	kind_compare	2
 src/core/persistence/consumer-heartbeat.ts	kind_compare	3
@@ -162,8 +159,8 @@ src/core/persistence/group-publish.ts	kind_compare	1
 src/core/persistence/journal.ts	kind_compare	2
 src/core/persistence/limits.ts	kind_compare	1
 src/core/persistence/links-maintenance.ts	kind_compare	1
-src/core/persistence/local-client.ts	kind_compare	1
-src/core/persistence/origin-index.ts	kind_compare	2
+src/core/persistence/local-client.ts	kind_compare	1	came from master 2654c44399 (sync 23 retarget): residentOwnerHolds reads the PGLite lock for the known-names CLI; a Rust brain answers false and keeps the engine path
+src/core/persistence/origin-index.ts	kind_compare	1
 src/core/persistence/owner-activity.ts	kind_compare	2
 src/core/persistence/page-advisories.ts	kind_compare	1
 src/core/persistence/pool-capacity.ts	kind_compare	2
@@ -172,14 +169,14 @@ src/core/persistence/publication-deadline.ts	kind_compare	2
 src/core/persistence/service.ts	kind_compare	3
 src/core/persistence/sync-group.ts	kind_compare	1
 src/core/persistence/sync-pass-fold.ts	kind_compare	1
-src/core/persistence/sync-pass.ts	kind_compare	8
+src/core/persistence/sync-pass.ts	kind_compare	7
 src/core/persistence/sync-run.ts	kind_compare	1
 src/core/persistence/unbound-source.ts	kind_compare	1
 src/core/persistence/worktree-refresh.ts	kind_compare	1
 src/core/pglite-leftovers-check.ts	kind_compare	1
 src/core/pglite-repair-consent.ts	kind_compare	1
 src/core/planner-stats.ts	kind_compare	6
-src/core/readiness.ts	kind_compare	5
+src/core/readiness.ts	kind_compare	4
 src/core/remediation/run.ts	kind_compare	2
 src/core/repair/missing-tables.ts	kind_compare	2
 src/core/schema-migrations/helpers.ts	kind_compare	3
@@ -218,8 +215,7 @@ src/core/shared-skills/restore.ts	kind_compare	1
 src/core/skillpack/shared-brain-bridge.ts	kind_compare	1
 src/core/sql-engine-kind.ts	kind_compare	2	came from #9631 (the Rust engine shell): the one helper that narrows an engine kind to pglite or postgres and refuses rust; joined at the #9641 merge with 56a9547a
 src/core/statement-deadline.ts	kind_compare	1
-src/core/sync-concurrency.ts	kind_compare	2
-src/core/sync-identity-downgrades.ts	kind_compare	1
+src/core/sync-concurrency.ts	kind_compare	2	+1: usesPostgresImportWorkers holds the one Postgres-worker check that import.ts and sync/imports.ts each made inline (they drop 1 each); a PGLite or Rust brain imports on its own engine
 src/core/vector-index.ts	kind_compare	5
 src/core/vector-prewarm.ts	kind_compare	2
 src/mcp/resolve-ipc-binding.ts	kind_compare	1

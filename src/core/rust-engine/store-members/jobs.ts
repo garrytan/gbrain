@@ -6,7 +6,8 @@
  * `minion_inbox` and `gbrain_cycle_locks` rows (rust/docs/store/jobs.md); timestamps cross
  * the binding as ISO strings and come back as `Date`s, as PGLite returns them.
  */
-import type { BrainEngine } from '../../engine.ts';
+import type { BrainEngine, CycleLockFilter, CycleLockRow } from '../../engine.ts';
+import type { DrainLeaseHolderRecord } from '../../engine-sql/cycle-locks.ts';
 import type { AdmitJobPolicy, AdmitJobResult, AdmitJobSpec, ClaimJobSpec, JobRow, ListJobsFilter } from '../../engine-sql/jobs.ts';
 import { QueueQuotaExceededError } from '../../minions/admission.ts';
 import { WATCHDOG_SUSPECT_MARK } from '../../minions/watchdog-attribution.ts';
@@ -18,6 +19,7 @@ import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
 /** The `timestamptz` columns of `minion_jobs`. */
 const JOB_DATES = ['lock_until', 'delay_until', 'timeout_at', 'private_queue_lease_until', 'created_at', 'started_at', 'finished_at', 'updated_at'] as const;
+const LOCK_DATES = ['acquired_at', 'ttl_expires_at', 'last_refreshed_at', 'db_now'] as const;
 
 const jobRow = (row: JobRow | null | undefined): JobRow | null => (row ? withDates(row, JOB_DATES) : null);
 
@@ -99,6 +101,25 @@ export const admitJob = async function admitJob(this: RustEngine, brain: StoreBr
 export const getJob: StoreMember<[id: number], JobRow | null> = async (brain, id) =>
   jobRow(await storeCall({ member: 'getJob' }, () => brain.getJob(id)));
 
+export const readJobDataByIdempotencyKey: StoreMember<[key: string], { data: unknown } | null> = async (brain, key) =>
+  await storeCall({ member: 'readJobDataByIdempotencyKey' }, () => brain.readJobDataByIdempotencyKey(key)) as { data: unknown } | null;
+
+/**
+ * The idempotency-key step of admitJob alone, decided by the store in one write under the rule admitJob uses (above):
+ * no row or a freed key reads null, a returned row comes back as PGLite read it, and a row held under another
+ * authority is handed to the caller's `decide`, which throws the refusal PGLite throws.
+ */
+export const coalesceOnIdempotencyKey: StoreMember<[key: string, policy: { authority: unknown; decide: AdmitJobPolicy['decide'] }], JobRow | null> =
+  async (brain, key, policy) => {
+    const out: { outcome: 'none' | 'released' | 'coalesced' | 'conflict'; row?: JobRow } =
+      await storeCall({ member: 'coalesceOnIdempotencyKey' }, () => brain.coalesceOnIdempotencyKey(key, policy.authority ?? null));
+    if (out.outcome === 'none' || out.outcome === 'released') return null;
+    const row = keyedRow(out.row!);
+    if (out.outcome === 'coalesced') return row;
+    await policy.decide(noDatabase('coalesceOnIdempotencyKey'), row);
+    return refuseMember('coalesceOnIdempotencyKey', 'a coalesce the store and the policy decide differently');
+  };
+
 export const listJobs: StoreMember<[filter?: ListJobsFilter], JobRow[]> = async (brain, filter) => {
   const rows: JobRow[] = await storeCall({ member: 'listJobs' }, () => brain.listJobs(filter ?? null));
   return rows.map(r => jobRow(r)!);
@@ -125,8 +146,30 @@ export const reclaimStalledJobs: StoreMember<[graceMs: number], { requeued: JobR
   const out: { requeued: JobRow[]; dead: JobRow[] } = await storeCall({ member: 'reclaimStalledJobs' }, () => brain.reclaimStalledJobs(graceMs, WATCHDOG_SUSPECT_MARK));
   return { requeued: out.requeued.map(r => jobRow(r)!), dead: out.dead.map(r => jobRow(r)!) };
 };
+
+// The rest of the queue (engine-sql/jobs-queue.ts).
+export * from './jobs-queue.ts';
+export * from './jobs-health.ts';
+// The status reads (engine-sql/jobs-status.ts).
+export * from './jobs-status.ts';
+export * from './jobs-checks.ts';
+export * from './jobs-wake.ts';
+// The reads behind `describeJobs` (engine-sql/jobs-insight.ts).
+export * from './jobs-insight.ts';
+// Group C: the spend reservations and the lease-pressure log (engine-sql/jobs-spend.ts).
+export * from './jobs-spend.ts';
 // The spend ledger and the client budgets (engine-sql/spend-log.ts).
 export * from './jobs-spend-log.ts';
+// The oauth_clients table (engine-sql/oauth-clients.ts).
+export * from './jobs-oauth-clients.ts';
+// The client grant writes and audit reads (engine-sql/client-grants.ts).
+export * from './jobs-client-grants.ts';
+// The revoke deletes of a token and a client (engine-sql/oauth-revocation.ts).
+export * from './jobs-oauth-revocation.ts';
+// The access_tokens members (engine-sql/access-tokens.ts).
+export * from './jobs-access-tokens.ts';
+// The subagent transcript and tool ledger (engine-sql/jobs-subagent.ts).
+export * from './jobs-subagent.ts';
 
 // ---------------------------------------------------------------- cycle locks
 
@@ -142,3 +185,56 @@ export const refreshCycleLock: StoreMember<[lockId: string, opts: HolderOpts & {
 
 export const releaseCycleLock: StoreMember<[lockId: string, opts: HolderOpts], boolean> = (brain, lockId, opts) =>
   storeCall({ member: 'releaseCycleLock' }, () => brain.releaseCycleLock(lockId, opts));
+
+/** The same snapshot-matched DELETE as releaseCycleLock. */
+export const deleteCycleLock: StoreMember<[lockId: string, opts: HolderOpts], boolean> = (brain, lockId, opts) =>
+  storeCall({ member: 'deleteCycleLock' }, () => brain.releaseCycleLock(lockId, opts));
+
+export const deleteCycleLockIfStale: StoreMember<[lockId: string, opts: HolderOpts & { maxAgeSeconds: number }], { deleted: boolean; lastRefreshedAt: Date | null }> =
+  async (brain, lockId, opts) => {
+    const out: { deleted: boolean; lastRefreshedAt: string | null } = await storeCall({ member: 'deleteCycleLockIfStale' }, () => brain.deleteCycleLockIfStale(lockId, opts));
+    return { deleted: out.deleted, lastRefreshedAt: out.lastRefreshedAt == null ? null : new Date(out.lastRefreshedAt) };
+  };
+
+export const readCycleLocks: StoreMember<[filter: CycleLockFilter], CycleLockRow[]> = async (brain, filter) => {
+  const rows: CycleLockRow[] = await storeCall({ member: 'readCycleLocks' }, () => brain.readCycleLocks(filter));
+  return rows.map(r => withDates(r, LOCK_DATES));
+};
+
+// ---------------------------------------------------------------- page embedding leases (page-embedding-lease.ts)
+
+type PageLeaseTake = Parameters<BrainEngine['takePageEmbeddingLease']>[1];
+
+export const takePageEmbeddingLease: StoreMember<[leaseId: string, opts: PageLeaseTake], boolean> = (brain, leaseId, opts) =>
+  storeCall({ member: 'takePageEmbeddingLease' }, () => brain.takePageEmbeddingLease(leaseId, opts));
+
+export const renewPageEmbeddingLease: StoreMember<[leaseId: string, opts: { acquisitionToken: string; ttlMinutes: number }], boolean> = (brain, leaseId, opts) =>
+  storeCall({ member: 'renewPageEmbeddingLease' }, () => brain.renewPageEmbeddingLease(leaseId, opts));
+
+export const releasePageEmbeddingLease: StoreMember<[leaseId: string, opts: { acquisitionToken: string }], void> = async (brain, leaseId, opts) => {
+  await storeCall({ member: 'releasePageEmbeddingLease' }, () => brain.releasePageEmbeddingLease(leaseId, opts));
+};
+
+export const assertCycleLease: StoreMember<[lockId: string, acquisitionToken: string], boolean> = (brain, lockId, acquisitionToken) =>
+  storeCall({ member: 'assertCycleLease' }, () => brain.assertCycleLease(lockId, acquisitionToken));
+
+/** `readLiveJobIds`: the given ids whose job is still live, ascending (the store reads each id's row). */
+export const readLiveJobIds: StoreMember<[ids: number[]], number[]> = async (brain, ids) =>
+  await storeCall({ member: 'readLiveJobIds' }, () => brain.readLiveJobIds(ids)) as number[];
+
+/** The drain lease's holder record (engine-sql/cycle-locks.ts): its beacon read, write, renewal and release. */
+export const readDrainLeaseBeacon: StoreMember<[lockToken: string], Record<string, unknown> | null> = async (brain, lockToken) =>
+  await storeCall({ member: 'readDrainLeaseBeacon' }, () => brain.readDrainLeaseBeacon(lockToken)) as Record<string, unknown> | null;
+
+export const writeDrainLeaseHolder: StoreMember<[record: DrainLeaseHolderRecord], void> = async (brain, record) => {
+  await storeCall({ member: 'writeDrainLeaseHolder', sourceId: record.sourceId }, () => brain.writeDrainLeaseHolder(record.sourceId, record.lockToken,
+    { sourceId: record.sourceId, drain_lease_beacon: record.beacon }, record.ttlMinutes));
+};
+
+export const refreshDrainLeaseHolder: StoreMember<[lockToken: string, ttlMinutes: number], void> = async (brain, lockToken, ttlMinutes) => {
+  await storeCall({ member: 'refreshDrainLeaseHolder' }, () => brain.refreshDrainLeaseHolder(lockToken, ttlMinutes));
+};
+
+export const releaseDrainLeaseHolder: StoreMember<[lockToken: string], void> = async (brain, lockToken) => {
+  await storeCall({ member: 'releaseDrainLeaseHolder' }, () => brain.releaseDrainLeaseHolder(lockToken));
+};

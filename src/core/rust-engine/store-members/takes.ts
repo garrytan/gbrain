@@ -6,7 +6,7 @@
  *
  * A read-eligibility policy is honoured whole: the store hides the takes of soft-deleted and quarantined pages, as
  * `projectionEligibleSql` always does, and applies the trust floor and flag suppression over the tier each take write
- * stamped (rust/crates/gbrain-store/src/takes/trust.rs) and the take's write-gate receipts.
+ * recorded (rust/crates/gbrain-store/src/trust/row_trust.rs) and the take's write-gate receipts (trust/eligibility.rs).
  */
 import { clampSearchLimit } from '../../engine.ts';
 import type {
@@ -17,6 +17,7 @@ import type { ReadEligibility } from '../../eligibility/policy.ts';
 import { buildTakeRows } from '../../batch-rows.ts';
 import { normalizeWeightForStorage } from '../../takes-fence.ts';
 import { deriveResolutionTuple, finalizeScorecard } from '../../takes-resolution.ts';
+import type { TakeFenceRow } from '../../engine-sql/takes.ts';
 import type { SearchOpts } from '../../types.ts';
 import { GBrainError } from '../../types.ts';
 import { refuseMember, storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
@@ -255,6 +256,13 @@ export const listActiveTakesForPages: StoreMember<[pageIds: number[], opts?: { t
     for (const take of rows) out.get(take.page_id)?.push(toTake(take));
     return out;
   };
+
+export const matchTakeRows: StoreMember<[pageId: number, rows: TakeFenceRow[], limit: number], number[]> = (brain, pageId, rows, limit) =>
+  storeCall({ member: 'matchTakeRows' }, () => brain.matchTakeRows(pageId, rows, limit));
+
+export const deleteTakeRows: StoreMember<[pageId: number, rowNums: number[]], void> = async (brain, pageId, rowNums) => {
+  await storeCall({ member: 'deleteTakeRows' }, () => brain.deleteTakeRows(pageId, rowNums));
+};
 
 // The count and list reads of takes, salience and code edges (engine-sql/takes-reads.ts).
 export * from './takes-reads.ts';

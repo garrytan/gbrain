@@ -5,12 +5,10 @@
  * old sites spliced in (`TOMBSTONE`, `LIVE_TOMBSTONE`, `identityDowngradeOpen('p')`) are inlined, and
  * test/doctor-checkpoints-sql.test.ts pins each inlined text against its original.
  *
- * The Rust engine answers each member in one of two ways (rust/docs/store/cli-reads-doctor-checkpoints.md):
- *  - served from its store: the doctor last-known pair, the latest connector receipt and the facts-absorb failure
- *    groups (`ingest_log`), and the sync-admission setting (the config value; the store keeps no dating row);
- *  - empty, no writer: every other `op_checkpoints` operation is written only through `executeRaw`, which a Rust
- *    brain refuses, so no such row exists there. The Rust member answers the empty value (`[]`, `null`) in TypeScript
- *    without a store call, which is what the same read finds on a brain nothing has written to.
+ * The Rust engine serves every member from its store (rust/docs/store/cli-reads-doctor-checkpoints.md): the same rows
+ * the statements read, evaluated over the store's `op_checkpoints`, page and source records. Rows the Rust brain
+ * holds no writer for (managed-atoms, credential-reseal-hold) are read from whatever the generic
+ * `writeOpCheckpointRecord` stored.
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import type { CandidateRecord } from '../fence-repair/census-store.ts';

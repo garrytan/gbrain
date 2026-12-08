@@ -29,11 +29,13 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { enableBeliefLedger } from '../../src/core/belief/coverage.ts';
 import type { EngineConfig } from '../../src/core/types.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { resetPgliteState, truncateCascade } from '../helpers/reset-pglite.ts';
 import { WRITE_GATE_SCAN_BASELINE_KEY } from '../../src/core/write-gate-schema.ts';
+import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import type { TestBackend } from '../helpers/test-backends.ts';
 import { armHas, isCapabilityRefusal, missingCapability, type EngineCapability } from './arm-capabilities.ts';
 import { checkRustTally } from './rust-tally.ts';
@@ -42,9 +44,6 @@ import {
   archiveRustSource, createRustSource, newRustBrain, putRustOpCheckpointRow, rustPageDeletedAt, rustAccessBrain, openRustBrain, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal, type DivergenceRow, createRustMember, type MemberSeed,
 } from './rust-arm.ts';
 import { isEngineMember, readStopPins, refusalFacts, rustServes, rustServesCapability, setupRefusalStep, setupStep, today, type StopPin } from './rust-refusals.ts';
-import { enableBeliefLedger } from '../../src/core/belief/coverage.ts';
-import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
-import { refreshRustPageOrigin } from './rust-arm.ts';
 
 /** The backends a parity arm can run on: the SQL ones every suite selects, and the opt-in Rust engine. */
 export type ParityBackend = TestBackend | 'rust';
@@ -335,15 +334,6 @@ export async function stampUpdatedAt(engine: BrainEngine, backend: ParityBackend
     default:
       return assertNever(backend);
   }
-}
-
-/**
- * Fixture: record a live page's file origin, as an importer does. The SQL arms use the typed `refreshPageOrigin`; the Rust
- * engine does not serve that member yet, so its arm writes the same record through the store.
- */
-export async function setPageOrigin(engine: BrainEngine, backend: ParityBackend, slug: string, refresh: { sourceId: string; sourcePath: string; sourceUri?: string | null }): Promise<void> {
-  if (backend === 'rust') return refreshRustPageOrigin(engine, slug, refresh);
-  await engine.refreshPageOrigin(slug, refresh);
 }
 
 /**

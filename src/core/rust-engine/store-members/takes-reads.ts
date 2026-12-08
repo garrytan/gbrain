@@ -12,7 +12,7 @@
  * row id that is not an integer, as the SQL's integer casts refuse it.
  */
 import { checkTakePreimageRead } from '../../engine-sql/takes-reads.ts';
-import type { AbandonedTakeRow, HolderResolvedTakeRow, PageTierRef, PurgeTakesSpec, TakePreimage, TakePreimageRead, TakesLeavingFence } from '../../engine-sql/takes-reads.ts';
+import type { AbandonedTakeRow, HeldFenceTakeRow, HeldFenceTakeSpec, HolderResolvedTakeRow, PageTierRef, PurgeTakesSpec, TakePreimage, TakePreimageRead, TakesLeavingFence, TakeTrustRef } from '../../engine-sql/takes-reads.ts';
 import { storedTrustTier } from '../../trust/tier.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
@@ -20,6 +20,9 @@ export const planFactPurgeTakes: StoreMember<[spec: PurgeTakesSpec], Array<{ id:
   storeCall({ member: 'planFactPurgeTakes' }, () => brain.planFactPurgeTakes({
     sourceId: spec.sourceId, factIds: [...spec.factIds], factHash: spec.factHash, subject: spec.subject,
   }));
+
+export const listTakeRowsForPage: StoreMember<[pageId: number], Array<{ row_num: number; claim: string }>> = (brain, pageId) =>
+  storeCall({ member: 'listTakeRowsForPage' }, () => brain.listTakeRowsForPage(pageId));
 
 /** The store reads the page's takes by row number and joins the incoming rows as the SQL does; the arguments are checked first. */
 export const readTakePreimages: StoreMember<[read: TakePreimageRead], Array<{ preimage: TakePreimage; gone: boolean }>> = async (brain, read) => {
@@ -29,6 +32,22 @@ export const readTakePreimages: StoreMember<[read: TakePreimageRead], Array<{ pr
     pageId: read.pageId, by: read.by, gone: [...read.gone], incoming: read.incoming.map(take => ({ ...take })),
   }));
 };
+
+/**
+ * The page's takes by row number while its take_fence generation is held `fence_absent` in the store's generation
+ * ledger (`derived_generations`), none otherwise. `resolved_at` comes back as a Date, as the SQL engines read it.
+ */
+export const listHeldFenceTakeRows: StoreMember<[spec: HeldFenceTakeSpec], HeldFenceTakeRow[]> = async (brain, spec) => {
+  const rows = await storeCall<HeldFenceTakeRow[]>({ member: 'listHeldFenceTakeRows', sourceId: spec.sourceId }, () => brain.listHeldFenceTakeRows({
+    sourceId: spec.sourceId, kind: spec.kind, ownerKey: spec.ownerKey, pageId: spec.pageId }));
+  return rows.map(row => ({ ...row, resolved_at: row.resolved_at == null ? null : new Date(row.resolved_at) }));
+};
+
+export const readTakeRowTrust: StoreMember<[pageId: number, rowNum: number], { id: number; claim: string; trust_tier: string } | null> =
+  (brain, pageId, rowNum) => storeCall({ member: 'readTakeRowTrust' }, () => brain.readTakeRowTrust(pageId, rowNum));
+
+export const readTakeTrustRef: StoreMember<[id: number], TakeTrustRef | null> = (brain, id) =>
+  storeCall({ member: 'readTakeTrustRef' }, () => brain.readTakeTrustRef(id));
 
 export const hasCodeEdgesSymbol: StoreMember<[sourceId: string], boolean> = (brain, sourceId) =>
   storeCall({ member: 'hasCodeEdgesSymbol' }, () => brain.hasCodeEdgesSymbol(sourceId));
@@ -61,6 +80,11 @@ function ints(member: string, values: readonly number[]): number[] {
   if (!values.every(Number.isSafeInteger)) refuseMember(member, 'an id or row number that is not an integer');
   return [...values];
 }
+
+export const readLivePageIdBySlug: StoreMember<[slug: string, sourceId: string], number | null> = async (brain, slug, sourceId) => {
+  const id = await storeCall({ member: 'readLivePageIdBySlug', slug, sourceId }, () => brain.readLivePageIdBySlug(slug, sourceId)) as number | null;
+  return id === null || id === undefined ? null : Number(id);
+};
 
 export const readPageTierRef: StoreMember<[pageId: number], PageTierRef | null> = async (brain, pageId) => {
   ints('readPageTierRef', [pageId]);
@@ -95,8 +119,26 @@ export const deleteTakesByIds: StoreMember<[ids: readonly number[]], void> = asy
   await storeCall({ member: 'deleteTakesByIds' }, () => brain.deleteTakesByIds(wanted));
 };
 
+export const findTakeId: StoreMember<[pageId: number, rowNum: number], number | null> = async (brain, pageId, rowNum) => {
+  ints('findTakeId', [pageId, rowNum]);
+  const id = await storeCall({ member: 'findTakeId' }, () => brain.findTakeId(pageId, rowNum)) as number | null;
+  return id === null || id === undefined ? null : Number(id);
+};
+
 /** A remote takes write's holder check (persistence/authority.ts): the distinct holders of the takes at those rows. */
 export const listTakeHoldersAtRows: StoreMember<[pageId: number, rowNums: readonly number[]], string[]> = async (brain, pageId, rowNums) => {
   ints('listTakeHoldersAtRows', [pageId, ...rowNums]);
   return await storeCall({ member: 'listTakeHoldersAtRows' }, () => brain.listTakeHoldersAtRows(pageId, [...rowNums])) as string[];
+};
+
+/** The takes publication's prepare step: `resolved_at` of the take at a row number (carried from 098c048ad6). */
+export const stampTakeResolvedAt: StoreMember<[pageId: number, rowNum: number, resolvedAt: string], void> =
+  async (brain, pageId, rowNum, resolvedAt) => {
+    ints('stampTakeResolvedAt', [pageId, rowNum]);
+    await storeCall({ member: 'stampTakeResolvedAt' }, () => brain.stampTakeResolvedAt(pageId, rowNum, resolvedAt));
+  };
+
+/** The takes publication's prepare step: the holders a request used, kept in its authority. */
+export const recordTakeHoldersUsed: StoreMember<[requestId: string, holders: readonly string[]], void> = async (brain, requestId, holders) => {
+  await storeCall({ member: 'recordTakeHoldersUsed' }, () => brain.recordTakeHoldersUsed(requestId, [...holders]));
 };

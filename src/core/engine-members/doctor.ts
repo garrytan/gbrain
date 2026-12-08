@@ -3,10 +3,12 @@ import type * as DoctorAccSql from '../engine-sql/doctor-acc.ts';
 import type * as DoctorCheckpointsSql from '../engine-sql/doctor-checkpoints.ts';
 import type * as DoctorDerivedSql from '../engine-sql/doctor-derived.ts';
 import type * as DoctorFactsTrustSql from '../engine-sql/doctor-facts-trust.ts';
+import type * as DoctorPagesSql from '../engine-sql/doctor-pages.ts';
 import type * as DoctorPersistenceSql from '../engine-sql/doctor-persistence.ts';
 import type * as DoctorReadsSql from '../engine-sql/doctor-reads.ts';
 import type * as DoctorSearchSql from '../engine-sql/doctor-search.ts';
 import type * as DoctorSourcesSql from '../engine-sql/doctor-sources.ts';
+import type * as DoctorTerminalSql from '../engine-sql/doctor-terminal.ts';
 import type * as FenceCensusSql from '../engine-sql/fence-census.ts';
 import type { FileFinding, PageFinding, ScanRecord } from '../fence-repair/census-store.ts';
 import type { PageReadScope } from '../types.ts';
@@ -50,10 +52,27 @@ export interface DoctorMembers {
   listCapacityCounters(): Promise<DoctorPersistenceSql.CapacityCounterRow[]>;
   /** Held Git effects per source and worktree: retrying and parked counts, the codes of `codes` that hold them and the oldest request. */
   listGitPushHoldRows(codes: string[], sourceIds: string[] | null): Promise<DoctorPersistenceSql.GitPushHoldRow[]>;
+  /** Queued writer_busy effects per source: how many waited longer than `stallMs`, how many are busy, since when, and the most retries. */
+  listStalledCatchupRows(sourceIds: string[] | null, stallMs: number): Promise<DoctorPersistenceSql.StalledCatchupRow[]>;
   /** Parked Git targets per source, error code and former binding. */
   listParkedGroupRows(sourceIds: string[] | null): Promise<DoctorPersistenceSql.ParkedGroupRow[]>;
   /** The online-built request indexes by name, in order: valid, missing (valid null) or building (phase set); a purge's preparation read too. */
   readRequestIndexStates(names: readonly string[]): Promise<DoctorPersistenceSql.RequestIndexRow[]>;
+  /** Active worktree refreshes older than `minutes`. */
+  listStuckWorktreeRefreshes(minutes: number): Promise<DoctorPersistenceSql.StuckWorktreeRefreshRow[]>;
+  /** Every active source's binding with its worktree owner (of `sourceIds` when given). */
+  listSourceBindingsForMovement(sourceIds: string[] | null): Promise<DoctorPersistenceSql.MovementBindingRow[]>;
+  /** The first 500 running claims that carry an owner, on worktrees `hostId` owns or on no worktree. */
+  listRunningClaimOwners(hostId: string): Promise<DoctorPersistenceSql.RunningClaimOwnerRow[]>;
+  /** Worktree bindings owned by a host other than `hostId`. */
+  listOwnerBindings(hostId: string): Promise<DoctorPersistenceSql.OwnerBindingRow[]>;
+  /** The newest consumer heartbeat of each of `hostIds`. */
+  listConsumerOwners(hostIds: string[]): Promise<DoctorPersistenceSql.ConsumerOwnerRow[]>;
+  // Doctor page reads (engine-sql/doctor-pages.ts): the page-table statements doctor checks ran through executeRaw.
+  /** Live pages without an `embed_skip` marker whose body and timeline are over `minBytes` bytes, largest first (at most 101). */
+  listOversizedPages(minBytes: number): Promise<DoctorPagesSql.OversizedPageRow[]>;
+  /** Live pages with at least one outgoing `mentions` link. */
+  countPagesWithMentionLinks(): Promise<number>;
   /** The projection queue by class (pending text, failed, sealable and reimport images, protected, archived) in a read scope, the age of the oldest job that needs work, and the database time of the count. */
   readProjectionBacklog(scope: PageReadScope): Promise<ProjectionBacklogSql.ProjectionBacklogCounts>;
   // Doctor search and knowledge reads (engine-sql/doctor-search.ts): the statements the alias, type, entity, body, link, search-policy, hold, projection and atom doctor checks ran through executeRaw.
@@ -102,10 +121,31 @@ export interface DoctorMembers {
   listDerivedOriginParks(op: string): Promise<DoctorCheckpointsSql.DerivedOriginPark[]>;
   /** Every purge-failure record whose tombstone still exists as recorded, by fingerprint. */
   listPurgeParks(op: string): Promise<DoctorCheckpointsSql.PurgeParkRow[]>;
+  /** The sync soak counter record of each of the given UTC days (a day with none is absent). */
+  readSoakCounterRows(op: string, days: readonly string[]): Promise<Array<Record<string, unknown>>>;
+  /** The fingerprints of unfinished managed-sync cursors that no newer failure row explains. */
+  listUnfinishedManagedSyncCursors(): Promise<string[]>;
+  /** The managed-sync failure rows of live source incarnations that have no cursor row (the stops a pass left). */
+  listManagedSyncPassStops(sourceIds?: readonly string[]): Promise<DoctorCheckpointsSql.ManagedSyncPassStopRow[]>;
+  /** The headers of unfinished managed-sync cursors of registered sources. */
+  listManagedSyncBacklogHeaders(): Promise<DoctorCheckpointsSql.ManagedSyncBacklogHeader[]>;
+  /** The non-archived sources whose unfinished managed-sync cursor waits at its checkpoint step. */
+  listCheckpointBlockedSources(sourceIds?: readonly string[]): Promise<string[]>;
+  /** The held managed-atom rows of the sources' current incarnations that no later run completed, excluding sources of role `excludedRole`. */
+  listHeldManagedAtomRows(sourceIds: readonly string[] | undefined, excludedRole: string): Promise<DoctorCheckpointsSql.HeldManagedAtomRow[]>;
   /** The sync-admission setting: the config value at `key` and the dating row's value and `set_at` (null when none). */
   readSyncAdmissionSettingRow(key: string, op: string, fingerprint: string): Promise<DoctorCheckpointsSql.SyncAdmissionSettingRecord>;
   /** The credential re-chunk holds that still apply at chunker generation `producer`, oldest page first (doctor credential_projection_pending, text_projection_readiness). */
   listCredentialResealHoldRows(producer: string, sourceIds?: readonly string[]): Promise<DoctorCheckpointsSql.CredentialResealHoldRow[]>;
+  // Doctor terminal reads: the grouped terminal write failure aggregate, its drill-down batch and the open-pass blocker statements doctor ran through executeRaw
+  /** The terminal receipts of the window and every receipt holding a recovery record, grouped on the columns the classifier reads, with the per-source totals row (`opts` bounds the statement on Postgres). */
+  readTerminalFailureGroups(query: DoctorTerminalSql.TerminalGroupsQuery, opts?: DoctorTerminalSql.TerminalReadOpts): Promise<DoctorTerminalSql.TerminalGroupRow[]>;
+  /** One source's terminal receipts and recovery holders, newest first by sequence, each with the later request that made it moot. */
+  listTerminalFailureBatch(query: DoctorTerminalSql.TerminalBatchQuery, opts?: DoctorTerminalSql.TerminalReadOpts): Promise<DoctorTerminalSql.TerminalBatchRow[]>;
+  /** Non-archived sources whose open pass has its managed-sync checkpoint request pending, with the worktree and checkpoint request. */
+  listOpenPassCheckpointBlockers(passOp: string, sourceIds: readonly string[] | null): Promise<DoctorTerminalSql.OpenPassCheckpoint[]>;
+  /** The recovery rows and pending sync page or checkpoint requests of a worktree that block its pass checkpoint, other than the checkpoint itself. */
+  listWorktreeBlockerRequests(worktreeId: string, checkpoint: string): Promise<DoctorTerminalSql.WorktreeBlockerRequest[]>;
   // Doctor reads over `sources` (engine-sql/doctor-sources.ts).
   /** The rows of one doctor `sources` read (`variant` names the statement; `scope` confines it to some ids or one source). */
   readDoctorSources<V extends DoctorSourcesSql.DoctorSourceVariant>(variant: V, scope?: DoctorSourcesSql.DoctorSourceScope): Promise<DoctorSourcesSql.DoctorSourceRows[V][]>;

@@ -4,8 +4,13 @@
  * (rust/docs/store/jobs.md); timestamps cross the binding as ISO strings and come back as `Date`s, as PGLite returns them.
  */
 import type { JobRow } from '../../engine-sql/jobs.ts';
-import { DREAM_INLINE_PRIVATE_QUEUE_PREFIX } from '../../engine-sql/jobs-queue.ts';
-import type { CancelJobsSpec, DelayActiveJobSpec, JobAttachmentInsert, JobStatsRead, JobTokenCounts, PrivateQueueState, PruneJobsSpec, QueueFamilyRow, RetryJobPolicy, SynthesisCompletion, SynthesisCompletionPrefix } from '../../engine-sql/jobs-queue.ts';
+import type { UnfinishedJobRow } from '../../engine-sql/jobs-queue.ts';
+import {
+  DREAM_INLINE_PRIVATE_QUEUE_PREFIX,
+  type CancelJobsSpec, type DelayActiveJobSpec, type JobAttachmentInsert, type JobPageSpec, type JobStatsRead,
+  type JobTokenCounts, type PrivateQueueState, type PruneJobsSpec, type QueueFamilyRow, type RetryJobPolicy,
+  type JobSourceState, type SynthesisCompletion, type SynthesisCompletionPrefix,
+} from '../../engine-sql/jobs-queue.ts';
 import { WATCHDOG_SUSPECT_MARK } from '../../minions/watchdog-attribution.ts';
 import type { RustEngine } from '../../rust-engine.ts';
 import { withDates } from '../store-codec.ts';
@@ -62,6 +67,22 @@ export const delayActiveJob: StoreMember<[id: number, lockToken: string, spec: D
 export const releaseWatchdogClaim: StoreMember<[id: number, lockToken: string, errorText: string], boolean> = (brain, id, lockToken, errorText) =>
   call('releaseWatchdogClaim', () => brain.releaseWatchdogClaim(id, lockToken, errorText, WATCHDOG_SUSPECT_MARK));
 
+/** How long the worker's two un-run hand-backs delay a claim: the `interval` each SQL statement writes (engine-sql/jobs-queue.ts). */
+const PAUSE_RELEASE_DELAY_MS = 60_000;
+const QUIET_HOURS_DEFER_DELAY_MS = 15 * 60_000;
+
+export const releaseClaimForPause: StoreMember<[id: number, lockToken: string], void> = async (brain, id, lockToken) => {
+  await call('releaseClaimForPause', () => brain.delayHeldClaim(id, lockToken, PAUSE_RELEASE_DELAY_MS));
+};
+
+export const deferClaimForQuietHours: StoreMember<[id: number, lockToken: string], void> = async (brain, id, lockToken) => {
+  await call('deferClaimForQuietHours', () => brain.delayHeldClaim(id, lockToken, QUIET_HOURS_DEFER_DELAY_MS));
+};
+
+export const markJobWatchdogSuspect: StoreMember<[id: number], void> = async (brain, id) => {
+  await call('markJobWatchdogSuspect', () => brain.markJobWatchdogSuspect(id, WATCHDOG_SUSPECT_MARK));
+};
+
 // ---------------------------------------------------------------- sweeps
 
 export const promoteDelayedJobs: StoreMember<[], JobRow[]> = async (brain) => jobRows(await call('promoteDelayedJobs', () => brain.promoteDelayedJobs()));
@@ -107,6 +128,13 @@ export const retryJob = async function retryJob(this: RustEngine, _brain: StoreB
   });
 };
 
+/**
+ * Locks a delegated client's `oauth_clients` row until the transaction ends on the SQL engines. The store admits one
+ * write transaction at a time, so inside one the lock is already held, and outside one Postgres releases it at once:
+ * the member resolves with nothing to do on every engine. It waits for an open transaction, as a write does.
+ */
+export const lockOAuthClient: StoreMember<[clientId: string], void> = async () => undefined;
+
 // ---------------------------------------------------------------- inbox
 
 export const postInboxMessage: StoreMember<[jobId: number, sender: string, payload: unknown], JobRow> = async (brain, jobId, sender, payload) =>
@@ -136,6 +164,12 @@ export const readPrivateQueueState: StoreMember<[queue: string], PrivateQueueSta
 export const listStaleWaitingJobIds: StoreMember<[name: string, hours: number, limit: number], number[]> = (brain, name, hours, limit) =>
   call('listStaleWaitingJobIds', () => brain.listStaleWaitingJobIds(name, hours, limit));
 
+export const listUnfinishedJobsByName: StoreMember<[names: readonly string[]], UnfinishedJobRow[]> = (brain, names) =>
+  call('listUnfinishedJobsByName', () => brain.listUnfinishedJobsByName([...names]));
+
+export const countTtlExpiredWaiting: StoreMember<[name: string, hours: number], number> = (brain, name, hours) =>
+  call('countTtlExpiredWaiting', () => brain.countTtlExpiredWaiting(name, hours));
+
 export const readJobStats: StoreMember<[since: Date, queue: string], JobStatsRead> = (brain, since, queue) =>
   call('readJobStats', () => brain.readJobStats(since.toISOString(), queue));
 
@@ -146,6 +180,25 @@ export const hasOverdueWatchdogSuspect: StoreMember<[queue: string, names: reado
   if (names.length === 0) return false;
   return call('hasOverdueWatchdogSuspect', () => brain.hasOverdueWatchdogSuspect({ queue, names: [...names], mark: WATCHDOG_SUSPECT_MARK, waitMs }));
 };
+
+export const listUnreviewedJobs: StoreMember<[], Array<{ id: number; submission_authority: unknown }>> = (brain) =>
+  call('listUnreviewedJobs', () => brain.listUnreviewedJobs());
+
+export const getFailedJobForRetry: StoreMember<[id: number], { name: string; data: Record<string, unknown> } | null> = (brain, id) =>
+  call('getFailedJobForRetry', () => brain.getFailedJobForRetry(id));
+
+/** A delegated client's open `subagent` jobs (its pair is `lockOAuthClient`, above). */
+export const countOpenJobsByOwner: StoreMember<[clientId: string], number> = (brain, clientId) =>
+  call('countOpenJobsByOwner', () => brain.countOpenJobsByOwner(clientId));
+
+/** A remote job's source (archived, created_at, local_path, config), or null; the store reads the source record. */
+export const readJobSourceState: StoreMember<[sourceId: string], JobSourceState | null> = async (brain, sourceId) => {
+  const row: JobSourceState | null = await call('readJobSourceState', () => brain.readJobSourceState(sourceId));
+  return row ? withDates(row, ['created_at']) : null;
+};
+
+export const listJobPage: StoreMember<[spec: JobPageSpec], JobRow[]> = async (brain, spec) =>
+  jobRows(await call('listJobPage', () => brain.listJobPage({ ...spec, cursor: spec.cursor ?? null })));
 
 // ---------------------------------------------------------------- attachments
 

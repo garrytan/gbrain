@@ -16,7 +16,7 @@
  * sources.rs).
  */
 import type { SourceRecordRow } from '../../engine.ts';
-import type { ActiveSourceConfigRow, DefaultSourceSplit, LiveIdentityHolderRow, LocalPathSourceRow, PageIdentityRow, PageSizeRow, ReasonPurgeTombstone, RenameIdentityRow, SourceCheckRow, SourceDeleteResult, SourceInsert, SourceRoutingRow } from '../../engine-sql/sources.ts';
+import type { ActiveSourceConfigRow, DefaultSourceSplit, LiveIdentityHolderRow, LocalPathSourceRow, PageIdentityRow, PageSizeRow, ReasonPurgeTombstone, RenameIdentityRow, SourceCheckRow, SourceDeleteResult, SourceInsert, SourceRoutingRow, SourceUpstreamObservation, SourcePathRow } from '../../engine-sql/sources.ts';
 import type { StoreBrain } from '../store.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import { refusing } from './constraint-errors.ts';
@@ -24,17 +24,41 @@ import { refusing } from './constraint-errors.ts';
 export const listLocalPathSources: StoreMember<[], LocalPathSourceRow[]> = async (brain) =>
   (await storeCall({ member: 'listLocalPathSources' }, () => brain.listLocalPathSources())) as LocalPathSourceRow[];
 
+/** Every source with a local path as `{ id, local_path }`: the store's local-path source rows without `archived`. */
+export const listSourcePathRows: StoreMember<[], SourcePathRow[]> = async (brain) =>
+  ((await storeCall({ member: 'listSourcePathRows' }, () => brain.listLocalPathSources())) as LocalPathSourceRow[]).map(({ id, local_path }) => ({ id, local_path }));
+
 export const listSourceRoutingRows: StoreMember<[], SourceRoutingRow[]> = async (brain) =>
   (await storeCall({ member: 'listSourceRoutingRows' }, () => brain.listSourceRoutingRows())) as SourceRoutingRow[];
 
 export const countDefaultSourceSplit: StoreMember<[], DefaultSourceSplit> = async (brain) =>
   (await storeCall({ member: 'countDefaultSourceSplit' }, () => brain.countDefaultSourceSplit())) as DefaultSourceSplit;
 
+/**
+ * Live sources last synced more than seven days ago, by id. PGLite and Postgres compare with the database clock
+ * (`now()`); the Rust store has no database clock, so this compares with the process clock.
+ */
+export const listStaleSyncSourceIds: StoreMember<[], string[]> = async (brain) => {
+  const rows = (await storeCall({ member: 'listStaleSyncSourceIds' }, () => brain.listAllSources({}))) as Array<{ id: string; last_sync_at: string | null }>;
+  const staleBefore = Date.now() - 7 * 86_400_000;
+  return rows.filter(r => r.last_sync_at !== null && new Date(r.last_sync_at).getTime() < staleBefore).map(r => r.id)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+};
+
 /** Every source id, archived ones included, by id bytewise (the store's source records). */
 export const listSourceIds: StoreMember<[], string[]> = async (brain) => {
   const rows = (await storeCall({ member: 'listSourceIds' }, () => brain.listSourceRecords())) as SourceRecordRow[];
   return rows.map(r => r.id).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 };
+
+/** The only source's id, or null when the store has none or several. */
+export const readSoleSourceId: StoreMember<[], string | null> = async (brain) => {
+  const rows = (await storeCall({ member: 'readSoleSourceId' }, () => brain.listSourceRecords())) as SourceRecordRow[];
+  return rows.length === 1 ? rows[0]!.id : null;
+};
+
+/** Takes no lock: the store's source records do not lock rows (like lockSourceRow). */
+export const lockAllSourceRows: StoreMember<[mode: 'update' | 'share'], void> = async () => {};
 
 async function sourceCheckRow(brain: StoreBrain, member: string, sourceId: string): Promise<SourceCheckRow | null> {
   const rows = (await storeCall({ member, sourceId }, () => brain.listSourceRecords())) as SourceRecordRow[];
@@ -50,6 +74,10 @@ export const listActiveSourceConfigs: StoreMember<[], ActiveSourceConfigRow[]> =
   const rows = (await storeCall({ member: 'listActiveSourceConfigs' }, () => brain.listSourceRecords())) as SourceRecordRow[];
   return rows.filter(row => row.archived !== true).map(({ id, config }) => ({ id, config, archived: false }));
 };
+
+/** The store serializes its writes and the Rust engine runs no SQL transaction, so there is no row lock to take. */
+export const lockSourceRow: StoreMember<[sourceId: string], SourceCheckRow | null> = (brain, sourceId) =>
+  sourceCheckRow(brain, 'lockSourceRow', sourceId);
 
 /**
  * The publication transaction's exclusive source lock (`lockSourceForUpdate`, engine-sql/sources.ts). It takes no row lock and
@@ -84,6 +112,16 @@ export const readLiveIdentityHolders: StoreMember<[sourceId: string, ids: readon
 export const readPageIdentity: StoreMember<[pageId: number], PageIdentityRow | null> = (brain, pageId) =>
   storeCall({ member: 'readPageIdentity' }, () => brain.readPageIdentity(pageId));
 
+/** last_sync_at is the store's clock, not a database `now()` (rust/docs/store/sources.md). */
+export const advanceSourceCommit: StoreMember<[sourceId: string, commit: string, newestContentAt?: string | null], void> = async (brain, sourceId, commit, newestContentAt) => {
+  await storeCall({ member: 'advanceSourceCommit', sourceId }, () => brain.advanceSourceCommit(sourceId, commit, newestContentAt !== undefined, newestContentAt ?? null));
+};
+
+export const writeSourceUpstreamObservation: StoreMember<[sourceId: string, observed: SourceUpstreamObservation], void> = async (brain, sourceId, observed) => {
+  await storeCall({ member: 'writeSourceUpstreamObservation', sourceId }, () =>
+    brain.writeSourceUpstreamObservation(sourceId, observed.checkedAt, observed.commit, observed.behind));
+};
+
 /**
  * A taken id or name refuses `constraint_violation`, as the SQL unique keys do; the store also refuses an id outside
  * `[a-z0-9-]{1,32}`. The binding drops a config key set to `undefined`, as
@@ -103,3 +141,6 @@ export const deleteSourceRecord: StoreMember<[sourceId: string, opts?: { expired
   deleted: (await refusing<boolean>('deleteSourceRecord', () => brain.deleteSourceRecord(sourceId, opts?.expiredArchiveOnly === true))) === true,
   stranded: 0,
 });
+/** The commit the source's last sync advanced to, or null. */
+export const readSourceLastCommit: StoreMember<[sourceId: string], string | null> = async (brain, sourceId) =>
+  await storeCall({ member: 'readSourceLastCommit', sourceId }, () => brain.readSourceLastCommit(sourceId)) as string | null;

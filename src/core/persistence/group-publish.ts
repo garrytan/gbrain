@@ -45,6 +45,8 @@ import { authorizeStoredRequest, sharedWriterRow, storedAuthorizationReads } fro
 import { hostIdFor } from './identity.ts';
 import { acquireWorktree, acquireWorktreeShared, getWorktreeBinding, guardOwnership, joinWorktreeLease, MANAGED_MODE_SQL, sharedWorktreeBinding } from './ownership.ts';
 import { isLockOpenFailure, type NativeLockHandle } from './native-lock.ts';
+import { awaitLaneBegin, awaitLaneTurn, LaneAbort, laneApplyBegin, laneClaimed, laneFinished, lanePolicy, stepDownLanes, type LaneState } from './sync-lanes.ts';
+import { laneFaultBlockedReason, windowPredecessor } from './sync-window.ts';
 import { clearResolvedRecoveries, getWriteRequestById, markDispatched, markRecovering, prepareRecoveries,
   foregroundPriority, independentGroup, publicationGroupKey, reclaimReleasedWrite, releaseUnpublishedClaim, renewGroupClaims, syncGroup } from './journal.ts';
 import { principalKey, requestPrincipal, type FileRecoveryRecord, type WriteRequest } from './model.ts';
@@ -54,15 +56,21 @@ import { DEFAULT_PREPARATION_POLICY, preparationBudgetMs, startPreparation, type
 import { setMemberAttributionIn, withCoordinatedWrite } from './context.ts';
 import { SOURCE_TRUST_CONFIG_SQL } from '../trust/channel.ts';
 import { publicationAttribution } from './attribution.ts';
+import { tryAcquirePublicationCapacity } from './pool-capacity.ts';
 import { queuePublicationEffects, queuesMentionLinks, reconcileFinishedBatch } from './effect-journal.ts';
 import { timePublicationStep } from './publication-timing.ts';
 import { assertUnboundPublication, classifyUnboundPage } from './unbound-source.ts';
 import { boundPublication, declarePublication, publicationLeaseMs, publicationTransaction, type PublicationBound } from './publication-deadline.ts';
+import { classifyMirrorPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
+import { commitThroughDoor, doorMarker, sourceCanonicalGit, strictChanged } from './git-door.ts';
 import { settleGroupCommitNotes } from './change-reason.ts';
 import { assertNoPrivateCommit, declareStrictPublication } from './git-declared.ts';
 import { authorizePageVisibility } from './page-visibility.ts';
+import { withFilesystemPublication } from './filesystem-guard.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
+import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
 import { isStreamedContent } from './large-file.ts';
+import { sharedReadFailure } from './bounded-reads.ts';
 import { chargedInterruption, decoratePublicationOutcome, finishPreparationStalled, finishUnpublishedFailure, pageRecoveryRecord, persistenceFileHash, preparationAbortReason,
   publicationPostimage, publishMutation, publishPersistenceFile, recoverPublication, releaseChargedInterruption, type PreparedMutation, type PublicationHooks } from './coordinator.ts';
 import { withAttempt } from './publication-failure.ts';
@@ -70,28 +78,18 @@ import { chargedInterruptionDetail, transientInterruption, type TransientInterru
 import { pipelined } from '../page-state/transactions.ts';
 import { jsonBytes } from './digest.ts';
 import { retainedReceiptBytes } from './receipt-bytes.ts';
+import { readJournalLimits } from './limits.ts';
 import type { JournalLimits } from './model.ts';
 import { writerStamp } from './writer-versions.ts';
 import { recordPublicationFenceTrend } from '../fence-repair/census-store.ts';
 import { faultHookInstalled, faultPoint, type PublicationBoundary } from './fault-points.ts';
 import { assertMutationProtocol } from './protocol.ts';
 import { writeSwitchOn } from './switches.ts';
+import { importGroupReads, type ImportGroupReads } from './import-reads.ts';
 import { withScreeningPaths } from './screening-paths.ts';
 import { publicationBeliefOptions, withBeliefBatch } from '../belief/ledger.ts';
-import { PAGE_CHANGED_DURING_PREPARATION_MESSAGE } from './verb-errors.ts';
-import { awaitLaneBegin, awaitLaneTurn, LaneAbort, laneApplyBegin, laneClaimed, laneFinished, lanePolicy, stepDownLanes } from './sync-lanes.ts';
-import type { LaneState } from './sync-lanes.ts';
-import { laneFaultBlockedReason, windowPredecessor } from './sync-window.ts';
-import { tryAcquirePublicationCapacity } from './pool-capacity.ts';
-import { classifyMirrorPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
-import { commitThroughDoor, doorMarker, sourceCanonicalGit, strictChanged } from './git-door.ts';
-import { withFilesystemPublication } from './filesystem-guard.ts';
-import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
-import { sharedReadFailure } from './bounded-reads.ts';
-import { readJournalLimits } from './limits.ts';
-import { importGroupReads } from './import-reads.ts';
-import type { ImportGroupReads } from './import-reads.ts';
 import { markBeliefCommits } from '../belief/append.ts';
+import { PAGE_CHANGED_DURING_PREPARATION_MESSAGE } from './verb-errors.ts';
 
 /** A `put_pages` or managed import group publishes at most this many pages per transaction, so one commit stays a few seconds long. */
 export const PAGE_BATCH_GROUP_MAX = 8;
@@ -208,8 +206,6 @@ const STABLE_IN_PREPARATION = new Set([
   'SELECT lane,revoked_at,grant_ceiling FROM persistence_local_writers WHERE id=$1::uuid',
   'SELECT local_path FROM sources WHERE id=$1',
   MANAGED_MODE_SQL,
-  "SELECT to_regclass('shared_skill_packs') IS NOT NULL AS present",
-  'SELECT p.source_id,p.source_incarnation,s.local_path AS source_root, h.local_path AS worktree_root,b.relative_path FROM shared_skill_packs p JOIN sources s ON s.id=p.source_id AND s.incarnation=p.source_incarnation LEFT JOIN persistence_source_bindings b ON b.source_id=p.source_id AND b.source_incarnation=p.source_incarnation LEFT JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$1::uuid',
 ]);
 /**
  * Typed members whose one statement is a plain read a caller can name in `also` by its text: when that text is stable,

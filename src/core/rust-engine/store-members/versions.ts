@@ -10,15 +10,29 @@
  * served: it reads pages through raw SQL. readPageVersionRow is the version row `revert_version` reverts to.
  */
 import type { PageVersion, GetVersionsOpts, PageVersionRows } from '../../page-state/version-types.ts';
+import type { VersionHistory } from '../../page-state/versions.ts';
+import type { OverwriteCandidateRow, OverwriteLiveRow, OverwriteVersionRow } from '../../engine-sql/overwrite-reads.ts';
 import { toCreatedVersion, toVersion } from '../store-codec.ts';
-import { refuseMember, storeCall, takeOptions } from './common.ts';
-import type { StoreMember } from './common.ts';
+import { refuseLegacySpelling, refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+import type { PageSnapshot } from '../../page-state/types.ts';
+import { isSegmentedPage } from '../../page-body/page-shape.ts';
 import type { PurgeVersionBodyQuery, PurgeVersionBodyRow } from '../../engine-sql/segmented-purge-writes.ts';
-import { storeErrorCode } from '../store-errors.ts';
-import { isAbortedTransaction } from '../store-errors.ts';
 
 function requireInteger(member: string, name: string, value: number): void {
   if (!Number.isSafeInteger(value)) refuseMember(member, `a ${name} that is not an integer`);
+}
+
+/**
+ * The fields of the caller's page read (`createPageVersion`'s `preimage`) that the version takes: a fact purge reads the
+ * page, then versions it after its generation flip, so the store versions the read revision and metadata (and, on an
+ * inline page, the read body) rather than the page as it stands.
+ */
+function preimageFields(preimage: PageSnapshot) {
+  const { page } = preimage;
+  // A segmented page's body columns guard against a whole-body read; its version references the live generation instead.
+  const body = isSegmentedPage(page) ? { compiledTruth: null, timeline: null } : { compiledTruth: page.compiled_truth ?? null, timeline: page.timeline ?? null };
+  return { revision: preimage.revision, title: page.title, type: page.type, frontmatter: page.frontmatter ?? {}, tags: preimage.tags,
+    ...body, sourcePath: page.source_path ?? null, deleted: page.deleted_at != null };
 }
 
 /**
@@ -30,13 +44,12 @@ function requireInteger(member: string, name: string, value: number): void {
  * answers `invalid_state` before it writes): PGLite versions it as a reference to its live body generation, which the
  * Rust store does not keep.
  */
-export const createVersion: StoreMember<[slug: string, opts?: { sourceId?: string }], PageVersion> = async (brain, slug, opts) => {
-  const scope = takeOptions('createVersion', opts, ['sourceId']);
+export const createVersion: StoreMember<[slug: string, opts?: { sourceId?: string } & VersionHistory & { preimage?: PageSnapshot }], PageVersion> = async (brain, slug, opts) => {
+  const scope = takeOptions('createVersion', opts && opts.reason === null ? { ...opts, reason: undefined } : opts, ['sourceId', 'reason', 'reasonSource', 'historyGap', 'preimage']);
+  if (scope.preimage) scope.preimage = preimageFields(scope.preimage as PageSnapshot);
+  await refuseLegacySpelling(brain, 'createVersion', slug, scope.sourceId as string | undefined);
   return toCreatedVersion(await storeCall({ member: 'createVersion', slug, sourceId: scope.sourceId as string | undefined },
-    () => brain.createVersion(slug, scope).catch((error: unknown) => {
-      if (storeErrorCode(error) === 'invalid_state' && !isAbortedTransaction(error)) refuseMember('createVersion', 'a segmented page');
-      throw error;
-    })));
+    () => brain.createVersion(slug, scope)));
 };
 
 export const getVersions: StoreMember<[slug: string, opts?: GetVersionsOpts<boolean>], PageVersionRows<boolean>> = async (brain, slug, opts) => {
@@ -49,6 +62,13 @@ export const readLatestVersionId: StoreMember<[pageId: number], number | null> =
   const member = 'readLatestVersionId';
   requireInteger(member, 'page id', pageId);
   return storeCall({ member }, () => brain.readLatestVersionId(pageId));
+};
+
+/** GST-2497: the holding-page version cap the fence fact append runs (engine-sql/version-prune.ts); answers how many it deleted. */
+export const pruneHoldingPageVersions: StoreMember<[pageId: number], number> = async (brain, pageId) => {
+  const member = 'pruneHoldingPageVersions';
+  requireInteger(member, 'page id', pageId);
+  return storeCall({ member }, () => brain.pruneHoldingPageVersions(pageId));
 };
 
 /** The page's newest version id stamped with `tier`, or null (engine-sql/version-reasons.ts readLatestVersionIdAtTier). */
@@ -65,6 +85,36 @@ export const stampVersionChangeReason: StoreMember<[spec: { pageId: number; afte
   requireInteger(member, 'version id', spec.afterVersionId);
   if (typeof spec.reason !== 'string') refuseMember(member, 'a reason that is not text');
   return storeCall({ member }, () => brain.stampVersionChangeReason({ pageId: spec.pageId, afterVersionId: spec.afterVersionId, reason: spec.reason }));
+};
+
+/** The overwrite candidates of the source, newest first (repair_versions.rs). `imported_at` is the store's ISO text. */
+export const listOverwriteCandidates: StoreMember<[sourceId: string, slugs: readonly string[] | null, limit: number], OverwriteCandidateRow[]> =
+  async (brain, sourceId, slugs, limit) => {
+    const member = 'listOverwriteCandidates';
+    requireInteger(member, 'limit', limit);
+    return storeCall({ member, sourceId }, () => brain.listOverwriteCandidates({ sourceId, slugs: slugs === null ? null : [...slugs], limit }));
+  };
+
+export const listVersionsAfter: StoreMember<[pageIds: readonly number[], afterId: number], OverwriteVersionRow[]> = async (brain, pageIds, afterId) => {
+  const member = 'listVersionsAfter';
+  for (const id of pageIds) requireInteger(member, 'page id', id);
+  requireInteger(member, 'version id', afterId);
+  return storeCall({ member }, () => brain.listVersionsAfter({ pageIds: [...pageIds], afterId }));
+};
+
+export const listOverwriteLivePages: StoreMember<[pageIds: readonly number[]], OverwriteLiveRow[]> = async (brain, pageIds) => {
+  const member = 'listOverwriteLivePages';
+  for (const id of pageIds) requireInteger(member, 'page id', id);
+  return storeCall({ member }, () => brain.listOverwriteLivePages({ pageIds: [...pageIds] }));
+};
+
+/** revert_version's read of the whole version row (pages.rs `read_page_version_row`), as `createVersion` returns a row. */
+export const readPageVersionRow: StoreMember<[versionId: number, pageId: number], PageVersion | null> = async (brain, versionId, pageId) => {
+  const member = 'readPageVersionRow';
+  requireInteger(member, 'version id', versionId);
+  requireInteger(member, 'page id', pageId);
+  const row: PageVersion | null = await storeCall({ member }, () => brain.readPageVersionRow(versionId, pageId));
+  return row === null ? null : toCreatedVersion(row);
 };
 
 /** The fact purge's read of saved inline version bodies (engine-sql/segmented-purge-writes.ts): one batch in id order. */

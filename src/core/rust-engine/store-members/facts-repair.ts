@@ -53,3 +53,9 @@ export const listWorldFactsFromPrivateSources: Member<'listWorldFactsFromPrivate
  */
 export const listClosedConsolidationTies: Member<'listClosedConsolidationTies'> = (brain, sourceIds) =>
   storeCall({ member: 'listClosedConsolidationTies' }, () => brain.listClosedConsolidationTies({ sourceIds }));
+
+export const readFactSnapshots: Member<'readFactSnapshots'> = (brain, sourceId, ids, lock) => {
+  if (lock) refuseMember('readFactSnapshots', 'a row lock (FOR UPDATE)');
+  wholeIds('readFactSnapshots', ids);
+  return storeCall({ member: 'readFactSnapshots' }, () => brain.readFactSnapshots({ sourceId, ids }));
+};
