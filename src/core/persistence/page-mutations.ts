@@ -66,6 +66,9 @@ import { assertPolicySlugWrite } from '../policy/admission.ts';
 import { assertRuleSlugWrite } from '../rules/admission.ts';
 import { assertActionSlugWrite } from '../ledger/admission.ts';
 import { extractIncrementalF6ForMutation } from '../facts/f6-incremental.ts';
+import type { PageSnapshot } from '../page-state/types.ts';
+import type { WorktreeBinding } from './ownership.ts';
+import { precheckUncommittedLocalEdit } from './uncommitted-precheck.ts';
 
 export async function requestPrincipalForContext(ctx: OperationContext): Promise<Principal> {
   // #5994: a failed-writes replay is admitted under the original writer.
@@ -290,6 +293,21 @@ export async function submitPageMutation(ctx: OperationContext,
     return withRefreshFenceBudget(() => onPersistenceLane(ctx.engine, transaction => admitWrite(ctx.engine, admission, undefined, transaction, admitHooks),
       () => admitWrite(ctx.engine, admission, undefined, undefined, admitHooks)), wireWaitMs !== undefined ? waitMs() : undefined);
   };
+  if (!input.managedFileImport && prepared.precheck && prepared.admission.slug && prepared.admission.requestId) {
+    await precheckUncommittedLocalEdit(ctx.engine, {
+      operation: prepared.admission.operation,
+      sourceId: prepared.admission.sourceId,
+      sourceIncarnation: prepared.admission.sourceIncarnation,
+      slug: prepared.admission.slug,
+      principal: prepared.admission.principal,
+      requestId: prepared.admission.requestId,
+      snapshot: prepared.precheck.snapshot,
+      binding: prepared.precheck.binding,
+      remote: ctx.remote !== false,
+      expectedRevisionSet: typeof params.expected_revision === 'string',
+      remainingWaitMs: waitMs(),
+    });
+  }
   let row: WriteRequest;
   try { row = await admit(brainId ? { ...prepared.admission, brainId } : prepared.admission); }
   catch (error) {
@@ -419,8 +437,8 @@ export async function preparePageAdmission(ctx: OperationContext,
     unsourcedForkGuard?: true;
     /** GST-4024: the page text is rebuilt by the server from the stored page; the operation screened the caller's own text (secrets.on_write). */
     serverComposed?: true }
-): Promise<{ prior: WriteRequest; admission?: undefined; typeWarning?: undefined; slugAdvisory?: undefined; secretsRedacted?: undefined }
-  | { prior?: undefined; admission: WriteAdmission; typeWarning: PageTypeWarning | null; slugAdvisory: string | null; secretsRedacted: SecretsRedacted | null }> {
+): Promise<{ prior: WriteRequest; admission?: undefined; typeWarning?: undefined; slugAdvisory?: undefined; secretsRedacted?: undefined; precheck?: undefined }
+  | { prior?: undefined; admission: WriteAdmission; typeWarning: PageTypeWarning | null; slugAdvisory: string | null; secretsRedacted: SecretsRedacted | null; precheck?: { snapshot: PageSnapshot | null; binding: WorktreeBinding | null } }> {
   // A body over the page ceiling can never be admitted: refuse it as a caller error before the journal
   // reserves intent bytes, so an oversized write never reads as retryable queue_capacity.
   const body = input.params.content;
@@ -435,6 +453,10 @@ export async function preparePageAdmission(ctx: OperationContext,
   // caller never sent, so only what its operation screened is screened.
   const screened = input.serverComposed ? { params: input.params, redacted: null } : screenWriteSecrets(ctx, input.operation, input.params);
   input = { ...input, params: screened.params };
+  if (input.operation === 'fast_import_head') {
+    throw new OperationError('invalid_params', 'fast_import_head is reserved for the trusted canonical owner.',
+      'Submit a normal page write; inline fast-import is admitted internally by the canonical owner.');
+  }
   if (input.operation === 'put_page' && ['kind', 'preview', 'backup_reference'].some(key => Object.hasOwn(input.params, key))) {
     if (ctx.remote !== false || input.managedFileImport !== true || !OWNER_FILE_INTENTS.has(String(input.params.kind)) ||
       ['preview', 'backup_reference'].some(key => Object.hasOwn(input.params, key))) {
@@ -666,7 +688,9 @@ export async function preparePageAdmission(ctx: OperationContext,
     && !publishesDatabaseOnly(join(binding.local_path, binding.relative_path), slug, snapshot)) {
     throw colonSlugWindowsRefusal(slug, sourceId);
   }
-  return { typeWarning, slugAdvisory, secretsRedacted: screened.redacted, admission: { origin: ctx.admissionOrigin, principal, operation: input.operation, sourceId, sourceIncarnation: source.incarnation,
+  return { typeWarning, slugAdvisory, secretsRedacted: screened.redacted,
+    precheck: writeThrough ? { snapshot, binding: binding ?? null } : undefined,
+    admission: { origin: ctx.admissionOrigin, principal, operation: input.operation, sourceId, sourceIncarnation: source.incarnation,
     slug, pageId: snapshot?.page.id ?? null, requestId, clientRequestId: input.batch ? undefined : clientRequestIdOf(params.request_id), callerIntent, intent, authority,
     ...(input.operation === 'edit_page' ? { terminalReservation: receiptReservation({ intent, authority }, (await import('./page-edit.ts')).EDIT_PAGE_RECEIPT_RESERVE) } : {}),
     worktreeId: writeThrough ? binding?.worktree_id : null, topologyGeneration: writeThrough ? binding?.topology_generation : null, deferrable: true } };

@@ -47,6 +47,26 @@ export const WRITE_SWITCHES = {
    * of being refused `worktree_refreshing`. Off by default; turned on per brain once every routed producer polls its receipts.
    */
   refresh_barrier: { key: 'persistence.refresh_barrier', env: 'GBRAIN_REFRESH_BARRIER', defaultOn: false },
+  /**
+   * GST-5715 PR 1: single-page inline fast-import of cleanly committed Git HEAD ahead of Postgres.
+   * Off by default in PR 1 for canary soak.
+   */
+  fast_import_ahead: { key: 'persistence.fast_import_ahead', env: 'GBRAIN_FAST_IMPORT_AHEAD', defaultOn: false },
+  /**
+   * GST-5715 PR 1: owner-host pre-admission check, bounded probe, and durable 120 s dirty-file retryable wait
+   * (also gates consumer Class 2 probe fallback). Off by default in PR 1 for canary soak.
+   */
+  uncommitted_precheck: { key: 'persistence.uncommitted_precheck', env: 'GBRAIN_UNCOMMITTED_PRECHECK', defaultOn: false },
+  /**
+   * GST-5715 PR 1: three-way (DB, HEAD, disk) fence on matched files and baseline pin verification in git-door/effect-git.
+   * Off by default in PR 1 for canary soak.
+   */
+  three_way_head_fence: { key: 'persistence.three_way_head_fence', env: 'GBRAIN_THREE_WAY_HEAD_FENCE', defaultOn: false },
+  /**
+   * GST-5715 PR 1: observe-only drift classifier shadow telemetry (logs classification without altering any response).
+   * Off by default.
+   */
+  drift_classifier_shadow: { key: 'persistence.drift_classifier_shadow', env: 'GBRAIN_DRIFT_CLASSIFIER_SHADOW', defaultOn: false },
 } as const;
 export type WriteSwitch = keyof typeof WRITE_SWITCHES;
 export type WriteSwitches = Record<WriteSwitch, boolean>;
@@ -126,6 +146,16 @@ export async function readPreparationPolicy(engine: RawSqlEngine): Promise<Prepa
 
 export async function writeSwitchOn(engine: SqlEngine, name: WriteSwitch): Promise<boolean> {
   return (await readWriteSwitches(engine))[name];
+}
+
+/** GST-5715: report every active env-var override for write switches so rollback drills verify env does not beat DB config. */
+export function writeSwitchEnvOverrides(env: Record<string, string | undefined>): Array<{ name: WriteSwitch; key: string; env: string; value: boolean }> {
+  const out: Array<{ name: WriteSwitch; key: string; env: string; value: boolean }> = [];
+  for (const [name, entry] of Object.entries(WRITE_SWITCHES) as Array<[WriteSwitch, { key: string; env: string; defaultOn?: boolean }]>) {
+    const raw = env[entry.env];
+    if (off(raw) || on(raw)) out.push({ name, key: entry.key, env: entry.env, value: on(raw) });
+  }
+  return out;
 }
 
 /** Test seam: the next read of every engine sees the current config. */

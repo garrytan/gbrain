@@ -17,10 +17,10 @@
  */
 import { execFile, spawn, spawnSync } from './spawn.ts';
 import { promisify } from 'node:util';
-import { lstatSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { once } from 'node:events';
 import type { Writable } from 'node:stream';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { envSafeDirectories, gitChildEnv, safeDirectoryEnv } from './git-env.ts';
 
 export const HARDENED_GIT_ARGS: readonly string[] = ['--no-pager', '--no-optional-locks', '--no-replace-objects',
@@ -422,4 +422,12 @@ export function hardenedPathDirty(root: string, rel: string): boolean | null {
   if (!attrs.ok) return null;
   const values = attrs.stdout.toString('utf8').split('\0').filter((_, i) => i % 3 === 2);
   return values.every(value => value === 'unspecified' || value === 'unset') ? true : null;
+}
+
+/** Whether a `.git` entry (directory or worktree gitfile) sits at `root` or any ancestor directory. */
+export function insideGitCheckout(root: string): boolean {
+  for (let dir = resolve(root); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, '.git'))) return true;
+    if (dirname(dir) === dir) return false;
+  }
 }
