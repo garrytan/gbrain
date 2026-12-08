@@ -61,7 +61,7 @@ export async function peopleLabelModel(engine: BrainEngine): Promise<{ model: st
 
 async function sourceRows(engine: BrainEngine): Promise<SourceRow[]> {
   return engine.executeRaw<SourceRow>(`SELECT id, incarnation::text AS incarnation, archived,
-    COALESCE(config->>'guest', '') = 'true' OR EXISTS (SELECT 1 FROM guest_sources g WHERE g.source_id = s.id) AS guest FROM sources s ORDER BY id`);
+    COALESCE(config->>'guest', '') = 'true' OR EXISTS (SELECT 1 FROM guest_sources g WHERE g.source_id = s.id) AS guest FROM sources s ORDER BY id COLLATE "C"`);
 }
 
 /** What enabling the check sends where, and the consent it records: every live, non-guest source as it is now. */

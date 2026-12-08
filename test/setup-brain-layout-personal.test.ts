@@ -9,6 +9,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { join } from 'node:path';
 import { cleanupBoxes, box, setup, gbrain, claudeMd, envOf, notesDir, treeHash } from './helpers/setup-brain-layout-box.ts';
 import { LAYOUT_BEGIN } from '../src/commands/setup-brain-layout.ts';
+import { envWithoutDatabaseUrl } from './helpers/cli-spawn.ts';
 
 afterAll(cleanupBoxes);
 
@@ -43,7 +44,7 @@ describe('setup --shape personal', () => {
     expect(facts.stdout).toContain('status: stub');
 
     const edited = '---\ntitle: Facts about me\n---\n# Facts about me\n\n- 2026-11-15: I like tea. Source: I said so.\n';
-    const put = Bun.spawnSync([b.bin, 'put', 'me/facts', '--force'], { stdin: new TextEncoder().encode(edited), stdout: 'pipe', stderr: 'pipe', env: Object.fromEntries(Object.entries({ ...process.env, ...envOf(b) }).filter(([, v]) => v !== undefined)) as Record<string, string> });
+    const put = Bun.spawnSync([b.bin, 'put', 'me/facts', '--force'], { stdin: new TextEncoder().encode(edited), stdout: 'pipe', stderr: 'pipe', env: Object.fromEntries(Object.entries({ ...envWithoutDatabaseUrl(), ...envOf(b) }).filter(([, v]) => v !== undefined)) as Record<string, string> });
     expect(put.exitCode).toBe(0);
     const again = await setup(b, ['claude-code', '--shape', 'personal']);
     expect(again.exitCode).toBe(0);
