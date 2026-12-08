@@ -148,3 +148,16 @@ fn ship_typed_completion_releases_carried_native_admission_capacity() {
     assert!(s.complete_write_row(&completion).unwrap().is_some());
     assert_eq!(s.journal_outstanding().unwrap()["brain"], 0);
 }
+
+#[test]
+fn ship_seed_only_acceptance_prevents_the_first_late_carry() {
+    let s = store();
+    s.import_relation(SEED, "config", vec![]).unwrap();
+    s.install_swap_fence(RUN).unwrap();
+    s.accept_swap_fence(RUN).unwrap();
+    s.install_swap_fence("later-run").unwrap();
+    s.release_swap_fence("later-run").unwrap();
+    let result = put(&s, "persistence_worktrees", vec![worktree_row(&s, U1)]);
+    assert!(result.is_err(), "an authoritative seed-only store accepted its first carry");
+    assert_eq!(native_count(&s, "persistence_worktrees"), 0);
+}
