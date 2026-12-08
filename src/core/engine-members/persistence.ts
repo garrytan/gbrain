@@ -16,6 +16,7 @@ import type { SegmentedGateEvidenceRow } from '../engine-sql/writer-versions.ts'
 import type { TerminalIntentCompaction } from '../engine-sql/persistence-journal.ts';
 
 export interface PersistenceMembers {
+  gitDurabilityStore(): Promise<import('../engine-sql/git-durability.ts').GitDurabilityStore>;
   readWorktreeAdmission(key: WorktreeAdmissionKey, opts?: { lockRefresh?: boolean }): Promise<WorktreeAdmission>;
   completeSyncedRefresh(refreshId: string): Promise<boolean>;
   hasDeferralRoom(worktreeId: string, capability: string, liveMs: number): Promise<boolean>;

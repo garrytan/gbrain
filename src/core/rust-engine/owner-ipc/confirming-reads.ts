@@ -62,6 +62,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  gitDurabilityStore: 'nothing: creating the store repeats no write',
   completeSyncedRefresh: 'readWorktreeAdmission for that refresh worktree and source',
   insertOpCheckpointIfAbsent: 'readOpCheckpointRecord for that operation and fingerprint',
   upsertFenceTrendRunRecord: 'readOpCheckpointRecord for that operation and fingerprint',

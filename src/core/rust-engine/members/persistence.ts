@@ -3,6 +3,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PERSISTENCE_MEMBERS = {
+  gitDurabilityStore: 'managed_persistence',
   readWorktreeAdmission: 'managed_persistence',
   hasDeferralRoom: 'managed_persistence',
   readRefreshTiming: 'managed_persistence',

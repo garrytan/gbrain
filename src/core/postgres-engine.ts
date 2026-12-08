@@ -1,3 +1,4 @@
+import * as gitDurabilityImpl from './engine-sql/git-durability.ts';
 import * as persistenceAdmissionImpl from './engine-sql/persistence-admission.ts';
 import * as fenceRepairRecordsImpl from './engine-sql/fence-repair-records.ts';
 import * as doctorCheckpointsImpl from './engine-sql/doctor-checkpoints.ts';
@@ -1470,6 +1471,7 @@ export class PostgresEngine implements BrainEngine {
   hasDeferralRoom(worktreeId: string, capability: string, liveMs: number) { return this.ownRawRead(exec => persistenceAdmissionImpl.hasDeferralRoom(exec, worktreeId, capability, liveMs)); }
   readRefreshTiming(refreshId: string) { return this.ownRawRead(exec => persistenceAdmissionImpl.readRefreshTiming(exec, refreshId)); }
   countHeldBehindImport(sourceId: string, principal: { kind: string; id: string } | null) { return this.ownRawRead(exec => persistenceAdmissionImpl.countHeldBehindImport(exec, sourceId, principal)); }
+  gitDurabilityStore() { return gitDurabilityImpl.gitDurabilityStore(this); }
   readOpCheckpointRecords(op: string, fingerprints: readonly string[]) { return opCheckpointImpl.readOpCheckpointRecords(this, op, fingerprints); }
   writeOpCheckpointRecords(op: string, rows: ReadonlyArray<{ fingerprint: string; record: unknown }>) { return opCheckpointImpl.writeOpCheckpointRecords(this, op, rows); }
   readOpCheckpointRecord(op: string, fingerprint: string, opts?: { freshWithinDays?: number }) { return writeMiscImpl.readOpCheckpointRecord(this.writeMiscReads, op, fingerprint, opts); }
