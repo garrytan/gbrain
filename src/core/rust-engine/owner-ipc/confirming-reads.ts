@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'hasWakeTermsAcceptance',
   'readOauthAccessTokenRows',
   'readActiveAccessTokenByHash',
   'readOauthCodeChallenge',
@@ -253,6 +254,10 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  openWakeWatch: 'listWakeWatches',
+  recordWakeTermsAcceptance: 'hasWakeTermsAcceptance',
+  forgetWakeCredential: 'countPendingWakeForgets',
+  forgetWakeMember: 'countPendingWakeForgets',
   insertAccessToken: 'listAccessTokens',
   revokeAccessTokensNamed: 'listAccessTokens',
   revokeAccessToken: 'listAccessTokens',

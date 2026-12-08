@@ -2,6 +2,7 @@ import type {WakeRow} from '../../engine-sql/jobs-wake.ts';
 import type {EndWakeWatches,EndedWakeWatch,WakeWatchSettle} from '../../engine-sql/jobs-wake.ts';
 import type {WakeForgetClaim,WakeForgetSettle} from '../../engine-sql/jobs-wake.ts';
 import type {WakeWatchFilter,WakeWatchRow} from '../../engine-sql/jobs-wake.ts';
+import type { WakeCredentialKind, WakeWatchInsert } from '../../engine-sql/jobs-wake.ts';
 import {withDates} from '../store-codec.ts';
 import {storeCall,type StoreMember} from './common.ts';
 const call=<T>(member:string,run:()=>Promise<T>)=>storeCall({member},run);
@@ -34,3 +35,25 @@ const DUE_DATES = ['started_at', 'finished_at', 'req_created_at', 'req_settled_a
 
 export const listDueWakeWatches: StoreMember<[spec?: { ids?: readonly number[] }], WakeRow[]> = async (brain, spec) =>
   (await call<WakeRow[]>('listDueWakeWatches', () => brain.listDueWakeWatches(spec?.ids ? [...spec.ids] : null))).map(r => withDates(r, DUE_DATES));
+
+/** A time crosses to the store as the ISO text `Date#toISOString` gives; one that is no time at all is passed on and refused there. */
+const isoText = (at: string): string => {
+  const ms = Date.parse(at);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : at;
+};
+
+export const openWakeWatch: StoreMember<[watch: WakeWatchInsert], number> = (brain, watch) =>
+  call('openWakeWatch', () => brain.openWakeWatch({ ...watch, expiresAt: isoText(watch.expiresAt) }));
+
+export const hasWakeTermsAcceptance: StoreMember<[principalKey: string, termsVersion: string], boolean> = (brain, principalKey, termsVersion) =>
+  call('hasWakeTermsAcceptance', () => brain.hasWakeTermsAcceptance(principalKey, termsVersion));
+
+export const recordWakeTermsAcceptance: StoreMember<[principalKey: string, termsVersion: string], void> = async (brain, principalKey, termsVersion) => {
+  await call('recordWakeTermsAcceptance', () => brain.recordWakeTermsAcceptance(principalKey, termsVersion));
+};
+
+export const forgetWakeMember: StoreMember<[memberId: string], { ended: number; queued: number }> = (brain, memberId) =>
+  call('forgetWakeMember', () => brain.forgetWakeMember(memberId));
+
+export const forgetWakeCredential: StoreMember<[kind: WakeCredentialKind, id: string], { ended: number; queued: number }> = (brain, kind, id) =>
+  call('forgetWakeCredential', () => brain.forgetWakeCredential(kind, id));

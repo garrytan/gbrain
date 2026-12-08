@@ -224,3 +224,72 @@ export async function listDueWakeWatches(tx: Raw, spec: { ids?: readonly number[
     run_id: r.run_id == null ? null : Number(r.run_id),
   }));
 }
+
+export interface WakeWatchInsert {
+  event: string;
+  target: string;
+  targetRef: string | null;
+  principalKind: WakePrincipalKind;
+  principalId: string;
+  memberId: string | null;
+  wakeUser: string;
+  wsSubscriptionId: string;
+  /** An ISO instant (`Date#toISOString`). */
+  expiresAt: string;
+}
+
+export async function openWakeWatch(tx: Raw, w: WakeWatchInsert): Promise<number> {
+  const [row] = await tx.executeRaw<{ id: number | string }>(
+    `INSERT INTO wake_subscriptions (event, target, target_ref, principal_kind, principal_id, member_id, wake_user, ws_subscription_id, expires_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz)
+     ON CONFLICT (wake_user, ws_subscription_id) WHERE state = 'open'
+     DO UPDATE SET expires_at = EXCLUDED.expires_at, updated_at = now()
+     RETURNING id`,
+    [w.event, w.target, w.targetRef, w.principalKind, w.principalId, w.memberId, w.wakeUser, w.wsSubscriptionId, w.expiresAt]);
+  return Number(row!.id);
+}
+
+export async function hasWakeTermsAcceptance(tx: Raw, principalKey: string, termsVersion: string): Promise<boolean> {
+  const rows = await tx.executeRaw('SELECT 1 FROM wake_terms_acceptances WHERE principal_key = $1 AND terms_version = $2', [principalKey, termsVersion]);
+  return rows.length > 0;
+}
+
+export async function recordWakeTermsAcceptance(tx: Raw, principalKey: string, termsVersion: string): Promise<void> {
+  await tx.executeRaw(
+    'INSERT INTO wake_terms_acceptances (principal_key, terms_version) VALUES ($1, $2) ON CONFLICT (principal_key, terms_version) DO NOTHING',
+    [principalKey, termsVersion]);
+}
+
+export const FORGET_WAKE_MEMBER_SQL = {
+  queue: `INSERT INTO wake_forgets (wake_user) SELECT DISTINCT wake_user FROM wake_subscriptions WHERE member_id = $1
+        ON CONFLICT (wake_user) WHERE state = 'pending' DO NOTHING RETURNING id`,
+  end: `UPDATE wake_subscriptions SET state = 'ended', last_error = 'principal_revoked', lease_until = NULL, updated_at = now()
+        WHERE member_id = $1 AND state = 'open' RETURNING id`,
+  terms: 'DELETE FROM wake_terms_acceptances WHERE principal_key = $1',
+} as const;
+
+export async function forgetWakeMember(tx: Raw, memberId: string): Promise<{ ended: number; queued: number }> {
+  const queued = await tx.executeRaw(FORGET_WAKE_MEMBER_SQL.queue, [memberId]);
+  const ended = await tx.executeRaw(FORGET_WAKE_MEMBER_SQL.end, [memberId]);
+  await tx.executeRaw(FORGET_WAKE_MEMBER_SQL.terms, [`member:${memberId}`]);
+  return { ended: ended.length, queued: queued.length };
+}
+
+export const FORGET_WAKE_CREDENTIAL_SQL = {
+  queue: `INSERT INTO wake_forgets (wake_user) SELECT DISTINCT wake_user FROM wake_subscriptions
+      WHERE principal_kind = $1 AND principal_id = $2 AND member_id IS NULL
+      ON CONFLICT (wake_user) WHERE state = 'pending' DO NOTHING RETURNING id`,
+  end: `UPDATE wake_subscriptions SET state = 'ended', last_error = 'principal_revoked', lease_until = NULL, updated_at = now()
+      WHERE principal_kind = $1 AND principal_id = $2 AND state = 'open' RETURNING id`,
+  terms: 'DELETE FROM wake_terms_acceptances WHERE principal_key = $1',
+} as const;
+
+export type WakeCredentialKind = 'oauth_client' | 'legacy_token';
+
+export async function forgetWakeCredential(tx: Raw, kind: WakeCredentialKind, id: string): Promise<{ ended: number; queued: number }> {
+  const principalId = kind === 'legacy_token' ? id.toLowerCase() : id;
+  const queued = await tx.executeRaw(FORGET_WAKE_CREDENTIAL_SQL.queue, [kind, principalId]);
+  const ended = await tx.executeRaw(FORGET_WAKE_CREDENTIAL_SQL.end, [kind, principalId]);
+  await tx.executeRaw(FORGET_WAKE_CREDENTIAL_SQL.terms, [`${kind}:${principalId}`]);
+  return { ended: ended.length, queued: queued.length };
+}

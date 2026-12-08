@@ -18,5 +18,15 @@ export interface JobsMembers {
   queueWakeForget(wakeUser: string, memberId: string | null): Promise<void>;
   countPendingWakeForgets(): Promise<number>;
   listWakeWatches(filter: JobsWake.WakeWatchFilter): Promise<JobsWake.WakeWatchRow[]>;
+  /** Record a watch and return its id; a second open watch of the same Wakeshift subscription keeps its row and takes the new expiry. */
+  openWakeWatch(watch: JobsWake.WakeWatchInsert): Promise<number>;
+  /** Whether a principal key accepted a terms version. */
+  hasWakeTermsAcceptance(principalKey: string, termsVersion: string): Promise<boolean>;
+  /** Record a terms acceptance (one already recorded stays). */
+  recordWakeTermsAcceptance(principalKey: string, termsVersion: string): Promise<void>;
+  /** A removed member's Wakeshift state: queue a forget of each user it watched under, end its open watches, drop its terms acceptances. */
+  forgetWakeMember(memberId: string): Promise<{ ended: number; queued: number }>;
+  /** A revoked token's or deleted OAuth client's Wakeshift state: queue a forget of each user its member-less watches ran under, end its open watches, drop its terms acceptances. */
+  forgetWakeCredential(kind: JobsWake.WakeCredentialKind, id: string): Promise<{ ended: number; queued: number }>;
   readOauthClient(clientId: string): Promise<OauthClientRow | null>;
 }

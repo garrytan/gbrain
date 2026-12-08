@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 782/1016
+# covered: 787/1021
+# wake_forget_direct: 5/5
 # access_credentials_direct: 9/9
 # retention_purge_direct: 11/11
 # page_purge_sweep_direct: 7/7
@@ -238,6 +239,11 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+openWakeWatch	wake_forget_direct	yes	3	no	yes	yes	serves
+hasWakeTermsAcceptance	wake_forget_direct	yes	3	no	yes	yes	serves
+recordWakeTermsAcceptance	wake_forget_direct	yes	3	no	yes	yes	serves
+forgetWakeMember	wake_forget_direct	yes	1	no	yes	yes	serves
+forgetWakeCredential	wake_forget_direct	yes	1	no	yes	yes	serves
 readAccessTokenReceiptGrant	access_credentials_direct	yes	1	no	yes	yes	serves
 revokeAccessTokensNamed	access_credentials_direct	yes	1	no	yes	yes	serves
 revokeAccessToken	access_credentials_direct	yes	2	no	yes	yes	serves
@@ -337,7 +343,7 @@ settleWakeWatch	wake_watch_state_direct	yes	1	no	yes	yes	serves
 claimWakeWatch	wake_watch_state_direct	yes	1	no	yes	yes	serves
 endWakeWatches	wake_watch_state_direct	yes	1	no	yes	yes	serves
 settleWakeForget	wake_forgets_direct	yes	2	no	yes	yes	serves
-claimWakeForgets	wake_forgets_direct	yes	2	no	yes	yes	serves
+claimWakeForgets	wake_forgets_direct	yes	4	no	yes	yes	serves
 queueWakeForget	wake_forgets_direct	yes	2	no	yes	yes	serves
 readOpCheckpointDoc	source_checkpoint_reads_direct	yes	4	no	yes	yes	serves
 listSourceIds	source_checkpoint_reads_direct	yes	1	no	yes	yes	serves
@@ -420,8 +426,8 @@ listQuotedTakeRows	quoted_takes_direct	yes	2	no	yes	yes	serves
 listVectorlessChunkIndexes	vectorless_chunks_direct	yes	2	no	yes	yes	serves
 readAccessTokenMemberGrant	member_token_direct	yes	2	no	yes	yes	serves
 readOAuthClientReceiptGrant	receipt_client_direct	yes	2	no	yes	yes	serves
-countPendingWakeForgets	wake_reads_direct	yes	1	no	yes	yes	serves
-listWakeWatches	wake_reads_direct	yes	1	no	yes	yes	serves
+countPendingWakeForgets	wake_reads_direct	yes	3	no	yes	yes	serves
+listWakeWatches	wake_reads_direct	yes	4	no	yes	yes	serves
 deleteOauthRefreshToken	oauth_refresh_direct	yes	1	no	yes	yes	serves
 readOauthRefreshTokenForUpdate	oauth_refresh_direct	yes	2	no	yes	yes	serves
 oauthClientHoldsAuthorization	oauth_authorization_direct	yes	2	no	yes	yes	serves
