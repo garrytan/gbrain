@@ -20,6 +20,7 @@ const ENTITY = 'people/cedar-example';
 const TITLE = 'zqc11title';
 const SUMMARY = 'zqc11summary';
 const TEXT = `Cedar Example discussed ${TITLE} and ${SUMMARY}.`;
+const MARKUP_SECRET = 'zqmanaged-markup-private-excerpt';
 const arms = ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : []), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])];
 async function open(arm: string): Promise<{ engine: BrainEngine; close(): Promise<void> }> {
   if (arm === 'postgres') return isolatedPersistencePostgres(process.env.DATABASE_URL!);
@@ -58,13 +59,28 @@ for (const arm of arms) for (const extractor of ['operator', 'member'] as const)
       expect(answer.ok).toBe(true);
       for (const secret of [HIDDEN, TITLE, SUMMARY]) expect(answer.text).not.toContain(secret);
       for (const include_timeline_entries of [false, true]) {
-        const page = await rawCall(live.base, 'get_page', { slug: ENTITY, include_timeline_entries });
+        const page = await rawCall(live.base, 'get_page', { slug: ENTITY, include_timeline_entries, include_content: true });
         expect(page.ok).toBe(true);
         for (const secret of [HIDDEN, TITLE, SUMMARY]) expect(page.text).not.toContain(secret);
       }
     } finally { await live?.close(); await close(); }
   }, 180_000);
 }
+
+for (const arm of arms) test(`${arm}: managed entity body excludes an unreadable extracted source mention`, async () => {
+  const { engine, close } = await open(arm);
+  let live: Awaited<ReturnType<typeof startServeHttp>> | undefined;
+  try {
+    await memberKey(engine);
+    await engine.putPage(HIDDEN, { type: 'meeting', title: 'Private meeting', compiled_truth: 'Private.', timeline: '', frontmatter: { visibility: 'private', readable_by: [FIXTURE_OWNER] } });
+    await engine.putPage(ENTITY, { type: 'person', title: 'Cedar Example', compiled_truth: 'Public person.', timeline: `- **2026-12-01** | ${HIDDEN} — ${MARKUP_SECRET}`, frontmatter: {} });
+    live = await startServeHttp(engine, { surface: 'full' });
+
+    const page = await rawCall(live.base, 'get_page', { slug: ENTITY, include_content: true });
+    expect(page.ok).toBe(true);
+    expect(page.text).not.toContain(MARKUP_SECRET);
+  } finally { await live?.close(); await close(); }
+}, 180_000);
 
 for (const arm of arms) test(`${arm}: entity card excludes an unreadable extracted source mention`, async () => {
   const { engine, close } = await open(arm);
