@@ -1,4 +1,5 @@
 import * as idleProbeImpl from './engine-sql/persistence-idle-probe.ts';
+import type { ExactScanOpts } from './search/exact-scan.ts';
 import * as gitHoldsImpl from './engine-sql/git-holds.ts';
 import * as memoryMutationReads from './engine-sql/memory-mutation-reads.ts';
 import * as listReadsImpl from './engine-sql/list-reads.ts';
