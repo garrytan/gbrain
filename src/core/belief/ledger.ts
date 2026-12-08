@@ -318,7 +318,8 @@ function subjectDrafts(d: DiffContext, slug: string, before: Subject[], after: S
     const from = adoptedFrom.get(s);
     if (from) { draft(s, 'fact.adopted', s.value, from, { from_key: from.key }); continue; }
     const replaced = [...replacedBy].find(([, v]) => v === s)?.[0];
-    draft(s, assertType(s.kind), s.value, null, replaced ? { replaces: replaced.key } : {});
+    const replacedMarked = replaced?.needsRederive === true && replaced.claimFp != null && replaced.claimFp === s.claimFp;
+    draft(s, assertType(s.kind), s.value, null, { ...(replaced ? { replaces: replaced.key } : {}), ...(replacedMarked ? { needs_rederive: true } : {}) });
   }
   for (const [id, s] of postMap) {
     const prior = preMap.get(id);

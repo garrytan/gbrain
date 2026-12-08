@@ -498,6 +498,65 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       expect(Number(mark?.n)).toBe(1);
     }, { managed: false }), 120_000);
 
+    test('stamped re-keyed facts stay hidden after mark clears, and live needs_rederive filters scope by subject identity (visibility / take holder)', () => brain(async b => {
+      const slug = 'notes/identity-scope-example';
+      const rekeySlug = 'notes/rekey-marked-example';
+      const sharedClaim = 'Launch ships in Q3 canary_shared_claim';
+      const rekeyClaim = 'Rekeyed marked claim canary_rekey_marked';
+
+      // Two takes with identical claim text and different holders, plus two facts with identical claim text and different visibilities.
+      await b.put(slug, beliefPage({ type: 'note', title: 'Identity Scope', prose: 'Initial.' }));
+      await b.put(slug, beliefPage({
+        type: 'note', title: 'Identity Scope', prose: 'Two holders and two visibilities.',
+        facts: [
+          { claim: sharedClaim, visibility: 'world' },
+          { claim: sharedClaim, visibility: 'private' },
+        ],
+        takes: [
+          { claim: sharedClaim, who: 'alice-example' },
+          { claim: sharedClaim, who: 'bob-example' },
+        ],
+      }));
+      const [privFact] = await b.engine.executeRaw<{ id: number }>(
+        `SELECT id FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND visibility = 'private' AND expired_at IS NULL`,
+        [b.sourceId, slug],
+      );
+      const [bobTake] = await b.engine.executeRaw<{ id: number }>(
+        `SELECT k.id FROM takes k JOIN pages p ON p.id = k.page_id WHERE p.source_id = $1 AND p.slug = $2 AND k.holder = 'bob-example'`,
+        [b.sourceId, slug],
+      );
+      await b.engine.executeRaw(
+        `INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('facts', $1, $3, 'cross_purge'), ('takes', $2, $3, 'cross_purge')`,
+        [String(privFact!.id), String(bobTake!.id), b.sourceId],
+      );
+
+      const scopedHist = await readBeliefHistory(b.engine, { sourceId: b.sourceId, slug, remote: false });
+      const factVisibilities = scopedHist.filter(e => e.subject_kind === 'fact' && e.event_type === 'fact.asserted').map(e => e.visibility);
+      const takeHolders = scopedHist.filter(e => e.subject_kind === 'take' && e.event_type === 'take.asserted').map(e => e.value?.holder);
+      // Marked private fact & bob-example take are hidden, while unmarked world fact & alice-example take stay visible.
+      expect(factVisibilities).toEqual(['world']);
+      expect(takeHolders).toEqual(['alice-example']);
+
+      // Re-keyed still-marked fact (visibility flip from world -> private) stamps needs_rederive: true on the new key;
+      // once the live mark clears, the stamped event on the new key MUST remain hidden.
+      await b.put(rekeySlug, beliefPage({ type: 'note', title: 'Rekey Marked', prose: 'Initial.' }));
+      await b.put(rekeySlug, beliefPage({ type: 'note', title: 'Rekey Marked', prose: 'Rekey test.', facts: [{ claim: rekeyClaim, visibility: 'world' }] }));
+      const [rekeyFact] = await b.engine.executeRaw<{ id: number }>(
+        `SELECT id FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND expired_at IS NULL`,
+        [b.sourceId, rekeySlug],
+      );
+      await b.engine.executeRaw(
+        `INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('facts', $1, $2, 'cross_purge')`,
+        [String(rekeyFact!.id), b.sourceId],
+      );
+      await b.put(rekeySlug, beliefPage({ type: 'note', title: 'Rekey Marked', prose: 'Rekey test edited.', facts: [{ claim: rekeyClaim, visibility: 'private' }] }));
+      await b.engine.executeRaw(`DELETE FROM needs_rederive WHERE derived_table = 'facts' AND derived_id = $1`, [String(rekeyFact!.id)]);
+
+      const rekeyHist = await readBeliefHistory(b.engine, { sourceId: b.sourceId, slug: rekeySlug, remote: false });
+      const privateRekeyEvents = rekeyHist.filter(e => e.subject_kind === 'fact' && e.visibility === 'private');
+      expect(privateRekeyEvents).toEqual([]);
+    }, { managed: false }), 120_000);
+
     test('local known_as_of keeps legitimate private, soft-deleted (include_deleted), and purged reads working while remote callers remain gated', () => brain(async b => {
       const privSlug = 'companies/private-local-example';
       const rbSlug = 'notes/readable-by-local-example';

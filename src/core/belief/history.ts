@@ -63,9 +63,10 @@ export function derivedHiddenCutoffSql(alias: string, opts: { pageOnly?: boolean
         AND r.origin IN ('live', 'unmanaged')
         AND r.event_type IN (${NON_PAGE_REOPEN_TYPES})
         AND COALESCE((r.cause->>'needs_rederive')::boolean, false) = false))`;
+  const cleanSelf = `COALESCE((${alias}.cause->>'needs_rederive')::boolean, false) = false`;
   const body = opts.pageOnly ? pageBranch : `((${subjectBranch}) OR (${pageBranch}))`;
-  const pred = `NOT EXISTS (SELECT 1 FROM belief_events h WHERE h.source_id = ${alias}.source_id AND h.source_incarnation = ${alias}.source_incarnation AND h.event_type = 'derived.hidden' AND h.id <> ${alias}.id AND (${body}))`;
-  return opts.allowMarker ? `(${alias}.event_type = 'derived.hidden' OR ${pred})` : pred;
+  const pred = `${cleanSelf} AND NOT EXISTS (SELECT 1 FROM belief_events h WHERE h.source_id = ${alias}.source_id AND h.source_incarnation = ${alias}.source_incarnation AND (h.event_type = 'derived.hidden' OR COALESCE((h.cause->>'needs_rederive')::boolean, false) = true) AND h.id <> ${alias}.id AND (${body}))`;
+  return opts.allowMarker ? `(${alias}.event_type = 'derived.hidden' OR (${pred}))` : pred;
 }
 
 export interface BeliefHistoryRow {
@@ -128,7 +129,17 @@ export async function readBeliefHistoryPage(engine: BrainEngine, q: BeliefHistor
             OR (e.page_lifetime IS NOT NULL AND EXISTS (
               SELECT 1 FROM belief_page_lifetimes bpl JOIN pages p ON p.id = bpl.page_id
               WHERE bpl.page_lifetime = e.page_lifetime AND COALESCE(f.source_markdown_slug, f.entity_slug) = p.slug)))
-          AND (e.claim_fp IS NULL OR gbrain_fact_fingerprint(f.fact) = e.claim_fp)
+          AND (
+            (f.dimension IS NULL AND e.subject_key::jsonb->>0 = 'f'
+              AND f.visibility = e.visibility
+              AND gbrain_fact_fingerprint(f.fact) = COALESCE(e.claim_fp, e.subject_key::jsonb->>3))
+            OR (f.dimension IS NOT NULL AND e.subject_key::jsonb->>0 = 'o'
+              AND e.subject_key::jsonb->>2 = f.dimension
+              AND e.subject_key::jsonb->>3 = COALESCE(f.value_hash, '')
+              AND f.visibility = e.visibility)
+            OR (e.subject_key::jsonb->>0 = 'h'
+              AND gbrain_fact_fingerprint(f.fact) = e.subject_key::jsonb->>3)
+          )
           AND NOT ${rederiveHiddenSql('facts', 'f')}
           AND NOT (e.origin IN ('live', 'unmanaged') AND e.event_type = 'fact.asserted'
             AND COALESCE((e.cause->>'needs_rederive')::boolean, false) = false
@@ -138,7 +149,20 @@ export async function readBeliefHistoryPage(engine: BrainEngine, q: BeliefHistor
         WHERE p.source_id = e.source_id AND k.active = true
           AND (p.slug = e.slug OR (e.page_lifetime IS NOT NULL AND EXISTS (
             SELECT 1 FROM belief_page_lifetimes bpl WHERE bpl.page_lifetime = e.page_lifetime AND bpl.page_id = p.id)))
-          AND (e.claim_fp IS NULL OR gbrain_fact_fingerprint(k.claim) = e.claim_fp)
+          AND (
+            (e.subject_key::jsonb->>0 = 't'
+              AND gbrain_fact_fingerprint(k.claim) = e.claim_fp
+              AND k.holder = COALESCE(e.value->>'holder', (SELECT t.value->>'holder' FROM belief_events t
+                WHERE t.source_id = e.source_id AND t.source_incarnation = e.source_incarnation
+                  AND t.subject_kind = 'take' AND t.subject_key = e.subject_key AND t.id < e.id AND t.value->>'holder' IS NOT NULL
+                ORDER BY t.id DESC LIMIT 1))
+              AND k.kind = COALESCE(e.value->>'kind', (SELECT t.value->>'kind' FROM belief_events t
+                WHERE t.source_id = e.source_id AND t.source_incarnation = e.source_incarnation
+                  AND t.subject_kind = 'take' AND t.subject_key = e.subject_key AND t.id < e.id AND t.value->>'kind' IS NOT NULL
+                ORDER BY t.id DESC LIMIT 1)))
+            OR (e.subject_key::jsonb->>0 = 'h'
+              AND gbrain_fact_fingerprint(k.claim) = e.subject_key::jsonb->>3)
+          )
           AND NOT ${rederiveHiddenSql('takes', 'k')}
           AND NOT (e.origin IN ('live', 'unmanaged') AND e.event_type = 'take.asserted'
             AND COALESCE((e.cause->>'needs_rederive')::boolean, false) = false
