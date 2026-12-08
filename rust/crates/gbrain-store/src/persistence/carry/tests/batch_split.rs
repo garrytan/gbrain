@@ -260,3 +260,83 @@ fn a_carried_refresh_state_the_check_refuses_is_refused() {
     assert_eq!(native_count(&s, "persistence_worktree_refreshes"), 0);
     put_one(&s, "persistence_worktree_refreshes", refresh("completed"));
 }
+
+fn bytes(s: &Store) -> std::collections::BTreeMap<Vec<u8>, Vec<u8>> {
+    let mut all = std::collections::BTreeMap::new();
+    s.read()
+        .unwrap()
+        .scan(&[1], &[0xff; 64], false, &mut |k, v| {
+            all.insert(k.to_vec(), v.to_vec());
+            true
+        })
+        .unwrap();
+    all
+}
+
+fn refuses_null_shape(relation: &str, column: &str) {
+    let s = store();
+    let (mut invalid, valid) = if relation == "persistence_requests" {
+        (
+            request(&s, U1, U2, "1", "committed"),
+            request(&s, U3, U4, "2", "committed"),
+        )
+    } else {
+        (worktree_row(&s, U1), worktree_row(&s, U2))
+    };
+    invalid.insert(column.into(), Some("null".into()));
+    let before = bytes(&s);
+    // A valid row first proves the entire batch rolls back, not just the refused row.
+    let e = code(put(&s, relation, vec![valid, invalid]));
+    assert!(
+        e.starts_with("invalid_argument: carry_json_null_unsupported:"),
+        "{e}"
+    );
+    assert_eq!(bytes(&s), before);
+}
+
+#[test]
+fn json_null_outcome_refuses_without_any_write() {
+    refuses_null_shape("persistence_requests", "outcome");
+}
+#[test]
+fn json_null_authority_refuses_without_any_write() {
+    refuses_null_shape("persistence_requests", "authority");
+}
+#[test]
+fn json_null_error_detail_refuses_without_any_write() {
+    refuses_null_shape("persistence_requests", "error_detail");
+}
+#[test]
+fn json_null_manifest_refuses_without_any_write() {
+    refuses_null_shape("persistence_worktrees", "manifest");
+}
+
+#[test]
+fn delayed_follow_and_claim_refuse_after_acceptance_without_any_write() {
+    let s = store();
+    put_one(&s, "persistence_brain", brain_row_u5(&s));
+    finish(&s);
+    fence_accepted(&s);
+    // A native authoritative write after acceptance must survive stale seed calls.
+    s.write(|tx| tx.put(b"authoritative-test", b"current"))
+        .unwrap();
+    let before = bytes(&s);
+    let e = code(s.replace_interval(SEED, "sources", 2, None, None, &[], &[]));
+    assert!(e.starts_with("invalid_state: carry_sealed:"), "{e}");
+    assert_eq!(bytes(&s), before);
+    let e = code(s.seed_owner_only_held(SEED));
+    assert!(e.starts_with("invalid_state: carry_sealed:"), "{e}");
+    assert_eq!(bytes(&s), before);
+}
+
+#[test]
+fn delayed_claim_alone_refuses_after_acceptance_without_any_write() {
+    let s = store();
+    put_one(&s, "persistence_brain", brain_row_u5(&s));
+    finish(&s);
+    fence_accepted(&s);
+    let before = bytes(&s);
+    let e = code(s.seed_owner_only_held(SEED));
+    assert!(e.starts_with("invalid_state: carry_sealed:"), "{e}");
+    assert_eq!(bytes(&s), before);
+}
