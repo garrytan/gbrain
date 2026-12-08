@@ -151,6 +151,31 @@ describe('createDegradedEngine', () => {
     expect(attempts).toBe(0);
   });
 
+  it('a dropped call while dead (sync-style getPoolDiagnostics from the pool-stall watch) never raises unhandledRejection', async () => {
+    const seen: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { seen.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      for (const recovers of [false, true]) {
+        const engine = createDegradedEngine({
+          initialError: boom(),
+          reconnect: async () => { if (recovers) return fakeLiveEngine(); throw boom('still down'); },
+          minIntervalMs: 0,
+          now: () => Date.now(),
+        });
+        // Fire-and-forget, as pool-stats.ts does with a method it treats as synchronous.
+        (engine as unknown as { getPoolDiagnostics: () => unknown }).getPoolDiagnostics();
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(seen).toEqual([]);
+      // An awaiting caller still gets the error.
+      const dead = createDegradedEngine({ initialError: boom(), reconnect: async () => { throw boom('still down'); }, minIntervalMs: 0, now: () => Date.now() });
+      await expect((dead as unknown as { getStats: () => Promise<unknown> }).getStats()).rejects.toThrow('still down');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
   it('kind reads synchronously as postgres while dead (the ~29 sync branch sites)', () => {
     const engine = createDegradedEngine({
       initialError: boom(),

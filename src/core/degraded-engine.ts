@@ -210,7 +210,11 @@ export function createDegradedEngine(opts: DegradedEngineOptions): BrainEngine {
       if (live) {
         return (live as unknown as Record<string, (...a: unknown[]) => unknown>)[name](...args);
       }
-      return attemptReconnect();
+      // A caller that treats a sync method (getPoolDiagnostics) as sync drops this promise: mark it handled so the
+      // dead-engine error never becomes a process-killing unhandledRejection. Awaiting callers still see it.
+      const attempt = attemptReconnect();
+      attempt.catch(() => {});
+      return attempt;
     };
   }
   // Shutdown must never trigger a reconnect: no-op while dead.
