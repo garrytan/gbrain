@@ -654,6 +654,16 @@ const INTERFACE_METHODS: readonly string[] = [
   'readEntityOpenLoops', 'linkEntityIdentityRow', 'unlinkEntityIdentityRow', 'listEntityIdentityRows', 'readEntityIdentityIdsForPages', 'readCanonicalTwin', 'listTrustAllowRuleRows', 'addTrustAllowRule', 'removeTrustAllowRule', 'readTrustAllowRule', 'bumpPageRetrievals',
   'purgeStaleCheckpoints', 'purgeStaleAppliedCaptures',
   'forgetWakeMember', 'forgetWakeCredential',
+
+'upsertTakeHorizon',
+
+'readTakeClaim',
+
+'listTakeHorizons',
+
+'listHorizonScanRows',
+
+'deleteTakeHorizon',
 ];
 
 /**

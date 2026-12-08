@@ -129,7 +129,17 @@ export const FAMILIES: Record<string, readonly string[]> = {
     'listTakeIdsLeavingFence', 'deleteTakesByIds', 'findTakeId',
     // the takes publication's prepare step (engine-sql/takes-reads.ts)
     'stampTakeResolvedAt', 'recordTakeHoldersUsed', 'listTakeHoldersAtRows',
-    'readTakeRowTrust', 'readTakeTrustRef', 'listTopResolvedTakesForHolder', 'listAbandonedTakes', 'readOpCheckpointDoc'],
+    'readTakeRowTrust', 'readTakeTrustRef', 'listTopResolvedTakesForHolder', 'listAbandonedTakes', 'readOpCheckpointDoc'
+'upsertTakeHorizon',
+
+'readTakeClaim',
+
+'listTakeHorizons',
+
+'listHorizonScanRows',
+
+'deleteTakeHorizon',
+],
   dream: ['getDreamVerdict', 'putDreamVerdict', 'sweepDreamVerdicts',
     // dream cycle (engine-sql/dream-cycle.ts)
     'listDreamQueueCandidates', 'listLiveDreamCycleLocks', 'readDreamJobStatus', 'ensureDreamMapConfigRow',

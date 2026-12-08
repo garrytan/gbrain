@@ -1,3 +1,4 @@
+import type { HorizonBasis, HorizonScanRow, TakeHorizonRow } from '../engine-sql/takes-reads.ts';
 /**
  * The read-command, embedding-catalog, entity, takes, trust-tier and memory-mutation statements of BrainEngine.
  * Declarations moved verbatim out of engine.ts; `BrainEngine` extends this interface, so the member set is unchanged.
@@ -443,4 +444,14 @@ export interface ReadStatementMembers {
   invalidateWithdrawnPages(sourceId: string, slugs: readonly string[]): Promise<Array<{ id: number; slug: string; knowledge_revision: string }>>;
   /** Whether a withdrawal or purge tombstone covers a claim of a malformed fence, for `subject` or any subject when null (engine-sql/withdrawal-fence.ts). */
   hasWithdrawnFenceClaim(sourceId: string, claims: ReadonlyArray<{ claim: string; visibility: string | null }>, subject: string | null): Promise<boolean>;
+
+upsertTakeHorizon(h: { takeId: number; claimSha256: string; horizonDate: string; basis: HorizonBasis }): Promise<void>;
+
+readTakeClaim(takeId: number): Promise<string | null>;
+
+listTakeHorizons(takeIds: readonly number[] | null): Promise<TakeHorizonRow[]>;
+
+listHorizonScanRows(sourceId: string | null): Promise<HorizonScanRow[]>;
+
+deleteTakeHorizon(takeId: number): Promise<boolean>;
 }

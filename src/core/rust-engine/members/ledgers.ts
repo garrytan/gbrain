@@ -195,4 +195,14 @@ export const LEDGER_MEMBERS = {
   listManualLinkTransitions: 'links',
   countLiveTimelineEntries: 'timeline',
   readMigrationRederiveState: 'timeline',
+
+upsertTakeHorizon: 'takes',
+
+readTakeClaim: 'takes',
+
+listTakeHorizons: 'takes',
+
+listHorizonScanRows: 'takes',
+
+deleteTakeHorizon: 'takes',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

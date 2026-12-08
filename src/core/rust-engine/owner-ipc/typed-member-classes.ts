@@ -398,6 +398,12 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   // `self.read`): a keyset SELECT with no credential hash. Local-only: it is not in routes.ts OWNER_IPC_REMOTE_READS,
   // because the writer list is administration output a remote caller never reads.
   'listLocalWriters',
+
+'readTakeClaim',
+
+'listTakeHorizons',
+
+'listHorizonScanRows',
 ];
 
 const nothingSetting = 'nothing: the setting lasts only for the call, so running it again repeats no write';
@@ -889,4 +895,8 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   moveGuardedFenceRows: 'readFactPreimages for those fact ids (their row numbers and visibility)',
   clearChangedTakeResolutions: 'listTakes for that page (the resolution columns)',
   writeFenceTakeResolutions: 'listTakes for that page (the resolution columns)',
+
+upsertTakeHorizon: 'listTakeHorizons for that take',
+
+deleteTakeHorizon: 'listTakeHorizons for that take',
 };

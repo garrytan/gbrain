@@ -191,3 +191,4 @@ test/engine-parity/write-request-cancel.test.ts	2	0
 test/engine-parity/writer-admin.test.ts	5	0
 test/engine-parity/writer-registration.test.ts	2	0
 test/engine-parity/writer-status.test.ts	4	0
+test/engine-parity/take-horizon-foundation.test.ts	1	0

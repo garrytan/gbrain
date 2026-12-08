@@ -1882,6 +1882,16 @@ export const DOMAIN_OF: Record<string, string> = {
   'countLiveSegmentedPages': OOS.doctorTallies,
   'countValidityLapsedFacts': OOS.doctorTallies,
   'countOrphanEventProjections': OOS.doctorTallies,
+
+'upsertTakeHorizon': OOS.takesReads,
+
+'readTakeClaim': OOS.takesReads,
+
+'listTakeHorizons': OOS.takesReads,
+
+'listHorizonScanRows': OOS.takesReads,
+
+'deleteTakeHorizon': OOS.takesReads,
 };
 
 /** Every own member of PostgresEngine.prototype (methods + accessors), sorted. */

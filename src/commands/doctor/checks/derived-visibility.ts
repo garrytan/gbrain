@@ -17,6 +17,8 @@
  * it are reported as unknown while the fact count still stands.
  */
 import type { BrainEngine } from '../../../core/engine.ts';
+import { servesRawSql } from '../../../core/rust-engine/errors.ts';
+import { countDerivedVisibility } from '../../../core/engine-sql/doctor-derived.ts';
 import type { Check } from '../../doctor.ts';
 import { readHonorAliases } from '../../../core/search/private-visibility.ts';
 import { PLAN_STATEMENT_MS, worldFactsFromPrivateSources } from '../../../core/repair/visibility.ts';
@@ -36,7 +38,10 @@ export async function derivedVisibilityCheck(engine: BrainEngine, sourceId?: str
     const preview = 'Preview: gbrain repair visibility (it lists one window, remotely readable facts first, and prints the --apply --expect command for it; run that after the user agrees).';
     let counts;
     try {
-      counts = await engine.countDerivedVisibility(sources, PLAN_STATEMENT_MS);
+      // Keep SQL reads on the caller's raw path so its statement wrappers remain in force.
+      counts = await (servesRawSql(engine)
+        ? countDerivedVisibility(engine.executeRaw.bind(engine), sources, PLAN_STATEMENT_MS)
+        : engine.countDerivedVisibility(sources, PLAN_STATEMENT_MS));
     } catch (e) {
       if ((e as { code?: string } | null)?.code !== '57014') throw e;
       return { name, status: 'warn', details: { ...factDetails, derived_counts: 'unknown', count: 'lower_bound', truncated: true, repair: 'visibility' },

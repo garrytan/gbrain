@@ -40,6 +40,9 @@
  * `canonical_file_missing` with nothing written: a database-only label there would put the database ahead of Git.
  */
 import type { BrainEngine } from '../engine.ts';
+import { servesRawSql } from '../rust-engine/errors.ts';
+import * as factsRepairSql from '../engine-sql/facts-repair.ts';
+import * as visibilityScansSql from '../engine-sql/visibility-scans.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { effectiveVisibility, strictestVisibility, type Visibility } from '../search/private-visibility.ts';
 import { strikeFenceRow } from '../facts/forget.ts';
@@ -82,21 +85,32 @@ function tightened(current: string | null, target: Visibility): Visibility | nul
 /** Each plan statement's bound (Postgres; PGLite has no other session to wait on). */
 export const PLAN_STATEMENT_MS = 120_000;
 
-/** Extracted atoms and synthesized concepts: the only class that reads concept-provenance links. */
+/**
+ * SQL engines keep planning reads on the caller's raw path, including wrappers that observe or bound statements.
+ * Non-SQL engines retain their typed members. The shared SQL helpers keep the statements and bounds identical.
+ * Extracted atoms and synthesized concepts are the only class that reads concept-provenance links.
+ */
 async function planLineage(engine: BrainEngine, sourceIds: string[], only?: { id: number; type: string }) {
   const conceptIds = only === undefined ? null : only.type === 'concept' ? [only.id] : [];
-  const concepts = conceptIds?.length === 0 ? [] : await engine.listConceptLineageRows(sourceIds, conceptIds, PLAN_STATEMENT_MS);
+  const concepts = conceptIds?.length === 0 ? [] : await (servesRawSql(engine)
+    ? factsRepairSql.listConceptLineageRows(engine.executeRaw.bind(engine), sourceIds, conceptIds, PLAN_STATEMENT_MS)
+    : engine.listConceptLineageRows(sourceIds, conceptIds, PLAN_STATEMENT_MS));
   // A member recovered only from an atom's `concepts:` list has no provenance
   // edge, so a later private flip could not reach the concept: it stays private.
   // Set-based: provenance edges by page id, `concepts:` references by a hash join on the concept name.
-  const inputs = concepts.length ? await engine.listConceptInputRows(concepts.map(c => Number(c.id)), PLAN_STATEMENT_MS) : [];
+  const inputIds = concepts.map(c => Number(c.id));
+  const inputs = concepts.length ? await (servesRawSql(engine)
+    ? factsRepairSql.listConceptInputRows(engine.executeRaw.bind(engine), inputIds, PLAN_STATEMENT_MS)
+    : engine.listConceptInputRows(inputIds, PLAN_STATEMENT_MS)) : [];
   const inputsByConcept = new Map<number, InputRow[]>();
   for (const row of inputs) {
     const list = inputsByConcept.get(Number(row.concept_id));
     if (list) list.push(row); else inputsByConcept.set(Number(row.concept_id), [row]);
   }
   const atomIds = only === undefined ? null : only.type === 'atom' ? [only.id] : inputs.map(row => Number(row.atom_id));
-  const atoms: AtomRow[] = atomIds?.length === 0 ? [] : await engine.listAtomLineageRows(sourceIds, atomIds, PLAN_STATEMENT_MS);
+  const atoms: AtomRow[] = atomIds?.length === 0 ? [] : await (servesRawSql(engine)
+    ? visibilityScansSql.listAtomLineageRows(engine.executeRaw.bind(engine), sourceIds, atomIds, PLAN_STATEMENT_MS)
+    : engine.listAtomLineageRows(sourceIds, atomIds, PLAN_STATEMENT_MS));
 
   const changes: VisibilityChange[] = [];
   const atomVisibility = new Map<number, Visibility>();
@@ -125,7 +139,10 @@ async function planLineage(engine: BrainEngine, sourceIds: string[], only?: { id
 
 /** Life Chronicle events whose origin is private now. */
 async function planEvents(engine: BrainEngine, sourceIds: string[], only?: number) {
-  const events: EventRow[] = await engine.listChronicleEventVisibilityRows(sourceIds, only === undefined ? null : [only], PLAN_STATEMENT_MS);
+  const ids = only === undefined ? null : [only];
+  const events: EventRow[] = await (servesRawSql(engine)
+    ? visibilityScansSql.listChronicleEventVisibilityRows(engine.executeRaw.bind(engine), sourceIds, ids, PLAN_STATEMENT_MS)
+    : engine.listChronicleEventVisibilityRows(sourceIds, ids, PLAN_STATEMENT_MS));
   const changes: VisibilityChange[] = [];
   let originGone = 0;
   for (const event of events) {
@@ -138,7 +155,10 @@ async function planEvents(engine: BrainEngine, sourceIds: string[], only?: numbe
 
 /** Pages marked private by a privacy alias alone. */
 async function planAliases(engine: BrainEngine, sourceIds: string[], only?: number) {
-  const rows: DerivedRow[] = await engine.listAliasOnlyPrivatePages(sourceIds, only === undefined ? null : [only], PLAN_STATEMENT_MS);
+  const ids = only === undefined ? null : [only];
+  const rows: DerivedRow[] = await (servesRawSql(engine)
+    ? visibilityScansSql.listAliasOnlyPrivatePages(engine.executeRaw.bind(engine), sourceIds, ids, PLAN_STATEMENT_MS)
+    : engine.listAliasOnlyPrivatePages(sourceIds, ids, PLAN_STATEMENT_MS));
   return { changes: rows.map(page => ({ id: Number(page.id), source_id: page.source_id, slug: page.slug, phase: 3 as const, from: null, to: 'private' as const })), rows, residuals: {} };
 }
 
@@ -149,7 +169,9 @@ async function planAliases(engine: BrainEngine, sourceIds: string[], only?: numb
  * the guard without a write.
  */
 async function planNamed(engine: BrainEngine, sourceIds: string[], slugs: string[]) {
-  const rows = await engine.listNamedVisibilityRows(sourceIds, slugs, PLAN_STATEMENT_MS);
+  const rows = await (servesRawSql(engine)
+    ? factsRepairSql.listNamedVisibilityRows(engine.executeRaw.bind(engine), sourceIds, slugs, PLAN_STATEMENT_MS)
+    : engine.listNamedVisibilityRows(sourceIds, slugs, PLAN_STATEMENT_MS));
   const changes = rows.flatMap(page => {
     const next = tightened(page.visibility, 'private') ?? (page.visibility === 'private' && !page.guarded ? 'private' : null);
     return next ? [{ id: Number(page.id), source_id: page.source_id, slug: page.slug, phase: 5 as const, from: page.visibility, to: next }] : [];
@@ -183,7 +205,9 @@ export async function planVisibilityRepair(engine: BrainEngine, sourceIds: strin
  * through the provenance filter.
  */
 export async function worldFactsFromPrivateSources(engine: BrainEngine, sourceIds: string[], ids?: number[]) {
-  return engine.listWorldFactsFromPrivateSources(sourceIds, ids ?? null);
+  return servesRawSql(engine)
+    ? factsRepairSql.listWorldFactsFromPrivateSources(engine.executeRaw.bind(engine), sourceIds, ids ?? null)
+    : engine.listWorldFactsFromPrivateSources(sourceIds, ids ?? null);
 }
 
 /** Pages that carry a privacy alias but no `visibility` (moved to engine-sql/visibility-scans.ts; re-exported for its callers). */
