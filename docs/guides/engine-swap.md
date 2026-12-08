@@ -82,6 +82,7 @@ gbrain engine swap --to rust --yes --expect <hash>   # run the plan with that ha
 gbrain engine swap --status [--json]                 # the recorded run, without opening the brain
 gbrain engine swap --to rust --resume [--json]       # continue a stopped run from its last state
 gbrain engine swap --to rust --resume --expect <hash>  # continue it, approving the current managed plan for the run
+gbrain engine swap --to rust --abort [--json]        # give a run up that has not moved authority (see below)
 ```
 
 The command never prompts. Without `--yes` it answers `confirmation_required` (exit 3) with the plan hash to approve.
@@ -155,6 +156,32 @@ that (`unfenced_switch` in the run record) before it fences the store. If the pr
 undone: the config keeps naming the Rust store, every write stays refused, and the run stops `verification_incomplete`
 (`unfenced_switch_probe_failed`). Fix what the probe names, then run `--resume` again.
 
+<a id="abort"></a>
+### Giving a run up: `--abort`
+
+```bash
+gbrain engine swap --to rust --abort [--json]
+```
+
+`--abort` ends a run that has not moved authority and leaves the brain on its current engine, taking writes. It is the
+way out of a run that stopped behind the write fence for a reason a resume cannot fix: a managed carry that refuses
+(for example `carry_json_inexact` or `carry_shared_publication_not_adopted`) on every resume.
+
+- **When.** The recorded run is at `planned`, `checkpointed`, `fenced` or `verified`. A run at `switched` or later
+  has moved authority and refuses `--abort`: finish it with `--resume`, or go back with failback. It also refuses when
+  the config no longer names the brain the run started from, or names the Rust store. Nothing is changed when it
+  refuses.
+- **What it does**, in one transaction on the brain: drops the write fence, sets the run's source row to `abandoned`,
+  and, for a managed run, removes the carry's change tracking. Then it lifts the write fence on the Rust store and sets
+  the run record aside as `run.aborted-<run id>.json` next to it. No row is changed or lost on the brain, and the
+  recovery checkpoint stays.
+- **Repeatable.** With no run record it exits 0 and says there is nothing to abort. A run that stopped half way through
+  an abort is finished by running it again. `--abort` needs `--to rust`.
+- **Before the next swap, reseed the shadow store.** The Rust store keeps the aborted run's carry state and refuses
+  another run's carry with `invalid_state`, so run `gbrain engine shadow reseed` first.
+- **Left behind.** The Rust shadow store may keep the carried `persistence_brain` row after a refusal at the end of
+  the carry. The next run clears it at its `fenced` state; `--abort` does not.
+
 <a id="write-fence"></a>
 ### The write fence on the Rust store
 
@@ -203,6 +230,19 @@ with a local path has an owner; otherwise the run refuses with `carry_shared_pub
 dropped when the run ends. Known loss: a tracking trigger that the table owner or a superuser disables
 and enables again inside one transaction leaves no trace in the catalog, so the writes made while it was off are not in
 the delta.
+
+Named limits of the carry:
+
+- **Numbers in `jsonb` columns.** The Rust store refuses a number it cannot hold exactly (`1.50`, `18446744073709551617`, more than about 17
+  significant digits) with `carry_json_inexact` and rounds nothing.
+  A row that holds one when the pre-copy reads it refuses the run before the fence. A row that gets one after the
+  pre-copy, or any row of a run with no pre-copy, is first seen behind the fence: the run refuses there and keeps the
+  fence, and the way out is [`--abort`](#abort). The run does not read the number's text from the primary earlier.
+- **Git-canonical sources.** The check that the store holds as many git-canonical sources as the primary does reads the
+  primary's own sources before the fence. A store copy that differs is found by the verification behind the fence, and
+  the way out is [`--abort`](#abort).
+- **Row-level security.** The carry's reads turn row security off for their transaction, so a role that policies hide
+  rows from fails the read and does not carry fewer rows than the primary holds.
 
 <a id="fingerprint-rule"></a>
 ### The fingerprint rule
