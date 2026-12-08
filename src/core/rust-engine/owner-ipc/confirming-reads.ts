@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'listLocalWriters', 'readWriteRequestProgress', 'countOutstandingBySource', 'readTopologyChange', 'listTopologyRecoveries',
   'readGitHoldRow', 'countGitHolds', 'readSyncPassRow', 'readLiveSyncPassRows', 'readGitHoldRecords', 'readGitHoldListingRows', 'readGitHoldCodeCountRows', 'readGitImageHoldCountRows', 'readSyncConversionRows', 'readGitHoldRetryRequest', 'readGitHoldReportInputs',
   'readWorktreeAdmission', 'hasDeferralRoom', 'readRefreshTiming', 'countHeldBehindImport',
   'listSourceCheckpointRecords',
@@ -63,6 +64,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  revokeLocalWriterRow: 'readLocalWriterRow for that writer id',
   lockGitHoldSummary: 'readOpCheckpointRecord for that operation and fingerprint',
   adjustGitHoldSummary: 'readOpCheckpointRecord for that operation and fingerprint',
   writeGitHoldRow: 'readOpCheckpointRecord for that operation and fingerprint',

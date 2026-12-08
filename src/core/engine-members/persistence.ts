@@ -1,3 +1,5 @@
+import type { LocalWriterListRow } from '../engine-sql/persistence-state.ts';
+import type { WriteRequestProgress, OutstandingBySource } from '../engine-sql/persistence-journal.ts';
 import type { GitHoldRecordsQuery, GitHoldReportInputs } from '../engine-sql/sync-hold-reads.ts';
 import type { GitHoldSummaryWeights, SyncConversion, SyncPassRowRead, SyncPassRowWrite, GitHoldListingRow } from '../engine-sql/sync-hold-store.ts';
 import type { RefreshTiming, WorktreeAdmission, WorktreeAdmissionKey } from '../engine-sql/persistence-admission.ts';
@@ -7,7 +9,7 @@ import type { RefreshTiming, WorktreeAdmission, WorktreeAdmissionKey } from '../
  */
 import type { AccessTokenWriteGrant, AdmissionRate, ClaimedWriteRow, CompletedWriteRow, CounterRow, OAuthClientWriteGrant, PublicationEffectsSpec, WriteCompletion, WriteRequestInsert } from '../engine-sql/persistence-journal.ts';
 import type { CapacityForecastInputs, HousekeepingTurnClaim, ProjectionJobRef } from '../engine-sql/persistence-housekeeping.ts';
-import type { ClaimRelease, ClaimRenewal, SourceMembership } from '../engine-sql/persistence-claims.ts';
+import type { ClaimRelease, ClaimRenewal, SourceMembership, TopologyChange } from '../engine-sql/persistence-claims.ts';
 import type { EffectClaimRef, EffectWorktreeOwner } from '../engine-sql/persistence-effect-worker.ts';
 import type { RequestEffectState } from '../engine-sql/persistence-effect-scans.ts';
 import type { ManagedRootBindingRow, PersistenceTable } from '../engine-sql/connect-gate.ts';
@@ -18,6 +20,12 @@ import type { SegmentedGateEvidenceRow } from '../engine-sql/writer-versions.ts'
 import type { TerminalIntentCompaction } from '../engine-sql/persistence-journal.ts';
 
 export interface PersistenceMembers {
+  readWriteRequestProgress(id: string, opts?: { signal?: AbortSignal }): Promise<WriteRequestProgress | null>;
+  countOutstandingBySource(principalKind: string, principalId: string): Promise<OutstandingBySource[]>;
+  listTopologyRecoveries(hostId: string, after: string | null, limit: number): Promise<TopologyChange[]>;
+  readTopologyChange(principalId: string, requestId: string): Promise<TopologyChange | null>;
+  listLocalWriters(opts: { before: string | null; limit: number }): Promise<LocalWriterListRow[]>;
+  revokeLocalWriterRow(id: string): Promise<boolean>;
   readGitHoldRecords<R = Record<string, unknown>>(opts?: GitHoldRecordsQuery): Promise<Array<{ record: R }>>;
   readGitHoldRetryRequest(fingerprint: string): Promise<Array<{ paths?: unknown }> | null>;
   readGitHoldReportInputs(sourceId: string, fingerprint: string): Promise<GitHoldReportInputs>;

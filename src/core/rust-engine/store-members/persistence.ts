@@ -1,3 +1,8 @@
+import type { WriteRequest } from '../../persistence/model.ts';
+import type { LocalWriterListRow } from '../../engine-sql/persistence-state.ts';
+import type { WriteRequestProgress, OutstandingBySource } from '../../engine-sql/persistence-journal.ts';
+import type { TopologyChange } from '../../engine-sql/persistence-claims.ts';
+import { uuidText, requestRow, topologyRow } from '../store-codec.ts';
 /**
  * The persistence state members the import and put paths reach (BrainEngine readManagedModeRows, ownsSchemaTables,
  * readLocalWriterRow, insertLocalWriterRow): the one brain row's stored mode, the store owning its
@@ -37,3 +42,39 @@ export const insertLocalWriterRow: StoreMember<[row: LocalWriterInsert], boolean
   storeCall({ member: 'insertLocalWriterRow' }, () => brain.insertLocalWriterRow({
     id: row.id, lane: row.lane, credentialHash: row.credentialHash, grantCeiling: row.grant,
   }));
+
+export const listLocalWriters: StoreMember<[opts: { before: string | null; limit: number }], LocalWriterListRow[]> =
+  async (brain, opts) => {
+    // The cursor reads as `$1::uuid` reads it (any case, braces, optional hyphens); anything else throws Postgres's message.
+    const before = opts.before === null ? null : uuidText(opts.before);
+    const rows = await storeCall({ member: 'listLocalWriters' }, () => brain.listLocalWriters(before, opts.limit)) as
+      Array<{ id: string; lane: string; grant_ceiling: LocalWriterListRow['grant_ceiling']; revoked_at: string | null; created_at: string }>;
+    return rows.map(row => ({ id: row.id, lane: row.lane, grant_ceiling: row.grant_ceiling,
+      revoked_at: row.revoked_at === null ? null : new Date(row.revoked_at), created_at: new Date(row.created_at) }));
+  };
+
+/** Revokes a local writer without removing its registration. */
+export const revokeLocalWriterRow: StoreMember<[id: string], boolean> = (brain, id) =>
+  storeCall({ member: 'revokeLocalWriterRow' }, () => brain.revokeLocalWriter(id));
+
+/** The progress columns of one request, with SQL-compatible dates. */
+export const readWriteRequestProgress: StoreMember<[id: string, opts?: { signal?: AbortSignal }], WriteRequestProgress | null> = async (brain, id) => {
+  const row = requestRow<WriteRequest>(await storeCall({ member: 'readWriteRequestProgress' }, () => brain.readWriteRequestById(id)));
+  if (!row) return null;
+  return { state: row.state, error_code: row.error_code, error_message: row.error_message, completed_at: row.completed_at, updated_at: row.updated_at,
+    blocked_reason: row.blocked_reason, outcome: row.outcome, deferred_refresh_id: row.deferred_refresh_id, deferred_import_from: row.deferred_import_from };
+};
+
+/** The sources holding outstanding requests of one principal, most first; a tie in byte order of the source id, as Postgres sorts `COLLATE "C"`. */
+
+export const countOutstandingBySource: StoreMember<[principalKind: string, principalId: string], OutstandingBySource[]> = (brain, principalKind, principalId) =>
+  storeCall({ member: 'countOutstandingBySource' }, () => brain.countOutstandingBySource(principalKind, principalId));
+
+/** Recovering topology changes for one host. */
+export const listTopologyRecoveries: StoreMember<[hostId: string, after: string | null, limit: number], TopologyChange[]> = async (brain, hostId, after, limit) =>
+  ((await storeCall({ member: 'listTopologyRecoveries' }, () => brain.listTopologyRecoveries(hostId, after, limit))) as unknown[]).map(row => topologyRow(row)!);
+
+/** The lifecycle receipt of (principal, request id), or null; its two timestamps as Dates, as PGLite returns them. */
+
+export const readTopologyChange: StoreMember<[principalId: string, requestId: string], TopologyChange | null> = async (brain, principalId, requestId) =>
+  topologyRow(await storeCall({ member: 'readTopologyChange' }, () => brain.readTopologyChange(principalId, requestId)));

@@ -3,6 +3,13 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PERSISTENCE_MEMBERS = {
+  listLocalWriters: 'persistence_journal',
+  revokeLocalWriterRow: 'persistence_journal',
+  readWriteRequestProgress: 'persistence_journal',
+  countOutstandingBySource: 'persistence_journal',
+  readTopologyChange: 'persistence_journal',
+  listTopologyRecoveries: 'persistence_journal',
+
   lockGitHoldSummary: 'managed_persistence',
   adjustGitHoldSummary: 'managed_persistence',
   readGitHoldRow: 'managed_persistence',

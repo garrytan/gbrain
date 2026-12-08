@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 393/635
+# covered: 399/641
+# journal_receipt_reads: 6/6
 # sync_hold_checkpoint_store: 18/18
 # named_sync_statements: 1/1
 # source_topology_store: 1/1
@@ -82,6 +83,12 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readWriteRequestProgress	journal_receipt_reads	yes	1	no	yes	yes	serves
+countOutstandingBySource	journal_receipt_reads	yes	1	no	yes	yes	serves
+listTopologyRecoveries	journal_receipt_reads	yes	1	no	yes	yes	serves
+readTopologyChange	journal_receipt_reads	yes	1	no	yes	yes	serves
+listLocalWriters	journal_receipt_reads	yes	1	no	yes	yes	serves
+revokeLocalWriterRow	journal_receipt_reads	yes	1	no	yes	yes	serves
 readGitHoldRecords	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 readGitHoldRetryRequest	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 readGitHoldReportInputs	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
@@ -546,8 +553,8 @@ ownsSchemaTables	import_guards	no	0	no	-	-	-
 readManagedModeRows	import_guards	yes	1	no	yes	yes	serves
 getSourceStrictness	import_guards	yes	1	no	yes	yes	serves
 readPersistenceBrainId	import_guards	yes	1	no	yes	yes	serves
-readLocalWriterRow	import_guards	yes	1	no	yes	yes	serves
-insertLocalWriterRow	import_guards	yes	1	no	yes	yes	serves
+readLocalWriterRow	import_guards	yes	2	no	yes	yes	serves
+insertLocalWriterRow	import_guards	yes	2	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	2	no	yes	yes	serves
 applyTransactionSettings	import_guards	yes	3	no	yes	yes	serves
 readLedgerSource	import_guards	yes	1	no	yes	yes	refuses:persistence_journal
