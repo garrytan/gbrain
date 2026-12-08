@@ -13,6 +13,7 @@ import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 
 export interface LedgerMembers {
+  listUnboundTokenNames(): Promise<string[]>;
   listAccessPrefixSlugs(sourceId: string, prefixes: string | readonly string[]): Promise<string[]>;
   readSharedSourceRows(): Promise<ReadSharedSourcesSql.ReadSharedSourceRow[]>;
   readAccessGroups(id: string | null): Promise<AccessGroupRow[]>;

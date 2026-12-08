@@ -48,3 +48,6 @@ export const readSharedSourceRows: StoreMember<[], ReadSharedSourceRow[]> = asyn
 
 export const listAccessPrefixSlugs: StoreMember<[sourceId: string, prefixes: string | readonly string[]], string[]> = (brain, sourceId, prefixes) =>
   storeCall({ member: 'listAccessPrefixSlugs', sourceId }, () => brain.listAccessPrefixSlugs(sourceId, typeof prefixes === 'string' ? [prefixes] : [...prefixes]));
+
+export const listUnboundTokenNames: StoreMember<[], string[]> = (brain) =>
+  storeCall({ member: 'listUnboundTokenNames' }, () => brain.listUnboundTokenNames()) as Promise<string[]>;

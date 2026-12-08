@@ -3,6 +3,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const ACCESS_MEMBERS = {
+  listUnboundTokenNames: 'access_control',
   listAccessPrefixSlugs: 'access_control',
   listMemberSourceRows: 'access_control',
   listHandoverReaderPages: 'pages',

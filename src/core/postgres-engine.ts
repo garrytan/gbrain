@@ -1,3 +1,4 @@
+import * as accessSetupImpl from './engine-sql/access-setup.ts';
 import * as repairPlanScansImpl from './engine-sql/repair-plan-scans.ts';
 import * as readSharedSources from './engine-sql/read-shared-sources.ts';
 import * as handoverReadsImpl from './engine-sql/handover-reads.ts';
@@ -1656,6 +1657,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   listAccessPrefixSlugs(sourceId: string, prefixes: string | readonly string[]) { return accessPolicyImpl.listAccessPrefixSlugs(this, sourceId, prefixes); }
   wordLexemes(words: string[]) { return linkReadsImpl.wordLexemes(this.linkRead, words); }
   matchHeadStems(heads: readonly string[], terms: readonly string[]) { return factsTrustImpl.matchHeadStems(this.executeRaw.bind(this), heads, terms); }
+  listUnboundTokenNames() { return accessSetupImpl.listUnboundTokenNames(this); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this, { executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => this.executeRawDirect<T>(sql, params) }); }
