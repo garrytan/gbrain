@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 516/758
+# covered: 517/759
+# derivation_claim_forms_direct: 1/1
 # live_slug_sources_direct: 1/1
 # current_write_trust_direct: 1/1
 # fact_activity_direct: 1/1
@@ -120,6 +121,7 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+listDerivationClaimForms	derivation_claim_forms_direct	yes	2	no	yes	yes	serves
 listLiveSlugSourceIds	live_slug_sources_direct	yes	2	no	yes	yes	serves
 readCurrentWriteTrust	current_write_trust_direct	yes	2	no	yes	yes	serves
 readFactActivity	fact_activity_direct	yes	2	no	yes	yes	serves

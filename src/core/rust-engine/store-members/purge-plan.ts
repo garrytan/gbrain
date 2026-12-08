@@ -21,3 +21,9 @@ export const listPurgeMatchCandidates: Member<'listPurgeMatchCandidates'> = (bra
 export const listRequestsCarryingClaim: Member<'listRequestsCarryingClaim'> = (brain, q) =>
   storeCall({ member: 'listRequestsCarryingClaim' }, () => brain.listRequestsCarryingClaim({
     sourceId: q.sourceId, claimLower: q.claimLower, claimJson: q.claimJson, reason: q.reason, limit: q.limit }));
+
+export const listDerivationClaimForms: Member<'listDerivationClaimForms'> = async (brain, claims) => {
+  const list = [...new Set(claims.filter(Boolean))];
+  if (!list.length) return [];
+  return await storeCall({ member: 'listDerivationClaimForms' }, () => brain.listDerivationClaimForms({ claims: list })) as string[];
+};
