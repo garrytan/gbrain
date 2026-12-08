@@ -198,7 +198,7 @@ manifest at `projects/<publication-slug>-ingest/STATUS.md` tracking
 enumerated / fetched / written / skipped-gated / husk counts, so a killed run
 resumes instead of restarting.
 
-Sync after each committed batch: `gbrain sync --no-pull --no-embed`.
+Sync after each committed batch: `gbrain sync --source <id> --no-pull --no-embed` (or `gbrain sync trigger --source <id>` when autopilot is live).
 
 ### 6. Hand off enrichment
 

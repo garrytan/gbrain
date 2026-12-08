@@ -74,8 +74,7 @@ The two output surfaces take OPPOSITE link forms:
 page.** Absolute URLs in a page body are for genuinely external targets
 only. Frontmatter `related:` / `people:` keys stay bare relative paths
 (machine-parsed, not rendered prose). After a link-heavy write,
-`gbrain check-backlinks check` audits the graph and `gbrain sync --no-pull`
-makes the pages searchable.
+`gbrain check-backlinks check` audits the graph; when autopilot is live verify with `gbrain get <slug>` or `gbrain sync trigger --source <id>`, otherwise `gbrain sync --source <id> --no-pull` makes the pages searchable.
 
 ## Deriving the path mechanically
 

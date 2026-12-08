@@ -422,14 +422,8 @@ itself, chain into `skills/signal-detector/SKILL.md` after ingestion.
 The pages are already in the brain; this step catches the index up to the
 brain repo checkout. Use the form that matches the brain:
 
-- **Managed brain** (managed persistence on): `gbrain sync --source <id> --no-pull`.
-  A managed checkout moves only through `gbrain sources refresh <id>`, never
-  through sync, so a bare `gbrain sync` there would pull the checkout behind
-  the coordinator's back.
-- **Unmanaged brain:** `gbrain sync`.
-
-If you can't tell which, use `gbrain sync --source <id> --no-pull`: it is
-correct on both and never moves the checkout.
+- **Autopilot / live sync active:** check `gbrain get <slug>` or `gbrain sync status --source <id>` (nudge with `gbrain sync trigger --source <id>` if behind) — never block on bare `gbrain sync`.
+- **Without autopilot:** `gbrain sync --source <id> --no-pull` (safe on both managed and classic brains; never pulls behind `gbrain sources refresh <id>`).
 
 ## Verify before declaring done (HARD GATE)
 
