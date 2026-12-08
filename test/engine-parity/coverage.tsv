@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 525/767
+# covered: 526/768
+# git_hold_retry_direct: 1/1
 # purge_takes_plan_direct: 1/1
 # pack_presence_direct: 1/1
 # chain_anchors_direct: 1/1
@@ -129,6 +130,7 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+requestGitHoldRetry	git_hold_retry_direct	yes	2	no	yes	yes	serves
 planFactPurgeTakes	purge_takes_plan_direct	yes	2	no	yes	yes	serves
 hasSharedSkillPack	pack_presence_direct	yes	2	no	yes	yes	serves
 resolveChainAnchorRows	chain_anchors_direct	yes	2	no	yes	yes	serves
@@ -354,7 +356,7 @@ appendOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
 deleteOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
 readOpCheckpointRecords	persistence_journal	yes	2	no	yes	yes	serves
 writeOpCheckpointRecords	persistence_journal	yes	5	no	yes	yes	serves
-readOpCheckpointRecord	persistence_journal	yes	6	no	yes	yes	serves
+readOpCheckpointRecord	persistence_journal	yes	8	no	yes	yes	serves
 declarePersistence	persistence_journal	no	0	no	-	-	-
 requireSynchronousCommit	persistence_journal	no	0	no	-	-	-
 claimHousekeepingTurn	persistence_journal	yes	1	no	yes	yes	serves

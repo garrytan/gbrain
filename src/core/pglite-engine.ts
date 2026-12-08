@@ -1,3 +1,4 @@
+import * as gitHoldsImpl from './engine-sql/git-holds.ts';
 import * as memoryMutationReads from './engine-sql/memory-mutation-reads.ts';
 import * as listReadsImpl from './engine-sql/list-reads.ts';
 import * as purgeReceiptImpl from './engine-sql/purge-receipt.ts';
@@ -1896,6 +1897,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   resolveChainAnchorRows(slug: string, policy: PageReadPolicy) { return listReadsImpl.resolveChainAnchorRows(this.rawRead, slug, policy); }
   hasSharedSkillPack(sourceId: string, incarnation: string) { return writeMiscImpl.hasSharedSkillPack(this.writeMiscReads, sourceId, incarnation); }
   async planFactPurgeTakes(spec: takesReads.PurgeTakesSpec) { return takesReads.planFactPurgeTakes(this, spec); }
+  requestGitHoldRetry(sourceId: string, incarnation: string, paths: readonly string[], requestedAt: string) { return gitHoldsImpl.requestGitHoldRetry(this, sourceId, incarnation, paths, requestedAt); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this); }
