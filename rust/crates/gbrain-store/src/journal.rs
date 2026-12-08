@@ -28,7 +28,9 @@ use crate::error::{
     StoreError, WRITER_NOT_INITIALIZED, WRITER_REJECTED,
 };
 use crate::kv::{KvRead, KvWrite, scan_prefix};
-use crate::pages::{PageInput, PutPageOptions, put_page_in, read_page, snapshot_in, validate_slug};
+use crate::pages::{
+    PageInput, PutPageOptions, put_page_counting, read_page, snapshot_in, validate_slug,
+};
 use crate::sources::{DEFAULT_SOURCE, require_source};
 use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
@@ -704,14 +706,16 @@ impl Store {
             .unwrap_or_else(|| DEFAULT_SOURCE.into());
         let admission = mutation.admission(operation, &source_id);
         let applying = Cell::new(false);
+        let drawn = Cell::new(false);
         let attempt = self.write(|tx| {
             applying.set(false);
+            drawn.set(false);
             let (record, fresh) = admit_in(tx, &*self.env, &admission, limits)?;
             if !fresh {
                 return Ok(record);
             }
             applying.set(true);
-            let outcome = self.apply_put(tx, &record, &input, &options)?;
+            let outcome = self.apply_put(tx, &record, &input, &options, &drawn)?;
             applying.set(false);
             let finish = FinishWrite {
                 state: "committed".into(),
@@ -720,6 +724,9 @@ impl Store {
             };
             finish_in(tx, &*self.env, record, &finish)
         });
+        if attempt.is_err() {
+            self.burn_page_id(&drawn);
+        }
         match attempt {
             Ok(record) => Ok(record.receipt()),
             Err(error) if applying.get() && recordable(&error) => {
@@ -757,9 +764,10 @@ impl Store {
         request: &RequestRecord,
         input: &PageInput,
         options: &PutPageOptions,
+        drawn: &Cell<bool>,
     ) -> Result<Value> {
         let prior = read_page(&*tx, &request.source_id, &request.slug)?;
-        let record = put_page_in(tx, &*self.env, &request.slug, input, options)?;
+        let record = put_page_counting(tx, &*self.env, &request.slug, input, options, drawn)?;
         let mut version_id = Value::Null;
         let mut status = "created";
         if let Some(prior) = &prior {
@@ -828,6 +836,17 @@ pub(crate) fn read_writer_record(read: &dyn KvRead, id: &str) -> Result<Option<(
 }
 
 impl WriterRecord {
+    /// The row `listLocalWriters` returns: the stored row without the credential hash.
+    fn to_list_row(&self) -> Value {
+        json!({
+            "id": self.id,
+            "lane": self.lane,
+            "grant_ceiling": crate::jsonb::ordered(&self.grant_ceiling),
+            "revoked_at": self.revoked_at_us.map(iso),
+            "created_at": iso(self.created_at_us),
+        })
+    }
+
     fn to_row(&self) -> Value {
         json!({
             "id": self.id,
@@ -959,6 +978,43 @@ impl Store {
             get_json::<WriterRecord>(&*read, &keys::writer(&id.to_lowercase()))?
                 .map(|w| w.to_row()),
         )
+    }
+
+    /// `listLocalWriters`: `persistence_local_writers` by id descending, revoked rows included,
+    /// the ids below `before` (every id when `None`), at most `limit` rows. Each row is
+    /// `{id, lane, grant_ceiling, revoked_at, created_at}` and never the credential hash: the
+    /// listing is administration output. Keys are the lowercase ids, so a reverse scan of the
+    /// writer prefix is PostgreSQL's uuid order; `before` is folded to lowercase the same way. A `before`
+    /// that is not a hyphenated uuid is refused with PostgreSQL's message (the TypeScript member
+    /// normalizes the other spellings `$1::uuid` accepts before it calls here).
+    pub fn list_local_writers(&self, before: Option<&str>, limit: usize) -> Result<Vec<Value>> {
+        if let Some(b) = before.filter(|b| !is_uuid(b)) {
+            return Err(StoreError::invalid(format!(
+                "invalid input syntax for type uuid: \"{b}\""
+            )));
+        }
+        let read = self.read()?;
+        let before = before.map(str::to_lowercase);
+        let mut out = Vec::new();
+        if limit == 0 {
+            return Ok(out);
+        }
+        let mut failed = None;
+        scan_prefix(&*read, &[keys::WRITER], true, &mut |_, v| {
+            match serde_json::from_slice::<WriterRecord>(v) {
+                Ok(w) => {
+                    if before.as_deref().is_none_or(|b| w.id.as_str() < b) {
+                        out.push(w.to_list_row());
+                    }
+                }
+                Err(e) => failed = Some(e),
+            }
+            failed.is_none() && out.len() < limit
+        })?;
+        if let Some(e) = failed {
+            return Err(e.into());
+        }
+        Ok(out)
     }
 
     /// `revokeLocalWriter`: true when the registration exists (a second revoke keeps the first time).

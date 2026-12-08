@@ -12,6 +12,12 @@ export interface SegmentDerivationStoreRow {
   pipeline: string; occurrence_id: number; pipeline_version: number; segment_sha256: string; context_hash: string; output: unknown;
 }
 
+/** Whether the live page's text projection is sealed at its current revision (no row: no live page). */
+export function readSegmentedPageSealed(raw: MentionRaw, sourceId: string, slug: string): Promise<Array<{ sealed: boolean }>> {
+  return raw.executeRaw<{ sealed: boolean }>(`SELECT text_projection_revision=knowledge_revision AS sealed FROM pages
+    WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL`, [sourceId, slug]);
+}
+
 /**
  * Upsert `rows` as `done` derivations of the page while it is live, segmented and at body `generation` (row-locked FOR
  * SHARE); returns how many were written (none when the page moved).

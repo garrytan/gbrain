@@ -8,6 +8,8 @@ import { capabilityMissing, nameRefusal, type NamedRefusal } from '../errors.ts'
 import { RUST_ENGINE_MEMBERS } from '../members.ts';
 import { mapStoreError, type StoreErrorContext } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
+import { getFtsLanguage } from '../../fts-language.ts';
+import { normalizeSlug } from '../../utils.ts';
 
 /** A member implemented on the store: `brain` first, then the arguments of the BrainEngine member it serves. */
 export type StoreMember<Args extends unknown[], R> = (brain: StoreBrain, ...args: Args) => Promise<R>;
@@ -36,18 +38,59 @@ export function takeOptions(member: string, opts: object | undefined, supported:
   return out;
 }
 
+/** The text search configurations the store ports (keyword/stem.rs, keyword/stem_german.rs). */
+const STORE_FTS_CONFIGS = ['english', 'german'] as const;
+
+/**
+ * The configuration `GBRAIN_FTS_LANGUAGE` names, for a member that parses text at query time: `english` or `german`.
+ * Any other configuration refuses, because the store has no Snowball port for it.
+ */
+export function storeFtsConfig(member: string, what = 'the text search configuration'): 'english' | 'german' {
+  const config = getFtsLanguage();
+  if ((STORE_FTS_CONFIGS as readonly string[]).includes(config)) return config as 'english' | 'german';
+  return refuseMember(member, `no Snowball port for ${what} ${config}`);
+}
+
 /** Refuses a member whose arguments need something the store does not have; `refusal` names the case for the swap report. */
 export function refuseMember(member: string, what: string, refusal?: NamedRefusal): never {
   const error = capabilityMissing(memberCapability(member), `${member} (${what})`);
   throw refusal ? nameRefusal(error, refusal) : error;
 }
 
+/**
+ * Refuses a page write by a slug spelling the store would turn into another page's key. The store keys a page by its
+ * normal slug (lowercase, then NFC) and every write member looks the slug up that way, so a write by the spelling of a
+ * page stored under an older one (decomposed accents, or capitals) lands on a composed twin, creates one, or misses the
+ * page; the TypeScript engines write the row held under the exact spelling (`withStoredSlug`). One exact-key read
+ * finds out whether such a row is held; if so the write is refused by name and nothing is written. A slug already in
+ * normal form costs no read, and a spelling no row holds goes on as before (the store writes the normal slug).
+ */
+export async function refuseLegacySpelling(brain: StoreBrain, member: string, slug: string, sourceId: string | undefined): Promise<void> {
+  if (slug === normalizeSlug(slug)) return;
+  const held = await storeCall({ member, slug, sourceId }, () =>
+    brain.readPageSnapshot(slug, { sourceId: sourceId ?? 'default', includeDeleted: true, exactSlug: true }));
+  if (held !== null) refuseMember(member, 'a page stored under an older decomposed or capitalised spelling of its slug');
+}
+
+/**
+ * `run` after the legacy-spelling check, with the check costing no turn when the slug is in normal form: `run` then
+ * sends its store call before the caller's next statement, which a transaction's settings calls rely on to keep their
+ * order against the write (test/rust-engine-aborted-transaction.test.ts). Only a spelling that needs the read waits.
+ */
+export function afterLegacySpellingCheck<T>(brain: StoreBrain, member: string, slug: string, sourceId: string | undefined, run: () => Promise<T>): Promise<T> {
+  if (slug === normalizeSlug(slug)) return run();
+  return refuseLegacySpelling(brain, member, slug, sourceId).then(run);
+}
+
 /** Runs one store call and maps a rejection. `ctx` names the page and source for the errors that need them. */
 /**
  * Refuses a member when the brain's config makes PGLite read another vector column than `embedding`, the one vector
- * column the store keeps. The embedding members and getStats/getHealth call it.
+ * column the store keeps. The embedding members and getStats/getHealth call it. `search_embedding_column =
+ * embedding_image` is not refused: PGLite's active column is then `embedding` whatever `embedding_columns` holds
+ * (resolveWriteColumnFromConfigRows in search/embedding-column.ts).
  */
 export async function requireTextColumn(brain: StoreBrain, member: string): Promise<void> {
+  if (await brain.getConfig('search_embedding_column') === 'embedding_image') return;
   for (const key of ['search_embedding_column', 'embedding_columns']) {
     if (await brain.getConfig(key)) refuseMember(member, `config ${key} selects another embedding column`);
   }

@@ -567,13 +567,7 @@ impl Store {
             .chain(q.source_id.as_deref().map(|s| ("sourceId", s)))
             .collect();
         no_nul(op, &texts)?;
-        if !q.dims.is_finite() || q.dims.fract() != 0.0 || q.dims.abs() > f64::from(i32::MAX) {
-            return Err(StoreError::invalid(format!(
-                "{op}: invalid input syntax for type integer: \"{}\" (dims)",
-                q.dims
-            )));
-        }
-        let dims = q.dims as i64;
+        let dims = embedding_dims(op, q.dims)?;
         let read = self.read()?;
         let now = self.env.now_micros();
         let sources: Vec<SourceRecord> = match &q.source_id {
@@ -582,33 +576,59 @@ impl Store {
         };
         for source in sources.iter().filter(|s| !s.archived) {
             for row in source_rows(&*read, &source.id)? {
-                if row.expired_at_us.is_some()
-                    || row.superseded_by.is_some()
-                    || row.valid_until_us.is_some_and(|until| until <= now)
-                    || AUDIT_ROW_SOURCES.contains(&row.source.as_str())
-                {
-                    continue;
+                if let Some(stale) = embeddable_staleness(&*read, &row, &q.model, dims, now)? {
+                    f(&row, stale);
                 }
-                if let Some(slug) = row.source_markdown_slug.as_deref()
-                    && read_page(&*read, &row.source_id, slug)?
-                        .is_some_and(|p| p.deleted_at_us.is_some())
-                {
-                    continue;
-                }
-                if withdrawn_for_embedding(&*read, &row)? {
-                    continue;
-                }
-                let stale = row.embedding.is_none()
-                    || row.embedding_model.as_deref() != Some(q.model.as_str())
-                    || row.embedded_text_hash.as_deref() != Some(md5_hex(&row.fact).as_str())
-                    || row.embedding.as_ref().map(|v| v.len() as i64) != Some(dims);
-                f(&row, stale);
             }
         }
         Ok(())
     }
 }
-/// `eligibleFactEmbedding`'s withdrawal anti-join: a withdrawal of the row's claim (either fingerprint) in its source and
+/// The `dims` argument of an embedding scan as Postgres casts it to `integer`.
+pub(crate) fn embedding_dims(op: &str, dims: f64) -> Result<i64> {
+    if !dims.is_finite() || dims.fract() != 0.0 || dims.abs() > f64::from(i32::MAX) {
+        return Err(StoreError::invalid(format!(
+            "{op}: invalid input syntax for type integer: \"{dims}\" (dims)"
+        )));
+    }
+    Ok(dims as i64)
+}
+
+/// For a fact of a source that exists and is not archived: `None` when it is not embeddable
+/// (`eligibleFactEmbedding`: expired, superseded, past `valid_until`, an audit row, on a
+/// soft-deleted page, or withdrawn), else whether its vector is stale for `model` and `dims`
+/// (`staleFactEmbedding`: no vector, another model or width, or a text hash other than `md5(fact)`).
+pub(crate) fn embeddable_staleness(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    model: &str,
+    dims: i64,
+    now: i64,
+) -> Result<Option<bool>> {
+    if row.expired_at_us.is_some()
+        || row.superseded_by.is_some()
+        || row.valid_until_us.is_some_and(|until| until <= now)
+        || AUDIT_ROW_SOURCES.contains(&row.source.as_str())
+    {
+        return Ok(None);
+    }
+    if let Some(slug) = row.source_markdown_slug.as_deref()
+        && read_page(read, &row.source_id, slug)?.is_some_and(|p| p.deleted_at_us.is_some())
+    {
+        return Ok(None);
+    }
+    if withdrawn_for_embedding(read, row)? {
+        return Ok(None);
+    }
+    Ok(Some(
+        row.embedding.is_none()
+            || row.embedding_model.as_deref() != Some(model)
+            || row.embedded_text_hash.as_deref() != Some(md5_hex(&row.fact).as_str())
+            || row.embedding.as_ref().map(|v| v.len() as i64) != Some(dims),
+    ))
+}
+
+/// `eligibleFactEmbedding`'s withdrawal anti-join: a withdrawal of the row's claim (any of its `withdrawal_fingerprints`, v2 included) in its source and
 /// visibility whose subject is `*` or the row's entity, or, on a member page (`memory/members/..`), the page's own slug.
 /// It is narrower than the write-time guard: an unbacked name key gets no extra subjects here.
 fn withdrawn_for_embedding(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
