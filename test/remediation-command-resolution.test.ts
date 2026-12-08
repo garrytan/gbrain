@@ -240,14 +240,16 @@ describe('#3697 — remediation text resolves against the live CLI surface', () 
       writeFileSync(join(dir, 'README.md'), 'Example: `gbrain readme-not-scanned`\n');
       expect(scanChangelogFragments(dir)).toEqual([]);
 
-      writeFileSync(join(dir, 'good-alias.md'), `**Alias check.**\n\n- Run \`gbrain published-works\` and \`gbrain works\`.\n${HISTORICAL_MARKER}\n\`gbrain retired-cmd\`\n`);
+      writeFileSync(join(dir, 'good-alias.md'), `**Alias check.**\n\n- Run \`gbrain published-works\`, \`gbrain works\`, \`gbrain ask --help\`, and \`gbrain version\` (or \`gbrain v0.60.818.0\`).\n${HISTORICAL_MARKER}\n\`gbrain retired-cmd\`\n`);
       expect(scanChangelogFragments(dir)).toEqual([]);
 
-      writeFileSync(join(dir, 'bad-verb.md'), '**Broken note.**\n\n- Run `gbrain definitely-bogus-verb` to fix.\n');
+      writeFileSync(join(dir, 'bad-verb.md'), '**Broken note.**\n\n- Run `gbrain definitely-bogus-verb` or `gbrain ls` to fix.\n');
       const violations = scanChangelogFragments(dir);
-      expect(violations).toHaveLength(1);
+      expect(violations).toHaveLength(2);
       expect(violations[0]).toContain('changelog.d/bad-verb.md');
       expect(violations[0]).toContain('`gbrain definitely-bogus-verb`');
+      expect(violations[1]).toContain('changelog.d/bad-verb.md');
+      expect(violations[1]).toContain('`gbrain ls`');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
