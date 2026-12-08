@@ -130,6 +130,22 @@ fn the_source_read_names_aliases_at_the_same_path() {
 }
 
 #[test]
+fn native_publication_after_activation_needs_no_carried_owner_protocol() {
+    let b = brain("ssp-native-publication");
+    attach(&b, "default", "/srv/brain");
+    let inc = incarnation(&b);
+    b.activate_shared_skill_publication(false).unwrap();
+    b.check_shared_skill_publication(&check(&inc, None, json!([])))
+        .unwrap();
+    let pack: SharedSkillPackWrite = serde_json::from_value(json!({
+        "sourceId": "default", "incarnation": inc, "packId": "pack", "revision": rev_id(9),
+        "manifest": {}, "manifestHash": "h",
+    }))
+    .unwrap();
+    b.write_shared_skill_pack(&pack).unwrap();
+}
+
+#[test]
 fn checks_and_pack_writes_refuse_while_disabled_and_compare_the_pack_and_heads() {
     let b = brain("ssp-check");
     attach(&b, "default", "/srv/brain");

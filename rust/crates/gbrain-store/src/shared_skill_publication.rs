@@ -168,6 +168,13 @@ fn disabled() -> crate::error::StoreError {
     )
 }
 
+fn owner_changed() -> crate::error::StoreError {
+    refused(
+        "shared_skill_publication",
+        "writer_not_quiesced: canonical owner capability must be revalidated".to_string(),
+    )
+}
+
 fn stored_bytes(metadata: &Value, files: &Value) -> i64 {
     (jsonb_text(files).len() + jsonb_text(metadata).len()) as i64
 }
@@ -481,6 +488,9 @@ impl Store {
             if !publication_enabled(&*tx)? {
                 return Err(disabled());
             }
+            if !crate::persistence::source_has_current_protocol_2(&*tx, &c.source_id, &inc)? {
+                return Err(owner_changed());
+            }
             let pack: Option<PackRecord> = get_json(&*tx, &pack_key(&c.source_id, &inc))?;
             if pack.map(|p| p.revision) != c.expected_pack_revision {
                 return Ok(json!({ "conflict": "pack" }));
@@ -517,6 +527,9 @@ impl Store {
         self.write(|tx| {
             if !publication_enabled(&*tx)? {
                 return Err(disabled());
+            }
+            if !crate::persistence::source_has_current_protocol_2(&*tx, &w.source_id, &inc)? {
+                return Err(owner_changed());
             }
             put_json(
                 tx,

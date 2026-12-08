@@ -18,7 +18,7 @@ use super::{
 use crate::Store;
 use crate::env::{Env, iso};
 use crate::error::Result;
-use crate::journal::{max_sequence, write_request};
+use crate::journal::write_request;
 use crate::kv::{KvRead, KvWrite};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -199,7 +199,7 @@ impl Store {
                 return Ok(None);
             };
             let mut row = record.to_row();
-            row["seen_sequence"] = json!(max_sequence(&*tx)?.to_string());
+            row["seen_sequence"] = json!(crate::journal::extant_max_sequence(&*tx)?.to_string());
             Ok(Some(row))
         })
     }

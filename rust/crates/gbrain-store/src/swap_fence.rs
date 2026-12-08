@@ -246,7 +246,9 @@ impl Store {
                 format!("run {run_id}'s route probe passed; its swap fence is accepted and stays"),
             )),
             Some(_) => {
-                tx.delete(&keys::meta("carry_finish"))?;
+                if tx.get(&keys::meta(CARRY_SEAL))?.is_none() {
+                    tx.delete(&keys::meta("carry_finish"))?;
+                }
                 tx.delete(&keys::meta(SWAP_FENCE_RECORD))
             }
         })

@@ -306,6 +306,7 @@ fn a_carried_wanted_marker_keeps_no_job_the_store_did_not_carry() {
 #[test]
 fn a_malformed_primary_now_is_invalid_argument_and_never_a_panic() {
     let s = store();
+    ensure_brain(&s);
     put_one(&s, "persistence_worktrees", worktree_row(&s, U1));
     for text in [
         "2026-01-02T03:04:0é",
@@ -327,6 +328,7 @@ fn a_malformed_primary_now_is_invalid_argument_and_never_a_panic() {
 }
 
 fn finish_with_floor(s: &Store, floor: &str) -> CarryFinish {
+    ensure_brain(s);
     s.carry_managed_finish_with_floor(SEED, RUN, None, Some(floor))
         .unwrap()
 }
@@ -372,6 +374,7 @@ fn a_sequence_floor_below_the_carried_requests_changes_nothing() {
 #[test]
 fn a_malformed_sequence_floor_is_invalid_argument_and_writes_nothing() {
     let s = store();
+    ensure_brain(&s);
     for text in ["-1", "1.5", "", "x", "18446744073709551616"] {
         let e = code(s.carry_managed_finish_with_floor(SEED, RUN, None, Some(text)));
         assert!(e.starts_with("invalid_argument"), "{text:?}: {e}");

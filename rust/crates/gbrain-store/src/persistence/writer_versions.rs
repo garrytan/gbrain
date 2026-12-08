@@ -86,6 +86,9 @@ fn newest_first(a: &Seen, b: &Seen) -> Ordering {
 
 /// When the brain started stamping writer versions: its creation time.
 pub(crate) fn read_writer_version_cutoff_in(read: &dyn KvRead) -> Result<Option<String>> {
+    if let Some(None) = super::carry::carried_writer_cutoff(read)? {
+        return Ok(None);
+    }
     let format: Option<StoredFormat> = get_json(read, &keys::meta("format"))?;
     Ok(format.map(|f| iso(f.created_at_us)))
 }
@@ -142,6 +145,9 @@ pub(crate) fn recent_writer_versions_in(
     env: &dyn Env,
     days: f64,
 ) -> Result<Vec<Value>> {
+    if let Some(None) = super::carry::carried_writer_cutoff(read)? {
+        return Ok(Vec::new());
+    }
     let format: Option<StoredFormat> = get_json(read, &keys::meta("format"))?;
     let Some(cutoff) = format.map(|f| f.created_at_us) else {
         return Ok(Vec::new());

@@ -28,11 +28,14 @@
 //! record's `brain_id` and creation time are set to `persistence_brain.brain_id` and `writer_version_cutoff`.
 
 mod derive;
+mod publication;
 mod rows;
+mod validate;
 #[cfg(test)]
 mod tests;
 
 use self::rows::{Kind, Spec, native, spec, specs};
+pub(crate) use publication::source_has_current_protocol_2;
 use crate::error::{
     CONSTRAINT_VIOLATION, INVALID_ARGUMENT, INVALID_STATE, Result, STORE_CORRUPT, StoreError,
 };
@@ -242,6 +245,11 @@ fn digest_of(read: &dyn KvRead, relation: &str) -> Result<IntervalDigest> {
         rows,
         digest: to_hex(&hasher.finalize()),
     })
+}
+
+pub(super) fn carried_writer_cutoff(read: &dyn KvRead) -> Result<Option<Option<String>>> {
+    Ok(rows_of(read, "persistence_brain")?.first()
+        .map(|row| text(row, "writer_version_cutoff").map(str::to_owned)))
 }
 
 fn rows_of(read: &dyn KvRead, relation: &str) -> Result<Vec<SeedRow>> {
@@ -686,6 +694,7 @@ impl Store {
             let (effects, max_effect_id) = super::effects::rebuild_order_index(tx)?;
             check_unique_credentials(&*tx)?;
             check_effects_name_requests(&*tx)?;
+            validate::topology(&*tx)?;
             check_native_records(&*tx)?;
             check_git_canonical(&*tx)?;
             check_writer_protocols(&*tx)?;
@@ -1021,12 +1030,14 @@ fn adopt_identity(tx: &mut dyn KvWrite) -> Result<Option<String>> {
 /// Adopts the shared-skill publication flag the carried `persistence_brain` row holds. The primary lets a source
 /// publish only through an active worktree bound to it whose current owner host and epoch have a protocol-2
 /// registration (`assertSharedSkillPersistence`; the activation guard asks the same of every such worktree). The store
-/// keeps one flag, so it adopts it only when every worktree bound to a live source meets that; otherwise it keeps the
-/// flag off (the floor as carried) and answers `not_adopted`. Returns `adopted`, `not_adopted` or `off`.
+/// keeps one flag, so it adopts it only when its carried mode is enabled and every worktree bound to a live source
+/// meets that; otherwise it keeps the flag off (the floor as carried) and answers `not_adopted`. Returns `adopted`,
+/// `not_adopted` or `off`.
 fn adopt_publication_flag(tx: &mut dyn KvWrite) -> Result<&'static str> {
     let Some(row) = rows_of(&*tx, "persistence_brain")?.into_iter().next() else {
         return Ok("off");
     };
+    let enabled = crate::persistence::brain_managed_in(&*tx)?;
     let wants = text(&row, "skill_bundles_enabled").is_some_and(|v| matches!(v, "t" | "true"));
     let floor = text(&row, "writer_protocol_floor")
         .and_then(|n| n.parse::<i64>().ok())
@@ -1034,7 +1045,7 @@ fn adopt_publication_flag(tx: &mut dyn KvWrite) -> Result<&'static str> {
     let activated = text(&row, "activated_at")
         .and_then(crate::seed::timestamp_us)
         .unwrap_or(0);
-    let adopt = wants && owners_registered(&*tx)?;
+    let adopt = enabled && wants && owners_registered(&*tx)?;
     crate::shared_skill_publication::set_publication_flag_in(tx, adopt, floor, activated)?;
     Ok(match (wants, adopt) {
         (false, _) => "off",

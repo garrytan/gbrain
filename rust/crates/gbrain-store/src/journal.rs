@@ -44,6 +44,9 @@ const COUNTERS: &str = "journal_counters";
 /// all touch one key: `journal_outstanding` for the brain and `journal_outstanding/<principal>`.
 const OUTSTANDING: &str = "journal_outstanding";
 const NEXT_SEQUENCE: &str = "next_sequence";
+/// Internal provenance: a separate metadata key says this request incremented
+/// `journal_outstanding`. It never changes serialized request bytes.
+const ADMISSION_CHARGED: &str = "journal_admission_charged";
 
 pub const PRINCIPAL_KINDS: &[&str] = &[
     "oauth_client",
@@ -147,6 +150,10 @@ fn outstanding_key(principal: Option<&str>) -> Vec<u8> {
         None => keys::meta(OUTSTANDING),
         Some(p) => keys::meta(&format!("{OUTSTANDING}/{p}")),
     }
+}
+
+fn admission_charge_key(id: &str) -> Vec<u8> {
+    keys::meta(&format!("{ADMISSION_CHARGED}/{id}"))
 }
 
 /// Format 1 kept the unfinished-request counters as one JSON `journal_counters` record; the
@@ -406,6 +413,20 @@ pub(crate) fn max_sequence(read: &dyn KvRead) -> Result<u64> {
     }
 }
 
+/// The greatest sequence held by an extant request, independent of the allocation floor.
+pub(crate) fn extant_max_sequence(read: &dyn KvRead) -> Result<u64> {
+    let mut max = 0;
+    let mut failure = None;
+    scan_prefix(read, &[keys::REQUEST], false, &mut |_, value| {
+        match serde_json::from_slice::<RequestRecord>(value) {
+            Ok(record) => max = max.max(record.sequence),
+            Err(error) => failure = Some(StoreError::from(error)),
+        }
+        failure.is_none()
+    })?;
+    failure.map_or(Ok(max), Err)
+}
+
 /// What [`rebuild_request_indexes`] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct RequestFloors {
@@ -433,6 +454,7 @@ pub(crate) fn rebuild_request_indexes(tx: &mut dyn KvWrite) -> Result<RequestFlo
     let mut floors = RequestFloors::default();
     let mut sequences = std::collections::HashSet::new();
     let mut failure = None;
+    let mut charged = Vec::new();
     scan_prefix(&*tx, &[keys::REQUEST], false, &mut |_, v| {
         let record = match serde_json::from_slice::<RequestRecord>(v) {
             Ok(record) => record,
@@ -454,6 +476,7 @@ pub(crate) fn rebuild_request_indexes(tx: &mut dyn KvWrite) -> Result<RequestFlo
         floors.requests += 1;
         floors.max_sequence = floors.max_sequence.max(record.sequence);
         if !record.terminal() {
+            charged.push(record.id.clone());
             counters.brain += 1;
             *counters
                 .principals
@@ -473,6 +496,9 @@ pub(crate) fn rebuild_request_indexes(tx: &mut dyn KvWrite) -> Result<RequestFlo
     })?;
     if let Some(e) = failure {
         return Err(e);
+    }
+    for id in charged {
+        tx.put(&admission_charge_key(&id), b"")?;
     }
     index.sort();
     if let Some(pair) = index.windows(2).find(|w| w[0].0 == w[1].0) {
@@ -656,6 +682,7 @@ fn admit_in(
         extra: Map::new(),
     };
     write_request(tx, &record)?;
+    tx.put(&admission_charge_key(&record.id), b"")?;
     tx.put(
         &keys::request_by_principal(&record.principal_kind, &record.principal_id, &request_id),
         record.id.as_bytes(),
@@ -686,6 +713,7 @@ fn finish_in(
         ));
     }
     crate::persistence::guard_deferred_transition(&record.state, &finish.state)?;
+    let charged = admission_charge_due(&*tx, &record)?;
     let now = env.now_micros();
     record.state = finish.state.clone();
     record.outcome = finish.outcome.clone();
@@ -694,11 +722,34 @@ fn finish_in(
     record.blocked_reason = finish.blocked_reason.clone();
     record.updated_at_us = now;
     record.completed_at_us = Some(now);
+    release_admission_charge(tx, &record, charged)?;
     write_request(tx, &record)?;
+    Ok(record)
+}
+
+/// A marker proves current or carried native admission. An unmarked request with no typed columns
+/// is a pre-provenance native admission and retains the old charge-compatible behavior.
+pub(crate) fn admission_charge_due(read: &dyn KvRead, record: &RequestRecord) -> Result<bool> {
+    Ok(
+        !TERMINAL.contains(&record.state.as_str())
+            && (read.get(&admission_charge_key(&record.id))?.is_some() || record.extra.is_empty()),
+    )
+}
+
+/// Releases capacity only when its admission charged it. Both completion paths use this because a
+/// carried request can finish through either one.
+pub(crate) fn release_admission_charge(
+    tx: &mut dyn KvWrite,
+    record: &RequestRecord,
+    charged: bool,
+) -> Result<()> {
+    if !charged {
+        return Ok(());
+    }
+    tx.delete(&admission_charge_key(&record.id))?;
     let pkey = principal_key(&record.principal_kind, &record.principal_id);
     tx.add_i64(&outstanding_key(None), -1)?;
-    tx.add_i64(&outstanding_key(Some(&pkey)), -1)?;
-    Ok(record)
+    tx.add_i64(&outstanding_key(Some(&pkey)), -1)
 }
 
 /// Failures of the store itself are never recorded as a write's outcome: the write may succeed

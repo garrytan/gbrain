@@ -139,7 +139,16 @@ fn principal() -> Principal {
     }
 }
 
+fn ensure_brain(s: &Store) {
+    if rows_of(&*s.read().unwrap(), "persistence_brain").unwrap().is_empty() {
+        let mut brain = brain_row_u5(s);
+        brain.insert("brain_id".into(), Some(s.brain_id()));
+        put_one(s, "persistence_brain", brain);
+    }
+}
+
 fn finish(s: &Store) -> CarryFinish {
+    ensure_brain(s);
     s.carry_managed_finish(SEED, RUN, None).unwrap()
 }
 
@@ -949,6 +958,7 @@ fn finish_rebuilds_the_request_indexes_counters_and_sequence_floor_and_answers_a
 fn finish_refuses_what_the_primary_keys_and_foreign_keys_would() {
     // Two requests on one sequence.
     let s = store();
+    ensure_brain(&s);
     put_one(
         &s,
         "persistence_requests",
@@ -971,6 +981,7 @@ fn finish_refuses_what_the_primary_keys_and_foreign_keys_would() {
     );
     // Two requests with one (principal, request id).
     let s = store();
+    ensure_brain(&s);
     put_one(
         &s,
         "persistence_requests",
@@ -988,6 +999,7 @@ fn finish_refuses_what_the_primary_keys_and_foreign_keys_would() {
     );
     // Two effects on one id, and an effect whose request was not carried.
     let s = store();
+    ensure_brain(&s);
     put_one(
         &s,
         "persistence_requests",
@@ -1006,6 +1018,7 @@ fn finish_refuses_what_the_primary_keys_and_foreign_keys_would() {
         "{e}"
     );
     let s = store();
+    ensure_brain(&s);
     put_one(&s, "persistence_effects", effect(&s, "3", U5, "git"));
     let e = code(s.carry_managed_finish(SEED, RUN, None));
     assert!(
@@ -1014,6 +1027,7 @@ fn finish_refuses_what_the_primary_keys_and_foreign_keys_would() {
     );
     // Two local writers on one credential hash.
     let s = store();
+    ensure_brain(&s);
     for (id, _sort) in [(U1, "l1"), (U2, "l2")] {
         put_one(
             &s,
@@ -1042,6 +1056,7 @@ fn finish_refuses_what_the_primary_keys_and_foreign_keys_would() {
 fn derived_relations_are_checked_against_the_records_they_stand_for() {
     // Strict sources: the primary counts one Git-canonical source, the carried sources hold none.
     let s = store();
+    ensure_brain(&s);
     put_one(
         &s,
         "git_canonical_brain",
@@ -1076,6 +1091,7 @@ fn derived_relations_are_checked_against_the_records_they_stand_for() {
     );
     // A registered writer protocol names a worktree that was not carried.
     let s = store();
+    ensure_brain(&s);
     let protocol = full(
         &s,
         "persistence_writer_protocols",
@@ -1331,6 +1347,7 @@ fn finish_checks_the_brain_mode_record_and_the_counts_of_a_relation_with_no_rows
     );
     // A native record of a relation the primary has no row for refuses too.
     let s = store();
+    ensure_brain(&s);
     put_one(&s, "persistence_worktrees", worktree_row(&s, U1));
     tamper(&s, |tx| {
         put_json(
@@ -1588,16 +1605,16 @@ fn carry_mutations_are_sealed_once_the_swap_fence_is_accepted_and_a_finish_retry
 }
 
 #[test]
-fn a_finish_after_accept_with_no_receipt_is_refused_and_a_carry_write_voids_the_receipt() {
+fn acceptance_requires_a_new_finish_after_a_carry_write_voids_the_receipt() {
     let s = store();
     put_one(&s, "persistence_worktrees", worktree_row(&s, U1));
     finish(&s);
-    // A carry write after the finish makes the receipt stale: it is voided, so an accepted store refuses.
     put_one(&s, "persistence_worktrees", worktree_row(&s, U2));
+    let e = code(s.accept_swap_fence(RUN));
+    assert!(e.starts_with("invalid_state"), "{e}");
+    let receipt = finish(&s);
     fence_accepted(&s);
-    let e = code(s.carry_managed_finish(SEED, RUN, None));
-    assert!(e.starts_with("invalid_state: carry_sealed"), "{e}");
-    assert!(e.contains("no finish receipt"), "{e}");
+    assert_eq!(finish(&s), receipt);
 }
 
 fn brain_with_skills(s: &Store) -> SeedRow {
@@ -1770,6 +1787,7 @@ fn the_shared_skill_flag_is_adopted_only_when_the_current_owner_epoch_has_a_prot
     put_one(&s, "persistence_brain", brain_with_skills(&s));
     assert_eq!(finish(&s).floors.shared_publication, "adopted");
     assert_eq!(flag(&s), (true, 2));
+
 }
 
 fn consumer(s: &Store, pid: &str, renewed_at: &str) -> SeedRow {
@@ -1796,6 +1814,7 @@ fn consumer(s: &Store, pid: &str, renewed_at: &str) -> SeedRow {
 #[test]
 fn a_consumer_row_is_taken_before_the_drain_and_finish_refuses_a_live_one_by_the_primary_clock() {
     let s = store();
+    ensure_brain(&s);
     // Pre-copy holds the consumers of a running primary: nothing refuses yet.
     let live = consumer(&s, "1", "2026-01-02 03:04:50+00");
     let stale = consumer(&s, "2", "2026-01-02 02:00:00+00");

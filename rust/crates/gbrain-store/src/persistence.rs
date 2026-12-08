@@ -57,7 +57,7 @@ use crate::config::read_config;
 use crate::env::{Env, is_uuid, iso, parse_iso};
 use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
 use crate::journal::{
-    PRINCIPAL_KINDS, Principal, RequestRecord, max_sequence, next_sequence, read_request,
+    PRINCIPAL_KINDS, Principal, RequestRecord, next_sequence, read_request,
     write_request,
 };
 use crate::kv::{KvRead, KvWrite, scan_prefix};
@@ -67,6 +67,9 @@ use serde_json::{Map, Value, json};
 
 mod binding_reads;
 mod carry;
+pub(crate) use carry::source_has_current_protocol_2;
+#[cfg(test)]
+mod accounting_tests;
 mod checkpoint_rows;
 mod checkpoint_validation;
 mod connector_attempts;
@@ -1065,7 +1068,7 @@ pub(crate) fn stamp_write_claim_in(
     let mut row = record.to_row();
     row["passed_sync"] = json!(passed_sync);
     row["seen_sequence"] = if sync_kind(&record.intent) {
-        json!(max_sequence(&*tx)?.to_string())
+        json!(crate::journal::extant_max_sequence(&*tx)?.to_string())
     } else {
         Value::Null
     };
@@ -1186,6 +1189,7 @@ pub(crate) fn complete_write_row_in(
         return Err(violation(format!("\"{}\" is not a request state", c.state)));
     }
     guard_deferred_transition(&record.state, &c.state)?;
+    let admission_charged = crate::journal::admission_charge_due(&*tx, &record)?;
     let reservation = extra_i64(&record, "terminal_reservation");
     let (effect_bytes, unfinished) = effects::effect_totals(&*tx, &c.id)?;
     // SQL sums these as exact numerics, so a sum past i64 is simply too big, never a wrapped small one.
@@ -1253,8 +1257,9 @@ pub(crate) fn complete_write_row_in(
         extra.insert("preparation_attempts".into(), json!(0));
     }
     extra.insert("terminal_reservation".into(), json!(kept));
-    write_request(tx, &record)?;
     let mut row = record.to_row();
+    crate::journal::release_admission_charge(tx, &record, admission_charged)?;
+    write_request(tx, &record)?;
     if c.probe_purges {
         let has_facts = crate::facts::purge_ledger::has_fact_purges(&*tx, &record.source_id)?;
         row["purge_has_facts"] = json!(has_facts);

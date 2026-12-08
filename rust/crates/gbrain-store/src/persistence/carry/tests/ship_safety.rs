@@ -268,3 +268,27 @@ fn ship_retention_matches_sql_like_and_nulls_first_ordering() {
     let kept = crate::persistence::receipt_compaction::newest_sync_receipts(&all);
     assert_eq!(kept, BTreeSet::from([U2.to_owned()]));
 }
+
+#[test]
+fn ship_finish_checks_every_native_worktree_reference_and_deferred_refresh() {
+    for relation in ["persistence_host_bindings", "persistence_requests", "persistence_effects", "persistence_worktree_refreshes"] {
+        let s = store();
+        ensure_brain(&s);
+        let row = match relation {
+            "persistence_host_bindings" => full(&s, relation, &[("worktree_id",U1),("host_id",U2),("local_path","/p"),("coordination_path","/c")]),
+            "persistence_requests" => { let mut r = request(&s,U3,U4,"1","queued"); r.insert("worktree_id".into(),Some(U1.into())); r },
+            "persistence_effects" => { put_one(&s,"persistence_requests",request(&s,U3,U4,"1","queued")); let mut r=effect(&s,"1",U3,"git");r.insert("worktree_id".into(),Some(U1.into()));r },
+            _ => ship_refresh(&s,U5),
+        };
+        put_one(&s,relation,row);
+        let error=s.carry_managed_finish(SEED,RUN,None).unwrap_err();
+        assert!(error.message.contains(&format!("{relation}_worktree_id_fkey")),"{error:?}");
+        assert!(s.swap_fence().unwrap().is_none());
+    }
+    let s=store();ensure_brain(&s);
+    let mut row=request(&s,U3,U4,"1","queued");
+    row.insert("deferred_refresh_id".into(),Some(U5.into()));
+    put_one(&s,"persistence_requests",row);
+    let error=s.carry_managed_finish(SEED,RUN,None).unwrap_err();
+    assert!(error.message.contains("persistence_requests_deferred_refresh_id_fkey"),"{error:?}");
+}
