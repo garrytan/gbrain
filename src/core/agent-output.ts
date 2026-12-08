@@ -359,7 +359,7 @@ export function noticeBlock(n: RenderedNotice): string {
   }
   if (n.user_message) lines.push(`user_message: ${n.user_message}`);
   for (const d of n.decisions ?? []) {
-    lines.push(`decision ${d.id}: ${inertText(d.question)} (default: ${d.default}${d.recommended ? `, recommended: ${d.recommended}` : ''})`);
+    lines.push(`decision ${d.id}: ${inertText(d.question)} (default: ${inertText(d.default, 80)}${d.recommended ? `, recommended: ${inertText(d.recommended, 80)}` : ''})`);
   }
   return lines.join('\n');
 }
