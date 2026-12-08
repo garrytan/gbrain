@@ -572,3 +572,16 @@ fn compaction_keeps_a_receipt_of_a_run_whose_cursor_is_still_open() {
     assert_eq!(candidate_ids(&s), vec![U4]);
     assert_eq!(compactable_ids(&s), vec![U4]);
 }
+
+#[test]
+fn ship_publication_rechecks_the_current_owner_epoch() {
+    let s = owned_main_store(vec![]);
+    assert_eq!(finish(&s).floors.shared_publication, "adopted");
+    s.accept_swap_fence(RUN).unwrap();
+    s.accept_worktree_owner(U1, U3).unwrap();
+    let check = crate::shared_skill_publication::SharedSkillPublicationCheck {
+        source_id: "main".into(), incarnation: U6.into(), ..Default::default()
+    };
+    assert!(s.check_shared_skill_publication(&check).is_err(),
+        "publication must not reuse the previous owner's protocol registration");
+}
