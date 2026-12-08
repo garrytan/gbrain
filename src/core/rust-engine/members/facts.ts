@@ -3,18 +3,18 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const FACTS_MEMBERS = {
-  planFactPurgeIds: 'facts_purge',
-  lockPurgeSource: 'facts_purge',
-  deletePurgedTakes: 'facts_purge',
-  deletePurgeTrustProposals: 'facts_purge',
-  deletePurgeOpenLoops: 'facts_purge',
-  deletePurgeWriteGateHolds: 'facts_purge',
-  deletePurgeWriteGateReceipts: 'facts_purge',
-  blankPurgeCoreEditNotices: 'facts_purge',
-  deletePurgedFacts: 'facts_purge',
-  deletePurgedChunks: 'facts_purge',
-  listPagesForPurgeRewrite: 'facts_purge',
-  updatePageBodyForPurge: 'facts_purge',
+  planFactPurgeIds: 'facts',
+  lockPurgeSource: 'facts',
+  deletePurgedTakes: 'facts',
+  deletePurgeTrustProposals: 'facts',
+  deletePurgeOpenLoops: 'facts',
+  deletePurgeWriteGateHolds: 'facts',
+  deletePurgeWriteGateReceipts: 'facts',
+  blankPurgeCoreEditNotices: 'facts',
+  deletePurgedFacts: 'facts',
+  deletePurgedChunks: 'facts',
+  listPagesForPurgeRewrite: 'facts',
+  updatePageBodyForPurge: 'facts',
 
   listHeldFenceCells: 'pages', // held: no Rust store member yet; served later as 'facts'
   readFenceOverlayRows: 'pages', // held: no Rust store member yet; served later as 'facts'
