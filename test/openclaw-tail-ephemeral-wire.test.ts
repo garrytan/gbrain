@@ -2165,5 +2165,51 @@ describe('OpenClaw 2026.12.4 double-assemble() lifecycle regressions (GST-5785)'
     }
   });
 
+  test('learning msg: ID on assemble #2 keeps Layout A, prompt-less reassemble of identical in-band transcript avoids Layout B duplication, and retry rebinding rejects contradictory msg: IDs', async () => {
+    const ws = makeWorkspace(['Boundary lock task']);
+    try {
+      // 1. Assemble #1 anonymous (out-of-band prompt), Assemble #2 in-band with idempotencyKey (msg: ID) -> keeps Layout A & adopts msg: ID!
+      const c1 = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const e1 = createGBrainContextEngine({ workspaceDir: ws, contextFolding: false, promptCacheMode: 'tail_ephemeral', tailCoordinator: c1 });
+      const r1 = { sessionId: 's-learn-msg', sessionKey: 'agent:main:main' };
+      const hist = [{ role: 'user', content: 'Prev' }, { role: 'assistant', content: 'Done' }];
+      await e1.assemble({ ...r1, messages: hist, prompt: 'Ship it' });
+      await e1.assemble({
+        ...r1,
+        messages: [...hist, { role: 'user', content: 'Ship it', idempotencyKey: 'ikey-99' } as never],
+        prompt: 'Ship it',
+      });
+      expect(c1.effectiveMode(r1)).toBe('model_request');
+      expect(c1.resolveForModelRequest({ ...r1, turnId: 'run:lm-1' })).toContain('Boundary lock task');
+
+      // 2. Non-SQLite in-band Layout B turn followed by prompt-less tool-loop reassemble with the identical messages array does NOT duplicate appendContext!
+      const c2 = new TurnTailCoordinator({ initialMode: 'prompt_build', hasPromptBuildHook: true });
+      const e2 = createGBrainContextEngine({ workspaceDir: ws, contextFolding: false, promptCacheMode: 'tail_ephemeral', tailCoordinator: c2 });
+      const r2 = { sessionId: 's-inband-tool-loop', sessionKey: 'agent:main:main' };
+      const inBandMsgs = [...hist, { role: 'user', content: 'Run tool' }];
+      await e2.assemble({ ...r2, messages: inBandMsgs, prompt: 'Run tool' });
+      expect(c2.handleBeforePromptBuild({ ...r2, turnId: null })?.appendContext).toContain('Boundary lock task');
+      // Prompt-less reassemble with identical inBandMsgs must preserve deliveredByPromptBuild!
+      await e2.assemble({ ...r2, messages: inBandMsgs });
+      expect(c2.handleBeforePromptBuild({ ...r2, turnId: null })).toBeUndefined();
+
+      // 3. Retry rebinding rejects a contradictory msg: ID (only a fresh run: ID may rebind a provider retry!)
+      const c3 = new TurnTailCoordinator({ initialMode: 'prompt_build', hasPromptBuildHook: true });
+      const e3 = createGBrainContextEngine({ workspaceDir: ws, contextFolding: false, promptCacheMode: 'tail_ephemeral', tailCoordinator: c3 });
+      const r3 = { sessionId: 's-contradict-msg', sessionKey: 'agent:main:main' };
+      await e3.assemble({ ...r3, messages: [], prompt: 'Current turn' });
+      expect(c3.handleBeforePromptBuild({ ...r3, turnId: 'msg:m-current' })?.appendContext).toContain('Boundary lock task');
+      await e3.assemble({ ...r3, messages: [], prompt: 'Current turn' });
+      // Delayed hook for a different message must be REJECTED (never replaces msg:m-current!)
+      expect(c3.handleBeforePromptBuild({ ...r3, turnId: 'msg:m-stale-other' })).toBeUndefined();
+      // Genuine provider retry with fresh run: ID after binding run:r1 still succeeds!
+      expect(c3.handleBeforePromptBuild({ ...r3, turnId: 'run:r-orig' })).toBeUndefined();
+      await e3.assemble({ ...r3, messages: [], prompt: 'Current turn' });
+      expect(c3.handleBeforePromptBuild({ ...r3, turnId: 'run:r-retry' })?.appendContext).toContain('Boundary lock task');
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
 });
 

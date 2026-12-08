@@ -185,6 +185,8 @@ async function assembleTailEphemeral(
   deliveryMode: EphemeralDeliveryMode,
   preTurnMessageCount: number,
   historyDigest: string,
+  rawMessageCount: number,
+  rawHistoryDigest: string,
   currentPrompt: string | null,
   attempt = 0,
 ): Promise<AssembleTurnResult> {
@@ -212,6 +214,8 @@ async function assembleTailEphemeral(
     hasPrompt: params.hasCurrentPrompt,
     messageCount: preTurnMessageCount,
     historyDigest,
+    rawMessageCount,
+    rawHistoryDigest,
     partitionKey: preBuildPartitionKey,
   });
   if (preserved) {
@@ -314,7 +318,7 @@ async function assembleTailEphemeral(
   // by omitting private additions and not staging stale content.
   if (currentWithdrawalVersion() !== withdrawalVersion) {
     if (attempt < 1) {
-      return assembleTailEphemeral(params, scope, deliveryMode, preTurnMessageCount, historyDigest, currentPrompt, attempt + 1);
+      return assembleTailEphemeral(params, scope, deliveryMode, preTurnMessageCount, historyDigest, rawMessageCount, rawHistoryDigest, currentPrompt, attempt + 1);
     }
     coordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
     return {
@@ -335,6 +339,8 @@ async function assembleTailEphemeral(
     turnId: explicitTurnId,
     preTurnMessageCount,
     preTurnHistoryDigest: historyDigest,
+    rawMessageCount,
+    rawHistoryDigest,
     prompt: currentPrompt,
     hasPrompt: params.hasCurrentPrompt,
     frozenPrefix,
@@ -407,6 +413,10 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
         : params.messages;
     const preTurnMessageCount = preTurnMessages.length;
     const historyDigest = computePreTurnHistoryDigest(preTurnMessages);
+    const rawMessageCount = params.messages.length;
+    const rawHistoryDigest = params.includesCurrentPrompt
+      ? computePreTurnHistoryDigest(params.messages)
+      : historyDigest;
     const currentPrompt = resolveCurrentPromptText(params);
     const currentMode = params.tailCoordinator.effectiveMode({
       sessionId: params.sessionId,
@@ -423,6 +433,8 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
             hasPrompt: params.hasCurrentPrompt,
             messageCount: preTurnMessageCount,
             historyDigest,
+            rawMessageCount,
+            rawHistoryDigest,
             partitionKey: preCheckPartitionKey,
           })
         : null;
@@ -439,7 +451,16 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
         },
       );
     if (deliveryMode !== 'legacy') {
-      return assembleTailEphemeral(params, scope, deliveryMode, preTurnMessageCount, historyDigest, currentPrompt);
+      return assembleTailEphemeral(
+        params,
+        scope,
+        deliveryMode,
+        preTurnMessageCount,
+        historyDigest,
+        rawMessageCount,
+        rawHistoryDigest,
+        currentPrompt,
+      );
     }
     params.tailCoordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
   }

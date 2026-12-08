@@ -220,6 +220,8 @@ export interface StagedTurnTail {
   boundRunId: string | null;
   preTurnMessageCount: number;
   preTurnHistoryDigest: string | null;
+  rawMessageCount: number;
+  rawHistoryDigest: string | null;
   promptSig: PromptSignature | null;
   partitionKey: string | null;
   frozenPrefix: string;
@@ -469,6 +471,8 @@ export class TurnTailCoordinator {
     hasPrompt: boolean;
     messageCount: number;
     historyDigest?: string | null;
+    rawMessageCount?: number;
+    rawHistoryDigest?: string | null;
     partitionKey?: string | null;
   }): StagedTurnTail | null {
     if (params.hasPrompt || params.turnId) return null;
@@ -480,15 +484,20 @@ export class TurnTailCoordinator {
     if (params.partitionKey !== undefined && existing.partitionKey !== params.partitionKey) {
       return null;
     }
-    if (params.messageCount > existing.preTurnMessageCount) return null;
-    if (
-      existing.preTurnHistoryDigest !== null &&
-      params.historyDigest !== undefined &&
-      params.historyDigest !== null &&
-      params.historyDigest !== existing.preTurnHistoryDigest
-    ) {
-      return null;
-    }
+    const matchesPreTurn =
+      params.messageCount <= existing.preTurnMessageCount &&
+      (existing.preTurnHistoryDigest === null ||
+        params.historyDigest === undefined ||
+        params.historyDigest === null ||
+        params.historyDigest === existing.preTurnHistoryDigest);
+    const matchesRaw =
+      params.rawMessageCount !== undefined &&
+      params.rawMessageCount === existing.rawMessageCount &&
+      existing.rawHistoryDigest !== null &&
+      params.rawHistoryDigest !== undefined &&
+      params.rawHistoryDigest !== null &&
+      params.rawHistoryDigest === existing.rawHistoryDigest;
+    if (!matchesPreTurn && !matchesRaw) return null;
     return existing;
   }
 
@@ -511,9 +520,16 @@ export class TurnTailCoordinator {
   private isSameTurnReassemble(existing: StagedTurnTail, incoming: TurnAssembleBoundary): boolean {
     const incomingTurnId = incoming.turnId ?? null;
     if (incomingTurnId) {
-      return sameTurnId(existing, incomingTurnId);
-    }
-    if (existing.assembleTurnId) {
+      if (sameTurnId(existing, incomingTurnId)) return true;
+      const incomingNs = turnNamespaceOf(incomingTurnId);
+      const conflictsWithExisting =
+        (existing.assembleTurnId !== null && turnNamespaceOf(existing.assembleTurnId) === incomingNs) ||
+        (incomingNs === 'run'
+          ? existing.boundRunId !== null
+          : existing.boundTurnId !== null && turnNamespaceOf(existing.boundTurnId) === incomingNs);
+      if (conflictsWithExisting) return false;
+      // First-time ID learned on assemble #2: fall through to history + prompt boundary check.
+    } else if (existing.assembleTurnId) {
       return false;
     }
     if (typeof incoming.messageCount !== 'number') {
@@ -588,6 +604,8 @@ export class TurnTailCoordinator {
     turnId: string | null;
     preTurnMessageCount: number;
     preTurnHistoryDigest?: string | null;
+    rawMessageCount?: number;
+    rawHistoryDigest?: string | null;
     prompt?: string | null;
     hasPrompt?: boolean;
     partitionKey?: string | null;
@@ -629,10 +647,16 @@ export class TurnTailCoordinator {
       sessionId: normSid,
       sessionKey: normKey,
       assembleTurnId: isSameTurn && existing ? (existing.assembleTurnId ?? params.turnId) : params.turnId,
-      boundTurnId: isSameTurn && existing ? (params.turnId ?? existing.boundTurnId) : params.turnId,
+      boundTurnId: isSameTurn && existing
+        ? (existing.boundTurnId && turnNamespaceOf(existing.boundTurnId) !== 'run'
+            ? existing.boundTurnId
+            : (params.turnId ?? existing.boundTurnId))
+        : params.turnId,
       boundRunId: isSameTurn && existing ? (incomingRunId ?? existing.boundRunId) : incomingRunId,
       preTurnMessageCount: params.preTurnMessageCount,
       preTurnHistoryDigest: params.preTurnHistoryDigest ?? (isSameTurn && existing ? existing.preTurnHistoryDigest : null),
+      rawMessageCount: params.rawMessageCount ?? params.preTurnMessageCount,
+      rawHistoryDigest: params.rawHistoryDigest ?? params.preTurnHistoryDigest ?? (isSameTurn && existing ? existing.rawHistoryDigest : null),
       promptSig: isSameTurn && existing ? (existing.promptSig ?? buildPromptSignature(params.prompt)) : buildPromptSignature(params.prompt),
       partitionKey: params.partitionKey ?? null,
       frozenPrefix: params.frozenPrefix ?? '',
@@ -675,12 +699,12 @@ export class TurnTailCoordinator {
       if (candIsRun) entry.provisionalRunRebind = false;
       return true;
     }
-    if (entry.provisionalRunRebind && candidate && (entry.boundTurnId || entry.boundRunId)) {
-      if (candIsRun && entry.boundTurnId && turnNamespaceOf(entry.boundTurnId) !== 'run') {
+    if (entry.provisionalRunRebind && candIsRun && candidate && (entry.boundTurnId || entry.boundRunId)) {
+      if (entry.boundTurnId && turnNamespaceOf(entry.boundTurnId) !== 'run') {
         entry.boundRunId = candidate;
       } else {
         entry.boundTurnId = candidate;
-        entry.boundRunId = candIsRun ? candidate : null;
+        entry.boundRunId = candidate;
       }
       entry.deliveredByPromptBuild = false;
       entry.deliveredByModelRequest = false;
