@@ -66,6 +66,9 @@ name: Rust engine
 #     that change rust/**, the loader files (src/core/rust-engine.ts, src/core/rust-engine/**) or
 #     this workflow file (a change to the cell's own steps is tested on macOS before it lands).
 #     macOS runners are the landing line's bottleneck. Covered by every push to master.
+#     A push to any other branch (the multi-user trunk, rust-engine/multiuser) runs only the Linux
+#     jobs: the scope job turns the macOS cell off for a push whose ref is not refs/heads/master.
+#     Covered by every push to master and by the pull request that lands the trunk on master.
 #   - The cargo-deny advisory check runs on a pull request only when it changes rust/** (which
 #     holds rust/Cargo.lock), so a new RustSec advisory cannot turn an unrelated pull request red.
 #     Covered by every push to master and the daily Rust engine schedule, which runs only `checks`.
@@ -194,7 +197,7 @@ on:
       - 'test/helpers/follow-*.ts'
       - '.github/workflows/rust-engine.yml'
   push:
-    branches: [master]
+    branches: [master, rust-engine/multiuser]
     paths:
       - 'rust/**'
       - 'src/core/rust-engine**'
@@ -294,6 +297,7 @@ jobs:
               grep -Eq '^(rust/|src/core/rust-engine(\.ts$|/)|\.github/workflows/rust-engine\.yml$)' <<< "$files" || macos=false
             fi
           fi
+          if [ "$EVENT" = push ] && [ "$GITHUB_REF" != refs/heads/master ]; then macos=false; fi
           # part is this cell's share of the engine test lanes, k/n: Linux runs all of them in one cell; macOS runs two
           # cells in parallel, each about half (scripts/rust-engine-pool-split.ts).
           linux='{"target":"linux-x64-glibc","runner":"ubuntu-latest","part":"1/1"}'

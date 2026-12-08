@@ -41,13 +41,13 @@ const darwinAddon = workflow.jobs['darwin-addon']!;
 const linuxAddon = workflow.jobs['linux-addon']!;
 
 // Run the scope job's own script (a push event reads no pull request) and return its matrix.
-function scopeTargets(): Cell[] {
+function scopeTargets(ref = 'refs/heads/master'): Cell[] {
   const dir = mkdtempSync(join(tmpdir(), 'scope-'));
   try {
     const out = join(dir, 'out.txt');
     writeFileSync(out, '');
     const run = Bun.spawnSync(['bash', '-c', workflow.jobs.scope!.steps![0]!.run!], {
-      env: { PATH: process.env.PATH ?? '', GITHUB_OUTPUT: out, EVENT: 'push' },
+      env: { PATH: process.env.PATH ?? '', GITHUB_OUTPUT: out, EVENT: 'push', GITHUB_REF: ref },
     });
     expect(run.exitCode).toBe(0);
     const line = readFileSync(out, 'utf8').split('\n').find(l => l.startsWith('targets='));
@@ -97,6 +97,10 @@ describe('Rust engine addon job: one cell per target part, one pool of test lane
       { target: 'darwin-arm64', runner: 'macos-26', part: '1/2' },
       { target: 'darwin-arm64', runner: 'macos-26', part: '2/2' },
     ]);
+  });
+
+  test('a push to a branch other than master (the multi-user trunk) runs the Linux cell only', () => {
+    expect(scopeTargets('refs/heads/rust-engine/multiuser')).toEqual([{ target: 'linux-x64-glibc', runner: 'ubuntu-latest', part: '1/1' }]);
   });
 
   test('has no halves and no gate jobs: the cell itself is the required check', () => {
