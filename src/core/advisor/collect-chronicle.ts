@@ -130,8 +130,8 @@ export const collectChronicle: AdvisorCollector = {
     try {
       const { recentDays } = await chronicleSettings(ctx.engine);
       const now = ctx.now ?? new Date();
-      const rows = await ctx.engine.executeRaw<{ type: string; effective_date: Date | string | null; effective_date_source: string | null; fm_date: string | null; fm_start: string | null }>(
-        `SELECT p.type, p.effective_date, p.effective_date_source, p.frontmatter->>'date' AS fm_date, p.frontmatter->>'start' AS fm_start
+      const rows = await ctx.engine.executeRaw<{ source_id: string; type: string; effective_date: Date | string | null; effective_date_source: string | null; fm_date: string | null; fm_start: string | null }>(
+        `SELECT p.source_id, p.type, p.effective_date, p.effective_date_source, p.frontmatter->>'date' AS fm_date, p.frontmatter->>'start' AS fm_start
            FROM pages p
           WHERE p.type IN ('meeting','conversation','calendar-event') AND p.deleted_at IS NULL
             AND p.updated_at > now() - interval '30 days'
@@ -140,20 +140,24 @@ export const collectChronicle: AdvisorCollector = {
               WHERE te.page_id = p.id AND te.event_page_id IS NOT NULL
             )`,
       );
-      const byType = new Map<string, number>();
+      // One finding per source: `chronicle-backfill` scans a single source (default when --source is absent).
+      const bySource = new Map<string, Map<string, number>>();
       for (const r of rows) {
         const dated = chroniclePageDate({ effectiveDate: r.effective_date, effectiveDateSource: r.effective_date_source, frontmatter: { date: r.fm_date, start: r.fm_start } });
         if (dated && dated.getTime() < now.getTime() - recentDays * 86_400_000) continue;
+        const byType = bySource.get(r.source_id) ?? new Map<string, number>();
         byType.set(r.type, (byType.get(r.type) ?? 0) + 1);
+        bySource.set(r.source_id, byType);
       }
-      const gap = [...byType.values()].reduce((a, b) => a + b, 0);
-      if (gap > 0) {
+      for (const [sourceId, byType] of bySource) {
+        const gap = [...byType.values()].reduce((a, b) => a + b, 0);
+        const isDefault = sourceId === 'default';
         findings.push({
-          id: 'chronicle_coverage_gap',
+          id: isDefault ? 'chronicle_coverage_gap' : `chronicle_coverage_gap:${sourceId}`,
           severity: 'info',
-          title: `${gap} recent meeting, conversation or calendar page(s) aren't in the timeline yet (${[...byType].map(([t, n]) => `${n} ${t}`).join(', ')})`,
+          title: `${gap} recent meeting, conversation or calendar page(s) aren't in the timeline yet (${[...byType].map(([t, n]) => `${n} ${t}`).join(', ')})${isDefault ? '' : ` in source ${sourceId}`}`,
           detail: 'Preview them, then sweep them into events if the user agrees to one paid chat call per page.',
-          fix: { command_argv: chronicleBackfillArgv({ since: daysAgo(ctx.now ?? new Date(), 30), dryRun: true }) },
+          fix: { command_argv: chronicleBackfillArgv({ sourceId: isDefault ? undefined : sourceId, since: daysAgo(now, 30), dryRun: true }) },
           collector: 'chronicle',
           ask_user: true,
         });
