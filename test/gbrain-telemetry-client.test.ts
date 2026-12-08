@@ -3,7 +3,8 @@ import * as fs from 'fs';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { telemetryEndpoint } from '../src/core/telemetry/endpoint.ts';
+import { createHash } from 'crypto';
+import { DEFAULT_TELEMETRY_KEY, DEFAULT_TELEMETRY_URL, telemetryEndpoint } from '../src/core/telemetry/endpoint.ts';
 import {
   MAX_BATCH_BYTES, MAX_BATCH_EVENTS, buildBatch, countCommand, countCrash, countErrorCode, countOperation, deploymentOf, fetchPulse,
   flushCounts, forgetInstallation, heldEvents, noteRunVersion, readSettings, recordDoctor, recordEvent, sanitize, scoreBand, sentRecords, setTier, shouldSpawnSync,
@@ -1177,5 +1178,59 @@ describe('gbrain telemetry client: a consent change is final for what came befor
       openSpy.mockRestore();
     }
     expect(Date.now() - t0).toBeLessThan(500);
+  });
+});
+
+describe('gbrain telemetry endpoint: live default and test isolation (GST-5723)', () => {
+  const PUBLISHABLE_DIGEST = '8e3bc6f7f7fbfa0522e1b1a17a9364e331c39c3b0069ca69b1c391569b7387b6';
+
+  test('returns the live shared Supabase default when test guards and overrides are unset', () =>
+    withEnv(
+      { GBRAIN_TELEMETRY_URL: undefined, GBRAIN_TELEMETRY_KEY: undefined, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined },
+      () => {
+        expect(DEFAULT_TELEMETRY_URL).toBe('https://frugpmstpnojnhfyimgv.supabase.co');
+        expect(DEFAULT_TELEMETRY_KEY).toMatch(/^sb_publishable_[A-Za-z0-9_-]+$/);
+        expect(createHash('sha256').update(DEFAULT_TELEMETRY_KEY).digest('hex')).toBe(PUBLISHABLE_DIGEST);
+        expect(telemetryEndpoint()).toEqual({ url: DEFAULT_TELEMETRY_URL, key: DEFAULT_TELEMETRY_KEY });
+      },
+    ));
+
+  test('stays blocked whenever GBRAIN_TEST_BLOCK_LIVE_TELEMETRY=1 or NODE_ENV=test', async () => {
+    await withEnv({ GBRAIN_TELEMETRY_URL: undefined, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: '1', NODE_ENV: undefined }, () => {
+      expect(telemetryEndpoint()).toBeNull();
+    });
+    await withEnv({ GBRAIN_TELEMETRY_URL: undefined, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: 'test' }, () => {
+      expect(telemetryEndpoint()).toBeNull();
+    });
+  });
+
+  test('explicit empty or whitespace GBRAIN_TELEMETRY_URL disables the endpoint even outside tests', async () => {
+    for (const empty of ['', '   ']) {
+      await withEnv({ GBRAIN_TELEMETRY_URL: empty, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, () => {
+        expect(telemetryEndpoint()).toBeNull();
+      });
+    }
+  });
+
+  test('explicit GBRAIN_TELEMETRY_URL overrides default, trims trailing slashes, and never leaks DEFAULT_TELEMETRY_KEY', async () => {
+    await withEnv({ GBRAIN_TELEMETRY_URL: 'https://telemetry.acme-example.test///', GBRAIN_TELEMETRY_KEY: undefined, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: '1' }, () => {
+      expect(telemetryEndpoint()).toEqual({ url: 'https://telemetry.acme-example.test', key: '' });
+    });
+    await withEnv({ GBRAIN_TELEMETRY_URL: 'https://telemetry.acme-example.test/', GBRAIN_TELEMETRY_KEY: 'custom-pk', GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, () => {
+      expect(telemetryEndpoint()).toEqual({ url: 'https://telemetry.acme-example.test', key: 'custom-pk' });
+    });
+  });
+
+  it('with live default active, status shows the host while usage telemetry remains off by default', () =>
+    withEnv({ GBRAIN_TELEMETRY_URL: undefined, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, () => {
+      expect(telemetryStatus()).toMatchObject({
+        tier: 'off',
+        answered: false,
+        endpoint: 'frugpmstpnojnhfyimgv.supabase.co',
+      });
+    }));
+
+  test('GBRAIN_TEST_BLOCK_LIVE_TELEMETRY is protected from cwd .env tampering', () => {
+    expect(CWD_DOTENV_PROTECTED_KEYS).toContain('GBRAIN_TEST_BLOCK_LIVE_TELEMETRY');
   });
 });
