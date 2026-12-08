@@ -86,3 +86,31 @@ fn ship_finish_waits_for_the_shared_format_publication_lock() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn ship_restore_does_not_leave_a_carried_owner_active() {
+    let s = store();
+    let mut worktree = worktree_row(&s, U1);
+    worktree.insert("owner_host_id".into(), Some(U2.into()));
+    put_one(&s, "persistence_worktrees", worktree);
+    finish(&s);
+    s.accept_swap_fence(RUN).unwrap();
+    let plan = serde_json::from_value(json!({
+        "restore_id": "ship-restore",
+        "sources": [{"id":"default", "local_path":null, "rebased_path":null}],
+        "settings": []
+    }))
+    .unwrap();
+    s.restore_quarantine(&plan).unwrap();
+    let row: Value = get_json(
+        &*s.read().unwrap(),
+        &crate::persistence::worktrees::worktree_key(U1),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(
+        row["owner_host_id"].is_null(),
+        "archived owner survives quarantine: {row}"
+    );
+    assert_ne!(row["state"], "active");
+}
