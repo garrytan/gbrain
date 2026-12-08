@@ -301,3 +301,33 @@ export async function accessTokenLive(tx: Raw, id: string): Promise<boolean> {
 export async function setAccessTokenReadSharedRevision(tx: Raw, id: string, revision: number | null): Promise<void> {
   await tx.executeRaw('UPDATE access_tokens SET read_shared_revision = $2 WHERE id = $1::uuid', [id, revision]);
 }
+
+export const ACTIVE_TOKEN_LOCK_SQL = {
+  by_id: 'SELECT * FROM access_tokens WHERE id = $1::uuid AND revoked_at IS NULL FOR UPDATE',
+  by_name: 'SELECT * FROM access_tokens WHERE name = $1 AND revoked_at IS NULL FOR UPDATE',
+} as const;
+
+export type ActiveTokenTarget = { id: string } | { name: string };
+
+export function lockActiveAccessTokens(tx: Raw, target: ActiveTokenTarget): Promise<Record<string, unknown>[]> {
+  return 'id' in target
+    ? tx.executeRaw<Record<string, unknown>>(ACTIVE_TOKEN_LOCK_SQL.by_id, [target.id])
+    : tx.executeRaw<Record<string, unknown>>(ACTIVE_TOKEN_LOCK_SQL.by_name, [target.name]);
+}
+
+export async function touchAccessTokenLastUsed(tx: Raw, id: string, unified: boolean): Promise<void> {
+  await tx.executeRaw(unified ? TOKEN_TOUCH_SQL.touch_unified : TOKEN_TOUCH_SQL.touch_legacy, [id]);
+}
+
+export function lockLegacyAccessTokens(tx: Raw): Promise<Record<string, unknown>[]> {
+  return tx.executeRaw<Record<string, unknown>>('SELECT * FROM access_tokens WHERE revoked_at IS NULL AND source_grant IS NULL ORDER BY created_at, id FOR UPDATE');
+}
+
+const TOKEN_TOUCH_SQL = {
+  touch_unified: `UPDATE access_tokens SET last_used_at = now()
+        WHERE id IN (SELECT id FROM access_tokens WHERE id = $1::uuid AND source_grant IS NOT NULL
+          AND (last_used_at IS NULL OR last_used_at < now() - interval '60 seconds') FOR UPDATE SKIP LOCKED)`,
+  touch_legacy: `UPDATE access_tokens SET last_used_at = now()
+        WHERE id IN (SELECT id FROM access_tokens WHERE id = $1::uuid
+          AND (last_used_at IS NULL OR last_used_at < now() - interval '60 seconds') FOR UPDATE SKIP LOCKED)`,
+} as const;

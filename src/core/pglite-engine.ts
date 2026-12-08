@@ -1,3 +1,4 @@
+import type {ActiveTokenTarget} from './engine-sql/access-credentials.ts';
 import type {ActiveTokenGrantField} from './engine-sql/access-credentials.ts';
 import * as purgeSlugStores from './engine-sql/purge-slug-stores.ts';
 import type {OauthClientGrantPersist} from './engine-sql/client-grants.ts';
@@ -2055,6 +2056,9 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   accessTokenLive(id: string) { return accessCredentials.accessTokenLive(this, id); }
   readActiveAccessTokenGrant(id: string, field: ActiveTokenGrantField) { return accessCredentials.readActiveAccessTokenGrant(this, id, field); }
   setAccessTokenReadSharedRevision(id: string, revision: number | null) { return accessCredentials.setAccessTokenReadSharedRevision(this, id, revision); }
+  lockActiveAccessTokens(target: ActiveTokenTarget) { return accessCredentials.lockActiveAccessTokens(this, target); }
+  lockLegacyAccessTokens() { return accessCredentials.lockLegacyAccessTokens(this); }
+  touchAccessTokenLastUsed(id: string, unified: boolean) { return accessCredentials.touchAccessTokenLastUsed(this, id, unified); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this); }
