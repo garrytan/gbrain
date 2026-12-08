@@ -75,6 +75,9 @@ describe('facts relink parseSubjects tolerance (#11241)', () => {
 
     const multilineNestedTruncated = '{"error":"invalid","example":\n{"subjects":[{"i":0,"subject":null},{"i":1,"subj';
     expect(parseSubjects(multilineNestedTruncated, 1, { allowTruncated: true })).toBeNull();
+
+    const arrayNestedTruncated = '["example",{"subjects":[{"i":0,"subject":null},';
+    expect(parseSubjects(arrayNestedTruncated, 1, { allowTruncated: true })).toBeNull();
   });
 
   test('rejects ambiguous conflicting fenced draft + unfenced final JSON and strips unclosed <think> after prose', () => {
@@ -89,6 +92,11 @@ describe('facts relink parseSubjects tolerance (#11241)', () => {
 
     const proseBeforeUnclosedThink = 'Sure, let me analyze this.\n<think>draft {"subjects":[{"i":0,"subject":null}]}';
     expect(parseSubjects(proseBeforeUnclosedThink, 1)).toBeNull();
+
+    // Case-folding characters like Turkish İ (U+0130) expand code-unit length when lowercased;
+    // tag stripping must operate on original text indices so the opening brace is never consumed.
+    const unicodeThink = '<think>\u0130</think>{"subjects":[{"i":0,"subject":"Acme Example"}]}';
+    expect(parseSubjects(unicodeThink, 1)).toEqual(new Map([[0, 'Acme Example']]));
   });
 });
 
@@ -328,14 +336,15 @@ describe('facts relink headroom, length retry, and diagnostics (#11241)', () => 
     let rateLimitCalls = 0;
     __setChatTransportForTests(async () => {
       rateLimitCalls += 1;
-      throw new Error('Request too large for gpt-5 in organization org-example on tokens per min (TPM): Limit 30000, Requested 45000.');
+      const err = Object.assign(new Error('Token limit reached: 1000 tokens per minute'), { status: 429 });
+      throw err;
     });
     await expect(judgeBatch(
       {} as BrainEngine,
       'default',
       'litellm:generic-model',
       [{ id: 52, fact: 'Rate limited note' }],
-    )).rejects.toThrow(/tokens per min/i);
+    )).rejects.toThrow(/tokens per minute/i);
     expect(rateLimitCalls).toBe(1);
   });
 });

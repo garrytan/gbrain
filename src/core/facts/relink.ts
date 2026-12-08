@@ -242,7 +242,10 @@ async function runModelTier(engine: BrainEngine, opts: RelinkOptions, report: Re
   const MAX_MODEL_DIAGNOSTICS = 5;
   const diagnostics: RelinkModelDiagnostic[] = [];
   const verdicts: ModelVerdict[] = [];
-  const unfinishedIds: number[] = [];
+  let earliestUnfinished: number | null = null;
+  const markUnfinished = (id: number) => {
+    if (earliestUnfinished === null || id < earliestUnfinished) earliestUnfinished = id;
+  };
   let budgetStopped = false;
   let i = 0;
   try {
@@ -259,7 +262,7 @@ async function runModelTier(engine: BrainEngine, opts: RelinkOptions, report: Re
           if (budgetStopped) {
             report.stopped = 'budget_exhausted';
             for (const c of eligible.slice(i + batch.length)) {
-              unfinishedIds.push(c.id);
+              markUnfinished(c.id);
               skip('budget_exhausted', c);
             }
             break;
@@ -277,7 +280,7 @@ async function runModelTier(engine: BrainEngine, opts: RelinkOptions, report: Re
     const judged = new Set(verdicts.map(v => v.id));
     for (const c of eligible.slice(i)) {
       if (!judged.has(c.id)) {
-        unfinishedIds.push(c.id);
+        markUnfinished(c.id);
         skip('budget_exhausted', c);
       }
     }
@@ -290,15 +293,15 @@ async function runModelTier(engine: BrainEngine, opts: RelinkOptions, report: Re
   const byId = new Map(eligible.map(c => [c.id, c]));
   for (const v of verdicts) {
     if (v.slug !== null) { planned.push({ id: v.id, slug: v.slug, tier: 'model', model }); continue; }
-    if (v.reason === 'budget_exhausted') unfinishedIds.push(v.id);
+    if (v.reason === 'budget_exhausted') markUnfinished(v.id);
     skip(v.reason, byId.get(v.id)!);
     if (MODEL_VERDICT_SKIP.has(v.reason)) await recordModelVerdict(engine, opts.sourceId, v.id, v.reason, model, report.run_id);
   }
   // Rewind the continuation cursor before the earliest unfinished fact so resuming with --after-id
   // visits every unjudged row in this scan page instead of jumping past it (#11241).
-  if (unfinishedIds.length > 0) {
+  if (earliestUnfinished !== null) {
     report.has_more = true;
-    report.next_after_id = Math.max(0, Math.min(...unfinishedIds) - 1);
+    report.next_after_id = Math.max(0, earliestUnfinished - 1);
   }
 }
 

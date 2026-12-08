@@ -9,6 +9,7 @@
 
 import type { BrainEngine } from '../engine.ts';
 import type { ChatResult } from '../ai/gateway.ts';
+import { readProviderFailureSignals } from '../ai/errors.ts';
 import { thinkingOffControl } from '../ai/thinking-off.ts';
 import { BudgetExhausted } from '../budget/budget-tracker.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
@@ -24,7 +25,7 @@ const RELINK_REASONING_HEADROOM_TOKENS = 4096;
 const RELINK_LENGTH_RETRY_MAX_TOKENS = 16_384;
 const DIAGNOSTIC_SNIPPET_MAX_CHARS = 200;
 const MAX_TOKENS_REJECT_RE = /\b(?:max_tokens|max_output_tokens|max_completion_tokens|context[ _-]?length|maximum context|token limit)\b|exceeds.*(?:context|max_tokens)/i;
-const RATE_LIMIT_RE = /\b(?:rate[ _-]?limit|tokens per min|requests per min|TPM|RPM|429)\b/i;
+const RATE_LIMIT_RE = /\b(?:rate[ _-]?limit|tokens per min(?:ute)?s?|requests per min(?:ute)?s?|TPM|RPM|429)\b/i;
 
 export type ModelVerdict =
   | { id: number; slug: string }
@@ -149,7 +150,8 @@ function recoverTruncatedSubjectsArray(text: string, size: number): Map<number, 
     }
     if (ch === '"' && depth > 0) inString = true;
     else if (ch === '{') { if (depth++ === 0) unclosedStart = idx; }
-    else if (ch === '}' && depth > 0 && --depth === 0) unclosedStart = -1;
+    else if (ch === '[') { depth++; }
+    else if ((ch === '}' || ch === ']') && depth > 0 && --depth === 0) unclosedStart = -1;
   }
   if (depth === 0 || unclosedStart < 0) return null;
   const root = text.slice(unclosedStart);
@@ -208,18 +210,23 @@ function recoverTruncatedSubjectsArray(text: string, size: number): Map<number, 
  * leaks draft reasoning into the parser.
  */
 function stripThinkBlocks(text: string): string {
-  const lower = text.toLowerCase();
+  const openRe = /<think>/iy;
+  const closeRe = /<\/think>/ig;
   let out = '';
   let depth = 0;
   let inString = false;
   let escaped = false;
   for (let idx = 0; idx < text.length; idx++) {
-    if (depth === 0 && !inString && lower.startsWith('<think>', idx)) {
-      const close = lower.indexOf('</think>', idx + 7);
-      if (close < 0) break;
-      out += ' ';
-      idx = close + 7;
-      continue;
+    if (depth === 0 && !inString) {
+      openRe.lastIndex = idx;
+      if (openRe.test(text)) {
+        closeRe.lastIndex = idx + 7;
+        const closeMatch = closeRe.exec(text);
+        if (!closeMatch) break;
+        out += ' ';
+        idx = closeMatch.index + closeMatch[0].length - 1;
+        continue;
+      }
     }
     const ch = text[idx]!;
     out += ch;
@@ -230,8 +237,8 @@ function stripThinkBlocks(text: string): string {
       continue;
     }
     if (ch === '"' && depth > 0) inString = true;
-    else if (ch === '{') depth++;
-    else if (ch === '}' && depth > 0) depth--;
+    else if (ch === '{' || ch === '[') depth++;
+    else if ((ch === '}' || ch === ']') && depth > 0) depth--;
   }
   return out;
 }
@@ -383,9 +390,11 @@ export async function judgeBatch(
     // exceeds their context window: fall back once to the compact batch cap when it actually lowers
     // the gateway-effective cap, without retrying rate-limit (TPM/RPM/429) rejections.
     const msg = err instanceof Error ? err.message : String(err);
+    const status = readProviderFailureSignals(err).status;
+    const isRateLimitOrServer = status === 429 || (status !== undefined && status >= 500) || RATE_LIMIT_RE.test(msg);
     const baseEffective = thinkingOffOutputCap(model, baseMaxTokens);
     if (baseEffective < effectiveMaxTokens && !(err instanceof BudgetExhausted) && (err as Error)?.name !== 'AbortError'
-      && MAX_TOKENS_REJECT_RE.test(msg) && !RATE_LIMIT_RE.test(msg)) {
+      && MAX_TOKENS_REJECT_RE.test(msg) && !isRateLimitOrServer) {
       requestedMaxTokens = baseMaxTokens;
       effectiveMaxTokens = baseEffective;
       result = await chat({
