@@ -6,19 +6,19 @@
  *
  * Design guarantees:
  *   1. Collapses streaming assistant chunks sharing (sessionId, message.id |
- *      requestId) so partial chunks are never double-counted, and reconciles
- *      later more-complete observations when re-importing active transcripts.
- *   2. Deterministic shared event_id ("cc:req:<requestId>") and run_key
- *      ("claude_code:<sessionId>") so JSONL + OTel observers deduplicate
- *      cleanly; OTel events lacking a stable request ID are skipped for
- *      sessions with authoritative transcript observations instead of
- *      double-billing.
+ *      requestId) and reconciles later more-complete observations in place
+ *      without downgrading measured cache counters.
+ *   2. Deterministic shared event_id ("cc:req:<requestId>") and explicit
+ *      transcript provenance in import_watermarks so JSONL + OTel observers
+ *      deduplicate cleanly regardless of import order (without falsely
+ *      treating OTel cc:req: rows as proof of a transcript).
  *   3. Distinguishes absent cache counters (cache_status: "unavailable", null
  *      counters) from explicit numeric zero measurements.
- *   4. Defers unresolved tool_use calls until their tool_result arrives.
- *   5. Projects agent_runs from the deduplicated destination usage_events for
- *      each affected session so time windows and split fragments reconcile
- *      with zero drift.
+ *   4. Joins tool_use and tool_result across split transcript files and
+ *      separate imports before emitting tool_events.
+ *   5. Executes provenance checks, ingestion, and agent_runs projection inside
+ *      one BEGIN IMMEDIATE SQLite write transaction, preserving in-window
+ *      transcript time bounds while summing deduplicated destination tokens.
  *   6. Stores zero prompt text, assistant text, or tool arguments/outputs.
  */
 import type { Database } from 'bun:sqlite';
@@ -62,15 +62,41 @@ export interface ImportClaudeCodeResponse {
   };
 }
 
+const TRANSCRIPT_PROVENANCE_SOURCE = 'claude_code:transcript';
+const PENDING_TOOL_SOURCE = 'claude_code:pending_tool';
+
 interface ParsedOtelUsage {
   record: UsageEventRecord;
   hasStableRequestId: boolean;
+}
+
+interface PendingToolUse {
+  toolUseId: string;
+  sessionId: string;
+  runId: string;
+  toolName: string;
+  tsMs: number;
+}
+
+interface ResolvedToolResult {
+  toolUseId: string;
+  sessionId: string;
+  success: boolean;
+  tsMs: number;
+}
+
+interface TimeBounds {
+  startMs: number;
+  endMs: number;
 }
 
 interface ParsedClaudeFile {
   sourceKind: 'jsonl' | 'otel';
   usage: ParsedOtelUsage[];
   tools: ToolEventRecord[];
+  toolUses: PendingToolUse[];
+  toolResults: ResolvedToolResult[];
+  sessionBounds: Map<string, TimeBounds>;
 }
 
 function parseTimestampMs(raw: unknown): number | null {
@@ -87,6 +113,12 @@ function parseTimestampMs(raw: unknown): number | null {
     if (Number.isFinite(parsed)) return parsed;
   }
   return null;
+}
+
+function rawTimestampPrecisionKey(raw: unknown, fallbackMs: number): string {
+  if (typeof raw === 'string' && raw.trim()) return raw.trim();
+  if (typeof raw === 'number' && Number.isFinite(raw)) return String(raw);
+  return String(fallbackMs);
 }
 
 function nonNegInt(raw: unknown): number {
@@ -117,6 +149,16 @@ function canonicalClaudeEventId(
   if (requestId) return `cc:req:${requestId}`;
   if (messageId) return `cc:msg:${sessionId}:${messageId}`;
   return `cc:line:${sessionId}:${fallbackKey}`;
+}
+
+function mergeBounds(map: Map<string, TimeBounds>, sid: string, tsMs: number): void {
+  const cur = map.get(sid);
+  if (!cur) {
+    map.set(sid, { startMs: tsMs, endMs: tsMs });
+  } else {
+    if (tsMs < cur.startMs) cur.startMs = tsMs;
+    if (tsMs > cur.endMs) cur.endMs = tsMs;
+  }
 }
 
 function collectInputFiles(targetPath: string): string[] {
@@ -162,9 +204,13 @@ function parseOtelRecord(
   eventName: string,
   attrs: Record<string, string | number | boolean>,
   tsMs: number,
+  rawTsKey: string,
+  upstreamId: string | null,
+  occurrenceCounts: Map<string, number>,
   index: number,
   outUsage: ParsedOtelUsage[],
   outTools: ToolEventRecord[],
+  sessionBounds: Map<string, TimeBounds>,
 ): void {
   const sessionId = String(attrs['session.id'] ?? attrs.session_id ?? 'unknown').trim() || 'unknown';
   const sessionKey = `claude_code:session:${sessionId}`;
@@ -173,6 +219,7 @@ function parseOtelRecord(
     : attrs['run.id'] ? String(attrs['run.id']).trim()
     : null;
   const runKey = `claude_code:${sessionId}`;
+  mergeBounds(sessionBounds, sessionId, tsMs);
 
   if (eventName === 'claude_code.api_request' || eventName === 'api_request') {
     const model = String(attrs.model ?? '').trim();
@@ -185,9 +232,21 @@ function parseOtelRecord(
     );
     const cacheStatus: CacheStatus = cacheRead !== null && cacheWrite !== null ? 'measured' : 'unavailable';
     const provider = String(attrs.provider ?? '').trim() || inferProviderForModel(model);
-    const eventId = requestId
-      ? `cc:req:${requestId}`
-      : `cc:otel:${sessionId}:${tsMs}:${model}:${inputTokens}:${outputTokens}:${cacheRead ?? 'n'}:${cacheWrite ?? 'n'}`;
+
+    let eventId: string;
+    if (requestId) {
+      eventId = `cc:req:${requestId}`;
+    } else if (upstreamId) {
+      eventId = `cc:otel:id:${sessionId}:${upstreamId}`;
+    } else {
+      // Preserve full source timestamp precision + intra-export occurrence index so
+      // distinct same-millisecond requests are never collapsed into a false replay,
+      // while re-importing the same export file stays 100% idempotent.
+      const baseTuple = `${sessionId}:${rawTsKey}:${model}:${inputTokens}:${outputTokens}:${cacheRead ?? 'n'}:${cacheWrite ?? 'n'}`;
+      const occ = occurrenceCounts.get(baseTuple) ?? 0;
+      occurrenceCounts.set(baseTuple, occ + 1);
+      eventId = `cc:otel:${baseTuple}#${occ}`;
+    }
 
     outUsage.push({
       hasStableRequestId: Boolean(requestId),
@@ -221,7 +280,7 @@ function parseOtelRecord(
   } else if (eventName === 'claude_code.tool_result' || eventName === 'tool_result') {
     const toolName = String(attrs.tool_name ?? attrs['tool.name'] ?? '').trim();
     if (!toolName) return;
-    const callId = String(attrs.tool_call_id ?? attrs['tool.call_id'] ?? `otel-tool-${tsMs}-${index}`).trim();
+    const callId = String(attrs.tool_call_id ?? attrs['tool.call_id'] ?? `otel-tool-${rawTsKey}-${index}`).trim();
     const successRaw = attrs.success;
     const success = typeof successRaw === 'boolean' ? successRaw : String(successRaw ?? 'true') !== 'false';
     const duration = optionalNonNegInt(attrs.duration_ms);
@@ -246,12 +305,28 @@ function parseOtelRecord(
   }
 }
 
+function extractUpstreamOtelId(
+  recordObj: Record<string, unknown>,
+  attrs: Record<string, string | number | boolean>,
+): string | null {
+  const attrId = attrs['log.id'] ?? attrs['event.id'] ?? attrs['sequence.id'] ?? attrs.id;
+  if (typeof attrId === 'string' && attrId.trim()) return attrId.trim();
+  if (typeof attrId === 'number' && Number.isFinite(attrId)) return String(attrId);
+  const spanId = typeof recordObj.spanId === 'string' && recordObj.spanId.trim() ? recordObj.spanId.trim() : null;
+  const traceId = typeof recordObj.traceId === 'string' && recordObj.traceId.trim() ? recordObj.traceId.trim() : null;
+  if (traceId && spanId) return `${traceId}:${spanId}`;
+  if (spanId) return spanId;
+  return null;
+}
+
 function collectOtelFromObject(
   obj: Record<string, unknown>,
   fallbackNowMs: number,
   counter: { idx: number },
+  occurrenceCounts: Map<string, number>,
   usage: ParsedOtelUsage[],
   tools: ToolEventRecord[],
+  sessionBounds: Map<string, TimeBounds>,
 ): void {
   if (Array.isArray(obj.resourceLogs)) {
     const resourceLogs = obj.resourceLogs as Array<{
@@ -265,8 +340,11 @@ function collectOtelFromObject(
           const bodyObj = lr.body as { stringValue?: string } | string | undefined;
           const bodyName = typeof bodyObj === 'string' ? bodyObj : bodyObj?.stringValue ?? '';
           const eventName = String(attrs['event.name'] ?? bodyName ?? '');
-          const tsMs = parseTimestampMs(lr.timeUnixNano ?? lr.observedTimeUnixNano ?? lr.timestamp) ?? fallbackNowMs;
-          parseOtelRecord(eventName, attrs, tsMs, counter.idx++, usage, tools);
+          const rawTs = lr.timeUnixNano ?? lr.observedTimeUnixNano ?? lr.timestamp;
+          const tsMs = parseTimestampMs(rawTs) ?? fallbackNowMs;
+          const rawTsKey = rawTimestampPrecisionKey(rawTs, tsMs);
+          const upstreamId = extractUpstreamOtelId(lr, attrs);
+          parseOtelRecord(eventName, attrs, tsMs, rawTsKey, upstreamId, occurrenceCounts, counter.idx++, usage, tools, sessionBounds);
         }
       }
     }
@@ -277,15 +355,20 @@ function collectOtelFromObject(
   const bodyObj = obj.body as { stringValue?: string } | string | undefined;
   const bodyName = typeof bodyObj === 'string' ? bodyObj : bodyObj?.stringValue ?? '';
   const eventName = String(attrs['event.name'] ?? obj.event_name ?? obj.name ?? bodyName ?? '');
-  const tsMs = parseTimestampMs(obj.timeUnixNano ?? obj.timestamp_ms ?? obj.timestamp) ?? fallbackNowMs;
-  parseOtelRecord(eventName, attrs, tsMs, counter.idx++, usage, tools);
+  const rawTs = obj.timeUnixNano ?? obj.timestamp_ms ?? obj.timestamp;
+  const tsMs = parseTimestampMs(rawTs) ?? fallbackNowMs;
+  const rawTsKey = rawTimestampPrecisionKey(rawTs, tsMs);
+  const upstreamId = extractUpstreamOtelId(obj, attrs);
+  parseOtelRecord(eventName, attrs, tsMs, rawTsKey, upstreamId, occurrenceCounts, counter.idx++, usage, tools, sessionBounds);
 }
 
 function parseOtelFile(content: string, fallbackNowMs: number): ParsedClaudeFile {
   const usage: ParsedOtelUsage[] = [];
   const tools: ToolEventRecord[] = [];
+  const sessionBounds = new Map<string, TimeBounds>();
+  const occurrenceCounts = new Map<string, number>();
   const trimmed = content.trim();
-  if (!trimmed) return { sourceKind: 'otel', usage, tools };
+  if (!trimmed) return { sourceKind: 'otel', usage, tools, toolUses: [], toolResults: [], sessionBounds };
 
   const counter = { idx: 0 };
   let parsedFull: unknown = null;
@@ -296,11 +379,11 @@ function parseOtelFile(content: string, fallbackNowMs: number): ParsedClaudeFile
   if (Array.isArray(parsedFull)) {
     for (const item of parsedFull) {
       if (item && typeof item === 'object' && !Array.isArray(item)) {
-        collectOtelFromObject(item as Record<string, unknown>, fallbackNowMs, counter, usage, tools);
+        collectOtelFromObject(item as Record<string, unknown>, fallbackNowMs, counter, occurrenceCounts, usage, tools, sessionBounds);
       }
     }
   } else if (parsedFull && typeof parsedFull === 'object') {
-    collectOtelFromObject(parsedFull as Record<string, unknown>, fallbackNowMs, counter, usage, tools);
+    collectOtelFromObject(parsedFull as Record<string, unknown>, fallbackNowMs, counter, occurrenceCounts, usage, tools, sessionBounds);
   } else {
     for (const line of trimmed.split(/\r?\n/)) {
       const l = line.trim();
@@ -308,19 +391,25 @@ function parseOtelFile(content: string, fallbackNowMs: number): ParsedClaudeFile
       let obj: unknown;
       try { obj = JSON.parse(l); } catch { continue; }
       if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
-        collectOtelFromObject(obj as Record<string, unknown>, fallbackNowMs, counter, usage, tools);
+        collectOtelFromObject(obj as Record<string, unknown>, fallbackNowMs, counter, occurrenceCounts, usage, tools, sessionBounds);
       }
     }
   }
 
-  return { sourceKind: 'otel', usage, tools };
+  return { sourceKind: 'otel', usage, tools, toolUses: [], toolResults: [], sessionBounds };
 }
 
-function parseClaudeJsonlTranscript(filePath: string, content: string, fallbackNowMs: number): ParsedClaudeFile {
+function parseClaudeJsonlTranscript(
+  filePath: string,
+  content: string,
+  fallbackNowMs: number,
+  inWindow: (tsMs: number) => boolean,
+): ParsedClaudeFile {
   const defaultSessionId = basename(filePath, '.jsonl');
   const collapsedUsage = new Map<string, UsageEventRecord>();
-  const toolUses = new Map<string, { sessionId: string; runId: string; toolName: string; tsMs: number }>();
-  const toolResults = new Map<string, { success: boolean; tsMs: number }>();
+  const toolUses: PendingToolUse[] = [];
+  const toolResults: ResolvedToolResult[] = [];
+  const sessionBounds = new Map<string, TimeBounds>();
 
   let lineIndex = 0;
   for (const rawLine of content.split(/\r?\n/)) {
@@ -334,6 +423,9 @@ function parseClaudeJsonlTranscript(filePath: string, content: string, fallbackN
       ? entry.sessionId.trim()
       : defaultSessionId;
     const tsMs = parseTimestampMs(entry.timestamp) ?? fallbackNowMs;
+    if (inWindow(tsMs)) {
+      mergeBounds(sessionBounds, sessionId, tsMs);
+    }
 
     const msg = entry.message as Record<string, unknown> | undefined;
     if (!msg || typeof msg !== 'object') continue;
@@ -350,13 +442,15 @@ function parseClaudeJsonlTranscript(filePath: string, content: string, fallbackN
         if (!blk || typeof blk !== 'object') continue;
         const b = blk as Record<string, unknown>;
         if (b.type === 'tool_use' && typeof b.id === 'string' && typeof b.name === 'string') {
-          toolUses.set(b.id, { sessionId, runId, toolName: b.name, tsMs });
+          if (inWindow(tsMs)) {
+            toolUses.push({ toolUseId: b.id, sessionId, runId, toolName: b.name, tsMs });
+          }
         }
       }
 
       const usage = msg.usage as Record<string, unknown> | undefined;
       const model = typeof msg.model === 'string' ? msg.model.trim() : '';
-      if (usage && typeof usage === 'object' && model) {
+      if (usage && typeof usage === 'object' && model && inWindow(tsMs)) {
         const inputTokens = nonNegInt(usage.input_tokens);
         const outputTokens = nonNegInt(usage.output_tokens);
         const cacheRead = optionalNonNegInt(usage.cache_read_input_tokens ?? usage.cache_read_tokens);
@@ -392,7 +486,6 @@ function parseClaudeJsonlTranscript(filePath: string, content: string, fallbackN
           prompt_prefix_hash: null,
         };
         const prev = collapsedUsage.get(eventId);
-        // Keep the latest / highest-output chunk for the same requestId/message.id
         if (!prev || candidate.output_tokens >= prev.output_tokens) {
           collapsedUsage.set(eventId, candidate);
         }
@@ -403,7 +496,9 @@ function parseClaudeJsonlTranscript(filePath: string, content: string, fallbackN
         if (!blk || typeof blk !== 'object') continue;
         const b = blk as Record<string, unknown>;
         if (b.type === 'tool_result' && typeof b.tool_use_id === 'string') {
-          toolResults.set(b.tool_use_id, { success: b.is_error !== true, tsMs });
+          if (inWindow(tsMs)) {
+            toolResults.push({ toolUseId: b.tool_use_id, sessionId, success: b.is_error !== true, tsMs });
+          }
         }
       }
     }
@@ -414,41 +509,114 @@ function parseClaudeJsonlTranscript(filePath: string, content: string, fallbackN
     hasStableRequestId: true,
   }));
 
-  // Emit tool_events only once their tool_result has been observed so pending
-  // calls in active transcripts are never prematurely recorded as successful.
-  const toolRecords: ToolEventRecord[] = [];
-  for (const [toolUseId, tu] of toolUses.entries()) {
-    const res = toolResults.get(toolUseId);
-    if (!res) continue;
-    const durationMs = Math.max(0, res.tsMs - tu.tsMs);
-    const toolSessionKey = `claude_code:session:${tu.sessionId}`;
-    const toolRunKey = `claude_code:${tu.sessionId}`;
-    toolRecords.push({
-      contract_version: 'v1',
-      record_type: 'tool_event',
-      event_id: `cc:tool:${toolUseId}`,
-      source_db_id: null,
-      source_row_id: null,
-      timestamp_ms: tu.tsMs,
-      harness: 'claude_code',
-      client: 'cli',
-      agent_id: 'claude-code',
-      session_id: tu.sessionId,
-      session_key: toolSessionKey,
-      run_id: tu.runId,
-      run_key: toolRunKey,
-      tool_name: tu.toolName,
-      success: res.success,
-      duration_ms: durationMs,
-    });
+  return { sourceKind: 'jsonl', usage: usageRecords, tools: [], toolUses, toolResults, sessionBounds };
+}
+
+function encodePendingToolKey(tu: PendingToolUse): string {
+  return JSON.stringify([tu.toolUseId, tu.sessionId, tu.runId, tu.toolName]);
+}
+
+function decodePendingToolRow(tableName: string, tsMs: number): PendingToolUse | null {
+  try {
+    const parsed = JSON.parse(tableName) as unknown;
+    if (!Array.isArray(parsed) || parsed.length !== 4) return null;
+    const [toolUseId, sessionId, runId, toolName] = parsed;
+    if (typeof toolUseId !== 'string' || typeof sessionId !== 'string' || typeof runId !== 'string' || typeof toolName !== 'string') {
+      return null;
+    }
+    return { toolUseId, sessionId, runId, toolName, tsMs };
+  } catch {
+    return null;
+  }
+}
+
+function resolveBatchAndPersistedTools(
+  db: Database,
+  batchUses: readonly PendingToolUse[],
+  batchResults: readonly ResolvedToolResult[],
+  nowMs: number,
+): ToolEventRecord[] {
+  const usesByKey = new Map<string, PendingToolUse>();
+  const persistedKeyByComposite = new Map<string, string>();
+
+  // Load any pending tool_use metadata retained from earlier partial/fragment imports
+  const existingPending = db
+    .prepare('SELECT table_name, last_timestamp_ms FROM import_watermarks WHERE source_db_id = $src')
+    .all({ $src: PENDING_TOOL_SOURCE }) as Array<{ table_name: string; last_timestamp_ms: number | null }>;
+  for (const row of existingPending) {
+    const decoded = decodePendingToolRow(row.table_name, Number(row.last_timestamp_ms ?? nowMs));
+    if (!decoded) continue;
+    const comp = `${decoded.sessionId}\0${decoded.toolUseId}`;
+    usesByKey.set(comp, decoded);
+    persistedKeyByComposite.set(comp, row.table_name);
   }
 
-  return { sourceKind: 'jsonl', usage: usageRecords, tools: toolRecords };
+  // Merge current batch tool_uses
+  for (const tu of batchUses) {
+    const comp = `${tu.sessionId}\0${tu.toolUseId}`;
+    usesByKey.set(comp, tu);
+  }
+
+  const resultsByKey = new Map<string, ResolvedToolResult>();
+  for (const tr of batchResults) {
+    resultsByKey.set(`${tr.sessionId}\0${tr.toolUseId}`, tr);
+  }
+
+  const upsertPending = db.prepare(`
+    INSERT INTO import_watermarks (source_db_id, table_name, last_row_id, last_timestamp_ms, updated_at_ms)
+    VALUES ($src, $tbl, 1, $ts_ms, $now_ms)
+    ON CONFLICT(source_db_id, table_name) DO UPDATE SET
+      last_timestamp_ms = excluded.last_timestamp_ms,
+      updated_at_ms = excluded.updated_at_ms
+  `);
+  const deletePending = db.prepare(
+    'DELETE FROM import_watermarks WHERE source_db_id = $src AND table_name = $tbl',
+  );
+
+  const resolvedRecords: ToolEventRecord[] = [];
+  for (const [comp, tu] of usesByKey.entries()) {
+    const res = resultsByKey.get(comp);
+    if (res) {
+      const toolSessionKey = `claude_code:session:${tu.sessionId}`;
+      const toolRunKey = `claude_code:${tu.sessionId}`;
+      resolvedRecords.push({
+        contract_version: 'v1',
+        record_type: 'tool_event',
+        event_id: `cc:tool:${tu.toolUseId}`,
+        source_db_id: null,
+        source_row_id: null,
+        timestamp_ms: tu.tsMs,
+        harness: 'claude_code',
+        client: 'cli',
+        agent_id: 'claude-code',
+        session_id: tu.sessionId,
+        session_key: toolSessionKey,
+        run_id: tu.runId,
+        run_key: toolRunKey,
+        tool_name: tu.toolName,
+        success: res.success,
+        duration_ms: Math.max(0, res.tsMs - tu.tsMs),
+      });
+      const persistedTbl = persistedKeyByComposite.get(comp);
+      if (persistedTbl) {
+        deletePending.run({ $src: PENDING_TOOL_SOURCE, $tbl: persistedTbl });
+      }
+    } else if (!persistedKeyByComposite.has(comp)) {
+      upsertPending.run({
+        $src: PENDING_TOOL_SOURCE,
+        $tbl: encodePendingToolKey(tu),
+        $ts_ms: tu.tsMs,
+        $now_ms: nowMs,
+      });
+    }
+  }
+  return resolvedRecords;
 }
 
 function projectClaudeRunsFromDb(
   db: Database,
   affectedSessions: ReadonlySet<string>,
+  inWindowBounds: ReadonlyMap<string, TimeBounds>,
   nowMs: number,
 ): number {
   if (affectedSessions.size === 0) return 0;
@@ -461,6 +629,9 @@ function projectClaudeRunsFromDb(
     FROM usage_events
     WHERE harness = 'claude_code' AND session_id = $sid
   `);
+  const queryExistingRun = db.prepare(
+    'SELECT started_at_ms, ended_at_ms FROM agent_runs WHERE run_key = $run_key',
+  );
   const upsertExactRun = db.prepare(`
     INSERT INTO agent_runs (
       run_key, harness, client, agent_id, session_key, trigger_kind, status,
@@ -490,12 +661,31 @@ function projectClaudeRunsFromDb(
     if (!agg || agg.event_count === 0 || agg.start_ms === null || agg.end_ms === null) continue;
     const runKey = `claude_code:${sid}`;
     const sessionKey = `claude_code:session:${sid}`;
+    const existing = queryExistingRun.get({ $run_key: runKey }) as {
+      started_at_ms: number;
+      ended_at_ms: number | null;
+    } | null;
+    const bounds = inWindowBounds.get(sid);
+
+    let startMs = Number(agg.start_ms);
+    let endMs = Number(agg.end_ms);
+    if (bounds) {
+      startMs = Math.min(startMs, bounds.startMs);
+      endMs = Math.max(endMs, bounds.endMs);
+    }
+    if (existing) {
+      startMs = Math.min(startMs, Number(existing.started_at_ms));
+      if (existing.ended_at_ms !== null) {
+        endMs = Math.max(endMs, Number(existing.ended_at_ms));
+      }
+    }
+
     upsertExactRun.run({
       $run_key: runKey,
       $session_key: sessionKey,
-      $started_at_ms: Number(agg.start_ms),
-      $ended_at_ms: Number(agg.end_ms),
-      $duration_ms: Math.max(0, Number(agg.end_ms) - Number(agg.start_ms)),
+      $started_at_ms: startMs,
+      $ended_at_ms: endMs,
+      $duration_ms: Math.max(0, endMs - startMs),
       $input_tokens: Number(agg.input_tokens),
       $output_tokens: Number(agg.output_tokens),
       $updated_at_ms: nowMs,
@@ -531,15 +721,23 @@ export function importClaudeCodeUsage(
 
   const jsonlUsage: UsageEventRecord[] = [];
   const otelUsage: ParsedOtelUsage[] = [];
-  const allTools: ToolEventRecord[] = [];
+  const otelTools: ToolEventRecord[] = [];
+  const batchToolUses: PendingToolUse[] = [];
+  const batchToolResults: ResolvedToolResult[] = [];
   const jsonlSessionsInBatch = new Set<string>();
+  const mergedBounds = new Map<string, TimeBounds>();
 
   for (const file of files) {
     const content = readFileSync(file, 'utf8');
     const resolvedFormat = detectFormat(file, content, format);
     const parsed = resolvedFormat === 'otel'
       ? parseOtelFile(content, nowMs)
-      : parseClaudeJsonlTranscript(file, content, nowMs);
+      : parseClaudeJsonlTranscript(file, content, nowMs, inWindow);
+
+    for (const [sid, b] of parsed.sessionBounds.entries()) {
+      if (inWindow(b.startMs)) mergeBounds(mergedBounds, sid, b.startMs);
+      if (inWindow(b.endMs)) mergeBounds(mergedBounds, sid, b.endMs);
+    }
 
     for (const item of parsed.usage) {
       if (!inWindow(item.record.timestamp_ms)) continue;
@@ -553,54 +751,100 @@ export function importClaudeCodeUsage(
     }
     for (const tool of parsed.tools) {
       if (!inWindow(tool.timestamp_ms)) continue;
-      allTools.push(tool);
+      otelTools.push(tool);
     }
+    batchToolUses.push(...parsed.toolUses);
+    batchToolResults.push(...parsed.toolResults);
   }
 
   let uncorrelatedOtelSkipped = 0;
 
   const outcome = withUsageLedger(opts, (db) => {
-    const existingTranscriptSessions = new Set<string>(jsonlSessionsInBatch);
-    const needDbCheck = new Set<string>();
-    for (const item of otelUsage) {
-      const sid = String(item.record.session_id ?? '').trim() || 'unknown';
-      if (!item.hasStableRequestId && !existingTranscriptSessions.has(sid)) {
-        needDbCheck.add(sid);
-      }
-    }
-    if (needDbCheck.size > 0) {
-      const checkStmt = db.prepare(`
-        SELECT 1 AS hit FROM usage_events
-        WHERE harness = 'claude_code' AND session_id = $sid AND event_id NOT LIKE 'cc:otel:%'
-        LIMIT 1
+    // Acquire the SQLite write lock up front so provenance checks, superseding
+    // uncorrelated OTel rows, event ingestion, tool resolution, and agent_runs
+    // projection execute as one atomic, serialized unit.
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const checkTranscript = db.prepare(
+        'SELECT 1 AS hit FROM import_watermarks WHERE source_db_id = $src AND table_name = $sid LIMIT 1',
+      );
+      const recordTranscript = db.prepare(`
+        INSERT INTO import_watermarks (source_db_id, table_name, last_row_id, last_timestamp_ms, updated_at_ms)
+        VALUES ($src, $sid, 1, $ts_ms, $now_ms)
+        ON CONFLICT(source_db_id, table_name) DO UPDATE SET
+          last_timestamp_ms = MAX(COALESCE(import_watermarks.last_timestamp_ms, 0), COALESCE(excluded.last_timestamp_ms, 0)),
+          updated_at_ms = excluded.updated_at_ms
       `);
-      for (const sid of needDbCheck) {
-        if (checkStmt.get({ $sid: sid })) {
-          existingTranscriptSessions.add(sid);
+      const deleteUncorrelatedOtel = db.prepare(`
+        DELETE FROM usage_events
+        WHERE harness = 'claude_code' AND session_id = $sid AND event_id LIKE 'cc:otel:%'
+      `);
+
+      // For any session receiving authoritative JSONL transcript usage in this batch,
+      // record explicit transcript provenance and supersede any prior uncorrelated
+      // ID-less OTel rows for that session (order-independent dedupe).
+      for (const sid of jsonlSessionsInBatch) {
+        deleteUncorrelatedOtel.run({ $sid: sid });
+        const b = mergedBounds.get(sid);
+        recordTranscript.run({
+          $src: TRANSCRIPT_PROVENANCE_SOURCE,
+          $sid: sid,
+          $ts_ms: b ? b.endMs : nowMs,
+          $now_ms: nowMs,
+        });
+      }
+
+      const sessionsWithTranscript = new Set<string>(jsonlSessionsInBatch);
+      const needProvCheck = new Set<string>();
+      for (const item of otelUsage) {
+        const sid = String(item.record.session_id ?? '').trim() || 'unknown';
+        if (!item.hasStableRequestId && !sessionsWithTranscript.has(sid)) {
+          needProvCheck.add(sid);
         }
       }
-    }
-
-    const acceptedOtelUsage: UsageEventRecord[] = [];
-    for (const item of otelUsage) {
-      const sid = String(item.record.session_id ?? '').trim() || 'unknown';
-      if (!item.hasStableRequestId && existingTranscriptSessions.has(sid)) {
-        uncorrelatedOtelSkipped += 1;
-        continue;
+      for (const sid of needProvCheck) {
+        if (checkTranscript.get({ $src: TRANSCRIPT_PROVENANCE_SOURCE, $sid: sid })) {
+          sessionsWithTranscript.add(sid);
+        }
       }
-      acceptedOtelUsage.push(item.record);
+
+      const acceptedOtelUsage: UsageEventRecord[] = [];
+      for (const item of otelUsage) {
+        const sid = String(item.record.session_id ?? '').trim() || 'unknown';
+        if (!item.hasStableRequestId && sessionsWithTranscript.has(sid)) {
+          uncorrelatedOtelSkipped += 1;
+          continue;
+        }
+        acceptedOtelUsage.push(item.record);
+      }
+
+      const resolvedJsonlTools = resolveBatchAndPersistedTools(db, batchToolUses, batchToolResults, nowMs);
+      const recordsToIngest: UsageLedgerRecord[] = [
+        ...jsonlUsage,
+        ...acceptedOtelUsage,
+        ...otelTools,
+        ...resolvedJsonlTools,
+      ];
+      const counts = ingestRecordsIntoDb(db, recordsToIngest, {
+        defaultHarness: 'claude_code',
+        nowMs,
+        skipTransaction: true,
+      });
+
+      const affectedSessions = new Set<string>();
+      for (const u of jsonlUsage) affectedSessions.add(String(u.session_id ?? '').trim() || 'unknown');
+      for (const u of acceptedOtelUsage) affectedSessions.add(String(u.session_id ?? '').trim() || 'unknown');
+      counts.agent_runs.upserted = projectClaudeRunsFromDb(db, affectedSessions, mergedBounds, nowMs);
+
+      db.exec('COMMIT;');
+      return counts;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch { // silent-read-ok: ROLLBACK cleanup during error unwind; original error is rethrown
+      }
+      throw err;
     }
-
-    const recordsToIngest: UsageLedgerRecord[] = [...jsonlUsage, ...acceptedOtelUsage, ...allTools];
-    const counts = ingestRecordsIntoDb(db, recordsToIngest, { defaultHarness: 'claude_code', nowMs });
-
-    const affectedSessions = new Set<string>();
-    for (const u of jsonlUsage) affectedSessions.add(String(u.session_id ?? '').trim() || 'unknown');
-    for (const u of acceptedOtelUsage) affectedSessions.add(String(u.session_id ?? '').trim() || 'unknown');
-    const runsUpserted = projectClaudeRunsFromDb(db, affectedSessions, nowMs);
-    counts.agent_runs.upserted = runsUpserted;
-
-    return counts;
   });
 
   return {
@@ -673,7 +917,11 @@ export function reconcileClaudeCodeWindow(opts: UsageLedgerPathOptions & {
   const turnDrift = actual.turn_count - opts.expected.turn_count;
   const tokenDrift = actual.total_tokens - opts.expected.total_tokens;
   const costDrift = roundUsd(actual.known_cost_usd - opts.expected.known_cost_usd);
-  const reconciled = turnDrift === 0 && tokenDrift === 0 && Math.abs(costDrift) < 1e-9;
+  const componentsMatch = actual.input_tokens === opts.expected.input_tokens
+    && actual.output_tokens === opts.expected.output_tokens
+    && actual.cache_read_tokens === opts.expected.cache_read_tokens
+    && actual.cache_write_tokens === opts.expected.cache_write_tokens;
+  const reconciled = turnDrift === 0 && tokenDrift === 0 && componentsMatch && Math.abs(costDrift) < 1e-9;
 
   return {
     reconciled,

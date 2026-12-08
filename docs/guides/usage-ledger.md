@@ -11,7 +11,7 @@
 - **Sidecar-only storage:** All usage, tool, run, spool, and watermark tables live in `$GBRAIN_HOME/.gbrain/usage.sqlite` (`PRAGMA journal_mode = WAL`, `PRAGMA busy_timeout = 5000`, `PRAGMA secure_delete = ON`, `PRAGMA user_version = 1`). It never touches `BrainEngine`, `schema.sql`, brain migrations, or the Rust store.
 - **Strict telemetry isolation:** `src/core/usage-ledger/` has zero imports to or from `src/core/telemetry/` (opt-in public OSS telemetry). Running `gbrain usage` never writes to public telemetry queues or leaks local spend, session, or model records.
 - **Never synced or remote-exposed:** `gbrain git commit-push` never commits `usage.sqlite`, and no remote MCP tool exposes usage ledger data.
-- **Bounded crash-safe spool:** Harness spools live under `$GBRAIN_HOME/.gbrain/usage-spool/<harness>/` (mode `0700` dir, `0600` files), capped at 50 MiB and 7 days per harness. Deterministic oldest-record eviction increments `dropped_events` and `dropped_bytes` in `spool-state.json` and `spool_stats`.
+- **Bounded crash-safe spool:** Harness spools live under `$GBRAIN_HOME/.gbrain/usage-spool/<harness>/` (mode `0700` dir, `0600` files) with active `pending.jsonl` rotating at 1 MiB into immutable `seg-<rotated_ts_ms>-<seq>.jsonl` segments (named with rotation time so fresh day-6 records keep their 7-day window), capped at 50 MiB total and 7 days per harness. Deterministic oldest-segment/oldest-record eviction increments `dropped_events` and `dropped_bytes` in `spool-state.json` and `spool_stats`.
 
 ## Canonical pricing and honest unknowns
 
@@ -29,7 +29,7 @@ Legacy rows lacking cache instrumentation (or imported before `--legacy-cache-be
 
 ## CLI commands (`--contract v1`)
 
-All commands accept `--json --contract v1` and optional `--gbrain-home <dir>`. Unknown flags or flags belonging to another subcommand fail closed with exit code 2 and `usage_contract_mismatch`.
+All commands accept `--json --contract v1` and optional `--gbrain-home <dir>`. Unknown flags or flags belonging to another subcommand fail closed with exit code 1 and `usage_contract_mismatch`.
 
 | Command | Purpose | Subcommand flags |
 |---|---|---|

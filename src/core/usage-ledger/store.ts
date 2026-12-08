@@ -287,9 +287,15 @@ function prepareIngestStatements(db: Database) {
         $ingested_at_ms
       )
     `),
+    getExistingClaudeUsage: db.prepare(`
+      SELECT timestamp_ms, provider, model, resolved_ref,
+             input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_tokens, cache_status
+      FROM usage_events
+      WHERE event_id = $event_id AND harness = 'claude_code' AND source_db_id IS NULL
+    `),
     reconcileClaudeUsage: db.prepare(`
       UPDATE usage_events SET
-        timestamp_ms = CASE WHEN $timestamp_ms > timestamp_ms THEN $timestamp_ms ELSE timestamp_ms END,
+        timestamp_ms = $timestamp_ms,
         input_tokens = $input_tokens,
         output_tokens = $output_tokens,
         cache_read_tokens = $cache_read_tokens,
@@ -307,7 +313,6 @@ function prepareIngestStatements(db: Database) {
       WHERE event_id = $event_id
         AND harness = 'claude_code'
         AND source_db_id IS NULL
-        AND ($output_tokens > output_tokens OR $total_tokens > total_tokens)
     `),
     insertTool: db.prepare(`
       INSERT OR IGNORE INTO tool_events (
@@ -366,7 +371,7 @@ function prepareIngestStatements(db: Database) {
 export function ingestRecordsIntoDb(
   db: Database,
   records: readonly UsageLedgerRecord[],
-  opts: { defaultHarness?: string; nowMs?: number } = {},
+  opts: { defaultHarness?: string; nowMs?: number; skipTransaction?: boolean } = {},
 ): IngestCounts {
   const nowMs = opts.nowMs ?? Date.now();
   const counts: IngestCounts = {
@@ -381,6 +386,7 @@ export function ingestRecordsIntoDb(
 
   const {
     insertUsage,
+    getExistingClaudeUsage,
     reconcileClaudeUsage,
     insertTool,
     reconcileClaudeTool,
@@ -394,7 +400,7 @@ export function ingestRecordsIntoDb(
     if (ts > prev) latestTsByHarness.set(harness, ts);
   };
 
-  const runTx = db.transaction(() => {
+  const executeIngest = () => {
     for (const rawRec of records) {
       const rec = validateRecordEnvelope(rawRec);
       const harness = validateHarnessName(String(rec.harness || opts.defaultHarness || 'unknown'));
@@ -474,24 +480,75 @@ export function ingestRecordsIntoDb(
           counts.inserted++;
         } else {
           if (harness === 'claude_code' && u.source_db_id == null) {
-            reconcileClaudeUsage.run({
-              $event_id: u.event_id,
-              $timestamp_ms: tsMs,
-              $input_tokens: inputTokens,
-              $output_tokens: outputTokens,
-              $cache_read_tokens: cacheRead,
-              $cache_write_tokens: cacheWrite,
-              $total_tokens: totalTokens,
-              $cache_status: cacheStatus,
-              $pricing_version: pricing.pricing_version,
-              $pricing_status: pricing.pricing_status,
-              $input_cost_usd: pricing.input_cost_usd,
-              $output_cost_usd: pricing.output_cost_usd,
-              $cache_read_cost_usd: pricing.cache_read_cost_usd,
-              $cache_write_cost_usd: pricing.cache_write_cost_usd,
-              $cost_usd: pricing.cost_usd,
-              $ingested_at_ms: nowMs,
-            });
+            const prev = getExistingClaudeUsage.get({ $event_id: u.event_id }) as {
+              timestamp_ms: number;
+              provider: string;
+              model: string;
+              resolved_ref: string | null;
+              input_tokens: number;
+              output_tokens: number;
+              cache_read_tokens: number | null;
+              cache_write_tokens: number | null;
+              total_tokens: number;
+              cache_status: string;
+            } | null;
+            if (prev) {
+              const mergedInput = Math.max(prev.input_tokens, inputTokens);
+              const mergedOutput = Math.max(prev.output_tokens, outputTokens);
+              const keepPrevCache = prev.cache_status === 'measured' && cacheStatus !== 'measured';
+              const mergedCacheRead = keepPrevCache
+                ? prev.cache_read_tokens
+                : cacheRead !== null && prev.cache_read_tokens !== null
+                  ? Math.max(prev.cache_read_tokens, cacheRead)
+                  : (cacheRead ?? prev.cache_read_tokens);
+              const mergedCacheWrite = keepPrevCache
+                ? prev.cache_write_tokens
+                : cacheWrite !== null && prev.cache_write_tokens !== null
+                  ? Math.max(prev.cache_write_tokens, cacheWrite)
+                  : (cacheWrite ?? prev.cache_write_tokens);
+              const mergedCacheStatus = prev.cache_status === 'measured' || cacheStatus === 'measured'
+                ? 'measured'
+                : cacheStatus;
+              const mergedTotal = Math.max(
+                prev.total_tokens,
+                mergedInput + mergedOutput + (mergedCacheRead ?? 0) + (mergedCacheWrite ?? 0),
+              );
+              const improved = mergedInput > prev.input_tokens
+                || mergedOutput > prev.output_tokens
+                || mergedTotal > prev.total_tokens
+                || (prev.cache_status !== 'measured' && mergedCacheStatus === 'measured')
+                || (mergedCacheRead !== null && (prev.cache_read_tokens === null || mergedCacheRead > prev.cache_read_tokens))
+                || (mergedCacheWrite !== null && (prev.cache_write_tokens === null || mergedCacheWrite > prev.cache_write_tokens));
+              if (improved) {
+                const repriced = priceUsageEvent({
+                  provider: prev.provider || u.provider,
+                  model: prev.model || u.model,
+                  resolved_ref: prev.resolved_ref ?? u.resolved_ref,
+                  input_tokens: mergedInput,
+                  output_tokens: mergedOutput,
+                  cache_read_tokens: mergedCacheRead,
+                  cache_write_tokens: mergedCacheWrite,
+                });
+                reconcileClaudeUsage.run({
+                  $event_id: u.event_id,
+                  $timestamp_ms: Math.max(prev.timestamp_ms, tsMs),
+                  $input_tokens: mergedInput,
+                  $output_tokens: mergedOutput,
+                  $cache_read_tokens: mergedCacheRead,
+                  $cache_write_tokens: mergedCacheWrite,
+                  $total_tokens: mergedTotal,
+                  $cache_status: mergedCacheStatus,
+                  $pricing_version: repriced.pricing_version,
+                  $pricing_status: repriced.pricing_status,
+                  $input_cost_usd: repriced.input_cost_usd,
+                  $output_cost_usd: repriced.output_cost_usd,
+                  $cache_read_cost_usd: repriced.cache_read_cost_usd,
+                  $cache_write_cost_usd: repriced.cache_write_cost_usd,
+                  $cost_usd: repriced.cost_usd,
+                  $ingested_at_ms: nowMs,
+                });
+              }
+            }
           }
           counts.usage_events.deduplicated++;
           counts.deduplicated++;
@@ -578,9 +635,13 @@ export function ingestRecordsIntoDb(
         $updated_at_ms: nowMs,
       });
     }
-  });
+  };
 
-  runTx();
+  if (opts.skipTransaction) {
+    executeIngest();
+  } else {
+    db.transaction(executeIngest)();
+  }
   return counts;
 }
 

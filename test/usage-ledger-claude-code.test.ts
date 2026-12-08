@@ -392,6 +392,22 @@ describe('Wave 1B local Claude Code ingestor & closed-window reconciliation', ()
     expect(ch.cache_health.unavailable_events).toBe(1);
     expect(Math.abs((ch.cache_health.measured_cache_hit_rate as number) - 0.5)).toBeLessThan(1e-9);
 
+    // Import a JSONL transcript for sess-ndjson so explicit transcript provenance is recorded
+    const transcriptNdjsonPath = join(dir, 'sess-ndjson.jsonl');
+    writeFileSync(
+      transcriptNdjsonPath,
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'nd-t-1',
+        sessionId: 'sess-ndjson',
+        requestId: 'req-nd-1',
+        timestamp: '2026-12-08T00:01:00.000Z',
+        message: { id: 'm-nd-1', role: 'assistant', model: 'claude-sonnet-5-5', content: [], usage: { input_tokens: 10000, output_tokens: 1000, cache_read_input_tokens: 10000, cache_creation_input_tokens: 0 } },
+      }) + '\n',
+      'utf8',
+    );
+    importClaudeCodeUsage(transcriptNdjsonPath, { gbrainHome: home, format: 'jsonl' });
+
     const idlessOtelPath = join(dir, 'idless.jsonl');
     writeFileSync(
       idlessOtelPath,
@@ -469,5 +485,96 @@ describe('Wave 1B local Claude Code ingestor & closed-window reconciliation', ()
     const runs2 = queryRuns({ gbrainHome: home, harness: 'claude_code' });
     expect(runs2.runs[0].input_tokens).toBe(5000);
     expect(runs2.runs[0].output_tokens).toBe(500);
+  });
+
+  test('Pass 2 invariants: OTel-only cc:req does not drop ID-less OTel, OTel-first-then-JSONL supersedes cc:otel, split-file tools join, duration preserved, and bucket drift fails reconciliation', () => {
+    const home = makeDir('cc-p2-invariants');
+    const dir = makeDir('cc-p2-src');
+
+    // 1. OTel-only session: request-ID-bearing event + two same-ms ID-less events -> ALL 3 imported (none skipped or collapsed!)
+    const otelOnly = join(dir, 'otel-only.jsonl');
+    writeFileSync(
+      otelOnly,
+      [
+        JSON.stringify({ event_name: 'claude_code.api_request', timestamp: '2026-12-08T00:01:00.000Z', session_id: 'sess-otel-only', request_id: 'req-otel-1', model: 'claude-sonnet-5-5', input_tokens: 1000, output_tokens: 100, cache_read_tokens: 0, cache_creation_tokens: 0 }),
+        JSON.stringify({ event_name: 'claude_code.api_request', timestamp: '2026-12-08T00:01:05.000Z', session_id: 'sess-otel-only', model: 'claude-sonnet-5-5', input_tokens: 1000, output_tokens: 100, cache_read_tokens: 0, cache_creation_tokens: 0 }),
+        JSON.stringify({ event_name: 'claude_code.api_request', timestamp: '2026-12-08T00:01:05.000Z', session_id: 'sess-otel-only', model: 'claude-sonnet-5-5', input_tokens: 1000, output_tokens: 100, cache_read_tokens: 0, cache_creation_tokens: 0 }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    const r1 = importClaudeCodeUsage(otelOnly, { gbrainHome: home, format: 'otel' });
+    expect(r1.import.usage_events.inserted).toBe(3);
+    expect(r1.import.uncorrelated_otel_skipped).toBe(0);
+
+    // Re-importing the exact same OTel file is 100% idempotent
+    const r1Again = importClaudeCodeUsage(otelOnly, { gbrainHome: home, format: 'otel' });
+    expect(r1Again.import.usage_events.inserted).toBe(0);
+    expect(r1Again.import.usage_events.deduplicated).toBe(3);
+
+    // 2. OTel-first then JSONL supersedes cc:otel:% rows and preserves user->tool_result duration + cross-file split tools!
+    const otelFirstFile = join(dir, 'otel-first.jsonl');
+    writeFileSync(
+      otelFirstFile,
+      JSON.stringify({ event_name: 'claude_code.api_request', timestamp: '2026-12-08T00:02:02.000Z', session_id: 'sess-order', model: 'claude-sonnet-5-5', input_tokens: 5000, output_tokens: 500 }) + '\n',
+      'utf8',
+    );
+    expect(importClaudeCodeUsage(otelFirstFile, { gbrainHome: home, format: 'otel' }).import.usage_events.inserted).toBe(1);
+
+    const splitDir = makeDir('cc-p2-split');
+    writeFileSync(
+      join(splitDir, 'part-a.jsonl'),
+      [
+        JSON.stringify({ type: 'user', uuid: 'su-1', sessionId: 'sess-order', timestamp: '2026-12-08T00:02:00.000Z', message: { role: 'user', content: 'hi' } }),
+        JSON.stringify({
+          type: 'assistant', uuid: 'sa-1', sessionId: 'sess-order', requestId: 'req-order-1', timestamp: '2026-12-08T00:02:02.000Z',
+          message: { id: 'm-ord-1', role: 'assistant', model: 'claude-sonnet-5-5', content: [{ type: 'tool_use', id: 'tu-split-1', name: 'Read', input: {} }], usage: { input_tokens: 5000, output_tokens: 500, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0 } },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    writeFileSync(
+      join(splitDir, 'part-b.jsonl'),
+      JSON.stringify({
+        type: 'user', uuid: 'su-2', sessionId: 'sess-order', timestamp: '2026-12-08T00:02:08.000Z',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu-split-1', is_error: false, content: 'ok' }] },
+      }) + '\n',
+      'utf8',
+    );
+    const impSplit = importClaudeCodeUsage(splitDir, { gbrainHome: home, format: 'jsonl' });
+    expect(impSplit.import.usage_events.inserted).toBe(1);
+    expect(impSplit.import.tool_events.inserted).toBe(1);
+
+    // OTel row was superseded -> sess-order has exactly 1 turn (5000 in, 500 out, 1000 cache_read) and 8000ms run duration!
+    const runs = queryRuns({ gbrainHome: home, harness: 'claude_code' });
+    const orderRun = runs.runs.find(r => r.run_key === 'claude_code:sess-order');
+    expect(orderRun).toBeDefined();
+    expect(orderRun!.input_tokens).toBe(5000);
+    expect(orderRun!.output_tokens).toBe(500);
+    expect(orderRun!.duration_ms).toBe(8000);
+
+    // 3. Reconciling an OTel event with missing cache attrs + higher output must NEVER wipe measured cache counters
+    const otelNoCache = join(dir, 'otel-nocache-upgrade.jsonl');
+    writeFileSync(
+      otelNoCache,
+      JSON.stringify({ event_name: 'claude_code.api_request', timestamp: '2026-12-08T00:02:03.000Z', session_id: 'sess-order', request_id: 'req-order-1', model: 'claude-sonnet-5-5', input_tokens: 5000, output_tokens: 700 }) + '\n',
+      'utf8',
+    );
+    importClaudeCodeUsage(otelNoCache, { gbrainHome: home, format: 'otel' });
+    const reconGood = reconcileClaudeCodeWindow({
+      gbrainHome: home,
+      fromMs: Date.parse('2026-12-08T00:02:00.000Z'),
+      toMs: Date.parse('2026-12-08T00:03:00.000Z'),
+      expected: { turn_count: 1, input_tokens: 5000, output_tokens: 700, cache_read_tokens: 1000, cache_write_tokens: 0, total_tokens: 6700, known_cost_usd: 0.0171 },
+    });
+    expect(reconGood.reconciled).toBe(true);
+
+    // 4. Offsetting component bucket error (same total_tokens) must fail reconciliation!
+    const reconBadBuckets = reconcileClaudeCodeWindow({
+      gbrainHome: home,
+      fromMs: Date.parse('2026-12-08T00:02:00.000Z'),
+      toMs: Date.parse('2026-12-08T00:03:00.000Z'),
+      expected: { turn_count: 1, input_tokens: 4900, output_tokens: 800, cache_read_tokens: 1000, cache_write_tokens: 0, total_tokens: 6700, known_cost_usd: 0.0171 },
+    });
+    expect(reconBadBuckets.reconciled).toBe(false);
   });
 });

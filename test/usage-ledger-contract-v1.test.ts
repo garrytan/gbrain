@@ -310,6 +310,32 @@ describe('Wave 1B bounded spool + WAL-snapshot idempotent import-alphaclaw', () 
     expect(queryStatus({ gbrainHome: home }).harnesses.openclaw.usage_events).toBe(2);
   });
 
+  test('rotated spool segments use rotation-time currentNow filename so day-6 records are not evicted early', () => {
+    const home = makeHome('spool-rotation-now');
+    const spoolDir = join(home, '.gbrain', 'usage-spool', 'openclaw');
+    const baseEvent = FIXTURES.pricing_cases[0].event;
+    const dayMs = 24 * 60 * 60 * 1000;
+    const day6RecordTs = TS_DEC08_00 - 6 * dayMs;
+    const rotateNowMs = TS_DEC08_00;
+
+    // Append with low rotateBytes to force immediate rotation at rotateNowMs
+    appendSpoolEvent(
+      { ...baseEvent, event_id: 'oc:rot:usage_events:1', source_db_id: 'rot', source_row_id: 1, timestamp_ms: day6RecordTs },
+      { spoolDir, maxBytes: 100_000, rotateBytes: 256, maxAgeDays: 7, nowMs: rotateNowMs },
+    );
+
+    // 2 days later (record timestamp would be 8 days old, but rotation timestamp is only 2 days old!)
+    const laterNowMs = rotateNowMs + 2 * dayMs;
+    appendSpoolEvent(
+      { ...baseEvent, event_id: 'oc:rot:usage_events:2', source_db_id: 'rot', source_row_id: 2, timestamp_ms: laterNowMs },
+      { spoolDir, maxBytes: 100_000, rotateBytes: 100_000, maxAgeDays: 7, nowMs: laterNowMs },
+    );
+
+    const drained = drainHarnessSpool('openclaw', { gbrainHome: home, spoolDir, nowMs: laterNowMs });
+    expect(drained.inserted).toBe(2);
+    expect(drained.dropped_events).toBe(0);
+  });
+
   test('WAL-snapshot import-alphaclaw handles legacy unknown-legacy cutoff, high-water mark, and live overlap', () => {
     const home = makeHome('alphaclaw-import');
     const sourcePath = join(ROOT, 'alphaclaw-source.db');
