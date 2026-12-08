@@ -37,6 +37,9 @@ test/engine-sql-caller-raw-sql-pins.test.ts
 # paths. The served file needs the addon, which this job builds; the test lane's serial shard has none and skips it.
 test/member-claim-trust-floor.test.ts
 test/rust-served-member-trust-floor.serial.test.ts
+# A member key's page snapshot read keeps the page policy inside a transaction it holds on the served wire, a transaction
+# opened for writing included. Needs the addon too.
+test/rust-served-member-txn-page-read.serial.test.ts
 # D2 (rulings EMBER-mu2-D2scope:0016-PST, EMBER-mu2-D2failclosed:0038-PST): every remote read is classified under a
 # credential floor, pinned to a scan of the BrainEngine types.
 test/rust-served-trust-floor-inventory.test.ts

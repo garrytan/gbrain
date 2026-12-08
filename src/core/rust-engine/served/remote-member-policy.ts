@@ -49,10 +49,16 @@
  * A member key's source-registry and config reads (served/remote-registry-guard.ts) are cut to its grant and to the
  * config keys a member may read.
  *
+ * A remote member's page snapshot read always runs under the page policy, in a transaction it holds too. In process a
+ * read inside a write transaction answers the raw row so a write can read back what it saved (store-members/pages.ts
+ * pageScope). A remote caller cannot write inside a transaction it holds, and a `begin` frame that leaves `read_only` out
+ * still opens one for writing here, so without this the member would read a private page by asking in such a transaction.
+ *
  * A local caller's call, and every member off the table, runs unchanged.
  */
 import { opError } from '../../ops/contract.ts';
 import { isRemoteCaller } from '../../remote-caller.ts';
+import { inNonOwnerMemberSession } from '../store-members/private-provenance.ts';
 import { requestSignal, throwIfRequestAborted } from '../../request-signal.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { retrievalEventPolicy } from './retrieval-event-policy.ts';
@@ -148,6 +154,9 @@ function guardedCall(engine: object, member: string, method: Member, route: Call
 
 function guardedMember(engine: object, member: string, plain: Member, route: CallRoute): Member | undefined {
   if (member === 'insertRetrievalEvents') return retrievalEventPolicy(engine, plain, isRemoteCaller);
+  // The page policy, whatever transaction carries the read and whatever flag the client sent (see the header).
+  if (member === 'readPageSnapshot') return (...args) => (isRemoteCaller() && inNonOwnerMemberSession()
+    ? plain(args[0], { ...(args[1] as object | undefined), excludePrivate: true }, ...args.slice(2)) : plain(...args));
   const scoped = remoteArgScope(engine, member, plain, isRemoteCaller, route);
   if (scoped) return scoped;
   // Output-aware guards (served/remote-scan-guard.ts): the answer, not the arguments, is checked.

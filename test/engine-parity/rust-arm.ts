@@ -248,17 +248,27 @@ const SERVED_ARM_OWNER = { principal: { kind: 'legacy_token', id: 'served-arm' }
  */
 const servedArmTokens = new Map<string, string>([[SERVED_ARM_TOKEN, 'served-arm']]);
 let servedPeerCount = 0;
+/**
+ * The member keys a case connected with (openServedMember). The real bearer check answers each one, read-only, so the
+ * server builds the member's principal and record from the brain's own rows; the member wire is open for these keys alone.
+ */
+const servedArmMemberKeys = new Set<string>();
 
 function newServedOwnerBrain(): RustBrainDir {
   if (!addon) throw new Error('loadRustArmAddon has not run');
   const engine = openRustEngine({ addon, databasePath: mkdtempSync(join(tmpdir(), 'gbrain-rust-arm-')), servedOptions: {
     verify: {
-      verify: async (_engine, token) => {
+      verify: async (engine, token) => {
         const id = servedArmTokens.get(token);
-        if (id === undefined) throw new Error('Invalid token');
-        return { ...SERVED_ARM_OWNER, principal: { kind: 'legacy_token', id } };
+        if (id !== undefined) return { ...SERVED_ARM_OWNER, principal: { kind: 'legacy_token', id } };
+        if (!servedArmMemberKeys.has(token)) throw new Error('Invalid token');
+        const { GBrainOAuthProvider } = await import('../../src/core/oauth-provider.ts');
+        const { sqlQueryForEngine } = await import('../../src/core/sql-query.ts');
+        return await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(token, { touch: false }) as never;
       },
       ownerIds: async () => new Set(servedArmTokens.values()),
+      // Only a key a case connected with (openServedMember) reaches the member check: every arm token is an owner's.
+      memberWire: () => true,
     },
   } });
   return { engine, dir: engine.databasePath };
@@ -311,6 +321,13 @@ async function serveRustBrain(owned: RustBrainDir): Promise<RustBrainDir> {
     peers.push(peer);
     return peer;
   } });
+  Object.defineProperty(client, SERVED_MEMBER, { configurable: true, enumerable: false, value: async (key: string): Promise<RustEngine> => {
+    servedArmMemberKeys.add(key);
+    const member = openRustEngine({ addon: addon!, databasePath: owned.dir, served: { url: `gbrain+tls://localhost:${listener.port}`, token: key, ca: tls.cert } });
+    await member.connect({ engine: 'rust', database_path: owned.dir } as never);
+    peers.push(member);
+    return member;
+  } });
   Object.defineProperty(client, SERVED_PEER_CREDENTIALS, { configurable: true, enumerable: false, value: (): ServedPeerCredentials => {
     const peerToken = `${SERVED_ARM_TOKEN}_peer_${++servedPeerCount}`;
     servedArmTokens.set(peerToken, `served-arm-peer-${servedPeerCount}`);
@@ -341,6 +358,7 @@ export function dropArmCapability(engine: object, capability: string): void {
 
 const SERVED_PEER: unique symbol = Symbol('gbrain.test.served-peer') as never;
 const SERVED_PEER_CREDENTIALS: unique symbol = Symbol('gbrain.test.served-peer-credentials') as never;
+const SERVED_MEMBER: unique symbol = Symbol('gbrain.test.served-member') as never;
 
 /** What another process needs to reach the served arm's brain server as its own served client: the URL, a fresh token, the CA. */
 export interface ServedPeerCredentials { url: string; token: string; ca: string }
@@ -411,6 +429,17 @@ export function recordServedCalls(engine: object, calls: Set<string>, refusals: 
 export async function openServedPeer(engine: object): Promise<RustEngine | undefined> {
   const mint = (engine as Record<symbol, (() => Promise<RustEngine>) | undefined>)[SERVED_PEER];
   return mint ? mint() : undefined;
+}
+
+/**
+ * A served client of the same brain server as the served arm engine `engine`, connected with a member's own key `key`
+ * (a key the case minted and bound to a member of the brain): every call it sends runs as that member, under the record
+ * the server builds for the key, never under one the client sent. It closes with the arm (closeRustBrain). Undefined for
+ * any engine that is not a served arm engine.
+ */
+export async function openServedMember(engine: object, key: string): Promise<RustEngine | undefined> {
+  const connect = (engine as Record<symbol, ((key: string) => Promise<RustEngine>) | undefined>)[SERVED_MEMBER];
+  return connect ? connect(key) : undefined;
 }
 
 /** Disconnects an arm engine and, for the served variant, the listener and owner behind it. */

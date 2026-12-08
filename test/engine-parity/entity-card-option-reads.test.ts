@@ -49,7 +49,8 @@ import { mintLegacyToken } from '../../src/core/token-mint.ts';
 import { openPrincipalSession } from '../../src/core/rust-engine/principal-session.ts';
 import { remoteCallerAccess } from '../../src/core/access/caller.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
-import { resolvedMultiuser } from './rust-arm.ts';
+import { openServedMember, resolvedMultiuser, servedOwnerOf } from './rust-arm.ts';
+import { servedConnectionOf } from '../../src/core/rust-engine/served/store-returning.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { BrainEngine, LinkBatchInput } from '../../src/core/engine.ts';
 import type { Link, PageInput } from '../../src/core/types.ts';
@@ -510,10 +511,10 @@ describe('read-only snapshots keep member page policy', () => {
       await engine.putPage('notes/bob', page('Bob', { frontmatter: { readable_by: ['member:bob-example'] } }));
       const key = await mintLegacyToken(engine, { name: 'alice-snapshot', scopes: ['read'], takesHolders: ['world'] });
       await bindCredential(engine, { kind: 'token', id: key.id }, { member: 'alice-example' });
-      const read = async () => {
+      const read = async (reader: BrainEngine = engine) => {
         const results = [];
         for (const mode of (arm.backend === 'rust' && resolvedMultiuser(engine) ? ['snapshot', 'principal', 'nested'] : ['snapshot', 'nested']) as Array<'snapshot' | 'principal' | 'nested'>) {
-          results.push(await engine.transaction(async tx => {
+          results.push(await reader.transaction(async tx => {
             if (mode !== 'principal') await tx.beginSnapshotRead({ readOnly: true });
             // SQL snapshot reads use an explicit policy; Rust member sessions enforce it even when omitted.
             const opts = arm.backend === 'rust' ? {} : { excludePrivate: true };
@@ -524,14 +525,25 @@ describe('read-only snapshots keep member page policy', () => {
         return results;
       };
       let result;
-      if (arm.backend === 'rust' && resolvedMultiuser(engine)) {
+      // Whose key the connection that carries the case's reads holds: none in process, else the served client's.
+      let wire = 'none';
+      const wireOf = (e: object) => { const c = servedConnectionOf(e) as { remoteOnly?: boolean } | undefined; return !c ? 'none' : c.remoteOnly ? 'member key' : 'owner token'; };
+      // On the served arm the arm's own client holds an owner token, and a session opened in this process does not cross
+      // the wire with it. So the member's own key connects there, and the server runs each read as alice.
+      const member = arm.backend === 'rust' && resolvedMultiuser(engine) ? await openServedMember(engine, key.token) : undefined;
+      if (member) {
+        wire = wireOf(member);
+        try { result = await read(member as unknown as BrainEngine); } finally { await member.disconnect(); }
+      } else if (arm.backend === 'rust' && resolvedMultiuser(engine)) {
+        wire = wireOf(engine);
         const session = await openPrincipalSession((engine as unknown as RustEngine).openStore('snapshot-proof'), key.token);
-        try { result = await session.run('readPageSnapshot', { readOnly: true }, read); } finally { session.release(); }
+        try { result = await session.run('readPageSnapshot', { readOnly: true }, () => read()); } finally { session.release(); }
       } else {
         const caller = await remoteCallerAccess(engine, { scopes: ['read'], tokenId: key.id, member: { id: 'alice-example', groups: [] } } as never, [], 'http', null, undefined, true);
-        result = await withCallerAccess(caller, read);
+        result = await withCallerAccess(caller, () => read());
       }
-      expect({ backend: arm.backend, result }).toEqual({ backend: arm.backend, result: arm.backend === 'rust' && resolvedMultiuser(engine) ? [[null, null], [null, null], [null, null]] : [[null, null], [null, null]] });
+      expect({ backend: arm.backend, wire, result }).toEqual({ backend: arm.backend, wire: servedOwnerOf(engine) ? 'member key' : 'none',
+        result: arm.backend === 'rust' && resolvedMultiuser(engine) ? [[null, null], [null, null], [null, null]] : [[null, null], [null, null]] });
     }
   }, 120_000);
 });
