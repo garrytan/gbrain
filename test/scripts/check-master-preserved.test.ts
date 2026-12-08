@@ -636,9 +636,18 @@ for (const [name, source] of [
   ['a folded template path', "const DIR = '../../core/rust-engine';\nconst addon = await import(`${DIR}/addon-loader.ts`);"],
   ['a path computed at run time', "import { join } from 'node:path';\nconst addon = await import(join(import.meta.dir, '../../core/rust-engine/addon-loader.ts'));"],
   ['a unicode escape', "import '../../core/rust-engine/\\u0061ddon-loader.ts';"],
+  ['a JSDoc type import', "/** @type {import('../../core/rust-engine/addon-loader.ts').RustEngineAddonLoad | undefined} */\nlet addon;"],
+  ['a JSDoc @import tag', "/** @import { RustEngineAddonLoad } from '../../core/rust-engine/addon-loader.ts' */\nexport const x = 1;"],
+  ['backslash separators', "import '..\\\\..\\\\core\\\\rust-engine\\\\addon-loader.ts';"],
 ] as const) test(`plain branch importing the loader through ${name} is selected and a rollback fails`, () => {
   const f = fixture(); f.git('merge', '-q', '--ff-only', 'master'); f.commit('keep.txt', 'base');
   f.commit('src/eval/example/probe.ts', source);
+  const r = f.run('--branch', 'fix/plain'); expect(r.stdout.toString()).not.toContain('not a Rust PR'); expect(r.exitCode).toBe(1);
+});
+
+test('a JavaScript file that names the loader only in a JSDoc type is selected and a rollback fails', () => {
+  const f = fixture(); f.git('merge', '-q', '--ff-only', 'master'); f.commit('keep.txt', 'base');
+  f.commit('src/eval/example/probe.js', "/** @type {import('../../core/rust-engine/addon-loader.ts').RustEngineAddonLoad | undefined} */\nlet addon;");
   const r = f.run('--branch', 'fix/plain'); expect(r.stdout.toString()).not.toContain('not a Rust PR'); expect(r.exitCode).toBe(1);
 });
 

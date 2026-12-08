@@ -100,8 +100,8 @@ merged; until then the in-PR job is the only signal.
 Both workflows select matching Rust branches or the checker's explicit Rust paths and engine-wiring set.
 For addon code, selection covers files matching `src/commands/rust-*` or directly importing
 `src/core/rust-engine/addon-loader.ts`. The checker parses committed candidate, merge-base and current-master
-blobs with the TypeScript compiler API and never executes them. A file is a direct importer when an import or export
-(type-only too), `import x = require()`, `typeof import()`, a triple-slash path, or any argument of any call or `new`
+blobs with the TypeScript compiler API and never runs them. A file is a direct importer when an import or export
+(type-only or JSDoc), `import x = require()`, `typeof import()`, a triple-slash path, or any argument of any call or `new`
 names the loader (any `import()`, `require` or `require.resolve` spelling, `module.require`, `import.meta.resolve`,
 `createRequire()()`, `new URL()`). Literals, templates, `+` and same-file bindings fold; escapes decode. Comments and
 plain strings do not select. Without `typescript` (own tree, then `--repo`) a scan fails closed: `typescript_unavailable`.

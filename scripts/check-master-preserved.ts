@@ -286,7 +286,7 @@ function loadTypeScript(root: string): TypeScript {
 }
 
 // Every module path a parsed file can name: import/export declarations (type-only too), import-equals,
-// `typeof import()`, triple-slash path references, and every argument of any call or `new` (import(), require and
+// `typeof import()` (JSDoc types and `@import` tags too), triple-slash path references, and every argument of any call or `new` (import(), require and
 // require.resolve in any spelling, module.require, import.meta.resolve, createRequire()(), new URL()).
 // Strings, templates, `+` and values bound to a same-file name fold to text; the parser decodes escapes and line continuations.
 // `unresolved` is set when such an argument does not fold but holds `addon-loader` text, so a computed path selects (fails safe).
@@ -346,7 +346,10 @@ function loadedSpecifiers(tsc: TypeScript, path: string, source: string): { spec
     if ((tsc.isImportDeclaration(node) || tsc.isExportDeclaration(node)) && node.moduleSpecifier) add(node.moduleSpecifier);
     else if (tsc.isImportEqualsDeclaration(node) && tsc.isExternalModuleReference(node.moduleReference)) add(node.moduleReference.expression);
     else if (tsc.isImportTypeNode(node) && tsc.isLiteralTypeNode(node.argument) && tsc.isStringLiteral(node.argument.literal)) add(node.argument.literal);
+    else if (tsc.isJSDocImportTag(node)) add(node.moduleSpecifier);
     else if (tsc.isCallExpression(node) || tsc.isNewExpression(node)) for (const argument of node.arguments ?? []) add(argument);
+    // forEachChild skips attached JSDoc, whose `import()` types and `@import` tags the compiler resolves.
+    for (const doc of (node as { jsDoc?: ts.Node[] }).jsDoc ?? []) visit(doc);
     tsc.forEachChild(node, visit);
   };
   visit(file);
@@ -364,7 +367,8 @@ function hasChangedAddonImporter(root: string, ref: string, changed: string[]): 
     if (!/\.[cm]?[jt]sx?$/.test(path) || !/^100(644|755) blob /.test(entries.get(path) ?? '')) return false;
     const { specifiers, unresolved } = loadedSpecifiers(loadTypeScript(root), path, git(root, 'show', `${ref}:${path}`));
     if (unresolved) return true;
-    for (const specifier of specifiers) {
+    // The compiler reads a backslash as a path separator, so normalize before resolving.
+    for (const specifier of specifiers.map(text => text.replaceAll('\\', '/'))) {
       const resolved = specifier.startsWith('.') ? posix.normalize(posix.join(posix.dirname(path), specifier)) : specifier;
       if (isLoader(resolved)) return true;
       for (const [pattern, targets] of aliases) {
