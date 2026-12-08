@@ -115,6 +115,24 @@ for (const arm of arms) test(`${arm}: renamed hidden source stays hidden from ti
   } finally { await live?.close(); await close(); }
 }, 180_000);
 
+for (const arm of arms) test(`${arm}: visible timeline history fills a limit after hidden mentions`, async () => {
+  const { engine, close } = await open(arm);
+  let live: Awaited<ReturnType<typeof startServeHttp>> | undefined;
+  try {
+    await memberKey(engine);
+    await engine.putPage(ENTITY, { type: 'person', title: 'Cedar Example', compiled_truth: 'Public person.', timeline: '', frontmatter: {} });
+    await engine.putPage(HIDDEN, { type: 'meeting', title: 'Private meeting', compiled_truth: 'Private.', timeline: '', frontmatter: { visibility: 'private', readable_by: [FIXTURE_OWNER] } });
+    await engine.addTimelineEntry(ENTITY, { date: '2026-12-02', source: HIDDEN, summary: 'zqlimit-hidden-excerpt' }, { sourceId: 'default' });
+    await engine.addTimelineEntry(ENTITY, { date: '2026-12-01', source: 'manual', summary: 'zqlimit-public-excerpt' }, { sourceId: 'default' });
+    live = await startServeHttp(engine, { surface: 'full' });
+
+    const answer = await rawCall(live.base, 'get_timeline', { slug: ENTITY, limit: 1 });
+    expect(answer.ok).toBe(true);
+    expect(answer.text).toContain('zqlimit-public-excerpt');
+    expect(answer.text).not.toContain('zqlimit-hidden-excerpt');
+  } finally { await live?.close(); await close(); }
+}, 180_000);
+
 for (const arm of arms) test(`${arm}: source filtering preserves public, missing, URL and manual references in the entity source`, async () => {
   const { engine, close } = await open(arm);
   let live: Awaited<ReturnType<typeof startServeHttp>> | undefined;
