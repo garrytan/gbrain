@@ -78,3 +78,35 @@ export const listTopologyRecoveries: StoreMember<[hostId: string, after: string 
 
 export const readTopologyChange: StoreMember<[principalId: string, requestId: string], TopologyChange | null> = async (brain, principalId, requestId) =>
   topologyRow(await storeCall({ member: 'readTopologyChange' }, () => brain.readTopologyChange(principalId, requestId)));
+
+import type { WriteRequestGroupInsert, WriteCancellation, WriteCancelResult, WriteRequestListFilter } from '../../engine-sql/persistence-journal.ts';
+import type { CompletedWriteRow, WriteRequestInsert } from '../../engine-sql/persistence-journal.ts';
+export const listWriteRequestRows: StoreMember<[principalKind: string, principalId: string, sourceId: string, filter: WriteRequestListFilter], WriteRequest[]> =
+  async (brain, kind, id, sourceId, filter) => {
+    const rows = await storeCall({ member: 'listWriteRequestRows' }, () => brain.listWriteRequestRows({ kind, id }, sourceId, filter)) as unknown[];
+    return rows.map(row => requestRow<WriteRequest>(row)!);
+  };
+
+export const listWriteRequestsByRequestIds: StoreMember<[requestIds: readonly string[]], WriteRequest[]> = async (brain, requestIds) => {
+  if (!requestIds.length) return [];
+  const rows = await storeCall({ member: 'listWriteRequestsByRequestIds' }, () => brain.listWriteRequestsByRequestIds([...requestIds])) as unknown[];
+  return rows.map(row => requestRow<WriteRequest>(row)!);
+};
+
+export const insertWriteRequestGroup: StoreMember<[group: WriteRequestGroupInsert], WriteRequest[]> = async (brain, group) => {
+  const rows = group.items.map(item => ({
+    principalKind: group.principalKind, principalId: group.principalId, requestId: item.requestId, operation: group.operation,
+    sourceId: group.sourceId, sourceIncarnation: group.sourceIncarnation, pageId: item.pageId, slug: item.slug, worktreeId: group.worktreeId,
+    topologyGeneration: group.topologyGeneration, digest: item.digest, intent: item.intent, authority: group.authority, intentBytes: item.intentBytes,
+    terminalReservation: item.terminalReservation, targetKind: 'page', protocolVersion: 1, admitterVersion: group.admitterVersion,
+    admitterHostId: group.admitterHostId, counterKeys: group.counterKeys, clientRequestId: item.clientRequestId, state: 'queued', deferredRefreshId: null,
+  } satisfies WriteRequestInsert));
+  if (!rows.length) return [];
+  const stored = await storeCall({ member: 'insertWriteRequestGroup' }, () => brain.insertWriteRequestGroup(rows)) as unknown[];
+  return stored.map(row => requestRow<WriteRequest>(row)!);
+};
+
+export const cancelWriteRow: StoreMember<[cancel: WriteCancellation], WriteCancelResult | null> = async (brain, cancel) => {
+  const result = await storeCall({ member: 'cancelWriteRow' }, () => brain.cancelWriteRow(cancel)) as { status: WriteCancelResult['status']; row: unknown } | null;
+  return result ? { status: result.status, row: requestRow<CompletedWriteRow>(result.row)! } as WriteCancelResult : null;
+};

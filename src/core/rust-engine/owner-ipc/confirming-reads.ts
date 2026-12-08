@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'listWriteRequestRows', 'listWriteRequestsByRequestIds',
   'listDerivedStreamSlugs', 'listMissingPreimages', 'listBeliefCarrierEvents', 'readBeliefEventValue', 'listBeliefQuotingRows', 'listPageBeliefLifetimes', 'listPagePurgeLiveClaims', 'listPageVersionFenceBodies', 'listLifetimeClaimEvents', 'listPurgeCarrierVersions', 'listKnownBeliefSubjectKeys',
   'planFactPurgeIds', 'lockPurgeSource', 'listPagesForPurgeRewrite',
   'listLocalWriters', 'readWriteRequestProgress', 'countOutstandingBySource', 'readTopologyChange', 'listTopologyRecoveries',
@@ -66,6 +67,9 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  insertWriteRequestGroup: 'readWriteRequest for the affected client request id; confirm before retrying',
+  cancelWriteRow: 'readWriteRequest for the affected client request id; confirm before retrying',
+
   persistenceUpkeepStore: 'readWriteRequest for the affected request; confirm effect state before another attempt',
   redactPurgedBeliefKeys: 'readBeliefEventValue for the affected source and event; do not repeat an unknown write',
   rewriteBeliefEventFields: 'readBeliefEventValue for the affected source and event; do not repeat an unknown write',

@@ -185,6 +185,7 @@ test/engine-parity/import-command.test.ts
 test/engine-parity/import-path.test.ts
 test/engine-parity/import-writes.test.ts
 test/engine-parity/jobs-health.test.ts
+test/engine-parity/journal-group-direct.test.ts
 test/engine-parity/journal-receipt-reads-direct.test.ts
 test/engine-parity/known-names.test.ts
 test/engine-parity/large-page.test.ts

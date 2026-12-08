@@ -19,7 +19,13 @@ import type { CounterColumn } from '../engine-sql/writer-release.ts';
 import type { SegmentedGateEvidenceRow } from '../engine-sql/writer-versions.ts';
 import type { TerminalIntentCompaction } from '../engine-sql/persistence-journal.ts';
 
+import type { WriteRequestGroupInsert, WriteCancellation, WriteCancelResult, WriteRequestListFilter } from '../engine-sql/persistence-journal.ts';
+
 export interface PersistenceMembers {
+  listWriteRequestsByRequestIds(requestIds: readonly string[]): Promise<WriteRequest[]>;
+  listWriteRequestRows(principalKind: string, principalId: string, sourceId: string, filter: WriteRequestListFilter): Promise<WriteRequest[]>;
+  insertWriteRequestGroup(group: WriteRequestGroupInsert): Promise<WriteRequest[]>;
+  cancelWriteRow(cancel: WriteCancellation): Promise<WriteCancelResult | null>;
   persistenceUpkeepStore(): Promise<import('../engine-sql/persistence-upkeep.ts').PersistenceUpkeepStore>;
   readWriteRequestProgress(id: string, opts?: { signal?: AbortSignal }): Promise<WriteRequestProgress | null>;
   countOutstandingBySource(principalKind: string, principalId: string): Promise<OutstandingBySource[]>;
