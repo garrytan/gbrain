@@ -719,6 +719,14 @@
       ],
       "pattern": "^note:false'\\);$",
       "reason": "1 occurrence: the link-read fixture compares a page kind and boolean, not a private credential."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/rust-engine/store-members/vectors.ts"
+      ],
+      "pattern": "^storePagePolicy\\('searchTakesVector', o\\.excludePrivate, \\{ callerReaders: true \\}\\) \\?\\? null,$",
+      "reason": "1 occurrence: the fixed storePagePolicy call selects private-page filtering for vector search; this is a function expression, not a credential."
     }
   ]
 }
