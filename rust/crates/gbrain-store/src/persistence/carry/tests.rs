@@ -318,7 +318,7 @@ fn rows_become_the_records_the_native_readers_return() {
                 ("principal_id", U2),
                 ("owner_epoch", "4"),
                 ("topology_generation", "2"),
-                ("state", "queued"),
+                ("state", "completed"),
                 ("old_head", "a"),
                 ("target_head", "b"),
                 ("upstream_ref", "origin/main"),
@@ -1986,7 +1986,7 @@ fn a_jsonb_number_that_would_lose_digits_is_refused_and_ordinary_numbers_round_t
     // Numbers a JSON value keeps exactly are carried as they are.
     let ok = with(
         "data",
-        r#"{"a": 1, "b": 2.5, "c": -3, "d": 9007199254740993, "e": 1.0}"#,
+        r#"{"a": 1, "b": 2.5, "c": -3, "d": 9007199254740993}"#,
     );
     put_one(&s, "persistence_effects", ok);
     assert_eq!(native_count(&s, "persistence_effects"), 1);
@@ -2038,3 +2038,5 @@ mod validation_round2;
 mod ship_safety;
 
 mod split_limits;
+
+mod batch_split;

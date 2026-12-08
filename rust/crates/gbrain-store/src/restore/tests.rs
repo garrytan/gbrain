@@ -113,8 +113,59 @@ fn source(store: &Store, id: &str, local_path: Option<&str>, config: Value) {
     store.upsert_source(&input).unwrap();
 }
 
+/// The managed relations a restore does not quarantine on this engine: one key of each.
+fn managed_keys() -> Vec<(&'static str, Vec<u8>)> {
+    let p = keys::PERSISTENCE;
+    vec![
+        ("carry_state", keys::meta("carry_state")),
+        ("sync_notifier_leases", vec![p, 0x08, 0x01, b'h']),
+        ("sync_notifier_sources", vec![p, 0x08, 0x02, b's']),
+        ("sync_wanted_markers", vec![p, 0x08, 0x03, b's']),
+        ("persistence_worktrees", vec![p, 0x09, 0x01, b'w']),
+        ("persistence_host_bindings", vec![p, 0x09, 0x02, b'w']),
+        ("persistence_source_bindings", vec![p, 0x09, 0x03, b's']),
+        ("persistence_worktree_refreshes", vec![p, 0x10, b'r']),
+        (
+            "shared_skill_owner_protocol",
+            keys::meta("shared_skill_owner_protocol/w"),
+        ),
+    ]
+}
+
+fn assert_managed_refusal(store: &Store, names: &[&str]) {
+    let census = store.restore_census(&[]).unwrap();
+    let blocker = census
+        .blockers
+        .iter()
+        .find(|b| b.reason == "managed_restore_unsupported")
+        .unwrap_or_else(|| panic!("no managed blocker for {names:?}: {census:?}"));
+    let detail = blocker.detail.clone().unwrap_or_default();
+    assert_eq!(blocker.count, names.len() as u64, "{detail}");
+    let before = dump(store);
+    let err = store.restore_quarantine(&default_only()).unwrap_err();
+    assert_eq!(err.code, "engine_capability_missing", "{err:?}");
+    assert!(
+        err.message.starts_with("managed_restore_unsupported: "),
+        "{err:?}"
+    );
+    for name in names {
+        assert!(detail.contains(name), "census names {name}: {detail}");
+        assert!(err.message.contains(name), "refusal names {name}: {err:?}");
+    }
+    assert_eq!(dump(store), before, "a managed refusal writes nothing");
+}
+
 #[test]
-fn restore_archives_managed_topology_and_revokes_its_owner() {
+fn each_managed_relation_alone_refuses_restore_by_one_name_and_writes_nothing() {
+    for (name, key) in managed_keys() {
+        let store = store();
+        store.write(|tx| tx.put(&key, b"{}")).unwrap();
+        assert_managed_refusal(&store, &[name]);
+    }
+}
+
+#[test]
+fn restore_refuses_an_owned_worktree_and_every_relation_it_holds_without_revoking_it() {
     let store = store();
     let worktree = "11111111-0000-4000-8000-000000000001";
     let host = "22222222-0000-4000-8000-000000000001";
@@ -137,129 +188,20 @@ fn restore_archives_managed_topology_and_revokes_its_owner() {
     store.insert_source_binding(&serde_json::from_value(json!({
         "sourceId": "default", "incarnation": incarnation, "worktreeId": worktree, "topologyGeneration": 7
     })).unwrap()).unwrap();
-    store.stamp_worktree_heartbeats(host).unwrap();
     store
         .register_shared_skill_owner_protocol(worktree, host, 4)
         .unwrap();
-
-    let report = store.restore_quarantine(&default_only()).unwrap();
-    assert!(
-        store
-            .read()
-            .unwrap()
-            .get(&keys::meta(&format!(
-                "shared_skill_owner_protocol/{worktree}"
-            )))
-            .unwrap()
-            .is_none()
+    assert_managed_refusal(
+        &store,
+        &[
+            "persistence_worktrees",
+            "persistence_host_bindings",
+            "persistence_source_bindings",
+            "shared_skill_owner_protocol",
+        ],
     );
-    let key = [
-        vec![keys::PERSISTENCE, 0x09, 0x01],
-        worktree.as_bytes().to_vec(),
-    ]
-    .concat();
-    let row: Value = get_json(&*store.read().unwrap(), &key).unwrap().unwrap();
-    assert_eq!(row["owner_host_id"], Value::Null);
-    assert_eq!(row["owner_epoch"], 5);
-    assert_eq!(row["topology_generation"], 8);
-    assert_eq!(row["state"], "draining");
-    assert!(row["manifest"].is_null() && row["heartbeat_at_us"].is_null());
-    assert_eq!(store.read_host_binding(worktree, host).unwrap(), None);
-    assert!(!store.is_source_claimed("default").unwrap());
-    let inventory: Value =
-        serde_json::from_str(&store.get_config(&report.inventory_key).unwrap().unwrap()).unwrap();
-    assert_eq!(
-        inventory["managed_topology"]["worktrees"][0]["owner_host_id"],
-        host
-    );
-    assert_eq!(
-        inventory["managed_topology"]["host_bindings"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert_eq!(
-        inventory["managed_topology"]["source_bindings"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-}
-
-#[test]
-fn restore_refuses_a_max_topology_epoch_without_writing_any_quarantine() {
-    let store = store();
-    let worktree = "11111111-0000-4000-8000-000000000002";
-    let host = "22222222-0000-4000-8000-000000000002";
-    store
-        .insert_worktree(
-            &serde_json::from_value(json!({
-                "id": worktree, "ownerHostId": host, "ownerEpoch": i64::MAX, "topologyGeneration": 7,
-                "state": "active", "manifest": { "prepared_at": "old" }
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-    store
-        .insert_host_binding(
-            &serde_json::from_value(json!({
-                "worktreeId": worktree, "hostId": host, "localPath": "/old", "coordinationPath": "/old.lock"
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-
-    let before = dump(&store);
-    let err = store.restore_quarantine(&default_only()).unwrap_err();
-    assert_eq!(err.code, STORE_CORRUPT);
-    assert!(err.message.contains("owner_epoch cannot advance"));
-    let key = [
-        vec![keys::PERSISTENCE, 0x09, 0x01],
-        worktree.as_bytes().to_vec(),
-    ]
-    .concat();
-    let row: Value = get_json(&*store.read().unwrap(), &key).unwrap().unwrap();
-    assert_eq!(row["owner_epoch"], i64::MAX);
-    assert_eq!(row["owner_host_id"], host);
-    assert_eq!(row["state"], "active");
+    assert!(store.is_source_claimed("default").unwrap());
     assert!(store.read_host_binding(worktree, host).unwrap().is_some());
-    assert!(
-        store
-            .get_config(&format!("restore.{RESTORE}.detached_execution"))
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(dump(&store), before);
-}
-
-#[test]
-fn restore_refuses_malformed_or_missing_topology_epochs_without_defaulting_them() {
-    for row in [
-        json!({ "owner_epoch": "not-a-number", "topology_generation": 7 }),
-        json!({ "topology_generation": 7 }),
-    ] {
-        let store = store();
-        let worktree = "11111111-0000-4000-8000-000000000003";
-        let key = [
-            vec![keys::PERSISTENCE, 0x09, 0x01],
-            worktree.as_bytes().to_vec(),
-        ]
-        .concat();
-        store
-            .write(|tx| tx.put(&key, row.to_string().as_bytes()))
-            .unwrap();
-
-        let err = store.restore_quarantine(&default_only()).unwrap_err();
-        assert_eq!(err.code, STORE_CORRUPT);
-        assert!(err.message.contains("no valid owner_epoch"));
-        assert!(
-            get_json::<Value>(&*store.read().unwrap(), &key)
-                .unwrap()
-                .is_some()
-        );
-    }
 }
 
 #[test]

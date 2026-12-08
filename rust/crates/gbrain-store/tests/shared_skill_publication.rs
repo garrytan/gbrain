@@ -6,7 +6,7 @@ mod memory_env;
 
 use gbrain_store::jobs::LockAcquire;
 use gbrain_store::persistence::{HostBindingInsert, SourceBindingInsert, WorktreeInsert};
-use gbrain_store::shared_skill_catalog::SharedSkillRevisionWrite;
+use gbrain_store::shared_skill_catalog::{SharedSkillHeadQuery, SharedSkillRevisionWrite};
 use gbrain_store::shared_skill_publication::{
     SharedSkillPackHeads, SharedSkillPackWrite, SharedSkillPublicationCheck, SharedSkillSourceKey,
 };
@@ -225,6 +225,79 @@ fn a_managed_native_owner_cannot_publish_without_its_own_fresh_registration() {
         b.check_shared_skill_publication(&check(&inc, None, json!([])))
             .is_err()
     );
+}
+
+const WORKTREE: &str = "aaaaaaaa-1111-4111-8111-11111111111a";
+const HOST: &str = "bbbbbbbb-2222-4222-8222-22222222222b";
+
+/// A managed brain whose `default` source is bound to an active worktree owned by `HOST` at epoch 2, with
+/// publication activated and no native owner registration yet.
+fn managed_brain(name: &str) -> (Brain, String) {
+    let b = brain(name);
+    attach(&b, "default", "/srv/brain");
+    let inc = incarnation(&b);
+    b.set_brain_enabled(true).unwrap();
+    b.insert_worktree(&WorktreeInsert {
+        id: WORKTREE.into(),
+        owner_host_id: Some(HOST.into()),
+        owner_epoch: Some(2),
+        topology_generation: None,
+        state: None,
+        manifest: None,
+    })
+    .unwrap();
+    b.insert_host_binding(&HostBindingInsert {
+        worktree_id: WORKTREE.into(),
+        host_id: HOST.into(),
+        local_path: "/srv/brain".into(),
+        coordination_path: "/srv/coordination".into(),
+        git_durability: None,
+        carry_durability: false,
+    })
+    .unwrap();
+    b.insert_source_binding(&SourceBindingInsert {
+        source_id: "default".into(),
+        incarnation: inc.clone(),
+        worktree_id: WORKTREE.into(),
+        relative_path: None,
+        topology_generation: None,
+    })
+    .unwrap();
+    b.activate_shared_skill_publication(false).unwrap();
+    (b, inc)
+}
+
+#[test]
+fn a_managed_revision_write_needs_the_current_native_owner_registration() {
+    let (b, inc) = managed_brain("ssp-managed-revision-owner");
+    let e = b
+        .write_shared_skill_revision(&revision(&inc, "notes", &rev_id(1)))
+        .unwrap_err();
+    assert!(e.message.contains("writer_not_quiesced"), "{e:?}");
+    let q: SharedSkillHeadQuery = serde_json::from_value(json!({ "limit": 10 })).unwrap();
+    assert_eq!(
+        b.list_shared_skill_catalog_heads(&q).unwrap(),
+        json!([]),
+        "the refused write left no head"
+    );
+    b.register_shared_skill_owner_protocol(WORKTREE, HOST, 2)
+        .unwrap();
+    b.write_shared_skill_revision(&revision(&inc, "notes", &rev_id(1)))
+        .unwrap();
+}
+
+#[test]
+fn owner_registration_normalizes_uppercase_worktree_and_host_ids() {
+    let (b, inc) = managed_brain("ssp-uppercase-owner");
+    b.register_shared_skill_owner_protocol(&WORKTREE.to_uppercase(), &HOST.to_uppercase(), 2)
+        .unwrap();
+    b.check_shared_skill_publication(&check(&inc, None, json!([])))
+        .unwrap();
+    // The same registration in lower case is the same record: running it again repeats it.
+    b.register_shared_skill_owner_protocol(WORKTREE, HOST, 2)
+        .unwrap();
+    b.check_shared_skill_publication(&check(&inc, None, json!([])))
+        .unwrap();
 }
 
 #[test]

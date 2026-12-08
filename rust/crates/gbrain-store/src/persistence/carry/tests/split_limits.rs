@@ -115,7 +115,10 @@ fn restore_refuses_carried_managed_authority_before_releasing_its_source_claim()
         .unwrap_err();
     assert_eq!(authority_error.code, "engine_capability_missing");
     assert!(
-        authority_error.message.contains("carried_managed_state"),
+        authority_error
+            .message
+            .starts_with("managed_restore_unsupported: ")
+            && authority_error.message.contains("carry_state"),
         "{authority_error:?}"
     );
     assert!(
@@ -156,7 +159,10 @@ fn restore_refuses_notifier_execution_without_changing_its_rows() {
         .unwrap_err();
     assert_eq!(notifier_error.code, "engine_capability_missing");
     assert!(
-        notifier_error.message.contains("sync_notifier_leases"),
+        notifier_error
+            .message
+            .starts_with("managed_restore_unsupported: ")
+            && notifier_error.message.contains("sync_notifier_leases"),
         "{notifier_error:?}"
     );
     assert_eq!(notifier.read_notifier_lease(host_id).unwrap(), lease_before);

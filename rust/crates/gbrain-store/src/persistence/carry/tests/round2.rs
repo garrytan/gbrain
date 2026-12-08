@@ -408,7 +408,7 @@ fn carried_store_with_managed_records(worktree_state: &str) -> Store {
                 ("principal_id", U2),
                 ("owner_epoch", "4"),
                 ("topology_generation", "2"),
-                ("state", "queued"),
+                ("state", "completed"),
                 ("old_head", "a"),
                 ("target_head", "b"),
                 ("upstream_ref", "origin/main"),

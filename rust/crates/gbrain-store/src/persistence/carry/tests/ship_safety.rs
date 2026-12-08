@@ -105,7 +105,11 @@ fn ship_restore_does_not_leave_a_carried_owner_active() {
     s.write(|tx| tx.put(&registration, b"{}")).unwrap();
     let error = s.restore_quarantine(&plan).unwrap_err();
     assert_eq!(error.code, "engine_capability_missing");
-    assert!(error.message.contains("carried_managed_state"));
+    assert!(
+        error.message.starts_with("managed_restore_unsupported: ")
+            && error.message.contains("carry_state"),
+        "{error:?}"
+    );
     assert!(s.read().unwrap().get(&registration).unwrap().is_some());
     let row: Value = get_json(
         &*s.read().unwrap(),
@@ -543,13 +547,23 @@ fn ship_required_request_columns_refuse_sql_null() {
 fn owner_registration_repeats_identical_bytes_and_refuses_changed_owner_or_epoch() {
     let s = store();
     s.insert_worktree(&crate::persistence::WorktreeInsert {
-        id: U1.into(), owner_host_id: Some(U2.into()), owner_epoch: Some(2),
-        topology_generation: None, state: None, manifest: None,
-    }).unwrap();
+        id: U1.into(),
+        owner_host_id: Some(U2.into()),
+        owner_epoch: Some(2),
+        topology_generation: None,
+        state: None,
+        manifest: None,
+    })
+    .unwrap();
     s.insert_host_binding(&crate::persistence::HostBindingInsert {
-        worktree_id: U1.into(), host_id: U2.into(), local_path: "/srv/brain".into(),
-        coordination_path: "/srv/coordination".into(), git_durability: None, carry_durability: false,
-    }).unwrap();
+        worktree_id: U1.into(),
+        host_id: U2.into(),
+        local_path: "/srv/brain".into(),
+        coordination_path: "/srv/coordination".into(),
+        git_durability: None,
+        carry_durability: false,
+    })
+    .unwrap();
     let key = keys::meta(&format!("shared_skill_owner_protocol/{U1}"));
     s.register_shared_skill_owner_protocol(U1, U2, 2).unwrap();
     let before = s.read().unwrap().get(&key).unwrap().unwrap();
@@ -557,7 +571,10 @@ fn owner_registration_repeats_identical_bytes_and_refuses_changed_owner_or_epoch
     s.register_shared_skill_owner_protocol(U1, U2, 2).unwrap();
     assert_eq!(s.read().unwrap().get(&key).unwrap().unwrap(), before);
     for (host, epoch) in [(U3, 2), (U2, 3)] {
-        assert!(s.register_shared_skill_owner_protocol(U1, host, epoch).is_err());
+        assert!(
+            s.register_shared_skill_owner_protocol(U1, host, epoch)
+                .is_err()
+        );
         assert_eq!(s.read().unwrap().get(&key).unwrap().unwrap(), before);
     }
 }

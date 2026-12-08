@@ -220,6 +220,7 @@ fn next_sequence(s: &crate::Store, request: &str) -> String {
 fn claim_stamps_cache_the_extant_sequence_separately_from_the_allocation_floor() {
     let write = store();
     let write_id = sync_request(&write, "a0000000-0000-4000-8000-000000000005", None);
+    let later_id = sync_request(&write, "a0000000-0000-4000-8000-000000000009", None);
     set_extant_sequence_and_floor(&write, &write_id);
     assert_eq!(
         write.stamp_write_claim(&claim(&write_id)).unwrap().unwrap()["seen_sequence"],
@@ -228,6 +229,11 @@ fn claim_stamps_cache_the_extant_sequence_separately_from_the_allocation_floor()
     assert_eq!(
         next_sequence(&write, "a0000000-0000-4000-8000-000000000006"),
         "13"
+    );
+    // The insertion at 13 moved the cache: a claim after it sees 13, not the 9 it held.
+    assert_eq!(
+        write.stamp_write_claim(&claim(&later_id)).unwrap().unwrap()["seen_sequence"],
+        json!("13")
     );
 
     let lane = store();
@@ -277,5 +283,30 @@ fn extant_sequence_claim_lookup_uses_a_lazy_cache_after_legacy_fallback() {
         persistence.contains("extant_max_sequence_cached(tx)?.to_string()")
             && lane_head.contains("extant_max_sequence_cached(tx)?.to_string()"),
         "both claim APIs must use the lazy cache rather than scan request rows each claim"
+    );
+}
+
+#[test]
+fn a_claim_sees_a_request_an_older_binary_wrote_without_moving_the_cache() {
+    let s = store();
+    let first = sync_request(&s, "a0000000-0000-4000-8000-00000000000b", None);
+    let second = sync_request(&s, "a0000000-0000-4000-8000-00000000000c", None);
+    assert_eq!(
+        s.stamp_write_claim(&claim(&first)).unwrap().unwrap()["seen_sequence"],
+        json!("2")
+    );
+    // An older binary allocates the next sequence and stores its request, and knows no cache.
+    s.write(|tx| {
+        let mut older: RequestRecord = get_json(&*tx, &keys::request(&second))?.unwrap();
+        older.id = "a0000000-0000-4000-8000-00000000000d".into();
+        older.request_id = "a0000000-0000-4000-8000-00000000000e".into();
+        older.sequence = crate::journal::next_sequence(tx)?;
+        crate::put_json(tx, &keys::request(&older.id), &older)
+    })
+    .unwrap();
+    assert_eq!(
+        s.stamp_write_claim(&claim(&second)).unwrap().unwrap()["seen_sequence"],
+        json!("3"),
+        "a cache below the allocation floor is rebuilt from the request rows"
     );
 }
