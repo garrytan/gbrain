@@ -175,7 +175,7 @@ test/engine-status-brain-ref-safety.test.ts	the PGLite lock is unchanged	3	readF
 test/engine-status-brain-ref-safety.test.ts	the brain_ref write is best-effort and off the critical path	4	readFileSync
 test/engine-swap-cli.test.ts	engine_swap_refused recovery table	1	readFileSync
 test/engine-swap-cli.test.ts	the swap report names each write type criterion 5 does not compare	10	readFileSync
-test/engine-swap-managed-storage.test.ts	engine swap refuses a managed brain unless this build's Rust can hold it and the managed-swap switch is on (${kind})	24	readFileSync
+test/engine-swap-managed-storage.test.ts	engine swap refuses a managed brain unless this build's Rust can hold it and the managed-swap switch is on (${kind})	27	readFileSync
 test/engine-swap-managed-storage.test.ts	the managed-storage refusals name no way out that drops a deletion review hold	2	readFileSync
 test/env-trust-protected-keys.test.ts	CWD_DOTENV_PROTECTED_KEYS covers every suspicious GBRAIN_* env read in src/	3	readFileSync
 test/error-catalogue.test.ts	error code registry (agent contract v1)	6	readFileSync
