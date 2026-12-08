@@ -79,10 +79,3 @@ export function listOwnerMemberLinks(raw: EngineRawRead, memberId: string): Prom
   return raw<OwnerMemberLinkRow>(LIST_OWNER_MEMBER_LINKS_SQL, [memberId]);
 }
 
-export function listAccessMemberStatuses(raw: EngineRawRead): Promise<AccessMemberStatusRow[]> {
-  return raw<AccessMemberStatusRow>(LIST_ACCESS_MEMBER_STATUSES_SQL);
-}
-
-export function listAccessGroupMemberships(raw: EngineRawRead): Promise<AccessGroupMembershipRow[]> {
-  return raw<AccessGroupMembershipRow>(LIST_ACCESS_GROUP_MEMBERSHIPS_SQL);
-}
