@@ -70,9 +70,28 @@ function writeAtomic(path: string, text: string): void {
   writeFileSync(tmp, text, { mode: 0o600 });
   renameSync(tmp, path);
 }
+const isPlainObject = (v: unknown): v is Row => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+type JsonReadResult<T> = { ok: true; value: T } | { ok: false; kind: 'missing' | 'io' | 'corrupt' };
+function readJsonObjectAt<T extends Record<string, unknown>>(path: string): JsonReadResult<T> {
+  let raw: string;
+  try {
+    raw = readFileSync(path, 'utf8');
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException)?.code;
+    return { ok: false, kind: code === 'ENOENT' ? 'missing' : 'io' };
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isPlainObject(parsed)) return { ok: false, kind: 'corrupt' };
+    return { ok: true, value: parsed as T };
+  } catch {
+    return { ok: false, kind: 'corrupt' };
+  }
+}
 function readJsonAt<T>(path: string, fallback: T): T {
   try {
-    return JSON.parse(readFileSync(path, 'utf8')) as T;
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    return (isPlainObject(parsed) ? parsed : fallback) as T;
   } catch {
     return fallback;
   }
@@ -164,26 +183,47 @@ function clearFiles(names: readonly string[]): void {
   for (const name of names) rmSync(file(name), { recursive: true, force: true });
 }
 
+function maxOnDiskEpoch(): number {
+  let max = 0;
+  for (const e of readQueue()) max = Math.max(max, rowEpoch(e));
+  for (const day of countDays()) {
+    const r = readJsonObjectAt<DayCounts>(join(file('counts'), `${day}.json`));
+    if (!r.ok) continue;
+    for (const b of Object.values(r.value)) {
+      if (isPlainObject(b)) max = Math.max(max, rowEpoch(b));
+    }
+  }
+  return max;
+}
+
 /**
  * The person's answer. Off deletes everything queued, held and sent; switching
  * between anonymous and community deletes what was queued under the old tier,
- * so nothing recorded under one answer goes out under another. A yes records
- * one consent event.
+ * so nothing recorded under one answer goes out under another. First consent
+ * promotes only pre-answer pending.jsonl, never pre-existing queue/count files
+ * left behind if settings.json was lost or corrupted.
  */
 export function setTier(tier: Tier): Settings {
   const next = updateSettings((s) => {
     const n: Settings = { ...s, tier, answered_at: new Date().toISOString() };
     if (tier === 'community' && !n.installation_id) n.installation_id = randomUUID();
     if (tier !== 'off') n.last_run_version ??= VERSION;
-    if (tier === 'off' || (s.tier !== tier && (s.tier !== 'off' || !!s.answered_at))) n.epoch = epochOf(s) + 1;
+    const orphanedSendables = !s.answered_at && SENDABLE_FILES.some(f => existsSync(file(f)));
+    if (orphanedSendables) {
+      n.epoch = Math.max(epochOf(s), maxOnDiskEpoch()) + 1;
+    } else if (tier === 'off' || (s.tier !== tier && (s.tier !== 'off' || !!s.answered_at))) {
+      n.epoch = epochOf(s) + 1;
+    }
     return n;
   }, true, (prev, n) => {
-    if (epochOf(n) !== epochOf(prev)) clearFiles(tier === 'off' ? [...SENDABLE_FILES, 'pending.jsonl'] : SENDABLE_FILES);
+    if (epochOf(n) !== epochOf(prev) || !prev.answered_at) {
+      clearFiles(tier === 'off' ? [...SENDABLE_FILES, 'pending.jsonl'] : SENDABLE_FILES);
+    }
     if (tier === 'off' || forcedOff() || !telemetryEndpoint()) return;
     const now = Date.now();
     const activeEpoch = epochOf(n);
     const consent = sanitize({ ...environmentFields(), event_type: 'consent', answer: tier });
-    const existing = readQueue().filter(e => freshAt(now)(e) && rowEpoch(e) === activeEpoch);
+    const existing = prev.answered_at ? readQueue().filter(e => freshAt(now)(e) && rowEpoch(e) === activeEpoch) : [];
     const released = prev.answered_at ? [] : readHeld(now).map(e => ({ ...e, consent_epoch: activeEpoch }));
     const queued = [...existing, ...released];
     if (consent) queued.push({ qid: randomUUID(), ts: hourStamp(now), consent_epoch: activeEpoch, ...consent });
@@ -304,10 +344,13 @@ function readQueue(): Row[] {
   let text = '';
   try { text = readFileSync(file('events.jsonl'), 'utf8'); } catch { return []; } // silent-read-ok: no queue file is an empty queue, and an unreadable one sends nothing
   return text.split('\n').filter(Boolean).flatMap((line) => {
-    try { return [JSON.parse(line) as Row]; } catch { return []; }
+    try {
+      const parsed: unknown = JSON.parse(line);
+      return isPlainObject(parsed) ? [parsed] : [];
+    } catch { return []; }
   });
 }
-const freshAt = (now: number) => (e: Row) => typeof e.ts === 'string' && now - Date.parse(e.ts) < EVENT_TTL_MS;
+const freshAt = (now: number) => (e: Row) => isPlainObject(e) && typeof e.ts === 'string' && now - Date.parse(e.ts) < EVENT_TTL_MS;
 const writeQueue = (rows: Row[]) => writeAtomic(file('events.jsonl'), rows.map(r => `${JSON.stringify(r)}\n`).join(''));
 
 /** Queue one event. Never throws; does nothing at tier off or with no telemetry address. */
@@ -349,7 +392,10 @@ function readHeld(now: number): Row[] {
   let text = '';
   try { text = readFileSync(file('pending.jsonl'), 'utf8'); } catch { return []; } // silent-read-ok: no held file holds nothing, and an unreadable one releases nothing
   return text.split('\n').filter(Boolean).flatMap((line) => {
-    try { return [JSON.parse(line) as Row]; } catch { return []; }
+    try {
+      const parsed: unknown = JSON.parse(line);
+      return isPlainObject(parsed) ? [parsed] : [];
+    } catch { return []; }
   }).filter(e => typeof e.ts === 'string' && now - Date.parse(e.ts) < HELD_TTL_MS);
 }
 
@@ -413,9 +459,11 @@ export function flushCounts(): void {
     const path = join(file('counts'), `${dayOf(Date.now())}.json`);
     withQueueLock(() => {
       if (!stillConsented(epoch)) return;
-      const stored = readJsonAt<DayCounts>(path, {});
+      const read = readJsonObjectAt<DayCounts>(path);
+      if (!read.ok && read.kind === 'io') return;
+      const stored: DayCounts = read.ok ? read.value : {};
       for (const [k, b] of Object.entries(stored)) {
-        if (rowEpoch(b) !== epoch) delete stored[k];
+        if (!isPlainObject(b) || rowEpoch(b) !== epoch) delete stored[k];
       }
       for (const [bucketKey, add] of Object.entries(batch)) {
         const into = (stored[bucketKey] ??= { consent_epoch: epoch });
@@ -484,8 +532,9 @@ export function buildBatch(settings: Settings = readSettings(), now = Date.now()
     if (row) candidates.push({ row, qid: String(e.qid) });
   }
   for (const day of countDays().filter(d => d < today && d > oldest)) {
-    const stored = readJsonAt<DayCounts>(join(file('counts'), `${day}.json`), {});
-    for (const [bucketKey, counts] of Object.entries(stored)) {
+    const read = readJsonObjectAt<DayCounts>(join(file('counts'), `${day}.json`));
+    if (!read.ok) continue;
+    for (const [bucketKey, counts] of Object.entries(read.value)) {
       const row = buildRollupRow(day, bucketKey, counts, settings, stamp);
       if (row) candidates.push({ row, bucket: [day, bucketKey] });
     }
@@ -517,11 +566,16 @@ function removeSent(batch: Batch, now: number, settings: Settings, sentWith?: nu
     for (const day of countDays()) {
       const path = join(file('counts'), `${day}.json`);
       if (day <= oldest) { rmSync(path, { force: true }); continue; }
-      const stored = readJsonAt<DayCounts>(path, {});
+      const read = readJsonObjectAt<DayCounts>(path);
+      if (!read.ok) {
+        if (read.kind === 'corrupt' && day < today) rmSync(path, { force: true });
+        continue;
+      }
+      const stored = read.value;
       if (day >= today) {
         let changed = false;
         for (const [k, b] of Object.entries(stored)) {
-          if (rowEpoch(b) !== epoch) { delete stored[k]; changed = true; }
+          if (!isPlainObject(b) || rowEpoch(b) !== epoch) { delete stored[k]; changed = true; }
         }
         if (!changed) continue;
         if (Object.keys(stored).length) writeAtomic(path, JSON.stringify(stored));
@@ -569,7 +623,7 @@ export function shouldSpawnSync(now = Date.now()): boolean {
   }
 }
 
-export type SyncStatus = 'off' | 'blocked' | 'busy' | 'too_soon' | 'empty' | 'sent' | 'kept' | 'dropped';
+export type SyncStatus = 'off' | 'blocked' | 'busy' | 'too_soon' | 'empty' | 'sent' | 'kept' | 'dropped' | 'refused_forgotten';
 export interface SyncOutcome { status: SyncStatus; http?: number; events?: number }
 
 /**
@@ -611,15 +665,17 @@ export async function syncTelemetry(opts: { force?: boolean; now?: number } = {}
       return { status: 'empty' };
     }
     const payload = JSON.stringify(batch.events);
+    // Persist last_attempt_at BEFORE entering the short pre-fetch queue.lock so no disk writes sit between consent recheck and fetch().
+    if (stillConsented(epoch)) {
+      writeJson('state.json', { ...readJson<State>('state.json', {}), last_attempt_at: new Date(now).toISOString() });
+    }
     let reqPromise: Promise<Response> | null = null;
     const sendLock = acquire('queue.lock', 50);
     if (!sendLock) return { status: 'busy' };
     try {
       const latest = readSettings();
       if (forcedOff() || latest.tier === 'off') return { status: 'off' };
-      if (epochOf(latest) !== epoch || latest.tier !== settings.tier) return { status: 'busy' };
-      const state = readJson<State>('state.json', {});
-      writeJson('state.json', { ...state, last_attempt_at: new Date(now).toISOString() });
+      if (epochOf(latest) !== epoch || latest.tier !== settings.tier || latest.installation_id !== settings.installation_id) return { status: 'busy' };
       try {
         reqPromise = fetch(`${endpoint.url}/functions/v1/gbrain-telemetry-ingest`, {
           method: 'POST',
@@ -634,15 +690,40 @@ export async function syncTelemetry(opts: { force?: boolean; now?: number } = {}
       release(sendLock);
     }
     let http = 0;
+    let ingestBody: Row | null = null;
     if (reqPromise) {
       try {
         const res = await reqPromise;
         http = res.status;
-        await res.arrayBuffer().catch(() => undefined);
+        if (http >= 200 && http < 300) {
+          const text = await res.text().catch(() => '');
+          try {
+            const parsed: unknown = JSON.parse(text);
+            if (isPlainObject(parsed)) ingestBody = parsed;
+          } catch { /* silent-read-ok: non-JSON 2xx response falls back to status-only handling */ }
+        } else {
+          await res.arrayBuffer().catch(() => undefined);
+        }
       } catch { /* silent-read-ok: offline or timed out keeps the batch for the next window */ }
     }
     const base = { ...readJson<State>('state.json', {}), last_attempt_at: new Date(now).toISOString(), last_status: http || ('offline' as const) };
     if (http >= 200 && http < 300) {
+      const refusedForgotten = typeof ingestBody?.refused_forgotten === 'number' && ingestBody.refused_forgotten > 0 ? ingestBody.refused_forgotten : 0;
+      const accepted = typeof ingestBody?.accepted === 'number' ? ingestBody.accepted : batch.events.length;
+      if (refusedForgotten > 0) {
+        let reconciled = false;
+        updateSettings((s) => {
+          if (epochOf(s) !== epoch || s.installation_id !== settings.installation_id) return null;
+          reconciled = true;
+          const { installation_id: _retired, ...rest } = s;
+          return { ...rest, epoch: epochOf(s) + 1 };
+        }, true, () => clearFiles(SENDABLE_FILES));
+        tierCache = null;
+        if (reconciled && !forcedOff()) {
+          writeJson('state.json', { ...base, ...(accepted > 0 ? { last_sent_at: new Date(now).toISOString() } : {}), client_errors: 0 });
+        }
+        return { status: 'refused_forgotten', http, events: batch.events.length };
+      }
       removeSent(batch, now, settings, http);
       if (stillConsented(epoch)) writeJson('state.json', { ...base, last_sent_at: new Date(now).toISOString(), client_errors: 0 });
       return { status: 'sent', http, events: batch.events.length };

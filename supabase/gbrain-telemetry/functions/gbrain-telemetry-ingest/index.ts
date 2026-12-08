@@ -47,13 +47,14 @@ Deno.serve(async (req) => {
   const supabase = createClient(Deno.env.get("SUPABASE_URL") ?? "", Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "");
 
   // gbrain telemetry forget: {"forget": "<installation id>"}. It stays outside
-  // the daily ceiling, so a flood can never block withdrawal; it only deletes,
-  // and an unknown id is one index lookup.
+  // the ingest daily ceiling so load never blocks known-install withdrawal;
+  // brand-new unknown-UUID markers use an independent daily cap inside SQL.
   if (body && typeof body === "object" && !Array.isArray(body) && "forget" in body) {
     const id = str(UUID_RE, (body as Row).forget);
     if (!id) return json(400, { error: "invalid_installation_id" });
     const { data, error } = await supabase.rpc("gbrain_telemetry_forget", { p_installation_id: id });
     if (error) return json(500, { error: "forget_failed" });
+    if (data === -1) return json(429, { error: "forget_rate_limited", retry_after_s: 3600 });
     return json(200, { forgotten: true, events_cleared: data ?? 0 });
   }
 

@@ -285,4 +285,38 @@ const EVENT = (over: Record<string, unknown> = {}) => ({
       (SELECT count(*)::int FROM public.gbrain_forgotten_installations WHERE installation_id = ${recentForgotten}) AS recent_left`);
     expect(markers).toEqual({ old_left: 0, recent_left: 1 });
   });
+
+  // Step 11 outside-voice #3 / adversarial-native #1: cap new unknown-UUID withdrawal markers per UTC day while unconditionally honoring known installs
+  test('forget caps new unknown-UUID withdrawal markers per day while still honoring withdrawals for known installs', async () => {
+    const knownId = randomUUID();
+    const unknownBeforeCap = randomUUID();
+    const unknownAtCap = randomUUID();
+    await asRole(ROLE.service_role, tx => tx`SELECT public.gbrain_telemetry_ingest(${tx.json([EVENT({ tier: 'community', installation_id: knownId })])}::jsonb)`);
+
+    const [{ below }] = await asRole(ROLE.service_role, tx => tx`SELECT public.gbrain_telemetry_forget(${unknownBeforeCap}) AS below`);
+    expect(below).toBe(0);
+    const [afterBelow] = await asRole(ROLE.service_role, tx => tx`SELECT
+      (SELECT count(*)::int FROM public.gbrain_forgotten_installations WHERE installation_id = ${unknownBeforeCap}) AS markers,
+      (SELECT forgets FROM public.gbrain_ingest_daily WHERE day = (now() AT TIME ZONE 'utc')::date) AS forgets`);
+    expect(afterBelow.markers).toBe(1);
+    expect(afterBelow.forgets).toBeGreaterThanOrEqual(1);
+
+    await asRole(ROLE.service_role, tx => tx`
+      INSERT INTO public.gbrain_ingest_daily (day, forgets)
+      VALUES ((now() AT TIME ZONE 'utc')::date, 10000)
+      ON CONFLICT (day) DO UPDATE SET forgets = 10000`);
+
+    const [{ refused }] = await asRole(ROLE.service_role, tx => tx`SELECT public.gbrain_telemetry_forget(${unknownAtCap}) AS refused`);
+    expect(refused).toBe(-1);
+    const [{ refusedMarkers }] = await asRole(ROLE.service_role, tx => tx`SELECT count(*)::int AS "refusedMarkers" FROM public.gbrain_forgotten_installations WHERE installation_id = ${unknownAtCap}`);
+    expect(refusedMarkers).toBe(0);
+
+    const [{ knownCleared }] = await asRole(ROLE.service_role, tx => tx`SELECT public.gbrain_telemetry_forget(${knownId}) AS "knownCleared"`);
+    expect(knownCleared).toBe(1);
+    const [afterKnown] = await asRole(ROLE.service_role, tx => tx`SELECT
+      (SELECT count(*)::int FROM public.gbrain_installations WHERE installation_id = ${knownId}) AS installs,
+      (SELECT count(*)::int FROM public.gbrain_telemetry_events WHERE installation_id = ${knownId}) AS events,
+      (SELECT count(*)::int FROM public.gbrain_forgotten_installations WHERE installation_id = ${knownId}) AS markers`);
+    expect(afterKnown).toEqual({ installs: 0, events: 0, markers: 1 });
+  });
 });

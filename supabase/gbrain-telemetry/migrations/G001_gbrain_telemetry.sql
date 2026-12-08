@@ -98,7 +98,8 @@ CREATE TABLE IF NOT EXISTS public.gbrain_ingest_daily (
   day DATE PRIMARY KEY,
   requests INTEGER NOT NULL DEFAULT 0,
   rows_accepted INTEGER NOT NULL DEFAULT 0,
-  refused INTEGER NOT NULL DEFAULT 0
+  refused INTEGER NOT NULL DEFAULT 0,
+  forgets INTEGER NOT NULL DEFAULT 0
 );
 
 -- The pulse's one-hour cache. attempted_at is the refresh claim: one refresh
@@ -110,6 +111,7 @@ CREATE TABLE IF NOT EXISTS public.gbrain_pulse_cache (
   attempted_at TIMESTAMPTZ
 );
 ALTER TABLE public.gbrain_ingest_daily ADD COLUMN IF NOT EXISTS refused INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE public.gbrain_ingest_daily ADD COLUMN IF NOT EXISTS forgets INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE public.gbrain_pulse_cache ADD COLUMN IF NOT EXISTS attempted_at TIMESTAMPTZ;
 INSERT INTO public.gbrain_pulse_cache (id, refreshed_at) VALUES (1, 'epoch') ON CONFLICT (id) DO NOTHING;
 
@@ -241,6 +243,11 @@ $$;
 -- install's row, and blanks its id on every stored event (the events stay as
 -- anonymous rows). Shares the per-install advisory lock with ingest so a
 -- concurrent or late ingest can never recreate a forgotten install.
+-- Known installations (present in installs, events, or already forgotten)
+-- always withdraw unconditionally. Brand-new unknown UUIDs (e.g. in-flight
+-- withdrawal before first ingest, or spray) share a separate daily cap of
+-- 10,000 new markers/UTC day in gbrain_ingest_daily.forgets; over that cap
+-- unknown UUIDs return -1 without inserting a marker row.
 CREATE OR REPLACE FUNCTION public.gbrain_telemetry_forget(p_installation_id UUID)
 RETURNS INTEGER
 LANGUAGE plpgsql
@@ -249,8 +256,25 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
   n INTEGER;
+  v_known BOOLEAN;
+  v_reserved BOOLEAN;
+  today DATE := (now() AT TIME ZONE 'utc')::date;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('gbrain_telemetry_install:' || p_installation_id::text, 0));
+  v_known := EXISTS (SELECT 1 FROM public.gbrain_forgotten_installations WHERE installation_id = p_installation_id)
+          OR EXISTS (SELECT 1 FROM public.gbrain_installations WHERE installation_id = p_installation_id)
+          OR EXISTS (SELECT 1 FROM public.gbrain_telemetry_events WHERE installation_id = p_installation_id);
+  IF NOT v_known THEN
+    INSERT INTO public.gbrain_ingest_daily AS d (day, forgets)
+    VALUES (today, 1)
+    ON CONFLICT (day) DO UPDATE
+      SET forgets = d.forgets + 1
+      WHERE d.forgets < 10000
+    RETURNING true INTO v_reserved;
+    IF v_reserved IS NULL THEN
+      RETURN -1;
+    END IF;
+  END IF;
   INSERT INTO public.gbrain_forgotten_installations (installation_id, forgotten_at)
   VALUES (p_installation_id, now())
   ON CONFLICT (installation_id) DO UPDATE SET forgotten_at = EXCLUDED.forgotten_at;

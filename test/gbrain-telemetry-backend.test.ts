@@ -453,4 +453,27 @@ describe('gbrain telemetry backend: streaming cap (P1 #8) and edge handler behav
     expect(warmOk.rpcCalls).toEqual([{ name: 'gbrain_pulse_summary', args: { p_max_version: '0.60.800.0' } }]);
     expect(warmOk.cacheUpdates.some(u => 'data' in u && 'refreshed_at' in u)).toBe(true);
   });
+
+  // Step 11 outside-voice #3 / adversarial-native #1: unknown-UUID forget markers are daily-capped (HTTP 429), while known installs always withdraw
+  test('forget returns 429 daily_ceiling when unknown-UUID withdrawal cap is hit, and SQL caps unknown forgets while honoring known installs', async () => {
+    expect(SQL_CODE).toMatch(/forgets\s+INTEGER\s+NOT\s+NULL\s+DEFAULT\s+0/);
+    expect(INGEST).not.toContain('it only deletes');
+    const handler = loadEdgeHandler(
+      INGEST,
+      () => ({
+        rpc: async (name: string) => {
+          if (name === 'gbrain_telemetry_forget') return { data: -1, error: null };
+          return { data: null, error: null };
+        },
+      }),
+      { MAX_BATCH: validateMod.MAX_BATCH, MAX_BYTES: validateMod.MAX_BYTES, readBoundedText: validateMod.readBoundedText, str: validateMod.str, toRow: validateMod.toRow, UUID_RE: validateMod.UUID_RE },
+    );
+    const res = await handler(new Request('http://edge.test/gbrain-telemetry-ingest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ forget: '11111111-1111-4111-8111-111111111111' }),
+    }));
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({ error: 'forget_rate_limited', retry_after_s: 3600 });
+  });
 });

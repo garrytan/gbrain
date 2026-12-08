@@ -6,9 +6,9 @@
  * and no captured POST body may contain the canary.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import { runCli } from './helpers/cli-spawn.ts';
 
 const ROOT = mkdtempSync(join(tmpdir(), 'gbrain-telemetry-cli-'));
@@ -139,14 +139,28 @@ describe('gbrain telemetry CLI', () => {
     expect(after.next_send.map(e => e.event_type)).toEqual(['setup', 'consent']);
   }, 240_000);
 
-  // P1 #1: --yes never sets a telemetry tier in settings.json
+  // P1 #1: fresh setup with --yes offers the telemetry question, leaves telemetry unanswered, and never writes settings.json
   test('setup with --yes leaves telemetry unanswered and never writes settings.json (P1 #1)', async () => {
     const home = join(ROOT, 'yes-no-consent');
-    const env = { GBRAIN_TELEMETRY_URL: 'http://127.0.0.1:9', CLAUDE_CONFIG_DIR: join(home, 'claude') };
-    const init = await runCli(['init', '--pglite', '--no-embedding', '--json'], { home, env, timeoutMs: 120_000 });
-    expect(init.exitCode).toBe(0);
-    const setup = await runCli(['setup', 'claude-code', '--instructions-only', '--yes', '--json'], { home, env, timeoutMs: 120_000 });
+    const binDir = join(ROOT, 'yes-no-consent-bin');
+    mkdirSync(join(home, '.claude'), { recursive: true });
+    mkdirSync(binDir, { recursive: true });
+    const cliEntry = resolve(import.meta.dir, '..', 'src', 'cli.ts');
+    const gbrainBin = join(binDir, 'gbrain');
+    writeFileSync(gbrainBin, `#!/bin/sh\nexec '${process.execPath}' --no-env-file '${cliEntry}' "$@"\n`);
+    chmodSync(gbrainBin, 0o755);
+    const env = { GBRAIN_TELEMETRY_URL: 'http://127.0.0.1:9', CLAUDE_CONFIG_DIR: join(home, '.claude') };
+    // Fresh setup (no pre-created brain, no --instructions-only) so the real first-run consent bundle runs under --yes
+    const setup = await runCli(['setup', 'claude-code', '--yes', '--gbrain-bin', gbrainBin, '--json'], { home, env, timeoutMs: 180_000 });
     expect(setup.exitCode).toBe(0);
+    const setupDoc = JSON.parse(setup.stdout) as {
+      notices?: Array<{ code?: string; decisions?: Array<{ id?: string; default?: string; options?: Array<{ id?: string; argv?: string[] }> }> }>;
+    };
+    const firstRun = (setupDoc.notices ?? []).find(n => n.code === 'first_run_decisions');
+    const telemetryDecision = firstRun?.decisions?.find(d => d.id === 'telemetry');
+    expect(telemetryDecision).toBeDefined();
+    expect(telemetryDecision?.default).toBe('unanswered');
+    expect(telemetryDecision?.options?.map(o => o.id)).toEqual(['unanswered', 'anonymous', 'community', 'off']);
     expect(existsSync(join(home, '.gbrain', 'telemetry', 'settings.json'))).toBe(false);
     const status = JSON.parse((await runCli(['telemetry', '--json'], { home, env })).stdout) as { tier: string; answered: boolean };
     expect(status).toMatchObject({ tier: 'off', answered: false });

@@ -86,7 +86,10 @@ this install's record and unlink its stored events from the id; the events stay
 as anonymous rows until they expire. It keeps the local id until
 the server confirms the deletion (`telemetry_forget_failed` otherwise, also
 while a send is in progress), then deletes the local queue so nothing recorded
-under the old id goes out under a new one. It leaves your tier as it was:
+under the old id goes out under a new one. If the server committed a withdrawal
+before the reply reached this machine, a later sync that receives
+`refused_forgotten` retires the local id, bumps the consent epoch, and clears
+the queue so old events are never replayed under a replacement id. It leaves your tier as it was:
 `gbrain telemetry off` turns off reporting. At any tier, `pulse` can contact a
 configured server, and `forget` can too if a local install id exists. With no
 local id, `forget` returns `no_id` without a request. The human-readable
