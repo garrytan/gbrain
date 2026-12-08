@@ -120,8 +120,8 @@ function passingReceipt(over: Partial<RelayCanaryReceipt> = {}): RelayCanaryRece
   };
 }
 
-function signedCatalog(child_id: string, version: string, over: { payload?: Record<string, unknown>; expires_at?: string; generated_at?: string; generation?: number } = {}): RelayStoredCatalog {
-  const now = Date.now();
+function signedCatalog(child_id: string, version: string, over: { payload?: Record<string, unknown>; expires_at?: string; generated_at?: string; generation?: number; nowMs?: number } = {}): RelayStoredCatalog {
+  const now = over.nowMs ?? Date.now();
   const generatedAt = over.generated_at ?? iso(now);
   const expiresAt = over.expires_at ?? iso(now + 86_400_000);
   const summary = { catalog_version: version, allowed_channel_ids: [channel(1), channel(2)], blocked_channel_ids: [channel(9)], blocked_keywords: ['prank'], daily_limit_minutes: 45 };
@@ -1968,7 +1968,7 @@ describe('upstream Unix-socket IPC', () => {
 
       // 3. Contradictory catalog summary vs signed payload is rejected; monotonic catalog prevents rollback
       const baseMs = Date.now();
-      const newer = signedCatalog('leo', 'v20261207120000', { generated_at: iso(baseMs + 5000) });
+      const newer = signedCatalog('leo', 'v20261207120000', { nowMs: baseMs, generated_at: iso(baseMs + 5000) });
       const contradictory: RelayStoredCatalog = {
         ...newer,
         summary: { ...newer.summary, daily_limit_minutes: 240 },
@@ -1976,7 +1976,7 @@ describe('upstream Unix-socket IPC', () => {
       await expect(client.putCatalog(contradictory)).rejects.toThrow(/422/);
 
       await client.putCatalog(newer);
-      const older = signedCatalog('leo', 'v20261207110000', { generated_at: iso(baseMs) });
+      const older = signedCatalog('leo', 'v20261207110000', { nowMs: baseMs, generated_at: iso(baseMs) });
       await expect(client.putCatalog(older)).rejects.toThrow(/409/);
       expect(store.getCatalogForChild('leo')?.catalog_version).toBe('v20261207120000');
 
@@ -2016,7 +2016,7 @@ describe('upstream Unix-socket IPC', () => {
   test('Pass 2 hardening: Node 24 fetch compatibility, immutable catalog versions, capability-filtered pull, stale capability retention, pre-persist secret check, calendar streaks & atomic chore settlement', async () => {
     const dir = join(scratch(), 'pass2-sec');
     const store = openRelayStore({ dbPath: join(dir, 'relay.sqlite') });
-    let nowMs = Date.parse('2026-12-07T18:00:00.000Z');
+    let nowMs = Math.floor(Date.now() / 1000) * 1000;
     const ipc = await startUpstreamIpcServer({ store, dir, now: () => nowMs });
     const mcp = startRelayMcpServer({ store, hostname: '127.0.0.1', port: 0, now: () => nowMs });
     try {
@@ -2074,20 +2074,20 @@ describe('upstream Unix-socket IPC', () => {
       expect(browserRes.status).toBe(403);
 
       // 2. Immutable catalog version: identical re-put succeeds, differing content with same version returns 409
-      const catA = signedCatalog('leo', 'v-immutable-1', { generated_at: iso(nowMs), payload: { daily_limit_minutes: 30 } });
+      const catA = signedCatalog('leo', 'v-immutable-1', { nowMs, generated_at: iso(nowMs), payload: { daily_limit_minutes: 30 } });
       catA.summary = { ...catA.summary, daily_limit_minutes: 30 };
       await client.putCatalog(catA);
       await client.putCatalog(catA); // idempotent identical re-put ok
-      const catB = signedCatalog('leo', 'v-immutable-1', { generated_at: iso(nowMs + 1000), payload: { daily_limit_minutes: 60 } });
+      const catB = signedCatalog('leo', 'v-immutable-1', { nowMs, generated_at: iso(nowMs + 1000), payload: { daily_limit_minutes: 60 } });
       catB.summary = { ...catB.summary, daily_limit_minutes: 60 };
       await expect(client.putCatalog(catB)).rejects.toThrow(/409/);
       expect(store.getCatalogForChild('leo')?.summary.daily_limit_minutes).toBe(30);
 
       // Global immutability across A -> B -> A' (intervening version B cannot allow mutating A!)
-      const catV2 = signedCatalog('leo', 'v-immutable-2', { generated_at: iso(nowMs + 2000), payload: { daily_limit_minutes: 40 } });
+      const catV2 = signedCatalog('leo', 'v-immutable-2', { nowMs, generated_at: iso(nowMs + 2000), payload: { daily_limit_minutes: 40 } });
       catV2.summary = { ...catV2.summary, daily_limit_minutes: 40 };
       await client.putCatalog(catV2);
-      const catMutatedA = signedCatalog('leo', 'v-immutable-1', { generated_at: iso(nowMs + 3000), payload: { daily_limit_minutes: 90 } });
+      const catMutatedA = signedCatalog('leo', 'v-immutable-1', { nowMs, generated_at: iso(nowMs + 3000), payload: { daily_limit_minutes: 90 } });
       catMutatedA.summary = { ...catMutatedA.summary, daily_limit_minutes: 90 };
       await expect(client.putCatalog(catMutatedA)).rejects.toThrow(/409/);
       expect(store.getCatalogForChild('leo')?.catalog_version).toBe('v-immutable-2');
