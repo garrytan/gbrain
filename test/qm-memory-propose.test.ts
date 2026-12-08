@@ -386,8 +386,18 @@ for (const kind of testBackends()) {
           cancelStored: (await proposalRow(cancelId))!.state,
         }).toEqual({ get: 'awaiting_owner', cancel: 'cancelled', getStored: 'awaiting_owner', cancelStored: 'cancelled' });
         expect(listed.isError).toBe(false);
-        // Held proposals have no journal row, so the journal list remains empty.
-        expect(listed.json.requests).toEqual([]);
+        // Held proposals have no journal row, so neither is listed. The receipt-only grant lists this person's own
+        // approved proposals from earlier cases, and nothing else; another person on the same credential sees none of them.
+        const listedIds = (listed.json.requests as Array<{ request_id: string }>).map(r => r.request_id);
+        expect(listedIds).not.toContain(getId);
+        expect(listedIds).not.toContain(cancelId);
+        const owners = await Promise.all(listedIds.map(async id => {
+          const authority = (await journalRows(id))[0]!.authority;
+          return { member: authority.actingFor.member, attestedOp: authority.attestedOp, proposal: (await proposalRow(id))?.state };
+        }));
+        expect(owners).toEqual(listedIds.map(() => ({ member: 'alice-example', attestedOp: 'memory_propose', proposal: 'approved' })));
+        const bobIds = ((await call(bob, 'list_write_requests', { source_id: SRC, limit: 100 })).json.requests as Array<{ request_id: string }>).map(r => r.request_id);
+        expect(bobIds.filter(id => listedIds.includes(id))).toEqual([]);
         // The receipt-only view must not turn the credential into a different person's receipt owner.
         expect((await receipt(bob, getId)).json.code).toBe('not_found');
         expect((await call(bob, 'cancel_write_request', { request_id: getId })).json.code).toBe('not_found');
