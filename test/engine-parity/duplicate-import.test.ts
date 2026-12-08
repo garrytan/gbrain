@@ -14,12 +14,11 @@
  *    changes whether `sources add` is refused and what the warning says.
  *  - Why existing coverage misses it: these statements ran through `executeRaw`, which the parity cases cannot call (D18),
  *    and test/duplicate-import-and-search-source-gst4957.test.ts runs only on PGLite.
- *  - Seam: none in the cases. Pages are written with `putPage` and given their origin by the harness fixture `setPageOrigin` (the typed `refreshPageOrigin`; the Rust
- *    engine does not serve that member yet, so its arm writes the same record through the store); the sources
+ *  - Seam: none in the cases. Pages are written with `putPage` and given their origin by the typed `refreshPageOrigin` (every arm serves it); the sources
  *    come from harness.ts behind the backend switch. No serial id is compared; the paths are fixed strings, never on disk.
  */
 import { describe, expect, spyOn } from 'bun:test';
-import { archiveSource, createSource, parityArms, setPageOrigin } from './harness.ts';
+import { archiveSource, createSource, parityArms } from './harness.ts';
 import { isCapabilityRefusal } from './arm-capabilities.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import {
@@ -51,26 +50,26 @@ async function served<T>(read: () => Promise<T>): Promise<T> {
 }
 
 /** One imported page: written into `sourceId`, then given the file origin an importer records. */
-async function importPage(engine: BrainEngine, backend: Parameters<typeof createSource>[1], sourceId: string, slug: string, uri: string | null, body = NOTE): Promise<void> {
+async function importPage(engine: BrainEngine, sourceId: string, slug: string, uri: string | null, body = NOTE): Promise<void> {
   await engine.putPage(slug, body, { sourceId });
-  if (uri !== null) await setPageOrigin(engine, backend, slug, { sourceId, sourcePath: `${slug}.md`, sourceUri: uri });
+  if (uri !== null) await engine.refreshPageOrigin(slug, { sourceId, sourcePath: `${slug}.md`, sourceUri: uri });
 }
 
 /** The brain `gbrain import <DIR>` leaves behind in source `old`, plus the pages that must not count. */
 async function seedImportedDirectory(engine: BrainEngine, backend: Parameters<typeof createSource>[1]): Promise<void> {
   await createSource(engine, backend, 'old', {}, DIR);
-  for (let i = 1; i <= 6; i++) await importPage(engine, backend, 'old', `notes/n${i}`, `file://${DIR}/n${i}.md`);
-  await importPage(engine, backend, 'old', 'notes/sub-page', `file://${DIR}/sub/page.md`);
+  for (let i = 1; i <= 6; i++) await importPage(engine, 'old', `notes/n${i}`, `file://${DIR}/n${i}.md`);
+  await importPage(engine, 'old', 'notes/sub-page', `file://${DIR}/sub/page.md`);
   // A Windows-style separator splits like `/`; an origin ending in a separator has no file part to strip.
-  await importPage(engine, backend, 'old', 'notes/winpath', `file://${DIR}\\winpage.md`);
-  await importPage(engine, backend, 'old', 'notes/trailing', `file://${DIR}/trail/`);
-  await importPage(engine, backend, 'old', 'notes/gone', `file://${DIR}/gone.md`);
+  await importPage(engine, 'old', 'notes/winpath', `file://${DIR}\\winpage.md`);
+  await importPage(engine, 'old', 'notes/trailing', `file://${DIR}/trail/`);
+  await importPage(engine, 'old', 'notes/gone', `file://${DIR}/gone.md`);
   await engine.softDeletePage('notes/gone', { sourceId: 'old' });
-  await importPage(engine, backend, 'old', 'notes/web', 'https://example.com/web.md');
-  await importPage(engine, backend, 'old', 'notes/elsewhere', 'file:///parity-dup/elsewhere/e.md');
-  await importPage(engine, backend, 'old', 'notes/sibling', 'file:///parity-dup/notes-2/s.md');
+  await importPage(engine, 'old', 'notes/web', 'https://example.com/web.md');
+  await importPage(engine, 'old', 'notes/elsewhere', 'file:///parity-dup/elsewhere/e.md');
+  await importPage(engine, 'old', 'notes/sibling', 'file:///parity-dup/notes-2/s.md');
   await createSource(engine, backend, 'retired', {}, DIR);
-  await importPage(engine, backend, 'retired', 'notes/retired', `file://${DIR}/r.md`);
+  await importPage(engine, 'retired', 'notes/retired', `file://${DIR}/r.md`);
   await archiveSource(engine, backend, 'retired');
   await createSource(engine, backend, 'fresh', {}, DIR);
 }
@@ -128,13 +127,13 @@ describe('engine parity: duplicate-import reads', () => {
       // Legacy default pages: no origin, one body each; `fresh` holds the same bodies (seven twins) plus one that differs.
       for (let i = 1; i <= 7; i++) {
         const body = other(i);
-        await importPage(engine, backend, 'default', `legacy/p${i}`, null, body);
-        await importPage(engine, backend, 'fresh', `legacy/p${i}`, null, body);
+        await importPage(engine, 'default', `legacy/p${i}`, null, body);
+        await importPage(engine, 'fresh', `legacy/p${i}`, null, body);
       }
-      await importPage(engine, backend, 'default', 'legacy/odd', null, other(100));
-      await importPage(engine, backend, 'fresh', 'legacy/odd', null, other(101));
-      await importPage(engine, backend, 'default', 'legacy/withorigin', 'file:///parity-dup/default/w.md', other(8));
-      await importPage(engine, backend, 'fresh', 'legacy/withorigin', null, other(8));
+      await importPage(engine, 'default', 'legacy/odd', null, other(100));
+      await importPage(engine, 'fresh', 'legacy/odd', null, other(101));
+      await importPage(engine, 'default', 'legacy/withorigin', 'file:///parity-dup/default/w.md', other(8));
+      await importPage(engine, 'fresh', 'legacy/withorigin', null, other(8));
 
       const before = await served(() => findDuplicateSourceOverlap(engine, 'fresh'));
       const text = formatDuplicateImportWarning('fresh', before, '[gbrain sync]');
@@ -157,16 +156,16 @@ describe('engine parity: duplicate-import reads', () => {
     { methods: ['putPage', 'getSource', 'listImportOriginDirs', 'sampleImportedDirSlugs', 'sampleDefaultHashTwinSlugs'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'old', {}, DIR);
-      await importPage(engine, backend, 'old', 'notes/a', `file://${DIR}/a.md`);
-      await importPage(engine, backend, 'old', 'notes/b', `file://${DIR}/b.md`);
+      await importPage(engine, 'old', 'notes/a', `file://${DIR}/a.md`);
+      await importPage(engine, 'old', 'notes/b', `file://${DIR}/b.md`);
       await createSource(engine, backend, 'fresh', {}, DIR);
       await createSource(engine, backend, 'legacy-only', {}, '/parity-dup/legacy-only');
-      await importPage(engine, backend, 'default', 'legacy/x', null, other(1));
-      await importPage(engine, backend, 'default', 'legacy/y', null, other(2));
-      await importPage(engine, backend, 'legacy-only', 'legacy/x', null, other(1));
-      await importPage(engine, backend, 'legacy-only', 'legacy/y', null, other(2));
+      await importPage(engine, 'default', 'legacy/x', null, other(1));
+      await importPage(engine, 'default', 'legacy/y', null, other(2));
+      await importPage(engine, 'legacy-only', 'legacy/x', null, other(1));
+      await importPage(engine, 'legacy-only', 'legacy/y', null, other(2));
       await createSource(engine, backend, 'quiet', {}, '/parity-dup/quiet');
-      await importPage(engine, backend, 'quiet', 'quiet/q', null, other(3));
+      await importPage(engine, 'quiet', 'quiet/q', null, other(3));
 
       const lines = async (sourceId: string, status: string, firstSync = false): Promise<string[]> => {
         const spy = spyOn(console, 'error').mockImplementation(() => {});

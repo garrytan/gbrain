@@ -407,7 +407,9 @@ for (const kind of testBackends()) {
         ('old', 'h1', ARRAY['read'], '2026-01-01T00:00:00Z', NULL), ('mid', 'h2', ARRAY['read','write'], '2026-02-01T00:00:00Z', '2026-02-02T00:00:00Z'), ('new', 'h3', NULL, '2026-03-01T00:00:00Z', NULL)`);
       const old = await engine.executeRaw<Record<string, unknown>>('SELECT * FROM access_tokens ORDER BY created_at DESC');
       const now = await engine.listAccessTokens();
-      const shape = (rows: ReadonlyArray<Record<string, unknown>>) => rows.map(r => ({ ...r, id: String(r.id) }));
+      // The trunk's member selects the columns `auth list` and the member-status read use (AccessTokenListRow), not every column: compare those.
+      const columns = Object.keys((now[0] ?? {}) as Record<string, unknown>);
+      const shape = (rows: ReadonlyArray<Record<string, unknown>>) => rows.map(r => ({ ...Object.fromEntries(columns.map(c => [c, r[c]])), id: String(r.id) }));
       expect(shape(now as never)).toEqual(shape(old));
       expect(now.map(r => r.name)).toEqual(['new', 'mid', 'old']);
     });

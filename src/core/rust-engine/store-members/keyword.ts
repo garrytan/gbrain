@@ -5,25 +5,29 @@
  *
  * The keyword members resolve every engine default here (the hard-exclude list, the source-boost map, the slug
  * handles, the dash-run collapse, the date bounds) and send the store only predicates; rust/docs/store/keyword.md
- * lists what each member reads, ignores and refuses. `searchKeyword`, `searchTitles` and `countKeywordPages` also serve
- * `excludePrivate` (the page policy of private-provenance.ts); the other members refuse it.
+ * lists what each member reads, ignores and refuses. A CJK query takes PGLite's CJK fallback: searchKeyword and
+ * searchKeywordChunks run `searchKeywordCjk` (engine-sql/cjk-search.ts), countKeywordPages and searchKeywordPages send
+ * the match terms (`cjkTerms`), and searchTitles runs its usual statements, as both SQL engines do.
  *
  * Export only BrainEngine members from this file, each a `StoreMember` named after the member it serves (see tags.ts):
  * index.ts spreads the whole module into STORE_MEMBERS, so every export is served. Row decoders and other helpers stay
  * unexported.
  */
-import { hasCJK } from '../../cjk.ts';
+import { cjkMatchTerms, hasCJK, splitCJKQueryTerms } from '../../cjk.ts';
 import { clampSearchLimit } from '../../engine.ts';
+import { CJK_CANDIDATE_CAP, PGLITE_CJK_CAPPED_CHUNKS, type CjkKeywordMeta } from '../../engine-sql/cjk-search.ts';
 import { rankByRarity } from '../../engine-sql/titles.ts';
 import { normalizeAlias } from '../../search/alias-normalize.ts';
 import { getFtsLanguage } from '../../fts-language.ts';
 import { searchLimitCap } from '../../search/eval-pool-depth.ts';
+import { requiresSafeChunks } from '../../search/safe-chunks.ts';
 import { slugHandles } from '../../search/keyword-handles.ts';
 import { holdsIdentifiers, identifierTokens, keywordArmRows } from '../../search/keyword-identifier-probe.ts';
 import {
   RARE_TERM_CHUNK_CAP, RARITY_MAX_TERMS, rankOrFallbackByRarity, type RareTermPages,
 } from '../../search/keyword-or-rarity.ts';
 import type { KeywordPageWindow } from '../../search/keyword-statement.ts';
+import type { FrontmatterWhere } from '../../search/frontmatter-where.ts';
 import { resolveBoostMap, resolveHardExcludes } from '../../search/source-boost.ts';
 import {
   boundWebsearchQuery, buildOrFallbackWebsearchQuery, collapseWebsearchDashRuns, orFallbackTokens,
@@ -33,8 +37,11 @@ import { titleWholeVectorCandidates } from '../../search/title-statement.ts';
 import type { SearchOpts, SearchResult } from '../../types.ts';
 import { rowToSearchResult } from '../../utils.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import type { StoreBrain } from '../store.ts';
 import { CALLER_RECORD, refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
+import { dateMicros, whereFields } from './search-filters.ts';
 
+type Row = Record<string, unknown>;
 type FuzzyHit = { slug: string; similarity: number } | null;
 
 export const findByTitleFuzzy: StoreMember<[name: string, dirPrefix?: string, minSimilarity?: number, sourceId?: string], FuzzyHit> =
@@ -48,7 +55,10 @@ export const findByTitleFuzzy: StoreMember<[name: string, dirPrefix?: string, mi
     return storeCall({ member: 'findByTitleFuzzy' }, () => brain.findByTitleFuzzy(String(name), dir, minSimilarity, source));
   };
 
-/** Options no keyword statement reads: hybrid-search, vector and reporting knobs. */
+/**
+ * Options no keyword statement reads: hybrid-search, vector and reporting knobs. On a CJK query searchKeyword and
+ * searchKeywordChunks read `orFallback` and `cjkKeyword` themselves (`searchCjk`).
+ */
 const NOT_READ = new Set([
   'onVectorPoolMeta', 'vectorLegacyGuard', 'hnswIterativeScan', 'cjkKeyword', 'onKeywordIncomplete', 'adaptiveReturn',
   'autocut', 'nearSymbol', 'walkDepth', 'orFallback', 'recallProbes', 'orFill', 'keywordTimeoutCache', 'rankQuery', 'embeddingColumn',
@@ -62,51 +72,35 @@ const SHARED = new Set([
   'detail', 'language', 'symbolKind', 'afterDate', 'afterDateInclusive', 'beforeDate', 'beforeDateInclusive', 'sourceId',
   'sourceIds', 'exclude_slug_prefixes', 'include_slug_prefixes', 'source_boosts',
 ]);
-/** The page filters `searchKeywordChunks` does not apply on PGLite but Postgres does (follow-up pglite-keyword-chunks-page-filters). */
+/** The page filters every keyword statement applies: single type, multi-type, frontmatter `where`, exact-slug excludes. */
 const PAGE_FILTERS = ['type', 'types', 'where', 'exclude_slugs'] as const;
-/** Visibility options the store cannot apply (safe chunks on their own, the trust floor, flag suppression). */
-const VISIBILITY = ['requireSafeChunks', 'minTrust', 'suppressFlagged'] as const;
-/** The members that serve `excludePrivate` (as the page policy of private-provenance.ts, with the safe-chunks rule it turns on). */
-const PRIVATE_PAGES_MEMBERS: readonly Member[] = ['searchKeyword', 'searchTitles', 'countKeywordPages'];
+/**
+ * Visibility options the store applies (`buildVisibilityClause`): the page privacy policy (storePagePolicy), the
+ * chunker-version fence of a safe-chunk read (`requiresSafeChunks`, which an `excludePrivate` read asks for unless it
+ * says otherwise), the trust floor and the flagged-page filter (`pageEligibleSql`) on the page's stamped trust tier.
+ */
+const VISIBILITY = ['excludePrivate', 'requireSafeChunks', 'minTrust', 'suppressFlagged'] as const;
 
 type Member = 'searchKeyword' | 'searchKeywordChunks' | 'countKeywordPages' | 'searchKeywordPages' | 'searchTitles';
 
 /** Checks every option `member` gets, refusing one it cannot answer exactly, and returns the store options. */
 function keywordOptions(member: Member, query: string, opts: (SearchOpts & { timeoutMs?: number }) | undefined): Record<string, unknown> {
   if (typeof query !== 'string') refuseMember(member, 'a query that is not a string');
-  if (hasCJK(query)) refuseMember(member, 'a CJK query (follow-up keyword-cjk)');
-  if (getFtsLanguage() !== 'english') refuseMember(member, `the ${getFtsLanguage()} text search configuration`);
+  // Pages are found through the keyword index, whose postings the store builds with the English stemmer.
+  if (getFtsLanguage() !== 'english') refuseMember(member, `the keyword index holds English postings; FTS language ${getFtsLanguage()}`);
   const o = (opts ?? {}) as Record<string, unknown>;
   const pageGrain = member !== 'searchKeywordChunks';
   for (const [key, value] of Object.entries(o)) {
     if (value === undefined || value === false || NOT_READ.has(key) || SHARED.has(key)) continue;
     if (key === 'limit' || key === 'offset') continue;
+    if ((VISIBILITY as readonly string[]).includes(key)) continue;
     if (key === 'timeoutMs' && member === 'countKeywordPages') continue;
-    if (pageGrain && (key === 'keywordPhrase' || (PAGE_FILTERS as readonly string[]).includes(key))) continue;
-    if (!pageGrain && (PAGE_FILTERS as readonly string[]).includes(key)) {
-      // PGLite ignores these on searchKeywordChunks and Postgres applies them: refuse rather than pick one.
-      const empty = value === null || value === '' || (Array.isArray(value) && value.length === 0)
-        || (key === 'where' && typeof value === 'object' && Object.keys(value as object).length === 0);
-      if (empty) continue;
-      refuseMember(member, `option ${key} (follow-up pglite-keyword-chunks-page-filters)`);
-    }
-    // `excludePrivate` turns on the safe-chunks rule (`requiresSafeChunks`: `requireSafeChunks ?? excludePrivate`), so a
-    // `requireSafeChunks` beside it is the same rule when true, and switches it off when false (read below).
-    if (PRIVATE_PAGES_MEMBERS.includes(member) && o.excludePrivate && (key === 'excludePrivate' || key === 'requireSafeChunks')) continue;
-    if ((VISIBILITY as readonly string[]).includes(key) || key === 'excludePrivate') {
-      if (!value) continue;
-      refuseMember(member, `option ${key}`);
-    }
+    // keywordPhrase: searchKeywordChunks ignores it, as both SQL statements rank without the phrase factor.
+    if ((PAGE_FILTERS as readonly string[]).includes(key) || key === 'keywordPhrase') continue;
     refuseMember(member, `option ${key}`);
   }
 
   const out: Record<string, unknown> = {};
-  if (PRIVATE_PAGES_MEMBERS.includes(member) && o.excludePrivate) {
-    // `buildVisibilityClause`: the page policy, and the safe-chunks rule unless `requireSafeChunks` says otherwise. A caller
-    // whose policy is wider than the store's refuses (private-provenance.ts).
-    out.excludePrivate = storePagePolicy(member, o.excludePrivate, member === 'countKeywordPages' ? CALLER_RECORD : {});
-    out.requireSafeChunks = o.requireSafeChunks ?? true;
-  }
   if (o.detail === 'low') out.detailLow = true;
   if (o.language) out.language = String(o.language);
   if (o.symbolKind) out.symbolKind = String(o.symbolKind);
@@ -117,13 +111,18 @@ function keywordOptions(member: Member, query: string, opts: (SearchOpts & { tim
   else if (o.sourceId) out.sources = [String(o.sourceId)];
   out.hardExcludes = resolveHardExcludes(o.exclude_slug_prefixes as string[] | undefined, o.include_slug_prefixes as string[] | undefined);
   out.boosts = boostPairs((o.source_boosts as Record<string, number> | undefined) ?? resolveBoostMap(), o.detail);
-  if (pageGrain) {
-    if (o.type) out.type = String(o.type);
-    if ((o.types as string[] | undefined)?.length) out.types = (o.types as string[]).map(String);
-    if (o.where) out.where = whereFields(member, o.where);
-    if ((o.exclude_slugs as string[] | undefined)?.length) out.excludeSlugs = (o.exclude_slugs as string[]).map(String);
-    if (o.keywordPhrase === true) out.phrase = true;
-  }
+  if (o.type) out.type = String(o.type);
+  if ((o.types as string[] | undefined)?.length) out.types = (o.types as string[]).map(String);
+  if (o.where) out.where = whereFields(member, o.where);
+  if ((o.exclude_slugs as string[] | undefined)?.length) out.excludeSlugs = (o.exclude_slugs as string[]).map(String);
+  if (pageGrain && o.keywordPhrase === true) out.phrase = true;
+  // `countKeywordPages` also takes the caller's record (CALLER_RECORD), as the other shadow-compared reads that return no
+  // page rows do (links, timeline); the other members serve a caller's readers only.
+  const policy = storePagePolicy(member, o.excludePrivate, member === 'countKeywordPages' ? CALLER_RECORD : { callerReaders: true });
+  if (policy) out.excludePrivate = policy;
+  if (requiresSafeChunks(opts)) out.requireSafeChunks = true;
+  if (o.minTrust) out.minTrust = String(o.minTrust);
+  if (o.suppressFlagged) out.suppressFlagged = true;
   return out;
 }
 
@@ -136,66 +135,46 @@ function boostPairs(map: Record<string, number>, detail: unknown): [string, numb
     .sort((a, b) => b[0].length - a[0].length);
 }
 
-/** `frontmatterWhereSql`'s containment forms per key: the value, and a numeric or boolean reading of a string. */
-function whereFields(member: Member, where: unknown): [string, unknown[]][] {
-  if (typeof where !== 'object' || where === null || Array.isArray(where)) refuseMember(member, 'a where that is not an object');
-  return Object.entries(where as Record<string, unknown>).map(([key, values]) => {
-    // The SQL engines read a normalized where (every key a non-empty list); anything else fails there.
-    if (!Array.isArray(values) || values.length === 0) refuseMember(member, `where.${key} that is not a non-empty list`);
-    const forms: unknown[] = [];
-    for (const v of values) {
-      if (!(typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)))) {
-        refuseMember(member, `where.${key} value that is not a string, number or boolean`);
-      }
-      forms.push(v);
-      if (typeof v === 'string') {
-        if (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(v)) forms.push(Number(v));
-        if (v === 'true' || v === 'false') forms.push(v === 'true');
-      }
-    }
-    return [key, forms];
-  });
-}
-
-// `$n::text::timestamptz` with TimeZone UTC, for the ISO shapes: a date, or a date and time with an optional
-// fraction and zone. Postgres reads many more shapes; those refuse.
-const ISO_DATE = /^\s*(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?\s*(Z|z|[+-]\d{2}(?::?\d{2})?)?)?\s*$/;
-
-/** A date bound as UTC microseconds (decimal text), or a refusal for a shape the store does not parse. */
-function dateMicros(member: Member, raw: unknown): string {
-  const m = typeof raw === 'string' ? ISO_DATE.exec(raw) : null;
-  if (!m) refuseMember(member, 'a date bound that is not an ISO date or date-time');
-  const [year, month, day, hour = 0, minute = 0, second = 0] = [m[1], m[2], m[3], m[4], m[5], m[6]].map(v => (v === undefined ? undefined : Number(v))) as number[];
-  const monthDays = [31, isLeap(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 0;
-  const midnight = hour === 24 && minute === 0 && second === 0 && !Number(m[7] ?? 0);
-  if (month < 1 || month > 12 || day < 1 || day > monthDays || (hour > 23 && !midnight) || minute > 59 || second > 59) {
-    refuseMember(member, 'a date bound outside the calendar');
-  }
-  let offsetMinutes = 0;
-  const zone = m[8];
-  if (zone && zone !== 'Z' && zone !== 'z') {
-    const digits = zone.slice(1).replace(':', '');
-    const hh = Number(digits.slice(0, 2));
-    const mm = digits.length > 2 ? Number(digits.slice(2)) : 0;
-    if (hh > 15 || mm > 59) refuseMember(member, 'a date bound with an offset outside ±15:59');
-    offsetMinutes = (zone[0] === '-' ? -1 : 1) * (hh * 60 + mm);
-  }
-  const date = new Date(0);
-  date.setUTCFullYear(year, month - 1, day);
-  date.setUTCHours(hour, minute - offsetMinutes, second, 0);
-  const fraction = BigInt((m[7] ?? '').padEnd(6, '0') || '0');
-  return (BigInt(date.getTime()) * 1000n + fraction).toString();
-}
-
-function isLeap(year: number): boolean {
-  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-}
-
 /** A row count the SQL engines bind as a bigint: refuse what Postgres would reject (fractions, negatives). */
 function wholeCount(member: Member, value: unknown, what: string): number | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) refuseMember(member, `${what} that is not a whole number of 0 or more`);
   return value;
+}
+
+/** The CJK match terms with their operator (`likeClauses`: LIKE for a term without case, else ILIKE). */
+function cjkTerms(query: string): { text: string; ilike: boolean }[] {
+  return cjkMatchTerms(query).map(text => ({ text, ilike: text.toLowerCase() !== text.toUpperCase() }));
+}
+
+/**
+ * engine-sql/cjk-search.ts `searchKeywordCJK` as PGLite runs it, over the raw query: strict AND, the OR fallback when
+ * `orFallback` applies and the strict rows fall short, and with `cjkKeyword` the bounded arm (bounded by work: the
+ * store compares its chunk count with `pgliteCappedChunks`) and its `onMeta` report. `dedup` is searchKeyword.
+ */
+async function searchCjk(
+  brain: StoreBrain, member: Member, query: string, opts: SearchOpts | undefined,
+  options: Record<string, unknown>, dedup: boolean,
+): Promise<SearchResult[]> {
+  const terms = cjkTerms(query);
+  if (query.length === 0 || terms.length === 0) return [];
+  const started = performance.now();
+  const bounded = opts?.cjkKeyword;
+  const run = {
+    terms, dedup, orFallback: opts?.orFallback === true && splitCJKQueryTerms(query).length > 1,
+    ...(bounded ? {
+      bounded: {
+        cap: bounded.candidateCap ?? CJK_CANDIDATE_CAP, cappedChunks: bounded.pgliteCappedChunks ?? PGLITE_CJK_CAPPED_CHUNKS,
+      },
+    } : {}),
+  };
+  const out: { rows: Row[]; capped: boolean; capHit: boolean } = await storeCall({ member }, () => brain.searchKeywordCjk(query, options, run));
+  if (bounded) {
+    const meta: Omit<CjkKeywordMeta, 'arm_ms'> = !out.capped ? { incomplete: false, capped: false }
+      : out.capHit ? { incomplete: true, reason: 'candidate_budget', capped: true } : { incomplete: false, capped: true };
+    bounded.onMeta?.({ ...meta, arm_ms: Math.round(performance.now() - started) });
+  }
+  return out.rows.map(rowToSearchResult);
 }
 
 export const searchKeywordChunks: StoreMember<[query: string, opts?: SearchOpts], SearchResult[]> = async (brain, query, opts) => {
@@ -206,16 +185,33 @@ export const searchKeywordChunks: StoreMember<[query: string, opts?: SearchOpts]
   }
   options.limit = clampSearchLimit(opts?.limit, 20, cap);
   options.offset = wholeCount('searchKeywordChunks', opts?.offset || 0, 'an offset');
+  if (hasCJK(query)) return searchCjk(brain, 'searchKeywordChunks', query, opts, options, false);
   const rows: Record<string, unknown>[] = await storeCall({ member: 'searchKeywordChunks' },
     () => brain.searchKeywordChunks(collapseWebsearchDashRuns(query), options));
   return rows.map(rowToSearchResult);
 };
 
+/**
+ * The frontmatter check on finished search rows (keepFrontmatterMatches): the store keeps the ids whose page holds
+ * every `where` key, by the rule the keyword and vector `where` filters use (whereFields; `frontmatter_holds`).
+ */
+export const filterPageIdsByFrontmatter: StoreMember<[ids: number[], where: FrontmatterWhere], number[]> = async (brain, ids, where) => {
+  if (!ids.every(id => Number.isSafeInteger(id) && id > 0)) refuseMember('filterPageIdsByFrontmatter', 'a page id that is not a positive integer');
+  return storeCall({ member: 'filterPageIdsByFrontmatter' },
+    () => brain.filterPageIdsByFrontmatter({ ids, where: whereFields('filterPageIdsByFrontmatter', where) })) as Promise<number[]>;
+};
+
 export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & { timeoutMs?: number }], number> = async (brain, query, opts) => {
   const options = keywordOptions('countKeywordPages', query, opts);
   if (query.trim() === '') return 0;
+  if (hasCJK(query)) {
+    // buildKeywordMatch's CJK arm: the terms ANDed, no handle arm; no terms match nothing.
+    options.cjkTerms = cjkTerms(query);
+    if ((options.cjkTerms as unknown[]).length === 0) return 0;
+  } else {
+    options.handles = slugHandles(query, true) ?? [];
+  }
   await refuseUnmodelledLineage(brain, 'countKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
-  options.handles = slugHandles(query, true) ?? [];
   return Number(await storeCall({ member: 'countKeywordPages' }, () => brain.countKeywordPages(query, options)));
 };
 
@@ -223,7 +219,12 @@ export const searchKeywordPages: StoreMember<[query: string, opts: SearchOpts | 
   async (brain, query, opts, page) => {
     const options = keywordOptions('searchKeywordPages', query, opts);
     if (query.trim() === '') return [];
-    options.handles = slugHandles(query, true) ?? [];
+    if (hasCJK(query)) {
+      options.cjkTerms = cjkTerms(query);
+      if ((options.cjkTerms as unknown[]).length === 0) return [];
+    } else {
+      options.handles = slugHandles(query, true) ?? [];
+    }
     options.limit = wholeCount('searchKeywordPages', page?.limit, 'a page limit');
     options.offset = wholeCount('searchKeywordPages', page?.offset ?? 0, 'a page offset');
     if (page?.after) {
@@ -236,7 +237,6 @@ export const searchKeywordPages: StoreMember<[query: string, opts: SearchOpts | 
     return rows.map(rowToSearchResult);
   };
 
-type Row = Record<string, unknown>;
 
 /**
  * PGLite's keyword arm (pglite-engine.ts searchKeyword): the strict statement over the dash-collapsed query, then the
@@ -256,6 +256,8 @@ export const searchKeyword: StoreMember<[query: string, opts?: SearchOpts], Sear
   options.limit = limit;
   options.innerLimit = Math.min((offset + limit) * 3, cap * 3);
   options.offset = offset;
+  // PGLite's CJK branch returns before the strict statement and its retries.
+  if (hasCJK(query)) return searchCjk(brain, 'searchKeyword', query, opts, options, true);
   const rankQuery = opts?.rankQuery ? String(opts.rankQuery) : undefined;
   const call = (match: string, rank: string): Promise<Row[]> =>
     storeCall({ member: 'searchKeyword' }, () => brain.searchKeywordArm(match, rank, options));
@@ -289,9 +291,8 @@ type TitleAttempt = { text: string; kind: TitleKind; limit: number; offset: numb
  * engine-sql/titles.ts `searchTitles`: the strict attempt over the whole vector (completed by the title-only attempt
  * when more pages match than `titleWholeVectorCandidates()`), then the any-word retry with per-word rarity and the
  * identifier lead. Each store call runs its attempts over one read, as each scoped read of the SQL engines does.
- * `excludePrivate` serves as the page policy with the safe-chunks rule it turns on (`requireSafeChunks ?? excludePrivate`).
- * That rule makes the SQL statement match and rank the title lexemes alone, uncapped (`titleOnly` in title-statement.ts),
- * so every attempt reads the title vector and none is cut. A `requireSafeChunks` of true without `excludePrivate` refuses.
+ * A safe-chunk read (`requiresSafeChunks`) is title-only throughout, as `buildSearchTitlesStatement` makes it: every
+ * attempt matches and ranks the title lexemes and none is capped, so each one runs as the `title` kind.
  */
 export const searchTitles: StoreMember<[query: string, opts?: SearchOpts], SearchResult[]> = async (brain, query, opts) => {
   // Chunk-grain code filters have no page-grain meaning: the SQL engines answer nothing.

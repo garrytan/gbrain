@@ -91,6 +91,15 @@ pub struct VersionIdsQuery {
     pub ids: Vec<i64>,
 }
 
+/// `listVersionTrustTiers({ ids, writeOrigin })`: `write_origin` also returns each version's own stored write origin.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VersionTiersQuery {
+    pub ids: Vec<i64>,
+    #[serde(default)]
+    pub write_origin: bool,
+}
+
 /// `listPageRefsByIds(ids)`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -189,8 +198,9 @@ impl Store {
     /// `listCorePageRows`: the live pages whose frontmatter sets `always_load: true`, under the
     /// source and exclude filters and, with `excludePrivate`, the page policy; with `eligible`, less
     /// the quarantined pages (`quarantine` key) and the pages below the floor, each with its stored
-    /// tier, write origin and `suppressed` mark. Each row carries `withdrawn`: a withdrawal of its
-    /// source with subject `*` or its slug. By source then slug (byte order), at most `limit`.
+    /// tier, write origin and `suppressed` mark. Each row carries its `revision` (knowledge revision) and
+    /// `withdrawn`: a withdrawal or a fact purge of its source with subject `*` or its slug. By source then
+    /// slug (byte order), at most `limit`.
     pub fn list_core_page_rows(&self, q: &CorePageRowQuery) -> Result<Vec<Value>> {
         const OP: &str = "listCorePageRows";
         for source in q.source_ids.iter().flatten() {
@@ -258,7 +268,9 @@ impl Store {
                 "frontmatter": page.frontmatter,
                 "segmented": segmented.is_some(),
                 "body_bytes": segmented.and_then(|(_, bytes)| bytes),
-                "withdrawn": withdrawals::covers_page(&*read, &page.source_id, &page.slug)?,
+                "revision": page.knowledge_revision,
+                "withdrawn": withdrawals::covers_page(&*read, &page.source_id, &page.slug)?
+                    || crate::facts::purge_ledger::purge_covers_page(&*read, &page.source_id, &page.slug)?,
             });
             if q.eligible {
                 let tier = page_tier(&page);
@@ -416,12 +428,19 @@ impl Store {
     }
 
     /// `listVersionTrustTiers`: the stored snapshot tier of each listed version, by id. An id no
-    /// version has answers nothing.
-    pub fn list_version_trust_tiers(&self, q: &VersionIdsQuery) -> Result<Vec<Value>> {
+    /// version has answers nothing. With `writeOrigin`, each row also carries the version's own
+    /// stored write origin (null when none was stamped).
+    pub fn list_version_trust_tiers(&self, q: &VersionTiersQuery) -> Result<Vec<Value>> {
         let read = self.read()?;
         Ok(listed_versions(&*read, &q.ids)?
             .into_iter()
-            .map(|v| json!({ "id": v.id, "trust_tier": TrustTier::stored(v.trust_tier.as_deref()).as_str() }))
+            .map(|v| {
+                let mut row = json!({ "id": v.id, "trust_tier": TrustTier::stored(v.trust_tier.as_deref()).as_str() });
+                if q.write_origin {
+                    row["write_origin"] = v.write_origin.unwrap_or(Value::Null);
+                }
+                row
+            })
             .collect())
     }
 

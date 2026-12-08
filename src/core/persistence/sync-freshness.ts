@@ -22,7 +22,7 @@ import type { BrainEngine } from '../engine.ts';
 import { execFileBounded } from '../bounded-child-exec.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { SYNC_FRESHNESS_TARGET_KEY } from '../sync-config-keys.ts';
-import { chunkVisibleFilter, currentTextProjectionFilter } from '../search/safe-chunks.ts';
+import { syncRows } from '../engine-sql/managed-sync-store.ts';
 
 export const FRESHNESS_WINDOW_HOURS = 24;
 /** The newest distinct targets dated per source; older ones in the window are left out of the sample. */
@@ -60,10 +60,6 @@ export type BehindReader = (root: string, from: string) => Promise<{ commits: nu
 export type CommitTimeReader = (root: string, shas: string[]) => Promise<Map<string, number>>;
 
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
-const SAMPLE_WHERE = `r.worktree_id=$1::uuid AND r.source_incarnation=$2::uuid AND r.state='committed' AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%'
-    AND r.completed_at > now() - ($3::int * interval '1 hour') AND r.intent->>'kind'='managed_sync_import' AND r.intent->>'from' IS NOT NULL
-    AND COALESCE(r.intent->>'working','false') <> 'true'`;
-
 export const readGitCommitTimes: CommitTimeReader = async (root, shas) => {
   const out = new Map<string, number>();
   const run = (args: string[]) => execFileBounded('git', ['-C', root, ...args], { timeout: 10_000, env: gitChildEnv({ GIT_OPTIONAL_LOCKS: '0' }) });
@@ -99,13 +95,25 @@ const num = (value: unknown): number | null => value === null || value === undef
 interface BindingRow { source_id: string; worktree_id: string; source_incarnation: string; root: string | null; last_commit: string | null }
 interface AggregateRow { samples: number | string; s50: unknown; s95: unknown; embedded: number | string; e50: unknown; e95: unknown; pending: number | string }
 
+/**
+ * Each bound source of a live incarnation (of `sourceIds` when given) by byte source id: its worktree, incarnation, root
+ * (this host's checkout, else the source's registered path) and last imported commit, through the typed binding,
+ * worktree-binding and source reads every engine serves.
+ */
+async function freshnessBindings(engine: BrainEngine, sourceIds: string[] | null, hostId: string | null): Promise<BindingRow[]> {
+  const out: BindingRow[] = [];
+  for (const b of await engine.listSourceBindingsForMovement(sourceIds)) {
+    const [binding, source] = await Promise.all([hostId ? engine.getWorktreeBinding(b.source_id, hostId) : null, engine.getSource(b.source_id)]);
+    out.push({ source_id: b.source_id, worktree_id: b.worktree_id, source_incarnation: b.source_incarnation,
+      root: binding?.worktree_id === b.worktree_id && binding.local_path ? binding.local_path : source?.local_path ?? null, last_commit: source?.last_commit ?? null });
+  }
+  return out;
+}
+
 /** The freshness of every bound managed source (or of `sourceIds`); a source without a binding is omitted. */
 export async function readSyncFreshness(engine: BrainEngine, opts: { sourceIds?: string[]; commitTimes?: CommitTimeReader; behind?: BehindReader } = {}): Promise<SourceFreshness[]> {
   const { existingHostIdFor } = await import('./identity.ts');
-  const bindings = await engine.executeRaw<BindingRow>(`SELECT b.source_id, b.worktree_id::text AS worktree_id, b.source_incarnation::text AS source_incarnation, COALESCE(h.local_path, s.local_path) AS root, s.last_commit
-    FROM persistence_source_bindings b JOIN sources s ON s.id=b.source_id AND s.incarnation=b.source_incarnation
-    LEFT JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id::text=$2
-    WHERE ($1::text[] IS NULL OR b.source_id=ANY($1::text[])) ORDER BY b.source_id`, [opts.sourceIds ?? null, existingHostIdFor(engine)]);
+  const bindings = await freshnessBindings(engine, opts.sourceIds ?? null, existingHostIdFor(engine));
   const commitTimes = opts.commitTimes ?? readGitCommitTimes;
   const behindOf = opts.behind ?? readGitBehind;
   const out: SourceFreshness[] = [];
@@ -114,31 +122,14 @@ export async function readSyncFreshness(engine: BrainEngine, opts: { sourceIds?:
     const behind = lag && { commits: lag.commits, oldest_seconds: lag.oldest === null ? null : Math.max(0, Math.round(Date.now() / 1000 - lag.oldest)) };
     const empty: SourceFreshness = { source_id: b.source_id, window_hours: FRESHNESS_WINDOW_HOURS, commit_to_searchable: { samples: 0, p50_seconds: null, p95_seconds: null },
       commit_to_embedded: { samples: 0, p50_seconds: null, p95_seconds: null, pending: 0 }, commits: 0, unresolved_commits: 0, waiting_commits: behind ? behind.commits : null, behind };
-    const targets = (await engine.executeRaw<{ target: string }>(`SELECT r.intent->>'target' AS target FROM persistence_requests r WHERE ${SAMPLE_WHERE}
-      GROUP BY 1 ORDER BY max(r.completed_at) DESC LIMIT ${FRESHNESS_MAX_TARGETS}`, [b.worktree_id, b.source_incarnation, FRESHNESS_WINDOW_HOURS]))
-      .map(row => row.target).filter(target => typeof target === 'string' && SHA.test(target));
+    const targets = (await engine.listFreshnessTargets(b.worktree_id, b.source_incarnation, FRESHNESS_WINDOW_HOURS, FRESHNESS_MAX_TARGETS))
+      .filter(target => typeof target === 'string' && SHA.test(target));
     if (!targets.length) { out.push(empty); continue; }
     const dated = b.root ? await commitTimes(b.root, targets).catch(() => new Map<string, number>()) : new Map<string, number>();
     const times = Object.fromEntries(targets.filter(t => dated.has(t)).map(t => [t, dated.get(t)!]));
     const commits = Object.keys(times).length;
     if (!commits) { out.push({ ...empty, unresolved_commits: targets.length }); continue; }
-    const [row] = await engine.executeRaw<AggregateRow>(`WITH c AS (SELECT key AS target, to_timestamp(value::double precision) AS committed_at FROM jsonb_each_text($4::text::jsonb)),
-      sample AS (SELECT r.source_id, r.slug, r.sequence, r.page_id, r.completed_at, c.committed_at
-        FROM persistence_requests r JOIN c ON c.target=r.intent->>'target' WHERE ${SAMPLE_WHERE}),
-      later AS MATERIALIZED (SELECT l.source_id, l.slug, max(l.sequence) AS sequence FROM persistence_requests l
-        WHERE l.state='committed' AND l.source_id IN (SELECT source_id FROM sample) AND l.sequence > (SELECT min(sequence) FROM sample) GROUP BY l.source_id, l.slug),
-      s AS (SELECT r.completed_at, r.committed_at, COALESCE(r.page_id, (SELECT p.id FROM pages p WHERE p.source_id=r.source_id AND p.slug=r.slug LIMIT 1)) AS page_id,
-          COALESCE(later.sequence > r.sequence, false) AS superseded
-        FROM sample r LEFT JOIN later ON later.source_id=r.source_id AND later.slug=r.slug),
-      e AS (SELECT s.completed_at, s.committed_at, s.superseded, ch.n, ch.missing, ch.last_at FROM s
-        LEFT JOIN LATERAL (SELECT count(*) AS n, count(*) FILTER (WHERE cc.embedded_at IS NULL) AS missing, max(cc.embedded_at) AS last_at FROM content_chunks cc JOIN pages p ON p.id=cc.page_id
-          WHERE cc.page_id=s.page_id AND ${chunkVisibleFilter('p', 'cc', currentTextProjectionFilter)}) ch ON true),
-      l AS (SELECT GREATEST(0, extract(epoch FROM completed_at - committed_at)) AS searchable,
-          CASE WHEN NOT superseded AND n > 0 AND missing = 0 AND last_at >= completed_at THEN GREATEST(0, extract(epoch FROM last_at - committed_at)) END AS embedded,
-          (NOT superseded AND n > 0 AND missing > 0) AS pending FROM e)
-      SELECT count(*) AS samples, percentile_cont(0.5) WITHIN GROUP (ORDER BY searchable) AS s50, percentile_cont(0.95) WITHIN GROUP (ORDER BY searchable) AS s95,
-        count(embedded) AS embedded, percentile_cont(0.5) WITHIN GROUP (ORDER BY embedded) AS e50, percentile_cont(0.95) WITHIN GROUP (ORDER BY embedded) AS e95,
-        count(*) FILTER (WHERE pending) AS pending FROM l`, [b.worktree_id, b.source_incarnation, FRESHNESS_WINDOW_HOURS, JSON.stringify(times)]);
+    const [row] = await syncRows<AggregateRow>(engine, 'freshness_aggregate', [b.worktree_id, b.source_incarnation, FRESHNESS_WINDOW_HOURS, JSON.stringify(times)]);
     out.push({ ...empty, commits, unresolved_commits: targets.length - commits,
       commit_to_searchable: { samples: Number(row?.samples ?? 0), p50_seconds: num(row?.s50), p95_seconds: num(row?.s95) },
       commit_to_embedded: { samples: Number(row?.embedded ?? 0), p50_seconds: num(row?.e50), p95_seconds: num(row?.e95), pending: Number(row?.pending ?? 0) } });
