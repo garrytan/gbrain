@@ -1,7 +1,7 @@
 import {normalizeOauthClientRow,type OauthClientRow} from './oauth-clients.ts';
 import type {BrainEngine} from '../engine.ts';
 type Raw=Pick<BrainEngine,'executeRaw'>;
-const CLIENT_GRANT_SQL={  persist: `
+const CLIENT_GRANT_SQL={live_clients: `SELECT * FROM oauth_clients WHERE (to_jsonb(oauth_clients)->>'deleted_at') IS NULL`, source_attest_state:'SELECT archived, config FROM sources WHERE id = $1',  persist: `
     WITH updated AS (
       UPDATE oauth_clients SET
         scope = $1, source_id = $2,
@@ -117,4 +117,13 @@ export async function persistOauthClientGrant(tx: Raw, g: OauthClientGrantPersis
   if (g.private_pages !== undefined) await tx.executeRaw(CLIENT_GRANT_SQL.set_private_pages, [g.private_pages, g.client_id]);
   if (g.private_facts !== undefined) await tx.executeRaw(CLIENT_GRANT_SQL.set_private_facts, [g.private_facts, g.client_id]);
   return true;
+}
+
+export async function readLiveOauthClients(tx: Raw): Promise<OauthClientRow[]> {
+  return (await tx.executeRaw<Record<string, unknown>>(CLIENT_GRANT_SQL.live_clients)).map(normalizeOauthClientRow);
+}
+
+export async function readSourceAttestState(tx: Raw, id: string): Promise<{ archived: boolean; config: unknown } | null> {
+  const [row] = await tx.executeRaw<{ archived: boolean; config: unknown }>(CLIENT_GRANT_SQL.source_attest_state, [id]);
+  return row ?? null;
 }

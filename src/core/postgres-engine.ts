@@ -1749,6 +1749,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   convertLegacyAccessTokenGrant(id: string, columns: LegacyTokenGrantColumns) { return accessCredentials.convertLegacyAccessTokenGrant(this, id, columns); }
   writeAccessTokenGrant(id: string, write: AccessTokenGrantWrite) { return accessCredentials.writeAccessTokenGrant(this, id, write); }
   writeAccessTokenPrivateGrant(id: string, axis: AccessTokenPrivateAxis, value: string) { return accessCredentials.writeAccessTokenPrivateGrant(this, id, axis, value); }
+  readLiveOauthClients() { return clientGrants.readLiveOauthClients(this); }
+  readSourceAttestState(id: string) { return clientGrants.readSourceAttestState(this, id); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this, { executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => this.executeRawDirect<T>(sql, params) }); }

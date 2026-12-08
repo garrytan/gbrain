@@ -25,6 +25,8 @@ import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 
 export interface LedgerMembers {
+  readSourceAttestState(id: string): Promise<{ archived: boolean; config: unknown } | null>;
+  readLiveOauthClients(): Promise<OauthClientRow[]>;
   writeAccessTokenPrivateGrant(id: string, axis: AccessTokenPrivateAxis, value: string): Promise<void>;
   writeAccessTokenGrant(id: string, write: AccessTokenGrantWrite): Promise<number | null>;
   convertLegacyAccessTokenGrant(id: string, columns: LegacyTokenGrantColumns): Promise<Record<string, unknown> | null>;

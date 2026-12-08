@@ -58,3 +58,11 @@ export const setOauthClientTokenTtl: StoreMember<[clientId: string, ttlSeconds: 
   refusing('setOauthClientTokenTtl', () => brain.setOauthClientTokenTtl(clientId, ttlSeconds)) as Promise<boolean>;
 
 export const readTokenLifetimeClampedClients: StoreMember<[], string[]> = async () => [];
+
+export const readLiveOauthClients: StoreMember<[], OauthClientRow[]> = async brain => {
+  const raw = await storeCall({ member: 'readLiveOauthClients' }, () => brain.readLiveOauthClients()) as Record<string, unknown>[];
+  return raw.map(normalizeOauthClientRow);
+};
+
+export const readSourceAttestState: StoreMember<[id: string], { archived: boolean; config: unknown } | null> = (brain, id) =>
+  storeCall({ member: 'readSourceAttestState', sourceId: id }, () => brain.readSourceGrantState(id)) as Promise<{ archived: boolean; config: unknown } | null>;

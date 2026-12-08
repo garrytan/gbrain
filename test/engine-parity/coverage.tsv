@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 651/893
+# covered: 653/895
+# client_source_reads_direct: 2/2
 # token_grant_writes_direct: 3/3
 # token_lock_touch_direct: 3/3
 # token_live_grants_direct: 3/3
@@ -203,6 +204,8 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readSourceAttestState	client_source_reads_direct	yes	1	no	yes	yes	serves
+readLiveOauthClients	client_source_reads_direct	yes	1	no	yes	yes	serves
 writeAccessTokenPrivateGrant	token_grant_writes_direct	yes	1	no	yes	yes	serves
 writeAccessTokenGrant	token_grant_writes_direct	yes	1	no	yes	yes	serves
 convertLegacyAccessTokenGrant	token_grant_writes_direct	yes	1	no	yes	yes	serves

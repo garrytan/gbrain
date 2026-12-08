@@ -3,6 +3,8 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const JOBS_MEMBERS = {
+  readSourceAttestState: 'minion_queue',
+  readLiveOauthClients: 'minion_queue',
   writeAccessTokenPrivateGrant: 'minion_queue',
   writeAccessTokenGrant: 'minion_queue',
   convertLegacyAccessTokenGrant: 'minion_queue',
