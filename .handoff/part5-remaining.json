@@ -1,0 +1,893 @@
+[
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "countBrainLivePages",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/stats.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "countEmbeddingHeldPages",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/link-temporal.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "HandoverReadMembers",
+    "interfaceFile": "src/core/engine-members/handover-reads.ts",
+    "name": "countMemberBoundCredentials",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/handover-reads.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "HandoverReadMembers",
+    "interfaceFile": "src/core/engine-members/handover-reads.ts",
+    "name": "countMemberPage",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/handover-reads.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "HandoverReadMembers",
+    "interfaceFile": "src/core/engine-members/handover-reads.ts",
+    "name": "countMemberPageFacts",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/handover-reads.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "countPageCascadeRows",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "countPageManifestRows",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge-sweep.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "countPendingProjectionPages",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/link-temporal.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "DoctorMembers",
+    "interfaceFile": "src/core/engine-members/doctor.ts",
+    "name": "countSafeIndexPending",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/doctor-derived.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "LedgerMembers",
+    "interfaceFile": "src/core/engine-members/ledgers.ts",
+    "name": "deleteExpiredOauthCredentials",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/jobs-access-tokens.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "deletePageStagings",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge-sweep.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "deletePurgedPageFacts",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge-sweep.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "deletePurgedPageFiles",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge-sweep.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "deletePurgedPageGateReceipts",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge-sweep.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "ensureDreamMapConfigRow",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/dream-config.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "JobsMembers",
+    "interfaceFile": "src/core/engine-members/jobs.ts",
+    "name": "forgetWakeCredential",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/jobs-wake.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "JobsMembers",
+    "interfaceFile": "src/core/engine-members/jobs.ts",
+    "name": "forgetWakeMember",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/jobs-wake.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "JobsMembers",
+    "interfaceFile": "src/core/engine-members/jobs.ts",
+    "name": "insertAccessToken",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/jobs-access-tokens.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "LedgerMembers",
+    "interfaceFile": "src/core/engine-members/ledgers.ts",
+    "name": "insertOauthClientGrant",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/jobs-oauth-clients.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "insertPageFactPurges",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "isSourceClaimed",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/write-misc.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "listActiveSourceIds",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/facts-repair.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "listExpiredPageIds",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/retention-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "ReadStatementMembers",
+    "interfaceFile": "src/core/engine-members/read-statements.ts",
+    "name": "listFileClaimCandidates",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/file-claims.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "PersistenceMembers",
+    "interfaceFile": "src/core/engine-members/persistence.ts",
+    "name": "listGatedMirrorRequests",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/effect-scans.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "listGitEffectsCarryingReason",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/purge-effects.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "HandoverReadMembers",
+    "interfaceFile": "src/core/engine-members/handover-reads.ts",
+    "name": "listHandoverPrefixPages",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/handover-reads.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "MentionPassMembers",
+    "interfaceFile": "src/core/engine-members/mentions.ts",
+    "name": "listMentionSourceIds",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/mention-pass.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "listOnboardingSources",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/writer-status.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "listOriginDependents",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/label-door.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "listOwedPurgeRecords",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/retention-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "listPageLinkStreams",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "listPageMirrorFacts",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "listPageMirrorTakeHashes",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "listPageSegmentShas",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge-sweep.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "listPageTimelineReceipts",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge-sweep.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "listPageVersionBodiesForPurge",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "listPageVersionSourcePaths",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "LedgerMembers",
+    "interfaceFile": "src/core/engine-members/ledgers.ts",
+    "name": "listPagesNamingReader",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/write-misc.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "PersistenceMembers",
+    "interfaceFile": "src/core/engine-members/persistence.ts",
+    "name": "listPendingSegmentedProjections",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/housekeeping.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "listPurgeClaimFacts",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "listPurgeClaimTakes",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "DoctorMembers",
+    "interfaceFile": "src/core/engine-members/doctor.ts",
+    "name": "listPurgeParks",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/doctor-checkpoints.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "listPurgeSegmentClaims",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "listQueuedPagePurges",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "listRederiveHeldConceptIds",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/retention-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "listReleasedPurgeOrigins",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/retention-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "PersistenceMembers",
+    "interfaceFile": "src/core/engine-members/persistence.ts",
+    "name": "listReservationsAfter",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/housekeeping.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "PersistenceMembers",
+    "interfaceFile": "src/core/engine-members/persistence.ts",
+    "name": "listResumableRefreshes",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/owner-scans.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "listSafeChunksPending",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/repair-page-scans.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "listSimilarActiveFacts",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/facts-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "PersistenceMembers",
+    "interfaceFile": "src/core/engine-members/persistence.ts",
+    "name": "listTrueUpRequests",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/housekeeping.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "listUnreviewedSyncTombstones",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/repair-page-scans.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "lockDreamMapConfigRow",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/dream-config.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "PersistenceMembers",
+    "interfaceFile": "src/core/engine-members/persistence.ts",
+    "name": "lockNoopEmbeddingWindow",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/noop-settle.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "markPurgeParksInactive",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/retention-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "PersistenceMembers",
+    "interfaceFile": "src/core/engine-members/persistence.ts",
+    "name": "probeNoopEmbeddingSettle",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/noop-settle.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "projectionRebuildProgress",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/link-temporal.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "pruneOriginParkRecords",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/retention-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "pruneOwedPurgeRecords",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/retention-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "prunePurgeParkRecords",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/retention-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "LedgerMembers",
+    "interfaceFile": "src/core/engine-members/ledgers.ts",
+    "name": "readAccessCredentials",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/write-misc.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "readAccessTokenReceiptGrant",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/access-grants.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "LedgerMembers",
+    "interfaceFile": "src/core/engine-members/ledgers.ts",
+    "name": "readActiveAccessTokenByHash",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/jobs-access-tokens.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "readChunkInputHashes",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/projection-rebuild.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "ReadStatementMembers",
+    "interfaceFile": "src/core/engine-members/read-statements.ts",
+    "name": "readChunkVectorColumn",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/embedding-catalog.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "readDreamJobStatus",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/dream-cycle.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "HandoverReadMembers",
+    "interfaceFile": "src/core/engine-members/handover-reads.ts",
+    "name": "readHandoverRow",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/handover-reads.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "ReadStatementMembers",
+    "interfaceFile": "src/core/engine-members/read-statements.ts",
+    "name": "readHeldConcept",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/concept-rebuild.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "HandoverReadMembers",
+    "interfaceFile": "src/core/engine-members/handover-reads.ts",
+    "name": "readLastUndoneHandoverId",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/handover-reads.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "PersistenceMembers",
+    "interfaceFile": "src/core/engine-members/persistence.ts",
+    "name": "readNoopEmbeddingCandidates",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/noop-settle.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "LedgerMembers",
+    "interfaceFile": "src/core/engine-members/ledgers.ts",
+    "name": "readOauthAccessTokenRows",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/jobs-access-tokens.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "LedgerMembers",
+    "interfaceFile": "src/core/engine-members/ledgers.ts",
+    "name": "readOauthCodeChallenge",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/jobs-access-tokens.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "readPageDatabaseOnlyReason",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/write-guards.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "readPageFileAliases",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/write-misc.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "readPageFileOrigin",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/facts-cycle.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "readPageTombstoneSourcePath",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/write-misc.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "readPrivacyOrigin",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/label-door.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "readProjectionReadiness",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/link-temporal.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "readProjectionReadinessGeneration",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/link-temporal.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "readPurgePageBody",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "readPurgeSourceLocalPath",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/facts-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "ReadStatementMembers",
+    "interfaceFile": "src/core/engine-members/read-statements.ts",
+    "name": "readRetirementHop",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/cli-entities.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "ReadStatementMembers",
+    "interfaceFile": "src/core/engine-members/read-statements.ts",
+    "name": "readSourceLocalPath",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/memory-mutation-reads.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "ReadStatementMembers",
+    "interfaceFile": "src/core/engine-members/read-statements.ts",
+    "name": "readSourceMaxPageId",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/file-claims.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "readStoredPageHead",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-mutation-reads.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "readWriterDiagnosticRows",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/writer-status.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "recordOwedPurgeRows",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge-holds.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "recordPurgeFailureRecord",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/retention-purge.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "renameSource",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/sources.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "LedgerMembers",
+    "interfaceFile": "src/core/engine-members/ledgers.ts",
+    "name": "replaceSourceConfig",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/jobs-client-grants.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "restorePageTrust",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/trust-fence.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "LedgerMembers",
+    "interfaceFile": "src/core/engine-members/ledgers.ts",
+    "name": "revokeAccessToken",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/jobs-access-tokens.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "LedgerMembers",
+    "interfaceFile": "src/core/engine-members/ledgers.ts",
+    "name": "revokeAccessTokensNamed",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/jobs-access-tokens.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "setSourceContextualMode",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/source-cr-mode.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "sweepPageTextsForClaims",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge-sweep.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "PersistenceMembers",
+    "interfaceFile": "src/core/engine-members/persistence.ts",
+    "name": "trueUpReservations",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/housekeeping.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "FactsStatementMembers",
+    "interfaceFile": "src/core/engine-members/facts-statements.ts",
+    "name": "upsertDerivedOriginPark",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/page-purge-holds.ts"
+  },
+  {
+    "declaredCurrent": false,
+    "interface": "BrainEngine",
+    "interfaceFile": "src/core/engine.ts",
+    "name": "writeDreamMapConfigRow",
+    "phase": "5.1g",
+    "servedCurrent": false,
+    "storeModule": "src/core/rust-engine/store-members/dream-config.ts"
+  }
+]

@@ -1,0 +1,9 @@
+diff --git a/src/core/engine-sql/takes-reads.ts b/src/core/engine-sql/takes-reads.ts
+index d26ff8b491..2eabe49670 100644
+--- a/src/core/engine-sql/takes-reads.ts
++++ b/src/core/engine-sql/takes-reads.ts
+@@ -427,4 +427,3 @@ export async function readTakeTrustRef(tx: Raw, id: number): Promise<TakeTrustRe
+   return { id: Number(row.id), source_id: row.source_id, claim: row.claim, trust_tier: row.trust_tier, write_origin: origin ?? null,
+     active: !!row.active, quarantined: !!row.quarantined };
+ }
+-
