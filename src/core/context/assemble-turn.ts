@@ -125,6 +125,11 @@ function recordCoreIdentity(map: Map<string, string>, key: string, identity: str
   map.set(key, identity);
 }
 
+function computeRawTranscriptDigest(messages: readonly unknown[]): string {
+  if (messages.length === 0) return '0';
+  return `${computePreTurnHistoryDigest(messages.slice(0, -1))}|${computePreTurnHistoryDigest(messages)}`;
+}
+
 function buildCoordinatorPartitionKey(workspaceDir: string, partition: TurnMemoryPartition): string {
   return [
     workspaceDir,
@@ -182,6 +187,7 @@ async function assembleTailEphemeral(
   params: AssembleTurnParams,
   scope: { sessionClass: string; agentId: string | null },
   deliveryMode: EphemeralDeliveryMode,
+  hasInBandUserMessage: boolean,
   preTurnMessageCount: number,
   historyDigest: string,
   rawMessageCount: number,
@@ -211,6 +217,7 @@ async function assembleTailEphemeral(
     sessionKey: params.sessionKey,
     turnId: explicitTurnId,
     hasPrompt: params.hasCurrentPrompt,
+    hasInBandUserMessage,
     messageCount: preTurnMessageCount,
     historyDigest,
     rawMessageCount,
@@ -320,7 +327,7 @@ async function assembleTailEphemeral(
   // by omitting private additions and not staging stale content.
   if (currentWithdrawalVersion() !== withdrawalVersion) {
     if (attempt < 1) {
-      return assembleTailEphemeral(params, scope, deliveryMode, preTurnMessageCount, historyDigest, rawMessageCount, rawHistoryDigest, currentPrompt, attempt + 1);
+      return assembleTailEphemeral(params, scope, deliveryMode, hasInBandUserMessage, preTurnMessageCount, historyDigest, rawMessageCount, rawHistoryDigest, currentPrompt, attempt + 1);
     }
     coordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
     return {
@@ -409,16 +416,15 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
       runtimeContext: params.runtimeContext,
       messages: params.effectiveMessages,
     });
-    const preTurnMessages =
-      params.includesCurrentPrompt && params.messages.length > 0
-        ? params.messages.slice(0, -1)
-        : params.messages;
+    const trailingUserMessage =
+      params.messages.length > 0 && params.messages[params.messages.length - 1]?.role === 'user';
+    const hasInBandUserMessage =
+      Boolean(params.includesCurrentPrompt) || (!params.hasCurrentPrompt && trailingUserMessage);
+    const preTurnMessages = hasInBandUserMessage ? params.messages.slice(0, -1) : params.messages;
     const preTurnMessageCount = preTurnMessages.length;
     const historyDigest = computePreTurnHistoryDigest(preTurnMessages);
     const rawMessageCount = params.messages.length;
-    const rawHistoryDigest = params.includesCurrentPrompt
-      ? computePreTurnHistoryDigest(params.messages)
-      : historyDigest;
+    const rawHistoryDigest = computeRawTranscriptDigest(params.messages);
     const currentPrompt = resolveCurrentPromptText(params);
     const currentMode = params.tailCoordinator.effectiveMode({
       sessionId: params.sessionId,
@@ -433,6 +439,7 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
             sessionKey: params.sessionKey,
             turnId: explicitTurnId,
             hasPrompt: params.hasCurrentPrompt,
+            hasInBandUserMessage,
             messageCount: preTurnMessageCount,
             historyDigest,
             rawMessageCount,
@@ -459,6 +466,7 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
         params,
         scope,
         deliveryMode,
+        hasInBandUserMessage,
         preTurnMessageCount,
         historyDigest,
         rawMessageCount,

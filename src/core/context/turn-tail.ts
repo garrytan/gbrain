@@ -471,6 +471,7 @@ export class TurnTailCoordinator {
   getPreservedMidTurnTail(params: SessionRef & {
     turnId: string | null;
     hasPrompt: boolean;
+    hasInBandUserMessage?: boolean;
     messageCount: number;
     historyDigest?: string | null;
     rawMessageCount?: number;
@@ -487,6 +488,7 @@ export class TurnTailCoordinator {
       return null;
     }
     const matchesPreTurn =
+      !params.hasInBandUserMessage &&
       params.messageCount <= existing.preTurnMessageCount &&
       (existing.preTurnHistoryDigest === null ||
         params.historyDigest === undefined ||

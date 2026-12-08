@@ -2336,5 +2336,51 @@ describe('OpenClaw 2026.12.4 double-assemble() lifecycle regressions (GST-5785)'
     }
   });
 
+  test('switching separate prompt to in-band user message keeps Layout A, while sliding window ending in same user prompt starts a new turn in Layout B', async () => {
+    const ws = makeWorkspace(['Sliding digest task']);
+    try {
+      // 1. Call #1 passes separate prompt; Call #2 appends that user message in-band and omits prompt -> stays Layout A
+      const c1 = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const e1 = createGBrainContextEngine({ workspaceDir: ws, contextFolding: false, promptCacheMode: 'tail_ephemeral', tailCoordinator: c1 });
+      const r1 = { sessionId: 's-sep-to-inband', sessionKey: 'agent:main:main' };
+      const hist = [
+        { role: 'user', content: 'Earlier Q' },
+        { role: 'assistant', content: 'Earlier A' },
+      ];
+      await e1.assemble({ ...r1, messages: hist, prompt: 'Continue' });
+      await e1.assemble({ ...r1, messages: [...hist, { role: 'user', content: 'Continue' }] });
+      expect(c1.effectiveMode(r1)).toBe('model_request');
+      expect(c1.resolveForModelRequest({ ...r1, turnId: 'run:si-1' })).toContain('Sliding digest task');
+
+      // 2. Bounded sliding window ending in the SAME user prompt ('Continue') with a CHANGED preceding assistant reply starts a new turn in Layout B!
+      const c2 = new TurnTailCoordinator({ initialMode: 'prompt_build', hasPromptBuildHook: true });
+      const e2 = createGBrainContextEngine({ workspaceDir: ws, contextFolding: false, promptCacheMode: 'tail_ephemeral', tailCoordinator: c2 });
+      const r2 = { sessionId: 's-sliding-repeat', sessionKey: 'agent:main:main' };
+      await e2.assemble({
+        ...r2,
+        messages: [
+          { role: 'user', content: 'Q1' },
+          { role: 'assistant', content: 'Reply 1' },
+          { role: 'user', content: 'Continue' },
+        ],
+        prompt: 'Continue',
+      });
+      expect(c2.handleBeforePromptBuild({ ...r2, turnId: null })?.appendContext).toContain('Sliding digest task');
+      // Next turn slides window: different preceding assistant reply ('Reply 2'), same final user prompt ('Continue') -> MUST deliver fresh appendContext!
+      await e2.assemble({
+        ...r2,
+        messages: [
+          { role: 'user', content: 'Q2' },
+          { role: 'assistant', content: 'Reply 2' },
+          { role: 'user', content: 'Continue' },
+        ],
+        prompt: 'Continue',
+      });
+      expect(c2.handleBeforePromptBuild({ ...r2, turnId: null })?.appendContext).toContain('Sliding digest task');
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
 });
 
