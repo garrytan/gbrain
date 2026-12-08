@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 676/918
+# covered: 679/921
+# wake_watch_state_direct: 3/3
 # wake_forgets_direct: 3/3
 # source_checkpoint_reads_direct: 2/2
 # timeline_stored_direct: 2/2
@@ -213,6 +214,9 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+settleWakeWatch	wake_watch_state_direct	yes	1	no	yes	yes	serves
+claimWakeWatch	wake_watch_state_direct	yes	1	no	yes	yes	serves
+endWakeWatches	wake_watch_state_direct	yes	1	no	yes	yes	serves
 settleWakeForget	wake_forgets_direct	yes	2	no	yes	yes	serves
 claimWakeForgets	wake_forgets_direct	yes	2	no	yes	yes	serves
 queueWakeForget	wake_forgets_direct	yes	2	no	yes	yes	serves

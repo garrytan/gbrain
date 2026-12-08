@@ -82,3 +82,57 @@ export async function settleWakeForget(tx: Raw, s: WakeForgetSettle): Promise<bo
     [s.id, s.state, s.attempts, s.error, s.delayS ?? null, s.lease]);
   return rows.length > 0;
 }
+
+export interface EndedWakeWatch { id: number; wake_user: string; ws_subscription_id: string }
+
+export type EndWakeWatches = { reason: 'disabled' } | { reason: 'expired' } | { reason: 'unwatched'; id: number };
+
+export async function endWakeWatches(tx: Raw, spec: EndWakeWatches): Promise<EndedWakeWatch[]> {
+  type Row = { id: number | string; wake_user: string; ws_subscription_id: string };
+  let rows: Row[];
+  if (spec.reason === 'disabled') {
+    rows = await tx.executeRaw<Row>(
+      `UPDATE wake_subscriptions SET state = 'ended', last_error = 'disabled', lease_until = NULL, updated_at = now() WHERE state = 'open'
+       RETURNING id, wake_user, ws_subscription_id`);
+  } else if (spec.reason === 'expired') {
+    rows = await tx.executeRaw<Row>(
+      `UPDATE wake_subscriptions SET state = 'ended', last_error = 'expired', updated_at = now()
+        WHERE state = 'open' AND expires_at < now() RETURNING id, wake_user, ws_subscription_id`);
+  } else {
+    rows = await tx.executeRaw<Row>(
+      `UPDATE wake_subscriptions SET state = 'ended', last_error = 'unwatched', lease_until = NULL, updated_at = now()
+        WHERE id = $1 AND state = 'open' RETURNING id, wake_user, ws_subscription_id`, [spec.id]);
+  }
+  return rows.map(r => ({ id: Number(r.id), wake_user: r.wake_user, ws_subscription_id: r.ws_subscription_id }));
+}
+
+export async function claimWakeWatch(tx: Raw, id: number, leaseSeconds: number): Promise<{ lease: string; attempts: number } | null> {
+  const rows = await tx.executeRaw<{ lease: string; attempts: number | string }>(
+    `UPDATE wake_subscriptions SET lease_until = now() + make_interval(secs => $2::int), updated_at = now()
+      WHERE id = $1 AND state = 'open' AND next_attempt_at <= now() AND (lease_until IS NULL OR lease_until < now())
+      RETURNING (floor(extract(epoch FROM lease_until) * 1000000))::bigint::text AS lease, attempts`, [id, leaseSeconds]);
+  return rows[0] ? { lease: rows[0].lease, attempts: Number(rows[0].attempts) } : null;
+}
+
+export interface WakeWatchSettle {
+  id: number;
+  lease: string;
+  state: 'open' | 'delivered' | 'dead' | 'ended';
+  marker?: string | null;
+  attempts?: number | null;
+  /** The seconds until the next attempt; absent keeps `next_attempt_at`. */
+  delayS?: number | null;
+  /** The new `last_error`; absent or null clears it. */
+  error?: string | null;
+}
+
+export async function settleWakeWatch(tx: Raw, s: WakeWatchSettle): Promise<boolean> {
+  const rows = await tx.executeRaw(
+    `UPDATE wake_subscriptions SET state = $2, lease_until = NULL, updated_at = now(),
+        delivered_marker = COALESCE($3, delivered_marker), attempts = COALESCE($4, attempts),
+        next_attempt_at = CASE WHEN $5::int IS NULL THEN next_attempt_at ELSE now() + make_interval(secs => $5::int) END,
+        last_error = $6
+      WHERE id = $1 AND state = 'open' AND (floor(extract(epoch FROM lease_until) * 1000000))::bigint::text = $7 RETURNING id`,
+    [s.id, s.state, s.marker ?? null, s.attempts ?? null, s.delayS ?? null, s.error ?? null, s.lease]);
+  return rows.length > 0;
+}
