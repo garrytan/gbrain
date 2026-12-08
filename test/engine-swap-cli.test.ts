@@ -1,31 +1,21 @@
-/**
- * `gbrain engine swap` (PR S5a): the read-only plan's CLI contract and the `engine_swap_refused` recovery table.
- *
- * Authoring gate (docs/TESTING.md): (1) protects what an agent reads before a swap: one JSON plan document, a stable plan
- * hash, engine-selecting variables and service definitions by name only, and a complete recovery row for every
- * refusal reason. (2) Fails when the plan prints a variable's value, when the hash moves with a volatile reading, when
- * a flag of the later run is accepted, or when a reason has no registry entry, recovery row or guide anchor. (3) The
- * refresh gate has its own test (engine-swap-refresh-drain.test.ts). (4) No seam beyond injected env, home and status.
- */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { existsSync } from 'node:fs';
+import { renderCliError } from '../src/core/agent-output.ts';
+import { runEngineSwap, serviceDefinitions, type EngineSwapCliDeps } from '../src/commands/engine-swap.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { isGraduationRunInProcess } from '../src/core/persistence/graduation-custody.ts';
 import { CODES } from '../src/core/error-registry.ts';
+import { SWAP_RECOVERY, SWAP_REFUSAL_REASONS } from '../src/core/engine-swap/refusals.ts';
+import { RUST_WRITE_LOSSES, WRITE_BOOKKEEPING_TABLES, WRITE_COVERAGE_LIMIT, WRITE_COVERAGE_LOSS, WRITE_COVERAGE_NAMED, WRITE_NOT_VERIFIED, WRITE_SIDE_TABLES, WRITE_TABLE_LOSS, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { PILOT_WRITES, writeFamily } from '../src/shadow/write-compare.ts';
 import { sampledStatements } from '../src/shadow/write-capture.ts';
 import { WRITE_MAP } from '../src/shadow/write-map.ts';
-import { renderCliError } from '../src/core/agent-output.ts';
-import { runEngineSwap, serviceDefinitions } from '../src/commands/engine-swap.ts';
-import type { EngineSwapCliDeps } from '../src/commands/engine-swap.ts';
-import { SWAP_RECOVERY, SWAP_REFUSAL_REASONS } from '../src/core/engine-swap/refusals.ts';
-import { WRITE_BOOKKEEPING_TABLES, WRITE_COVERAGE_LIMIT, WRITE_COVERAGE_LOSS, WRITE_COVERAGE_NAMED, WRITE_NOT_VERIFIED, WRITE_SIDE_TABLES, WRITE_TABLE_LOSS } from '../src/core/engine-swap/readiness.ts';
-import type { ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { tallyOn } from './helpers/shadow-write-compare-scenarios.ts';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 let engine: PGLiteEngine;
 let home: string;
@@ -227,6 +217,94 @@ describe('engine swap --plan opens only the host brain, and only if it exists', 
       expect(existsSync(missing)).toBe(false);
     } finally { rmSync(gh, { recursive: true, force: true }); }
   });
+
+  test('a resume from the Rust route whose recorded PGLite primary is gone is refused, creates nothing, and leaves no custody behind', async () => {
+    const gh = mkdtempSync(join(tmpdir(), 'gbrain-swap-resume-gone-'));
+    const missing = join(gh, 'gone-brain.pglite');
+    const store = join(gh, 'shadow', 'store');
+    const runId = '00000000-0000-4000-8000-0000000000aa';
+    mkdirSync(join(gh, '.gbrain', 'engine-swap', 'pglite-gone'), { recursive: true });
+    writeFileSync(join(gh, '.gbrain', 'config.json'), JSON.stringify({ engine: 'rust', database_path: store }));
+    const at = new Date().toISOString();
+    writeFileSync(join(gh, '.gbrain', 'engine-swap', 'pglite-gone', 'run.json'), JSON.stringify({
+      version: 1, run_id: runId, plan_hash: 'p', policy_hash: 'q', brain: { key: 'pglite-gone', engine: 'pglite', database_path: missing },
+      rust_store: store, shadow_dir: join(gh, 'shadow'), state: 'switched', started_at: at, updated_at: at, error: null,
+      switch: { previous: { engine: 'pglite', database_path: missing }, at },
+    }));
+    try {
+      let error = '';
+      const code = await withEnv({ GBRAIN_HOME: gh, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, () => runEngineSwap(['--to', 'rust', '--resume', '--json'], {
+        resolveBrain: () => 'host', env: {}, home: '', out: () => undefined, run: { brainInUse: () => false },
+        writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? ''; return r.exitCode; },
+      }));
+      expect(code).not.toBe(0);
+      expect(JSON.parse(error).code).toBe('no_brain');
+      expect(existsSync(missing)).toBe(false);
+      expect(isGraduationRunInProcess(runId)).toBe(false);
+    } finally { rmSync(gh, { recursive: true, force: true }); }
+  });
+});
+
+describe('a resume from the Rust route reads its run record again once the old primary is locked', () => {
+  // One initialised PGLite brain, copied as each test's old primary.
+  let template = '';
+  let seed: PGLiteEngine;
+  beforeAll(async () => {
+    template = mkdtempSync(join(tmpdir(), 'gbrain-swap-resume-template-'));
+    seed = new PGLiteEngine();
+    await seed.connect({ engine: 'pglite', database_path: join(template, 'brain.pglite') });
+    await seed.initSchema();
+    await seed.disconnect();
+  });
+  afterAll(async () => { await seed.disconnect(); rmSync(template, { recursive: true, force: true }); });
+
+  /** A real PGLite old primary, a Rust config and a `switched` record; `race` rewrites the record between the first read and the lock. */
+  async function resumeWith(race: (record: Record<string, unknown>) => Record<string, unknown>) {
+    const gh = mkdtempSync(join(tmpdir(), 'gbrain-swap-resume-race-'));
+    const old = join(gh, 'old-brain.pglite');
+    cpSync(join(template, 'brain.pglite'), old, { recursive: true });
+    const store = join(gh, 'shadow', 'store');
+    const runId = '00000000-0000-4000-8000-0000000000bb';
+    const recordPath = join(gh, '.gbrain', 'engine-swap', 'pglite-race', 'run.json');
+    mkdirSync(join(gh, '.gbrain', 'engine-swap', 'pglite-race'), { recursive: true });
+    writeFileSync(join(gh, '.gbrain', 'config.json'), JSON.stringify({ engine: 'rust', database_path: store }));
+    const at = new Date().toISOString();
+    const record = {
+      version: 1, run_id: runId, plan_hash: 'p', policy_hash: 'q', brain: { key: 'pglite-race', engine: 'pglite', database_path: old },
+      rust_store: store, shadow_dir: join(gh, 'shadow'), state: 'switched', started_at: at, updated_at: at, error: null,
+      switch: { previous: { engine: 'pglite', database_path: old }, at },
+    };
+    writeFileSync(recordPath, JSON.stringify(record));
+    let stdout = '';
+    let error = '';
+    try {
+      const code = await withEnv({ GBRAIN_HOME: gh, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, () => runEngineSwap(['--to', 'rust', '--resume', '--json'], {
+        resolveBrain: () => 'host', env: {}, home: '', out: t => { stdout += t; },
+        run: { brainInUse: () => { writeFileSync(recordPath, JSON.stringify(race({ ...record }))); return false; } },
+        writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? ''; return r.exitCode; },
+      }));
+      return { code, stdout, error, onDisk: JSON.parse(readFileSync(recordPath, 'utf8')), custody: isGraduationRunInProcess(runId) };
+    } finally { rmSync(gh, { recursive: true, force: true }); }
+  }
+
+  test('a run another process finished in between is reported finished, and its record is not rewritten', async () => {
+    const r = await resumeWith(rec => ({ ...rec, state: 'succeeded', updated_at: 'finished-elsewhere' }));
+    expect(r.error).toBe('');
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout).run.state).toBe('succeeded');
+    expect(r.onDisk.state).toBe('succeeded');
+    expect(r.onDisk.updated_at).toBe('finished-elsewhere');
+    expect(r.custody).toBe(false);
+  }, 120_000);
+
+  test('a record another run replaced in between is refused brain_in_use and left as the other run wrote it', async () => {
+    const r = await resumeWith(rec => ({ ...rec, run_id: '00000000-0000-4000-8000-0000000000cc', state: 'planned' }));
+    expect(r.code).not.toBe(0);
+    expect(JSON.parse(r.error).reason).toBe('brain_in_use');
+    expect(r.onDisk.run_id).toBe('00000000-0000-4000-8000-0000000000cc');
+    expect(r.onDisk.state).toBe('planned');
+    expect(r.custody).toBe(false);
+  }, 120_000);
 });
 
 describe('engine_swap_refused recovery table', () => {
@@ -261,7 +339,9 @@ describe('the swap report names each write type criterion 5 does not compare', (
     'Named loss: on a Rust brain that holds a page stored under a slug with capitals, deleted or not (a seeded or migrated brain; gbrain put stores slugs in lowercase), a page read by that exact spelling refuses engine_capability_missing, even when a live page with the lowercase slug exists; read the page by its lowercase slug.',
   ];
   const sampled = (byFamily: Record<string, unknown>) => ({
-    write_comparisons: { state: 'measured', sample_rate: 1, comparable: 5, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, capability_missing_by_family: byFamily },
+    write_comparisons: { state: 'measured', sample_rate: 1, comparable: 5, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, capability_missing_by_family: byFamily,
+      // The write bar's call history (write-bar.ts); empty here, so the bar is its floor and 5 compared writes fail it.
+      qualifying_writes: { by_day: {}, first_seen: null } },
   }) as unknown as ShadowStatus;
   const plan = async (doc: ShadowStatus, json: boolean) => {
     const r = await run(['--to', 'rust', '--plan', ...(json ? ['--json'] : [])], { readShadowStatus: async () => doc });
@@ -314,7 +394,7 @@ describe('the swap report names each write type criterion 5 does not compare', (
       'fact withdrawals: not sampled',
       'open loops: not sampled', 'sources: not sampled', 'owner-only marks: not sampled', 'decide store: not sampled',
       'side tables: not sampled', 'process bookkeeping: not sampled', 'no row written: not sampled',
-      'other write families sampled: none', NOT_VERIFIED, NAMED_LOSS, TABLE_LOSS,
+      'other write families sampled: none', NOT_VERIFIED, NAMED_LOSS, TABLE_LOSS, ...RUST_LOSSES,
     ]);
   });
 
@@ -339,6 +419,8 @@ describe('the swap report names each write type criterion 5 does not compare', (
     expect(WRITE_TABLE_LOSS).toBe(TABLE_LOSS);
     expect(guide).toContain(TABLE_LOSS);
     expect(guide).toContain('The next line says `named, not verified`');
+    expect(RUST_WRITE_LOSSES).toEqual(RUST_LOSSES);
+    for (const loss of RUST_LOSSES) expect(guide).toContain(loss);
   });
 
   test('the table loss names exactly the tables the side and bookkeeping lines read, plus the named types raw writes reach', () => {
@@ -356,12 +438,14 @@ describe('the swap report names each write type criterion 5 does not compare', (
     const after = { ...named, raw_sql: 2559 + 4263 - Object.values(named).reduce((a, b) => a + b, 0) };
     expect(after.raw_sql).toBeGreaterThan(0);
     const doc = (byFamily: Record<string, number>) => ({
-      write_comparisons: { state: 'measured', sample_rate: 1, comparable: 575, unexplained_difference: 0, uncomparable: 0, capability_missing: 6822, capability_missing_by_family: byFamily },
+      write_comparisons: { state: 'measured', sample_rate: 1, comparable: 575, unexplained_difference: 0, uncomparable: 0, capability_missing: 6822, capability_missing_by_family: byFamily,
+        // 1,000 qualifying writes a day for 20 days up to the evaluation time: the bar is its 1,000 cap whatever the policy's window, so 575 compared writes fail it.
+        qualifying_writes: { by_day: Object.fromEntries(Array.from({ length: 20 }, (_, i) => [new Date(Date.now() - i * 86_400_000).toISOString().slice(0, 10), 1000])), first_seen: new Date(Date.now() - 20 * 86_400_000).toISOString() } },
     }) as unknown as ShadowStatus;
     const rows = await Promise.all([before, after].map(async b => ((await plan(doc(b), true)) as { criteria: Array<Record<string, unknown>> }).criteria.find(c => c.n === 5)!));
     for (const row of rows) {
       expect(row.state).toBe('fail');
-      expect(String(row.detail).startsWith('575 of 1000 comparable write comparisons; ')).toBe(true);
+      expect(String(row.detail).startsWith('575 of 1000 compared writes; ')).toBe(true);
       // Only the not-verified line speaks of the comparable count or the bar, and it says none of these counts toward them.
       expect((row.lines as string[]).filter(l => /comparable|write bar|toward/.test(l))).toEqual([NOT_VERIFIED]);
     }
@@ -495,7 +579,9 @@ describe('the swap report names each write type criterion 5 does not compare', (
 describe('A1: the swap check waits a bounded 60 s for a moment when every sample is settled', () => {
   const BUSY = 'brain busy: no 60 s lull with all samples settled; retry when idle';
   const doc = (unresolved: number) => ({
-    write_comparisons: { state: unresolved ? 'capability_missing' : 'measured', sample_rate: 1, comparable: 5000, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, ...(unresolved ? { unresolved_replays: unresolved } : {}) },
+    write_comparisons: { state: unresolved ? 'capability_missing' : 'measured', sample_rate: 1, comparable: 5000, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, ...(unresolved ? { unresolved_replays: unresolved } : {}),
+      // The write bar's call history (write-bar.ts), which criterion 5 needs on the trunk (06a7470ab9); empty, so the bar is its floor.
+      qualifying_writes: { by_day: {}, first_seen: null } },
   }) as unknown as ShadowStatus;
   /** A clock the fake sleep advances: the wait costs no real time. */
   function clockRig() { let t = 1_000_000; const sleeps: number[] = []; return { sleeps, clock: () => t, sleep: async (ms: number) => { sleeps.push(ms); t += ms; } }; }
