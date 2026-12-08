@@ -3,6 +3,21 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const LEDGER_MEMBERS = {
+  listDerivedStreamSlugs: 'belief_ledger',
+  listMissingPreimages: 'belief_ledger',
+  redactPurgedBeliefKeys: 'belief_ledger',
+  listBeliefCarrierEvents: 'belief_ledger',
+  readBeliefEventValue: 'belief_ledger',
+  rewriteBeliefEventFields: 'belief_ledger',
+  rechainBeliefPriorHash: 'belief_ledger',
+  listBeliefQuotingRows: 'belief_ledger',
+  listPageBeliefLifetimes: 'belief_ledger',
+  listPagePurgeLiveClaims: 'belief_ledger',
+  listPageVersionFenceBodies: 'belief_ledger',
+  listLifetimeClaimEvents: 'belief_ledger',
+  listPurgeCarrierVersions: 'belief_ledger',
+  listKnownBeliefSubjectKeys: 'belief_ledger',
+
   readLivePageIdBySlug: 'pages',
   findTakeId: 'takes',
   // Decide family, group B: calibration profiles (the eval_capture capability serves the decide family's Z-tag records).

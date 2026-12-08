@@ -4,7 +4,23 @@ import type { ScopeSourceLock } from '../engine-sql/access-credentials.ts';
 import type * as BeliefLedgerSql from '../engine-sql/belief-ledger.ts';
 import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 
+import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
+
 export interface LedgerMembers {
+  listDerivedStreamSlugs(sourceId: string, factIds: readonly number[], takeIds: readonly number[], pageIds: readonly number[]): Promise<Array<{ ref: string; slug: string }>>;
+  listMissingPreimages(pageIds: readonly number[], revisions: readonly string[]): Promise<number[]>;
+  redactPurgedBeliefKeys(input: BeliefPurgeLedgerSql.RedactPurgedKeysInput): Promise<number>;
+  listBeliefCarrierEvents(sourceId: string, after: number): Promise<BeliefPurgeLedgerSql.BeliefCarrierEvent[]>;
+  readBeliefEventValue(sourceId: string, id: number): Promise<BeliefPurgeLedgerSql.BeliefEventValue | null>;
+  rewriteBeliefEventFields(input: BeliefPurgeLedgerSql.BeliefEventRewrite): Promise<void>;
+  rechainBeliefPriorHash(input: BeliefPurgeLedgerSql.BeliefPriorRechain): Promise<void>;
+  listBeliefQuotingRows(kind: BeliefPurgeLedgerSql.BeliefQuotingKind, sourceId: string, after: number): Promise<BeliefPurgeLedgerSql.BeliefQuotingRow[]>;
+  listPageBeliefLifetimes(sourceId: string, slug: string, pageId: number): Promise<string[]>;
+  listPagePurgeLiveClaims(sourceId: string, slug: string, pageId: number): Promise<Array<{ claim: string; fp: string }>>;
+  listPageVersionFenceBodies(pageId: number, after: number): Promise<Array<{ id: number; compiled_truth: string; timeline: string | null }>>;
+  listLifetimeClaimEvents(sourceId: string, lifetimes: readonly string[], after: number): Promise<Array<{ id: number; claim: string | null; claim_fp: string | null }>>;
+  listPurgeCarrierVersions(sourceId: string, versionIds: readonly number[]): Promise<BeliefPurgeLedgerSql.PurgeCarrierVersion[]>;
+  listKnownBeliefSubjectKeys(sourceId: string, keys: readonly string[]): Promise<string[]>;
   /** Inserts the event rows in `ord` order, skipping an event key already recorded; returns how many were inserted. */
   insertBeliefEvents(rows: readonly BeliefLedgerSql.BeliefEventInsertRow[]): Promise<number>;
   /** The post-commit mark of each publication with a committed event: one observation time, never below its newest event, never replaced. */

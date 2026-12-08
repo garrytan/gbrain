@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 411/653
+# covered: 425/667
+# belief_purge_ledger_direct: 14/14
 # fact_purge_writes: 12/12
 # journal_receipt_reads: 6/6
 # sync_hold_checkpoint_store: 18/18
@@ -84,6 +85,20 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+listDerivedStreamSlugs	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
+listMissingPreimages	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
+redactPurgedBeliefKeys	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
+listBeliefCarrierEvents	belief_purge_ledger_direct	yes	2	no	yes	yes	serves
+readBeliefEventValue	belief_purge_ledger_direct	yes	2	no	yes	yes	serves
+rewriteBeliefEventFields	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
+rechainBeliefPriorHash	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
+listBeliefQuotingRows	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
+listPageBeliefLifetimes	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
+listPagePurgeLiveClaims	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
+listPageVersionFenceBodies	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
+listLifetimeClaimEvents	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
+listPurgeCarrierVersions	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
+listKnownBeliefSubjectKeys	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
 planFactPurgeIds	fact_purge_writes	yes	1	no	yes	yes	serves
 listPagesForPurgeRewrite	fact_purge_writes	yes	1	no	yes	yes	serves
 updatePageBodyForPurge	fact_purge_writes	yes	1	no	yes	yes	serves
@@ -315,11 +330,11 @@ transaction	lifecycle	yes	24	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	61	yes	yes	yes	serves
+getPage	pages	yes	62	yes	yes	yes	serves
 readPageSnapshot	pages	yes	33	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	232	yes	yes	yes	serves
+putPage	pages	yes	233	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves

@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'listDerivedStreamSlugs', 'listMissingPreimages', 'listBeliefCarrierEvents', 'readBeliefEventValue', 'listBeliefQuotingRows', 'listPageBeliefLifetimes', 'listPagePurgeLiveClaims', 'listPageVersionFenceBodies', 'listLifetimeClaimEvents', 'listPurgeCarrierVersions', 'listKnownBeliefSubjectKeys',
   'planFactPurgeIds', 'lockPurgeSource', 'listPagesForPurgeRewrite',
   'listLocalWriters', 'readWriteRequestProgress', 'countOutstandingBySource', 'readTopologyChange', 'listTopologyRecoveries',
   'readGitHoldRow', 'countGitHolds', 'readSyncPassRow', 'readLiveSyncPassRows', 'readGitHoldRecords', 'readGitHoldListingRows', 'readGitHoldCodeCountRows', 'readGitImageHoldCountRows', 'readSyncConversionRows', 'readGitHoldRetryRequest', 'readGitHoldReportInputs',
@@ -65,6 +66,10 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  redactPurgedBeliefKeys: 'readBeliefEventValue for the affected source and event; do not repeat an unknown write',
+  rewriteBeliefEventFields: 'readBeliefEventValue for the affected source and event; do not repeat an unknown write',
+  rechainBeliefPriorHash: 'readBeliefEventValue for the affected source and event; do not repeat an unknown write',
+
   deletePurgedTakes: 'getPage for the affected source and slug; do not repeat an unknown write',
   deletePurgeTrustProposals: 'getPage for the affected source and slug; do not repeat an unknown write',
   deletePurgeOpenLoops: 'getPage for the affected source and slug; do not repeat an unknown write',
