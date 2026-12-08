@@ -576,14 +576,14 @@ fn attach_clear_and_settle_act_only_at_the_generation_read_and_prune_deletes_not
     mark(&store, "alpha", "pull", None, "webhook", None).unwrap();
     mark(&store, "alpha", "pull", None, "webhook", None).unwrap();
     store
-        .attach_wanted_marker_job("alpha", "pull", 1, 11)
+        .attach_wanted_marker_job("alpha", "pull", 1, Some(11))
         .unwrap();
     assert_eq!(
         store.read_wanted_markers(None).unwrap()[0]["job_id"],
         Value::Null
     );
     store
-        .attach_wanted_marker_job("alpha", "pull", 2, 12)
+        .attach_wanted_marker_job("alpha", "pull", 2, Some(12))
         .unwrap();
     assert_eq!(
         store.read_wanted_markers(None).unwrap()[0]["job_id"],
@@ -785,14 +785,14 @@ fn attach_clear_and_settle_act_only_at_the_generation_read_and_prune_deletes_not
     mark(&store, "alpha", "pull", None, "webhook", None).unwrap();
     mark(&store, "alpha", "pull", None, "webhook", None).unwrap();
     store
-        .attach_wanted_marker_job("alpha", "pull", 1, 11)
+        .attach_wanted_marker_job("alpha", "pull", 1, Some(11))
         .unwrap();
     assert_eq!(
         store.read_wanted_markers(None).unwrap()[0]["job_id"],
         Value::Null
     );
     store
-        .attach_wanted_marker_job("alpha", "pull", 2, 12)
+        .attach_wanted_marker_job("alpha", "pull", 2, Some(12))
         .unwrap();
     assert_eq!(
         store.read_wanted_markers(None).unwrap()[0]["job_id"],

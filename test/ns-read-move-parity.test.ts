@@ -51,7 +51,8 @@ const MASTER_MAX_ENTRY = 'SELECT COALESCE(max(id), 0) AS max_entry FROM timeline
 const MASTER_NOTIFIER_COVERED = 'SELECT EXISTS (SELECT 1 FROM sync_notifier_sources WHERE observed_at IS NOT NULL) AS covered';
 /** src/core/repair/timeline.ts:37 (storedRowsByPage). */
 const MASTER_STORED_BY_PAGES = `SELECT t.page_id, t.id, to_char(t.date, 'YYYY-MM-DD') AS date, t.source, t.summary, t.detail
-    FROM timeline_entries t WHERE t.page_id = ANY($1::bigint[]) AND t.event_page_id IS NULL`;
+    FROM timeline_entries t WHERE t.page_id = ANY($1::bigint[]) AND t.event_page_id IS NULL
+    ORDER BY t.page_id, t.id`; // the trunk sorts the rows in the statement, so every engine answers in id order
 /** src/core/repair/timeline.ts:106 (segmentedTimelinePages, the count). */
 const MASTER_SEGMENTED_COUNT = `SELECT count(DISTINCT p.id)::int AS pages, count(*)::int AS rows
     FROM timeline_entries t JOIN pages p ON p.id=t.page_id
@@ -60,7 +61,7 @@ const MASTER_SEGMENTED_COUNT = `SELECT count(DISTINCT p.id)::int AS pages, count
 const MASTER_SEGMENTED_SAMPLE = `SELECT p.source_id, p.slug FROM pages p
     WHERE p.source_id=ANY($1::text[]) AND p.deleted_at IS NULL AND p.body_storage='segmented'
       AND EXISTS (SELECT 1 FROM timeline_entries t WHERE t.page_id=p.id AND t.event_page_id IS NULL)
-    ORDER BY p.id LIMIT 10`;
+    ORDER BY p.id LIMIT $2`; // the trunk binds the limit (engine-sql dynamic SQL guard) where master spliced the literal 10
 const MASTER_SAMPLE_LIMIT = 10;
 /** src/core/repair/timeline.ts:130 (timelineRepair.preview, the comment-markup count). */
 const MASTER_MARKUP_COUNT = `SELECT count(*)::int AS n FROM timeline_entries t JOIN pages p ON p.id=t.page_id
@@ -283,7 +284,7 @@ describe('the Postgres members send master\'s statement text (no database)', () 
     const sent = fake.statements().map(s => ({ text: s.text, params: s.params }));
     expect(sent).toEqual([
       { text: MASTER_SEGMENTED_COUNT, params: [['a', 'b']] },
-      { text: MASTER_SEGMENTED_SAMPLE, params: [['a', 'b']] },
+      { text: MASTER_SEGMENTED_SAMPLE, params: [['a', 'b'], MASTER_SAMPLE_LIMIT] },
     ]);
   });
 });

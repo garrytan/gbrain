@@ -36,9 +36,7 @@ export async function recordDerivationInputs(tx: BrainEngine, row: DerivationRef
   const derived = refKey(row);
   if (inputs.length > DERIVATION_EDGE_LIMIT) throw new RangeError(`A derivation records at most ${DERIVATION_EDGE_LIMIT} inputs.`);
   const edges = inputs.map(refKey);
-  await tx.executeRaw(`INSERT INTO derivation_inputs(derived_table,derived_id,input_table,input_id,source_id)
-    SELECT $1,$2,e.input_table,e.input_id,$3 FROM jsonb_to_recordset($4::text::jsonb) AS e(input_table text,input_id text)
-    ON CONFLICT DO NOTHING`, [derived.table, derived.id, row.sourceId ?? null, JSON.stringify(edges.map(e => ({ input_table: e.table, input_id: e.id })))]);
+  await tx.recordDerivationEdges(derived, row.sourceId ?? null, edges);
 }
 
 export interface DerivedRow { table: string; id: string; depth: number }
@@ -55,10 +53,7 @@ export async function derivedRowsFrom(engine: BrainEngine, inputs: readonly Deri
   const rows: DerivedRow[] = [];
   let frontier = inputs.map(refKey);
   for (let depth = 1; frontier.length && depth <= maxDepth; depth++) {
-    const next = await engine.executeRaw<{ derived_table: string; derived_id: string }>(`SELECT DISTINCT d.derived_table,d.derived_id
-      FROM derivation_inputs d JOIN jsonb_to_recordset($1::text::jsonb) AS f(input_table text,input_id text)
-        ON d.input_table=f.input_table AND d.input_id=f.input_id
-      ORDER BY d.derived_table,d.derived_id LIMIT $2`, [JSON.stringify(frontier.map(f => ({ input_table: f.table, input_id: f.id }))), limit + 1]);
+    const next = await engine.listDerivedRows(frontier, limit + 1);
     frontier = [];
     for (const r of next) {
       const key = `${r.derived_table}:${r.derived_id}`;
@@ -83,12 +78,24 @@ export const KEEP_HIDDEN_AT = `CASE WHEN needs_rederive.derived_table='pages' AN
 
 /**
  * The mark's whole statement (the engine-sql member markNeedsRederive sends it as it is): constant text plus KEEP_HIDDEN_AT, no
- * value in the text. $1 table, $2 ids, $3 source, $4 request, $5 reason, $6 the pages this transaction just hid (used twice).
+ * value in the text. $1 table, $2 ids, $3 source, $4 request, $5 reason, $6 the pages this transaction just hid (used twice), $7 the
+ * ids as row ids (null for an id that is not a canonical non-negative signed 64-bit one). A row that exists is filed under its own
+ * source (#10924: a page's and a fact's own, a take's and a timeline row's their page's); `$3` only files a row that is gone.
  */
 export const MARK_NEEDS_REDERIVE_SQL = `INSERT INTO needs_rederive(derived_table,derived_id,source_id,request_id,reason,marked_at)
-      SELECT $1,d.id,$3,$4::uuid,$5,COALESCE((SELECT p.deleted_at FROM pages p WHERE d.id=ANY($6::text[]) AND p.id::text=d.id),now()) FROM unnest($2::text[]) AS d(id)
-      ON CONFLICT (derived_table,derived_id) DO UPDATE SET reason=EXCLUDED.reason,request_id=EXCLUDED.request_id,
+      SELECT $1,d.id,COALESCE(CASE $1
+        WHEN 'pages' THEN (SELECT p.source_id FROM pages p WHERE p.id=d.row_id)
+        WHEN 'facts' THEN (SELECT f.source_id FROM facts f WHERE f.id=d.row_id)
+        WHEN 'takes' THEN (SELECT p.source_id FROM takes t JOIN pages p ON p.id=t.page_id WHERE t.id=d.row_id)
+        WHEN 'timeline_entries' THEN (SELECT p.source_id FROM timeline_entries te JOIN pages p ON p.id=te.page_id WHERE te.id=d.row_id)
+        END,$3),$4::uuid,$5,COALESCE((SELECT p.deleted_at FROM pages p WHERE d.id=ANY($6::text[]) AND p.id=d.row_id),now())
+      FROM unnest($2::text[],$7::bigint[]) AS d(id,row_id)
+      ON CONFLICT (derived_table,derived_id) DO UPDATE SET source_id=EXCLUDED.source_id,reason=EXCLUDED.reason,request_id=EXCLUDED.request_id,
         marked_at=CASE WHEN EXCLUDED.derived_id=ANY($6::text[]) THEN EXCLUDED.marked_at ELSE ${KEEP_HIDDEN_AT} END`;
+
+/** `$7` of MARK_NEEDS_REDERIVE_SQL: each id when it is a canonical non-negative signed 64-bit row id, else null. */
+export const rederiveRowIds = (ids: readonly string[]): Array<string | null> =>
+  ids.map(id => /^(0|[1-9]\d{0,18})$/.test(id) && BigInt(id) <= 9223372036854775807n ? id : null);
 
 /** #9653: a delete of a page already hidden this way (a person's or a sync's) ends the automatic purge's hold on it. */
 export async function releaseHiddenMoment(tx: BrainEngine, pageId: number): Promise<void> {
@@ -110,37 +117,17 @@ export async function hideDerivedRows(tx: BrainEngine, rows: readonly DerivedRow
   for (const [table, ids] of byTable) {
     const numeric = ids.filter(id => /^\d+$/.test(id)).map(Number);
     let count = 0;
-    if (table === 'facts') count = (await tx.executeRaw(`UPDATE facts SET expired_at=COALESCE(expired_at,now()) WHERE id=ANY($1::bigint[]) AND source_id=$2 RETURNING id`, [numeric, mark.sourceId])).length;
-    else if (table === 'takes') count = (await tx.executeRaw(`UPDATE takes k SET active=false FROM pages p WHERE k.id=ANY($1::bigint[]) AND p.id=k.page_id AND p.source_id=$2 RETURNING k.id`, [numeric, mark.sourceId])).length;
+    if (table === 'facts') count = await tx.expireDerivedFacts(numeric, mark.sourceId);
+    else if (table === 'takes') count = await tx.deactivateDerivedTakes(numeric, mark.sourceId);
     let hiddenNow: string[] = [];
     if (table === 'pages') {
-      const pages = await tx.executeRaw<{ id: number; now: boolean }>(`WITH gone AS (SELECT id FROM pages WHERE id=ANY($1::integer[]) AND source_id=$2 AND deleted_at IS NOT NULL),
-        hid AS (UPDATE pages SET deleted_at=now() WHERE id=ANY($1::integer[]) AND source_id=$2 AND deleted_at IS NULL RETURNING id)
-        SELECT id, true AS now FROM hid UNION ALL SELECT id, false AS now FROM gone`, [numeric, mark.sourceId]);
+      const pages = await tx.softDeleteDerivedPages(numeric, mark.sourceId);
       hiddenNow = pages.filter(row => row.now).map(row => String(row.id));
       count = pages.length;
     }
     if (count) hidden[table] = count;
     if (count < ids.length) markedOnly[table] = ids.length - count;
-    const rowIds = ids.map(id => /^(0|[1-9]\d{0,18})$/.test(id) && BigInt(id) <= 9223372036854775807n ? id : null);
-    await tx.executeRaw(`WITH marked AS (
-      INSERT INTO needs_rederive(derived_table,derived_id,source_id,request_id,reason,marked_at)
-      SELECT $1,d.id,COALESCE(CASE $1
-        WHEN 'pages' THEN (SELECT p.source_id FROM pages p WHERE p.id=d.row_id)
-        WHEN 'facts' THEN (SELECT f.source_id FROM facts f WHERE f.id=d.row_id)
-        WHEN 'takes' THEN (SELECT p.source_id FROM takes t JOIN pages p ON p.id=t.page_id WHERE t.id=d.row_id)
-        WHEN 'timeline_entries' THEN (SELECT p.source_id FROM timeline_entries te JOIN pages p ON p.id=te.page_id WHERE te.id=d.row_id)
-        END,$3),$4::uuid,$5,COALESCE((SELECT p.deleted_at FROM pages p WHERE d.id=ANY($6::text[]) AND p.id=d.row_id),now())
-      FROM unnest($2::text[],$7::bigint[]) AS d(id,row_id)
-      ON CONFLICT (derived_table,derived_id) DO UPDATE SET source_id=EXCLUDED.source_id,reason=EXCLUDED.reason,request_id=EXCLUDED.request_id,
-        marked_at=CASE WHEN EXCLUDED.derived_id=ANY($6::text[]) THEN EXCLUDED.marked_at ELSE ${KEEP_HIDDEN_AT} END
-      RETURNING derived_table, derived_id
-    )
-    UPDATE pages SET emotional_weight = 0.0, emotional_weight_recomputed_at = NULL
-     WHERE $1 = 'takes'
-       AND id IN (SELECT DISTINCT t.page_id FROM takes t JOIN marked m ON m.derived_table = 'takes' AND m.derived_id = t.id::text)
-       AND (emotional_weight <> 0.0 OR emotional_weight_recomputed_at IS NOT NULL)`,
-    [table, ids, mark.sourceId, mark.requestId, mark.reason, hiddenNow, rowIds]);
+    await tx.markNeedsRederive(table, ids, mark.sourceId, mark.requestId, mark.reason, hiddenNow);
   }
   return { hidden, markedOnly };
 }

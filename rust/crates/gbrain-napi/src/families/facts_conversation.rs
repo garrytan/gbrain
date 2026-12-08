@@ -15,9 +15,9 @@ use gbrain_store::facts::conversation::{
     WindowMoveArgs, WindowStampArgs,
 };
 use gbrain_store::facts::conversation_reads::{
-    BatchRequestArgs, CounterArgs, EmbeddedAmongArgs, OntologyTwinArgs, PagesToExtractArgs,
-    SameClaimArgs, SlotValueArgs, SourceArgs, SourceSlugsArgs, SpentRequestArgs, StoredEntryArgs,
-    TombstoneMatchArgs,
+    BatchRequestArgs, ClearedRelinkedArgs, CounterArgs, EmbeddedAmongArgs, OntologyTwinArgs,
+    PagesToExtractArgs, SameClaimArgs, SlotValueArgs, SourceArgs, SourceSlugsArgs,
+    SpentRequestArgs, StoredEntryArgs, TombstoneMatchArgs,
 };
 
 #[napi]
@@ -394,7 +394,7 @@ impl Brain {
         args: Value,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            let a: ConversationPageArgs = required(args, "listClearedRelinkedFacts args")?;
+            let a: ClearedRelinkedArgs = required(args, "listClearedRelinkedFacts args")?;
             s.list_cleared_relinked_facts(&a)
         })
     }

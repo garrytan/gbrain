@@ -1,7 +1,7 @@
 //! The last family-tail reads: the scoped contradiction reader's two live re-reads
 //! (`listLiveChunksByIds`, `listLiveTakesByIds`, `src/core/engine-sql/contradictions-cycle.ts`)
-//! and the page read of the version history (`readPagesForVersionHistory`,
-//! `src/core/engine-sql/admin-reads.ts`).
+//! and the page reads of the version history (`readPagesForVersionHistory`,
+//! `readVersionHistoryPageRows`, `src/core/engine-sql/admin-reads.ts`).
 //!
 //! The re-reads apply `pageReadFilter(.., live = true)` through the chunk family's page policy
 //! (`chunk_queries::PageReadPolicy`): the source filter, the page privacy policy under
@@ -22,12 +22,12 @@ use crate::chunk_queries::{ChunkReadScope, PageReadPolicy, safe_chunks, served};
 use crate::chunks::{read_chunks, read_segment_view};
 use crate::error::Result;
 use crate::kv::KvRead;
-use crate::pages::{PageRecord, all_pages, read_page_by_id};
+use crate::pages::{PageRecord, all_pages, read_page, read_page_by_id, scope_sources};
 use crate::takes::read_take;
 use crate::trust::TrustPolicy;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// `listLiveChunksByIds(ids, policy, floor)` input. The TypeScript member folds `floor` into
 /// `scope.minTrust`, as the SQL does (`{ ...policy, minTrust: floor }`).
@@ -50,6 +50,17 @@ pub struct LiveTakesInput {
     /// `takesHoldersAllowList`: absent is unrestricted; an empty list admits no holder.
     pub holders: Option<Vec<String>>,
     pub floor: Option<String>,
+}
+
+/// `readVersionHistoryPageRows(spec)` input: the page ids a history names, its slug, and the source
+/// scope of the slug match (`sourceIds` when not empty, else `sourceId`, else every source).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VersionHistoryPagesInput {
+    pub ids: Vec<i64>,
+    pub slug: String,
+    pub source_id: Option<String>,
+    pub source_ids: Option<Vec<String>>,
 }
 
 /// The ids an `= ANY($1)` bind matches, once each and in order. A negative id names no row.
@@ -191,5 +202,38 @@ impl Store {
             }
         }
         Ok(rows)
+    }
+
+    /// `readVersionHistoryPageRows(spec)`: `[{ id, source_id, deleted }]` for every page whose id is
+    /// listed (deleted or not) and every live page named `slug` in the source scope, in id order.
+    /// The scope filters the slug match only, as the statement's `AND source_id` does.
+    pub fn read_version_history_page_rows(
+        &self,
+        input: &VersionHistoryPagesInput,
+    ) -> Result<Vec<Value>> {
+        let read = self.read()?;
+        let mut pages: BTreeMap<u64, PageRecord> = BTreeMap::new();
+        for id in wanted(&input.ids) {
+            if let Some(page) = read_page_by_id(&*read, id)? {
+                pages.insert(id, page);
+            }
+        }
+        for source in scope_sources(&*read, &input.source_id, &input.source_ids)? {
+            if let Some(page) = read_page(&*read, &source, &input.slug)?
+                && page.deleted_at_us.is_none()
+            {
+                pages.insert(page.id, page);
+            }
+        }
+        Ok(pages
+            .into_values()
+            .map(|page| {
+                json!({
+                    "id": page.id,
+                    "source_id": page.source_id,
+                    "deleted": page.deleted_at_us.is_some(),
+                })
+            })
+            .collect())
     }
 }
