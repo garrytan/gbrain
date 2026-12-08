@@ -729,7 +729,9 @@ impl Store {
     /// finish compares the record with the handle and the file, and a retry repairs what an earlier call left.
     fn reconcile_identity(&self) -> Result<()> {
         // Seed publication uses the same FORMAT.tmp; hold its lock through read, compare and rename.
-        let _publishing = crate::seed::PUBLISH_FORMAT.lock().unwrap_or_else(|e| e.into_inner());
+        let _publishing = crate::seed::PUBLISH_FORMAT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let stored: Option<StoredFormat> = get_json(&*self.read()?, &keys::meta("format"))?;
         let Some(stored) = stored else {
             return Ok(());
