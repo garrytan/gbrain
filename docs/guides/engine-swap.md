@@ -169,12 +169,16 @@ way out of a run that stopped behind the write fence for a reason a resume canno
 
 - **When.** The recorded run is at `planned`, `checkpointed`, `fenced` or `verified`. A run at `switched` or later
   has moved authority and refuses `--abort`: finish it with `--resume`, or go back with failback. It also refuses when
-  the config no longer names the brain the run started from, or names the Rust store. Nothing is changed when it
-  refuses.
+  the config (the file, or the environment's database URL) no longer names the brain the run started from, or names
+  the Rust store; a config file without the optional `engine` key names the brain its other keys name. It refuses with
+  `brain_in_use` while another gbrain process holds the brain or is connected to its Postgres database. Nothing is
+  changed when it refuses.
+- **A managed run records every write until it ends.** Its change tracking stays on the brain until `--abort` or a
+  finished run removes it, so every refusal of a managed run before the switch names `--abort` as the way out.
 - **What it does**, in one transaction on the brain: drops the write fence, sets the run's source row to `abandoned`,
-  and, for a managed run, removes the carry's change tracking. Then it lifts the write fence on the Rust store and sets
-  the run record aside as `run.aborted-<run id>.json` next to it. No row is changed or lost on the brain, and the
-  recovery checkpoint stays.
+  and, for a managed run, removes the carry's change tracking. Then it lifts the write fence on the Rust store (a
+  managed run's, or the one any run puts up at `verified`) and sets the run record aside as `run.aborted-<run id>.json`
+  next to it. No row is changed or lost on the brain, and the recovery checkpoint stays.
 - **Repeatable.** With no run record it exits 0 and says there is nothing to abort. A run that stopped half way through
   an abort is finished by running it again. `--abort` needs `--to rust`.
 - **Before the next swap, reseed the shadow store.** The Rust store keeps the aborted run's carry state and refuses

@@ -43,6 +43,10 @@ import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
 import { openFollowRig, type FollowRig } from './helpers/follow-rig.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { runEngineSwap } from '../src/commands/engine-swap.ts';
+import { renderCliError } from '../src/core/agent-output.ts';
+import { shadowBrainKey } from '../src/shadow/state.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
 
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
@@ -56,7 +60,7 @@ interface World { home: string; primary: PostgresEngine; url: string; rig: Follo
 let world: World | null = null;
 const homes: string[] = [];
 
-async function open(over: Partial<SwapRunDeps> = {}): Promise<World> {
+async function open(over: Partial<SwapRunDeps> | ((url: string, home: string) => Partial<SwapRunDeps>) = {}): Promise<World> {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-swap-pg-'));
   homes.push(home);
   mkdirSync(join(home, '.gbrain'), { recursive: true });
@@ -76,7 +80,7 @@ async function open(over: Partial<SwapRunDeps> = {}): Promise<World> {
     recordPath: join(home, '.gbrain', 'engine-swap', 'postgres-test', 'run.json'),
     intervalRows: 2,
     postgres: { url: db.databaseUrl, tools: SYSTEM_PG_TOOLS },
-    ...over,
+    ...(typeof over === 'function' ? over(db.databaseUrl, home) : over),
   };
   world = { home, primary: db.engine, url: db.databaseUrl, rig, addon, deps, close: async () => { await reads.close().catch(() => undefined); await rig.close().catch(() => undefined); await db.close(); } };
   return world;
@@ -150,6 +154,45 @@ async function rustBrain(w: World): Promise<{ managed: boolean; brainId: string 
       const refused = await other`INSERT INTO config (key, value) VALUES ('example.after-fence', 'x')`.then(() => null, (e: unknown) => e);
       expect(String((refused as Error)?.message)).toContain('graduation_in_progress');
     } finally { await other.end(); }
+  }, 300_000);
+
+  test('--abort is refused while another gbrain process is connected to the database, and runs once it has gone, releasing both fences', async () => {
+    const w = await open((url, home) => {
+      const key = shadowBrainKey({ engine: 'postgres', database_url: url })!;
+      return { brainKey: key, recordPath: join(home, '.gbrain', 'engine-swap', key, 'run.json') };
+    });
+    // An unmanaged run stopped right after it fenced the Rust store: both fences are up and the record says verified.
+    let armed = true;
+    w.deps.onStep = step => { if (armed && step === 'store_fenced') { armed = false; throw new Error('killed'); } };
+    expect(String((await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps)).catch((e: unknown) => e) as Error).message)).toBe('killed');
+    const record = readSwapRecord(w.deps.recordPath)!;
+    expect(record.state).toBe('verified');
+    const abort = async (): Promise<{ code: number; error: string }> => {
+      let error = '';
+      const code = await withEnv({ GBRAIN_HOME: w.home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_BRAIN_ID: undefined }, () => runEngineSwap(['swap', '--to', 'rust', '--abort'], {
+        openEngine: async () => Object.assign(Object.create(w.primary), { disconnect: async () => undefined }) as BrainEngine,
+        home: w.home, resolveBrain: () => 'host', cliBrain: null, out: () => undefined, err: () => undefined,
+        writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? r.stderr ?? ''; return r.exitCode; },
+        run: { brainInUse: () => false, storeFence: (op, runId) => w.rig.rpc('swapFence', { op, runId }) },
+      }));
+      return { code, error };
+    };
+    // A real second session, named as another gbrain process names its pool.
+    const other = postgres(w.url, { max: 1, connection: { application_name: 'gbrain 999999' } });
+    try {
+      await other`SELECT 1`;
+      const refused = await abort();
+      expect(refused.code).not.toBe(0);
+      expect(refused.error).toContain('brain_in_use');
+      expect(readSwapRecord(w.deps.recordPath)).not.toBeNull();
+      expect(await primaryFenced(w.primary, record.run_id)).toBe(true);
+    } finally { await other.end(); }
+    await waitFor(async () => Number((await w.primary.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE application_name = 'gbrain 999999'`))[0]!.n) === 0);
+    const done = await abort();
+    expect(done.error).toBe('');
+    expect(done.code).toBe(0);
+    expect(await primaryFenced(w.primary, record.run_id)).toBe(false);
+    expect(await w.rig.rpc('swapFence', { op: 'read', runId: record.run_id })).toBeNull();
   }, 300_000);
 
   test('a managed brain swaps to Rust: a run killed after its pre-copy resumes, writes since reach the store, and the Rust brain reads as managed', async () => {

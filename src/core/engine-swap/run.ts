@@ -170,7 +170,7 @@ async function fenceStep(record: SwapRecord, deps: SwapRunDeps, gate: ManagedRun
     }
     fail(record, deps, state, error instanceof DrainBlockedError ? 'drain_blocked' : 'fence_failed', 'verification_incomplete');
     throw swapRefusal('verification_incomplete', `the write fence could not be put in place (${(error as Error).message}).`,
-      'The drain must finish every admitted request before the fence; nothing was copied or switched.');
+      `The drain must finish every admitted request before the fence; nothing was copied or switched.${giveUp(record)}`);
   }
 }
 
@@ -198,6 +198,12 @@ async function managedStep(record: SwapRecord, deps: SwapRunDeps, check: () => P
     }
     throw error;
   }
+}
+
+/** The way out a managed run's refusal before the switch names: its change tracking records every write until --abort or a
+ * finished run removes it. An unmanaged run's advice is unchanged. */
+function giveUp(record: SwapRecord): string {
+  return record.managed === true ? ' To give the run up instead, run gbrain engine swap --to rust --abort.' : '';
 }
 
 /** What a stopped managed carry leaves, by the state it stopped in. */
@@ -293,7 +299,7 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
       } catch (error) {
         fail(record, deps, state, 'checkpoint_failed', 'verification_incomplete');
         throw swapRefusal('verification_incomplete', `the recovery checkpoint could not be written and verified (${(error as Error).message}).`,
-          'No write fence is in place and nothing changed on the primary. Free space or fix the path, then run --resume.');
+          `No write fence is in place and nothing changed on the primary. Free space or fix the path, then run --resume.${giveUp(record)}`);
       }
       advance(record, deps, 'checkpointed');
       continue;
@@ -303,7 +309,7 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
     try { await (cp.format === 'pg_dump_custom' ? verifyPostgresCheckpoint({ ...cp, format: 'pg_dump_custom' }) : verifyCheckpoint(cp)); } catch (error) {
       fail(record, deps, state, 'checkpoint_changed', 'verification_incomplete');
       throw swapRefusal('verification_incomplete', `the recovery checkpoint no longer verifies (${(error as Error).message}).`,
-        'A checkpoint that changed after it was written is never trusted. The primary keeps authority.');
+        `A checkpoint that changed after it was written is never trusted. The primary keeps authority.${giveUp(record)}`);
     }
     if (state === 'checkpointed') {
       // A run killed after its fence committed but before its record said so skips the pre-copy: the carry behind the fence
@@ -319,7 +325,7 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
     }
     if (!(await primaryFenced(deps.primary, record.run_id))) {
       fail(record, deps, state, 'fence_missing', 'verification_incomplete');
-      throw swapRefusal('verification_incomplete', 'the write fence on the primary is gone.', 'Without the fence a write could land after the final digest. Run --resume from the fence step.');
+      throw swapRefusal('verification_incomplete', 'the write fence on the primary is gone.', `Without the fence a write could land after the final digest. Run --resume from the fence step.${giveUp(record)}`);
     }
     if (state === 'fenced' || state === 'verified') await fencedManagedStep(record, deps, gate);
     if (state === 'verified' && managed && !configNamesStore(deps.rustStore) && !carryVerifiedFor(record, gate)) {
@@ -380,7 +386,7 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
       } catch (error) {
         fail(record, deps, state, 'store_fence_failed', 'verification_incomplete');
         throw swapRefusal('verification_incomplete', `the Rust store could not be fenced before the switch (${message(error)}).`,
-          'Nothing was switched, so the old engine keeps authority and stays fenced. Fix what the error names, then run --resume.');
+          `Nothing was switched, so the old engine keeps authority and stays fenced. Fix what the error names, then run --resume.${giveUp(record)}`);
       }
       deps.onStep?.('store_fenced');
       const saved = { runDir: swapRunDir(deps.brainKey), runId: record.run_id };
