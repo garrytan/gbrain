@@ -51,7 +51,9 @@ const { parityTest } = parityArms(testBackends());
 const GIT_ID = ['-c', 'user.name=Example', '-c', 'user.email=example@example.invalid'];
 const SOURCE = 'kind';
 
-type UnservedKind = Exclude<ConnectorKind, 'github'>;
+// published-works (master GST-5495) is left out: on Rust its sync refuses through its own SQL-capability guard
+// (assertPublishedWorksSqlCapability, engine_capability_missing) before any fetch, not through row 74a's stop.
+type UnservedKind = Exclude<ConnectorKind, 'github' | 'published-works'>;
 
 /** Each unserved kind's registered config (`home` holds the Apple Contacts token file). */
 const CONFIGS: Record<UnservedKind, (home: string) => Record<string, unknown>> = {

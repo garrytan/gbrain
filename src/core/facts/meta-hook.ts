@@ -210,7 +210,7 @@ type RankedHotRow = CollapsedHotFact<FactRow> & {
 
 /** Quote ranked hot rows, preserving source-only transcript provenance from any collapsed cluster member. */
 async function quoteRankedRows<T extends { id: number; fact: string; source?: string | null; collapsed_ids?: number[]; _quotedProvenance?: boolean }>(
-  engine: Pick<BrainEngine, 'executeRaw'>,
+  engine: Parameters<typeof quoteFacts>[0],
   rows: T[],
   untrusted: boolean,
 ): Promise<Array<T & { quoted?: 'transcript' }>> {
@@ -362,7 +362,7 @@ async function selectRankedHotFacts(
     }
   }
   const quotedPageIds =
-    idsForQuoteCheck.length > 0 && typeof ctx.engine.executeRaw === 'function'
+    idsForQuoteCheck.length > 0 && typeof ctx.engine.listFactQuotedPageMatches === 'function'
       ? await factsFromQuotedPages(ctx.engine, idsForQuoteCheck)
       : new Set<number>();
 
