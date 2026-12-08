@@ -186,6 +186,7 @@ test/engine-parity/ledger-reads.test.ts
 test/engine-parity/lifecycle.test.ts
 test/engine-parity/links.test.ts
 test/engine-parity/needs-rederive-pages.test.ts
+test/engine-parity/op-checkpoint.test.ts
 test/engine-parity/open-loops.test.ts
 test/engine-parity/owner-only-marks.test.ts
 test/engine-parity/page-twin.test.ts

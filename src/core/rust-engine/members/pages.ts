@@ -19,6 +19,9 @@ export const PAGES_MEMBERS = {
   // A resumable op's checkpoint (op-checkpoint.ts): the parent and path rows are persistence_journal's.
   readOpCheckpointKeys: 'persistence_journal',
   deleteOpCheckpoint: 'persistence_journal',
+  writeOpCheckpointKeys: 'persistence_journal',
+  appendOpCheckpointPaths: 'persistence_journal',
+  deleteOpCheckpointPaths: 'persistence_journal',
   readOpCheckpointRecords: 'persistence_journal',
   writeOpCheckpointRecords: 'persistence_journal',
   readOpCheckpointRecord: 'persistence_journal',

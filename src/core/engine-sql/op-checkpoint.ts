@@ -62,3 +62,51 @@ export async function writeOpCheckpointRecords(raw: Raw, op: string, rows: Reado
 export const WRITE_OP_CHECKPOINT_RECORDS_SQL = `INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
     SELECT $1, entry->>'fingerprint', jsonb_build_array(entry->'record') FROM jsonb_array_elements($2::text::jsonb) AS entry
     ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`;
+
+/**
+ * Single writable-CTE statement (one round-trip): ensure the parent
+ * op_checkpoints row exists (FK target) and bump its updated_at so the 7-day
+ * purge tracks activity, then INSERT the delta child rows. `ON CONFLICT DO
+ * NOTHING` makes re-appending an already-banked path a no-op. $3 binds a JS
+ * string[] to a Postgres text[] (NOT a jsonb param), which postgres.js + PGLite
+ * both handle natively — so it sidesteps executeRawJsonb's array rejection.
+ */
+const APPEND_PATHS_SQL = `WITH parent AS (
+  INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
+  VALUES ($1, $2, '[]'::jsonb, now())
+  ON CONFLICT (op, fingerprint) DO UPDATE SET updated_at = now()
+)
+INSERT INTO op_checkpoint_paths (op, fingerprint, path)
+SELECT $1, $2, unnest($3::text[])
+ON CONFLICT (op, fingerprint, path) DO NOTHING`;
+
+/**
+ * Replaces the parent's `completed_keys` with `keys` (the caller sorts them) and stamps it now. The child paths stay.
+ * #2339: bind through `$3::text::jsonb`, NOT `$3::jsonb`. Under postgres.js `.unsafe(sql, params)` (executeRawDirect's
+ * path) a JS string bound to a `$N::jsonb` param double-encodes into a jsonb string scalar, which fails the v119
+ * `op_checkpoints_completed_keys_array CHECK (jsonb_typeof = 'array')`. Casting through `text` first parses it into a
+ * genuine jsonb array (the positional form of the CLAUDE.md double-encode trap).
+ */
+export async function writeOpCheckpointKeys(direct: Direct, op: string, fingerprint: string, keys: string[]): Promise<void> {
+  await direct.executeRawDirect(
+    `INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
+       VALUES ($1, $2, $3::text::jsonb, now())
+       ON CONFLICT (op, fingerprint) DO UPDATE
+         SET completed_keys = EXCLUDED.completed_keys,
+             updated_at     = now()`,
+    [op, fingerprint, JSON.stringify(keys)],
+  );
+}
+
+/** Creates the parent with no keys or stamps it now, then adds each path not yet banked; one statement. */
+export async function appendOpCheckpointPaths(direct: Direct, op: string, fingerprint: string, paths: string[]): Promise<void> {
+  await direct.executeRawDirect(APPEND_PATHS_SQL, [op, fingerprint, paths]);
+}
+
+/** Deletes the paths only: op-checkpoint.ts's belt-and-suspenders sweep for paths whose parent was somehow absent. */
+export async function deleteOpCheckpointPaths(direct: Direct, op: string, fingerprint: string): Promise<void> {
+  await direct.executeRawDirect(
+    `DELETE FROM op_checkpoint_paths WHERE op = $1 AND fingerprint = $2`,
+    [op, fingerprint],
+  );
+}

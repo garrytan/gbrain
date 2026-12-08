@@ -1478,6 +1478,10 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   readOpCheckpointKeys(op: string, fingerprint: string): Promise<{ keys: string[]; corruptParent: boolean }>;
   /** The checkpoint parent deleted, its paths with it; a missing row is a no-op (op-checkpoint.ts clearOpCheckpoint). */
   deleteOpCheckpoint(op: string, fingerprint: string): Promise<void>;
+  writeOpCheckpointKeys(op: string, fingerprint: string, keys: string[]): Promise<void>;
+  appendOpCheckpointPaths(op: string, fingerprint: string, paths: string[]): Promise<void>;
+  deleteOpCheckpointPaths(op: string, fingerprint: string): Promise<void>;
+
   /** Checkpoint JSON records, scoped by operation and fingerprint. */
   readOpCheckpointRecords(op: string, fingerprints: readonly string[]): Promise<unknown[]>;
   writeOpCheckpointRecords(op: string, rows: ReadonlyArray<{ fingerprint: string; record: unknown }>): Promise<void>;

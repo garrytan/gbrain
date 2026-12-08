@@ -59,6 +59,9 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  writeOpCheckpointKeys: 'readOpCheckpointKeys for that operation',
+  appendOpCheckpointPaths: 'readOpCheckpointKeys for that operation',
+  deleteOpCheckpointPaths: 'readOpCheckpointKeys for that operation',
   writeOpCheckpointRecords: 'readOpCheckpointRecords for those fingerprints',
   markSourceSynced: 'getSource for that source id',
   beginSnapshotRead: 'nothing: the setting lasts only for the call, so running it again repeats no write',
