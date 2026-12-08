@@ -90,6 +90,22 @@ for (const arm of arms) {
         expect(plan.pages.removed).toBe(1);
       } finally { w.deps.primary.getPage = original; }
     });
+    scenario(arm, 'A: content changed after confirmation cannot become the copied snapshot', async w => {
+      const plan = await inHome(w, () => planFailback(w.deps));
+      let injected = false;
+      w.deps.progress = line => { if (line === 'engine failback: planned') injected = true; };
+      // save() is synchronous: inject at the next primary read after the planned record instead.
+      const read = w.rust.listAllPageRefs;
+      w.rust.listAllPageRefs = (async (...args: Parameters<typeof read>) => {
+        if (injected) { await w.rust.putPage('notes/after-confirmation', NOTE('Unconfirmed write')); injected = false; }
+        return read.apply(w.rust, args);
+      }) as typeof read;
+      try {
+        expect((await rejection(inHome(w, () => runFailback(w.deps, plan.plan_hash)))).code).toBe('preview_changed');
+        expect(configEngine(w)).toBe('rust');
+        expect(await primaryFenced(w.primary, RUN)).toBe(true);
+      } finally { w.rust.listAllPageRefs = read; }
+    });
     // C1 / N1: the verify must read the primary even when the export holds no row of a relation.
     scenario(arm, 'C1: a relation emptied on the Rust engine after the copy fails the verify', async w => {
       await writeManagedAfterSwap(w.rust);
