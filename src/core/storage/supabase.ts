@@ -40,6 +40,25 @@ function isSupabaseConflict(status: number, body: string): boolean {
   return false;
 }
 
+/**
+ * In the TUS 1.0.0 protocol, HTTP 409 on PATCH normally signals an Upload-Offset
+ * mismatch that must fall through to the HEAD-resync retry loop. Only classify a
+ * PATCH error as an already-exists object conflict when the body explicitly names
+ * a duplicate/already-exists condition and does not indicate an offset mismatch.
+ */
+function isSupabaseTusPatchDuplicate(status: number, body: string): boolean {
+  if (status !== 409 && status !== 400) return false;
+  if (/offset/i.test(body)) return false;
+  try {
+    const parsed = JSON.parse(body) as { error?: string; message?: string };
+    if (parsed.error === 'Duplicate') return true;
+    if (typeof parsed.message === 'string' && /already exists/i.test(parsed.message)) return true;
+  } catch {
+    if (/already exists|duplicate/i.test(body)) return true;
+  }
+  return false;
+}
+
 /** Injectable fetch seam (same shape as github-source.ts); tests stub the network. */
 export type FetchImpl = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -232,7 +251,7 @@ export class SupabaseStorage implements StorageBackend {
 
           if (!patchRes.ok) {
             const body = await patchRes.text();
-            if (!upsert && isSupabaseConflict(patchRes.status, body)) {
+            if (!upsert && isSupabaseTusPatchDuplicate(patchRes.status, body)) {
               throw new StorageAlreadyExistsError(path, body || undefined);
             }
             throw new Error(`TUS PATCH failed: ${patchRes.status} ${body}`);

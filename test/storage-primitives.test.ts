@@ -738,6 +738,29 @@ describe('SupabaseStorage uploadExclusive, downloadBounded, listWithMeta', () =>
     await expect(tusPatchStorage.uploadExclusive('traces/huge-race.bin', new Uint8Array(100 * 1024 * 1024)))
       .rejects.toBeInstanceOf(StorageAlreadyExistsError);
     expect(patchCalls.map(c => c.init.method)).toEqual(['POST', 'PATCH']);
+
+    // TUS PATCH 409 Upload-Offset mismatch is NOT misclassified as already-exists; it resyncs via HEAD and succeeds
+    const offsetMethods: string[] = [];
+    let sawOffsetMismatch = false;
+    const tusOffsetStorage = new SupabaseStorage(SUPABASE_CONFIG, async (_url, init) => {
+      const method = init.method ?? 'GET';
+      offsetMethods.push(method);
+      if (method === 'POST') {
+        return new Response(null, { status: 201, headers: { Location: `${SUPABASE_URL}/storage/v1/upload/resumable/s-offset` } });
+      }
+      if (method === 'HEAD') {
+        return new Response(null, { status: 200, headers: { 'Upload-Offset': '0' } });
+      }
+      if (!sawOffsetMismatch) {
+        sawOffsetMismatch = true;
+        return new Response('Upload-Offset mismatch', { status: 409 });
+      }
+      const reqOffset = Number((init.headers as Record<string, string>)['Upload-Offset']);
+      const bodyLen = (init.body as Uint8Array).byteLength;
+      return new Response(null, { status: 204, headers: { 'Upload-Offset': String(reqOffset + bodyLen) } });
+    });
+    await tusOffsetStorage.uploadExclusive('traces/huge-resync.bin', new Uint8Array(100 * 1024 * 1024));
+    expect(offsetMethods.slice(0, 4)).toEqual(['POST', 'PATCH', 'HEAD', 'PATCH']);
   });
 
   test('downloadBounded aborts on Content-Length > maxBytes and mid-stream without buffering full payload', async () => {
