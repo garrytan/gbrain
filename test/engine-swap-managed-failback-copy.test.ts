@@ -140,6 +140,10 @@ for (const arm of arms) {
         // Until the run switched, the Rust engine has authority and the old primary stays fenced.
         if (!stop.resume && !stop.window) expect([configEngine(w), await primaryFenced(w.primary, RUN)]).toEqual(['rust', true]);
         if (stop.window) expect([configEngine(w), await primaryFenced(w.primary, RUN)]).toEqual([arm.previous.engine, true]);
+        if (stop.window) {
+          const recovery = await inHome(w, () => planFailback(w.deps));
+          expect(recovery.plan_hash).toBe(stopped.failback!.plan_hash);
+        }
         const done = stop.resume ? await inHome(w, () => runFailback(w.deps, stopped.failback!.plan_hash)) : await runPlanned(w);
         expect(done.failback!.state).toBe('succeeded');
         expect((await verifyFailback(w.rust, w.primary)).mismatches).toEqual([]);
