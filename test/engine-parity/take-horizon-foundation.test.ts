@@ -22,6 +22,7 @@ describe('engine parity: take horizon foundation',()=>{
     const { ids } = await datedTakes(engine, 'notes/h-member', ['Member-example will ship by 2027']);
     const missing = ids[0]! + 1000;
     const current=await engine.readTakeClaim(ids[0]!);
+    if(current===null)throw new Error('fixture take has no claim');
     await engine.upsertTakeHorizon({takeId:ids[0]!,claimSha256:'round-trip',horizonDate:'2027-12-31',basis:'owner'});
     const saved=await engine.listTakeHorizons([ids[0]!]);
     expect(saved.map(({take_id,set_at,...r})=>r)).toEqual([{horizon_date:'2027-12-31',basis:'owner',claim_sha256:'round-trip',claim:current}]);
