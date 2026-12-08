@@ -179,6 +179,10 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  replaceAccessInvalidCoverage: 'ask the operator to inspect the source policy state before another attempt; a lost transaction lock needs transaction recovery',
+  finishAccessRestamp: 'ask the operator to inspect the source policy state before another attempt; a lost transaction lock needs transaction recovery',
+  restampAccessWindow: 'ask the operator to inspect the source policy state before another attempt; a lost transaction lock needs transaction recovery',
+  applyAccessRuleChanges: 'ask the operator to inspect the source policy state before another attempt; a lost transaction lock needs transaction recovery',
   approveAccessPolicyRevision: 'ask the operator to inspect the source policy state before another attempt; a lost transaction lock needs transaction recovery',
   markAccessRevisionsApplied: 'ask the operator to inspect the source policy state before another attempt; a lost transaction lock needs transaction recovery',
   insertAccessPolicyRevision: 'ask the operator to inspect the source policy state before another attempt; a lost transaction lock needs transaction recovery',

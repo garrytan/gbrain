@@ -154,3 +154,55 @@ export async function markAccessRevisionsApplied(exec: AccessPolicyExec, sourceI
 export async function approveAccessPolicyRevision(exec: AccessPolicyExec, sourceId: string, revision: number, actor: string): Promise<void> {
   await exec.executeRaw(APPROVE_REVISION_SQL, [sourceId, revision, actor]);
 }
+
+export type AccessRuleInsert = AccessRuleRow;
+
+export interface AccessRuleChanges { remove: string[]; insert: AccessRuleInsert[]; pending: string[]; revision: number; actor: string }
+
+export interface AccessRestampWindow { last: number | null; scanned: number; changed: number }
+
+export const DELETE_RULE_SQL = 'DELETE FROM access_rules WHERE source_id = $1 AND rule_id = $2';
+
+export const INSERT_RULE_SQL = 'INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision, created_by, covers_derived) VALUES ($1, $2, $3, $4::text[], $5, $6, $7)';
+
+export const UPSERT_PENDING_SQL = `INSERT INTO access_pending_coverage (source_id, prefix, reason, revision) VALUES ($1, $2, 'pending', $3)
+      ON CONFLICT (source_id, prefix, reason) DO UPDATE SET revision = EXCLUDED.revision`;
+
+export const RESTAMP_WINDOW_SQL = `WITH w AS (SELECT id FROM pages WHERE source_id = $1 AND id > $2 ORDER BY id LIMIT $3),
+        u AS (UPDATE pages p SET folder_rule_ids = gbrain_access_folder_rules(p.source_id, p.slug) FROM w
+              WHERE p.id = w.id AND p.folder_rule_ids IS DISTINCT FROM gbrain_access_folder_rules(p.source_id, p.slug) RETURNING p.id)
+      SELECT (SELECT max(id) FROM w) AS last, (SELECT count(*) FROM w)::int AS scanned, (SELECT count(*) FROM u)::int AS changed`;
+
+export const RESTAMP_ALL_SQL = `UPDATE pages SET folder_rule_ids = gbrain_access_folder_rules(source_id, slug)
+        WHERE source_id = $1 AND folder_rule_ids IS DISTINCT FROM gbrain_access_folder_rules(source_id, slug) RETURNING id`;
+
+export const DELETE_PENDING_SQL = `DELETE FROM access_pending_coverage WHERE source_id = $1 AND reason = 'pending'`;
+
+export const DELETE_INVALID_SQL = `DELETE FROM access_pending_coverage WHERE source_id = $1 AND reason = 'invalid'`;
+
+export const INSERT_INVALID_SQL = `INSERT INTO access_pending_coverage (source_id, prefix, reason, detail) VALUES ($1, $2, 'invalid', $3::text::jsonb)`;
+
+export async function applyAccessRuleChanges(exec: AccessPolicyExec, sourceId: string, changes: AccessRuleChanges): Promise<void> {
+  for (const id of changes.remove) await exec.executeRaw(DELETE_RULE_SQL, [sourceId, id]);
+  for (const r of changes.insert) {
+    await exec.executeRaw(INSERT_RULE_SQL, [sourceId, r.rule_id, r.prefix, r.readable_by, changes.revision, changes.actor, r.covers_derived]);
+  }
+  for (const prefix of changes.pending) await exec.executeRaw(UPSERT_PENDING_SQL, [sourceId, prefix, changes.revision]);
+}
+
+export async function restampAccessWindow(exec: AccessPolicyExec, sourceId: string, after: number, batch: number): Promise<AccessRestampWindow> {
+  const [row] = await exec.executeRaw<{ last: number | string | null; scanned: number; changed: number }>(RESTAMP_WINDOW_SQL, [sourceId, after, batch]);
+  return { last: num(row?.last), scanned: Number(row?.scanned ?? 0), changed: Number(row?.changed ?? 0) };
+}
+
+export async function finishAccessRestamp(exec: AccessPolicyExec, sourceId: string): Promise<number> {
+  const changed = await exec.executeRaw<{ id: number }>(RESTAMP_ALL_SQL, [sourceId]);
+  await exec.executeRaw(DELETE_PENDING_SQL, [sourceId]);
+  await exec.executeRaw(MARK_APPLIED_SQL, [sourceId]);
+  return changed.length;
+}
+
+export async function replaceAccessInvalidCoverage(exec: AccessPolicyExec, sourceId: string, prefixes: readonly string[], detail: unknown): Promise<void> {
+  await exec.executeRaw(DELETE_INVALID_SQL, [sourceId]);
+  for (const prefix of prefixes) await exec.executeRaw(INSERT_INVALID_SQL, [sourceId, prefix, JSON.stringify(detail)]);
+}

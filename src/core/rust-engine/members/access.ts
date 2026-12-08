@@ -3,6 +3,10 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const ACCESS_MEMBERS = {
+  replaceAccessInvalidCoverage: 'access_control',
+  finishAccessRestamp: 'access_control',
+  restampAccessWindow: 'access_control',
+  applyAccessRuleChanges: 'access_control',
   approveAccessPolicyRevision: 'access_control',
   markAccessRevisionsApplied: 'access_control',
   insertAccessPolicyRevision: 'access_control',
