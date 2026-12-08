@@ -53,6 +53,7 @@ const REGISTRATIONS: Record<string, Kind> = {
   'src/shadow/writer-observations.ts': 'owns-queue',
   'src/core/ai/gateway.ts': 'self',
   'src/core/backfill-registry.ts': 'self',
+  'src/core/rust-engine/access-self-check.ts': 'self',
   'src/core/search/decide-stage.ts': 'self',
   'src/core/persistence/service.ts': 'no-consumer',
   'src/core/trust/page-handlers.ts': 'reader-loads',
