@@ -39,6 +39,14 @@
 ### g6
 - A member-only read retry no longer reuses a cached or attached RequestTable outcome: it reauthenticates and reapplies current page visibility and credential state. This leaves write idempotency unchanged.
 - Member replication-timeout diagnostics no longer disclose commit positions; owner diagnostics retain their negotiated replication metadata.
-- Served link-context and entity-card responses now project fence text before serialization, filtering fence-marked forgotten/private text and held rows. The inherited ledger-only withdrawal/purge overlay gap remains unresolved.
+- Served link-context and entity-card responses now project fence text before serialization, filtering fence-marked forgotten/private text and held rows. These responses also apply the canonical withdrawal/purge overlay. Managed-body and entity-card privacy remain unverified.
 - Receipt access now checks the current matching write grant and live member binding. This preserves existing caller-ownership and source-grant rules; it does not promise blanket receipt availability.
 - Remote callers cannot take locking forms of source-membership, token write-grant or OAuth client write-grant reads. The request-index state read is now owner-only maintenance metadata.
+
+### Follow-up fixes
+- Private extraction sources no longer disclose their slug, title or copied context through a member's timeline read. Extraction by a member who cannot read the source stores plain attribution instead of a link to the hidden page. Managed-body and entity-card privacy remain unverified.
+- The owner's key works on both served-client HTTP surfaces again. Live member checks use the supported exact-id read and preserve preparation deadlines and cancellation.
+- Skill catalog cursors bind to the public and observed grant revisions. An equivalent lazy token conversion preserves enumeration; a real grant change requires a full resync.
+
+### Verification limits
+- Large-reference documentation coverage is incomplete: the audit read relevant sections, not every line of every large reference.
