@@ -23,8 +23,9 @@ serves the same members, and the spend ledger reads the same record ([spend-log.
 | `brain.listUnboundClientIds()` | the ids of the clients not deleted and bound to no member (`member_id` NULL), in byte order (`ORDER BY client_id COLLATE "C"`); `gbrain access serves --owner` offers to bind each |
 | `brain.setOauthClientTokenTtl(clientId, ttl)` | whether the client exists after setting its `token_ttl`; the row is checked again |
 
-TypeScript-only members (`src/core/rust-engine/store-members/jobs-oauth-clients.ts`): `readOauthClientColumns(probe)`
-names every column of the probe (the store keeps every column); `insertOauthClientGrant(row)` writes the client row through
+TypeScript-only members: `readOauthClientColumns(probe)` in
+`src/core/rust-engine/store-members/oauth-client-reads.ts` names every column of the probe (the store keeps every column).
+`insertOauthClientGrant(row)` in `src/core/rust-engine/store-members/jobs-access-tokens.ts` writes the client row through
 `insertOauthClient` and the register audit row in one write (`brain.insertOauthClientGrant(row, audit)`);
 `readTokenLifetimeClampedClients()` refuses with `engine_capability_missing`: the native migration-clamp audit exists,
 but the Rust adapter does not expose that audit read. It does not report an empty audit.

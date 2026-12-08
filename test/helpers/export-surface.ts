@@ -251,14 +251,17 @@ export function equivalentMethodContracts(checker: ts.TypeChecker, left: ts.Type
 }
 
 function equivalentSignatureContract(checker: ts.TypeChecker, left: ts.Signature, right: ts.Signature): boolean {
+  const leftParameters = left.getParameters();
+  const rightParameters = right.getParameters();
   if (
-    left.parameters.length !== right.parameters.length ||
-    left.minArgumentCount !== right.minArgumentCount ||
-    left.hasRestParameter !== right.hasRestParameter ||
+    leftParameters.length !== rightParameters.length ||
     (left.typeParameters?.length ?? 0) !== (right.typeParameters?.length ?? 0)
   ) return false;
-  for (let index = 0; index < left.parameters.length; index++) {
-    if (!equivalentSymbolType(checker, left.parameters[index]!, right.parameters[index]!)) return false;
+  for (let index = 0; index < leftParameters.length; index++) {
+    const leftParameter = leftParameters[index]!;
+    const rightParameter = rightParameters[index]!;
+    if (parameterShape(leftParameter) !== parameterShape(rightParameter) ||
+      !equivalentSymbolType(checker, leftParameter, rightParameter)) return false;
   }
   for (let index = 0; index < (left.typeParameters?.length ?? 0); index++) {
     const leftConstraint = checker.getBaseConstraintOfType(left.typeParameters![index]!);
@@ -266,6 +269,13 @@ function equivalentSignatureContract(checker: ts.TypeChecker, left: ts.Signature
     if (!equivalentTypes(checker, leftConstraint, rightConstraint)) return false;
   }
   return equivalentTypes(checker, checker.getReturnTypeOfSignature(left), checker.getReturnTypeOfSignature(right));
+}
+
+function parameterShape(parameter: ts.Symbol): string {
+  const declaration = parameter.valueDeclaration ?? parameter.declarations?.[0];
+  const node = declaration && ts.isParameter(declaration) ? declaration : undefined;
+  const optional = Boolean(parameter.flags & ts.SymbolFlags.Optional) || Boolean(node?.questionToken || node?.initializer);
+  return `${optional}:${Boolean(node?.dotDotDotToken)}`;
 }
 
 function equivalentSymbolType(checker: ts.TypeChecker, left: ts.Symbol, right: ts.Symbol): boolean {

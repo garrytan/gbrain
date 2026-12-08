@@ -119,3 +119,49 @@ test('checker-path method comparison rejects a narrowed facade parameter', () =>
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('checker-path method comparison preserves rest and optional parameter contracts', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'export-surface-parameters-'));
+  const file = join(dir, 'parameters.ts');
+  writeFileSync(file, `
+    export interface Contracts {
+      rest(...values: string[]): void;
+      array(values: string[]): void;
+      optional(value?: string): void;
+      required(value: string | undefined): void;
+      optionalCopy(value?: string): void;
+    }
+  `);
+  try {
+    const program = ts.createProgram([file], { strict: true, target: ts.ScriptTarget.ESNext });
+    const checker = program.getTypeChecker();
+    const source = program.getSourceFile(file)!;
+    const module = checker.getSymbolAtLocation(source)!;
+    const contracts = checker.getDeclaredTypeOfSymbol(checker.getExportsOfModule(module)[0]!);
+    // Signature internals are not part of TypeScript's public API contract.
+    const publicChecker = new Proxy(checker, {
+      get(target, property) {
+        if (property !== 'getSignaturesOfType') return Reflect.get(target, property);
+        return (type: ts.Type, kind: ts.SignatureKind) => target.getSignaturesOfType(type, kind).map(signature =>
+          new Proxy(signature, {
+            get(value, key) {
+              if (key === 'minArgumentCount' || key === 'hasRestParameter') {
+                throw new Error(`Non-public Signature field: ${String(key)}`);
+              }
+              return Reflect.get(value, key);
+            },
+          }));
+      },
+    });
+    const method = (name: string): ts.Type => {
+      const symbol = checker.getPropertyOfType(contracts, name)!;
+      return checker.getTypeOfSymbolAtLocation(symbol, symbol.valueDeclaration!);
+    };
+    expect(equivalentMethodContracts(publicChecker, method('optional'), method('optionalCopy'))).toBe(true);
+    expect(equivalentMethodContracts(publicChecker, method('optional'), method('required'))).toBe(false);
+    expect(equivalentMethodContracts(publicChecker, method('rest'), method('array'))).toBe(false);
+    expect(equivalentMethodContracts(publicChecker, method('array'), method('rest'))).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
