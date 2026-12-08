@@ -5,14 +5,21 @@
  * drift_conflicts.rs). `listDriftConflictGroups`' `excludePrivate` is the caller's remote read floor as a store page policy
  * (private-provenance.ts `storePageTextPolicy`, the caller's reader identity included); any other caller policy refuses.
  */
-import { untiledPageOf } from '../../engine-sql/repair-plan-scans.ts';
-import type { DriftConflictBounds, DriftConflictDetails, DriftConflictGroups, DriftConflictQuery, OriginPathPageRow, SourceHoldQuery, SourceHoldRecordRow, UntiledPage, UntiledPageQuery, UntiledPageRow } from '../../engine-sql/repair-plan-scans.ts';
+import {
+  untiledPageOf, type AttributionTable, type DriftConflictBounds, type DriftConflictDetails, type DriftConflictGroups, type DriftConflictQuery, type FailedWriteQuery, type FailedWriteRow, type OriginPathPageRow, type SourceHoldQuery, type SourceHoldRecordRow, type UntiledPage, type UntiledPageQuery, type UntiledPageRow,
+} from '../../engine-sql/repair-plan-scans.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import { storePageTextPolicy } from './private-provenance.ts';
 import { remoteReadFloorSql } from '../../search/private-visibility.ts';
 
 export const listPagesByOriginPath: StoreMember<[sourceId: string], OriginPathPageRow[]> = async (brain, sourceId) =>
   await storeCall({ member: 'listPagesByOriginPath', sourceId }, () => brain.listPagesByOriginPath(sourceId)) as OriginPathPageRow[];
+
+export const countSegmentedOriginPages: StoreMember<[sourceIds: readonly string[]], number> = async (brain, sourceIds) =>
+  Number(await storeCall({ member: 'countSegmentedOriginPages' }, () => brain.countSegmentedOriginPages([...sourceIds])));
+
+export const listSegmentedPageSlugs: StoreMember<[sourceId: string], string[]> = (brain, sourceId) =>
+  storeCall({ member: 'listSegmentedPageSlugs' }, () => brain.listSegmentedPageSlugs(sourceId));
 
 export const listUntiledSegmentedPages: StoreMember<[opts?: UntiledPageQuery], UntiledPage[]> = async (brain, opts = {}) => {
   // Postgres refuses `LIMIT -1` ("LIMIT must not be negative"), so a negative limit is refused here too, before any read.
@@ -28,6 +35,16 @@ export const listUntiledSegmentedPages: StoreMember<[opts?: UntiledPageQuery], U
 export const listSourceHoldRecords: StoreMember<[op: string, opts?: SourceHoldQuery], SourceHoldRecordRow[]> = async (brain, op, opts = {}) =>
   await storeCall({ member: 'listSourceHoldRecords' }, () =>
     brain.listSourceHoldRecords(op, opts.sourceIds ? [...opts.sourceIds] : null, opts.runId ?? null)) as SourceHoldRecordRow[];
+
+export const listProvenAttributionTargets: StoreMember<[table: AttributionTable, sourceIds: readonly string[]], number[]> = async (brain, table, sourceIds) =>
+  (await storeCall({ member: 'listProvenAttributionTargets' }, () => brain.listProvenAttributionTargets(table, [...sourceIds])) as Array<number | string>).map(Number);
+
+export const countUnfilledAttribution: StoreMember<[table: AttributionTable, sourceIds: readonly string[]], number> = async (brain, table, sourceIds) =>
+  Number(await storeCall({ member: 'countUnfilledAttribution' }, () => brain.countUnfilledAttribution(table, [...sourceIds])));
+
+export const listFailedWriteRequests: StoreMember<[sourceIds: readonly string[], query: FailedWriteQuery], FailedWriteRow[]> = async (brain, sourceIds, query) =>
+  await storeCall({ member: 'listFailedWriteRequests' }, () => brain.listFailedWriteRequests([...sourceIds], [...query.replayable],
+    query.factsMovedMessages ? [...query.factsMovedMessages] : null, query.id ?? null)) as FailedWriteRow[];
 
 export const readDriftConflictBounds: StoreMember<[sourceId: string], DriftConflictBounds | null> = async (brain, sourceId) =>
   await storeCall({ member: 'readDriftConflictBounds', sourceId }, () => brain.readDriftConflictBounds(sourceId)) as DriftConflictBounds | null;
