@@ -47,7 +47,11 @@ export async function upsertMarker(engine: Pick<BrainEngine, 'upsertWantedMarker
 }
 
 /** Names the queued job that will drain a marker, only while the marker is still the generation the submitter wrote. */
-export async function attachMarkerJob(engine: Pick<BrainEngine, 'attachWantedMarkerJob'>, sourceId: string, intent: MarkerIntent, generation: number, jobId: number): Promise<void> {
+export async function attachMarkerJob(engine: Pick<BrainEngine, 'attachWantedMarkerJob' | 'executeRaw'>, sourceId: string, intent: MarkerIntent, generation: number, jobId: number | null): Promise<void> {
+  if (jobId === null) {
+    await engine.executeRaw('UPDATE sync_wanted_markers SET job_id = $4 WHERE source_id = $1 AND intent = $2 AND generation = $3', [sourceId, intent, generation, jobId]);
+    return;
+  }
   await engine.attachWantedMarkerJob(sourceId, intent, generation, jobId);
 }
 

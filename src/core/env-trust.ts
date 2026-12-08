@@ -365,7 +365,10 @@ export function formatQuarantineWarning(keys: readonly string[]): string {
  * decide, and the stored value can be on while the shell said off; `''`-style absence is not off for them. The re-run
  * (cli-preflight.ts) carries the value, so every descendant reads it as off too.
  */
-export const CWD_DOTENV_FAIL_CLOSED: Readonly<Record<string, string>> = { GBRAIN_SWAP_MANAGED: '0' };
+export const CWD_DOTENV_FAIL_CLOSED: Readonly<Record<string, string>> = {
+  GBRAIN_SWAP_MANAGED: '0',
+  GBRAIN_TELEMETRY: 'off',
+};
 
 export function quarantineCwdDotenv(
   env: Record<string, string | undefined> = process.env,

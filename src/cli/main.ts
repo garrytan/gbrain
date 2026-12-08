@@ -75,7 +75,7 @@ import { printRouterHelp } from './router-help.ts';
 import { strictArgsRefusal, strictSpecFor } from './strict-args.ts';
 import { migrationCliArgumentError } from '../core/embedding-migration-cli.ts';
 import { VERSION } from '../version.ts';
-import { telemetryAfterCli } from './telemetry-hook.ts';
+import { armCliTelemetryExitHook, recordCliExitOnce } from './telemetry-hook.ts';
 import { bigintToStringReplacer } from '../core/utils.ts';
 import {
   CLI_ONLY,
@@ -293,8 +293,8 @@ function maybeEmitUpdateMarker(command: string, args: readonly string[]): void {
 }
 
 async function main() {
-  // cwd-.env quarantine → ~/.gbrain/.env → #3688 guardrails loader (fail-closed).
-  await runCliPreflight();
+  // cwd-.env quarantine → ~/.gbrain/.env → #3688 guardrails loader (fail-closed), then canonical exit seam.
+  await runCliPreflight(); armCliTelemetryExitHook();
 
   // Parse global flags (--quiet / --progress-json / --progress-interval)
   // BEFORE command dispatch, so `gbrain --progress-json doctor` works.
@@ -2877,7 +2877,7 @@ export function runCli(): void {
   main().then(
     () => {
       if (!shouldForceExitAfterMain()) return;
-      telemetryAfterCli(currentExitCode());
+      recordCliExitOnce(currentExitCode());
       flushThenExit(currentExitCode());
     },
     exitOnFatalCliError,
@@ -2897,6 +2897,6 @@ export function exitOnFatalCliError(e: any): void {
   } catch {
     console.error(e?.message || e);
   }
-  telemetryAfterCli(exitCode, e);
+  recordCliExitOnce(exitCode, e);
   flushThenExit(exitCode);
 }
