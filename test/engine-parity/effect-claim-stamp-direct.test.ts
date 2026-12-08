@@ -36,7 +36,7 @@ parityTest('effect claim stamps the selected row token owner and attempt count',
   expect(claimed?.claim_owner).toEqual({ fixture:true });
   expect(Number(claimed?.attempts)).toBe(1);
   const states = backend === 'rust' ? await (engine as RustEngine).openStore('stampEffectClaim').brain.readRequestEffects(row.id,null) : await engine.readRequestEffects(row.id);
-  expect(states.some(r => r.state === 'running')).toBe(true);
+  expect(states.some((r: { state:string }) => r.state === 'running')).toBe(true);
   return { state:claimed!.state, token:claimed!.execution_token, attempts:Number(claimed!.attempts) };
 });
 parityTest('effect claim returns no row for a missing effect ID', {
