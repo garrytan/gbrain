@@ -330,7 +330,7 @@ test/release-workflow.test.ts	release.yml ↔ ML-DSA-65 offline release signing 
 test/release-workflow.test.ts	release.yml ↔ binary-self-update asset contract	14	readFileSync
 test/release-workflow.test.ts	release.yml ↔ gbrain engine install rust	3	readFileSync
 test/release-workflow.test.ts	which release GitHub calls Latest	3	readFileSync
-test/remediation-command-resolution.test.ts	#3697 — remediation text resolves against the live CLI surface	3	readFileSync
+test/remediation-command-resolution.test.ts	#3697 — remediation text resolves against the live CLI surface	5	readFileSync
 test/reranker-default-seam.test.ts	DEFAULT_RERANKER_MODEL seam (#3657, flipped v0.48.2)	3	readFileSync
 test/resolver.test.ts	RESOLVER.md trigger round-trip (D5/C)	2	readFileSync
 test/resolver.test.ts	Skill example-name validator (D13)	4	readFileSync
@@ -421,6 +421,7 @@ test/scripts/release-restamp.test.ts	release:unstamp and merge: direct	7	readFil
 test/scripts/require-executed-tests.test.ts	require-executed-tests	9	readFileSync
 test/scripts/run-verify-parallel.test.ts	guard registration ⇒ execution coverage	1	readFileSync
 test/scripts/run-verify-parallel.test.ts	run-verify-parallel.sh — no-timeout-binary fallback rc capture (regression)	8	readFileSync
+test/scripts/scale-trend.test.ts	(file-level)	6	readFileSync
 test/scripts/serial-files.test.ts	scripts/serial-files.tsv (serial lane manifest)	5	readFileSync
 test/scripts/silent-read-catches.test.ts	what counts	10	readFileSync
 test/scripts/sql-move-check.test.ts	sql-move-check: the real engine-sql copies	3	readFileSync

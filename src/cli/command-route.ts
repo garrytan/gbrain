@@ -13,8 +13,12 @@
  */
 export const SKILLS_LOOP_VERBS = ['check', 'draft', 'activate', 'evolve', 'diff', 'undo', 'versions', 'retire', 'candidates', 'follow-dir', 'personal-source', 'share'] as const;
 
+export const ROUTE_COMMAND_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  'published-works': 'works',
+});
+
 export function routeCommand(command: string, subArgs: string[]): { command: string; subArgs: string[] } {
-  if (command === 'published-works') return { command: 'works', subArgs };
+  if (Object.hasOwn(ROUTE_COMMAND_ALIASES, command)) return { command: ROUTE_COMMAND_ALIASES[command]!, subArgs };
   if (command === 'skills' && (SKILLS_LOOP_VERBS as readonly (string | undefined)[]).includes(subArgs[0])) return { command: 'skills-loop', subArgs };
   if (command === 'skills' && subArgs[0] !== undefined && subArgs[0] !== 'list' && !subArgs[0].startsWith('-')) return { command: 'skill-resolver', subArgs };
   if (command !== 'search') return { command, subArgs };

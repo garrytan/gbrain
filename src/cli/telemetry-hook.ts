@@ -12,7 +12,7 @@
 import { CLI_COMMANDS } from './command-table.ts';
 import { cliCommandOf } from './cli-error.ts';
 import { parseGlobalFlags } from '../core/cli-options.ts';
-import { jsonRequested } from '../core/cli-force-exit.ts';
+import { installBeforeProcessExitHook, jsonRequested, shouldForceExitAfterMain } from '../core/cli-force-exit.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import { codeEntry } from '../core/error-catalogue.ts';
 import { loadConfigFileOnly } from '../core/config.ts';
@@ -80,6 +80,32 @@ function spawnSync(): void {
   });
   child.on('error', () => {});
   child.unref();
+}
+
+let recordedForProcess = false;
+
+/** Test seam — clears the once-per-process guard so unit tests stay independent. */
+export function _resetCliTelemetryOnceForTests(): void {
+  recordedForProcess = false;
+}
+
+/**
+ * Canonical once-per-process CLI exit seam: invokes telemetryAfterCli at most
+ * once per process across normal completion, fatal errors, exitCliError, and
+ * direct process.exit calls.
+ */
+export function recordCliExitOnce(exitCode: number, crash?: unknown, rawArgv: readonly string[] = process.argv.slice(2)): void {
+  if (recordedForProcess) return;
+  recordedForProcess = true;
+  telemetryAfterCli(exitCode, crash, rawArgv);
+}
+
+/** Installs the canonical pre-exit telemetry hook so one-shot direct process.exit and exitCliError record once per process. */
+export function armCliTelemetryExitHook(): void {
+  installBeforeProcessExitHook((code) => {
+    if (!shouldForceExitAfterMain()) return;
+    recordCliExitOnce(code);
+  });
 }
 
 /** Once per one-shot command, after it finished (crash: the fatal error, when it threw). */
