@@ -132,6 +132,8 @@ export interface RustTransactionScope {
   pendingChildren: number;
   /** The attribution and source-scope settings applied in it (store-members/transactions.ts); trust ones live in the store. */
   readonly settings: Map<string, string>;
+  /** Successful statements the transaction has already run; `SET TRANSACTION` only admits its first statement. */
+  statements: number;
   /** Settles once every settings call made on it so far has (store-members/transactions.ts), so they take effect in order. */
   settingsTail?: Promise<unknown>;
 }
@@ -761,7 +763,7 @@ export class RustEngine implements BrainEngine {
     const { Pool, Brain } = this.addon as { Pool: new (threads: number) => { shutdown(waitMs: number): Promise<unknown> }; Brain: new (pool: unknown) => StoreBrain };
     this._txPool ??= new Pool(TRANSACTION_POOL_THREADS);
     const brain = new Brain(this._txPool);
-    const scope: RustTransactionScope = { root: this, brain, live: true, ended: false, pendingChildren: 0, settings: new Map() };
+    const scope: RustTransactionScope = { root: this, brain, live: true, ended: false, pendingChildren: 0, settings: new Map(), statements: 0 };
     const release = (): void => {
       if (this._writer?.scope === scope) this._writer = null;
       resolveDone();
@@ -949,7 +951,9 @@ for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
         // name there (seeded-store.ts seededStoreBrain), as the seed holds none of the primary's write-gate receipts.
         const brain = this.seeded ? seededStoreBrain(store.brain) : store.brain;
         const call = () => (impl as (this: RustEngine, brain: unknown, ...rest: unknown[]) => Promise<unknown>).call(this, brain, ...args);
-        return this._runAdmitted(member, this.seeded ? () => withSeededStore(call, member) : call);
+        const result = await this._runAdmitted(member, this.seeded ? () => withSeededStore(call, member) : call);
+        if (this._txScope && member !== 'transaction' && member !== 'transactionDirect') this._txScope.statements++;
+        return result;
       });
       // A root transaction is counted here, before any await: `disconnect` bounds the ones called before it began.
       return !this._txScope && (member === 'transaction' || member === 'transactionDirect')

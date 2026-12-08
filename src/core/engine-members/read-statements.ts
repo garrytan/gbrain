@@ -283,6 +283,8 @@ export interface ReadStatementMembers {
   // Group D (takes, salience and code-edge reads): the counts and lists doctor, onboarding and repair read.
   /** Takes more than 0.001 off the 0.05 weight grid, of all takes. */
   countOffGridTakeWeights(): Promise<{ off_grid: number; total: number }>;
+  /** How many takes the brain holds. */
+  countTakes(): Promise<number>;
   /** The languages of the served chunks of `sourceId` that define `qualified`, in byte order (the code walk's language gate). */
   listSymbolLanguages(sourceId: string, qualified: string): Promise<string[]>;
   /** The chunks among `chunkIds` written in one of `languages`, in id order (the code walk's mixed-language filter). */

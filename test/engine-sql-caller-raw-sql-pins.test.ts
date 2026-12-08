@@ -547,6 +547,11 @@ const PINS: Pin[] = [
         AND (compiled_truth ILIKE $3 OR title ILIKE $3) LIMIT 50`]; },
   },
   {
+    from: 'src/commands/sync/preflight.ts:195 the 0-change sync heartbeat',
+    case: { method: 'writeSourceSyncHeartbeat', variant: 'default', run: e => e.writeSourceSyncHeartbeat('default') },
+    texts: ['UPDATE sources SET last_sync_at = now() WHERE id = $1'],
+  },
+  {
     from: 'src/core/sync-upstream.ts:71 recordUpstreamObservation',
     case: { method: 'writeSourceUpstreamObservation', variant: 'default', run: e => e.writeSourceUpstreamObservation('default', { checkedAt: '2026-01-02T03:04:05.000Z', commit: 'c1', behind: 2 }) },
     texts: ['UPDATE sources SET upstream_checked_at = CASE WHEN upstream_commit = $3 AND upstream_checked_at > $2::timestamptz THEN upstream_checked_at ELSE $2::timestamptz END,\n  upstream_commit=$3,upstream_behind=$4 WHERE id=$1'],
@@ -562,6 +567,11 @@ const PINS: Pin[] = [
     from: 'src/core/sync-rename-identity.ts:365 redecideHeldRename',
     case: { method: 'readPageIdentity', variant: 'default', run: e => e.readPageIdentity(1) },
     texts: [`SELECT frontmatter->>'id' AS fm_id, title FROM pages WHERE id = $1 AND deleted_at IS NULL`],
+  },
+  {
+    from: 'src/core/belief/purge.ts:50 bumpPurgeEpoch',
+    case: { method: 'advanceSourcePurgeEpoch', variant: 'default', run: e => e.advanceSourcePurgeEpoch('default') },
+    texts: ['UPDATE sources SET purge_epoch = purge_epoch + 1 WHERE id = $1 RETURNING purge_epoch'],
   },
   {
     // Moved after 7470c703ed: the statement is copied verbatim from the caller at 51df179097.
@@ -669,6 +679,11 @@ const PINS: Pin[] = [
           ORDER BY probe_hits DESC, length(title), slug COLLATE "C"
           LIMIT $7`],
   })),
+  {
+    from: 'src/commands/sync/plain-directory.ts:36 plainDirectorySyncRoot',
+    case: { method: 'readPlainSyncSource', variant: 'default', run: e => e.readPlainSyncSource('default') },
+    texts: ['SELECT local_path,last_commit,config FROM sources WHERE id=$1 AND NOT archived'],
+  },
   {
     from: 'src/core/verbs/entity-card-identity.ts:141 readSiblingIdentity (the text sort keys gain COLLATE "C" so Postgres sorts by byte like PGLite and the store)',
     case: { method: 'readEntityAliasRows', variant: 'siblings', run: e => e.readEntityAliasRows('default', ['people/alice-example', 'people/alice-twin']) },
@@ -975,6 +990,13 @@ const PINS: Pin[] = [
       case: { method: 'readSoleSourceId', variant: 'default', run: e => e.readSoleSourceId() },
       texts: ['SELECT id FROM sources ORDER BY id LIMIT 2'],
     })),
+  {
+    // Not the caller's text: the caller's id tie-break had no COLLATE "C", so a Postgres server with a linguistic locale
+    // picked another first id than PGLite and the Rust engine when no `default` source exists.
+    from: 'src/commands/doctor/checks/origin-twins.ts:35 (at f579f07cfc), plus COLLATE "C" on the id tie-break',
+    case: { method: 'readFirstSourceId', variant: 'default', run: e => e.readFirstSourceId() },
+    texts: [`SELECT id FROM sources ORDER BY (id = 'default') DESC, id COLLATE "C" LIMIT 1`],
+  },
   ...(['src/core/persistence/deactivation.ts:298', 'src/core/persistence/pre-activation-release.ts:80']).map((from): Pin => ({
     from: `${from} (at f579f07cfc)`,
     case: { method: 'lockAllSourceRows', variant: 'update', run: e => e.lockAllSourceRows('update') },
@@ -3151,6 +3173,74 @@ const PINS: Pin[] = [
          RETURNING 1
        )
        SELECT count(*)::text AS count FROM deleted`],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:153 censusGitGap (at b7b18e5ab3; the source row)',
+    case: { method: 'readGitGapSourceRow', variant: 'default', run: e => e.readGitGapSourceRow('work') },
+    texts: ['SELECT local_path, incarnation::text AS incarnation FROM sources WHERE id=$1'],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:167 censusGitGap (at b7b18e5ab3; the live page count)',
+    case: { method: 'countGitGapLivePages', variant: 'default', run: e => e.countGitGapLivePages('work') },
+    texts: ['SELECT count(*)::int AS n FROM pages WHERE source_id=$1 AND deleted_at IS NULL'],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:175 censusGitGap (at b7b18e5ab3; also :189 and :205)',
+    case: { method: 'markTransactionReadOnly', variant: 'default', run: e => e.markTransactionReadOnly() },
+    texts: ['SET TRANSACTION READ ONLY'],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:176 censusGitGap (at b7b18e5ab3; the --newest pages)',
+    case: { method: 'listGitGapNewestPages', variant: 'default', run: e => e.listGitGapNewestPages('work', 5) },
+    texts: [`SELECT id::text, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS updated_at
+        FROM pages WHERE source_id=$1 AND deleted_at IS NULL ORDER BY updated_at DESC, id DESC LIMIT $2`],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:178 censusGitGap (at b7b18e5ab3; facts on the pages --newest leaves unread)',
+    case: { method: 'countGitGapUnreadFacts', variant: 'default', run: e => e.countGitGapUnreadFacts('work', ['1', '2']) },
+    texts: [`SELECT count(*)::int AS n FROM facts f
+        JOIN pages p ON p.source_id=f.source_id AND p.slug=f.source_markdown_slug AND p.deleted_at IS NULL
+        WHERE f.source_id=$1 AND f.row_num IS NOT NULL AND NOT (p.id = ANY($2::bigint[]))`],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:190 censusGitGap (at b7b18e5ab3; the keyset batch)',
+    case: { method: 'readGitGapPageBatch', variant: 'after', run: e => e.readGitGapPageBatch('work', { after: '0' }) },
+    texts: () => [`SELECT id::text, slug, source_id, source_path, octet_length(source_path) AS source_path_bytes, source_uri, withheld_source_path, type, frontmatter,
+          database_only_reason, body_storage='segmented' AS segmented, knowledge_revision::text AS revision, NOT ${privacyPartSql('pages')} AS lineage_private
+        FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND pages.id > $2::bigint ORDER BY pages.id LIMIT 256`],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:190 censusGitGap (at b7b18e5ab3; the --newest batch)',
+    case: { method: 'readGitGapPageBatch', variant: 'ids', run: e => e.readGitGapPageBatch('work', { ids: ['1', '2'] }) },
+    texts: () => [`SELECT id::text, slug, source_id, source_path, octet_length(source_path) AS source_path_bytes, source_uri, withheld_source_path, type, frontmatter,
+          database_only_reason, body_storage='segmented' AS segmented, knowledge_revision::text AS revision, NOT ${privacyPartSql('pages')} AS lineage_private
+        FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND pages.id = ANY($2::bigint[]) ORDER BY pages.id LIMIT 256`],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:369 countRowsWithoutFile (at b7b18e5ab3; the facts)',
+    case: { method: 'countGitGapFactsOnPages', variant: 'default', run: e => e.countGitGapFactsOnPages('work', ['notes/a']) },
+    texts: ['SELECT count(*)::int AS n FROM facts WHERE source_id=$1 AND row_num IS NOT NULL AND source_markdown_slug = ANY($2::text[])'],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:371 countRowsWithoutFile (at b7b18e5ab3; the timeline rows)',
+    case: { method: 'countGitGapTimelineOnPages', variant: 'default', run: e => e.countGitGapTimelineOnPages([1, 2]) },
+    texts: ['SELECT count(*)::int AS n FROM timeline_entries WHERE page_id = ANY($1::int[])'],
+  },
+  {
+    from: 'src/commands/sources-git-gap.ts:385-398 countSourceRows (at b7b18e5ab3; the five statements, in order)',
+    case: { method: 'readGitGapSourceRows', variant: 'default', run: e => e.readGitGapSourceRows('work', ['frontmatter'], 'sync-hold') },
+    texts: ['SELECT count(*)::int AS n FROM facts WHERE source_id=$1 AND row_num IS NULL AND expired_at IS NULL',
+      `SELECT count(*)::int AS n FROM facts f WHERE f.source_id=$1 AND f.row_num IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=f.source_id AND p.slug=f.source_markdown_slug AND p.deleted_at IS NULL)`,
+      `SELECT COALESCE(l.link_source, '(none)') COLLATE "C" AS link_source, count(*)::int AS n
+    FROM links l JOIN pages p ON p.id=l.from_page_id WHERE p.source_id=$1 AND p.deleted_at IS NULL AND (l.link_source IS NULL OR NOT (l.link_source = ANY($2::text[])))
+    GROUP BY 1 ORDER BY 1`,
+      `SELECT h.completed_keys->0->>'code' COLLATE "C" AS code, count(*)::int AS n FROM op_checkpoints h
+    JOIN sources s ON s.id=h.completed_keys->0->>'source_id' AND s.incarnation::text=h.completed_keys->0->>'incarnation'
+    WHERE h.op=$1 AND s.id=$2 GROUP BY 1 ORDER BY 1`,
+      `SELECT e.kind COLLATE "C" AS kind, p->>'error_code' COLLATE "C" AS code, count(*)::int AS targets
+    FROM persistence_effects e CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(e.data->'parked')='array' THEN e.data->'parked' ELSE '[]'::jsonb END) p
+    WHERE e.source_id=$1 GROUP BY 1, 2 ORDER BY 1, 2`],
   },
   {
     from: 'src/core/persistence/sync-admission.ts:34 readSyncAdmission',
