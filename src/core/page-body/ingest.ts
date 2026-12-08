@@ -322,7 +322,7 @@ async function stageBody(engine: BrainEngine, input: SegmentedBodyInput, staging
   const body: SegmentedBodyColumns = {
     content_hash: contentHash, body_bytes: byteStart, truth_bytes: truthBytes, body_lines: lineStart, segment_count: rows.length,
     segmenter_version: SEGMENTER_VERSION, truth_lead: leads.truth, timeline_lead: leads.timeline,
-    body_flags: { ...input.flags, has_protected: hasProtected },
+    body_flags: { ...input.flags, has_protected: hasProtected, outline_commonmark: true },
   };
   if (!input.live) {
     const createChunks = input.chunking.quarantined || byteStart <= SEGMENTED_CREATE_SEAL_MAX_BYTES ? { slug: input.slug, chunks: [] as SegmentChunkInput[] } : null;

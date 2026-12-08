@@ -339,7 +339,15 @@ describe('engine parity: CLI import reads', () => {
     const bare = await engine.insertFacts([{ fact: 'no page', entity_slug: null, visibility: 'world', source: 'test', embedding: null, row_num: 99, source_markdown_slug: 'notes/missing' }], { source_id: 'meet' });
     const bareRow = await engine.readRowTrustRows({ table: 'facts', ids: bare.ids });
     expect(bareRow[0]!.precedence).toBe('chat');
-    return { byPage, byFact, bare: bareRow[0]!.precedence };
+    // GST-5461: a fact row also carries `fenced` (a markdown fence row) and the stored `source_markdown_slug`.
+    const loose = await engine.insertFact({ fact: 'no fence', entity_slug: 'people/loose-example', visibility: 'world', source: 'test', embedding: null }, { source_id: 'default' });
+    const looseRow = (await engine.readRowTrustRows({ table: 'facts', ids: [loose.id] }))[0]!;
+    expect(looseRow.fenced).toBe(false);
+    expect(looseRow.source_markdown_slug ?? null).toBeNull();
+    const fence = Object.fromEntries(sorted(facts.map(r => [nameOf.get(Number(r.id))!, { fenced: r.fenced, slug: r.source_markdown_slug ?? null }] as const), ([k]) => k));
+    expect(fence['default/company/facts']).toEqual({ fenced: true, slug: 'company/facts' });
+    expect(bareRow[0]).toMatchObject({ fenced: true, source_markdown_slug: 'notes/missing' });
+    return { byPage, byFact, bare: bareRow[0]!.precedence, fence, loose: { fenced: looseRow.fenced, slug: looseRow.source_markdown_slug ?? null } };
   });
 
   const flag = (engine: BrainEngine, table: 'facts' | 'takes', id: number, families: string[]) => engine.upsertWriteGateReceipt({
@@ -435,6 +443,32 @@ describe('engine parity: CLI import reads', () => {
     const work = view(await engine.listLinkPageMetadata('work'));
     expect(work.map(r => r.slug)).toEqual(['a']);
     return { all, work };
+  });
+
+  parityTest('listLinkPageMetadata carries the attendance frontmatter fields and the page alias rows', { methods: ['putPage', 'setPageAliases', 'listLinkPageMetadata', 'listLinkPageMetadataForSlugs'] }, async (engine) => {
+    await note(engine, 'people/ada', 'default', {
+      aliases: ['Ada L'], email: 'ada@example.com', emails: ['ada@example.com', 'a@b.co'], subtype: 'person', legacy_type: 'contact',
+      category: 'friend', source_type: 'calendar', tags: ['x', 'y'],
+    });
+    await note(engine, 'people/bare');
+    await note(engine, 'meetings/m1', 'default', { subtype: 7, email: { k: 1 }, category: null });
+    await engine.setPageAliases('people/ada', 'default', ['zed', 'ada l', 'ada']);
+    const view = (rows: Awaited<ReturnType<BrainEngine['listLinkPageMetadata']>>) => rows.map(({ knowledge_revision, ...rest }) => {
+      expect(String(knowledge_revision)).toMatch(UUID);
+      return { ...rest, aliases: rest.aliases ?? null };
+    });
+    const all = view(await engine.listLinkPageMetadata());
+    expect(all.map(r => r.slug)).toEqual(['meetings/m1', 'people/ada', 'people/bare']);
+    const ada = all[1] as Record<string, unknown>;
+    expect(ada.page_aliases).toEqual(['ada', 'ada l', 'zed']);
+    expect(ada.email).toBe('ada@example.com');
+    expect(ada.subtype).toBe('person');
+    expect(ada.legacy_type).toBe('contact');
+    expect(ada.tags).toEqual(['x', 'y']);
+    expect((all[2] as Record<string, unknown>).page_aliases ?? null).toBeNull();
+    const scoped = view(await engine.listLinkPageMetadataForSlugs('default', ['people/ada', 'meetings/m1']));
+    expect(scoped.map(r => r.slug)).toEqual(['meetings/m1', 'people/ada']);
+    return { all, scoped };
   });
 
   parityTest('listLinkPageMetadataForSlugs reads only the named live pages of one source, by slug', { methods: ['putPage', 'softDeletePage', 'listLinkPageMetadataForSlugs'] }, async (engine, backend) => {

@@ -96,7 +96,8 @@ fn fresh_extraction_outcomes_list_the_preferred_source_first_per_slug() {
         "default",
         json!([
             { "fact": "x", "source": "audit:other", "source_session": "s1", "source_markdown_slug": "chat/b" },
-            { "fact": "x", "source": "audit:terminal", "source_session": "s2", "source_markdown_slug": "chat/b" },
+            { "fact": "x", "source": "audit:terminal", "source_session": "s2", "source_markdown_slug": "chat/b",
+              "context": "agent_noise_only:nsv=1" },
             { "fact": "x", "source": "audit:other", "source_session": "s3", "source_markdown_slug": "chat/a" },
             { "fact": "x", "source": "audit:other", "source_session": "gone", "source_markdown_slug": "chat/a",
               "expired_at": iso(T0 - DAY) },
@@ -118,6 +119,11 @@ fn fresh_extraction_outcomes_list_the_preferred_source_first_per_slug() {
         })
         .collect();
     assert_eq!(got, [("chat/a", "s3"), ("chat/b", "s2"), ("chat/b", "s1")]);
+    let contexts: Vec<&Value> = rows.iter().map(|r| &r["context"]).collect();
+    assert_eq!(
+        contexts,
+        [&json!(null), &json!("agent_noise_only:nsv=1"), &json!(null)]
+    );
 }
 
 #[test]

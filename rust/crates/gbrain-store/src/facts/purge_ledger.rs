@@ -120,6 +120,26 @@ pub(crate) fn has_fact_purges(read: &dyn KvRead, source_id: &str) -> Result<bool
     Ok(found)
 }
 
+/// Whether a tombstone of `source_id` has subject `*` or `slug`, at any visibility: `EXISTS (SELECT 1 FROM
+/// fact_purges fp WHERE fp.source_id = p.source_id AND (fp.subject = '*' OR fp.subject = p.slug))`, the purge half
+/// of the `withdrawn` column of `listCorePageRows`. A source id holding NUL names none.
+pub(crate) fn covers_page(read: &dyn KvRead, source_id: &str, slug: &str) -> Result<bool> {
+    if source_id.contains('\0') {
+        return Ok(false);
+    }
+    let prefix = key(&[source_id]);
+    let mut found = false;
+    scan_prefix(read, &prefix, false, &mut |k, _| {
+        // The rest of the key is `visibility \0 subject \0 fact_hash \0`.
+        let mut parts = k[prefix.len()..].split(|b| *b == 0);
+        if let (Some(_), Some(subject)) = (parts.next(), parts.next()) {
+            found = subject == b"*" || subject == slug.as_bytes();
+        }
+        !found
+    })?;
+    Ok(found)
+}
+
 /// `SELECT fact_hash FROM fact_purges WHERE source_id = $source AND fact_hash = ANY($hashes)`: the
 /// hashes among `hashes` that a tombstone of the source names, at any visibility and under any
 /// subject (`*` included), each once (the belief ledger's `readBeliefTombstones`).

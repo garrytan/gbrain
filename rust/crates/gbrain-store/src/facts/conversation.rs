@@ -399,9 +399,11 @@ impl Store {
         })
     }
 
-    /// `narrowConversationExpiredCopies(sourceId, slug, facts)` (#10443): sets to `private` every expired extractor copy
-    /// (`source LIKE 'cli:extract-conversation-facts%'`) on the page whose claim fingerprint is one of `facts`' and whose
-    /// visibility is wider, so history never shows a claim wider than the active row that replaced it.
+    /// `narrowConversationExpiredCopies(sourceId, slug, facts)` (#10443, GST-5464): sets to `private` every copy, expired
+    /// or still active, of an extractor row (`source LIKE 'cli:extract-conversation-facts%'`) on the page whose claim
+    /// fingerprint is one of `facts`' and whose visibility is wider, so history never shows a claim wider than the active
+    /// row that replaced it and an active world copy cannot outlive a private claim. (The name predates the dropped
+    /// `expired_at IS NOT NULL` filter.)
     pub fn narrow_conversation_expired_copies(&self, a: &NarrowCopiesArgs) -> Result<()> {
         const OP: &str = "narrowConversationExpiredCopies";
         no_nul(OP, &[("sourceId", &a.source_id), ("slug", &a.slug)])?;
@@ -413,7 +415,6 @@ impl Store {
                 .into_iter()
                 .filter(|r| {
                     r.source.starts_with("cli:extract-conversation-facts")
-                        && r.expired_at_us.is_some()
                         && r.visibility != "private"
                         && wanted.contains(&fact_fingerprint(&r.fact))
                 })
@@ -634,7 +635,7 @@ mod tests {
     }
 
     #[test]
-    fn narrowing_sets_the_wider_expired_extractor_copies_of_the_named_claims_private() {
+    fn narrowing_sets_every_wider_extractor_copy_of_the_named_claims_private() {
         let store = store();
         // Every row starts world-visible. The claim fingerprint folds case and spacing.
         let row = |fact: &str, source: &str, expired: bool| NewFactInput {
@@ -686,7 +687,7 @@ mod tests {
             ids.iter().map(|id| visibility(*id)).collect::<Vec<_>>(),
             before
         );
-        // Only the expired extractor copy of the named claim goes private: not the active row, not a non-extractor row.
+        // Every extractor copy of the named claim goes private, expired or active (GST-5464): not a non-extractor row.
         store
             .narrow_conversation_expired_copies(&args(&["ship the  THING"]))
             .unwrap();
@@ -694,7 +695,7 @@ mod tests {
             ids.iter().map(|id| visibility(*id)).collect::<Vec<_>>(),
             vec![
                 "private".to_string(),
-                before[1].clone(),
+                "private".to_string(),
                 before[2].clone(),
                 before[3].clone()
             ]

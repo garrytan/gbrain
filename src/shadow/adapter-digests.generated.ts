@@ -87,7 +87,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/cli-reads-import.ts", "014dfd4ddcea8adab54ebd82fbffcf6650f70f0f2a60438838c8fe67ab517666"],
 
-  ["store-members/cli-reads-ops.ts", "9d336e48b6366838979ea9ef4561c40b4967fc9d905949d57d267849129ee1a4"],
+  ["store-members/cli-reads-ops.ts", "8d28a9d76e49017e9f62ef2c6e9c2282baf3c1fb4860b4a48a807f0725e4168a"],
 
   ["store-members/cli-reads-search-pages.ts", "eb7732fae6ea3ca7d2549fa40db4d6f2658f03a798e1d4030c3c2393e9659037"],
 
@@ -201,7 +201,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-backstop.ts", "5ac84daa0f0b85203d81f4d6555fb2ee9376014ef02ec2bef8fb5e684f870e68"],
 
-  ["store-members/facts-conversation.ts", "c7779244e2445f96ad158af88cbc8d8206c1bf48222fa3783e7ecacdc1908aa1"],
+  ["store-members/facts-conversation.ts", "afc6e8cb4bfe9e07e2a0356dabf6bf5017dc385c9117ba9b8d047dbef8e4a15f"],
 
   ["store-members/facts-cycle-fence.ts", "1f9494873eab57832e06fed7d18d84e049eef5f7757ab87961f35a6b4f302c39"],
 
@@ -365,7 +365,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/noop-settle.ts", "f3473937b18c3e3f4bd0eb87f63a32dca3b25a5dadd675b560e2ac0d6d25d464"],
 
-  ["store-members/notifier.ts", "77133248cfba84a100ee06ae9e5f9c7ca0637aa8cede0f1c774b3efe389df5a6"],
+  ["store-members/notifier.ts", "b28dd964bf1aa794725c8bdecd09bfa79bec3b8b8067f39a1bb82042a9de21b6"],
 
   ["store-members/ontology-repair.ts", "cb96b375852def7c7e9707bbea0a6dd0269d7dc9b3f2d83912f5f89783b83411"],
 
@@ -387,7 +387,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-mutation-reads.ts", "1defdbe5fdf1c365bb683f0f030164f655ed5762e0898a2369fa45efc2dece9e"],
 
-  ["store-members/page-ops.ts", "d1ca6645acea848f4f4f0d06c6abc5f3a5bb3c12f0fbf2a0afa8e027813119b9"],
+  ["store-members/page-ops.ts", "40f5b24d3621e6c713567f9dd00c09d762e5a1eac38826aa0994035f78aa9baf"],
 
   ["store-members/page-purge-holds.ts", "09283629efd4bcf91c0eb3c5f5d138b69f81c15b735021a3975a0063ae9ee06e"],
 

@@ -120,6 +120,12 @@ describe('engine parity: commit notifier wanted markers', () => {
     const staleAttach = (await readMarkers(engine))[0]?.job_id;
     await attachMarkerJob(engine, 'alpha', 'pull', pull.generation, 12);
     const attached = (await readMarkers(engine))[0]?.job_id;
+    // A null job id (a submit that queued nothing) clears the name at the generation read, and a stale generation leaves it.
+    await attachMarkerJob(engine, 'alpha', 'pull', 1, null);
+    const staleNullAttach = (await readMarkers(engine))[0]?.job_id;
+    await attachMarkerJob(engine, 'alpha', 'pull', pull.generation, null);
+    const nullAttached = (await readMarkers(engine))[0]?.job_id;
+    await attachMarkerJob(engine, 'alpha', 'pull', pull.generation, 12);
     const clears = [
       await clearMarker(engine, 'alpha', 'pull', 1),
       await clearMarker(engine, 'alpha', 'full', 2),
@@ -143,9 +149,9 @@ describe('engine parity: commit notifier wanted markers', () => {
     const afterPrune = order(await readMarkers(engine));
     const read = await readMarkers(engine, ['alpha']);
     const left = order(await settleMarkers(engine, 'alpha', read, { pulled: true, full: false, checkoutHead: 'abc123' }));
-    const observed = { staleAttach, attached, clears, staleSettle, settled, afterPrune, left };
+    const observed = { staleAttach, attached, staleNullAttach, nullAttached, clears, staleSettle, settled, afterPrune, left };
     expect(observed).toEqual({
-      staleAttach: null, attached: 12, clears: [false, false, true, false],
+      staleAttach: null, attached: 12, staleNullAttach: 12, nullAttached: null, clears: [false, false, true, false],
       staleSettle: ['alpha/freshness'], settled: [],
       afterPrune: ['alpha/freshness', 'alpha/pull', 'alpha/full'],
       left: ['alpha/freshness', 'alpha/full'],

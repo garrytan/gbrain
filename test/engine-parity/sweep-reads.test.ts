@@ -164,6 +164,27 @@ describe('engine parity: maintenance sweep reads', () => {
     },
   );
 
+  // GST-5495: the pass skips body links of a published-works source; the stale read names the kind of the source.
+  parityTest(
+    'listSweepStalePages reads the config kind of the source of the stale pages, null for a source with none',
+    { methods: ['putPage', 'listSweepStalePages'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'works', { kind: 'published-works' });
+      await createSource(engine, backend, 'numbered', { kind: 7 });
+      await createSource(engine, backend, 'plain', { federated: true });
+      const kinds: Record<string, unknown> = {};
+      for (const id of ['works', 'numbered', 'plain']) {
+        await engine.putPage('notes/a', { type: 'note', title: 'A', compiled_truth: 'a body', timeline: '', frontmatter: {} }, { sourceId: id });
+        const rows = await engine.listSweepStalePages({ sourceId: id, since: '2000-01-01T00:00:00Z', limit: 8, exclude: [] });
+        expect(rows.map(r => r.slug)).toEqual(['notes/a']);
+        expect(rows[0]).toHaveProperty('source_kind');
+        kinds[id] = rows[0]!.source_kind;
+      }
+      expect(kinds).toEqual({ works: 'published-works', numbered: '7', plain: null });
+      return kinds;
+    },
+  );
+
   // The links pass's page refs read every source, skip a soft-deleted page, and read a page once when its slug is named
   // twice (one bound array, not chunks of 200). The caller builds sets and maps, so the order is no contract.
   parityTest(

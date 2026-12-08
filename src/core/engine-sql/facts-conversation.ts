@@ -11,6 +11,7 @@ import type { SourceWindow } from '../page-body/derivations.ts';
 import type { FactAttribution } from '../engine.ts';
 import type { FactVisibility } from '../facts/visibility.ts';
 import { AUDIT_ROW_SOURCES, NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE } from '../facts/audit-sources.ts';
+import { cronExcludedPageSql } from '../facts/noise-scrubber-config.ts';
 import { OWNER_MOVE_NOTE, OWNER_RELINK_NOTE } from '../facts/conversation-owner-guard.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import { folderRestrictedSql } from '../search/private-visibility.ts';
@@ -94,13 +95,18 @@ export async function readPrincipalCounters(raw: EngineRawRead, key: string): Pr
   return counter ?? null;
 }
 
-/** Live pages of the given types in a source that a run would extract: all of them with `force`, else those with no active outcome row. */
-export async function countConversationPagesToExtract(raw: EngineRawRead, sourceId: string, pageTypes: string[], force: boolean): Promise<number> {
+/**
+ * Live pages of the given types in a source that a run would extract: all of them with `force`, else those with no active outcome row.
+ * GST-5464: with `excludeCron`, an OpenClaw cron page (`cronExcludedPageSql`) is left out unless its job is one of `allowJobs`.
+ */
+export async function countConversationPagesToExtract(raw: EngineRawRead, sourceId: string, pageTypes: string[], force: boolean,
+  excludeCron = false, allowJobs: readonly string[] = []): Promise<number> {
   const [row] = await raw<{ n: number | string }>(`SELECT count(*)::int AS n FROM pages p
     WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.type=ANY($2::text[])
+      AND ${cronExcludedPageSql('p', '$6', '$7')}
       AND ($3::boolean OR NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=p.source_id AND f.source_markdown_slug=p.slug
         AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source IN ($4,$5) AND f.expired_at IS NULL))`,
-  [sourceId, pageTypes, force, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE]);
+  [sourceId, pageTypes, force, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE, excludeCron, [...allowJobs]]);
   return Number(row?.n ?? 0);
 }
 
@@ -207,12 +213,13 @@ export async function countConversationFactsOutsideWindows(raw: EngineRawRead, s
 }
 
 /**
- * #10443: narrows the page's expired extractor copies of the claims `facts` to private, matched by claim fingerprint, so history
- * never shows a claim wider than the active row that replaced it.
+ * #10443 + GST-5464: narrows every copy of the claims `facts` on the page, expired or still active, to private, matched by claim
+ * fingerprint, so history never shows a claim wider than the active row that replaced it and an active world copy retained by a
+ * window or mixed-noise publication cannot outlive a private claim. (The name predates master dropping the `expired_at IS NOT NULL` filter.)
  */
 export async function narrowConversationExpiredCopies(raw: EngineRawRead, sourceId: string, slug: string, facts: string[]): Promise<void> {
   await raw(`UPDATE facts SET visibility='private' WHERE source_id=$1 AND source_markdown_slug=$2
-    AND source LIKE 'cli:extract-conversation-facts%' AND expired_at IS NOT NULL AND visibility <> 'private'
+    AND source LIKE 'cli:extract-conversation-facts%' AND visibility <> 'private'
     AND gbrain_fact_fingerprint(fact) IN (SELECT gbrain_fact_fingerprint(n) FROM unnest($3::text[]) AS n)`, [sourceId, slug, facts]);
 }
 

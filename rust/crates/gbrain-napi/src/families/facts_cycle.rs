@@ -30,7 +30,7 @@ impl Brain {
         })
     }
 
-    /// `listFreshExtractionOutcomes`: resolves `{ slug, source, source_session }` rows.
+    /// `listFreshExtractionOutcomes`: resolves `{ slug, source, source_session, context }` rows.
     #[napi]
     pub fn list_fresh_extraction_outcomes<'env>(
         &self,

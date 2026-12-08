@@ -36,6 +36,20 @@ import {
 } from './types.ts';
 
 export * from './types.ts';
+export {
+  aggregateDeciderReliability,
+  formatDeciderReliabilityText,
+  readDeciderReliability,
+  type AggregateReliabilityInput,
+  type DeciderReliabilityReport,
+  type DeciderReliabilitySummary,
+  type ModelReliability,
+  type ReliabilityCounts,
+  type ReliabilityDenominators,
+  type ReliabilityLatencyBucket,
+  type ResolvedModelStat,
+  type SlotReliability,
+} from './reliability.ts';
 
 export interface DecideContext {
   /** Needed for egress page checks, the spend ledger and the daily cap. */

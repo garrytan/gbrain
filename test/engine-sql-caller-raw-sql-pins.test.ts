@@ -1450,16 +1450,17 @@ const PINS: Pin[] = [
   {
     from: 'src/core/sweep.ts:381 runLinksTimelinePass (the link-stale recent pages, at c231d6c992)',
     case: { method: 'listSweepStalePages', variant: 'default', run: e => e.listSweepStalePages({ sourceId: 'default', since: '2026-01-01T00:00:00.000Z', limit: 8, exclude: ['a'] }) },
-    texts: [`SELECT slug, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS read_at,
-            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso,
-            body_storage, body_bytes
-       FROM pages
-      WHERE source_id = $1
-        AND deleted_at IS NULL
-        AND updated_at >= $2::timestamptz
-        AND (links_extracted_at IS NULL OR updated_at > links_extracted_at)
-        AND NOT (slug = ANY($4::text[]))
-      ORDER BY updated_at DESC
+    // Master's published-works body-link skip reads the source kind in the same statement (the source join and kind column are the one change).
+    texts: [`SELECT p.slug, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS read_at,
+            to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso,
+            p.body_storage, p.body_bytes, s.config->>'kind' AS source_kind
+       FROM pages p LEFT JOIN sources s ON s.id = p.source_id
+      WHERE p.source_id = $1
+        AND p.deleted_at IS NULL
+        AND p.updated_at >= $2::timestamptz
+        AND (p.links_extracted_at IS NULL OR p.updated_at > p.links_extracted_at)
+        AND NOT (p.slug = ANY($4::text[]))
+      ORDER BY p.updated_at DESC
       LIMIT $3`],
   },
   {
@@ -3538,13 +3539,15 @@ const PINS: Pin[] = [
       'last_run',COALESCE(EXCLUDED.completed_keys->0->'last_run',op_checkpoints.completed_keys->0->'last_run'))),updated_at=now()`],
   },
   {
-    from: 'src/core/link-extraction.ts:1836 makeResolver resolveAttendance (at 34057d8e2f)',
-    case: { method: 'listAttendanceMatches', variant: 'default', run: e => e.listAttendanceMatches('default', ['people/a'], 'A') },
-    texts: [`SELECT slug FROM pages
+    from: 'src/core/link-extraction.ts:1836 makeResolver resolveAttendance (at 34057d8e2f; GST-5469 attendee lookup at b8320b8f66)',
+    case: { method: 'listAttendanceMatches', variant: 'default', run: e => e.listAttendanceMatches('default', ['people/a'], 'A', { email: '', firstPrefix: '', foldedName: 'a' }) },
+    texts: [`SELECT slug,
+        ($4::text <> '' AND (EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'email')='array' THEN frontmatter->'email' WHEN jsonb_typeof(frontmatter->'email')='string' THEN jsonb_build_array(frontmatter->>'email') ELSE '[]'::jsonb END) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'emails')='array' THEN frontmatter->'emails' WHEN jsonb_typeof(frontmatter->'emails')='string' THEN jsonb_build_array(frontmatter->>'emails') ELSE '[]'::jsonb END) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4))) AS by_email, (slug=ANY($2::text[]) OR ($3::text <> '' AND (trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(title, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g'))=$6 OR lower(title)=lower($3) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'aliases')='array' THEN frontmatter->'aliases' WHEN jsonb_typeof(frontmatter->'aliases')='string' THEN jsonb_build_array(frontmatter->>'aliases') ELSE '[]'::jsonb END) al WHERE lower(al)=lower($3) OR trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(al, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g'))=$6) OR ($6::text <> '' AND EXISTS (SELECT 1 FROM page_aliases pa WHERE pa.source_id=pages.source_id AND pa.slug=pages.slug AND pa.alias_norm=$6))))) AS exact, (EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'email')='array' THEN frontmatter->'email' WHEN jsonb_typeof(frontmatter->'email')='string' THEN jsonb_build_array(frontmatter->>'email') ELSE '[]'::jsonb END) em WHERE trim(em) LIKE '%@%') OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'emails')='array' THEN frontmatter->'emails' WHEN jsonb_typeof(frontmatter->'emails')='string' THEN jsonb_build_array(frontmatter->>'emails') ELSE '[]'::jsonb END) em WHERE trim(em) LIKE '%@%')) AS has_email
+        FROM pages
         WHERE source_id=$1 AND deleted_at IS NULL AND type='person'
-          AND (slug=ANY($2::text[]) OR lower(title)=lower($3)
-            OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'aliases')='array'
-              THEN frontmatter->'aliases' ELSE '[]'::jsonb END) alias WHERE lower(alias)=lower($3))) LIMIT 2`],
+          AND ((slug=ANY($2::text[]) OR ($3::text <> '' AND (trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(title, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g'))=$6 OR lower(title)=lower($3) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'aliases')='array' THEN frontmatter->'aliases' WHEN jsonb_typeof(frontmatter->'aliases')='string' THEN jsonb_build_array(frontmatter->>'aliases') ELSE '[]'::jsonb END) al WHERE lower(al)=lower($3) OR trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(al, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g'))=$6) OR ($6::text <> '' AND EXISTS (SELECT 1 FROM page_aliases pa WHERE pa.source_id=pages.source_id AND pa.slug=pages.slug AND pa.alias_norm=$6))))) OR ($4::text <> '' AND (EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'email')='array' THEN frontmatter->'email' WHEN jsonb_typeof(frontmatter->'email')='string' THEN jsonb_build_array(frontmatter->>'email') ELSE '[]'::jsonb END) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'emails')='array' THEN frontmatter->'emails' WHEN jsonb_typeof(frontmatter->'emails')='string' THEN jsonb_build_array(frontmatter->>'emails') ELSE '[]'::jsonb END) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4))) OR ($5::text <> '' AND trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(title, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g')) LIKE $5 ESCAPE '\\'))
+        ORDER BY by_email DESC, exact DESC, slug ASC
+        LIMIT 4`],
   },
   {
     from: 'src/core/meetings/meetings-source.ts:297 existingPath (at 34057d8e2f)',
@@ -4378,8 +4381,14 @@ const PINS: Pin[] = [
   {
     from: 'src/core/link-reconciliation.ts:220 fileLinkOwnership scoped metadata (at 3c72fae727)',
     case: { method: 'listLinkPageMetadataForSlugs', variant: 'default', run: e => e.listLinkPageMetadataForSlugs('default', ['a']) },
-    texts: [`SELECT slug, source_id, type, title, frontmatter->'aliases' AS aliases, knowledge_revision
-        FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND slug = ANY($2::text[]) ORDER BY slug COLLATE "C"`],
+    // Master's attendance reads add the page alias rows and the attendance frontmatter fields to the same statement.
+    texts: [`SELECT p.slug, p.source_id, p.type, p.title, p.frontmatter->'aliases' AS aliases,
+  pa.page_aliases, p.frontmatter->>'email' AS email, p.frontmatter->'emails' AS emails,
+  p.frontmatter->>'subtype' AS subtype, p.frontmatter->>'legacy_type' AS legacy_type,
+  p.frontmatter->>'category' AS category, p.frontmatter->>'source_type' AS source_type,
+  p.frontmatter->'tags' AS tags, p.knowledge_revision
+        FROM pages p LEFT JOIN LATERAL (SELECT jsonb_agg(alias_norm ORDER BY alias_norm COLLATE "C", origin COLLATE "C") AS page_aliases
+  FROM page_aliases pa WHERE pa.source_id = p.source_id AND pa.slug = p.slug) pa ON true WHERE p.deleted_at IS NULL AND p.source_id = $1 AND p.slug = ANY($2::text[]) ORDER BY p.slug COLLATE "C"`],
   },
   {
     from: 'src/core/link-reconciliation.ts:229 fileLinkOwnership attendance origins (at 3c72fae727)',
@@ -4617,7 +4626,8 @@ const PINS: Pin[] = [
     case: { method: 'listManagedPurgeCandidates', variant: 'default', run: e => e.listManagedPurgeCandidates('72', [1], [2]) },
     // purgeHoldsSql('p', 's', '$2::int[]') at 85ad984039 (purge-deleted.ts:279), spelled in.
     texts: () => [`SELECT p.id, p.source_id, p.slug, (now() - ($1 || ' hours')::interval)::text AS cutoff,
-      floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us FROM pages p JOIN sources s ON s.id = p.source_id
+      floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us,
+      (SELECT COUNT(*)::int FROM pages) AS store_pages FROM pages p JOIN sources s ON s.id = p.source_id
       WHERE p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($1 || ' hours')::interval AND NOT s.archived AND ${identityDowngradePurgeHold('p')} AND ${atomRetirementPurgeHold('p')} AND ${derivedRetirementPurgeHold('p')} AND (${derivedOriginPurgeHold('p')} OR p.id = ANY($2::int[])) AND p.id <> ALL($3::int[])
       ORDER BY p.deleted_at ASC, p.source_id COLLATE "C" ASC, p.slug COLLATE "C" ASC`],
   },

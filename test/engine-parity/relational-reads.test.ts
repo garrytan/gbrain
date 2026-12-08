@@ -204,6 +204,35 @@ describe('engine parity: relational recall page reads', () => {
     return { ...answers, widget: answers.widget.length };
   });
 
+  parityTest('readSeedTitleSlugs names the attendance meta pages when the seed types include meeting', {
+    methods: ['putPage', 'readSeedTitleSlugs'],
+  }, async (engine) => {
+    // Each page has its own title so one read names one page (the statement returns two rows at most).
+    const pages: Array<[string, PageInput['type'], Record<string, unknown>, boolean]> = [
+      ['events/typed', 'meeting', {}, true],
+      ['misc/by-subtype', 'source', { subtype: 'Transcript' }, true],
+      ['misc/by-legacy', 'source', { legacy_type: 'CALL' }, true],
+      ['meetings/by-slug', 'source', {}, true],
+      ['calls/by-slug', 'source', {}, true],
+      ['misc/note-legacy', 'note', { legacy_type: 'meeting' }, true],
+      ['misc/note-plain', 'note', {}, false],
+      ['misc/note-subtype', 'note', { subtype: 'meeting' }, false],
+      ['misc/source-plain', 'source', { subtype: 'article' }, false],
+      ['other/meetings/nested', 'source', {}, false],
+      ['misc/concept-legacy', 'concept', { legacy_type: 'meeting' }, false],
+    ];
+    for (const [slug, type, frontmatter] of pages) await engine.putPage(slug, { ...NOTE, title: `T ${slug}`, type, frontmatter });
+    const answers: Record<string, { meeting: string[]; company: string[] }> = {};
+    for (const [slug, , , named] of pages) {
+      const meeting = sorted(await engine.readSeedTitleSlugs('default', ['meeting'], `t ${slug}`));
+      const company = sorted(await engine.readSeedTitleSlugs('default', ['company'], `t ${slug}`));
+      expect(meeting).toEqual(named ? [slug] : []);
+      expect(company).toEqual([]);
+      answers[slug] = { meeting, company };
+    }
+    return answers;
+  });
+
   parityTest('the relational arm walks only the seeds the read policy admits: a private seed in one source leaks nothing', {
     methods: ['putPage', 'addLink', 'readAdmittedPageRefs', 'readPageSynopses'],
   }, async (engine, backend) => {

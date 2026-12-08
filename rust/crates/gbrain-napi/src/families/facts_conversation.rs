@@ -165,7 +165,7 @@ impl Brain {
         })
     }
 
-    /// `narrowConversationExpiredCopies`: resolves once the page's wider expired extractor copies of the named claims are private.
+    /// `narrowConversationExpiredCopies`: resolves once every wider extractor copy (expired or active) of the named claims on the page is private.
     #[napi]
     pub fn narrow_conversation_expired_copies<'env>(
         &self,

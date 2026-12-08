@@ -973,6 +973,9 @@ export interface SearchResult {
    */
   effective_date?: string | null;
   effective_date_source?: string | null;
+  /** 1-based read-projection line range of verified delivered evidence (omitted on unexpanded/fallback/unverified/redacted rows). */
+  line_start?: number;
+  line_end?: number;
   /** RFC 5322 Message-ID projected from allowlisted email frontmatter. */
   message_id?: string;
   /** Gmail thread id projected from allowlisted email frontmatter. */
@@ -1047,6 +1050,8 @@ export interface SearchResult {
   blend_norm_rrf?: number;
   /** Per-row ranking breakdown, set by the `search`/`query` ops only when the caller passes `explain: true`. */
   score_details?: import('./search/explain-formatter.ts').ScoreDetails;
+  /** Query content terms absent from this returned row, set only when the caller passes `explain: true`. */
+  missing_terms?: string[];
   /**
    * v0.46.15 — RAW query↔chunk cosine similarity from cosineReScore's
    * hydration (the active embedding column's space). Absent on keyword-only

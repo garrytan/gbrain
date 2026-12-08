@@ -15,12 +15,16 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { conversationBody } from '../helpers/conversation-page.ts';
 import { FACTS_BLOCK } from '../helpers/segment-bodies.ts';
 import { openAppendBrain, type AppendBrain } from '../helpers/append-brain.ts';
 import { testBackends } from '../helpers/test-backends.ts';
-import { spliceWork } from '../../src/core/page-body/splice.ts';
+import { splicePage, spliceWork } from '../../src/core/page-body/splice.ts';
+import { locateSegmentedEdits, locateSegmentedSectionEdit } from '../../src/core/persistence/page-edit.ts';
 import { sanitizeRemoteBody } from '../../src/core/remote-body.ts';
+import { parseMarkdown } from '../../src/core/markdown.ts';
 
 const DUP = '**alice-example**: the duplicate status line.';
 const PAGE = 'notes/edit-segmented';
@@ -304,5 +308,480 @@ for (const kind of testBackends()) {
       expect(res).toMatchObject({ isError: false });
       expect((await brain.body(INLINE)).truth).toBe(truth.slice(0, second) + 'Second status.' + truth.slice(second + DUP.length));
     }, 120_000);
+
+    test('section replace, append, prepend, duplicate occurrence, create_if_missing, and OCC on a segmented page with timeline', async () => {
+      const SEG_SEC = 'notes/edit-seg-section';
+      const filler = conversationBody(1_200_000, { seed: 21 });
+      const timeline = '- 2026-01-01 Initial segmented timeline entry.\n- 2026-01-02 Second segmented entry.';
+      const doc = [
+        fm('Seg Sections').trimEnd(),
+        '',
+        '## Goals',
+        '',
+        '- Item 1',
+        '',
+        '---',
+        '',
+        'After rule.',
+        '',
+        '## Log',
+        '',
+        filler,
+        '',
+        '## Notes',
+        '',
+        'First notes.',
+        '',
+        '## Notes',
+        '',
+        'Second notes.',
+        '',
+        '<!-- timeline -->',
+        '',
+        timeline,
+        '',
+      ].join('\n');
+      await brain.seed(SEG_SEC, doc);
+      expect((await brain.body(SEG_SEC)).storage).toBe('segmented');
+
+      // get_page section: reports duplicate_headings_count and edit_target
+      const readNotes = (await brain.call('get_page', { slug: SEG_SEC, section: 'Notes' }, { remote: true })).body;
+      expect(readNotes.duplicate_headings_count).toBe(2);
+      expect(readNotes.edit_target?.byte_start).toBeGreaterThan(0);
+
+      // Duplicate heading without occurrence refuses edit_ambiguous_match
+      const rev0 = await revision(SEG_SEC, true);
+      const dupFail = await brain.call('edit_page', {
+        slug: SEG_SEC, expected_revision: rev0, request_id: randomUUID(),
+        section: { heading: 'Notes', mode: 'replace', content: 'Updated.' },
+      }, { remote: true });
+      expect(dupFail.isError).toBe(true);
+      expect(dupFail.body.error).toBe('edit_ambiguous_match');
+
+      // Explicit occurrence: 2 replaces only the second ## Notes
+      const occ2 = await brain.call('edit_page', {
+        slug: SEG_SEC, expected_revision: rev0, request_id: randomUUID(),
+        section: { heading: 'Notes', mode: 'replace', content: 'Second notes updated.', occurrence: 2 },
+      }, { remote: true });
+      expect({ isError: occ2.isError, body: occ2.body }).toMatchObject({ isError: false });
+      const afterOcc2 = await brain.body(SEG_SEC);
+      expect(afterOcc2.truth).toContain('First notes.');
+      expect(afterOcc2.truth).toContain('Second notes updated.');
+      expect(afterOcc2.truth).not.toContain('Second notes.\n');
+      expect(afterOcc2.timeline).toContain('Initial segmented timeline entry.');
+
+      // OCC refusal using prior revision
+      const stale = await brain.call('edit_page', {
+        slug: SEG_SEC, expected_revision: rev0, request_id: randomUUID(),
+        section: { heading: 'Goals', mode: 'append', content: '- Stale' },
+      }, { remote: true });
+      expect(stale.isError).toBe(true);
+      expect(stale.body.error).toBe('revision_conflict');
+
+      // Append + prepend on ## Goals (preserving horizontal rule inside ## Goals)
+      const rev1 = await revision(SEG_SEC, true);
+      const app = await brain.call('edit_page', {
+        slug: SEG_SEC, expected_revision: rev1, request_id: randomUUID(),
+        section: { heading: 'Goals', mode: 'append', content: '- Item 2' },
+      }, { remote: true });
+      expect(app.isError).toBe(false);
+      const rev2 = await revision(SEG_SEC, true);
+      const pre = await brain.call('edit_page', {
+        slug: SEG_SEC, expected_revision: rev2, request_id: randomUUID(),
+        section: { heading: 'Goals', mode: 'prepend', content: '- Item 0' },
+      }, { remote: true });
+      expect(pre.isError).toBe(false);
+      const goalsRead = (await brain.call('get_page', { slug: SEG_SEC, section: 'Goals' }, { remote: true })).body;
+      expect(goalsRead.section.text).toContain('- Item 0');
+      expect(goalsRead.section.text).toContain('- Item 1');
+      expect(goalsRead.section.text).toContain('---');
+      expect(goalsRead.section.text).toContain('- Item 2');
+      expect(goalsRead.section.text.indexOf('- Item 0')).toBeLessThan(goalsRead.section.text.indexOf('- Item 1'));
+      expect(goalsRead.section.text.indexOf('- Item 1')).toBeLessThan(goalsRead.section.text.indexOf('- Item 2'));
+
+      // create_if_missing appends new ## section at end of truth BEFORE timeline
+      const rev3 = await revision(SEG_SEC, true);
+      const created = await brain.call('edit_page', {
+        slug: SEG_SEC, expected_revision: rev3, request_id: randomUUID(),
+        section: { heading: 'Open Questions', mode: 'append', content: '- How fast is segmented splice?', create_if_missing: true },
+      }, { remote: true });
+      expect({ isError: created.isError, body: created.body }).toMatchObject({ isError: false });
+      const afterCreate = await brain.body(SEG_SEC);
+      expect(afterCreate.truth).toContain('## Open Questions\n\n- How fast is segmented splice?');
+      expect(afterCreate.timeline).toContain('Initial segmented timeline entry.');
+      expect(afterCreate.timeline).toContain('Second segmented entry.');
+
+      // Large section replace clips receipt diff to EDIT_PAGE_DIFF_MAX_BYTES (8192)
+      const rev4 = await revision(SEG_SEC, true);
+      const bigBody = Array.from({ length: 220 }, (_, i) => `- Large line ${i} alice-example acme-example payload padding`).join('\n');
+      const bigRep = await brain.call('edit_page', {
+        slug: SEG_SEC, expected_revision: rev4, request_id: randomUUID(),
+        section: { heading: 'Open Questions', mode: 'replace', content: bigBody },
+      }, { remote: true });
+      expect(bigRep.isError).toBe(false);
+      expect(bigRep.body.diff_truncated).toBe(true);
+      expect(Buffer.byteLength(JSON.stringify(bigRep.body.diff))).toBeLessThanOrEqual(8192);
+    }, 600_000);
+
+    test('section edit on segmented page refuses protected_fence_in_section while allowing clean sibling sections', async () => {
+      const SEG_PF = 'notes/edit-seg-pfence';
+      const doc = [
+        fm('Seg Fenced').trimEnd(),
+        '',
+        '## Clean Section',
+        '',
+        'Editable segmented prose.',
+        '',
+        '## Protected Section',
+        '',
+        FACTS_BLOCK,
+        '',
+        '## Long Log',
+        '',
+        conversationBody(1_200_000, { seed: 22 }),
+        '',
+      ].join('\n');
+      await brain.seed(SEG_PF, doc);
+      expect((await brain.body(SEG_PF)).storage).toBe('segmented');
+      const rev = await revision(SEG_PF, true);
+
+      for (const remote of [false, true]) {
+        const refusedRes = await brain.call('edit_page', {
+          slug: SEG_PF, expected_revision: rev, request_id: randomUUID(),
+          section: { heading: 'Protected Section', mode: 'replace', content: 'Overwrite.' },
+        }, { remote });
+        expect(refusedRes.isError).toBe(true);
+        expect(refusedRes.body.error).toBe('protected_fence_in_section');
+      }
+
+      const clean = await brain.call('edit_page', {
+        slug: SEG_PF, expected_revision: rev, request_id: randomUUID(),
+        section: { heading: 'Clean Section', mode: 'replace', content: 'Updated segmented prose.' },
+      }, { remote: true });
+      expect(clean.isError).toBe(false);
+      expect(clean.body.diff).toContain('+Updated segmented prose.');
+      expect((await brain.body(SEG_PF)).truth).toContain('Updated segmented prose.');
+      expect((await brain.body(SEG_PF)).truth).toContain(FACTS_BLOCK);
+    }, 600_000);
+
+    test('expect_matches on a segmented page bounds scan to expected + 1, handles cross-cut and fused prior replacements, and enforces work/growth ceilings', async () => {
+      const SEG_EM = 'notes/edit-seg-em';
+      const TOKEN = 'ZZ_SEG_TOKEN_99';
+      const filler1 = conversationBody(600_000, { seed: 31 });
+      const filler2 = conversationBody(600_000, { seed: 32 });
+      const doc = fm('Seg EM') + [
+        'Start ' + TOKEN + '.',
+        'CHAIN_SEED',
+        filler1,
+        'Middle ' + TOKEN + '.',
+        filler2,
+        'End ' + TOKEN + '.',
+      ].join('\n\n') + '\n';
+      await brain.seed(SEG_EM, doc);
+      expect((await brain.body(SEG_EM)).storage).toBe('segmented');
+      const rev0 = await revision(SEG_EM);
+
+      // Over-match stops scan at expected + 1 (3 matches for expect_matches: 2)
+      Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0, matches: 0 });
+      const over = await brain.call('edit_page', {
+        slug: SEG_EM, expected_revision: rev0, request_id: randomUUID(),
+        edits: [{ old_text: '*', new_text: 'x', expect_matches: 2 }],
+      });
+      expect(over.isError).toBe(true);
+      expect(over.body.error).toBe('edit_ambiguous_match');
+      expect(over.body.detail).toContain('match_count={"at_least":3}');
+      expect(over.body.detail).toContain('expect_matches=2');
+      expect(spliceWork.matches).toBe(3);
+
+      // Under-match aborts atomically
+      const under = await brain.call('edit_page', {
+        slug: SEG_EM, expected_revision: rev0, request_id: randomUUID(),
+        edits: [{ old_text: TOKEN, new_text: 'REPLACED', expect_matches: 4 }],
+      });
+      expect(under.isError).toBe(true);
+      expect(under.body.error).toBe('edit_ambiguous_match');
+      expect(under.body.detail).toContain('match_count=3');
+      expect(under.body.detail).toContain('expect_matches=4');
+
+      // Exact expect_matches across segments + chained multi-match inside ONE prior BodyReplacement (fusing interior bytes)
+      const exact = await brain.call('edit_page', {
+        slug: SEG_EM, expected_revision: rev0, request_id: randomUUID(),
+        edits: [
+          { old_text: TOKEN, new_text: 'DONE_TOKEN', expect_matches: 3 },
+          { old_text: 'CHAIN_SEED', new_text: 'foo keep1 foo keep2 foo' },
+          { old_text: 'foo', new_text: 'BAR', expect_matches: 3 },
+        ],
+      });
+      expect({ isError: exact.isError, body: exact.body }).toMatchObject({ isError: false });
+      const after = (await brain.body(SEG_EM)).truth;
+      expect(after).not.toContain(TOKEN);
+      expect(after.match(/DONE_TOKEN/g)?.length).toBe(3);
+      expect(after).toContain('BAR keep1 BAR keep2 BAR');
+
+      // Explicit scan-work and net-growth ceilings refuse cleanly before scanning/allocating unboundedly
+      const pageId = Number((await row(SEG_EM)).id);
+      const sp = (await splicePage(brain.engine, pageId))!;
+      const emptyLedger = { generation: 0, withdrawals: [] };
+      await expect(locateSegmentedEdits(brain.engine, {
+        sourceId: 'default', slug: SEG_EM, page: sp,
+        edits: [{ old_text: 'DONE_TOKEN', new_text: 'X', expect_matches: 3 }],
+        remote: false, head: fm('Seg EM'), ledger: emptyLedger,
+        limits: { maxScanBytes: 64 * 1024 },
+      })).rejects.toMatchObject({ code: 'edit_invalid' });
+      await expect(locateSegmentedEdits(brain.engine, {
+        sourceId: 'default', slug: SEG_EM, page: sp,
+        edits: [{ old_text: 'DONE_TOKEN', new_text: 'X'.repeat(2000), expect_matches: 3 }],
+        remote: false, head: fm('Seg EM'), ledger: emptyLedger,
+        limits: { maxGrowthBytes: 1024 },
+      })).rejects.toMatchObject({ code: 'edit_invalid' });
+      await expect(locateSegmentedSectionEdit(brain.engine, {
+        sourceId: 'default', slug: SEG_EM, page: sp,
+        section: { heading: 'Anything', mode: 'append', content: 'x', create_if_missing: true },
+        remote: false, head: fm('Seg EM'), ledger: emptyLedger,
+        limits: { maxScanBytes: 64 * 1024 },
+      })).rejects.toMatchObject({ code: 'edit_invalid' });
+    }, 600_000);
+
+    test('deletion edit followed by spanning edit absorbs zero-length replacement without duplicating bytes, and explicit expect_matches: 1 counts non-overlapping', async () => {
+      const SEG_DEL = 'notes/edit-seg-del-span';
+      const doc = fm('Del Span') + [
+        'Marker: AAA_MIDDLE_BBB.',
+        'Overlap: zzaaazz.',
+        conversationBody(1_200_000, { seed: 41 }),
+      ].join('\n\n') + '\n';
+      await brain.seed(SEG_DEL, doc);
+      expect((await brain.body(SEG_DEL)).storage).toBe('segmented');
+      const rev0 = await revision(SEG_DEL);
+
+      // Edit 1 deletes '_MIDDLE_' (zero-length BodyReplacement), edit 2 spans across it matching 'AAABBB'
+      const res = await brain.call('edit_page', {
+        slug: SEG_DEL, expected_revision: rev0, request_id: randomUUID(),
+        edits: [
+          { old_text: '_MIDDLE_', new_text: '' },
+          { old_text: 'AAABBB', new_text: 'REPLACED' },
+        ],
+      });
+      expect({ isError: res.isError, body: res.body }).toMatchObject({ isError: false });
+      const truth1 = (await brain.body(SEG_DEL)).truth;
+      expect(truth1).toContain('Marker: REPLACED.');
+      expect(truth1).not.toContain('REPLACEDBBB');
+      expect(truth1).not.toContain('_MIDDLE_');
+
+      // Omitted expect_matches refuses overlapping 'aa' in 'zzaaazz', explicit expect_matches: 1 succeeds non-overlapping
+      const rev1 = await revision(SEG_DEL);
+      const legacy = await brain.call('edit_page', {
+        slug: SEG_DEL, expected_revision: rev1, request_id: randomUUID(),
+        edits: [{ old_text: 'aa', new_text: 'X' }],
+      });
+      expect(legacy.isError).toBe(true);
+      expect(legacy.body.error).toBe('edit_ambiguous_match');
+
+      const explicit1 = await brain.call('edit_page', {
+        slug: SEG_DEL, expected_revision: rev1, request_id: randomUUID(),
+        edits: [{ old_text: 'aa', new_text: 'X', expect_matches: 1 }],
+      });
+      expect({ isError: explicit1.isError, body: explicit1.body }).toMatchObject({ isError: false });
+      expect((await brain.body(SEG_DEL)).truth).toContain('Overlap: zzXazz.');
+    }, 600_000);
+
+    test('Git-backed segmented section append and create_if_missing stream through splicedPageFile without whole-body fallback and reject timeline delimiters', async () => {
+      const repoBrain = await openAppendBrain(kind, { repo: true });
+      try {
+        const SLUG = 'notes/git-seg-section';
+        const timeline = '- 2026-01-01 Git segmented timeline entry.';
+        const doc = [
+          fm('Git Seg Sections').trimEnd(),
+          '',
+          '## Goals',
+          '',
+          '- Goal 1',
+          '',
+          '## Archive',
+          '',
+          conversationBody(1_200_000, { seed: 51 }),
+          '',
+          '<!-- timeline -->',
+          '',
+          timeline,
+          '',
+        ].join('\n');
+        expect(await repoBrain.call('put_page', { slug: SLUG, content: doc, request_id: randomUUID() })).toMatchObject({ isError: false });
+        expect((await repoBrain.body(SLUG)).storage).toBe('segmented');
+
+        // Timeline delimiter inside section content is refused identically to inline
+        const rev0 = (await repoBrain.call('get_page', { slug: SLUG, body: 'none' })).body.revision as string;
+        const bad = await repoBrain.call('edit_page', {
+          slug: SLUG, expected_revision: rev0, request_id: randomUUID(),
+          section: { heading: 'Goals', mode: 'append', content: '<!-- timeline -->\n- Hijack' },
+        });
+        expect(bad.isError).toBe(true);
+        expect(bad.body.error).toBe('edit_invalid');
+
+        // Section append (zero-width insertion mid-truth) MUST splice directly through splicedPageFile (spliceWork.segmented > 0)
+        Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0 });
+        const app = await repoBrain.call('edit_page', {
+          slug: SLUG, expected_revision: rev0, request_id: randomUUID(),
+          section: { heading: 'Goals', mode: 'append', content: '- Goal 2' },
+        });
+        expect({ isError: app.isError, body: app.body }).toMatchObject({ isError: false });
+        expect(spliceWork.segmented).toBeGreaterThan(0);
+
+        // create_if_missing (zero-width insertion at exact truth/timeline boundary) MUST splice directly through splicedPageFile
+        const rev1 = (await repoBrain.call('get_page', { slug: SLUG, body: 'none' })).body.revision as string;
+        Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0 });
+        const created = await repoBrain.call('edit_page', {
+          slug: SLUG, expected_revision: rev1, request_id: randomUUID(),
+          section: { heading: 'Follow-ups', mode: 'append', content: '- Verify disk file', create_if_missing: true },
+        });
+        expect({ isError: created.isError, body: created.body }).toMatchObject({ isError: false });
+        expect(spliceWork.segmented).toBeGreaterThan(0);
+
+        const storedBody = await repoBrain.body(SLUG);
+        expect(storedBody.truth).toContain('- Goal 1\n- Goal 2');
+        expect(storedBody.truth).toContain('## Follow-ups\n\n- Verify disk file');
+        expect(storedBody.timeline).toContain(timeline);
+
+        const onDisk = readFileSync(join(repoBrain.root!, `${SLUG}.md`), 'utf8');
+        expect(onDisk).toContain('- Goal 1\n- Goal 2');
+        expect(onDisk).toContain('## Follow-ups\n\n- Verify disk file\n\n<!-- timeline -->\n\n' + timeline);
+        expect(onDisk.split('## Follow-ups').length).toBe(2);
+
+        // Git-backed segmented page with a dated ## History kept in compiled_truth via an empty trailing <!-- timeline --> sentinel:
+        // appending to an unrelated section via splicedPageFile MUST retain the empty trailing sentinel so reimport preserves truth!
+        const HIST_SLUG = 'notes/git-seg-empty-sentinel';
+        const histDoc = [
+          fm('Git Seg History').trimEnd(),
+          '',
+          '## Goals',
+          '',
+          '- Keep history in truth',
+          '',
+          '##' + ' '.repeat(513) + 'History',
+          '',
+          '-' + ' '.repeat(513) + '*'.repeat(513) + '2024-01-01: Founded acme-example. ' + 'historical detail '.repeat(4000),
+          ' '.repeat(513) + 'wrapped continuation past 512 leading spaces',
+          '',
+          '## Archive',
+          '',
+          conversationBody(1_200_000, { seed: 52 }),
+          '',
+          '<!-- timeline -->',
+          '',
+        ].join('\n');
+        expect(await repoBrain.call('put_page', { slug: HIST_SLUG, content: histDoc, request_id: randomUUID() })).toMatchObject({ isError: false });
+        const histBefore = await repoBrain.body(HIST_SLUG);
+        expect(histBefore.storage).toBe('segmented');
+        expect(histBefore.timeline).toBe('');
+        expect(histBefore.truth).toContain('##' + ' '.repeat(513) + 'History');
+
+        const histRev = (await repoBrain.call('get_page', { slug: HIST_SLUG, body: 'none' })).body.revision as string;
+        Object.assign(spliceWork, { segmented: 0, read: 0, rows: 0 });
+        const histApp = await repoBrain.call('edit_page', {
+          slug: HIST_SLUG, expected_revision: histRev, request_id: randomUUID(),
+          section: { heading: 'Goals', mode: 'append', content: '- Added goal while keeping empty sentinel' },
+        });
+        expect({ isError: histApp.isError, body: histApp.body }).toMatchObject({ isError: false });
+        expect(spliceWork.segmented).toBeGreaterThan(0);
+
+        const histDisk = readFileSync(join(repoBrain.root!, `${HIST_SLUG}.md`), 'utf8');
+        expect(histDisk.endsWith('\n\n<!-- timeline -->\n')).toBe(true);
+        const reparsed = parseMarkdown(histDisk, `${HIST_SLUG}.md`);
+        expect(reparsed.timeline).toBe('');
+        expect(reparsed.compiled_truth).toContain('##' + ' '.repeat(513) + 'History');
+        expect(reparsed.compiled_truth).toContain('- Added goal while keeping empty sentinel');
+      } finally {
+        await repoBrain.close();
+      }
+    }, 600_000);
+
+    test('segmented get_page section omits edit_target across interior or trailing zero-byte hidden rows, and oversized insertion sets diff_truncated', async () => {
+      // Interior hidden takes row between two clean rows of the same section + trailing zero-byte hidden takes row at EOF
+      const SLUG_HID = 'notes/seg-hidden-section-target';
+      const padA = 'BEFORE_INTERIOR_TAKES\n' + 'Plain interior filler paragraph alpha line.\n'.repeat(120);
+      const padB = 'AFTER_INTERIOR_TAKES\n' + 'Plain interior filler paragraph beta line.\n'.repeat(120);
+      const takesFence = '<!--- gbrain:takes:begin -->\n' + Array.from({ length: 3000 }, (_, i) => `Private interior take line ${i}.\n`).join('') + '<!--- gbrain:takes:end -->';
+      const trailingTakes = '<!--- gbrain:takes:begin -->\n' + Array.from({ length: 3000 }, (_, i) => `Private trailing take line ${i}.\n`).join('') + '<!--- gbrain:takes:end -->';
+      const doc = [
+        fm('Seg Hidden Section').trimEnd(),
+        '',
+        '## Archive',
+        '',
+        conversationBody(1_050_000, { seed: 61 }),
+        '',
+        '## SpanWithInteriorTakes',
+        '',
+        padA,
+        '',
+        takesFence,
+        '',
+        padB,
+        '',
+        '## LastSectionBeforeHiddenTail',
+        '',
+        'REPLACE_ONE_BYTE_MARKER: X',
+        '',
+        trailingTakes,
+        '',
+      ].join('\n');
+      await brain.seed(SLUG_HID, doc);
+      expect((await brain.body(SLUG_HID)).storage).toBe('segmented');
+
+      // Local (remote=false) section read spanning an interior hidden takes row MUST omit edit_target
+      const localInterior = await brain.call('get_page', { slug: SLUG_HID, section: 'SpanWithInteriorTakes' });
+      expect(localInterior.isError).toBe(false);
+      expect(localInterior.body.section.text).toContain('BEFORE_INTERIOR_TAKES');
+      expect(localInterior.body.section.text).toContain('AFTER_INTERIOR_TAKES');
+      expect(localInterior.body.section.text).not.toContain('Private interior take line');
+      expect(localInterior.body.edit_target).toBeUndefined();
+
+      // Local AND remote section read ending at projected EOF before trailing hidden takes MUST omit edit_target
+      const localEof = await brain.call('get_page', { slug: SLUG_HID, section: 'LastSectionBeforeHiddenTail' });
+      expect(localEof.isError).toBe(false);
+      expect(localEof.body.section.text).toContain('REPLACE_ONE_BYTE_MARKER: X');
+      expect(localEof.body.section.text).not.toContain('Private trailing take line');
+      expect(localEof.body.edit_target).toBeUndefined();
+
+      const remoteEof = await brain.call('get_page', { slug: SLUG_HID, section: 'LastSectionBeforeHiddenTail' }, { remote: true });
+      expect(remoteEof.isError).toBe(false);
+      expect(remoteEof.body.section.text).toContain('REPLACE_ONE_BYTE_MARKER: X');
+      expect(remoteEof.body.edit_target).toBeUndefined();
+
+      // Remote plain window read reaching projected EOF before trailing zero-byte hidden takes MUST also omit edit_target
+      const totalProj = localEof.body.size.total_bytes as number;
+      const remoteWinEof = await brain.call('get_page', { slug: SLUG_HID, body: 'window', bytes: { offset: Math.max(0, totalProj - 200), length: 400 } }, { remote: true });
+      expect(remoteWinEof.isError).toBe(false);
+      expect(remoteWinEof.body.window.byte_end).toBe(totalProj);
+      expect(remoteWinEof.body.edit_target).toBeUndefined();
+
+      // Replacing a short span with >DIFF_SCOPE_MAX_BYTES (256 KiB) on a clean segmented page MUST clip diff preview and set diff_truncated: true
+      const SLUG_BIG = 'notes/seg-big-insert-diff';
+      const bigDoc = [
+        fm('Seg Big Insert').trimEnd(),
+        '',
+        '## Intro',
+        '',
+        'REPLACE_ONE_BYTE_MARKER: X',
+        '',
+        '## Archive',
+        '',
+        conversationBody(1_050_000, { seed: 64 }),
+        '',
+      ].join('\n');
+      await brain.seed(SLUG_BIG, bigDoc);
+      expect((await brain.body(SLUG_BIG)).storage).toBe('segmented');
+      const rev0 = await revision(SLUG_BIG);
+      const bigInsert = Array.from({ length: 6500 }, (_, i) => `Inserted prose line ${i} with ordinary words.`).join('\n');
+      const bigEdit = await brain.call('edit_page', {
+        slug: SLUG_BIG,
+        expected_revision: rev0,
+        request_id: randomUUID(),
+        edits: [{ old_text: 'REPLACE_ONE_BYTE_MARKER: X', new_text: bigInsert }],
+      });
+      expect({ isError: bigEdit.isError, body: { diff_truncated: bigEdit.body.diff_truncated } }).toMatchObject({
+        isError: false,
+        body: { diff_truncated: true },
+      });
+      expect(String(bigEdit.body.diff ?? '')).not.toContain('exceeded size limit');
+    }, 600_000);
   });
 }

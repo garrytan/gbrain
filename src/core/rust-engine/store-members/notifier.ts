@@ -96,7 +96,7 @@ export const upsertWantedMarker: StoreMember<[marker: WantedMarkerInput], Wanted
 };
 
 /** Names the queued job of a marker still at `generation`, in one store write. */
-export const attachWantedMarkerJob: StoreMember<[sourceId: string, intent: MarkerIntent, generation: number, jobId: number], void> = async (brain, sourceId, intent, generation, jobId) => {
+export const attachWantedMarkerJob: StoreMember<[sourceId: string, intent: MarkerIntent, generation: number, jobId: number | null], void> = async (brain, sourceId, intent, generation, jobId) => {
   await storeCall({ member: 'attachWantedMarkerJob' }, () => brain.attachWantedMarkerJob(sourceId, intent, generation, jobId));
 };
 

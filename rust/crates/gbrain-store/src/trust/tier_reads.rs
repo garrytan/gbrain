@@ -198,8 +198,8 @@ impl Store {
     /// `listCorePageRows`: the live pages whose frontmatter sets `always_load: true`, under the
     /// source and exclude filters and, with `excludePrivate`, the page policy; with `eligible`, less
     /// the quarantined pages (`quarantine` key) and the pages below the floor, each with its stored
-    /// tier, write origin and `suppressed` mark. Each row carries `withdrawn`: a withdrawal of its
-    /// source with subject `*` or its slug. By source then slug (byte order), at most `limit`.
+    /// tier, write origin and `suppressed` mark. Each row carries its knowledge `revision` and
+    /// `withdrawn`: a withdrawal or a purge tombstone of its source with subject `*` or its slug. By source then slug (byte order), at most `limit`.
     pub fn list_core_page_rows(&self, q: &CorePageRowQuery) -> Result<Vec<Value>> {
         const OP: &str = "listCorePageRows";
         for source in q.source_ids.iter().flatten() {
@@ -267,7 +267,9 @@ impl Store {
                 "frontmatter": page.frontmatter,
                 "segmented": segmented.is_some(),
                 "body_bytes": segmented.and_then(|(_, bytes)| bytes),
-                "withdrawn": withdrawals::covers_page(&*read, &page.source_id, &page.slug)?,
+                "revision": page.knowledge_revision,
+                "withdrawn": withdrawals::covers_page(&*read, &page.source_id, &page.slug)?
+                    || crate::facts::purge_ledger::covers_page(&*read, &page.source_id, &page.slug)?,
             });
             if q.eligible {
                 let tier = page_tier(&page);

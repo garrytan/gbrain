@@ -147,7 +147,8 @@ export async function readRowTrustRows(exec: LegacyUnscopedRead, lookup: RowTrus
     const { text, params } = renderFragment(table === 'facts'
       ? sqlFragment`SELECT r.id, r.trust_tier, r.write_origin, ${trustedSql(activationSuppressedSql(table, 'r'))} AS flagged,
         ${trustedSql(contestedRefSql(table, 'r'))} AS contested,
-        ${trustedSql(precedenceSql({ source: 'rs', sourceId: 'r.source_id', guest, page: 'rp' }))} AS precedence
+        ${trustedSql(precedenceSql({ source: 'rs', sourceId: 'r.source_id', guest, page: 'rp' }))} AS precedence,
+        (r.row_num IS NOT NULL) AS fenced, r.source_markdown_slug
         FROM facts r LEFT JOIN sources rs ON rs.id = r.source_id
         LEFT JOIN pages rp ON rp.source_id = r.source_id AND rp.slug = r.source_markdown_slug AND rp.deleted_at IS NULL
         WHERE r.id = ANY(${[...lookup.ids]}::bigint[])`
@@ -196,16 +197,29 @@ export async function readDatabaseClock(exec: LegacyUnscopedRead): Promise<strin
   return row!.at;
 }
 
+/**
+ * The columns of a link page metadata row: the frontmatter fields attendance and alias resolution read, and the
+ * `page_aliases` rows of the page as an `alias_norm` array (null when it has none), in alias then origin byte order.
+ */
+const LINK_PAGE_METADATA_COLUMNS = `p.slug, p.source_id, p.type, p.title, p.frontmatter->'aliases' AS aliases,
+  pa.page_aliases, p.frontmatter->>'email' AS email, p.frontmatter->'emails' AS emails,
+  p.frontmatter->>'subtype' AS subtype, p.frontmatter->>'legacy_type' AS legacy_type,
+  p.frontmatter->>'category' AS category, p.frontmatter->>'source_type' AS source_type,
+  p.frontmatter->'tags' AS tags, p.knowledge_revision`;
+
+const LINK_PAGE_ALIASES_JOIN = `LEFT JOIN LATERAL (SELECT jsonb_agg(alias_norm ORDER BY alias_norm COLLATE "C", origin COLLATE "C") AS page_aliases
+  FROM page_aliases pa WHERE pa.source_id = p.source_id AND pa.slug = p.slug) pa ON true`;
+
 /** Every live page (of one source when given) with its aliases and knowledge revision, by source then slug. */
 export async function listLinkPageMetadata(exec: LegacyUnscopedRead, sourceId?: string): Promise<LinkPageMetadataRow[]> {
-  return exec.executeRaw<LinkPageMetadataRow>(`SELECT slug, source_id, type, title, frontmatter->'aliases' AS aliases, knowledge_revision FROM pages
-    WHERE deleted_at IS NULL${sourceId ? ' AND source_id=$1' : ''} ORDER BY source_id COLLATE "C", slug COLLATE "C"`, sourceId ? [sourceId] : []);
+  return exec.executeRaw<LinkPageMetadataRow>(`SELECT ${LINK_PAGE_METADATA_COLUMNS} FROM pages p ${LINK_PAGE_ALIASES_JOIN}
+    WHERE p.deleted_at IS NULL${sourceId ? ' AND p.source_id=$1' : ''} ORDER BY p.source_id COLLATE "C", p.slug COLLATE "C"`, sourceId ? [sourceId] : []);
 }
 
 /** The live pages of one source whose slug is in `slugs`, by slug (a sync's link extraction). */
 export async function listLinkPageMetadataForSlugs(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[]): Promise<LinkPageMetadataRow[]> {
-  return exec.executeRaw<LinkPageMetadataRow>(`SELECT slug, source_id, type, title, frontmatter->'aliases' AS aliases, knowledge_revision
-        FROM pages WHERE deleted_at IS NULL AND source_id = $1 AND slug = ANY($2::text[]) ORDER BY slug COLLATE "C"`, [sourceId, [...slugs]]);
+  return exec.executeRaw<LinkPageMetadataRow>(`SELECT ${LINK_PAGE_METADATA_COLUMNS}
+        FROM pages p ${LINK_PAGE_ALIASES_JOIN} WHERE p.deleted_at IS NULL AND p.source_id = $1 AND p.slug = ANY($2::text[]) ORDER BY p.slug COLLATE "C"`, [sourceId, [...slugs]]);
 }
 
 /**

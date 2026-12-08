@@ -7,7 +7,7 @@ use gbrain_store::Store;
 use gbrain_store::cli_reads::import::{
     PageAtRevisionRef, PageTrustKey, PageTrustLookup, RowTrustLookup,
 };
-use gbrain_store::facts::InsertFactArgs;
+use gbrain_store::facts::{InsertFactArgs, InsertFactsArgs};
 use gbrain_store::pages::{PageInput, PutPageOptions};
 use gbrain_store::sources::SourceInput;
 use gbrain_store::takes::{ListTakesOptions, SupersedeTakeInput, TakeInput, UpdateTakeInput};
@@ -497,4 +497,117 @@ fn link_page_metadata_for_slugs_reads_the_named_live_pages_of_one_source_by_slug
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn link_page_metadata_carries_the_attendance_fields_and_the_page_alias_rows() {
+    let dir = TempDir::new("link-metadata-attendance-fields");
+    let store = open(&dir);
+    page(
+        &store,
+        "default",
+        "people/ada",
+        json!({
+            "aliases": ["Ada L"], "email": "ada@example.com", "emails": ["ada@example.com", "a@b.co"],
+            "subtype": "person", "legacy_type": "contact", "category": "friend",
+            "source_type": "calendar", "tags": ["x", "y"]
+        }),
+    );
+    page(&store, "default", "people/bare", json!({}));
+    page(
+        &store,
+        "default",
+        "meetings/m1",
+        json!({ "subtype": 7, "email": { "k": 1 }, "category": null }),
+    );
+    store
+        .set_page_aliases(
+            "people/ada",
+            "default",
+            &["zed".into(), "ada l".into(), "ada".into()],
+        )
+        .unwrap();
+
+    let all = store.list_link_page_metadata(None).unwrap();
+    let slugs: Vec<&str> = all.iter().map(|r| r.slug.as_str()).collect();
+    assert_eq!(slugs, ["meetings/m1", "people/ada", "people/bare"]);
+    let ada = &all[1];
+    assert_eq!(ada.page_aliases, json!(["ada", "ada l", "zed"]));
+    assert_eq!(ada.email.as_deref(), Some("ada@example.com"));
+    assert_eq!(ada.emails, json!(["ada@example.com", "a@b.co"]));
+    assert_eq!(ada.subtype.as_deref(), Some("person"));
+    assert_eq!(ada.legacy_type.as_deref(), Some("contact"));
+    assert_eq!(ada.category.as_deref(), Some("friend"));
+    assert_eq!(ada.source_type.as_deref(), Some("calendar"));
+    assert_eq!(ada.tags, json!(["x", "y"]));
+    let bare = &all[2];
+    assert_eq!(bare.page_aliases, Value::Null);
+    assert_eq!(bare.email, None);
+    assert_eq!(bare.emails, Value::Null);
+    assert_eq!(bare.tags, Value::Null);
+    // `->>` reads a non-string as its jsonb text and a JSON null as none.
+    let meeting = &all[0];
+    assert_eq!(meeting.subtype.as_deref(), Some("7"));
+    assert_eq!(meeting.email.as_deref(), Some(r#"{"k": 1}"#));
+    assert_eq!(meeting.category, None);
+
+    let scoped = store
+        .read_link_page_metadata_for_slugs("default", &["people/ada".into(), "meetings/m1".into()])
+        .unwrap();
+    assert_eq!(scoped[1].page_aliases, json!(["ada", "ada l", "zed"]));
+}
+
+#[test]
+fn fact_trust_rows_carry_the_fence_mark_and_the_markdown_slug_but_take_rows_do_not() {
+    let dir = TempDir::new("cli-reads-row-trust-fence");
+    let store = open(&dir);
+    let args: InsertFactsArgs = serde_json::from_value(json!({
+        "rows": [
+            { "fact": "fenced", "source": "s", "source_markdown_slug": "notes/x", "row_num": 1 },
+            { "fact": "loose", "source": "s" },
+            { "fact": "slug only", "source": "s", "source_markdown_slug": "notes/y" },
+        ],
+        "sourceId": "default",
+    }))
+    .unwrap();
+    let ids: Vec<u64> = store.insert_facts(&args).unwrap()["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    let rows = store
+        .read_row_trust_rows(&RowTrustLookup {
+            table: "facts".into(),
+            ids: ids.clone(),
+        })
+        .unwrap();
+    let view: Vec<(Option<bool>, Option<Value>)> = rows
+        .iter()
+        .map(|r| (r.fenced, r.source_markdown_slug.clone()))
+        .collect();
+    assert_eq!(
+        view,
+        [
+            (Some(true), Some(json!("notes/x"))),
+            (Some(false), Some(Value::Null)),
+            (Some(false), Some(json!("notes/y"))),
+        ]
+    );
+    let json_row = serde_json::to_value(&rows[1]).unwrap();
+    assert_eq!(json_row["fenced"], json!(false));
+    assert!(json_row["source_markdown_slug"].is_null());
+    // A take or timeline row has neither key.
+    let page_id = page(&store, "default", "p", json!({}))["id"].as_u64().unwrap();
+    takes(&store, json!([take(page_id, 1, "c", 0.5)]));
+    let take_ids = take_ids(&store, page_id);
+    let take_rows = store
+        .read_row_trust_rows(&RowTrustLookup {
+            table: "takes".into(),
+            ids: take_ids,
+        })
+        .unwrap();
+    let take_json = serde_json::to_value(&take_rows[0]).unwrap();
+    assert!(take_json.get("fenced").is_none());
+    assert!(take_json.get("source_markdown_slug").is_none());
 }

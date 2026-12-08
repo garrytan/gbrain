@@ -318,7 +318,7 @@ impl Store {
     }
 
     /// `listFreshExtractionOutcomes` (src/commands/extract-conversation-facts.ts): the unexpired rows of each of
-    /// `slugs` whose `source` is one of `sources`, each `{ slug, source, source_session }`, by slug, the rows of
+    /// `slugs` whose `source` is one of `sources`, each `{ slug, source, source_session, context }`, by slug, the rows of
     /// `preferredSource` first within a slug, then by id.
     pub fn list_fresh_extraction_outcomes(&self, q: &ExtractionOutcomeQuery) -> Result<Vec<Value>> {
         const OP: &str = "listFreshExtractionOutcomes";
@@ -338,7 +338,7 @@ impl Store {
                 if row.expired_at_us.is_none() && wanted.contains(row.source.as_str()) {
                     let preferred = row.source != q.preferred_source;
                     out.push((slug, preferred, row.id, json!({
-                        "slug": slug, "source": row.source, "source_session": row.source_session,
+                        "slug": slug, "source": row.source, "source_session": row.source_session, "context": row.context,
                     })));
                 }
             }

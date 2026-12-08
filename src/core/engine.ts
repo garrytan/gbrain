@@ -282,10 +282,17 @@ export interface PageTrustLookup { ids?: readonly number[]; keys?: ReadonlyArray
 export interface PageTrustRow { id: number; source_id: string; slug: string; trust_tier: string; write_origin: unknown; flagged: boolean; guest: boolean; precedence: string; byId: boolean }
 /** `readRowTrustRows` input: a row table and the row ids to read. */
 export interface RowTrustLookup { table: 'facts' | 'takes' | 'timeline_entries'; ids: readonly number[] }
-/** One fact, take or timeline row's trust fields; `flagged` marks an activation-suppressed row, `contested` its first pending supersede proposal (`tp<id>:challenger|challenged`, never set on a timeline row), `precedence` a fact's source class, or `approved` when it came from an allowed-claims page (eligibility/precedence.ts, C3; null on a take or timeline row). */
-export interface RowTrustRow { id: number; trust_tier: string; write_origin: unknown; flagged: boolean; contested: string | null; precedence: string | null }
-/** A live page with its frontmatter aliases and knowledge revision (`listLinkPageMetadata`). */
-export interface LinkPageMetadataRow { slug: string; source_id: string; type: string; title: string; aliases?: unknown; knowledge_revision: string }
+/** One fact, take or timeline row's trust fields; `flagged` marks an activation-suppressed row, `contested` its first pending supersede proposal (`tp<id>:challenger|challenged`, never set on a timeline row), `precedence` a fact's source class, or `approved` when it came from an allowed-claims page (eligibility/precedence.ts, C3; null on a take or timeline row); a fact row also carries `fenced` (a markdown `## Facts` fence row, `row_num IS NOT NULL`) and `source_markdown_slug`, absent on a take or timeline row. */
+export interface RowTrustRow { id: number; trust_tier: string; write_origin: unknown; flagged: boolean; contested: string | null; precedence: string | null; fenced?: boolean; source_markdown_slug?: string | null }
+/**
+ * A live page with the frontmatter and alias fields link extraction and attendance resolution read (`listLinkPageMetadata`):
+ * `aliases`/`emails`/`tags` the frontmatter values as stored, `email`/`subtype`/`legacy_type`/`category`/`source_type` their text (null when
+ * absent), `page_aliases` the page's `page_aliases` `alias_norm`s in alias then origin byte order (null when none), and the knowledge revision.
+ */
+export interface LinkPageMetadataRow {
+  slug: string; source_id: string; type: string; title: string; aliases?: unknown; page_aliases?: unknown; email?: unknown; emails?: unknown;
+  subtype?: unknown; legacy_type?: unknown; category?: unknown; source_type?: unknown; tags?: unknown; knowledge_revision: string;
+}
 /** One stored non-event timeline row (`listStoredTimelineRows`); `date` is `YYYY-MM-DD`. */
 export interface StoredTimelineRow { id: number; date: string; source: string; summary: string; detail: string | null }
 /** A page and the knowledge revision `filterPagesAtRevision` checks it is still at. */
@@ -1538,7 +1545,7 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   upsertWantedMarker(marker: WantedMarkerInput): Promise<WantedMarker | null>;
 
   /** Names the queued job that drains a wanted marker, only while the marker is still at `generation`. notifier/store.ts attachMarkerJob. */
-  attachWantedMarkerJob(sourceId: string, intent: MarkerIntent, generation: number, jobId: number): Promise<void>;
+  attachWantedMarkerJob(sourceId: string, intent: MarkerIntent, generation: number, jobId: number | null): Promise<void>;
 
   /** The wanted markers of `sourceIds` (every marker when null), oldest first_due_at first, at most 1000. notifier/store.ts readMarkers. */
   readWantedMarkers(sourceIds: string[] | null): Promise<WantedMarker[]>;
@@ -2127,8 +2134,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   hasSegmentedHistory(pageId: number): Promise<boolean>;
   /** The live page of a source holding the meeting (frontmatter `meeting_id`), lowest id first; null when none (SQL in engine-sql/meeting-pages.ts). */
   readMeetingPage(sourceId: string, meetingId: string): Promise<import('./engine-sql/meeting-pages.ts').MeetingPageRow | null>;
-  /** At most two live person pages of a source an attendee name can mean: by slug, lower(title) or a lower(alias) (SQL in engine-sql/attendance-pages.ts). */
-  listAttendanceMatches(sourceId: string, slugs: readonly string[], name: string): Promise<string[]>;
+  /** Up to four live person pages of a source an attendee can mean, as `{ slug, by_email, exact, has_email }` best first: by slug, folded title or alias, page alias, email, or first name (SQL in engine-sql/attendance-pages.ts). */
+  listAttendanceMatches(sourceId: string, slugs: readonly string[], name: string, query: import('./engine-sql/attendance-pages.ts').AttendanceQuery): Promise<import('./engine-sql/attendance-pages.ts').AttendanceMatch[]>;
   /** Stamps a source's first connector sync attempt once (`seed` for a new state row); false for an unknown source (SQL in engine-sql/connector-attempts.ts). */
   recordConnectorSyncAttempt(sourceId: string, at: string, seed: readonly unknown[]): Promise<boolean>;
   /** Writes an unmanaged connector's cursor row, keeping its last run when `record` has no `last_run` key (SQL in engine-sql/connector-db-cursor.ts). */

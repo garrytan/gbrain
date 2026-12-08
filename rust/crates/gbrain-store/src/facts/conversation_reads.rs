@@ -16,9 +16,11 @@
 //!   the key has no counter row.
 //!
 //! Pages and aliases.
-//! - `countConversationPagesToExtract(sourceId, pageTypes, force)`: the live pages of the source
-//!   whose type is in `pageTypes` that have, unless `force`, no unexpired terminal or
-//!   non-extractable (v2) outcome row.
+//! - `countConversationPagesToExtract(sourceId, pageTypes, force, excludeCron, allowJobs)`: the
+//!   live pages of the source whose type is in `pageTypes` that have, unless `force`, no unexpired
+//!   terminal or non-extractable (v2) outcome row. With `excludeCron` (GST-5464) an OpenClaw cron
+//!   page (`cron_page_excluded`, the SQL of `cronExcludedPageSql`) is not counted unless its job is
+//!   in `allowJobs`.
 //! - `listMergedEntityAliases(sourceId, slugs)`: for each distinct slug that is an alias with no
 //!   live page of its own and a live canonical page, `{ alias_slug, canonical_slug }`.
 //! - `listActiveDerivedOwnerEntities(sourceId, slugs)`: the distinct slugs among `slugs` that are the
@@ -72,6 +74,7 @@ use super::{
 };
 use crate::Store;
 use crate::aliases::read_slug_alias;
+use crate::cli_reads::pg_text::{btrim, pg_lower};
 use crate::cli_reads::reads::retired;
 use crate::env::{is_uuid, parse_iso};
 use crate::error::{Result, StoreError};
@@ -132,6 +135,9 @@ pub struct PagesToExtractArgs {
     pub source_id: String,
     pub page_types: Vec<String>,
     pub force: bool,
+    /// GST-5464: leave out an OpenClaw cron page (`cron_page_excluded`) unless its job is in `allow_jobs`.
+    pub exclude_cron: bool,
+    pub allow_jobs: Vec<String>,
 }
 
 /// `listClearedRelinkedFacts`: the page, the claims to read (all when absent) and the active
@@ -260,6 +266,88 @@ struct PageHead {
     page_type: String,
     #[serde(default)]
     deleted_at_us: Option<i64>,
+    #[serde(default)]
+    frontmatter: Map<String, Value>,
+}
+
+/// The slug label of an OpenClaw cron day page: the `([^/]+?)` of
+/// `^conversations/openclaw/[0-9]{4}-[0-9]{2}-[0-9]{2}/cron-([^/]+?)-[0-9a-f]{8}(?:-p[0-9]+)?$` (the last hash and the
+/// optional `-p<digits>` part sit at the end, so one split is possible), `None` when the slug is not such a page.
+fn cron_slug_label(slug: &str) -> Option<&str> {
+    let rest = slug.strip_prefix("conversations/openclaw/")?;
+    let date = rest.as_bytes().get(..10)?;
+    let digits = |s: &[u8]| s.iter().all(u8::is_ascii_digit);
+    if !(digits(&date[..4])
+        && date[4] == b'-'
+        && digits(&date[5..7])
+        && date[7] == b'-'
+        && digits(&date[8..10]))
+    {
+        return None;
+    }
+    let after = rest.get(10..)?.strip_prefix("/cron-")?;
+    if after.contains('/') {
+        return None;
+    }
+    let hashed = |text: &'_ str| -> Option<usize> {
+        let b = text.as_bytes();
+        let at = b.len().checked_sub(9)?;
+        let hex = b[at + 1..]
+            .iter()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
+        (at >= 1 && b[at] == b'-' && hex).then_some(at)
+    };
+    let without_part = after.rfind("-p").filter(|&p| {
+        let tail = &after.as_bytes()[p + 2..];
+        !tail.is_empty() && tail.iter().all(u8::is_ascii_digit)
+    });
+    let body = without_part.map_or(after, |p| &after[..p]);
+    hashed(body)
+        .map(|at| &body[..at])
+        .or_else(|| hashed(after).map(|at| &after[..at]))
+}
+
+/// `lower(trim(text))` with each run of characters outside `[a-z0-9._-]` made one `-`, `-` runs collapsed and the ends
+/// trimmed of `-` (the `normCronJob` of `cronExcludedPageSql`, src/core/facts/noise-scrubber-config.ts).
+fn norm_cron_job(text: &str) -> String {
+    let lowered = pg_lower(btrim(text));
+    let mut out = String::with_capacity(lowered.len());
+    for c in lowered.chars() {
+        let kept = matches!(c, 'a'..='z' | '0'..='9' | '.' | '_');
+        if kept {
+            out.push(c);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// Whether `cronExcludedPageSql('p', excludeCron, allowJobs)` drops the page: an OpenClaw transcript archive page that is
+/// a cron page (a `cron_job` in its archive, else a cron slug) and whose job is not one of `allow_jobs` (the normalized
+/// `cron_job`, else, with no `cron_job`, the 1-22 character slug label).
+fn cron_page_excluded(page: &PageHead, allow_jobs: &[String]) -> bool {
+    let archive = page
+        .frontmatter
+        .get("transcript_archive")
+        .and_then(Value::as_object);
+    let field = |name: &str| archive.and_then(|a| a.get(name)).and_then(jsonb_field_text);
+    if field("harness").as_deref() != Some("openclaw") {
+        return false;
+    }
+    let cron_job = field("cron_job");
+    let label = cron_slug_label(&page.slug);
+    if cron_job.is_none() && label.is_none() {
+        return false;
+    }
+    let listed = |name: &str| allow_jobs.iter().any(|j| j == name);
+    let by_job = cron_job
+        .as_deref()
+        .map(norm_cron_job)
+        .is_some_and(|n| !n.is_empty() && listed(&n));
+    let by_slug = cron_job.is_none()
+        && label.is_some_and(|l| (1..=22).contains(&l.chars().count()) && listed(&pg_lower(l)));
+    !(by_job || by_slug)
 }
 
 /// The pages of a source, decoded as [`PageHead`].
@@ -438,7 +526,7 @@ impl Store {
         }))
     }
 
-    /// `countConversationPagesToExtract(sourceId, pageTypes, force)`.
+    /// `countConversationPagesToExtract(sourceId, pageTypes, force, excludeCron, allowJobs)`.
     pub fn count_conversation_pages_to_extract(&self, a: &PagesToExtractArgs) -> Result<i64> {
         if a.source_id.contains('\0') {
             return Ok(0);
@@ -447,6 +535,9 @@ impl Store {
         let mut n = 0;
         for page in source_pages(&*read, &a.source_id)? {
             if page.deleted_at_us.is_some() || !a.page_types.contains(&page.page_type) {
+                continue;
+            }
+            if a.exclude_cron && cron_page_excluded(&page, &a.allow_jobs) {
                 continue;
             }
             let done = !a.force
@@ -975,5 +1066,98 @@ mod tests {
         assert!(active(&store, "default", &[]).is_empty());
         assert!(active(&store, "default", &["people/a\0"]).is_empty());
         assert!(active(&store, "de\0fault", &["people/a"]).is_empty());
+    }
+
+    fn head(slug: &str, frontmatter: Value) -> PageHead {
+        PageHead {
+            slug: slug.into(),
+            page_type: "note".into(),
+            deleted_at_us: None,
+            frontmatter: frontmatter.as_object().cloned().unwrap_or_default(),
+        }
+    }
+
+    #[test]
+    fn cron_slug_labels_split_the_hash_and_the_part_off_the_end() {
+        let day = "conversations/openclaw/2026-05-01/cron-";
+        let label = |tail: &str| cron_slug_label(&format!("{day}{tail}")).map(str::to_string);
+        assert_eq!(label("nightly-sync-0123abcd"), Some("nightly-sync".into()));
+        assert_eq!(
+            label("nightly-sync-0123abcd-p12"),
+            Some("nightly-sync".into())
+        );
+        assert_eq!(label("a-b-0123abcd-0123abcd"), Some("a-b-0123abcd".into()));
+        assert_eq!(label("0123abcd"), None);
+        assert_eq!(label("x-0123ABCD"), None);
+        assert_eq!(label("x-0123abcd-p"), None);
+        assert_eq!(label("x-0123abcd/y"), None);
+        assert_eq!(label("x-0123abcde"), None);
+        assert_eq!(
+            cron_slug_label("conversations/openclaw/2026-5-01/cron-x-0123abcd"),
+            None
+        );
+        assert_eq!(
+            cron_slug_label("conversations/claude/2026-05-01/cron-x-0123abcd"),
+            None
+        );
+    }
+
+    #[test]
+    fn cron_job_names_normalize_like_the_sql() {
+        assert_eq!(norm_cron_job("  Nightly  Sync!! "), "nightly-sync");
+        assert_eq!(norm_cron_job("--A__b.c--"), "a__b.c");
+        assert_eq!(norm_cron_job("???"), "");
+    }
+
+    #[test]
+    fn cron_pages_are_excluded_unless_their_job_is_allowed() {
+        let archive = |extra: Value| {
+            let mut a = json!({ "harness": "openclaw" });
+            a.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            json!({ "transcript_archive": a })
+        };
+        let allow = vec!["nightly-sync".to_string()];
+        let slug = "conversations/openclaw/2026-05-01/cron-nightly-sync-0123abcd";
+        // A cron_job names the job; an allowed one stays, another goes.
+        assert!(!cron_page_excluded(
+            &head(
+                "conversations/x",
+                archive(json!({ "cron_job": "Nightly Sync" }))
+            ),
+            &allow
+        ));
+        assert!(cron_page_excluded(
+            &head("conversations/x", archive(json!({ "cron_job": "other" }))),
+            &allow
+        ));
+        // No cron_job: the slug label decides; a cron slug with no archive harness stays.
+        assert!(!cron_page_excluded(&head(slug, archive(json!({}))), &allow));
+        assert!(cron_page_excluded(&head(slug, archive(json!({}))), &[]));
+        assert!(!cron_page_excluded(&head(slug, json!({})), &[]));
+        // A cron_job whose name normalizes to nothing is not allowed by the slug label.
+        assert!(cron_page_excluded(
+            &head(slug, archive(json!({ "cron_job": "???" }))),
+            &allow
+        ));
+        // Another harness, or a page that is no cron page, stays.
+        assert!(!cron_page_excluded(
+            &head(
+                slug,
+                json!({ "transcript_archive": { "harness": "claude" } })
+            ),
+            &[]
+        ));
+        assert!(!cron_page_excluded(
+            &head("conversations/openclaw/2026-05-01/chat", archive(json!({}))),
+            &[]
+        ));
+        // A label over 22 characters is never allowed by slug.
+        let long = "conversations/openclaw/2026-05-01/cron-abcdefghijklmnopqrstuvw-0123abcd";
+        assert!(cron_page_excluded(
+            &head(long, archive(json!({}))),
+            &["abcdefghijklmnopqrstuvw".to_string()]
+        ));
     }
 }

@@ -9,7 +9,7 @@
 
 use super::{PageReadScope, PageRef, passes_read_scope, sources_by_id};
 use crate::Store;
-use crate::cli_reads::pg_text::pg_lower;
+use crate::cli_reads::pg_text::{fm_text, pg_lower};
 use crate::cli_reads::reads::retired;
 use crate::error::Result;
 use crate::facts::OwnerOnlyCache;
@@ -177,8 +177,9 @@ impl Store {
 
     /// `readSeedTitleSlugs(sourceId, types, title)`: at most two slugs of live pages of `source_id`
     /// whose type is one of `types`, whose lowered title equals the lowered `title`, and which are
-    /// not retired (`retiredPageSql`). The SQL statement sets no order; this answers in page-key
-    /// order.
+    /// not retired (`retiredPageSql`). When `types` includes `meeting`, the attendance meta pages
+    /// match too (`attendance_meta_page`). The SQL statement sets no order; this answers in
+    /// page-key order.
     pub fn read_seed_title_slugs(
         &self,
         source_id: &str,
@@ -190,11 +191,12 @@ impl Store {
         }
         let read = self.read()?;
         let wanted = pg_lower(title);
+        let meeting = types.iter().any(|t| t == "meeting");
         let mut slugs = Vec::new();
         for p in all_pages(&*read)? {
             if p.source_id == source_id
                 && p.deleted_at_us.is_none()
-                && types.contains(&p.page_type)
+                && (types.contains(&p.page_type) || (meeting && attendance_meta_page(&p)))
                 && pg_lower(&p.title) == wanted
                 && !retired(&p.frontmatter)
                 && !page_marked(&*read, p.id)?
@@ -206,5 +208,27 @@ impl Store {
             }
         }
         Ok(slugs)
+    }
+}
+
+/// The pages a meeting-typed seed also names: a `source` page whose `subtype` or `legacy_type`
+/// says meeting, transcript or call, or whose slug sits under a meeting, transcript or call
+/// directory, and a `note` page whose `legacy_type` says so.
+fn attendance_meta_page(p: &PageRecord) -> bool {
+    let says_meeting = |key: &str| {
+        let v = fm_text(&p.frontmatter, key).map(|t| pg_lower(&t)).unwrap_or_default();
+        matches!(v.as_str(), "meeting" | "transcript" | "call")
+    };
+    match p.page_type.as_str() {
+        "source" => {
+            let slug = pg_lower(&p.slug);
+            says_meeting("subtype")
+                || says_meeting("legacy_type")
+                || ["meetings/", "meeting/", "transcripts/", "transcript/", "calls/"]
+                    .iter()
+                    .any(|prefix| slug.starts_with(prefix))
+        }
+        "note" => says_meeting("legacy_type"),
+        _ => false,
     }
 }

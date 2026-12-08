@@ -45,6 +45,8 @@ pub struct ManagedPurgeCandidate {
     pub slug: String,
     pub cutoff: String,
     pub deleted_us: String,
+    /// The count of every row in `pages` (live and tombstones): what the bulk-purge breaker measures against.
+    pub store_pages: u64,
 }
 
 /// One parked origin a manual purge counts as released (`listReleasedPurgeOrigins`); `deleted_at` is ISO text.
@@ -487,7 +489,8 @@ impl Store {
     /// `listManagedPurgeCandidates(hours, release, hold)`: the tombstones deleted before now minus `hours` whose source exists
     /// and is not archived, that no identity-downgrade, atom-retirement or derived-retirement hold keeps, whose origin park
     /// is absent or whose id is in `release`, and whose id is not in `hold`. Ordered by `deleted_at`, then source and slug in
-    /// byte order; `cutoff` is the cutoff as `timestamptz::text`.
+    /// byte order; `cutoff` is the cutoff as `timestamptz::text`; `store_pages` is the count of every page row
+    /// (tombstones too), the same on each row.
     pub fn list_managed_purge_candidates(
         &self,
         hours: &str,
@@ -528,6 +531,7 @@ impl Store {
                 .then_with(|| a.slug.as_bytes().cmp(b.slug.as_bytes()))
         });
         let cutoff_text = timestamptz_text(cutoff);
+        let store_pages = all.len() as u64;
         Ok(picked
             .into_iter()
             .map(|page| ManagedPurgeCandidate {
@@ -536,6 +540,7 @@ impl Store {
                 slug: page.slug.clone(),
                 cutoff: cutoff_text.clone(),
                 deleted_us: deleted_us(page).unwrap_or_default(),
+                store_pages,
             })
             .collect())
     }

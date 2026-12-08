@@ -117,25 +117,4 @@ describe('takes weight normalization (v0.32+ Codex #8 hardening)', () => {
     });
   });
 
-  describe('updateTake site coverage (Codex #8 — was unhardened in original PR)', () => {
-    // The plan caught that updateTake() in both engines had the same NaN hole
-    // as addTakesBatch(). Now both call normalizeWeightForStorage. These cases
-    // assert the contract is identical at every write site.
-    it('updateTake: NaN input → 0.5, clamped=true', () => {
-      const r = normalizeWeightForStorage(NaN);
-      expect(r.weight).toBe(0.5);
-      expect(r.clamped).toBe(true);
-    });
-
-    it('updateTake: 0.74 input → 0.75 (rounds, not clamped)', () => {
-      const r = normalizeWeightForStorage(0.74);
-      expect(r.weight).toBe(0.75);
-      expect(r.clamped).toBe(false);
-    });
-
-    it('updateTake: out-of-range input gets the same treatment as addTakesBatch', () => {
-      expect(normalizeWeightForStorage(2.5).weight).toBe(1.0);
-      expect(normalizeWeightForStorage(-3).weight).toBe(0.0);
-    });
-  });
 });

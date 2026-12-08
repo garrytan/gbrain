@@ -85,8 +85,8 @@ export const readStoredConversationEntry: Member<'readStoredConversationEntry'> 
 export const readPrincipalCounters: Member<'readPrincipalCounters'> = (brain, key) =>
   storeCall({ member: 'readPrincipalCounters' }, () => brain.readPrincipalCounters({ key }));
 
-export const countConversationPagesToExtract: Member<'countConversationPagesToExtract'> = (brain, sourceId, pageTypes, force) =>
-  storeCall({ member: 'countConversationPagesToExtract' }, () => brain.countConversationPagesToExtract({ sourceId, pageTypes, force }));
+export const countConversationPagesToExtract: Member<'countConversationPagesToExtract'> = (brain, sourceId, pageTypes, force, excludeCron = false, allowJobs = []) =>
+  storeCall({ member: 'countConversationPagesToExtract' }, () => brain.countConversationPagesToExtract({ sourceId, pageTypes, force, excludeCron, allowJobs: [...allowJobs] }));
 
 export const listMergedEntityAliases: Member<'listMergedEntityAliases'> = (brain, sourceId, slugs) =>
   storeCall({ member: 'listMergedEntityAliases' }, () => brain.listMergedEntityAliases({ sourceId, slugs }));

@@ -55,6 +55,7 @@ export interface GBrainConfig {
    * ambient-writeback enable-nudge on it — a shared-declared brain is never
    * nudged. Written by `gbrain config set brain.audience personal|shared`. */
   brain?: { audience?: string };
+  facts?: { agent_noise_scrubber?: string; extract_cron_jobs?: string };
   memory?: {
     auto_writeback?: string;
     auto_writeback_transient_ttl?: string;
@@ -365,6 +366,7 @@ export interface GBrainConfig {
   retrieval_reflex_volunteer?: boolean;
   /** OpenClaw D1 context folding + unfold(id) (GST-5100, default on; file-plane / env GBRAIN_CONTEXT_FOLDING / pluginConfig). */
   context_folding?: boolean | { enabled?: boolean; target_ratio?: number; keep_steps?: number; min_chars?: number; unfold_cap?: number; dir?: string };
+  context?: { prompt_cache_mode?: 'legacy' | 'tail_ephemeral' };
   embedding_image_ocr?: boolean;
   embedding_image_ocr_model?: string;
 
@@ -1322,8 +1324,8 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   // subagent handler's error message tells users to `config set` this, so it
   // must be a known key or `config set` rejects it without --force.
   'agent.use_gateway_loop',
-  // #2778: per-turn output-token cap for the subagent loop (default 8192).
-  'agent.max_output_tokens',
+  // #2778 output cap; GST-5462 (sb2-07) per-subagent sliding-window doom-loop breaker.
+  'agent.max_output_tokens', 'agent.doom_loop.enabled', 'agent.doom_loop.window', 'agent.doom_loop.warn', 'agent.doom_loop.stop',
   // #4921: subagent per-turn chat timeout (minions/handler-timeouts.ts, default 30 min).
   'ai.chat.per_turn_timeout_ms',
   'context.proactive_brief', // DB-plane, default off: wave 5 D5 brief (src/core/context/proactive-brief.ts)
@@ -1426,7 +1428,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'search.autocut_min_keep',
   'search.autocut_min_top',
   // Ranker wave: shared RRF weight budget for expansion variant lists (mode.ts reads; `legacy` | (0, 4]).
-  'search.expansion_variant_budget',
+  'search.expansion_variant_budget', 'search.subquery_fusion',
   // Ranker wave (R1): relational-arm rows re-pinned above reranked text rows (mode.ts reads; `off` | 0..10).
   'search.relational_rerank_pin',
   // Multi-hop planner (mode.ts reads; boolean) and typed one-hop orientation (boolean; unset follows the planner).
@@ -1733,7 +1735,7 @@ export const KNOWN_CONFIG_KEYS: readonly string[] = [
   'auto_link',
   // Entity mention index (core/mentions/policy.ts): off switch, +type/-type linkable types, names never linked, pages never linked (#5829),
   // aliases never derived, multi-word declared aliases, identity siblings; search's alias fan-out cap and generated-page demotion.
-  'mentions.auto_link', 'mentions.entity_types', 'mentions.ignore', 'mentions.exclude_slugs', 'mentions.alias_deny', 'mentions.multiword_aliases',
+  'mentions.auto_link', 'mentions.entity_types', 'mentions.ignore', 'mentions.allow', 'mentions.exclude_slugs', 'mentions.alias_deny', 'mentions.multiword_aliases',
   'mentions.sibling_merge', 'search.alias_fanout_max', 'search.demote_generated',
   // #4987: the write-path timeline extractor's off switch (read by
   // isAutoTimelineEnabled); registered so `gbrain config set auto_timeline off`

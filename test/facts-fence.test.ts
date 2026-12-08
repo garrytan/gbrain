@@ -22,6 +22,7 @@ import {
   type FactNotability,
 } from '../src/core/facts-fence.ts';
 import { splitBody } from '../src/core/markdown.ts';
+import { strikeFenceRow } from '../src/core/facts/forget.ts';
 
 // ─────────────────────────────────────────────────────────────────
 // Helpers
@@ -848,5 +849,19 @@ describe('stripFactsFence', () => {
     const stripped = stripFactsFence(body, { keepVisibility: [] });
     expect(stripped).not.toContain('something');
     expect(stripped).not.toContain(FACTS_FENCE_BEGIN);
+  });
+});
+
+describe('strikeFenceRow quoted begin marker (#8059)', () => {
+  test('a row strike on a page that quotes the begin marker in code above the fence keeps the prose', () => {
+    const header = '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |';
+    const sep = '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|';
+    const row = (n: number) => `| ${n} | Acme Example claim ${n} | fact | 0.9 | private | medium | 2024-01-01 |  | note | ctx |`;
+    const prose = `I typed \`${FACTS_FENCE_BEGIN}\` into my note.\n\nA second paragraph about it.\n\n`;
+    const body = `${prose}${[FACTS_FENCE_BEGIN, header, sep, row(1), row(2), FACTS_FENCE_END].join('\n')}\n`;
+    const struck = strikeFenceRow(body, 2, fact => ({ ...fact, validUntil: '2026-01-01' }));
+    expect(struck).not.toBeNull();
+    expect(struck!.startsWith(`${prose}${FACTS_FENCE_BEGIN}`)).toBe(true);
+    expect(parseFactsFence(struck!).facts.map(f => f.rowNum)).toEqual([1, 2]);
   });
 });

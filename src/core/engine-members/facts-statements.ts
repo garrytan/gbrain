@@ -756,7 +756,7 @@ export interface FactsStatementMembers {
   /** A principal's journal counters (outstanding requests, reserved receipt bytes, lifetime ids), null when it has no row. */
   readPrincipalCounters(key: string): Promise<FactsConversationSql.PersistenceCounterRow | null>;
   /** Live pages of the given types in a source that a run would extract: all of them with `force`, else those with no active outcome row. */
-  countConversationPagesToExtract(sourceId: string, pageTypes: string[], force: boolean): Promise<number>;
+  countConversationPagesToExtract(sourceId: string, pageTypes: string[], force: boolean, excludeCron?: boolean, allowJobs?: readonly string[]): Promise<number>;
   /** Entity slugs that became aliases of a live page (and no longer name a live page of their own): alias to canonical. */
   listMergedEntityAliases(sourceId: string, slugs: string[]): Promise<FactsConversationSql.MergedAliasRow[]>;
   /** Re-anchors a page's extractor facts from each `from` window key to its `to` window (ids unchanged) in one statement, so a chain of moves among windows of the same text applies at once. */

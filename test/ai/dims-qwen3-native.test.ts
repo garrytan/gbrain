@@ -107,3 +107,32 @@ describe('qwen3-embedding mixed-case hub ids — LiteLLM / vLLM / HF routers (#4
     expect(Object.keys(opts.openaiCompatible)).toEqual(['dimensions']);
   });
 });
+
+describe('dims: ollama Matryoshka models', () => {
+  test('qwen3-embedding:4b threads dimensions=1536', () => {
+    expect(dimsProviderOptions('openai-compatible', 'qwen3-embedding:4b', 1536))
+      .toEqual({ openaiCompatible: { dimensions: 1536 } });
+  });
+
+  test('qwen3-embedding:0.6b threads dimensions=512', () => {
+    expect(dimsProviderOptions('openai-compatible', 'qwen3-embedding:0.6b', 512))
+      .toEqual({ openaiCompatible: { dimensions: 512 } });
+  });
+
+  test('qwen3-embedding:8b threads dimensions=2048', () => {
+    expect(dimsProviderOptions('openai-compatible', 'qwen3-embedding:8b', 2048))
+      .toEqual({ openaiCompatible: { dimensions: 2048 } });
+  });
+
+  test('bare qwen3-embedding (no quant tag) also recognized', () => {
+    expect(dimsProviderOptions('openai-compatible', 'qwen3-embedding', 512))
+      .toEqual({ openaiCompatible: { dimensions: 512 } });
+  });
+
+  test('unrelated openai-compat model returns undefined (regression guard)', () => {
+    expect(dimsProviderOptions('openai-compatible', 'nomic-embed-text', 768))
+      .toBeUndefined();
+    expect(dimsProviderOptions('openai-compatible', 'mxbai-embed-large', 1024))
+      .toBeUndefined();
+  });
+});

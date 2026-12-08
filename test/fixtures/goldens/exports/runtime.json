@@ -5933,9 +5933,11 @@
         "__thinkAdapter",
         "classifyLlmCallFailure",
         "composeExtractiveFallback",
+        "composeFromEvidenceCards",
         "looksLikeJsonEnvelope",
         "maxOutputTokensFor",
         "persistSynthesis",
+        "renderEvidenceCardsBlock",
         "runThink",
         "salvageThinkEnvelope",
         "stripGapsSection"

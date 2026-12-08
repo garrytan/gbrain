@@ -32,7 +32,7 @@ export async function run(args: string[]): Promise<void> {
     await writeStdoutFinal(json ? `${JSON.stringify({ codes: rows }, null, 2)}\n` : `${rows.map(renderErrorCodeText).join('\n\n')}\n`);
     return;
   }
-  if (!code) {
+  if (code === undefined) {
     const all = Object.keys(CODES).sort().map(c => errorCodeRow(c)!);
     await writeStdoutFinal(json
       ? `${JSON.stringify({ codes: all }, null, 2)}\n`

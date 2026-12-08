@@ -359,11 +359,13 @@ async function unverifiedArchives(engine: BrainEngine): Promise<PurgeExpiredResu
 
 export async function purgeExpiredSources(
   engine: BrainEngine,
+  opts?: { dryRun?: boolean },
 ): Promise<PurgeExpiredResult> {
   if(await managedPersistenceEnabled(engine)){
     const {runManagedSourceLifecycle}=await import('./persistence/source-lifecycle.ts');
     const candidates=await engine.listExpiredArchivedSources();
     const result:PurgeExpiredResult={purged:[],blocked:await unverifiedArchives(engine)};
+    if (opts?.dryRun) return { purged: candidates.map(c => c.id), blocked: result.blocked };
     for(const source of candidates){
       try{const receipt=await runManagedSourceLifecycle(engine,{operation:'purge',sourceId:source.id,expectedIncarnation:source.incarnation,confirmDestructive:true,expiredOnly:true});if(!receipt.noop)result.purged.push(source.id);}
       catch(error){
@@ -373,10 +375,11 @@ export async function purgeExpiredSources(
     }
     return result;
   }
-  await assertUnmanagedCanonicalWriter(engine, 'sources purge');
+  if (!opts?.dryRun) await assertUnmanagedCanonicalWriter(engine, 'sources purge');
   const candidates = await engine.listExpiredArchivedSources();
   const purged: string[] = [];
   const blocked: PurgeExpiredResult['blocked'] = await unverifiedArchives(engine);
+  if (opts?.dryRun) return { purged: candidates.map(c => c.id), blocked };
   const cloneRoot = gbrainPath('clones');
   const items = new ItemRun('retention.expired_sources');
   for (const candidate of candidates) {

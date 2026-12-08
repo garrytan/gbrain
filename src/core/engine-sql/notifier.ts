@@ -329,8 +329,8 @@ export async function upsertWantedMarker(exec: RawExec, m: WantedMarkerInput): P
   return row ? toWantedMarker(row) : null;
 }
 
-/** Names the queued job that will drain a marker, only while the marker is still at `generation`. */
-export async function attachWantedMarkerJob(exec: RawExec, sourceId: string, intent: MarkerIntent, generation: number, jobId: number): Promise<void> {
+/** Names the queued job that will drain a marker (null clears the name), only while the marker is still at `generation`. */
+export async function attachWantedMarkerJob(exec: RawExec, sourceId: string, intent: MarkerIntent, generation: number, jobId: number | null): Promise<void> {
   await exec.executeRaw('UPDATE sync_wanted_markers SET job_id = $4 WHERE source_id = $1 AND intent = $2 AND generation = $3', [sourceId, intent, generation, jobId]);
 }
 

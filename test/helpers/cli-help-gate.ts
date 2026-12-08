@@ -102,7 +102,7 @@ function offlineEnv(root: string, unsuppressed: boolean, log: string): Record<st
     if (v === undefined || k.startsWith('GBRAIN_') || /_API_KEY$|_API_TOKEN$/.test(k) || k === 'DATABASE_URL') continue;
     env[k] = v;
   }
-  Object.assign(env, { HOME: root, GBRAIN_HOME: root, GBRAIN_NON_INTERACTIVE: '1', GBRAIN_NO_RETRY_CONNECT: '1', GBRAIN_TEST_SIDE_EFFECT_LOG: log,
+  Object.assign(env, { HOME: root, GBRAIN_HOME: root, GBRAIN_NON_INTERACTIVE: '1', GBRAIN_NO_RETRY_CONNECT: '1', GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: '1', GBRAIN_TEST_SIDE_EFFECT_LOG: log,
     // Bun's own transpiler cache, kept outside HOME so the tree comparison sees only gbrain's writes.
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: join(tmpdir(), 'gbrain-help-gate-bun-cache') });
   if (unsuppressed) delete env.NODE_ENV;

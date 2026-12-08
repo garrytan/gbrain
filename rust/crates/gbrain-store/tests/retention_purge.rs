@@ -266,3 +266,32 @@ fn the_held_concepts_are_the_concept_tombstones_marked_at_their_delete() {
         Vec::<u64>::new()
     );
 }
+
+#[test]
+fn every_managed_candidate_row_carries_the_count_of_all_pages_live_and_tombstoned() {
+    let (_dir, store) = brain("retention-store-pages");
+    put(&store, "s/live");
+    put(&store, "s/gone-1");
+    put(&store, "s/gone-2");
+    let kept = put(&store, "s/held");
+    for slug in ["s/gone-1", "s/gone-2", "s/held"] {
+        store.soft_delete_page(slug, Some("default")).unwrap();
+    }
+    // The count is of every page row, so a held tombstone and a young one count too; the rows are only the candidates.
+    let rows = store
+        .list_managed_purge_candidates("0", &[], &[kept])
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.store_pages == 4));
+    assert_eq!(
+        serde_json::to_value(&rows[0]).unwrap()["store_pages"],
+        json!(4)
+    );
+    // A cutoff nothing reaches answers no row, so there is no count to carry.
+    assert!(
+        store
+            .list_managed_purge_candidates("1000", &[], &[])
+            .unwrap()
+            .is_empty()
+    );
+}

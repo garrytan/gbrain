@@ -92,12 +92,21 @@ export async function readPageSynopses(exec: LegacyUnscopedRead, refs: readonly 
 }
 
 /**
+ * The pages a meeting-typed seed also names: a source page whose `subtype` or `legacy_type` says meeting, transcript or
+ * call, or whose slug sits under a meeting, transcript or call directory, and a note page whose `legacy_type` says so
+ * (attendance evidence is stored on such pages under other types).
+ */
+const ATTENDANCE_META_CLAUSE = ` OR (type = 'source' AND (lower(COALESCE(frontmatter->>'subtype','')) IN ('meeting','transcript','call') OR lower(COALESCE(frontmatter->>'legacy_type','')) IN ('meeting','transcript','call') OR lower(slug) LIKE 'meetings/%' OR lower(slug) LIKE 'meeting/%' OR lower(slug) LIKE 'transcripts/%' OR lower(slug) LIKE 'transcript/%' OR lower(slug) LIKE 'calls/%')) OR (type = 'note' AND lower(COALESCE(frontmatter->>'legacy_type','')) IN ('meeting','transcript','call'))`;
+
+/**
  * At most two slugs of live, unretired (`retiredPageSql`) pages of `sourceId` whose type is one of `types` and whose
- * title equals `title` case-insensitively (`lower`), in no set order. The relational arm uses a lone match as the
- * seed when entity resolution only slugified the phrase.
+ * title equals `title` case-insensitively (`lower`), in no set order. When `types` includes `meeting`, the attendance
+ * meta pages (`ATTENDANCE_META_CLAUSE`) match too. The relational arm uses a lone match as the seed when entity
+ * resolution only slugified the phrase.
  */
 export async function readSeedTitleSlugs(exec: LegacyUnscopedRead, sourceId: string, types: readonly string[], title: string): Promise<string[]> {
-  const { text, params } = renderFragment(sqlFragment`SELECT slug FROM pages WHERE source_id = ${sourceId} AND deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))} AND type = ANY(${[...types]}::text[])
+  const attendanceMeta = types.includes('meeting') ? ATTENDANCE_META_CLAUSE : '';
+  const { text, params } = renderFragment(sqlFragment`SELECT slug FROM pages WHERE source_id = ${sourceId} AND deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))} AND (type = ANY(${[...types]}::text[])${trustedSql(attendanceMeta)})
            AND lower(title) = lower(${title}) AND NOT ${trustedSql(retiredPageSql('pages'))} LIMIT 2`);
   const rows = await exec.executeRaw<{ slug: string }>(text, params);
   return rows.map(row => row.slug);

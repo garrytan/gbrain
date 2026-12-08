@@ -95,6 +95,7 @@ const GUARDED_SITES: PurgePathSite[] = [
   ['scan (persistence/topology-recovery.ts)', 'managesWorktrees: a brain without managed_persistence has no worktree to scan'],
   ['vacuumPersistenceQueues (persistence/journal.ts)', 'runs on PGLite only'],
   ['<anonymous> (persistence/purge-deleted.ts)', 'expireRecordedTombstones deletes only the tombstones listRecordedTombstones lists, and the Rust store lists none'],
+  ['withDeletedUs (persistence/purge-deleted.ts)', 'the bulk-purge breaker\'s preview (GST-5399): an engine without raw_sql reads the microseconds from listExpiredPages and the total from getStats (servesRawSql)'],
   ['releaseAbandonedClaims (persistence/effect-journal.ts)', 'abandonedClaimCutoff: PGLite only'],
   ['pipelined (page-state/transactions.ts)', 'the journal statements of the PGLite and Postgres persistence consumer; a Rust brain journals through the typed persistence members listed below'],
   ['<anonymous> (persistence/journal.ts)', 'the journal statements of the PGLite and Postgres consumer; a Rust brain uses the typed persistence members'],
@@ -184,6 +185,8 @@ export const PURGE_PATH: readonly PurgePathEntry[] = [
     'recordPurgeFailureRecord', 'deletePurgeParkRecord', 'markPurgeParksInactive', 'dropRearmedPurgeParks', 'listReleasedPurgeOrigins',
     'listManagedPurgeCandidates', 'listExpiringOriginPages', 'listRederiveHeldConceptIds', 'listExpiredPages', 'listExpiredPageIds',
     'listOwedExpiredPages',
+    // the bulk-purge breaker (GST-5399): the preview's fallback total when its rows carry no store_pages
+    'getStats',
     // the unmanaged expiry's engine purge and its recorded-tombstone read
     'purgeDeletedPages', 'listRecordedTombstones',
     // config and the background ticks that share the consumer

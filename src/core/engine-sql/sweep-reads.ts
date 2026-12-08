@@ -23,9 +23,10 @@ export interface SweepDeferredPagesQuery { sourceId: string; since: string; slug
 
 /**
  * A page the links and timeline pass owes: `updated_at_iso` is its `updated_at` in full-µs UTC (#1768), `read_at` the
- * statement's `now()` in the same form, `body_bytes` a number (NULL for an inline page).
+ * statement's `now()` in the same form, `body_bytes` a number (NULL for an inline page), `source_kind` the source's
+ * `config->>'kind'` (null with none).
  */
-export interface SweepStalePageRow { slug: string; read_at: string; updated_at_iso: string; body_storage: string | null; body_bytes: number | null }
+export interface SweepStalePageRow { slug: string; read_at: string; updated_at_iso: string; body_storage: string | null; body_bytes: number | null; source_kind: string | null }
 
 /** A live page found by slug (`listPageRefsForSlugs`): its source, type and knowledge revision. */
 export interface SweepPageRefRow { slug: string; source_id: string; type: string; knowledge_revision: string }
@@ -49,16 +50,16 @@ const FACTS_FENCE_PAGES_SQL = `SELECT slug FROM (
             ORDER BY updated_at DESC
             LIMIT $5`;
 
-const SWEEP_STALE_PAGES_SQL = `SELECT slug, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS read_at,
-            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso,
-            body_storage, body_bytes
-       FROM pages
-      WHERE source_id = $1
-        AND deleted_at IS NULL
-        AND updated_at >= $2::timestamptz
-        AND (links_extracted_at IS NULL OR updated_at > links_extracted_at)
-        AND NOT (slug = ANY($4::text[]))
-      ORDER BY updated_at DESC
+const SWEEP_STALE_PAGES_SQL = `SELECT p.slug, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS read_at,
+            to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso,
+            p.body_storage, p.body_bytes, s.config->>'kind' AS source_kind
+       FROM pages p LEFT JOIN sources s ON s.id = p.source_id
+      WHERE p.source_id = $1
+        AND p.deleted_at IS NULL
+        AND p.updated_at >= $2::timestamptz
+        AND (p.links_extracted_at IS NULL OR p.updated_at > p.links_extracted_at)
+        AND NOT (p.slug = ANY($4::text[]))
+      ORDER BY p.updated_at DESC
       LIMIT $3`;
 
 const PAGE_REFS_FOR_SLUGS_SQL = `SELECT slug, source_id, type, knowledge_revision FROM pages
@@ -89,7 +90,7 @@ export async function listFactsFencePages(exec: SweepReadsExec, q: FactsFencePag
  * stalePagesWhere without the version branch.
  */
 export async function listSweepStalePages(exec: SweepReadsExec, q: SweepStalePagesQuery): Promise<SweepStalePageRow[]> {
-  const rows = await exec.executeRaw<{ slug: string; read_at: string; updated_at_iso: string; body_storage: string | null; body_bytes: unknown }>(
+  const rows = await exec.executeRaw<{ slug: string; read_at: string; updated_at_iso: string; body_storage: string | null; body_bytes: unknown; source_kind: string | null }>(
     SWEEP_STALE_PAGES_SQL, [q.sourceId, q.since, q.limit, [...q.exclude]]);
   return rows.map(r => ({ ...r, body_bytes: r.body_bytes == null ? null : Number(r.body_bytes) }));
 }

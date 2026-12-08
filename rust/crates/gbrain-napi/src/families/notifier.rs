@@ -167,7 +167,7 @@ impl Brain {
         })
     }
 
-    /// `attachWantedMarkerJob(sourceId, intent, generation, jobId)`: names the marker's job at that generation.
+    /// `attachWantedMarkerJob(sourceId, intent, generation, jobId)`: names the marker's job at that generation (`null` clears it).
     #[napi]
     pub fn attach_wanted_marker_job<'env>(
         &self,
@@ -175,14 +175,16 @@ impl Brain {
         source_id: String,
         intent: String,
         generation: f64,
-        job_id: f64,
+        job_id: Option<f64>,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
             s.attach_wanted_marker_job(
                 &source_id,
                 &intent,
                 whole(generation, "attachWantedMarkerJob generation")?,
-                whole(job_id, "attachWantedMarkerJob jobId")?,
+                job_id
+                    .map(|id| whole(id, "attachWantedMarkerJob jobId"))
+                    .transpose()?,
             )
         })
     }

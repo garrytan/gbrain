@@ -500,6 +500,9 @@ pub struct ExtractionPendingInput {
     pub source_id: Option<String>,
     pub limit: i64,
     pub offset: i64,
+    /// `excludePrivate`: the caller's page policy (`storePagePolicy` with caller readers). A page
+    /// the policy hides is not listed; the filter runs before `limit` and `offset`.
+    pub exclude_private: Option<PrivacyPolicy>,
 }
 
 /// `ExtractionPendingRow` of `src/core/engine-sql/cli-reads-ops.ts`.
@@ -905,8 +908,8 @@ impl Store {
         Ok(rows)
     }
 
-    /// `listExtractionPendingPages`: unverified auto-extracted pages visible in the scope, newest
-    /// first. PGLite leaves the order of equal `created_at` values open; the store breaks the tie
+    /// `listExtractionPendingPages`: unverified auto-extracted pages visible in the scope (and to
+    /// the caller's page policy, when `exclude_private` carries one), newest first. PGLite leaves the order of equal `created_at` values open; the store breaks the tie
     /// by page id, newest first.
     pub fn list_extraction_pending_pages(
         &self,
@@ -916,8 +919,10 @@ impl Store {
         let offset = row_count(input.offset, "OFFSET")?;
         let read = self.read()?;
         let mut sources = Sources::new(&*read);
+        // `sourceScopeFragment`: a set `sourceIds` wins and an explicit empty list matches no page;
+        // an unset or empty `sourceId` adds no filter.
         let scope: Option<Vec<String>> = match (&input.source_ids, &input.source_id) {
-            (Some(ids), _) if !ids.is_empty() => Some(ids.clone()),
+            (Some(ids), _) => Some(ids.clone()),
             (_, Some(id)) if !id.is_empty() => Some(vec![id.clone()]),
             _ => None,
         };
@@ -935,6 +940,11 @@ impl Store {
                     .is_some_and(|ids| !ids.contains(&page.source_id))
                 || !sources.live(&page.source_id)?
                 || page_marked(&*read, page.id)?
+            {
+                continue;
+            }
+            if let Some(policy) = &input.exclude_private
+                && page_hidden(&*read, &page, policy)?
             {
                 continue;
             }
