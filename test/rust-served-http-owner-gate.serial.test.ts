@@ -95,6 +95,7 @@ describeAddon('the owner-only gate on a served client of a multi-user brain serv
     await owner.putPage('notes/hello', { type: 'note', title: 'Hello', compiled_truth: BODY, timeline: '' } as never);
     await owner.putPage('notes/alice-own', { type: 'note', title: 'Alice own', compiled_truth: ALICE_BODY, timeline: '',
       frontmatter: { readable_by: ['member:alice-example'] } } as never);
+    await owner.addTimelineEntry('notes/hello', { date: '2026-12-01', source: 'manual', summary: 'Visible timeline control.' });
     listener = await listenServed(owner.ownerServer()!, { host: '127.0.0.1', port: 0 });
     client = openRustEngine({ addon, databasePath: dir, served: { url: `gbrain+tcp://127.0.0.1:${listener.port}`, token: SERVER_TOKEN } });
     await client.connect({ engine: 'rust', database_path: dir } as never);
@@ -129,6 +130,9 @@ describeAddon('the owner-only gate on a served client of a multi-user brain serv
       const r = await call(port(), 'secret-owner', 'whoami', {});
       expect({ status: r.status, isError: r.isError }).toEqual({ status: 200, isError: false });
       expect(r.text).toContain('owner-key');
+      const timeline = await call(port(), 'secret-owner', 'get_timeline', { slug: 'notes/hello' });
+      expect(timeline.isError).toBe(false);
+      expect(timeline.text).toContain('Visible timeline control.');
     });
 
     test(`${surface}: another member's key and an unbound key are refused with the session message and read nothing`, async () => {

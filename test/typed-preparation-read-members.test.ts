@@ -23,6 +23,7 @@ const never = () => new Promise<never>(() => {});
 /** Each typed member a preparation reaches that master issued through `executeRaw`. */
 const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   readLiveMember: (e) => e.readLiveMember('member', 'alice-example'),
+  readAccessMembers: (e) => e.readAccessMembers({ id: 'alice-example' }),
   readFolderAccess: (e) => e.readFolderAccess(['member:alice-example']),
   readLinkedMember: (e) => e.readLinkedMember('slack', 'U1'),
   hasLabelledOnlyMember: (e) => e.hasLabelledOnlyMember(),
