@@ -3693,4 +3693,4 @@ export class PostgresEngine implements BrainEngine {
 }
 import { PostgresFacadeMembers } from './postgres-engine/facade-members.ts';
 export interface PostgresEngine extends Pick<PostgresFacadeMembers, keyof PostgresFacadeMembers> {}
-Object.defineProperties(PostgresEngine.prototype, Object.getOwnPropertyDescriptors(PostgresFacadeMembers.prototype));
+Object.defineProperties(PostgresEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(PostgresFacadeMembers.prototype)).filter(([name]) => name !== 'constructor')));

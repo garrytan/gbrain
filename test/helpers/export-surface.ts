@@ -383,6 +383,12 @@ function canonicalLiteralUnions(text: string): string {
 }
 
 export function canonicalTypeText(text: string): string {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
+  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+    // Keep literal syntax exact when a textual normalization could reinterpret its contents.
+    if (token === ts.SyntaxKind.StringLiteral && /[{};|<>()\[\]?&]/.test(scanner.getTokenValue()) ||
+      token === ts.SyntaxKind.NoSubstitutionTemplateLiteral || token === ts.SyntaxKind.TemplateHead) return text;
+  }
   return canonicalArraySuffix(canonicalObjectFields(canonicalLiteralUnions(canonicalOptionalUndefined(stripOptionalParameterParens(canonicalArraySyntax(text))))));
 }
 

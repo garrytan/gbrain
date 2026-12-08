@@ -3549,4 +3549,4 @@ export class PGLiteEngine implements BrainEngine {
 
 import { PgliteFacadeMembers } from './pglite-engine/facade-members.ts';
 export interface PGLiteEngine extends Pick<PgliteFacadeMembers, keyof PgliteFacadeMembers> {}
-Object.defineProperties(PGLiteEngine.prototype, Object.getOwnPropertyDescriptors(PgliteFacadeMembers.prototype));
+Object.defineProperties(PGLiteEngine.prototype, Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(PgliteFacadeMembers.prototype)).filter(([name]) => name !== 'constructor')));

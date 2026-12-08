@@ -78,6 +78,12 @@ test('export spelling preservation does not erase a changed alias target', () =>
   ));
 });
 
+test('export normalization preserves punctuation inside literal types', () => {
+  for (const [left, right] of [['"{b;a}"', '"{a;b}"'], ['"Array<string>"', '"string[]"'], ['"b | a"', '"a | b"']]) {
+    expect(canonicalTypeText(left!)).not.toBe(canonicalTypeText(right!));
+  }
+});
+
 test('canonical type spelling treats nested Array syntax as equivalent', () => {
   expect(canonicalTypeText('Promise<Array<{ slug: string; title: string; }>>'))
     .toBe(canonicalTypeText('Promise<{ slug: string; title: string; }[]>'));
