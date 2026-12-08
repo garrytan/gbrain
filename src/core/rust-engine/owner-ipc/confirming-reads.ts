@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'listArchivedSourceRows',
   'countSourcePages',
   'listFactsForRelevance',
   'readGraduationGateRow',
@@ -128,6 +129,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  archiveSource: 'listArchivedSourceRows for the source before another attempt',
   deletePurgedPageTrustProposals: 'listTrustProposals for the affected source before another attempt',
   insertAccessMember: 'listAccessMemberRows for the member and groups before another attempt',
   recordRenameAlias: 'resolveSlugWithAlias for the old slug and source before another attempt',

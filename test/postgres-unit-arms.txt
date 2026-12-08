@@ -270,6 +270,7 @@ test/engine-parity/search.test.ts
 test/engine-parity/segmented-body.test.ts
 test/engine-parity/sibling-reads-direct.test.ts
 test/engine-parity/slug-normalize.test.ts
+test/engine-parity/source-archive-direct.test.ts
 test/engine-parity/source-checkpoint-direct.test.ts
 test/engine-parity/source-creation-holds-direct.test.ts
 test/engine-parity/source-page-count-direct.test.ts

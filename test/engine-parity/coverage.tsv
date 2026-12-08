@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 562/804
+# covered: 564/806
+# source_archive_direct: 2/2
 # source_page_count_direct: 1/1
 # fact_relevance_direct: 1/1
 # purge_trust_proposals_direct: 1/1
@@ -155,6 +156,8 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+listArchivedSourceRows	source_archive_direct	yes	2	no	yes	yes	serves
+archiveSource	source_archive_direct	yes	2	no	yes	yes	serves
 countSourcePages	source_page_count_direct	yes	2	no	yes	yes	serves
 listFactsForRelevance	fact_relevance_direct	yes	2	no	yes	yes	serves
 deletePurgedPageTrustProposals	purge_trust_proposals_direct	yes	2	no	yes	yes	serves

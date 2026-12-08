@@ -1,8 +1,11 @@
+import type * as SourceArchiveSql from '../engine-sql/source-archive.ts';
 
 import type * as TrustWithdrawalsSql from '../engine-sql/trust-withdrawals.ts';
 import type * as TrustWriteGateSql from '../engine-sql/trust-write-gate.ts';
 
 export interface GovernanceMembers {
+  listArchivedSourceRows(): Promise<SourceArchiveSql.ArchivedSourceListRow[]>;
+  archiveSource(sourceId: string, ttlHours: number): Promise<SourceArchiveSql.ArchivedSourceRow | null>;
   moveFactWithdrawalSubject(sourceId: string, oldSlug: string, newSlug: string): Promise<void>;
   isFactWithdrawn(sourceId: string, visibility: string | null, claim: string, entitySlug: string | null, memberPage: string | null): Promise<boolean>;
   hasCoveringFactWithdrawal(sourceId: string, visibility: string, factHash: string, claim: string, subject: string): Promise<boolean>;
