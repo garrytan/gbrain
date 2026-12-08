@@ -228,7 +228,7 @@ Update `$STATE_FILE` (`PHASE=1 STATUS=completed` or `STATUS=skipped`).
 `gbrain whois -- "<known contact>" --json` (show a 5-record masked post-sync
 spot-check), then mark Phase 2 complete.*
 
-### Offline Takeout CSV (preview + `--emit` JSONL)
+### Offline Takeout CSV (`--emit`)
 
 ```bash
 set -euo pipefail
@@ -276,7 +276,7 @@ After approval: dedup via `gbrain whois -- "<email>" --json`, stage scrubbed `pe
 `gbrain list --slug-prefix meetings/ --limit 10` and `gbrain stats`, then mark
 Phase 3 complete.*
 
-### Offline Takeout ICS (`[now-90d, now]`, expands `RRULE`/`COUNT`/`EXDATE`, `--emit`)
+### Offline Takeout ICS (`[now-90d, now]`, `--emit`)
 
 ```bash
 set -euo pipefail
@@ -296,7 +296,7 @@ def expand_dates(d0, rr, exdates):
     if not rr: return ([d0] if cutoff <= d0 <= today and d0 not in exdates else []), False
     parts = dict(kv.split("=", 1) for kv in rr.strip().split(";") if "=" in kv)
     fr, iv = parts.get("FREQ", ""), int(parts.get("INTERVAL", "1"))
-    if fr not in ("DAILY", "WEEKLY") or any(k.startswith("BY") for k in parts): return [], True
+    if fr not in ("DAILY", "WEEKLY") or any(k.startswith("BY") for k in parts) or ("UNTIL" in parts and "T" in parts["UNTIL"]): return [], True
     end = min(today, parts["UNTIL"][:8]) if "UNTIL" in parts else today
     step = 1 if fr == "DAILY" else 7
     if d0 > end: return [], False

@@ -413,9 +413,9 @@ source "${GBRAIN_HOME:-$HOME}/.gbrain/backups/brainify-current.env"
 : "${EXPECTED_TEAM_SLUG:?set EXPECTED_TEAM_SLUG to a known exported page slug}"
 TEAM_REPO="$(realpath "$(GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain config get sync.repo_path)")"
 [ "$TEAM_REPO" != "$PERSONAL_REAL" ] || { echo "refusing to stamp personal brain shared — ABORT"; exit 1; }
-GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain sources list --json | grep -Fq "$TEAM_REPO" \
-  || { echo "team profile sources.local_path does not bind $TEAM_REPO — run gbrain sources add team --path $TEAM_REPO first"; exit 1; }
-GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain get "$EXPECTED_TEAM_SLUG" >/dev/null
+TEAM_SOURCE_ID="$(GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain sources list --json | python3 -c 'import json,os,sys; target=os.path.realpath(sys.argv[1]); data=json.load(sys.stdin); rows=data if isinstance(data,list) else data.get("sources",[]); hits=[str(r.get("id") or r.get("source_id") or "") for r in rows if isinstance(r,dict) and r.get("local_path") and os.path.realpath(r["local_path"])==target]; print(hits[0] if len(hits)==1 else "")' "$TEAM_REPO")"
+[ -n "$TEAM_SOURCE_ID" ] || { echo "team profile has no unique source bound to $TEAM_REPO — run gbrain sources add team --path $TEAM_REPO first"; exit 1; }
+GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain get "$EXPECTED_TEAM_SLUG" --source-id "$TEAM_SOURCE_ID" >/dev/null
 GBRAIN_HOME="$TEAM_BRAIN_HOME" gbrain config set brain.audience shared
 ```
 

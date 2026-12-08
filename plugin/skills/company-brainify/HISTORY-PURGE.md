@@ -36,13 +36,12 @@ if [ -d "$SHARED_REPO_URL" ] && [ "$(realpath "$SHARED_REPO_URL")" = "$PERSONAL_
   echo "SHARED_REPO_URL resolves to personal sync.repo_path ($PERSONAL_REAL) — ABORT"; exit 1
 fi
 
-# Verify reviewed staging tree still matches SHA-256 manifest and bind manifest digest
-(cd "$STAGING" && verify_manifest "$REVIEW_MANIFEST")
-MANIFEST_SHA256="$(hash_one "$REVIEW_MANIFEST" | awk '{print $1}')"
-
-# Allocate an EXCLUSIVE per-preflight directory (retries never overwrite an earlier card's env/refs)
+# Allocate an EXCLUSIVE per-preflight directory and snapshot reviewed manifest + export list inside it
 WORK="$RUN_DIR/purge-work-$(date -u +%Y%m%d-%H%M%SZ)-$$-$RANDOM"
 (umask 077; mkdir "$WORK")
+(umask 077; cp "$REVIEW_MANIFEST" "$WORK/reviewed.sha256"; cp "$EXPORT_LIST" "$WORK/export-list.txt")
+(cd "$STAGING" && verify_manifest "$WORK/reviewed.sha256")
+MANIFEST_SHA256="$(hash_one "$WORK/reviewed.sha256" | awk '{print $1}')"
 
 # 1. Pin live remote refs FIRST, reject custom refs that retain history, and verify mirror backup
 git ls-remote "$SHARED_REPO_URL" > "$WORK/remote-refs.txt"
@@ -166,7 +165,7 @@ set -euo pipefail
 source "$PURGE_RUN_ENV"
 [ "$RUN_ID" = "$EXPECTED_RUN_ID" ] || { echo "RUN_ID mismatch ($RUN_ID != $EXPECTED_RUN_ID) — ABORT"; exit 1; }
 ACTUAL_PLAN_SHA="$( (printf 'RUN_ID=%s\nSHARED_REPO_URL=%s\nDEFAULT_BRANCH=%s\nLEASE=%s\nMANIFEST_SHA256=%s\n' \
-  "$RUN_ID" "$SHARED_REPO_URL" "$DEFAULT_BRANCH" "$LEASE" "$(hash_one "$REVIEW_MANIFEST" | awk '{print $1}')"; cat "$WORK/remote-refs.txt") | hash_one /dev/stdin | awk '{print $1}' )"
+  "$RUN_ID" "$SHARED_REPO_URL" "$DEFAULT_BRANCH" "$LEASE" "$(hash_one "$WORK/reviewed.sha256" | awk '{print $1}')"; cat "$WORK/remote-refs.txt") | hash_one /dev/stdin | awk '{print $1}' )"
 [ "$ACTUAL_PLAN_SHA" = "$EXPECTED_PLAN_SHA" ] || { echo "PURGE_PLAN_SHA256 mismatch (target, refs, or manifest changed) — ABORT"; exit 1; }
 cd "$WORK/shared"
 
@@ -191,7 +190,7 @@ done
 CLEAN="$WORK/clean"
 rm -rf "$CLEAN" && (umask 077; mkdir -p "$CLEAN")
 rsync -a --no-links "$STAGING/" "$CLEAN/"
-(cd "$CLEAN" && verify_manifest "$REVIEW_MANIFEST")
+(cd "$CLEAN" && verify_manifest "$WORK/reviewed.sha256")
 
 # Strip ALL history of every directory AND root-level file recorded in $PURGE_PATHS_FILE
 [ -s "$PURGE_PATHS_FILE" ] || { echo "PURGE_PATHS_FILE empty — ABORT"; exit 1; }
@@ -207,13 +206,13 @@ git branch -m "$DEFAULT_BRANCH"
 rsync -a --no-links --delete --exclude='.git' "$CLEAN/" "./"
 git add -A  # gbrain-allow-shared-tree-git: single-writer history-rewrite clone verified against $EXPORT_LIST
 tracked=$(git -c core.quotePath=false ls-files | LC_ALL=C sort)
-expected=$(LC_ALL=C sort -u "$EXPORT_LIST")
+expected=$(LC_ALL=C sort -u "$WORK/export-list.txt")
 [ "$tracked" = "$expected" ] || { echo "tracked files do not match reviewed EXPORT_LIST exactly — ABORT"; exit 1; }
 git commit -m "Sanitize: re-add verified clean team brain"
 git remote add origin "$SHARED_REPO_URL"
 
 # PRE-PUSH VERIFICATION GATE (all checks must pass BEFORE touching remote!)
-verify_manifest "$REVIEW_MANIFEST"
+verify_manifest "$WORK/reviewed.sha256"
 total_commits="$(git rev-list --all --count)"
 [ "$total_commits" = "1" ] || { echo "expected exactly 1 clean commit across all refs, found $total_commits — ABORT, nothing pushed"; exit 1; }
 git -C "$BACKUP_PATH" log -1 >/dev/null || { echo "backup unreadable — ABORT, nothing pushed"; exit 1; }

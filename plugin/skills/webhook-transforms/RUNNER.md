@@ -67,6 +67,13 @@ function appendLedger(source, rec) {
   fs.appendFileSync(f, JSON.stringify({ ...rec, updatedAt: new Date().toISOString() }) + "\n", { mode: 0o600 });
 }
 
+function archiveReplay(pendingPath, source, eventId) {
+  if (!pendingPath || !fs.existsSync(pendingPath)) return null;
+  const dst = path.join(BASE, "dead-letter", `replay-${Date.now()}-${eventKey(source, eventId).slice(0, 16)}.json`);
+  fs.renameSync(pendingPath, dst);
+  return dst;
+}
+
 function writeDeadLetter(source, eventId, errorCode, extra = {}) {
   const file = path.join(BASE, "dead-letter", `${Date.now()}-${eventKey(source, eventId).slice(0, 16)}.json`);
   const body = { source, eventId, error_code: errorCode, failedAt: new Date().toISOString(), ...extra };
@@ -154,17 +161,17 @@ export function ingest(routeSource, rawBodyBuf, headers) {
       } catch (err) {
         const raw = `${err?.stdout || ""}\n${err?.stderr || ""}`;
         if (/not_found/i.test(raw)) {
-          const dl = writeDeadLetter(doc.source, doc.eventId, "write_request_not_found");
-          appendLedger(doc.source, { ...prev, status: "new", request_id: null });
-          fs.rmSync(pendingPath, { force: true });
+          const replay = archiveReplay(pendingPath, doc.source, doc.eventId);
+          const dl = writeDeadLetter(doc.source, doc.eventId, "write_request_not_found", replay ? { replay_path: replay } : {});
+          appendLedger(doc.source, { ...prev, status: "dead_lettered", request_id: null });
           return { http: 503, status: "dead_lettered", error_code: "write_request_not_found", dead_letter: dl };
         }
         throw err;
       }
       if (st.state === "conflict" || st.state === "failed" || st.state === "cancelled") {
-        const dl = writeDeadLetter(doc.source, doc.eventId, "write_request_" + st.state);
-        appendLedger(doc.source, { ...prev, status: "new", request_id: null });
-        fs.rmSync(pendingPath, { force: true });
+        const replay = archiveReplay(pendingPath, doc.source, doc.eventId);
+        const dl = writeDeadLetter(doc.source, doc.eventId, "write_request_" + st.state, replay ? { replay_path: replay } : {});
+        appendLedger(doc.source, { ...prev, status: "dead_lettered", request_id: null });
         return { http: 503, status: "dead_lettered", error_code: "write_request_" + st.state, dead_letter: dl };
       }
       if (st.state !== "committed") return { http: 202, status: "write_pending", request_id: prev.request_id };
@@ -271,6 +278,11 @@ export function reconcilePending() {
     try {
       const prev = readLedger(meta.source).get(meta.eventId) || { eventId: meta.eventId, status: "write_pending", request_id: meta.request_id, sync_source: meta.sync_source ?? null, timeline_done: [], timeline_slugs: [] };
       if (prev.status === "complete") { fs.rmSync(p, { force: true }); continue; }
+      if (prev.status !== "write_pending" && prev.status !== "page_written") {
+        const replay = archiveReplay(p, meta.source, meta.eventId);
+        results.push({ eventId: meta.eventId, status: prev.status, replay_path: replay });
+        continue;
+      }
       const env = gbrainEnv(meta.sync_source ?? prev.sync_source ?? resolveSyncSource());
       if (prev.status === "write_pending") {
         let st;
@@ -280,7 +292,8 @@ export function reconcilePending() {
         } catch (err) {
           const raw = `${err?.stdout || ""}\n${err?.stderr || ""}`;
           if (/not_found/i.test(raw)) {
-            writeDeadLetter(meta.source, meta.eventId, "write_request_not_found", { replay_path: p });
+            const replay = archiveReplay(p, meta.source, meta.eventId);
+            writeDeadLetter(meta.source, meta.eventId, "write_request_not_found", replay ? { replay_path: replay } : {});
             appendLedger(meta.source, { ...prev, status: "dead_lettered", request_id: null });
             results.push({ eventId: meta.eventId, status: "dead_lettered", error_code: "write_request_not_found" });
             continue;
@@ -288,7 +301,8 @@ export function reconcilePending() {
           throw err;
         }
         if (st.state === "conflict" || st.state === "failed" || st.state === "cancelled") {
-          writeDeadLetter(meta.source, meta.eventId, "write_request_" + st.state, { replay_path: p });
+          const replay = archiveReplay(p, meta.source, meta.eventId);
+          writeDeadLetter(meta.source, meta.eventId, "write_request_" + st.state, replay ? { replay_path: replay } : {});
           appendLedger(meta.source, { ...prev, status: "dead_lettered", request_id: null });
           results.push({ eventId: meta.eventId, status: "dead_lettered", state: st.state });
           continue;
@@ -300,8 +314,8 @@ export function reconcilePending() {
         prev.status = "page_written";
         appendLedger(meta.source, prev);
       }
-      // Downstream finishPageAndSync errors NEVER clear pending or reset page_written
-      results.push(finishPageAndSync(meta, prev, p));
+      // Only confirmed page_written reaches finishPageAndSync; downstream errors keep pending for retry
+      if (prev.status === "page_written") results.push(finishPageAndSync(meta, prev, p));
     } catch (err) {
       const c = classifyError(err);
       writeDeadLetter(meta.source, meta.eventId, c.code);
