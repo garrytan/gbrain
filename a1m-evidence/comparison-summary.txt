@@ -1,0 +1,4 @@
+pglite.tsv: head_rows=116 (44 initial + 72 resumed) base_rows=116 head_pass=3216 base_pass=3216 differing_rows=0 (path, exit, pass, fail, skip; elapsed time excluded)
+pglite-parity-rust.tsv: head_rows=66 base_rows=66 head_pass=609 base_pass=609 differing_rows=0
+pg.tsv: head_rows=116 base_rows=116 head_pass=3245 base_pass=3245 differing_rows=0
+pg-parity-rust.tsv: head_rows=66 base_rows=66 head_pass=610 base_pass=610 differing_rows=0

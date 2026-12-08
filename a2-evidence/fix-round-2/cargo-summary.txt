@@ -1,0 +1,3 @@
+cargo test --manifest-path rust/Cargo.toml
+exit=0
+3510 passed, 0 failed, 24 ignored

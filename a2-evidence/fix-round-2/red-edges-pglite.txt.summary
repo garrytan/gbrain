@@ -1,0 +1,48 @@
+error: expected a refusal, but the call succeeded
+(fail) managed failback edges, PGLite primary > C1: a relation emptied on the Rust engine after the copy fails the verify > C1: a relation emptied on the Rust engine after the copy fails the verify [1509.47ms]
+error: duplicate key value violates unique constraint "persistence_effects_request_id_kind_key"
+(fail) managed failback edges, PGLite primary > C2: a queued effect on the Rust engine refuses managed_not_drained > C2: a queued effect on the Rust engine refuses managed_not_drained [3.44ms]
+error: expected a refusal, but the call succeeded
+(fail) managed failback edges, PGLite primary > C2: a worktree refresh not finished on the Rust engine refuses managed_not_drained > C2: a worktree refresh not finished on the Rust engine refuses managed_not_drained [224.26ms]
+error: expect(received).toEqual(expected)
+- Expected  - 1
++ Received  + 1
+(fail) managed failback edges, PGLite primary > C3: a sync hold and an import provenance record follow their page to its old-primary id > C3: a sync hold and an import provenance record follow their page to its old-primary id [1469.16ms]
+error: The swap is refused: the managed copy stopped with 23503: insert or update on table "persistence_requests" violates foreign key constraint "persistence_requests_deferred_refresh_id_fkey" [record: state=planned error={"state":"planned","code":"23503","reason":"failback_unavailable","diagnostic_id":"18d963ff","at":"2026-12-08T11:20:27.512Z"}]
+(fail) managed failback edges, PGLite primary > C4: a request that names a refresh is copied after the refresh > C4: a request that names a refresh is copied after the refresh [296.41ms]
+error: The swap is refused: the managed copy stopped with writer_not_quiesced: writer_not_quiesced: canonical owner capability must be revalidated [record: state=planned error={"state":"planned","code":"writer_not_quiesced","reason":"failback_unavailable","diagnostic_id":"2c237079","at":"2026-12-08T11:20:31.794Z"}]
+(fail) managed failback edges, PGLite primary > C5: a skill request is copied when its worktree changed owner epoch on the Rust engine [4300.04ms]
+error: expect(received).toBe(expected)
+Expected: 1
+Received: 2
+(fail) managed failback edges, PGLite primary > C6: a request naming a page made on the Rust engine: the plan and the run both keep its page id > C6: a request naming a page made on the Rust engine: the plan and the run both keep its page id [168.91ms]
+error: expect(received).toBe(expected)
+Expected: 1
+Received: 0
+(fail) managed failback edges, PGLite primary > C6: a request naming a page deleted on the Rust engine: the plan and the run both clear its page id > C6: a request naming a page deleted on the Rust engine: the plan and the run both clear its page id [177.19ms]
+error: expect(received).toBe(expected)
+Expected: "c7d32f80db4a6625"
+Received: "02dab24250fd0dbf"
+(fail) managed failback edges, PGLite primary > C6: the export digest of the plan does not change once the content was copied > C6: the export digest of the plan does not change once the content was copied [433.66ms]
+error: expected a refusal, but the call succeeded
+(fail) managed failback edges, PGLite primary > C7: a managed binding on the Rust engine makes the failback managed even when both mode records read unmanaged [3669.57ms]
+error: expect(received).toBe(expected)
+Expected: "rust"
+Received: "pglite"
+(fail) managed failback edges, PGLite primary > C8: a content read that fails in the last check moves the config back to Rust and records the stop > C8: a content read that fails in the last check moves the config back to Rust and records the stop [1278.39ms]
+error: expect(received).toEqual(expected)
+- Expected  - 2
++ Received  + 2
+(fail) managed failback edges, PGLite primary > C8: a typed managed refusal in the last check is recorded on disk > C8: a typed managed refusal in the last check is recorded on disk [1284.05ms]
+error: graduation_in_progress: this database is fenced by gbrain engine graduation run 00000000-0000-4000-8000-00000000fb01; writes are refused until the run grants it authority
+(fail) managed failback edges, PGLite primary > N3: the old primary's writer version cutoff reads the same in any session time zone > N3: the old primary's writer version cutoff reads the same in any session time zone [1.83ms]
+error: expect(received).toBe(expected)
+Expected: "managed_storage"
+Received: undefined
+(fail) managed failback edges, PGLite primary > N8: with the switch off, failback refuses managed_storage before it reads the content > N8: with the switch off, failback refuses managed_storage before it reads the content [1.78ms]
+error: expected a refusal, but the call succeeded
+(fail) managed failback edges, PGLite primary > N10: a stranded run refuses when the route is overridden, and moves the config back to Rust > N10: a stranded run refuses when the route is overridden, and moves the config back to Rust [1298.41ms]
+error: expected a refusal, but the call succeeded
+(fail) managed failback edges, PGLite primary > N10: a stranded run refuses a plan hash it was not given > N10: a stranded run refuses a plan hash it was not given [1369.55ms]
+ 0 pass
+ 16 fail

@@ -1,0 +1,141 @@
+error: expected a refusal, but the call succeeded
+(fail) managed failback edges, PGLite primary > C1: a relation emptied on the Rust engine after the copy fails the verify > C1: a relation emptied on the Rust engine after the copy fails the verify [1447.26ms]
+error: expected a refusal, but the call succeeded
+(fail) managed failback edges, PGLite primary > C2: a queued effect on the Rust engine refuses managed_not_drained > C2: a queued effect on the Rust engine refuses managed_not_drained [150.59ms]
+error: expected a refusal, but the call succeeded
+(fail) managed failback edges, PGLite primary > C2: a worktree refresh not finished on the Rust engine refuses managed_not_drained > C2: a worktree refresh not finished on the Rust engine refuses managed_not_drained [180.12ms]
+error: expect(received).toEqual(expected)
+- Expected  - 1
++ Received  + 1
+(fail) managed failback edges, PGLite primary > C3: a sync hold and an import provenance record follow their page to its old-primary id > C3: a sync hold and an import provenance record follow their page to its old-primary id [1285.04ms]
+error: The swap is refused: the managed copy stopped with 23503: insert or update on table "persistence_requests" violates foreign key constraint "persistence_requests_deferred_refresh_id_fkey" [record: state=planned error={"state":"planned","code":"23503","reason":"failback_unavailable","diagnostic_id":"2d76bb7f","at":"2026-12-08T11:31:19.444Z"}]
+(fail) managed failback edges, PGLite primary > C4: a request that names a refresh is copied after the refresh > C4: a request that names a refresh is copied after the refresh [334.68ms]
+error: The swap is refused: the managed copy stopped with writer_not_quiesced: writer_not_quiesced: canonical owner capability must be revalidated [record: state=planned error={"state":"planned","code":"writer_not_quiesced","reason":"failback_unavailable","diagnostic_id":"928637d6","at":"2026-12-08T11:31:23.375Z"}]
+(fail) managed failback edges, PGLite primary > C5: a skill request is copied when its worktree changed owner epoch on the Rust engine [3941.75ms]
+error: expect(received).toBe(expected)
+Expected: 1
+Received: 2
+(fail) managed failback edges, PGLite primary > C6: a request naming a page made on the Rust engine: the plan and the run both keep its page id > C6: a request naming a page made on the Rust engine: the plan and the run both keep its page id [163.87ms]
+error: expect(received).toBe(expected)
+Expected: 1
+Received: 0
+(fail) managed failback edges, PGLite primary > C6: a request naming a page deleted on the Rust engine: the plan and the run both clear its page id > C6: a request naming a page deleted on the Rust engine: the plan and the run both clear its page id [192.32ms]
+error: expect(received).toBe(expected)
+Expected: "4a51c18308b86655"
+Received: "d17bddf9e379f559"
+(fail) managed failback edges, PGLite primary > C6: the export digest of the plan does not change once the content was copied > C6: the export digest of the plan does not change once the content was copied [455.62ms]
+error: expected a refusal, but the call succeeded
+(fail) managed failback edges, PGLite primary > C7: a managed binding on the Rust engine makes the failback managed even when both mode records read unmanaged [3609.59ms]
+error: expect(received).toBe(expected)
+Expected: "rust"
+Received: "pglite"
+(fail) managed failback edges, PGLite primary > C8: a content read that fails in the last check moves the config back to Rust and records the stop > C8: a content read that fails in the last check moves the config back to Rust and records the stop [1285.93ms]
+error: expect(received).toEqual(expected)
+- Expected  - 2
++ Received  + 2
+(fail) managed failback edges, PGLite primary > C8: a typed managed refusal in the last check is recorded on disk > C8: a typed managed refusal in the last check is recorded on disk [1359.49ms]
+error: expect(received).toBe(expected)
+Expected: "2026-01-02T03:04:05.123456Z"
+Received: "01/01/2026 19:04:05.123456 PST"
+(fail) managed failback edges, PGLite primary > N3: the old primary's writer version cutoff reads the same in any session time zone > N3: the old primary's writer version cutoff reads the same in any session time zone [3.04ms]
+error: expect(received).toBe(expected)
+Expected: "managed_storage"
+Received: undefined
+(fail) managed failback edges, PGLite primary > N8: with the switch off, failback refuses managed_storage before it reads the content > N8: with the switch off, failback refuses managed_storage before it reads the content [1.04ms]
+error: expected a refusal, but the call succeeded
+(fail) managed failback edges, PGLite primary > N10: a stranded run refuses when the route is overridden, and moves the config back to Rust > N10: a stranded run refuses when the route is overridden, and moves the config back to Rust [1327.32ms]
+error: expected a refusal, but the call succeeded
+(fail) managed failback edges, PGLite primary > N10: a stranded run refuses a plan hash it was not given > N10: a stranded run refuses a plan hash it was not given [1471.55ms]
+error: expected a refusal, but the call succeeded
+(fail) managed failback edges, Postgres primary > C1: a relation emptied on the Rust engine after the copy fails the verify > C1: a relation emptied on the Rust engine after the copy fails the verify [1399.25ms]
+error: expected a refusal, but the call succeeded
+(fail) managed failback edges, Postgres primary > C2: a queued effect on the Rust engine refuses managed_not_drained > C2: a queued effect on the Rust engine refuses managed_not_drained [166.56ms]
+error: expected a refusal, but the call succeeded
+(fail) managed failback edges, Postgres primary > C2: a worktree refresh not finished on the Rust engine refuses managed_not_drained > C2: a worktree refresh not finished on the Rust engine refuses managed_not_drained [143.10ms]
+error: expect(received).toEqual(expected)
+- Expected  - 1
++ Received  + 1
+(fail) managed failback edges, Postgres primary > C3: a sync hold and an import provenance record follow their page to its old-primary id > C3: a sync hold and an import provenance record follow their page to its old-primary id [1742.07ms]
+error: The swap is refused: the managed copy stopped with 23503: insert or update on table "persistence_requests" violates foreign key constraint "persistence_requests_deferred_refresh_id_fkey" [record: state=planned error={"state":"planned","code":"23503","reason":"failback_unavailable","diagnostic_id":"15375be4","at":"2026-12-08T11:32:45.827Z"}]
+(fail) managed failback edges, Postgres primary > C4: a request that names a refresh is copied after the refresh > C4: a request that names a refresh is copied after the refresh [306.70ms]
+error: The swap is refused: the managed copy stopped with writer_not_quiesced: writer_not_quiesced: canonical owner capability must be revalidated [record: state=planned error={"state":"planned","code":"writer_not_quiesced","reason":"failback_unavailable","diagnostic_id":"5873a7d4","at":"2026-12-08T11:32:53.083Z"}]
+(fail) managed failback edges, Postgres primary > C5: a skill request is copied when its worktree changed owner epoch on the Rust engine [7224.58ms]
+error: expect(received).toBe(expected)
+Expected: 1
+Received: 2
+(fail) managed failback edges, Postgres primary > C6: a request naming a page made on the Rust engine: the plan and the run both keep its page id > C6: a request naming a page made on the Rust engine: the plan and the run both keep its page id [154.35ms]
+error: expect(received).toBe(expected)
+Expected: 1
+Received: 0
+(fail) managed failback edges, Postgres primary > C6: a request naming a page deleted on the Rust engine: the plan and the run both clear its page id > C6: a request naming a page deleted on the Rust engine: the plan and the run both clear its page id [155.82ms]
+error: expect(received).toBe(expected)
+Expected: "170daf40b80a1822"
+Received: "04a3652e1bdaf5ab"
+(fail) managed failback edges, Postgres primary > C6: the export digest of the plan does not change once the content was copied > C6: the export digest of the plan does not change once the content was copied [393.66ms]
+error: expected a refusal, but the call succeeded
+(fail) managed failback edges, Postgres primary > C7: a managed binding on the Rust engine makes the failback managed even when both mode records read unmanaged [7114.35ms]
+error: expect(received).toBe(expected)
+Expected: "rust"
+Received: "postgres"
+(fail) managed failback edges, Postgres primary > C8: a content read that fails in the last check moves the config back to Rust and records the stop > C8: a content read that fails in the last check moves the config back to Rust and records the stop [1272.17ms]
+error: expect(received).toEqual(expected)
+- Expected  - 2
++ Received  + 2
+(fail) managed failback edges, Postgres primary > C8: a typed managed refusal in the last check is recorded on disk > C8: a typed managed refusal in the last check is recorded on disk [1372.84ms]
+error: expect(received).toBe(expected)
+Expected: "2026-01-02T03:04:05.123456Z"
+Received: "01/01/2026 19:04:05.123456 PST"
+(fail) managed failback edges, Postgres primary > N3: the old primary's writer version cutoff reads the same in any session time zone > N3: the old primary's writer version cutoff reads the same in any session time zone [2.81ms]
+error: expect(received).toBe(expected)
+Expected: "managed_storage"
+Received: undefined
+(fail) managed failback edges, Postgres primary > N8: with the switch off, failback refuses managed_storage before it reads the content > N8: with the switch off, failback refuses managed_storage before it reads the content [1.27ms]
+error: expected a refusal, but the call succeeded
+(fail) managed failback edges, Postgres primary > N10: a stranded run refuses when the route is overridden, and moves the config back to Rust > N10: a stranded run refuses when the route is overridden, and moves the config back to Rust [1454.72ms]
+error: expected a refusal, but the call succeeded
+(fail) managed failback edges, Postgres primary > N10: a stranded run refuses a plan hash it was not given > N10: a stranded run refuses a plan hash it was not given [1331.56ms]
+(pass) managed failback edges, Postgres primary under row security > N4: a row hidden by a policy stops the copy instead of surviving it [7387.99ms]
+error: expect(received).toBe(expected)
+Expected: 1
+Received: 2
+(fail) managed failback copy, PGLite primary > T10: a request page id is the primary's page id, or null when the page is not there, and the plan counts the null > T10: a request page id is the primary's page id, or null when the page is not there, and the plan counts the null [161.57ms]
+error: expect(received).toBe(expected)
+Expected: 1
+Received: 2
+(fail) managed failback copy, Postgres primary > T10: a request page id is the primary's page id, or null when the page is not there, and the plan counts the null > T10: a request page id is the primary's page id, or null when the page is not there, and the plan counts the null [152.49ms]
+(fail) managed failback edges, PGLite primary > C1: a relation emptied on the Rust engine after the copy fails the verify > C1: a relation emptied on the Rust engine after the copy fails the verify [1447.26ms]
+(fail) managed failback edges, PGLite primary > C2: a queued effect on the Rust engine refuses managed_not_drained > C2: a queued effect on the Rust engine refuses managed_not_drained [150.59ms]
+(fail) managed failback edges, PGLite primary > C2: a worktree refresh not finished on the Rust engine refuses managed_not_drained > C2: a worktree refresh not finished on the Rust engine refuses managed_not_drained [180.12ms]
+(fail) managed failback edges, PGLite primary > C3: a sync hold and an import provenance record follow their page to its old-primary id > C3: a sync hold and an import provenance record follow their page to its old-primary id [1285.04ms]
+(fail) managed failback edges, PGLite primary > C4: a request that names a refresh is copied after the refresh > C4: a request that names a refresh is copied after the refresh [334.68ms]
+(fail) managed failback edges, PGLite primary > C5: a skill request is copied when its worktree changed owner epoch on the Rust engine [3941.75ms]
+(fail) managed failback edges, PGLite primary > C6: a request naming a page made on the Rust engine: the plan and the run both keep its page id > C6: a request naming a page made on the Rust engine: the plan and the run both keep its page id [163.87ms]
+(fail) managed failback edges, PGLite primary > C6: a request naming a page deleted on the Rust engine: the plan and the run both clear its page id > C6: a request naming a page deleted on the Rust engine: the plan and the run both clear its page id [192.32ms]
+(fail) managed failback edges, PGLite primary > C6: the export digest of the plan does not change once the content was copied > C6: the export digest of the plan does not change once the content was copied [455.62ms]
+(fail) managed failback edges, PGLite primary > C7: a managed binding on the Rust engine makes the failback managed even when both mode records read unmanaged [3609.59ms]
+(fail) managed failback edges, PGLite primary > C8: a content read that fails in the last check moves the config back to Rust and records the stop > C8: a content read that fails in the last check moves the config back to Rust and records the stop [1285.93ms]
+(fail) managed failback edges, PGLite primary > C8: a typed managed refusal in the last check is recorded on disk > C8: a typed managed refusal in the last check is recorded on disk [1359.49ms]
+(fail) managed failback edges, PGLite primary > N3: the old primary's writer version cutoff reads the same in any session time zone > N3: the old primary's writer version cutoff reads the same in any session time zone [3.04ms]
+(fail) managed failback edges, PGLite primary > N8: with the switch off, failback refuses managed_storage before it reads the content > N8: with the switch off, failback refuses managed_storage before it reads the content [1.04ms]
+(fail) managed failback edges, PGLite primary > N10: a stranded run refuses when the route is overridden, and moves the config back to Rust > N10: a stranded run refuses when the route is overridden, and moves the config back to Rust [1327.32ms]
+(fail) managed failback edges, PGLite primary > N10: a stranded run refuses a plan hash it was not given > N10: a stranded run refuses a plan hash it was not given [1471.55ms]
+(fail) managed failback edges, Postgres primary > C1: a relation emptied on the Rust engine after the copy fails the verify > C1: a relation emptied on the Rust engine after the copy fails the verify [1399.25ms]
+(fail) managed failback edges, Postgres primary > C2: a queued effect on the Rust engine refuses managed_not_drained > C2: a queued effect on the Rust engine refuses managed_not_drained [166.56ms]
+(fail) managed failback edges, Postgres primary > C2: a worktree refresh not finished on the Rust engine refuses managed_not_drained > C2: a worktree refresh not finished on the Rust engine refuses managed_not_drained [143.10ms]
+(fail) managed failback edges, Postgres primary > C3: a sync hold and an import provenance record follow their page to its old-primary id > C3: a sync hold and an import provenance record follow their page to its old-primary id [1742.07ms]
+(fail) managed failback edges, Postgres primary > C4: a request that names a refresh is copied after the refresh > C4: a request that names a refresh is copied after the refresh [306.70ms]
+(fail) managed failback edges, Postgres primary > C5: a skill request is copied when its worktree changed owner epoch on the Rust engine [7224.58ms]
+(fail) managed failback edges, Postgres primary > C6: a request naming a page made on the Rust engine: the plan and the run both keep its page id > C6: a request naming a page made on the Rust engine: the plan and the run both keep its page id [154.35ms]
+(fail) managed failback edges, Postgres primary > C6: a request naming a page deleted on the Rust engine: the plan and the run both clear its page id > C6: a request naming a page deleted on the Rust engine: the plan and the run both clear its page id [155.82ms]
+(fail) managed failback edges, Postgres primary > C6: the export digest of the plan does not change once the content was copied > C6: the export digest of the plan does not change once the content was copied [393.66ms]
+(fail) managed failback edges, Postgres primary > C7: a managed binding on the Rust engine makes the failback managed even when both mode records read unmanaged [7114.35ms]
+(fail) managed failback edges, Postgres primary > C8: a content read that fails in the last check moves the config back to Rust and records the stop > C8: a content read that fails in the last check moves the config back to Rust and records the stop [1272.17ms]
+(fail) managed failback edges, Postgres primary > C8: a typed managed refusal in the last check is recorded on disk > C8: a typed managed refusal in the last check is recorded on disk [1372.84ms]
+(fail) managed failback edges, Postgres primary > N3: the old primary's writer version cutoff reads the same in any session time zone > N3: the old primary's writer version cutoff reads the same in any session time zone [2.81ms]
+(fail) managed failback edges, Postgres primary > N8: with the switch off, failback refuses managed_storage before it reads the content > N8: with the switch off, failback refuses managed_storage before it reads the content [1.27ms]
+(fail) managed failback edges, Postgres primary > N10: a stranded run refuses when the route is overridden, and moves the config back to Rust > N10: a stranded run refuses when the route is overridden, and moves the config back to Rust [1454.72ms]
+(fail) managed failback edges, Postgres primary > N10: a stranded run refuses a plan hash it was not given > N10: a stranded run refuses a plan hash it was not given [1331.56ms]
+(fail) managed failback copy, PGLite primary > T10: a request page id is the primary's page id, or null when the page is not there, and the plan counts the null > T10: a request page id is the primary's page id, or null when the page is not there, and the plan counts the null [161.57ms]
+(fail) managed failback copy, Postgres primary > T10: a request page id is the primary's page id, or null when the page is not there, and the plan counts the null > T10: a request page id is the primary's page id, or null when the page is not there, and the plan counts the null [152.49ms]
+ 63 pass
+ 34 fail

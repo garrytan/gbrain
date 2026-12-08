@@ -48,10 +48,24 @@ At `afef181119`:
 - 118/118 guards passed at head; master baseline passed 117/118. Bytecode parity failed on the first head run and master, then passed all 14 commands on the head rerun. Treat this as flaky.
 - `bun test test/rust-engine-store-boundaries.test.ts`: 281 passed, 0 failed.
 - Storage format tests passed: fresh 25, seeded 26, carried 26. No format bump.
-- Swap/Rust Bun suites and unmanaged byte comparison: pending.
+- Recorded suite comparison against master `72efafbb62` (per-file path, exit, pass, fail and skip; elapsed time excluded):
+
+  | Lane | Head passed | Master passed | Different rows |
+  |---|---:|---:|---:|
+  | PGLite, first 44 files | 1,157 | 1,157 | 0 |
+  | PGLite, next 72 files | 2,059 | 2,059 | 0 |
+  | PGLite with Rust parity, 66 files | 609 | 609 | 0 |
+  | Postgres, 116 files | 3,245 | 3,245 | 0 |
+  | Postgres with Rust parity, 66 files | 610 | 610 | 0 |
+
+- Every guard command and its head/base result appears in [guards-compare.md](guards-compare.md): 118 head passes; 117 baseline passes and one flaky bytecode check.
+- Serial-file manifest check at the pinned A1 head: 11 passed, 0 failed.
+- A2 review findings N3/N4/C9/C11 have no live hit in this Rust-only slice. The TypeScript serial-file gaps belong to the later slice.
+- The current session checked the pinned A1 head and the recorded per-file comparison. It did not rerun all inherited suites or guards.
+- No PR was opened and no `/ship` receipt exists for this draft. The final pushed PR head still needs its shipping checks.
 
 The first cargo test was interrupted for disk cleanup, not recorded as a pass. The completed run uses no test debug symbols.
-The literal Rust-source comparison against the previous A1 is not empty: the master cut retains 28 newer master source files and master journal changes. The A1 journal patch is identical; all other A1 crate source is identical. The boundary exception commit changes no crate source.
+The literal Rust-source comparison against the previous A1 is not empty: the master cut retains 28 newer master source files and master journal changes. The A1 journal patch is identical; other A1 crate changes match the previous slice after accounting for retained master files. One listed embed-backfill path is absent on both compared trees, not byte-identical file content. The identity claim is qualified, not a literal zero-diff claim. The boundary exception commit changes no crate source.
 Source additions excluding test files and inline test modules: 2,874 Rust lines (comments and blank lines included), 0 TypeScript lines.
 
 ## Out-of-Scope Feedback

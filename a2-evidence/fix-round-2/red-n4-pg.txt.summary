@@ -1,0 +1,6 @@
+error: expect(received).toContain(expected)
+Expected to contain: "row-level security"
+Received: "must be owner of relation page_generation_clock [record: state=switched error=null]"
+(fail) managed failback edges, Postgres primary under row security > N4: a row hidden by a policy stops the copy instead of surviving it [9249.57ms]
+ 0 pass
+ 1 fail

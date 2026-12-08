@@ -1,0 +1,8 @@
+error: expected a refusal, but the call succeeded
+(fail) managed failback edges, PGLite primary > C2: a queued effect on the Rust engine refuses managed_not_drained > C2: a queued effect on the Rust engine refuses managed_not_drained [210.11ms]
+error: expect(received).toBe(expected)
+Expected: "2026-01-02T03:04:05.123456Z"
+Received: "01/01/2026 19:04:05.123456 PST"
+(fail) managed failback edges, PGLite primary > N3: the old primary's writer version cutoff reads the same in any session time zone > N3: the old primary's writer version cutoff reads the same in any session time zone [2.85ms]
+ 0 pass
+ 2 fail

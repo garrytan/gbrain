@@ -1,0 +1,3 @@
+(pass) managed failback edges, Postgres primary under row security > N4: a row hidden by a policy stops the copy instead of surviving it [8450.01ms]
+ 1 pass
+ 0 fail

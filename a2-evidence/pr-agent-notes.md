@@ -29,3 +29,17 @@ progress lines; `test/engine-swap-unmanaged-failback-bytes.test.ts` passes uncha
 lock is the same and the selected value was never read.
 
 Separate one-line fix: 09edf71ae4 changes the mode-record lock to `SELECT 1 ... FOR UPDATE` (the same row lock); the reader-guard failure it fixes came from ed43401fa8, not from the failback-strand fix.
+
+### Combined fix round after review
+
+See [fix-round-2.md](fix-round-2.md) for the finding map, red-first qualifications, choices and limits.
+Regression commits: `87b7487cac`, `2ab826b67e`. Fix commits: `b116948417`, `ed4145e79c`.
+The guide follows the revised page references and protocol registration at `c473474e7f`.
+
+The older notes above describe the previous head. The CLI tests and unmanaged-byte tests now inject a read-only SQL export for their stand-in Rust engine. The production CLI uses its native Rust export. No unmanaged output literal changed.
+
+A real Rust journal request now runs in the managed failback serial test. It is admitted and cancelled on Rust before failback; the primary receives the terminal request under the page's primary id.
+
+Verification initially found a missing Postgres lane for the new edge file. The follow-up registers that file in `test/postgres-unit-arms.txt`. The corrected verify result is 111 pass, 0 fail, 1 explicit skip.
+
+The findings share two regression commits and one main fix commit. This differs from the requested one-pair-per-finding granularity. No migration or trigger change was needed. No PR or merge operation ran.

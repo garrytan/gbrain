@@ -1,0 +1,5 @@
+thread 'persistence::carry::tests::export::a_json_null_in_a_not_null_jsonb_column_exports_as_json_null_not_sql_null' (178576) panicked at crates/gbrain-store/src/persistence/carry/tests/export.rs:416:9:
+  left: None
+ right: Some("null")
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1733 filtered out; finished in 0.02s
+error: test failed, to rerun pass `-p gbrain-store --lib`

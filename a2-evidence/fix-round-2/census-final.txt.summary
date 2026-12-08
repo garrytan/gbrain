@@ -1,0 +1,1 @@
+addon job of .github/workflows/rust-engine.yml: every addon test file is in a pool lane or on a documented exclusion, every lane file and script exists, every GBRAIN_ variable is read by the source, every receipt is checked
