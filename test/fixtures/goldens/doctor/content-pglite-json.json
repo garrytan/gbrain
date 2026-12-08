@@ -5034,7 +5034,7 @@
         {
           "category": "brain",
           "elapsed_ms": "<volatile>",
-          "message": "25 retrieval-affecting file(s) changed since HEAD: src/core/search/alias-hop.ts, src/core/search/collapse.ts, src/core/search/config-values.ts, …. Re-run `gbrain eval run-all` after committing these changes.",
+          "message": "No retrieval-affecting files changed in working tree.",
           "name": "eval_drift",
           "priority": "hygiene",
           "status": "ok"
