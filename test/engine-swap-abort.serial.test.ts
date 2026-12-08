@@ -94,6 +94,21 @@ const writeConfig = (w: World, config: Record<string, unknown>): void => writeFi
       await closeWorlds();
     }
   }, 240_000);
+
+  test('a run whose switch was undone after a failed route probe: a managed run names --abort next to --resume, an unmanaged run\'s advice is unchanged', async () => {
+    for (const managed of [true, false]) {
+      const w = await open({ ...(managed ? { managedSwapEnv: '1' } : {}), prober: async () => ({ effective_engine: 'pglite', database_path: null, ok: true }) as never });
+      if (managed) await managedRows(w.primary, { publication: 'registered' });
+      const refused = await (managed ? runManaged(w) : runUnmanaged(w)) as OperationError;
+      expect(refused.reason).toBe('verification_incomplete');
+      expect(String(refused.why)).toContain('The switch was undone at once');
+      expect(String(refused.why).includes('gbrain engine swap --to rust --abort')).toBe(managed);
+      const record = readSwapRecord(w.deps.recordPath)!;
+      expect(record.state).toBe('verified');
+      expect(record.error!.code).toBe('route_probe_failed');
+      await closeWorlds();
+    }
+  }, 240_000);
 });
 
 describe('--abort refuses a config that names another database', () => {

@@ -441,7 +441,7 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
           record.state = 'verified';
           fail(record, deps, 'switched', 'route_probe_failed', 'verification_incomplete');
           throw swapRefusal('verification_incomplete', `a fresh process did not open the Rust engine at the store (it saw ${probe.effective_engine ?? 'no engine'}${probe.ok ? '' : ', probe failed'}).`,
-            'The switch was undone at once, so the old engine keeps authority; both engines stay fenced, so nothing written is lost. Run --resume after fixing what the probe names.');
+            `The switch was undone at once, so the old engine keeps authority; both engines stay fenced, so nothing written is lost. Run --resume after fixing what the probe names.${giveUp(record)}`);
         }
         try {
           await storeFence(deps, 'accept', record.run_id);
