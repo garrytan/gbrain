@@ -69,3 +69,24 @@ export function readSearchStats(exec: LegacyUnscopedRead, cutoffDate: string): P
     [cutoffDate],
   );
 }
+
+export interface McpLifetimeUsageRow { token_name: string; requests: number; last_used_at: unknown }
+
+const LIFETIME_WITH_ROLLUP_SQL = `SELECT token_name, sum(n)::bigint AS requests, max(newest) AS last_used_at FROM (
+    SELECT token_name, count(*)::bigint AS n, max(created_at) AS newest
+      FROM mcp_request_log WHERE token_name = ANY($1::text[]) GROUP BY token_name
+    UNION ALL
+    SELECT token_name, requests, last_used_at FROM mcp_request_log_rollup WHERE token_name = ANY($1::text[])
+  ) u GROUP BY token_name ORDER BY token_name COLLATE "C"`;
+
+const LIFETIME_KEPT_ONLY_SQL = `SELECT token_name, count(*)::bigint AS requests, max(created_at) AS last_used_at
+    FROM mcp_request_log WHERE token_name = ANY($1::text[]) GROUP BY token_name ORDER BY token_name COLLATE "C"`;
+
+export async function readMcpLifetimeUsage(exec: LegacyUnscopedRead, tokenNames: readonly string[]): Promise<McpLifetimeUsageRow[]> {
+  const [probe] = await exec.executeRaw<{ present: boolean }>("SELECT to_regclass('mcp_request_log_rollup') IS NOT NULL AS present");
+  const rows = await exec.executeRaw<{ token_name: string; requests: number | string; last_used_at: unknown }>(
+    probe?.present === true ? LIFETIME_WITH_ROLLUP_SQL : LIFETIME_KEPT_ONLY_SQL,
+    [[...tokenNames]],
+  );
+  return rows.map((r) => ({ token_name: r.token_name, requests: Number(r.requests), last_used_at: r.last_used_at ?? null }));
+}

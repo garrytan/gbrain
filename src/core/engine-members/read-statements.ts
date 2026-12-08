@@ -1,3 +1,4 @@
+import type {McpLifetimeUsageRow} from '../engine-sql/telemetry.ts';
 import type * as HandoverSql from '../engine-sql/handover-reads.ts';
 import type { SiblingCandidateQuery,SiblingCandidateRow } from '../engine-sql/entity-reads.ts';
 import type { FactWithdrawalClaim, FactWithdrawalClaimSpec } from '../engine.ts';
@@ -15,6 +16,7 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  readMcpLifetimeUsage(tokenNames: readonly string[]): Promise<McpLifetimeUsageRow[]>;
   listMemberSourceRows(memberId: string | null): Promise<HandoverSql.MemberSourceRow[]>;
   listHandoverReaderPages(principals: readonly string[], limit: number): Promise<HandoverSql.HandoverReaderPage[]>;
   readRetainedSources(sourceIds: readonly string[]): Promise<string[]>;
