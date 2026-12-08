@@ -1,0 +1,4 @@
+---
+kind: default
+---
+Search, query, and recall now parse inline exclusions (-word and -"phrase") through one shared operator parser across keyword, vector, title, relational, exact-lookup, alias-fanout, facts, and expanded evidence delivery paths. Excluded terms are stripped before query embedding so semantic search no longer retrieves excluded topics, exclusions are distributed across OR branches and keyless OR fallbacks, and parsed operators echo under _meta.retrieval.operators. Leading-dash literals such as -5, -3.14, -20%, --flag, -#tag, -@handle, and lone dashes are now kept positive in both keyword full-text search and semantic search instead of being negated by PostgreSQL websearch_to_tsquery. Inline path: and -path: folder filters and CJK exclusions under match keyword are refused with invalid_params and actionable fixes pointing to find_pages or hybrid search until unified multi-engine folder pushdown ships.

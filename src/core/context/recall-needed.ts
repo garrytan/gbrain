@@ -143,10 +143,11 @@ function receiptBase(p: RecallNeededPrepared, identityHit: boolean): Omit<Receip
 /** The keyword-only search S6 fires: no embedding call, nested decide slots off, world-only safe chunks, the hook's source. */
 async function fireRetrieval(engine: BrainEngine, p: RecallNeededPrepared, ctx: RecallApplyContext, deadlineAt: number): Promise<ReflexPointer[] | typeof LATE> {
   const { hybridSearch } = await import('../search/hybrid.ts');
-  const search = hybridSearch(engine, ctx.prompt, {
+  const { withLiteralQueryOperators } = await import('../search/query-operators.ts');
+  const search = hybridSearch(engine, ctx.prompt, withLiteralQueryOperators({
     limit: RECALL_FIRE_LIMIT, expansion: false, sourceId: p.sourceId, excludePrivate: true, requireSafeChunks: true,
     decide: { off: true, keywordOnly: true },
-  });
+  }));
   const results = await settleBy(search.catch(() => [] as SearchResult[]), deadlineAt);
   if (results === LATE) return LATE;
   const prior = ctx.priorContextText?.toLowerCase() ?? '';
