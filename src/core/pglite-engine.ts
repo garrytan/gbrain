@@ -1,3 +1,4 @@
+import * as topologyStoreImpl from './engine-sql/topology-store.ts';
 import * as gitDurabilityImpl from './engine-sql/git-durability.ts';
 import * as persistenceAdmissionImpl from './engine-sql/persistence-admission.ts';
 import * as fenceRepairRecordsImpl from './engine-sql/fence-repair-records.ts';
@@ -1787,6 +1788,7 @@ export class PGLiteEngine implements BrainEngine {
   readRefreshTiming(refreshId: string) { return persistenceAdmissionImpl.readRefreshTiming(this, refreshId); }
   countHeldBehindImport(sourceId: string, principal: { kind: string; id: string } | null) { return persistenceAdmissionImpl.countHeldBehindImport(this, sourceId, principal); }
   gitDurabilityStore() { return gitDurabilityImpl.gitDurabilityStore(this); }
+  topologyStore() { return topologyStoreImpl.topologyStore(this); }
   readOpCheckpointRecords(op: string, fingerprints: readonly string[]) { return opCheckpointImpl.readOpCheckpointRecords(this, op, fingerprints); }
   writeOpCheckpointRecords(op: string, rows: ReadonlyArray<{ fingerprint: string; record: unknown }>) { return opCheckpointImpl.writeOpCheckpointRecords(this, op, rows); }
   readOpCheckpointRecord(op: string, fingerprint: string, opts?: { freshWithinDays?: number }) { return writeMiscImpl.readOpCheckpointRecord(this.writeMiscReads, op, fingerprint, opts); }

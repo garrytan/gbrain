@@ -128,3 +128,15 @@ export function toSource<T extends object>(source: T): T {
   const { incarnation: _incarnation, ...rest } = source as Row;
   return withDates(rest as T, ['last_sync_at']);
 }
+
+const REQUEST_DATES = ['claim_expires_at', 'created_at', 'updated_at', 'completed_at', 'published_at', 'next_attempt_at'];
+
+/** A stored write-journal request row as PGLite returns it: the timestamps as Dates, every other column as stored. */
+export function requestRow<R extends object>(row: unknown): R | null {
+  return row === null || row === undefined ? null : withDates(row as R, REQUEST_DATES);
+}
+
+/** A stored topology change row as PGLite returns it: created_at and updated_at as Dates. */
+export function topologyRow<R extends object>(row: unknown): R | null {
+  return row === null || row === undefined ? null : withDates(row as R, ['created_at', 'updated_at']);
+}
