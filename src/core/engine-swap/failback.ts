@@ -34,6 +34,7 @@ import type { PageRef } from './failback-read.ts';
 import { copyManaged, failbackSourceIds, managedGate, managedMismatch, managedPart, managedStop, verifyManaged, withFailbackWrite, writeMode, type ManagedCtx, type ManagedFailbackDeps, type ManagedPart } from './managed-failback.ts';
 import { FACT_COLUMNS_WITHOUT_READ, failbackLosses, hashOf, MANAGED_FAILBACK_RELATIONS, isSegmented, refKey, UnboundedReadError, type FailbackLosses } from './failback-read.ts';
 import { withFailbackOwner, type FailbackOwnerDeps } from './failback-owner.ts';
+import { engineSwapFence } from '../rust-engine/swap-fence-op.ts';
 
 /** The losses failback accepts and shows with counts before it writes; every other loss is named in `losses`. */
 export const FAILBACK_ACCEPTED_LOSSES = ['page_version_collapse', 'new_row_ids'] as const;
@@ -332,7 +333,23 @@ function planChanged(engine: string, current: string, expect: string): Operation
  * the switch, or after the config moved back and before the record said `switched`.
  */
 export async function runFailback(deps: FailbackDeps, expect: string): Promise<SwapRecord> {
-  return withFailbackOwner(deps, owned => runFailbackOwned(owned, expect));
+  return withFailbackOwner(deps, async owned => {
+    if (owned.rust.kind !== 'rust') return runFailbackOwned(owned, expect);
+    const record = await checkedRecord(owned);
+    const fence = `failback_${hashOf(record.run_id).slice(0, 32)}`;
+    await engineSwapFence(owned.rust, 'install', fence);
+    try {
+      // The store fence serializes behind every admitted native transaction and remains through fence release/probe.
+      // Success keeps the old Rust recovery store read-only. Never accept this fence (accept would reopen its writes).
+      return await runFailbackOwned(owned, expect);
+    } catch (error) {
+      const latest = readSwapRecord(owned.recordPath);
+      if (String(loadConfigFileOnly()?.engine) === 'rust' && latest?.failback?.state !== 'succeeded') {
+        await engineSwapFence(owned.rust, 'release', fence);
+      }
+      throw error;
+    }
+  });
 }
 
 async function runFailbackOwned(deps: FailbackDeps, expect: string): Promise<SwapRecord> {
