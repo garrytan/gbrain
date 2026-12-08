@@ -1,3 +1,5 @@
+import type { ReservedConnection } from '../engine.ts';
+import type { IdleProbeRow, IdleProbeSpec } from '../engine-sql/persistence-idle-probe.ts';
 import type { EffectClaim } from '../engine-sql/persistence-effect-worker.ts';
 import type { FenceHoldRow } from '../engine-sql/fence-holds.ts';
 import type { WithdrawalEffectsSpec } from '../engine-sql/persistence-journal.ts';
@@ -38,6 +40,7 @@ import type { GenerationRepairFilter, HeldGenerationListRow } from '../engine-sq
 import type { IncompleteSyncReceiptSpec, OpenPassWorkSpec, IncompleteSyncReceiptRow } from '../engine-sql/checkpoint-validation.ts';
 
 export interface PersistenceMembers {
+  probeIdleWork(spec: IdleProbeSpec, opts?: { signal?: AbortSignal; lane?: ReservedConnection; direct?: boolean }): Promise<IdleProbeRow | null>;
   stampEffectClaim<R = Record<string, unknown>>(claim: EffectClaim): Promise<R | null>;
   readCurrentWriteTrust(): Promise<{ tier: string | null; origin: string | null }>;
   setLocalStatementTimeout(ms: number): Promise<void>;

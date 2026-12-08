@@ -1,3 +1,5 @@
+import { sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
+import type { ProjectionScanCursor } from '../page-state/projection-window.ts';
 /**
  * Housekeeping statements: one SQL implementation for both engines (Rust engine persistence, write journal lane).
  *
@@ -193,4 +195,32 @@ export interface ReceiptBudget { retention: string | null; used: string | null; 
 export async function readReceiptBudget(exec: LegacyUnscopedRead, retentionKey: string, floorDays: number): Promise<ReceiptBudget> {
   const [row] = await exec.executeRaw<ReceiptBudget>(RECEIPT_BUDGET_SQL, [retentionKey, floorDays]);
   return row!;
+}
+
+export const SEGMENTED_PROJECTION_CLAIMED_TEXT = "(split_part(j.reason,':',1)='segmented_projecting' AND j.updated_at>=now()-interval '60 seconds')";
+
+export const PROJECTION_RETRY_READY_TEXT = "(j.reason IS DISTINCT FROM 'rebuild_failed' OR j.updated_at<now()-interval '30 seconds')"
+  + ` AND NOT ${SEGMENTED_PROJECTION_CLAIMED_TEXT}`
+  + " AND NOT (split_part(j.reason,':',1)='chunk_replacement_continuing' AND j.updated_at>=now()-interval '60 seconds')";
+
+export function projectionRetryReadyFragment(): SqlFragment {
+  return sqlFragment`${trustedSql(PROJECTION_RETRY_READY_TEXT)}`;
+}
+
+export function residentWindowCtesFragment(cursor: Pick<ProjectionScanCursor, 'after' | 'highWater'>, retryCooldown: boolean): SqlFragment {
+  const filter = retryCooldown ? trustedSql(PROJECTION_RETRY_READY_TEXT) : trustedSql('TRUE');
+  const cols = trustedSql('j.source_incarnation,j.slug,j.revision,j.updated_at,j.reason');
+  const inc = cursor.after.source_incarnation;
+  const slug = cursor.after.slug;
+  return sqlFragment`mark AS (SELECT COALESCE(${cursor.highWater}::text::timestamptz,(SELECT max(updated_at) FROM page_projection_jobs)) AS at),
+    recent AS (SELECT ${cols},'recent'::text AS lane,0 AS ord FROM page_projection_jobs j, mark
+      WHERE j.updated_at > mark.at - interval '10 minutes' AND ${filter} ORDER BY j.updated_at DESC, j.source_incarnation, j.slug COLLATE "C" LIMIT 100),
+    fwd AS (SELECT ${cols} FROM page_projection_jobs j WHERE (j.source_incarnation,j.slug COLLATE "C") > (${inc}::uuid,${slug} COLLATE "C") AND ${filter}
+      ORDER BY j.source_incarnation,j.slug COLLATE "C" LIMIT 400),
+    wrap AS (SELECT ${cols} FROM page_projection_jobs j WHERE (j.source_incarnation,j.slug COLLATE "C") <= (${inc}::uuid,${slug} COLLATE "C") AND ${filter}
+      ORDER BY j.source_incarnation,j.slug COLLATE "C" LIMIT 400),
+    win AS (SELECT *,'window'::text AS lane,(row_number() OVER (ORDER BY part,source_incarnation,slug COLLATE "C"))::int AS ord FROM (
+      SELECT * FROM ((SELECT *,0 AS part FROM fwd ORDER BY source_incarnation,slug COLLATE "C") UNION ALL (SELECT *,1 AS part FROM wrap ORDER BY source_incarnation,slug COLLATE "C")) u
+      ORDER BY part,source_incarnation,slug COLLATE "C" LIMIT 400) w),
+    high_water AS (SELECT max(updated_at)::text AS at FROM page_projection_jobs)`;
 }

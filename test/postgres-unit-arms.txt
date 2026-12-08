@@ -202,6 +202,7 @@ test/engine-parity/git-durability-store-direct.test.ts
 test/engine-parity/git-hold-retry-direct.test.ts
 test/engine-parity/group-publish-direct.test.ts
 test/engine-parity/hidden-exact-identity.test.ts
+test/engine-parity/idle-probe-direct.test.ts
 test/engine-parity/ignored-privacy-label-reads.test.ts
 test/engine-parity/import-command.test.ts
 test/engine-parity/import-path.test.ts
