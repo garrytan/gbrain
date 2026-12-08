@@ -60,6 +60,7 @@ import * as gitDurability from './git-durability.ts';
 import * as topologyStoreMembers from './topology-store.ts';
 import * as managedSyncStore from './managed-sync-store.ts';
 import * as syncHoldStore from './sync-hold-store.ts';
+import * as checkpointValidation from './checkpoint-validation.ts';
 import * as derivedGenerations from './derived-generations.ts';
 import * as ownerScans from './owner-scans.ts';
 import * as beliefPurge from './belief-purge.ts';
@@ -98,7 +99,7 @@ export const STORE_MEMBERS = {
   // Import-path members: source and resolver reads, persistence identity and mode, cycle locks, the seal read.
   ...cliSources, ...cliReadsImport, ...cliEntities, ...importMembers, ...jobs, ...persistenceIdentity, ...persistence, ...writerAdmin,
   // Access reads the store answers (rust/docs/store/access-members.md).
-  ...access, ...housekeeping, ...persistenceAdmission, ...gitDurability, ...topologyStoreMembers, ...managedSyncStore, ...syncHoldStore, ...derivedGenerations, ...ownerScans, ...beliefPurge, ...beliefLedger, ...pagePurgeJournal, ...purgePlanReads, writerReleaseStore, ...groupPublishStore, ...persistenceUpkeep, ...beliefPurgeLedger, ...factsPurge, ...fenceCensus, ...doctorCheckpoints, ...fenceRepairRecords,
+  ...access, ...housekeeping, ...persistenceAdmission, ...gitDurability, ...topologyStoreMembers, ...managedSyncStore, ...syncHoldStore, ...checkpointValidation, ...derivedGenerations, ...ownerScans, ...beliefPurge, ...beliefLedger, ...pagePurgeJournal, ...purgePlanReads, writerReleaseStore, ...groupPublishStore, ...persistenceUpkeep, ...beliefPurgeLedger, ...factsPurge, ...fenceCensus, ...doctorCheckpoints, ...fenceRepairRecords,
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
 
 export type ServedMember = keyof typeof STORE_MEMBERS;

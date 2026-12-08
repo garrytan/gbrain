@@ -26,7 +26,12 @@ import type { OverdueHoldKind } from '../engine-sql/persistence-owner-scans.ts';
 import type { GenerationRowKey, LiveGenerationRow } from '../engine-sql/derived-generations.ts';
 import type { GenerationRepairFilter, HeldGenerationListRow } from '../engine-sql/generation-repair.ts';
 
+import type { IncompleteSyncReceiptSpec, OpenPassWorkSpec, IncompleteSyncReceiptRow } from '../engine-sql/checkpoint-validation.ts';
+
 export interface PersistenceMembers {
+  readIncompleteSyncReceipt(spec: IncompleteSyncReceiptSpec): Promise<string | null>;
+  readOpenPassWork(spec: OpenPassWorkSpec): Promise<string | null>;
+  readIncompleteSyncReceiptRows(spec: IncompleteSyncReceiptSpec): Promise<IncompleteSyncReceiptRow[]>;
   readLiveGenerationRow(key: GenerationRowKey): Promise<LiveGenerationRow | null>;
   readGenerationRestored(key: GenerationRowKey): Promise<boolean>;
   clearTieHeldGenerationRows(sourceId: string, kind: string, ownerPrefix: string): Promise<void>;

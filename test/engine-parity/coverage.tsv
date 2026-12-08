@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 458/700
+# covered: 461/703
+# checkpoint_validation_direct: 3/3
 # generation_reads_direct: 4/4
 # source_creation_holds_direct: 4/4
 # owner_scans_direct: 3/3
@@ -95,6 +96,9 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readIncompleteSyncReceipt	checkpoint_validation_direct	yes	2	no	yes	yes	serves
+readOpenPassWork	checkpoint_validation_direct	yes	1	no	yes	yes	serves
+readIncompleteSyncReceiptRows	checkpoint_validation_direct	yes	2	no	yes	yes	serves
 readLiveGenerationRow	generation_reads_direct	yes	1	no	yes	yes	serves
 readGenerationRestored	generation_reads_direct	yes	1	no	yes	yes	serves
 clearTieHeldGenerationRows	generation_reads_direct	yes	1	no	yes	yes	serves
