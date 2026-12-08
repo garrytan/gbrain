@@ -9,9 +9,10 @@
  * getVersions reads it as `replaced_because` (the trusted read; `excludePrivate` is refused). `revertToVersion` is not
  * served: it reads pages through raw SQL. readPageVersionRow is the version row `revert_version` reverts to.
  */
+import type { VersionReasonRow } from '../../engine-sql/version-reasons.ts';
 import type { PageVersion, GetVersionsOpts, PageVersionRows } from '../../page-state/version-types.ts';
 import type { VersionHistory } from '../../page-state/versions.ts';
-import type { OverwriteCandidateRow, OverwriteLiveRow, OverwriteVersionRow } from '../../engine-sql/overwrite-reads.ts';
+import type { OverwriteContentRow, OverwriteCandidateRow, OverwriteLiveRow, OverwriteVersionRow } from '../../engine-sql/overwrite-reads.ts';
 import { toCreatedVersion, toVersion } from '../store-codec.ts';
 import { refuseLegacySpelling, refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import type { PageSnapshot } from '../../page-state/types.ts';
@@ -87,6 +88,32 @@ export const stampVersionChangeReason: StoreMember<[spec: { pageId: number; afte
   return storeCall({ member }, () => brain.stampVersionChangeReason({ pageId: spec.pageId, afterVersionId: spec.afterVersionId, reason: spec.reason }));
 };
 
+/** The source's versions whose change reason is one of `reasons`, by id (repair_versions.rs). */
+export const listVersionsByChangeReason: StoreMember<[sourceId: string, reasons: readonly string[]], VersionReasonRow[]> = async (brain, sourceId, reasons) => {
+  const member = 'listVersionsByChangeReason';
+  if (reasons.some(reason => typeof reason !== 'string')) refuseMember(member, 'a reason that is not text');
+  const rows: VersionReasonRow[] = await storeCall({ member }, () => brain.listVersionsByChangeReason({ sourceId, reasons: [...reasons] }));
+  return rows.map(row => ({ id: Number(row.id), slug: row.slug, source_path: row.source_path ?? null, reason: row.reason }));
+};
+
+/** Sets `replacement` on each named version still holding its named reason; the ids set, by id (repair_versions.rs). */
+export const replaceVersionChangeReasons: StoreMember<[sourceId: string, rows: ReadonlyArray<{ id: number; reason: string }>, replacement: string], number[]> =
+  async (brain, sourceId, rows, replacement) => {
+    const member = 'replaceVersionChangeReasons';
+    for (const row of rows) requireInteger(member, 'version id', row.id);
+    const ids: number[] = await storeCall({ member }, () => brain.replaceVersionChangeReasons({ sourceId, rows: rows.map(row => ({ id: row.id, reason: row.reason })), replacement }));
+    return ids.map(Number);
+  };
+
+/** The page's retained inline bodies, newest first, at most `limit` (repair_versions.rs). */
+export const listRetainedVersionBodies: StoreMember<[pageId: number, limit: number], Array<{ id: number; compiled_truth: string }>> = async (brain, pageId, limit) => {
+  const member = 'listRetainedVersionBodies';
+  requireInteger(member, 'page id', pageId);
+  requireInteger(member, 'limit', limit);
+  const rows: Array<{ id: number; compiled_truth: string }> = await storeCall({ member }, () => brain.listRetainedVersionBodies({ pageId, limit }));
+  return rows.map(row => ({ id: Number(row.id), compiled_truth: row.compiled_truth }));
+};
+
 /** The overwrite candidates of the source, newest first (repair_versions.rs). `imported_at` is the store's ISO text. */
 export const listOverwriteCandidates: StoreMember<[sourceId: string, slugs: readonly string[] | null, limit: number], OverwriteCandidateRow[]> =
   async (brain, sourceId, slugs, limit) => {
@@ -108,6 +135,13 @@ export const listOverwriteLivePages: StoreMember<[pageIds: readonly number[]], O
   return storeCall({ member }, () => brain.listOverwriteLivePages({ pageIds: [...pageIds] }));
 };
 
+export const readVersionContent: StoreMember<[versionId: number, pageId: number], OverwriteContentRow | null> = async (brain, versionId, pageId) => {
+  const member = 'readVersionContent';
+  requireInteger(member, 'version id', versionId);
+  requireInteger(member, 'page id', pageId);
+  return storeCall({ member }, () => brain.readVersionContent({ versionId, pageId }));
+};
+
 /** revert_version's read of the whole version row (pages.rs `read_page_version_row`), as `createVersion` returns a row. */
 export const readPageVersionRow: StoreMember<[versionId: number, pageId: number], PageVersion | null> = async (brain, versionId, pageId) => {
   const member = 'readPageVersionRow';
@@ -116,6 +150,14 @@ export const readPageVersionRow: StoreMember<[versionId: number, pageId: number]
   const row: PageVersion | null = await storeCall({ member }, () => brain.readPageVersionRow(versionId, pageId));
   return row === null ? null : toCreatedVersion(row);
 };
+
+/** The newest version of the page that the request archived, or null (repair_versions.rs, `receipt.archived.request_id`). */
+export const readArchivedVersionBody: StoreMember<[pageId: number, receiptId: string], { id: number; body_storage: string | null; compiled_truth: string | null; timeline: string | null } | null> =
+  async (brain, pageId, receiptId) => {
+    const member = 'readArchivedVersionBody';
+    requireInteger(member, 'page id', pageId);
+    return storeCall({ member }, () => brain.readArchivedVersionBody({ pageId, receiptId }));
+  };
 
 /** The fact purge's read of saved inline version bodies (engine-sql/segmented-purge-writes.ts): one batch in id order. */
 export const listPurgeVersionBodies: StoreMember<[query: PurgeVersionBodyQuery], PurgeVersionBodyRow[]> = async (brain, query) =>

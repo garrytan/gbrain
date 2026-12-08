@@ -30,8 +30,13 @@ export const deleteConversationOutcomeRows: Member<'deleteConversationOutcomeRow
 export const readReextractOutcomeRow: Member<'readReextractOutcomeRow'> = (brain, sourceId, slug) =>
   storeCall({ member: 'readReextractOutcomeRow' }, () => brain.readReextractOutcomeRow({ sourceId, slug }));
 
-export const listClearedRelinkedFacts: Member<'listClearedRelinkedFacts'> = (brain, sourceId, slug) =>
-  storeCall({ member: 'listClearedRelinkedFacts' }, () => brain.listClearedRelinkedFacts({ sourceId, slug }));
+export const listClearedRelinkedFacts: Member<'listClearedRelinkedFacts'> = (brain, sourceId, slug, opts = {}) =>
+  storeCall({ member: 'listClearedRelinkedFacts' }, () => brain.listClearedRelinkedFacts({ sourceId, slug,
+    ...(opts.candidates ? { candidates: [...opts.candidates] } : {}),
+    ...(opts.activeScope ? { activeScope: opts.activeScope.kind === 'windows'
+      ? { kind: 'windows', replace: [...opts.activeScope.replace], live: opts.activeScope.live === null ? null : [...opts.activeScope.live] }
+      : { kind: opts.activeScope.kind } } : {}),
+  }));
 
 /** PGLite reads `valid_from` as a `Date`; the store answers its ISO text. */
 export const listHeldFactSlots: Member<'listHeldFactSlots'> = (brain, sourceId, slug) =>

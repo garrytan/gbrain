@@ -11,24 +11,60 @@
  * as "nothing busy".
  */
 import { describe, expect, test } from 'bun:test';
+import { readRepairBusyRows } from '../src/core/engine-sql/repair-busy.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { loadRepairBusySet, repairBusy, repairBusyError, repairBusyMessage } from '../src/core/persistence/repair-busy.ts';
 
 type Rows = Record<string, unknown>[];
 /** An engine whose executeRaw answers by the table the SQL names; `fail` throws for SQL containing it. */
 function stub(answers: { pending?: Rows; cursors?: Rows; holds?: Rows; manifests?: Record<string, unknown> }, fail?: string): BrainEngine {
-  return { async executeRaw(sql: string, params: unknown[] = []) {
+  const sqlView = { async executeRaw(sql: string, params: unknown[] = []) {
     if (fail && sql.includes(fail)) throw new Error(`boom: ${fail}`);
     if (sql.includes('FROM persistence_requests')) return answers.pending ?? [];
     if (sql.includes("op='managed-sync' ")) return params[1] === INC ? answers.cursors ?? [] : [];
     if (sql.includes("op='managed-sync-manifest'")) { const entries = answers.manifests?.[String(params[0])]; return entries === undefined ? [] : [{ entries }]; }
     if (sql.includes('FROM op_checkpoints') && params[0] === 'sync-hold') return answers.holds ?? [];
     throw new Error(`unexpected SQL: ${sql}`);
-  } } as unknown as BrainEngine;
+  } };
+  return { ...sqlView,
+    readRepairBusyRows: (sourceId: string, incarnation: string) => readRepairBusyRows(sqlView as never, sourceId, incarnation),
+    readOpCheckpointRecord: async (_op: string, runId: string) => {
+      const [row] = await sqlView.executeRaw("SELECT completed_keys AS entries FROM op_checkpoints WHERE op='managed-sync-manifest' AND fingerprint=$1", [runId]);
+      return row ? { completed_keys: row.entries } : null;
+    },
+  } as unknown as BrainEngine;
 }
 const INC = 'inc-1';
 
 describe('loadRepairBusySet', () => {
+  test('master exclusion options keep their filtered SQL and preserve cursor rows', async () => {
+    const selected: Array<{ sql: string; params: unknown[] }> = [];
+    const engine = stub({});
+    engine.readRepairBusyRows = async () => ({ pending: [{ slug: 'ignored', path: 'ignored.md', source_path: null, rename_slug: null, rename_source_path: null }], cursors: [], held: [] });
+    engine.executeRaw = (async (sql: string, params: unknown[] = []) => {
+      selected.push({ sql, params });
+      return [{ slug: 'kept', path: 'kept.md', source_path: null, rename_slug: null, rename_source_path: null }];
+    }) as BrainEngine['executeRaw'];
+    const excluded = await loadRepairBusySet(engine, 'src', INC, { excludeIds: ['id-a', 'id-a'] });
+    expect([...excluded.paths]).toEqual(['kept.md']);
+    expect(excluded.unknown).toBeNull();
+    expect(selected[0]!.params).toEqual(['src', ['id-a']]);
+    expect(selected[0]!.sql).toContain('NOT (id = ANY($2::uuid[]))');
+    const syncOnly = await loadRepairBusySet(engine, 'src', INC, { ignoreNonSyncQueued: true });
+    expect([...syncOnly.paths]).toEqual(['kept.md']);
+    expect(selected[1]!.sql).toContain("operation='submit_job'");
+    expect(selected[1]!.sql).toContain("LIKE 'managed_sync_%'");
+    expect(selected[1]!.sql).toContain("intent ? 'renameFrom'");
+  });
+
+  test('a refused filtered SQL read still treats every repair candidate as busy', async () => {
+    const engine = stub({});
+    engine.executeRaw = async () => { throw new Error('filtered read refused'); };
+    const busy = await loadRepairBusySet(engine, 'src', INC, { excludeIds: ['id-a'] });
+    expect(busy.unknown).toContain('filtered read refused');
+    expect(repairBusy(busy, { path: 'anything.md' })).toBe(true);
+  });
+
   test('in-flight requests: slug, path, origin and both rename endpoints; terminal rows with an open recovery count', async () => {
     const busy = await loadRepairBusySet(stub({ pending: [
       { slug: 'people/a', path: 'people/a.md', source_path: 'people/a.md', rename_slug: 'people/old-a', rename_source_path: 'people/old-a.md' },

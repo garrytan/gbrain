@@ -20,7 +20,7 @@
  * the writer's tier from the write trust context.
  */
 import type { FenceFactRow, GuardedTakeRow, GuardedTakeRowsQuery, HeldRowsQuery, PageTrustRestore } from '../../engine-sql/trust-fence.ts';
-import type { FenceOverlayIncomingRow, FenceOverlayRow, FenceRowKey, FenceRowTrust } from '../../engine-sql/cli-reads-ops.ts';
+import type { FenceOverlayIncomingRow, FenceOverlayRow, FenceRowKey, FenceRowTrust, HeldFenceCellKey, HeldFenceCellRow } from '../../engine-sql/cli-reads-ops.ts';
 import { callerMember, memberPageSlug } from '../../access/member-facts.ts';
 import { privateFactSources, privatePagesFilterForCaller } from '../../search/private-visibility.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
@@ -63,6 +63,13 @@ function heldCaller(member: string): { member?: { slug: string; principal: strin
   const grantSources = [...privateFactSources()];
   return { ...(page ? { member: page } : {}), ...(grantSources.length ? { grantSources } : {}) };
 }
+
+export const listHeldFenceCells: StoreMember<[keys: readonly HeldFenceCellKey[]], HeldFenceCellRow[]> = async (brain, keys) => {
+  if (!keys.length) return [];
+  const input = { keys, ...heldCaller('listHeldFenceCells') };
+  const rows = await storeCall({ member: 'listHeldFenceCells' }, () => brain.listHeldFenceCells(input)) as HeldFenceCellRow[];
+  return rows.map((row) => ({ ...row, row_num: Number(row.row_num) }));
+};
 
 /**
  * #5575 ENG-1: the fence overlay's read of one page (BrainEngine readFenceOverlayRows), one row per incoming row in
