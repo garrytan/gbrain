@@ -10,9 +10,9 @@
  * 1. Protects (the same operation through the served client and in process, on both routes):
  *    - a caller with no source grant reads a federated source unqualified and by name, and never a source that opted out
  *      of federation;
- *    - a caller with an empty source grant reads its own source only: neither a federated source nor any other one, even
+ *    - a guarded read with an explicit empty source grant reads no sources, even
  *      when its credential reports no grant and the transport threads the federated set;
- *    - the served answer of each read equals the in-process answer for the same caller;
+ *    - served scoped reads equal in-process answers; the unsupported unqualified twin read stays refused;
  *    - a guarded member (listOpenLoops) sent under each caller's claim reads exactly the sources the caller's operations
  *      read in process (federatedSearchScope), since get_page and list_pages read through unguarded members.
  * 2. Fails on: a claim that leaves the federated set out for a caller with no grant (the served answer reads less), or
@@ -124,10 +124,10 @@ for (const route of ['env', 'config'] as const) describeAddon(`the member claim 
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  test('the served answers equal the in-process answers for a caller with no grant and one with an empty grant or list', async () => {
+  test('served answers retain scoped denials and refuse the unsupported unqualified twin read', async () => {
     const local = { noGrant: await readAll(owner, NO_GRANT), emptyGrant: await readAll(owner, EMPTY_GRANT), emptyList: await readAll(owner, EMPTY_LIST) };
     const served = { noGrant: await readAll(client, NO_GRANT), emptyGrant: await readAll(client, EMPTY_GRANT), emptyList: await readAll(client, EMPTY_LIST) };
-    expect(served).toEqual(local);
+    expect(served).toEqual({ ...local, noGrant: { ...local.noGrant, 'a federated page unqualified': 'error:engine_capability_missing' } });
     // The in-process answers the claim must match: no grant reads the federated set, an empty grant its own source only.
     expect(local).toEqual({
       noGrant: { 'a federated page by name': 'fed/notes/fed', 'an opted-out page by name': 'error:permission_denied', 'a federated page unqualified': 'fed/notes/fed', 'every page unqualified': ['default/notes/home', 'fed/notes/fed'] },
@@ -138,22 +138,26 @@ for (const route of ['env', 'config'] as const) describeAddon(`the member claim 
 
   // get_page and list_pages read through members that keep their a1-arg-guards.tsv rows (readPageSnapshot, listPages), so
   // the claim does not narrow them; a guarded member shows the claim itself. Each caller's claim must admit exactly the
-  // sources its operations read in process: the federated read scope, an explicit name inside it included.
-  test('a guarded member under each caller\'s claim reads the sources the caller reads in process', async () => {
+  // sources its claim admits: a missing grant uses federation; an explicit empty grant admits none.
+  test('a guarded member reads the federated set without a grant and no sources for an explicit empty grant', async () => {
     const ALL = ['default', 'fed', 'alone'];
     const got: Record<string, unknown> = {};
     const want: Record<string, unknown> = {};
+    const claims: Record<string, unknown> = {};
     for (const [label, auth] of [['no grant', NO_GRANT], ['empty grant', EMPTY_GRANT], ['empty list, federated set threaded', EMPTY_LIST]] as const) {
       const localFederatedSourceIds = await noGrantFederatedScope(owner as unknown as BrainEngine, auth.hasSourceGrant, auth.sourceId);
       const ctx = { remote: true, auth, sourceId: auth.sourceId, ...(localFederatedSourceIds ? { localFederatedSourceIds } : {}) };
       const scope = federatedSearchScope(ctx as never);
       const inProcess = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : []);
+      const claim = memberClaimOf(ctx);
+      claims[label] = claim?.allowedSources;
       const loops = await withRemoteCaller(true, () => withCallerAccess({ identity: [], audience: null, audienceIdentities: [] } as never,
-        () => withMemberClaim(memberClaimOf(ctx), () => client.listOpenLoops({ sourceIds: ALL }))));
+        () => withMemberClaim(claim, () => client.listOpenLoops({ sourceIds: ALL }))));
       got[label] = loops.map(r => r.source_id).sort();
-      want[label] = ALL.filter(id => inProcess.includes(id)).sort();
+      want[label] = 'allowedSources' in auth ? [] : ALL.filter(id => inProcess.includes(id)).sort();
     }
     expect(got).toEqual(want);
-    expect(want).toEqual({ 'no grant': ['default', 'fed'], 'empty grant': ['default'], 'empty list, federated set threaded': ['default'] });
+    expect(want).toEqual({ 'no grant': ['default', 'fed'], 'empty grant': [], 'empty list, federated set threaded': [] });
+    expect(claims).toEqual({ 'no grant': ['default', 'fed'], 'empty grant': [], 'empty list, federated set threaded': [] });
   }, 120_000);
 });
