@@ -150,52 +150,106 @@ async function setSourceFlag(engine: BrainEngine, sourceId: string, key: 'federa
     const config = typeof row?.config === 'string' ? JSON.parse(row.config) : { ...((row?.config ?? {}) as Record<string, unknown>) };
     config[key] = true;
     await tx.replaceSourceConfig(sourceId, normalizeSourceConfig(config));
+    expect((await tx.lockSourceRow(sourceId))?.config).toEqual(normalizeSourceConfig(config));
   });
 }
+
+/** Create the owner's mutation before dispatch so it cannot inherit the member's remote caller. */
+function ownerMutation(change: () => Promise<unknown>, timeoutMs = 5000) {
+  let signal!: (run: boolean) => void;
+  const pending = new Promise<boolean>(resolve => { signal = resolve; }).then(run => run ? change() : undefined);
+  // A hook awaits started work; restore cancels work whose hook never arrived.
+  return { run: async () => {
+    signal(true);
+    let timer!: ReturnType<typeof setTimeout>;
+    try { await Promise.race([pending, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Owner mutation did not settle in 5000ms')), timeoutMs); })]); }
+    finally { clearTimeout(timer); await pending; }
+  }, cancel: () => { signal(false); } };
+}
+
+test('owner mutation controls cancel missing hooks and early refusals, and propagate failed mutations', async () => {
+  let writes = 0;
+  const absent = ownerMutation(async () => { writes++; });
+  absent.cancel(); await absent.run();
+  const refused = ownerMutation(async () => { writes++; });
+  try { throw new Error('early refusal'); } catch { refused.cancel(); }
+  await refused.run();
+  const failed = ownerMutation(async () => { throw new Error('administrative mutation failed'); });
+  await expect(failed.run()).rejects.toThrow('administrative mutation failed');
+  failed.cancel();
+  let release!: () => void, settled = false;
+  const slow = ownerMutation(async () => { await new Promise<void>(r => { release = r; }); writes++; }, 1);
+  const running = slow.run().catch(error => { settled = true; return error; });
+  await new Promise<void>(r => setTimeout(r, 10));
+  expect(settled).toBe(false);
+  release(); expect(await running).toBeInstanceOf(Error);
+  expect(writes).toBe(1);
+  writes = 0;
+  expect(writes).toBe(0);
+});
 
 /**
  * Runs `change` right after `after` (an engine read the write's preparation makes) first answers once `arm`, an earlier
  * preparation read, has answered: the write is then prepared before the change and committed after it.
  */
-function changesDuring(engine: BrainEngine, change: () => Promise<void>, arm: string, after: string[], armAt = 1): { fired: () => boolean; restore: () => void; armReads: () => number } {
-  const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+function changesDuring(engine: BrainEngine, change: () => Promise<void>, arm: string, after: string[], armAt: number | (() => boolean) = 1): { fired: () => boolean; restore: () => void; armReads: () => number } {
+  const mutation = ownerMutation(change);
+  const target = (servedOwnerOf(engine) ?? engine) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
   const originals = new Map([arm, ...after].map(name => [name, target[name]!]));
   let armed = false, fired = false, armReads = 0;
   target[arm] = async function (this: unknown, ...args: unknown[]) {
     const result = await originals.get(arm)!.apply(this, args);
-    if (++armReads >= armAt) armed = true;
+    armReads++;
+    if (typeof armAt === 'function' ? armAt() : armReads >= armAt) armed = true;
     return result;
   };
   for (const name of after) {
     target[name] = async function (this: unknown, ...args: unknown[]) {
       const result = await originals.get(name)!.apply(this, args);
-      if (armed && !fired) { fired = true; await change(); }
+      if (armed && !fired) { fired = true; await mutation.run(); }
       return result;
     };
   }
-  return { fired: () => fired, restore: () => { for (const [name, fn] of originals) target[name] = fn; }, armReads: () => armReads };
+  return { fired: () => fired, restore: () => { mutation.cancel(); for (const [name, fn] of originals) target[name] = fn; }, armReads: () => armReads };
 }
 
-/**
- * The readCredentialMemberId reads a member's put_page makes before preparation (submissionAuthority, its readers check, two
- * liveness checks of two reads); the next is preparation's member-writer read. No phase marker exists, so the admission
- * window's read total (9 with nothing refused, on every arm) pins it: a read added or dropped there fails loudly.
- */
-const ADMISSION_MEMBER_READS = 6;
-/** `run` with `change` at the admission check's sharing read (stored, stamped), then at preparation's (refused, nothing stored). */
+/** Pin admission versus preparation explicitly; served verification adds reads before either phase. */
 async function admittedThenPrepared(arm: ParityArm, setup: () => Promise<void>, change: () => Promise<void>, run: () => Promise<string>, readers: () => Promise<unknown>): Promise<unknown[]> {
   const seen: unknown[] = [];
-  for (const armAt of [1, ADMISSION_MEMBER_READS + 1]) {
+  for (const phase of ['admission', 'preparation']) {
     await resetArm(arm);
     await setup();
-    const race = changesDuring(arm.engine, change, 'readCredentialMemberId', ['listActiveSourceConfigs', 'listSourceRoutingRows'], armAt);
+    let preparing = false, firedPhase = '';
+    const prepare = pagePreparation.preparePageMutation;
+    const hook = spyOn(pagePreparation, 'preparePageMutation').mockImplementation(async (...args) => {
+      preparing = true;
+      return prepare(...args);
+    });
+    const race = changesDuring(arm.engine, async () => { firedPhase = preparing ? 'preparation' : 'admission'; await change(); },
+      'readCredentialMemberId', ['listActiveSourceConfigs', 'listSourceRoutingRows'], () => phase === 'admission' || preparing);
     let outcome: string;
-    try { outcome = await run(); } finally { race.restore(); }
-    seen.push({ fired: race.fired(), outcome, readers: await readers() ?? null, ...armAt === 1 && { reads: race.armReads() } });
+    try { outcome = await run(); } finally { race.restore(); hook.mockRestore(); }
+    seen.push({ fired: race.fired(), phase: firedPhase, outcome, readers: await readers() ?? null });
   }
   return seen;
 }
-const ADMITTED_THEN_PREPARED = [{ fired: true, outcome: 'written', readers: ['member:bob-example'], reads: 9 }, { fired: true, outcome: 'revision_conflict', readers: null }];
+const ADMITTED_THEN_PREPARED = [{ fired: true, phase: 'admission', outcome: 'written', readers: ['member:bob-example'] }, { fired: true, phase: 'preparation', outcome: 'revision_conflict', readers: null }];
+
+/** Change policy only after preparation; keep the member operation on its original dispatch route. */
+function changeAfterPreparation(slug: string, change: () => Promise<unknown>, before = false) {
+  const mutation = ownerMutation(change), prepare = pagePreparation.preparePageMutation;
+  let fired = false;
+  const hook = spyOn(pagePreparation, 'preparePageMutation').mockImplementation(async (...args) => {
+    if (before && !fired && args[1].slug === slug) {
+      expect(args[1].authority.ownerWrite).toBe('member:bob-example');
+      fired = true; await mutation.run();
+    }
+    const prepared = await prepare(...args);
+    if (!before && !fired && args[1].slug === slug) { fired = true; await mutation.run(); }
+    return prepared;
+  });
+  return { fired: () => fired, restore: () => { mutation.cancel(); hook.mockRestore(); } };
+}
 
 /** Sets `key` on SRC during the write (changesDuring). */
 function sourceChangesDuring(engine: BrainEngine, key: 'federated' | 'owner_only', arm: string, after: string[]): { fired: () => boolean; restore: () => void } {
@@ -338,7 +392,7 @@ describe('engine parity: B2, a member\'s new page takes the source\'s sharing as
       await addMember(arm.engine, 'alice-example');
       await arm.engine.setConfig('access.owner_member', 'bob-example');
       // The owner check (defaultSourceWriterIsOwner) reads the owner key, then the owner's member row.
-      const race = changesDuring(arm.engine, () => arm.engine.setConfig('access.owner_member', 'alice-example'), 'readCredentialMemberId', ['readLiveMember']);
+      const race = changeAfterPreparation('notes/by-bob', () => arm.engine.setConfig('access.owner_member', 'alice-example'), true);
       let outcome: string;
       try { outcome = await write(arm.engine, 'bob-example', 'put_page', 'notes/by-bob'); } finally { race.restore(); }
       const page = await arm.engine.getPage('notes/by-bob', { sourceId: SRC });
@@ -360,20 +414,11 @@ describe('engine parity: B2, a member\'s new page takes the source\'s sharing as
       await setSourceFlag(arm.engine, SRC, 'federated');
       await addMember(arm.engine, 'alice-example');
       await arm.engine.setConfig('access.owner_member', 'bob-example');
-      const prepare = pagePreparation.preparePageMutation;
-      let fired = false;
-      const hook = spyOn(pagePreparation, 'preparePageMutation').mockImplementation(async (...args) => {
-        const prepared = await prepare(...args);
-        if (!fired && args[1].slug === 'notes/by-bob-late') {
-          fired = true;
-          await arm.engine.setConfig('access.owner_member', 'alice-example');
-        }
-        return prepared;
-      });
+      const race = changeAfterPreparation('notes/by-bob-late', () => arm.engine.setConfig('access.owner_member', 'alice-example'));
       let outcome: string;
-      try { outcome = await write(arm.engine, 'bob-example', 'put_page', 'notes/by-bob-late'); } finally { hook.mockRestore(); }
+      try { outcome = await write(arm.engine, 'bob-example', 'put_page', 'notes/by-bob-late'); } finally { race.restore(); }
       const page = await arm.engine.getPage('notes/by-bob-late', { sourceId: SRC });
-      expect({ backend: arm.backend, fired, outcome, page: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
+      expect({ backend: arm.backend, fired: race.fired(), outcome, page: page && (page.frontmatter?.readable_by ?? 'no reader limit') })
         .toEqual({ backend: arm.backend, fired: true, outcome: 'revision_conflict', page: null });
     }
     expect(arms().length).toBeGreaterThan(0);
@@ -417,7 +462,7 @@ describe('engine parity: B2, a member\'s new page takes the source\'s sharing as
       while ((await rebuildPendingPageProjections(arm.engine, 100)).rebuilt > 0) { /* drain */ }
       // The owner change (the only owner write while this wrapper is in place) holds every source row it found and has
       // written the new owner, uncommitted, when it pauses.
-      const target = arm.engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const target = (servedOwnerOf(arm.engine) ?? arm.engine) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
       const setConfig = target.setConfig!;
       let release!: () => void, paused!: () => void;
       const held = new Promise<void>(r => { release = r; }), isPaused = new Promise<void>(r => { paused = r; });
@@ -514,7 +559,8 @@ describe('engine parity: B2, a member\'s new page takes the source\'s sharing as
  * at `slug`: the call has looked at the entity page (and the source page) and is about to write (or read it again).
  */
 function beforeWriteAfterRead(engine: BrainEngine, slug: string, change: () => Promise<unknown>, before = 'transaction', skip = 0): { fired: () => boolean; restore: () => void } {
-  const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const mutation = ownerMutation(change);
+  const target = (servedOwnerOf(engine) ?? engine) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
   const getPage = target.getPage!, transaction = target[before]!;
   let armed = false, fired = false;
   target.getPage = async function (this: unknown, ...args: unknown[]) {
@@ -523,10 +569,10 @@ function beforeWriteAfterRead(engine: BrainEngine, slug: string, change: () => P
     return result;
   };
   target[before] = async function (this: unknown, ...args: unknown[]) {
-    if (armed && !fired && skip-- <= 0) { fired = true; await change(); }
+    if (armed && !fired && skip-- <= 0) { fired = true; await mutation.run(); }
     return transaction.apply(this, args);
   };
-  return { fired: () => fired, restore: () => { target.getPage = getPage; target[before] = transaction; } };
+  return { fired: () => fired, restore: () => { mutation.cancel(); target.getPage = getPage; target[before] = transaction; } };
 }
 
 /**
@@ -741,7 +787,7 @@ async function fiveState(arm: { engine: BrainEngine; sameBrain?: () => Promise<B
 
 /** `engine.method`, replaced for the call: inherited by the transaction engines the call opens on it (PGLite, Postgres). */
 function overrideMethod(engine: BrainEngine, name: string, wrap: (original: (...args: unknown[]) => Promise<unknown>) => (this: unknown, ...args: unknown[]) => Promise<unknown>): () => void {
-  const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const target = (servedOwnerOf(engine) ?? engine) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
   const original = target[name]!;
   target[name] = wrap(original);
   return () => { target[name] = original; };
@@ -878,7 +924,8 @@ describe('engine parity: a stub write its transaction runs again reports what th
       await seed(arm.engine, arm.backend);
       // As the Rust store's runner does for a conflicted attempt: the outermost transaction's callback runs again in a
       // new transaction. Here the first attempt's later steps fail once, so only the rerun commits.
-      const target = arm.engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const execution = (servedOwnerOf(arm.engine) ?? arm.engine) as BrainEngine;
+      const target = execution as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
       const transaction = target.transaction!;
       let depth = 0, laterSteps = 0, reran = false;
       target.transaction = async function (this: unknown, ...args: unknown[]) {
@@ -894,7 +941,7 @@ describe('engine parity: a stub write its transaction runs again reports what th
       };
       let saved: { id?: unknown } | null = null, refusal: unknown = null;
       try {
-        saved = await writeEntityStub(arm.engine, { ctx: undefined, derivation: await deriveTrust(arm.engine, [], { channel: 'derive:enrichment' }),
+        saved = await writeEntityStub(execution, { ctx: undefined, derivation: await deriveTrust(execution, [], { channel: 'derive:enrichment' }),
           sourceId: SRC, scope: { sourceId: SRC }, slug: STUB, plannedIncarnation: null,
           stub: { frontmatter: {}, content: 'Kim Example works on the harbor.', type: 'person', title: 'Kim Example' },
           afterSave: async () => { if (laterSteps++ === 0) throw new Error('the first attempt lost a write conflict'); } });
@@ -989,23 +1036,27 @@ describe('engine parity: p2#11, a redacted source slug never takes the trust of 
       await seed(arm.engine, arm.backend);
       const named = `notes/${TOKEN.toLowerCase()}`;
       await arm.engine.putPage(named, { type: 'note', title: 'Pasted', compiled_truth: 'Pasted notes.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
-      const target = arm.engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const target = (servedOwnerOf(arm.engine) ?? arm.engine) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const execution = (servedOwnerOf(arm.engine) ?? arm.engine) as BrainEngine;
       const hidden = target.readPageHiddenFromCaller!;
       let swapped = false;
+      const mutation = ownerMutation(async () => {
+        await execution.deletePage(named, { sourceId: SRC });
+        await execution.putPage(named, { type: 'note', title: 'Private', compiled_truth: 'Private notes.', timeline: '', frontmatter: { readable_by: ['member:alice-example'] } } as never, { sourceId: SRC });
+        const row = (await execution.readPageTrustRows({ keys: [{ source_id: SRC, slug: named }] }))[0]!;
+        await execution.lowerTrustTier('pages', [Number(row.id)], 'external_untrusted', null);
+        expect((await execution.getPage(named, { sourceId: SRC }))?.frontmatter?.readable_by).toEqual(['member:alice-example']);
+      });
       target.readPageHiddenFromCaller = async function (this: unknown, ...args: unknown[]) {
         const result = await hidden.apply(this, args);
         if (swapped || args[1] !== named) return result;
         swapped = true;
-        // The page the check judged is replaced by a private one, at a tier of its own, before the trust read.
-        await arm.engine.deletePage(named, { sourceId: SRC });
-        await arm.engine.putPage(named, { type: 'note', title: 'Private', compiled_truth: 'Private notes.', timeline: '', frontmatter: { readable_by: ['member:alice-example'] } } as never, { sourceId: SRC });
-        const row = (await arm.engine.readPageTrustRows({ keys: [{ source_id: SRC, slug: named }] }))[0]!;
-        await arm.engine.lowerTrustTier('pages', [Number(row.id)], 'external_untrusted', null);
+        await mutation.run();
         return result;
       };
       let outcome: string;
       try { ({ outcome } = await withOnWrite('redact', () => extract(arm.engine, 'bob-example', 'Lunch with Kim Example went well.', `notes/${TOKEN}`))); }
-      finally { target.readPageHiddenFromCaller = hidden; }
+      finally { mutation.cancel(); target.readPageHiddenFromCaller = hidden; }
       const tier = (await arm.engine.readPageTrustRows({ keys: [{ source_id: SRC, slug: STUB }] }))[0]?.trust_tier;
       expect({ backend: arm.backend, swapped, outcome, tookPrivateTier: tier === 'external_untrusted' }).toEqual({ backend: arm.backend, swapped: true, outcome: 'written', tookPrivateTier: false });
     }
@@ -1065,7 +1116,7 @@ describe('engine parity: a change to source default\'s federation never lands be
       // federating default again gives SRC one, whose new pages are stamped.
       await setSourceFlag(arm.engine, SRC, 'federated');
       await runSources(arm.engine, ['unfederate', 'default']);
-      const target = arm.engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const target = (servedOwnerOf(arm.engine) ?? arm.engine) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
       const names = ['listActiveSourceConfigs', 'listSourceRoutingRows'];
       const originals = new Map(names.map(name => [name, target[name]!]));
       // The member-writer read runs three times: at admission and preparation (its readers), then in the commit check
@@ -1198,7 +1249,7 @@ describe('engine parity: F2, a member\'s page on a source registered while defau
       await seed(arm.engine, arm.backend);
       await runSources(arm.engine, ['unfederate', 'default']);
       await registerFresh(arm.engine);
-      const target = arm.engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const target = (servedOwnerOf(arm.engine) ?? arm.engine) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
       const names = ['lockRegisteredSourceIds', 'readSourceMembership', 'lockPageKeys'] as const;
       const originals = new Map(names.map(name => [name, target[name]!]));
       const calls: string[] = [];
@@ -1364,7 +1415,7 @@ describe('engine parity: F3, a former owner\'s write on an owner-only source reg
       await seed(arm.engine, arm.backend);
       await setOwner(arm.engine, 'bob-example');
       await registerOwnerOnlyFresh(arm.engine);
-      const target = arm.engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      const target = (servedOwnerOf(arm.engine) ?? arm.engine) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
       const getConfigValues = target.getConfigValues!;
       const reads: string[] = [];
       target.getConfigValues = async function (this: unknown, ...args: unknown[]) {
