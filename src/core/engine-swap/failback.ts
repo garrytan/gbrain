@@ -385,7 +385,7 @@ export async function runFailback(deps: FailbackDeps, expect: string): Promise<S
     // Stopped after the config moved back and before `switched` was saved: finish from the last check, after the same
     // route check and plan check a fresh run makes. A refusal gives authority back to the Rust engine.
     const writer = await writerRefusal(deps);
-    if (writer) { fail(record, deps, 'brain_in_use', 'brain_in_use'); throw writer; }
+    if (writer) throw undoSwitch(record, deps, saved, writer);
     const route = deps.routeCheck?.();
     if (route) throw undoSwitch(record, deps, saved, route);
     if (expect !== record.failback?.plan_hash) {
