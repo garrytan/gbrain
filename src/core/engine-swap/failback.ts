@@ -344,13 +344,18 @@ async function runFailbackOwned(deps: FailbackDeps, expect: string): Promise<Swa
     if (writer) throw writer;
     const route = deps.routeCheck?.();
     if (route) throw route;
-    const { plan, managed } = await currentPlan(deps, record);
+    const { plan, managed, diff: confirmedDiff } = await currentPlan(deps, record);
     if (plan.plan_hash !== expect) throw planChanged(previous.engine, plan.plan_hash, expect);
     const at = (deps.now?.() ?? new Date()).toISOString();
     record.failback = { state: 'planned', plan_hash: plan.plan_hash, target: previous.engine, started_at: at, updated_at: at, error: null,
       ...(managed ? { managed: { relations: [], mode: null, page_ids_cleared: 0, at } } : {}) };
     save(record, deps, 'planned');
     const copyDiff = await readDiff(deps);
+    if (copyDiff.hash !== confirmedDiff.hash) throw planChanged(previous.engine, 'content_changed', expect);
+    if (managed) {
+      const again = await managedPart(managedCtx(deps, record, copyDiff.rustPages, 'plan'), record, copyDiff, true);
+      if (again?.export_digest !== managed.export_digest) throw planChanged(previous.engine, 'managed_changed', expect);
+    }
     const ctx = managed ? managedCtx(deps, record, copyDiff.rustPages, 'run') : null;
     const guard = guardOf(record, deps, ctx);
     const sourceIds = ctx ? await guard(() => failbackSourceIds(ctx, copyDiff)) : [];
