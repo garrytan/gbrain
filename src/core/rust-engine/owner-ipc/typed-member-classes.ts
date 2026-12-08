@@ -416,8 +416,8 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'listPageTimelineReceipts', 'listPageVersionBodiesForPurge', 'listPageVersionSourcePaths', 'listPurgeClaimFacts',
   'listPurgeClaimTakes', 'listPurgeOrigins', 'listOwedPurgeRecords', 'listReleasedPurgeOrigins', 'listManagedPurgeCandidates', 'listExpiringOriginPages', 'listRederiveHeldConceptIds', 'listExpiredPages', 'listExpiredPageIds', 'listOwedExpiredPages', 'listPurgeSegmentClaims', 'listQueuedPagePurges', 'listRequestsForSlugs',
   'listTakeHorizons', 'lockHeldConcept', 'lockLiveConceptMembers',
-  'lockSourceForUpdate', 'readCatalogSchemaVersion', 'readDerivationPurgeState', 'readEffectBytes', 'readExtractReceiptSeal',
-  'readExtractReceiptSlot', 'readHeldConcept', 'readConceptStatedKinds', 'readRebuildAccess', 'readHeldConceptRows', 'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readJournalCeiling', 'readOpCheckpointDoc', 'readOpenPassWork', 'readLabelGuardTiers', 'readPageLabelRow', 'readPrivacyOrigin', 'readPurgePageBody', 'readTakeClaim', 'readTombstoneWindow',
+  'lockSourceForUpdate', 'readCatalogSchemaVersion', 'readDerivationPurgeState', 'readEffectBytes', 'readExtractReceiptSeal', 'readExtractReceiptSlot', 'readHeadBlockerRows', 'readHeldConcept', 'readConceptStatedKinds', 'readRebuildAccess', 'readHeldConceptRows', 'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readJournalCeiling', 'readOpCheckpointDoc', 'readOpenPassWork', 'readLabelGuardTiers', 'readPageLabelRow', 'readPrivacyOrigin', 'readPurgePageBody',
+  'readRecoveringHeadRow', 'readTakeClaim', 'readTombstoneWindow',
   'relationExists', 'sweepJournalChunk',
   // the write-time chronicle decision's reads (engine-sql/chronicle-ledger.ts): SELECTs only
   'countRecentChronicleReservations', 'hasPendingAutoChronicleRow', 'readChronicleRow', 'readPageTruthLead',
@@ -929,6 +929,7 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   insertOauthCode: 'countOauthAccessTokens',
   insertOauthGrantAudit: 'listOauthGrantAudit',
   insertOauthToken: 'countOauthAccessTokens',
+  insertReasonPurgeTombstones: 'countPagePurgeTombstones for that purge',
   issueOauthTokens: 'countOauthAccessTokens',
   lockOauthClientName: nothingLock,
   persistOauthClientGrant: 'readOAuthClientWriteGrant for that client',

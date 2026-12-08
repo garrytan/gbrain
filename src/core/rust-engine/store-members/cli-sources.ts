@@ -199,6 +199,10 @@ export const deleteSourceRecord: StoreMember<[sourceId: string, opts?: { expired
   stranded: 0,
 });
 
+/** `insertReasonPurgeTombstones` zips commit and path lists into source-scoped tombstone pairs. */
+export const insertReasonPurgeTombstones: StoreMember<[sourceId: string, commits: string[], paths: string[]], number> = async (brain, sourceId, commits, paths) =>
+  Number(await storeCall({ member: 'insertReasonPurgeTombstones', sourceId }, () => brain.writeReasonPurgeTombstones(sourceId, commits.map((commit, i) => ({ commit_sha: commit, path: paths[i]! }))));
+
 /** The store keeps no `files` table, so `files` is 0; a source kept without a name reads with its id as the name. */
 export const readSourceDeleteImpact: StoreMember<[sourceId: string], SourceDeleteImpact | null> = async (brain, sourceId) => {
   const r = (await storeCall({ member: 'readSourceDeleteImpact', sourceId }, () => brain.readSourceDeleteImpact(sourceId))) as (Omit<SourceDeleteImpact, 'name'> & { name: string | null }) | null;

@@ -103,6 +103,7 @@ test/engine-parity/field-usage.test.ts	3	0
 test/engine-parity/generation-output-parity.test.ts	15	0
 test/engine-parity/git-durability-credential.test.ts	1	0
 test/engine-parity/git-holds.test.ts	7	0
+test/engine-parity/graduation-catalog.test.ts	1	2
 test/engine-parity/guest-note-save.test.ts	2	0
 test/engine-parity/guest-promote.test.ts	3	0
 test/engine-parity/guest-sources.test.ts	6	0
@@ -182,6 +183,7 @@ test/engine-parity/page-visibility.test.ts	8	0
 test/engine-parity/page-write-readers.test.ts	1	0
 test/engine-parity/pages.test.ts	46	2
 test/engine-parity/persistence-binding-reads.test.ts	3	0
+test/engine-parity/persistence.test.ts	72	0
 test/engine-parity/person-duplicates.test.ts	5	0
 test/engine-parity/private-page-reads.test.ts	3	0
 test/engine-parity/projection-reseal.test.ts	2	0
