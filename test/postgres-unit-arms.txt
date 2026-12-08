@@ -171,9 +171,11 @@ test/enforced-member-writes-setting.serial.test.ts
 test/enforced-member-writes.serial.test.ts
 test/enforced-member.serial.test.ts
 test/engine-parity/access-flag.test.ts
+test/engine-parity/access-member-reads.test.ts
 test/engine-parity/access-policy.test.ts
 test/engine-parity/access-read-log.test.ts
 test/engine-parity/access-setup.test.ts
+test/engine-parity/access-sort-order.test.ts
 test/engine-parity/admin-counts.test.ts
 test/engine-parity/alias-fanout-reads.test.ts
 test/engine-parity/attest-rights.test.ts
@@ -232,8 +234,17 @@ test/engine-parity/entity-fuzzy.test.ts
 test/engine-parity/entity-names-siblings.test.ts
 test/engine-parity/entity-variants.test.ts
 test/engine-parity/extraction.test.ts
+test/engine-parity/fact-future-order.test.ts
+test/engine-parity/fact-insert-guard.test.ts
+test/engine-parity/fact-page-delete.test.ts
+test/engine-parity/fact-pool-widening.test.ts
+test/engine-parity/fact-recall-pool-widening.test.ts
 test/engine-parity/fact-relink-attempts.test.ts
+test/engine-parity/fact-relink-writes.test.ts
+test/engine-parity/fact-trajectory-widening.test.ts
 test/engine-parity/fact-visibility-widening.test.ts
+test/engine-parity/facts-conversation-sites.test.ts
+test/engine-parity/facts-cycle.test.ts
 test/engine-parity/facts.test.ts
 test/engine-parity/family-tail-sites.test.ts
 test/engine-parity/field-usage.test.ts
@@ -287,6 +298,7 @@ test/engine-parity/oauth-revocation.test.ts
 test/engine-parity/op-checkpoint.test.ts
 test/engine-parity/open-loops.test.ts
 test/engine-parity/open-pages.test.ts
+test/engine-parity/owner-lineage-plain-fact-forms.test.ts
 test/engine-parity/owner-only-marks.test.ts
 test/engine-parity/owner-only-reads.test.ts
 test/engine-parity/owner-only-row-delete-marks.test.ts
@@ -341,6 +353,7 @@ test/engine-parity/sync-import-provenance.test.ts
 test/engine-parity/sync-pass-row-first-lease.test.ts
 test/engine-parity/sync-restored-file-holds.test.ts
 test/engine-parity/sync-stamp.test.ts
+test/engine-parity/sync-status-reads.test.ts
 test/engine-parity/take-horizon-foundation.test.ts
 test/engine-parity/takes-prepare.test.ts
 test/engine-parity/takes.test.ts

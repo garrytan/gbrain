@@ -18,6 +18,8 @@
 import type { BrainEngine } from '../../engine.ts';
 import { privateProvenanceFilterUnderPolicy } from '../../search/private-visibility.ts';
 import { withDates } from '../store-codec.ts';
+import { FACTS_FENCE_BEGIN } from '../../facts-fence.ts';
+import { FACTLESS_SETTLE_LIMIT } from '../../engine-sql/facts-purge.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import type { StoreBrain } from '../store.ts';
 import { mapStoreError, storeErrorCode } from '../store-errors.ts';
@@ -32,6 +34,25 @@ const FENCE_DATES = ['valid_from', 'valid_until'] as const;
 
 export const planFactPurgeIds: Member<'planFactPurgeIds'> = (brain, sourceId, visibility, factHash, subject) =>
   storeCall({ member: 'planFactPurgeIds' }, () => brain.planFactPurgeIds({ sourceId, visibility, factHash, subject }));
+
+/** `listFactsReconcileBacklog`: the store matches the fence marker as plain text, as the SQL's `LIKE '%marker%'` does. */
+export const listFactsReconcileBacklog: Member<'listFactsReconcileBacklog'> = (brain) =>
+  storeCall({ member: 'listFactsReconcileBacklog' }, () => brain.listFactsReconcileBacklog({ marker: FACTS_FENCE_BEGIN }));
+
+/** `settleFactsReconcile`: an `undefined` revision settles at the page's current revision, as the SQL's `$5` flag does. */
+export const settleFactsReconcile: Member<'settleFactsReconcile'> = (brain, sourceId, slug, outcome, revision) =>
+  storeCall({ member: 'settleFactsReconcile' }, async () => {
+    await brain.settleFactsReconcile({ sourceId, slug, outcome, revision: revision ?? null, anyRevision: revision === undefined });
+  });
+
+/** `lockReconcileRevision`: the store's transaction holds its single writer until commit, which is the row lock. */
+export const lockReconcileRevision: Member<'lockReconcileRevision'> = (brain, sourceId, slug, revision) =>
+  storeCall({ member: 'lockReconcileRevision' }, () => brain.lockReconcileRevision({ sourceId, slug, revision }));
+
+/** `selectFactsReconcileDrain`: the store matches the fence marker as plain text and settles at most FACTLESS_SETTLE_LIMIT pages, as the SQL does. */
+export const selectFactsReconcileDrain: Member<'selectFactsReconcileDrain'> = (brain, sourceId, pageLimit) =>
+  storeCall({ member: 'selectFactsReconcileDrain' }, () => brain.selectFactsReconcileDrain({
+    sourceId, marker: FACTS_FENCE_BEGIN, settleLimit: FACTLESS_SETTLE_LIMIT, pageLimit }));
 
 export const listSimilarActiveFacts: Member<'listSimilarActiveFacts'> = (brain, opts) => {
   // A caller with a reader identity and a private-readable grant is served (`callerReaders`).
