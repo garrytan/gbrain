@@ -1,0 +1,95 @@
+/**
+ * Contract: extracted references to a hidden source never disclose that source through a member's get_timeline.
+ * Regression: unmanaged extraction linked hidden sources; timeline reads checked the entity, not the reference.
+ * Existing managed tests cover stored markup only. These cases use real access-member HTTP calls on all three engines.
+ */
+import { expect, test } from 'bun:test';
+import { rmSync } from 'node:fs';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { operations } from '../src/core/operations.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { openRustBrain, closeRustBrain } from './engine-parity/rust-arm.ts';
+import { memberKey, rawCall } from './engine-parity/member-hidden-fixture.ts';
+import { FIXTURE_OWNER } from './engine-parity/bound-key.ts';
+import { startServeHttp } from './helpers/live-mcp-servers.ts';
+
+const HIDDEN = 'meetings/mw-c11-private';
+const ENTITY = 'people/cedar-example';
+const TITLE = 'zqc11title';
+const SUMMARY = 'zqc11summary';
+const TEXT = `Cedar Example discussed ${TITLE} and ${SUMMARY}.`;
+const arms = ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : []), ...(process.env.GBRAIN_TEST_RUST_ARM === '1' ? ['rust'] : [])];
+async function open(arm: string): Promise<{ engine: BrainEngine; close(): Promise<void> }> {
+  if (arm === 'postgres') return isolatedPersistencePostgres(process.env.DATABASE_URL!);
+  if (arm === 'rust') {
+    const { engine, dir } = await openRustBrain();
+    return { engine: engine as unknown as BrainEngine, close: async () => { await closeRustBrain(engine); rmSync(dir, { recursive: true, force: true }); } };
+  }
+  const engine = new PGLiteEngine();
+  await engine.connect({}); await engine.initSchema();
+  return { engine, close: () => engine.disconnect() };
+}
+for (const arm of arms) for (const extractor of ['operator', 'member'] as const) {
+  test(`${arm}: ${extractor} extraction keeps hidden source out of member timeline`, async () => {
+    const { engine, close } = await open(arm);
+    let live: Awaited<ReturnType<typeof startServeHttp>> | undefined;
+    try {
+      await memberKey(engine);
+      await engine.putPage(HIDDEN, { type: 'meeting', title: TITLE, compiled_truth: TEXT, timeline: '',
+        frontmatter: { visibility: 'private', readable_by: [FIXTURE_OWNER] } });
+      await engine.putPage(ENTITY, { type: 'person', title: 'Cedar Example', compiled_truth: 'Public person.', timeline: '', frontmatter: {} });
+      live = await startServeHttp(engine, { surface: 'full' });
+      // Prove this real member cannot read the source, but can read the entity.
+      expect((await rawCall(live.base, 'get_page', { slug: HIDDEN })).ok).toBe(false);
+      expect((await rawCall(live.base, 'get_page', { slug: ENTITY })).ok).toBe(true);
+      if (extractor === 'member') {
+        expect((await rawCall(live.base, 'extract_entities', { text: TEXT, source_slug: HIDDEN })).ok).toBe(true);
+      } else {
+        const op = operations.find(o => o.name === 'extract_entities')!;
+        await op.handler({ engine, config: { engine: 'pglite', embedding_disabled: true }, sourceId: 'default', remote: false,
+          dryRun: false, logger: { info() {}, warn() {}, error() {} } } as never, { text: TEXT, source_slug: HIDDEN });
+      }
+      const stored = await engine.getTimeline(ENTITY, { sourceId: 'default' });
+      expect(stored).toHaveLength(1);
+      if (extractor === 'member') expect(stored[0]!.summary).not.toContain(`[${HIDDEN}](${HIDDEN})`);
+      const answer = await rawCall(live.base, 'get_timeline', { slug: ENTITY });
+      expect(answer.ok).toBe(true);
+      for (const secret of [HIDDEN, TITLE, SUMMARY]) expect(answer.text).not.toContain(secret);
+      for (const include_timeline_entries of [false, true]) {
+        const page = await rawCall(live.base, 'get_page', { slug: ENTITY, include_timeline_entries });
+        expect(page.ok).toBe(true);
+        for (const secret of [HIDDEN, TITLE, SUMMARY]) expect(page.text).not.toContain(secret);
+      }
+    } finally { await live?.close(); await close(); }
+  }, 180_000);
+}
+
+for (const arm of arms) test(`${arm}: source filtering preserves public, missing, URL and manual references in the entity source`, async () => {
+  const { engine, close } = await open(arm);
+  let live: Awaited<ReturnType<typeof startServeHttp>> | undefined;
+  try {
+    await memberKey(engine);
+    await engine.insertSource({ id: 'second', name: 'second', local_path: null, config: {} });
+    const page = { type: 'note', title: 'Open source', compiled_truth: 'Open.', timeline: '', frontmatter: {} };
+    await engine.putPage(ENTITY, { ...page, type: 'person', title: 'Cedar Example' });
+    await engine.putPage(HIDDEN, { ...page, frontmatter: { readable_by: [FIXTURE_OWNER] } });
+    await engine.putPage(HIDDEN, page, { sourceId: 'second' });
+    await engine.putPage('notes/open-source', page);
+    await engine.putPage('notes/deleted-source', page);
+    await engine.softDeletePage('notes/deleted-source');
+    await engine.putPage('notes/deleted-private-source', { ...page, frontmatter: { readable_by: [FIXTURE_OWNER] } });
+    await engine.softDeletePage('notes/deleted-private-source');
+    const sources = ['', 'manual', 'https://example.test/reference', 'notes/missing-source', 'notes/open-source', 'notes/deleted-source'];
+    for (const source of sources) await engine.addTimelineEntry(ENTITY, { date: '2026-12-01', source, summary: `Control ${source || 'empty'}` }, { sourceId: 'default' });
+    await engine.addTimelineEntry(ENTITY, { date: '2026-12-01', source: HIDDEN, summary: 'zqhidden-source-control' }, { sourceId: 'default' });
+    await engine.addTimelineEntry(ENTITY, { date: '2026-12-01', source: 'notes/deleted-private-source', summary: 'zqdeleted-private-control' }, { sourceId: 'default' });
+    live = await startServeHttp(engine, { surface: 'full' });
+    const answer = await rawCall(live.base, 'get_timeline', { slug: ENTITY });
+    expect(answer.ok).toBe(true);
+    expect(answer.text).not.toContain('zqhidden-source-control');
+    expect(answer.text).not.toContain('zqdeleted-private-control');
+    for (const source of sources) expect(answer.text).toContain(`Control ${source || 'empty'}`);
+    expect(await engine.getTimeline(ENTITY, { sourceId: 'default' })).toHaveLength(8);
+  } finally { await live?.close(); await close(); }
+}, 180_000);
