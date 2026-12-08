@@ -1,1 +1,0 @@
-Rust brains keep the retention purge's bookkeeping: they write origin parks and owed-purge records, list and prune them, record and mark purge failures, and read the expired, held and released tombstones, through typed engine members.
