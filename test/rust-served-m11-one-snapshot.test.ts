@@ -285,8 +285,7 @@ if (HAVE_ADDON && process.env.GBRAIN_TEST_M11_MODE_OFF !== '1') {
   }, 120_000);
 }
 
-const describeModeOff = HAVE_ADDON && process.env.GBRAIN_TEST_M11_MODE_OFF === '1' ? describe : describe.skip;
-describeModeOff('M11: with multi-user mode off no non-owner remote caller reaches a guarded read', () => {
+if (HAVE_ADDON && process.env.GBRAIN_TEST_M11_MODE_OFF === '1') describe('M11: with multi-user mode off no non-owner remote caller reaches a guarded read', () => {
   let dir = '';
   let owner: RustEngine;
   beforeAll(async () => {

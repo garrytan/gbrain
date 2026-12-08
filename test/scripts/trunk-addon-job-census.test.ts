@@ -96,6 +96,19 @@ describe('the addon job against the test tree', () => {
     expect(run(tree({ lanes: [['a', 'bun test test/a.test.ts'], ...parts.slice(0, 2)] }))[0]).toContain('test/b.test.ts sits in 2 pool lanes');
   });
 
+  test('file identity includes Rust mode, but a repeated mode still fails', () => {
+    const modes = (second: string) => { const base = tree({ files: ['test/a.test.ts'], lanes: [
+      ['ordinary', 'env GBRAIN_TEST_RUST_ARM=1 bun test test/a.test.ts'],
+      ['other', `env GBRAIN_TEST_RUST_ARM=1 ${second} bun test test/a.test.ts`],
+    ] });
+      write(base, 'src/modes.ts', `export const modes = [${read('GBRAIN_TEST_RUST_ARM')}, ${read('GBRAIN_TEST_RUST_MU_ARM')}];`);
+      return base;
+    };
+    expect(run(modes('GBRAIN_TEST_RUST_MU_ARM=env'))).toEqual([]);
+    expect(run(modes(''))[0]).toContain('sits in 2 pool lanes');
+    expect(run(modes('GBRAIN_TEST_RUST_MU_ARM=0'))[0]).toContain('sits in 2 pool lanes');
+  });
+
   test('a GBRAIN_ variable that no source file reads (a misspelling) is red', () => {
     const bad = run(tree({ jobEnv: 'GBRAIN_TEST_REQUIRE_RUST_ADON' }));
     expect(bad).toEqual([expect.stringContaining('addon job sets GBRAIN_TEST_REQUIRE_RUST_ADON, which no file under src/, test/ or scripts/ reads')]);

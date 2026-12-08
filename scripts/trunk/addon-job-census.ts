@@ -270,11 +270,15 @@ export function check(o: CheckOptions, out: string): string[] {
   for (const l of pool.lanes) {
     for (const t of tokens(TEST_TOKEN, l.cmd)) {
       if (!existsSync(join(root, t))) bad.push(`PARITY_FAIL ${wf} pool lane ${l.name} names ${t}, which does not exist`);
-      seen.set(t, [...(seen.get(t) ?? []), l]);
+      const flag = /(?:^|\s)GBRAIN_TEST_RUST_MU_ARM=(1|env|config)(?=\s|$)/.exec(l.cmd)?.[1];
+      const mode = flag === '1' ? 'env' : flag ?? 'ordinary';
+      const key = `${t} [Rust mode ${mode}]`;
+      seen.set(key, [...(seen.get(key) ?? []), l]);
     }
     for (const s of tokens(SCRIPT_TOKEN, l.cmd)) if (!existsSync(join(root, s))) bad.push(`PARITY_FAIL ${wf} pool lane ${l.name} names ${s}, which does not exist`);
   }
-  for (const [file, ls] of seen) {
+  for (const [key, ls] of seen) {
+    const file = key.replace(/ \[Rust mode .*\]$/, '');
     if (ls.length < 2) continue;
     const parts = ls.map(l => /GBRAIN_TEST_PART=(\d+)\/(\d+)/.exec(l.cmd));
     const n = parts[0]?.[2];
