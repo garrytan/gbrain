@@ -67,6 +67,31 @@ async function seedJournal(engine: BrainEngine): Promise<Record<string, string>>
 }
 
 describe('engine parity: page purge sweep members, called directly', () => {
+  // The two cases below seed gate receipts and the write journal, which the Rust store does not keep yet, so on the Rust
+  // arm they stop on a typed refusal; this one seeds only what it keeps, so the members are compared on every arm.
+  parityTest('deletePurgedPageFiles removes the file records of the page in its source, and the gate receipt and timeline members answer for a brain with none', {
+    methods: ['putPage', 'upsertFile', 'transaction', 'listFilesForPage', 'deletePurgedPageGateReceipts', 'deletePurgedPageFiles', 'listPageTimelineReceipts'],
+  }, async (engine, backend) => {
+    await createSource(engine, backend, OTHER);
+    const doomed = (await engine.putPage(SLUG, note('Doomed', 'The harbor ledger starts here.'))).id;
+    const keeper = (await engine.putPage('notes/keeper', note('Keeper', 'Keeper notes.'))).id;
+    await engine.upsertFile({ page_slug: SLUG, page_id: doomed, filename: 'a.png', storage_path: 'doomed/a.png', content_hash: 'ha', size_bytes: 1 });
+    await engine.upsertFile({ page_slug: 'notes/keeper', page_id: keeper, filename: 'k.png', storage_path: 'keeper/k.png', content_hash: 'hk', size_bytes: 3 });
+    const files = async () => ({ doomed: (await engine.listFilesForPage(doomed)).map(f => f.storage_path).sort(), keeper: (await engine.listFilesForPage(keeper)).map(f => f.storage_path) });
+    const before = await files();
+    const out = await engine.transaction(async tx => ({
+      receipts: [await tx.deletePurgedPageGateReceipts(doomed, [], [], []), await tx.deletePurgedPageGateReceipts(doomed, [9001], [9101], ['9201'])],
+      none: await tx.deletePurgedPageFiles('nobody', SLUG, doomed),
+      removed: await tx.deletePurgedPageFiles(SRC, SLUG, doomed),
+      again: await tx.deletePurgedPageFiles(SRC, SLUG, doomed),
+      timeline: [await tx.listPageTimelineReceipts(SRC, [SLUG], 10, '0', true), await tx.listPageTimelineReceipts(SRC, [], 10, '0', false)],
+    }));
+    const after = await files();
+    expect(before.doomed).toEqual(['doomed/a.png']);
+    expect(after).toEqual({ doomed: [], keeper: ['keeper/k.png'] });
+    return { before, out, after };
+  });
+
   parityTest('deletePurgedPageGateReceipts and deletePurgedPageFiles remove what names the page, in its source only, and answer zero for ids that name nothing', {
     methods: ['putPage', 'upsertWriteGateReceipt', 'upsertFile', 'transaction', 'listWriteGateReceiptsFor', 'listFilesForPage', 'deletePurgedPageGateReceipts', 'deletePurgedPageFiles'],
   }, async (engine, backend) => {

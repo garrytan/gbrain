@@ -62,7 +62,7 @@ async function loose(engine: BrainEngine, name: string, text: string, extra: Rec
  * The page under test with facts, takes, links both ways, two saved versions (each with its own source path) and
  * tombstones of two requests; a second page, another source and another page's rows around it.
  */
-async function seed(engine: BrainEngine, backend: Parameters<typeof createSource>[1]): Promise<{ doomed: number; keeper: number }> {
+async function seed(engine: BrainEngine, backend: Parameters<typeof createSource>[1], purges = true): Promise<{ doomed: number; keeper: number }> {
   await createSource(engine, backend, 'other');
   const doomed = await engine.putPage('notes/doomed', note('Doomed', 'The harbor ledger starts here.', 'notes/doomed.md'));
   const keeper = await engine.putPage('notes/keeper', note('Keeper', 'Keeper notes.', 'notes/keeper.md'));
@@ -96,7 +96,9 @@ async function seed(engine: BrainEngine, backend: Parameters<typeof createSource
   await engine.addLink('notes/keeper', 'notes/doomed', 'the keeper cites the doomed page', 'mentions');
   await engine.addLink('notes/unrelated', 'notes/doomed', 'recorded on the third page', 'mentions', 'frontmatter', 'notes/third', 'related');
   await engine.addLink('notes/unrelated', 'notes/unrelated-two', 'not about the doomed page', 'mentions');
-  // Tombstones of two page purges: the page's own, and another slug's.
+  // Tombstones of two page purges: the page's own, and another slug's. A case that reads none of them leaves them out, so
+  // it runs on the Rust arm too (its store keeps no purge tombstones yet).
+  if (!purges) return { doomed: doomed.id, keeper: keeper.id };
   await engine.upsertPagePurges({ sourceId: SRC, contentHashes: ['hash-doomed-1', 'hash-doomed-2'], slug: 'notes/doomed', requestId: REQ });
   await engine.upsertPagePurges({ sourceId: SRC, contentHashes: ['hash-gone-1'], slug: 'notes/gone', requestId: REQ2 });
   await engine.upsertPagePurges({ sourceId: 'other', contentHashes: ['hash-doomed-1'], slug: 'notes/doomed', requestId: null });
@@ -112,7 +114,7 @@ describe('engine parity: page purge members, called directly', () => {
   parityTest('listPurgeClaimFacts, listPurgeClaimTakes, listPurgeSegmentClaims, listPageMirrorFacts and listPageMirrorTakeHashes answer for a page, an empty page, another source and an unknown id', {
     methods: ['putPage', 'insertFacts', 'insertFact', 'addTakesBatch', 'listPurgeClaimFacts', 'listPurgeClaimTakes', 'listPurgeSegmentClaims', 'listPageMirrorFacts', 'listPageMirrorTakeHashes'],
   }, async (engine, backend) => {
-    const { doomed, keeper } = await seed(engine, backend);
+    const { doomed, keeper } = await seed(engine, backend, false);
     const facts = async (sourceId: string, slug: string) => (await engine.listPurgeClaimFacts(sourceId, slug)).map(f => ({ id: label(engine, f.id), fact: f.fact, source: f.source }));
     const takes = async (pageId: number) => (await engine.listPurgeClaimTakes(pageId)).map(t => t.claim);
     const out = {
@@ -189,7 +191,7 @@ describe('engine parity: page purge members, called directly', () => {
   parityTest('readPurgePageBody, listPageVersionBodiesForPurge, listPageVersionSourcePaths and countPageCascadeRows read the page\'s stored body, versions and cascade', {
     methods: ['putPage', 'createVersion', 'upsertChunks', 'addTimelineEntry', 'addTakesBatch', 'readPurgePageBody', 'listPageVersionBodiesForPurge', 'listPageVersionSourcePaths', 'countPageCascadeRows'],
   }, async (engine, backend) => {
-    const { doomed, keeper } = await seed(engine, backend);
+    const { doomed, keeper } = await seed(engine, backend, false);
     await engine.upsertChunks('notes/doomed', [{ chunk_index: 0, chunk_text: 'The harbor ledger', chunk_source: 'compiled_truth' }, { chunk_index: 1, chunk_text: 'starts here', chunk_source: 'compiled_truth' }]);
     await engine.addTimelineEntry('notes/doomed', { date: '2026-01-02', summary: 'first entry' });
     await engine.addTimelineEntry('notes/doomed', { date: '2026-01-03', summary: 'second entry' });
@@ -249,7 +251,7 @@ describe('engine parity: page purge members, called directly', () => {
   parityTest('listPageLinkStreams names the stream of every link to or from the page, the origin page\'s slug when it has one', {
     methods: ['putPage', 'addLink', 'listPageLinkStreams'],
   }, async (engine, backend) => {
-    const { doomed, keeper } = await seed(engine, backend);
+    const { doomed, keeper } = await seed(engine, backend, false);
     const out = { streams: [await engine.listPageLinkStreams(SRC, doomed), await engine.listPageLinkStreams(SRC, keeper), await engine.listPageLinkStreams('other', doomed), await engine.listPageLinkStreams(SRC, 987654), await engine.listPageLinkStreams(SRC, -1)] };
     expect(out.streams[0]).toEqual(['notes/doomed', 'notes/keeper', 'notes/third']);
     expect(out.streams[2]).toEqual([]);
@@ -259,7 +261,7 @@ describe('engine parity: page purge members, called directly', () => {
   parityTest('deletePurgedPageFacts deletes the page\'s facts, filed or extracted and the outcome marker too, in its source only', {
     methods: ['putPage', 'insertFacts', 'insertFact', 'deletePurgedPageFacts', 'listPurgeClaimFacts'],
   }, async (engine, backend) => {
-    await seed(engine, backend);
+    await seed(engine, backend, false);
     const facts = async (sourceId: string, slug: string) => (await engine.listPurgeClaimFacts(sourceId, slug)).map(f => label(engine, f.id));
     const out = {
       deleted: await engine.deletePurgedPageFacts(SRC, 'notes/doomed'),
