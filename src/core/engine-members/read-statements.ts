@@ -1,3 +1,4 @@
+import type {PageTierRef} from '../engine-sql/takes-reads.ts';
 import type {TimelineVersionWitness,TimelineVersionBody} from '../engine-sql/timeline-repair-reads.ts';
 import type {PurgedSlugStoreRows} from '../engine-sql/purge-slug-stores.ts';
 import type {SourceDeleteResult} from '../engine-sql/sources.ts';
@@ -23,6 +24,9 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  pageHasFrontmatterKey(pageId: number, key: string): Promise<boolean>;
+  readPageTierRows(ids: readonly number[]): Promise<Array<PageTierRef & { id: number }>>;
+  readPageTierRef(pageId: number): Promise<PageTierRef | null>;
   readTimelineVersionBody(pageId: number, versionId: number): Promise<TimelineVersionBody | null>;
   listTimelineVersionWitnesses(sourceId: string, slug: string): Promise<TimelineVersionWitness[]>;
   deletePurgedSlugHolds(sourceId: string, pages: ReadonlyArray<{ slug: string; id?: number | null; deletedAt?: string | null }>): Promise<{ write_gate_holds: number; write_gate_receipts: number }>;

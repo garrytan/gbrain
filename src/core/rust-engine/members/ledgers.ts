@@ -3,6 +3,9 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const LEDGER_MEMBERS = {
+  pageHasFrontmatterKey: 'pages',
+  readPageTierRows: 'pages',
+  readPageTierRef: 'pages',
   deletePurgedSlugHolds: 'pages',
   listPageSecretOccurrences: 'pages',
   deletePurgedSlugStoreRows: 'pages',

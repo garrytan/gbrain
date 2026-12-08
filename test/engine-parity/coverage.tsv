@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 616/858
+# covered: 619/861
+# page_tier_reads_direct: 3/3
 # access_setup_reads_direct: 2/2
 # timeline_versions_direct: 2/2
 # slug_purge_direct: 3/3
@@ -192,6 +193,9 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+pageHasFrontmatterKey	page_tier_reads_direct	yes	1	no	yes	yes	serves
+readPageTierRows	page_tier_reads_direct	yes	1	no	yes	yes	serves
+readPageTierRef	page_tier_reads_direct	yes	1	no	yes	yes	serves
 countPeopleFolderPages	access_setup_reads_direct	yes	1	no	yes	yes	serves
 filterUnarchivedSourceIds	access_setup_reads_direct	yes	1	no	yes	yes	serves
 readTimelineVersionBody	timeline_versions_direct	yes	2	no	yes	yes	serves
