@@ -17,6 +17,7 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  wordLexemes(words: string[]): Promise<Map<string, string[]>>;
   listPagesByOriginPath(sourceId: string): Promise<OriginPathPageRow[]>;
   readMcpLifetimeUsage(tokenNames: readonly string[]): Promise<McpLifetimeUsageRow[]>;
   listMemberSourceRows(memberId: string | null): Promise<HandoverSql.MemberSourceRow[]>;
