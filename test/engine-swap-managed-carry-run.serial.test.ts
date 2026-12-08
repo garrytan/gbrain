@@ -199,6 +199,33 @@ function killOnce<A extends unknown[]>(when: (...a: A) => boolean): (...a: A) =>
     expect(await rustBrain(w)).toEqual({ managed: true, brainId });
   }, 240_000);
 
+  // A trigger that runs before the tracking's and deletes the row just inserted leaves the evidence ending in an insert for a row
+  // that is gone; the carry decides by reading the primary row by key, so the store must end without it.
+  test('a row inserted and deleted by an earlier trigger of the same statement is absent from the Rust store after the swap', async () => {
+    let armed = true;
+    const fs: SwapFs = { ...REAL_FS, rename: (from, to) => {
+      if (armed && to.endsWith('run.json') && (JSON.parse(readFileSync(from, 'utf8')) as SwapRecord).managed_carry?.precopy.done === true) { armed = false; throw new Error('killed'); }
+      REAL_FS.rename(from, to);
+    } };
+    const w = await open({ managedSwapEnv: '1', fs });
+    await managedRows(w.primary);
+    expect(((await runManaged(w)) as OperationError).reason).toBe('verification_incomplete');
+    await w.primary.executeRaw(`CREATE FUNCTION public.carry_nested_delete() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN DELETE FROM persistence_worktrees WHERE id = NEW.id; RETURN NULL; END $f$`);
+    await w.primary.executeRaw(`CREATE TRIGGER aa_carry_nested AFTER INSERT ON persistence_worktrees FOR EACH ROW EXECUTE FUNCTION public.carry_nested_delete()`);
+    await w.primary.executeRaw(`INSERT INTO persistence_worktrees (id, owner_host_id) VALUES ($1::uuid, gen_random_uuid())`, [WT(3)]);
+    expect(await primaryCount(w.primary, 'persistence_worktrees')).toBe(2);
+    await w.primary.executeRaw(`DROP TRIGGER aa_carry_nested ON persistence_worktrees`);
+    // The evidence says the last event of the key was an insert; the primary says the row is not there.
+    expect((await w.primary.executeRaw<{ op: string }>(`SELECT op FROM gbrain_carry.changes WHERE relation = 'persistence_worktrees' AND key->>'id' = $1 ORDER BY seq DESC LIMIT 1`, [WT(3)]))[0]!.op).toBe('insert');
+    expect(await resume(w)).toBeNull();
+    const done = readSwapRecord(w.deps.recordPath)!;
+    expect(done.state).toBe('succeeded');
+    expect(done.managed_carry!.delta!.deleted).toBeGreaterThanOrEqual(1);
+    // The store's count for the relation equals the primary's (a leftover row would refuse the swap as carry_verify_failed).
+    expect(done.managed_carry!.verified!.relations.find(r => r.relation === 'persistence_worktrees')!.rows).toBe(2);
+    expect(await rustBrain(w)).toMatchObject({ managed: true });
+  }, 240_000);
+
   // ES-01: a run is switched only on a carry verified for the store's current carry plan. A record whose verification
   // names another plan (an earlier build's) goes back behind the write fence and verifies again.
   test('a managed run stopped at verified whose carry names another carry plan verifies again and finishes', async () => {

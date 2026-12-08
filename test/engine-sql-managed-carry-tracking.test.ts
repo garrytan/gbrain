@@ -74,10 +74,11 @@ for (const kind of testBackends()) {
 
     test('install is idempotent for the same run, refuses another live run, and reports intact only for its own run', async () => {
       expect(await trackingIntact(engine, RUN)).toBe(false);
-      expect(await installCarryTracking(engine, RUN)).toEqual({ installed: true });
+      const first = await installCarryTracking(engine, RUN);
+      expect(first).toEqual({ installed: true, installId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
       expect(await trackingIntact(engine, RUN)).toBe(true);
       expect(await trackingIntact(engine, OTHER)).toBe(false);
-      expect(await installCarryTracking(engine, RUN)).toEqual({ installed: false });
+      expect(await installCarryTracking(engine, RUN)).toEqual({ installed: false, installId: first.installId });
       expect(await refusal(installCarryTracking(engine, OTHER))).toBe('carry_tracking_other_run');
       expect(await trackingIntact(engine, RUN)).toBe(true);
       expect(await refusal(readCarryChanges(engine, OTHER, 0, 10))).toBe('carry_tracking_lost');
@@ -205,7 +206,7 @@ for (const kind of testBackends()) {
         await engine.executeRaw(`DROP TRIGGER ${CARRY_ROW_TRIGGER} ON persistence_requests`);
         expect(await dropCarryTracking(engine, RUN)).toEqual({ dropped: true });
         await assertNoCarryTracking(engine);
-        expect(await installCarryTracking(engine, RUN)).toEqual({ installed: true });
+        expect(await installCarryTracking(engine, RUN)).toEqual({ installed: true, installId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
         expect(await trackingIntact(engine, RUN)).toBe(true);
       });
     });

@@ -60,6 +60,9 @@ for (const kind of testBackends()) {
     });
 
     const x = <T = Record<string, unknown>>(sql: string, params?: unknown[]) => engine.executeRaw<T>(sql, params);
+    /** The installation id of the last install of RUN here, for the fenced read (`readCarryDelta` names the installation it trusts). */
+    let id: string | null = null;
+    const install = async (): Promise<{ installed: boolean; installId: string }> => { const r = await installCarryTracking(engine, RUN); id = r.installId; return r; };
     const insertWorktree = (n: number) => x(`INSERT INTO persistence_worktrees (id) VALUES ('${WT(n)}')`);
     const exists = async (sql: string): Promise<boolean> => (await x(sql)).length > 0;
     const asRole = <T>(role: string, work: (tx: Pick<BrainEngine, 'executeRaw'>) => Promise<T>): Promise<T> =>
@@ -71,7 +74,7 @@ for (const kind of testBackends()) {
 
     describe('only the trigger writes evidence', () => {
       test('a role that may write a carried table cannot insert, read, update, delete or call the function, and its write still records', async () => {
-        await installCarryTracking(engine, RUN);
+        await install();
         await x(`DROP ROLE IF EXISTS carry_writer`);
         await x(`CREATE ROLE carry_writer BYPASSRLS`);
         try {
@@ -95,7 +98,7 @@ for (const kind of testBackends()) {
       });
 
       test('the schema, both tables and both functions grant nothing to PUBLIC or any other role', async () => {
-        await installCarryTracking(engine, RUN);
+        await install();
         const acl = await x<{ what: string }>(
           `SELECT 'table ' || c.relname AS what FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace, aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a
              WHERE n.nspname = '${CARRY_SCHEMA}' AND c.relkind = 'r' AND a.grantee <> c.relowner
@@ -106,7 +109,7 @@ for (const kind of testBackends()) {
       });
 
       test('evidence rows of another run are not part of this run\'s read, even a later delete of the same key', async () => {
-        await installCarryTracking(engine, RUN);
+        await install();
         await insertWorktree(1);
         const key = `{"id": "${WT(1)}"}`;
         await x(`INSERT INTO ${CARRY_SCHEMA}.changes (run_id, relation, key, key_md5, op) VALUES ('${OTHER}', 'persistence_worktrees', '${key}', md5(('${key}'::jsonb)::text), 'delete')`);
@@ -117,7 +120,7 @@ for (const kind of testBackends()) {
 
     describe('the evidence is append-only', () => {
       test('an update, a delete and a truncate of the evidence raise, even for the table owner', async () => {
-        await installCarryTracking(engine, RUN);
+        await install();
         await insertWorktree(1);
         for (const sql of [`UPDATE ${CARRY_SCHEMA}.changes SET op = 'delete'`, `DELETE FROM ${CARRY_SCHEMA}.changes`, `TRUNCATE ${CARRY_SCHEMA}.changes`]) {
           await expect(x(sql)).rejects.toThrow(/append-only/i);
@@ -127,7 +130,7 @@ for (const kind of testBackends()) {
       });
 
       test('a truncate with the guard off and back on is still seen, through the evidence file node', async () => {
-        await installCarryTracking(engine, RUN);
+        await install();
         await insertWorktree(1);
         await x(`ALTER TABLE ${CARRY_SCHEMA}.changes DISABLE TRIGGER ${CARRY_GUARD_ROW_TRIGGER}`);
         await x(`ALTER TABLE ${CARRY_SCHEMA}.changes DISABLE TRIGGER changes_guard_trunc`);
@@ -135,11 +138,11 @@ for (const kind of testBackends()) {
         await x(`ALTER TABLE ${CARRY_SCHEMA}.changes ENABLE ALWAYS TRIGGER ${CARRY_GUARD_ROW_TRIGGER}`);
         await x(`ALTER TABLE ${CARRY_SCHEMA}.changes ENABLE ALWAYS TRIGGER changes_guard_trunc`);
         expect(await trackingIntact(engine, RUN)).toBe(false);
-        expect(await readCarryDelta(engine, RUN)).toEqual({ intact: false, changes: [], count: 0 });
+        expect(await readCarryDelta(engine, RUN, id)).toEqual({ intact: false, changes: [], count: 0 });
       });
 
       test('documented loss: a trigger disabled and re-enabled inside one transaction is not detected, and the write in between is not recorded', async () => {
-        await installCarryTracking(engine, RUN);
+        await install();
         await engine.transaction(async tx => {
           await tx.executeRaw(`ALTER TABLE persistence_worktrees DISABLE TRIGGER ${CARRY_ROW_TRIGGER}`);
           await tx.executeRaw(`INSERT INTO persistence_worktrees (id) VALUES ('${WT(9)}')`);
@@ -173,19 +176,19 @@ for (const kind of testBackends()) {
         ['a column default on the evidence table', [`ALTER TABLE ${CARRY_SCHEMA}.changes ALTER COLUMN run_id SET DEFAULT 'x'`]],
         ['an evidence guard disabled', [`ALTER TABLE ${CARRY_SCHEMA}.changes DISABLE TRIGGER ${CARRY_GUARD_ROW_TRIGGER}`]],
         ['the run row with another marker', [`UPDATE ${CARRY_SCHEMA}.run SET marker = 'x'`]],
-        ['a second run row', [`ALTER TABLE ${CARRY_SCHEMA}.run DROP CONSTRAINT run_singleton_check`, `ALTER TABLE ${CARRY_SCHEMA}.run DROP CONSTRAINT run_pkey`, `INSERT INTO ${CARRY_SCHEMA}.run (run_id, marker, evidence_filenode) VALUES ('${RUN}', '${MARKER(RUN)}', 0)`]],
+        ['a second run row', [`ALTER TABLE ${CARRY_SCHEMA}.run DROP CONSTRAINT run_singleton_check`, `ALTER TABLE ${CARRY_SCHEMA}.run DROP CONSTRAINT run_pkey`, `INSERT INTO ${CARRY_SCHEMA}.run (run_id, install_id, marker, evidence_filenode) VALUES ('${RUN}', '00000000-0000-4000-8000-0000000000aa', '${MARKER(RUN)}', 0)`]],
         ['the schema comment naming another run', [`COMMENT ON SCHEMA ${CARRY_SCHEMA} IS '${MARKER(OTHER)}'`]],
         ['the schema comment removed', [`COMMENT ON SCHEMA ${CARRY_SCHEMA} IS NULL`]],
         ['an inheritance child of a carried table', [`CREATE TABLE persistence_counters_child () INHERITS (persistence_counters)`]],
       ];
       for (const [name, sql] of broken) {
         test(name, async () => {
-          await installCarryTracking(engine, RUN);
+          await install();
           expect(await trackingIntact(engine, RUN)).toBe(true);
           try {
             for (const statement of sql) await x(statement);
             expect(await trackingIntact(engine, RUN)).toBe(false);
-            expect(await readCarryDelta(engine, RUN)).toEqual({ intact: false, changes: [], count: 0 });
+            expect(await readCarryDelta(engine, RUN, id)).toEqual({ intact: false, changes: [], count: 0 });
           } finally { await x(`DROP TABLE IF EXISTS persistence_counters_child`); }
         });
       }
@@ -201,7 +204,7 @@ for (const kind of testBackends()) {
         expect(await refusal(installCarryTracking(engine, RUN))).toBe('carry_tracking_foreign_schema');
         expect(await refusal(dropCarryTracking(engine, RUN))).toBe('carry_tracking_foreign_schema');
         expect(await trackingIntact(engine, RUN)).toBe(false);
-        expect(await refusal(readCarryDelta(engine, RUN))).toBe('none');
+        expect(await refusal(readCarryDelta(engine, RUN, id))).toBe('none');
         expect((await x<{ n: number }>(`SELECT n FROM ${CARRY_SCHEMA}.precious ORDER BY n`)).map(r => r.n)).toEqual([1, 2]);
         expect((await x(`SELECT 1 FROM ${CARRY_SCHEMA}.run`)).length).toBe(1);
       });
@@ -216,7 +219,7 @@ for (const kind of testBackends()) {
       });
 
       test('a trigger of another name that runs the tracking function, and any extra object in the schema, refuse the drop and nothing is dropped', async () => {
-        await installCarryTracking(engine, RUN);
+        await install();
         await insertWorktree(1);
         await x(`CREATE TRIGGER carry_lookalike AFTER INSERT ON persistence_requests FOR EACH ROW EXECUTE FUNCTION ${CARRY_FUNCTION}()`);
         expect(await refusal(dropCarryTracking(engine, RUN))).toBe('carry_tracking_unexpected_object');
@@ -234,7 +237,7 @@ for (const kind of testBackends()) {
       });
 
       test('an object that depends on the evidence table refuses the drop and the drop leaves everything in place', async () => {
-        await installCarryTracking(engine, RUN);
+        await install();
         await x(`CREATE VIEW public.carry_dependent_view AS SELECT seq FROM ${CARRY_SCHEMA}.changes`);
         try {
           expect(await refusal(dropCarryTracking(engine, RUN))).toBe('carry_tracking_unexpected_object');
@@ -246,7 +249,7 @@ for (const kind of testBackends()) {
         for (const bad of ['', "a'b", 'a b', 'x'.repeat(201)]) {
           expect(await refusal(installCarryTracking(engine, bad))).toBe('carry_tracking_invalid');
           expect(await refusal(dropCarryTracking(engine, bad))).toBe('carry_tracking_invalid');
-          expect(await refusal(readCarryDelta(engine, bad))).toBe('carry_tracking_invalid');
+          expect(await refusal(readCarryDelta(engine, bad, id))).toBe('carry_tracking_invalid');
         }
         await assertNoCarryTracking(engine);
       });
@@ -295,13 +298,13 @@ for (const kind of testBackends()) {
       });
 
       test('the unmodified brain installs', async () => {
-        expect(await installCarryTracking(engine, RUN)).toEqual({ installed: true });
+        expect(await install()).toEqual({ installed: true, installId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
       });
     });
 
     describe('readCarryDelta', () => {
       const seed = async (): Promise<void> => {
-        await installCarryTracking(engine, RUN);
+        await install();
         for (const n of [1, 2, 3, 4, 5]) await insertWorktree(n);
         await x(`UPDATE persistence_worktrees SET id = id WHERE id = '${WT(1)}'`);
         await x(`DELETE FROM persistence_worktrees WHERE id = '${WT(2)}'`);
@@ -312,24 +315,24 @@ for (const kind of testBackends()) {
         const whole = await readCarryChanges(engine, RUN, 0, 100);
         expect(whole).toHaveLength(5);
         for (const pageSize of [1, 2, 5, 10_000]) {
-          expect(await readCarryDelta(engine, RUN, pageSize)).toEqual({ intact: true, changes: whole, count: 5 });
+          expect(await readCarryDelta(engine, RUN, id, pageSize)).toEqual({ intact: true, changes: whole, count: 5 });
         }
-        expect(await readCarryDelta(engine, RUN)).toEqual({ intact: true, changes: whole, count: 5 });
+        expect(await readCarryDelta(engine, RUN, id)).toEqual({ intact: true, changes: whole, count: 5 });
       });
 
       test('an empty run reads empty and intact; a tampered or absent one reads not intact with nothing', async () => {
-        expect(await readCarryDelta(engine, RUN)).toEqual({ intact: false, changes: [], count: 0 });
-        await installCarryTracking(engine, RUN);
-        expect(await readCarryDelta(engine, RUN)).toEqual({ intact: true, changes: [], count: 0 });
-        expect(await readCarryDelta(engine, OTHER)).toEqual({ intact: false, changes: [], count: 0 });
+        expect(await readCarryDelta(engine, RUN, id)).toEqual({ intact: false, changes: [], count: 0 });
+        await install();
+        expect(await readCarryDelta(engine, RUN, id)).toEqual({ intact: true, changes: [], count: 0 });
+        expect(await readCarryDelta(engine, OTHER, id)).toEqual({ intact: false, changes: [], count: 0 });
         await insertWorktree(1);
         await x(`ALTER TABLE persistence_worktrees DISABLE TRIGGER ${CARRY_ROW_TRIGGER}`);
-        expect(await readCarryDelta(engine, RUN)).toEqual({ intact: false, changes: [], count: 0 });
+        expect(await readCarryDelta(engine, RUN, id)).toEqual({ intact: false, changes: [], count: 0 });
       });
 
       test('refuses a page size outside 1 to 1000000', async () => {
-        await installCarryTracking(engine, RUN);
-        for (const bad of [0, -1, 1.5, 1_000_001, Number.NaN]) expect(await refusal(readCarryDelta(engine, RUN, bad))).toBe('carry_tracking_invalid');
+        await install();
+        for (const bad of [0, -1, 1.5, 1_000_001, Number.NaN]) expect(await refusal(readCarryDelta(engine, RUN, id, bad))).toBe('carry_tracking_invalid');
       });
 
       if (kind === 'postgres') {
@@ -353,7 +356,7 @@ for (const kind of testBackends()) {
               } as BrainEngine)),
             };
             const whole = await readCarryChanges(engine, RUN, 0, 100);
-            const read = readCarryDelta(gated, RUN, 2);
+            const read = readCarryDelta(gated, RUN, id, 2);
             await atPause;
             const events: string[] = [];
             const swap = dropCarryTracking(engine, RUN).then(r => { events.push('dropped'); return r; })
@@ -362,7 +365,7 @@ for (const kind of testBackends()) {
             expect(events).toEqual([]);
             release();
             expect(await read).toEqual({ intact: true, changes: whole, count: 5 });
-            expect(await swap).toEqual({ installed: true });
+            expect(await swap).toMatchObject({ installed: true });
             expect(events).toEqual(['dropped', 'reinstalled']);
             expect(await trackingIntact(engine, RUN)).toBe(false);
             expect(await trackingIntact(engine, OTHER)).toBe(true);
@@ -375,14 +378,14 @@ for (const kind of testBackends()) {
     describe('a truncate is one marker that replaces the relation', () => {
       test('an untouched row, a changed row, a truncate and an insert after it read as the marker alone, and the count matches', async () => {
         await x(`INSERT INTO sync_wanted_markers (source_id, intent, requested_by) VALUES ('default', 'freshness', 'before'), ('default', 'pull', 'before')`);
-        await installCarryTracking(engine, RUN);
+        await install();
         await x(`UPDATE sync_wanted_markers SET requested_by = 'changed' WHERE intent = 'pull'`);
         await x(`INSERT INTO sync_wanted_markers (source_id, intent, requested_by) VALUES ('default', 'full', 'early')`);
         await insertWorktree(1);
         expect((await readCarryChanges(engine, RUN, 0, 100)).map(c => `${c.relation}:${c.op}`)).toEqual(['sync_wanted_markers:update', 'sync_wanted_markers:insert', 'persistence_worktrees:insert']);
         await x(`TRUNCATE sync_wanted_markers`);
         await x(`INSERT INTO sync_wanted_markers (source_id, intent, requested_by) VALUES ('default', 'freshness', 'after')`);
-        const delta = await readCarryDelta(engine, RUN);
+        const delta = await readCarryDelta(engine, RUN, id);
         expect(delta.intact).toBe(true);
         expect(delta.changes.map(c => ({ relation: c.relation, key: c.key, op: c.op })).sort((a, b) => a.relation.localeCompare(b.relation))).toEqual([
           { relation: 'persistence_worktrees', key: { id: WT(1) }, op: 'insert' },
@@ -391,15 +394,15 @@ for (const kind of testBackends()) {
         expect(delta.count).toBe(delta.changes.length);
         expect(await carryChangesCount(engine, RUN)).toBe(2);
         // The marker is paged like any entry.
-        expect((await readCarryDelta(engine, RUN, 1)).changes).toEqual(delta.changes);
+        expect((await readCarryDelta(engine, RUN, id, 1)).changes).toEqual(delta.changes);
       });
 
       test('a second truncate reads as one marker, and a truncate of a relation with no other change counts once', async () => {
-        await installCarryTracking(engine, RUN);
+        await install();
         await x(`TRUNCATE sync_wanted_markers`);
         await x(`TRUNCATE sync_wanted_markers`);
         await x(`TRUNCATE persistence_counters`);
-        const delta = await readCarryDelta(engine, RUN);
+        const delta = await readCarryDelta(engine, RUN, id);
         expect(delta.changes.map(c => `${c.relation}:${c.op}`)).toEqual(['sync_wanted_markers:truncate', 'persistence_counters:truncate']);
         expect(delta.count).toBe(2);
       });
@@ -420,7 +423,7 @@ for (const kind of testBackends()) {
         expect(await fits(high)).toBe(false);
         while (high - low > 1) { const mid = (low + high) >> 1; if (await fits(mid)) low = mid; else high = mid; }
         const path = randomPath(low - 8); // a little under the limit, so the random text's compressibility cannot tip it over
-        await installCarryTracking(engine, RUN);
+        await install();
         await x(`INSERT INTO op_checkpoint_paths (op, fingerprint, path) VALUES ('op', 'fp', $1)`, [path]);
         await x(`UPDATE op_checkpoint_paths SET created_at = now()`);
         const read = await readCarryChanges(engine, RUN, 0, 10);
