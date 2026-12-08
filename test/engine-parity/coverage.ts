@@ -46,6 +46,7 @@ export const COVERAGE_FILE = join(PARITY_DIR, 'coverage.tsv');
  * method forces a visible family assignment here.
  */
 export const FAMILIES: Record<string, readonly string[]> = {
+  source_checkpoint_reads_direct: ['listSourceIds', 'readOpCheckpointDoc'],
   timeline_stored_direct: ['listStoredTimelineRows', 'insertCanonicalTimelineRows'],
   guarded_take_reads_direct: ['listHeldRows', 'listGuardedTakeRows'],
   take_resolution_writes_direct: ['clearChangedTakeResolutions', 'writeFenceTakeResolutions'],

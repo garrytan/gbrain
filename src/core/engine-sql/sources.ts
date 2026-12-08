@@ -464,3 +464,8 @@ export async function deleteSourceRecord(exec: SqlExecutor, id: string, opts: { 
   await exec.run(sqlFragment`WITH ${removedSourceScrubCtes(id, sqlFragment`NOT EXISTS (SELECT 1 FROM sources WHERE id = ${id})`)} SELECT 1`);
   return { deleted: true, stranded: 0 };
 }
+
+export async function listSourceIds(exec: LegacyUnscopedRead): Promise<string[]> {
+  const rows = await exec.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id COLLATE "C"');
+  return rows.map(r => r.id);
+}

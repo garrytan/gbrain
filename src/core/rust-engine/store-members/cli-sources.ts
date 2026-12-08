@@ -54,3 +54,11 @@ export const deleteSourceRecord: StoreMember<[sourceId: string, opts?: { expired
   deleted: (await refusing<boolean>('deleteSourceRecord', () => brain.deleteSourceRecord(sourceId, opts?.expiredArchiveOnly === true))) === true,
   stranded: 0,
 });
+
+export const listSourceIds: StoreMember<[], string[]> = async (brain) => {
+  const rows = (await storeCall({ member: 'listSourceIds' }, () => brain.listSourceRecords())) as SourceRecordRow[];
+  return rows.map(r => r.id).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+};
+
+export const readOpCheckpointDoc: StoreMember<[op: string, fingerprint: string], unknown> = async (brain, op, fingerprint) =>
+  (await storeCall({ member: 'readOpCheckpointDoc' }, () => brain.readOpCheckpointDoc(op, fingerprint))) ?? null;
