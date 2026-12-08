@@ -224,6 +224,7 @@ export interface StagedTurnTail {
   frozenPrefix: string;
   dynamicTail: string;
   estimatedTailTokens: number;
+  cacheable: boolean;
   withdrawalVersion: number;
   deliveredByPromptBuild: boolean;
   deliveredByModelRequest: boolean;
@@ -486,6 +487,27 @@ export class TurnTailCoordinator {
     return existing;
   }
 
+  /**
+   * Reuse an already-staged cacheable tail on a same-turn re-assemble so
+   * OpenClaw 2026.12.4's second assemble() preserves one-shot notices
+   * (learned/at-risk/pressure/backup) and avoids redundant brain reads while
+   * keeping delivery flags and retry rebind eligibility consistent.
+   */
+  getReusableSameTurnTail(params: SessionRef & TurnAssembleBoundary & { bypassCache?: boolean; expectedMode?: EphemeralDeliveryMode }): StagedTurnTail | null {
+    if (params.bypassCache) return null;
+    const existing = this.findEntry(params);
+    if (!existing || !existing.cacheable) return null;
+    if (params.expectedMode && existing.expectedMode !== params.expectedMode) return null;
+    if (existing.withdrawalVersion !== currentWithdrawalVersion()) return null;
+    if (!this.isSameTurnReassemble(existing, params)) return null;
+    existing.assembleCount += 1;
+    const incomingRunId = params.turnId && turnNamespaceOf(params.turnId) === 'run' ? params.turnId : null;
+    if (!incomingRunId && (existing.deliveredByPromptBuild || existing.deliveredByModelRequest)) {
+      existing.provisionalRunRebind = true;
+    }
+    return existing;
+  }
+
   private isSameTurnReassemble(existing: StagedTurnTail, incoming: TurnAssembleBoundary): boolean {
     const incomingTurnId = incoming.turnId ?? null;
     if (incomingTurnId) {
@@ -571,6 +593,7 @@ export class TurnTailCoordinator {
     frozenPrefix?: string;
     dynamicTail: string;
     estimatedTailTokens: number;
+    cacheable?: boolean;
     withdrawalVersion: number;
     expectedMode: EphemeralDeliveryMode;
   }): void {
@@ -613,6 +636,7 @@ export class TurnTailCoordinator {
       frozenPrefix: params.frozenPrefix ?? '',
       dynamicTail: params.dynamicTail,
       estimatedTailTokens: params.estimatedTailTokens,
+      cacheable: params.cacheable === true,
       withdrawalVersion: params.withdrawalVersion,
       deliveredByPromptBuild: isSameTurn && existing ? existing.deliveredByPromptBuild : false,
       deliveredByModelRequest: isSameTurn && existing ? existing.deliveredByModelRequest : false,
@@ -620,7 +644,7 @@ export class TurnTailCoordinator {
       provisionalRunRebind: Boolean(
         isSameTurn &&
         existing &&
-        !params.turnId &&
+        !incomingRunId &&
         (existing.deliveredByPromptBuild || existing.deliveredByModelRequest || existing.provisionalRunRebind),
       ),
       assembleCount: isSameTurn && existing ? existing.assembleCount + 1 : 1,
@@ -642,14 +666,19 @@ export class TurnTailCoordinator {
   }
 
   private bindVerifyOrRebindRetry(entry: StagedTurnTail, candidate: string | null): boolean {
+    const candIsRun = Boolean(candidate && turnNamespaceOf(candidate) === 'run');
     if (
       entry.provisionalRunRebind &&
       candidate &&
       (entry.boundTurnId || entry.boundRunId) &&
       !sameTurnId(entry, candidate)
     ) {
-      entry.boundTurnId = candidate;
-      entry.boundRunId = turnNamespaceOf(candidate) === 'run' ? candidate : null;
+      if (candIsRun && entry.boundTurnId && turnNamespaceOf(entry.boundTurnId) !== 'run') {
+        entry.boundRunId = candidate;
+      } else {
+        entry.boundTurnId = candidate;
+        entry.boundRunId = candIsRun ? candidate : null;
+      }
       entry.deliveredByPromptBuild = false;
       entry.deliveredByModelRequest = false;
       entry.assembleCount = 1;
@@ -657,7 +686,9 @@ export class TurnTailCoordinator {
       return true;
     }
     if (!bindOrVerifyTurnId(entry, candidate)) return false;
-    if (candidate) entry.provisionalRunRebind = false;
+    // Keep retry eligibility until an actual run ID is verified (not merely a
+    // stable user-message ID on an inactive prompt hook).
+    if (candIsRun) entry.provisionalRunRebind = false;
     return true;
   }
 
@@ -665,6 +696,11 @@ export class TurnTailCoordinator {
     const entry = this.findEntry(params);
     if (!entry) return undefined;
     if (entry.withdrawalVersion !== currentWithdrawalVersion()) {
+      this.clearSession(params);
+      return undefined;
+    }
+    const sessionDeg = this.sessionDegradedMode(params);
+    if (sessionDeg === 'legacy') {
       this.clearSession(params);
       return undefined;
     }

@@ -33,6 +33,7 @@ export interface MemoizedTurnBundle {
   coreIdentity: string | null;
   dynamicTail: string;
   estimatedTailTokens: number;
+  cacheable: boolean;
 }
 
 export interface CheckpointState {
@@ -138,14 +139,26 @@ async function assembleTailEphemeral(
     messages: params.effectiveMessages,
   });
 
-  const preserved = coordinator.getPreservedMidTurnTail({
-    sessionId: params.sessionId,
-    sessionKey: params.sessionKey,
-    turnId: explicitTurnId,
-    hasPrompt: params.hasCurrentPrompt,
-    messageCount: params.messages.length,
-    historyDigest,
-  });
+  const preserved =
+    coordinator.getPreservedMidTurnTail({
+      sessionId: params.sessionId,
+      sessionKey: params.sessionKey,
+      turnId: explicitTurnId,
+      hasPrompt: params.hasCurrentPrompt,
+      messageCount: params.messages.length,
+      historyDigest,
+    }) ??
+    coordinator.getReusableSameTurnTail({
+      sessionId: params.sessionId,
+      sessionKey: params.sessionKey,
+      turnId: explicitTurnId,
+      hasPrompt: params.hasCurrentPrompt,
+      messageCount: params.messages.length,
+      historyDigest,
+      prompt: currentPrompt,
+      bypassCache: params.hasHostResolver,
+      expectedMode: deliveryMode,
+    });
   if (preserved) {
     const foldingBudget =
       params.tokenBudget !== undefined ? Math.max(1, params.tokenBudget - preserved.estimatedTailTokens) : undefined;
@@ -225,6 +238,7 @@ async function assembleTailEphemeral(
           coreIdentity: coreParts.identity,
           dynamicTail,
           estimatedTailTokens,
+          cacheable,
         },
         cacheable,
         resolvedPartition,
@@ -267,6 +281,7 @@ async function assembleTailEphemeral(
     frozenPrefix,
     dynamicTail: bundle.dynamicTail,
     estimatedTailTokens: bundle.estimatedTailTokens,
+    cacheable: bundle.cacheable,
     withdrawalVersion,
     expectedMode: deliveryMode,
   });
@@ -351,6 +366,7 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
     if (deliveryMode !== 'legacy') {
       return assembleTailEphemeral(params, scope, deliveryMode, historyDigest, currentPrompt);
     }
+    params.tailCoordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
   }
 
   // Legacy mode (default) or tail_ephemeral fallback when no hook channel is active.

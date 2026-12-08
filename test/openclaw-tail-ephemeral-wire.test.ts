@@ -1875,5 +1875,94 @@ describe('OpenClaw 2026.12.4 double-assemble() lifecycle regressions (GST-5785)'
     }
   });
 
+  test('fallback to legacy clears stale Layout B entry, double-assemble preserves one-shot notices, and inactive msg: prompt hook preserves model retry eligibility', async () => {
+    const ws = makeWorkspace(['Pass2 task']);
+    try {
+      // 1. Anonymous Layout B turn misses before_prompt_build -> Turn 2 falls back to legacy AND clears stale entry
+      //    so a recovering before_prompt_build on Turn 2 never appends Turn 1's stale tail alongside legacy systemPromptAddition!
+      const legCoord = new TurnTailCoordinator({ initialMode: 'prompt_build', hasPromptBuildHook: true });
+      const legEng = createGBrainContextEngine({
+        workspaceDir: ws,
+        contextFolding: false,
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: legCoord,
+      });
+      const legRef = { sessionId: 's-leg-clear', sessionKey: 'agent:main:main' };
+      await legEng.assemble({ ...legRef, messages: [], prompt: 'Turn 1 missed hook' });
+      // before_prompt_build never fires on Turn 1; Turn 2 degrades to legacy and delivers via systemPromptAddition
+      const t2Legacy = await legEng.assemble({
+        ...legRef,
+        messages: [{ role: 'user', content: 'Turn 1 missed hook' }, { role: 'assistant', content: 'Reply 1' }],
+        prompt: 'Turn 2 legacy',
+      });
+      expect(legCoord.effectiveMode(legRef)).toBe('legacy');
+      expect(t2Legacy.systemPromptAddition).toContain('Pass2 task');
+      // Even if before_prompt_build now recovers on Turn 2, stale Turn 1 entry was cleared -> returns undefined!
+      expect(legCoord.handleBeforePromptBuild({ ...legRef, turnId: 'run:recover-2' })).toBeUndefined();
+
+      // 2. Anonymous double-assemble preserves one-shot coreLane notices (learned / atRisk) instead of consuming & dropping them on Call #2!
+      let oneShotCalls = 0;
+      const oneShotCoreLane = createOpenClawCoreLane({
+        workspaceDir: ws,
+        timeoutMs: 500,
+        fetcher: async () => {
+          oneShotCalls += 1;
+          return {
+            kind: 'fresh',
+            identity: 'v2/brain=b1/sources=default/g=1/wd=0',
+            value: {
+              text: '## Core Memory\nStable profile',
+              pressure: null,
+              learned: oneShotCalls === 1 ? { run_id: 'lr-once', text: 'One-shot learned notice.' } : null,
+              atRisk: oneShotCalls === 1 ? 'One-shot at-risk notice.' : null,
+            },
+          };
+        },
+      });
+      const noticeCoord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const noticeEng = createGBrainContextEngine({
+        workspaceDir: ws,
+        contextFolding: false,
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: noticeCoord,
+        coreLane: oneShotCoreLane,
+      });
+      const nRef = { sessionId: 's-oneshot', sessionKey: 'agent:main:main' };
+      await noticeEng.assemble({ ...nRef, messages: [], prompt: 'Show my briefing' });
+      expect(noticeCoord.handleBeforePromptBuild({ ...nRef, turnId: 'run:os-1' })).toBeUndefined();
+      // Call #2 (same turn, no turnId): reuses cacheable staged bundle so one-shot notices survive to before_model_request!
+      await noticeEng.assemble({ ...nRef, messages: [], prompt: 'Show my briefing' });
+      expect(oneShotCalls).toBe(1);
+      const osTail = noticeCoord.resolveForModelRequest({ ...nRef, turnId: 'run:os-1' });
+      expect(osTail).toContain('One-shot learned notice.');
+      expect(osTail).toContain('One-shot at-risk notice.');
+
+      // 3. Layout A retry where inactive before_prompt_build sends stable msg: ID does NOT consume retry eligibility for before_model_request(run:r2)!
+      const msgRetryCoord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const msgRetryEng = createGBrainContextEngine({
+        workspaceDir: ws,
+        contextFolding: false,
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: msgRetryCoord,
+      });
+      const mRef = { sessionId: 's-msg-retry', sessionKey: 'agent:main:main' };
+      const hist = [{ role: 'user', content: 'prev' }, { role: 'assistant', content: 'ans' }];
+      // Attempt 1: prompt hook binds msg:m-42, model hook binds run:r1 and delivers (then provider fails)
+      await msgRetryEng.assemble({ ...mRef, messages: hist, prompt: 'Retry with msg id' });
+      expect(msgRetryCoord.handleBeforePromptBuild({ ...mRef, turnId: 'msg:m-42' })).toBeUndefined();
+      await msgRetryEng.assemble({ ...mRef, messages: hist, prompt: 'Retry with msg id' });
+      expect(msgRetryCoord.resolveForModelRequest({ ...mRef, turnId: 'run:r1' })).toContain('Pass2 task');
+      msgRetryCoord.markModelRequestDelivered(mRef);
+
+      // Attempt 2: retry re-assemble -> inactive prompt hook sees same msg:m-42 -> model hook arrives with fresh run:r2 -> MUST deliver!
+      await msgRetryEng.assemble({ ...mRef, messages: hist, prompt: 'Retry with msg id' });
+      expect(msgRetryCoord.handleBeforePromptBuild({ ...mRef, turnId: 'msg:m-42' })).toBeUndefined();
+      await msgRetryEng.assemble({ ...mRef, messages: hist, prompt: 'Retry with msg id' });
+      expect(msgRetryCoord.resolveForModelRequest({ ...mRef, turnId: 'run:r2' })).toContain('Pass2 task');
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
 });
 
