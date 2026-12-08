@@ -1,3 +1,4 @@
+import type {FactPoolFilters} from './facts-trust.ts';
 /**
  * Group 5 facts statements, recall's candidate-pool reads (docs/research/rust-cli-contract-map.md, "Facts queries, purge and
  * unlinked-fact checks"). Each function runs the statement `search/fact-relevance.ts` and `facts/question-recall.ts` ran through
@@ -33,4 +34,23 @@ export async function listSlotRows(raw: EngineRawRead, scope: FactPoolScope,
        AND (f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest(${slots.map(s => s.source_id)}::text[], ${slots.map(s => s.entity_slug)}::text[], ${slots.map(s => s.dimension)}::text[]))
      ORDER BY f.valid_from, f.id`);
   return raw<SlotFactRow>(text, params);
+}
+
+export async function readFactsEmbeddingColumn(raw: EngineRawRead): Promise<{ type: string; dims: number } | null> {
+  const [row] = await raw<{ type: string; dims: number }>(
+    `SELECT t.typname AS type, a.atttypmod AS dims FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
+     WHERE a.attrelid = to_regclass('facts') AND a.attname = 'embedding' AND NOT a.attisdropped`);
+  return row ?? null;
+}
+
+export async function listPoolUnbackedKeys(raw: EngineRawRead, scope: FactPoolScope, keys: readonly string[], limit: number): Promise<Array<{ source_id: string; entity_slug: string }>> {
+  const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT f.source_id COLLATE "C", f.entity_slug COLLATE "C" FROM facts f WHERE ${poolWhere(scope, undefined)} AND f.entity_slug = ANY(${[...keys]}::text[])
+       AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)
+     ORDER BY f.source_id COLLATE "C", f.entity_slug COLLATE "C" LIMIT ${limit}`);
+  return raw<{ source_id: string; entity_slug: string }>(text, params);
+}
+
+export async function listPoolEntityPairs(raw: EngineRawRead, scope: FactPoolScope, filters: FactPoolFilters): Promise<Array<{ source_id: string; entity_slug: string }>> {
+  const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT f.source_id COLLATE "C", f.entity_slug COLLATE "C" FROM facts f WHERE ${poolWhere(scope, filters)} AND f.entity_slug IS NOT NULL ORDER BY f.source_id COLLATE "C", f.entity_slug COLLATE "C"`);
+  return raw<{ source_id: string; entity_slug: string }>(text, params);
 }

@@ -205,6 +205,7 @@ test/engine-parity/exact-scan-direct.test.ts
 test/engine-parity/extraction.test.ts
 test/engine-parity/fact-activity-direct.test.ts
 test/engine-parity/fact-expiry-direct.test.ts
+test/engine-parity/fact-pool-pairs-direct.test.ts
 test/engine-parity/fact-preimages-direct.test.ts
 test/engine-parity/fact-purge-writes-direct.test.ts
 test/engine-parity/fact-relevance-direct.test.ts

@@ -15,6 +15,9 @@ import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts'
 import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
 
 export interface FactsStatementMembers {
+  listPoolUnbackedKeys(scope: FactsTrustSql.FactPoolScope, keys: readonly string[], limit: number): Promise<Array<{ source_id: string; entity_slug: string }>>;
+  listPoolEntityPairs(scope: FactsTrustSql.FactPoolScope, filters: FactsTrustSql.FactPoolFilters): Promise<Array<{ source_id: string; entity_slug: string }>>;
+  readFactsEmbeddingColumn(): Promise<{ type: string; dims: number } | null>;
   releaseStaleOriginParkHolds(op: string): Promise<void>;
   listPurgeOrigins(ids:readonly number[],recheckParked:boolean):Promise<import('../engine-sql/origin-purge-reads.ts').OriginRefInput[]>;
   readSharedSkillServingEpoch(): Promise<string | null>;
