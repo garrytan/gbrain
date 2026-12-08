@@ -1,4 +1,3 @@
-import type { ContactRowQuery, RepairPageRef, SplitFactsPages, AtomFenceQuery, AtomFenceCandidate } from './engine-sql/repair-fence-scans.ts';
 import type { RetiredChunkVectorRow, SegmentedProjectionPage } from './engine-sql/segmented-writes.ts';
 import type { ReadStatementMembers } from './engine-members/read-statements.ts';
 import type { FactsStatementMembers } from './engine-members/facts-statements.ts';
@@ -137,7 +136,6 @@ import type { LinkTargetPage, LinksRearm, OwnedLink, WriterReadPolicy } from './
 import type { ManagedSyncOrphanRows, ManagedSyncRetireMode, ManagedSyncRetireTarget, SourceManagedSyncFailure } from './engine-sql/managed-sync-orphans.ts';
 import type { OriginIndexState, OriginTwinCount, PageRef, TornPages } from './engine-sql/repair-page-reads.ts';
 import type { PageRevisionWriter, RevisionWriterRequest } from './engine-sql/sync-run-reads.ts';
-import type { RepairBusyRows } from './engine-sql/repair-busy.ts';
 import type { SourceDeleteImpact, SourceDeleteResult, SourceSyncStampOptions, SourceIncarnationListRow as SourcesIncarnationRow, SyncCheckpointAdvance } from './engine-sql/sources.ts';
 import type { IgnoredLabelPageRow } from './engine-sql/entity-reads.ts';
 import type { SyncAdmissionEffectsInput } from './engine-sql/sync-admission.ts';
@@ -145,6 +143,8 @@ import type { SyncImportPageQuery, SyncImportPageRow, SyncImportPageWindow } fro
 import type { TakeFenceRow } from './engine-sql/takes.ts';
 import type { FieldUsageQuery, FieldUsageTypeSample } from './engine-sql/field-usage.ts';
 import type * as ContradictionsCycleSql from './engine-sql/contradictions-cycle.ts';
+import type { ContactRowQuery, RepairPageRef, SplitFactsPages, AtomFenceQuery, AtomFenceCandidate } from './engine-sql/repair-fence-scans.ts';
+import type { RepairBusyRows } from './engine-sql/repair-busy.ts';
 
 export type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions, PageMutationPrecondition, PageWithdrawal } from './page-state/types.ts';
 
@@ -2091,6 +2091,24 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   writeConnectorDbCursor(key: string, record: readonly unknown[]): Promise<void>;
   /** The named live pages of a source with their revision and recorded path. */
   readLivePagesByIds(sourceId: string, ids: readonly number[]): Promise<import('./engine-sql/moved-page-reads.ts').MovedPageRow[]>;
+  /** repair lost-fence-rows: the retired fence items of unproven, unheld page fence generations (engine-sql/lost-fence-reads.ts). */
+  listRetiredFenceItems(sourceIds: readonly string[], only: { source_id: string; slug: string } | null): Promise<import('./engine-sql/lost-fence-reads.ts').RetiredFenceItem[]>;
+  /** The page's inline version bodies and timelines, by id. */
+  listInlineVersionTexts(pageId: number): Promise<Array<{ id: number; compiled_truth: string; timeline: string | null }>>;
+  /** Whether the page holds an unexpired fact with this text and visibility. */
+  hasActiveFactText(sourceId: string, slug: string, fact: string, visibility: string): Promise<boolean>;
+  /** Whether the page holds a take with this claim. */
+  hasTakeClaim(pageId: number, claim: string): Promise<boolean>;
+  /** The stored trust tier of a fact, or null. */
+  readFactTrustTier(id: number): Promise<string | null>;
+  /** The row numbers of every fact the page holds, ascending. */
+  listFenceFactRowNums(sourceId: string, slug: string): Promise<number[]>;
+  /** The row numbers of every take of the page, ascending. */
+  listTakeRowNums(pageId: number): Promise<number[]>;
+  /** The id and tier of the page's unexpired fact at a row number with this text, or null. */
+  readLiveFactRowTier(sourceId: string, slug: string, rowNum: number, fact: string): Promise<{ id: number; trust_tier: string | null } | null>;
+  /** The id and tier of the take at a row number of the page with this claim, or null. */
+  readTakeRowTierByClaim(pageId: number, rowNum: number, claim: string): Promise<{ id: number; trust_tier: string | null } | null>;
   /** repair stale-atoms: the live atoms whose origin is gone or moved past them with a completed extraction, by (class, id) (engine-sql/stale-atom-reads.ts). */
   listStaleAtoms(sourceIds: readonly string[], atomId: number | null): Promise<import('./engine-sql/stale-atom-reads.ts').StaleAtomRow[]>;
 

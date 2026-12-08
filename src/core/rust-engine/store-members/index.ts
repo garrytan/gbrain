@@ -1,3 +1,4 @@
+import * as lostFenceReads from './lost-fence-reads.ts';
 import * as repairFenceScans from './repair-fence-scans.ts';
 import * as labelRepairReads from './label-repair-reads.ts';
 import * as factTextRepair from './fact-text-repair.ts';
@@ -236,6 +237,7 @@ const { readBrainMode: _brainModeHelper, ...writerReleaseMembers } = writerRelea
 const { readManagedSyncOrphanRows: _orphanRowsHelper, ...managedSyncOrphanMembers } = managedSyncOrphans;
 
 export const STORE_MEMBERS = {
+  ...lostFenceReads,
   ...repairFenceScans,
   ...labelRepairReads,
   ...factTextRepair,

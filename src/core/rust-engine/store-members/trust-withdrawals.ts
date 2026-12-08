@@ -10,8 +10,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { withDates } from '../store-codec.ts';
-import { refuseMember, storeCall } from './common.ts';
-import type { StoreMember } from './common.ts';
+import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -43,6 +42,12 @@ export const moveFactWithdrawalSubject: Member<'moveFactWithdrawalSubject'> = (b
 
 export const listFactWithdrawalKeys: Member<'listFactWithdrawalKeys'> = (brain, sourceId, limit) =>
   storeCall({ member: 'listFactWithdrawalKeys', sourceId }, () => brain.listFactWithdrawalKeys(sourceId, limit));
+
+export const readFactCacheWatermark: Member<'readFactCacheWatermark'> = (brain, sourceId) =>
+  storeCall({ member: 'readFactCacheWatermark', sourceId }, () => brain.readFactCacheWatermark(sourceId));
+
+export const readTrustGeneration: Member<'readTrustGeneration'> = (brain) =>
+  storeCall({ member: 'readTrustGeneration' }, () => brain.readTrustGeneration());
 
 export const readSourcePurgeFlags: Member<'readSourcePurgeFlags'> = (brain, sourceId) =>
   storeCall({ member: 'readSourcePurgeFlags', sourceId }, () => brain.readSourcePurgeFlags(sourceId));

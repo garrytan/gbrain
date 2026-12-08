@@ -1,5 +1,3 @@
-import type * as LabelRepairSql from '../engine-sql/label-repair-reads.ts';
-import type * as FactTextRepairSql from '../engine-sql/fact-text-repair.ts';
 /**
  * The facts statements of BrainEngine: doctor, cycle, purge, withdrawal, relink, repair, trust and conversation members.
  * Declarations moved verbatim out of engine.ts; `BrainEngine` extends this interface, so the member set is unchanged.
@@ -23,6 +21,8 @@ import type * as FactsTrustSql from '../engine-sql/facts-trust.ts';
 import type { LocalWriterInsert, LocalWriterListRow, LocalWriterRow } from '../engine-sql/persistence-state.ts';
 import type { PageReadScope } from '../types.ts';
 import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts';
+import type * as FactTextRepairSql from '../engine-sql/fact-text-repair.ts';
+import type * as LabelRepairSql from '../engine-sql/label-repair-reads.ts';
 import type * as SegmentedPurgeWritesSql from '../engine-sql/segmented-purge-writes.ts';
 import type * as OriginHoldsSql from '../engine-sql/origin-holds.ts';
 import type * as RetentionPurgeSql from '../engine-sql/retention-purge.ts';
@@ -176,8 +176,12 @@ export interface FactsStatementMembers {
   listFencedFactsOfMissingPages(sourceId: string): Promise<Array<{ id: number; slug: string }>>;
   /** The largest fence `row_num` of a page coordinate's facts, 0 for none (the fence writer's numbering hint; the caller handles a failed read). */
   readFenceRowNumHint(sourceId: string, slug: string): Promise<number>;
+  /** The source's checkout path, or null when the source is unknown or has none. */
+  readSourceCheckoutPath(sourceId: string): Promise<string | null>;
   /** The live page's stored body, or null for no live page. `lock` takes the row lock (inside a transaction). */
   readLiveStoredBody(sourceId: string, slug: string, lock?: boolean): Promise<FactsCycleSql.StoredBodyRow | null>;
+  /** The live page's state, then its 20 newest page_versions rows that hold a body, newest first. */
+  listPageStates(sourceId: string, slug: string): Promise<FactsCycleSql.PageStateRow[]>;
   /** How many of a page's versions keep their body in segments. */
   countSegmentedVersionsOfPage(sourceId: string, slug: string): Promise<number>;
 
@@ -193,6 +197,8 @@ export interface FactsStatementMembers {
   lockReconcileRevision(sourceId: string, slug: string, revision: string | null): Promise<boolean>;
   /** extract_facts: settle the source's due fenceless pages as complete, then return up to `pageLimit` due retryable slugs, never-attempted first. */
   selectFactsReconcileDrain(sourceId: string, pageLimit: number): Promise<string[]>;
+  listRelinkCandidateRows(opts: { sourceId: string; afterId: number; since: Date | null; limit: number }): Promise<FactsPurgeSql.RelinkCandidateRow[]>;
+  countRelinkCandidates(sourceId: string): Promise<number>;
   listSimilarActiveFacts(opts: { sourceId: string; factId: number; remote: boolean; excludePrivate: boolean; minCosine: number; limit: number }): Promise<FactsPurgeSql.SimilarActiveFacts>;
   findActiveSingleFact(opts: { sourceId: string; entitySlug: string | null; visibility: string; fact: string; attributedTo: string | null; pageSlug: string | null; remoteFloor: boolean; newest?: boolean }): Promise<FactsPurgeSql.ExactFactRow | null>;
   listSingleFactMetadata(opts: { sourceId: string; ids: number[]; remoteFloor: boolean }): Promise<FactsPurgeSql.SingleFactMetadataRow[]>;
@@ -621,6 +627,12 @@ export interface FactsStatementMembers {
   readLivePageByPath(sourceId: string, path: string): Promise<{ id: number | string; slug: string } | null>;
   /** Every candidate fact of a purged page of these sources (or only `ids`) with its exclusion flags and whether a purge record names its page, in (source, slug, id) order. Reads page_purges, fact_withdrawals and open_loops. Backs `gbrain repair purged-page-facts`. */
   listPurgedPageFactCandidates(sourceIds: string[], ids: number[] | null): Promise<FactsRepairSql.PurgedCandidateRow[]>;
+  /** The active facts of a source with no fence position (ontology rows too), with whether the entity has a live and a deleted page, in (entity, no entity first, id) order. Backs `gbrain repair facts-home`'s scan. */
+  listFactsHomeCandidates(sourceId: string): Promise<FactsRepairSql.FactsHomeCandidateRow[]>;
+  /** The fence rows held on a holding page of the source that name an entity, with whether the entity has a live page and whether the row is over `days` days old, in (entity, id) order. Backs `gbrain repair facts-home`'s scan. */
+  listHeldHomeRows(sourceId: string, days: number): Promise<FactsRepairSql.HeldHomeRow[]>;
+  /** The active fence rows of a source whose page is not live, with that page's slug, by id. Backs `gbrain repair facts-home`'s scan. */
+  listOrphanedFenceRows(sourceId: string): Promise<Array<{ id: number | string; slug: string }>>;
   /** Whole fact rows of a source as comparable snapshots, by id; `lock` takes FOR UPDATE (a SQL transaction only). Backs the approved-set digests of the maintenance repairs. */
   readFactSnapshots(sourceId: string, ids: number[], lock: boolean): Promise<FactsRepairSql.FactSnapshotRow[]>;
   /** The live synthesized concepts of these sources (only `conceptIds` when given) with their stored visibility and size, by id, under a `timeoutMs` statement bound. Backs `gbrain repair visibility`'s lineage class. */
@@ -687,6 +699,8 @@ export interface FactsStatementMembers {
   readFactForOwnerAction(id: number): Promise<FactsTrustSql.OwnerActionFactRow | null>;
   /** Active facts about the entity, kind and visibility that are more trusted than the writer: the keyless conflict slot's candidates. */
   listLexicalContestCandidates(opts: { sourceId: string; entitySlug: string; kind: string; visibility: string; pageSlug?: string; writer: import('../trust/tier.ts').TrustTier }): Promise<Array<{ id: number; fact: string; trust_tier: string }>>;
+  /** Of `ids`, the facts held on, derived from, or saved by a backstop naming a page of one of `pageTypes` (search/transcript-quote.ts). */
+  listFactsFromQuotedPages(opts: Parameters<typeof FactsTrustSql.listFactsFromQuotedPages>[1]): Promise<number[]>;
   /** Each page of one of `pageTypes` a fact of `ids` was taken from, with whether the page changed after the fact was saved (search/transcript-quote.ts). */
   listFactQuotedPageMatches(opts: Parameters<typeof FactsTrustSql.listFactQuotedPageMatches>[1]): Promise<FactsTrustSql.FactQuotedPageMatch[]>;
   /** Of `ids`, the facts whose stored tier ranks at or above `floor`. */
@@ -704,8 +718,16 @@ export interface FactsStatementMembers {
   stampPageFrontmatter(stamp: DerivationTrustSql.PageFrontmatterStamp): Promise<void>;
   /** The `entity_slug` a stored fact has; null when it has none or no fact has the id. */
   readFactEntitySlugById(id: number): Promise<string | null>;
+  /** The replacement fact's fence row, whether both facts sit on one page, both validity starts and the old end; null when either id is gone. */
+  readSupersessionReplacement(newId: number, oldId: number): Promise<FactsTrustSql.SupersessionReplacementRow | null>;
+  /** Links the old fact to the one that replaced it (`superseded_by`). Run it on the maintenance transaction. */
+  linkSupersededFact(oldId: number, newId: number): Promise<void>;
   /** The slug and title of each named live page of the source. */
   listLivePageTitles(sourceId: string, slugs: string[]): Promise<Array<{ slug: string; title: string | null }>>;
+  /** The normalized aliases of the named pages; throws on a brain older than v110 (no `page_aliases`). */
+  listPageAliasNames(sourceId: string, slugs: string[]): Promise<Array<{ slug: string; alias_norm: string }>>;
+  /** The newest `scanLimit` live facts of the source whose fingerprint equals the candidate's, in these visibilities, spoken by nobody else, leaving out member-owned pages. */
+  listCaptureDuplicateCandidates(opts: { sourceId: string; visibilities: string[]; fact: string; attributedTo: string | null; replacingPage: string | null; scanLimit: number }): Promise<FactsTrustSql.CaptureDuplicateCandidateRow[]>;
   /** The fingerprint of each text, in order (`gbrain_fact_fingerprint`). */
   computeFactFingerprints(texts: string[]): Promise<string[]>;
   /** Unproposed same-bucket claim conflicts in the source, by (new id, old id), at most `cap` rows. */
@@ -779,14 +801,23 @@ export interface FactsStatementMembers {
   listClearedRelinkedFacts(sourceId: string, slug: string): Promise<FactsConversationSql.ClearedRelinkedFactRow[]>;
   /** How many of the facts `ids` carry an embedding. */
   countEmbeddedFactsAmong(sourceId: string, ids: number[]): Promise<number>;
+  // Facts statements, write path and recall pool reads (engine-sql/facts-trust.ts, facts-recall.ts)
+  /** The durable receipt of a write still queued, running or recovering, or null. */
+  readPendingWriteReceipt(principalKind: string, principalId: string, requestId: string): Promise<{ request_id: string; state: string } | null>;
   /** Takes a shared row lock on the source for the rest of the transaction. */
   lockSourceShared(sourceId: string): Promise<void>;
   /** The stale, embeddable facts for `model` and `dims` longer than `maxTokens` bytes, in id order. */
   listOversizedStaleFacts(opts: { sourceId?: string; model: string; dims: number; maxTokens: number }): Promise<FactsTrustSql.OversizedStaleFactRow[]>;
+  /** The slug and title of each named live, non-retired person page of the source. */
+  listLivePersonTitles(sourceId: string, slugs: string[]): Promise<Array<{ slug: string; title: string | null }>>;
+  /** The slug, title, type and no-caller readability of each named live, non-retired page of the source (GST-4795). */
+  listLiveEntityPages(sourceId: string, slugs: string[]): Promise<FactsTrustSql.LiveEntityPageRow[]>;
   /** The live page `slug` of the source, with the remote read floor when `excludePrivate`, or null. */
   readLiveFactEntityPage(sourceId: string, slug: string, excludePrivate?: boolean): Promise<{ slug: string; type: string | null } | null>;
   /** Takes the advisory lock that serializes changes to one memory setting for the rest of the transaction. */
   lockAgentWritebackSetting(key: string): Promise<void>;
+  /** The active facts of the source extracted under `session` or whose context names the page, in id order. */
+  listFactsToRetireFromPage(sourceId: string, session: string, slug: string, pattern: string): Promise<FactsTrustSql.RetireFactRow[]>;
   /** The pending decide proposals naming any of `ids`, both facts readable under `policy`, in proposal order. */
   listContestedProposalPairs(ids: number[], policy: FactsTrustSql.ContestedReadPolicy): Promise<FactsTrustSql.ContestedProposalPairRow[]>;
   /** Records every input of one derived row (idempotent), in the transaction that writes the row. */
@@ -813,8 +844,12 @@ export interface FactsStatementMembers {
   expireFactSuperseded(factId: number, validUntil: string | null): Promise<void>;
   /** Ends an active fact on `today` and expires it. The day text is session-zone midnight on PGLite, UTC midnight on Postgres (postgres.js) and Rust. */
   expireFactAtDate(factId: number, today: string): Promise<void>;
+  /** Whether the withdrawal ledger covers this fact of the source, or null when the fact is not there. */
+  readWithdrawalAnchor(factId: number, sourceId: string): Promise<{ withdrawn: boolean } | null>;
   /** Whether this fact of the source is active, and the md5 of its text, or null. */
   readFactActivity(id: number, sourceId: string): Promise<{ active: boolean; text_hash: string } | null>;
+  /** The fact, when it is expired and its context carries `mark`, or null. */
+  readReviewAcceptedMark(id: number, sourceId: string, mark: string): Promise<{ id: number } | null>;
   /** Whether index `name` is valid, and its definition; null when there is no such index. */
   readFactsFtsIndexState(name: string): Promise<{ valid: boolean; def: string } | null>;
   /** Swaps the built `idx_facts_fts_next` into place (two renames), in the caller's transaction. */

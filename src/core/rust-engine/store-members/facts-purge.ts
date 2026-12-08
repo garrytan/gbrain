@@ -60,6 +60,13 @@ export const selectFactsReconcileDrain: Member<'selectFactsReconcileDrain'> = (b
   storeCall({ member: 'selectFactsReconcileDrain' }, () => brain.selectFactsReconcileDrain({
     sourceId, marker: FACTS_FENCE_BEGIN, settleLimit: FACTLESS_SETTLE_LIMIT, pageLimit }));
 
+export const listRelinkCandidateRows: Member<'listRelinkCandidateRows'> = (brain, opts) =>
+  storeCall({ member: 'listRelinkCandidateRows' }, () => brain.listRelinkCandidateRows({
+    sourceId: opts.sourceId, afterId: opts.afterId, since: opts.since ? opts.since.toISOString() : null, limit: opts.limit }));
+
+export const countRelinkCandidates: Member<'countRelinkCandidates'> = (brain, sourceId) =>
+  storeCall({ member: 'countRelinkCandidates' }, () => brain.countRelinkCandidates({ sourceId }));
+
 export const listSimilarActiveFacts: Member<'listSimilarActiveFacts'> = (brain, opts) => {
   // A caller with a reader identity and a private-readable grant is served (`callerReaders`).
   const excludePrivate = storePrivacyPolicy('listSimilarActiveFacts', opts.excludePrivate, () => privateProvenanceFilterUnderPolicy('facts'),

@@ -217,12 +217,14 @@ test/engine-parity/decide-store.test.ts
 test/engine-parity/delegated-grant.test.ts
 test/engine-parity/delete-page-if-unchanged.test.ts
 test/engine-parity/delete-page.test.ts
+test/engine-parity/derivation-inputs.test.ts
 test/engine-parity/derivation-purge-record.test.ts
 test/engine-parity/derivation-sweep.test.ts
 test/engine-parity/doctor-acc.test.ts
 test/engine-parity/doctor-brain.test.ts
 test/engine-parity/doctor-checkpoints.test.ts
 test/engine-parity/doctor-derived.test.ts
+test/engine-parity/doctor-fence-census.test.ts
 test/engine-parity/doctor-join-checks.test.ts
 test/engine-parity/doctor-pages.test.ts
 test/engine-parity/doctor-persistence.test.ts
@@ -245,6 +247,7 @@ test/engine-parity/fact-future-order.test.ts
 test/engine-parity/fact-insert-guard.test.ts
 test/engine-parity/fact-page-delete.test.ts
 test/engine-parity/fact-pool-widening.test.ts
+test/engine-parity/fact-provenance.test.ts
 test/engine-parity/fact-purge-ledger.test.ts
 test/engine-parity/fact-recall-pool-widening.test.ts
 test/engine-parity/fact-relink-attempts.test.ts
@@ -252,7 +255,10 @@ test/engine-parity/fact-relink-writes.test.ts
 test/engine-parity/fact-trajectory-widening.test.ts
 test/engine-parity/fact-visibility-widening.test.ts
 test/engine-parity/facts-conversation-sites.test.ts
+test/engine-parity/facts-cycle-sites.test.ts
 test/engine-parity/facts-cycle.test.ts
+test/engine-parity/facts-doctor.test.ts
+test/engine-parity/facts-purge.test.ts
 test/engine-parity/facts-unique-violation.test.ts
 test/engine-parity/facts.test.ts
 test/engine-parity/family-tail-sites.test.ts
@@ -263,6 +269,7 @@ test/engine-parity/guest-note-save.test.ts
 test/engine-parity/guest-promote.test.ts
 test/engine-parity/guest-sources.test.ts
 test/engine-parity/guests-grant-owner-clients.test.ts
+test/engine-parity/held-fence-cells.test.ts
 test/engine-parity/hidden-exact-identity.test.ts
 test/engine-parity/holding-page-purges.test.ts
 test/engine-parity/identity-auto-sweeps.test.ts
@@ -317,6 +324,7 @@ test/engine-parity/owner-only-reads.test.ts
 test/engine-parity/owner-only-row-delete-marks.test.ts
 test/engine-parity/owner-recovery-scans.test.ts
 test/engine-parity/page-embedding-budget.test.ts
+test/engine-parity/page-fence-writes.test.ts
 test/engine-parity/page-id-draws.test.ts
 test/engine-parity/page-lock-anchors.test.ts
 test/engine-parity/page-purge-journal.test.ts
@@ -399,6 +407,7 @@ test/engine-parity/title-fuzzy-like-bound.test.ts
 test/engine-parity/title-fuzzy-unicode.test.ts
 test/engine-parity/topology-named-stop.test.ts
 test/engine-parity/traversal-cache.test.ts
+test/engine-parity/trust-fence.test.ts
 test/engine-parity/trust-floor-refusal.test.ts
 test/engine-parity/trust-tier-reads.test.ts
 test/engine-parity/unrestricted-caller-reads.test.ts
