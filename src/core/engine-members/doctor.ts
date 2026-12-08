@@ -1,3 +1,4 @@
+import type * as DoctorCheckpointsSql from '../engine-sql/doctor-checkpoints.ts';
 import type * as DoctorPersistenceSql from '../engine-sql/doctor-persistence.ts';
 import type { CandidateRecord } from '../fence-repair/census-store.ts';
 import type { DerivedOriginPark } from '../persistence/derived-origin-hold.ts';
@@ -5,6 +6,7 @@ import type * as FenceCensusSql from '../engine-sql/fence-census.ts';
 import type { FileFinding, PageFinding, ScanRecord } from '../fence-repair/census-store.ts';
 
 export interface DoctorMembers {
+  readSyncAdmissionSettingRow(key: string, op: string, fingerprint: string): Promise<DoctorCheckpointsSql.SyncAdmissionSettingRecord>;
   listCapacityCounters(): Promise<DoctorPersistenceSql.CapacityCounterRow[]>;
   /** The fence candidate records of live source incarnations (one source's when `sourceIds` is given), by fingerprint. */
   listFenceCandidateRecords(op: string, sourceIds?: readonly string[]): Promise<CandidateRecord[]>;
