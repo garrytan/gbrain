@@ -33,7 +33,8 @@ test('routes both Rust branch families including the manifest and fails closed',
   expect(step.run).toContain('--branch \"$HEAD_BRANCH\"');
   expect(step.run).toContain('set -euo pipefail');
   expect(step.run).toContain('git show origin/master:scripts/check-master-preserved.ts');
-  expect(step.run).toContain('git diff --quiet HEAD origin/master -- package.json bun.lock || {');
+  expect(step.run).toContain('git diff --quiet HEAD origin/master -- bun.lock && [[ "$(deps HEAD)" = "$(deps origin/master)" ]]; } || {');
+  expect(step.run).not.toContain('-- package.json bun.lock');
   expect(step.run).toContain('ln -s "$GITHUB_WORKSPACE/node_modules" "$dir/node_modules"');
   expect(step.run).toContain('[[ \"$PR_NUMBER\" = 11220 ]]');
   expect(step.run).toContain('bun --no-env-file \"$checker\" --repo \"$GITHUB_WORKSPACE\" --head \"$PR_HEAD\"');
@@ -57,7 +58,8 @@ test('authoritative launcher uses only the base event and read-only permissions'
   expect(job.steps[0]!.with).toEqual({ ref: 'master', 'fetch-depth': 0, 'persist-credentials': false });
   const run = job.steps.at(-1)!.run!;
   expect(run).toContain('git show origin/master:scripts/check-master-preserved.ts');
-  expect(run).toContain('git diff --quiet HEAD origin/master -- package.json bun.lock || {');
+  expect(run).toContain('git diff --quiet HEAD origin/master -- bun.lock && [[ "$(deps HEAD)" = "$(deps origin/master)" ]]; } || {');
+  expect(run).not.toContain('-- package.json bun.lock');
   expect(run).toContain('ln -s "$GITHUB_WORKSPACE/node_modules" "$dir/node_modules"');
   expect(run).not.toContain('git show "$PR_HEAD":');
   expect(baseText).not.toContain('--bootstrap-policy');

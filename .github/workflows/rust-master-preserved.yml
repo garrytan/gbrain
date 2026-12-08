@@ -50,7 +50,9 @@ jobs:
           git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
           [[ "$(git rev-parse FETCH_HEAD)" = "$PR_HEAD" ]]
           # The compiler came from the checked-out master; refuse a newer master checker that expects another one.
-          git diff --quiet HEAD origin/master -- package.json bun.lock || { echo 'master-preserved: ERROR: master changed its lockfile during this run; rerun the check' >&2; exit 2; }
+          # Only bun.lock and the dependency fields of package.json decide the install, so a version bump passes.
+          deps() { if [[ -n "$(git ls-tree --name-only "$1" -- package.json)" ]]; then git show "$1:package.json" | jq -cS '{dependencies, devDependencies, optionalDependencies, peerDependencies, overrides, resolutions, trustedDependencies, patchedDependencies}'; else echo none; fi; }
+          { git diff --quiet HEAD origin/master -- bun.lock && [[ "$(deps HEAD)" = "$(deps origin/master)" ]]; } || { echo 'master-preserved: ERROR: master changed its lockfile during this run; rerun the check' >&2; exit 2; }
           # The copy resolves the compiler only from beside itself: master's frozen install, never the candidate.
           dir="$RUNNER_TEMP/master-preserved"
           mkdir -p "$dir"

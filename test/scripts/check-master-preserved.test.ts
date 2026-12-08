@@ -186,6 +186,26 @@ test('base workflow fails closed when master changes its lockfile after the inst
   expect(result.exitCode).toBe(2); expect(result.stderr.toString()).toContain('master changed its lockfile during this run');
 });
 
+test('base workflow fails closed when master changes package.json dependencies, but not for a version-only change', () => {
+  for (const [after, code] of [[{ name: 'x', version: '2.0.0', dependencies: { a: '1.0.0' } }, 0], [{ name: 'x', version: '1.0.0', dependencies: { a: '2.0.0' } }, 2]] as const) {
+    const f = fixture(); f.git('switch', '-q', 'master');
+    f.commit('scripts/check-master-preserved.ts', readFileSync(script, 'utf8'));
+    f.commit('package.json', JSON.stringify({ name: 'x', version: '1.0.0', dependencies: { a: '1.0.0' } }));
+    f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('remote', 'add', 'origin', f.root);
+    const installed = f.git('rev-parse', 'HEAD');
+    f.git('switch', '-q', 'part'); f.git('merge', '-q', '--ff-only', 'master'); f.commit('part.txt', 'harmless');
+    f.git('update-ref', 'refs/pull/999/head', 'HEAD'); const head = f.git('rev-parse', 'HEAD');
+    f.git('switch', '-q', 'master'); f.commit('package.json', JSON.stringify(after)); f.git('switch', '-q', '--detach', installed);
+    const workflow = require('js-yaml').load(readFileSync(join(import.meta.dir, '../../.github/workflows/rust-master-preserved-base.yml'), 'utf8'));
+    const temp = mkdtempSync('/var/tmp/master-preserved-runner-'); roots.push(temp);
+    const result = Bun.spawnSync(['bash', '-c', workflow.jobs['master-preserved'].steps.at(-1).run], {
+      cwd: temp, env: { PATH: process.env.PATH!, HOME: temp, HEAD_BRANCH: 'vorflux/part-test', PR_HEAD: head, PR_NUMBER: '999', RUNNER_TEMP: temp, GITHUB_WORKSPACE: f.root },
+    });
+    expect(result.exitCode).toBe(code);
+    if (code === 2) expect(result.stderr.toString()).toContain('master changed its lockfile during this run');
+  }
+});
+
 test('stale exception must name every undone master commit', () => {
   const f = fixture(); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'base'); trustedPolicy(f, f.git('rev-parse', `${f.base}:keep.txt`));
   f.git('switch', '-q', 'master');
@@ -699,11 +719,63 @@ test('a backslash alias key matches the specifier as written, so the alias impor
   const r = f.run('--branch', 'fix/plain'); expect(r.stdout.toString()).not.toContain('not a Rust PR'); expect(r.exitCode).toBe(1);
 });
 
-test('a constant doubled past any path length folds no further and the scan still finishes', () => {
+test('a constant doubled past any path length folds no further, the scan still finishes, and the unfolded import is inspected', () => {
   const f = fixture();
   const lines = ["const a0 = 'xxxxxxxx';", ...Array.from({ length: 32 }, (_, i) => `const a${i + 1} = a${i} + a${i};`), 'export const m = import(a32);'];
   f.commit('src/eval/example/big.ts', lines.join('\n'));
-  const r = f.run('--branch', 'fix/plain'); expect(r.exitCode).toBe(0); expect(r.stdout.toString()).toContain('not a Rust PR');
+  inspected(f.run('--branch', 'fix/plain'));
+});
+
+// Fail closed: a load argument that does not fold to one literal string reaches inspection, so a master rollback
+// on the same branch is caught (exit 1) instead of passing as "not a Rust PR". One case per class.
+const rollbackWith = (source: string) => {
+  const f = fixture(); f.git('merge', '-q', '--ff-only', 'master'); f.commit('keep.txt', 'base');
+  f.commit('src/eval/example/probe.ts', source);
+  const r = f.run('--branch', 'fix/plain');
+  expect(r.stdout.toString()).not.toContain('not a Rust PR'); expect(r.exitCode).toBe(1);
+};
+test('fail closed: 64 same-name bindings past the folding budget cannot hide the loader path', () => {
+  const others = Array.from({ length: 64 }, (_, i) => `function f${i}() { const P = 'other${i}'; return P; }`);
+  rollbackWith(["const P = '../../core/rust-engine/addon-' + 'loader.ts';", ...others, 'export const m = import(P);'].join('\n'));
+  // 65 distinct values bound to one name exhaust the budget the same way.
+  const values = Array.from({ length: 65 }, (_, i) => `if (n === ${i}) q = 'mod${i}.ts';`);
+  rollbackWith(["let q = 'start.ts'; const n = Number(process.argv[2]);", ...values, 'export const m = import(q);'].join('\n'));
+});
+test('fail closed: an imported binding is never folded, so its import is inspected', () => {
+  rollbackWith("import { target } from './cfg.ts';\nexport const m = await import(target);");
+});
+test('fail closed: a method return used as a load argument is inspected', () => {
+  rollbackWith("const paths = { get() { return '../../core/rust-engine/addon-' + 'loader.ts'; } };\nexport const m = await import(paths.get());");
+});
+test('fail closed: a compound assignment to a load argument is inspected', () => {
+  rollbackWith("let p = '../../core/rust-engine/';\np += 'addon-' + 'loader.ts';\nexport const m = await import(p);");
+});
+test('fail closed: a load argument with a percent escape or a query is inspected', () => {
+  rollbackWith("export const m = await import('../../core/rust-engine/addon%2Dloader.ts');");
+  rollbackWith("export const m = await import('@loader?v=1');");
+});
+test('fail closed: a loader capability that escapes into a variable or an argument is inspected', () => {
+  rollbackWith('const r = require;\nexport const m = r(process.env.X ?? "");');
+  rollbackWith('declare function load(x: unknown): void;\nload(require);');
+});
+test('a triple-slash path reference to the loader is inspected', () => {
+  rollbackWith('/// <reference path="../../core/rust-engine/addon-loader.ts" />\nexport const x = 1;');
+});
+
+test('a decoy compiler in an ancestor node_modules or NODE_PATH is never loaded', () => {
+  const f = fixture(); f.commit('src/eval/example/plain.ts', 'export const x = 1;');
+  const outer = mkdtempSync(join('/var/tmp', 'master-preserved-decoy-')); roots.push(outer);
+  const marker = join(outer, 'decoy-compiler-ran');
+  const decoy = join(outer, 'node_modules/typescript');
+  mkdirSync(join(decoy, 'lib'), { recursive: true });
+  writeFileSync(join(decoy, 'package.json'), '{"name":"typescript","main":"lib/typescript.js"}');
+  writeFileSync(join(decoy, 'lib/typescript.js'), `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran'); module.exports = {};`);
+  mkdirSync(join(outer, 'trusted'));
+  const copy = join(outer, 'trusted/master-preserved.ts'); writeFileSync(copy, readFileSync(script, 'utf8'));
+  const r = Bun.spawnSync([process.execPath, '--no-env-file', copy, '--repo', f.root, '--no-fetch', '--branch', 'fix/plain'],
+    { cwd: outer, env: { ...process.env, NODE_PATH: join(outer, 'node_modules') } });
+  expect(r.exitCode).toBe(2); expect(r.stderr.toString()).toContain('typescript_unavailable');
+  expect(existsSync(marker)).toBe(false);
 });
 
 test('an empty file is never excused as a move, so deleting one empty file and adding another fails', () => {
