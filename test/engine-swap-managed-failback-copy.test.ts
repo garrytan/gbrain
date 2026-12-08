@@ -95,7 +95,7 @@ for (const arm of arms) {
     } }));
 
     // T4: a stop at each step; a fresh plan and run (or --resume once switched) ends equal.
-    const stops: Array<{ name: string; over: (st: { armed: boolean }, w: { primary: BrainEngine; rust: BrainEngine }) => Partial<FailbackDeps>; resume?: true }> = [
+    const stops: Array<{ name: string; over: (st: { armed: boolean }, w: { primary: BrainEngine; rust: BrainEngine }) => Partial<FailbackDeps>; resume?: true; window?: true }> = [
       { name: 'after save planned', over: st => ({ progress: line => { if (st.armed && line === 'engine failback: planned') { st.armed = false; throw new Error('stopped'); } } }) },
       { name: 'inside the content copy', over: (st, w) => {
         // The write transaction inherits this method, so the real one must run on the engine that calls it.
@@ -119,6 +119,11 @@ for (const arm of arms) {
         if (st.armed && typeof data === 'string' && JSON.parse(data).failback?.state === 'switched') { st.armed = false; throw new Error('stopped'); }
         REAL_FS.write(fd, data);
       } } }) },
+      // The same window, finished by a plain plan and run instead of --resume.
+      { name: 'after restoreAuthority, before save switched (plain rerun)', window: true, over: st => ({ fs: { ...REAL_FS, write: (fd, data) => {
+        if (st.armed && typeof data === 'string' && JSON.parse(data).failback?.state === 'switched') { st.armed = false; throw new Error('stopped'); }
+        REAL_FS.write(fd, data);
+      } } }) },
       { name: 'after save switched', resume: true, over: st => ({ progress: line => { if (st.armed && line === 'engine failback: switched') { st.armed = false; throw new Error('stopped'); } } }) },
       { name: 'after the release', resume: true, over: st => ({ beforeProbe: async () => { if (st.armed) { st.armed = false; throw new Error('stopped'); } } }) },
     ];
@@ -134,7 +139,8 @@ for (const arm of arms) {
         expect(st.armed).toBe(false);
         const stopped = readSwapRecord(w.deps.recordPath)!;
         // Until the run switched, the Rust engine has authority and the old primary stays fenced.
-        if (!stop.resume) expect([configEngine(w), await primaryFenced(w.primary, RUN)]).toEqual(['rust', true]);
+        if (!stop.resume && !stop.window) expect([configEngine(w), await primaryFenced(w.primary, RUN)]).toEqual(['rust', true]);
+        if (stop.window) expect([configEngine(w), await primaryFenced(w.primary, RUN)]).toEqual([arm.previous.engine, true]);
         const done = stop.resume ? await inHome(w, () => runFailback(w.deps, stopped.failback!.plan_hash)) : await runPlanned(w);
         expect(done.failback!.state).toBe('succeeded');
         expect((await verifyFailback(w.rust, w.primary)).mismatches).toEqual([]);

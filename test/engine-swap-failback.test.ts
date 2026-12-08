@@ -172,6 +172,43 @@ for (const arm of arms) {
       expect((await w.primary.getPage('companies/widget-co'))!.compiled_truth).toBe('Written after the stop.');
     }, 180_000);
 
+    const plain = { armed: false };
+    scenario('a plain plan and run (not --resume) after that stop finishes it too', () => ({ fs: stopBeforeSwitched(plain) }), async w => {
+      await writeAfterSwap(w.rust);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      plain.armed = true;
+      await expect(inHome(w, () => runFailback(w.deps, plan.plan_hash))).rejects.toThrow('stopped');
+      expect(configEngine(w)).toBe(arm.previous.engine);
+      const again = await inHome(w, () => planFailback(w.deps));
+      expect(again.pages).toMatchObject({ changed: 0, added: 0, removed: 0 });
+      const done = await inHome(w, () => runFailback(w.deps, again.plan_hash));
+      expect(done.failback!.state).toBe('succeeded');
+      expect((await verifyFailback(w.rust, w.primary)).mismatches).toEqual([]);
+      expect(configEngine(w)).toBe(arm.previous.engine);
+      expect(await primaryFenced(w.primary, RUN)).toBe(false);
+      expect((await readGraduationRow(w.primary))!.state).toBe('rolled_back');
+    }, 180_000);
+
+    const plainLate = { armed: false };
+    scenario('a plain plan and run after that stop and a Rust write fails closed back to Rust', () => ({ fs: stopBeforeSwitched(plainLate) }), async w => {
+      await writeAfterSwap(w.rust);
+      const plan = await inHome(w, () => planFailback(w.deps));
+      plainLate.armed = true;
+      await expect(inHome(w, () => runFailback(w.deps, plan.plan_hash))).rejects.toThrow('stopped');
+      await w.rust.putPage('companies/widget-co', { type: 'note', title: 'companies/widget-co', compiled_truth: 'Written after the stop.', timeline: '', frontmatter: { tags: [] } });
+      // The plan shows the write; the run refuses by name and gives authority back to Rust instead of switching without it.
+      const again = await inHome(w, () => planFailback(w.deps));
+      expect(again.pages.changed).toBe(1);
+      const error = await expectRefused(inHome(w, () => runFailback(w.deps, again.plan_hash)), 'failback_mismatch');
+      expect(error.message).toContain('companies/widget-co');
+      expect(configEngine(w)).toBe('rust');
+      expect(await primaryFenced(w.primary, RUN)).toBe(true);
+      expect(readSwapRecord(w.deps.recordPath)!.failback!.state).toBe('copied');
+      const third = await inHome(w, () => planFailback(w.deps));
+      expect((await inHome(w, () => runFailback(w.deps, third.plan_hash))).failback!.state).toBe('succeeded');
+      expect((await w.primary.getPage('companies/widget-co'))!.compiled_truth).toBe('Written after the stop.');
+    }, 180_000);
+
     scenario('a fact added on Rust after the swap refuses failback by name, before any write', undefined, async w => {
       await writeAfterSwap(w.rust);
       await w.rust.insertFact({ fact: 'Acme was founded after the swap', entity_slug: 'companies/acme-example', source: 'test' }, { source_id: 'default' });
