@@ -138,9 +138,22 @@ CREATE TABLE IF NOT EXISTS import_watermarks (
 export function mapSqliteError(err: unknown, context: string): UsageLedgerError {
   if (err instanceof UsageLedgerError) return err;
   const msg = err instanceof Error ? err.message : String(err);
-  const lower = msg.toLowerCase();
-  if (lower.includes('sqlite_busy') || lower.includes('database is locked') || lower.includes('busy')) {
+  const sqliteCode = typeof (err as { code?: unknown })?.code === 'string'
+    ? (err as { code: string }).code.toLowerCase()
+    : '';
+  const combined = `${sqliteCode} ${msg.toLowerCase()}`;
+  if (combined.includes('sqlite_busy') || combined.includes('database is locked') || combined.includes('busy')) {
     return new UsageLedgerError('usage_ledger_timeout', `Usage ledger lock timeout during ${context}.`, true);
+  }
+  if (
+    combined.includes('sqlite_constraint')
+    || combined.includes('constraint failed')
+    || combined.includes('sqlite_mismatch')
+    || combined.includes('datatype mismatch')
+    || combined.includes('sqlite_range')
+    || combined.includes('sqlite_toobig')
+  ) {
+    return new UsageLedgerError('usage_contract_mismatch', `Usage ledger rejected invalid row during ${context}: ${msg}`, false);
   }
   return new UsageLedgerError('usage_ledger_unavailable', `Usage ledger unavailable during ${context}.`, true);
 }
@@ -225,8 +238,51 @@ function normalizeCacheStatus(
   return 'measured';
 }
 
-function validateRecordEnvelope(raw: unknown): UsageLedgerRecord {
-  if (!raw || typeof raw !== 'object') {
+function requirePositiveTimestamp(raw: unknown, field: string, recordType: string): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    throw new UsageLedgerError(
+      'usage_contract_mismatch',
+      `${recordType} requires a positive finite ${field}.`,
+      false,
+    );
+  }
+  return Math.trunc(raw);
+}
+
+function requireNonNegNumber(raw: unknown, field: string, recordType: string): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    throw new UsageLedgerError(
+      'usage_contract_mismatch',
+      `${recordType} requires a non-negative finite ${field}.`,
+      false,
+    );
+  }
+  return Math.trunc(raw);
+}
+
+function assertOptionalString(obj: Record<string, unknown>, field: string, recordType: string): void {
+  const val = obj[field];
+  if (val !== undefined && val !== null && typeof val !== 'string') {
+    throw new UsageLedgerError('usage_contract_mismatch', `${recordType} field ${field} must be a string or null.`, false);
+  }
+}
+
+function assertOptionalFiniteNumber(obj: Record<string, unknown>, field: string, recordType: string): void {
+  const val = obj[field];
+  if (val !== undefined && val !== null && (typeof val !== 'number' || !Number.isFinite(val))) {
+    throw new UsageLedgerError('usage_contract_mismatch', `${recordType} field ${field} must be a finite number or null.`, false);
+  }
+}
+
+function assertOptionalBoolean(obj: Record<string, unknown>, field: string, recordType: string): void {
+  const val = obj[field];
+  if (val !== undefined && val !== null && typeof val !== 'boolean') {
+    throw new UsageLedgerError('usage_contract_mismatch', `${recordType} field ${field} must be a boolean or null.`, false);
+  }
+}
+
+export function validateRecordEnvelope(raw: unknown): UsageLedgerRecord {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new UsageLedgerError('usage_contract_mismatch', 'Event record must be a JSON object.', false);
   }
   const obj = raw as Record<string, unknown>;
@@ -237,7 +293,50 @@ function validateRecordEnvelope(raw: unknown): UsageLedgerRecord {
       false,
     );
   }
-  if (obj.record_type !== 'usage_event' && obj.record_type !== 'tool_event' && obj.record_type !== 'agent_run') {
+  if (obj.record_type === 'usage_event') {
+    if (typeof obj.event_id !== 'string' || !obj.event_id.trim()) {
+      throw new UsageLedgerError('usage_contract_mismatch', 'usage_event requires string event_id.', false);
+    }
+    if (typeof obj.model !== 'string' || !obj.model.trim()) {
+      throw new UsageLedgerError('usage_contract_mismatch', 'usage_event requires string model.', false);
+    }
+    requirePositiveTimestamp(obj.timestamp_ms, 'timestamp_ms', 'usage_event');
+    requireNonNegNumber(obj.input_tokens, 'input_tokens', 'usage_event');
+    requireNonNegNumber(obj.output_tokens, 'output_tokens', 'usage_event');
+    for (const f of [
+      'source_db_id', 'harness', 'client', 'agent_id', 'session_id', 'session_key',
+      'run_id', 'run_key', 'provider', 'resolved_ref', 'harness_id', 'cache_status',
+      'prompt_prefix_hash', 'pricing_status', 'pricing_version',
+    ]) {
+      assertOptionalString(obj, f, 'usage_event');
+    }
+    for (const f of ['source_row_id', 'cache_read_tokens', 'cache_write_tokens', 'total_tokens', 'cost_usd']) {
+      assertOptionalFiniteNumber(obj, f, 'usage_event');
+    }
+  } else if (obj.record_type === 'tool_event') {
+    if (typeof obj.event_id !== 'string' || !obj.event_id.trim() || typeof obj.tool_name !== 'string' || !obj.tool_name.trim()) {
+      throw new UsageLedgerError('usage_contract_mismatch', 'tool_event requires event_id and tool_name.', false);
+    }
+    requirePositiveTimestamp(obj.timestamp_ms, 'timestamp_ms', 'tool_event');
+    for (const f of ['source_db_id', 'harness', 'client', 'agent_id', 'session_id', 'session_key', 'run_id', 'run_key']) {
+      assertOptionalString(obj, f, 'tool_event');
+    }
+    for (const f of ['source_row_id', 'duration_ms']) {
+      assertOptionalFiniteNumber(obj, f, 'tool_event');
+    }
+    assertOptionalBoolean(obj, 'success', 'tool_event');
+  } else if (obj.record_type === 'agent_run') {
+    if (typeof obj.run_key !== 'string' || !obj.run_key.trim() || typeof obj.status !== 'string' || !obj.status.trim()) {
+      throw new UsageLedgerError('usage_contract_mismatch', 'agent_run requires run_key and status.', false);
+    }
+    requirePositiveTimestamp(obj.started_at_ms, 'started_at_ms', 'agent_run');
+    for (const f of ['harness', 'client', 'agent_id', 'session_key', 'trigger_kind', 'error_code']) {
+      assertOptionalString(obj, f, 'agent_run');
+    }
+    for (const f of ['ended_at_ms', 'duration_ms', 'input_tokens', 'output_tokens']) {
+      assertOptionalFiniteNumber(obj, f, 'agent_run');
+    }
+  } else {
     throw new UsageLedgerError(
       'usage_contract_mismatch',
       `Unsupported record_type: ${String(obj.record_type ?? '')}`,

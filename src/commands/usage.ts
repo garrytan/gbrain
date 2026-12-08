@@ -218,7 +218,19 @@ function parseOptionalInt(raw: string | undefined, flagName: string): number | u
   return n;
 }
 
-function readStdinText(): string {
+function defaultClaudeProjectsDir(): string {
+  const configDir = process.env.CLAUDE_CONFIG_DIR?.trim();
+  if (configDir) return join(configDir, 'projects');
+  const home = process.env.HOME?.trim();
+  return join(home || homedir(), '.claude', 'projects');
+}
+
+export interface UsageCommandDeps {
+  readStdin?: () => Promise<string>;
+}
+
+async function readStdinText(deps?: UsageCommandDeps): Promise<string> {
+  if (deps?.readStdin) return deps.readStdin();
   if (process.stdin.isTTY) {
     throw new UsageLedgerError('usage_contract_mismatch', 'usage ingest requires --file, --spool-dir, or piped stdin.', false);
   }
@@ -241,7 +253,7 @@ function formatHumanSummary(payload: unknown): string {
   return `${JSON.stringify(payload, null, 2)}\n`;
 }
 
-export async function runUsage(args: string[]): Promise<UsageCliResult> {
+export async function runUsage(args: string[], deps?: UsageCommandDeps): Promise<UsageCliResult> {
   const wantsJson = args.includes('--json') || args.includes('--json=true');
   try {
     const parsed = parseUsageArgs(args);
@@ -281,7 +293,7 @@ export async function runUsage(args: string[]): Promise<UsageCliResult> {
             }
             rawText = readFileSync(filePath, 'utf8');
           } else {
-            rawText = readStdinText();
+            rawText = await readStdinText(deps);
           }
           const records = parseNdjsonRecords(rawText);
           const ingested = ingestUsageRecords(records, { ...pathOpts, defaultHarness: harness });
@@ -309,7 +321,7 @@ export async function runUsage(args: string[]): Promise<UsageCliResult> {
       }
 
       case 'import-claude-code': {
-        const targetPath = parsed.positionals[0] ?? join(homedir(), '.claude', 'projects');
+        const targetPath = parsed.positionals[0] ?? defaultClaudeProjectsDir();
         const formatRaw = parsed.flags['--format'] ?? 'auto';
         if (formatRaw !== 'auto' && formatRaw !== 'jsonl' && formatRaw !== 'otel') {
           throw new UsageLedgerError('usage_contract_mismatch', '--format must be auto, jsonl, or otel.', false);

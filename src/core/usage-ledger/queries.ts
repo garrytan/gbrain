@@ -618,9 +618,31 @@ export function querySessionDetail(
   }
 
   const session = withUsageLedger(opts, (db) => {
+    const requestedHarness = opts.harness?.trim().toLowerCase();
+    let resolvedHarness = requestedHarness;
+    if (!resolvedHarness) {
+      const harnessRows = db
+        .prepare(`
+          SELECT DISTINCT harness
+          FROM usage_events
+          WHERE (COALESCE(NULLIF(session_key, ''), NULLIF(session_id, '')) = $ref OR session_id = $ref)
+          LIMIT 2
+        `)
+        .all({ $ref: sessionRef }) as Array<{ harness: string }>;
+      if (harnessRows.length > 1) {
+        const names = harnessRows.map((h) => h.harness).sort().join(', ');
+        throw new UsageLedgerError(
+          'usage_contract_mismatch',
+          `Session reference "${sessionRef}" matches multiple harnesses (${names}); pass --harness to disambiguate.`,
+          false,
+        );
+      }
+      resolvedHarness = harnessRows[0]?.harness;
+    }
+
     const params: Record<string, string> = { $ref: sessionRef };
-    const harnessClause = opts.harness?.trim() ? 'AND harness = $harness' : '';
-    if (opts.harness?.trim()) params.$harness = opts.harness.trim().toLowerCase();
+    const harnessClause = resolvedHarness ? 'AND harness = $harness' : '';
+    if (resolvedHarness) params.$harness = resolvedHarness;
 
     const rows = db
       .prepare(`
@@ -760,9 +782,31 @@ export function querySessionTimeSeries(
   }
 
   const points = withUsageLedger(opts, (db) => {
+    const requestedHarness = opts.harness?.trim().toLowerCase();
+    let resolvedHarness = requestedHarness;
+    if (!resolvedHarness) {
+      const harnessRows = db
+        .prepare(`
+          SELECT DISTINCT harness
+          FROM usage_events
+          WHERE (COALESCE(NULLIF(session_key, ''), NULLIF(session_id, '')) = $ref OR session_id = $ref)
+          LIMIT 2
+        `)
+        .all({ $ref: sessionRef }) as Array<{ harness: string }>;
+      if (harnessRows.length > 1) {
+        const names = harnessRows.map((h) => h.harness).sort().join(', ');
+        throw new UsageLedgerError(
+          'usage_contract_mismatch',
+          `Session reference "${sessionRef}" matches multiple harnesses (${names}); pass --harness to disambiguate.`,
+          false,
+        );
+      }
+      resolvedHarness = harnessRows[0]?.harness;
+    }
+
     const params: Record<string, string> = { $ref: sessionRef };
-    const harnessClause = opts.harness?.trim() ? 'AND harness = $harness' : '';
-    if (opts.harness?.trim()) params.$harness = opts.harness.trim().toLowerCase();
+    const harnessClause = resolvedHarness ? 'AND harness = $harness' : '';
+    if (resolvedHarness) params.$harness = resolvedHarness;
 
     const rows = db
       .prepare(`

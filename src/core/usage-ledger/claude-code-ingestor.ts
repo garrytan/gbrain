@@ -63,6 +63,7 @@ export interface ImportClaudeCodeResponse {
 }
 
 const TRANSCRIPT_PROVENANCE_SOURCE = 'claude_code:transcript';
+const TRANSCRIPT_WINDOW_PROVENANCE_SOURCE = 'claude_code:transcript_window';
 const PENDING_TOOL_SOURCE = 'claude_code:pending_tool';
 
 interface ParsedOtelUsage {
@@ -206,6 +207,7 @@ function parseOtelRecord(
   tsMs: number,
   rawTsKey: string,
   upstreamId: string | null,
+  spanHint: string | null,
   occurrenceCounts: Map<string, number>,
   index: number,
   outUsage: ParsedOtelUsage[],
@@ -214,9 +216,10 @@ function parseOtelRecord(
 ): void {
   const sessionId = String(attrs['session.id'] ?? attrs.session_id ?? 'unknown').trim() || 'unknown';
   const sessionKey = `claude_code:session:${sessionId}`;
+  // Only request-scoped identifiers deduplicate individual API requests;
+  // run.id groups multiple requests and must never collapse distinct turns.
   const requestId = attrs['request.id'] ? String(attrs['request.id']).trim()
     : attrs.request_id ? String(attrs.request_id).trim()
-    : attrs['run.id'] ? String(attrs['run.id']).trim()
     : null;
   const runKey = `claude_code:${sessionId}`;
   mergeBounds(sessionBounds, sessionId, tsMs);
@@ -239,10 +242,10 @@ function parseOtelRecord(
     } else if (upstreamId) {
       eventId = `cc:otel:id:${sessionId}:${upstreamId}`;
     } else {
-      // Preserve full source timestamp precision + intra-export occurrence index so
-      // distinct same-millisecond requests are never collapsed into a false replay,
-      // while re-importing the same export file stays 100% idempotent.
-      const baseTuple = `${sessionId}:${rawTsKey}:${model}:${inputTokens}:${outputTokens}:${cacheRead ?? 'n'}:${cacheWrite ?? 'n'}`;
+      // Combine optional span hint with full source timestamp precision, token tuple,
+      // and intra-export occurrence index so both multi-turn shared spans AND distinct
+      // spans across separate exports produce distinct event_ids while re-imports dedupe.
+      const baseTuple = `${sessionId}:${spanHint ?? ''}:${rawTsKey}:${model}:${inputTokens}:${outputTokens}:${cacheRead ?? 'n'}:${cacheWrite ?? 'n'}`;
       const occ = occurrenceCounts.get(baseTuple) ?? 0;
       occurrenceCounts.set(baseTuple, occ + 1);
       eventId = `cc:otel:${baseTuple}#${occ}`;
@@ -306,16 +309,24 @@ function parseOtelRecord(
 }
 
 function extractUpstreamOtelId(
-  recordObj: Record<string, unknown>,
+  _recordObj: Record<string, unknown>,
   attrs: Record<string, string | number | boolean>,
 ): string | null {
+  // Only genuinely log-record-scoped identifiers count as unique per-event IDs;
+  // trace/span IDs can enclose multiple API requests and must not replace the tuple.
   const attrId = attrs['log.id'] ?? attrs['event.id'] ?? attrs['sequence.id'] ?? attrs.id;
   if (typeof attrId === 'string' && attrId.trim()) return attrId.trim();
   if (typeof attrId === 'number' && Number.isFinite(attrId)) return String(attrId);
-  const spanId = typeof recordObj.spanId === 'string' && recordObj.spanId.trim() ? recordObj.spanId.trim() : null;
-  const traceId = typeof recordObj.traceId === 'string' && recordObj.traceId.trim() ? recordObj.traceId.trim() : null;
-  if (traceId && spanId) return `${traceId}:${spanId}`;
-  if (spanId) return spanId;
+  return null;
+}
+
+function extractSpanHint(
+  recordObj: Record<string, unknown>,
+  attrs: Record<string, string | number | boolean>,
+): string | null {
+  const raw = recordObj.spanId ?? recordObj.span_id ?? attrs['span.id'] ?? attrs.span_id;
+  if (typeof raw === 'string' && raw.trim()) return raw.trim();
+  if (typeof raw === 'number' && Number.isFinite(raw)) return String(raw);
   return null;
 }
 
@@ -344,7 +355,8 @@ function collectOtelFromObject(
           const tsMs = parseTimestampMs(rawTs) ?? fallbackNowMs;
           const rawTsKey = rawTimestampPrecisionKey(rawTs, tsMs);
           const upstreamId = extractUpstreamOtelId(lr, attrs);
-          parseOtelRecord(eventName, attrs, tsMs, rawTsKey, upstreamId, occurrenceCounts, counter.idx++, usage, tools, sessionBounds);
+          const spanHint = extractSpanHint(lr, attrs);
+          parseOtelRecord(eventName, attrs, tsMs, rawTsKey, upstreamId, spanHint, occurrenceCounts, counter.idx++, usage, tools, sessionBounds);
         }
       }
     }
@@ -359,7 +371,8 @@ function collectOtelFromObject(
   const tsMs = parseTimestampMs(rawTs) ?? fallbackNowMs;
   const rawTsKey = rawTimestampPrecisionKey(rawTs, tsMs);
   const upstreamId = extractUpstreamOtelId(obj, attrs);
-  parseOtelRecord(eventName, attrs, tsMs, rawTsKey, upstreamId, occurrenceCounts, counter.idx++, usage, tools, sessionBounds);
+  const spanHint = extractSpanHint(obj, attrs);
+  parseOtelRecord(eventName, attrs, tsMs, rawTsKey, upstreamId, spanHint, occurrenceCounts, counter.idx++, usage, tools, sessionBounds);
 }
 
 function parseOtelFile(content: string, fallbackNowMs: number): ParsedClaudeFile {
@@ -422,13 +435,16 @@ function parseClaudeJsonlTranscript(
     const sessionId = typeof entry.sessionId === 'string' && entry.sessionId.trim()
       ? entry.sessionId.trim()
       : defaultSessionId;
-    const tsMs = parseTimestampMs(entry.timestamp) ?? fallbackNowMs;
-    if (inWindow(tsMs)) {
-      mergeBounds(sessionBounds, sessionId, tsMs);
+    const parsedEntryTs = parseTimestampMs(entry.timestamp);
+    // Only entries carrying an explicit timestamp contribute to session time bounds
+    // (timestamp-less metadata like last-prompt/title must never inflate duration).
+    if (parsedEntryTs !== null && inWindow(parsedEntryTs)) {
+      mergeBounds(sessionBounds, sessionId, parsedEntryTs);
     }
 
     const msg = entry.message as Record<string, unknown> | undefined;
     if (!msg || typeof msg !== 'object') continue;
+    const tsMs = parsedEntryTs ?? fallbackNowMs;
 
     if (entry.type === 'assistant') {
       const requestId = typeof entry.requestId === 'string' && entry.requestId.trim() ? entry.requestId.trim() : null;
@@ -486,8 +502,47 @@ function parseClaudeJsonlTranscript(
           prompt_prefix_hash: null,
         };
         const prev = collapsedUsage.get(eventId);
-        if (!prev || candidate.output_tokens >= prev.output_tokens) {
+        if (!prev) {
           collapsedUsage.set(eventId, candidate);
+        } else {
+          // Field-wise non-downgrading reconciliation matching store.ts so
+          // splitting a transcript produces identical totals and cache status.
+          const mergedInput = Math.max(prev.input_tokens, candidate.input_tokens);
+          const mergedOutput = Math.max(prev.output_tokens, candidate.output_tokens);
+          const prevCacheRead = prev.cache_read_tokens ?? null;
+          const prevCacheWrite = prev.cache_write_tokens ?? null;
+          const candCacheRead = candidate.cache_read_tokens ?? null;
+          const candCacheWrite = candidate.cache_write_tokens ?? null;
+          const keepPrevCache = prev.cache_status === 'measured' && candidate.cache_status !== 'measured';
+          const mergedCacheRead = keepPrevCache
+            ? prevCacheRead
+            : candCacheRead !== null && prevCacheRead !== null
+              ? Math.max(prevCacheRead, candCacheRead)
+              : (candCacheRead ?? prevCacheRead);
+          const mergedCacheWrite = keepPrevCache
+            ? prevCacheWrite
+            : candCacheWrite !== null && prevCacheWrite !== null
+              ? Math.max(prevCacheWrite, candCacheWrite)
+              : (candCacheWrite ?? prevCacheWrite);
+          const mergedCacheStatus: CacheStatus = prev.cache_status === 'measured' || candidate.cache_status === 'measured'
+            ? 'measured'
+            : (candidate.cache_status ?? 'unavailable');
+          const mergedTotal = Math.max(
+            prev.total_tokens ?? 0,
+            candidate.total_tokens ?? 0,
+            mergedInput + mergedOutput + (mergedCacheRead ?? 0) + (mergedCacheWrite ?? 0),
+          );
+          collapsedUsage.set(eventId, {
+            ...prev,
+            ...candidate,
+            timestamp_ms: Math.max(prev.timestamp_ms, candidate.timestamp_ms),
+            input_tokens: mergedInput,
+            output_tokens: mergedOutput,
+            cache_read_tokens: mergedCacheRead,
+            cache_write_tokens: mergedCacheWrite,
+            total_tokens: mergedTotal,
+            cache_status: mergedCacheStatus,
+          });
         }
       }
     } else if (entry.type === 'user') {
@@ -695,14 +750,79 @@ function projectClaudeRunsFromDb(
   return upserted;
 }
 
-function detectFormat(filePath: string, content: string, requested: ClaudeCodeImportFormat): 'jsonl' | 'otel' {
-  if (requested !== 'auto') return requested;
-  if (filePath.endsWith('.json')) return 'otel';
-  const head = content.slice(0, 4096);
-  if (head.includes('"resourceLogs"') || head.includes('claude_code.api_request') || head.includes('timeUnixNano')) {
+function classifyParsedObjectFormat(obj: Record<string, unknown>): 'jsonl' | 'otel' | null {
+  if (Array.isArray(obj.resourceLogs)) return 'otel';
+  if (obj.timeUnixNano !== undefined || obj.observedTimeUnixNano !== undefined) return 'otel';
+  if (obj.attributes !== undefined && (obj.body !== undefined || obj.event_name !== undefined || obj.name !== undefined)) {
     return 'otel';
   }
-  return 'jsonl';
+  const bodyName = typeof obj.body === 'string'
+    ? obj.body
+    : obj.body && typeof obj.body === 'object' && typeof (obj.body as { stringValue?: unknown }).stringValue === 'string'
+      ? (obj.body as { stringValue: string }).stringValue
+      : '';
+  const evName = typeof obj['event.name'] === 'string'
+    ? obj['event.name']
+    : typeof obj.event_name === 'string'
+      ? obj.event_name
+      : typeof obj.name === 'string'
+        ? obj.name
+        : bodyName;
+  if (
+    evName === 'claude_code.api_request'
+    || evName === 'api_request'
+    || evName === 'claude_code.tool_result'
+    || evName === 'tool_result'
+  ) {
+    return 'otel';
+  }
+  if (
+    obj.type === 'assistant'
+    || obj.type === 'user'
+    || obj.type === 'system'
+    || obj.type === 'summary'
+    || obj.message !== undefined
+    || obj.sessionId !== undefined
+  ) {
+    return 'jsonl';
+  }
+  return null;
+}
+
+function tryParseJsonObject(text: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (Array.isArray(parsed) && parsed.length > 0 && parsed[0] && typeof parsed[0] === 'object' && !Array.isArray(parsed[0])) {
+      return parsed[0] as Record<string, unknown>;
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch { // silent-read-ok: probe first JSON object for auto format detection
+  }
+  return null;
+}
+
+function detectFormat(filePath: string, content: string, requested: ClaudeCodeImportFormat): 'jsonl' | 'otel' {
+  if (requested !== 'auto') return requested;
+  const trimmed = content.trim();
+  if (trimmed) {
+    const whole = tryParseJsonObject(trimmed);
+    if (whole) {
+      const kind = classifyParsedObjectFormat(whole);
+      if (kind) return kind;
+    } else {
+      for (const rawLine of trimmed.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const firstObj = tryParseJsonObject(line);
+        if (!firstObj) continue;
+        const kind = classifyParsedObjectFormat(firstObj);
+        if (kind) return kind;
+      }
+    }
+  }
+  return filePath.endsWith('.json') ? 'otel' : 'jsonl';
 }
 
 export function importClaudeCodeUsage(
@@ -765,53 +885,117 @@ export function importClaudeCodeUsage(
     // projection execute as one atomic, serialized unit.
     db.exec('BEGIN IMMEDIATE;');
     try {
-      const checkTranscript = db.prepare(
+      const isWindowedImport = opts.sinceMs !== undefined || opts.untilMs !== undefined;
+      const checkUnboundedTranscript = db.prepare(
         'SELECT 1 AS hit FROM import_watermarks WHERE source_db_id = $src AND table_name = $sid LIMIT 1',
+      );
+      const loadWindowedTranscripts = db.prepare(
+        'SELECT table_name FROM import_watermarks WHERE source_db_id = $src',
       );
       const recordTranscript = db.prepare(`
         INSERT INTO import_watermarks (source_db_id, table_name, last_row_id, last_timestamp_ms, updated_at_ms)
-        VALUES ($src, $sid, 1, $ts_ms, $now_ms)
+        VALUES ($src, $tbl, 1, $ts_ms, $now_ms)
         ON CONFLICT(source_db_id, table_name) DO UPDATE SET
           last_timestamp_ms = MAX(COALESCE(import_watermarks.last_timestamp_ms, 0), COALESCE(excluded.last_timestamp_ms, 0)),
           updated_at_ms = excluded.updated_at_ms
       `);
-      const deleteUncorrelatedOtel = db.prepare(`
+      const deleteUnboundedOtel = db.prepare(`
         DELETE FROM usage_events
         WHERE harness = 'claude_code' AND session_id = $sid AND event_id LIKE 'cc:otel:%'
       `);
+      const deleteWindowedOtel = db.prepare(`
+        DELETE FROM usage_events
+        WHERE harness = 'claude_code'
+          AND session_id = $sid
+          AND event_id LIKE 'cc:otel:%'
+          AND ($since_ms IS NULL OR timestamp_ms >= $since_ms)
+          AND ($until_ms IS NULL OR timestamp_ms <= $until_ms)
+      `);
 
-      // For any session receiving authoritative JSONL transcript usage in this batch,
-      // record explicit transcript provenance and supersede any prior uncorrelated
-      // ID-less OTel rows for that session (order-independent dedupe).
+      // For sessions receiving authoritative JSONL transcript usage:
+      //  - Unbounded import: supersede all prior cc:otel:% rows for the session and
+      //    record session-wide transcript provenance.
+      //  - Windowed import (--since-ms / --until-ms): supersede ONLY cc:otel:% rows
+      //    inside the requested window and record window-scoped provenance so
+      //    out-of-window OTel rows are preserved and remain replayable.
       for (const sid of jsonlSessionsInBatch) {
-        deleteUncorrelatedOtel.run({ $sid: sid });
         const b = mergedBounds.get(sid);
-        recordTranscript.run({
-          $src: TRANSCRIPT_PROVENANCE_SOURCE,
-          $sid: sid,
-          $ts_ms: b ? b.endMs : nowMs,
-          $now_ms: nowMs,
-        });
+        if (isWindowedImport) {
+          deleteWindowedOtel.run({
+            $sid: sid,
+            $since_ms: opts.sinceMs ?? null,
+            $until_ms: opts.untilMs ?? null,
+          });
+          recordTranscript.run({
+            $src: TRANSCRIPT_WINDOW_PROVENANCE_SOURCE,
+            $tbl: JSON.stringify([sid, opts.sinceMs ?? null, opts.untilMs ?? null]),
+            $ts_ms: b ? b.endMs : nowMs,
+            $now_ms: nowMs,
+          });
+        } else {
+          deleteUnboundedOtel.run({ $sid: sid });
+          recordTranscript.run({
+            $src: TRANSCRIPT_PROVENANCE_SOURCE,
+            $tbl: sid,
+            $ts_ms: b ? b.endMs : nowMs,
+            $now_ms: nowMs,
+          });
+        }
       }
 
-      const sessionsWithTranscript = new Set<string>(jsonlSessionsInBatch);
+      const unboundedSessions = new Set<string>();
+      const sessionWindows = new Map<string, Array<{ since: number | null; until: number | null }>>();
+      for (const sid of jsonlSessionsInBatch) {
+        if (isWindowedImport) {
+          const list = sessionWindows.get(sid) ?? [];
+          list.push({ since: opts.sinceMs ?? null, until: opts.untilMs ?? null });
+          sessionWindows.set(sid, list);
+        } else {
+          unboundedSessions.add(sid);
+        }
+      }
+
       const needProvCheck = new Set<string>();
       for (const item of otelUsage) {
         const sid = String(item.record.session_id ?? '').trim() || 'unknown';
-        if (!item.hasStableRequestId && !sessionsWithTranscript.has(sid)) {
+        if (!item.hasStableRequestId && !unboundedSessions.has(sid)) {
           needProvCheck.add(sid);
         }
       }
-      for (const sid of needProvCheck) {
-        if (checkTranscript.get({ $src: TRANSCRIPT_PROVENANCE_SOURCE, $sid: sid })) {
-          sessionsWithTranscript.add(sid);
+      if (needProvCheck.size > 0) {
+        for (const sid of needProvCheck) {
+          if (checkUnboundedTranscript.get({ $src: TRANSCRIPT_PROVENANCE_SOURCE, $sid: sid })) {
+            unboundedSessions.add(sid);
+          }
+        }
+        const winRows = loadWindowedTranscripts.all({
+          $src: TRANSCRIPT_WINDOW_PROVENANCE_SOURCE,
+        }) as Array<{ table_name: string }>;
+        for (const row of winRows) {
+          try {
+            const parsed = JSON.parse(row.table_name) as unknown;
+            if (!Array.isArray(parsed) || parsed.length !== 3 || typeof parsed[0] !== 'string') continue;
+            const [wSid, wSince, wUntil] = parsed as [string, number | null, number | null];
+            if (!needProvCheck.has(wSid)) continue;
+            const list = sessionWindows.get(wSid) ?? [];
+            list.push({ since: wSince, until: wUntil });
+            sessionWindows.set(wSid, list);
+          } catch { // silent-read-ok: ignore malformed historical window watermark row
+          }
         }
       }
+
+      const isCoveredByTranscript = (sid: string, tsMs: number): boolean => {
+        if (unboundedSessions.has(sid)) return true;
+        const wins = sessionWindows.get(sid);
+        if (!wins) return false;
+        return wins.some((w) => (w.since === null || tsMs >= w.since) && (w.until === null || tsMs <= w.until));
+      };
 
       const acceptedOtelUsage: UsageEventRecord[] = [];
       for (const item of otelUsage) {
         const sid = String(item.record.session_id ?? '').trim() || 'unknown';
-        if (!item.hasStableRequestId && sessionsWithTranscript.has(sid)) {
+        if (!item.hasStableRequestId && isCoveredByTranscript(sid, item.record.timestamp_ms)) {
           uncorrelatedOtelSkipped += 1;
           continue;
         }

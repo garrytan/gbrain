@@ -212,6 +212,27 @@ describe('Wave 1B loopback admin HTTP routes', () => {
     expect(((await statusRes.json()) as Record<string, any>).schema_version).toBe(1);
   });
 
+  test('proxied/forwarded headers (X-Forwarded-For, Forwarded) are refused with 403 on loopback /admin/api/usage/*', async () => {
+    const headerCases: Array<Record<string, string>> = [
+      { Cookie: adminCookie, 'X-Forwarded-For': '10.0.0.10' },
+      { Cookie: adminCookie, 'X-Forwarded-For': '' },
+      { Cookie: adminCookie, 'X-Forwarded-Proto': 'https' },
+      { Cookie: adminCookie, Forwarded: 'for=10.0.0.10' },
+      { Cookie: adminCookie, 'CF-Connecting-IP': '10.0.0.10' },
+    ];
+    for (const headers of headerCases) {
+      const res = await fetch(`${loopbackBase}/admin/api/usage/summary`, { headers });
+      expect(res.status).toBe(403);
+      const body = await res.json() as Record<string, any>;
+      expect(body).toMatchObject({
+        ok: false,
+        contract_version: 'v1',
+        degraded: true,
+        code: 'usage_ledger_unavailable',
+      });
+    }
+  });
+
   test('non-loopback bind (0.0.0.0) refuses /admin/api/usage/* with 403 even with valid admin cookie', async () => {
     const res = await fetch(`${nonLoopbackBase}/admin/api/usage/summary`, { headers: { Cookie: nonLoopbackCookie } });
     expect(res.status).toBe(403);

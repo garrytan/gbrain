@@ -577,4 +577,140 @@ describe('Wave 1B local Claude Code ingestor & closed-window reconciliation', ()
     });
     expect(reconBadBuckets.reconciled).toBe(false);
   });
+
+  test('R51 waiver fixes: windowed JSONL keeps out-of-window OTel rows, spanId/run.id never collapse turns, structural format sniff ignores prompt text, and CLAUDE_CONFIG_DIR is honored', async () => {
+    const home = makeDir('cc-waiver-home');
+    const dir = makeDir('cc-waiver-src');
+
+    // Bug #2: Windowed JSONL import must NOT delete out-of-window OTel rows or block out-of-window replay
+    const otelWindowFile = join(dir, 'otel-win.jsonl');
+    writeFileSync(
+      otelWindowFile,
+      [
+        JSON.stringify({ event_name: 'claude_code.api_request', timestamp: '2026-12-07T00:00:00.000Z', session_id: 'sess-win-otel', model: 'claude-sonnet-5-5', input_tokens: 50000, output_tokens: 5000 }),
+        JSON.stringify({ event_name: 'claude_code.api_request', timestamp: '2026-12-08T00:02:00.000Z', session_id: 'sess-win-otel', model: 'claude-sonnet-5-5', input_tokens: 2000, output_tokens: 200 }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    expect(importClaudeCodeUsage(otelWindowFile, { gbrainHome: home, format: 'otel' }).import.usage_events.inserted).toBe(2);
+
+    const jsonlWinFile = join(dir, 'sess-win-otel.jsonl');
+    writeFileSync(
+      jsonlWinFile,
+      [
+        // Bug #4d: prompt text mentions "timeUnixNano" — structural auto-detect must STILL treat this as JSONL!
+        JSON.stringify({ type: 'user', uuid: 'u-sniff', sessionId: 'sess-win-otel', timestamp: '2026-12-08T00:01:55.000Z', message: { role: 'user', content: 'why is timeUnixNano missing from logs?' } }),
+        // Bug #4c: partial chunk has measured cache, final chunk omits cache — field-wise merge must preserve measured cache!
+        JSON.stringify({ type: 'assistant', uuid: 'a-m1', sessionId: 'sess-win-otel', requestId: 'req-wo-1', timestamp: '2026-12-08T00:02:00.000Z', message: { id: 'm-wo-1', role: 'assistant', model: 'claude-sonnet-5-5', content: [], usage: { input_tokens: 2000, output_tokens: 100, cache_read_input_tokens: 8000, cache_creation_input_tokens: 0 } } }),
+        JSON.stringify({ type: 'assistant', uuid: 'a-m2', sessionId: 'sess-win-otel', requestId: 'req-wo-1', timestamp: '2026-12-08T00:02:02.000Z', message: { id: 'm-wo-1', role: 'assistant', model: 'claude-sonnet-5-5', content: [], usage: { input_tokens: 2000, output_tokens: 200 } } }),
+        // Bug #4b: timestamp-less metadata entry must NOT inflate run duration to nowMs!
+        JSON.stringify({ type: 'last-prompt', sessionId: 'sess-win-otel', lastPrompt: 'done' }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    const impWin = importClaudeCodeUsage(jsonlWinFile, {
+      gbrainHome: home,
+      format: 'auto',
+      sinceMs: Date.parse('2026-12-08T00:01:00.000Z'),
+      untilMs: Date.parse('2026-12-08T00:03:00.000Z'),
+      nowMs: Date.parse('2026-12-10T00:00:00.000Z'),
+    });
+    expect(impWin.import.usage_events.inserted).toBe(1);
+
+    // Out-of-window Dec 7 OTel row (50k in, 5k out) MUST still be present alongside Dec 8 JSONL row (2k in, 200 out, 8k cache_read)!
+    const summary = querySummary({ gbrainHome: home, harness: 'claude_code', days: 30, timeZone: 'UTC', nowMs: Date.parse('2026-12-08T00:05:00.000Z') });
+    expect(summary.summary.totals.turnCount).toBe(2);
+    expect(summary.summary.totals.inputTokens).toBe(52000);
+    expect(summary.summary.totals.outputTokens).toBe(5200);
+    expect(summary.summary.totals.cacheReadTokens).toBe(8000);
+
+    // Run end time must NOT be inflated to Dec 10 by timestamp-less last-prompt metadata!
+    const runs = queryRuns({ gbrainHome: home, harness: 'claude_code' });
+    const winRun = runs.runs.find((r) => r.run_key === 'claude_code:sess-win-otel');
+    expect(winRun?.ended_at_ms).toBe(Date.parse('2026-12-08T00:02:02.000Z'));
+
+    // Bug #4a: Two OTel requests sharing run.id / spanId without request.id must NOT collapse into 1 turn
+    const sharedSpanOtel = join(dir, 'shared-span.json');
+    writeFileSync(
+      sharedSpanOtel,
+      JSON.stringify({
+        resourceLogs: [{
+          scopeLogs: [{
+            logRecords: [
+              { traceId: 'tr-1', spanId: 'sp-1', timeUnixNano: String(Date.parse('2026-12-08T00:03:00.000Z') * 1_000_000), body: { stringValue: 'claude_code.api_request' }, attributes: [{ key: 'event.name', value: { stringValue: 'claude_code.api_request' } }, { key: 'session.id', value: { stringValue: 'sess-span' } }, { key: 'run.id', value: { stringValue: 'run-shared' } }, { key: 'model', value: { stringValue: 'claude-sonnet-5-5' } }, { key: 'input_tokens', value: { intValue: '1000' } }, { key: 'output_tokens', value: { intValue: '100' } }] },
+              { traceId: 'tr-1', spanId: 'sp-1', timeUnixNano: String(Date.parse('2026-12-08T00:03:05.000Z') * 1_000_000), body: { stringValue: 'claude_code.api_request' }, attributes: [{ key: 'event.name', value: { stringValue: 'claude_code.api_request' } }, { key: 'session.id', value: { stringValue: 'sess-span' } }, { key: 'run.id', value: { stringValue: 'run-shared' } }, { key: 'model', value: { stringValue: 'claude-sonnet-5-5' } }, { key: 'input_tokens', value: { intValue: '1000' } }, { key: 'output_tokens', value: { intValue: '100' } }] },
+            ],
+          }],
+        }],
+      }),
+      'utf8',
+    );
+    expect(importClaudeCodeUsage(sharedSpanOtel, { gbrainHome: home, format: 'auto' }).import.usage_events.inserted).toBe(2);
+
+    // Bug #4d: Tool-result-only AND dotted "event.name" flat OTel NDJSON auto-detect as otel
+    const toolOnlyOtel = join(dir, 'tool-only.jsonl');
+    writeFileSync(
+      toolOnlyOtel,
+      JSON.stringify({ event_name: 'claude_code.tool_result', timestamp_ms: Date.parse('2026-12-08T00:03:10.000Z'), session_id: 'sess-span', tool_call_id: 'tc-flat-1', tool_name: 'Read', success: true, duration_ms: 12 }) + '\n',
+      'utf8',
+    );
+    expect(importClaudeCodeUsage(toolOnlyOtel, { gbrainHome: home, format: 'auto' }).import.tool_events.inserted).toBe(1);
+
+    const dottedEventOtel = join(dir, 'dotted-event-name.jsonl');
+    writeFileSync(
+      dottedEventOtel,
+      JSON.stringify({ 'event.name': 'claude_code.api_request', timestamp_ms: Date.parse('2026-12-08T00:03:12.000Z'), session_id: 'sess-dotted', model: 'claude-sonnet-5-5', input_tokens: 400, output_tokens: 40 }) + '\n',
+      'utf8',
+    );
+    expect(importClaudeCodeUsage(dottedEventOtel, { gbrainHome: home, format: 'auto' }).import.usage_events.inserted).toBe(1);
+
+    // Distinct spanIds across separate single-record exports at the same millisecond must NOT collapse
+    const spanFile1 = join(dir, 'distinct-span-1.json');
+    const spanFile2 = join(dir, 'distinct-span-2.json');
+    const sameTsNano = String(Date.parse('2026-12-08T00:03:20.000Z') * 1_000_000);
+    const makeSpanPayload = (spanId: string) => JSON.stringify({
+      resourceLogs: [{
+        scopeLogs: [{
+          logRecords: [{
+            spanId,
+            timeUnixNano: sameTsNano,
+            body: { stringValue: 'claude_code.api_request' },
+            attributes: [
+              { key: 'event.name', value: { stringValue: 'claude_code.api_request' } },
+              { key: 'session.id', value: { stringValue: 'sess-distinct-span' } },
+              { key: 'model', value: { stringValue: 'claude-sonnet-5-5' } },
+              { key: 'input_tokens', value: { intValue: '10' } },
+              { key: 'output_tokens', value: { intValue: '5' } },
+            ],
+          }],
+        }],
+      }],
+    });
+    writeFileSync(spanFile1, makeSpanPayload('span-alpha'), 'utf8');
+    writeFileSync(spanFile2, makeSpanPayload('span-beta'), 'utf8');
+    const spanHome = makeDir('cc-distinct-span-home');
+    expect(importClaudeCodeUsage(spanFile1, { gbrainHome: spanHome, format: 'auto' }).import.usage_events.inserted).toBe(1);
+    expect(importClaudeCodeUsage(spanFile2, { gbrainHome: spanHome, format: 'auto' }).import.usage_events.inserted).toBe(1);
+    expect(importClaudeCodeUsage(spanFile2, { gbrainHome: spanHome, format: 'auto' }).import.usage_events.inserted).toBe(0);
+    const spanSummary = querySummary({ gbrainHome: spanHome, harness: 'claude_code', days: 30, timeZone: 'UTC', nowMs: Date.parse('2026-12-08T00:05:00.000Z') });
+    expect(spanSummary.summary.totals.turnCount).toBe(2);
+    expect(spanSummary.summary.totals.inputTokens).toBe(20);
+
+    // Bug #5: Default import-claude-code honors CLAUDE_CONFIG_DIR
+    const customConfig = makeDir('custom-claude-cfg');
+    const customProjects = join(customConfig, 'projects');
+    mkdirSync(customProjects, { recursive: true });
+    writeFileSync(
+      join(customProjects, 'sess-cfg.jsonl'),
+      JSON.stringify({ type: 'assistant', uuid: 'cfg-1', sessionId: 'sess-cfg', requestId: 'req-cfg-1', timestamp: '2026-12-08T00:04:00.000Z', message: { id: 'm-cfg-1', role: 'assistant', model: 'claude-sonnet-5-5', content: [], usage: { input_tokens: 1000, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } }) + '\n',
+      'utf8',
+    );
+    const cliCfg = await runCli(['usage', 'import-claude-code', '--json', '--contract', 'v1'], {
+      home: makeDir('cc-cfg-gbrain-home'),
+      env: { CLAUDE_CONFIG_DIR: customConfig },
+    });
+    expect(cliCfg.exitCode).toBe(0);
+    expect(JSON.parse(cliCfg.stdout).import.usage_events.inserted).toBe(1);
+  });
 });

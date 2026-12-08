@@ -38,15 +38,36 @@ function isLoopbackAddress(addr: string | undefined): boolean {
   return norm === '127.0.0.1' || norm === '::1' || norm === '::ffff:127.0.0.1';
 }
 
+const PROXY_FORWARD_HEADERS = [
+  'forwarded',
+  'x-forwarded-for',
+  'x-forwarded-host',
+  'x-forwarded-proto',
+  'x-forwarded-port',
+  'x-real-ip',
+  'cf-connecting-ip',
+  'true-client-ip',
+  'via',
+] as const;
+
+function hasProxyForwardingHeader(req: Request): boolean {
+  for (const h of PROXY_FORWARD_HEADERS) {
+    if (Object.prototype.hasOwnProperty.call(req.headers, h) && req.headers[h] !== undefined) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function createLoopbackGuard(bind: string): RequestHandler {
   return function requireLoopback(req: Request, res: Response, next: NextFunction) {
-    if (!isLoopbackBind(bind) || !isLoopbackAddress(req.socket?.remoteAddress)) {
+    if (!isLoopbackBind(bind) || !isLoopbackAddress(req.socket?.remoteAddress) || hasProxyForwardingHeader(req)) {
       const env: UsageDegradedErrorEnvelope = {
         ok: false,
         contract_version: USAGE_CONTRACT_VERSION,
         degraded: true,
         code: 'usage_ledger_unavailable',
-        error: 'Usage ledger HTTP routes are restricted to loopback (127.0.0.1) bindings.',
+        error: 'Usage ledger HTTP routes are restricted to direct loopback (127.0.0.1) requests.',
         retryable: false,
       };
       res.status(403).json(env);

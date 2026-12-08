@@ -7,7 +7,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CANONICAL_PRICING, CANONICAL_PRICING_VERSION } from '../src/core/model-pricing.ts';
@@ -336,6 +336,94 @@ describe('Wave 1B bounded spool + WAL-snapshot idempotent import-alphaclaw', () 
     expect(drained.dropped_events).toBe(0);
   });
 
+  test('poison spool line is quarantined without wedging later segments and arbitrary *.jsonl files are never renamed', () => {
+    const home = makeHome('spool-poison-isolation');
+    const spoolDir = join(home, '.gbrain', 'usage-spool', 'openclaw');
+    mkdirSync(spoolDir, { recursive: true, mode: 0o700 });
+    const baseEvent = FIXTURES.pricing_cases[0].event;
+    const goodEv = { ...baseEvent, event_id: 'oc:poison-ok:usage_events:1', source_db_id: 'poison-ok', source_row_id: 1, timestamp_ms: TS_DEC08_00 };
+
+    // Segment 1 has one valid line + one torn/corrupt line + one bogus record_type
+    const seg1 = join(spoolDir, `seg-${TS_DEC08_00}-0000.jsonl`);
+    writeFileSync(
+      seg1,
+      [
+        JSON.stringify(goodEv),
+        JSON.stringify({ ...goodEv, event_id: 'oc:poison-obj:1', source_db_id: { bad: true } }),
+        '{"contract_version":"v1","record_type":',
+        '{"contract_version":"v1","record_type":"usage_evnt"}',
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    // Segment 2 has a valid record that must still drain cleanly!
+    const goodEv2 = { ...baseEvent, event_id: 'oc:poison-ok:usage_events:2', source_db_id: 'poison-ok', source_row_id: 2, timestamp_ms: TS_DEC08_01 };
+    writeFileSync(join(spoolDir, `seg-${TS_DEC08_01}-0000.jsonl`), JSON.stringify(goodEv2) + '\n', 'utf8');
+    // Unrelated *.jsonl file must NEVER be renamed or touched by drain
+    const unrelated = join(spoolDir, 'not-a-spool-transcript.jsonl');
+    writeFileSync(unrelated, '{"type":"user"}\n', 'utf8');
+
+    const drained = drainHarnessSpool('openclaw', { gbrainHome: home, spoolDir, nowMs: TS_DEC08_05 });
+    expect(drained.usage_events.inserted).toBe(2);
+    expect(drained.dropped_events).toBe(3);
+
+    // Legacy events.jsonl is never touched or unlinked by appendSpoolEvent (so a legacy writer
+    // holding an open fd cannot lose appends), and drainHarnessSpool consumes both files cleanly.
+    const legacyFile = join(spoolDir, 'events.jsonl');
+    const legacyEv = { ...baseEvent, event_id: 'oc:legacy-claim:1', source_db_id: 'leg', source_row_id: 1, timestamp_ms: TS_DEC08_05 };
+    writeFileSync(legacyFile, JSON.stringify(legacyEv) + '\n', 'utf8');
+    appendSpoolEvent(
+      { ...baseEvent, event_id: 'oc:legacy-claim:2', source_db_id: 'leg', source_row_id: 2, timestamp_ms: TS_DEC08_05 + 1000 },
+      { spoolDir, nowMs: TS_DEC08_05 + 1000 },
+    );
+    expect(existsSync(legacyFile)).toBe(true);
+    const drainedLegacy = drainHarnessSpool('openclaw', { gbrainHome: home, spoolDir, nowMs: TS_DEC08_05 + 2000 });
+    expect(drainedLegacy.usage_events.inserted).toBe(2);
+    expect(existsSync(legacyFile)).toBe(false);
+
+    // SQLite constraint rejection inside a multi-row segment falls back to per-row quarantine so
+    // valid rows in the same segment still commit rather than rolling back as retryable.
+    const trigHome = makeHome('spool-constraint-fallback');
+    const trigSpool = join(trigHome, '.gbrain', 'usage-spool', 'openclaw');
+    mkdirSync(trigSpool, { recursive: true, mode: 0o700 });
+    const trigDb = openUsageLedger({ gbrainHome: trigHome });
+    trigDb.exec(`
+      CREATE TRIGGER reject_poison_ev BEFORE INSERT ON usage_events
+      WHEN NEW.event_id = 'oc:trigger-bad:1'
+      BEGIN SELECT RAISE(ABORT, 'poison row rejected'); END;
+    `);
+    trigDb.close();
+    const trigSeg = join(trigSpool, `seg-${TS_DEC08_05}-0000.jsonl`);
+    writeFileSync(
+      trigSeg,
+      [
+        JSON.stringify({ ...baseEvent, event_id: 'oc:trigger-good:1', source_db_id: 'tr', source_row_id: 1, timestamp_ms: TS_DEC08_05 }),
+        JSON.stringify({ ...baseEvent, event_id: 'oc:trigger-bad:1', source_db_id: 'tr', source_row_id: 2, timestamp_ms: TS_DEC08_05 + 1000 }),
+        JSON.stringify({ ...baseEvent, event_id: 'oc:trigger-good:2', source_db_id: 'tr', source_row_id: 3, timestamp_ms: TS_DEC08_05 + 2000 }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+    const trigDrained = drainHarnessSpool('openclaw', { gbrainHome: trigHome, spoolDir: trigSpool, nowMs: TS_DEC08_05 + 5000 });
+    expect(trigDrained.usage_events.inserted).toBe(2);
+    expect(trigDrained.dropped_events).toBe(1);
+    expect(existsSync(`${trigSeg}.rejected`)).toBe(true);
+    expect(drained.dropped_bytes).toBeGreaterThan(0);
+    expect(existsSync(seg1)).toBe(false);
+    expect(existsSync(`${seg1}.rejected`)).toBe(true);
+    expect(existsSync(unrelated)).toBe(true);
+    expect(readdirSync(spoolDir).some((f) => f.endsWith('.draining'))).toBe(false);
+
+    // appendSpoolEvent rejects invalid records up front so the writer cannot emit poison
+    expect(() =>
+      appendSpoolEvent({ ...goodEv, model: '' }, { spoolDir, nowMs: TS_DEC08_05 }),
+    ).toThrow(UsageLedgerError);
+    expect(() =>
+      ingestUsageRecords([{ ...goodEv, event_id: 'oc:bad-ts:1', timestamp_ms: 0 }], { gbrainHome: home }),
+    ).toThrow(UsageLedgerError);
+    expect(() =>
+      ingestUsageRecords([{ ...goodEv, event_id: 'oc:bad-tok:1', input_tokens: -5 }], { gbrainHome: home }),
+    ).toThrow(UsageLedgerError);
+  });
+
   test('WAL-snapshot import-alphaclaw handles legacy unknown-legacy cutoff, high-water mark, and live overlap', () => {
     const home = makeHome('alphaclaw-import');
     const sourcePath = join(ROOT, 'alphaclaw-source.db');
@@ -593,5 +681,54 @@ describe('Wave 1B CLI --contract v1 & fail-closed per-subcommand flags', () => {
     expect(series.series.points.length).toBeLessThanOrEqual(10);
     expect(series.series.points.length).toBe(10);
     expect(series.series.points[series.series.points.length - 1].cumulativeTokens).toBe(25 * 1500);
+  });
+
+  test('session detail and timeseries fail closed when a session ref spans multiple harnesses without --harness', () => {
+    const home = makeHome('ambiguous-harness-ref');
+    const sharedRef = 'shared-session-42';
+    const baseEvent = FIXTURES.pricing_cases[0].event;
+    ingestUsageRecords([
+      { ...baseEvent, event_id: 'amb:oc:1', source_db_id: null, source_row_id: null, harness: 'openclaw', session_id: sharedRef, session_key: sharedRef },
+      { ...baseEvent, event_id: 'amb:cc:1', source_db_id: null, source_row_id: null, harness: 'claude_code', session_id: sharedRef, session_key: sharedRef },
+    ], { gbrainHome: home });
+
+    expect(() => querySessionDetail(sharedRef, { gbrainHome: home })).toThrow(UsageLedgerError);
+    expect(() => querySessionTimeSeries(sharedRef, { gbrainHome: home })).toThrow(UsageLedgerError);
+
+    const ocOnly = querySessionDetail(sharedRef, { gbrainHome: home, harness: 'openclaw' });
+    expect(ocOnly.session?.harness).toBe('openclaw');
+    expect(ocOnly.session?.turnCount).toBe(1);
+    const ccSeries = querySessionTimeSeries(sharedRef, { gbrainHome: home, harness: 'claude_code' });
+    expect(ccSeries.series.points).toHaveLength(1);
+  });
+
+  test('store and spool reject invalid required numeric fields and CLI ingest bounds open non-TTY stdin', async () => {
+    const home = makeHome('numeric-and-stdin-bounds');
+    const baseEvent = FIXTURES.pricing_cases[0].event;
+    expect(() => ingestUsageRecords([
+      { ...baseEvent, event_id: 'bad:ts', timestamp_ms: Number.NaN },
+    ], { gbrainHome: home })).toThrow(UsageLedgerError);
+    expect(() => ingestUsageRecords([
+      { ...baseEvent, event_id: 'bad:tok', input_tokens: -5 },
+    ], { gbrainHome: home })).toThrow(UsageLedgerError);
+    expect(() => appendSpoolEvent(
+      { ...baseEvent, event_id: 'bad:spool', timestamp_ms: 0 },
+      { gbrainHome: home },
+    )).toThrow(UsageLedgerError);
+
+    const proc = Bun.spawn(
+      ['bun', 'run', 'src/cli.ts', 'usage', 'ingest', '--json', '--contract', 'v1'],
+      {
+        cwd: join(import.meta.dir, '..'),
+        env: { ...process.env, GBRAIN_HOME: home, GBRAIN_STDIN_TIMEOUT_MS: '150' },
+        stdin: 'pipe',
+        stdout: 'pipe',
+        stderr: 'pipe',
+      },
+    );
+    const exitCode = await proc.exited;
+    const stdout = await new Response(proc.stdout).text();
+    expect(exitCode).toBe(1);
+    expect(JSON.parse(stdout).code).toBe('usage_contract_mismatch');
   });
 });

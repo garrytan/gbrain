@@ -7,16 +7,18 @@
  *     rotation-time currentNow so fresh records retain their full 7-day window).
  *   - Closed segments: seg-<rotated_ts_ms>-<seq>.jsonl drained in ascending
  *     (rotated_ts_ms, seq) order and unlinked only after durable SQLite commit.
- *   - Ownership-safe per-harness lock (.spool.lock storing pid:nonce) that
- *     never breaks a live process's lock and verifies ownership before unlink.
+ *   - Atomic lock publication (.spool.lock published via temp-file + linkSync
+ *     with mutex-guarded dead-owner recovery) so the lock file is never empty
+ *     on disk and two recoverers can never unlink a live writer's lock.
+ *   - Line-by-line drain isolation: malformed/contract-invalid lines are
+ *     quarantined to *.rejected and counted in dropped_events/dropped_bytes
+ *     instead of wedging the harness queue.
  *   - Total 50 MiB (52,428,800 bytes) and 7-day retention enforced across
  *     closed segments, recoverable dead/stale draining segments, and pending.jsonl.
  */
 import {
-  closeSync,
-  constants as fsConstants,
   existsSync,
-  openSync,
+  linkSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -31,9 +33,8 @@ import {
   resolveHarnessSpoolDir,
   validateHarnessName,
 } from './paths.ts';
-import { ingestRecordsIntoDb, parseNdjsonRecords, withUsageLedger } from './store.ts';
+import { ingestRecordsIntoDb, validateRecordEnvelope, withUsageLedger } from './store.ts';
 import {
-  USAGE_CONTRACT_VERSION,
   UsageLedgerError,
   type IngestCounts,
   type SpoolState,
@@ -49,7 +50,9 @@ const SPOOL_ACTIVE_FILE = 'pending.jsonl';
 const SPOOL_LEGACY_ACTIVE_FILE = 'events.jsonl';
 const SPOOL_STATE_FILE = 'spool-state.json';
 const SPOOL_LOCK_FILE = '.spool.lock';
+const SPOOL_REAP_LOCK_FILE = '.spool.lock.reap';
 const LOCK_TIMEOUT_MS = 5000;
+const CORRUPT_LOCK_AGE_MS = 10_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const SEG_RE = /^seg-(\d+)-(\d+)\.jsonl$/;
@@ -80,67 +83,104 @@ function writeAtomicSecure(targetPath: string, content: string): void {
   ensureSecureFileMode(targetPath);
 }
 
+function tryAtomicLinkLock(lockPath: string, token: string): boolean {
+  const tmpPath = `${lockPath}.${process.pid}.${Math.random().toString(16).slice(2, 10)}.tmp`;
+  try {
+    writeFileSync(tmpPath, `${token}\n`, { encoding: 'utf8', mode: 0o600 });
+    ensureSecureFileMode(tmpPath);
+    linkSync(tmpPath, lockPath);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'EEXIST') return false;
+    throw new UsageLedgerError(
+      'usage_ledger_unavailable',
+      `Failed to acquire spool lock: ${err instanceof Error ? err.message : String(err)}`,
+      true,
+    );
+  } finally {
+    try {
+      unlinkSync(tmpPath);
+    } catch { // silent-read-ok: cleanup temporary hardlink staging file
+    }
+  }
+}
+
+function isLockTokenReapable(lockPath: string): string | null {
+  try {
+    const raw = readFileSync(lockPath, 'utf8').trim();
+    if (!raw) {
+      const st = statSync(lockPath);
+      return Date.now() - st.mtimeMs > CORRUPT_LOCK_AGE_MS ? '' : null;
+    }
+    const ownerPid = Number(raw.split(':')[0]);
+    if (Number.isInteger(ownerPid) && ownerPid > 0) {
+      return isPidAlive(ownerPid) ? null : raw;
+    }
+    const st = statSync(lockPath);
+    return Date.now() - st.mtimeMs > CORRUPT_LOCK_AGE_MS ? raw : null;
+  } catch { // silent-read-ok: lock file disappeared or raced with owner release
+    return null;
+  }
+}
+
+function tryReapDeadLock(spoolDir: string, lockPath: string): boolean {
+  const reapPath = join(spoolDir, SPOOL_REAP_LOCK_FILE);
+  const reapToken = `${process.pid}:${Date.now()}:${Math.random().toString(16).slice(2, 10)}`;
+  // Only one recoverer may inspect and unlink a dead lock at a time so two
+  // recoverers cannot unlink a third live writer's newly acquired lock.
+  if (!tryAtomicLinkLock(reapPath, reapToken)) {
+    // Reap stale reap-lock if its owner died
+    const deadReap = isLockTokenReapable(reapPath);
+    if (deadReap !== null) {
+      try {
+        if (readFileSync(reapPath, 'utf8').trim() === deadReap) unlinkSync(reapPath);
+      } catch { // silent-read-ok: raced reap-lock cleanup
+      }
+    }
+    return false;
+  }
+  try {
+    const expected = isLockTokenReapable(lockPath);
+    if (expected === null) return false;
+    try {
+      if (readFileSync(lockPath, 'utf8').trim() === expected) {
+        unlinkSync(lockPath);
+        return true;
+      }
+    } catch { // silent-read-ok: lock already released by another process
+    }
+    return false;
+  } finally {
+    try {
+      if (readFileSync(reapPath, 'utf8').trim() === reapToken) unlinkSync(reapPath);
+    } catch { // silent-read-ok: cleanup reap-lock in finally
+    }
+  }
+}
+
 function withSpoolLock<T>(spoolDir: string, fn: () => T): T {
   const lockPath = join(spoolDir, SPOOL_LOCK_FILE);
   const token = `${process.pid}:${Date.now()}:${Math.random().toString(16).slice(2, 10)}`;
   const deadline = Date.now() + LOCK_TIMEOUT_MS;
-  let fd: number | null = null;
 
-  while (fd === null) {
-    try {
-      fd = openSync(
-        lockPath,
-        fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY,
-        0o600,
-      );
-      writeFileSync(fd, `${token}\n`, 'utf8');
-      break;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code;
-      if (code !== 'EEXIST') {
-        throw new UsageLedgerError(
-          'usage_ledger_unavailable',
-          `Failed to acquire spool lock: ${err instanceof Error ? err.message : String(err)}`,
-          true,
-        );
-      }
-      // Recover ONLY when the owning process is confirmed dead (ESRCH), never
-      // on elapsed time while a live writer may still be running.
-      try {
-        const raw = readFileSync(lockPath, 'utf8').trim();
-        const ownerPid = Number(raw.split(':')[0]);
-        if (Number.isInteger(ownerPid) && ownerPid > 0 && !isPidAlive(ownerPid)) {
-          try {
-            // Re-verify lock content hasn't changed before removing dead-owner lock
-            if (readFileSync(lockPath, 'utf8').trim() === raw) {
-              unlinkSync(lockPath);
-              continue;
-            }
-          } catch {
-            continue;
-          }
-        }
-      } catch {
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        throw new UsageLedgerError(
-          'usage_ledger_timeout',
-          'Timed out waiting for local usage spool lock.',
-          true,
-        );
-      }
-      sleepSyncMs(10);
+  while (!tryAtomicLinkLock(lockPath, token)) {
+    if (tryReapDeadLock(spoolDir, lockPath)) {
+      continue;
     }
+    if (Date.now() >= deadline) {
+      throw new UsageLedgerError(
+        'usage_ledger_timeout',
+        'Timed out waiting for local usage spool lock.',
+        true,
+      );
+    }
+    sleepSyncMs(10);
   }
 
   try {
     return fn();
   } finally {
-    try {
-      closeSync(fd);
-    } catch { // silent-read-ok: best-effort lock fd close in finally
-    }
     try {
       if (readFileSync(lockPath, 'utf8').trim() === token) {
         unlinkSync(lockPath);
@@ -203,14 +243,16 @@ function listImmutableSegments(spoolDir: string): SpoolSegmentMeta[] {
       try {
         const st = statSync(fullPath);
         out.push({ name, fullPath, tsMs: closed.tsMs, seq: closed.seq, bytes: st.size, kind: 'closed' });
-      } catch { /* raced unlink */ }
+      } catch { // silent-read-ok: segment unlinked concurrently by peer drainer
+      }
     } else if (isRecoverableDraining(name, process.pid)) {
       try {
         const st = statSync(fullPath);
         const m = DRAIN_PID_RE.exec(name);
         const tsMs = m ? Number(m[1]) : Math.trunc(st.mtimeMs);
         out.push({ name, fullPath, tsMs, seq: 0, bytes: st.size, kind: 'recoverable-draining' });
-      } catch { /* raced unlink */ }
+      } catch { // silent-read-ok: draining segment unlinked concurrently by peer drainer
+      }
     }
   }
   out.sort((a, b) => (a.tsMs - b.tsMs) || (a.seq - b.seq) || a.name.localeCompare(b.name));
@@ -270,6 +312,56 @@ function nextRotationSeq(spoolDir: string, nowMs: number): number {
   return maxSeq;
 }
 
+interface ParsedSpoolEntry {
+  record: UsageLedgerRecord;
+  line: string;
+  bytes: number;
+}
+
+interface ParsedSegmentBatch {
+  valid: ParsedSpoolEntry[];
+  rejectedLines: string[];
+  rejectedBytes: number;
+}
+
+function parseSingleSpoolLine(line: string): UsageLedgerRecord | null {
+  try {
+    const parsed = JSON.parse(line);
+    return validateRecordEnvelope(parsed);
+  } catch { // silent-read-ok: malformed/invalid spool lines are quarantined and counted in dropped_events
+    return null;
+  }
+}
+
+function parseSegmentWithQuarantine(content: string): ParsedSegmentBatch {
+  const valid: ParsedSpoolEntry[] = [];
+  const rejectedLines: string[] = [];
+  let rejectedBytes = 0;
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const bytes = Buffer.byteLength(`${trimmed}\n`, 'utf8');
+    const rec = parseSingleSpoolLine(trimmed);
+    if (rec) {
+      valid.push({ record: rec, line: trimmed, bytes });
+    } else {
+      rejectedLines.push(trimmed);
+      rejectedBytes += bytes;
+    }
+  }
+
+  return { valid, rejectedLines, rejectedBytes };
+}
+
+function isRetryableLedgerError(err: unknown): boolean {
+  if (err instanceof UsageLedgerError) {
+    return err.code === 'usage_schema_too_new' || err.code === 'usage_ledger_timeout' || err.retryable;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /SQLITE_BUSY|SQLITE_LOCKED|database is locked/i.test(msg);
+}
+
 export interface AppendSpoolOptions extends UsageLedgerPathOptions {
   spoolDir?: string;
   maxBytes?: number;
@@ -282,14 +374,10 @@ export function appendSpoolEvent(
   record: UsageLedgerRecord,
   opts: AppendSpoolOptions = {},
 ): SpoolState {
-  if (record.contract_version !== USAGE_CONTRACT_VERSION) {
-    throw new UsageLedgerError(
-      'usage_contract_mismatch',
-      `Spool record contract_version must be "${USAGE_CONTRACT_VERSION}".`,
-      false,
-    );
-  }
-  const harness = validateHarnessName(record.harness);
+  // Validate the full record envelope & required numeric fields so the writer
+  // cannot emit a record that drainHarnessSpool would reject.
+  const validated = validateRecordEnvelope(record);
+  const harness = validateHarnessName(validated.harness);
   const spoolDir = opts.spoolDir ?? resolveHarnessSpoolDir(harness, opts);
   ensureSecureDir(spoolDir);
 
@@ -313,36 +401,31 @@ export function appendSpoolEvent(
           unlinkSync(seg.fullPath);
           state.dropped_events += lineCount;
           state.dropped_bytes += seg.bytes;
-        } catch { /* already removed */ }
+        } catch { // silent-read-ok: expired segment already removed concurrently
+        }
       } else {
         liveSegments.push(seg);
       }
     }
 
-    // 2. Read active pending.jsonl (plus any legacy events.jsonl lines) and prune expired lines
+    // 2. Read active pending.jsonl only (never touch or unlink legacy events.jsonl here, so an
+    //    uncoordinated legacy writer with an open descriptor cannot lose writes; drainHarnessSpool
+    //    consumes legacy events.jsonl alongside pending.jsonl).
     const activePath = join(spoolDir, SPOOL_ACTIVE_FILE);
-    const legacyPath = join(spoolDir, SPOOL_LEGACY_ACTIVE_FILE);
     const existingLines: string[] = [];
-    for (const p of [legacyPath, activePath]) {
-      if (!existsSync(p)) continue;
-      for (const l of readFileSync(p, 'utf8').split(/\r?\n/)) {
+    if (existsSync(activePath)) {
+      for (const l of readFileSync(activePath, 'utf8').split(/\r?\n/)) {
         if (l.trim().length > 0) existingLines.push(l);
       }
     }
-    const newLine = JSON.stringify(record);
+    const newLine = JSON.stringify(validated);
     const allLines = [...existingLines, newLine];
 
     const kept: Array<{ line: string; bytes: number }> = [];
     for (const line of allLines) {
       const bytes = Buffer.byteLength(`${line}\n`, 'utf8');
-      let expired = false;
-      try {
-        const parsed = JSON.parse(line) as UsageLedgerRecord;
-        if (recordTimestampMs(parsed) < minTsMs) expired = true;
-      } catch {
-        expired = true;
-      }
-      if (expired) {
+      const parsed = parseSingleSpoolLine(line);
+      if (!parsed || recordTimestampMs(parsed) < minTsMs) {
         state.dropped_events += 1;
         state.dropped_bytes += bytes;
       } else {
@@ -362,7 +445,7 @@ export function appendSpoolEvent(
         immutableBytes -= oldest.bytes;
         state.dropped_events += lineCount;
         state.dropped_bytes += oldest.bytes;
-      } catch {
+      } catch { // silent-read-ok: evicted segment already removed concurrently
         immutableBytes -= oldest.bytes;
       }
     }
@@ -374,18 +457,14 @@ export function appendSpoolEvent(
       state.dropped_bytes += evicted.bytes;
     }
 
-    // 4. Rotate active pending.jsonl into seg-<nowMs>-<seq>.jsonl at rotateBytes
-    //    (using rotation-time currentNow so fresh records retain full 7-day window)
-    if (existsSync(legacyPath)) {
-      try { unlinkSync(legacyPath); } catch { /* ignore */ }
-    }
+    // 4. Publish replacement pending.jsonl or rotated seg-<nowMs>-<seq>.jsonl atomically.
     const serialized = kept.length > 0 ? `${kept.map((k) => k.line).join('\n')}\n` : '';
     if (kept.length > 0 && activeBytes >= rotateBytes && activeBytes <= maxBytes) {
       const seq = nextRotationSeq(spoolDir, nowMs);
       const segName = `seg-${nowMs}-${String(seq).padStart(4, '0')}.jsonl`;
       writeAtomicSecure(join(spoolDir, segName), serialized);
       if (existsSync(activePath)) {
-        try { unlinkSync(activePath); } catch { /* ignore */ }
+        tryUnlinkSegment(activePath);
       }
     } else {
       writeAtomicSecure(activePath, serialized);
@@ -429,19 +508,17 @@ export function drainHarnessSpool(
   // Under the ownership-safe harness lock:
   //  - Collect closed seg-<rotated_ts_ms>-<seq>.jsonl in ascending (ts, seq) order
   //  - Recover ONLY dead/self-owned *.draining segments (never steal a live peer drainer's active claim)
-  //  - Atomically claim pending.jsonl (and any legacy events.jsonl / other *.jsonl) by renaming to *.draining
+  //  - Atomically claim ONLY pending.jsonl and legacy events.jsonl (never arbitrary *.jsonl files!)
   const { state, filesToDrain } = withSpoolLock(spoolDir, () => {
     const snapState = readSpoolState(spoolDir, harness);
     const immutable = listImmutableSegments(spoolDir).map((s) => s.fullPath);
-    const entries = readdirSync(spoolDir).sort();
     const claimSuffix = `${nowMs}.${process.pid}.${Math.random().toString(16).slice(2, 8)}.draining`;
     const claimedActive: string[] = [];
 
-    for (const file of entries) {
-      if (!file.endsWith('.jsonl')) continue;
-      if (parseClosedSegment(file)) continue; // already ordered in immutable
-      const src = join(spoolDir, file);
-      const dst = join(spoolDir, `${file}.${claimSuffix}`);
+    for (const activeName of [SPOOL_LEGACY_ACTIVE_FILE, SPOOL_ACTIVE_FILE]) {
+      const src = join(spoolDir, activeName);
+      if (!existsSync(src)) continue;
+      const dst = join(spoolDir, `${activeName}.${claimSuffix}`);
       if (tryRenameSegment(src, dst)) {
         claimedActive.push(dst);
       }
@@ -453,27 +530,78 @@ export function drainHarnessSpool(
     opts.onBeforeIngest();
   }
 
-  // Ingest one segment at a time (bounded memory) and unlink each segment only
-  // after its SQLite transaction commits. Tolerate ENOENT from concurrent drainers.
+  // Ingest one segment at a time (bounded memory). Isolate malformed or invalid
+  // lines per-line into a *.rejected quarantine file and record them as dropped
+  // so one corrupt line never wedges the harness spool.
   let anyRecords = false;
+  let newlyDroppedEvents = 0;
+  let newlyDroppedBytes = 0;
+
+  const mergeBatchCounts = (batch: IngestCounts): void => {
+    totalCounts.usage_events.inserted += batch.usage_events.inserted;
+    totalCounts.usage_events.deduplicated += batch.usage_events.deduplicated;
+    totalCounts.tool_events.inserted += batch.tool_events.inserted;
+    totalCounts.tool_events.deduplicated += batch.tool_events.deduplicated;
+    totalCounts.agent_runs.upserted += batch.agent_runs.upserted;
+    totalCounts.inserted += batch.inserted;
+    totalCounts.deduplicated += batch.deduplicated;
+  };
+
   for (const filePath of filesToDrain) {
     const content = tryReadSegment(filePath);
     if (content === null) continue;
-    const records = parseNdjsonRecords(content);
-    if (records.length > 0) {
+    const { valid, rejectedLines, rejectedBytes } = parseSegmentWithQuarantine(content);
+    let segRejectedBytes = rejectedBytes;
+
+    if (valid.length > 0) {
       anyRecords = true;
-      const batch = withUsageLedger(opts, (db) =>
-        ingestRecordsIntoDb(db, records, { defaultHarness: harness, nowMs }),
-      );
-      totalCounts.usage_events.inserted += batch.usage_events.inserted;
-      totalCounts.usage_events.deduplicated += batch.usage_events.deduplicated;
-      totalCounts.tool_events.inserted += batch.tool_events.inserted;
-      totalCounts.tool_events.deduplicated += batch.tool_events.deduplicated;
-      totalCounts.agent_runs.upserted += batch.agent_runs.upserted;
-      totalCounts.inserted += batch.inserted;
-      totalCounts.deduplicated += batch.deduplicated;
+      try {
+        const batch = withUsageLedger(opts, (db) =>
+          ingestRecordsIntoDb(db, valid.map((e) => e.record), { defaultHarness: harness, nowMs }),
+        );
+        mergeBatchCounts(batch);
+      } catch (err) {
+        if (isRetryableLedgerError(err)) throw err;
+        // Isolate any record that fails SQLite binding or constraint checks line-by-line
+        // so valid rows in the same segment commit and later segments are never wedged.
+        for (const entry of valid) {
+          try {
+            const single = withUsageLedger(opts, (db) =>
+              ingestRecordsIntoDb(db, [entry.record], { defaultHarness: harness, nowMs }),
+            );
+            mergeBatchCounts(single);
+          } catch (rowErr) {
+            if (isRetryableLedgerError(rowErr)) throw rowErr;
+            rejectedLines.push(entry.line);
+            segRejectedBytes += entry.bytes;
+          }
+        }
+      }
     }
+
+    if (rejectedLines.length > 0) {
+      const rejectPath = `${filePath}.rejected`;
+      writeAtomicSecure(rejectPath, `${rejectedLines.join('\n')}\n`);
+      newlyDroppedEvents += rejectedLines.length;
+      newlyDroppedBytes += segRejectedBytes;
+    }
+
     tryUnlinkSegment(filePath);
+  }
+
+  let effectiveDroppedEvents = state.dropped_events;
+  let effectiveDroppedBytes = state.dropped_bytes;
+  if (newlyDroppedEvents > 0 || newlyDroppedBytes > 0) {
+    const updatedState = withSpoolLock(spoolDir, () => {
+      const latest = readSpoolState(spoolDir, harness);
+      latest.dropped_events += newlyDroppedEvents;
+      latest.dropped_bytes += newlyDroppedBytes;
+      latest.updated_at_ms = nowMs;
+      writeAtomicSecure(join(spoolDir, SPOOL_STATE_FILE), `${JSON.stringify(latest, null, 2)}\n`);
+      return latest;
+    });
+    effectiveDroppedEvents = updatedState.dropped_events;
+    effectiveDroppedBytes = updatedState.dropped_bytes;
   }
 
   withUsageLedger(opts, (db) => {
@@ -487,14 +615,14 @@ export function drainHarnessSpool(
         updated_at_ms = excluded.updated_at_ms
     `).run({
       $harness: harness,
-      $dropped_events: state.dropped_events,
-      $dropped_bytes: state.dropped_bytes,
+      $dropped_events: effectiveDroppedEvents,
+      $dropped_bytes: effectiveDroppedBytes,
       $last_ingest_ms: anyRecords ? nowMs : null,
       $updated_at_ms: nowMs,
     });
   });
 
-  totalCounts.dropped_events = state.dropped_events;
-  totalCounts.dropped_bytes = state.dropped_bytes;
+  totalCounts.dropped_events = effectiveDroppedEvents;
+  totalCounts.dropped_bytes = effectiveDroppedBytes;
   return totalCounts;
 }
