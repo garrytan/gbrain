@@ -5,7 +5,7 @@
 export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["chunk-input.ts", "ea2f75a0920e61bb8a1e3e67df4086afa0de79dfa29e32dd216025bb4cda2df5"],
 
-  ["members.ts", "a0b017a5ec7407d4356020a42cd34ad46e1109c498e14bce7850271bca25e0a1"],
+  ["members.ts", "091d9125dc58822e1f7c5df7813953462268d7e0322374c59c7297131cfcbc1a"],
 
   ["members/access.ts", "21218e9dc9567ec9aaae5377851831675307b7518a9d2394f31b378a473aa22f"],
 
@@ -99,7 +99,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/persistence-identity.ts", "3f94872be99a845f2ea13c985a9dbdb95d59721dd00a7e41c76b111ed3361c43"],
 
-  ["store-members/persistence.ts", "1b0b21957728dc5ef7ad9afa5043af8927acb872082a7550ff67022bee247167"],
+  ["store-members/persistence.ts", "395050dfbea9dc86a1b9682f988b63a9002ba682ad90545866bed78915547a45"],
 
   ["store-members/private-provenance.ts", "f79efed4159be5be75921ce9aadc2829fde411f427e4775323143d0dc3c2dcc4"],
 

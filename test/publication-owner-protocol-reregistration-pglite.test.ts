@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,13 +11,21 @@ import { activateSharedSkillPersistence } from '../src/core/persistence/skill-ac
 import { makeGitFixture } from './helpers/git-fixture.ts';
 import { SHARED_SKILLS_PERSISTENCE_SCHEMA_STATEMENTS } from '../src/core/shared-skills/persistence-schema.ts';
 
+let engine: PGLiteEngine;
+let home: string;
+beforeAll(async () => {
+  home = mkdtempSync(join(tmpdir(), 'gbrain-publication-owner-reregistration-'));
+  engine = new PGLiteEngine();
+  await engine.connect({});
+  await engine.initSchema();
+  for (const statement of SHARED_SKILLS_PERSISTENCE_SCHEMA_STATEMENTS) await engine.executeRaw(statement);
+}, 120_000);
+afterAll(async () => {
+  try { if (engine) await engine.disconnect(); }
+  finally { if (home) rmSync(home, { recursive: true, force: true }); }
+});
+
 test('PGLite accepts the successor owner only after its own fresh protocol registration', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'gbrain-publication-owner-reregistration-'));
-  const engine = new PGLiteEngine();
-  try {
-    await engine.connect({});
-    await engine.initSchema();
-    for (const statement of SHARED_SKILLS_PERSISTENCE_SCHEMA_STATEMENTS) await engine.executeRaw(statement);
     const root = join(home, 'content');
     await makeGitFixture(home);
     mkdirSync(root);
@@ -36,8 +44,4 @@ test('PGLite accepts the successor owner only after its own fresh protocol regis
     await engine.executeRaw(`INSERT INTO persistence_writer_protocols(worktree_id,host_id,owner_epoch,protocol_version)
       SELECT id,owner_host_id,owner_epoch,2 FROM persistence_worktrees WHERE id=$1::uuid`, [binding.worktree_id]);
     await expect(assertSharedSkillPersistence(engine, 'main')).resolves.toBeUndefined();
-  } finally {
-    await engine.disconnect();
-    rmSync(home, { recursive: true, force: true });
-  }
 }, 120_000);
