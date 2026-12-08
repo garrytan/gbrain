@@ -15,13 +15,13 @@
  *
  * Plain helper: no env mutation, no engine, no network.
  */
-import { routeCommand } from '../../src/cli/command-route.ts';
+import { ROUTE_COMMAND_ALIASES, routeCommand } from '../../src/cli/command-route.ts';
 import { CLI_ONLY, cliAliases, validateCommandFlags } from '../../src/cli/main.ts';
 import { parseGlobalFlags } from '../../src/core/cli-options.ts';
 import { migrationCliArgumentError } from '../../src/core/embedding-migration-cli.ts';
 import { operations } from '../../src/core/operations.ts';
 
-/** Every verb the dispatcher accepts: CLI_ONLY, non-hidden op names, aliases. */
+/** Every verb the dispatcher accepts: CLI_ONLY, non-hidden op names, op aliases, route aliases. */
 export function liveCliVerbs(): Set<string> {
   const valid = new Set<string>(CLI_ONLY);
   for (const op of operations) {
@@ -29,6 +29,9 @@ export function liveCliVerbs(): Set<string> {
     if (name && !op.cliHints?.hidden) valid.add(name);
   }
   for (const alias of cliAliases.keys()) valid.add(alias);
+  for (const [alias, target] of Object.entries(ROUTE_COMMAND_ALIASES)) {
+    if (valid.has(target)) valid.add(alias);
+  }
   return valid;
 }
 
