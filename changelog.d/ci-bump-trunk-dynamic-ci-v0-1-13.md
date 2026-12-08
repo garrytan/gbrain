@@ -1,4 +1,4 @@
-**Updated Trunk Dynamic CI in pull-request workflows to v0.1.13 while keeping Learning mode unchanged, and allowlisted two synthetic redb fixture tokens in `.gitleaks.toml`.**
+**Updated Trunk Dynamic CI in pull-request workflows to v0.1.13 while keeping workflow enforcement wiring unchanged, and allowlisted two synthetic redb fixture tokens in `.gitleaks.toml`.**
 
 ### Changed
 - Bumped the pinned `trunk-io/dynamic-ci` action commit SHA from v0.1.12 (`09739668b8d766d05e3dbf6f3eb0159da6597aaf`) to v0.1.13 (`4b18b7fc95c1ebbdb6474c7268a62030538be8ef`) across `test.yml`, `persistence-validation.yml`, `tla-spec.yml`, and `scale-tier.yml`.
