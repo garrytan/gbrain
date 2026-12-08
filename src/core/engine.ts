@@ -1,3 +1,4 @@
+import type { FenceProjectionTarget } from './engine-sql/facts.ts';
 import type { RevivalPageRow } from './engine-sql/write-guards.ts';
 import type { SyncCheckpointAdvance } from './engine-sql/sources.ts';
 import type { FactPreimage } from './engine-sql/facts.ts';
@@ -2956,6 +2957,7 @@ export interface BrainEngine extends ListReadMembers, ReadStatementMembers, Fact
   hasSegmentStorage(): Promise<boolean>;
   listRevivalPages(slug: string, sourceId: string | null): Promise<RevivalPageRow[]>;
   readDatabaseClock(): Promise<string>;
+  listFenceRetireCandidates(target: FenceProjectionTarget): Promise<FactPreimage[]>;
   createVersion(slug: string, opts?: { sourceId?: string; preimage?: PageSnapshot } & import('./page-state/versions.ts').VersionHistory): Promise<PageVersion>;
   /**
    * v0.31.8 (D12 + D16): `opts.sourceId` source-scopes the page-id lookup.

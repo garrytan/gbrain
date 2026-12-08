@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 517/759
+# covered: 518/760
+# fence_retire_direct: 1/1
 # derivation_claim_forms_direct: 1/1
 # live_slug_sources_direct: 1/1
 # current_write_trust_direct: 1/1
@@ -121,6 +122,7 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+listFenceRetireCandidates	fence_retire_direct	yes	2	no	yes	yes	serves
 listDerivationClaimForms	derivation_claim_forms_direct	yes	2	no	yes	yes	serves
 listLiveSlugSourceIds	live_slug_sources_direct	yes	2	no	yes	yes	serves
 readCurrentWriteTrust	current_write_trust_direct	yes	2	no	yes	yes	serves
@@ -647,7 +649,7 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	35	yes	yes	yes	serves
-insertFacts	facts	yes	14	no	yes	yes	serves
+insertFacts	facts	yes	16	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	9	no	yes	yes	serves
 listFactsByEntity	facts	yes	16	yes	yes	yes	serves

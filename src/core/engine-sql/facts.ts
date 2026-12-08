@@ -1,3 +1,4 @@
+import { openedFactRowSql } from '../persistence/context.ts';
 import type { EngineRawRead } from './facts-trust.ts';
 /**
  * Hot-memory facts: one SQL implementation for both engines (refactor wave 1,
@@ -978,4 +979,19 @@ export async function expireFactRows(raw: EngineRawRead, sourceId: string, ids: 
   checkFactIds('expireFactRows', ids);
   if (!ids.length) return;
   await raw(EXPIRE_FACT_ROWS_SQL, [sourceId, [...ids]]);
+}
+
+export interface FenceProjectionTarget { sourceId: string; slug: string; incoming: string }
+
+export async function listFenceRetireCandidates(exec: LegacyUnscopedRead, target: FenceProjectionTarget): Promise<FactPreimage[]> {
+  const opened = trustedSql(openedFactRowSql('f', 'v.incoming'));
+  return (await exec.run<{ preimage: FactPreimage }>(sqlFragment`SELECT ${trustedSql(FACT_PREIMAGE_SQL)} AS preimage FROM facts f
+      CROSS JOIN (SELECT ${target.incoming}::text AS incoming) v
+      WHERE f.source_id=${target.sourceId} AND f.source_markdown_slug=${target.slug} AND f.row_num IS NOT NULL
+        AND (COALESCE(f.source,'') NOT LIKE 'cli:extract-conversation-facts%'
+          OR EXISTS (SELECT 1 FROM jsonb_to_recordset(v.incoming::text::jsonb) AS c(row_num integer) WHERE c.row_num=f.row_num))
+        AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset(v.incoming::text::jsonb) AS n(row_num integer,fact text,visibility text)
+          WHERE n.row_num=f.row_num AND n.fact=f.fact AND n.visibility=f.visibility)
+        AND NOT ${opened}
+      ORDER BY f.row_num, f.id`)).rows.map(row => row.preimage);
 }

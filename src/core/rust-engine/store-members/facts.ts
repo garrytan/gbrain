@@ -338,3 +338,7 @@ export const expireFactRows: Member<'expireFactRows'> = async (brain, sourceId, 
   if (!ids.length) return;
   await storeCall({ member: 'expireFactRows', sourceId }, () => brain.expireFactRows(sourceId, [...ids]));
 };
+
+export const listFenceRetireCandidates: Member<'listFenceRetireCandidates'> = async (brain, target) =>
+  preimageRows(await storeCall({ member: 'listFenceRetireCandidates', slug: target.slug, sourceId: target.sourceId },
+    () => brain.listFenceRetireCandidates({ sourceId: target.sourceId, slug: target.slug, incoming: target.incoming })) as Row[]);
