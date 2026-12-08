@@ -213,3 +213,36 @@ fn ship_finish_refuses_two_active_refreshes_for_one_worktree() {
     assert!(error.message.contains("refresh"), "{error:?}");
     assert!(s.swap_fence().unwrap().is_none());
 }
+
+#[test]
+fn ship_finish_rejects_an_out_of_range_primary_clock_offset() {
+    let s = store();
+    put_one(&s, "persistence_brain", brain_row_u5(&s));
+    let error = s.carry_managed_finish(SEED, RUN, Some("2026-01-02T12:00:00-00:99")).unwrap_err();
+    assert_eq!(error.code, crate::error::INVALID_ARGUMENT);
+}
+
+#[test]
+fn ship_finish_preserves_a_null_writer_version_cutoff() {
+    let s = store();
+    let mut brain = brain_row_u5(&s);
+    brain.insert("writer_version_cutoff".into(), None);
+    put_one(&s, "persistence_brain", brain);
+    finish(&s);
+    assert_eq!(s.read_writer_version_cutoff().unwrap(), None);
+    assert!(s.recent_writer_versions(30.0).unwrap().is_empty());
+}
+
+#[test]
+fn ship_sync_claims_observe_rows_not_the_allocation_floor() {
+    let s = store();
+    put_one(&s, "persistence_brain", brain_row_u5(&s));
+    let mut row = request(&s, U3, U4, "9", "queued");
+    row.insert("intent".into(), Some(r#"{"kind":"managed_sync_put"}"#.into()));
+    put_one(&s, "persistence_requests", row);
+    s.carry_managed_finish_with_floor(SEED, RUN, None, Some("12")).unwrap();
+    s.accept_swap_fence(RUN).unwrap();
+    let stamp = crate::persistence::ClaimStamp {id:U3.into(), token:U5.into(), lease_ms:1000.0, phase_json:None};
+    assert_eq!(s.stamp_write_claim(&stamp).unwrap().unwrap()["seen_sequence"], "9");
+    assert_eq!(s.stamp_lane_head_claim(&stamp).unwrap().unwrap()["seen_sequence"], "9");
+}
