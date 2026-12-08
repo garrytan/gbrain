@@ -110,6 +110,8 @@ export interface AgentEnvelope {
   docs_cmd: string[];
   class: ErrorClass;
   retryable: boolean;
+  /** GST-5715: additive Agent Contract v1 flag set ONLY when a mutating write refusal proves nothing was admitted. */
+  not_admitted?: true;
   notices?: RenderedNotice[];
   contract_version: 1;
   detail?: string; protocol_version?: 1; write_request?: unknown; write_error?: string;
@@ -410,6 +412,7 @@ export interface EnvelopeParts {
   write_request?: unknown;
   write_error?: string;
   retryable?: boolean;
+  not_admitted?: boolean;
   fence?: Record<string, unknown>;
   fence_issues?: Array<Record<string, unknown>>;
   withdrawn?: WithdrawnDetail;
@@ -470,6 +473,7 @@ export function buildEnvelope(p: EnvelopeParts, ctx: RenderContext): AgentEnvelo
     docs_cmd: ['gbrain', 'errors', p.code],
     class: codeClass(p.code, p.reason),
     retryable: p.retryable ?? codeRetryable(p.code, p.reason),
+    ...(p.not_admitted === true ? { not_admitted: true as const } : {}),
     ...(notices ? { notices } : {}),
     contract_version: CONTRACT_VERSION,
   };
@@ -622,6 +626,7 @@ const ROWS: Row[] = [
         ...(e.withdrawn ? { withdrawn: e.withdrawn } : {}),
         ...(e.writableSourceIds ? { writable_source_ids: e.writableSourceIds } : {}),
         ...(e.retryable !== undefined ? { retryable: e.retryable } : {}),
+        ...(provesNotAdmitted(e) ? { not_admitted: true } : {}),
       };
     },
   },
@@ -680,6 +685,8 @@ const ROWS: Row[] = [
         detail: typeof d.server_detail === 'string' ? d.server_detail : undefined,
         protocol_version: d.protocol_version === 1 ? 1 : undefined,
         write_request: d.write_request, write_error: typeof d.write_error === 'string' ? d.write_error : undefined,
+        ...(typeof d.retryable === 'boolean' ? { retryable: d.retryable } : {}),
+        ...(d.not_admitted === true ? { not_admitted: true } : {}),
         notices: Array.isArray(d.notices) ? d.notices as Notice[] : undefined,
         fix: d.fix && typeof d.fix === 'object' ? d.fix as Action
           : e.reason !== 'tool_error' ? { argv: ['gbrain', 'remote', 'doctor'], consent: [], actor: 'agent', requires_exclusive: false,
@@ -897,7 +904,8 @@ export function toAgentError(e: unknown, ctx: AgentErrorContext): AgentEnvelope 
     if (!parts.fix && (codeClass(parts.code) === 'server' || codeClass(parts.code) === 'unavailable')) {
       parts = { ...parts, fix: diagnosticFix(ctx, 'Doctor reports what is missing or failing on the brain host.') };
     }
-    if (ctx.mutating === true && ctx.idempotent !== true && !provesNotAdmitted(e)) parts = { ...parts, retryable: false };
+    const notAdmitted = provesNotAdmitted(e) || parts.not_admitted === true;
+    if (ctx.mutating === true && ctx.idempotent !== true && !notAdmitted) parts = { ...parts, retryable: false };
     const env = buildEnvelope(parts, ctx.render);
     if (env.code === 'internal_error' || env.code === 'internal' || !env.suggestion) {
       recordAgentContractEvent({ transport: ctx.transport, op: ctx.op, command: ctx.command, code: env.code, has_suggestion: !!env.suggestion, outcome: ctx.outcome });
