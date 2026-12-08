@@ -1,3 +1,6 @@
+import type { TimedRawRead } from './entity-reads.ts';
+import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { renderFragment } from './fragment.ts';
 /**
  * Page write guards on visibility: the reads a remote page write runs before it is queued or prepared to learn whether
  * the caller may see the page it names, which of a list of pages the caller reads, and whether a stored writer carries
@@ -50,4 +53,21 @@ export async function readWriterSlugFence(exec: LegacyUnscopedRead, principal: {
   if (sql === null) return null;
   const [row] = await exec.executeRaw<{ prefixes: unknown }>(sql, [principal.id]);
   return row?.prefixes ?? null;
+}
+
+export interface PrivateOnlySlugScope { sourceId?: string; sourceIds?: string[] }
+
+export async function readPrivateOnlySlugs(exec: TimedRawRead, slugs: readonly string[], scope: PrivateOnlySlugScope = {},
+  opts: { includeDeleted?: boolean } = {}): Promise<string[]> {
+  if (slugs.length === 0) return [];
+  const scoped = scope.sourceIds && scope.sourceIds.length > 0 ? sqlFragment`AND p.source_id = ANY(${scope.sourceIds}::text[])`
+    : scope.sourceId ? sqlFragment`AND p.source_id = ${scope.sourceId}` : sqlFragment``;
+  const { text, params } = renderFragment(sqlFragment`SELECT p.slug FROM pages p
+      WHERE p.slug = ANY(${slugs}::text[])
+        ${trustedSql(opts.includeDeleted ? '' : 'AND p.deleted_at IS NULL')}
+        ${scoped}
+      GROUP BY p.slug
+      HAVING bool_and(NOT (${trustedSql(privatePagesFilterForCaller('p'))}))`);
+  const rows = await exec.executeRaw<{ slug: string }>(text, params);
+  return rows.map(r => r.slug);
 }

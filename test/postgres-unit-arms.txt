@@ -234,6 +234,7 @@ test/engine-parity/page-vector-overflow.test.ts
 test/engine-parity/page-write-readers.test.ts
 test/engine-parity/pages.test.ts
 test/engine-parity/persistence-upkeep-direct.test.ts
+test/engine-parity/private-only-slugs-direct.test.ts
 test/engine-parity/private-page-reads.test.ts
 test/engine-parity/purge-plan-reads-direct.test.ts
 test/engine-parity/purge-takes-plan-direct.test.ts

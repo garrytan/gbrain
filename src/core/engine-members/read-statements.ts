@@ -1,3 +1,4 @@
+import type { PrivateOnlySlugScope } from '../engine-sql/page-visibility.ts';
 import type { WantedPageRow } from '../engine-sql/cli-reads-ops.ts';
 import type { ExactScanOpts, ExactBatchRow } from '../search/exact-scan.ts';
 import type { PurgeTakesSpec } from '../engine-sql/takes-reads.ts';
@@ -10,6 +11,7 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  readPrivateOnlySlugs(slugs: readonly string[], scope?: PrivateOnlySlugScope, opts?: { includeDeleted?: boolean }): Promise<string[]>;
   listWantedPages(opts: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number }): Promise<{ total: number; rows: WantedPageRow[] }>;
   scanExactBatch(opts: ExactScanOpts, afterPageId: number, batchPages: number, timeoutMs: number): Promise<ExactBatchRow[] | null>;
   planFactPurgeTakes(spec: PurgeTakesSpec): Promise<Array<{ id: number; page_id: number }>>;
