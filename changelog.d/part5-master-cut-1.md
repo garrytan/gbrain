@@ -1,0 +1,1 @@
+Rust brains can read and replace operation checkpoint JSON records through typed engine members. Checkpoint records remain separate by operation and fingerprint, and writes roll back with their transaction.

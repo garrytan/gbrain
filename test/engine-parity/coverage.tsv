@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 341/586
+# covered: 344/589
 # mention_pass: 0/1
 # belief_purge: 0/2
 # connect_gate: 0/2
@@ -18,7 +18,7 @@
 # trust: 0/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 1/35
+# persistence_journal: 4/38
 # facts_recall: 0/1
 # facts_trust: 1/6
 # purge_plan: 0/3
@@ -122,6 +122,9 @@ readBeliefStateRows	belief_ledger	no	0	no	-	-	-
 readBeliefFactsById	belief_ledger	no	0	no	-	-	-
 readNotifierStatusRows	persistence_journal	no	0	no	-	-	-
 hasNotifierCoverage	persistence_journal	no	0	no	-	-	-
+readOpCheckpointRecords	persistence_journal	yes	2	no	yes	yes	serves
+writeOpCheckpointRecords	persistence_journal	yes	2	no	yes	yes	serves
+readOpCheckpointRecord	persistence_journal	yes	2	no	yes	yes	serves
 declarePersistence	persistence_journal	no	0	no	-	-	-
 requireSynchronousCommit	persistence_journal	no	0	no	-	-	-
 readJournalLimitRows	persistence_journal	no	0	no	-	-	-
@@ -235,7 +238,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	2	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	19	no	yes	yes	serves
+transaction	lifecycle	yes	20	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql

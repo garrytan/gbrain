@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readOpCheckpointRecord', 'readOpCheckpointRecords',
   // The import path's source, resolver, guest, privacy-label and writer-state reads: SELECTs only.
   'listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'listImportOriginDirs', 'sampleImportedDirSlugs', 'sampleDefaultHashTwinSlugs', 'listSourceRecords', 'listActiveSourceConfigs', 'readSourceIncarnation', 'hasCompanyBrainReceipt', 'readGuestSourceRow', 'ownsSchemaTables', 'readIgnoredPrivacyLabelPages', 'readLivePageFrontmatter', 'readWriterAdminState', 'readSourceRow',
   // Typed reads that land ahead of their callers (Rust engine landing parts), as main classes them.
@@ -58,6 +59,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  writeOpCheckpointRecords: 'readOpCheckpointRecords for those fingerprints',
   markSourceSynced: 'getSource for that source id',
   beginSnapshotRead: 'nothing: the setting lasts only for the call, so running it again repeats no write',
   declarePersistence: 'nothing: the setting lasts only for the call, so running it again repeats no write',
