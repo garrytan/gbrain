@@ -413,7 +413,7 @@ export function emitHybridMeta(req: HybridRequest, armMeta: HybridSearchMeta): v
     : armMeta;
   const decide = decideMetaFor(req.decide);
   const answerability = req.decide?.answerability;
-  const operatorsMeta = safeOperatorsMeta(req.operators);
+  const operatorsMeta = req.operators ? safeOperatorsMeta(req.operators) : undefined;
   const meta: HybridSearchMeta = decide || req.rerankMeta || answerability || req.relationalPlan || req.collapse || operatorsMeta
     ? {
         ...rawMeta, ...(decide ? { decide } : {}), ...(req.rerankMeta ? { rerank: req.rerankMeta } : {}),

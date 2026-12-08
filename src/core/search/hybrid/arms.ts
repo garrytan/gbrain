@@ -56,7 +56,8 @@ export async function runLexicalArms(
   earlyModality: ModalityMode,
   expandedQueries?: readonly string[],
 ): Promise<LexicalArms> {
-  const { engine, query, lexicalQuery, operators, opts, searchOpts, identityTierOpts, degraded } = req;
+  const { engine, query, operators, opts, searchOpts, identityTierOpts, degraded } = req;
+  const lexicalQuery = req.lexicalQuery ?? query;
   // Run keyword search (always available, no API key needed).
   //
   // v0.36 cross-modal (D9): skip keyword for 'image'-only modality. Image
@@ -122,7 +123,7 @@ export async function runLexicalArms(
   let titleResults = filterExcludedRows(rawTitleResults, operators);
   // sb2-09 PR 2: preserve exclusions on keyless / strict-zero OR-fallback
   // (buildOrFallbackWebsearchQuery returns null on leading-dash operators).
-  if (earlyModality !== 'image' && operators.hasExclusions && operators.compiledOrFallbackQuery && searchOpts.orFallback !== false && req.offset === 0 && !hasCJK(query)) {
+  if (earlyModality !== 'image' && operators?.hasExclusions && operators.compiledOrFallbackQuery && searchOpts.orFallback !== false && req.offset === 0 && !hasCJK(query)) {
     const orFallback = operators.compiledOrFallbackQuery;
     const [kwOr, titleOr] = await Promise.all([
       keywordResults.length === 0
@@ -624,7 +625,7 @@ export async function runVectorArms(
       }
     }
   }
-  const filteredArms = req.operators.hasExclusions
+  const filteredArms = req.operators?.hasExclusions
     ? vectorArms.map(arm => ({ ...arm, list: filterExcludedRows(arm.list, req.operators) }))
     : vectorArms;
   return { vectorArms: filteredArms, queryEmbedding, imageQueryEmbedding, unifiedDone };

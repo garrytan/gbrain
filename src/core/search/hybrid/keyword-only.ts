@@ -199,15 +199,15 @@ async function anyWordFill(req: HybridRequest, lexical: LexicalArms, postFusionO
   if (keywordResults.length === 0 || keywordResults.some(r => r.keyword_relaxed) || keywordResults.length >= (searchOpts.limit ?? Infinity)) return [];
   const heldPages = new Set(pool.flatMap(pagesOf));
   let candidates: SearchResult[];
-  if (req.operators.hasExclusions && !req.operators.compiledOrFallbackQuery) return [];
+  if (req.operators?.hasExclusions && !req.operators.compiledOrFallbackQuery) return [];
   try {
     const baseFillOpts = { ...searchOpts, ...(opts?.useCache === false ? {} : { keywordTimeoutCache: true }) };
-    const anyWord = req.operators.hasExclusions
+    const anyWord = req.operators?.hasExclusions
       ? filterExcludedRows(
           await engine.searchKeyword(req.operators.compiledOrFallbackQuery!, { ...baseFillOpts, orFallback: false }),
           req.operators,
         ).map(r => ({ ...r, keyword_relaxed: true as const, keyword_fill: true as const }))
-      : await engine.searchKeyword(req.lexicalQuery, { ...baseFillOpts, orFill: true });
+      : await engine.searchKeyword(req.lexicalQuery ?? query, { ...baseFillOpts, orFill: true });
     // Pages the keyword arm returned are left out, the rest fit the arm's limit, each scored below the arm's lowest row.
     const armPages = new Set(keywordResults.map(r => r.page_id));
     const floor = Math.min(...keywordResults.map(r => r.score));

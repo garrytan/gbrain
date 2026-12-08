@@ -39,7 +39,10 @@ import {
   MAX_PATH_GLOB_CHARS,
   MAX_WILDCARDS_PER_GLOB,
   buildOperatorsMeta,
+  LITERAL_QUERY_OPERATORS,
   compileAliasOrWebsearchQuery,
+  compileVariantWebsearchQuery,
+  filterExcludedRows,
   matchesNegativeFilter,
   parseQueryOperators,
   rowMatchesNegativeFilter,
@@ -1103,6 +1106,20 @@ describe('live PGLite websearch_to_tsquery parity + hybrid/search/query/recall i
     await operationsByName.search.handler(enCtx, { query: 'auth -oauth', limit: 10 });
     const enRet = enMetas.find(m => m.key === 'retrieval')?.value as Record<string, unknown> | undefined;
     expect(typeof enRet?.keyword_total).toBe('number');
+
+    // 4. Synthetic callers without req.operators and spreadable LITERAL_QUERY_OPERATORS marker.
+    const sampleRows = [{ title: 'Auth OAuth', chunk_text: 'auth oauth' }];
+    expect(filterExcludedRows(sampleRows, undefined)).toBe(sampleRows);
+    expect(compileVariantWebsearchQuery('auth token', undefined)).toBe('auth token');
+    let literalMeta: Record<string, unknown> | undefined;
+    const spreadOpts = {
+      ...LITERAL_QUERY_OPERATORS,
+      limit: 5,
+      onMeta: (m: unknown) => { literalMeta = m as Record<string, unknown>; },
+    };
+    expect(Object.keys(spreadOpts)).toEqual(['limit', 'onMeta']);
+    await hybridSearch(engine, 'auth -oauth', spreadOpts);
+    expect(literalMeta?.operators).toBeUndefined();
   });
 
 });

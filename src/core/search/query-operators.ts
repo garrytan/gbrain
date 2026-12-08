@@ -116,6 +116,13 @@ const OP_DASH_CHARS = new Set(['-', '\uFF0D']);
 const OP_COLON_CHARS = new Set([':', '\uFF1A']);
 const LITERAL_QUERY_SYM = Symbol.for('gbrain.search.literalQueryOperators');
 
+/**
+ * Spreadable symbol-keyed marker for internal free-text hybridSearch callers
+ * ({ ...INTERNAL_BREADTH_SEARCH_OPTS, ...LITERAL_QUERY_OPERATORS, ... }).
+ * Adds zero string keys to HybridSearchOpts and stays invisible to Object.keys/JSON.
+ */
+export const LITERAL_QUERY_OPERATORS = Object.freeze({ [LITERAL_QUERY_SYM]: true }) as unknown as Readonly<Record<never, never>>;
+
 function isOpQuote(ch: string | undefined): boolean {
   return ch !== undefined && OP_QUOTE_CHARS.has(ch);
 }
@@ -148,7 +155,7 @@ export function withLiteralQueryOperators<T extends object>(opts: T): T {
   return tagged;
 }
 
-/** Return true when opts was tagged by withLiteralQueryOperators. */
+/** Return true when opts carries LITERAL_QUERY_OPERATORS or was tagged by withLiteralQueryOperators. */
 export function isLiteralQueryOperators(opts: unknown): boolean {
   return typeof opts === 'object' && opts !== null && (opts as Record<symbol, unknown>)[LITERAL_QUERY_SYM] === true;
 }
@@ -682,8 +689,8 @@ export function parseQueryOperatorsSafe(raw: string): ParsedQueryOperators {
 }
 
 /** Compile an expanded query variant (from expandQuery) with the original request's non-CJK exclusions. */
-export function compileVariantWebsearchQuery(variant: string, ops: ParsedQueryOperators): string {
-  if (!ops.hasExclusions || !isEnglishFts()) return variant;
+export function compileVariantWebsearchQuery(variant: string, ops?: ParsedQueryOperators): string {
+  if (!ops?.hasExclusions || !isEnglishFts()) return variant;
   const trimmed = variant.trim();
   if (!trimmed || hasCJK(trimmed)) return trimmed;
   const exclTokens = websearchExclusionTokens(ops.excludeTerms, ops.excludePhrases);
@@ -857,8 +864,8 @@ export function rowMatchesNegativeFilter(row: FilterableRow, ops: ParsedQueryOpe
 }
 
 /** Filter out any rows whose authored text matches `ops` exclusions. */
-export function filterExcludedRows<T extends FilterableRow>(rows: T[], ops: ParsedQueryOperators): T[] {
-  if (!ops.hasExclusions || rows.length === 0) return rows;
+export function filterExcludedRows<T extends FilterableRow>(rows: T[], ops?: ParsedQueryOperators): T[] {
+  if (!ops?.hasExclusions || rows.length === 0) return rows;
   return rows.filter(r => !rowMatchesNegativeFilter(r, ops));
 }
 
