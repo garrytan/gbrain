@@ -54,7 +54,7 @@ function isSupabaseTusPatchDuplicate(status: number, body: string): boolean {
     if (parsed.error === 'Duplicate') return true;
     if (typeof parsed.message === 'string' && /already exists/i.test(parsed.message)) return true;
   } catch {
-    if (/already exists|duplicate/i.test(body)) return true;
+    if (/already exists|\bduplicate\b/i.test(body)) return true;
   }
   return false;
 }
@@ -88,6 +88,11 @@ export class SupabaseStorage implements StorageBackend {
 
   private url(path: string): string {
     return `${this.projectUrl}/storage/v1/object/${this.bucket}/${path}`;
+  }
+
+  private encodedUrl(path: string): string {
+    const encoded = path.split('/').map(encodeURIComponent).join('/');
+    return `${this.projectUrl}/storage/v1/object/${this.bucket}/${encoded}`;
   }
 
   /**
@@ -145,7 +150,7 @@ export class SupabaseStorage implements StorageBackend {
 
   /** Standard single-request upload for files < 100 MB */
   private async uploadStandard(path: string, data: Buffer, mime?: string, upsert = true): Promise<void> {
-    const res = await this.fetchImpl(this.url(path), {
+    const res = await this.fetchImpl(upsert ? this.url(path) : this.encodedUrl(path), {
       method: 'POST',
       headers: {
         ...this.headers(),
@@ -282,7 +287,7 @@ export class SupabaseStorage implements StorageBackend {
   async downloadBounded(path: string, maxBytes: number): Promise<Buffer> {
     validateMaxBytes(maxBytes);
     const ac = new AbortController();
-    const res = await this.fetchImpl(this.url(path), {
+    const res = await this.fetchImpl(this.encodedUrl(path), {
       headers: this.headers(),
       signal: ac.signal,
     });
@@ -341,7 +346,8 @@ export class SupabaseStorage implements StorageBackend {
       visited.add(currentPrefix);
 
       let offset = 0;
-      const seenNames = new Set<string>();
+      const seenFolderNames = new Set<string>();
+      const seenFileNames = new Set<string>();
       while (true) {
         const res = await this.fetchImpl(`${this.projectUrl}/storage/v1/object/list/${this.bucket}`, {
           method: 'POST',
@@ -355,16 +361,22 @@ export class SupabaseStorage implements StorageBackend {
         });
         if (!res.ok) throw new Error(`Supabase listWithMeta failed: ${res.status}`);
         const items = await res.json() as SupabaseListItem[];
-        if (!Array.isArray(items) || items.length === 0) break;
+        if (!Array.isArray(items)) {
+          throw new Error(`Supabase listWithMeta returned unexpected non-array response for prefix: ${currentPrefix}`);
+        }
+        if (items.length === 0) break;
 
         let addedInPage = 0;
         for (const item of items) {
           const cleanName = typeof item?.name === 'string' ? item.name.replace(/\/+$/, '') : '';
-          if (!cleanName || seenNames.has(cleanName)) continue;
-          seenNames.add(cleanName);
+          if (!cleanName) continue;
+          const isFolder = item.id == null && item.metadata == null;
+          const seenSet = isFolder ? seenFolderNames : seenFileNames;
+          if (seenSet.has(cleanName)) continue;
+          seenSet.add(cleanName);
           addedInPage++;
           const fullKey = currentPrefix ? `${currentPrefix}/${cleanName}` : cleanName;
-          if (item.id == null && item.metadata == null) {
+          if (isFolder) {
             if (!visited.has(fullKey)) queue.push(fullKey);
           } else {
             const size = typeof item.metadata?.size === 'number' ? item.metadata.size : undefined;

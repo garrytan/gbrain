@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, createReadStream, createWriteStream, fstatSync, linkSync, lstatSync, openSync, readFileSync, readSync, statSync, writeFileSync, unlinkSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, type Stats } from 'fs';
+import { chmodSync, closeSync, constants as fsConstants, createReadStream, createWriteStream, fchmodSync, fstatSync, linkSync, lstatSync, openSync, readFileSync, readSync, statSync, writeFileSync, writeSync, unlinkSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, type Stats } from 'fs';
 import { pipeline } from 'stream/promises';
 import { join, dirname, resolve, basename, relative, sep } from 'path';
 import { createHash, randomBytes } from 'crypto';
@@ -23,6 +23,7 @@ export interface LocalStorageOptions {
 
 const SHARED_WORLD_WRITABLE_ROOTS = new Set(['/tmp', '/private/tmp', '/var/tmp', '/private/var/tmp']);
 const BOUNDED_READ_CHUNK_BYTES = 64 * 1024;
+const PARTIAL_FILE_RE = /^\..+\.[0-9a-f]{12}\.partial$/;
 
 function isWorldWritable(mode: number): boolean {
   return process.platform !== 'win32' && (mode & 0o002) !== 0;
@@ -112,8 +113,13 @@ function initPrivateBasePath(basePath: string): string {
       const parent = dirname(canonical);
       if (parent !== canonical) {
         const parentSt = statSync(parent);
-        if (isWorldWritable(parentSt.mode) && (st.mode & 0o077) !== 0) {
-          throw new StorageNotPrivateError(basePath, `base path inside world-writable directory has non-private mode 0${(st.mode & 0o7777).toString(8)}`);
+        if (isWorldWritable(parentSt.mode)) {
+          if ((parentSt.mode & 0o1000) === 0) {
+            throw new StorageNotPrivateError(basePath, 'base path parent is world-writable without sticky bit');
+          }
+          if ((st.mode & 0o077) !== 0) {
+            throw new StorageNotPrivateError(basePath, `base path inside world-writable directory has non-private mode 0${(st.mode & 0o7777).toString(8)}`);
+          }
         }
       }
       chmodSync(canonical, 0o700);
@@ -267,16 +273,28 @@ export class LocalStorage implements StorageBackend {
         const code = (err as NodeJS.ErrnoException).code;
         if (code === 'EEXIST') throw new StorageAlreadyExistsError(path);
         if (code === 'EPERM' || code === 'ENOTSUP' || code === 'ENOSYS') {
-          let reserved = false;
+          const mode = this.privateMode ? 0o600 : 0o666;
+          let fd: number;
           try {
-            const fd = openSync(full, 'wx', this.privateMode ? 0o600 : 0o666);
-            closeSync(fd);
-            reserved = true;
-            renameSync(partial, full);
+            fd = openSync(full, 'wx', mode);
           } catch (wxErr) {
-            if (reserved) rmSync(full, { force: true });
             if ((wxErr as NodeJS.ErrnoException).code === 'EEXIST') throw new StorageAlreadyExistsError(path);
             throw wxErr;
+          }
+          let written = false;
+          try {
+            if (this.privateMode && process.platform !== 'win32') fchmodSync(fd, 0o600);
+            const buf = Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+            let offset = 0;
+            while (offset < buf.byteLength) {
+              const n = writeSync(fd, buf, offset, buf.byteLength - offset);
+              if (n <= 0) throw new Error(`Short write while storing ${path}`);
+              offset += n;
+            }
+            written = true;
+          } finally {
+            closeSync(fd);
+            if (!written) rmSync(full, { force: true });
           }
           return;
         }
@@ -290,18 +308,37 @@ export class LocalStorage implements StorageBackend {
   async downloadBounded(path: string, maxBytes: number): Promise<Buffer> {
     validateMaxBytes(maxBytes);
     const full = this.containedKey(path);
-    let fd: number;
+    let parentReal: string;
     try {
-      fd = openSync(full, 'r');
+      parentReal = realpathSync(dirname(full));
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         throw new Error(`File not found in storage: ${path}`);
       }
       throw err;
     }
+    if (parentReal !== this.canonicalBase && !parentReal.startsWith(this.canonicalBase + '/')) {
+      throw new Error('Path traversal blocked: ' + path + ' resolves outside storage root');
+    }
+    const openFlags = process.platform !== 'win32'
+      ? (fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
+      : fsConstants.O_RDONLY;
+    let fd: number;
+    try {
+      fd = openSync(full, openFlags);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') {
+        throw new Error(`File not found in storage: ${path}`);
+      }
+      if (code === 'ELOOP') {
+        throw new Error('Path traversal blocked: symlink refused at ' + path);
+      }
+      throw err;
+    }
     try {
       const st = fstatSync(fd);
-      if (st.isDirectory()) throw new Error(`Storage path is a directory, not a file: ${path}`);
+      if (!st.isFile()) throw new Error(`Storage path is not a regular file: ${path}`);
       if (st.size > maxBytes) throw new StorageObjectTooLargeError(path, maxBytes, st.size);
       const chunks: Buffer[] = [];
       let total = 0;
@@ -361,6 +398,7 @@ export class LocalStorage implements StorageBackend {
     const results: StorageObjectMeta[] = [];
     const walk = (d: string, rel: string) => {
       for (const entry of readdirSync(d, { withFileTypes: true })) {
+        if (PARTIAL_FILE_RE.test(entry.name)) continue;
         const entryRel = rel ? `${rel}/${entry.name}` : entry.name;
         // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- d is contained() under canonicalBase and entry.name comes from readdirSync
         const fullEntry = join(d, entry.name);

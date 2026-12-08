@@ -171,10 +171,19 @@ export async function readBoundedStream(
       onAbort?.();
       throw new StorageObjectTooLargeError(path, maxBytes, body.byteLength);
     }
-    return Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+    return Buffer.from(body);
   }
-  if (typeof body === 'object' && typeof (body as ReadableStream<Uint8Array>).getReader === 'function') {
-    const reader = (body as ReadableStream<Uint8Array>).getReader();
+  let streamBody: unknown = body;
+  if (
+    typeof streamBody === 'object'
+    && typeof (streamBody as ReadableStream<Uint8Array>).getReader !== 'function'
+    && !(Symbol.asyncIterator in (streamBody as object))
+    && typeof (streamBody as { transformToWebStream?: unknown }).transformToWebStream === 'function'
+  ) {
+    streamBody = (streamBody as { transformToWebStream: () => ReadableStream<Uint8Array> }).transformToWebStream();
+  }
+  if (typeof streamBody === 'object' && streamBody !== null && typeof (streamBody as ReadableStream<Uint8Array>).getReader === 'function') {
+    const reader = (streamBody as ReadableStream<Uint8Array>).getReader();
     const chunks: Buffer[] = [];
     let total = 0;
     try {
@@ -188,45 +197,53 @@ export async function readBoundedStream(
           onAbort?.();
           throw new StorageObjectTooLargeError(path, maxBytes, total);
         }
-        chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+        // Copy accepted chunk so producer-reused buffers cannot corrupt earlier chunks.
+        chunks.push(Buffer.from(value));
       }
       return Buffer.concat(chunks, total);
+    } catch (err) {
+      if (!isStorageObjectTooLargeError(err)) {
+        await cancelReaderSafe(reader);
+        onAbort?.();
+      }
+      throw err;
     } finally {
       reader.releaseLock();
     }
   }
-  if (typeof body === 'object' && Symbol.asyncIterator in body) {
-    const iter = (body as AsyncIterable<Uint8Array | string>)[Symbol.asyncIterator]();
+  if (typeof streamBody === 'object' && streamBody !== null && Symbol.asyncIterator in streamBody) {
+    const iter = (streamBody as AsyncIterable<Uint8Array | string>)[Symbol.asyncIterator]();
     const chunks: Buffer[] = [];
     let total = 0;
-    while (true) {
-      const step = await iter.next();
-      if (step.done) break;
-      const raw = step.value;
-      const buf = typeof raw === 'string'
-        ? Buffer.from(raw)
-        : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
-      if (buf.byteLength === 0) continue;
-      total += buf.byteLength;
-      if (total > maxBytes) {
-        onAbort?.();
-        destroyStreamSafe(body);
-        await closeIteratorSafe(iter);
-        throw new StorageObjectTooLargeError(path, maxBytes, total);
+    try {
+      while (true) {
+        const step = await iter.next();
+        if (step.done) break;
+        const raw = step.value;
+        // Copy accepted chunk so producer-reused buffers cannot corrupt earlier chunks.
+        const buf = typeof raw === 'string' ? Buffer.from(raw) : Buffer.from(raw);
+        if (buf.byteLength === 0) continue;
+        total += buf.byteLength;
+        if (total > maxBytes) {
+          onAbort?.();
+          destroyStreamSafe(streamBody);
+          await closeIteratorSafe(iter);
+          throw new StorageObjectTooLargeError(path, maxBytes, total);
+        }
+        chunks.push(buf);
       }
-      chunks.push(buf);
+      return Buffer.concat(chunks, total);
+    } catch (err) {
+      if (!isStorageObjectTooLargeError(err)) {
+        onAbort?.();
+        destroyStreamSafe(streamBody);
+        await closeIteratorSafe(iter);
+      }
+      throw err;
     }
-    return Buffer.concat(chunks, total);
   }
-  if (typeof body === 'object' && typeof (body as { transformToByteArray?: unknown }).transformToByteArray === 'function') {
-    const bytes = await (body as { transformToByteArray: () => Promise<Uint8Array> }).transformToByteArray();
-    if (bytes.byteLength > maxBytes) {
-      onAbort?.();
-      throw new StorageObjectTooLargeError(path, maxBytes, bytes.byteLength);
-    }
-    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  }
-  throw new Error(`Unsupported stream body for storage object: ${path}`);
+  onAbort?.();
+  throw new Error(`Unsupported non-streamable body for bounded download: ${path}`);
 }
 
 export interface StorageConfig {

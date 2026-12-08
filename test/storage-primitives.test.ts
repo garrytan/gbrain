@@ -15,6 +15,7 @@ import {
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { Readable } from 'stream';
+import { execFileSync } from 'child_process';
 import { createHash, randomBytes } from 'crypto';
 import type { S3Client } from '@aws-sdk/client-s3';
 import {
@@ -29,6 +30,7 @@ import {
   isStorageNotPrivateError,
   isStorageObjectTooLargeError,
   prefixedStorage,
+  readBoundedStream,
   StorageAlreadyExistsError,
   StorageNotPrivateError,
   StorageObjectTooLargeError,
@@ -240,7 +242,25 @@ describe('LocalStorage privateMode', () => {
       rmSync(symInTmp, { force: true });
     }
 
-    // 9. createStorage with privateMode: true and omitted localPath refuses
+    // 9. Existing 0o700 dir inside a world-writable parent WITHOUT sticky bit (0o777) is refused
+    const nonStickyParent = join(suiteRoot, 'non-sticky-parent');
+    mkdirSync(nonStickyParent);
+    chmodSync(nonStickyParent, 0o777);
+    const childUnderNonSticky = join(nonStickyParent, 'priv-child');
+    mkdirSync(childUnderNonSticky, { mode: 0o700 });
+    chmodSync(childUnderNonSticky, 0o700);
+    expect(() => new LocalStorage(childUnderNonSticky, { privateMode: true })).toThrow(StorageNotPrivateError);
+
+    // 10. Existing 0o700 dir inside a world-writable parent WITH sticky bit (0o1777) is accepted
+    const stickyParent = join(suiteRoot, 'sticky-parent');
+    mkdirSync(stickyParent);
+    chmodSync(stickyParent, 0o1777);
+    const childUnderSticky = join(stickyParent, 'priv-child');
+    mkdirSync(childUnderSticky, { mode: 0o700 });
+    chmodSync(childUnderSticky, 0o700);
+    expect(() => new LocalStorage(childUnderSticky, { privateMode: true })).not.toThrow();
+
+    // 11. createStorage with privateMode: true and omitted localPath refuses
     await expect(createStorage({ backend: 'local', bucket: 'traces', privateMode: true }))
       .rejects.toBeInstanceOf(StorageNotPrivateError);
   });
@@ -317,6 +337,26 @@ describe('LocalStorage uploadExclusive, downloadBounded, listWithMeta', () => {
     expect(listPartialFiles(root)).toEqual([]);
   });
 
+  test('uploadExclusive falls back to wx direct write when hardlinks are unsupported (ENOTSUP)', async () => {
+    const linkSpy = spyOn(fs, 'linkSync').mockImplementation(() => {
+      throw Object.assign(new Error('Operation not supported'), { code: 'ENOTSUP' });
+    });
+    try {
+      await storage.uploadExclusive('leases/no-hardlink.json', Buffer.from('first-writer'));
+      expect(linkSpy).toHaveBeenCalledTimes(1);
+      expect((await storage.download('leases/no-hardlink.json')).toString('utf8')).toBe('first-writer');
+      if (IS_POSIX) expect(statSync(join(root, 'leases/no-hardlink.json')).mode & 0o777).toBe(0o600);
+      expect(listPartialFiles(root)).toEqual([]);
+
+      await expect(storage.uploadExclusive('leases/no-hardlink.json', Buffer.from('second-writer')))
+        .rejects.toBeInstanceOf(StorageAlreadyExistsError);
+      expect((await storage.download('leases/no-hardlink.json')).toString('utf8')).toBe('first-writer');
+      expect(listPartialFiles(root)).toEqual([]);
+    } finally {
+      linkSpy.mockRestore();
+    }
+  });
+
   test('uploadExclusive blocks traversal and root keys', async () => {
     await expect(storage.uploadExclusive('../escape.txt', Buffer.from('x'))).rejects.toThrow('Path traversal blocked');
     await expect(storage.uploadExclusive('', Buffer.from('x'))).rejects.toThrow('Invalid storage key');
@@ -391,8 +431,51 @@ describe('LocalStorage uploadExclusive, downloadBounded, listWithMeta', () => {
     expect(await storage.listWithMeta('traces/missing')).toEqual([]);
     expect(await storage.listWithMeta('traces/ns-1/2026-12-07/a.zst')).toEqual([]);
 
+    // Stray .partial staging files are skipped while real dotfiles (.owner.json) remain listed
+    writeFileSync(join(root, 'traces/ns-1/.seg.zst.0123456789ab.partial'), 'in-flight');
+    writeFileSync(join(root, 'traces/ns-1/.owner.json'), '{}');
+    const afterPartial = await storage.listWithMeta('traces/ns-1');
+    expect(afterPartial.map(e => e.key)).toEqual([
+      'traces/ns-1/.owner.json',
+      'traces/ns-1/2026-12-07/a.zst',
+      'traces/ns-1/2026-12-08/conv-1/b.zst',
+    ]);
+
     // Traversal blocked
     await expect(storage.listWithMeta('../../etc')).rejects.toThrow('Path traversal blocked');
+  });
+
+  test('downloadBounded refuses symlinks, symlinked parent dirs, directories, and FIFOs without hanging', async () => {
+    if (!IS_POSIX) return;
+    const outsideDir = mkdtempSync(join(tmpdir(), 'gbrain-outside-sym-'));
+    try {
+      const secretFile = join(outsideDir, 'outside-secret.txt');
+      writeFileSync(secretFile, 'do-not-read');
+
+      // 1. Direct file symlink pointing outside root
+      symlinkSync(secretFile, join(root, 'sym-outside.txt'));
+      await expect(storage.downloadBounded('sym-outside.txt', 1024)).rejects.toThrow('Path traversal blocked');
+
+      // 2. Direct file symlink pointing inside root is also refused via O_NOFOLLOW
+      await storage.upload('sym-target-inside.txt', Buffer.from('inside'));
+      symlinkSync(join(root, 'sym-target-inside.txt'), join(root, 'sym-inside.txt'));
+      await expect(storage.downloadBounded('sym-inside.txt', 1024)).rejects.toThrow('Path traversal blocked');
+
+      // 3. Symlinked parent directory pointing outside root
+      symlinkSync(outsideDir, join(root, 'sym-dir'));
+      await expect(storage.downloadBounded('sym-dir/outside-secret.txt', 1024)).rejects.toThrow('Path traversal blocked');
+
+      // 4. Directory path rejected cleanly
+      mkdirSync(join(root, 'sub-dir-only'), { recursive: true, mode: 0o700 });
+      await expect(storage.downloadBounded('sub-dir-only', 1024)).rejects.toThrow('not a regular file');
+
+      // 5. FIFO (named pipe) rejected immediately without blocking
+      const fifoPath = join(root, 'trap.fifo');
+      execFileSync('mkfifo', [fifoPath]);
+      await expect(storage.downloadBounded('trap.fifo', 1024)).rejects.toThrow('not a regular file');
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -439,16 +522,64 @@ describe('S3Storage uploadExclusive, downloadBounded, listWithMeta', () => {
     ]);
   });
 
-  test('uploadExclusive maps 412 PreconditionFailed and 409 ConditionalRequestConflict to StorageAlreadyExistsError', async () => {
+  test('uploadExclusive disambiguates 412 and 409 via HeadObject probe (incumbent, own SDK retry, or absent after delete)', async () => {
+    // 1. 412 and 409 with another writer's incumbent -> StorageAlreadyExistsError
     for (const conflictErr of [awsError('PreconditionFailed', 412), awsError('ConditionalRequestConflict', 409)]) {
+      let heads = 0;
       const { client } = stubS3Client(async cmd => {
-        if (cmd instanceof HeadObjectCommand) throw awsError('NotFound', 404);
+        if (cmd instanceof HeadObjectCommand) {
+          heads++;
+          if (heads === 1) throw awsError('NotFound', 404);
+          return { Metadata: { 'gbrain-write-nonce': 'incumbent-nonce' }, ContentLength: 1 };
+        }
         if (cmd instanceof PutObjectCommand) throw conflictErr;
         throw new Error('Unexpected command');
       });
       await expect(new S3Storage(S3_CONFIG, client).uploadExclusive('k', Buffer.from('v')))
         .rejects.toBeInstanceOf(StorageAlreadyExistsError);
     }
+
+    // 2. 412 and 409 after SDK retry of our OWN committed write -> succeeds when probe matches our nonce
+    for (const conflictErr of [awsError('PreconditionFailed', 412), awsError('ConditionalRequestConflict', 409)]) {
+      let heads = 0;
+      let ourNonce: string | undefined;
+      const { client } = stubS3Client(async cmd => {
+        if (cmd instanceof HeadObjectCommand) {
+          heads++;
+          if (heads === 1) throw awsError('NotFound', 404);
+          return { Metadata: { 'gbrain-write-nonce': ourNonce! }, ContentLength: 1 };
+        }
+        if (cmd instanceof PutObjectCommand) {
+          ourNonce = cmd.input.Metadata?.['gbrain-write-nonce'];
+          throw conflictErr;
+        }
+        throw new Error('Unexpected command');
+      });
+      await new S3Storage(S3_CONFIG, client).uploadExclusive('k', Buffer.from('v'));
+    }
+
+    // 3. 412 with 404 probe -> StorageAlreadyExistsError; 409 with 404 probe -> rethrows retryable 409
+    const { client: c412 } = stubS3Client(async cmd => {
+      if (cmd instanceof HeadObjectCommand) throw awsError('NotFound', 404);
+      if (cmd instanceof PutObjectCommand) throw awsError('PreconditionFailed', 412);
+      throw new Error('Unexpected command');
+    });
+    await expect(new S3Storage(S3_CONFIG, c412).uploadExclusive('k', Buffer.from('v')))
+      .rejects.toBeInstanceOf(StorageAlreadyExistsError);
+
+    const { client: c409 } = stubS3Client(async cmd => {
+      if (cmd instanceof HeadObjectCommand) throw awsError('NotFound', 404);
+      if (cmd instanceof PutObjectCommand) throw awsError('ConditionalRequestConflict', 409);
+      throw new Error('Unexpected command');
+    });
+    let err409: unknown;
+    try {
+      await new S3Storage(S3_CONFIG, c409).uploadExclusive('k', Buffer.from('v'));
+    } catch (e) {
+      err409 = e;
+    }
+    expect(isStorageAlreadyExistsError(err409)).toBe(false);
+    expect((err409 as Error).name).toBe('ConditionalRequestConflict');
   });
 
   test('uploadExclusive refuses when S3-compat provider ignores IfNoneMatch and read-back nonce mismatches', async () => {
@@ -507,28 +638,59 @@ describe('S3Storage uploadExclusive, downloadBounded, listWithMeta', () => {
     await new S3Storage(S3_CONFIG, matchClient).uploadExclusive('leases/claim', Buffer.from('MINE!'));
   });
 
-  test('uploadExclusive proceeds to conditional PutObject when pre-flight HeadObject returns 403 (no ListBucket)', async () => {
-    let storedNonce: string | undefined;
-    let headCount = 0;
+  test('uploadExclusive fails fast on pre-flight HeadObject 403 without sending PutObject', async () => {
     const { client, sent } = stubS3Client(async cmd => {
-      if (cmd instanceof HeadObjectCommand) {
-        headCount++;
-        if (headCount === 1) throw awsError('Forbidden', 403);
-        return { Metadata: { 'gbrain-write-nonce': storedNonce! }, ETag: '"ok"', ContentLength: 2 };
-      }
-      if (cmd instanceof PutObjectCommand) {
-        expect(cmd.input.IfNoneMatch).toBe('*');
-        storedNonce = cmd.input.Metadata?.['gbrain-write-nonce'];
-        return { ETag: '"ok"' };
-      }
+      if (cmd instanceof HeadObjectCommand) throw awsError('Forbidden', 403);
+      throw new Error('Unexpected command: ' + cmd.constructor.name);
+    });
+    let err: unknown;
+    try {
+      await new S3Storage(S3_CONFIG, client).uploadExclusive('traces/v1/ns-1/new.zst', Buffer.from('ok'));
+    } catch (e) {
+      err = e;
+    }
+    expect(isStorageAlreadyExistsError(err)).toBe(false);
+    expect((err as Error).name).toBe('Forbidden');
+    expect(sent.length).toBe(1);
+    expect(sent[0]!.command).toBeInstanceOf(HeadObjectCommand);
+  });
+
+  test('uploadExclusive throws indeterminate error (not StorageAlreadyExistsError) when post-PUT read-back returns 404', async () => {
+    // 1. Post-PUT HeadObject 404
+    const { client: headMissing } = stubS3Client(async cmd => {
+      if (cmd instanceof HeadObjectCommand) throw awsError('NotFound', 404);
+      if (cmd instanceof PutObjectCommand) return { ETag: '"e1"' };
       throw new Error('Unexpected command');
     });
-    await new S3Storage(S3_CONFIG, client).uploadExclusive('traces/v1/ns-1/new.zst', Buffer.from('ok'));
-    expect(sent.map(s => s.command.constructor.name)).toEqual([
-      'HeadObjectCommand',
-      'PutObjectCommand',
-      'HeadObjectCommand',
-    ]);
+    let err1: unknown;
+    try {
+      await new S3Storage(S3_CONFIG, headMissing).uploadExclusive('k', Buffer.from('v'));
+    } catch (e) {
+      err1 = e;
+    }
+    expect(isStorageAlreadyExistsError(err1)).toBe(false);
+    expect((err1 as Error).message).toContain('indeterminate');
+
+    // 2. Post-PUT GetObject fallback 404
+    let heads = 0;
+    const { client: getMissing } = stubS3Client(async cmd => {
+      if (cmd instanceof HeadObjectCommand) {
+        heads++;
+        if (heads === 1) throw awsError('NotFound', 404);
+        return { ContentLength: 1 };
+      }
+      if (cmd instanceof PutObjectCommand) return {};
+      if (cmd instanceof GetObjectCommand) throw awsError('NoSuchKey', 404);
+      throw new Error('Unexpected command');
+    });
+    let err2: unknown;
+    try {
+      await new S3Storage(S3_CONFIG, getMissing).uploadExclusive('k', Buffer.from('v'));
+    } catch (e) {
+      err2 = e;
+    }
+    expect(isStorageAlreadyExistsError(err2)).toBe(false);
+    expect((err2 as Error).message).toContain('indeterminate');
   });
 
   test('uploadExclusive rethrows non-conflict errors (403, 500)', async () => {
@@ -631,7 +793,8 @@ describe('S3Storage uploadExclusive, downloadBounded, listWithMeta', () => {
       s3Entry(`traces/ns-1/p2-${String(i).padStart(4, '0')}.zst`, 200 + i, '2026-12-08T11:00:00.000Z'),
     );
     const page3 = [
-      s3Entry('traces/ns-1/folder/', 0, t0), // folder marker skipped
+      s3Entry('traces/ns-1/folder/', 0, t0), // zero-byte folder marker skipped
+      s3Entry('traces/ns-1/nonempty-slash/', 7, t0), // non-empty key ending in '/' retained
       s3Entry('traces/ns-10/leaked.zst', 9, t0), // sibling prefix filtered
       s3Entry('traces/ns-1/p3-last.zst', 42, t0),
     ];
@@ -647,10 +810,11 @@ describe('S3Storage uploadExclusive, downloadBounded, listWithMeta', () => {
 
     const storage = new S3Storage(S3_CONFIG, client);
     const items = await storage.listWithMeta('traces/ns-1');
-    expect(items.length).toBe(1101);
+    expect(items.length).toBe(1102);
     expect(items[0]).toEqual(metaEntry('traces/ns-1/p1-0000.zst', 100, t0.getTime()));
     expect(items[600]).toEqual(metaEntry('traces/ns-1/p2-0000.zst', 200, Date.parse('2026-12-08T11:00:00.000Z')));
-    expect(items[1100]).toEqual(metaEntry('traces/ns-1/p3-last.zst', 42, t0.getTime()));
+    expect(items[1100]).toEqual(metaEntry('traces/ns-1/nonempty-slash/', 7, t0.getTime()));
+    expect(items[1101]).toEqual(metaEntry('traces/ns-1/p3-last.zst', 42, t0.getTime()));
 
     // Verify slash-normalized Prefix on all 3 paginated calls
     expect(sent.map(s => s.command.input)).toEqual([
@@ -761,6 +925,29 @@ describe('SupabaseStorage uploadExclusive, downloadBounded, listWithMeta', () =>
     });
     await tusOffsetStorage.uploadExclusive('traces/huge-resync.bin', new Uint8Array(100 * 1024 * 1024));
     expect(offsetMethods.slice(0, 4)).toEqual(['POST', 'PATCH', 'HEAD', 'PATCH']);
+
+    // TUS PATCH 409 with plain-text "duplicate" body (non-JSON) maps to StorageAlreadyExistsError
+    const plainDupStorage = new SupabaseStorage(SUPABASE_CONFIG, async (_url, init) => {
+      if (init.method === 'POST') {
+        return new Response(null, { status: 201, headers: { Location: SUPABASE_URL + '/storage/v1/upload/resumable/s-plain-dup' } });
+      }
+      return new Response('duplicate object in bucket', { status: 409 });
+    });
+    await expect(plainDupStorage.uploadExclusive('traces/huge-plain-dup.bin', new Uint8Array(100 * 1024 * 1024)))
+      .rejects.toBeInstanceOf(StorageAlreadyExistsError);
+
+    // URL segment encoding preserves '/' while encoding '#', '?', '%'
+    const encodedUrls: string[] = [];
+    const encStorage = new SupabaseStorage(SUPABASE_CONFIG, async (url) => {
+      encodedUrls.push(url);
+      return new Response(new Uint8Array([1, 2]), { status: 200, headers: { 'content-length': '2' } });
+    });
+    await encStorage.uploadExclusive('traces/a#1?b=2%20c.zst', Buffer.from('ok'));
+    await encStorage.downloadBounded('traces/a#1?b=2%20c.zst', 10);
+    expect(encodedUrls).toEqual([
+      SUPABASE_URL + '/storage/v1/object/' + SUPABASE_BUCKET + '/traces/a%231%3Fb%3D2%2520c.zst',
+      SUPABASE_URL + '/storage/v1/object/' + SUPABASE_BUCKET + '/traces/a%231%3Fb%3D2%2520c.zst',
+    ]);
   });
 
   test('downloadBounded aborts on Content-Length > maxBytes and mid-stream without buffering full payload', async () => {
@@ -863,7 +1050,7 @@ describe('SupabaseStorage uploadExclusive, downloadBounded, listWithMeta', () =>
     expect(seenBodies.filter(b => b.prefix === 'traces/ns-1/2026-12-08/conv-a').map(b => b.offset)).toEqual([0, 1000]);
   });
 
-  test('listWithMeta throws on pagination stall (repeated full page)', async () => {
+  test('listWithMeta throws on pagination stall (repeated full page) and non-array 2xx body', async () => {
     const repeatedPage = Array.from({ length: 1000 }, (_, i) => ({
       name: `f-${i}.zst`,
       id: `id-${i}`,
@@ -873,6 +1060,120 @@ describe('SupabaseStorage uploadExclusive, downloadBounded, listWithMeta', () =>
       new Response(JSON.stringify(repeatedPage), { status: 200 }),
     );
     await expect(storage.listWithMeta('stuck')).rejects.toThrow('pagination loop');
+
+    const badJsonStorage = new SupabaseStorage(SUPABASE_CONFIG, async () =>
+      new Response(JSON.stringify({ error: 'unexpected payload' }), { status: 200 }),
+    );
+    await expect(badJsonStorage.listWithMeta('bad')).rejects.toThrow('non-array response');
+  });
+
+  test('listWithMeta retains both a file and a folder that share the same basename', async () => {
+    const fetchImpl: FetchImpl = async (_url, init) => {
+      const body = JSON.parse(init.body as string) as { prefix: string };
+      if (body.prefix === 'traces') {
+        return new Response(JSON.stringify([
+          { name: 'ledger', id: 'file-ledger-id', updated_at: '2026-12-08T01:00:00.000Z', metadata: { size: 7 } },
+          { name: 'ledger', id: null, metadata: null },
+        ]), { status: 200 });
+      }
+      if (body.prefix === 'traces/ledger') {
+        return new Response(JSON.stringify([
+          { name: 'child.zst', id: 'child-id', updated_at: '2026-12-08T02:00:00.000Z', metadata: { size: 11 } },
+        ]), { status: 200 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    };
+    const items = await new SupabaseStorage(SUPABASE_CONFIG, fetchImpl).listWithMeta('traces');
+    const row = (objectPath: string, size: number, lastModifiedMs: number) => ({ key: objectPath, size, lastModifiedMs });
+    expect(items).toEqual([
+      row('traces/ledger', 7, Date.parse('2026-12-08T01:00:00.000Z')),
+      row('traces/ledger/child.zst', 11, Date.parse('2026-12-08T02:00:00.000Z')),
+    ]);
+  });
+});
+
+describe('readBoundedStream safety', () => {
+  test('copies chunks so producer-reused buffers cannot corrupt earlier data', async () => {
+    // 1. Web ReadableStream reusing one mutable Uint8Array
+    const sharedWeb = new Uint8Array(3);
+    let stepWeb = 0;
+    const webStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        stepWeb++;
+        if (stepWeb === 1) {
+          sharedWeb.set([65, 66, 67]); // 'ABC'
+          controller.enqueue(sharedWeb);
+        } else if (stepWeb === 2) {
+          sharedWeb.set([68, 69, 70]); // 'DEF' overwrites sharedWeb
+          controller.enqueue(sharedWeb);
+        } else {
+          controller.close();
+        }
+      },
+    });
+    expect((await readBoundedStream(webStream, 'reused-web', 16)).toString('utf8')).toBe('ABCDEF');
+
+    // 2. AsyncIterable reusing one mutable Uint8Array
+    const sharedIter = new Uint8Array(3);
+    async function* reusedIter() {
+      sharedIter.set([49, 50, 51]); // '123'
+      yield sharedIter;
+      sharedIter.set([52, 53, 54]); // '456'
+      yield sharedIter;
+    }
+    expect((await readBoundedStream(reusedIter(), 'reused-iter', 16)).toString('utf8')).toBe('123456');
+  });
+
+  test('streams via transformToWebStream, refuses non-streamable transformToByteArray, and calls onAbort on stream error', async () => {
+    // 1. transformToWebStream supported with streaming cap enforcement
+    let webChunks = 0;
+    const sdkLike = {
+      transformToWebStream: () => new ReadableStream<Uint8Array>({
+        pull(controller) {
+          webChunks++;
+          controller.enqueue(new Uint8Array(6).fill(webChunks));
+        },
+      }, { highWaterMark: 0 }),
+    };
+    let abortedWeb = false;
+    await expect(readBoundedStream(sdkLike, 'sdk-web', 10, () => { abortedWeb = true; }))
+      .rejects.toBeInstanceOf(StorageObjectTooLargeError);
+    expect(webChunks).toBe(2);
+    expect(abortedWeb).toBe(true);
+
+    // 2. Non-streamable transformToByteArray-only body is refused without calling it
+    let byteArrayCalled = false;
+    let abortedFallback = false;
+    const unstreamable = {
+      transformToByteArray: async () => {
+        byteArrayCalled = true;
+        return new Uint8Array(4);
+      },
+    };
+    await expect(readBoundedStream(unstreamable, 'unstreamable', 10, () => { abortedFallback = true; }))
+      .rejects.toThrow('Unsupported non-streamable body');
+    expect(byteArrayCalled).toBe(false);
+    expect(abortedFallback).toBe(true);
+
+    // 3. Stream read error triggers onAbort on both Web stream and AsyncIterable
+    let abortedWebErr = false;
+    const failingWeb = new ReadableStream<Uint8Array>({
+      pull() {
+        throw new Error('network reset');
+      },
+    });
+    await expect(readBoundedStream(failingWeb, 'fail-web', 100, () => { abortedWebErr = true; }))
+      .rejects.toThrow('network reset');
+    expect(abortedWebErr).toBe(true);
+
+    let abortedIterErr = false;
+    async function* failingIter() {
+      yield new Uint8Array([1, 2]);
+      throw new Error('socket closed');
+    }
+    await expect(readBoundedStream(failingIter(), 'fail-iter', 100, () => { abortedIterErr = true; }))
+      .rejects.toThrow('socket closed');
+    expect(abortedIterErr).toBe(true);
   });
 });
 

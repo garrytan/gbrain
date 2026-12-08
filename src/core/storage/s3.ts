@@ -39,21 +39,19 @@ function isS3NotFoundError(err: unknown): boolean {
   return e.name === 'NotFound' || e.name === 'NoSuchKey' || e.Code === 'NotFound' || e.Code === 'NoSuchKey' || e.$metadata?.httpStatusCode === 404;
 }
 
-function isS3ForbiddenError(err: unknown): boolean {
+function isS3PreconditionFailed(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const e = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
-  return e.name === 'Forbidden' || e.name === 'AccessDenied' || e.Code === 'Forbidden' || e.Code === 'AccessDenied' || e.$metadata?.httpStatusCode === 403;
+  return e.$metadata?.httpStatusCode === 412
+    || e.name === 'PreconditionFailed'
+    || e.Code === 'PreconditionFailed';
 }
 
-function isS3PreconditionError(err: unknown): boolean {
+function isS3ConditionalConflict(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const e = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
-  const status = e.$metadata?.httpStatusCode;
-  return status === 412
-    || status === 409
-    || e.name === 'PreconditionFailed'
+  return e.$metadata?.httpStatusCode === 409
     || e.name === 'ConditionalRequestConflict'
-    || e.Code === 'PreconditionFailed'
     || e.Code === 'ConditionalRequestConflict';
 }
 
@@ -196,10 +194,7 @@ export class S3Storage implements StorageBackend {
       await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: path }));
       alreadyExists = true;
     } catch (err) {
-      // AWS S3 returns 403 instead of 404 for missing keys when credentials lack s3:ListBucket;
-      // treat 403 on the pre-check as unknown and defer to conditional PutObject (which will
-      // surface a real 403 if s3:PutObject is missing).
-      if (!isS3NotFoundError(err) && !isS3ForbiddenError(err)) throw err;
+      if (!isS3NotFoundError(err)) throw err;
     }
     if (alreadyExists) throw new StorageAlreadyExistsError(path);
 
@@ -214,7 +209,24 @@ export class S3Storage implements StorageBackend {
         Metadata: { [WRITE_NONCE_HEADER]: nonce },
       }));
     } catch (err) {
-      if (isS3PreconditionError(err)) throw new StorageAlreadyExistsError(path);
+      const is412 = isS3PreconditionFailed(err);
+      const is409 = isS3ConditionalConflict(err);
+      if (is412 || is409) {
+        // An AWS SDK retry after a committed first PUT can return 412 for our own object,
+        // and 409 ConditionalRequestConflict can also follow a concurrent DELETE leaving the key absent.
+        let probeRes;
+        try {
+          probeRes = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: path }));
+        } catch (probeErr) {
+          if (isS3NotFoundError(probeErr)) {
+            if (is412) throw new StorageAlreadyExistsError(path);
+            throw err;
+          }
+          throw err;
+        }
+        if (extractWriteNonce(probeRes.Metadata) === nonce) return;
+        throw new StorageAlreadyExistsError(path);
+      }
       throw err;
     }
 
@@ -223,7 +235,7 @@ export class S3Storage implements StorageBackend {
       headRes = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: path }));
     } catch (err) {
       if (isS3NotFoundError(err)) {
-        throw new StorageAlreadyExistsError(path, 'object missing during write-nonce read-back verification');
+        throw new Error(`S3 uploadExclusive verification failed: object ${path} missing on read-back; creation outcome is indeterminate`);
       }
       throw err;
     }
@@ -260,7 +272,7 @@ export class S3Storage implements StorageBackend {
       );
     } catch (err) {
       if (isS3NotFoundError(err)) {
-        throw new StorageAlreadyExistsError(path, 'object missing during GetObject read-back verification');
+        throw new Error(`S3 uploadExclusive verification failed: object ${path} missing during GetObject read-back; creation outcome is indeterminate`);
       }
       throw err;
     }
@@ -363,7 +375,8 @@ export class S3Storage implements StorageBackend {
         ...(continuationToken ? { ContinuationToken: continuationToken } : {}),
       }));
       for (const obj of res.Contents || []) {
-        if (!obj.Key || obj.Key.endsWith('/')) continue;
+        if (!obj.Key) continue;
+        if (obj.Key.endsWith('/') && (obj.Size === 0 || obj.Size === undefined)) continue;
         if (normalizedPrefix && !obj.Key.startsWith(normalizedPrefix)) continue;
         const lastModifiedMs = parseLastModifiedMs(obj.LastModified);
         results.push({
