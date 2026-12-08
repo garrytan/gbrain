@@ -12,6 +12,8 @@ import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts'
 import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
 
 export interface FactsStatementMembers {
+  listActiveFactsForEntity(sourceId: string, entitySlug: string, limit: number): Promise<FactsCycleSql.EvidenceFactRow[]>;
+  readFactSubject(id: number): Promise<FactsCycleSql.FactSubjectRow | null>;
   expireFactSuperseded(factId: number, validUntil: string | null): Promise<void>;
   expireFactAtDate(factId: number, today: string): Promise<void>;
   listPurgeVersionBodies(query: SegmentedPurgeWritesSql.PurgeVersionBodyQuery): Promise<SegmentedPurgeWritesSql.PurgeVersionBodyRow[]>;

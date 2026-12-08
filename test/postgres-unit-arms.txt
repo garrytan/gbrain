@@ -181,6 +181,7 @@ test/engine-parity/extraction.test.ts
 test/engine-parity/fact-expiry-direct.test.ts
 test/engine-parity/fact-preimages-direct.test.ts
 test/engine-parity/fact-purge-writes-direct.test.ts
+test/engine-parity/fact-subject-reads-direct.test.ts
 test/engine-parity/fact-write-reads-direct.test.ts
 test/engine-parity/facts.test.ts
 test/engine-parity/fence-checkpoint-writes.test.ts
