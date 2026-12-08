@@ -12,7 +12,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { describe, expect, test } from 'bun:test';
-import { loadConfig, saveConfig } from '../src/core/config.ts';
+import { configDir, loadConfig, saveConfig } from '../src/core/config.ts';
+import { readGbrainEnvFileValues } from '../src/core/gbrain-env-file.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 /**
@@ -131,5 +132,20 @@ describe('loadConfig — ~/.gbrain/.env secrets file (#3893)', () => {
       const cfg = loadConfig();
       expect(cfg?.engine).toBe('pglite');
     });
+  });
+
+  test('readGbrainEnvFileValues parses ~/.gbrain/.env read-only without mutating process.env', async () => {
+    await withEnvFile(
+      'DATABASE_URL="postgres://alice:secret@db.acme-example.internal:5432/brain"\nGBRAIN_TEST_RO_ONLY=hello\n',
+      { DATABASE_URL: undefined, GBRAIN_TEST_RO_ONLY: undefined },
+      () => {
+        const values = readGbrainEnvFileValues(configDir);
+        expect(values.DATABASE_URL).toBe('postgres://alice:secret@db.acme-example.internal:5432/brain');
+        expect(values.GBRAIN_TEST_RO_ONLY).toBe('hello');
+        expect(process.env.DATABASE_URL).toBeUndefined();
+        expect(process.env.GBRAIN_TEST_RO_ONLY).toBeUndefined();
+      },
+    );
+    expect(readGbrainEnvFileValues(() => { throw new Error('bad dir'); })).toEqual({});
   });
 });

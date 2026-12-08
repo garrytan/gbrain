@@ -25,7 +25,9 @@ import {
   readProcessCommand,
   type AutopilotLockProbeDeps,
 } from '../../core/autopilot-lock.ts';
-import { loadConfig, loadConfigFileOnly, type GBrainConfig } from '../../core/config.ts';
+import { configDir, loadConfig, loadConfigFileOnly, type GBrainConfig } from '../../core/config.ts';
+import { readGbrainEnvFileValues } from '../../core/gbrain-env-file.ts';
+import { databaseUrlFingerprint } from '../../core/autopilot-heartbeat.ts';
 import { resolveBrainId } from '../../core/brain-resolver.ts';
 import { getCliOptions } from '../../core/cli-options.ts';
 import { serr } from '../../core/console-prefix.ts';
@@ -34,7 +36,8 @@ import { msysToNativePath } from '../../core/path-confine.ts';
 import { readManagedMode } from '../../core/persistence/ownership.ts';
 import { managedFilesystemDatastorePath } from '../../core/persistence/filesystem-guard.ts';
 import { canonicalFilesystemPath } from '../../core/persistence/root-registry.ts';
-import { hostIdFor } from '../../core/persistence/identity.ts';
+import { existingHostIdFor, hostIdFor } from '../../core/persistence/identity.ts';
+import { listHostConsumers } from '../../core/persistence/consumer-heartbeat.ts';
 import { inspectLockHolder, type LockHolderInfo } from '../../core/pglite-lock.ts';
 import { localBrainEngine } from '../../core/persistence/resident-owner.ts';
 import { automaticGitPullDisabled } from '../../core/persistence/automatic-sync-policy.ts';
@@ -106,7 +109,8 @@ function isPostgresKind(kind: BrainEngine['kind']): boolean {
       return false;
     default: {
       const unreachable: never = kind;
-      return unreachable;
+      void unreachable;
+      return false;
     }
   }
 }
@@ -129,7 +133,8 @@ export interface LiveAutopilotGuardDeps {
   brainId?: string;
   explicitBrain?: string | null;
   hostConfig?: { engine?: string; database_url?: string } | null;
-  hostFileConfig?: { engine?: string; database_url?: string } | null;
+  hostFileConfig?: { engine?: string; database_url?: string; database_path?: string } | null;
+  hostEnvFile?: Record<string, string> | null;
   readWorkers?: () => Array<{ queue: string }>;
   isInMemoryEngine?: (engine: BrainEngine) => boolean;
 }
@@ -207,34 +212,205 @@ function formatAutopilotNextCommands(
   return { statusCmd, jobsCmd, verifyCmd, foregroundCmd, checkLine, overrideLine };
 }
 
-function localAutopilotAppliesToEngine(engine: BrainEngine, deps: LiveAutopilotGuardDeps): boolean {
+function sameDatabaseUrlTarget(a: string | null | undefined, b: string | null | undefined): boolean {
+  const ta = a?.trim() || null;
+  const tb = b?.trim() || null;
+  if (!ta || !tb) return false;
+  if (ta === tb) return true;
+  const fpA = databaseUrlFingerprint(ta);
+  const fpB = databaseUrlFingerprint(tb);
+  return fpA !== null && fpA === fpB;
+}
+
+function activePostgresUrlForEngine(
+  engine: BrainEngine,
+  cfg: { database_url?: string } | null | undefined,
+  deps: LiveAutopilotGuardDeps,
+): string | null {
+  if (deps.hostConfig !== undefined) return deps.hostConfig?.database_url?.trim() || null;
+  const connected = (engine as { connectedDatabaseUrl?: string }).connectedDatabaseUrl?.trim();
+  return connected || cfg?.database_url?.trim() || null;
+}
+
+function resolvePersistedPostgresHostConfig(deps: LiveAutopilotGuardDeps): {
+  url: string | null;
+  conflictingEngine: boolean;
+} {
+  const fileCfg = deps.hostFileConfig !== undefined ? deps.hostFileConfig : loadConfigFileOnly();
+  const envFileValues = deps.hostEnvFile !== undefined
+    ? deps.hostEnvFile
+    : (deps.hostFileConfig !== undefined ? null : readGbrainEnvFileValues(configDir));
+  const envFileUrl = envFileValues
+    ? (envFileValues.GBRAIN_DATABASE_URL?.trim() || envFileValues.DATABASE_URL?.trim() || null)
+    : null;
+  const fileUrl = fileCfg?.database_url?.trim() || null;
+  const configuredEngine = fileCfg?.engine as BrainEngine['kind'] | undefined;
+  const configuredNonPostgres = configuredEngine !== undefined && !isPostgresKind(configuredEngine);
+  const conflictingEngine = !envFileUrl && (
+    configuredNonPostgres
+    || Boolean(!configuredEngine && fileCfg?.database_path && !fileUrl)
+  );
+  return { url: envFileUrl ?? fileUrl, conflictingEngine };
+}
+
+function localHostScopeMatchesEngine(
+  engine: BrainEngine,
+  deps: LiveAutopilotGuardDeps,
+): { ok: boolean; cfg: { engine?: string; database_url?: string } | null } {
   const brainId = deps.brainId ?? resolveBrainId(getCliOptions().brain);
-  if (brainId !== 'host') return false;
-  if (deps.probeLocal) {
-    // Even with an injected probe in tests, honor explicit Postgres DB-URL mismatch checks.
-    if (isPostgresKind(engine.kind) && deps.hostConfig !== undefined && deps.hostFileConfig !== undefined) {
-      const activeUrl = deps.hostConfig?.database_url?.trim() || null;
-      const fileUrl = deps.hostFileConfig?.database_url?.trim() || null;
-      if (activeUrl && activeUrl !== fileUrl) return false;
-    }
-    return true;
-  }
+  if (brainId !== 'host') return { ok: false, cfg: null };
   const isInMemory = deps.isInMemoryEngine
     ? deps.isInMemoryEngine(engine)
     : isSingleOwnerKind(engine.kind) && !managedFilesystemDatastorePath(engine);
-  if (isInMemory) return false;
+  if (isInMemory) return { ok: false, cfg: null };
   const cfg = deps.hostConfig !== undefined ? deps.hostConfig : loadConfig();
-  if (cfg?.engine && cfg.engine !== engine.kind) return false;
-  // On Postgres, a local host autopilot lock only applies to the database URL saved in
-  // the host config file; an env override (GBRAIN_DATABASE_URL / DATABASE_URL) targeting
-  // a different Postgres database must rely on DB-level notifier rows in THAT database.
-  if (isPostgresKind(engine.kind)) {
-    const fileCfg = deps.hostFileConfig !== undefined ? deps.hostFileConfig : loadConfigFileOnly();
-    const activeUrl = cfg?.database_url?.trim() || null;
-    const fileUrl = fileCfg?.database_url?.trim() || null;
-    if (!fileUrl || (activeUrl && activeUrl !== fileUrl)) return false;
+  if (cfg?.engine && cfg.engine !== engine.kind) return { ok: false, cfg };
+  return { ok: true, cfg };
+}
+
+async function hasLiveSameHostPostgresEvidence(engine: BrainEngine): Promise<boolean> {
+  if (!hasCapability(engine, 'raw_sql')) return false;
+  let hostId: string | null = null;
+  try {
+    hostId = existingHostIdFor(engine);
+  } catch { // silent-read-ok: missing or unreadable host.json means same-host DB corroboration is unavailable
+    return false;
   }
-  return true;
+  if (!hostId) return false;
+  const consumersProbe = await probeRead(() => listHostConsumers(engine, hostId));
+  if (consumersProbe.ok && consumersProbe.value.some((c) => c.liveness === 'live' && !c.self)) {
+    return true;
+  }
+  const rowsProbe = await probeRead(() => engine.readNotifierStatusRows(null));
+  return Boolean(
+    rowsProbe.ok
+    && rowsProbe.value.some((r) => r.owner_host_id === hostId && truthy(r.lease_live)),
+  );
+}
+
+async function corroborateLegacyContainerPostgresAutopilot(
+  engine: BrainEngine,
+  localResult: Extract<LiveAutopilotStatus, { live: true }>,
+  deps: LiveAutopilotGuardDeps,
+): Promise<boolean> {
+  if (await hasLiveSameHostPostgresEvidence(engine)) return true;
+  const autopilotRepoPath = localResult.repo_path
+    ?? extractAutopilotRepoFromCommand((deps.lockProbeDeps?.readProcessCommand ?? readProcessCommand)(localResult.pid));
+  if (!autopilotRepoPath) return false;
+  const repoCfgProbe = await probeRead(() => engine.getConfig('sync.repo_path'));
+  if (repoCfgProbe.ok && repoCfgProbe.value && sameLocalPath(autopilotRepoPath, repoCfgProbe.value)) {
+    return true;
+  }
+  const sourcesProbe = await probeRead(() => engine.listAllSources({ includeArchived: false }));
+  return Boolean(
+    sourcesProbe.ok
+    && sourcesProbe.value.some((s) => Boolean(s.local_path) && sameLocalPath(autopilotRepoPath, s.local_path!)),
+  );
+}
+
+async function localAutopilotMatchesPostgresEngine(
+  engine: BrainEngine,
+  localResult: Extract<LiveAutopilotStatus, { live: true }>,
+  cfg: { engine?: string; database_url?: string } | null,
+  deps: LiveAutopilotGuardDeps,
+): Promise<boolean> {
+  if (localResult.engine && localResult.engine !== engine.kind) return false;
+  const activeUrl = activePostgresUrlForEngine(engine, cfg, deps);
+
+  // Tier 1: Authoritative target metadata written by the live autopilot daemon's heartbeat.
+  if (localResult.db_url_sha256 && activeUrl) {
+    const activeFp = databaseUrlFingerprint(activeUrl);
+    if (activeFp && localResult.db_url_sha256 !== activeFp) return false;
+    if (localResult.brain_id && typeof engine.readPersistenceBrainId === 'function') {
+      const brainIdProbe = await probeRead(() => engine.readPersistenceBrainId());
+      if (brainIdProbe.ok && brainIdProbe.value && brainIdProbe.value !== localResult.brain_id) return false;
+    }
+    return true;
+  }
+  if (localResult.brain_id && typeof engine.readPersistenceBrainId === 'function') {
+    const brainIdProbe = await probeRead(() => engine.readPersistenceBrainId());
+    if (brainIdProbe.ok && brainIdProbe.value) {
+      return brainIdProbe.value === localResult.brain_id;
+    }
+  }
+
+  // Tier 2: Persisted host config (~/.gbrain/.env + ~/.gbrain/config.json) for pre-restart/legacy daemons.
+  const persisted = resolvePersistedPostgresHostConfig(deps);
+  if (persisted.conflictingEngine) return false;
+  if (persisted.url) {
+    if (activeUrl && !sameDatabaseUrlTarget(activeUrl, persisted.url)) return false;
+    return true;
+  }
+
+  // Tier 3: Pure container-env Postgres host running a legacy/pre-restart daemon without target metadata.
+  return await corroborateLegacyContainerPostgresAutopilot(engine, localResult, deps);
+}
+
+async function resolveLocalAutopilotForEngine(
+  engine: BrainEngine,
+  deps: LiveAutopilotGuardDeps,
+): Promise<{ applicable: boolean; localResult: LiveAutopilotStatus | null }> {
+  const brainId = deps.brainId ?? resolveBrainId(getCliOptions().brain);
+  if (brainId !== 'host') return { applicable: false, localResult: null };
+
+  if (deps.probeLocal) {
+    const localResult = deps.probeLocal();
+    if (isPostgresKind(engine.kind)) {
+      if (localResult.live && (localResult.engine || localResult.db_url_sha256 || localResult.brain_id)) {
+        const cfg = deps.hostConfig !== undefined ? deps.hostConfig : loadConfig();
+        const matched = await localAutopilotMatchesPostgresEngine(engine, localResult, cfg, deps);
+        if (!matched) return { applicable: false, localResult: null };
+      } else if (deps.hostConfig !== undefined && deps.hostFileConfig !== undefined) {
+        const persisted = resolvePersistedPostgresHostConfig(deps);
+        const activeUrl = deps.hostConfig?.database_url?.trim() || null;
+        if (persisted.conflictingEngine) return { applicable: false, localResult: null };
+        if (activeUrl && !sameDatabaseUrlTarget(activeUrl, persisted.url)) {
+          return { applicable: false, localResult: null };
+        }
+      }
+    }
+    return { applicable: true, localResult };
+  }
+
+  const scope = localHostScopeMatchesEngine(engine, deps);
+  if (!scope.ok) return { applicable: false, localResult: null };
+
+  const localResult = probeLiveAutopilot();
+  if (!isPostgresKind(engine.kind)) {
+    if (localResult.live && localResult.engine && localResult.engine !== engine.kind) {
+      return { applicable: false, localResult: null };
+    }
+    return { applicable: true, localResult };
+  }
+
+  if (!localResult.live) {
+    const persisted = resolvePersistedPostgresHostConfig(deps);
+    if (persisted.conflictingEngine) return { applicable: false, localResult: null };
+    const activeUrl = activePostgresUrlForEngine(engine, scope.cfg, deps);
+    if (persisted.url && activeUrl && !sameDatabaseUrlTarget(activeUrl, persisted.url)) {
+      return { applicable: false, localResult: null };
+    }
+    return { applicable: true, localResult };
+  }
+
+  const matched = await localAutopilotMatchesPostgresEngine(engine, localResult, scope.cfg, deps);
+  return matched ? { applicable: true, localResult } : { applicable: false, localResult: null };
+}
+
+async function localHostMatchesEngineForWorkers(
+  engine: BrainEngine,
+  deps: LiveAutopilotGuardDeps,
+): Promise<boolean> {
+  const scope = localHostScopeMatchesEngine(engine, deps);
+  if (!scope.ok) return false;
+  if (!isPostgresKind(engine.kind)) return true;
+  const persisted = resolvePersistedPostgresHostConfig(deps);
+  if (persisted.conflictingEngine) return false;
+  const activeUrl = activePostgresUrlForEngine(engine, scope.cfg, deps);
+  if (persisted.url) {
+    return !activeUrl || sameDatabaseUrlTarget(activeUrl, persisted.url);
+  }
+  return await hasLiveSameHostPostgresEvidence(engine);
 }
 
 const truthy = (v: unknown): boolean => v === true || v === 't' || v === 1;
@@ -297,26 +473,23 @@ export async function detectLiveAutopilotForSync(
   const canReadRawNotifier = Boolean(deps.readNotifier) || hasCapability(engine, 'raw_sql');
   const readNotifier = deps.readNotifier ?? readNotifierBlock;
 
-  let localResult: LiveAutopilotStatus | null = null;
-  if (localAutopilotAppliesToEngine(engine, deps)) {
-    localResult = (deps.probeLocal ?? probeLiveAutopilot)();
-    if (localResult.live) {
-      const notifierProbe = canReadRawNotifier
-        ? await probeRead(() => readNotifier(engine, sourceId))
-        : ({ ok: true, value: null } as const);
-      return {
-        autopilot: {
-          source: 'local_daemon',
-          resident_kind: 'autopilot',
-          pid: localResult.pid,
-          heartbeat_age_seconds: localResult.heartbeat_age_seconds,
-          stale_after_seconds: localResult.stale_after_seconds,
-          phase: localResult.phase,
-          next_tick_at: localResult.next_tick_at,
-        },
-        notifier: notifierProbe.ok ? notifierProbe.value : null,
-      };
-    }
+  const { applicable: localApplicable, localResult } = await resolveLocalAutopilotForEngine(engine, deps);
+  if (localApplicable && localResult?.live) {
+    const notifierProbe = canReadRawNotifier
+      ? await probeRead(() => readNotifier(engine, sourceId))
+      : ({ ok: true, value: null } as const);
+    return {
+      autopilot: {
+        source: 'local_daemon',
+        resident_kind: 'autopilot',
+        pid: localResult.pid,
+        heartbeat_age_seconds: localResult.heartbeat_age_seconds,
+        stale_after_seconds: localResult.stale_after_seconds,
+        phase: localResult.phase,
+        next_tick_at: localResult.next_tick_at,
+      },
+      notifier: notifierProbe.ok ? notifierProbe.value : null,
+    };
   }
 
   // Without raw_sql (e.g., Rust engine), skip raw-SQL DB notifier reads so this
@@ -568,7 +741,11 @@ async function hasQueueWorkerForAutopilot(
 
   // 2. Local worker registry confirms a live `gbrain jobs work` process on queue 'default'
   //    for this brain (covers standalone, supervised, and autopilot-spawned workers).
-  if (deps.readWorkers !== undefined || localAutopilotAppliesToEngine(engine, deps)) {
+  if (
+    deps.readWorkers !== undefined
+    || detected.autopilot.source === 'local_daemon'
+    || await localHostMatchesEngineForWorkers(engine, deps)
+  ) {
     const readW = deps.readWorkers ?? (() => readWorkers(() => null));
     try {
       if (readW().some((w) => w.queue === 'default')) return true;

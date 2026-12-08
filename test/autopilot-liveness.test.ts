@@ -6,6 +6,7 @@ import {
   DEFAULT_AUTOPILOT_STALE_AFTER_SECONDS,
   probeLiveAutopilot,
 } from '../src/commands/autopilot-liveness.ts';
+import { databaseUrlFingerprint } from '../src/core/autopilot-heartbeat.ts';
 
 const dirs: string[] = [];
 function makeTempHome(): string {
@@ -297,6 +298,67 @@ describe('probeLiveAutopilot', () => {
       phase: 'sleep',
       next_tick_at: new Date(nowMs + 285_000).toISOString(),
       repo_path: '/tmp/acme-example-brain',
+    });
+  });
+
+  test('propagates engine, brain_id, and db_url_sha256 from PID-matched heartbeat and normalizes URL fingerprints without credentials', () => {
+    const fp1 = databaseUrlFingerprint('postgres://alice:secret-one@DB.Acme-Example.Internal:5432/brain_main?sslmode=require');
+    const fp2 = databaseUrlFingerprint('postgresql://alice:secret-two@db.acme-example.internal/brain_main?application_name=gbrain');
+    const fpOtherDb = databaseUrlFingerprint('postgres://alice:secret-one@db.acme-example.internal:5432/brain_other');
+    const fpSearchPath = databaseUrlFingerprint('postgres://alice:secret-one@db.acme-example.internal:5432/brain_main?options=-csearch_path=tenant_a');
+    expect(fp1).toMatch(/^[0-9a-f]{64}$/);
+    expect(fp1).toBe(fp2);
+    expect(fp1).not.toBe(fpOtherDb);
+    expect(fp1).not.toBe(fpSearchPath);
+    expect(databaseUrlFingerprint(null)).toBeNull();
+    expect(databaseUrlFingerprint('   ')).toBeNull();
+
+    const dir = makeTempHome();
+    const lockPath = join(dir, 'autopilot.lock');
+    const heartbeatPath = join(dir, 'autopilot.heartbeat.json');
+    const nowMs = Date.parse('2026-12-07T19:00:00.000Z');
+    const lockTime = new Date(nowMs - 10_000);
+    writeFileSync(lockPath, '42424\n');
+    utimesSync(lockPath, lockTime, lockTime);
+    writeFileSync(
+      heartbeatPath,
+      JSON.stringify({
+        pid: 42424,
+        written_at: new Date(nowMs - 9_000).toISOString(),
+        phase: 'sleep',
+        interval_s: 300,
+        base_interval_s: 300,
+        next_tick_at: new Date(nowMs + 290_000).toISOString(),
+        repo_path: '/tmp/acme-example-brain',
+        engine: 'postgres',
+        brain_id: '11111111-2222-3333-4444-555555555555',
+        db_url_sha256: fp1!.toUpperCase(),
+      }) + '\n',
+    );
+
+    const res = probeLiveAutopilot({
+      lockPath,
+      heartbeatPath,
+      disabledPath: join(dir, 'autopilot-disabled'),
+      isPaused: () => false,
+      nowMs,
+      currentPid: 99999,
+      lockProbeDeps: {
+        isPidAlive: (pid) => pid === 42424,
+        readProcessCommand: () => 'gbrain autopilot --interval 300',
+      },
+    });
+    expect(res).toEqual({
+      live: true,
+      pid: 42424,
+      heartbeat_age_seconds: 10,
+      stale_after_seconds: 600,
+      phase: 'sleep',
+      next_tick_at: new Date(nowMs + 290_000).toISOString(),
+      repo_path: '/tmp/acme-example-brain',
+      engine: 'postgres',
+      brain_id: '11111111-2222-3333-4444-555555555555',
+      db_url_sha256: fp1,
     });
   });
 });

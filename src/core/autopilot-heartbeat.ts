@@ -12,8 +12,11 @@
  * - no sidecar, one written by another pid than the lock holder, or one older than the lock (a daemon binary that
  *   does not write it): the caller's flag, as before.
  */
+import { createHash } from 'node:crypto';
 import { readFileSync, renameSync, statSync, writeFileSync } from 'fs';
 import { autopilotHeartbeatPath, autopilotLockPath } from './autopilot-paths.ts';
+
+export type AutopilotHeartbeatEngine = 'postgres' | 'pglite' | 'rust';
 
 export interface AutopilotHeartbeat {
   pid: number;
@@ -25,6 +28,44 @@ export interface AutopilotHeartbeat {
   next_tick_at: string | null;
   /** Absolute path to the repo checkout this daemon syncs in its cycle (optional for older daemons). */
   repo_path?: string | null;
+  /** Engine kind the daemon is connected to (optional for older daemons). */
+  engine?: AutopilotHeartbeatEngine | null;
+  /** Persistence brain UUID the daemon is connected to (optional for older daemons). */
+  brain_id?: string | null;
+  /** Credential-free SHA-256 fingerprint of the Postgres target URL (optional for older daemons). */
+  db_url_sha256?: string | null;
+}
+
+const BEHAVIOR_URL_PARAMS = new Set(['search_path', 'options', 'currentSchema']);
+const VALID_ENGINES = new Set<AutopilotHeartbeatEngine>(['postgres', 'pglite', 'rust']);
+const SHA256_HEX = /^[0-9a-f]{64}$/i;
+
+/**
+ * Credential-free SHA-256 fingerprint of a database URL's target identity
+ * (normalized scheme, lowercase host, port, database path, user, and schema
+ * routing params; passwords and non-behavioral query params are stripped).
+ */
+export function databaseUrlFingerprint(databaseUrl: string | null | undefined): string | null {
+  const trimmed = typeof databaseUrl === 'string' ? databaseUrl.trim() : '';
+  if (!trimmed) return null;
+  let canonical: string;
+  try {
+    const url = new URL(trimmed);
+    const params = [...url.searchParams.entries()]
+      .filter(([key]) => BEHAVIOR_URL_PARAMS.has(key))
+      .sort(([a, av], [b, bv]) => (a === b ? av.localeCompare(bv) : a.localeCompare(b)));
+    canonical = JSON.stringify({
+      protocol: url.protocol === 'postgres:' ? 'postgresql:' : url.protocol.toLowerCase(),
+      host: url.hostname.toLowerCase(),
+      port: url.port || '5432',
+      database: decodeURIComponent(url.pathname) || '/',
+      user: decodeURIComponent(url.username),
+      params: new URLSearchParams(params).toString(),
+    });
+  } catch {
+    canonical = `unparsed:${trimmed}`;
+  }
+  return createHash('sha256').update(canonical).digest('hex');
 }
 
 /** Best-effort: a heartbeat that cannot be written leaves --status on the flag fallback. */
@@ -43,9 +84,19 @@ export function readAutopilotHeartbeat(path = autopilotHeartbeatPath()): Autopil
     if (typeof raw.pid !== 'number' || typeof raw.written_at !== 'string' || (raw.phase !== 'cycle' && raw.phase !== 'sleep')
       || typeof raw.base_interval_s !== 'number') return null;
     const repoPath = typeof raw.repo_path === 'string' && raw.repo_path.trim().length > 0 ? raw.repo_path.trim() : null;
+    const engine = typeof raw.engine === 'string' && VALID_ENGINES.has(raw.engine as AutopilotHeartbeatEngine)
+      ? (raw.engine as AutopilotHeartbeatEngine)
+      : null;
+    const brainId = typeof raw.brain_id === 'string' && raw.brain_id.trim().length > 0 ? raw.brain_id.trim() : null;
+    const dbUrlSha256 = typeof raw.db_url_sha256 === 'string' && SHA256_HEX.test(raw.db_url_sha256.trim())
+      ? raw.db_url_sha256.trim().toLowerCase()
+      : null;
     return { pid: raw.pid, written_at: raw.written_at, phase: raw.phase, interval_s: typeof raw.interval_s === 'number' ? raw.interval_s : null,
       base_interval_s: raw.base_interval_s, next_tick_at: typeof raw.next_tick_at === 'string' ? raw.next_tick_at : null,
-      ...(repoPath ? { repo_path: repoPath } : {}) };
+      ...(repoPath ? { repo_path: repoPath } : {}),
+      ...(engine ? { engine } : {}),
+      ...(brainId ? { brain_id: brainId } : {}),
+      ...(dbUrlSha256 ? { db_url_sha256: dbUrlSha256 } : {}) };
   } catch { return null; }
 }
 
