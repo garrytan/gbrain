@@ -126,8 +126,7 @@ thousands of pages. The answer is almost always there.
 - **User's direct statements are highest-authority data.** The brain captures
   what the user said in meetings, conversations, and notes. External sources
   are supplementary.
-- **After any brain page write:** trigger a sync so new pages are searchable.
-  In OpenClaw: `gbrain__sync_brain`. From CLI: `gbrain sync --no-pull`.
+- **After any brain page write:** when `gbrain autopilot` or on-commit sync is live, verify with `gbrain get <slug>` / `gbrain sync status --source <id>` or nudge with `gbrain sync trigger --source <id>` instead of running a blocking bare `gbrain sync`. Without autopilot: `gbrain sync --source <id> --no-pull` (or `gbrain__sync_brain` in OpenClaw).
 - **Bank every notable external API pull** via `gbrain capture` into the inbox
   before the conversation moves on — the cycle enriches it later. A lookup you
   paid for and didn't bank is a lookup you'll pay for again.

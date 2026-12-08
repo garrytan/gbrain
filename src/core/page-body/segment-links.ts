@@ -27,6 +27,7 @@ import { datedLines, narrativeRefs } from '../link-temporal-evidence.ts';
 import { rangedRelationLines } from '../link-effective.ts';
 import type { TemporalBody } from '../link-temporal-apply.ts';
 import { PageRegexBudget } from '../schema-pack/redos-guard.ts';
+import { collectPlainColonSpeakerKeys, isAttendanceOriginPage, isTranscriptLikeOrigin, transcriptSectionLevelFromHeadings } from '../attendance-extraction.ts';
 import type { PageType } from '../types.ts';
 import { bodyBlocks, detachedValue, segmentedPassWork, type BodyBlock, type BodyBlockOptions } from './segment-blocks.ts';
 import { commitRuns, derivationScope, keyDigest, planRuns, readRuns, runIdentity, SEGMENT_PIPELINE_VERSIONS, type DeriveRun } from './segment-derive.ts';
@@ -141,25 +142,41 @@ export async function segmentedRoleText(engine: BrainEngine, page: { id: number;
 export async function extractSegmentedPageLinks(engine: BrainEngine, page: SegmentedLinkPage, resolver: SlugResolver,
   opts: ExtractPageLinksOptions & BodyBlockOptions & { temporal?: boolean; onBlock?: (block: BodyBlock) => void } = {}): Promise<PageLinksResult & { temporalBody?: TemporalBody }> {
   const roleText = opts.roleText ?? await segmentedRoleText(engine, page, opts);
+  let plainColonMinSpeakers = opts.plainColonMinSpeakers;
+  if (!opts.skipBodyLinks && plainColonMinSpeakers === undefined && resolver.resolveAttendance
+    && isAttendanceOriginPage({ type: page.type, slug: page.slug, frontmatter: page.frontmatter })) {
+    const isTranscriptLike = isTranscriptLikeOrigin({ type: page.type, slug: page.slug, frontmatter: page.frontmatter });
+    const speakers = new Set<string>();
+    let transcriptLevel: number | null = null;
+    for await (const block of bodyBlocks(engine, page, opts)) {
+      transcriptLevel = collectPlainColonSpeakerKeys(block.text, isTranscriptLike, speakers, 2, transcriptLevel);
+      if (speakers.size >= 2) break;
+    }
+    if (speakers.size >= 2) plainColonMinSpeakers = 1;
+  }
   const regexBudget = opts.regexBudget ?? new PageRegexBudget();
   const kept = new Map<string, BodyLinkCandidate & { seq: number }>();
   const temporalBody: TemporalBody = { lines: [], narrative: [], ranged: [] };
   let seq = 0;
   let attendanceComplete = true;
-  for await (const w of bodyWindows(engine, page, opts)) {
-    const body = await extractBodyLinks(page.slug, w.text, page.type, resolver,
-      { ...opts, roleText, regexBudget, window: { start: w.start, end: w.end, offset: w.offset } });
-    attendanceComplete &&= body.attendanceComplete;
-    opts.onBlock?.(w.block);
-    for (const link of body.links) {
-      const key = candidateKey(link.candidate);
-      const prior = kept.get(key);
-      if (!prior || link.pass < prior.pass || (link.pass === prior.pass && link.index < prior.index)) kept.set(key, { ...detachedValue(link), seq: seq++ });
+  if (!opts.skipBodyLinks || opts.onBlock || opts.temporal) {
+    for await (const w of bodyWindows(engine, page, opts)) {
+      if (!opts.skipBodyLinks) {
+        const body = await extractBodyLinks(page.slug, w.text, page.type, resolver,
+          { ...opts, frontmatter: page.frontmatter, plainColonMinSpeakers, roleText, regexBudget, window: { start: w.start, end: w.end, offset: w.offset } });
+        attendanceComplete &&= body.attendanceComplete;
+        for (const link of body.links) {
+          const key = candidateKey(link.candidate);
+          const prior = kept.get(key);
+          if (!prior || link.pass < prior.pass || (link.pass === prior.pass && link.index < prior.index)) kept.set(key, { ...detachedValue(link), seq: seq++ });
+        }
+      }
+      opts.onBlock?.(w.block);
+      if (!opts.temporal) continue;
+      temporalBody.lines.push(...detachedValue(datedLines(w.block.text)));
+      if (w.block.region === 'truth') temporalBody.narrative.push(...detachedValue(narrativeRefs(w.block.text)));
+      for (const line of rangedRelationLines(w.text)) if (line.start >= w.start && line.start < w.end) temporalBody.ranged.push(detachedValue({ ...line, start: line.start + w.offset }));
     }
-    if (!opts.temporal) continue;
-    temporalBody.lines.push(...detachedValue(datedLines(w.block.text)));
-    if (w.block.region === 'truth') temporalBody.narrative.push(...detachedValue(narrativeRefs(w.block.text)));
-    for (const line of rangedRelationLines(w.text)) if (line.start >= w.start && line.start < w.end) temporalBody.ranged.push(detachedValue({ ...line, start: line.start + w.offset }));
   }
   const fm = await frontmatterLinks(page.slug, page.frontmatter, page.type, resolver, opts);
   const body = [...kept.values()].sort((a, b) => a.pass - b.pass || a.index - b.index || a.seq - b.seq).map(link => link.candidate);
@@ -183,12 +200,15 @@ interface LinkRunOutput {
   links: BodyLinkCandidate[];
   attendance: boolean;
   temporal: TemporalBody;
-  /** The answers the extraction read, so a run is reused only while they hold: basename matches and target types. */
+  /** The answers the extraction read, so a run is reused only while they hold: basename matches, attendance lookups, and target types. */
   basenames: Array<[string, string[]]>;
+  attendees?: Array<[string, string | null]>;
   types: Array<[string, string | null, string | null]>;
+  plainSpeakers?: string[];
+  plainSpeakersTranscriptLike?: boolean;
 }
 
-type RunInfo = Pick<LinkRunOutput, 'chars' | 'roles' | 'headsIn' | 'headsOut' | 'head' | 'tail'>;
+type RunInfo = Pick<LinkRunOutput, 'chars' | 'roles' | 'headsIn' | 'headsOut' | 'head' | 'tail' | 'plainSpeakers' | 'plainSpeakersTranscriptLike'>;
 
 const heads = (open: ReadonlyArray<string | null | undefined>): Array<string | null> => Array.from(open, h => h ?? null);
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -246,35 +266,42 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
 
   // The chain: each run's chars, role phrases, headings and context digests, read only where no stored output holds
   // for the headings open before it.
+  const attendanceOrigin = isAttendanceOriginPage({ type: page.type, slug: page.slug, frontmatter: page.frontmatter });
+  const transcriptLike = isTranscriptLikeOrigin({ type: page.type, slug: page.slug, frontmatter: page.frontmatter });
   const info = new Map<number, RunInfo>();
   let open: Array<string | null> = [];
-  type Reading = { run: DeriveRun; info: RunInfo; head: string; tail: string[]; tailChars: number; tailHeads: Array<string | null>; shifted: boolean };
+  type Reading = { run: DeriveRun; info: RunInfo; speakers: Set<string>; head: string; tail: string[]; tailChars: number; tailHeads: Array<string | null>; shifted: boolean };
   let reading: Reading | null = null;
   const close = () => {
     if (!reading) return;
-    const { run, info: into, head, tail, tailHeads, shifted } = reading;
+    const { run, info: into, speakers, head, tail, tailHeads, shifted } = reading;
     into.headsOut = heads(open);
     into.head = keyDigest(head);
     into.tail = keyDigest(JSON.stringify([heads(tailHeads), tail, !shifted && run.index === 0 && run.region === 'truth']));
+    into.plainSpeakers = [...speakers];
+    into.plainSpeakersTranscriptLike = transcriptLike;
     info.set(run.index, into);
     reading = null;
   };
   await readRuns(engine, scope, run => {
     close();
     const output = stored.get(run.index);
-    if (output && sameJson(output.headsIn, heads(open))) {
-      info.set(run.index, { chars: output.chars, roles: output.roles, headsIn: output.headsIn, headsOut: output.headsOut, head: output.head, tail: output.tail });
+    if (output && sameJson(output.headsIn, heads(open)) && (!attendanceOrigin || (Array.isArray(output.plainSpeakers) && output.plainSpeakersTranscriptLike === transcriptLike))) {
+      info.set(run.index, { chars: output.chars, roles: output.roles, headsIn: output.headsIn, headsOut: output.headsOut, head: output.head, tail: output.tail, plainSpeakers: output.plainSpeakers ?? [], plainSpeakersTranscriptLike: output.plainSpeakersTranscriptLike });
       open = [...output.headsOut];
       return false;
     }
-    reading = { run, info: { chars: 0, roles: [null, null, null], headsIn: heads(open), headsOut: [], head: '', tail: '' },
-      head: '', tail: [], tailChars: 0, tailHeads: heads(open), shifted: false };
+    reading = { run, info: { chars: 0, roles: [null, null, null], headsIn: heads(open), headsOut: [], head: '', tail: '', plainSpeakers: [], plainSpeakersTranscriptLike: transcriptLike },
+      speakers: new Set(), head: '', tail: [], tailChars: 0, tailHeads: heads(open), shifted: false };
     return true;
   }, (run, block) => {
     const r = run && reading;
     if (r) {
       r.info.chars += block.text.length;
       rolePriorPhrases(roleTriggerText(block.text, open)).forEach((phrase, i) => { r.info.roles[i] ??= phrase === null ? null : detachedValue(phrase); });
+      if (attendanceOrigin && r.speakers.size < 2) {
+        collectPlainColonSpeakerKeys(block.text, transcriptLike, r.speakers, 2, transcriptSectionLevelFromHeadings(open));
+      }
       if (r.head.length < CONTEXT_CHARS) r.head += block.text.slice(0, CONTEXT_CHARS - r.head.length);
       r.tail.push(block.text);
       r.tailChars += block.text.length;
@@ -302,7 +329,12 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
     for (let acc = 0; to < scope.runs.length - 1 && acc < CONTEXT_CHARS;) { acc += charsOf(to + 1) + (to === lastTruth ? separator.length : 0); to++; }
     return [from, to];
   };
-  const pageInputs = { extractor: LINK_EXTRACTOR_VERSION_TS, slug: page.slug, type: page.type, pack: base.pack ? keyDigest(canonicalJson(base.pack)) : null,
+  const allPlainSpeakers = new Set<string>();
+  for (const run of scope.runs) for (const s of info.get(run.index)!.plainSpeakers ?? []) allPlainSpeakers.add(s);
+  const sessionPlainColonMinSpeakers = attendanceOrigin && allPlainSpeakers.size >= 2 ? 1 : 2;
+  const pageInputs = { extractor: LINK_EXTRACTOR_VERSION_TS, slug: page.slug, type: page.type,
+    attendanceOrigin, transcriptLike, plainColonMinSpeakers: sessionPlainColonMinSpeakers,
+    pack: base.pack ? keyDigest(canonicalJson(base.pack)) : null,
     globalBasename: !!base.globalBasename, lineGrammar: base.lineGrammar ?? null, roleText, separator };
   // A run's windows read the last blocks of the first run in its range (with the headings open before them), every run
   // between, and the first units of the last one. The separator's place is marked, as it is a block of its own.
@@ -316,11 +348,22 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
   };
   const plan = await planRuns<LinkRunOutput>(engine, 'links', scope, inputsOf, rows);
   for (const [index, output] of [...plan.current]) {
+    let stale = false;
     for (const [name, matches] of output.basenames) {
       if (sameJson(await resolver.resolveBasenameMatches?.(name) ?? null, matches)) continue;
+      stale = true;
+      break;
+    }
+    if (!stale && output.attendees?.length) {
+      for (const [name, resolved] of output.attendees) {
+        if ((await resolver.resolveAttendance?.(name, 'people') ?? null) === resolved) continue;
+        stale = true;
+        break;
+      }
+    }
+    if (stale) {
       plan.current.delete(index);
       plan.todo.push(scope.runs[index]!);
-      break;
     }
   }
 
@@ -333,11 +376,15 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
     }
     const outputs = new Map<number, LinkRunOutput>();
     for (const run of todo) outputs.set(run.index, { ...info.get(run.index)!, links: [], attendance: true, temporal: { lines: [], narrative: [], ranged: [] }, basenames: [], types: [] });
-    type Recording = { basenames: Map<string, string[]>; types: Map<string, [string, string | null, string | null]> };
+    type Recording = { basenames: Map<string, string[]>; attendees: Map<string, string | null>; types: Map<string, [string, string | null, string | null]> };
     let recording: Recording | null = null;
     const records = new Map<number, Recording>();
     const recorded: SlugResolver = { resolve: resolver.resolve.bind(resolver),
-      ...(resolver.resolveAttendance ? { resolveAttendance: resolver.resolveAttendance.bind(resolver) } : {}),
+      ...(resolver.resolveAttendance ? { resolveAttendance: async (name: string, dirHint?: string | string[]) => {
+        const hit = await resolver.resolveAttendance!(name, dirHint);
+        recording?.attendees.set(name, hit);
+        return hit;
+      } } : {}),
       ...(resolver.resolveBasenameMatches ? { resolveBasenameMatches: async (name: string) => {
         const matches = await resolver.resolveBasenameMatches!(name);
         recording?.basenames.set(name, [...matches]);
@@ -361,10 +408,10 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
       const output = own && outputs.get(own.run.index);
       if (!own || !output) return;
       const offset = own.at - w.start;
-      recording = records.get(own.run.index) ?? { basenames: new Map(), types: new Map() };
+      recording = records.get(own.run.index) ?? { basenames: new Map(), attendees: new Map(), types: new Map() };
       records.set(own.run.index, recording);
       const body = await extractBodyLinks(page.slug, w.text, page.type, recorded,
-        { ...opts, ...(targetType ? { targetType } : {}), roleText, regexBudget, window: { start: w.start, end: w.end, offset } });
+        { ...opts, frontmatter: page.frontmatter, plainColonMinSpeakers: sessionPlainColonMinSpeakers, ...(targetType ? { targetType } : {}), roleText, regexBudget, window: { start: w.start, end: w.end, offset } });
       recording = null;
       output.attendance &&= body.attendanceComplete;
       output.links.push(...detachedValue(body.links));
@@ -390,6 +437,7 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
     for (const [index, record] of records) {
       const output = outputs.get(index)!;
       output.basenames = [...record.basenames];
+      if (record.attendees.size) output.attendees = [...record.attendees];
       output.types = [...record.types.values()];
     }
     return outputs;

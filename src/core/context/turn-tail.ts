@@ -1,0 +1,540 @@
+/**
+ * Prompt-cache mode resolution, same-turn TurnMemory memoization, and
+ * TurnTailCoordinator bridging ContextEngine.assemble() -> before_prompt_build
+ * -> before_model_request with automatic Layout B / legacy fallback.
+ */
+
+import { createHash } from 'node:crypto';
+import { loadConfigFileOnly, type GBrainConfig } from '../config.ts';
+import { currentWithdrawalVersion } from './withdrawal-version.ts';
+import { formatEphemeralTurnTail } from './model-request-tail.ts';
+
+export type PromptCacheMode = 'legacy' | 'tail_ephemeral';
+export type EphemeralDeliveryMode = 'model_request' | 'prompt_build' | 'legacy';
+
+export const PROMPT_CACHE_MODE_CONFIG_KEY = 'context.prompt_cache_mode';
+export const PROMPT_CACHE_MODE_ENV = 'GBRAIN_PROMPT_CACHE_MODE';
+
+export function parsePromptCacheMode(raw: unknown): PromptCacheMode | null {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'legacy' || normalized === 'tail_ephemeral') return normalized;
+  return null;
+}
+
+/**
+ * Resolve prompt cache mode. Precedence: GBRAIN_PROMPT_CACHE_MODE env >
+ * pluginConfig.promptCacheMode > file-plane context.prompt_cache_mode > legacy.
+ */
+export function resolvePromptCacheMode(opts?: {
+  pluginMode?: unknown;
+  config?: GBrainConfig | null;
+  env?: NodeJS.ProcessEnv;
+}): PromptCacheMode {
+  const env = opts?.env ?? process.env;
+  const envMode = parsePromptCacheMode(env[PROMPT_CACHE_MODE_ENV]);
+  if (envMode) return envMode;
+  const pluginMode = parsePromptCacheMode(opts?.pluginMode);
+  if (pluginMode) return pluginMode;
+  const cfg = opts?.config !== undefined ? opts.config : loadConfigFileOnly();
+  const cfgMode = parsePromptCacheMode(cfg?.context?.prompt_cache_mode);
+  if (cfgMode) return cfgMode;
+  return 'legacy';
+}
+
+/** Validate and persist context.prompt_cache_mode on the file plane. */
+export function setFilePromptCacheMode(
+  cfg: GBrainConfig,
+  value: string,
+  saveConfig: (c: GBrainConfig) => void,
+): { ok: true; message: string } | { ok: false; error: string } {
+  if (value !== 'legacy' && value !== 'tail_ephemeral') {
+    return {
+      ok: false,
+      error: `[config] ${PROMPT_CACHE_MODE_CONFIG_KEY} must be legacy (default: all context in systemPromptAddition) or tail_ephemeral (byte-frozen systemPromptAddition + ephemeral per-turn dynamic tail)`,
+    };
+  }
+  cfg.context = { ...(cfg.context ?? {}), prompt_cache_mode: value };
+  saveConfig(cfg);
+  return { ok: true, message: `Set ${PROMPT_CACHE_MODE_CONFIG_KEY} = ${value} (file plane: ~/.gbrain/config.json)` };
+}
+
+export interface TurnMemoryPartition {
+  brainId: string;
+  sourceIncarnation: string;
+  readerScope: string;
+  surface: string;
+  sessionId: string;
+  withdrawalVersion: number;
+}
+
+export interface TurnMemoryBuildResult<T> {
+  value: T;
+  cacheable: boolean;
+  resolvedPartition?: TurnMemoryPartition;
+}
+
+const DEFAULT_TURN_MEMORY_CAP = 64;
+
+/**
+ * Same-turn single-flight memoizer partitioned by
+ * (brainId, sourceIncarnation, readerScope, surface, sessionId, withdrawalVersion, turnId).
+ *
+ * Invariants:
+ * - Requires an explicit non-empty host turnId (never guesses across anonymous turns).
+ * - Never memoizes when bypassCache is true (e.g. host-injected resolveEntities).
+ * - Never caches partial, failed, degraded, or deadline-exceeded builds.
+ * - Never commits a result if the in-process withdrawalVersion advanced mid-flight.
+ */
+export class TurnMemory<T> {
+  private readonly cache = new Map<string, T>();
+  private readonly inflight = new Map<string, Promise<T>>();
+  private readonly maxEntries: number;
+
+  constructor(maxEntries: number = DEFAULT_TURN_MEMORY_CAP) {
+    this.maxEntries = Math.max(1, maxEntries);
+  }
+
+  static keyOf(partition: TurnMemoryPartition, turnId: string): string {
+    return JSON.stringify([
+      partition.brainId,
+      partition.sourceIncarnation,
+      partition.readerScope,
+      partition.surface,
+      partition.sessionId,
+      partition.withdrawalVersion,
+      turnId,
+    ]);
+  }
+
+  get size(): number {
+    return this.cache.size;
+  }
+
+  clear(): void {
+    this.cache.clear();
+    this.inflight.clear();
+  }
+
+  async getOrBuild(params: {
+    turnId?: string | null;
+    partition: TurnMemoryPartition;
+    bypassCache?: boolean;
+    build: () => Promise<TurnMemoryBuildResult<T>>;
+  }): Promise<T> {
+    const trimmedTurnId = typeof params.turnId === 'string' ? params.turnId.trim() : '';
+    if (params.bypassCache || !trimmedTurnId) {
+      const built = await params.build();
+      return built.value;
+    }
+    const key = TurnMemory.keyOf(params.partition, trimmedTurnId);
+    const cached = this.cache.get(key);
+    if (cached !== undefined) {
+      this.cache.delete(key);
+      this.cache.set(key, cached);
+      return cached;
+    }
+    const pending = this.inflight.get(key);
+    if (pending) return pending;
+    const work = (async (): Promise<T> => {
+      try {
+        const built = await params.build();
+        if (built.cacheable && currentWithdrawalVersion() === params.partition.withdrawalVersion) {
+          const commitKey = built.resolvedPartition
+            ? TurnMemory.keyOf(built.resolvedPartition, trimmedTurnId)
+            : key;
+          this.remember(commitKey, built.value);
+        }
+        return built.value;
+      } finally {
+        this.inflight.delete(key);
+      }
+    })();
+    this.inflight.set(key, work);
+    return work;
+  }
+
+  private remember(key: string, value: T): void {
+    if (!this.cache.has(key) && this.cache.size >= this.maxEntries) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest !== undefined) this.cache.delete(oldest);
+    }
+    this.cache.delete(key);
+    this.cache.set(key, value);
+  }
+}
+
+/** Compute a stable non-secret local brain/source partition identity for TurnMemory. */
+export function deriveTurnMemoryBrainPartition(params: {
+  workspaceDir: string;
+  coreIdentity?: string | null;
+  config?: GBrainConfig | null;
+}): { brainId: string; sourceIncarnation: string } {
+  const cfg = params.config;
+  const engineTag = typeof cfg?.engine === 'string' && cfg.engine ? cfg.engine : 'auto';
+  const target = cfg?.database_path
+    ? `${engineTag}:path:${cfg.database_path}`
+    : cfg?.database_url
+      ? `${engineTag}:url:${createHash('sha256').update(cfg.database_url).digest('hex').slice(0, 16)}`
+      : 'unconfigured';
+  const brainHash = createHash('sha256').update(target).digest('hex').slice(0, 16);
+  const wsHash = createHash('sha256').update(params.workspaceDir).digest('hex').slice(0, 16);
+  const id = params.coreIdentity;
+  if (typeof id === 'string' && id.startsWith('v2/')) {
+    const brainMatch = id.match(/(?:^|\/)brain=([^/]+)/);
+    const brainId = `${brainMatch?.[1] ?? 'unknown'}:${brainHash}`;
+    return { brainId, sourceIncarnation: id };
+  }
+  return { brainId: brainHash, sourceIncarnation: `ws:${wsHash}` };
+}
+
+export interface SessionRef {
+  sessionId?: string | null;
+  sessionKey?: string | null;
+}
+
+export interface StagedTurnTail {
+  primaryKey: string;
+  aliasKey: string | null;
+  sessionId: string | null;
+  sessionKey: string | null;
+  boundTurnId: string | null;
+  boundRunId: string | null;
+  preTurnMessageCount: number;
+  frozenPrefix: string;
+  dynamicTail: string;
+  estimatedTailTokens: number;
+  withdrawalVersion: number;
+  deliveredByPromptBuild: boolean;
+  deliveredByModelRequest: boolean;
+  handledByFallback: boolean;
+  expectedMode: EphemeralDeliveryMode;
+  createdAtMs: number;
+}
+
+function sessionLookupKeys(ref: SessionRef): { primary: string; alias: string | null } | null {
+  const sk = typeof ref.sessionKey === 'string' ? ref.sessionKey.trim() : '';
+  const sid = typeof ref.sessionId === 'string' ? ref.sessionId.trim() : '';
+  if (sk && sid && sk !== sid) return { primary: `skey:${sk}`, alias: `sid:${sid}` };
+  if (sk) return { primary: `skey:${sk}`, alias: null };
+  if (sid) return { primary: `sid:${sid}`, alias: null };
+  return null;
+}
+
+/** Extract an explicit host turn identifier from assemble/hook params when present. */
+function tagTurnNamespace(ns: 'turn' | 'run' | 'msg' | 'adv', raw: string): string {
+  const trimmed = raw.trim();
+  if (/^(turn|run|msg|adv):/.test(trimmed)) return trimmed;
+  return `${ns}:${trimmed}`;
+}
+
+function turnNamespaceOf(id: string): string | null {
+  const idx = id.indexOf(':');
+  if (idx <= 0) return null;
+  const prefix = id.slice(0, idx);
+  return prefix === 'turn' || prefix === 'run' || prefix === 'msg' || prefix === 'adv' ? prefix : null;
+}
+
+function sameTurnId(entry: StagedTurnTail, candidate: string | null | undefined): boolean {
+  if (!candidate) return false;
+  if (entry.boundTurnId && entry.boundTurnId === candidate) return true;
+  if (entry.boundRunId && entry.boundRunId === candidate) return true;
+  return false;
+}
+
+function bindOrVerifyTurnId(entry: StagedTurnTail, candidate: string | null): boolean {
+  if (!candidate) return true;
+  if (!entry.boundTurnId) {
+    entry.boundTurnId = candidate;
+    if (turnNamespaceOf(candidate) === 'run') entry.boundRunId = candidate;
+    return true;
+  }
+  if (entry.boundTurnId === candidate) return true;
+  if (entry.boundRunId && entry.boundRunId === candidate) return true;
+  const candNs = turnNamespaceOf(candidate);
+  const boundNs = turnNamespaceOf(entry.boundTurnId);
+  if (candNs === 'run' && boundNs !== 'run') {
+    if (!entry.boundRunId) {
+      entry.boundRunId = candidate;
+      return true;
+    }
+    return entry.boundRunId === candidate;
+  }
+  if (boundNs === 'run' && candNs !== 'run' && candNs !== null) {
+    return true;
+  }
+  const strip = (s: string) => {
+    const ns = turnNamespaceOf(s);
+    return ns ? s.slice(ns.length + 1) : s;
+  };
+  return strip(entry.boundTurnId) === strip(candidate);
+}
+
+export function extractExplicitTurnId(sources: {
+  turnId?: unknown;
+  runId?: unknown;
+  currentUserMessageId?: unknown;
+  advancementKey?: unknown;
+  runtimeContext?: Record<string, unknown> | null;
+  messages?: readonly unknown[];
+}): string | null {
+  const rc = sources.runtimeContext;
+  const tagged: Array<['turn' | 'run' | 'msg' | 'adv', unknown]> = [
+    ['run', sources.runId],
+    ['turn', sources.turnId],
+    ['msg', sources.currentUserMessageId],
+    ['adv', sources.advancementKey],
+    ['run', rc?.runId],
+    ['turn', rc?.turnId],
+    ['msg', rc?.currentUserMessageId],
+    ['adv', rc?.advancementKey],
+  ];
+  for (const [ns, c] of tagged) {
+    if (typeof c === 'string' && c.trim()) return tagTurnNamespace(ns, c);
+  }
+  if (Array.isArray(sources.messages) && sources.messages.length > 0) {
+    const last = sources.messages[sources.messages.length - 1];
+    if (last && typeof last === 'object' && !Array.isArray(last)) {
+      const rec = last as Record<string, unknown>;
+      if (rec.role === 'user' && typeof rec.idempotencyKey === 'string' && rec.idempotencyKey.trim()) {
+        return tagTurnNamespace('msg', rec.idempotencyKey);
+      }
+    }
+  }
+  return null;
+}
+
+const COORDINATOR_SESSION_CAP = 64;
+
+/**
+ * Coordinates ephemeral dynamic-tail delivery across ContextEngine.assemble(),
+ * before_prompt_build (Layout B fallback), and before_model_request (Layout A).
+ */
+function modeRank(mode: EphemeralDeliveryMode): number {
+  return mode === 'model_request' ? 2 : mode === 'prompt_build' ? 1 : 0;
+}
+
+function strictestMode(a: EphemeralDeliveryMode, b: EphemeralDeliveryMode): EphemeralDeliveryMode {
+  return modeRank(a) <= modeRank(b) ? a : b;
+}
+
+export class TurnTailCoordinator {
+  private readonly initialMode: EphemeralDeliveryMode;
+  private readonly hasPromptBuildHook: boolean;
+  private readonly staged = new Map<string, StagedTurnTail>();
+  private readonly order: StagedTurnTail[] = [];
+  private readonly degraded = new Map<string, EphemeralDeliveryMode>();
+  private globalFallbackMode: EphemeralDeliveryMode | null = null;
+  private everDeliveredHook = false;
+  private silentTurnsWithoutDelivery = 0;
+
+  constructor(opts: {
+    initialMode: EphemeralDeliveryMode;
+    hasPromptBuildHook?: boolean;
+  }) {
+    this.initialMode = opts.initialMode;
+    this.hasPromptBuildHook = opts.hasPromptBuildHook ?? (opts.initialMode === 'prompt_build');
+  }
+
+  get degradedEntryCount(): number {
+    return this.degraded.size;
+  }
+
+  effectiveMode(ref: SessionRef): EphemeralDeliveryMode {
+    const baseline = this.globalFallbackMode ? strictestMode(this.initialMode, this.globalFallbackMode) : this.initialMode;
+    const keys = sessionLookupKeys(ref);
+    if (!keys) return baseline;
+    const d = this.degraded.get(keys.primary) ?? (keys.alias ? this.degraded.get(keys.alias) : undefined);
+    return d ? strictestMode(baseline, d) : baseline;
+  }
+
+  private findEntry(ref: SessionRef): StagedTurnTail | null {
+    const keys = sessionLookupKeys(ref);
+    if (!keys) return null;
+    const refSid = typeof ref.sessionId === 'string' && ref.sessionId.trim() ? ref.sessionId.trim() : null;
+    const refKey = typeof ref.sessionKey === 'string' && ref.sessionKey.trim() ? ref.sessionKey.trim() : null;
+    const candidate = this.staged.get(keys.primary) ?? (keys.alias ? this.staged.get(keys.alias) : undefined) ?? null;
+    if (!candidate) return null;
+    if (refSid && candidate.sessionId && refSid !== candidate.sessionId) return null;
+    if (refKey && candidate.sessionKey && refKey !== candidate.sessionKey) return null;
+    return candidate;
+  }
+
+  /** Detect prompt-less mid-turn loop re-assembles so they do not clobber the active bound turn tail. */
+  getPreservedMidTurnTail(params: SessionRef & {
+    turnId: string | null;
+    hasPrompt: boolean;
+    messageCount: number;
+  }): StagedTurnTail | null {
+    if (params.hasPrompt || params.turnId) return null;
+    const existing = this.findEntry(params);
+    if (!existing || !existing.boundTurnId) return null;
+    if (existing.withdrawalVersion !== currentWithdrawalVersion()) return null;
+    if (params.messageCount > existing.preTurnMessageCount) return null;
+    return existing;
+  }
+
+  /**
+   * Self-healing hook-liveness check at the start of a new turn.
+   * If the previous turn staged a non-empty tail expecting hook delivery and
+   * neither hook ever fired, degrade one tier starting on the next turn.
+   */
+  checkPreviousTurnLiveness(ref: SessionRef, nextTurnId?: string | null): EphemeralDeliveryMode {
+    const existing = this.findEntry(ref);
+    const isSameTurn = Boolean(existing && sameTurnId(existing, nextTurnId));
+    if (
+      existing &&
+      !isSameTurn &&
+      !existing.handledByFallback &&
+      existing.dynamicTail.trim().length > 0 &&
+      existing.expectedMode !== 'legacy' &&
+      !existing.deliveredByModelRequest &&
+      !existing.deliveredByPromptBuild
+    ) {
+      if (!this.everDeliveredHook) {
+        this.silentTurnsWithoutDelivery += 1;
+      }
+      const escalateProcessWide = !this.everDeliveredHook && this.silentTurnsWithoutDelivery >= 2;
+      this.degradeSession(ref, existing.expectedMode, escalateProcessWide);
+    }
+    return this.effectiveMode(ref);
+  }
+
+  stageTurnTail(params: SessionRef & {
+    turnId: string | null;
+    preTurnMessageCount: number;
+    frozenPrefix?: string;
+    dynamicTail: string;
+    estimatedTailTokens: number;
+    withdrawalVersion: number;
+    expectedMode: EphemeralDeliveryMode;
+  }): void {
+    const keys = sessionLookupKeys(params);
+    if (!keys) return;
+    for (const k of [keys.primary, keys.alias]) {
+      if (!k) continue;
+      const prev = this.staged.get(k);
+      if (prev) {
+        this.deleteEntry(prev);
+        const idx = this.order.indexOf(prev);
+        if (idx >= 0) this.order.splice(idx, 1);
+      }
+    }
+    const normSid = typeof params.sessionId === 'string' && params.sessionId.trim() ? params.sessionId.trim() : null;
+    const normKey = typeof params.sessionKey === 'string' && params.sessionKey.trim() ? params.sessionKey.trim() : null;
+    const entry: StagedTurnTail = {
+      primaryKey: keys.primary,
+      aliasKey: keys.alias,
+      sessionId: normSid,
+      sessionKey: normKey,
+      boundTurnId: params.turnId,
+      boundRunId: params.turnId && turnNamespaceOf(params.turnId) === 'run' ? params.turnId : null,
+      preTurnMessageCount: params.preTurnMessageCount,
+      frozenPrefix: params.frozenPrefix ?? '',
+      dynamicTail: params.dynamicTail,
+      estimatedTailTokens: params.estimatedTailTokens,
+      withdrawalVersion: params.withdrawalVersion,
+      deliveredByPromptBuild: false,
+      deliveredByModelRequest: false,
+      handledByFallback: false,
+      expectedMode: params.expectedMode,
+      createdAtMs: Date.now(),
+    };
+    if (this.order.length >= COORDINATOR_SESSION_CAP) {
+      const evicted = this.order.shift();
+      if (evicted) this.deleteEntry(evicted);
+    }
+    this.staged.set(entry.primaryKey, entry);
+    if (entry.aliasKey) this.staged.set(entry.aliasKey, entry);
+    this.order.push(entry);
+  }
+
+  handleBeforePromptBuild(params: SessionRef & { turnId: string | null }): { appendContext: string } | undefined {
+    const entry = this.findEntry(params);
+    if (!entry) return undefined;
+    if (entry.withdrawalVersion !== currentWithdrawalVersion()) {
+      this.clearSession(params);
+      return undefined;
+    }
+    if (!bindOrVerifyTurnId(entry, params.turnId)) return undefined;
+    if (this.effectiveMode(params) !== 'prompt_build') return undefined;
+    const formatted = formatEphemeralTurnTail(entry.dynamicTail);
+    if (!formatted) return undefined;
+    entry.deliveredByPromptBuild = true;
+    this.everDeliveredHook = true;
+    return { appendContext: formatted };
+  }
+
+  resolveForModelRequest(params: SessionRef & { turnId: string | null }): string | null {
+    const entry = this.findEntry(params);
+    if (!entry || !entry.dynamicTail.trim()) return null;
+    if (entry.withdrawalVersion !== currentWithdrawalVersion()) {
+      this.clearSession(params);
+      return null;
+    }
+    if (entry.deliveredByPromptBuild) return null;
+    if (!bindOrVerifyTurnId(entry, params.turnId)) return null;
+    return entry.dynamicTail;
+  }
+
+  markModelRequestDelivered(ref: SessionRef): void {
+    const entry = this.findEntry(ref);
+    if (entry) entry.deliveredByModelRequest = true;
+    this.everDeliveredHook = true;
+  }
+
+  markModelRequestFallback(
+    ref: SessionRef & { processWide?: boolean; forceLegacy?: boolean },
+  ): EphemeralDeliveryMode {
+    const entry = this.findEntry(ref);
+    if (entry) entry.handledByFallback = true;
+    if (ref.forceLegacy) {
+      this.clearSession(ref);
+      return this.degradeSession(ref, 'prompt_build', false);
+    }
+    return this.degradeSession(ref, 'model_request', ref.processWide === true);
+  }
+
+  clearSession(ref: SessionRef): void {
+    const existing = this.findEntry(ref);
+    if (!existing) return;
+    this.deleteEntry(existing);
+    const idx = this.order.indexOf(existing);
+    if (idx >= 0) this.order.splice(idx, 1);
+  }
+
+  private deleteEntry(entry: StagedTurnTail): void {
+    if (this.staged.get(entry.primaryKey) === entry) this.staged.delete(entry.primaryKey);
+    if (entry.aliasKey && this.staged.get(entry.aliasKey) === entry) this.staged.delete(entry.aliasKey);
+  }
+
+  private setDegradedBounded(key: string, mode: EphemeralDeliveryMode): void {
+    const prev = this.degraded.get(key);
+    const merged = prev ? strictestMode(prev, mode) : mode;
+    if (this.degraded.has(key)) {
+      this.degraded.delete(key);
+    } else if (this.degraded.size >= COORDINATOR_SESSION_CAP) {
+      const oldest = this.degraded.keys().next().value;
+      if (oldest !== undefined) this.degraded.delete(oldest);
+    }
+    this.degraded.set(key, merged);
+  }
+
+  private degradeSession(
+    ref: SessionRef,
+    failedMode: EphemeralDeliveryMode,
+    processWide: boolean = false,
+  ): EphemeralDeliveryMode {
+    const nextMode: EphemeralDeliveryMode =
+      failedMode === 'model_request' && this.hasPromptBuildHook ? 'prompt_build' : 'legacy';
+    if (processWide) {
+      this.globalFallbackMode = this.globalFallbackMode ? strictestMode(this.globalFallbackMode, nextMode) : nextMode;
+    }
+    const keys = sessionLookupKeys(ref);
+    if (keys) {
+      this.setDegradedBounded(keys.primary, nextMode);
+      if (keys.alias) this.setDegradedBounded(keys.alias, nextMode);
+    }
+    return nextMode;
+  }
+}

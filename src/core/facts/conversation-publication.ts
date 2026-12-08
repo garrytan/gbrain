@@ -57,6 +57,7 @@ import type { PreparedMutation } from '../persistence/coordinator.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import type { FrozenExtractedFact } from '../persistence/facts-maintenance.ts';
 import type { FactEmbeddingSignature } from './extract.ts';
+import { cronExcludedPageSql } from './conversation-noise-policy.ts';
 import { ALL_FACT_KINDS } from '../engine.ts';
 import { isTerminal } from '../persistence/model.ts';
 import { opError, OperationError } from '../ops/contract.ts';
@@ -342,15 +343,17 @@ export async function assertConversationAdmissionHeadroom(engine: BrainEngine, a
  * fact pages, BATCH_CAPS.factPages per request.
  */
 async function plannedAdmissions(engine: BrainEngine, sourceId: string,
-  opts: { slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[] }): Promise<number> {
+  opts: { slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[]; excludeCron?: boolean; allowedCronJobs?: readonly string[] }): Promise<number> {
   const requests = (pages: number) => Math.max(1, Math.ceil(pages / batchCaps.factPages));
   if (opts.slugs) return requests(opts.slugs.length);
   if (opts.slug) return 1;
+  const allowJobs = opts.allowedCronJobs ? [...opts.allowedCronJobs] : [];
   const [row] = await engine.executeRaw<{ n: number | string }>(`SELECT count(*)::int AS n FROM pages p
     WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.type=ANY($2::text[])
+      AND ${cronExcludedPageSql('p', '$6', '$7')}
       AND ($3::boolean OR NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=p.source_id AND f.source_markdown_slug=p.slug
         AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.source IN ($4,$5) AND f.expired_at IS NULL))`,
-  [sourceId, pageTypesForAllowed(opts.types ?? ALLOWED_TYPES), opts.force === true, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE]);
+  [sourceId, pageTypesForAllowed(opts.types ?? ALLOWED_TYPES), opts.force === true, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE, opts.excludeCron === true, allowJobs]);
   const backlog = Number(row?.n ?? 0);
   return requests(opts.limit ? Math.min(opts.limit, backlog) : backlog);
 }
@@ -579,11 +582,12 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     return { deleted: retiredWindows + outcomes.length, ...await insertConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true }) };
   });
   const stored = published.filter((_, i) => !purged.has(i));
-  // #10443: a claim this run narrows to private (stored, or skipped as a duplicate) narrows the page's expired copies of
-  // it too, matched by claim fingerprint, so history never shows it wider.
+  // #10443 + GST-5464: a claim this run narrows to private (stored, or skipped as a duplicate) narrows ALL copies
+  // of it on this page (both expired history and any active world copy retained by a window/mixed-noise publication),
+  // matched by claim fingerprint, so an unrelated heartbeat window can never leave a private claim publicly visible.
   const narrowed = kept.flatMap(({ row }) => row.visibility === 'private' && !OUTCOME_SOURCES.has(row.source) ? [row.fact] : []);
   if (narrowed.length) await tx.executeRaw(`UPDATE facts SET visibility='private' WHERE source_id=$1 AND source_markdown_slug=$2
-    AND source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND expired_at IS NOT NULL AND visibility <> 'private'
+    AND source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND visibility <> 'private'
     AND gbrain_fact_fingerprint(fact) IN (SELECT gbrain_fact_fingerprint(n) FROM unnest($3::text[]) AS n)`, [sourceId, slug, narrowed]);
   if (segments) await stampSourceWindows(tx, ids, stored.map(({ index }) => segments.windows[index] ?? null));
   for (const [i, id] of ids.entries()) {
@@ -848,7 +852,7 @@ const log = (line: string) => process.stderr.write(`[extract-conversation-facts]
  * nothing, so a source whose owner is on another host is not reported failed.
  */
 export async function managedConversationPublisher(engine: BrainEngine, sourceId: string,
-  opts: { dryRun?: boolean; slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[]; deadlineAtMs?: number; noEmbed?: boolean }): Promise<ManagedConversationPublisher | null> {
+  opts: { dryRun?: boolean; slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[]; deadlineAtMs?: number; noEmbed?: boolean; excludeCron?: boolean; allowedCronJobs?: readonly string[] }): Promise<ManagedConversationPublisher | null> {
   if (!await maintenanceCallerPreflight(engine, sourceId) || opts.dryRun) return null;
   const config = loadConfig() ?? { engine: engine.kind };
   const prepare = async (): Promise<ManagedPublisherRun> => {

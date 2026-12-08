@@ -4,7 +4,8 @@ import { isAvailable, embedOne, getEmbeddingModel } from '../ai/gateway.ts';
 import { cosineSimilarity } from './classify.ts';
 import { FACT_WITHDRAWN_MESSAGE, FACT_WITHDRAWN_SUGGESTION, isFactWithdrawn } from './withdrawal.ts';
 import { assertFactNotPurged } from './withdrawal.ts';
-import { cosineVerdict } from './capture-dedup.ts';
+import { cosineVerdict, isCaptureLane } from './capture-dedup.ts';
+import { readDedupVetoMode, type DedupVetoMode, type DedupVetoResult } from './idf-veto.ts';
 import { interleaveFusion } from '../search/fusion-lists.ts';
 import { readSupersessionThreshold } from './supersession-threshold.ts';
 import { ownerReadPolicyFragment, readPolicyFragment, remoteProvenanceFloorSql } from '../search/private-visibility.ts';
@@ -157,7 +158,7 @@ export async function listSupersessionCandidates(engine: BrainEngine, sourceId: 
  * SQL-only, so publication can verify the semantic decision under its guard.
  * `lane` is the writer's `facts.source`: capture lanes never drop by cosine (#5888).
  */
-export async function decideSingleFact(engine: BrainEngine, sourceId: string, input: SingleFactIntent, embedding: Float32Array | null, embeddingModel?: string | null, lane?: string | null, opts: { excludePrivate?: boolean } = {}): Promise<FactDecision> {
+export async function decideSingleFact(engine: BrainEngine, sourceId: string, input: SingleFactIntent, embedding: Float32Array | null, embeddingModel?: string | null, lane?: string | null, opts: { excludePrivate?: boolean; dropOnly?: boolean; dedupVetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void } = {}): Promise<FactDecision> {
   const [exact] = await engine.executeRaw<FactCandidate>(`SELECT * FROM facts WHERE source_id=$1
     AND entity_slug IS NOT DISTINCT FROM $2 AND visibility=$3 AND expired_at IS NULL
     AND (valid_until IS NULL OR valid_until>now()) AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($4)
@@ -172,8 +173,7 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
       claim_metric: string | null; claim_unit: string | null; claim_period: string | null }>(
       `SELECT id,source_markdown_slug,row_num,trust_tier,claim_metric,claim_unit,claim_period FROM facts WHERE source_id=$1 AND id=ANY($2::int[])${opts.excludePrivate && !input.page_slug ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}`,
       [sourceId, candidates.map(c => c.id)]);
-    let candidate: FactCandidate | null = null;
-    let score = -1;
+    const scored: Array<{ candidate: FactCandidate; score: number }> = [];
     for (const found of candidates) {
       const fence = metadata.find(m => Number(m.id) === found.id);
       if (!fence) continue;
@@ -184,12 +184,39 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
         c.valid_until && new Date(c.valid_until).getTime() <= Date.now() ||
         (input.page_slug ? c.source_markdown_slug !== input.page_slug : c.source_markdown_slug && c.source_markdown_slug !== input.entity_slug) ||
         input.slot && c.claim_metric && !sameClaimSlot(input.slot, c)) continue;
-      const next = cosineSimilarity(embedding, c.embedding);
-      if (next > score) { score = next; candidate = c; }
+      scored.push({ candidate: c, score: cosineSimilarity(embedding, c.embedding) });
     }
-    if (candidate && cosineVerdict(lane, score, input.fact, candidate.fact, (await readSupersessionThreshold(engine, embeddingModel, embedding.length)).threshold) === 'duplicate') return {
-      status: candidate.kind === input.kind ? 'superseded' : 'duplicate', candidate,
-    };
+    if (scored.length > 0 && !isCaptureLane(lane)) {
+      scored.sort((a, b) => b.score - a.score);
+      const threshold = (await readSupersessionThreshold(engine, embeddingModel, embedding.length)).threshold;
+      const top = scored[0]!;
+      // Preserve manual same-kind supersession on the highest-cosine candidate only (B1).
+      if (opts.dropOnly !== true && top.candidate.kind === input.kind) {
+        if (cosineVerdict(lane, top.score, input.fact, top.candidate.fact, threshold) === 'duplicate') {
+          return { status: 'superseded', candidate: top.candidate };
+        }
+      } else {
+        let vetoMode: DedupVetoMode | undefined = opts.dedupVetoMode;
+        let firstVeto: DedupVetoResult | null = null;
+        for (const entry of scored) {
+          if (threshold === null || entry.score < threshold) break;
+          // Never fall back to unguarded same-kind supersession on a runner-up candidate.
+          if (opts.dropOnly !== true && entry.candidate.kind === input.kind) continue;
+          vetoMode ??= await readDedupVetoMode(engine);
+          let observed: DedupVetoResult | null = null;
+          const verdict = cosineVerdict(lane, entry.score, input.fact, entry.candidate.fact, threshold, {
+            mode: 'drop_only',
+            veto: { mode: vetoMode, onVeto: v => { observed = v; } },
+          });
+          if (verdict === 'duplicate') {
+            if (observed) opts.onVeto?.(observed);
+            return { status: entry.candidate.kind === input.kind ? 'superseded' : 'duplicate', candidate: entry.candidate };
+          }
+          firstVeto ??= observed;
+        }
+        if (firstVeto) opts.onVeto?.(firstVeto);
+      }
+    }
   }
   return { status: 'inserted', candidate: null };
 }

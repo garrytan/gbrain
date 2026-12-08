@@ -27,6 +27,11 @@ import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { resetPgliteState } from '../helpers/reset-pglite.ts';
 import { IngestionDaemon, type IngestionDispatcher } from '../../src/core/ingestion/daemon.ts';
 import { createInboxFolderSource } from '../../src/core/ingestion/sources/inbox-folder.ts';
+import {
+  buildSyntheticDocx,
+  buildSyntheticXlsx,
+  buildSyntheticPptx,
+} from '../helpers/synthetic-documents.ts';
 import { watch, type ChokidarOptions, type FSWatcher } from 'chokidar';
 
 // E2E determinism: force chokidar into polling mode via the source's
@@ -333,9 +338,10 @@ describe('ingestion roundtrip — multi-source coordination', () => {
     await daemon.stop();
   }, 15_000);
 
-  test('unrecognized inbox drops (.docx/.xlsx/.pptx/.csv/.svg/.yaml/.env) never save raw local paths as pages while .md/.txt still ingest cleanly', async () => {
+  test('convertible inbox drops (.docx/.xlsx/.pptx/.csv/.svg) convert cleanly via private snapshots while unrecognized (.yaml/.env) are refused in place without leaking paths', async () => {
     const { logger, messages } = captureLogger();
-    const handler = makeIngestCaptureHandler(engine);
+    const snapshotDir = path.join(inboxDir, '.snapshots');
+    const handler = makeIngestCaptureHandler(engine, { snapshotDir });
     const dispatchedEvents: IngestionEvent[] = [];
 
     const daemon = new IngestionDaemon({
@@ -354,13 +360,28 @@ describe('ingestion roundtrip — multi-source coordination', () => {
     });
     daemon.register({ source });
 
-    const zipMagic = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
-    const refusedDrops: Array<[string, Buffer | string]> = [
-      ['proposal.docx', zipMagic],
-      ['model.xlsx', zipMagic],
-      ['slides.pptx', zipMagic],
-      ['table.csv', 'org,tier\nacme-example,pro\n'],
-      ['diagram.svg', '<svg xmlns="http://www.w3.org/2000/svg"><title>Diagram</title></svg>'],
+    const convertibleDrops: Array<[string, Buffer | string]> = [
+      ['proposal.docx', buildSyntheticDocx({ bodyXml: '<w:p><w:r><w:t>Proposal Docx Body</w:t></w:r></w:p>' })],
+      ['model.xlsx', buildSyntheticXlsx({
+        sheets: [{
+          name: 'Summary',
+          rowsXml: '<row r="1"><c r="A1" t="inlineStr"><is><t>Org</t></is></c><c r="B1" t="inlineStr"><is><t>Tier</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>acme-example</t></is></c><c r="B2" t="inlineStr"><is><t>pro</t></is></c></row>',
+        }],
+      })],
+      ['slides.pptx', buildSyntheticPptx({
+        slides: [{
+          id: 1,
+          slideXml: '<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Slide Deck Summary</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+        }],
+      })],
+      ['table.csv', 'org,tier\nwidget-co,enterprise\n'],
+      ['diagram.svg', '<svg xmlns="http://www.w3.org/2000/svg"><title>Diagram</title><text>Architecture Node</text></svg>'],
+    ];
+    for (const [name, body] of convertibleDrops) {
+      fs.writeFileSync(path.join(inboxDir, name), body);
+    }
+
+    const refusedDrops: Array<[string, string]> = [
       ['config.yaml', 'owner: alice-example\n'],
       ['.env', 'SYNTHETIC_SECRET=placeholder\n'],
     ];
@@ -378,16 +399,16 @@ describe('ingestion roundtrip — multi-source coordination', () => {
     await daemon.start();
     await waitFor(
       () =>
-        dispatchedEvents.length >= 2 &&
+        dispatchedEvents.length >= 7 &&
         messages.filter((m) => m.level === 'warn' && m.msg.includes('refused unsupported file')).length === refusedPaths.length,
       15000,
     );
 
-    expect(dispatchedEvents).toHaveLength(2);
+    expect(dispatchedEvents).toHaveLength(7);
     const rows = await engine.executeRaw<{ slug: string; compiled_truth: string }>(
       'SELECT slug, compiled_truth FROM pages ORDER BY slug',
     );
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(7);
     for (const row of rows) {
       for (const refusedPath of refusedPaths) {
         expect(row.compiled_truth).not.toContain(refusedPath);
@@ -395,6 +416,11 @@ describe('ingestion roundtrip — multi-source coordination', () => {
       expect(row.compiled_truth).not.toContain(inboxDir);
       expect(row.compiled_truth).not.toContain('SYNTHETIC_SECRET');
     }
+    expect(rows.some((r) => r.compiled_truth.includes('Proposal Docx Body'))).toBe(true);
+    expect(rows.some((r) => r.compiled_truth.includes('acme-example'))).toBe(true);
+    expect(rows.some((r) => r.compiled_truth.includes('Slide Deck Summary'))).toBe(true);
+    expect(rows.some((r) => r.compiled_truth.includes('widget-co'))).toBe(true);
+    expect(rows.some((r) => r.compiled_truth.includes('Architecture Node'))).toBe(true);
     expect(rows.some((r) => r.compiled_truth.includes('Still works identically.'))).toBe(true);
     expect(rows.some((r) => r.compiled_truth.includes('Plain text inbox memo body.'))).toBe(true);
 

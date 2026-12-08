@@ -16,7 +16,7 @@ any other protocol version cannot suppress a corrective replay.
 | Outcome | `facts.source` | Meaning |
 |---|---|---|
 | Complete | `cli:extract-conversation-facts:terminal:v2` | Every eligible segment was extracted and inserted successfully, the input remained unchanged, and the terminal write succeeded. |
-| Scanned, not extractable | `cli:extract-conversation-facts:non-extractable:v2` | A recognized input was scanned successfully but contained no eligible multi-message segment. |
+| Scanned, not extractable | `cli:extract-conversation-facts:non-extractable:v2` | A recognized input was scanned successfully but contained no eligible multi-message segment, or every eligible window projected to deterministic agent noise (`agent_noise_only:nsv=<rules version>`). |
 | Unfinished | no matching v2 outcome | Work is pending, failed, was not recognized, changed during extraction, or carries only a marker from another protocol version. |
 
 The non-extractable outcome is intentionally separate from completion. It does
@@ -142,10 +142,12 @@ operator's decision.
 A non-extractable marker is written only when all of the following are true:
 
 - a deterministic or accepted parser format recognized the input;
-- ordinary segmentation produced no eligible multi-message segment;
+- ordinary segmentation produced no eligible multi-message segment, or every eligible window projected to deterministic agent noise (`agent_noise_only:nsv=<rules version>`);
 - the parser phase was not `no_match`;
-- cleanup of prior command-owned rows succeeded; and
+- cleanup of prior command-owned rows succeeded (or prior facts are preserved for `agent_noise_only`); and
 - the input snapshot was still current immediately before cleanup and write.
+
+Pages with a noise-tagged outcome (`agent_noise_only`, `noise_skipped_windows=`, or `noise_scrubbed_windows=`) also reopen automatically when the scrubber rules version changes or when the operator rolls back to `facts.agent_noise_scrubber=off` (and `shadow` reopens skipped windows) via `shouldReopenNoiseOutcome`.
 
 A `no_match` result stays unfinished so a new parser pattern, optional fallback,
 or corrected input can recover it. Oversize pages, disappeared pages, lock
@@ -193,7 +195,10 @@ and snapshot verification. Force means "recompute" rather than "relax safety."
 
 `pages_skipped` retains its existing aggregate meaning. Its reason-specific
 subsets distinguish `pages_skipped_unparsed`, `pages_skipped_type_mismatch`,
-`pages_skipped_insufficient_turns`, and `pages_skipped_since`; speaker-attribution
+`pages_skipped_insufficient_turns`, `pages_skipped_since`, and
+`pages_skipped_cron_policy` (alongside per-window noise counters
+`windows_noise_skipped`, `windows_would_noise_skip`, and
+`shadow_stripped_bytes`); speaker-attribution
 declines retain `pages_skipped_unrecognized_speaker`. These subsets explain a
 skip without adding a second page to the aggregate. `--since` filtering is not
 a checkpoint skip, and a parse miss remains retryable. `--json` lists the

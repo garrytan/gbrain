@@ -32,6 +32,7 @@ import {
   DEFAULT_DIMENSIONS,
   DEFAULT_SLOTS,
   estimateCost,
+  estimateSlotCallMicros,
   runEval,
 } from '../core/cross-modal-eval/runner.ts';
 import type {
@@ -836,6 +837,37 @@ function readBatchRows(path: string): BatchReadResult {
   return { rows, upstream_errors, malformed_count };
 }
 
+/**
+ * Gate batch correction retries against the remaining --max-usd headroom when
+ * --yes was not passed so a malformed slot retry cannot push spend above cap.
+ * Uses unrounded integer microdollars for both baseline and retries and denies
+ * retries when the retrying slot or any baseline slot is unpriced.
+ */
+function makeBatchRetryBudgetGate(
+  maxUsd: number,
+  slots: SlotConfig[],
+  rowsCount: number,
+  cycles: number,
+  maxTokens: number,
+): (slot: SlotConfig) => boolean {
+  if (!Number.isFinite(maxUsd) || maxUsd <= 0) return () => false;
+  const maxMicros = Math.floor(maxUsd * 1_000_000 + 1e-6);
+  let baselinePerCycleMicros = 0;
+  for (const s of slots) {
+    const micros = estimateSlotCallMicros(s, maxTokens);
+    if (micros === null) return () => false;
+    baselinePerCycleMicros += micros;
+  }
+  const effectiveCycles = Math.min(3, Math.max(1, Math.floor(cycles)));
+  let remainingMicros = Math.max(0, maxMicros - baselinePerCycleMicros * effectiveCycles * rowsCount);
+  return (slot: SlotConfig) => {
+    const retryMicros = estimateSlotCallMicros(slot, maxTokens);
+    if (retryMicros === null || retryMicros > remainingMicros) return false;
+    remainingMicros -= retryMicros;
+    return true;
+  };
+}
+
 async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promise<number> {
   // Defaults specific to batch mode.
   const DEFAULT_BATCH_LIMIT = 10;
@@ -855,6 +887,12 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
   if (limit < 1) {
     process.stderr.write(
       `Error: --limit must be >= 1 (got ${limit}). --limit 0 would bypass the gate.\n`,
+    );
+    return 1;
+  }
+  if (cycles < 1 || cycles > 3) {
+    process.stderr.write(
+      `Error: --cycles must be between 1 and 3 (got ${cycles}).\n`,
     );
     return 1;
   }
@@ -949,6 +987,7 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
   // end of the batch (per D10 — keeps ~/.gbrain/eval-receipts/ clean).
   const batchTempDir = mkdtempSync(join(tmpdir(), 'gbrain-batch-receipts-'));
   const runEvalFn = opts.runEval ?? runEval;
+  const canRetry = parsed.yes ? undefined : makeBatchRetryBudgetGate(maxUsd, slots, rows.length, cycles, maxTokens);
 
   try {
     const results = await runWithLimit({
@@ -969,6 +1008,7 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
           cycles,
           receiptDir: batchTempDir,
           maxTokens,
+          ...(canRetry ? { canRetry } : {}),
         });
       },
     });

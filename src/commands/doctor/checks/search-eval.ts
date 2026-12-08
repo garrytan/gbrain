@@ -645,6 +645,10 @@ export async function computeConversationFactsBacklogCheck(
     // #5330: the extractor's eligibility rule (aliases + conversation_parseable), not type alone.
     const concreteTypes = pageTypesForAllowed(types as Parameters<typeof pageTypesForAllowed>[0]);
     const strict = await requireParseableConversationFlag(engine);
+    const { cronExcludedPageSql, resolveNoiseScrubberConfig } = await import('../../../core/facts/noise-scrubber-config.ts');
+    const noiseCfg = await resolveNoiseScrubberConfig(engine);
+    const excludeCron = noiseCfg.mode === 'on' && noiseCfg.extractCronJobs.kind !== 'all';
+    const allowCronJobs = noiseCfg.extractCronJobs.kind === 'allowlist' ? [...noiseCfg.extractCronJobs.jobs] : [];
     const rows = await engine.executeRaw<{
       backlog: string | number;
       completed: string | number;
@@ -670,6 +674,7 @@ export async function computeConversationFactsBacklogCheck(
             COALESCE(TO_CHAR(p.effective_date AT TIME ZONE 'UTC', 'YYYY-MM-DD'), 'none')
          WHERE ${conversationFactsEligibleSql('p', '$1', strict)}
            AND p.deleted_at IS NULL
+           AND ${cronExcludedPageSql('p', '$2', '$3')}
            AND COALESCE(BTRIM(p.frontmatter->>'raw_transcript'), '') = ''
            AND p.content_hash IS NOT NULL
          GROUP BY p.source_id, p.slug
@@ -679,7 +684,7 @@ export async function computeConversationFactsBacklogCheck(
          COALESCE(SUM(completed), 0) AS completed,
          COALESCE(SUM(CASE WHEN completed = 0 THEN non_extractable ELSE 0 END), 0) AS non_extractable
        FROM outcomes`,
-      [concreteTypes],
+      [concreteTypes, excludeCron, allowCronJobs],
     );
 
     let backlog = Number(rows[0]?.backlog ?? 0);

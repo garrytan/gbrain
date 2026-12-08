@@ -119,7 +119,7 @@ export function aggregate(input: AggregateInput): AggregateResult {
     dimRolls.length > 0
       ? round1(dimRolls.reduce((a, b) => a + b.mean, 0) / dimRolls.length)
       : 0;
-  const allDimsPass = dimRolls.every(d => !d.failReason);
+  const allDimsPass = dimRolls.length > 0 && dimRolls.every(d => !d.failReason);
   const verdict: 'pass' | 'fail' = allDimsPass ? 'pass' : 'fail';
 
   const topImprovements = dedupImprovements(
