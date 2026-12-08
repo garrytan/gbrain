@@ -335,6 +335,10 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
     }
     if (state === 'fenced') {
       // The mode record goes into the Rust store only after the final reconcile, whose repairs its guard would refuse.
+      // The carry's finish left this run's own write fence up (so no native write follows the verification); the final
+      // reconcile below writes seed-trust rows with no run scope, and a resume after a failed carry would find them refused.
+      // The release is idempotent, and it refuses an accepted fence, which never takes a passed probe back.
+      if (managed) await storeFence(deps, 'release', record.run_id).catch(() => undefined);
       if (managed) await carryStep(record, deps, gate, d => withholdManagedMode(d));
       const rust = await deps.openRust();
       try {

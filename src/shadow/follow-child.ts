@@ -247,12 +247,25 @@ const CARRY_RELATIONS = new Set([
  */
 const carryDetail = (error: unknown): { reason?: string; relation?: string; column?: string } => {
   const message = error instanceof Error ? error.message : '';
-  const reason = /^(carry_[a-z_]{1,40}):(?: ([a-z_]{1,48})[:.])?/.exec(message);
-  if (reason) return { reason: reason[1], ...(reason[2] && CARRY_RELATIONS.has(reason[2]) ? { relation: reason[2] } : {}) };
-  const column = /^carry ([a-z_]{1,48})(?:\.([a-z_]{1,48}))?:/.exec(message);
+  // `carry_json_inexact: <relation>.<column>:` names the column too; the column of a refusal about a relation the plan does not hold is not repeated.
+  const reason = /^(carry_[a-z_]{1,40}):(?: ([a-z_]{1,48})(?:\.([a-z_]{1,48})(?=:)|[:.]))?/.exec(message);
+  if (reason) {
+    const named = reason[2] && CARRY_RELATIONS.has(reason[2]);
+    return { reason: reason[1], ...(named ? { relation: reason[2] } : {}), ...(named && reason[3] ? { column: reason[3] } : {}) };
+  }
+  // `carry <relation>.<column>: ...`, and `carry <relation>: unknown column <column>` / `missing column <column>` for a row's columns.
+  const column = /^carry ([a-z_]{1,48})(?:\.([a-z_]{1,48}))?:(?: (?:unknown|missing) column ([a-z_]{1,48})\b)?/.exec(message);
   if (!column || !CARRY_RELATIONS.has(column[1])) return {};
-  return { relation: column[1], ...(column[2] ? { column: column[2] } : {}) };
+  const col = column[2] ?? column[3];
+  return { relation: column[1], ...(col ? { column: col } : {}) };
 };
+
+/** The `primaryNow` of a finish call: absent, or a string the store parses. Anything else is refused, never read as absent (a finish without it would count every consumer as live and skip the clock check). */
+function primaryNowArg(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') throw Object.assign(new Error('carry finish primaryNow: must be an ISO-8601 string'), { code: 'invalid_argument' });
+  return value;
+}
 
 export class FollowChild {
   private readonly file: FollowerFile | null;
@@ -871,7 +884,7 @@ export class FollowChild {
       case 'carryManagedClear': this.changes++; return carryMember(store, 'carryManagedClear')(id, a.runId as string, a.relation as string);
       case 'carryManagedEntries': return carryMember(store, 'carryManagedEntries')(id, a.relation as string, a.sorts as string[]);
       case 'carryManagedDigest': return carryMember(store, 'carryManagedDigest')(id, a.relation as string);
-      case 'carryManagedFinish': this.changes++; return carryMember(store, 'carryManagedFinish')(id, a.runId as string, typeof a.primaryNow === 'string' ? a.primaryNow : undefined);
+      case 'carryManagedFinish': this.changes++; return carryMember(store, 'carryManagedFinish')(id, a.runId as string, primaryNowArg(a.primaryNow));
       // The facts a reconcile interval repaired, with the primary's fingerprints of each (reconcile.ts `checkFacts`).
       case 'factCheck': {
         const texts = a.texts as string[];
