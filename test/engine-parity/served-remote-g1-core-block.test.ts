@@ -27,6 +27,7 @@ const DEFAULT_MARK = 'coremarkdefaultrules7a21';
 const PRIVATE_MARK = 'coremarkprivaterules4c88';
 const TEAM_MARK = 'coremarkteamrules2e53';
 const OTHER_MARK = 'coremarkotherrules9b17';
+const REVISION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const core = (title: string, body: string, frontmatter: Record<string, unknown> = {}) =>
   ({ type: 'note' as never, title, compiled_truth: body, timeline: '', frontmatter: { always_load: true, ...frontmatter } });
@@ -51,8 +52,15 @@ async function readCore(engine: BrainEngine, ctx: Record<string, unknown>) {
     has: { default: text.includes(DEFAULT_MARK), team: text.includes(TEAM_MARK) },
     leaked: [PRIVATE_MARK, OTHER_MARK].filter(mark => reply.text.includes(mark) || JSON.stringify(reply.body).includes(mark)),
   };
-  // The core block itself is the parity value: every arm returns the same bytes.
-  return { view, core: { text, pages: block?.pages ?? null } };
+  // The core block itself is the parity value: every arm returns the same bytes, except each page's revision, a random
+  // uuid each engine mints on write (pages.knowledge_revision, read by core-memory.ts listCorePages since master #11170).
+  // Every page must carry one; its use in finding stale compiled core views is checked in
+  // test/compiled-summary-withdrawal-invalidation.serial.test.ts.
+  const pages = (block?.pages as Array<Record<string, unknown>> | undefined)?.map((p) => {
+    expect(String(p.revision)).toMatch(REVISION);
+    return { ...p, revision: '<revision>' };
+  }) ?? null;
+  return { view, core: { text, pages } };
 }
 
 parityTest('a remote context pack for a caller bound to one source carries the default core block and its own, never a private or another source\'s core page', {
