@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 514/756
+# covered: 515/757
+# current_write_trust_direct: 1/1
 # fact_activity_direct: 1/1
 # next_live_page_direct: 1/1
 # derivation_record_direct: 2/2
@@ -118,6 +119,7 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readCurrentWriteTrust	current_write_trust_direct	yes	2	no	yes	yes	serves
 readFactActivity	fact_activity_direct	yes	2	no	yes	yes	serves
 nextLivePageAfter	next_live_page_direct	yes	2	no	yes	yes	serves
 readDerivationPurgeState	derivation_record_direct	yes	2	no	yes	yes	serves
@@ -448,7 +450,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	2	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	24	no	yes	yes	serves
+transaction	lifecycle	yes	26	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -706,7 +708,7 @@ readPersistenceBrainId	import_guards	yes	1	no	yes	yes	serves
 readLocalWriterRow	import_guards	yes	2	no	yes	yes	serves
 insertLocalWriterRow	import_guards	yes	2	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	2	no	yes	yes	serves
-applyTransactionSettings	import_guards	yes	3	no	yes	yes	serves
+applyTransactionSettings	import_guards	yes	5	no	yes	yes	serves
 readLedgerSource	import_guards	yes	1	no	yes	yes	refuses:persistence_journal
 isFolderRestricted	import_guards	yes	1	no	yes	yes	refuses:access_control
 beginSnapshotRead	import_guards	no	0	no	-	-	-

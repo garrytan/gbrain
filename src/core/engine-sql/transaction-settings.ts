@@ -101,3 +101,10 @@ export async function setLocalStatementTimeout(tx: Pick<BrainEngine, 'executeRaw
   if (!Number.isFinite(ms) || !Number.isSafeInteger(ms) || ms < 0) throw new Error(`setLocalStatementTimeout: ms must be a non-negative integer, got ${ms}`);
   await tx.executeRaw(`SET LOCAL statement_timeout = ${ms}`);
 }
+
+export const CURRENT_WRITE_TRUST_SQL = `SELECT current_setting('gbrain.write_trust_tier',true) AS tier, current_setting('gbrain.write_origin',true) AS origin`;
+
+export async function readCurrentWriteTrust(exec: LegacyUnscopedRead): Promise<{ tier: string | null; origin: string | null }> {
+  const [row] = await exec.executeRaw<{ tier: string | null; origin: string | null }>(CURRENT_WRITE_TRUST_SQL);
+  return { tier: row?.tier ?? null, origin: row?.origin ?? null };
+}

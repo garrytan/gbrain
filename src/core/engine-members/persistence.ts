@@ -37,6 +37,7 @@ import type { GenerationRepairFilter, HeldGenerationListRow } from '../engine-sq
 import type { IncompleteSyncReceiptSpec, OpenPassWorkSpec, IncompleteSyncReceiptRow } from '../engine-sql/checkpoint-validation.ts';
 
 export interface PersistenceMembers {
+  readCurrentWriteTrust(): Promise<{ tier: string | null; origin: string | null }>;
   setLocalStatementTimeout(ms: number): Promise<void>;
   listFenceHoldRows(sourceIds: readonly string[], kinds: readonly string[], ownerKey?: string): Promise<FenceHoldRow[]>;
   lockGenerationKey(lockKey: string): Promise<void>;
