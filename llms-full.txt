@@ -2720,6 +2720,15 @@ Deep contributor documentation, verbatim Postgres RLS SQL recipes, pool/transact
 | <a id="rust-engine-shadow-mode"></a><a id="shadow-reseed"></a>Rust shadow mode & reseed | Off-by-default shadow mirroring, write comparisons, reconcile, reseed | [Rust engine shadow mode](reference/engines-internals.md#rust-engine-shadow-mode) |
 | <a id="adding-a-new-engine"></a><a id="what-you-dont-need-to-touch"></a><a id="what-you-do-need-to-implement"></a><a id="future-engine-ideas"></a>Adding a new engine | Contributor checklist for new `BrainEngine` implementations and future engine ideas | [Adding a new engine](reference/engines-internals.md#adding-a-new-engine) |
 
+## The Rust store's format moves one way
+
+The experimental Rust store stamps a store-format number on a brain when it
+opens it ([store formats](../rust/docs/store/format.md)). Opening a brain with
+a newer gbrain can move that number forward (25 and 26 today); an older gbrain
+then refuses that brain with `rust_store_unreadable` (`reason:
+format_unknown`) instead of writing to it, and the fix is upgrading gbrain. The
+refusal changes nothing, so the brain stays as the newer build left it.
+
 ---
 
 ## docs/guides/cron-schedule.md
