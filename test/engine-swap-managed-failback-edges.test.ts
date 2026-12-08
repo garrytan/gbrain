@@ -530,10 +530,11 @@ for (const arm of arms) {
       expect(readSwapRecord(w.deps.recordPath)!.failback!.error!.reason).toBe('brain_in_use');
     }, () => ({ fs: stopBeforeSwitched(stranded) }));
     scenario(arm, 'B: a stranded run refuses a replacement confirmation hash', async w => {
-      await strand(w);
+      const saved = await strand(w);
       await execReplica(w.rust, 'UPDATE persistence_counters SET lifetime_ids = lifetime_ids + 1');
       const preview = await inHome(w, () => planFailback(w.deps));
-      expect((await rejection(inHome(w, () => runFailback(w.deps, preview.plan_hash)))).code).toBe('preview_changed');
+      expect(preview.plan_hash).toBe(saved);
+      expect((await rejection(inHome(w, () => runFailback(w.deps, `${saved}-replacement`)))).code).toBe('preview_changed');
       expect(configEngine(w)).toBe('rust');
       expect(await primaryFenced(w.primary, RUN)).toBe(true);
     }, () => ({ fs: stopBeforeSwitched(stranded) }));

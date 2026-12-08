@@ -206,7 +206,13 @@ export async function planFailback(deps: FailbackDeps): Promise<FailbackPlan> {
 
 async function planFailbackOwned(deps: FailbackDeps): Promise<FailbackPlan> {
   const record = await checkedRecord(deps);
-  return (await currentPlan(deps, record)).plan;
+  const plan = (await currentPlan(deps, record)).plan;
+  // A stranded preview describes the already confirmed operation, not a fresh copy of the remaining differences.
+  // runFailback still verifies both images and rejects every replacement hash before releasing authority.
+  if ((record.failback?.state === 'switched' || strandedAfterRestore(record)) && record.failback?.plan_hash) {
+    plan.plan_hash = record.failback.plan_hash;
+  }
+  return plan;
 }
 
 function save(record: SwapRecord, deps: FailbackDeps, to: FailbackState): void {
