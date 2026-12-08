@@ -1,17 +1,25 @@
 /**
- * GST-3507: company-brainify's team export and history purge.
+ * GST-3507 / GST-5707: company-brainify's team export, Run Setup, and history purge.
  *
- * The skill is Markdown an agent follows literally, so its code blocks are the code. Protects: the staging copy holds only
- * the export list (scope-list files, each given the per-file read), never whole folders; Phase 4 greps look for personal
- * data; Step 1 records every remote ref and the purge pushes every branch and tag in one atomic push, each with a lease
- * on its recorded sha, so a teammate's push during the confirmation card makes the purge refuse instead of being
- * overwritten and no branch or tag is left on the old history. The staging and push blocks run as written against real
- * git repositories in a temp dir.
+ * The skill is Markdown an agent follows literally, so its code blocks are the code. Protects:
+ * - Run Setup persists env.sh with safe quoting (no unquoted heredoc expansion of $1 or
+ *   TEAM_BRAIN_HOME/SHARED_REPO_URL clobbering across fresh shells), norm_url canonicalization,
+ *   and working hash_one/verify_manifest helpers under set -euo pipefail.
+ * - Staging copies hold ONLY $EXPORT_LIST (scope-list files, each given the per-file read),
+ *   never whole folders, and Phase 5 Path A refuses unread files, personal-origin URLs,
+ *   non-empty remotes, and failed git ls-remote lookups.
+ * - Phase 4 greps look for personal data across every scanned folder (including daily/).
+ * - HISTORY-PURGE.md Step 1 makes zero remote writes, creates a verified mirror backup,
+ *   captures BOTH top-level directories and root-level files (NF==1), and aborts if the
+ *   shared remote moved ahead of the reviewed $SOURCE_REV.
+ * - HISTORY-PURGE.md Step 3 pushes every branch and tag in one atomic push with
+ *   --force-with-lease on every Step 1 ref so a teammate push during the confirmation card
+ *   refuses atomically, missing unmarked refs abort, and late-added branches abort.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -21,9 +29,8 @@ const PURGE = 'skills/company-brainify/HISTORY-PURGE.md';
 const skillText = readFileSync(join(ROOT, SKILL), 'utf8');
 const purgeText = existsSync(join(ROOT, PURGE)) ? readFileSync(join(ROOT, PURGE), 'utf8') : '';
 const text = `${skillText}\n${purgeText}`;
-const PURGE_DIRS = 'people meetings daily companies projects analysis';
 
-/** Every fenced code block in the skill, with the fence's indentation removed. */
+/** Every fenced code block in SKILL.md + HISTORY-PURGE.md, with fence indentation removed. */
 function fences(): string[] {
   const blocks: string[] = [];
   const lines = text.split('\n');
@@ -62,256 +69,356 @@ function user(repo: string): void {
   git(repo, 'config', 'user.name', 't');
 }
 
+/** Create a fake gbrain shim that resolves sync.repo_path per GBRAIN_HOME and handles git commit-push --push-only. */
+function makeFakeGbrain(dir: string, repoByHome: Record<string, string>): string {
+  const bin = join(dir, 'bin');
+  mkdirSync(bin, { recursive: true });
+  const cases = Object.entries(repoByHome)
+    .map(([home, repo]) => `      "${home}") printf '%s\\n' "${repo}" ;;`)
+    .join('\n');
+  const shim = join(bin, 'gbrain');
+  writeFileSync(shim, [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    'if [ "$1" = "config" ] && [ "$2" = "get" ] && [ "$3" = "sync.repo_path" ]; then',
+    '  case "${GBRAIN_HOME:-}" in',
+    cases,
+    '    *) exit 1 ;;',
+    '  esac',
+    '  exit 0',
+    'fi',
+    'if [ "$1" = "git" ] && [ "$2" = "commit-push" ]; then',
+    '  shift 2; dir="."; branch="main"',
+    '  while [ "$#" -gt 0 ]; do',
+    '    case "$1" in',
+    '      --path) dir="$2"; shift 2 ;;',
+    '      --branch) branch="$2"; shift 2 ;;',
+    '      --push-only) shift ;;',
+    '      *) shift ;;',
+    '    esac',
+    '  done',
+    '  git -C "$dir" push -q origin "HEAD:$branch"',
+    '  exit 0',
+    'fi',
+    'exit 0',
+  ].join('\n') + '\n');
+  chmodSync(shim, 0o755);
+  return `${bin}:${process.env.PATH ?? '/usr/bin:/bin'}`;
+}
+
+describe('company-brainify Run Setup & fresh-shell env persistence', () => {
+  test('Run Setup writes 0600 env.sh, preserves caller-exported TEAM_BRAIN_HOME across fresh shells, and runs norm_url/hash_one/verify_manifest under set -euo pipefail', () => {
+    const dir = tmp();
+    const personal = join(dir, 'personal');
+    const personalHome = join(dir, 'personal-home');
+    mkdirSync(personalHome, { recursive: true });
+    write(personal, 'people/alice-example.md', 'Staff engineer.\n');
+    git(dir, 'init', '-q', '-b', 'main', personal); user(personal);
+    git(personal, 'add', '.'); git(personal, 'commit', '-q', '-m', 'init');
+    git(personal, 'remote', 'add', 'origin', 'git@github.com:example-org/personal-brain.git');
+
+    const pathEnv = makeFakeGbrain(dir, { [personalHome]: personal });
+    const setupBlock = fenceContaining('SENSITIVE_RE=');
+    const run = bash(setupBlock, dir, {
+      PATH: pathEnv,
+      GBRAIN_HOME: personalHome,
+      MODE: 'new-export',
+      COMPANY_SLUG: 'acme-example',
+    });
+    expect(run.stderr).toBe('');
+    expect(run.status).toBe(0);
+
+    const pointer = join(personalHome, '.gbrain', 'backups', 'brainify-current.env');
+    expect(existsSync(pointer)).toBe(true);
+    expect(statSync(pointer).mode & 0o777).toBe(0o600);
+
+    // Fresh shell with TEAM_BRAIN_HOME unset: must bind cleanly to empty string under set -euo pipefail
+    const freshUnset = bash(
+      `set -euo pipefail
+unset TEAM_BRAIN_HOME SHARED_REPO_URL
+source "$GBRAIN_HOME/.gbrain/backups/brainify-current.env"
+printf 'TBH=[%s]\\n' "$TEAM_BRAIN_HOME"
+printf 'URL=[%s]\\n' "$SHARED_REPO_URL"
+[ "$(norm_url 'git@github.com:Example-Org/Repo.git')" = "$(norm_url 'https://github.com/example-org/repo/')" ]
+[ "$(norm_url 'ssh://git@github.com/Example-Org/Repo.git')" = "$(norm_url 'https://github.com/example-org/repo')" ]
+[ "$(norm_url 'ssh://git@github.com:22/Example-Org/Repo.git')" = "$(norm_url 'https://github.com/example-org/repo')" ]
+[ "$(norm_url 'ssh://github.com/Example-Org/Repo')" = "$(norm_url 'https://github.com/example-org/repo')" ]
+printf 'hello\\n' > "$STAGING/a.md"
+(cd "$STAGING" && hash_one a.md > "$REVIEW_MANIFEST" && verify_manifest "$REVIEW_MANIFEST")
+echo "OK"`,
+      dir,
+      { PATH: pathEnv, GBRAIN_HOME: personalHome },
+    );
+    expect(freshUnset.stderr).toBe('');
+    expect(freshUnset.status).toBe(0);
+    expect(freshUnset.stdout).toContain('TBH=[]');
+    expect(freshUnset.stdout).toContain('URL=[]');
+    expect(freshUnset.stdout).toContain('OK');
+
+    // Fresh shell with caller-exported TEAM_BRAIN_HOME: sourcing env.sh must NOT clobber it
+    const freshSet = bash(
+      `set -euo pipefail
+export TEAM_BRAIN_HOME="/custom/team home"
+export SHARED_REPO_URL="https://github.com/acme-example/team-brain.git"
+source "$GBRAIN_HOME/.gbrain/backups/brainify-current.env"
+printf 'TBH=[%s]\\nURL=[%s]\\n' "$TEAM_BRAIN_HOME" "$SHARED_REPO_URL"`,
+      dir,
+      { PATH: pathEnv, GBRAIN_HOME: personalHome },
+    );
+    expect(freshSet.stderr).toBe('');
+    expect(freshSet.status).toBe(0);
+    expect(freshSet.stdout).toContain('TBH=[/custom/team home]');
+    expect(freshSet.stdout).toContain('URL=[https://github.com/acme-example/team-brain.git]');
+  });
+});
+
 describe('company-brainify export: only files that got the read ship', () => {
   test('the staging copy holds the export list and nothing else from the scanned folders', () => {
-    const block = fenceContaining('brainify-staging-');
-    expect(block).not.toContain('rsync -a "$d/"');
+    const stageBlock = fenceContaining('--files-from="$EXPORT_LIST"');
+    expect(stageBlock).not.toContain('rsync -a "$d/"');
+
     const dir = tmp();
     const brain = join(dir, 'brain');
+    const home = join(dir, 'home');
+    mkdirSync(home, { recursive: true });
     write(brain, 'people/alice-example.md', 'Staff engineer.\n');
     write(brain, 'people/family-member-example.md', 'Private.\n');
     write(brain, 'daily/2026-01-02.md', 'Private day.\n');
     write(brain, 'meetings/staff-sync.md', 'Payments review.\n');
     write(brain, 'conversations/chat.md', 'Never ships.\n');
-    const scope = join(dir, 'scope.txt');
-    writeFileSync(scope, 'people/alice-example.md\nmeetings/staff-sync.md\nconversations/chat.md\n');
-    const script = block.replaceAll('/tmp/brainify-scope.txt', scope) + '\necho "STAGING=$STAGING"';
-    expect(script).not.toBe(block);
-    const run = bash(script, brain, { HOME: join(dir, 'home') });
+    git(dir, 'init', '-q', '-b', 'main', brain); user(brain);
+    git(brain, 'add', '.'); git(brain, 'commit', '-q', '-m', 'init');
+
+    const pathEnv = makeFakeGbrain(dir, { [home]: brain });
+    expect(bash(fenceContaining('SENSITIVE_RE='), dir, { PATH: pathEnv, GBRAIN_HOME: home, MODE: 'new-export', COMPANY_SLUG: 'acme-example' }).status).toBe(0);
+
+    const writeScope = bash(
+      `set -euo pipefail
+source "$GBRAIN_HOME/.gbrain/backups/brainify-current.env"
+printf 'people/alice-example.md\\nmeetings/staff-sync.md\\nconversations/chat.md\\n' > "$SCOPE_FILE"
+echo "STAGING=$STAGING"
+echo "EXPORT_LIST=$EXPORT_LIST"`,
+      dir,
+      { PATH: pathEnv, GBRAIN_HOME: home },
+    );
+    expect(writeScope.status).toBe(0);
+    const staging = writeScope.stdout.match(/STAGING=(.*)/)![1];
+    const exportList = writeScope.stdout.match(/EXPORT_LIST=(.*)/)![1];
+
+    const run = bash(stageBlock, brain, { PATH: pathEnv, GBRAIN_HOME: home });
+    expect(run.stderr).toBe('');
     expect(run.status).toBe(0);
-    const staging = run.stdout.match(/STAGING=(.*)/)![1];
     const shipped = execFileSync('find', ['.', '-type', 'f'], { cwd: staging, encoding: 'utf8' }).trim().split('\n').sort();
     expect(shipped).toEqual(['./meetings/staff-sync.md', './people/alice-example.md']);
-    expect(readFileSync(`${staging}.export-list`, 'utf8')).toBe('meetings/staff-sync.md\npeople/alice-example.md\n');
+    expect(readFileSync(exportList, 'utf8')).toBe('meetings/staff-sync.md\npeople/alice-example.md\n');
   });
 
-  test('the export commit refuses files off the export list, and the skill no longer claims a folder copy was read', () => {
-    const step0 = fenceContaining('Initial import');
-    expect(step0).toContain('comm -23 - "$STAGING.export-list"');
-    expect(step0).not.toMatch(/git add -A &&/);
+  test('the export commit refuses files off the export list, personal origins, failed ls-remote, and non-empty remotes', () => {
+    const pathA = fenceContaining('Initial import — sanitized team brain');
+    expect(pathA).toContain('comm -23 - "$EXPORT_LIST"');
+    expect(pathA).toContain('verify_manifest "$REVIEW_MANIFEST"');
+    expect(pathA).not.toMatch(/git add -A &&/);
     expect(text).not.toContain("holds nothing the pass didn't read");
-  });
 
-  test('re-auditing an existing shared brain carries the sanitized tree into the purge clone and lists every page in it', () => {
-    const block = fenceContaining('brainify-reaudit-');
     const dir = tmp();
-    const checkout = join(dir, 'checkout');
-    write(checkout, 'people/alice-example.md', 'Staff engineer.\n');
-    write(checkout, 'people/bob-example.md', 'Never flagged by a scan.\n');
-    write(checkout, 'meetings/staff-sync.md', 'Payments review.\n');
-    write(checkout, 'conversations/chat.md', 'Outside the purged folders.\n');
-    git(dir, 'init', '-q', checkout); user(checkout);
-    git(checkout, 'add', '.'); git(checkout, 'commit', '-q', '-m', 'shared');
-    const run = bash(block + '\necho "STAGING=$STAGING"', checkout, { HOME: join(dir, 'home') });
-    expect(run.status).toBe(0);
-    const staging = run.stdout.match(/STAGING=(.*)/)![1];
-    expect(readFileSync(`${staging}.export-list`, 'utf8')).toBe('meetings/staff-sync.md\npeople/alice-example.md\npeople/bob-example.md\n');
-    expect(readFileSync(`${staging}.base`, 'utf8').trim()).toBe(git(checkout, 'rev-parse', 'HEAD'));
-    const clone = join(dir, 'clone');
-    write(clone, 'people/alice-example.md', 'Staff engineer. Salary 200k.\n');
-    write(clone, 'people/bob-example.md', 'Never flagged by a scan.\n');
-    write(clone, 'meetings/staff-sync.md', 'Payments review.\n');
-    const step1 = fenceContaining('Sanitize: strip sensitive content before history purge');
-    const guard = step1.slice(step1.indexOf(`for d in ${PURGE_DIRS}; do\n  [ -d "$STAGING/$d" ]`), step1.indexOf('SANITIZED=""'));
-    const purge = bash(guard, clone, { STAGING: staging });
-    expect(purge.status).toBe(0);
-    expect(purge.stdout).not.toContain('ABORT');
-    expect(readFileSync(join(clone, 'people/alice-example.md'), 'utf8')).toBe('Staff engineer.\n');
-  });
+    const personal = join(dir, 'personal');
+    const home = join(dir, 'home');
+    const emptyRemote = join(dir, 'team-empty.git');
+    const nonEmptyRemote = join(dir, 'team-used.git');
+    mkdirSync(home, { recursive: true });
+    write(personal, 'people/alice-example.md', 'Staff engineer.\n');
+    git(dir, 'init', '-q', '-b', 'main', personal); user(personal);
+    git(personal, 'add', '.'); git(personal, 'commit', '-q', '-m', 'init');
+    git(personal, 'remote', 'add', 'origin', 'git@git.example.com:example-org/personal.git');
+    git(dir, 'init', '--bare', '-q', '-b', 'main', emptyRemote);
+    git(dir, 'init', '--bare', '-q', '-b', 'main', nonEmptyRemote);
+    git(personal, 'push', '-q', nonEmptyRemote, 'main');
 
-  test('the purge stops when the shared repo keeps a page that is not on the export list', () => {
-    const step1 = fenceContaining('Sanitize: strip sensitive content before history purge');
-    const start = step1.indexOf(`for d in ${PURGE_DIRS}; do\n  [ -d "$STAGING/$d" ]`);
-    const end = step1.indexOf('SANITIZED=""');
-    expect(start).toBeGreaterThanOrEqual(0);
-    expect(end).toBeGreaterThan(start);
-    const guard = step1.slice(start, end);
-    const dir = tmp();
-    const staging = join(dir, 'staging');
-    write(staging, 'people/alice-example.md', 'Staff engineer.\n');
-    writeFileSync(`${staging}.export-list`, 'people/alice-example.md\n');
-    const shared = join(dir, 'shared');
-    write(shared, 'people/alice-example.md', 'Old copy.\n');
-    write(shared, 'people/family-member-example.md', 'Private, from an earlier folder export.\n');
-    const stale = bash(guard, shared, { STAGING: staging });
-    expect(stale.status).toBe(1);
-    expect(stale.stdout).toContain('people/family-member-example.md');
-    expect(stale.stdout).not.toContain('people/alice-example.md');
-    rmSync(join(shared, 'people/family-member-example.md'));
-    const clean = bash(guard, shared, { STAGING: staging });
-    expect(clean.status).toBe(0);
-    const noList = bash(guard, shared, { STAGING: join(dir, 'no-such-staging') });
-    expect(noList.status).toBe(1);
-    expect(noList.stdout).toContain('no export list');
-    expect(readFileSync(join(shared, 'people/alice-example.md'), 'utf8')).toBe('Staff engineer.\n');
-  });
+    const pathEnv = makeFakeGbrain(dir, { [home]: personal });
+    expect(bash(fenceContaining('SENSITIVE_RE='), dir, { PATH: pathEnv, GBRAIN_HOME: home, MODE: 'new-export', COMPANY_SLUG: 'acme-example' }).status).toBe(0);
 
-  /**
-   * GST-4108: a shared repo, a checkout sanitized in place and staged with the re-audit block, then a teammate push.
-   * The purge clones the remote fresh and must never copy the staged tree over a page the teammate changed after staging.
-   */
-  const RAW = 'Staff engineer.\nSalary 200k.\n' + 'Filler.\n'.repeat(6) + 'Notes: none.\n';
-  const CLEAN = RAW.replace('Salary 200k.\n', '');
-  function reaudit(teammate: (seed: string) => void) {
-    const dir = tmp();
-    const remote = join(dir, 'remote.git');
-    git(dir, 'init', '--bare', '-q', '-b', 'main', remote);
-    const seed = join(dir, 'seed');
-    git(dir, 'init', '-q', '-b', 'main', seed); user(seed);
-    write(seed, 'people/alice-example.md', RAW);
-    write(seed, 'people/bob-example.md', 'Staff engineer.\n');
-    write(seed, 'meetings/staff-sync.md', 'Payments review.\n');
-    write(seed, 'README.md', 'Team brain.\n');
-    git(seed, 'add', '.'); git(seed, 'commit', '-q', '-m', 'shared');
-    git(seed, 'remote', 'add', 'origin', remote);
-    git(seed, 'push', '-q', 'origin', 'main');
-    const checkout = join(dir, 'checkout');
-    git(dir, 'clone', '-q', remote, checkout); user(checkout);
-    write(checkout, 'people/alice-example.md', CLEAN);
-    const staged = bash(fenceContaining('brainify-reaudit-') + '\necho "STAGING=$STAGING"', checkout, { HOME: join(dir, 'home') });
-    expect(staged.status).toBe(0);
-    const staging = staged.stdout.match(/STAGING=(.*)/)![1];
-    teammate(seed);
-    git(seed, 'push', '-q', 'origin', 'main');
-    const clone = (name: string) => { const c = join(dir, name); git(dir, 'clone', '-q', remote, c); user(c); return c; };
-    return { dir, remote, seed, checkout, stageDir: staging, shared: clone('shared'), clone };
-  }
-  function step1(from: string, to: string): string {
-    const block = fenceContaining('Sanitize: strip sensitive content before history purge');
-    const start = block.indexOf(from);
-    const end = block.indexOf(to);
-    expect(start).toBeGreaterThanOrEqual(0);
-    expect(end).toBeGreaterThan(start);
-    return block.slice(start, end);
-  }
-  const overlay = () => step1('BASE=$(cat "$STAGING.base"', 'SANITIZED=""');
-  const teammateEdit = (seed: string, path: string, body: string) => {
-    write(seed, path, body); git(seed, 'add', path); git(seed, 'commit', '-q', '-m', 'teammate'); git(seed, 'push', '-q', 'origin', 'main');
-  };
+    const prep = bash(
+      `set -euo pipefail
+source "$GBRAIN_HOME/.gbrain/backups/brainify-current.env"
+printf 'people/alice-example.md\\n' > "$SCOPE_FILE"`,
+      dir,
+      { PATH: pathEnv, GBRAIN_HOME: home },
+    );
+    expect(prep.status).toBe(0);
+    expect(bash(fenceContaining('--files-from="$EXPORT_LIST"'), personal, { PATH: pathEnv, GBRAIN_HOME: home }).status).toBe(0);
+    expect(bash(fenceContaining('hash_one "$f" >> "$REVIEW_MANIFEST"'), personal, { PATH: pathEnv, GBRAIN_HOME: home }).status).toBe(0);
 
-  test('the purge copies the staged tree when the shared repo moved only outside the sanitized folders', () => {
-    const r = reaudit(seed => { write(seed, 'README.md', 'Team brain, v2.\n'); git(seed, 'commit', '-q', '-am', 'readme'); });
-    const run = bash(overlay(), r.shared, { STAGING: r.stageDir });
-    expect(run.stdout).not.toContain('ABORT');
-    expect(run.status).toBe(0);
-    expect(readFileSync(join(r.shared, 'people/alice-example.md'), 'utf8')).toBe(CLEAN);
-  });
+    // 1. Same remote as personal origin (HTTPS vs SSH casing variant) -> ABORT
+    const sameOrigin = bash(pathA, dir, { PATH: pathEnv, GBRAIN_HOME: home, TEAM_REPO_URL: 'https://git.example.com/EXAMPLE-ORG/personal/' });
+    expect(sameOrigin.status).not.toBe(0);
+    expect(sameOrigin.stdout).toContain('matches personal brain origin');
 
-  test("a teammate's page changed, added or deleted after staging is never overwritten: the purge lists it and stops", () => {
-    for (const [change, page] of [
-      [(seed: string) => { write(seed, 'people/bob-example.md', 'Now leads payments.\n'); git(seed, 'commit', '-q', '-am', 'bob'); }, 'people/bob-example.md'],
-      [(seed: string) => { write(seed, 'people/new-hire-example.md', 'Joined.\n'); git(seed, 'add', 'people'); git(seed, 'commit', '-q', '-m', 'hire'); }, 'people/new-hire-example.md'],
-      [(seed: string) => { git(seed, 'rm', '-q', 'meetings/staff-sync.md'); git(seed, 'commit', '-q', '-m', 'drop'); }, 'meetings/staff-sync.md'],
-    ] as const) {
-      const r = reaudit(change);
-      const before = git(r.shared, 'status', '--porcelain');
-      const run = bash(overlay(), r.shared, { STAGING: r.stageDir });
-      expect(run.status).toBe(1);
-      expect(run.stdout).toContain('changed on the shared repo after staging');
-      expect(run.stdout).toContain(page);
-      expect(run.stdout).not.toContain('people/alice-example.md');
-      expect(git(r.shared, 'status', '--porcelain')).toBe(before);
-      expect(readFileSync(join(r.shared, 'people/alice-example.md'), 'utf8')).toBe(RAW);
-    }
-  });
+    // 2. Unreachable remote (git ls-remote fails) -> fail closed ABORT
+    const badRemote = bash(pathA, dir, { PATH: pathEnv, GBRAIN_HOME: home, TEAM_REPO_URL: join(dir, 'does-not-exist.git') });
+    expect(badRemote.status).not.toBe(0);
+    expect(badRemote.stdout).toContain('git ls-remote failed');
 
-  test('the purge stops when the staging base is missing or not on the shared repo', () => {
-    const r = reaudit(() => {});
-    writeFileSync(`${r.stageDir}.base`, git(r.checkout, 'commit-tree', '-m', 'local only', git(r.checkout, 'write-tree')) + '\n');
-    const unpushed = bash(overlay(), r.shared, { STAGING: r.stageDir });
-    expect(unpushed.status).toBe(1);
-    expect(unpushed.stdout).toContain('is not a commit on the shared repo');
-    rmSync(`${r.stageDir}.base`);
-    const missing = bash(overlay(), r.shared, { STAGING: r.stageDir });
-    expect(missing.status).toBe(1);
-    expect(missing.stdout).toContain('staging base missing');
-    expect(readFileSync(join(r.shared, 'people/alice-example.md'), 'utf8')).toBe(RAW);
-  });
+    // 3. Non-empty remote -> ABORT
+    const nonEmpty = bash(pathA, dir, { PATH: pathEnv, GBRAIN_HOME: home, TEAM_REPO_URL: nonEmptyRemote });
+    expect(nonEmpty.status).not.toBe(0);
+    expect(nonEmpty.stdout).toContain('already has refs');
 
-  /** Step 1 from the base check to the remote pin, with commit-push stubbed as commit, merge the remote, push. TEAMMATE runs first. */
-  const sanitizePush = () =>
-    'gbrain() { shift 5; bash -c "$TEAMMATE"; git add -- "$@"; git commit -q -m sanitize; git pull -q --no-rebase --no-edit origin main && git push -q origin HEAD:main; }\n'
-    + step1('BASE=$(cat "$STAGING.base"', '# Pin the remote NOW');
+    // 4. Extra unreviewed file dropped into $STAGING -> ABORT via comm -23
+    const stDir = bash(`source "$GBRAIN_HOME/.gbrain/backups/brainify-current.env"; echo "$STAGING"`, dir, { PATH: pathEnv, GBRAIN_HOME: home }).stdout.trim();
+    write(stDir, 'people/unreviewed-secret.md', 'Salary 999k.\n');
+    const unreviewed = bash(pathA, dir, { PATH: pathEnv, GBRAIN_HOME: home, TEAM_REPO_URL: emptyRemote });
+    expect(unreviewed.status).not.toBe(0);
+    expect(unreviewed.stdout).toContain('not on reviewed export list');
+    expect(unreviewed.stdout).toContain('people/unreviewed-secret.md');
+    rmSync(join(stDir, 'people/unreviewed-secret.md'));
+    rmSync(join(stDir, '.git'), { recursive: true, force: true });
 
-  test('a teammate push to the sanitized folders that the sanitize push merged in stops the purge, even into a page we sanitized', () => {
-    for (const [path, body, stops] of [
-      ['people/bob-example.md', 'Changed during the sanitize push.\n', true],
-      ['people/alice-example.md', RAW.replace('Notes: none.', 'Notes: on a performance plan.'), true],
-      ['README.md', 'Changed during the sanitize push.\n', false],
-    ] as const) {
-      const r = reaudit(() => {});
-      const base = readFileSync(`${r.stageDir}.base`, 'utf8').trim();
-      const teammate = `cd '${r.seed}' && printf '%s' '${body}' > '${path}' && git commit -q -am teammate && git push -q origin main`;
-      const run = bash(sanitizePush(), r.shared, { WORK: r.dir, STAGING: r.stageDir, TEAMMATE: teammate });
-      expect(run.stdout.includes('a teammate pushed to the sanitized folders')).toBe(stops);
-      expect(run.status).toBe(stops ? 1 : 0);
-      const after = readFileSync(`${r.stageDir}.base`, 'utf8').trim();
-      expect(after).toBe(stops ? base : git(r.shared, 'rev-parse', 'HEAD'));
-    }
-  });
-
-  test('an ignored file the staging copy carried does not stop the sanitize push', () => {
-    const r = reaudit(seed => { write(seed, '.gitignore', '*.swp\n'); git(seed, 'add', '.gitignore'); git(seed, 'commit', '-q', '-m', 'ignore'); });
-    write(r.stageDir, 'people/.alice-example.md.swp', 'editor swap file\n');
-    const list = readFileSync(`${r.stageDir}.export-list`, 'utf8').trim().split('\n').concat('people/.alice-example.md.swp').sort();
-    writeFileSync(`${r.stageDir}.export-list`, list.join('\n') + '\n');
-    const run = bash(sanitizePush(), r.shared, { WORK: r.dir, STAGING: r.stageDir, TEAMMATE: 'true' });
-    expect(run.stdout).not.toContain('ABORT');
-    expect(run.status).toBe(0);
-    expect(git(r.dir, '--git-dir', r.remote, 'show', 'main:people/alice-example.md') + '\n').toBe(CLEAN);
-  });
-
-  test('a restart of Step 1 after the sanitize push only stops on pushes made after it', () => {
-    const r = reaudit(() => {});
-    const first = bash(sanitizePush(), r.shared, { WORK: r.dir, STAGING: r.stageDir, TEAMMATE: 'true' });
-    expect(first.status).toBe(0);
-    expect(git(r.dir, '--git-dir', r.remote, 'show', 'main:people/alice-example.md') + '\n').toBe(CLEAN);
-    git(r.seed, 'pull', '-q', '--no-rebase', '--no-edit', 'origin', 'main');
-    teammateEdit(r.seed, 'README.md', 'Pushed while the card waited.\n');
-    const again = bash(sanitizePush(), r.clone('restart'), { WORK: r.dir, STAGING: r.stageDir, TEAMMATE: 'true' });
-    expect(again.stdout).not.toContain('ABORT');
-    expect(again.status).toBe(0);
-    git(r.seed, 'pull', '-q', '--no-rebase', '--no-edit', 'origin', 'main');
-    teammateEdit(r.seed, 'people/bob-example.md', 'Pushed while the card waited.\n');
-    const moved = bash(sanitizePush(), r.clone('restart-2'), { WORK: r.dir, STAGING: r.stageDir, TEAMMATE: 'true' });
-    expect(moved.status).toBe(1);
-    expect(moved.stdout).toContain('people/bob-example.md');
-    expect(moved.stdout).not.toContain('people/alice-example.md');
+    // 5. Clean empty remote -> succeeds
+    const ok = bash(pathA, dir, {
+      PATH: pathEnv,
+      GBRAIN_HOME: home,
+      TEAM_REPO_URL: emptyRemote,
+      GIT_AUTHOR_NAME: 't',
+      GIT_AUTHOR_EMAIL: 't@example.com',
+      GIT_COMMITTER_NAME: 't',
+      GIT_COMMITTER_EMAIL: 't@example.com',
+    });
+    expect(ok.status).toBe(0);
+    expect(git(dir, '--git-dir', emptyRemote, 'show', 'main:people/alice-example.md') + '\n').toBe('Staff engineer.\n');
   });
 
   test('Phase 4 greps look for personal data across every scanned folder', () => {
-    const greps = fenceContaining('# Rating fields remaining in frontmatter');
-    expect(greps).toContain("grep -v -i '@acme-example\\.com$'");
-    for (const word of ['home address', 'wife', 'medical', 'diagnos', 'lawsuit', 'custody']) expect(greps).toContain(word);
-    const phone = greps.split('\n').find(l => l.includes('[0-9]{4}'))!;
+    const setup = fenceContaining('SENSITIVE_RE=');
+    const phase4 = fenceContaining('Unified sensitivity + personal-PII sweeps');
+    expect(phase4).toContain("grep -v -i '@acme-example\\.com$'");
+    expect(phase4).toContain('unset GBRAIN_DATABASE_URL DATABASE_URL');
+    expect(phase4).toContain('--pglite --no-embedding');
+    expect(phase4).toContain('--no-embed');
+    for (const word of ['home address', 'wife', 'medical', 'diagnos', 'lawsuit', 'custody']) {
+      expect(setup).toContain(word);
+    }
+    const phone = phase4.split('\n').find(l => l.includes('[0-9]{4}'))!;
     expect(phone).toContain('daily/');
   });
 });
 
-describe('company-brainify purge: every ref leased and pushed', () => {
+describe('company-brainify purge: zero remote writes in Step 1, root-file coverage, and leased atomic push', () => {
   test('no code block force-pushes without a lease', () => {
     const pushes = fences().flatMap(b => b.split('\n')).filter(l => /git push/.test(l));
     expect(pushes.length).toBeGreaterThan(0);
     for (const line of pushes) expect(line).not.toMatch(/--force(?!-with-lease)|\s-f\s/);
   });
 
-  test('Step 1 pins every remote ref and the card lists them with the risk', () => {
-    const step1 = fenceContaining('Sanitize: strip sensitive content before history purge');
-    expect(step1).toContain('git ls-remote origin > "$WORK/remote-refs.txt"');
-    expect(step1).toContain('git clone --mirror <SHARED_REPO_URL> "$BACKUP_PATH"');
-    const card = fenceContaining('force-push every branch and tag under a lease');
-    expect(card).toContain('Refs (git ls-remote origin');
-    expect(card).toContain('Lease: main pinned at $LEASE');
+  test('Step 1 pins every remote ref, backs up mirror, captures root-level files (NF==1), aborts on teammate drift after $SOURCE_REV, and card names risk', () => {
+    const step1 = fenceContaining('Step 1 complete (ZERO remote writes)');
+    expect(step1).toContain('git ls-remote "$SHARED_REPO_URL" > "$WORK/remote-refs.txt"');
+    expect(step1).toContain('git clone --mirror "$SHARED_REPO_URL" "$BACKUP_PATH"');
+    expect(step1).toContain('git log --all --name-only -z');
+    expect(step1).toContain('unexpected custom remote refs');
+    expect(step1).toContain(': "${SOURCE_REV:?');
+
+    const card = fenceContaining('DATA DELETION & REMOTE PUBLISH — Confirmation Required');
+    expect(card).toContain('$PURGE_RUN_ENV');
+    expect(card).toContain('$MANIFEST_SHA256');
+    expect(card).toContain('$PURGE_PLAN_SHA256');
+    expect(card).toContain('$WORK/remote-refs.txt');
+    expect(card).toContain('$LEASE');
     expect(card).toContain('Risk while this card waits');
+    expect(card).not.toContain('$PURGE_DIRS');
     expect(text).not.toMatch(/old SHAs become unreachable/);
     expect(text).not.toContain('unreachable from every ref is usually enough');
+
+    const dir = tmp();
+    const personal = join(dir, 'personal');
+    const personalHome = join(dir, 'personal-home');
+    const teamHome = join(dir, 'team-home');
+    const sharedRemote = join(dir, 'shared-remote.git');
+    const seed = join(dir, 'seed');
+    const sharedCheckout = join(dir, 'shared-checkout');
+    mkdirSync(personalHome, { recursive: true });
+    mkdirSync(teamHome, { recursive: true });
+
+    write(personal, 'people/owner.md', 'Owner.\n');
+    git(dir, 'init', '-q', '-b', 'main', personal); user(personal);
+    git(personal, 'add', '.'); git(personal, 'commit', '-q', '-m', 'personal');
+    git(personal, 'remote', 'add', 'origin', 'git@git.example.com:example-org/personal.git');
+
+    git(dir, 'init', '--bare', '-q', '-b', 'main', sharedRemote);
+    git(dir, 'init', '-q', '-b', 'main', seed); user(seed);
+    write(seed, 'people/alice-example.md', 'Staff engineer.\nSalary 200k.\n');
+    write(seed, 'root-secret.md', 'Root-level sensitive note.\n');
+    git(seed, 'add', '.'); git(seed, 'commit', '-q', '-m', 'initial');
+    git(seed, 'remote', 'add', 'origin', sharedRemote);
+    git(seed, 'push', '-q', 'origin', 'main');
+    git(dir, 'clone', '-q', sharedRemote, sharedCheckout); user(sharedCheckout);
+
+    const pathEnv = makeFakeGbrain(dir, { [personalHome]: personal, [teamHome]: sharedCheckout });
+    const fakeFilterRepo = join(dir, 'bin', 'git-filter-repo');
+    writeFileSync(fakeFilterRepo, '#!/usr/bin/env bash\nexit 0\n');
+    chmodSync(fakeFilterRepo, 0o755);
+
+    expect(bash(fenceContaining('SENSITIVE_RE='), dir, {
+      PATH: pathEnv,
+      GBRAIN_HOME: personalHome,
+      MODE: 'remediate-existing',
+      TEAM_BRAIN_HOME: teamHome,
+    }).status).toBe(0);
+
+    // Stage sanitized people/alice-example.md only (dropping root-secret.md) and lock manifest
+    expect(bash(`set -euo pipefail
+source "$GBRAIN_HOME/.gbrain/backups/brainify-current.env"
+printf 'people/alice-example.md\\n' > "$SCOPE_FILE"`, dir, { PATH: pathEnv, GBRAIN_HOME: personalHome }).status).toBe(0);
+    expect(bash(fenceContaining('--files-from="$EXPORT_LIST"'), sharedCheckout, { PATH: pathEnv, GBRAIN_HOME: personalHome }).status).toBe(0);
+    expect(bash(fenceContaining('hash_one "$f" >> "$REVIEW_MANIFEST"'), sharedCheckout, { PATH: pathEnv, GBRAIN_HOME: personalHome }).status).toBe(0);
+
+    // Run Step 1 when remote matches reviewed $SOURCE_REV -> passes and purge-paths.txt includes BOTH people/ AND root-secret.md
+    const okStep1 = bash(step1, dir, { PATH: pathEnv, GBRAIN_HOME: personalHome });
+    expect(okStep1.stdout).toContain('Step 1 complete (ZERO remote writes)');
+    expect(okStep1.status).toBe(0);
+    const purgeEnvMatch = okStep1.stdout.match(/PURGE_RUN_ENV=(\S+)/);
+    expect(purgeEnvMatch).not.toBeNull();
+    const purgeRunEnv = purgeEnvMatch![1];
+    const purgePathsFile = bash(`source "${purgeRunEnv}"; echo "$PURGE_PATHS_FILE"`, dir, { PATH: pathEnv, GBRAIN_HOME: personalHome }).stdout.trim();
+    const purgePaths = readFileSync(purgePathsFile, 'utf8').trim().split('\n').sort();
+    expect(purgePaths).toEqual(['people/', 'root-secret.md']);
+
+    const runIdMatch = okStep1.stdout.match(/EXPECTED_RUN_ID=(\S+)/);
+    const planShaMatch = okStep1.stdout.match(/EXPECTED_PLAN_SHA=(\S+)/);
+    expect(runIdMatch).not.toBeNull();
+    expect(planShaMatch).not.toBeNull();
+    // Retrying Step 1 writes an exclusive directory and does NOT overwrite the first preflight env
+    const okStep1Retry = bash(step1, dir, { PATH: pathEnv, GBRAIN_HOME: personalHome });
+    expect(okStep1Retry.status).toBe(0);
+    const purgeRunEnv2 = okStep1Retry.stdout.match(/PURGE_RUN_ENV=(\S+)/)![1];
+    expect(purgeRunEnv2).not.toBe(purgeRunEnv);
+    expect(existsSync(purgeRunEnv)).toBe(true);
+
+    // Step 3 must abort on RUN_ID mismatch or PURGE_PLAN_SHA256 mismatch
+    const step3 = fenceContaining('--force-with-lease=$ref:$old');
+    const wrongRun = bash(step3, dir, { PATH: pathEnv, PURGE_RUN_ENV: purgeRunEnv, EXPECTED_RUN_ID: 'wrong-run-id', EXPECTED_PLAN_SHA: planShaMatch![1] });
+    expect(wrongRun.status).not.toBe(0);
+    expect(wrongRun.stdout).toContain('RUN_ID mismatch');
+    const wrongPlan = bash(step3, dir, { PATH: pathEnv, PURGE_RUN_ENV: purgeRunEnv, EXPECTED_RUN_ID: runIdMatch![1], EXPECTED_PLAN_SHA: '0000deadbeef' });
+    expect(wrongPlan.status).not.toBe(0);
+    expect(wrongPlan.stdout).toContain('PURGE_PLAN_SHA256 mismatch');
+
+    // Custom remote ref (refs/backup/leak) must abort Step 1 before approval
+    git(seed, 'push', '-q', 'origin', 'main:refs/backup/leak');
+    const customRef = bash(step1, dir, { PATH: pathEnv, GBRAIN_HOME: personalHome });
+    expect(customRef.status).not.toBe(0);
+    expect(customRef.stdout).toContain('unexpected custom remote refs');
+    git(seed, 'push', '-q', 'origin', ':refs/backup/leak');
+
+    // Teammate pushes a new commit to shared remote AFTER $SOURCE_REV -> Step 1 MUST ABORT
+    write(seed, 'people/new-hire-example.md', 'Joined.\n');
+    git(seed, 'add', '.'); git(seed, 'commit', '-q', '-m', 'teammate');
+    git(seed, 'push', '-q', 'origin', 'main');
+    // Re-running Step 1 directly (with prior work/backup intact) must work cleanly and abort on drift
+    const drifted = bash(step1, dir, { PATH: pathEnv, GBRAIN_HOME: personalHome });
+    expect(drifted.status).not.toBe(0);
+    expect(drifted.stdout).toContain('moved ahead of reviewed revision');
   });
 
-  /**
-   * A shared repo with main (a sensitive page), a branch and an annotated tag. Step 1's recording runs, then the rewrite
-   * is emulated the way filter-repo leaves the clone: new main with only the sanitized tree, the branch rewritten, the
-   * tag marked delete, and origin re-added with no tracking refs.
-   */
   function sharedRepo() {
     const dir = tmp();
     const remote = join(dir, 'remote.git');
@@ -352,10 +459,17 @@ describe('company-brainify purge: every ref leased and pushed', () => {
     return { dir, remote, seed, work, shared, newMain, newFeat, oldMain: git(seed, 'rev-parse', 'main'), oldFeat: git(seed, 'rev-parse', 'feat') };
   }
 
+  function pushTail(): string {
+    const step3 = fenceContaining('--force-with-lease=$ref:$old');
+    const start = step3.indexOf('git ls-remote origin | cmp -s - "$WORK/remote-refs.txt" \\\n  || { echo "remote moved during rewrite');
+    expect(start).toBeGreaterThan(0);
+    return 'set -euo pipefail\ncd "$WORK/shared"\n' + step3.slice(start);
+  }
+
   test('with nothing moved, every branch is rewritten, the deleted tag goes and no old history stays reachable', () => {
     const r = sharedRepo();
-    const run = bash(fenceContaining('--force-with-lease=$ref:$old'), r.dir, { WORK: r.work, PURGE_DIRS });
-    expect(run.stderr + run.stdout).not.toContain('STOP');
+    const run = bash(pushTail(), r.dir, { WORK: r.work });
+    expect(run.stderr + run.stdout).not.toContain('ABORT');
     expect(run.status).toBe(0);
     expect(git(r.dir, '--git-dir', r.remote, 'rev-parse', 'main')).toBe(r.newMain);
     expect(git(r.dir, '--git-dir', r.remote, 'rev-parse', 'feat')).toBe(r.newFeat);
@@ -368,11 +482,11 @@ describe('company-brainify purge: every ref leased and pushed', () => {
     git(r.seed, 'add', 'people'); git(r.seed, 'commit', '-q', '-m', 'teammate');
     git(r.seed, 'push', '-q', 'origin', 'main');
     const teammate = git(r.seed, 'rev-parse', 'main');
-    const block = fenceContaining('--force-with-lease=$ref:$old');
+    const block = pushTail();
     const leaseOnly = block.replace(/git ls-remote origin \| cmp[^\n]*\n[^\n]*\n/, '');
     expect(leaseOnly).not.toBe(block);
     for (const script of [block, leaseOnly]) {
-      const run = bash(script, r.dir, { WORK: r.work, PURGE_DIRS });
+      const run = bash(script, r.dir, { WORK: r.work });
       expect(run.status).not.toBe(0);
       expect(git(r.dir, '--git-dir', r.remote, 'rev-parse', 'main')).toBe(teammate);
       expect(git(r.dir, '--git-dir', r.remote, 'rev-parse', 'feat')).toBe(r.oldFeat);
@@ -383,9 +497,9 @@ describe('company-brainify purge: every ref leased and pushed', () => {
   test('a branch missing locally that was not marked delete stops the purge, and the remote keeps it', () => {
     const r = sharedRepo();
     git(r.shared, 'branch', '-D', 'feat');
-    const run = bash(fenceContaining('--force-with-lease=$ref:$old'), r.dir, { WORK: r.work, PURGE_DIRS });
+    const run = bash(pushTail(), r.dir, { WORK: r.work });
     expect(run.status).not.toBe(0);
-    expect(run.stdout).toContain('refs/heads/feat is missing locally but was not marked delete');
+    expect(run.stdout).toContain('Ref refs/heads/feat became empty after filter-repo');
     expect(git(r.dir, '--git-dir', r.remote, 'rev-parse', 'feat')).toBe(r.oldFeat);
     expect(git(r.dir, '--git-dir', r.remote, 'rev-parse', 'main')).toBe(r.oldMain);
     expect(git(r.dir, '--git-dir', r.remote, 'tag', '-l')).toBe('v1');
@@ -394,9 +508,9 @@ describe('company-brainify purge: every ref leased and pushed', () => {
   test('a branch added during the card stops the purge before anything is pushed', () => {
     const r = sharedRepo();
     git(r.seed, 'push', '-q', 'origin', 'main:refs/heads/late-branch');
-    const run = bash(fenceContaining('--force-with-lease=$ref:$old'), r.dir, { WORK: r.work, PURGE_DIRS });
+    const run = bash(pushTail(), r.dir, { WORK: r.work });
     expect(run.status).not.toBe(0);
-    expect(run.stdout).toContain('moved since Step 1');
+    expect(run.stdout).toContain('remote moved during rewrite');
     expect(git(r.dir, '--git-dir', r.remote, 'rev-parse', 'main')).toBe(r.oldMain);
   });
 });
