@@ -65,6 +65,7 @@ export interface ImportClaudeCodeResponse {
 const TRANSCRIPT_PROVENANCE_SOURCE = 'claude_code:transcript';
 const TRANSCRIPT_WINDOW_PROVENANCE_SOURCE = 'claude_code:transcript_window';
 const PENDING_TOOL_SOURCE = 'claude_code:pending_tool';
+const PENDING_TOOL_RESULT_SOURCE = 'claude_code:pending_tool_result';
 
 interface ParsedOtelUsage {
   record: UsageEventRecord;
@@ -585,6 +586,24 @@ function decodePendingToolRow(tableName: string, tsMs: number): PendingToolUse |
   }
 }
 
+function encodePendingToolResultKey(tr: ResolvedToolResult): string {
+  return JSON.stringify([tr.toolUseId, tr.sessionId, tr.success ? 1 : 0]);
+}
+
+function decodePendingToolResultRow(tableName: string, tsMs: number): ResolvedToolResult | null {
+  try {
+    const parsed = JSON.parse(tableName) as unknown;
+    if (!Array.isArray(parsed) || parsed.length !== 3) return null;
+    const [toolUseId, sessionId, successNum] = parsed;
+    if (typeof toolUseId !== 'string' || typeof sessionId !== 'string' || (successNum !== 0 && successNum !== 1)) {
+      return null;
+    }
+    return { toolUseId, sessionId, success: successNum === 1, tsMs };
+  } catch {
+    return null;
+  }
+}
+
 function resolveBatchAndPersistedTools(
   db: Database,
   batchUses: readonly PendingToolUse[],
@@ -592,27 +611,45 @@ function resolveBatchAndPersistedTools(
   nowMs: number,
 ): ToolEventRecord[] {
   const usesByKey = new Map<string, PendingToolUse>();
-  const persistedKeyByComposite = new Map<string, string>();
+  const persistedUseKeyByComposite = new Map<string, string>();
+  const resultsByKey = new Map<string, ResolvedToolResult>();
+  const persistedResultKeyByComposite = new Map<string, string>();
+
+  const loadPendingStmt = db.prepare(
+    'SELECT table_name, last_timestamp_ms FROM import_watermarks WHERE source_db_id = $src',
+  );
 
   // Load any pending tool_use metadata retained from earlier partial/fragment imports
-  const existingPending = db
-    .prepare('SELECT table_name, last_timestamp_ms FROM import_watermarks WHERE source_db_id = $src')
-    .all({ $src: PENDING_TOOL_SOURCE }) as Array<{ table_name: string; last_timestamp_ms: number | null }>;
-  for (const row of existingPending) {
+  const existingPendingUses = loadPendingStmt.all({ $src: PENDING_TOOL_SOURCE }) as Array<{
+    table_name: string;
+    last_timestamp_ms: number | null;
+  }>;
+  for (const row of existingPendingUses) {
     const decoded = decodePendingToolRow(row.table_name, Number(row.last_timestamp_ms ?? nowMs));
     if (!decoded) continue;
     const comp = `${decoded.sessionId}\0${decoded.toolUseId}`;
     usesByKey.set(comp, decoded);
-    persistedKeyByComposite.set(comp, row.table_name);
+    persistedUseKeyByComposite.set(comp, row.table_name);
   }
 
-  // Merge current batch tool_uses
+  // Load any pending tool_result metadata retained from earlier result-first fragment imports
+  const existingPendingResults = loadPendingStmt.all({ $src: PENDING_TOOL_RESULT_SOURCE }) as Array<{
+    table_name: string;
+    last_timestamp_ms: number | null;
+  }>;
+  for (const row of existingPendingResults) {
+    const decoded = decodePendingToolResultRow(row.table_name, Number(row.last_timestamp_ms ?? nowMs));
+    if (!decoded) continue;
+    const comp = `${decoded.sessionId}\0${decoded.toolUseId}`;
+    resultsByKey.set(comp, decoded);
+    persistedResultKeyByComposite.set(comp, row.table_name);
+  }
+
+  // Merge current batch tool_uses and tool_results
   for (const tu of batchUses) {
     const comp = `${tu.sessionId}\0${tu.toolUseId}`;
     usesByKey.set(comp, tu);
   }
-
-  const resultsByKey = new Map<string, ResolvedToolResult>();
   for (const tr of batchResults) {
     resultsByKey.set(`${tr.sessionId}\0${tr.toolUseId}`, tr);
   }
@@ -629,9 +666,11 @@ function resolveBatchAndPersistedTools(
   );
 
   const resolvedRecords: ToolEventRecord[] = [];
+  const matchedComposites = new Set<string>();
   for (const [comp, tu] of usesByKey.entries()) {
     const res = resultsByKey.get(comp);
     if (res) {
+      matchedComposites.add(comp);
       const toolSessionKey = `claude_code:session:${tu.sessionId}`;
       const toolRunKey = `claude_code:${tu.sessionId}`;
       resolvedRecords.push({
@@ -652,11 +691,15 @@ function resolveBatchAndPersistedTools(
         success: res.success,
         duration_ms: Math.max(0, res.tsMs - tu.tsMs),
       });
-      const persistedTbl = persistedKeyByComposite.get(comp);
-      if (persistedTbl) {
-        deletePending.run({ $src: PENDING_TOOL_SOURCE, $tbl: persistedTbl });
+      const persistedUseTbl = persistedUseKeyByComposite.get(comp);
+      if (persistedUseTbl) {
+        deletePending.run({ $src: PENDING_TOOL_SOURCE, $tbl: persistedUseTbl });
       }
-    } else if (!persistedKeyByComposite.has(comp)) {
+      const persistedResTbl = persistedResultKeyByComposite.get(comp);
+      if (persistedResTbl) {
+        deletePending.run({ $src: PENDING_TOOL_RESULT_SOURCE, $tbl: persistedResTbl });
+      }
+    } else if (!persistedUseKeyByComposite.has(comp)) {
       upsertPending.run({
         $src: PENDING_TOOL_SOURCE,
         $tbl: encodePendingToolKey(tu),
@@ -665,6 +708,25 @@ function resolveBatchAndPersistedTools(
       });
     }
   }
+
+  // Persist unmatched tool_results so a later tool_use fragment reconciles symmetrically
+  for (const [comp, tr] of resultsByKey.entries()) {
+    if (matchedComposites.has(comp)) continue;
+    const encoded = encodePendingToolResultKey(tr);
+    const prevTbl = persistedResultKeyByComposite.get(comp);
+    if (prevTbl && prevTbl !== encoded) {
+      deletePending.run({ $src: PENDING_TOOL_RESULT_SOURCE, $tbl: prevTbl });
+    }
+    if (prevTbl !== encoded) {
+      upsertPending.run({
+        $src: PENDING_TOOL_RESULT_SOURCE,
+        $tbl: encoded,
+        $ts_ms: tr.tsMs,
+        $now_ms: nowMs,
+      });
+    }
+  }
+
   return resolvedRecords;
 }
 

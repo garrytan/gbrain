@@ -712,5 +712,54 @@ describe('Wave 1B local Claude Code ingestor & closed-window reconciliation', ()
     });
     expect(cliCfg.exitCode).toBe(0);
     expect(JSON.parse(cliCfg.stdout).import.usage_events.inserted).toBe(1);
+
+    // Result-first separate fragment import reconciles symmetrically when tool_use arrives later
+    const rfHome = makeDir('cc-result-first-home');
+    const rfDir = makeDir('cc-result-first-src');
+    const resultFrag = join(rfDir, 'frag-result.jsonl');
+    const useFrag = join(rfDir, 'frag-use.jsonl');
+    writeFileSync(
+      resultFrag,
+      JSON.stringify({
+        type: 'user',
+        uuid: 'rf-u1',
+        sessionId: 'sess-rf',
+        timestamp: '2026-12-08T00:05:10.000Z',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu-rf-1', is_error: true, content: 'failed' }] },
+      }) + '\n',
+      'utf8',
+    );
+    writeFileSync(
+      useFrag,
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'rf-a1',
+        sessionId: 'sess-rf',
+        requestId: 'req-rf-1',
+        timestamp: '2026-12-08T00:05:06.000Z',
+        message: {
+          id: 'm-rf-1',
+          role: 'assistant',
+          model: 'claude-sonnet-5-5',
+          content: [{ type: 'tool_use', id: 'tu-rf-1', name: 'Bash', input: {} }],
+          usage: { input_tokens: 1000, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        },
+      }) + '\n',
+      'utf8',
+    );
+    const rf1 = importClaudeCodeUsage(resultFrag, { gbrainHome: rfHome, format: 'jsonl' });
+    expect(rf1.import.tool_events.inserted).toBe(0);
+    const rf2 = importClaudeCodeUsage(useFrag, { gbrainHome: rfHome, format: 'jsonl' });
+    expect(rf2.import.tool_events.inserted).toBe(1);
+    const rfDetail = querySessionDetail('claude_code:session:sess-rf', { gbrainHome: rfHome, harness: 'claude_code' });
+    expect(rfDetail.session?.toolUsage).toHaveLength(1);
+    expect(rfDetail.session?.toolUsage[0]).toMatchObject({
+      toolName: 'Bash',
+      callCount: 1,
+      errorCount: 1,
+      avgDurationMs: 4000,
+    });
+    // Re-importing the use fragment stays idempotent
+    expect(importClaudeCodeUsage(useFrag, { gbrainHome: rfHome, format: 'jsonl' }).import.tool_events.inserted).toBe(0);
   });
 });

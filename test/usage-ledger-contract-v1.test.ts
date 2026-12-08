@@ -422,6 +422,30 @@ describe('Wave 1B bounded spool + WAL-snapshot idempotent import-alphaclaw', () 
     expect(() =>
       ingestUsageRecords([{ ...goodEv, event_id: 'oc:bad-tok:1', input_tokens: -5 }], { gbrainHome: home }),
     ).toThrow(UsageLedgerError);
+
+    // Bounded quarantine retention: repeated malformed drains never exceed maxBytes,
+    // and expired *.rejected files (>maxAgeDays) are aged out on both drain and append.
+    const qHome = makeHome('spool-quarantine-retention');
+    const qSpool = join(qHome, '.gbrain', 'usage-spool', 'openclaw');
+    mkdirSync(qSpool, { recursive: true, mode: 0o700 });
+    const badLine = JSON.stringify({ contract_version: 'v1', record_type: 'usage_evnt', pad: 'x'.repeat(220) }) + '\n';
+    const dayMs = 24 * 60 * 60 * 1000;
+    for (let i = 0; i < 4; i++) {
+      writeFileSync(join(qSpool, `seg-${TS_DEC08_00 + i * 1000}-0000.jsonl`), badLine, 'utf8');
+      drainHarnessSpool('openclaw', { gbrainHome: qHome, spoolDir: qSpool, maxBytes: 400, maxAgeDays: 7, nowMs: TS_DEC08_00 + i * 1000 });
+    }
+    const afterCapFiles = readdirSync(qSpool).filter((f) => f.endsWith('.rejected'));
+    const afterCapBytes = afterCapFiles.reduce((acc, f) => acc + statSync(join(qSpool, f)).size, 0);
+    expect(afterCapFiles.length).toBeGreaterThan(0);
+    expect(afterCapBytes).toBeLessThanOrEqual(400);
+
+    // 8 days later, expired *.rejected files are evicted on append without dropping fresh valid events.
+    const afterExpiryNow = TS_DEC08_00 + 8 * dayMs;
+    appendSpoolEvent(
+      { ...baseEvent, event_id: 'oc:after-q-expiry:1', source_db_id: 'q', source_row_id: 1, timestamp_ms: afterExpiryNow },
+      { spoolDir: qSpool, maxBytes: 2048, maxAgeDays: 7, nowMs: afterExpiryNow },
+    );
+    expect(readdirSync(qSpool).filter((f) => f.endsWith('.rejected'))).toEqual([]);
   });
 
   test('WAL-snapshot import-alphaclaw handles legacy unknown-legacy cutoff, high-water mark, and live overlap', () => {

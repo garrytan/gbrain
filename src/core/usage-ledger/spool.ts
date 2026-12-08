@@ -57,6 +57,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const SEG_RE = /^seg-(\d+)-(\d+)\.jsonl$/;
 const DRAIN_PID_RE = /\.(\d+)\.(\d+)\.[a-f0-9]+\.draining$/;
+const REJECTED_SEG_RE = /^seg-(\d+)-(\d+)\.jsonl\.rejected$/;
+const REJECTED_DRAIN_RE = /\.(\d+)\.(\d+)\.[a-f0-9]+\.draining\.rejected$/;
 
 const SLEEP_VIEW = new Int32Array(new SharedArrayBuffer(4));
 function sleepSyncMs(ms: number): void {
@@ -234,6 +236,56 @@ function isRecoverableDraining(name: string, currentPid: number): boolean {
   return !isPidAlive(pid);
 }
 
+interface RejectedSegmentMeta {
+  name: string;
+  fullPath: string;
+  tsMs: number;
+  seq: number;
+  bytes: number;
+}
+
+function listRejectedSegments(spoolDir: string): RejectedSegmentMeta[] {
+  const out: RejectedSegmentMeta[] = [];
+  for (const name of readdirSync(spoolDir)) {
+    if (!name.endsWith('.rejected')) continue;
+    const fullPath = join(spoolDir, name);
+    try {
+      const st = statSync(fullPath);
+      const segM = REJECTED_SEG_RE.exec(name);
+      const drainM = !segM ? REJECTED_DRAIN_RE.exec(name) : null;
+      const tsMs = segM ? Number(segM[1]) : drainM ? Number(drainM[1]) : Math.trunc(st.mtimeMs);
+      const seq = segM ? Number(segM[2]) : Number.MAX_SAFE_INTEGER;
+      out.push({ name, fullPath, tsMs, seq, bytes: st.size });
+    } catch { // silent-read-ok: rejected segment unlinked concurrently
+    }
+  }
+  out.sort((a, b) => (a.tsMs - b.tsMs) || (a.seq - b.seq) || a.name.localeCompare(b.name));
+  return out;
+}
+
+function pruneRejectedSegments(
+  spoolDir: string,
+  minTsMs: number,
+  maxBytes: number,
+): RejectedSegmentMeta[] {
+  const rejected = listRejectedSegments(spoolDir);
+  const live: RejectedSegmentMeta[] = [];
+  for (const r of rejected) {
+    if (r.tsMs < minTsMs) {
+      tryUnlinkSegment(r.fullPath);
+    } else {
+      live.push(r);
+    }
+  }
+  let totalBytes = live.reduce((acc, r) => acc + r.bytes, 0);
+  while (live.length > 0 && totalBytes > maxBytes) {
+    const oldest = live.shift()!;
+    tryUnlinkSegment(oldest.fullPath);
+    totalBytes -= oldest.bytes;
+  }
+  return live;
+}
+
 function listImmutableSegments(spoolDir: string): SpoolSegmentMeta[] {
   const out: SpoolSegmentMeta[] = [];
   for (const name of readdirSync(spoolDir)) {
@@ -390,8 +442,9 @@ export function appendSpoolEvent(
   return withSpoolLock(spoolDir, () => {
     const state = readSpoolState(spoolDir, harness);
 
-    // 1. Prune expired closed/recoverable-draining segments using rotation-time
-    //    timestamp (currentNow when rotated, so fresh day-6 records keep their window).
+    // 1. Prune expired quarantine (*.rejected) and closed/recoverable-draining segments
+    //    using rotation-time timestamp (currentNow when rotated, so fresh day-6 records keep their window).
+    const liveRejected = pruneRejectedSegments(spoolDir, minTsMs, maxBytes);
     const segments = listImmutableSegments(spoolDir);
     const liveSegments: SpoolSegmentMeta[] = [];
     for (const seg of segments) {
@@ -433,11 +486,20 @@ export function appendSpoolEvent(
       }
     }
 
-    // 3. Enforce total maxBytes across closed segments, recoverable draining segments, and pending.jsonl
+    // 3. Enforce total maxBytes across quarantined *.rejected files, closed segments,
+    //    recoverable draining segments, and pending.jsonl — evicting *.rejected FIRST so
+    //    malformed quarantine files never crowd out valid buffered events or exceed maxBytes.
     let activeBytes = kept.reduce((acc, item) => acc + item.bytes, 0);
     let immutableBytes = liveSegments.reduce((acc, seg) => acc + seg.bytes, 0);
+    let rejectedBytes = liveRejected.reduce((acc, rej) => acc + rej.bytes, 0);
 
-    while (liveSegments.length > 0 && immutableBytes + activeBytes > maxBytes) {
+    while (liveRejected.length > 0 && rejectedBytes + immutableBytes + activeBytes > maxBytes) {
+      const oldestRej = liveRejected.shift()!;
+      tryUnlinkSegment(oldestRej.fullPath);
+      rejectedBytes -= oldestRej.bytes;
+    }
+
+    while (liveSegments.length > 0 && rejectedBytes + immutableBytes + activeBytes > maxBytes) {
       const oldest = liveSegments.shift()!;
       const lineCount = countNonEmptyLines(oldest.fullPath);
       try {
@@ -450,7 +512,7 @@ export function appendSpoolEvent(
       }
     }
 
-    while (kept.length > 0 && immutableBytes + activeBytes > maxBytes) {
+    while (kept.length > 0 && rejectedBytes + immutableBytes + activeBytes > maxBytes) {
       const evicted = kept.shift()!;
       activeBytes -= evicted.bytes;
       state.dropped_events += 1;
@@ -478,6 +540,8 @@ export function appendSpoolEvent(
 
 export interface DrainSpoolOptions extends UsageLedgerPathOptions {
   spoolDir?: string;
+  maxBytes?: number;
+  maxAgeDays?: number;
   nowMs?: number;
   /** Internal test hook invoked after claiming segments and before SQLite commit. */
   onBeforeIngest?: () => void;
@@ -489,7 +553,10 @@ export function drainHarnessSpool(
 ): IngestCounts {
   const harness = validateHarnessName(harnessRaw);
   const spoolDir = opts.spoolDir ?? resolveHarnessSpoolDir(harness, opts);
+  const maxBytes = Math.max(256, opts.maxBytes ?? SPOOL_DEFAULT_MAX_BYTES);
+  const maxAgeDays = Math.max(1, opts.maxAgeDays ?? SPOOL_DEFAULT_MAX_AGE_DAYS);
   const nowMs = opts.nowMs ?? Date.now();
+  const minTsMs = nowMs - maxAgeDays * DAY_MS;
 
   const totalCounts: IngestCounts = {
     usage_events: { inserted: 0, deduplicated: 0 },
@@ -591,15 +658,21 @@ export function drainHarnessSpool(
 
   let effectiveDroppedEvents = state.dropped_events;
   let effectiveDroppedBytes = state.dropped_bytes;
-  if (newlyDroppedEvents > 0 || newlyDroppedBytes > 0) {
-    const updatedState = withSpoolLock(spoolDir, () => {
-      const latest = readSpoolState(spoolDir, harness);
-      latest.dropped_events += newlyDroppedEvents;
-      latest.dropped_bytes += newlyDroppedBytes;
-      latest.updated_at_ms = nowMs;
-      writeAtomicSecure(join(spoolDir, SPOOL_STATE_FILE), `${JSON.stringify(latest, null, 2)}\n`);
-      return latest;
-    });
+  const updatedState = withSpoolLock(spoolDir, () => {
+    // Enforce maxAgeDays and maxBytes retention on *.rejected quarantine files on every drain
+    // so repeated malformed inputs can never grow quarantine unbounded on disk.
+    pruneRejectedSegments(spoolDir, minTsMs, maxBytes);
+    if (newlyDroppedEvents === 0 && newlyDroppedBytes === 0) {
+      return null;
+    }
+    const latest = readSpoolState(spoolDir, harness);
+    latest.dropped_events += newlyDroppedEvents;
+    latest.dropped_bytes += newlyDroppedBytes;
+    latest.updated_at_ms = nowMs;
+    writeAtomicSecure(join(spoolDir, SPOOL_STATE_FILE), `${JSON.stringify(latest, null, 2)}\n`);
+    return latest;
+  });
+  if (updatedState) {
     effectiveDroppedEvents = updatedState.dropped_events;
     effectiveDroppedBytes = updatedState.dropped_bytes;
   }
