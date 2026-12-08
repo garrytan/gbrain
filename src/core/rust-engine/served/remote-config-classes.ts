@@ -78,6 +78,8 @@ export const CONFIG_CLASS_ROWS: readonly ConfigClassRow[] = Object.freeze([
   memberUnder('embedding_migration.', 'the embedding column migration state search reads'),
   memberUnder('_internal.', 'a link extraction generation counter caches key on'),
   memberUnder('code.', 'a code cluster generation counter caches key on'),
+  // GST-5463: ingestion runtime knobs (zip ratio, image pixels, snapshot directories) a member's client applies.
+  memberUnder('ingestion.', READ_SETTING),
   memberUnder('mcp.', 'MCP dispatch behaviour settings'),
   ...['engine.rust.multiuser', 'access.serves_derived', 'access.serves_since', 'access.restrictions_present',
     '_internal.link_extraction_generation', 'code.cluster_generation', 'embedding_migration.state', 'embedding_migration.completed',
