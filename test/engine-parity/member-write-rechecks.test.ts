@@ -98,7 +98,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { createSource, parityArms, resetArm, rustArmMultiuser, type ParityArm, type ParityBackend } from './harness.ts';
-import { RUST_ARM_FLAG } from './rust-arm.ts';
+import { RUST_ARM_FLAG, servedOwnerOf } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { addMember, bindCredential } from '../../src/core/access/members.ts';
@@ -1408,11 +1408,17 @@ const registerOwnerOnlyFresh = (engine: BrainEngine): Promise<void> => engine.in
  */
 function parkCall(engine: BrainEngine, method: string, n: number, opts: { match?: (args: unknown[]) => boolean; armed?: Promise<unknown> } = {}):
   { paused: Promise<void>; release: () => void; restore: () => void } {
-  const target = engine as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const target = (servedOwnerOf(engine) ?? engine) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
   const original = target[method]!;
-  let release!: () => void, paused!: () => void;
-  const held = new Promise<void>(r => { release = r; }), isPaused = new Promise<void>(r => { paused = r; });
+  let release!: () => void, paused!: () => void, rejectPause!: (error: Error) => void;
+  const held = new Promise<void>(r => { release = r; });
+  const isPaused = new Promise<void>((resolve, reject) => { paused = resolve; rejectPause = reject; });
+  void isPaused.catch(() => undefined);
   let seen = 0, stopped = false, go = !opts.armed;
+  const diagnostic = setTimeout(() => {
+    release();
+    rejectPause(new Error(`Race gate timed out: method=${method} execution=${servedOwnerOf(engine) ? 'served-owner' : engine.kind} seen=${seen} armed=${go}`));
+  }, 5000);
   if (opts.armed) opts.armed.then(() => { go = true; }, () => { go = true; });
   target[method] = async function (this: unknown, ...args: unknown[]) {
     const result = await original.apply(this, args);
@@ -1420,7 +1426,12 @@ function parkCall(engine: BrainEngine, method: string, n: number, opts: { match?
     if (!stopped && seen === n) { stopped = true; paused(); await held; }
     return result;
   };
-  return { paused: isPaused, release, restore: () => { target[method] = original; } };
+  return { paused: isPaused, release: () => { clearTimeout(diagnostic); release(); }, restore: () => { clearTimeout(diagnostic); release(); target[method] = original; } };
+}
+
+/** A completed or refused operation must not leave its test waiting for a hook it never reaches. */
+function waitForPark(paused: Promise<void>, operation: Promise<unknown>): Promise<void> {
+  return Promise.race([paused, operation.then(result => { throw new Error(`Operation settled before its race gate: ${String(result)}`); })]);
 }
 
 /** bob's bound-token auth on `engine` for source `fresh`, built before any policy change is parked. */
@@ -1464,7 +1475,7 @@ describe('engine parity: multi-user Rust, a policy change and a member page writ
           const writeGate = parkCall(arm.engine, 'listActiveSourceConfigs', 2, { armed: gate.paused });
           try {
             const put = dispatchWith(arm.engine, 'put_page', auth);
-            await writeGate.paused;
+            await waitForPark(writeGate.paused, put);
             gate.release();
             await change;
             writeGate.release();
@@ -1492,11 +1503,11 @@ describe('engine parity: multi-user Rust, a policy change and a member page writ
         let change: Promise<unknown> = Promise.resolve(), outcome = 'not run';
         try {
           change = setOwner(arm.engine, 'alice-example');
-          await gate.paused;
+          await waitForPark(gate.paused, change);
           const writeGate = parkCall(arm.engine, 'getConfigValues', 1, { match: args => (args[0] as string[]).includes('access.owner_member') && (args[1] as { forShare?: boolean } | undefined)?.forShare === true, armed: gate.paused });
           try {
             const put = dispatchWith(arm.engine, 'put_page', auth);
-            await writeGate.paused;
+            await waitForPark(writeGate.paused, put);
             gate.release();
             await change;
             writeGate.release();
@@ -1526,11 +1537,11 @@ describe('engine parity: multi-user Rust, a policy change and a member page writ
       let change: Promise<unknown> = Promise.resolve(), outcome = 'not run';
       try {
         change = setOwner(arm.engine, 'alice-example');
-        await gate.paused;
+        await waitForPark(gate.paused, change);
         const writeGate = parkCall(arm.engine, 'getConfigValues', 1, { match: args => (args[0] as string[]).includes('access.owner_member') && (args[1] as { forShare?: boolean } | undefined)?.forShare === true, armed: gate.paused });
         try {
           const stub = dispatchWith(arm.engine, 'extract_entities', auth);
-          await writeGate.paused;
+          await waitForPark(writeGate.paused, stub);
           gate.release();
           await change;
           writeGate.release();
@@ -1560,11 +1571,11 @@ describe('engine parity: multi-user Rust, a policy change and a member page writ
         let change: Promise<unknown> = Promise.resolve(), outcome = 'not run';
         try {
           change = runConfig(arm.engine, [...args]).then(() => 'ok', (e: { code?: string }) => String(e.code));
-          await Promise.race([gate.paused, unsetGate.paused]);
+          await waitForPark(Promise.race([gate.paused, unsetGate.paused]), change);
           const writeGate = parkCall(arm.engine, 'getConfigValues', 1, { match: a => (a[0] as string[]).includes('access.owner_member') && (a[1] as { forShare?: boolean } | undefined)?.forShare === true, armed: Promise.race([gate.paused, unsetGate.paused]) });
           try {
             const put = dispatchWith(arm.engine, 'put_page', auth);
-            await writeGate.paused;
+            await waitForPark(writeGate.paused, put);
             gate.release();
             unsetGate.release();
             await change;
@@ -1596,7 +1607,7 @@ describe('engine parity: multi-user Rust, a policy change and a member page writ
           let owner: Promise<string> = Promise.resolve('not run'), grant: Promise<string> = Promise.resolve('not run');
           try {
             owner = settle(setOwner(arm.engine, 'alice-example'));
-            await gate.paused;
+            await waitForPark(gate.paused, owner);
             grant = settle(setMemberLabelledOnly(arm.engine, 'alice-example', true, { remote: false }));
             const grantOutcome = await grant;
             gate.release();
@@ -1610,7 +1621,7 @@ describe('engine parity: multi-user Rust, a policy change and a member page writ
           let owner: Promise<string> = Promise.resolve('not run'), grant: Promise<string> = Promise.resolve('not run');
           try {
             grant = settle(setMemberLabelledOnly(arm.engine, 'alice-example', true, { remote: false }));
-            await gate.paused;
+            await waitForPark(gate.paused, grant);
             owner = settle(setOwner(arm.engine, 'alice-example'));
             const ownerOutcome = await owner;
             gate.release();
