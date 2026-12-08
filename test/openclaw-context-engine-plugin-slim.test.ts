@@ -10,9 +10,19 @@ import {
   SLIM_PLUGIN_MAX_BYTES,
   SLIM_PLUGIN_MAX_FILES,
   SLIM_PLUGIN_REL_DIR,
+  writeDirectoryAtomic,
 } from '../scripts/generate-openclaw-context-engine-plugin.ts';
-import { createEngine as createSlimPostgresEngine } from '../scripts/lib/openclaw-slim-postgres.ts';
+import {
+  buildSlimPostgresPoolOptions,
+  createEngine as createSlimPostgresEngine,
+  SlimPostgresContextEngine,
+} from '../scripts/lib/openclaw-slim-postgres.ts';
+import {
+  materializedSnapshot,
+  materializeSegmentedBody,
+} from '../scripts/lib/openclaw-slim-segmented.ts';
 import { stampOnly } from '../scripts/release-restamp.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const SLIM_DIR = join(ROOT, SLIM_PLUGIN_REL_DIR);
@@ -332,18 +342,53 @@ console.log(JSON.stringify({
     expect(typeof mod.default?.register).toBe('function');
   });
 
-  it('slim Direct Postgres adapter exposes every read/query method used by the OpenClaw hot path', async () => {
+  it('slim Direct Postgres adapter exposes every BrainEngine method called in the compiled bundle', async () => {
     await expect(createSlimPostgresEngine({ engine: 'pglite' } as never)).rejects.toThrow(
       /only supports direct postgres engines/i,
     );
+
+    // #427 DB-routing hygiene: missing config.database_url MUST reject on connect() even when process.env.DATABASE_URL is set.
+    await withEnv({ DATABASE_URL: 'postgresql://unwanted-env-fallback:5432/wrongdb' }, async () => {
+      const noUrlEngine = await createSlimPostgresEngine({ engine: 'postgres' } as never);
+      await expect(noUrlEngine.connect({ engine: 'postgres' } as never)).rejects.toThrow(
+        /requires database_url/i,
+      );
+    });
+
     const engine = await createSlimPostgresEngine({ engine: 'postgres', database_url: 'postgresql://localhost/test' });
     expect(engine.kind).toBe('postgres');
-    const requiredMethods = [
+
+    // Unconnected executeRaw fails cleanly; unconnected disconnect() is a safe no-op.
+    await expect(engine.executeRaw('SELECT 1')).rejects.toThrow(/not connected/i);
+    await expect(engine.disconnect()).resolves.toBeUndefined();
+
+    // Scan every BrainEngine method declared in src/core/engine.ts that appears in the compiled index.js bundle.
+    const indexJs = readFileSync(join(ROOT, SLIM_INDEX_PATH), 'utf8');
+    const engineIface = readFileSync(join(ROOT, 'src/core/engine.ts'), 'utf8');
+    const ifaceMethods = [...new Set([...engineIface.matchAll(/^  ([a-zA-Z0-9_]+)\(/gm)].map((m) => m[1]!))].sort();
+    const protoMethods = new Set(Object.getOwnPropertyNames(SlimPostgresContextEngine.prototype));
+
+    const missingInBundle: string[] = [];
+    for (const name of ifaceMethods) {
+      if (
+        indexJs.includes(`.${name}(`)
+        || indexJs.includes(`?.${name}(`)
+        || indexJs.includes(`.${name}?.`)
+      ) {
+        if (!protoMethods.has(name)) missingInBundle.push(name);
+      }
+    }
+    expect(missingInBundle).toEqual([]);
+
+    // Explicit floor of critical hot-path methods including batch snapshots & segmented reads.
+    for (const method of [
       'connect',
       'disconnect',
       'executeRaw',
       'getConfig',
       'getConfigValues',
+      'getAllConfig',
+      'listConfigKeys',
       'readStoredConfigValue',
       'readPersistenceBrainId',
       'listSourceRecords',
@@ -362,11 +407,140 @@ console.log(JSON.stringify({
       'readFenceOverlayRows',
       'resolveAliases',
       'readPageSnapshot',
+      'readPageSnapshotsBatch',
+      'readManifest',
+      'readSegmentTexts',
+      'readSegmentedVersionBodyBytes',
       'getPage',
-    ] as const;
-    for (const method of requiredMethods) {
+    ] as const) {
       expect(typeof (engine as unknown as Record<string, unknown>)[method], `missing method ${method}`).toBe('function');
     }
+  });
+
+  it('buildSlimPostgresPoolOptions configures transaction-pooler pipeline, in-flight watchdog, and session timeouts', () => {
+    const cleanEnv: Record<string, string | undefined> = {};
+    const direct = buildSlimPostgresPoolOptions('postgresql://db.example.com:5432/gbrain', cleanEnv);
+    expect(direct.max).toBe(4);
+    expect(direct.prepare).toBeUndefined();
+    expect(direct.max_pipeline).toBeUndefined();
+    expect(direct.inflight_timeout as number).toBeGreaterThan(0);
+    expect(direct.inflight_max as number).toBeGreaterThan(0);
+    expect(direct.inflight_grace as number).toBeGreaterThan(0);
+    expect((direct.connection as Record<string, unknown>).statement_timeout).toBe('5min');
+    expect((direct.connection as Record<string, unknown>).idle_in_transaction_session_timeout).toBe('5min');
+    expect((direct.connection as Record<string, unknown>).application_name).toBe('gbrain-openclaw-plugin');
+    expect(typeof direct.onnotice).toBe('function');
+    expect((direct.types as Record<string, unknown>).bigint).toBeDefined();
+
+    // Supabase transaction pooler (:6543) MUST disable prepared statements + implicit pipelining (#6543) while capping tx batches.
+    const pooler = buildSlimPostgresPoolOptions('postgresql://aws-0-us-west-2.pooler.supabase.com:6543/postgres', {
+      GBRAIN_STATEMENT_TIMEOUT: '30s',
+    });
+    expect(pooler.prepare).toBe(false);
+    expect(pooler.max_pipeline).toBe(0);
+    expect(pooler.transaction_pipeline).toBe(100);
+    expect(pooler.inflight_timeout).toBe(60);
+    expect((pooler.connection as Record<string, unknown>).statement_timeout).toBe('30s');
+
+    // Slim bundle keeps Rung 3 sweep_deferred handoff and bundled schema-pack entity types.
+    const indexJs = readFileSync(join(ROOT, SLIM_INDEX_PATH), 'utf8');
+    expect(indexJs).toContain('sweep_deferred');
+    expect(indexJs).toContain('gbrain-base');
+  });
+
+  it('slim segmented body materializer reconstructs plain and withdrawn segmented core pages without tripping throwing getters', async () => {
+    const seg1 = new TextEncoder().encode('First part of core truth.\n');
+    const seg2 = new TextEncoder().encode('Second part of core truth.');
+    const segTl = new TextEncoder().encode('2026-12-08: milestone');
+    const sha1 = new Uint8Array(32).fill(1);
+    const sha2 = new Uint8Array(32).fill(2);
+    const sha3 = new Uint8Array(32).fill(3);
+    const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
+
+    const fakeEngine = {
+      kind: 'postgres',
+      async readManifest() {
+        return [
+          { pageId: 42, bodyGeneration: 3, region: 'truth', seq: 0, byteOffset: 0, byteLen: seg1.byteLength, sha256: sha1, kind: 'text', heading: null, anchor: null },
+          { pageId: 42, bodyGeneration: 3, region: 'truth', seq: 1, byteOffset: seg1.byteLength, byteLen: seg2.byteLength, sha256: sha2, kind: 'text', heading: null, anchor: null },
+          { pageId: 42, bodyGeneration: 3, region: 'timeline', seq: 0, byteOffset: 0, byteLen: segTl.byteLength, sha256: sha3, kind: 'text', heading: null, anchor: null },
+        ];
+      },
+      async readSegmentTexts(_sourceId: string, hashes: readonly Uint8Array[]) {
+        const map = new Map<string, Uint8Array>();
+        const all = new Map<string, Uint8Array>([
+          [hex(sha1), seg1],
+          [hex(sha2), seg2],
+          [hex(sha3), segTl],
+        ]);
+        for (const h of hashes) {
+          const v = all.get(hex(h));
+          if (v) map.set(hex(h), v);
+        }
+        return map;
+      },
+      async executeRaw() {
+        return [];
+      },
+    } as never;
+
+    const totalBytes = seg1.byteLength + seg2.byteLength + segTl.byteLength;
+    const plain = await materializeSegmentedBody(fakeEngine, 42, 'default', { generation: 3, bodyBytes: totalBytes });
+    expect(plain.compiled_truth).toBe('First part of core truth.\nSecond part of core truth.');
+    expect(plain.timeline).toBe('2026-12-08: milestone');
+
+    // Simulate a real unread segmented Page with throwing getters (like rowToPage creates) — spread would throw!
+    const unreadPage: Record<string, unknown> = {
+      id: 42,
+      slug: 'core-profile',
+      source_id: 'default',
+      title: 'Core Profile',
+      body_storage: 'segmented',
+      body_bytes: totalBytes,
+    };
+    Object.defineProperty(unreadPage, 'compiled_truth', {
+      enumerable: true,
+      configurable: true,
+      get() { throw new Error('page_body_segmented getter tripped'); },
+    });
+    Object.defineProperty(unreadPage, 'timeline', {
+      enumerable: true,
+      configurable: true,
+      get() { throw new Error('page_body_segmented getter tripped'); },
+    });
+
+    const snap = await materializedSnapshot(fakeEngine, {
+      page: unreadPage as never,
+      bodyGeneration: 3,
+      withdrawals: [],
+      globalPurges: null,
+    } as never);
+    expect(snap?.page.compiled_truth).toBe('First part of core truth.\nSecond part of core truth.');
+    expect(snap?.page.timeline).toBe('2026-12-08: milestone');
+  });
+
+  it('writeDirectoryAtomic refuses non-empty foreign directories and publishes cleanly to target dirs', () => {
+    const foreignDir = makeTempDir('gbrain-slim-foreign-');
+    writeFileSync(join(foreignDir, 'README.md'), 'keep me safe\n', 'utf8');
+    expect(() => writeDirectoryAtomic(foreignDir, { 'index.js': 'a', 'openclaw.plugin.json': '{}', 'package.json': '{}' }))
+      .toThrow(/unrelated entries/i);
+    expect(readFileSync(join(foreignDir, 'README.md'), 'utf8')).toBe('keep me safe\n');
+
+    const cleanDir = makeTempDir('gbrain-slim-atomic-');
+    writeDirectoryAtomic(cleanDir, {
+      'index.js': '// v1\n',
+      'openclaw.plugin.json': '{"id":"gbrain-context-engine"}\n',
+      'package.json': '{"name":"gbrain-context-engine"}\n',
+    });
+    expect(readFileSync(join(cleanDir, 'index.js'), 'utf8')).toBe('// v1\n');
+    // Re-writing into a valid slim-plugin dir updates changed files cleanly and leaves no temp files behind.
+    writeDirectoryAtomic(cleanDir, {
+      'index.js': '// v2\n',
+      'openclaw.plugin.json': '{"id":"gbrain-context-engine"}\n',
+      'package.json': '{"name":"gbrain-context-engine"}\n',
+    });
+    expect(readdirSync(cleanDir).sort()).toEqual(['index.js', 'openclaw.plugin.json', 'package.json']);
+    expect(readFileSync(join(cleanDir, 'index.js'), 'utf8')).toBe('// v2\n');
   });
 
   it('release-restamp --stamp-only syncs slim openclaw.plugin.json version without touching index.js', () => {

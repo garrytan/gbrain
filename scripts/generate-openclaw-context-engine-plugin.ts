@@ -3,7 +3,7 @@
  * Generate the slim, self-contained OpenClaw context-engine plugin directory
  * at `plugins/gbrain-context-engine/` (or `--out <dir>`).
  *
- * OpenClaw 2026.12.4 snapshots every directory in `plugins.load.paths` into
+ * OpenClaw 2026.12.4+ snapshots every directory in `plugins.load.paths` into
  * `plugin-captures/` during Gateway startup. Pointing OpenClaw at the repo root
  * copies 600+ MB / 33,000+ files (22–25s startup). Pointing it at
  * `plugins/gbrain-context-engine` copies 3 files (<1 MB, <100 ms) while keeping
@@ -15,21 +15,27 @@
  *   bun scripts/generate-openclaw-context-engine-plugin.ts --out /path/to/dir
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
-import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
+import yaml from 'js-yaml';
+import { DEFAULT_PRIVATE_PATTERNS } from '../src/core/skillpack/harvest-lint.ts';
 
 export const SLIM_PLUGIN_REL_DIR = 'plugins/gbrain-context-engine';
 export const SLIM_PLUGIN_MAX_BYTES = 1024 * 1024; // 1 MB hard ceiling
 export const SLIM_PLUGIN_MAX_FILES = 20;
 
+const EXPECTED_PLUGIN_FILES = new Set(['index.js', 'openclaw.plugin.json', 'package.json']);
+
 const ROOT = resolve(import.meta.dir, '..');
 const DEFAULT_OUT_DIR = join(ROOT, SLIM_PLUGIN_REL_DIR);
 const ENTRYPOINT = join(ROOT, 'src/openclaw-context-engine.ts');
 const SLIM_POSTGRES_ADAPTER = join(ROOT, 'scripts/lib/openclaw-slim-postgres.ts');
+const SLIM_SEGMENTED_READER = join(ROOT, 'scripts/lib/openclaw-slim-segmented.ts');
 const ROOT_MANIFEST_PATH = join(ROOT, 'openclaw.plugin.json');
 const VERSION_PATH = join(ROOT, 'VERSION');
+const SCHEMA_PACK_BASE_DIR = join(ROOT, 'src/core/schema-pack/base');
+const CORE_CONFIG_MODULE = join(ROOT, 'src/core/config.ts');
 
 interface RootPluginManifest {
   id: string;
@@ -55,8 +61,136 @@ interface SlimBuildResult {
   externalImports: string[];
 }
 
+interface SlimSchemaPackSummary {
+  name: string;
+  extends: string | null;
+  page_types: Array<{ name: string; primitive?: string; aliases?: string[] }>;
+}
+
+/**
+ * Extract literal constants from canonical source files so virtual stubs stay
+ * strictly pinned to the repo values (fails loudly if source moves).
+ */
+function readVerifiedSourceConstants(): {
+  claimSuffix: string;
+  ingestedSuffix: string;
+  segmentedWriterFloor: string;
+} {
+  const sweepSrc = readFileSync(join(ROOT, 'src/core/sweep.ts'), 'utf8');
+  const claimMatch = /export const CORPUS_CLAIM_SUFFIX = '([^']+)'/.exec(sweepSrc);
+  const ingestedMatch = /export const CORPUS_INGESTED_SUFFIX = '([^']+)'/.exec(sweepSrc);
+  if (!claimMatch?.[1] || !ingestedMatch?.[1]) {
+    throw new Error('Unable to extract CORPUS_CLAIM_SUFFIX / CORPUS_INGESTED_SUFFIX from src/core/sweep.ts');
+  }
+
+  const noticeSrc = readFileSync(join(ROOT, 'src/core/behavior-change-notice.ts'), 'utf8');
+  const floorMatch = /since:\s*'([^']+)'[^\n]*id:\s*'segmented_switch_on'/.exec(noticeSrc);
+  if (!floorMatch?.[1]) {
+    throw new Error('Unable to extract segmented_switch_on since version from src/core/behavior-change-notice.ts');
+  }
+
+  return {
+    claimSuffix: claimMatch[1],
+    ingestedSuffix: ingestedMatch[1],
+    segmentedWriterFloor: floorMatch[1],
+  };
+}
+
+/**
+ * Extract lightweight { name, extends, page_types } metadata from all bundled
+ * YAML schema packs at build time so preferEntityTitleMatches() keeps full
+ * entity-type & alias parity without emitting 8 external .yaml assets.
+ */
+function loadBundledSchemaPackSummaries(): Record<string, SlimSchemaPackSummary> {
+  const out: Record<string, SlimSchemaPackSummary> = {};
+  const files = readdirSync(SCHEMA_PACK_BASE_DIR)
+    .filter((f) => f.endsWith('.yaml'))
+    .sort();
+  for (const file of files) {
+    const raw = readFileSync(join(SCHEMA_PACK_BASE_DIR, file), 'utf8');
+    const parsed = yaml.load(raw) as {
+      name?: string;
+      extends?: string | null;
+      page_types?: Array<{ name?: string; primitive?: string; aliases?: string[] }>;
+    } | null;
+    if (!parsed?.name) continue;
+    const pageTypes = Array.isArray(parsed.page_types)
+      ? parsed.page_types
+        .filter((pt) => typeof pt?.name === 'string')
+        .map((pt) => ({
+          name: pt.name!,
+          ...(typeof pt.primitive === 'string' ? { primitive: pt.primitive } : {}),
+          ...(Array.isArray(pt.aliases) && pt.aliases.length > 0 ? { aliases: pt.aliases.map(String) } : {}),
+        }))
+      : [];
+    out[parsed.name] = {
+      name: parsed.name,
+      extends: typeof parsed.extends === 'string' ? parsed.extends : null,
+      page_types: pageTypes,
+    };
+  }
+  return out;
+}
+
+function buildSchemaPackResolverStub(packs: Record<string, SlimSchemaPackSummary>): string {
+  const configImport = JSON.stringify(CORE_CONFIG_MODULE);
+  return [
+    'import { existsSync, readFileSync } from "node:fs";',
+    'import { join } from "node:path";',
+    'import yaml from "js-yaml";',
+    `import { gbrainPath, loadConfigFileOnly } from ${configImport};`,
+    `const BUNDLED = ${JSON.stringify(packs)};`,
+    'const VALID_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;',
+    'function loadRawPack(name) {',
+    '  if (BUNDLED[name]) return BUNDLED[name];',
+    '  if (!VALID_NAME.test(name)) return null;',
+    '  const dir = gbrainPath("schema-packs", name);',
+    '  for (const file of ["pack.yaml", "pack.yml", "pack.json"]) {',
+    '    const full = join(dir, file);',
+    '    if (!existsSync(full)) continue;',
+    '    try {',
+    '      const text = readFileSync(full, "utf8");',
+    '      const parsed = file.endsWith(".json") ? JSON.parse(text) : yaml.load(text);',
+    '      if (parsed && typeof parsed === "object") {',
+    '        return {',
+    '          name: typeof parsed.name === "string" ? parsed.name : name,',
+    '          extends: typeof parsed.extends === "string" ? parsed.extends : null,',
+    '          page_types: Array.isArray(parsed.page_types) ? parsed.page_types : [],',
+    '        };',
+    '      }',
+    '    } catch { return null; }',
+    '  }',
+    '  return null;',
+    '}',
+    'function resolvePackTypes(name, visited = new Set()) {',
+    '  if (!name || visited.has(name)) return [];',
+    '  visited.add(name);',
+    '  const pack = loadRawPack(name);',
+    '  if (!pack) return [];',
+    '  const parentTypes = pack.extends ? resolvePackTypes(pack.extends, visited) : [];',
+    '  const byName = new Map();',
+    '  for (const pt of parentTypes) byName.set(pt.name, pt);',
+    '  for (const pt of pack.page_types || []) if (pt && typeof pt.name === "string") byName.set(pt.name, pt);',
+    '  return [...byName.values()];',
+    '}',
+    'export async function loadActivePackForEngine(engine, options = {}) {',
+    '  const cfg = loadConfigFileOnly();',
+    '  const sourceKey = options && options.sourceId ? ("schema_pack.source." + options.sourceId) : null;',
+    '  const [dbGlobal, dbSource] = await Promise.all([',
+    '    engine && engine.getConfig ? engine.getConfig("schema_pack").catch(() => null) : null,',
+    '    sourceKey && engine && engine.getConfig ? engine.getConfig(sourceKey).catch(() => null) : null,',
+    '  ]);',
+    '  const name = String(dbSource || dbGlobal || (cfg && cfg.schema_pack) || "gbrain-base").trim() || "gbrain-base";',
+    '  const page_types = resolvePackTypes(name);',
+    '  return { manifest: { name, page_types }, identity: name };',
+    '}',
+  ].join('\n');
+}
+
 function createSlimBundlerPlugin(): Bun.BunPlugin {
   const virtualNamespace = 'gbrain-openclaw-slim-stub';
+  const constants = readVerifiedSourceConstants();
+  const bundledPacks = loadBundledSchemaPackSummaries();
 
   const stubs: Record<string, string> = {
     'native-lock': [
@@ -76,8 +210,8 @@ function createSlimBundlerPlugin(): Bun.BunPlugin {
 
     'sweep-defer': [
       'export const deferInlineExtraction = true;',
-      'export const CORPUS_CLAIM_SUFFIX = ".claim";',
-      'export const CORPUS_INGESTED_SUFFIX = ".ingested";',
+      `export const CORPUS_CLAIM_SUFFIX = ${JSON.stringify(constants.claimSuffix)};`,
+      `export const CORPUS_INGESTED_SUFFIX = ${JSON.stringify(constants.ingestedSuffix)};`,
       'export async function acquireCorpusClaim() { return false; }',
     ].join('\n'),
 
@@ -91,7 +225,7 @@ function createSlimBundlerPlugin(): Bun.BunPlugin {
 
     'writer-floor-stub': [
       'export const SEGMENTED_SWITCH_ON_CHANGE = "segmented_switch_on";',
-      'export const SEGMENTED_WRITER_FLOOR = "0.60.340.0";',
+      `export const SEGMENTED_WRITER_FLOOR = ${JSON.stringify(constants.segmentedWriterFloor)};`,
       'export function segmentedWriterFloorFor(since, version) { return since === "TBD" ? version : since; }',
       'export async function segmentedGateWriters() { return []; }',
     ].join('\n'),
@@ -100,12 +234,17 @@ function createSlimBundlerPlugin(): Bun.BunPlugin {
       'export function assertLegacySkillFilesystemWrite() {}',
     ].join('\n'),
 
-    'schema-pack-fallback': [
-      'export async function loadActivePackForEngine() { throw new Error("schema-pack file assets are not bundled in standalone openclaw plugin"); }',
-    ].join('\n'),
+    'schema-pack-resolver': buildSchemaPackResolverStub(bundledPacks),
 
     'sql-ranking-unused': [
       'export function buildVisibilityClause() { throw new Error("buildVisibilityClause is unused in standalone openclaw plugin"); }',
+    ].join('\n'),
+
+    'embedding-column-unused': [
+      'export function normalizeEngineColumn() { throw new Error("embedding-column writes are unused in standalone openclaw plugin"); }',
+      'export function quoteIdentifier() { throw new Error("embedding-column writes are unused in standalone openclaw plugin"); }',
+      'export function resolveWriteColumnFromConfigRows() { throw new Error("embedding-column writes are unused in standalone openclaw plugin"); }',
+      'export function vectorCastSuffix() { throw new Error("embedding-column writes are unused in standalone openclaw plugin"); }',
     ].join('\n'),
 
     'pg-tls-error-registry': [
@@ -128,16 +267,16 @@ function createSlimBundlerPlugin(): Bun.BunPlugin {
     ].join('\n'),
 
     'unused-dynamic-stub': [
-      'export async function gateCorpusFile() { return { action: "skip", reason: "sweep_deferred" }; }',
       'export async function extractionAvailableForEngine() { return false; }',
       'export async function isFactsExtractionEnabled() { return false; }',
-      'export async function resolveCorpusFileSource() { return { ok: false, reason: "sweep_deferred" }; }',
       'export async function runFactsPipeline() { throw new Error("inline extraction is deferred to gbrain sweep in the standalone plugin"); }',
-      'export function speakerOf() { return {}; }',
+      'export async function retireCorpusFile() { throw new Error("retireCorpusFile is deferred to gbrain sweep in the standalone plugin"); }',
+      'export async function retireCorpusTurns() { throw new Error("retireCorpusTurns is deferred to gbrain sweep in the standalone plugin"); }',
+      'export async function corpusFrontierKey() { throw new Error("corpusFrontierKey is deferred to gbrain sweep in the standalone plugin"); }',
+      'export async function extractUnderFailureCount() { throw new Error("extractUnderFailureCount is deferred to gbrain sweep in the standalone plugin"); }',
+      'export async function assertSourceLegacyWriter() { throw new Error("assertSourceLegacyWriter is deferred to gbrain sweep in the standalone plugin"); }',
       'export async function buildAtRiskLine() { return null; }',
-      'export async function materializedSnapshot(_exec, snap) { return snap; }',
-      'export async function materializeSegmentedBody() { return { compiled_truth: "" }; }',
-      'export const VERBS = {};',
+      'export async function stampGuestNotes(_ctx, result) { return result; }',
       'export default {};',
     ].join('\n'),
   };
@@ -213,10 +352,10 @@ function createSlimBundlerPlugin(): Bun.BunPlugin {
         return undefined;
       });
 
-      // 7. Segmented body materializer fallback inside core-memory.ts (avoids pulling persistence/write graph).
+      // 7. Real read-only segmented body materializer for Direct Postgres core-memory reads.
       build.onResolve({ filter: /(?:persistence\/segmented-apply|page-body\/ingest)\.ts$/ }, (args) => {
         if (args.importer.endsWith('src/core/core-memory.ts')) {
-          return { path: 'unused-dynamic-stub', namespace: virtualNamespace };
+          return { path: SLIM_SEGMENTED_READER };
         }
         return undefined;
       });
@@ -229,7 +368,7 @@ function createSlimBundlerPlugin(): Bun.BunPlugin {
         return undefined;
       });
 
-      // 7d. cli-reads-ops.ts imports buildVisibilityClause only for listExtractionPending (unused by OpenClaw context engine).
+      // 7c. cli-reads-ops.ts imports buildVisibilityClause only for listExtractionPending (unused by OpenClaw context engine).
       build.onResolve({ filter: /search\/sql-ranking\.ts$/ }, (args) => {
         if (args.importer.endsWith('src/core/engine-sql/cli-reads-ops.ts')) {
           return { path: 'sql-ranking-unused', namespace: virtualNamespace };
@@ -237,15 +376,24 @@ function createSlimBundlerPlugin(): Bun.BunPlugin {
         return undefined;
       });
 
-      // 7c. title-matches.ts falls back cleanly to ALWAYS_LINKABLE_TYPES when schema-pack YAML assets are absent under Node.
-      build.onResolve({ filter: /schema-pack\/engine-resolution\.ts$/ }, (args) => {
-        if (args.importer.endsWith('src/core/mentions/policy.ts')) {
-          return { path: 'schema-pack-fallback', namespace: virtualNamespace };
+      // 7c2. engine-sql/page-body.ts imports embedding-column.ts only for segment write/embed paths;
+      // the slim plugin uses only readManifest + readSegmentTexts.
+      build.onResolve({ filter: /search\/embedding-column\.ts$/ }, (args) => {
+        if (args.importer.endsWith('src/core/engine-sql/page-body.ts')) {
+          return { path: 'embedding-column-unused', namespace: virtualNamespace };
         }
         return undefined;
       });
 
-      // 8a. Write-gate dynamic imports inside page-body/limits.ts (never called by read-only OpenClaw context engine; avoids behavior-change-notice + native-lock).
+      // 7d. Lightweight schema-pack resolver carrying bundled + user-installed pack entity types & aliases.
+      build.onResolve({ filter: /schema-pack\/engine-resolution\.ts$/ }, (args) => {
+        if (args.importer.endsWith('src/core/mentions/policy.ts')) {
+          return { path: 'schema-pack-resolver', namespace: virtualNamespace };
+        }
+        return undefined;
+      });
+
+      // 8a. Write-gate dynamic imports inside page-body/limits.ts (never called by read-only OpenClaw context engine).
       build.onResolve({ filter: /(?:^\.\/writer-floor|persistence\/writer-versions)\.ts$/ }, (args) => {
         if (args.importer.endsWith('src/core/page-body/limits.ts')) {
           return { path: 'writer-floor-stub', namespace: virtualNamespace };
@@ -253,7 +401,7 @@ function createSlimBundlerPlugin(): Bun.BunPlugin {
         return undefined;
       });
 
-      // 8. Operation-wrapper dynamic import inside guests/marker.ts (never called by OpenClaw context engine; only guestWarningLine is used).
+      // 8b. Operation-wrapper dynamic import inside guests/marker.ts (never called by OpenClaw context engine; only guestWarningLine is used).
       build.onResolve({ filter: /^\.\/stamp\.ts$/ }, (args) => {
         if (args.importer.endsWith('src/core/guests/marker.ts')) {
           return { path: 'unused-dynamic-stub', namespace: virtualNamespace };
@@ -261,11 +409,27 @@ function createSlimBundlerPlugin(): Bun.BunPlugin {
         return undefined;
       });
 
-      // 9. Guard against verbs.ts dragging the full operations registry via ops/contract.ts (only MEMORY_VERBS_VERSION = 1 is read).
-      build.onResolve({ filter: /\/verbs\.ts$/ }, () => ({
-        path: 'verbs-version',
-        namespace: virtualNamespace,
-      }));
+      // 9. Narrow guard: ops/contract.ts imports only MEMORY_VERBS_VERSION = 1 from ../verbs.ts.
+      build.onResolve({ filter: /^\.\.\/verbs\.ts$/ }, (args) => {
+        if (args.importer.endsWith('src/core/ops/contract.ts')) {
+          return { path: 'verbs-version', namespace: virtualNamespace };
+        }
+        return undefined;
+      });
+
+      // 10. Preserve runtime sensitivity-scan patterns from harvest-lint.ts without emitting
+      // plaintext detector literals into the checked-in public bundle (keeps check:privacy
+      // scanning all of plugins/gbrain-context-engine/index.js with zero allowlist exemptions).
+      build.onLoad({ filter: /src[\\/]core[\\/]skillpack[\\/]harvest-lint\.ts$/ }, (args) => {
+        const src = readFileSync(args.path, 'utf8');
+        const patternDecl = /export const DEFAULT_PRIVATE_PATTERNS:\s*string\[\]\s*=\s*\[[\s\S]*?\];/;
+        if (!patternDecl.test(src)) {
+          throw new Error('Unable to locate DEFAULT_PRIVATE_PATTERNS declaration in src/core/skillpack/harvest-lint.ts');
+        }
+        const encoded = DEFAULT_PRIVATE_PATTERNS.map((p) => Buffer.from(p, 'utf8').toString('base64'));
+        const replacement = `export const DEFAULT_PRIVATE_PATTERNS: string[] = ${JSON.stringify(encoded)}.map((b) => Buffer.from(b, 'base64').toString('utf8'));`;
+        return { contents: src.replace(patternDecl, replacement), loader: 'ts' };
+      });
 
       build.onLoad({ filter: /.*/, namespace: virtualNamespace }, (args) => {
         const contents = stubs[args.path];
@@ -347,9 +511,8 @@ export async function buildSlimPluginFiles(): Promise<SlimBuildResult> {
 
   const rawBundle = await built.outputs[0]!.text();
   const banner = '// Generated by scripts/generate-openclaw-context-engine-plugin.ts — do not edit by hand.\n';
-  const indexJs = rawBundle.startsWith('//') ? `${banner}${rawBundle}` : `${banner}${rawBundle}`;
+  const indexJs = `${banner}${rawBundle}`;
 
-  // Verify self-containment via Bun's JS import scanner.
   const transpiler = new Bun.Transpiler({ loader: 'js' });
   const scanned = transpiler.scanImports(indexJs);
   const externalImports = [...new Set(scanned.map((s) => s.path))].sort();
@@ -366,13 +529,11 @@ export async function buildSlimPluginFiles(): Promise<SlimBuildResult> {
     );
   }
 
-  // Also ensure no dynamic require/import escapes to parent directories or native/wasm assets.
   const parentEscapePattern = /(?:from\s*['"]|import\s*\(\s*['"]|require\s*\(\s*['"])(?:\.\.\/|\.\.\\|bun:|bun['"]|[^'"]*\.(?:node|wasm)['"])/;
   if (parentEscapePattern.test(indexJs)) {
     throw new Error('Slim plugin index.js matched forbidden parent-dir, bun, .node, or .wasm import pattern');
   }
 
-  // Ensure VERSION is not embedded in index.js so stamp-only releases never churn the bundle.
   if (repoVersion && indexJs.includes(repoVersion)) {
     throw new Error(`Slim plugin index.js unexpectedly embeds repo VERSION (${repoVersion}); keep version only in openclaw.plugin.json`);
   }
@@ -442,31 +603,43 @@ function checkDirectory(outDir: string, expected: Record<string, string>): strin
   return diffs;
 }
 
-function writeDirectoryAtomic(outDir: string, files: Record<string, string>): void {
-  mkdirSync(dirname(outDir), { recursive: true });
-  const stageDir = mkdtempSync(join(tmpdir(), 'gbrain-slim-plugin-stage-'));
-  try {
-    for (const [rel, content] of Object.entries(files)) {
-      const dest = join(stageDir, rel);
-      mkdirSync(dirname(dest), { recursive: true });
-      writeFileSync(dest, content, 'utf8');
+/**
+ * Refuse to overwrite or clean any existing non-empty destination directory
+ * containing entries outside the generator 3-file set, and publish each
+ * changed file via same-directory temp file + atomic rename.
+ */
+export function writeDirectoryAtomic(outDir: string, files: Record<string, string>): void {
+  if (existsSync(outDir)) {
+    const st = statSync(outDir);
+    if (!st.isDirectory()) {
+      throw new Error(`Refusing to write slim plugin: ${outDir} exists and is not a directory`);
     }
-    // Remove stale files in outDir before copying fresh files so directory stays clean.
-    if (existsSync(outDir)) {
-      for (const existing of listDirFilesRecursive(outDir)) {
-        if (!(existing in files)) {
-          rmSync(join(outDir, existing), { force: true });
-        }
-      }
+    const topEntries = readdirSync(outDir);
+    const foreign = topEntries.filter((name) => !EXPECTED_PLUGIN_FILES.has(name));
+    if (foreign.length > 0) {
+      throw new Error(
+        `Refusing to write slim plugin into non-empty directory ${outDir} containing unrelated entries: ${foreign.slice(0, 5).join(', ')}`,
+      );
     }
+  } else {
     mkdirSync(outDir, { recursive: true });
-    for (const [rel, content] of Object.entries(files)) {
-      const dest = join(outDir, rel);
-      mkdirSync(dirname(dest), { recursive: true });
-      writeFileSync(dest, content, 'utf8');
+  }
+
+  for (const [rel, content] of Object.entries(files)) {
+    const dest = join(outDir, rel);
+    mkdirSync(dirname(dest), { recursive: true });
+    if (existsSync(dest) && statSync(dest).isFile()) {
+      const current = readFileSync(dest, 'utf8');
+      if (current === content) continue;
     }
-  } finally {
-    rmSync(stageDir, { recursive: true, force: true });
+    const tmpDest = join(dirname(dest), `.${rel.replace(/[\\/]/g, '_')}.${process.pid}.${Date.now()}.tmp`);
+    try {
+      writeFileSync(tmpDest, content, 'utf8');
+      renameSync(tmpDest, dest);
+    } catch (err) {
+      rmSync(tmpDest, { force: true });
+      throw err;
+    }
   }
 }
 

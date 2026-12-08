@@ -30,10 +30,28 @@ monorepo root. OpenClaw `2026.12.4+` snapshots every directory listed in
 `plugins.load.paths` into `plugin-captures/` during Gateway startup — pointing at
 the slim directory captures 3 files in tens of milliseconds instead of copying
 the full repository checkout, while keeping full runtime parity across PGLite
-IPC, Direct Postgres, hooks, context folding, and compaction. Root
-`openclaw.plugin.json` stays backward compatible for legacy checkouts and
-skillpack installs (carrying `mcpServers.gbrain` via `.agents/gbrain-launcher
-serve` and bundled skills).
+IPC, Direct Postgres reads (including segmented core pages and configured
+schema-pack entity types), hooks, context folding, fail-closed session privacy,
+and durable compaction spooling.
+
+Before switching an existing installation from the repo root to
+`plugins/gbrain-context-engine`, note two differences from the root bundle:
+
+- **Context-engine only (no `mcpServers` or `skills`):** both manifests share
+  the plugin id `gbrain-context-engine`, so OpenClaw loads one or the other. If
+  your gateway relied on root `openclaw.plugin.json` for MCP registration or
+  bundled skills, register MCP separately via [Option 2](#option-2-openclaw-mcp-add)
+  (`openclaw mcp add`) and scaffold skills before replacing the root load path.
+- **Direct Postgres compaction extraction defers to sweep:** on Direct Postgres
+  the slim plugin spools each compaction window durably to the gateway's local
+  corpus (`status: "banked"`, `reason: "sweep_deferred"`) and defers LLM fact
+  extraction to `gbrain sweep` or `gbrain serve`'s background sweep so the
+  standalone bundle carries no AI provider SDKs. Run `gbrain serve` or a
+  scheduled `gbrain sweep` on the gateway host (or keep the repo-root load path
+  if you require inline compact-time extraction without a local sweeper). Root
+  `openclaw.plugin.json` stays backward compatible for legacy checkouts and
+  skillpack installs (carrying `mcpServers.gbrain` via `.agents/gbrain-launcher
+  serve` and bundled skills).
 
 ```json
 {
@@ -49,7 +67,7 @@ serve` and bundled skills).
 }
 ```
 
-**Say to your agent:** *"Switch my OpenClaw `plugins.load.paths` entry for `gbrain-context-engine` to `plugins/gbrain-context-engine` and restart the gateway."*
+**Say to your agent:** *"Verify my gbrain MCP server is registered via Option 2, then switch my OpenClaw `plugins.load.paths` entry for `gbrain-context-engine` to `plugins/gbrain-context-engine` and restart the gateway."*
 
 To route OpenClaw's context-engine slot through gbrain, two steps, in this order:
 
