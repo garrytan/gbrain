@@ -200,6 +200,9 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  settleWakeForget: 'ask the operator to inspect the wake forget queue and lease before another attempt; queue counts alone do not confirm one item',
+  claimWakeForgets: 'ask the operator to inspect the wake forget queue and lease before another attempt; queue counts alone do not confirm one item',
+  queueWakeForget: 'ask the operator to inspect the wake forget queue and lease before another attempt; queue counts alone do not confirm one item',
   insertCanonicalTimelineRows: 'inspect the stored timeline rows and their count before another attempt; the page body alone does not confirm insertion',
   writeFenceTakeResolutions: 'ask the operator to inspect the selected fact rows before another attempt; page body reads alone cannot confirm projected fields',
   clearChangedTakeResolutions: 'ask the operator to inspect the selected fact rows before another attempt; page body reads alone cannot confirm projected fields',

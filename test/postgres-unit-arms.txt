@@ -351,6 +351,7 @@ test/engine-parity/uncomparable-facts-direct.test.ts
 test/engine-parity/vectorless-chunks-direct.test.ts
 test/engine-parity/version-purge-reads-direct.test.ts
 test/engine-parity/versions-raw.test.ts
+test/engine-parity/wake-forgets-direct.test.ts
 test/engine-parity/wake-reads-direct.test.ts
 test/engine-parity/wanted-links.test.ts
 test/engine-parity/wanted-pages-direct.test.ts

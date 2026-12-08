@@ -3,6 +3,9 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const JOBS_MEMBERS = {
+  settleWakeForget: 'minion_queue',
+  claimWakeForgets: 'minion_queue',
+  queueWakeForget: 'minion_queue',
   readSourceAttestState: 'minion_queue',
   readLiveOauthClients: 'minion_queue',
   writeAccessTokenPrivateGrant: 'minion_queue',
