@@ -18,6 +18,7 @@ import { primaryFenced } from '../src/core/engine-swap/fence.ts';
 import { readSwapRecord } from '../src/core/engine-swap/record.ts';
 import { planFailback, runFailback, verifyFailback } from '../src/core/engine-swap/failback.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { tableColumns } from '../src/core/persistence/graduation-digest.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { openPglite, RUN, writeAfterSwap, type FailbackArm, type FailbackWorld } from './helpers/failback-world.ts';
 import { MANAGED_RELATIONS, openManagedFailbackWorld, relationRows, rustManaged, writeManagedAfterSwap } from './helpers/managed-failback-world.ts';
@@ -46,9 +47,20 @@ async function runPlanned(w: FailbackWorld): Promise<NonNullable<ReturnType<type
   }
 }
 
-/** Every carried relation as text rows on both engines. */
+/**
+ * Every carried relation as text rows on both engines; a difference names the relation, the row and the columns. The one
+ * named exception is persistence_requests.page_id: page ids differ between the engines, so failback remaps or clears it (T10).
+ */
 async function expectManagedEqual(primary: BrainEngine, rust: BrainEngine): Promise<void> {
-  for (const relation of MANAGED_RELATIONS) expect({ relation, rows: await relationRows(primary, relation) }).toEqual({ relation, rows: await relationRows(rust, relation) });
+  for (const relation of MANAGED_RELATIONS) {
+    const [mine, theirs] = [await relationRows(primary, relation), await relationRows(rust, relation)];
+    const columns = (await tableColumns(primary, relation)).map(c => c.name);
+    const differ = mine.map((row, i) => {
+      const [a, b] = [JSON.parse(row) as unknown[], JSON.parse(theirs[i] ?? '[]') as unknown[]];
+      return columns.filter((name, c) => a[c] !== b[c] && !(relation === 'persistence_requests' && name === 'page_id')).map(c => `${c}: ${String(a[columns.indexOf(c)])} vs ${String(b[columns.indexOf(c)])}`);
+    });
+    expect({ relation, rows: mine.length, differ }).toEqual({ relation, rows: theirs.length, differ: mine.map(() => []) });
+  }
 }
 
 async function guardTriggers(engine: BrainEngine): Promise<{ total: number; enabled: number }> {
