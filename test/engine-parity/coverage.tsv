@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 341/586
+# covered: 341/587
 # mention_pass: 0/1
 # belief_purge: 0/2
 # connect_gate: 0/2
@@ -18,7 +18,7 @@
 # trust: 0/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 1/35
+# persistence_journal: 1/36
 # facts_recall: 0/1
 # facts_trust: 1/6
 # purge_plan: 0/3
@@ -122,6 +122,7 @@ readBeliefStateRows	belief_ledger	no	0	no	-	-	-
 readBeliefFactsById	belief_ledger	no	0	no	-	-	-
 readNotifierStatusRows	persistence_journal	no	0	no	-	-	-
 hasNotifierCoverage	persistence_journal	no	0	no	-	-	-
+registerSharedSkillOwnerProtocol	persistence_journal	no	0	no	-	-	-
 declarePersistence	persistence_journal	no	0	no	-	-	-
 requireSynchronousCommit	persistence_journal	no	0	no	-	-	-
 readJournalLimitRows	persistence_journal	no	0	no	-	-	-

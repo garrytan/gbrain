@@ -67,7 +67,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'deleteDecideState', 'deleteEvalCandidatesBefore', 'deleteFactsForPage', 'deletePage', 'deletePages',
   'ensureDecideState', 'expireFact', 'flipBodyGeneration', 'initSchema', 'insertDecideCalibration',
   'insertDecideProposal', 'insertDecideReceipts', 'insertDecideReviewProposal', 'insertDecideSpend', 'insertFact',
-  'insertFacts', 'insertLocalWriterRow', 'invalidateContentDriftEmbeddings', 'invalidateStaleSignatureEmbeddings',
+  'insertFacts', 'insertLocalWriterRow', 'registerSharedSkillOwnerProtocol', 'invalidateContentDriftEmbeddings', 'invalidateStaleSignatureEmbeddings',
   'logEvalCandidate', 'logEvalCaptureFailure', 'logIngest', 'markPagesAttendanceBlocked', 'markPagesExtractedBatch',
   'markSourceSynced', 'mergeOntologyFact', 'migrateFactsToCanonical', 'openBodyStaging', 'pruneDecideReceipts',
   'pruneFrontmatterTags', 'purgeDeletedPages', 'purgeStaleAppliedCaptures', 'putContradictionCacheEntry',
