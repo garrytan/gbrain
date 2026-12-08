@@ -256,7 +256,8 @@ jobs:
         timeout-minutes: 5
         env:
           RESTORED: ${{ steps.embedcheck.outputs.rows }}
-        run: bun --no-env-file scripts/engine-pregate-cache-check.ts save "$HOME/.cache/gbrain-engine-pregate" --dims 384 --restored "$RESTORED"
+          WRITTEN: ${{ steps.pregate.outputs.cache_rows }}
+        run: bun --no-env-file scripts/engine-pregate-cache-check.ts save "$HOME/.cache/gbrain-engine-pregate" --dims 384 --restored "$RESTORED" --written "$WRITTEN"
       - name: Save the embedding cache
         id: embedsave
         if: ${{ !cancelled() && steps.embedcache.outputs.cache-hit != 'true' && steps.embedready.outputs.save == 'true' }}

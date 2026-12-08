@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { load } from 'js-yaml';
+import { recordCacheRows } from '../../scripts/engine-pregate.ts';
 
 type Step = { name?: string; id?: string; uses?: string; if?: string; run?: string; with?: Record<string, string>; env?: Record<string, string>; 'continue-on-error'?: boolean; 'timeout-minutes'?: number };
 
@@ -148,8 +149,8 @@ describe('engine pre-gate cache saves', () => {
     }
     const ready = byId('embedready');
     expect(ready.if).toBe("${{ !cancelled() && steps.embedcache.outputs.cache-hit != 'true' && steps.embedcheck.outcome == 'success' && steps.pregate.outcome == 'success' }}");
-    expect(ready.env).toEqual({ RESTORED: '${{ steps.embedcheck.outputs.rows }}' });
-    expect(ready.run).toContain('scripts/engine-pregate-cache-check.ts save "$HOME/.cache/gbrain-engine-pregate" --dims 384 --restored "$RESTORED"');
+    expect(ready.env).toEqual({ RESTORED: '${{ steps.embedcheck.outputs.rows }}', WRITTEN: '${{ steps.pregate.outputs.cache_rows }}' });
+    expect(ready.run).toContain('scripts/engine-pregate-cache-check.ts save "$HOME/.cache/gbrain-engine-pregate" --dims 384 --restored "$RESTORED" --written "$WRITTEN"');
     expect(indexOf(s => s.id === 'embedready')).toBeLessThan(indexOf(s => s.id === 'embedsave'));
   });
 
@@ -339,6 +340,26 @@ describe('engine pre-gate embedding cache check', () => {
     }
   }
   const check = (file: ((path: string) => void) | null) => runStep('embedcheck', file);
+  /**
+   * 40 rows, one commit each, and a flipped salt on the middle WAL frame: SQLite reads only the frames before it, so
+   * quick_check passes with about half the rows lost.
+   */
+  const saltFlipped = (f: string) => {
+    const src = mkdtempSync(join(tmpdir(), 'pregate-wal-'));
+    try {
+      const db = openCache(join(src, 'c.sqlite'));
+      db.exec('PRAGMA wal_autocheckpoint = 0');
+      for (let i = 0; i < 40; i++) put(db, `t${i}`, vec(j => i + j / 1000));
+      writeFileSync(f, readFileSync(join(src, 'c.sqlite')));
+      const wal = readFileSync(join(src, 'c.sqlite-wal'));
+      const size = 24 + wal.readUInt32BE(8);
+      wal[32 + Math.floor((wal.length - 32) / size / 2) * size + 8] ^= 0x01;
+      writeFileSync(`${f}-wal`, wal);
+      db.close();
+    } finally {
+      rmSync(src, { recursive: true, force: true });
+    }
+  };
 
   test('a damaged cache file is removed and the step passes, so the run starts from an empty cache', () => {
     expect(check(f => writeFileSync(f, 'not a database, just damaged bytes '.repeat(200)))).toMatchObject({ code: 0, kept: false, outputs: { rows: '0' } });
@@ -370,25 +391,7 @@ describe('engine pre-gate embedding cache check', () => {
   });
 
   test('a restored WAL frame with salts other than the header is damage, though a live WAL keeps such frames and still saves', () => {
-    // 40 rows, one commit each, and a flipped salt on the middle frame: SQLite reads only the frames before it, so
-    // quick_check passes with about half the rows lost.
-    const flipped = (f: string) => {
-      const src = mkdtempSync(join(tmpdir(), 'pregate-wal-'));
-      try {
-        const db = openCache(join(src, 'c.sqlite'));
-        db.exec('PRAGMA wal_autocheckpoint = 0');
-        for (let i = 0; i < 40; i++) put(db, `t${i}`, vec(j => i + j / 1000));
-        writeFileSync(f, readFileSync(join(src, 'c.sqlite')));
-        const wal = readFileSync(join(src, 'c.sqlite-wal'));
-        const size = 24 + wal.readUInt32BE(8);
-        wal[32 + Math.floor((wal.length - 32) / size / 2) * size + 8] ^= 0x01;
-        writeFileSync(`${f}-wal`, wal);
-        db.close();
-      } finally {
-        rmSync(src, { recursive: true, force: true });
-      }
-    };
-    expect(check(flipped)).toMatchObject({ code: 0, kept: false, outputs: { rows: '0' } });
+    expect(check(saltFlipped)).toMatchObject({ code: 0, kept: false, outputs: { rows: '0' } });
     // A writer that ran past a checkpoint restarts its WAL with new salts and leaves the old frames behind.
     const liveWal = (f: string) => {
       const src = mkdtempSync(join(tmpdir(), 'pregate-wal-'));
@@ -408,7 +411,7 @@ describe('engine pre-gate embedding cache check', () => {
         rmSync(src, { recursive: true, force: true });
       }
     };
-    expect(runStep('embedready', liveWal, { RESTORED: '0' })).toMatchObject({ code: 0, wal: false, rows: 200, outputs: { save: 'true', rows: '200' } });
+    expect(runStep('embedready', liveWal, { RESTORED: '0', WRITTEN: '200' })).toMatchObject({ code: 0, wal: false, rows: 200, outputs: { save: 'true', rows: '200' } });
   });
 
   test('a good cache is kept with its row count, a whole WAL is folded into the file, and no restored cache is fine', () => {
@@ -423,11 +426,11 @@ describe('engine pre-gate embedding cache check', () => {
   });
 
   describe('before the save', () => {
-    const ready = (file: ((path: string) => void) | null, restored: string) => runStep('embedready', file, { RESTORED: restored });
+    const ready = (file: ((path: string) => void) | null, restored: string, written = '0') => runStep('embedready', file, { RESTORED: restored, WRITTEN: written });
 
     test('a sound cache that gained rows is saved, with its WAL folded in', () => {
-      expect(ready(goodCache(5), '3')).toMatchObject({ code: 0, wal: false, outputs: { save: 'true', rows: '5' } });
-      expect(ready(walCache(), '0')).toMatchObject({ code: 0, wal: false, outputs: { save: 'true', rows: '2' } });
+      expect(ready(goodCache(5), '3', '5')).toMatchObject({ code: 0, wal: false, outputs: { save: 'true', rows: '5' } });
+      expect(ready(walCache(), '0', '2')).toMatchObject({ code: 0, wal: false, outputs: { save: 'true', rows: '2' } });
     });
 
     test('a cache with nothing new, one that shrank, a damaged one or a missing count is not saved', () => {
@@ -436,8 +439,36 @@ describe('engine pre-gate embedding cache check', () => {
       expect(ready(f => { goodCache(5)(f); const db = new Database(f); put(db, 'nan', vec(() => NaN)); db.close(); }, '0').outputs.save).toBe('false');
       expect(ready(walCache(w => { w[32 + 24 + 100] ^= 0xff; }), '0').outputs.save).toBe('false');
       expect(ready(goodCache(5), '').outputs.save).toBe('false');
+      expect(ready(goodCache(5), '3', '').outputs.save).toBe('false');
       expect(ready(null, '0').outputs.save).toBe('false');
       for (const r of [ready(goodCache(5), '5'), ready(null, '0')]) expect(r.code).toBe(0);
+    });
+
+    test('a cache that reads fewer rows than the pre-gate wrote is not saved, though its WAL hides the loss', () => {
+      // The live WAL keeps frames with other salts, so the save check cannot tell a flipped salt from an old frame;
+      // the pre-gate's own count of the rows it holds can.
+      const r = ready(saltFlipped, '0', '40');
+      expect(r).toMatchObject({ code: 0, outputs: { save: 'false', rows: '19' } });
+      expect(r.stdout).toContain('fewer than the 40 the pre-gate wrote');
+    });
+
+    test('the pre-gate counts the rows of its open cache, WAL included, and hands the count to the save step', () => {
+      const dir = mkdtempSync(join(tmpdir(), 'pregate-rows-'));
+      try {
+        const f = join(dir, 'c.sqlite');
+        const db = openCache(f);
+        db.exec('PRAGMA wal_autocheckpoint = 0');
+        for (let i = 0; i < 3; i++) put(db, `t${i}`, vec(j => i + j));
+        const out = join(dir, 'github-output');
+        writeFileSync(out, 'other=1\n');
+        expect(recordCacheRows(f, out)).toBe(3);
+        expect(readFileSync(out, 'utf8')).toBe('other=1\ncache_rows=3\n');
+        db.close();
+        expect(recordCacheRows(join(dir, 'missing.sqlite'), out)).toBeNull();
+        expect(readFileSync(out, 'utf8')).toBe('other=1\ncache_rows=3\n');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     });
   });
 });

@@ -122,7 +122,7 @@ export function main(argv: string[]): number {
   const [mode, dir] = argv;
   const dims = Number(flag(argv, '--dims'));
   if ((mode !== 'restore' && mode !== 'save') || !dir || !Number.isInteger(dims) || dims <= 0) {
-    console.error('usage: engine-pregate-cache-check.ts restore|save <dir> --dims <n> [--restored <count>]');
+    console.error('usage: engine-pregate-cache-check.ts restore|save <dir> --dims <n> [--restored <count> --written <count>]');
     return 2;
   }
   const r = checkCacheDir(dir, dims, mode === 'restore');
@@ -136,10 +136,15 @@ export function main(argv: string[]): number {
   }
   const restoredText = flag(argv, '--restored') ?? '';
   const restored = /^\d+$/.test(restoredText) ? Number(restoredText) : NaN;
+  // The rows the pre-gate counted in its open cache (recordCacheRows); fewer here means the WAL lost committed rows.
+  const writtenText = flag(argv, '--written') ?? '';
+  const written = /^\d+$/.test(writtenText) ? Number(writtenText) : NaN;
   let why: string | null = null;
   if (r.problem) why = `the cache is damaged (${r.problem})`;
   else if (r.files === 0) why = 'there is no cache file';
   else if (Number.isNaN(restored)) why = `the restored row count "${restoredText}" is not a number`;
+  else if (Number.isNaN(written)) why = `the pre-gate's row count "${writtenText}" is not a number`;
+  else if (r.rows < written) why = `SQLite reads ${r.rows} rows, fewer than the ${written} the pre-gate wrote`;
   else if (r.rows < restored) why = `the cache shrank from ${restored} to ${r.rows} rows`;
   else if (r.rows === restored) why = 'this run embedded nothing new';
   if (why) console.log(`::notice::The embedding cache is not saved: ${why}.`);
