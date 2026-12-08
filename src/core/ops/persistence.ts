@@ -326,8 +326,9 @@ export const persistenceOperations: Operation[] = [
         : typeof ctx.subagentId === 'number' ? [`wiki/agents/${ctx.subagentId}/*`] : [];
       const result = await listWriteRequests(ctx.engine, access.principal, {
         sourceId, before: params.before as string | undefined, limit,
-        slugPrefixes: access.slugPrefixes, operations: access.operations, slugAllowList,
-        authorize: row => visible(ctx, row),
+        slugPrefixes: access.slugPrefixes, slugAllowList,
+        authorizationRow: row => approvedAsReceiptRow(row, 'list_write_requests'),
+        authorize: row => visible(ctx, approvedAsReceiptRow(row, 'list_write_requests')),
       });
       const { writeHealthFacts } = await import('../persistence/journal.ts');
       const facts = await writeHealthFacts(ctx.engine, result.requests);
