@@ -104,6 +104,13 @@ fn request(s: &Store, id: &str, request_id: &str, sequence: &str, state: &str) -
             ("updated_at", TS),
             ("topology_generation", "3"),
             ("compacted", "f"),
+            ("publication_started", "f"),
+            ("target_kind", "page"),
+            ("protocol_version", "1"),
+            ("preparation_attempts", "0"),
+            ("transient_interruptions", "0"),
+            ("intent_bytes", "0"),
+            ("terminal_reservation", "0"),
             ("recovery_bytes", "0"),
         ],
     )
@@ -2014,3 +2021,5 @@ mod round2;
 mod validation_round2;
 
 mod ship_safety;
+
+mod split_limits;
