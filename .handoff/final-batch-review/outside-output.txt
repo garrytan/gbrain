@@ -1,0 +1,13 @@
+REVIEWED_TREE: e0de565c080d9854b72cd42924a83941201500f2 /var/tmp/m3/a1m
+REVIEW_VERDICT: blocking=2 at=rust/crates/gbrain-store/src/seed/follow.rs:612,src/commands/skill-brain-bridge.ts:467
+
+1. **A stale follower can overwrite authoritative data after swap acceptance.** Acceptance lifts the write fence and records a durable seal, but the seed-follow transaction checks only the original seed ID. A delayed `replaceInterval` from the old primary can still pass that check and overwrite or delete rows after the Rust store starts accepting authoritative writes. Check the durable seal inside seed and follow mutation transactions. [follow.rs](/var/tmp/m3/a1m/rust/crates/gbrain-store/src/seed/follow.rs:612)  
+   Severity: High  
+   Blocks: yes
+
+2. **Rust skill provisioning exits before it can register the owner.** `provisionSkillSource` calls `executeRaw` to look up the source before reaching the new registration call. The Rust engine refuses raw SQL, so the CLI cannot use this path to register a successor epoch. On a natively activated managed store, publication then refuses with `writer_not_quiesced` until the new epoch is registered through another caller. Provide a Rust-native registration path that runs without raw SQL and verify it through an owner handoff. [skill-brain-bridge.ts](/var/tmp/m3/a1m/src/commands/skill-brain-bridge.ts:467)  
+   Severity: High  
+   Blocks: yes
+
+Recommendation: Hold the merge because a delayed seed-follow write can overwrite or delete authoritative rows after swap acceptance.
+VERDICT: FINDINGS
