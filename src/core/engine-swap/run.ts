@@ -449,11 +449,17 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
       // `accepted` is the proof the probe passed: from here the run only finishes, never rolls back.
       await markPrimaryCutover(deps.primary, record.run_id);
       deps.onStep?.('primary_cutover');
+      // The change tracking is not read once the primary is cut over, and it writes a row for every write of the old engine
+      // (a failback's included): it is removed before the run is reported finished, and a run that cannot remove it stays
+      // switched, so --resume removes it and finishes.
+      if (managed) {
+        try { await dropManagedTracking(deps.primary, record.run_id); } catch (error) {
+          fail(record, deps, state, 'carry_tracking_drop_failed', 'verification_incomplete');
+          throw swapRefusal('verification_incomplete', `the managed carry's change tracking could not be removed from the old engine (${message(error)}).`,
+            'The Rust engine has authority and the swap is done but for this. Fix what the error names, then run --resume: it removes the tracking and finishes.');
+        }
+      }
       advance(record, deps, 'succeeded');
-      // The change tracking is no longer read once the primary is cut over; a failed drop leaves only the evidence schema.
-      if (managed) await dropManagedTracking(deps.primary, record.run_id).catch((error: unknown) => {
-        deps.progress?.(`engine swap: the managed carry's change tracking could not be removed from the old engine (${message(error)})`);
-      });
       continue;
     }
   }

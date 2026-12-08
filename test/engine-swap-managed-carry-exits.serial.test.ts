@@ -28,7 +28,7 @@ import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { openFollowRig } from './helpers/follow-rig.ts';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { HAVE_ADDON, type World, configEngine, editRecord, primaryCount, resume, WT, closeWorlds, managedRows, open, runManaged, storePlan } from './helpers/managed-carry-world.ts';
+import { HAVE_ADDON, type World, configEngine, editRecord, killOnce, primaryCount, resume, WT, closeWorlds, managedRows, open, runManaged, storePlan } from './helpers/managed-carry-world.ts';
 
 
 /** `gbrain engine swap --to rust --abort` against the world's config, home and primary (the primary stays open for the checks after). */
@@ -250,6 +250,26 @@ const noTracking = async (primary: PGLiteEngine): Promise<boolean> => (await pri
     expect((await abort(w, ['--json'])).stdout).toContain('"aborted": true');
     expect((await primaryFenceState(w.primary, record.run_id)).state).toBe('down');
     await canWrite(w.primary, 8);
+    expect(await noTracking(w.primary)).toBe(true);
+  }, 240_000);
+
+  test('a run that cannot remove its change tracking after the cutover is not reported finished, and --resume removes it and finishes', async () => {
+    const w = await open({ managedSwapEnv: '1' });
+    await managedRows(w.primary);
+    // The run is killed right after the cutover; then something that is not the tracking's own lands in its schema, and the
+    // removal refuses to drop what it did not create.
+    w.deps.onStep = killOnce(step => step === 'primary_cutover');
+    expect(String((await runManaged(w) as Error).message)).toBe('killed');
+    await w.primary.executeRaw('CREATE TABLE gbrain_carry.stray (x int)');
+    const refused = await resume(w);
+    expect((refused as OperationError).reason).toBe('verification_incomplete');
+    expect(String((refused as OperationError).message)).toContain('change tracking could not be removed');
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect(stopped.state).toBe('switched');
+    expect(stopped.error!.code).toBe('carry_tracking_drop_failed');
+    await w.primary.executeRaw('DROP TABLE gbrain_carry.stray');
+    expect(await resume(w)).toBeNull();
+    expect(readSwapRecord(w.deps.recordPath)!.state).toBe('succeeded');
     expect(await noTracking(w.primary)).toBe(true);
   }, 240_000);
 });
