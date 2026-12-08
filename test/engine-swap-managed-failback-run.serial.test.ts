@@ -1,0 +1,150 @@
+/**
+ * Managed failback through the real swap and the real Rust store (src/core/engine-swap/failback.ts, managed-failback.ts,
+ * rust/crates/gbrain-store/src/carry.rs `carryManagedExport`) on a PGLite primary: a managed brain swaps to the Rust engine,
+ * takes writes through the Rust engine's writer coordinator, and fails back with the managed rows.
+ *
+ * Authoring gate (docs/TESTING.md): (1) protects a managed brain coming back from the Rust engine: the rows the Rust
+ * engine wrote reach the old primary, the old primary reads as managed at the Rust engine's mode epoch, a stopped copy
+ * finishes on a rerun, a switched-off managed switch refuses, and the Rust store is read only. (2) Fails when failback
+ * writes the primary outside the writer guard (the content copy stops with `writer_coordinator_required`), when a
+ * managed relation is left behind, when a rerun after a stop does not end equal, when the switch is off and failback
+ * runs anyway, or when the export changes the Rust store. (3) test/engine-swap-managed-failback*.test.ts cover the copy
+ * against a stand-in export; nothing else runs the export of the real store. (4) Seams: as in
+ * engine-swap-managed-carry-run.serial.test.ts (in-process shadow child, injected route probe).
+ * Needs the addon `bun run rust:build` writes; skips without it (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes it an error).
+ */
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { planFailback, runFailback, verifyFailback, type FailbackDeps } from '../src/core/engine-swap/failback.ts';
+import { readSwapRecord } from '../src/core/engine-swap/record.ts';
+import { primaryFenced } from '../src/core/engine-swap/fence.ts';
+import { MANAGED_FAILBACK_RELATIONS } from '../src/core/engine-swap/failback-read.ts';
+import { readGraduationRow } from '../src/core/persistence/graduation-schema.ts';
+import { readManagedMode } from '../src/core/persistence/managed-mode.ts';
+import { engineManagedExport } from '../src/core/rust-engine/managed-export-op.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { carry, configEngine, HAVE_ADDON, inHome, managedRows, open, runManaged, WT, type World } from './helpers/managed-carry-run.ts';
+
+const HEARTBEAT_WORKTREE = WT(4);
+
+/** The managed swap of a brain whose host owns one worktree, then the writes a managed Rust brain takes through its writer coordinator. */
+async function swappedAndWritten(): Promise<World & { failback: FailbackDeps }> {
+  const w = await open({ managedSwapEnv: '1' });
+  await managedRows(w.primary);
+  await w.primary.executeRaw(`INSERT INTO persistence_worktrees (id, owner_host_id, state) VALUES ($1::uuid, $2::uuid, 'active')`, [HEARTBEAT_WORKTREE, w.deps.hostId]);
+  expect(await runManaged(w)).toBeNull();
+  const rust = w.rig.rust;
+  const edit = { type: 'note' as const, title: 'Late', compiled_truth: 'Edited on the Rust engine.', timeline: '' };
+  await coordinated(rust, tx => tx.putPage('notes/late-example', edit));
+  await coordinated(rust, tx => tx.putPage('notes/rust-only-example', { type: 'note', title: 'Rust only', compiled_truth: 'Made on the Rust engine.', timeline: '' }));
+  await (rust as unknown as { stampWorktreeHeartbeats(hostId: string): Promise<void> }).stampWorktreeHeartbeats(w.deps.hostId!);
+  const failback: FailbackDeps = {
+    primary: w.primary, rust, recordPath: w.deps.recordPath, brainKey: 'pglite-test', runDir: join(w.home, '.gbrain', 'engine-swap', 'pglite-test'),
+    writers: async () => null,
+    prober: async () => ({ effective_engine: 'pglite', database_path: w.dbPath, ok: true }),
+    managedExport: (relation, after, limit) => engineManagedExport(rust, relation, after, limit),
+    hostId: w.deps.hostId, managedSwitchEnv: '1',
+  };
+  return Object.assign(w, { failback });
+}
+
+/** One write transaction of the Rust engine under the write context a coordinated writer declares. */
+function coordinated<T>(rust: BrainEngine, fn: (tx: BrainEngine) => Promise<T>): Promise<T> {
+  return rust.transaction(async tx => {
+    await tx.setWriteContext({ sourceIds: ['default'], requestId: null, principalKind: 'local_cli', principalId: 'failback-run-test', tier: '', origin: '' });
+    return fn(tx);
+  });
+}
+
+/** Every managed relation of the Rust store as the export serves it, in one text. */
+async function exported(rust: BrainEngine): Promise<string> {
+  const out: Record<string, unknown[]> = {};
+  for (const relation of MANAGED_FAILBACK_RELATIONS) {
+    const rows: unknown[] = [];
+    for (let after: string | null = null; ;) {
+      const page = await engineManagedExport(rust, relation, after, 100);
+      rows.push(...page.rows);
+      if (!page.next) break;
+      after = page.next;
+    }
+    out[relation] = rows;
+  }
+  return JSON.stringify(out);
+}
+
+const heartbeat = async (engine: BrainEngine): Promise<string | null> =>
+  (await engine.executeRaw<{ h: string | null }>(`SELECT heartbeat_at::text AS h FROM persistence_worktrees WHERE id = $1::uuid`, [HEARTBEAT_WORKTREE]))[0]!.h;
+
+(HAVE_ADDON ? describe : describe.skip)('a managed brain fails back from the real Rust engine on PGLite', () => {
+  beforeEach(() => { carry.world = null; });
+  afterEach(async () => {
+    if (carry.world) { await carry.world.rig.close().catch(() => undefined); await carry.world.primary.disconnect().catch(() => undefined); }
+    for (const dir of carry.dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('the Rust engine\'s page edits, new page and worktree heartbeat reach the old primary, which reads as managed again; the Rust store is not changed', async () => {
+    const w = await swappedAndWritten();
+    const before = await exported(w.rig.rust);
+    const beat = await heartbeat(w.primary);
+    const plan = await inHome(w, () => planFailback(w.failback));
+    expect(plan.managed!.carried).toEqual([...MANAGED_FAILBACK_RELATIONS]);
+    const back = await inHome(w, () => runFailback(w.failback, plan.plan_hash));
+    expect(back.failback!.state).toBe('succeeded');
+    expect((await verifyFailback(w.rig.rust, w.primary)).mismatches).toEqual([]);
+    expect((await w.primary.getPage('notes/late-example'))!.compiled_truth).toBe('Edited on the Rust engine.');
+    expect((await w.primary.getPage('notes/rust-only-example'))!.title).toBe('Rust only');
+    expect(await heartbeat(w.primary)).not.toBe(beat);
+    expect(await readManagedMode(w.primary)).toBe(true);
+    const [mode] = await w.primary.executeRaw<{ e: string }>('SELECT mode_epoch::text AS e FROM persistence_brain WHERE singleton = 1');
+    const rustMode = (await engineManagedExport(w.rig.rust, 'persistence_brain', null, 10)).rows[0]!;
+    expect(mode!.e).toBe(rustMode.mode_epoch as string);
+    expect(configEngine(w)).toBe('pglite');
+    expect((await readGraduationRow(w.primary))!.state).toBe('rolled_back');
+    expect(await primaryFenced(w.primary, back.run_id)).toBe(false);
+    // The export only reads: the Rust store holds what it held before the failback.
+    expect(await exported(w.rig.rust)).toBe(before);
+  }, 300_000);
+
+  test('a stop inside the managed copy is finished by a rerun', async () => {
+    const w = await swappedAndWritten();
+    let armed = true;
+    const stopAt = (line: string): FailbackDeps => ({ ...w.failback, progress: l => { if (armed && l === line) { armed = false; throw new Error('stopped'); } } });
+    const first = await inHome(w, () => planFailback(stopAt('engine failback: managed persistence_requests copied')));
+    await expect(inHome(w, () => runFailback(stopAt('engine failback: managed persistence_requests copied'), first.plan_hash))).rejects.toThrow();
+    expect(armed).toBe(false);
+    expect(configEngine(w)).toBe('rust');
+    expect(await primaryFenced(w.primary, readSwapRecord(w.failback.recordPath)!.run_id)).toBe(true);
+    const again = await inHome(w, () => planFailback(w.failback));
+    const done = await inHome(w, () => runFailback(w.failback, again.plan_hash));
+    expect(done.failback!.state).toBe('succeeded');
+    expect((await verifyFailback(w.rig.rust, w.primary)).mismatches).toEqual([]);
+    expect(await readManagedMode(w.primary)).toBe(true);
+  }, 300_000);
+
+  test('a stop after the switch is finished by --resume', async () => {
+    const w = await swappedAndWritten();
+    let armed = true;
+    const stop: FailbackDeps = { ...w.failback, progress: l => { if (armed && l === 'engine failback: switched') { armed = false; throw new Error('stopped'); } } };
+    const plan = await inHome(w, () => planFailback(stop));
+    await expect(inHome(w, () => runFailback(stop, plan.plan_hash))).rejects.toThrow();
+    const stopped = readSwapRecord(w.failback.recordPath)!;
+    expect(stopped.failback!.state).toBe('switched');
+    expect(configEngine(w)).toBe('pglite');
+    const done = await inHome(w, () => runFailback(w.failback, stopped.failback!.plan_hash));
+    expect(done.failback!.state).toBe('succeeded');
+    expect(await primaryFenced(w.primary, done.run_id)).toBe(false);
+    expect(await readManagedMode(w.primary)).toBe(true);
+  }, 300_000);
+
+  test('with the managed switch off, failback refuses at the plan and the run, and writes nothing', async () => {
+    const w = await swappedAndWritten();
+    const off: FailbackDeps = { ...w.failback, managedSwitchEnv: undefined };
+    const pages = await w.primary.executeRaw('SELECT count(*)::int AS n FROM pages');
+    await expect(inHome(w, () => planFailback(off))).rejects.toThrow(/managed_storage|Failback is refused/);
+    await expect(inHome(w, () => runFailback(off, 'anyhash'))).rejects.toThrow(/managed_storage|Failback is refused/);
+    expect(readSwapRecord(w.failback.recordPath)!.failback).toBeUndefined();
+    expect(await w.primary.executeRaw('SELECT count(*)::int AS n FROM pages')).toEqual(pages);
+    expect(configEngine(w)).toBe('rust');
+  }, 300_000);
+});
