@@ -17,6 +17,7 @@ use crate::facts::{
     FactRecord, OwnerOnlySources, PrivacyPolicy, entity_rows, fact_fingerprint, page_hidden_with,
     page_rows, read_fact, real,
 };
+use crate::generations::needs_rederive::is_marked;
 use crate::kv::KvRead;
 use crate::link_queries::link_temporal::transitions_owned_by;
 use crate::link_queries::origin_links;
