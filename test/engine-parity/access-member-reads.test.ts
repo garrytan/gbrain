@@ -123,9 +123,11 @@ describe('engine parity: access member reads', () => {
   });
 
   // The private row: a page only a member's readers name. The identity a caller gets comes from the member read, so a
-  // member-scoped caller reads it and a world-only caller, a disabled member and a removed member do not.
+  // member-scoped caller reads it and a world-only caller, a disabled member and a removed member do not. A caller named
+  // by member id reads that member through readAccessMembers by exact id (access/caller.ts liveIdentity keeps the
+  // enabled and not-removed check on that row); readLiveMember serves the config-key and credential lookups.
   parityTest('a member-scoped caller reads the page only their member names, and a world-only, a disabled or a removed caller does not', {
-    methods: ['putPage', 'listCorePageRows', 'readLiveMember', 'setConfig'],
+    methods: ['putPage', 'listCorePageRows', 'readAccessMembers', 'setConfig'],
   }, async (engine, backend) => {
     await seedMembers(engine, backend);
     const page = (frontmatter: Record<string, unknown>) => ({ type: 'note' as const, title: 'Core', compiled_truth: `body ${JSON.stringify(frontmatter)}`, timeline: '', frontmatter: { always_load: true, ...frontmatter } });

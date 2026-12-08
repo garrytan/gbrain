@@ -763,6 +763,9 @@ describe('access member reads on a Rust brain', () => {
     const read: unknown[][] = [];
     const live = engine.readLiveMember.bind(engine);
     (engine as unknown as { readLiveMember: typeof live }).readLiveMember = async (via, key) => { read.push([via, key, await live(via, key)]); return live(via, key); };
+    // A member named by id is read by exact id through readAccessMembers (access/caller.ts liveIdentity), not readLiveMember.
+    const members = engine.readAccessMembers.bind(engine);
+    (engine as unknown as { readAccessMembers: typeof members }).readAccessMembers = async (by) => { const rows = await members(by); read.push(['readAccessMembers', by, rows]); return rows; };
     const identities = {
       token: await memberIdentityFor(engine as never, { principal: { kind: 'legacy_token', id: '00000000-0000-4000-8000-0000000000c1' } }),
       client: await memberIdentityFor(engine as never, { principal: { kind: 'oauth_client', id: 'client-alice' } }),
@@ -773,7 +776,7 @@ describe('access member reads on a Rust brain', () => {
     expect({ raw, read }).toEqual({
       raw: [],
       read: [['legacy_token', '00000000-0000-4000-8000-0000000000c1', null], ['oauth_client', 'client-alice', null],
-        ['stdio_config', 'mcp.stdio_member', null], ['member', 'alice-example', null]],
+        ['stdio_config', 'mcp.stdio_member', null], ['readAccessMembers', { id: 'alice-example' }, []]],
     });
   });
 
