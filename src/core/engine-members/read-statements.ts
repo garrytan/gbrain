@@ -2,7 +2,7 @@
  * The read-command, embedding-catalog, entity, takes, trust-tier and memory-mutation statements of BrainEngine.
  * Declarations moved verbatim out of engine.ts; `BrainEngine` extends this interface, so the member set is unchanged.
  */
-import type { AbandonedTakeRow, HeldFenceTakeRow, HeldFenceTakeSpec, HolderResolvedTakeRow, PageTierRef, PurgeTakesSpec, TakePreimage, TakePreimageRead, TakeTrustRef, TakesLeavingFence } from '../engine-sql/takes-reads.ts';
+import type { AbandonedTakeRow, HeldFenceTakeRow, HeldFenceTakeSpec, HolderResolvedTakeRow, McpResolvedSpec, PageTierRef, PurgeTakesSpec, TakePreimage, TakePreimageRead, TakeTrustRef, TakesLeavingFence } from '../engine-sql/takes-reads.ts';
 import type { AmendmentNotAppliedRow, AmendmentsNotAppliedSpec, BeliefHistoryRowQuery, CoreEditNoticeRow, CorePageRow, CorePageRowSpec, CursorEditionRow, FlaggedPageRow, PageIdRef, PageVersionEditionRow, TrustScanRow, TrustScanRowSpec, TrustScanTable, UnscannedTrustSpec, ValidTimeIdentityRow, ValidTimeIdentitySpec, ValidTimePickSpec } from '../engine-sql/trust-tier-reads.ts';
 import type { BodyManifestMeta, BodyManifestOutline, BodyManifestRow, ExportPageKey, ExportPageKeyQuery, ExportPageRow, ExportWithdrawalRow, FactPurgeTombstone, TakePurgeTombstone, NormalizedFenceLines, SegmentedPageHead } from '../engine-sql/export-reads.ts';
 import type { BriefEntityPageOpts, BriefEntityPageRow, ReflexPageMatch, ReflexPageRow, ReflexScope } from '../engine-sql/reflex-reads.ts';
@@ -25,9 +25,11 @@ import type { WithdrawalDiscoveryKind, WithdrawalDiscoveryRead, WithdrawalDiscov
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 import type * as GraduationCatalogSql from '../engine-sql/graduation-catalog.ts';
 import type { ExtractReceiptSlot, ExtractRollupDelta } from '../engine-sql/extract-bookkeeping.ts';
-import type { HorizonBasis, HorizonScanRow, TakeHorizonRow } from '../engine-sql/takes-reads.ts';
+import type { HorizonBasis, HorizonScanRow, TakeGrade, TakeGradeFilter, TakeGradeKey, TakeGradeRow, TakeHorizonRow, TakeNudgeFilter, TakeNudgeInput, TakeNudgeRow } from '../engine-sql/takes-reads.ts';
 import type { PageQuoteTier, PageQuoteTierSpec } from '../engine-sql/trust-tier-reads.ts';
+import type { ProposeTakesCandidateScope, ProposeTakesPageRow, TakeProposalClaim, TakeProposalInsert, TakeProposalPageKey, TakeProposalRow, TakeProposalTombstone } from '../engine-sql/take-proposals.ts';
 import type { PurgedSlugStoreRows } from '../engine-sql/purge-slug-stores.ts';
+import type { WriteRequest } from '../persistence/model.ts';
 
 export interface ReadStatementMembers {
   /** revert_version: the whole row of version `versionId` of page `pageId`, or null. Reads page_versions. */
@@ -284,6 +286,16 @@ export interface ReadStatementMembers {
   listFactProvenance(sourceId: string, ids: number[]): Promise<Array<{ id: number | string; source: string | null }>>;
   /** The takes generation adapter's before-states: the takes a write deletes (`gone`) or replaces at their row number, by row number. */
   readTakePreimages(read: TakePreimageRead): Promise<Array<{ preimage: TakePreimage; gone: boolean }>>;
+  /** `gbrain takes grades`: each live take's newest grade_takes verdict, filtered, newest first (engine-sql/takes-reads.ts). */
+  listLatestTakeGrades(filter: TakeGradeFilter): Promise<TakeGradeRow[]>;
+  /** grade_takes: the cached verdict at `key`, or null (engine-sql/takes-reads.ts). */
+  readTakeGrade(key: TakeGradeKey): Promise<TakeGrade | null>;
+  /** grade_takes: cache a verdict; a row already at its key stays (engine-sql/takes-reads.ts). */
+  insertTakeGrade(row: TakeGradeKey & TakeGrade & { gradedAt?: string; waveVersion?: string }): Promise<void>;
+  /** grade_takes: drop the cached verdict at `key` (engine-sql/takes-reads.ts). */
+  deleteTakeGrade(key: TakeGradeKey): Promise<void>;
+  /** grade_takes' managed resolve: the live page whose take at `rowNum` still holds `claim`, or null (engine-sql/takes-reads.ts). */
+  readLiveTakePage(at: { pageId: number; rowNum: number; claim: string }): Promise<{ slug: string; source_id: string } | null>;
   /** `gbrain takes horizon` and the forecast journal (take_horizons; SQL in engine-sql/takes-reads.ts): a take's claim, or null. */
   readTakeClaim(takeId: number): Promise<string | null>;
   /** Set or replace a take's horizon, stamped now; a missing take refuses. */
@@ -294,6 +306,44 @@ export interface ReadStatementMembers {
   listTakeHorizons(takeIds: readonly number[] | null): Promise<TakeHorizonRow[]>;
   /** The takes on live pages of a source (null: all), by id, with their horizons. */
   listHorizonScanRows(sourceId: string | null): Promise<HorizonScanRow[]>;
+  /** `gbrain calibration --undo-wave` (SQL in engine-sql/takes-reads.ts): the takes a wave's verdicts applied to. */
+  listWaveAppliedTakeIds(waveVersion: string): Promise<number[]>;
+  /** Clear the resolutions `resolvedBy` wrote on the takes; their count (a dry run counts only). */
+  revertWaveTakeResolutions(spec: { takeIds: readonly number[]; resolvedBy: string; dryRun: boolean }): Promise<number>;
+  /** Mark a wave's applied verdicts unapplied; their count (a dry run counts only). */
+  unapplyWaveTakeGrades(spec: { waveVersion: string; dryRun: boolean }): Promise<number>;
+  /** Delete a wave's take_nudge_log rows; their count (a dry run counts only). */
+  purgeTakeNudgesByWave(spec: { waveVersion: string; dryRun: boolean }): Promise<number>;
+  /** Log a fired nudge at a take or a take proposal; its id. */
+  insertTakeNudge(n: TakeNudgeInput): Promise<number>;
+  /** A source's take_nudge_log rows, oldest first, narrowed by take, proposal, pattern and wave: what insertTakeNudge's confirming read lists. */
+  listTakeNudges(f: TakeNudgeFilter): Promise<TakeNudgeRow[]>;
+  /** The take proposal queue (SQL in engine-sql/take-proposals.ts): pending proposals, newest first (limit clamped to 1..500). */
+  listPendingTakeProposals(opts: { sourceId?: string; limit: number }): Promise<TakeProposalRow[]>;
+  /** One proposal by id, whatever its status; with `sourceId`, another source's proposal reads as null. */
+  readTakeProposal(id: number, sourceId?: string): Promise<TakeProposalRow | null>;
+  /** Claim a pending proposal for an accept (status accepted, acted now); null when it is not pending. */
+  claimTakeProposal(id: number, actedBy: string): Promise<TakeProposalClaim | null>;
+  /** The claim of an accepted proposal whose take is not recorded yet, or null. */
+  readStrandedTakeProposalClaim(id: number): Promise<TakeProposalClaim | null>;
+  /** Put a claimed, unrecorded proposal back to pending while it is still the claim made at `claimedAt` (ISO, ms). */
+  releaseTakeProposalClaim(id: number, claimedAt: string | null): Promise<void>;
+  /** Record the take row an accepted proposal became. */
+  setTakeProposalPromotedRow(id: number, rowNum: number): Promise<void>;
+  /** Reject a pending proposal; false when it is not pending. */
+  rejectTakeProposal(id: number, actedBy: string): Promise<boolean>;
+  /** Whether any proposal (tombstones too) is stored under the propose_takes page key: the page is a cache hit. */
+  takeProposalCached(key: TakeProposalPageKey): Promise<boolean>;
+  /** The claims an operator rejected on a page, at any content. */
+  listRejectedTakeProposalClaims(sourceId: string, pageSlug: string): Promise<string[]>;
+  /** Store a proposal or tombstone unless that claim is stored under its page key; the new id, or null. */
+  insertTakeProposal(p: TakeProposalInsert): Promise<number | null>;
+  /** A source's failure tombstones (claims starting with `prefix`, never acted on), by page slug. */
+  listTakeProposalTombstones(sourceId: string, prefix: string): Promise<TakeProposalTombstone[]>;
+  /** Delete a source's failure tombstones, of one page or all; the pages released, sorted, each once. */
+  deleteTakeProposalTombstones(sourceId: string, prefix: string, slug?: string): Promise<string[]>;
+  /** The pages propose_takes reads, newest first (live, not receipts, atoms, generated or guest pages). */
+  listProposeTakesCandidatePages(scope: ProposeTakesCandidateScope): Promise<ProposeTakesPageRow[]>;
   /** The one JSON document an op checkpoint row holds (`completed_keys[0]`), or null. */
   readOpCheckpointDoc(op: string, fingerprint: string): Promise<unknown>;
   /** Store one JSON document as an op checkpoint row (`completed_keys = [doc]`). */
@@ -302,6 +352,8 @@ export interface ReadStatementMembers {
   readExtractReceiptSlot(sourceId: string, slug: string): Promise<ExtractReceiptSlot | null>;
   /** Whether the page's chunks are sealed at `safeVersion` with its current text; null for no page or a NULL answer. */
   readExtractReceiptSeal(sourceId: string, slug: string, safeVersion: number): Promise<boolean | null>;
+  /** Every write request admitted under `requestId`, whichever principal admitted it. */
+  listWriteRequestsByRequestId(requestId: string): Promise<WriteRequest[]>;
   /** Add one extract event's deltas to its `(kind, source_id, day)` extract_rollup_7d row (the pre-v141 statement on request). */
   upsertExtractRollupDay(d: ExtractRollupDelta, opts?: { preV141?: boolean }): Promise<void>;
   /**
@@ -366,6 +418,8 @@ export interface ReadStatementMembers {
   pageHasFrontmatterKey(pageId: number, key: string): Promise<boolean>;
   /** The ids of the page's takes that leave its fence (TakesLeavingFence), in no set order. */
   listTakeIdsLeavingFence(pageId: number, fence: TakesLeavingFence): Promise<number[]>;
+  /** Before-states by row number of the page's takes `ids` (`gone`) and of those an incoming row would overwrite. */
+  listTakePreimages(pageId: number, ids: readonly number[], incoming: ReadonlyArray<{ row_num: number; claim: string; kind: string; holder: string }>): Promise<Array<{ preimage: TakePreimage; gone: boolean }>>;
   /** Delete the takes `ids`, whatever their page, with their synthesis evidence; an empty list deletes nothing. */
   deleteTakesByIds(ids: readonly number[]): Promise<void>;
   /** The id of the page's take at `rowNum`, or null. */
@@ -374,6 +428,8 @@ export interface ReadStatementMembers {
   readChronicleBackfillBatch(q: ChronicleReadsSql.ChronicleBackfillBatchQuery): Promise<ChronicleReadsSql.ChronicleBackfillPage[]>;
   /** The distinct holders of the page's takes at `rowNums`, in no set order. */
   listTakeHoldersAtRows(pageId: number, rowNums: readonly number[]): Promise<string[]>;
+  /** Resolved takes stamped `mcp:` by the MCP server, in the caller's source and holder scope. */
+  countMcpResolvedTakes(spec: McpResolvedSpec): Promise<number>;
   /** A holder's 25 heaviest active resolved takes (the calibration pattern drill-down). */
   listTopResolvedTakesForHolder(holder: string, holders?: readonly string[]): Promise<HolderResolvedTakeRow[]>;
   /** The five oldest abandoned high-conviction takes (the calibration abandoned-threads card). */
@@ -421,9 +477,9 @@ export interface ReadStatementMembers {
   listVersionReasonWriters(ids: readonly number[]): Promise<Array<{ id: number; type: string | null; tier: string | null }>>;
   /** The source, slug and stored type of each listed page, deleted or not, by id (the GST-687 quoting reads); unknown ids answer nothing. */
   listPageRefsByIds(ids: readonly number[]): Promise<PageIdRef[]>;
-  /** The live pages the write gate withholds until confirmed, by updated_at then id. */
+  /** The live pages the write gate withholds until confirmed, less a claim-pending source's unknown-tier pages and the pages a pending proposal lists; by updated_at then id, at most 1000 (`gbrain trust review`). */
   listFlaggedPages(opts: { sourceId?: string; since?: Date }): Promise<FlaggedPageRow[]>;
-  /** The listed page ids that are activation-suppressed, by id. */
+  /** The listed page ids that are activation-suppressed, by id; none on a store without write-gate receipts. */
   listActivationSuppressedPageIds(ids: readonly number[]): Promise<number[]>;
   /** The stored type and tier of the listed pages by id (deleted or not), or of the live pages with a slug in the listed sources, by id (#8384 quoting). */
   listPageQuoteTiers(spec: PageQuoteTierSpec): Promise<PageQuoteTier[]>;
