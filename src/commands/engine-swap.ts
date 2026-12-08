@@ -313,6 +313,9 @@ async function defaultGapEvidence(engine: BrainEngine): ReturnType<GapEvidenceRe
   return freshGapEvidence(engine, () => readSeedPlanWithoutStore(load.addon));
 }
 
+/** How long `close` waits for the shadow child to exit: the next child cannot take the store while this one holds it. */
+const CHILD_EXIT_MS = 10_000;
+
 /** Production Rust side of state 3: the shadow child owns the store, the read source reads the primary. */
 function defaultOpenRust(primary: BrainEngine, dir: string): () => Promise<RustSide> {
   return async () => {
@@ -324,7 +327,7 @@ function defaultOpenRust(primary: BrainEngine, dir: string): () => Promise<RustS
     return {
       rpc: (method, args, timeoutMs) => supervisor.request(method, args, timeoutMs),
       reads,
-      close: async () => { supervisor.stop(); await reads.close(); },
+      close: async () => { await supervisor.stopAndWait(CHILD_EXIT_MS); await reads.close(); },
     };
   };
 }

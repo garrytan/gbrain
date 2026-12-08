@@ -243,6 +243,15 @@ Named limits of the carry:
   the way out is [`--abort`](#abort).
 - **Row-level security.** The carry's reads turn row security off for their transaction, so a role that policies hide
   rows from fails the read and does not carry fewer rows than the primary holds.
+- **Request numbers.** The finish step moves the Rust store's request counter past the primary's, so a request number
+  the primary handed out is not reused. The primary's counter is read from its sequence's `last_value`, which is exact for
+  the schema's default of one value per cache. An addon built before that argument cannot do it: the run refuses at the
+  finish (`carry_floor_ignored`) with the fence kept and the old engine in charge. Update the addon and resume, or use
+  [`--abort`](#abort).
+- **Restore.** A backup of a carried store restores like any other, except that a store holding an active local writer
+  is refused as `archived_authority`.
+- **Closing the new engine.** When the run closes the new engine's child process, it waits for the exit for up to 10
+  seconds, then kills it and waits up to 2 more.
 
 <a id="fingerprint-rule"></a>
 ### The fingerprint rule

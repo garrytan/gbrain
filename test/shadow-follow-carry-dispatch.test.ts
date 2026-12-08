@@ -65,8 +65,8 @@ describe('follow child carry dispatch', () => {
       ['clear', 'seed-9', 'run-1', 'persistence_worktrees'],
       ['entries', 'seed-9', 'persistence_worktrees', ['aa']],
       ['digest', 'seed-9', 'persistence_worktrees'],
-      ['finish', 'seed-9', 'run-1', '2026-01-02T03:04:05.000Z'],
-      ['finish', 'seed-9', 'run-1', undefined],
+      ['finish', 'seed-9', 'run-1', '2026-01-02T03:04:05.000Z', undefined],
+      ['finish', 'seed-9', 'run-1', undefined, undefined],
       ['fence', 'release', 'run-1'],
     ]);
     expect(lines.map((l) => l.ok)).toEqual(Array(9).fill(true));
@@ -148,5 +148,35 @@ describe('follow child carry dispatch', () => {
     expect(lines[2]).toMatchObject({ ok: true });
     expect(lines[3]).toMatchObject({ ok: true });
     expect(seen).toEqual([undefined, '2026-01-02T03:04:05Z']);
+  });
+
+  test('a primarySequenceFloor reaches the store as the string it was sent, and anything else is refused', async () => {
+    const seen: unknown[] = [];
+    const finish = (async (_id: string, _run: string, _now?: string, floor?: string) => { seen.push(floor); return { relations: [], floors: { next_sequence: 13 } }; }) as never;
+    const lines = await run({ carryManagedFinish: finish }, [
+      ['carryManagedFinish', { runId: 'r', primarySequenceFloor: 12 }],
+      ['carryManagedFinish', { runId: 'r', primarySequenceFloor: '-1' }],
+      ['carryManagedFinish', { runId: 'r', primarySequenceFloor: '1.5' }],
+      ['carryManagedFinish', { runId: 'r', primarySequenceFloor: '12' }],
+      ['carryManagedFinish', { runId: 'r' }],
+    ]);
+    expect(lines[0]).toMatchObject({ ok: false, error: { code: 'invalid_argument' } });
+    expect(lines[1]).toMatchObject({ ok: false, error: { code: 'invalid_argument' } });
+    expect(lines[2]).toMatchObject({ ok: false, error: { code: 'invalid_argument' } });
+    expect(lines[3]).toMatchObject({ ok: true });
+    expect(lines[4]).toMatchObject({ ok: true });
+    expect(seen).toEqual(['12', undefined]);
+  });
+
+  test('a store that answers a next sequence not past the floor (a build that ignored it) is refused carry_floor_ignored', async () => {
+    const stale = (async () => ({ relations: [], floors: { next_sequence: 3 } })) as never;
+    const lines = await run({ carryManagedFinish: stale }, [
+      ['carryManagedFinish', { runId: 'r', primarySequenceFloor: '12' }],
+      ['carryManagedFinish', { runId: 'r', primarySequenceFloor: '2' }],
+      ['carryManagedFinish', { runId: 'r' }],
+    ]);
+    expect(lines[0]).toMatchObject({ ok: false, error: { code: 'carry_floor_ignored' } });
+    expect(lines[1]).toMatchObject({ ok: true });
+    expect(lines[2]).toMatchObject({ ok: true });
   });
 });

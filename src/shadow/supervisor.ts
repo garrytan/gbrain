@@ -559,6 +559,26 @@ export class ShadowSupervisor implements MirrorTransport {
     }
   }
 
+  /**
+   * `stop()`, then waits for the child to exit, at most `ms` (a child still running then is killed and waited for once
+   * more, briefly). The engine swap opens one child after another on one store: the next child must not start while the
+   * last still holds the store's owner lock (`not_owner`).
+   */
+  async stopAndWait(ms: number): Promise<void> {
+    const child = this.child;
+    this.stop();
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    await new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout>;
+      const done = (): void => { clearTimeout(timer); resolve(); };
+      timer = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch { /* already gone */ }
+        timer = setTimeout(done, 2_000);
+      }, ms);
+      child.once('exit', done);
+    });
+  }
+
   private fault(kind: ShadowFault['kind'], detail: string): void {
     // The epoch current when the fault happened (evidence-epoch.ts), so the status counts child exits per epoch.
     const epoch_id = readEpochRaw(this.o.dir)?.epoch_id;

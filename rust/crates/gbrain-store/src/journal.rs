@@ -519,6 +519,15 @@ pub(crate) fn rebuild_request_indexes(tx: &mut dyn KvWrite) -> Result<RequestFlo
     Ok(floors)
 }
 
+/// Moves the request sequence counter past `floor`, the last sequence a source brain handed out (0 when none), so a
+/// request it deleted or rolled back keeps its number retired. A floor of 0 changes nothing.
+pub(crate) fn raise_request_sequence(tx: &mut dyn KvWrite, floor: u64) -> Result<()> {
+    if floor > 0 {
+        raise_counter(tx, NEXT_SEQUENCE, floor)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn read_request(
     read: &dyn KvRead,
     principal: &Principal,

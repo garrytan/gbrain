@@ -242,19 +242,19 @@ fn a_record_of_a_kind_this_build_has_not_classified_fails_closed() {
         .write(|tx| tx.put(&[keys::JOBS, 0x2F, 1], b"token"))
         .unwrap();
     store
-        .write(|tx| tx.put(&[keys::PERSISTENCE, 0x09], b"x"))
+        .write(|tx| tx.put(&[keys::PERSISTENCE, 0x11], b"x"))
         .unwrap();
     let census = store.restore_census(&[]).unwrap();
     assert_eq!(
         census.unclassified,
-        ["tag 0x7e", "jobs 0x2f", "persistence 0x09"]
+        ["tag 0x7e", "jobs 0x2f", "persistence 0x11"]
     );
     assert_eq!(
         store
             .restore_quarantine(&default_only())
             .unwrap_err()
             .message,
-        "unclassified_state: 3 (tag 0x7e, jobs 0x2f, persistence 0x09)"
+        "unclassified_state: 3 (tag 0x7e, jobs 0x2f, persistence 0x11)"
     );
 }
 
