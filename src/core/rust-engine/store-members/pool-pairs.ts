@@ -50,3 +50,15 @@ export const listPooledFactRows: Member<'listPooledFactRows'> = async (brain, sc
   const found: Row[] = await storeCall({ member }, () => brain.listPooledFactRows({ pool, ids: [...ids] }));
   return found.map(row => withDates(withVector(row), FACT_DATES)) as never;
 };
+
+const POOL_DATES=['valid_from','valid_until','created_at'] as const;
+const rows=<T>(list:Row[]):T[]=>list.map(row=>withDates(row,POOL_DATES)) as unknown as T[];
+export const listCallOffCueFacts: Member<'listCallOffCueFacts'> = async (brain, scope, pairs) => {
+  const member = 'listCallOffCueFacts';
+  const pool = poolArgs(member, scope, undefined);
+  const found: Row[] = await storeCall({ member }, () => brain.listCallOffCueFacts({
+    pool,
+    pairs: pairs.map(p => ({ sourceId: p.source_id, entitySlug: p.entity_slug })),
+  }));
+  return rows(found);
+};

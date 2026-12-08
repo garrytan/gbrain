@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 691/933
+# covered: 692/934
+# call_off_cues_direct: 1/1
 # pooled_fact_rows_direct: 1/1
 # fact_pool_pairs_direct: 3/3
 # wake_due_direct: 1/1
@@ -224,6 +225,7 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+listCallOffCueFacts	call_off_cues_direct	yes	1	no	yes	yes	serves
 listPooledFactRows	pooled_fact_rows_direct	yes	1	no	yes	yes	serves
 listPoolUnbackedKeys	fact_pool_pairs_direct	yes	1	no	yes	yes	serves
 listPoolEntityPairs	fact_pool_pairs_direct	yes	1	no	yes	yes	serves

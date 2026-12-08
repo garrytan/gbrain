@@ -1,3 +1,4 @@
+import {RETRACTION} from '../search/retraction-cues.ts';
 import type {FactRowSqlShape} from './facts.ts';
 import type {FactPoolFilters} from './facts-trust.ts';
 /**
@@ -59,4 +60,20 @@ export async function listPoolEntityPairs(raw: EngineRawRead, scope: FactPoolSco
 export async function listPooledFactRows(raw: EngineRawRead, scope: FactPoolScope, filters: FactPoolFilters | undefined, ids: readonly number[]): Promise<FactRowSqlShape[]> {
   const { text, params } = renderFragment(sqlFragment`SELECT f.* FROM facts f WHERE ${poolWhere(scope, filters)} AND f.id = ANY(${[...ids]}::bigint[])`);
   return raw<FactRowSqlShape>(text, params);
+}
+
+export const CALLED_OFF = String.raw`rumour|rumor|called off|cancelled|canceled|fell through|not happening|never happened|no longer planned`;
+
+export const CALL_OFF_SQL = String.raw`\m(${RETRACTION}|${CALLED_OFF})\M`;
+
+export const CALL_OFF_DEPTH = 50;
+
+export type CueFactRow = FactCandidate;
+
+export async function listCallOffCueFacts(raw: EngineRawRead, scope: FactPoolScope, pairs: ReadonlyArray<{ source_id: string; entity_slug: string }>): Promise<CueFactRow[]> {
+  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)} FROM (SELECT f.*, row_number() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC) AS call_off_rank
+       FROM facts f WHERE ${poolWhere(scope, undefined)} AND f.valid_from IS NOT NULL AND f.fact ~* ${CALL_OFF_SQL}
+         AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest(${pairs.map(p => p.source_id)}::text[], ${pairs.map(p => p.entity_slug)}::text[]))) f
+     WHERE f.call_off_rank <= ${CALL_OFF_DEPTH}`);
+  return raw<FactCandidate>(text, params);
 }
