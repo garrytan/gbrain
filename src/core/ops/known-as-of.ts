@@ -60,7 +60,7 @@ async function targetSource(ctx: OperationContext, p: Record<string, unknown>, o
     JOIN sources s ON s.id = e.source_id AND s.incarnation = e.source_incarnation
     WHERE e.slug = $1 AND e.subject_kind = 'page' AND e.event_type <> 'derived.hidden'
       AND ${derivedHiddenCutoffSql('e', { pageOnly: true })}
-      AND ($2::text[] IS NULL OR e.source_id = ANY($2::text[])) ${visible} ORDER BY e.source_id`, [p.slug, scope.sourceIds ?? null]);
+      AND ($2::text[] IS NULL OR e.source_id = ANY($2::text[])) ${visible} ORDER BY e.source_id COLLATE "C"`, [p.slug, scope.sourceIds ?? null]);
   if (rows.length === 1) return rows[0]!.source_id;
   if (rows.length > 1) {
     throw opError('invalid_params', `${op}: ${String(p.slug)} has recorded history in several sources (${rows.map(r => r.source_id).join(', ')}).`, 'Pass source_id to name one.');

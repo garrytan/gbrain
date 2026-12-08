@@ -10,6 +10,8 @@ import type { FactRelinkAttempt, FactRelinkOutcome, FactRelinkUpsertOpts } from 
 import type * as FactsConversationSql from '../engine-sql/facts-conversation.ts';
 import type * as FactsCycleSql from '../engine-sql/facts-cycle.ts';
 import type * as FactsDoctorSql from '../engine-sql/facts-doctor.ts';
+import type * as FactsPurgePlanSql from '../engine-sql/facts-purge-plan.ts';
+import type * as FactsPurgeSql from '../engine-sql/facts-purge.ts';
 import type * as FactsRecallSql from '../engine-sql/facts-recall.ts';
 import type * as FactsRepairSql from '../engine-sql/facts-repair.ts';
 import type * as RepairAppliesSql from '../engine-sql/repair-applies.ts';
@@ -34,8 +36,6 @@ import type * as PurgeReceiptSql from '../engine-sql/purge-receipt.ts';
 import type * as PurgeStoresSql from '../engine-sql/purge-stores.ts';
 import type { DerivedOriginPark } from '../persistence/derived-origin-hold.ts';
 import type { OriginRefInput } from '../engine-sql/label-door.ts';
-import type * as FactsPurgePlanSql from '../engine-sql/facts-purge-plan.ts';
-import type * as FactsPurgeSql from '../engine-sql/facts-purge.ts';
 
 export interface FactsStatementMembers {
   // Facts statements, doctor checks (engine-sql/facts-doctor.ts). Each runs the statement its caller ran through executeRaw.
@@ -519,6 +519,10 @@ export interface FactsStatementMembers {
   clearUnkeptChunkVectors(pageId: number, provenanceModel: string | null, column: ProjectionRebuildSql.KeepColumn, currentIds: readonly number[]): Promise<void>;
   /** Every stored chunk of the page with its recorded embedding input hash (the contextual-mode proof). */
   readChunkInputHashes(pageId: number): Promise<ProjectionRebuildSql.ChunkInputHash[]>;
+  /** Clears the vector in `column` and its embedding record on the named chunks of the page and marks them pending now. */
+  clearChunkEmbeddingsByIds(pageId: number, column: ProjectionRebuildSql.KeepColumn, ids: readonly number[]): Promise<void>;
+  /** Records `hashes[i]` as the embedding input hash of the page's chunk `ids[i]`. */
+  writeChunkInputHashes(pageId: number, ids: readonly number[], hashes: readonly string[]): Promise<void>;
   /** Stamps the chunker version a sealed projection was built with on the page. */
   setProjectionChunkerVersion(sourceId: string, slug: string, version: number): Promise<void>;
   /** Whether a queue row of a live inline page (with `media`, or a sealable image) is queued and not marked failed. */

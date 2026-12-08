@@ -314,7 +314,7 @@ const READ_PREFIX = /^(get|list|count|find|search|read|resolve|has|is|sum|cosine
 export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'probePurgeDerivations', 'lockLivePagesByKey',
   'loopFactDrift', 'matchHeadStems', 'matchSavedFacts', 'maxFenceRowNum', 'maxFenceRowNumOfPage',
-  'nextLivePageAfter', 'oauthClientHoldsAuthorization', 'oauthClientLive', 'originIndexPresent', 'pickValidTimeEdition', 'pingStore', 'planFactPurgeIds',
+  'nextLivePageAfter', 'oauthClientHoldsAuthorization', 'oauthClientLive', 'originIndexPresent', 'ownerReachesFact', 'pickValidTimeEdition', 'pingStore', 'planFactPurgeIds',
   'planFactPurgeTakes', 'probeIdleWork', 'probeLiveConsumerRows', 'probeNoopEmbeddingSettle', 'probePageTypes',
   'probeProjectionWindowCandidates', 'probeTornPages', 'projectionRebuildProgress',
   'purgeSubjectPageLive', 'rankEntities', 'recentWriterVersions', 'scanExactBatch',
@@ -323,7 +323,9 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   // The member handover preview reads (engine-sql/handover-reads.ts) whose names carry no read prefix.
   'countMemberPage', 'countMemberPageFacts', 'countMemberBoundCredentials',
   // Lane 15 reads whose names carry no read prefix: the schema-pack retype probe and the explain-target probe.
-  'probeRetypeRows', 'probeTargetRows', 'lockEffectRow', 'secretEntryExists',
+  'probeRetypeRows', 'probeTargetRows',
+  // Batch 12: row-lock and existence reads (SELECTs only) of the persistence, repair and secret-store lanes.
+  'filterPageIdsByFrontmatter', 'lockEffectRow', 'secretEntryExists',
   // Lane 15 reads whose names carry no read prefix: the schema-pack sync probe and the who-read tally.
   'probeUntypedPathPrefix', 'tallyAccessReadsOfPages',
   // Doctor's multi-source slug drift probe (engine-sql/doctor-pages.ts, 1997d34c87): one SELECT over pages, no write and not a mirrored read.

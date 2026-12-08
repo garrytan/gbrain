@@ -25,7 +25,7 @@ import type { WithdrawalDiscoveryKind, WithdrawalDiscoveryRead, WithdrawalDiscov
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 import type * as GraduationCatalogSql from '../engine-sql/graduation-catalog.ts';
 import type * as EvalHarnessSql from '../engine-sql/eval-harness-reads.ts';
-import type { ExtractRollupDelta } from '../engine-sql/extract-bookkeeping.ts';
+import type { ExtractReceiptSlot, ExtractRollupDelta } from '../engine-sql/extract-bookkeeping.ts';
 import type { HorizonBasis, HorizonScanRow, TakeHorizonRow } from '../engine-sql/takes-reads.ts';
 import type { PageQuoteTier, PageQuoteTierSpec } from '../engine-sql/trust-tier-reads.ts';
 import type { PurgedSlugStoreRows } from '../engine-sql/purge-slug-stores.ts';

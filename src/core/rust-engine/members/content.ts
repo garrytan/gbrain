@@ -14,6 +14,7 @@ export const CONTENT_MEMBERS = {
   getAllConfig: 'config',
   // page_versions
   createVersion: 'page_versions',
+  getVersions: 'page_versions',
   readLatestVersionId: 'page_versions',
   readLatestVersionIdAtTier: 'page_versions',
   stampVersionChangeReason: 'page_versions',
@@ -28,6 +29,7 @@ export const CONTENT_MEMBERS = {
   readVersionContent: 'page_versions',
   readPageVersionRow: 'page_versions',
   pruneHoldingPageVersions: 'page_versions',
+  pruneInlineVersionsById: 'page_versions',
   revertToVersion: 'page_versions',
   // page_body
   refreshPageBody: 'page_body',
