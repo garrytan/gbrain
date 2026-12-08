@@ -23,6 +23,7 @@ import * as pageOps from './page-ops.ts';
 import * as fenceRepairRecords from './fence-repair-records.ts';
 import * as budgetLedger from './budget-ledger.ts';
 import * as secretStore from './secret-store.ts';
+import * as twinMerge from './twin-merge.ts';
 import * as extraction from './extraction.ts';
 import * as aliases from './aliases.ts';
 import * as pageBody from './page-body.ts';
@@ -76,6 +77,7 @@ import * as adminReads from './admin-reads.ts';
 import * as reflexReads from './reflex-reads.ts';
 import * as briefReads from './brief-reads.ts';
 import * as embeddingCatalog from './embedding-catalog.ts';
+import * as graduationDrain from './graduation-drain.ts';
 import * as fenceHolds from './fence-holds.ts';
 import * as derivedGenerations from './derived-generations.ts';
 import * as factsCycle from './facts-cycle.ts';
@@ -181,12 +183,14 @@ import * as accessMembers from './access-members.ts';
 import * as sharedSkillMembers from './shared-skill-members.ts';
 import * as doctorDerived from './doctor-derived.ts';
 import * as doctorPersistence from './doctor-persistence.ts';
+import * as sourceMovement from './source-movement.ts';
 import * as doctorPages from './doctor-pages.ts';
 import * as doctorTallies from './doctor-tallies.ts';
 import * as doctorSearch from './doctor-search.ts';
 import * as doctorAcc from './doctor-acc.ts';
 import * as doctorJoin from './doctor-join.ts';
 import * as doctorCheckpoints from './doctor-checkpoints.ts';
+import * as doctorTerminal from './doctor-terminal.ts';
 import * as slugSpellingRepair from './slug-spelling-repair.ts';
 import * as doctorFactsTrust from './doctor-facts-trust.ts';
 import * as fenceCensus from './fence-census.ts';
@@ -198,6 +202,7 @@ import * as beliefLedger from './belief-ledger.ts';
 import * as cycleReads from './cycle-reads.ts';
 import * as repairBookkeeping from './repair-bookkeeping.ts';
 import * as managedSyncOrphans from './managed-sync-orphans.ts';
+import * as repairPageReads from './repair-page-reads.ts';
 import * as aliasOrphans from './alias-orphans.ts';
 import * as repairPageScans from './repair-page-scans.ts';
 import * as repairPlanScans from './repair-plan-scans.ts';
@@ -205,6 +210,7 @@ import * as gitHolds from './git-holds.ts';
 import * as synopsisTier from './synopsis-tier.ts';
 import * as sourceCrMode from './source-cr-mode.ts';
 import * as remoteLinks from './remote-links.ts';
+import * as factsBackstop from './facts-backstop.ts';
 import * as volunteerEvents from './volunteer-events.ts';
 import * as retrievalFeedback from './retrieval-feedback.ts';
 import * as access from './access.ts';
@@ -226,7 +232,7 @@ export const STORE_MEMBERS = {
   getPage: pages.getPage, readPageSnapshot: pages.readPageSnapshot, putPage: pages.putPage, deletePage: pages.deletePage,
   softDeletePage: pages.softDeletePage, restorePage: pages.restorePage, listPages: pages.listPages, resolveSlugs: pages.resolveSlugs,
   // Planned families: a member is served once its family file exports it.
-  ...pageOps, ...fenceRepairRecords, ...budgetLedger, ...secretStore, ...extraction, ...aliases, ...pageBody, ...segmentedWrites, ...pageSpend, ...pageViewDigests, ...facts, ...ontology, ...takes, ...contradictions, ...dream, ...dreamJournal,
+  ...pageOps, ...fenceRepairRecords, ...budgetLedger, ...secretStore, ...twinMerge, ...extraction, ...aliases, ...pageBody, ...segmentedWrites, ...pageSpend, ...pageViewDigests, ...facts, ...ontology, ...takes, ...contradictions, ...dream, ...dreamJournal,
   ...evalCapture, ...codeEdges, ...salience, ...stats, ...rawFiles, ...linkQueries, ...timelineQueries, ...timelineRepairReads, ...keyword,
   ...chunkQueries, ...vectors, ...embeddings, ...embedStaleWork, ...transactions, ...writeContext, ...relations, ...wantedLinks, ...trustWithdrawals, ...trustWriteGate, ...openLoops, ...loopMutes,
   ...sourceArchive,
@@ -241,7 +247,7 @@ export const STORE_MEMBERS = {
   ...cliReadsImport, ...cliReadsOps, ...cliReadsSearchPages, ...sweepReads,
   // The reads gbrain export makes (rust/docs/store/cli-reads-export.md).
   ...cliReadsExport,
-  ...cliEntities, ...adminReads, ...reflexReads, ...briefReads, ...embeddingCatalog, ...fenceHolds, ...derivedGenerations, ...factsCycle, ...factsPurge, ...purgePlan, ...purgeEffects, ...beliefPurge, ...beliefPurgeLedger, ...projectionRebuild, ...factsRepair, ...factsTrust, ...derivationTrust, ...factsTrustReads, ...factsTrustOwner,
+  ...cliEntities, ...adminReads, ...reflexReads, ...briefReads, ...embeddingCatalog, ...graduationDrain, ...fenceHolds, ...derivedGenerations, ...factsCycle, ...factsPurge, ...purgePlan, ...purgeEffects, ...beliefPurge, ...beliefPurgeLedger, ...projectionRebuild, ...factsRepair, ...factsTrust, ...derivationTrust, ...factsTrustReads, ...factsTrustOwner,
   ...ontologyRepair, ...factsRecall, ...factsRemember, ...factsWritePath, ...factsProvenance, ...factsPhantom, ...factsPurgeReceipt, ...factsPurgeJournal, ...factsPurgeProbe,
   // The `gbrain schema detect` page-shape reads (rust/docs/store/schema_detect.md).
   ...schemaDetect,
@@ -330,6 +336,7 @@ export const STORE_MEMBERS = {
   ...repairBookkeeping,
   // Managed-sync orphans and owned content (rust/docs/store/repair-bookkeeping.md).
   ...managedSyncOrphanMembers,
+  ...repairPageReads,
   ...aliasOrphans,
   ...repairPageScans,
   ...repairPlanScans,
@@ -373,6 +380,7 @@ export const STORE_MEMBERS = {
   ...doctorDerived,
   // The persistence checks' request journal and counter reads (rust/docs/store/cli-reads-doctor-per.md).
   ...doctorPersistence,
+  ...sourceMovement,
   ...doctorPages,
   ...doctorTallies,
   // Search and knowledge doctor reads (rust/docs/store/cli-reads-doctor-search.md).
@@ -382,6 +390,8 @@ export const STORE_MEMBERS = {
   ...doctorJoin,
   // The op_checkpoints and ingest_log statements doctor ran through executeRaw (rust/docs/store/cli-reads-doctor-checkpoints.md).
   ...doctorCheckpoints,
+  // Doctor terminal reads: the grouped terminal write failure aggregate, its drill-down batch and the open-pass blocker statements doctor ran through executeRaw (rust/docs/store/cli-reads-doctor-terminal.md).
+  ...doctorTerminal,
   // The legacy_slug_spellings doctor check's reads: row security (none in the store) and the candidate page scan (rust/docs/store/slug-spelling-repair.md).
   ...slugSpellingRepair,
   // The doctor reads over sources (rust/docs/store/cli-reads-doctor-src.md).
@@ -401,6 +411,8 @@ export const STORE_MEMBERS = {
   ...sourceCrMode,
   // The remote links effect's edge reads and writes and its batch re-arm (rust/docs/store/remote-links.md).
   ...remoteLinks,
+  // The facts backstop effect's two extraction reads (rust/docs/store/jobs.md, "Facts extraction reads").
+  ...factsBackstop,
   // The rechecks and writes of the repair applies (rust/docs/store/repair-applies.md).
   ...repairApplies,
   // The preview reads of gbrain repair visibility (rust/docs/store/repair-applies.md).

@@ -11,6 +11,7 @@
  */
 import type { PageVersion, GetVersionsOpts, PageVersionRows } from '../../page-state/version-types.ts';
 import type { VersionHistory } from '../../page-state/versions.ts';
+import type { OverwriteCandidateRow, OverwriteLiveRow, OverwriteVersionRow } from '../../engine-sql/overwrite-reads.ts';
 import { toCreatedVersion, toVersion } from '../store-codec.ts';
 import { refuseLegacySpelling, refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import type { PageSnapshot } from '../../page-state/types.ts';
@@ -84,6 +85,27 @@ export const stampVersionChangeReason: StoreMember<[spec: { pageId: number; afte
   requireInteger(member, 'version id', spec.afterVersionId);
   if (typeof spec.reason !== 'string') refuseMember(member, 'a reason that is not text');
   return storeCall({ member }, () => brain.stampVersionChangeReason({ pageId: spec.pageId, afterVersionId: spec.afterVersionId, reason: spec.reason }));
+};
+
+/** The overwrite candidates of the source, newest first (repair_versions.rs). `imported_at` is the store's ISO text. */
+export const listOverwriteCandidates: StoreMember<[sourceId: string, slugs: readonly string[] | null, limit: number], OverwriteCandidateRow[]> =
+  async (brain, sourceId, slugs, limit) => {
+    const member = 'listOverwriteCandidates';
+    requireInteger(member, 'limit', limit);
+    return storeCall({ member, sourceId }, () => brain.listOverwriteCandidates({ sourceId, slugs: slugs === null ? null : [...slugs], limit }));
+  };
+
+export const listVersionsAfter: StoreMember<[pageIds: readonly number[], afterId: number], OverwriteVersionRow[]> = async (brain, pageIds, afterId) => {
+  const member = 'listVersionsAfter';
+  for (const id of pageIds) requireInteger(member, 'page id', id);
+  requireInteger(member, 'version id', afterId);
+  return storeCall({ member }, () => brain.listVersionsAfter({ pageIds: [...pageIds], afterId }));
+};
+
+export const listOverwriteLivePages: StoreMember<[pageIds: readonly number[]], OverwriteLiveRow[]> = async (brain, pageIds) => {
+  const member = 'listOverwriteLivePages';
+  for (const id of pageIds) requireInteger(member, 'page id', id);
+  return storeCall({ member }, () => brain.listOverwriteLivePages({ pageIds: [...pageIds] }));
 };
 
 /** revert_version's read of the whole version row (pages.rs `read_page_version_row`), as `createVersion` returns a row. */

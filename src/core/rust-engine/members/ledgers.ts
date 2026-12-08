@@ -4,7 +4,10 @@ import type { MemberClass } from '../members.ts';
 
 export const LEDGER_MEMBERS = {
   planFactPurgeTakes: 'takes',
+  listTakeRowsForPage: 'takes',
   readTakePreimages: 'takes',
+  listHeldFenceTakeRows: 'takes',
+  readTakeRowTrust: 'takes',
   readTakeTrustRef: 'takes',
   readLivePageIdBySlug: 'pages',
   readPageTierRef: 'pages',
@@ -28,9 +31,27 @@ export const LEDGER_MEMBERS = {
   deletePurgedSlugHolds: 'pages',
   // the held-concept rebuild's reads and link carry (engine-sql/concept-rebuild.ts)
   readHeldConcept: 'pages',
+  isConceptStillHeld: 'pages',
+  lockHeldConcept: 'pages',
+  lockLiveConceptMembers: 'pages',
+  listLiveConceptMemberRevisions: 'pages',
+  listConceptIncomingLinks: 'pages',
+  carryConceptIncomingLinks: 'pages',
+  readTombstoneWindow: 'pages',
+  readConceptStatedKinds: 'pages',
+  readRebuildAccess: 'pages',
   readHeldConceptRows: 'pages',
   // the engine graduation inventory's catalog reads (engine-sql/graduation-catalog.ts)
   listCatalogRelations: 'schema',
+  readCatalogSchemaVersion: 'schema',
+  listCatalogForeignKeys: 'raw_sql',
+  // the engine graduation drain's blocker reads (engine-sql/graduation-drain.ts; graduation_blockers.rs)
+  listGraduationPendingRequests: 'persistence_journal',
+  listGraduationTopologyRecoveries: 'persistence_journal',
+  listGraduationEffectRecoveries: 'persistence_journal',
+  listForeignHostBindings: 'persistence_journal',
+  hasOAuthBoundSourceColumn: 'access_control',
+  listDanglingOAuthClients: 'access_control',
   listTopResolvedTakesForHolder: 'takes',
   listAbandonedTakes: 'takes',
   hasCodeEdgesSymbol: 'code_edges',
@@ -170,4 +191,14 @@ export const LEDGER_MEMBERS = {
   listManualLinkTransitions: 'links',
   countLiveTimelineEntries: 'timeline',
   readMigrationRederiveState: 'timeline',
+
+upsertTakeHorizon: 'takes',
+
+readTakeClaim: 'takes',
+
+listTakeHorizons: 'takes',
+
+listHorizonScanRows: 'takes',
+
+deleteTakeHorizon: 'takes',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

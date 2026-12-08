@@ -39,6 +39,11 @@ function bigintId(member: string, id: number): void {
 
 const fact = (row: Row): Row => withDates(withVector(row), FACT_DATES);
 
+export const readFactEntitySlugById: Member<'readFactEntitySlugById'> = async (brain, id) => {
+  wholeId('readFactEntitySlugById', id);
+  return storeCall({ member: 'readFactEntitySlugById' }, () => brain.readFactEntitySlugById({ id }));
+};
+
 export const readFactVisibility: Member<'readFactVisibility'> = async (brain, id, sourceId) => {
   wholeId('readFactVisibility', id);
   return storeCall({ member: 'readFactVisibility', sourceId }, () => brain.readFactVisibility({ id, sourceId }));

@@ -24,6 +24,7 @@ import {
   countLiveFileBackedPages, listFileTombstones, listLegacyOriginPairs, listOriginTwinGroups, listRepairScanPages,
   listSafeChunksPending, listTwinMergeLosers, twinLinkLosersStatement, twinMoveRowsStatement, twinTransitionLosersStatement,
 } from '../src/core/engine-sql/repair-page-scans.ts';
+import { clearPageChildOrphans, countPageChildOrphans, listOriginTwinCounts } from '../src/core/engine-sql/repair-page-reads.ts';
 import { archiveSource, restoreArchivedSource } from '../src/core/engine-sql/source-archive.ts';
 import {
   DUPLICATE_SQL, EXPIRY_TEXT, listOntologyFactCandidates, listPurgedPageFactCandidates, PURGED_EXCLUDED_SQL, PURGED_HEAD_SQL, PURGED_PAGE_SQL,
@@ -166,6 +167,51 @@ const LOSER_WHERE = `(from_page_id = ANY($10::int[]) OR to_page_id = ANY($11::in
 const MOVING_TEXT = `(from_page_id=$1::int OR to_page_id=$2::int OR origin_page_id IS NOT DISTINCT FROM $3::int)`;
 const LINK_LOSERS_TEXT = `WITH m AS ( SELECT id, link_type, link_source, context, origin_field, link_kind, resolution_type, assertion_tense, ${MOVING_TEXT} AS moving, ${LOSER_MAPS} FROM links WHERE ${LOSER_WHERE}) SELECT s.id, s.link_source, bool_and(s.context=k.context AND s.origin_field IS NOT DISTINCT FROM k.origin_field AND s.link_kind IS NOT DISTINCT FROM k.link_kind AND s.resolution_type IS NOT DISTINCT FROM k.resolution_type AND s.assertion_tense IS NOT DISTINCT FROM k.assertion_tense) AS same FROM m s JOIN m k ON s.moving AND k.id<>s.id AND k.f=s.f AND k.t=s.t AND k.link_type=s.link_type AND k.link_source IS NOT DISTINCT FROM s.link_source AND k.o IS NOT DISTINCT FROM s.o AND (NOT k.moving OR k.id<s.id) GROUP BY s.id, s.link_source ORDER BY s.id`;
 const TRANSITION_LOSERS_TEXT = `WITH m AS ( SELECT id, link_type, kind, occurred_on, producer, date_precision, ${MOVING_TEXT} AS moving, ${LOSER_MAPS} FROM link_transitions WHERE ${LOSER_WHERE}) SELECT s.id, s.producer, bool_and(s.date_precision=k.date_precision) AS same FROM m s JOIN m k ON s.moving AND k.id<>s.id AND k.f=s.f AND k.t=s.t AND k.link_type=s.link_type AND k.kind=s.kind AND k.occurred_on=s.occurred_on AND k.producer=s.producer AND k.o IS NOT DISTINCT FROM s.o AND (NOT k.moving OR k.id<s.id) GROUP BY s.id, s.producer ORDER BY s.id`;
+
+describe('repair-page-reads.ts rendered SQL', () => {
+  test('countPageChildOrphans renders the table and column from the listed targets and the NOT EXISTS predicate', async () => {
+    const plain = recorder();
+    await countPageChildOrphans(plain.exec, { table: 'tags', col: 'page_id' });
+    const nullable = recorder();
+    await countPageChildOrphans(nullable.exec, { table: 'links', col: 'origin_page_id' });
+    expect(plain.calls).toEqual([{ text: 'SELECT count(*)::int AS n FROM tags WHERE NOT EXISTS (SELECT 1 FROM pages p WHERE p.id = tags.page_id)', params: [] }]);
+    expect(nullable.calls).toEqual([{
+      text: 'SELECT count(*)::int AS n FROM links WHERE links.origin_page_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.id = links.origin_page_id)',
+      params: [],
+    }]);
+  });
+
+  test('countPageChildOrphans refuses a table or column that is not a listed page child', async () => {
+    const { calls, exec } = recorder();
+    await expect(countPageChildOrphans(exec, { table: 'pages; DROP TABLE pages', col: 'page_id' })).rejects.toThrow('not a page child column');
+    await expect(countPageChildOrphans(exec, { table: 'tags', col: 'tag' })).rejects.toThrow('not a page child column');
+    expect(calls).toEqual([]);
+  });
+
+  test('clearPageChildOrphans deletes the orphans of a required column and clears a SET NULL one', async () => {
+    const del = recorder();
+    await clearPageChildOrphans(del.exec, { table: 'takes', col: 'page_id' });
+    const clear = recorder();
+    await clearPageChildOrphans(clear.exec, { table: 'files', col: 'page_id' });
+    expect(del.calls).toEqual([{
+      text: 'WITH removed AS (DELETE FROM takes WHERE NOT EXISTS (SELECT 1 FROM pages p WHERE p.id = takes.page_id) RETURNING 1) SELECT count(*)::int AS n FROM removed',
+      params: [],
+    }]);
+    expect(clear.calls).toEqual([{
+      text: 'WITH cleared AS (UPDATE files SET page_id = NULL WHERE files.page_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.id = files.page_id) RETURNING 1) SELECT count(*)::int AS n FROM cleared',
+      params: [],
+    }]);
+  });
+
+  test('listOriginTwinCounts binds the limit', async () => {
+    const { calls, exec } = recorder();
+    await listOriginTwinCounts(exec, 3);
+    expect(calls).toEqual([{
+      text: 'SELECT source_id, count(*)::int AS groups, (sum(n) - count(*))::int AS twins FROM (SELECT source_id, count(*) AS n FROM pages WHERE deleted_at IS NULL AND source_path IS NOT NULL GROUP BY source_id, source_path HAVING count(*) > 1) g GROUP BY source_id ORDER BY source_id COLLATE "C" LIMIT $1',
+      params: [3],
+    }]);
+  });
+});
 
 describe('source-archive.ts rendered SQL', () => {
   test('archiveSource binds the whole-hour ttl as text and the source id', async () => {
