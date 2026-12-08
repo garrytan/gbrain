@@ -5,10 +5,9 @@
  * `listOriginTwinCounts`, which scans the page records (a brain the store was seeded from can carry twins). Why each
  * answer holds: rust/docs/store/repair-bookkeeping.md, "Page repair reads".
  */
-import type { OriginIndexState, OriginTwinCount } from '../../engine-sql/repair-page-reads.ts';
+import type { OriginIndexState, OriginTwinCount, TornPages } from '../../engine-sql/repair-page-reads.ts';
 import { pageChildTarget } from '../../engine-sql/repair-page-reads.ts';
-import { storeCall } from './common.ts';
-import type { StoreMember } from './common.ts';
+import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
 const isChunks = (target: { table: string; col: string }) => target.table === 'content_chunks' && target.col === 'page_id';
 
@@ -22,6 +21,19 @@ export const countPageChildOrphans: StoreMember<[target: { table: string; col: s
   if (!isChunks(target)) return 0;
   return Number(await storeCall({ member: 'countPageChildOrphans' }, () => brain.countOrphanChunks()));
 };
+
+/** Nothing to clear (see countPageChildOrphans); a chunk orphan the store counts refuses, as the store has no writer for it. */
+export const clearPageChildOrphans: StoreMember<[target: { table: string; col: string }], number> = async (brain, target) => {
+  pageChildTarget(target);
+  if (isChunks(target) && Number(await storeCall({ member: 'clearPageChildOrphans' }, () => brain.countOrphanChunks())) > 0) {
+    refuseMember('clearPageChildOrphans', 'the store has no writer for chunk rows whose page is gone');
+  }
+  return 0;
+};
+
+/** The store keeps each body in its own record, with no out-of-line value that can tear: none. */
+export const probeTornPages: StoreMember<[], TornPages> = async () => ({ count: 0, named: [] });
+export const countAccessReaderDrift: StoreMember<[], number> = async () => 0;
 
 /**
  * The store refuses a second live page of one source recording one source path (ORIGIN_CLAIMED, keys::page_origin), the

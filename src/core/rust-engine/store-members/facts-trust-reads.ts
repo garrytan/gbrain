@@ -28,6 +28,11 @@ export const listSingleFactMetadata: Member<'listSingleFactMetadata'> = (brain, 
     () => brain.listSingleFactMetadata({ sourceId: opts.sourceId, ids: opts.ids, remoteFloor }));
 };
 
+export const listUnpreviewedTrustFacts: Member<'listUnpreviewedTrustFacts'> = (brain, limit) => {
+  if (!Number.isInteger(limit) || limit < 0) refuseMember('listUnpreviewedTrustFacts', 'a limit that is not a non-negative integer');
+  return storeCall({ member: 'listUnpreviewedTrustFacts' }, () => brain.listUnpreviewedTrustFacts({ limit }));
+};
+
 export const listRestatedPrivateCopies: Member<'listRestatedPrivateCopies'> = (brain, opts) =>
   storeCall({ member: 'listRestatedPrivateCopies', sourceId: opts.sourceId },
     () => brain.listRestatedPrivateCopies({ sourceId: opts.sourceId, claim: opts.claim, entity: opts.entity, writer: opts.writer }));
