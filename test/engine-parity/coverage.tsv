@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 366/609
+# covered: 371/614
+# worktree_admission: 5/5
 # fence_checkpoint_writes: 3/3
 # fence_census: 12/12
 # mention_pass: 0/1
@@ -77,6 +78,11 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readWorktreeAdmission	worktree_admission	yes	2	no	yes	yes	serves
+completeSyncedRefresh	worktree_admission	yes	2	no	yes	yes	serves
+hasDeferralRoom	worktree_admission	yes	1	no	yes	yes	serves
+readRefreshTiming	worktree_admission	yes	2	no	yes	yes	serves
+countHeldBehindImport	worktree_admission	yes	1	no	yes	yes	serves
 listSourceCheckpointRecords	fence_checkpoint_writes	yes	1	no	yes	yes	serves
 insertOpCheckpointIfAbsent	fence_checkpoint_writes	yes	1	no	yes	yes	serves
 upsertFenceTrendRunRecord	fence_checkpoint_writes	yes	1	no	yes	yes	serves
@@ -260,7 +266,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	2	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	20	no	yes	yes	serves
+transaction	lifecycle	yes	22	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql

@@ -1,3 +1,4 @@
+import type { RefreshTiming, WorktreeAdmission, WorktreeAdmissionKey } from '../engine-sql/persistence-admission.ts';
 /**
  * The persistence statements of BrainEngine: the write journal, sync holds, claims, housekeeping, effect worker and connect gate.
  * Declarations moved verbatim out of engine.ts; `BrainEngine` extends this interface, so the member set is unchanged.
@@ -15,6 +16,11 @@ import type { SegmentedGateEvidenceRow } from '../engine-sql/writer-versions.ts'
 import type { TerminalIntentCompaction } from '../engine-sql/persistence-journal.ts';
 
 export interface PersistenceMembers {
+  readWorktreeAdmission(key: WorktreeAdmissionKey, opts?: { lockRefresh?: boolean }): Promise<WorktreeAdmission>;
+  completeSyncedRefresh(refreshId: string): Promise<boolean>;
+  hasDeferralRoom(worktreeId: string, capability: string, liveMs: number): Promise<boolean>;
+  readRefreshTiming(refreshId: string): Promise<RefreshTiming | null>;
+  countHeldBehindImport(sourceId: string, principal: { kind: string; id: string } | null): Promise<{ count: number; bytes: number }>;
   listSourceCheckpointRecords<R>(op: string, sourceIds: readonly string[] | null): Promise<import('../engine-sql/fence-repair-records.ts').SourceCheckpointRecord<R>[]>;
   insertOpCheckpointIfAbsent(op: string, fingerprint: string, completedKeys: readonly unknown[]): Promise<boolean>;
   upsertFenceTrendRunRecord(op: string, fingerprint: string, record: unknown): Promise<void>;

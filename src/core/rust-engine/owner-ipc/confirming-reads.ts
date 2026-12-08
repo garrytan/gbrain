@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readWorktreeAdmission', 'hasDeferralRoom', 'readRefreshTiming', 'countHeldBehindImport',
   'listSourceCheckpointRecords',
   'listFenceCandidateRecords', 'listDerivedOriginParks', 'listFenceCensusSources', 'readFencePassHorizon', 'listFenceCensusPagesById', 'listFenceCensusPagesUpdated', 'listLiveFencePageIds', 'readFenceScanRecord', 'readFenceTrendRecords',
   'readOpCheckpointRecord', 'readOpCheckpointRecords',
@@ -61,6 +62,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  completeSyncedRefresh: 'readWorktreeAdmission for that refresh worktree and source',
   insertOpCheckpointIfAbsent: 'readOpCheckpointRecord for that operation and fingerprint',
   upsertFenceTrendRunRecord: 'readOpCheckpointRecord for that operation and fingerprint',
   writeFenceScanRecord: 'readFenceScanRecord for that operation and fingerprint',

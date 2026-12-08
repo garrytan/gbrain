@@ -3,6 +3,12 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PERSISTENCE_MEMBERS = {
+  readWorktreeAdmission: 'managed_persistence',
+  hasDeferralRoom: 'managed_persistence',
+  readRefreshTiming: 'managed_persistence',
+  countHeldBehindImport: 'managed_persistence',
+  completeSyncedRefresh: 'managed_persistence',
+
   claimHousekeepingTurn: 'persistence_journal',
   completeHousekeepingTurn: 'persistence_journal',
   setWriteContext: 'persistence_journal',
