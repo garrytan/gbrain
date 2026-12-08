@@ -1,0 +1,17 @@
+path	rc	pass	fail	skip
+test/engine-swap-managed-failback-edges.test.ts	0	35	0	0
+test/engine-swap-managed-failback.test.ts	0	4	0	0
+test/engine-swap-managed-failback-copy.test.ts	0	64	0	0
+test/engine-swap-managed-failback-refusals.test.ts	0	22	0	0
+test/engine-swap-unmanaged-failback-bytes.test.ts	0	2	0	0
+test/engine-swap-failback.test.ts	0	22	0	0
+test/engine-swap-failback-cli.test.ts	0	5	0	0
+test/engine-swap-managed-failback-run.serial.test.ts	0	4	0	0
+test/engine-swap-run-postgres.serial.test.ts	0	8	0	0
+test/engine-swap-abort.serial.test.ts	0	6	0	0
+test/engine-swap-managed-carry.test.ts	0	14	0	0
+test/engine-swap-managed-carry-run.serial.test.ts	0	14	0	0
+test/engine-swap-pg-fence.test.ts	0	12	0	0
+test/engine-sql-managed-carry-tracking.test.ts	0	46	0	0
+test/engine-sql-managed-carry-tracking-identity.test.ts	0	37	0	0
+test/engine-sql-managed-carry-tracking-integrity.test.ts	0	88	0	0
