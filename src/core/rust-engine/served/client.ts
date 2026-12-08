@@ -481,6 +481,7 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
     get hello() { return hello; },
     get caps() { return caps; },
     get closed() { return closedByUser; },
+    get remoteOnly() { return floorRemote; },
     get lastPosition() { return lastPosition; },
     network,
     request,

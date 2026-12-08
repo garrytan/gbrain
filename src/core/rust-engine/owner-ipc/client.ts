@@ -65,6 +65,8 @@ export const CLIENT_DEADLINE_GRACE_MS = 2_000;
 export interface OwnerConnection {
   readonly hello: OwnerHello;
   readonly closed: boolean;
+  /** True when every call on this connection is a remote caller's, whatever the process's own caller is (a member key's served connection). */
+  readonly remoteOnly?: boolean;
   /** Sends one member call (`call`) or one whole operation (`fn`) and resolves with the owner's result. */
   request(kind: 'call' | 'fn', member: string, args: unknown[]): Promise<unknown>;
   /** Number of calls waiting for the owner; tests read it to prove nothing is left behind. */
@@ -563,7 +565,7 @@ export function installOwnerClient(engine: object, connection: OwnerConnection, 
   connections.set(key, connection);
   if (rejoin) rejoins.set(connection, rejoin);
   // A remote caller's member outside OWNER_IPC_REMOTE_READS is refused before it is sent (both connections check it).
-  const unsetRefusal = setMemberRefusal(engine, member => !OWNER_IPC_REMOTE_READS.has(member) && callerIsRemote());
+  const unsetRefusal = setMemberRefusal(engine, member => !OWNER_IPC_REMOTE_READS.has(member) && (callerIsRemote() || connection.remoteOnly === true));
   return () => {
     unsetRefusal();
     for (const member of installed) delete record[member];
