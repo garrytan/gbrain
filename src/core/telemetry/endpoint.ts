@@ -36,17 +36,18 @@ function isDefaultTelemetryHost(url: string): boolean {
 }
 
 /**
- * Canonical credential- and query-free endpoint identity (scheme + host + path,
- * no userinfo, query, fragment, or trailing slash). Safe to persist in settings
- * and display in CLI diagnostics.
+ * Canonical credential- and query-free endpoint identity (http/https scheme +
+ * host + path, no userinfo, query, fragment, or trailing slash). Returns null
+ * for malformed or non-HTTP(S) URLs so raw inputs are never echoed or persisted.
  */
-export function canonicalEndpointKey(url: string): string {
+export function canonicalEndpointKey(url: string): string | null {
   try {
     const u = new URL(url);
+    if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.host) return null;
     const path = u.pathname.replace(/\/+$/, '');
     return `${u.protocol}//${u.host}${path}`;
   } catch {
-    return url.trim().replace(/\/+$/, '');
+    return null;
   }
 }
 
@@ -56,6 +57,7 @@ export function telemetryEndpoint(): TelemetryEndpoint | null {
   if ('GBRAIN_TELEMETRY_URL' in env && env.GBRAIN_TELEMETRY_URL !== undefined) {
     const override = env.GBRAIN_TELEMETRY_URL.trim();
     if (!override) return null;
+    if (!canonicalEndpointKey(override)) return null;
     const normalized = override.replace(/\/+$/, '');
     if (blockLive && isDefaultTelemetryHost(normalized)) return null;
     return { url: normalized, key: env.GBRAIN_TELEMETRY_KEY ?? '', isDefault: false };

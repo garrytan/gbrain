@@ -93,11 +93,12 @@ async function forget(json: boolean): Promise<void> {
     return;
   }
   if (r.status === 'endpoint_mismatch') {
+    const target = r.endpoint ?? 'this telemetry server';
     const where = r.bound_endpoint ? `a different server (${r.bound_endpoint})` : 'an earlier server before a default telemetry address was set';
     const fix = r.bound_endpoint
-      ? `Set GBRAIN_TELEMETRY_URL=${r.bound_endpoint} (and GBRAIN_TELEMETRY_KEY if required) and run gbrain telemetry forget again; the local install id is kept.`
-      : 'Set GBRAIN_TELEMETRY_URL (and GBRAIN_TELEMETRY_KEY if required) to the server that received this install id and run gbrain telemetry forget again; the local install id is kept.';
-    fail(opError('telemetry_forget_failed', `Refused to send forget to the default telemetry server because this install id belongs to ${where}, so the local install id is kept.`, fix, { retryable: false }), { bound_endpoint: r.bound_endpoint ?? null, endpoint: r.endpoint ?? null });
+      ? `Set GBRAIN_TELEMETRY_URL=${r.bound_endpoint} (and GBRAIN_TELEMETRY_KEY if required) and run gbrain telemetry forget again; saved install ids are kept.`
+      : 'Set GBRAIN_TELEMETRY_URL (and GBRAIN_TELEMETRY_KEY if required) to the server that received this install id and run gbrain telemetry forget again; saved install ids are kept.';
+    fail(opError('telemetry_forget_failed', `Refused to send forget to ${target} because no saved install id is bound to it (saved id belongs to ${where}), so saved install ids are kept.`, fix, { retryable: false }), { bound_endpoint: r.bound_endpoint ?? null, endpoint: r.endpoint ?? null });
     return;
   }
   if (r.status !== 'forgotten') {
@@ -107,7 +108,11 @@ async function forget(json: boolean): Promise<void> {
   }
   const tier = readSettings().tier;
   const still = tier === 'off' || forcedOff() ? '' : ` Telemetry is still ${tier}: gbrain telemetry off stops sending.`;
-  await out(json, r, `Deleted this install's record on the server (${r.events_cleared ?? 0} stored event(s) unlinked and kept only as anonymous rows), removed the local install id and deleted the local queue.${still}\n`);
+  const remaining = r.remaining_endpoints ? ` ${r.remaining_endpoints} other server install id(s) remain saved.` : '';
+  const localText = r.local_queue_kept
+    ? "removed its saved install id (kept the active endpoint's local queue)"
+    : 'removed the local install id and deleted the local queue';
+  await out(json, r, `Deleted this install's record on the server (${r.events_cleared ?? 0} stored event(s) unlinked and kept only as anonymous rows), ${localText}.${remaining}${still}\n`);
 }
 
 async function pulse(json: boolean): Promise<void> {
