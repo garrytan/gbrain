@@ -1,3 +1,4 @@
+import type { FenceHoldRow } from '../engine-sql/fence-holds.ts';
 import type { WithdrawalEffectsSpec } from '../engine-sql/persistence-journal.ts';
 import type { TopologyChangeInsert } from '../engine-sql/persistence-claims.ts';
 import type { LaneHeadSpec, LaneHeadStamp, TransientCharge } from '../engine-sql/persistence-claims.ts';
@@ -36,6 +37,8 @@ import type { GenerationRepairFilter, HeldGenerationListRow } from '../engine-sq
 import type { IncompleteSyncReceiptSpec, OpenPassWorkSpec, IncompleteSyncReceiptRow } from '../engine-sql/checkpoint-validation.ts';
 
 export interface PersistenceMembers {
+  listFenceHoldRows(sourceIds: readonly string[], kinds: readonly string[], ownerKey?: string): Promise<FenceHoldRow[]>;
+  lockGenerationKey(lockKey: string): Promise<void>;
   insertWithdrawalEffects(spec: WithdrawalEffectsSpec): Promise<void>;
   insertRemirrorEffects(requestId: string, sourceId: string, data: Record<string, unknown>): Promise<void>;
   readRemirrorEffects(requestId: string): Promise<import('../engine-sql/segmented-mirror-effects.ts').RemirrorEffectState[]>;

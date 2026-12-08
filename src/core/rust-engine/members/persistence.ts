@@ -3,6 +3,8 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PERSISTENCE_MEMBERS = {
+  listFenceHoldRows: 'persistence_journal',
+  lockGenerationKey: 'persistence_journal',
   insertWithdrawalEffects: 'persistence_journal',
   insertRemirrorEffects: 'persistence_journal',
   readRemirrorEffects: 'persistence_journal',

@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 500/742
+# covered: 502/744
+# fence_holds_direct: 2/2
 # fact_preimages_direct: 4/4
 # fact_expiry_direct: 2/2
 # remirror_effects_direct: 3/3
@@ -109,6 +110,8 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+listFenceHoldRows	fence_holds_direct	yes	2	no	yes	yes	serves
+lockGenerationKey	fence_holds_direct	yes	1	no	yes	yes	serves
 readFactPreimages	fact_preimages_direct	yes	2	no	yes	yes	serves
 restoreFactPreimage	fact_preimages_direct	yes	1	no	yes	yes	serves
 listFactIdsBySourcePrefix	fact_preimages_direct	yes	1	no	yes	yes	serves
