@@ -82,6 +82,16 @@ describe('a client of the owner, for a remote caller', () => {
     expect(ran).toEqual([]);
   });
 
+  test('unverified remote owner registration refuses before it reaches the owner', async () => {
+    ran.length = 0;
+    expect(OWNER_IPC_ROUTES.registerSharedSkillOwnerProtocol).toBe('forward');
+    expect(OWNER_IPC_REMOTE_READS.has('registerSharedSkillOwnerProtocol')).toBe(false);
+    const out = await refusal(withRemoteCaller(true, () => client.registerSharedSkillOwnerProtocol!('worktree', 'host', '2')));
+    expect(out.code).toBe('engine_capability_missing');
+    expect(out.message).toContain("a remote caller's write is not sent to the brain owner");
+    expect(ran).toEqual([]);
+  });
+
   test('a read is sent and answered', async () => {
     ran.length = 0;
     expect(await withRemoteCaller(true, () => client.getPage!('remote/page'))).toEqual({ slug: 'remote/page' });
