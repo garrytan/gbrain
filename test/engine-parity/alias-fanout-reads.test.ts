@@ -10,7 +10,7 @@ import { createSource, parityArms } from './harness.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { noteSchemaVersion } from '../../src/core/migrate-pending.ts';
 import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 
 const { parityTest } = parityArms(testBackends());
 

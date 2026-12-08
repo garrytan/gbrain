@@ -205,7 +205,6 @@ export const PAGES_MEMBERS = {
   lockSourceRow: 'sources',
   lockSourceForUpdate: 'sources',
   countSourcePages: 'sources',
-  readSourcesNotReadable: 'sources',
   readPageIdentity: 'sources',
   writeSourceSyncHeartbeat: 'sources',
   writeSourceUpstreamObservation: 'sources',
