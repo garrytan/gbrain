@@ -18,6 +18,7 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  'readGitHoldRow', 'countGitHolds', 'readSyncPassRow', 'readLiveSyncPassRows', 'readGitHoldRecords', 'readGitHoldListingRows', 'readGitHoldCodeCountRows', 'readGitImageHoldCountRows', 'readSyncConversionRows', 'readGitHoldRetryRequest', 'readGitHoldReportInputs',
   'readWorktreeAdmission', 'hasDeferralRoom', 'readRefreshTiming', 'countHeldBehindImport',
   'listSourceCheckpointRecords',
   'listFenceCandidateRecords', 'listDerivedOriginParks', 'listFenceCensusSources', 'readFencePassHorizon', 'listFenceCensusPagesById', 'listFenceCensusPagesUpdated', 'listLiveFencePageIds', 'readFenceScanRecord', 'readFenceTrendRecords',
@@ -65,6 +66,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  'lockGitHoldSummary', 'adjustGitHoldSummary', 'writeGitHoldRow', 'replaceGitHoldRow', 'deleteGitHoldRow', 'writeSyncPassRow', 'recordSyncConversion',
   'runSyncStatement',
   'topologyStore',
   'gitDurabilityStore',

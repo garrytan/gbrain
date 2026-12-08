@@ -3,6 +3,25 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PERSISTENCE_MEMBERS = {
+  lockGitHoldSummary: 'managed_persistence',
+  adjustGitHoldSummary: 'managed_persistence',
+  readGitHoldRow: 'managed_persistence',
+  writeGitHoldRow: 'managed_persistence',
+  replaceGitHoldRow: 'managed_persistence',
+  deleteGitHoldRow: 'managed_persistence',
+  countGitHolds: 'managed_persistence',
+  readSyncPassRow: 'managed_persistence',
+  readLiveSyncPassRows: 'managed_persistence',
+  writeSyncPassRow: 'managed_persistence',
+  readGitHoldRecords: 'managed_persistence',
+  readGitHoldListingRows: 'managed_persistence',
+  readGitHoldCodeCountRows: 'managed_persistence',
+  readGitImageHoldCountRows: 'managed_persistence',
+  readSyncConversionRows: 'managed_persistence',
+  recordSyncConversion: 'managed_persistence',
+  readGitHoldRetryRequest: 'managed_persistence',
+  readGitHoldReportInputs: 'managed_persistence',
+
   runSyncStatement: 'managed_persistence',
   topologyStore: 'managed_persistence',
   gitDurabilityStore: 'managed_persistence',

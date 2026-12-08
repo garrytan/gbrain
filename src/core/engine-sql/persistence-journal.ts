@@ -17,6 +17,10 @@ import { COMPACTED_RECEIPT_BYTES_SQL, EFFECT_BYTES_SQL } from '../persistence/re
 import { TOKEN_GRANT_ROW_COLUMNS, type TokenGrantRow } from '../grants/model.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 
+/** The op-checkpoint family that stores a sync hold record. */
+export const GIT_HOLD_OP = 'sync-hold';
+export { GIT_HOLD_SUMMARY_OP } from './sync-hold-op.ts';
+
 /** Creates missing counter rows; takes no lock on existing ones. Keys sorted. */
 export const ENSURE_COUNTERS_SQL = 'INSERT INTO persistence_counters(key) SELECT k FROM unnest($1::text[]) WITH ORDINALITY AS u(k,n) ORDER BY n ON CONFLICT DO NOTHING';
 /** Locks counter rows in one global order (deadlock avoidance). */

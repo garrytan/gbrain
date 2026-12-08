@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 375/617
+# covered: 393/635
+# sync_hold_checkpoint_store: 18/18
 # named_sync_statements: 1/1
 # source_topology_store: 1/1
 # git_durability_store: 1/1
@@ -81,6 +82,24 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readGitHoldRecords	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+readGitHoldRetryRequest	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+readGitHoldReportInputs	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+lockGitHoldSummary	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+adjustGitHoldSummary	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+readGitHoldRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+writeGitHoldRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+replaceGitHoldRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+deleteGitHoldRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+countGitHolds	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+readGitHoldListingRows	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+readGitHoldCodeCountRows	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+readGitImageHoldCountRows	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+readSyncConversionRows	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+recordSyncConversion	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+readSyncPassRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+readLiveSyncPassRows	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+writeSyncPassRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 runSyncStatement	named_sync_statements	yes	1	no	yes	yes	serves
 topologyStore	source_topology_store	yes	1	no	yes	yes	serves
 gitDurabilityStore	git_durability_store	yes	2	no	yes	yes	serves
@@ -262,7 +281,7 @@ readPageIndexingState	write_guards	no	0	no	-	-	-
 readLinkedMember	access_members	no	0	no	-	-	-
 listSourceRecords	cli_reads_import	yes	1	no	yes	yes	serves
 readGuestSourceRow	cli_reads_import	no	0	no	-	-	-
-readSourceIncarnation	cli_reads_import	yes	1	no	yes	yes	serves
+readSourceIncarnation	cli_reads_import	yes	3	no	yes	yes	serves
 hasCompanyBrainReceipt	cli_reads_import	no	0	no	-	-	-
 listGuestSourceIds	cli_reads_import	no	0	no	-	-	-
 readPageTrustRows	cli_reads_import	no	0	no	-	-	-

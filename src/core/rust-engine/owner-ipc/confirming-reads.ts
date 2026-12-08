@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readGitHoldRow', 'countGitHolds', 'readSyncPassRow', 'readLiveSyncPassRows', 'readGitHoldRecords', 'readGitHoldListingRows', 'readGitHoldCodeCountRows', 'readGitImageHoldCountRows', 'readSyncConversionRows', 'readGitHoldRetryRequest', 'readGitHoldReportInputs',
   'readWorktreeAdmission', 'hasDeferralRoom', 'readRefreshTiming', 'countHeldBehindImport',
   'listSourceCheckpointRecords',
   'listFenceCandidateRecords', 'listDerivedOriginParks', 'listFenceCensusSources', 'readFencePassHorizon', 'listFenceCensusPagesById', 'listFenceCensusPagesUpdated', 'listLiveFencePageIds', 'readFenceScanRecord', 'readFenceTrendRecords',
@@ -62,6 +63,14 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  lockGitHoldSummary: 'readOpCheckpointRecord for that operation and fingerprint',
+  adjustGitHoldSummary: 'readOpCheckpointRecord for that operation and fingerprint',
+  writeGitHoldRow: 'readOpCheckpointRecord for that operation and fingerprint',
+  replaceGitHoldRow: 'readOpCheckpointRecord for that operation and fingerprint',
+  deleteGitHoldRow: 'readOpCheckpointRecord for that operation and fingerprint',
+  writeSyncPassRow: 'readOpCheckpointRecord for that operation and fingerprint',
+  recordSyncConversion: 'readOpCheckpointRecord for that operation and fingerprint',
+
   runSyncStatement: 'readOpCheckpointRecord for checkpoint statements, or readWriteRequestById for request statements; do not repeat an unknown write',
   topologyStore: 'nothing: creating the store repeats no write',
   gitDurabilityStore: 'nothing: creating the store repeats no write',
