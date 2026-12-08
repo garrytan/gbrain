@@ -16,9 +16,15 @@ pub(crate) fn check(read: &dyn KvRead, request: &RequestRecord) -> Result<()> {
     if !(entering_running || (previous.is_none() && !terminal)) {
         return Ok(());
     }
+    // Native publication has no worktree owner in classic mode. A managed brain,
+    // or any request that names a worktree, still needs exact owner registration.
+    let worktree = request.extra.get("worktree_id").and_then(Value::as_str);
+    if worktree.is_none() && !super::brain_managed_in(read)? {
+        return Ok(());
+    }
     let refuse = || StoreError::new(CONSTRAINT_VIOLATION,
         "writer_not_quiesced: canonical owner capability must be revalidated");
-    let id = request.extra.get("worktree_id").and_then(Value::as_str).ok_or_else(refuse)?;
+    let id = worktree.ok_or_else(refuse)?;
     let owner = super::worktree_rows::read_worktree_row(read, id)?.ok_or_else(refuse)?;
     if owner.state != "active" || owner.owner_host_id.is_none() {
         return Err(refuse());
