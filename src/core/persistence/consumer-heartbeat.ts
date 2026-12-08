@@ -35,7 +35,7 @@ import { randomBytes } from 'node:crypto';
 import { readlinkSync } from 'node:fs';
 import type { BrainEngine } from '../engine.ts';
 import type { ConsumerRowRead } from '../engine-sql/persistence-claims.ts';
-import { isProcessAlive, processStartTime, readBootId } from '../pglite-lock.ts';
+import { isProcessAlive, processStartTime, readBootId, readDarwinProcessIdentity } from '../pglite-lock.ts';
 import { VERSION } from '../../version.ts';
 import { fenceOpts } from './host-fence.ts';
 import { hostIdentityPathsFor } from './identity.ts';
@@ -94,9 +94,18 @@ export interface ListedConsumer extends ConsumerRow {
   self: boolean;
 }
 
+let processNonce = randomBytes(8).toString('hex');
+const darwinStart = (s: string): boolean => /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ 0-3][0-9] [0-2][0-9]:[0-5][0-9]:[0-5][0-9] [0-9]{4}$/.test(s);
 let identity: ConsumerProcessIdentity | undefined;
 /** This process's identity for stamps and rows: pid, a random per-process nonce, and the pid namespace where readable. */
-export function consumerIdentity(): ConsumerProcessIdentity {
+export function consumerIdentity(platform = process.platform, probe?: Parameters<typeof readDarwinProcessIdentity>[0]): ConsumerProcessIdentity {
+  if (platform === 'darwin') {
+    if (!probe && identity) return identity;
+    const markers = readDarwinProcessIdentity(probe);
+    const found = { pid: process.pid, nonce: processNonce, ...markers };
+    if (!probe) identity = found;
+    return found;
+  }
   if (identity) return identity;
   let pidNs: string | null = null;
   try { pidNs = readlinkSync('/proc/self/ns/pid'); } catch { pidNs = null; }
@@ -104,7 +113,7 @@ export function consumerIdentity(): ConsumerProcessIdentity {
   // that inherited its parent's procfs would read another process's stat), so a stamp never carries a wrong one.
   let aligned = false;
   try { aligned = readlinkSync('/proc/self') === String(process.pid); } catch { aligned = false; }
-  identity = { pid: process.pid, nonce: randomBytes(8).toString('hex'), pid_ns: pidNs, boot_id: readBootId(), start: aligned ? processStartTime(process.pid) : null };
+  identity = { pid: process.pid, nonce: processNonce, pid_ns: pidNs, boot_id: readBootId(), start: aligned ? processStartTime(process.pid) : null };
   return identity;
 }
 /** Test seam: a fresh identity, so one test process can play several consumers. */
@@ -125,6 +134,11 @@ export function consumerProvablyDead(owner: { pid: number; nonce?: string | null
   self: ConsumerProcessIdentity = consumerIdentity()): boolean {
   if (!owner || !owner.boot_id || !owner.pid_ns || !owner.start || !self.boot_id || !self.pid_ns || !self.start) return false;
   if (owner.boot_id !== self.boot_id || owner.pid_ns !== self.pid_ns || sameProcess(owner, self)) return false;
+  if (self.pid_ns === 'darwin') {
+    // Never use second-resolution timestamp differences as death proof: equal-second PID reuse is ambiguous.
+    if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(self.boot_id) || !darwinStart(owner.start) || !darwinStart(self.start) || owner.pid === self.pid) return false;
+    return !isProcessAlive(owner.pid); // Only ESRCH is positive; EPERM and unknown errors remain alive.
+  }
   if (!isProcessAlive(owner.pid)) return true;
   const start = processStartTime(owner.pid);
   return start !== null && start !== owner.start;

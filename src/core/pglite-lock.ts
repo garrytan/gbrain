@@ -101,6 +101,19 @@ export function readPidNs(): string | null {
 export function readBootId(): string | null {
   try { return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || null; } catch { return null; }
 }
+/** Consumer-only Darwin markers; does not change datastore lock or takeover authority. */
+export function readDarwinProcessIdentity(probe: typeof execFileSync = execFileSync): { pid_ns: string | null; boot_id: string | null; start: string | null } {
+  const read = (file: string, args: string[]): string => String(probe(file, args, { encoding: 'utf8', timeout: 200, maxBuffer: 1024, env: { TZ: 'UTC', LC_ALL: 'C', PATH: '/usr/bin:/bin:/usr/sbin:/sbin' }, stdio: ['ignore', 'pipe', 'ignore'] })).trim();
+  try {
+    const boot = read('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid']);
+    const start = read('/bin/ps', ['-p', String(process.pid), '-o', 'lstart=']);
+    if (/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(boot) && /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ 0-3][0-9] [0-2][0-9]:[0-5][0-9]:[0-5][0-9] [0-9]{4}$/.test(start)) {
+      return { pid_ns: 'darwin', boot_id: boot.toLowerCase(), start };
+    }
+  } catch { /* Unknown markers preserve expiry recovery. */ }
+  return { pid_ns: null, boot_id: null, start: null };
+}
+
 /** Kernel start time of `pid` (Linux /proc clock ticks), or null when unknowable. */
 export function processStartTime(pid: number): string | null {
   try {
