@@ -35,10 +35,9 @@ import { readBeliefState } from './state.ts';
 import { keyedSubjects, pageNeeds } from './subjects.ts';
 import { resolveLifetimes } from './lifetimes.ts';
 import { appendBeliefEvents, type BeliefEventDraft, type RedactionRelease } from './append.ts';
-import { coverageActive, noteBelief, readLedgerSource } from './ledger.ts';
+import { coverageActive, currentStateHash, noteBelief, readLedgerSource } from './ledger.ts';
 import { bodySubjects } from './backfill.ts';
-import { mayHaveLegacyFingerprint } from './legacy-fingerprint.ts';
-import type { BeliefQuotingKind } from '../engine-sql/belief-purge-ledger.ts';
+import { privatePagesFilterFragment } from '../search/private-visibility.ts';
 
 const SCAN_BATCH = 1000;
 
@@ -48,12 +47,14 @@ let redactionFault: PurgeRedactionFault | null = null;
 export function __setPurgeRedactionFaultForTests(fault: PurgeRedactionFault | null): void { redactionFault = fault; }
 
 /** The source's purge counter, incremented in the purge transaction; payloads prepared under an older epoch are refused. */
-export async function bumpPurgeEpoch(tx: Pick<BrainEngine, 'bumpSourcePurgeEpoch'>, sourceId: string): Promise<number> {
-  return Number((await tx.bumpSourcePurgeEpoch(sourceId)) ?? 0);
+export async function bumpPurgeEpoch(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string): Promise<number> {
+  const [row] = await tx.executeRaw<{ purge_epoch: string | number }>('UPDATE sources SET purge_epoch = purge_epoch + 1 WHERE id = $1 RETURNING purge_epoch', [sourceId]);
+  return Number(row?.purge_epoch ?? 0);
 }
 
-export async function sourceHasBeliefEvents(tx: Pick<BrainEngine, 'hasBeliefEvents'>, sourceId: string): Promise<boolean> {
-  return tx.hasBeliefEvents(sourceId);
+export async function sourceHasBeliefEvents(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string): Promise<boolean> {
+  const [row] = await tx.executeRaw<{ present: boolean }>('SELECT EXISTS (SELECT 1 FROM belief_events WHERE source_id = $1) AS present', [sourceId]);
+  return row?.present === true;
 }
 
 /**
@@ -90,17 +91,19 @@ export const quotes = (text: string, forms: readonly string[]) => {
   });
 };
 
-async function registerRedaction(tx: Pick<BrainEngine, 'registerPurgeRedaction'>, sourceId: string, key: string, field: string, request: string, hash: string): Promise<void> {
-  await tx.registerPurgeRedaction({ sourceId, subjectKey: key, field, purgeRequest: request, fieldHash: hash });
+async function registerRedaction(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, key: string, field: string, request: string, hash: string): Promise<void> {
+  await tx.executeRaw(`INSERT INTO belief_redactions (source_id, subject_key, field, purge_request, field_hash)
+    SELECT $1, $2, $3, $4::uuid, $5 WHERE NOT EXISTS (SELECT 1 FROM belief_redactions WHERE source_id = $1 AND subject_key = $2 AND field = $3
+      AND purge_request = $4::uuid AND field_hash = $5)`, [sourceId, key, field, request, hash]);
 }
 
 /** Pass 1: purged keys lose their values. Returns the events marked. */
-export async function redactPurgedKeys(tx: Pick<BrainEngine, 'redactPurgedBeliefKeys'>, input: { sourceId: string; claimFps: readonly string[]; lifetimes: readonly string[];
-  /** The purged claim texts: their history recorded under a pre-v353 fingerprint (legacy-fingerprint.ts) is redacted too. */
-  claims?: readonly string[] }): Promise<number> {
+export async function redactPurgedKeys(tx: Pick<BrainEngine, 'executeRaw'>, input: { sourceId: string; claimFps: readonly string[]; lifetimes: readonly string[] }): Promise<number> {
   if ((!input.claimFps.length && !input.lifetimes.length) || redactionFault === 'skip_purged_keys') return 0;
-  const legacyClaims = (input.claims ?? []).filter(mayHaveLegacyFingerprint);
-  return tx.redactPurgedBeliefKeys({ sourceId: input.sourceId, claimFps: [...input.claimFps], lifetimes: [...input.lifetimes], legacyClaims });
+  const rows = await tx.executeRaw(`UPDATE belief_events SET value = NULL, value_hash = NULL, prior_hash = NULL, purged = true
+    WHERE source_id = $1 AND ((subject_kind IN ('fact','take') AND claim_fp = ANY($2::text[])) OR page_lifetime = ANY($3::uuid[]))
+      AND (purged = false OR value IS NOT NULL OR prior_hash IS NOT NULL) RETURNING id`, [input.sourceId, [...input.claimFps], [...input.lifetimes]]);
+  return rows.length;
 }
 
 export interface RedactedField { subject_key: string; field: string; event_id: number }
@@ -110,15 +113,18 @@ export interface RedactedField { subject_key: string; field: string; event_id: n
  * Keyset batches read only the carrying fields of the source's events (no substring scan in SQL, so the cost is
  * one pass over the events whatever the number of claims, #6); the claims are matched in JS.
  */
-export async function redactCarryingFields(tx: Pick<BrainEngine, 'listBeliefCarrierEvents' | 'readBeliefEventValue' | 'rewriteBeliefEventFields'
-  | 'rechainBeliefPriorHash' | 'registerPurgeRedaction'>, input: { sourceId: string; request: string; claims: readonly string[] }): Promise<RedactedField[]> {
+export async function redactCarryingFields(tx: Pick<BrainEngine, 'executeRaw'>, input: { sourceId: string; request: string; claims: readonly string[] }): Promise<RedactedField[]> {
   const forms = claimForms(input.claims);
   if (!forms.length || redactionFault === 'skip_carrying_fields') return [];
   const out: RedactedField[] = [];
   const registered = new Set<string>();
   for (let after = 0; ;) {
     await faultPoint('purge:ledger_redaction', { sourceId: input.sourceId });
-    const rows = await tx.listBeliefCarrierEvents(input.sourceId, after);
+    const rows = await tx.executeRaw<{ id: number; subject_kind: string; subject_key: string; context: string | null; resolved_source: string | null }>(`SELECT e.id,
+        e.subject_kind, e.subject_key, e.value->>'context' AS context, e.value->>'resolved_source' AS resolved_source FROM belief_events e
+      WHERE e.source_id = $1 AND e.id > $2 AND e.subject_kind IN ('fact','take','link')
+        AND (COALESCE(e.value->>'context', '') <> '' OR COALESCE(e.value->>'resolved_source', '') <> '')
+      ORDER BY e.id LIMIT ${SCAN_BATCH}`, [input.sourceId, after]);
     if (!rows.length) break;
     after = Number(rows[rows.length - 1]!.id);
     for (const row of rows) {
@@ -127,7 +133,7 @@ export async function redactCarryingFields(tx: Pick<BrainEngine, 'listBeliefCarr
         return typeof text === 'string' && quotes(text, forms);
       });
       if (!fields.length) continue;
-      const event = await tx.readBeliefEventValue(input.sourceId, row.id);
+      const [event] = await tx.executeRaw<{ value: unknown; value_hash: string | null; redacted_fields: string[] | null }>('SELECT value, value_hash, redacted_fields FROM belief_events WHERE id = $1', [row.id]);
       const value = (typeof event!.value === 'string' ? JSON.parse(event!.value) : event!.value) as Record<string, unknown>;
       const next = { ...value };
       for (const field of fields) {
@@ -138,18 +144,21 @@ export async function redactCarryingFields(tx: Pick<BrainEngine, 'listBeliefCarr
         out.push({ subject_key: row.subject_key, field, event_id: Number(row.id) });
       }
       const listed = [...new Set([...(event!.redacted_fields ?? []), ...fields])];
-      await tx.rewriteBeliefEventFields({ sourceId: input.sourceId, id: row.id, value: canonicalJson(next), valueHash: valueHash(next), redactedFields: listed });
-      if (event!.value_hash) await tx.rechainBeliefPriorHash({ sourceId: input.sourceId, subjectKey: row.subject_key, oldHash: event!.value_hash, newHash: valueHash(next), afterId: row.id });
+      await tx.executeRaw(`UPDATE belief_events e SET value = $2::text::jsonb, value_hash = $3, redacted_fields = $4::text[],
+          prior_hash = CASE WHEN EXISTS (SELECT 1 FROM belief_events o WHERE o.source_id = e.source_id AND o.subject_key = e.subject_key AND o.id < e.id
+            AND o.value_hash = e.prior_hash) THEN e.prior_hash END WHERE e.id = $1`, [row.id, canonicalJson(next), valueHash(next), listed]);
+      if (event!.value_hash) await tx.executeRaw(`UPDATE belief_events SET prior_hash = $4 WHERE source_id = $1 AND subject_key = $2 AND id > $5 AND prior_hash = $3`,
+        [input.sourceId, row.subject_key, event!.value_hash, valueHash(next), row.id]);
     }
     if (rows.length < SCAN_BATCH) break;
   }
   return out;
 }
 
-/** Keyset batches of the source's live `kind` rows with a carrying field (listBeliefQuotingRows), adding the slugs whose text quotes a form. */
-async function quotingSlugs(tx: Pick<BrainEngine, 'listBeliefQuotingRows'>, sourceId: string, forms: readonly string[], kind: BeliefQuotingKind, into: Set<string>): Promise<void> {
+/** Keyset batches of `sql` (params: source, after-id; columns id, slug, text), returning the slugs whose text quotes a form. */
+async function quotingSlugs(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, forms: readonly string[], sql: string, into: Set<string>): Promise<void> {
   for (let after = 0; ;) {
-    const rows = await tx.listBeliefQuotingRows(kind, sourceId, after);
+    const rows = await tx.executeRaw<{ id: number; slug: string | null; text: string }>(`${sql} ORDER BY 1 LIMIT ${SCAN_BATCH}`, [sourceId, after]);
     if (!rows.length) return;
     after = Number(rows[rows.length - 1]!.id);
     for (const r of rows) if (r.slug && quotes(r.text, forms)) into.add(r.slug);
@@ -170,7 +179,12 @@ export async function registerLiveCarriers(tx: BrainEngine, input: { sourceId: s
   if (!forms.length || !source || redactionFault === 'skip_live_carriers') return [];
   await faultPoint('purge:ledger_redaction', { sourceId: input.sourceId });
   const found = new Set<string>();
-  for (const kind of ['facts', 'takes', 'links'] as const) await quotingSlugs(tx, input.sourceId, forms, kind, found);
+  await quotingSlugs(tx, input.sourceId, forms, `SELECT f.id, COALESCE(f.source_markdown_slug, f.entity_slug) AS slug, f.context AS text FROM facts f
+    WHERE f.source_id = $1 AND f.id > $2 AND f.expired_at IS NULL AND COALESCE(f.context, '') <> ''`, found);
+  await quotingSlugs(tx, input.sourceId, forms, `SELECT k.id, p.slug, k.resolved_source AS text FROM takes k JOIN pages p ON p.id = k.page_id
+    WHERE p.source_id = $1 AND k.id > $2 AND COALESCE(k.resolved_source, '') <> ''`, found);
+  await quotingSlugs(tx, input.sourceId, forms, `SELECT l.id, COALESCE(o.slug, f.slug) AS slug, l.context AS text FROM links l JOIN pages f ON f.id = l.from_page_id
+    LEFT JOIN pages o ON o.id = l.origin_page_id WHERE COALESCE(o.source_id, f.source_id) = $1 AND l.id > $2 AND l.context <> ''`, found);
   const slugs = [...found].sort();
   const out: RedactedField[] = [];
   for (let at = 0; at < slugs.length; at += 200) {
@@ -201,11 +215,13 @@ export async function registerVersionCarriers(tx: BrainEngine, input: { sourceId
   const out: RedactedField[] = [];
   for (let at = 0; at < ids.length; at += SCAN_BATCH) {
     await faultPoint('purge:ledger_redaction', { sourceId: input.sourceId });
-    const versions = await tx.listPurgeCarrierVersions(input.sourceId, ids.slice(at, at + SCAN_BATCH));
+    const versions = await tx.executeRaw<{ page_id: number; slug: string; visible: boolean; compiled_truth: string | null; timeline: string | null }>(`SELECT p.id AS page_id, p.slug,
+        (${privatePagesFilterFragment('p')}) AS visible, v.compiled_truth, v.timeline
+      FROM page_versions v JOIN pages p ON p.id = v.page_id WHERE p.source_id = $1 AND v.id = ANY($2::bigint[]) ORDER BY v.id`, [input.sourceId, ids.slice(at, at + SCAN_BATCH)]);
     const pages = new Map(versions.map(v => [Number(v.page_id), v.slug]));
     const lifetimes = await resolveLifetimes(tx, [...pages].map(([pageId, slug]) => ({ sourceId: input.sourceId, incarnation: source.incarnation, slug, pageId })));
     for (const v of versions) {
-      const { subjects } = await bodySubjects(tx, input.sourceId, lifetimes.get(Number(v.page_id))!, `${v.compiled_truth ?? ''}\n${v.timeline ?? ''}`, v.visible === true ? 'world' : 'private');
+      const { subjects } = await bodySubjects(tx, lifetimes.get(Number(v.page_id))!, `${v.compiled_truth ?? ''}\n${v.timeline ?? ''}`, v.visible === true ? 'world' : 'private');
       for (const subject of subjects) for (const field of CARRYING_FIELDS[subject.kind] ?? []) {
         const text = subject.value[field];
         if (typeof text !== 'string' || !quotes(text, forms)) continue;
@@ -218,22 +234,26 @@ export async function registerVersionCarriers(tx: BrainEngine, input: { sourceId
 }
 
 /** The lifetimes of one page: its open lifetime at the slug and every lifetime whose page hint is the page (renames keep it). */
-export async function pageLifetimesOf(tx: Pick<BrainEngine, 'listPageBeliefLifetimes'>, sourceId: string, slug: string, pageId: number): Promise<string[]> {
-  return tx.listPageBeliefLifetimes(sourceId, slug, pageId);
+export async function pageLifetimesOf(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, pageId: number): Promise<string[]> {
+  const rows = await tx.executeRaw<{ page_lifetime: string }>(`SELECT page_lifetime::text AS page_lifetime FROM belief_page_lifetimes
+    WHERE source_id = $1 AND (page_id = $3 OR (slug = $2 AND ended_at IS NULL AND page_id IS NULL))`, [sourceId, slug, pageId]);
+  return rows.map(r => r.page_lifetime);
 }
 
 /**
  * A page purge's exhaustive claim inventory: every fact and take claim on the page, every fence claim
  * in its retained versions, and every claim in its lifetimes' events (keyset batches, no row or length cap).
  */
-export async function pagePurgeClaims(tx: Pick<BrainEngine, 'listPagePurgeLiveClaims' | 'listPageVersionFenceBodies' | 'listLifetimeClaimEvents'>, input: { sourceId: string; slug: string; pageId: number; lifetimes: readonly string[] }): Promise<{ claims: string[]; fps: string[] }> {
+export async function pagePurgeClaims(tx: Pick<BrainEngine, 'executeRaw'>, input: { sourceId: string; slug: string; pageId: number; lifetimes: readonly string[] }): Promise<{ claims: string[]; fps: string[] }> {
   const claims = new Set<string>();
   const fps = new Set<string>();
-  const live = await tx.listPagePurgeLiveClaims(input.sourceId, input.slug, input.pageId);
+  const live = await tx.executeRaw<{ claim: string; fp: string }>(`SELECT fact AS claim, gbrain_fact_fingerprint(fact) AS fp FROM facts WHERE source_id = $1 AND source_markdown_slug = $2
+    UNION SELECT claim, gbrain_fact_fingerprint(claim) FROM takes WHERE page_id = $3`, [input.sourceId, input.slug, input.pageId]);
   for (const r of live) { claims.add(r.claim); fps.add(r.fp); }
   for (let after = 0; ;) {
     await faultPoint('purge:ledger_redaction', { sourceId: input.sourceId });
-    const versions = await tx.listPageVersionFenceBodies(input.pageId, after);
+    const versions = await tx.executeRaw<{ id: number; compiled_truth: string; timeline: string | null }>(`SELECT id, compiled_truth, timeline FROM page_versions
+      WHERE page_id = $1 AND id > $2 ORDER BY id LIMIT ${SCAN_BATCH}`, [input.pageId, after]);
     if (!versions.length) break;
     after = Number(versions[versions.length - 1]!.id);
     for (const v of versions) for (const body of [v.compiled_truth ?? '', v.timeline ?? '']) {
@@ -244,7 +264,8 @@ export async function pagePurgeClaims(tx: Pick<BrainEngine, 'listPagePurgeLiveCl
   }
   if (input.lifetimes.length) for (let after = 0; ;) {
     await faultPoint('purge:ledger_redaction', { sourceId: input.sourceId });
-    const events = await tx.listLifetimeClaimEvents(input.sourceId, [...input.lifetimes], after);
+    const events = await tx.executeRaw<{ id: number; claim: string | null; claim_fp: string | null }>(`SELECT id, COALESCE(value->>'fact', value->>'claim') AS claim, claim_fp
+      FROM belief_events WHERE page_lifetime = ANY($1::uuid[]) AND subject_kind IN ('fact','take') AND id > $2 ORDER BY id LIMIT ${SCAN_BATCH}`, [[...input.lifetimes], after]);
     if (!events.length) break;
     after = Number(events[events.length - 1]!.id);
     for (const e of events) { if (e.claim) claims.add(e.claim); if (e.claim_fp) fps.add(e.claim_fp); }
@@ -254,7 +275,18 @@ export async function pagePurgeClaims(tx: Pick<BrainEngine, 'listPagePurgeLiveCl
   return { claims: [...claims].filter(c => c.trim()), fps: [...fps] };
 }
 
-/** The stream slug of each derived row (fact: its fence page or entity; take: its page; page: itself). */
+/** The owning source and stream slug of each derived row (fact: its fence page or entity; take: its page; page: itself). */
+export async function derivedStreamRows(tx: Pick<BrainEngine, 'executeRaw'>, rows: readonly DerivedRow[], sourceId?: string): Promise<Array<{ ref: string; sourceId: string; slug: string }>> {
+  if (!rows.length) return [];
+  const ids = (table: string) => rows.filter(r => r.table === table && /^\d+$/.test(r.id)).map(r => Number(r.id));
+  const found = await tx.executeRaw<{ ref: string; source_id: string; slug: string }>(`SELECT 'facts:' || id AS ref, source_id, COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts
+      WHERE ($1::text IS NULL OR source_id = $1) AND id = ANY($2::bigint[]) AND COALESCE(source_markdown_slug, entity_slug) IS NOT NULL
+    UNION ALL SELECT 'takes:' || k.id, p.source_id, p.slug FROM takes k JOIN pages p ON p.id = k.page_id WHERE ($1::text IS NULL OR p.source_id = $1) AND k.id = ANY($3::bigint[])
+    UNION ALL SELECT 'pages:' || id, source_id, slug FROM pages WHERE ($1::text IS NULL OR source_id = $1) AND id = ANY($4::int[])`, [sourceId ?? null, ids('facts'), ids('takes'), ids('pages')]);
+  return found.map(r => ({ ref: r.ref, sourceId: r.source_id, slug: r.slug }));
+}
+
+/** The stream slug of each derived row in `sourceId` (fact: its fence page or entity; take: its page; page: itself). */
 export async function derivedStreamSlugs(tx: Pick<BrainEngine, 'listDerivedStreamSlugs'>, sourceId: string, rows: readonly DerivedRow[]): Promise<Map<string, string>> {
   const ids = (table: string) => rows.filter(r => r.table === table && /^\d+$/.test(r.id)).map(r => Number(r.id));
   const found = await tx.listDerivedStreamSlugs(sourceId, ids('facts'), ids('takes'), ids('pages'));
@@ -263,63 +295,92 @@ export async function derivedStreamSlugs(tx: Pick<BrainEngine, 'listDerivedStrea
 
 export interface DerivedTarget { ref: string; slug: string; draft: Omit<BeliefEventDraft, 'eventType' | 'cause' | 'value'> }
 
-/** Maps each derived row to its logical key, before the walk hides it (an expired fact leaves the stream's state). */
-export async function derivedBeliefTargets(tx: BrainEngine, sourceId: string, rows: readonly DerivedRow[]): Promise<DerivedTarget[]> {
-  const source = await readLedgerSource(tx, sourceId);
-  if (!rows.length || !source) return [];
-  const slugs = await derivedStreamSlugs(tx, sourceId, rows);
-  const streams = [...new Set(slugs.values())];
-  if (!streams.length) return [];
-  const state = await readBeliefState(tx, sourceId, streams);
-  const lifetimes = await resolveLifetimes(tx, pageNeeds(sourceId, source.incarnation, state));
-  const subjects = keyedSubjects({ incarnation: source.incarnation, lifetimes, pagesBySlug: new Map(state.pages.map(p => [p.slug, p])) }, state,
-    id => state.pages.find(p => p.id === id)?.visible === false ? 'private' : 'world');
+/** Maps each derived row to its logical key, before the walk hides it (an expired fact leaves the stream's state). With `allSources`, resolves cross-source derived rows in every owning source that has belief events. */
+export async function derivedBeliefTargets(tx: BrainEngine, sourceId: string, rows: readonly DerivedRow[], opts: { allSources?: boolean } = {}): Promise<DerivedTarget[]> {
+  if (!rows.length) return [];
+  const located = await derivedStreamRows(tx, rows, opts.allSources ? undefined : sourceId);
+  if (!located.length) return [];
+  const bySource = new Map<string, Map<string, string>>();
+  for (const r of located) {
+    let m = bySource.get(r.sourceId);
+    if (!m) { m = new Map(); bySource.set(r.sourceId, m); }
+    m.set(r.ref, r.slug);
+  }
   const out: DerivedTarget[] = [];
-  for (const row of rows) {
-    const ref = `${row.table}:${row.id}`, slug = slugs.get(ref);
-    if (!slug) continue;
-    const page = state.pages.find(p => p.slug === slug) ?? null;
-    const lifetime = page ? lifetimes.get(page.id) ?? null : null;
-    const base = { sourceId, incarnation: source.incarnation, lifetime, slug, stream: slug, stateHash: '', tierBasis: 'row' as const };
-    if (row.table === 'pages' && page && lifetime) {
-      out.push({ ref, slug, draft: { ...base, subjectKind: 'page', subjectKey: pageKey(lifetime), trustTier: page.tier, visibility: page.visible ? 'world' : 'private' } });
-      continue;
+  for (const targetSource of [...bySource.keys()].sort()) {
+    if (opts.allSources && !(await sourceHasBeliefEvents(tx, targetSource))) continue;
+    const source = await readLedgerSource(tx, targetSource);
+    if (!source) continue;
+    const slugs = bySource.get(targetSource)!;
+    const streams = [...new Set(slugs.values())];
+    const state = await readBeliefState(tx, targetSource, streams);
+    const lifetimes = await resolveLifetimes(tx, pageNeeds(targetSource, source.incarnation, state));
+    const subjects = keyedSubjects({ incarnation: source.incarnation, lifetimes, pagesBySlug: new Map(state.pages.map(p => [p.slug, p])) }, state,
+      id => state.pages.find(p => p.id === id)?.visible === false ? 'private' : 'world');
+    for (const row of rows) {
+      const ref = `${row.table}:${row.id}`, slug = slugs.get(ref);
+      if (!slug) continue;
+      const page = state.pages.find(p => p.slug === slug) ?? null;
+      const lifetime = page ? lifetimes.get(page.id) ?? null : null;
+      const base = { sourceId: targetSource, incarnation: source.incarnation, lifetime, slug, stream: slug, stateHash: '', tierBasis: 'row' as const };
+      if (row.table === 'pages' && page && lifetime) {
+        out.push({ ref, slug, draft: { ...base, subjectKind: 'page', subjectKey: pageKey(lifetime), trustTier: page.tier, visibility: page.visible ? 'world' : 'private' } });
+        continue;
+      }
+      const kind = row.table === 'facts' ? 'fact' : row.table === 'takes' ? 'take' : null;
+      const subject = kind ? subjects.find(s => s.kind === kind && s.rowIds.includes(Number(row.id))) : undefined;
+      if (subject) out.push({ ref, slug, draft: { ...base, subjectKind: subject.kind, subjectKey: subject.key, trustTier: subject.tier || 'unknown',
+        visibility: subject.visibility, claimFp: subject.claimFp } });
     }
-    const kind = row.table === 'facts' ? 'fact' : row.table === 'takes' ? 'take' : null;
-    const subject = kind ? subjects.find(s => s.kind === kind && s.rowIds.includes(Number(row.id))) : undefined;
-    if (subject) out.push({ ref, slug, draft: { ...base, subjectKind: subject.kind, subjectKey: subject.key, trustTier: subject.tier || 'unknown',
-      visibility: subject.visibility, claimFp: subject.claimFp } });
   }
   return out;
 }
 
-/** Pass 3: one `derived.hidden` per hidden key, appended when coverage is active or the key already has events. */
+/** Pass 3: one `derived.hidden` per hidden key in each owning source, stamped with the post-hide stream `state_hash` so drift scans stay clean. */
 export async function appendDerivedHidden(tx: BrainEngine, input: { sourceId: string; request: string; publicationId: string; op: string;
   targets: readonly DerivedTarget[]; truncated: boolean; cause?: Record<string, unknown> }): Promise<number> {
   if (!input.targets.length || redactionFault === 'skip_derived_hidden') return 0;
-  const source = await readLedgerSource(tx, input.sourceId);
-  if (!source) return 0;
-  const keys = [...new Set(input.targets.map(t => t.draft.subjectKey))];
-  const known = new Set(await tx.listKnownBeliefSubjectKeys(input.sourceId, keys));
-  const active = coverageActive(source.coverage);
-  const seen = new Set<string>();
-  const drafts: BeliefEventDraft[] = [];
+  const bySource = new Map<string, DerivedTarget[]>();
   for (const t of input.targets) {
-    if (seen.has(t.draft.subjectKey) || (!active && !known.has(t.draft.subjectKey))) continue;
-    seen.add(t.draft.subjectKey);
-    drafts.push({ ...t.draft, eventType: 'derived.hidden', value: null, cause: { op: input.op, purge_request: input.request, row: t.ref,
-      ...(input.truncated ? { derived_walk: 'truncated' } : {}), ...input.cause } });
+    const list = bySource.get(t.draft.sourceId);
+    if (list) list.push(t);
+    else bySource.set(t.draft.sourceId, [t]);
   }
-  return appendBeliefEvents(tx, drafts, { publicationId: input.publicationId, origin: await readManagedMode(tx) ? 'live' : 'unmanaged', purgesPossible: true });
+  const origin = await readManagedMode(tx) ? 'live' : 'unmanaged';
+  let total = 0;
+  for (const targetSource of [...bySource.keys()].sort()) {
+    const source = await readLedgerSource(tx, targetSource);
+    if (!source) continue;
+    const group = bySource.get(targetSource)!;
+    const keys = [...new Set(group.map(t => t.draft.subjectKey))];
+    const known = new Set(await tx.listKnownBeliefSubjectKeys(targetSource, keys));
+    const active = coverageActive(source.coverage);
+    const seen = new Set<string>();
+    const kept: DerivedTarget[] = [];
+    for (const t of group) {
+      if (seen.has(t.draft.subjectKey) || (!active && !known.has(t.draft.subjectKey))) continue;
+      seen.add(t.draft.subjectKey);
+      kept.push(t);
+    }
+    if (!kept.length) continue;
+    const hashes = new Map<string, string>();
+    for (const slug of new Set(kept.map(t => t.slug))) {
+      hashes.set(slug, (await currentStateHash(tx, targetSource, source.incarnation, slug, { readOnly: true })).hash);
+    }
+    const drafts: BeliefEventDraft[] = kept.map(t => ({ ...t.draft, stateHash: hashes.get(t.slug) ?? '', eventType: 'derived.hidden', value: null,
+      cause: { op: input.op, purge_request: input.request, row: t.ref, ...(input.truncated ? { derived_walk: 'truncated' } : {}), ...input.cause } }));
+    total += await appendBeliefEvents(tx, drafts, { publicationId: input.publicationId, origin, purgesPossible: true });
+  }
+  return total;
 }
 
 export interface LedgerPurgeReport { purged_events: number; redacted_fields: RedactedField[]; live_carriers: RedactedField[]; version_carriers?: RedactedField[]; derived_hidden: number; derived_walk: 'complete' | 'truncated' }
 
 /** The logical key of one live fact or take row and its carrying-field values, for an owner release. */
 async function rowSubject(engine: BrainEngine, table: 'facts' | 'takes', id: number): Promise<{ sourceId: string; key: string; value: Record<string, unknown> } | null> {
-  const [row] = table === 'facts'
-    ? [await engine.readFactSubject(id)]
-    : await engine.executeRaw<{ source_id: string; slug: string | null }>('SELECT p.source_id, p.slug FROM takes k JOIN pages p ON p.id = k.page_id WHERE k.id = $1', [id]);
+  const [row] = await engine.executeRaw<{ source_id: string; slug: string | null }>(table === 'facts'
+    ? 'SELECT source_id, COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts WHERE id = $1'
+    : 'SELECT p.source_id, p.slug FROM takes k JOIN pages p ON p.id = k.page_id WHERE k.id = $1', [id]);
   if (!row?.slug) return null;
   const source = await readLedgerSource(engine, row.source_id);
   if (!source) return null;
@@ -335,7 +396,8 @@ async function rowSubject(engine: BrainEngine, table: 'facts' | 'takes', id: num
 export async function suppressedFields(engine: BrainEngine, table: 'facts' | 'takes', id: number): Promise<string[]> {
   const subject = await rowSubject(engine, table, id);
   if (!subject) return [];
-  const rows = await engine.readBeliefRedactions(subject.sourceId, [subject.key], []);
+  const rows = await engine.executeRaw<{ field: string; field_hash: string; released_hash: string | null }>(`SELECT field, field_hash, released_hash FROM belief_redactions
+    WHERE source_id = $1 AND subject_key = $2`, [subject.sourceId, subject.key]);
   return [...new Set(rows.filter(r => typeof subject.value[r.field] === 'string' && r.released_hash !== fieldHash(subject.value[r.field] as string)
     && r.field_hash !== fieldHash(subject.value[r.field] as string)).map(r => r.field))];
 }
@@ -354,9 +416,10 @@ export async function releaseSuppressedFields(engine: BrainEngine, table: 'facts
     const text = subject.value[field];
     if (typeof text !== 'string') continue;
     const hash = fieldHash(text);
-    const requests = await engine.releasePurgeRedactionsForField({ sourceId: subject.sourceId, subjectKey: subject.key, field, releasedBy, releasedHash: hash });
-    if (requests.length) released.push(field);
-    releases.push(...requests.map(purge_request => ({ field, purge_request, released_hash: hash })));
+    const rows = await engine.executeRaw<{ purge_request: string }>(`UPDATE belief_redactions SET released_by = $4::uuid, released_hash = $5 WHERE source_id = $1 AND subject_key = $2
+      AND field = $3 AND released_hash IS DISTINCT FROM $5 AND field_hash <> $5 RETURNING purge_request::text AS purge_request`, [subject.sourceId, subject.key, field, releasedBy, hash]);
+    if (rows.length) released.push(field);
+    releases.push(...rows.map(r => ({ field, purge_request: r.purge_request, released_hash: hash })));
   }
   if (releases.length) noteBelief({ kind: 'released', table, rowId: id, releases });
   return released;
