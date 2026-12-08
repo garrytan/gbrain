@@ -21,8 +21,9 @@ export async function quoteTimelineRows<T extends { page_id: number; summary: st
       if (!row.source) { visible.push(row); continue; }
       const sourceId = sourceByPage.get(row.page_id);
       if (sourceId === undefined) continue;
-      const key = `${sourceId}\u0000${row.source}`;
-      if (!hidden.has(key)) hidden.set(key, await remoteTargetHidden(ctx.engine, true, sourceId, row.source));
+      const source = await ctx.engine.resolveSlugWithAlias(row.source, sourceId);
+      const key = `${sourceId}\u0000${source}`;
+      if (!hidden.has(key)) hidden.set(key, await remoteTargetHidden(ctx.engine, true, sourceId, source));
       if (!hidden.get(key)) visible.push(row);
     }
     rows = visible;
