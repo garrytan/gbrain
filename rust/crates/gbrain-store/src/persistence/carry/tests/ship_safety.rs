@@ -292,3 +292,23 @@ fn ship_finish_checks_every_native_worktree_reference_and_deferred_refresh() {
     let error=s.carry_managed_finish(SEED,RUN,None).unwrap_err();
     assert!(error.message.contains("persistence_requests_deferred_refresh_id_fkey"),"{error:?}");
 }
+
+#[test]
+fn ship_two_finish_publications_share_one_complete_format() {
+    let root = std::env::temp_dir().join(format!("gbrain-carry-two-publish-{}",std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let s=Store::open_dir(&root,Default::default()).unwrap();
+    put_one(&s,"persistence_brain",brain_row_u5(&s));
+    let gate=std::sync::Arc::new(std::sync::Barrier::new(3));
+    std::thread::scope(|scope| {
+        let a=gate.clone();let b=gate.clone();let store=&s;
+        let first=scope.spawn(move || {a.wait();store.carry_managed_finish(SEED,RUN,None)});
+        let second=scope.spawn(move || {b.wait();store.carry_managed_finish(SEED,RUN,None)});
+        gate.wait();
+        assert_eq!(first.join().unwrap().unwrap(),second.join().unwrap().unwrap());
+    });
+    assert_eq!(format_brain_id(&root),U5);
+    drop(s);
+    assert_eq!(Store::open_dir(&root,Default::default()).unwrap().brain_id(),U5);
+    std::fs::remove_dir_all(root).unwrap();
+}

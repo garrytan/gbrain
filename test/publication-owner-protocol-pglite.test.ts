@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,17 +13,20 @@ import { SHARED_SKILLS_PERSISTENCE_SCHEMA_STATEMENTS } from '../src/core/shared-
 
 const home = mkdtempSync(join(tmpdir(), 'gbrain-publication-owner-'));
 
-afterEach(() => rmSync(home, { recursive: true, force: true }));
+let engine: PGLiteEngine;
+beforeAll(async () => {
+  engine = new PGLiteEngine();
+  await engine.connect({});
+  await engine.initSchema();
+  for (const statement of SHARED_SKILLS_PERSISTENCE_SCHEMA_STATEMENTS) await engine.executeRaw(statement);
+});
+afterAll(async () => {
+  await engine.disconnect();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test('PGLite publication guard rejects a registration held by a previous owner', async () => {
-  const engine = new PGLiteEngine();
   const root = join(home, 'content');
-  try {
-    await engine.connect({});
-    await engine.initSchema();
-    for (const statement of SHARED_SKILLS_PERSISTENCE_SCHEMA_STATEMENTS) {
-      await engine.executeRaw(statement);
-    }
     await makeGitFixture(home);
     mkdirSync(root);
     await engine.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,$2)', ['main', root]);
@@ -43,7 +46,4 @@ test('PGLite publication guard rejects a registration held by a previous owner',
     await expect(assertSharedSkillPersistence(engine, 'remote')).rejects.toMatchObject({
       code: 'writer_not_quiesced',
     });
-  } finally {
-    await engine.disconnect();
-  }
 });
