@@ -40,3 +40,11 @@ export const listFactsAboveWriter: Member<'listFactsAboveWriter'> = async (brain
   const rows: Array<{ id: number; trust_tier: string }> = await storeCall({ member: 'listFactsAboveWriter', slug, sourceId }, () => brain.listFactsAboveWriter(sourceId, slug));
   return rows.map(r => ({ id: Number(r.id), trust_tier: r.trust_tier }));
 };
+
+export const expireFenceFacts: Member<'expireFenceFacts'> = async (brain, sourceId, slug, incoming, ids) => {
+  await storeCall({ member: 'expireFenceFacts', slug, sourceId }, () => brain.expireFenceFacts(sourceId, slug, incoming, [...ids]));
+};
+
+export const refreshFenceFactFields: Member<'refreshFenceFactFields'> = async (brain, sourceId, slug, fieldRows) => {
+  await storeCall({ member: 'refreshFenceFactFields', slug, sourceId }, () => brain.refreshFenceFactFields(sourceId, slug, fieldRows));
+};
