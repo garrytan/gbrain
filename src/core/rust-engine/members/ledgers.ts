@@ -3,6 +3,9 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const LEDGER_MEMBERS = {
+  deletePurgedSlugHolds: 'pages',
+  listPageSecretOccurrences: 'pages',
+  deletePurgedSlugStoreRows: 'pages',
   listQuotedTakeRows: 'takes',
   readFactWithdrawalClaim: 'facts',
   planFactPurgeTakes: 'takes',

@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'listPageSecretOccurrences',
   'readLatestCatalogProvenanceAudit',
   'listAccessTokenRows',
   'matchSavedFacts',
@@ -162,6 +163,8 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  deletePurgedSlugHolds: 'ask the operator to inspect the purge receipt before another attempt; page reads alone cannot confirm auxiliary-store deletion',
+  deletePurgedSlugStoreRows: 'ask the operator to inspect the purge receipt before another attempt; page reads alone cannot confirm auxiliary-store deletion',
   deleteSourceRecord: 'listAllSources with archived sources included for the source before another attempt',
   persistOauthClientGrant: 'readOauthClientForUpdate for the client revision and readLatestCatalogProvenanceAudit for catalog grants before another attempt',
   deleteOauthTokenByHash: 'readOauthRefreshTokenForUpdate for known refresh hashes; this does not confirm access-token deletion, so ask the operator to inspect the receipt before another attempt',
