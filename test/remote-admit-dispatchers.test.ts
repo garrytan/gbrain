@@ -229,7 +229,7 @@ describe('(a) the frame kinds and the served call path', () => {
     cancel: { reason: 'names an id already admitted: validates it, then aborts queued or preparing work and takes no member', body: "{ const id = wireId(frame.id); if (!Number.isInteger(id)) { refuseMalformed(id, 'frame', 'cancel_id'); return; } queued.get(id)?.abort(); preparing.get(id)?.abort(); side.cancel(calls, id); cancelInTransaction(id); return; }" },
     cbresult: { reason: 'a callback answer: settles a pending call of this connection, takes no member (section e)', body: 'onCallbackResult(frame, tail); return;' },
     txn: { reason: 'a transaction frame (begin, commit, rollback): takes no member; field validation and the probe-token check run in onTxnFrame, and calls inside the transaction arrive as `call` frames',
-      body: "{ onTxnFrame(frame, probeCallRefusal(principal, 'txn', 'transaction', frame)); return; }" },
+      body: "{ const held = principal; void onTxnFrame(frame, probeCallRefusal(principal, 'txn', 'transaction', frame), held?.kind === 'member_token' ? () => txnGrantRefusal(side.engine, token!, held, opts.verify) : undefined).catch(refuseConnection); return; }" }, // a member key's begin and commit take the ordinary call's grant check (MUST-1)
     'repl_follow, repl_ack, repl_snap_window, repl_detach': { reason: 'follower frames: the follower session exists only for an owner token (section c); no member', body: 'follower?.onFrame(frame, tail); return;' },
     hello: { reason: 'a second hello is refused: the connection is closed', body: "refuseConnection(servedProtocol('frame_malformed', 'reason=second_hello')); return;" },
     default: { reason: 'an unknown kind is ignored (I-7): nothing runs', body: 'return;' },
@@ -344,7 +344,7 @@ describe('(b) held transactions: the dispatcher inside a transaction and the tra
       "if (ctx.callOpen?.(id) || ctx.callQueued?.(id)) { replyDirect(id, 'transaction', reusedId(id, 'transaction')); return; }",
       "if (probeRefusal) { replyDirect(id, 'transaction', probeRefusal); return; }",
       'const op = frame.op;',
-      "const stale = op === 'rollback' ? null : ctx.staleCredential();",
+      "const stale = op === 'rollback' ? null : (grantRefusal ? await grantRefusal() : null) ?? ctx.staleCredential();", // a member key's moved grant refuses too (MUST-1)
       "if (stale && op === 'begin') { replyDirect(id, 'transaction', stale); return; }",
     ]);
   });
@@ -619,6 +619,7 @@ describe('(d) the admission predicates: owner side, local versus remote, and eve
       'served/remote-whole-ops.ts | credentialRefusal': 'refuses an untrusted claimed credential before its remote whole operation runs',
       'served/session.ts | remoteCallRefusal': 'the served side: the same rule for a remote frame, before the dispatcher or a held transaction',
       'served/session.ts | staleCredential': 'refuses once a credential expired or its recheck failed; it admits nothing, only stops work',
+      'served/session.ts | txnGrantRefusal': 'refuses a member key\'s begin or commit once its grant moved, by the ordinary call\'s rule (MUST-1); it admits nothing, only stops work',
     });
     // Every caller of those predicates in src, one reason each: the client asks it only to decide what to mark or refuse itself.
     expectRuled(calls(sourceFiles(join(ROOT, 'src')), /^(ownerRemoteRefusal|remoteCallRefusal|probeCallRefusal|effectiveRemote|ownerRemoteCheckOn|ownerFloor|remoteWholeOperationCall|runInCallerScope)$/), {
@@ -786,7 +787,7 @@ describe('the transaction frame: its ops, its calls and the position a commit an
     // door of the begin, `parent.transaction`. The commit reads one position, through committedPosition (next test).
     expect([...new Set(collect(onTxn(), ts.isCallExpression).map(c => code(c.expression)))].sort()).toEqual([
       'Date.now', 'Number.isInteger', 'Object.assign', 'caps.has', 'clearTimeout', 'committedPosition', 'ctx.afterCommit', 'ctx.callOpen', 'ctx.callQueued',
-      'ctx.caps', 'ctx.caps().has', 'ctx.closed', 'ctx.redactReplicationPositions', 'ctx.staleCredential', 'encodeErr', 'encodeValue', 'ended.catch', 'newTransactionRerun', 'open.end.commit', 'open.end.rollback',
+      'ctx.caps', 'ctx.caps().has', 'ctx.closed', 'ctx.redactReplicationPositions', 'ctx.staleCredential', 'encodeErr', 'encodeValue', 'ended.catch', 'grantRefusal', 'newTransactionRerun', 'open.end.commit', 'open.end.rollback',
       'ownerIpcRefusal', 'parent.transaction', 'positionWire', 'randomUUID', 'refuseMalformed', 'refusedReusedId', 'replyDirect', 'reruns.delete', 'reruns.get', 'reruns.keys',
       'reruns.keys().next', 'reruns.set', 'reusedId', 'rollback', 'servedTransactionConflict', 'servedTransactionDeadline', 'setTimeout', 'settled.catch',
       'settled.then', 'settled.then(() => undefined, () => undefined).finally', 'timer.unref', 'txnSettled.delete', 'txnSettled.get', 'txnSettled.set',

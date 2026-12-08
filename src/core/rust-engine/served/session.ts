@@ -57,7 +57,7 @@ import { primaryFollowerSession, type FollowerServeOptions, type PrimaryFollower
 import { FOLLOWER_CAP } from './follower-frames.ts';
 import { MAX_REQUEST_WAITERS, REQUEST_ID, RequestTable, type StoredOutcome } from './requests.ts';
 import { ownerBusy, ownerResponseTooLarge } from '../owner-ipc/routes.ts';
-import { authGrantRevision } from '../../grants/token-revision.ts';
+import { sameGrantFence } from '../../grants/token-revision.ts';
 
 /** Whole operations a network client may not send: they name paths on the server host (decision 9). */
 /** How long a token recheck may run before the connection stops taking new work. */
@@ -505,7 +505,8 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
         return;
       }
       case 'cbresult': onCallbackResult(frame, tail); return;
-      case 'txn': { onTxnFrame(frame, probeCallRefusal(principal, 'txn', 'transaction', frame)); return; } // at once: a call frame sent before it holds its id from arrival (queued)
+      case 'txn': { const held = principal; // at once: a call frame sent before it holds its id from arrival (queued); a member key's begin and commit take the ordinary grant check (MUST-1)
+        void onTxnFrame(frame, probeCallRefusal(principal, 'txn', 'transaction', frame), held?.kind === 'member_token' ? () => txnGrantRefusal(side.engine, token!, held, opts.verify) : undefined).catch(refuseConnection); return; }
       case 'repl_follow': case 'repl_ack': case 'repl_snap_window': case 'repl_detach': follower?.onFrame(frame, tail); return;
       case 'hello': refuseConnection(servedProtocol('frame_malformed', 'reason=second_hello')); return;
       default: return; // unknown frame types are ignored (I-7)
@@ -539,6 +540,11 @@ async function grantHeld<T>(engine: BrainEngine, token: string, prepared: Authen
   return run() as Awaited<T>;
 }
 
+/** A member key's begin or commit: `grant_moved` when its grant moved since `held`, by the ordinary call's rule (MUST-1), else null. */
+async function txnGrantRefusal(engine: BrainEngine, token: string, held: AuthenticatedPrincipal, verify: VerifyDeps | undefined): Promise<Error | null> {
+  return (await grantMoved(engine, token, held, verify, 'transaction')) ? servedAuthRefused('grant_moved', 'transaction') : null;
+}
+
 /**
  * T-C1 (Scope::revalidate, rust scope.rs:208-219): a member key's grant held only its revision before, so a rebind,
  * group or label change, folder-rule narrowing or an owner change kept serving the stale record. The rechecked
@@ -546,11 +552,10 @@ async function grantHeld<T>(engine: BrainEngine, token: string, prepared: Authen
  * one catches every move at once; a failed recheck is a moved grant.
  */
 async function grantMoved(engine: BrainEngine, token: string, prepared: AuthenticatedPrincipal, verify: VerifyDeps | undefined, member: string): Promise<boolean> {
-  const revision = (p: AuthenticatedPrincipal) => authGrantRevision(p.grant);
   const shape = (p: AuthenticatedPrincipal) => JSON.stringify([p.record ?? null, p.claim ?? null, p.grant ?? null, p.ownerMember ?? null]);
   try {
     const now = await recheckToken(engine, token, prepared, verify);
-    return revision(now) !== revision(prepared) || shape(now) !== shape(prepared);
+    return !sameGrantFence(prepared.grant, now.grant) || shape(now) !== shape(prepared); // a skipped conversion is no move
   } catch { /* a failed recheck is a moved grant */ return true; }
 }
 

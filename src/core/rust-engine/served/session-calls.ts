@@ -279,8 +279,8 @@ export function sessionCalls(ctx: SessionCallsContext) {
   /** A cancel frame for a call running in a transaction the client holds: its request signal aborts. */
   const cancelInTransaction = (id: number) => txnCalls.get(id)?.abort(new DOMException('The caller cancelled the call.', 'AbortError'));
 
-  /** A transaction control frame; `probeRefusal` is the refusal of a probe-token peer, sent once the frame's fields are known good. */
-  const onTxnFrame = (frame: Record<string, unknown>, probeRefusal: Error | null) => {
+  /** A transaction control frame; `probeRefusal` is the refusal of a probe-token peer, sent once the frame's fields are known good; `grantRefusal` a member key's grant recheck (MUST-1). */
+  const onTxnFrame = async (frame: Record<string, unknown>, probeRefusal: Error | null, grantRefusal?: () => Promise<Error | null>) => {
     const id = wireId(frame.id);
     const txn = wireTxnRef(frame.txn);
     if (!Number.isInteger(id) || txn === null) { refuseMalformed(id, 'transaction', 'txn_fields'); return; }
@@ -288,9 +288,9 @@ export function sessionCalls(ctx: SessionCallsContext) {
     if (ctx.callOpen?.(id) || ctx.callQueued?.(id)) { replyDirect(id, 'transaction', reusedId(id, 'transaction')); return; }
     if (probeRefusal) { replyDirect(id, 'transaction', probeRefusal); return; }
     const op = frame.op;
-    // Begin and commit do work: once the credential stopped working they refuse, and a commit rolls back instead
-    // (review G2). Rollback always runs, so cleanup never needs a working credential.
-    const stale = op === 'rollback' ? null : ctx.staleCredential();
+    // Begin and commit do work: once the credential stopped working or the grant moved they refuse, and a commit rolls
+    // back instead (review G2). Rollback always runs, at once, so cleanup never needs a working credential.
+    const stale = op === 'rollback' ? null : (grantRefusal ? await grantRefusal() : null) ?? ctx.staleCredential();
     if (stale && op === 'begin') { replyDirect(id, 'transaction', stale); return; }
     if (op === 'begin') {
       if (!caps.has('txn')) { replyDirect(id, 'transaction', ownerIpcRefusal('transaction', 'transactions do not cross the connection to this brain server yet')); return; }
