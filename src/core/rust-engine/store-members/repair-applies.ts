@@ -27,8 +27,34 @@ export const restoreConsolidationTie: Member<'restoreConsolidationTie'> = (brain
   storeCall({ member: 'restoreConsolidationTie' }, () => brain.restoreConsolidationTie({ source_id: tie.source_id, id: tie.id,
     entity_slug: tie.entity_slug, take_id: tie.take_id, valid_from: timeText(tie.valid_from) }));
 
+export const listLiveDuplicateRows: Member<'listLiveDuplicateRows'> = (brain, sourceId, ids, visibility, fingerprint) =>
+  storeCall({ member: 'listLiveDuplicateRows' }, () =>
+    brain.listLiveDuplicateRows({ sourceId, ids: wholeIds('listLiveDuplicateRows', ids), visibility, fingerprint }));
+
+export const supersedeDuplicateFacts: Member<'supersedeDuplicateFacts'> = (brain, sourceId, ids, keptId, visibility, fingerprint) =>
+  storeCall({ member: 'supersedeDuplicateFacts' }, () =>
+    brain.supersedeDuplicateFacts({ sourceId, ids: wholeIds('supersedeDuplicateFacts', ids), keptId, visibility, fingerprint }));
+
+export const linkStruckDuplicateFacts: Member<'linkStruckDuplicateFacts'> = (brain, sourceId, ids, keptId) =>
+  storeCall({ member: 'linkStruckDuplicateFacts' }, () =>
+    brain.linkStruckDuplicateFacts({ sourceId, ids: wholeIds('linkStruckDuplicateFacts', ids), keptId }));
+
+export const listCommittedRestorePages: Member<'listCommittedRestorePages'> = (brain, sourceIds, slugs, hash, requestIds) =>
+  storeCall({ member: 'listCommittedRestorePages' }, () =>
+    brain.listCommittedRestorePages({ sourceIds: [...sourceIds], slugs: [...slugs], hash, requestIds: [...requestIds] }));
+
 export const listActivePositionedFactIds: Member<'listActivePositionedFactIds'> = (brain, ids) =>
   storeCall({ member: 'listActivePositionedFactIds' }, () => brain.listActivePositionedFactIds(wholeIds('listActivePositionedFactIds', ids)));
+
+export const readFactRestorePage: Member<'readFactRestorePage'> = (brain, sourceId, slug) =>
+  storeCall({ member: 'readFactRestorePage' }, () => brain.readFactRestorePage(sourceId, slug));
+
+export const restoreExtractorFact: Member<'restoreExtractorFact'> = (brain, sourceId, id, rowNum, expiredAt) =>
+  storeCall({ member: 'restoreExtractorFact' }, () => brain.restoreExtractorFact({ sourceId, id, rowNum, expiredAt }));
+
+export const moveFactClaimDates: Member<'moveFactClaimDates'> = (brain, sourceId, rows) =>
+  storeCall({ member: 'moveFactClaimDates' }, () =>
+    brain.moveFactClaimDates({ sourceId, rows: rows.map(({ id, valid_from, date }) => ({ id, valid_from, date })) }));
 
 /** No store call: a store write transaction holds the whole store until it ends, as the SQL's `FOR UPDATE` holds the rows. */
 export const lockApprovedFacts: Member<'lockApprovedFacts'> = async (_brain, _sourceId, ids) => {
@@ -55,3 +81,12 @@ export const listPageAccessKeys: Member<'listPageAccessKeys'> = (brain, pageIds)
   const honorAliases = privateSnapshotFilterFragment('p').includes(privacyAliasSql('p'));
   return storeCall({ member: 'listPageAccessKeys' }, () => brain.listPageAccessKeys({ ids: wholeIds('listPageAccessKeys', pageIds), honorAliases }));
 };
+
+export const detachFenceRowFacts: Member<'detachFenceRowFacts'> = (brain, sourceId, slug, rowNum) =>
+  storeCall({ member: 'detachFenceRowFacts' }, () => brain.detachFenceRowFacts({ sourceId, slug, rowNum }));
+
+export const hasDatabaseOnlyClaim: Member<'hasDatabaseOnlyClaim'> = (brain, sourceId, entitySlug, fact) =>
+  storeCall({ member: 'hasDatabaseOnlyClaim' }, () => brain.hasDatabaseOnlyClaim({ sourceId, entitySlug, fact }));
+
+export const readSourceCloneRow: Member<'readSourceCloneRow'> = (brain, sourceId) =>
+  storeCall({ member: 'readSourceCloneRow' }, () => brain.readSourceCloneRow(sourceId));

@@ -1,3 +1,4 @@
+import type { RepairBusyRows } from './engine-sql/repair-busy.ts';
 import type { RetiredChunkVectorRow, SegmentedProjectionPage } from './engine-sql/segmented-writes.ts';
 import type { ReadStatementMembers } from './engine-members/read-statements.ts';
 import type { FactsStatementMembers } from './engine-members/facts-statements.ts';
@@ -1915,6 +1916,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   listSourceHoldRecords(op: string, opts?: SourceHoldQuery): Promise<SourceHoldRecordRow[]>;
   /** Adds paths to a Git source's retry request, once each in byte order, stamped `requestedAt` (engine-sql/git-holds.ts). */
   requestGitHoldRetry(sourceId: string, incarnation: string, paths: readonly string[], requestedAt: string): Promise<void>;
+  /** A repair's busy-set rows: the source's open requests, its unfinished sync cursors and held paths (engine-sql/repair-busy.ts). */
+  readRepairBusyRows(sourceId: string, incarnation: string): Promise<RepairBusyRows>;
   /** The checkpoints stamped more than `ttlDays` days ago and not exempt deleted with their paths; how many (op-checkpoint.ts purgeStaleCheckpoints). */
   purgeStaleCheckpoints(ttlDays: number): Promise<number>;
   /** The request, OAuth client, legacy token and local writer rows that name write attributions (ops/attribution.ts). */
@@ -3035,6 +3038,9 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   clearOntologySlots(ids: number[]): Promise<void>;
   /** Deletes the dropped ontology rows. Writes facts. */
   deleteRekeyLosers(ids: number[]): Promise<void>;
+  /** `repair ontology-facts`: the ontology rows of these sources that carry the fence step's signature, with their class flags. Reads facts. */
+  /** `repair ontology-facts --apply`: restores one observation only while its row number, page and expiry are as previewed; returns the restored row, none when it changed. Writes facts. */
+  restoreOntologyFact(row: OntologyRepairSql.OntologyFactRestore): Promise<Array<{ id: number | string; expired: boolean }>>;
 
   // Raw data
   /**

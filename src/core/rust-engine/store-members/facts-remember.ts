@@ -44,6 +44,12 @@ export const readFactEntitySlugById: Member<'readFactEntitySlugById'> = async (b
   return storeCall({ member: 'readFactEntitySlugById' }, () => brain.readFactEntitySlugById({ id }));
 };
 
+export const listFactRowsByIds: Member<'listFactRowsByIds'> = async (brain, sourceIds, ids) => {
+  for (const id of ids) wholeId('listFactRowsByIds', id);
+  const rows: Row[] = await storeCall({ member: 'listFactRowsByIds' }, () => brain.listFactRowsByIds({ sourceIds: [...sourceIds], ids: [...ids] }));
+  return rows.map(fact) as never;
+};
+
 export const readFactVisibility: Member<'readFactVisibility'> = async (brain, id, sourceId) => {
   wholeId('readFactVisibility', id);
   return storeCall({ member: 'readFactVisibility', sourceId }, () => brain.readFactVisibility({ id, sourceId }));

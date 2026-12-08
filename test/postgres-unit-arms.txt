@@ -205,6 +205,7 @@ test/engine-parity/collate-schema-pack-samples.test.ts
 test/engine-parity/collate-slug-sources.test.ts
 test/engine-parity/collate-ties.test.ts
 test/engine-parity/config-ingest.test.ts
+test/engine-parity/connect-gate.test.ts
 test/engine-parity/connector-sync-stamp.test.ts
 test/engine-parity/content-setup.test.ts
 test/engine-parity/credential-grant-writes.test.ts
@@ -222,6 +223,7 @@ test/engine-parity/doctor-brain.test.ts
 test/engine-parity/doctor-checkpoints.test.ts
 test/engine-parity/doctor-join-checks.test.ts
 test/engine-parity/doctor-pages.test.ts
+test/engine-parity/doctor-persistence.test.ts
 test/engine-parity/doctor-sync.test.ts
 test/engine-parity/dream-config-members.test.ts
 test/engine-parity/dream-cycle-sites.test.ts
@@ -233,6 +235,7 @@ test/engine-parity/entity-card-option-reads.test.ts
 test/engine-parity/entity-card-references.test.ts
 test/engine-parity/entity-card-timeline.test.ts
 test/engine-parity/entity-fuzzy.test.ts
+test/engine-parity/entity-identities.test.ts
 test/engine-parity/entity-names-siblings.test.ts
 test/engine-parity/entity-variants.test.ts
 test/engine-parity/extraction.test.ts
@@ -248,6 +251,7 @@ test/engine-parity/fact-trajectory-widening.test.ts
 test/engine-parity/fact-visibility-widening.test.ts
 test/engine-parity/facts-conversation-sites.test.ts
 test/engine-parity/facts-cycle.test.ts
+test/engine-parity/facts-unique-violation.test.ts
 test/engine-parity/facts.test.ts
 test/engine-parity/family-tail-sites.test.ts
 test/engine-parity/field-usage.test.ts
@@ -265,9 +269,11 @@ test/engine-parity/ignored-privacy-label-reads.test.ts
 test/engine-parity/import-command.test.ts
 test/engine-parity/import-path.test.ts
 test/engine-parity/import-writes.test.ts
+test/engine-parity/jobs-checks.test.ts
 test/engine-parity/jobs-health.test.ts
 test/engine-parity/jobs-insight.test.ts
 test/engine-parity/jobs-spend.test.ts
+test/engine-parity/jobs-status.test.ts
 test/engine-parity/jobs-subagent.test.ts
 test/engine-parity/jobs-wake.test.ts
 test/engine-parity/jobs-worker-liveness.test.ts
@@ -299,6 +305,7 @@ test/engine-parity/notifier.test.ts
 test/engine-parity/oauth-http.test.ts
 test/engine-parity/oauth-lifecycle.test.ts
 test/engine-parity/oauth-revocation.test.ts
+test/engine-parity/ontology-repair-sites.test.ts
 test/engine-parity/op-checkpoint.test.ts
 test/engine-parity/open-loops.test.ts
 test/engine-parity/open-pages.test.ts
@@ -316,6 +323,7 @@ test/engine-parity/page-purge-scrubs.test.ts
 test/engine-parity/page-purge-sweep.test.ts
 test/engine-parity/page-purge.test.ts
 test/engine-parity/page-read-options.test.ts
+test/engine-parity/page-repair-writes.test.ts
 test/engine-parity/page-snapshot-alias.test.ts
 test/engine-parity/page-twin.test.ts
 test/engine-parity/page-vector-flip.test.ts
@@ -327,6 +335,8 @@ test/engine-parity/persistence-binding-reads.test.ts
 test/engine-parity/person-duplicates.test.ts
 test/engine-parity/private-page-reads.test.ts
 test/engine-parity/purge-dry-run.test.ts
+test/engine-parity/purge-gazetteer.test.ts
+test/engine-parity/purge-plan.test.ts
 test/engine-parity/purge-receipt-members.test.ts
 test/engine-parity/purge-verify.test.ts
 test/engine-parity/purge-writes.test.ts
@@ -336,6 +346,7 @@ test/engine-parity/read-shared-revision.test.ts
 test/engine-parity/readable-fact-pages.test.ts
 test/engine-parity/reads-privacy.test.ts
 test/engine-parity/referrer-reads.test.ts
+test/engine-parity/repair-fence-records.test.ts
 test/engine-parity/repair-frontmatter-holds.test.ts
 test/engine-parity/repair-slug-spelling.test.ts
 test/engine-parity/resolve-reads.test.ts

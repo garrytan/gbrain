@@ -346,6 +346,7 @@ export const PAGES_MEMBERS = {
   listSourceHoldRecords: 'pages',
   // The Git sync hold writes and reads (engine-sql/git-holds.ts): hold rows are op checkpoints.
   requestGitHoldRetry: 'persistence_journal',
+  readRepairBusyRows: 'persistence_journal',
   purgeStaleCheckpoints: 'persistence_journal',
   purgeStaleAppliedCaptures: 'ingest_log',
   readHealthMemoClock: 'health',
