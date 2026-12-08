@@ -20,6 +20,7 @@
 
 import { stripKoreanParticle } from '../cjk.ts';
 import { parseIdentifier, textContainsIdentifier, type Identifier } from './identifier-query.ts';
+import { parseQueryOperators } from './query-operators.ts';
 import type { SearchResult } from '../types.ts';
 
 /** Maximum distinct query content terms evaluated per search/query call. */
@@ -341,54 +342,11 @@ function extractCjkTerms(run: string): string[] {
  * `identifier-query.ts`, skips websearch `-excluded` terms, and returns `[]`
  * for empty or stopword-only queries.
  */
-/** Strip PostgreSQL websearch_to_tsquery exclusions (`-word`, `- word`, `-(word)`, `- "phrase"`) while preserving quoted phrases and double-negated (`--word`, `- -word`) terms. */
-function stripWebsearchNegations(text: string): string {
-  let out = '';
-  let i = 0;
-  const n = text.length;
-  while (i < n) {
-    const ch = text[i]!;
-    if (ch === '"') {
-      const end = text.indexOf('"', i + 1);
-      const stop = end >= 0 ? end + 1 : n;
-      out += text.slice(i, stop);
-      i = stop;
-      continue;
-    }
-    const prev = i > 0 ? text[i - 1]! : ' ';
-    if (ch === '-' && (i === 0 || /[\s(]/.test(prev))) {
-      let dashes = 0;
-      let j = i;
-      while (j < n) {
-        if (text[j] === '-') { dashes++; j++; }
-        else if (/[\s(]/.test(text[j]!)) j++;
-        else break;
-      }
-      if (j >= n) { i = n; break; }
-      if (dashes % 2 === 0) {
-        out += ' ';
-        i = j;
-        continue;
-      }
-      const q = text[j]!;
-      if (q === '"' || q === "'") {
-        const close = text.indexOf(q, j + 1);
-        i = close >= 0 ? close + 1 : n;
-      } else {
-        while (j < n && !/[\s)"']/.test(text[j]!)) j++;
-        i = j;
-      }
-      out += ' ';
-      continue;
-    }
-    out += ch;
-    i++;
-  }
-  return out;
-}
-
 export function extractQueryContentTerms(query: string): QueryContentTerm[] {
-  const withoutNegated = stripWebsearchNegations(query.normalize('NFC').replace(REDACTED_MARKER_RE, ' '));
+  // Single-AST contract (sb2-09 PR 2, GST-5482): delegate operator/exclusion
+  // stripping to query-operators.ts so excluded -term/-"phrase"/path: tokens
+  // are never flagged missing while literal -5/--flag tokens stay positive.
+  const withoutNegated = parseQueryOperators(query.normalize('NFC').replace(REDACTED_MARKER_RE, ' '), { allowPathGlobs: true }).cleanQuery;
   const trimmed = withoutNegated.trim();
   if (!trimmed) return [];
 
