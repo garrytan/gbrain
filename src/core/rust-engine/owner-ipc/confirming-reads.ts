@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readLatestCatalogProvenanceAudit',
   'listAccessTokenRows',
   'matchSavedFacts',
   'countUncomparableFacts',
@@ -161,6 +162,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  persistOauthClientGrant: 'readOauthClientForUpdate for the client revision and readLatestCatalogProvenanceAudit for catalog grants before another attempt',
   deleteOauthTokenByHash: 'readOauthRefreshTokenForUpdate for known refresh hashes; this does not confirm access-token deletion, so ask the operator to inspect the receipt before another attempt',
   deleteOauthClientTokens: 'readOauthRefreshTokenForUpdate for known refresh hashes; this does not confirm access-token deletion, so ask the operator to inspect the receipt before another attempt',
   deleteOauthClientCodes: 'readOauthCodeForUpdate for each known code before another attempt',

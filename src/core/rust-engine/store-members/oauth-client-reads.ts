@@ -1,3 +1,5 @@
+import type {OauthClientGrantPersist} from '../../engine-sql/client-grants.ts';
+import {refusing} from './constraint-errors.ts';
 import type {ReceiptClientGrant} from '../../engine-sql/access-grants.ts';
 import {normalizeOauthClientRow,type OauthClientRow} from '../../engine-sql/oauth-clients.ts';
 import {storeCall,type StoreMember} from './common.ts';
@@ -40,3 +42,11 @@ export const listAccessTokenRows: StoreMember<[], Record<string, unknown>[]> = a
   return raw.map(r => ({ ...r, created_at: new Date(String(r.created_at)), last_used_at: asDate(r.last_used_at),
     revoked_at: asDate(r.revoked_at), reads_unscoped: asDate(r.reads_unscoped) }));
 };
+
+export const persistOauthClientGrant: StoreMember<[grant: OauthClientGrantPersist], boolean> = (brain, grant) => {
+  const { budget_usd_per_day, ...rest } = grant;
+  return refusing('persistOauthClientGrant', () => brain.persistOauthClientGrant({ ...rest, budget_usd_per_day: budget_usd_per_day === null ? null : Number(budget_usd_per_day) })) as Promise<boolean>;
+};
+
+export const readLatestCatalogProvenanceAudit: StoreMember<[clientId: string], unknown | null> = (brain, clientId) =>
+  storeCall({ member: 'readLatestCatalogProvenanceAudit' }, () => brain.readLatestCatalogProvenanceAudit(clientId)) as Promise<unknown | null>;

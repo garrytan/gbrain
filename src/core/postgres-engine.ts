@@ -1,3 +1,4 @@
+import type {OauthClientGrantPersist} from './engine-sql/client-grants.ts';
 import type {OauthTokenInsert} from './engine-sql/access-credentials.ts';
 import type {RelationshipKey} from './link-relationships.ts';
 import * as linkTemporalImpl from './engine-sql/link-temporal.ts';
@@ -1699,6 +1700,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   deleteOauthClientTokens(clientId: string) { return oauthRevocation.deleteOauthClientTokens(this, clientId); }
   deleteOauthTokenByHash(hash: string, clientId: string) { return oauthRevocation.deleteOauthTokenByHash(this, hash, clientId); }
   listAccessTokenRows() { return clientGrants.listAccessTokenRows(this); }
+  persistOauthClientGrant(grant: OauthClientGrantPersist) { return clientGrants.persistOauthClientGrant(this, grant); }
+  readLatestCatalogProvenanceAudit(clientId: string) { return clientGrants.readLatestCatalogProvenanceAudit(this, clientId); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this, { executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => this.executeRawDirect<T>(sql, params) }); }

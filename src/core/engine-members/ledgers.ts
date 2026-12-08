@@ -1,3 +1,4 @@
+import type {OauthClientGrantPersist} from '../engine-sql/client-grants.ts';
 import type {OauthTokenInsert} from '../engine-sql/access-credentials.ts';
 import type {OauthTokenRow} from '../engine-sql/access-credentials.ts';
 import type {OauthClientRow} from '../engine-sql/oauth-clients.ts';
@@ -17,6 +18,8 @@ import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 
 export interface LedgerMembers {
+  readLatestCatalogProvenanceAudit(clientId: string): Promise<unknown | null>;
+  persistOauthClientGrant(grant: OauthClientGrantPersist): Promise<boolean>;
   listAccessTokenRows(): Promise<Record<string, unknown>[]>;
   deleteOauthTokenByHash(hash: string, clientId: string): Promise<void>;
   deleteOauthClientTokens(clientId: string): Promise<void>;
