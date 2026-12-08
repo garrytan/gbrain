@@ -18,7 +18,7 @@ import { OWNER_IPC_TYPED_CONFIRMING_READS, OWNER_IPC_TYPED_READS } from './typed
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([ 'listPurgeProbeItems',
   ...OWNER_IPC_TYPED_READS,
   'readStoredBodyBytes', 'readPageBodySizes', 'readFieldUsageSamples', 'listFiles', 'getCodeTraversalCache',
-  'listSegmentedPages', 'hasWithdrawnFenceClaim', 'listPageTypesByIds',
+  'listSegmentedPages', 'hasWithdrawnFenceClaim',
   // The decide store: SELECTs only (getDecideProposal and getDecideReviewProposal may lock the row, released when
   // the call ends).
   'readDecideState', 'dailyDecideSpend', 'listDecideSpendBySlot', 'listDecideReceiptStats', 'decideSlotUsage',
@@ -40,8 +40,6 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
-  worktreeClaimStore: 'nothing: the lock is released when the call ends, so running it again repeats no write',
-  writerAdminStore: 'nothing: the setting lasts only for the call, so running it again repeats no write',
   ...OWNER_IPC_TYPED_CONFIRMING_READS,
   executeRaw: 'a SELECT of the rows the statement changes', executeRawDirect: 'a SELECT of the rows the statement changes',
   runMigration: 'the brain schema version (gbrain doctor --json)', initSchema: 'the brain schema version (gbrain doctor --json)',
@@ -127,6 +125,7 @@ export const OWNER_IPC_WHOLE_OP_CONFIRMING_READS: Readonly<Record<string, string
   runOperation: 'getPage, readPageSnapshot, getTags or listFactsByEntity for the page the call named, or the write request the error names (readWriteRequestsByRequestId, readWriteRequest or readWriteRequestById); a rerun of runOperation with that same request id replays its receipt and never writes twice',
   snapshotStore: 'nothing: a snapshot writes only a new directory, so the brain is as it was; ask snapshotStatus for the operation id',
   snapshotStatus: 'nothing: it only reads what the owner remembers',
+  engineSwapFence: 'engineSwapFence with op read for the same run: install and accept are idempotent for one run, so run it again',
 };
 
 /**
@@ -136,6 +135,7 @@ export const OWNER_IPC_WHOLE_OP_CONFIRMING_READS: Readonly<Record<string, string
 export const OWNER_IPC_CONFIRMING_NOTES: Readonly<Record<string, string>> = {
   applyDecideReviewQueue: 'That read lists only due rows: a defer or clear that committed takes the row out of it, so a row still listed means the call did not commit, and an enqueue that committed shows its row.',
   applyDecideSweepDeferred: 'That read lists only due rows: a defer or clear that committed takes the row out of it, so a row still listed means the call did not commit. A defer of a fact that had no row is never listed, so the read cannot tell; a rerun of a defer that did commit only adds one attempt and pushes the next try back.',
+  upsertExtractRollupDay: 'Parallel extractions add to the same row, so that read cannot confirm this one delta, and a rerun can double-count the day: the rollup is a report-only cache that the JSONL audit can rebuild, and the rollup writer never reruns a call whose reply was lost.',
 };
 
 const MEMBER_TOKEN = /\b[a-z]+[A-Z]\w*\b/g;

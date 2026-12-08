@@ -1,22 +1,7 @@
-/**
- * BrainEngine parity — the reads and writes every default `importFromContent` makes before it writes a page.
- *
- * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: the import guards (managed-mode, strict-source, transaction settings, local writer identity, ledger
- *    source probe, source row, folder restriction, keyed config read) return the same observable result on every engine
- *    arm (PGLite always; Postgres with DATABASE_URL; a Rust arm later through test/engine-parity/harness.ts).
- *  - Regression: an engine that answers one of these guards differently (a malformed managed-mode row shape, a lock
- *    that is not taken, a settings read that skips the transaction, a source row missing a column) changes which writes
- *    a brain accepts; the Rust engine has no SQL, so each guard has to exist as a typed method it can implement.
- *  - Why existing coverage misses it: these statements ran through `executeRaw`, which the parity cases cannot call
- *    (D18), so no case compared them across engines.
- *  - Seam: none in the cases. Typed methods only (no executeRaw: D18); the fixtures that need rows no typed method
- *    creates (a second source, a folder rule, belief coverage) go through harness.ts behind the backend switch.
- *    Generated ids (the brain id, a source incarnation) are compared by shape, never by value; no serial id is compared.
- */
-import { describe, expect } from 'bun:test';
+
 import { createSource, enableBeliefCoverage, parityArms, restrictFolder } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { describe, expect } from 'bun:test';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -128,7 +113,7 @@ describe('engine parity: import path guards', () => {
   });
 
   parityTest('readTransactionSettings and applyTransactionSettings read and set settings inside the transaction only', { methods: ['readTransactionSettings', 'applyTransactionSettings', 'transaction'] }, async (engine) => {
-    const names = ['gbrain.parity_first', 'gbrain.parity_second'];
+    const names = ['gbrain.git_protocol', 'gbrain.persistence_protocol'];
     // A setting that was never set reads null, or an empty string once an earlier transaction on the connection set it.
     const blank = (values: Array<string | null>) => values.map(value => value ?? '');
     const before = blank(await engine.readTransactionSettings(names));
