@@ -23,7 +23,14 @@ import type { WriteRequestGroupInsert, WriteCancellation, WriteCancelResult, Wri
 
 import type { OverdueHoldKind } from '../engine-sql/persistence-owner-scans.ts';
 
+import type { GenerationRowKey, LiveGenerationRow } from '../engine-sql/derived-generations.ts';
+import type { GenerationRepairFilter, HeldGenerationListRow } from '../engine-sql/generation-repair.ts';
+
 export interface PersistenceMembers {
+  readLiveGenerationRow(key: GenerationRowKey): Promise<LiveGenerationRow | null>;
+  readGenerationRestored(key: GenerationRowKey): Promise<boolean>;
+  clearTieHeldGenerationRows(sourceId: string, kind: string, ownerPrefix: string): Promise<void>;
+  listHeldGenerationRows(sourceIds: readonly string[], kind: string, filter: GenerationRepairFilter): Promise<HeldGenerationListRow[]>;
   listOverdueHeldWrites<R = Record<string, unknown>>(hostId: string, maxWaitMs: number, hold: OverdueHoldKind, opts?: { signal?: AbortSignal }): Promise<R[]>;
   listOwnerRecoveryHeads<R = Record<string, unknown>>(hostId: string, excluded: readonly string[], opts?: { signal?: AbortSignal; direct?: boolean }): Promise<R[]>;
   listSourceLastCommits(sourceIds: readonly string[]): Promise<{ last_commit: string | null }[]>;

@@ -3,6 +3,10 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PERSISTENCE_MEMBERS = {
+  readLiveGenerationRow: 'persistence_journal',
+  readGenerationRestored: 'persistence_journal',
+  clearTieHeldGenerationRows: 'persistence_journal',
+  listHeldGenerationRows: 'persistence_journal',
   listOverdueHeldWrites: 'persistence_journal',
   listOwnerRecoveryHeads: 'persistence_journal',
   listSourceLastCommits: 'persistence_journal',

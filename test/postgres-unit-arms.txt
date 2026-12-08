@@ -179,6 +179,7 @@ test/engine-parity/fact-purge-writes-direct.test.ts
 test/engine-parity/facts.test.ts
 test/engine-parity/fence-checkpoint-writes.test.ts
 test/engine-parity/field-usage.test.ts
+test/engine-parity/generation-reads-direct.test.ts
 test/engine-parity/git-durability-store-direct.test.ts
 test/engine-parity/group-publish-direct.test.ts
 test/engine-parity/hidden-exact-identity.test.ts

@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readLiveGenerationRow', 'readGenerationRestored', 'listHeldGenerationRows',
   'readPageSizeRows',
   'listOverdueHeldWrites', 'listOwnerRecoveryHeads', 'listSourceLastCommits',
   'readBeliefRedactions',
@@ -72,6 +73,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  clearTieHeldGenerationRows: 'listHeldGenerationRows for the source and owner prefix before another attempt',
   holdPageEmbedding: 'readSourceRow and readPageSizeRows for the affected source; confirm before another attempt',
   insertSource: 'readSourceRow and readPageSizeRows for the affected source; confirm before another attempt',
   lockSourceForUpdate: 'readSourceRow and readPageSizeRows for the affected source; confirm before another attempt',
