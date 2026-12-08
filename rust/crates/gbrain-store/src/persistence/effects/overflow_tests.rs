@@ -34,7 +34,7 @@ fn seed_effect(s: &Store, id: i64) {
     }))
     .unwrap();
     s.write(|tx| {
-        for (key, value) in effect_entries_for_test(&[record]) {
+        for (key, value) in effect_entries_for_test(std::slice::from_ref(&record)) {
             tx.put(&key, &value)?;
         }
         Ok(())
