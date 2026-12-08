@@ -3,7 +3,7 @@
  * Declarations moved verbatim out of engine.ts; `BrainEngine` extends this interface, so the member set is unchanged.
  */
 import type { AccessTokenWriteGrant, AdmissionRate, ClaimedWriteRow, CompletedWriteRow, CounterRow, OAuthClientWriteGrant, PublicationEffectsSpec, WriteCompletion, WriteRequestInsert } from '../engine-sql/persistence-journal.ts';
-import type { CapacityForecastInputs, ProjectionJobRef } from '../engine-sql/persistence-housekeeping.ts';
+import type { CapacityForecastInputs, HousekeepingTurnClaim, ProjectionJobRef } from '../engine-sql/persistence-housekeeping.ts';
 import type { ClaimRelease, ClaimRenewal, SourceMembership } from '../engine-sql/persistence-claims.ts';
 import type { EffectClaimRef, EffectWorktreeOwner } from '../engine-sql/persistence-effect-worker.ts';
 import type { RequestEffectState } from '../engine-sql/persistence-effect-scans.ts';
@@ -15,6 +15,10 @@ import type { SegmentedGateEvidenceRow } from '../engine-sql/writer-versions.ts'
 import type { TerminalIntentCompaction } from '../engine-sql/persistence-journal.ts';
 
 export interface PersistenceMembers {
+  /** Lease this host's housekeeping turn if no live resident consumer blocks it. */
+  claimHousekeepingTurn(claim: HousekeepingTurnClaim, opts?: { signal?: AbortSignal; direct?: boolean }): Promise<boolean>;
+  /** Complete only a leased turn, leaving unrelated checkpoint records untouched. */
+  completeHousekeepingTurn(turn: { op: string; hostId: string }, opts?: { direct?: boolean }): Promise<void>;
   // Write-journal statements (engine-sql/persistence-journal.ts): the text journal.ts, limits.ts and held-reads.ts sent through executeRaw.
   /** The journal limit config rows, then one row with a null key: the largest page stored in segments, or 'unindexed'. */
   readJournalLimitRows(): Promise<Array<{ key: string | null; value: string | null }>>;

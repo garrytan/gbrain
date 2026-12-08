@@ -59,6 +59,8 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  claimHousekeepingTurn: 'readOpCheckpointKeys for that operation and host',
+  completeHousekeepingTurn: 'readOpCheckpointKeys for that operation and host',
   writeOpCheckpointKeys: 'readOpCheckpointKeys for that operation',
   appendOpCheckpointPaths: 'readOpCheckpointKeys for that operation',
   deleteOpCheckpointPaths: 'readOpCheckpointKeys for that operation',

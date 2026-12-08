@@ -10,7 +10,7 @@
  * against the fragments the callers build it from. Decisions and arithmetic stay with the callers.
  */
 import type { LegacyUnscopedRead } from './brands.ts';
-import type { SqlExecutor } from './executor.ts';
+import type { QueryOpts, SqlExecutor } from './executor.ts';
 
 /**
  * `compactWriteReceiptsDetailed`'s listing (`UNRESOLVED_CALLER_REFUSAL_SQL('r')`, `OPEN_SYNC_CURSOR_EXCLUSION('r')` and
@@ -152,4 +152,35 @@ export interface ProjectionJobRef { sourceIncarnation: string; slug: string; rev
 /** Deletes the job when it is still queued at `job.revision`. */
 export async function deleteProjectionJob(exec: SqlExecutor, job: ProjectionJobRef): Promise<void> {
   await exec.executeRaw(DELETE_PROJECTION_JOB_SQL, [job.sourceIncarnation, job.slug, job.revision]);
+}
+
+/** `claimHousekeepingTurn`: $1 op, $2 host id, $3 interval ms, $4 resident consumer kinds, $5 consumer live ms, $6 lease ms. */
+export const CLAIM_HOUSEKEEPING_TURN_SQL = `WITH claim AS (
+      INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
+      SELECT $1::text, $2::text, '["leased"]'::jsonb, now() WHERE NOT EXISTS (SELECT 1 FROM persistence_consumers WHERE host_id=$2::text::uuid
+        AND kind=ANY($4::text[]) AND mode IN ('full','promoted') AND renewed_at > now() - ($5::integer * interval '1 millisecond'))
+      ON CONFLICT (op, fingerprint) DO UPDATE SET updated_at=now(), completed_keys='["leased"]'::jsonb
+      WHERE op_checkpoints.updated_at <= now() - (CASE WHEN op_checkpoints.completed_keys='["done"]'::jsonb THEN $3::bigint ELSE $6::bigint END
+        * interval '1 millisecond') RETURNING 1)
+    SELECT EXISTS (SELECT 1 FROM claim) AS claimed`;
+
+/** `completeHousekeepingTurn`: $1 op, $2 host id. */
+export const COMPLETE_HOUSEKEEPING_TURN_SQL = `UPDATE op_checkpoints SET completed_keys='["done"]'::jsonb, updated_at=now()
+    WHERE op=$1 AND fingerprint=$2 AND completed_keys='["leased"]'::jsonb`;
+
+/** A turn claim: the checkpoint op, this host, the interval after a finished turn, the lease, and which live consumers block it. */
+export interface HousekeepingTurnClaim {
+  op: string; hostId: string; intervalMs: number; leaseMs: number; consumerKinds: readonly string[]; consumerLiveMs: number;
+}
+
+/** True when this host's turn was free and is now leased to the caller. */
+export async function claimHousekeepingTurn(exec: SqlExecutor, claim: HousekeepingTurnClaim, opts?: QueryOpts): Promise<boolean> {
+  const [row] = await exec.executeRaw<{ claimed: boolean }>(CLAIM_HOUSEKEEPING_TURN_SQL,
+    [claim.op, claim.hostId, claim.intervalMs, [...claim.consumerKinds], claim.consumerLiveMs, claim.leaseMs], opts);
+  return row?.claimed === true;
+}
+
+/** Marks the host's leased turn finished. */
+export async function completeHousekeepingTurn(exec: SqlExecutor, turn: { op: string; hostId: string }, opts?: QueryOpts): Promise<void> {
+  await exec.executeRaw(COMPLETE_HOUSEKEEPING_TURN_SQL, [turn.op, turn.hostId], opts);
 }

@@ -54,6 +54,7 @@ import * as persistenceIdentity from './persistence-identity.ts';
 import * as persistence from './persistence.ts';
 import * as writerAdmin from './writer-admin.ts';
 import * as access from './access.ts';
+import * as housekeeping from './housekeeping.ts';
 
 /** Schema is created when the store opens (rust/README.md, `brain.open`), so there is nothing left for initSchema to run. */
 const initSchema: StoreMember<[], void> = async () => undefined;
@@ -78,7 +79,7 @@ export const STORE_MEMBERS = {
   // Import-path members: source and resolver reads, persistence identity and mode, cycle locks, the seal read.
   ...cliSources, ...cliReadsImport, ...cliEntities, ...importMembers, ...jobs, ...persistenceIdentity, ...persistence, ...writerAdmin,
   // Access reads the store answers (rust/docs/store/access-members.md).
-  ...access,
+  ...access, ...housekeeping,
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
 
 export type ServedMember = keyof typeof STORE_MEMBERS;

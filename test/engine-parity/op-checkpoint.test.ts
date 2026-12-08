@@ -62,4 +62,19 @@ describe('engine parity: operation checkpoints', () => {
     return out;
   });
 
+
+  const HOST = '00000000-0000-4000-8000-0000000000c5';
+  parityTest('a housekeeping turn row is the same op_checkpoints row a checkpoint read sees', {
+    methods: ['claimHousekeepingTurn', 'completeHousekeepingTurn', 'readOpCheckpointKeys'],
+  }, async (engine) => {
+    await engine.claimHousekeepingTurn({ op: 'parity-housekeeping', hostId: HOST, intervalMs: 60_000, leaseMs: 3_600_000,
+      consumerKinds: ['serve', 'sync'], consumerLiveMs: 30_000 });
+    const leased = await engine.readOpCheckpointKeys('parity-housekeeping', HOST);
+    expect(await engine.claimHousekeepingTurn({ op: 'parity-housekeeping', hostId: HOST, intervalMs: 60_000, leaseMs: 3_600_000, consumerKinds: ['serve', 'sync'], consumerLiveMs: 30_000 })).toBe(false);
+    await engine.completeHousekeepingTurn({ op: 'parity-housekeeping', hostId: HOST });
+    const done = await engine.readOpCheckpointKeys('parity-housekeeping', HOST);
+    expect(leased).toEqual({ keys: ['leased'], corruptParent: false });
+    expect(done).toEqual({ keys: ['done'], corruptParent: false });
+    return { leased, done };
+  });
 });

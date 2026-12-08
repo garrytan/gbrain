@@ -3,6 +3,8 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const PERSISTENCE_MEMBERS = {
+  claimHousekeepingTurn: 'persistence_journal',
+  completeHousekeepingTurn: 'persistence_journal',
   setWriteContext: 'persistence_journal',
   readWriterSlugFence: 'persistence_journal',
   // The remote links effect and its batch re-arm (engine-sql/remote-links.ts).

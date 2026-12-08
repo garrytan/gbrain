@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 349/592
+# covered: 351/594
 # mention_pass: 0/1
 # belief_purge: 0/2
 # connect_gate: 0/2
@@ -18,7 +18,7 @@
 # trust: 0/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 7/41
+# persistence_journal: 9/43
 # facts_recall: 0/1
 # facts_trust: 1/6
 # purge_plan: 0/3
@@ -130,6 +130,8 @@ writeOpCheckpointRecords	persistence_journal	yes	2	no	yes	yes	serves
 readOpCheckpointRecord	persistence_journal	yes	2	no	yes	yes	serves
 declarePersistence	persistence_journal	no	0	no	-	-	-
 requireSynchronousCommit	persistence_journal	no	0	no	-	-	-
+claimHousekeepingTurn	persistence_journal	yes	1	no	yes	yes	serves
+completeHousekeepingTurn	persistence_journal	yes	1	no	yes	yes	serves
 readJournalLimitRows	persistence_journal	no	0	no	-	-	-
 readSourcePurgeEpoch	persistence_journal	no	0	no	-	-	-
 readWriteRequest	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
@@ -639,7 +641,7 @@ listActiveAccessMembers	write_misc	no	0	no	-	-	-
 hasLabelledOnlyMember	write_misc	no	0	no	-	-	-
 hasNonOwnerAccessHolder	write_misc	no	0	no	-	-	-
 listAccessTokens	write_misc	no	0	no	-	-	-
-readOpCheckpointKeys	write_misc	yes	1	no	yes	yes	serves
+readOpCheckpointKeys	write_misc	yes	2	no	yes	yes	serves
 deleteOpCheckpoint	write_misc	yes	1	no	yes	yes	serves
 readHealthMemoClock	write_misc	no	0	no	-	-	-
 listSynopsisSourceIds	write_misc	no	0	no	-	-	-
