@@ -1,3 +1,4 @@
+import type * as SegmentedPurgeWritesSql from '../engine-sql/segmented-purge-writes.ts';
 import type * as PurgeStoresSql from '../engine-sql/purge-stores.ts';
 
 import type { DurablePersistenceSettings } from '../engine-sql/persistence-declaration.ts';
