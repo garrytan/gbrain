@@ -3,6 +3,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const RECORDS_MEMBERS = {
+  getRawData: 'raw_data',
   // takes
   addTakesBatch: 'takes',
   updateTakeEmbeddings: 'takes',
