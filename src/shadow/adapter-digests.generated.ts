@@ -117,7 +117,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/tags.ts", "9c52dd16755fd41eab2d0afcddb196a17e8864e59ce823d6a42717f1f8085521"],
 
-  ["store-members/takes.ts", "5f15ee50d268b5a957d8c2909877a7a6cca9f063619d9e96c2bbfe67b974e5a4"],
+  ["store-members/takes.ts", "908635c55a4703c783f9323ade2e1c5213c04933fbfbf90ed90e11dc12f5dc2a"],
 
   ["store-members/timeline-queries.ts", "8ab0b0ea7be99e52852aa23c6c53aa606a0e861171e93dc04d312f0e9e84aecb"],
 
@@ -125,7 +125,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/transactions.ts", "16d02f8fa56bd1790b792e1198fed57408f1bf674d9e42e8d52f2d907f3aaf25"],
 
-  ["store-members/vectors.ts", "b0aaa286aaf4fded3dc22da773c8e3074b11bd5949e57a6451e497b83b1254de"],
+  ["store-members/vectors.ts", "9298adf1d270abf111bebc53144f2fcc300540c41d6d7c96e5a27638765e5832"],
 
   ["store-members/versions.ts", "8461469b7d8a381fbaa62f23ea784605217442a3f3650b4de013c717fa1ec0fb"],
 

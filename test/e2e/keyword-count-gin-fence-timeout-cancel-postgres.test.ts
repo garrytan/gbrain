@@ -12,9 +12,10 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import postgres from '#postgres';
-import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import type { SearchOpts } from '../../src/core/types.ts';
 import { hybridSearch } from '../../src/core/search/hybrid.ts';
+import { withRequestSignal } from '../../src/core/request-signal.ts';
 import { countKeywordMatches, KEYWORD_COUNT_TIMEOUT_MS, startKeywordCount } from '../../src/core/search/keyword-paging.ts';
 import { buildKeywordCountStatement, buildKeywordPagesStatement } from '../../src/core/search/keyword-statement.ts';
 import { installFixtureChunks } from '../helpers/page-projection.ts';
@@ -40,10 +41,10 @@ describe('Postgres countKeywordPages GIN fence + timeout cancel + probe decoupli
   let close: () => Promise<void>;
   let side: ReturnType<typeof postgres>;
   let schemaName: string;
+  let isolatedUrl: string;
 
   beforeAll(async () => {
     const dbUrl = requirePostgresTestDatabase();
-    let isolatedUrl: string;
     ({ engine, databaseUrl: isolatedUrl, close } = await isolatedPersistencePostgres(dbUrl));
     const [{ s }] = await engine.executeRaw<{ s: string }>('SELECT current_schema() AS s');
     schemaName = s!;
@@ -235,6 +236,82 @@ describe('Postgres countKeywordPages GIN fence + timeout cancel + probe decoupli
       await release();
     }
     expect(await engine.countKeywordPages('midterm', { sourceIds: ['tiny-live'], excludePrivate: true })).toBe(3);
+  }, 45_000);
+
+  test('medium selective source (>1000 pages, <25% corpus share) stays on pageJoin instead of scanning the whole corpus', async () => {
+    await engine.executeRaw("INSERT INTO sources (id, name, archived) VALUES ('medium-selective', 'Medium Selective', false) ON CONFLICT (id) DO NOTHING");
+    await engine.executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version)
+      SELECT 'med/p-' || i, 'medium-selective', 'note', 'Med ' || i, 'x',
+        '00000000-0000-4000-8000-000000000001'::uuid,
+        '00000000-0000-4000-8000-000000000001'::uuid, 4
+      FROM generate_series(1, 1100) i`);
+    await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source)
+      SELECT p.id, 0, 'broadterm midterm medium scoped hit ' || p.id, 'compiled_truth'
+      FROM pages p WHERE p.source_id = 'medium-selective'`);
+    await engine.executeRaw('ANALYZE pages');
+    await engine.executeRaw('ANALYZE content_chunks');
+
+    const medStmt = buildKeywordCountStatement('broadterm', { sourceId: 'medium-selective', excludePrivate: true })!;
+    const medNodes = await explainPlan(medStmt.sql, medStmt.params);
+    const medExecuted = medNodes.filter(n => (n['Actual Loops'] ?? 0) > 0);
+    expect(medExecuted.some(n => n['Index Name'] === 'idx_chunks_search_vector')).toBe(false);
+    expect(await engine.countKeywordPages('broadterm', { sourceId: 'medium-selective', excludePrivate: true })).toBe(1100);
+
+    const domStmt = buildKeywordCountStatement('midterm', { sourceId: 'default', excludePrivate: true })!;
+    const domNodes = await explainPlan(domStmt.sql, domStmt.params);
+    const domExecuted = domNodes.filter(n => (n['Actual Loops'] ?? 0) > 0);
+    expect(domExecuted.some(n => n['Index Name'] === 'idx_chunks_search_vector')).toBe(true);
+    expect(domExecuted.some(n => n['Index Name'] === 'idx_chunks_page')).toBe(false);
+  }, 120_000);
+
+  test('expired queued count on a saturated pool cancels at checkout without discarding the live backend connection', async () => {
+    const pool1 = new PostgresEngine();
+    await pool1.connect({ database_url: isolatedUrl, poolSize: 1 });
+    try {
+      const [{ pid: pidBefore }] = await pool1.executeRaw<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      const busy = pool1.executeRaw('SELECT pg_sleep(1.0)');
+      // gstack-timing-ok: yields one tick so the single pool connection is checked out by pg_sleep before queueing the count
+      await new Promise(resolve => setTimeout(resolve, 60));
+
+      const started = performance.now();
+      const res = await countKeywordMatches(pool1, 'midterm', { sourceId: 'default', excludePrivate: true }, 200);
+      const elapsed = performance.now() - started;
+      expect(res).toEqual({ unavailable: 'timeout' });
+      // gstack-timing-ok: verifies checkout aborts near 200 ms rather than waiting for the 1.0 s busy holder
+      expect(elapsed).toBeLessThan(700);
+
+      await busy;
+      const [{ pid: pidAfter }] = await pool1.executeRaw<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      expect(pidAfter).toBe(pidBefore);
+
+      // Verify RLS scope binding (app.scopes) is preserved when requestSignal routes through runDeadlineRead.
+      const prevRls = process.env.GBRAIN_RLS_SCOPE_BINDING;
+      process.env.GBRAIN_RLS_SCOPE_BINDING = '1';
+      try {
+        const boundScope = await countKeywordMatches(pool1, 'midterm', { sourceIds: ['tiny-live'], excludePrivate: true }, 2000);
+        expect(boundScope).toEqual({ total: 3, capped: false });
+        const ac = new AbortController();
+        const observedScope = await withRequestSignal(ac.signal, () =>
+          (pool1 as unknown as {
+            withScopedReadTransaction<T>(
+              sourceIds: string[] | undefined,
+              sourceId: string | undefined,
+              cb: (tx: ReturnType<typeof postgres>) => Promise<T>,
+              opts?: { alwaysTransaction?: boolean },
+            ): Promise<T>;
+          }).withScopedReadTransaction(['tiny-live'], undefined, async (tx) => {
+            const rows = await tx.unsafe<{ s: string }[]>("SELECT current_setting('app.scopes', true) AS s");
+            return rows[0]?.s;
+          }, { alwaysTransaction: true }),
+        );
+        expect(observedScope).toBe('tiny-live');
+      } finally {
+        if (prevRls === undefined) delete process.env.GBRAIN_RLS_SCOPE_BINDING;
+        else process.env.GBRAIN_RLS_SCOPE_BINDING = prevRls;
+      }
+    } finally {
+      await pool1.disconnect();
+    }
   }, 45_000);
 
   test('hybridSearch on Postgres with search.keywordOrFallback=false still rescues identifierProbe and slugHandles', async () => {

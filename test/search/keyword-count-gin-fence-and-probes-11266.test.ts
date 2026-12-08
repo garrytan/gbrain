@@ -17,6 +17,9 @@ import { hybridSearch } from '../../src/core/search/hybrid.ts';
 import { keywordArmRows } from '../../src/core/search/keyword-identifier-probe.ts';
 import { countKeywordMatches, KEYWORD_COUNT_GRACE_MS } from '../../src/core/search/keyword-paging.ts';
 import { buildKeywordCountStatement, buildKeywordPagesStatement } from '../../src/core/search/keyword-statement.ts';
+import { searchTakes } from '../../src/core/rust-engine/store-members/takes.ts';
+import { searchTakesVector, searchVector } from '../../src/core/rust-engine/store-members/vectors.ts';
+import type { StoreBrain } from '../../src/core/rust-engine/store.ts';
 import type { SearchOpts, SearchResult } from '../../src/core/types.ts';
 import { installFixtureChunks } from '../helpers/page-projection.ts';
 
@@ -180,6 +183,20 @@ describe('#11266: identifierProbe and slugHandles decoupled from search.keywordO
     });
     expect(calls).toEqual([]);
     expect(rows).toEqual([]);
+  });
+
+  test('Rust searchVector, searchTakesVector, and searchTakes accept recallProbes without capability refusal', async () => {
+    const stubBrain = {
+      getConfig: async () => null,
+      searchVector: async () => [],
+      searchTakesVector: async () => [],
+      searchTakes: async () => [],
+    } as unknown as StoreBrain;
+    const sharedHybridOpts: SearchOpts = { limit: 5, orFallback: false, recallProbes: true };
+    const vec = new Float32Array([0.1, 0.2]);
+    expect(await searchVector(stubBrain, vec, sharedHybridOpts)).toEqual([]);
+    expect(await searchTakesVector(stubBrain, vec, sharedHybridOpts)).toEqual([]);
+    expect(await searchTakes(stubBrain, 'budget', sharedHybridOpts)).toEqual([]);
   });
 });
 

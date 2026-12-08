@@ -90,28 +90,29 @@ export async function runBoundedStatement<T>(conn: Sql, sql: string, params: unk
  * answering never keeps the read, or the connection, past the budget.
  */
 // engine-sql-ok: transaction control around a caller's read (BEGIN READ ONLY / SET LOCAL statement_timeout / COMMIT), no storage-domain SQL
-export async function runDeadlineRead<T>(conn: Sql, deadlineAt: number, run: (tx: Sql) => Promise<T>, gauge: CheckoutGauge, settleMs: number, signal?: AbortSignal): Promise<T> {
+export async function runDeadlineRead<T>(conn: Sql, deadlineAt: number | undefined, run: (tx: Sql) => Promise<T>, gauge: CheckoutGauge, settleMs: number, signal?: AbortSignal): Promise<T> {
   if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
-  if (Date.now() >= deadlineAt) throw new ReadDeadlineError();
+  if (deadlineAt !== undefined && Date.now() >= deadlineAt) throw new ReadDeadlineError();
   gauge.acquire('reserved');
-  const expiry = new AbortController();
-  const timer = setTimeout(() => expiry.abort(), deadlineAt - Date.now());
+  const expiry = deadlineAt !== undefined ? new AbortController() : undefined;
+  const timer = expiry && deadlineAt !== undefined ? setTimeout(() => expiry.abort(), deadlineAt - Date.now()) : undefined;
+  const reserveSignal = expiry && signal ? AbortSignal.any([expiry.signal, signal]) : expiry?.signal ?? signal;
   let reserved: postgres.ReservedSql;
   try {
-    reserved = await reserveWithCancellation(reserve => conn.reserve(reserve), signal ? AbortSignal.any([expiry.signal, signal]) : expiry.signal);
+    reserved = reserveSignal ? await reserveWithCancellation(reserve => conn.reserve(reserve), reserveSignal) : await conn.reserve();
   } catch (error) {
     gauge.release('reserved');
     if (signal?.aborted) throw error;
-    throw expiry.signal.aborted ? new ReadDeadlineError() : error;
-  } finally { clearTimeout(timer); }
-  if (Date.now() >= deadlineAt) {
+    throw expiry?.signal.aborted ? new ReadDeadlineError() : error;
+  } finally { if (timer) clearTimeout(timer); }
+  if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
     reserved.release();
     gauge.release('reserved');
     throw new ReadDeadlineError();
   }
   gauge.checkedOut();
-  const ms = Math.max(1, Math.ceil(deadlineAt - Date.now()));
-  const opened = reserved.unsafe(`BEGIN READ ONLY; SET LOCAL statement_timeout = ${ms}`).simple().execute().then(() => undefined, (error: unknown) => error);
+  const openSql = deadlineAt !== undefined ? `BEGIN READ ONLY; SET LOCAL statement_timeout = ${Math.max(1, Math.ceil(deadlineAt - Date.now()))}` : 'BEGIN READ ONLY';
+  const opened = reserved.unsafe(openSql).simple().execute().then(() => undefined, (error: unknown) => error);
   let discarded = false;
   let onAbort: (() => void) | undefined;
   try {
@@ -142,7 +143,7 @@ export async function runDeadlineRead<T>(conn: Sql, deadlineAt: number, run: (tx
 }
 
 /** Sends the read's trailing COMMIT; a COMMIT still unsettled at the deadline (and `settleMs` after it was sent) has its connection discarded. */
-function settleCommit(reserved: postgres.ReservedSql, gauge: CheckoutGauge, deadlineAt: number, settleMs: number): void {
+function settleCommit(reserved: postgres.ReservedSql, gauge: CheckoutGauge, deadlineAt: number | undefined, settleMs: number): void {
   let settled = false;
   const settle = () => {
     if (settled) return;
@@ -151,7 +152,7 @@ function settleCommit(reserved: postgres.ReservedSql, gauge: CheckoutGauge, dead
     reserved.release();
     gauge.release('reserved');
   };
-  const stuck = setTimeout(() => { reserved.discard(); settle(); }, Math.max(deadlineAt - Date.now(), settleMs));
+  const stuck = setTimeout(() => { reserved.discard(); settle(); }, deadlineAt !== undefined ? Math.max(deadlineAt - Date.now(), settleMs) : settleMs);
   stuck.unref?.();
   void reserved.unsafe('COMMIT').execute().then(settle, settle);
 }

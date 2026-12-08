@@ -46,8 +46,19 @@ export interface KeywordPageWindow { limit: number; offset?: number; after?: Key
  */
 /** First-phase chunk sample for chunk-driven `countKeywordPages`: large enough to reach KEYWORD_COUNT_CAP + 1 distinct pages on broad terms in one bounded GIN scan, with exact fallback when the sample fills before the page cap. */
 const KEYWORD_COUNT_CHUNK_SAMPLE = 60_000;
-/** Page threshold past which a single-index source or type scope prefers the GIN-fenced chunk-driven plan over a page-driven join. */
+/**
+ * Minimum live pages and minimum corpus share (25%) for a single-index source or type scope to use
+ * the GIN-fenced chunk-driven plan over a page-driven join. Small scopes and small shares of a larger
+ * corpus stay on pageJoin so growing an unrelated source never triggers a whole-corpus chunk scan.
+ */
 const BROAD_SCOPE_PAGE_THRESHOLD = 1_000;
+const BROAD_SCOPE_OUTSIDE_CAP = BROAD_SCOPE_PAGE_THRESHOLD * 3;
+const BROAD_SCOPE_MIN_SHARE = 0.25;
+const BROAD_SCOPE_UNANALYZED_SAMPLE = 40_004;
+
+function broadScopeShareSql(col: 'source_id' | 'type', scopeEq: string, mcvMatch: string): string {
+  return `(EXISTS (SELECT 1 FROM pages ps WHERE ${scopeEq} AND ps.deleted_at IS NULL OFFSET ${BROAD_SCOPE_PAGE_THRESHOLD} LIMIT 1) AND (NOT EXISTS (SELECT 1 FROM pages ps WHERE (${scopeEq}) IS NOT TRUE AND ps.deleted_at IS NULL OFFSET ${BROAD_SCOPE_OUTSIDE_CAP} LIMIT 1) OR COALESCE((SELECT sum(f) FROM pg_stats s CROSS JOIN LATERAL unnest(s.most_common_vals::text::text[], s.most_common_freqs) AS t(v, f) WHERE s.schemaname = current_schema() AND s.tablename = 'pages' AND s.attname = '${col}' AND ${mcvMatch}), 0) >= ${BROAD_SCOPE_MIN_SHARE} OR (NOT EXISTS (SELECT 1 FROM pg_stats s WHERE s.schemaname = current_schema() AND s.tablename = 'pages' AND s.attname = '${col}' AND s.most_common_vals IS NOT NULL) AND EXISTS (SELECT 1 FROM pages ps WHERE ${scopeEq} AND ps.deleted_at IS NULL OFFSET GREATEST(${BROAD_SCOPE_PAGE_THRESHOLD}, COALESCE((SELECT (reltuples / 4)::bigint FROM pg_class WHERE oid = 'pages'::regclass AND reltuples > 0), (SELECT (count(*) / 4)::bigint FROM (SELECT 1 FROM pages WHERE deleted_at IS NULL LIMIT ${BROAD_SCOPE_UNANALYZED_SAMPLE}) _t))) LIMIT 1))))`;
+}
 
 interface KeywordFilterParts {
   full: string;
@@ -143,16 +154,16 @@ function keywordFilterParts(opts: SearchOpts | undefined, params: unknown[]): Ke
   if (opts?.symbolKind) chunkFilters += add(opts.symbolKind, n => `cc.symbol_type = ${n}`);
 
   let selectivePageFilters = '';
-  let typeEq: string | null = null;
+  let typeScope: { eq: string; mcvMatch: string } | null = null;
   let otherSelective = false;
   if (opts?.type) {
     selectivePageFilters += add(opts.type, n => `p.type = ${n}`);
-    typeEq = `ps.type = $${params.length}`;
+    typeScope = { eq: `ps.type = $${params.length}`, mcvMatch: `t.v = $${params.length}` };
   }
   if (opts?.types?.length) {
     selectivePageFilters += add(opts.types, n => `p.type = ANY(${n}::text[])`);
-    if (typeEq) otherSelective = true;
-    else typeEq = `ps.type = ANY($${params.length}::text[])`;
+    if (typeScope) otherSelective = true;
+    else typeScope = { eq: `ps.type = ANY($${params.length}::text[])`, mcvMatch: `t.v = ANY($${params.length}::text[])` };
   }
   const fmSql = frontmatterWhereSql('p', opts?.where, json => `$${params.push(json)}`);
   if (fmSql) { selectivePageFilters += fmSql; otherSelective = true; }
@@ -164,13 +175,13 @@ function keywordFilterParts(opts: SearchOpts | undefined, params: unknown[]): Ke
   if (opts?.beforeDate) { selectivePageFilters += add(opts.beforeDate, n => `${dated} ${opts.beforeDateInclusive ? '<=' : '<'} ${n}::text::timestamptz`); otherSelective = true; }
 
   let sourceFilter = '';
-  let sourceScope: { eq: string; notEq: string } | null = null;
+  let sourceScope: { eq: string; notEq: string; mcvMatch: string } | null = null;
   if (opts?.sourceIds?.length) {
     sourceFilter = add(opts.sourceIds, n => `p.source_id = ANY(${n}::text[])`);
-    sourceScope = { eq: `ps.source_id = ANY($${params.length}::text[])`, notEq: `(ls.id <> ALL($${params.length}::text[])) IS NOT FALSE` };
+    sourceScope = { eq: `ps.source_id = ANY($${params.length}::text[])`, notEq: `(ls.id <> ALL($${params.length}::text[])) IS NOT FALSE`, mcvMatch: `t.v = ANY($${params.length}::text[])` };
   } else if (opts?.sourceId) {
     sourceFilter = add(opts.sourceId, n => `p.source_id = ${n}`);
-    sourceScope = { eq: `ps.source_id = $${params.length}`, notEq: `(ls.id <> $${params.length}) IS NOT FALSE` };
+    sourceScope = { eq: `ps.source_id = $${params.length}`, notEq: `(ls.id <> $${params.length}) IS NOT FALSE`, mcvMatch: `t.v = $${params.length}` };
   }
   const hardExclude = buildHardExcludeClause('p.slug', resolveHardExcludes(opts?.exclude_slug_prefixes, opts?.include_slug_prefixes));
   const visibility = buildVisibilityClause('p', 's', { ...opts, chunkAlias: 'cc' });
@@ -179,9 +190,9 @@ function keywordFilterParts(opts: SearchOpts | undefined, params: unknown[]): Ke
   const sourceFiltered = sourceFilter.length > 0;
   let broadScopeCheck: string | undefined;
   if (!pageFiltered && sourceScope) {
-    broadScopeCheck = `NOT EXISTS (SELECT 1 FROM sources ls WHERE ${sourceScope.notEq}) OR EXISTS (SELECT 1 FROM pages ps WHERE ${sourceScope.eq} OFFSET ${BROAD_SCOPE_PAGE_THRESHOLD} LIMIT 1)`;
-  } else if (!otherSelective && typeEq) {
-    const typeBroad = `EXISTS (SELECT 1 FROM pages ps WHERE ${typeEq} OFFSET ${BROAD_SCOPE_PAGE_THRESHOLD} LIMIT 1)`;
+    broadScopeCheck = `NOT EXISTS (SELECT 1 FROM sources ls WHERE ${sourceScope.notEq}) OR ${broadScopeShareSql('source_id', sourceScope.eq, sourceScope.mcvMatch)}`;
+  } else if (!otherSelective && typeScope) {
+    const typeBroad = broadScopeShareSql('type', typeScope.eq, typeScope.mcvMatch);
     broadScopeCheck = sourceScope
       ? `NOT EXISTS (SELECT 1 FROM sources ls WHERE ${sourceScope.notEq}) AND ${typeBroad}`
       : typeBroad;
