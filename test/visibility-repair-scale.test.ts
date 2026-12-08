@@ -12,6 +12,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import type { EngineRawRead } from '../src/core/engine-sql/cli-reads-ops.ts';
+import * as factsRepairSql from '../src/core/engine-sql/facts-repair.ts';
+import * as visibilityScansSql from '../src/core/engine-sql/visibility-scans.ts';
+import * as doctorDerivedSql from '../src/core/engine-sql/doctor-derived.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { resolveRepairScope, runRepair, type RepairResult } from '../src/core/repair/core.ts';
 import { visibilityRepair } from '../src/core/repair/visibility.ts';
@@ -82,19 +86,43 @@ async function seedShape(engine: BrainEngine, n: { origins: number; atoms: numbe
   await engine.executeRaw('ANALYZE');
 }
 
-/** The engine with every statement recorded, and `fail` choosing statements to end with a statement timeout. */
-function recording(engine: BrainEngine, fail?: (sql: string) => boolean) {
+type VisibilityRead = 'listConceptLineageRows' | 'listConceptInputRows' | 'listNamedVisibilityRows'
+  | 'listWorldFactsFromPrivateSources' | 'listAtomLineageRows' | 'listChronicleEventVisibilityRows'
+  | 'listAliasOnlyPrivatePages' | 'countDerivedVisibility';
+
+/** Record the real SQL behind typed reads, and inject timeouts at the typed caller's member boundary. */
+function recording(engine: BrainEngine, fail?: 'listConceptInputRows' | 'countDerivedVisibility') {
   const statements: string[] = [];
+  const calls: VisibilityRead[] = [];
+  const executeRaw: BrainEngine['executeRaw'] = (sql, params, opts) => {
+    statements.push(sql);
+    return engine.executeRaw(sql, params, opts);
+  };
+  const raw: EngineRawRead = executeRaw;
+  // Binding these members to the real engine would bypass the proxy's raw recorder. Use their production SQL
+  // implementations with the recorded raw callback so the no-links assertions still observe actual statements.
+  const reads: Pick<BrainEngine, VisibilityRead> = {
+    listConceptLineageRows: (...args) => factsRepairSql.listConceptLineageRows(raw, ...args),
+    listConceptInputRows: (...args) => factsRepairSql.listConceptInputRows(raw, ...args),
+    listNamedVisibilityRows: (...args) => factsRepairSql.listNamedVisibilityRows(raw, ...args),
+    listWorldFactsFromPrivateSources: (...args) => factsRepairSql.listWorldFactsFromPrivateSources(raw, ...args),
+    listAtomLineageRows: (...args) => visibilityScansSql.listAtomLineageRows(raw, ...args),
+    listChronicleEventVisibilityRows: (...args) => visibilityScansSql.listChronicleEventVisibilityRows(raw, ...args),
+    listAliasOnlyPrivatePages: (...args) => visibilityScansSql.listAliasOnlyPrivatePages(raw, ...args),
+    countDerivedVisibility: (...args) => doctorDerivedSql.countDerivedVisibility(raw, ...args),
+  };
   const proxy = new Proxy(engine, { get(target, key) {
-    if (key === 'executeRaw') return async (sql: string, params?: unknown[], opts?: never) => {
-      statements.push(sql);
-      if (fail?.(sql)) throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
-      return target.executeRaw(sql, params, opts);
+    if (key === 'executeRaw') return executeRaw;
+    if (Object.hasOwn(reads, key)) return async (...args: unknown[]) => {
+      const member = key as VisibilityRead;
+      calls.push(member);
+      if (member === fail) throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+      return Reflect.apply(reads[member], undefined, args);
     };
     const value = Reflect.get(target, key);
     return typeof value === 'function' ? value.bind(target) : value;
   } });
-  return { engine: proxy as BrainEngine, statements, readsLinks: () => statements.some(sql => /\blinks\b/.test(sql)) };
+  return { engine: proxy as BrainEngine, statements, calls, readsLinks: () => statements.some(sql => /\blinks\b/.test(sql)) };
 }
 
 const SMALL = { origins: 50, atoms: 120, concepts: 6, events: 30, aliased: 10, facts: 40, filler: 0 };
@@ -109,23 +137,30 @@ describe('GBRA-159 visibility repair plans by class, facts first, without links 
     for (const engine of engines) {
       await reset(engine);
       await seedShape(engine, SMALL);
-      for (const cls of ['facts', 'events', 'aliases']) {
+      for (const cls of ['facts', 'events', 'aliases'] as const) {
         const rec = recording(engine);
         const result = await preview(rec.engine, { driftClass: cls });
         expect(result.affected).toBeGreaterThan(0);
+        expect(rec.statements.length).toBeGreaterThan(0);
+        expect(rec.calls).toContain({ facts: 'listWorldFactsFromPrivateSources', events: 'listChronicleEventVisibilityRows', aliases: 'listAliasOnlyPrivatePages' }[cls]!);
         expect(rec.readsLinks()).toBe(false);
         expect(result.apply_command).toContain(` --class ${cls} --apply --expect ${result.preview_hash}`);
       }
       const rec = recording(engine);
       const window = await preview(rec.engine, { limit: 5 });
       expect(rec.readsLinks()).toBe(false);
+      expect(rec.statements.length).toBeGreaterThan(0);
+      expect(rec.calls).toContain('listWorldFactsFromPrivateSources');
       expect(window.affected).toBe(5);
       expect(window.listing!.every(entry => entry.class === 'facts' && entry.detail!.endsWith('(remotely readable now)'))).toBe(true);
       expect(window.details).toMatchObject({ window: { size: 5, listed: 5, not_read: ['events', 'aliases', 'lineage'] } });
       expect(window.warnings!.join(' ')).toContain('Apply this window (or decide not to), then preview again for the next one: gbrain repair visibility');
-      const lineage = await preview(engine, { driftClass: 'lineage' });
+      const lineageRec = recording(engine);
+      const lineage = await preview(lineageRec.engine, { driftClass: 'lineage' });
       expect(lineage.listing!.every(entry => entry.class === 'lineage')).toBe(true);
       expect(lineage.affected).toBeGreaterThan(0);
+      expect(lineageRec.calls).toContain('listConceptInputRows');
+      expect(lineageRec.readsLinks()).toBe(true);
     }
   }, 120_000);
 
@@ -157,12 +192,17 @@ describe('GBRA-159 visibility repair plans by class, facts first, without links 
     for (const engine of engines) {
       await reset(engine);
       await seedShape(engine, SMALL);
-      const rec = recording(engine, sql => sql.includes('concept-provenance'));
+      const rec = recording(engine, 'listConceptInputRows');
       const result = await preview(rec.engine, { limit: 10_000 });
+      expect(rec.calls.filter(member => member === 'listConceptInputRows')).toHaveLength(1);
       expect(result.details).toMatchObject({ window: { timed_out: ['lineage'], not_read: [] } });
       expect(new Set(result.listing!.map(entry => entry.class))).toEqual(new Set(['facts', 'events', 'aliases']));
       expect(result.warnings!.join(' ')).toContain('Class lineage did not finish within');
-      const doctor = await derivedVisibilityCheck(recording(engine, sql => sql.trimStart().startsWith('WITH derived')).engine);
+      const doctorRec = recording(engine, 'countDerivedVisibility');
+      const doctor = await derivedVisibilityCheck(doctorRec.engine);
+      expect(doctorRec.calls.filter(member => member === 'countDerivedVisibility')).toHaveLength(1);
+      expect(doctorRec.calls.indexOf('listWorldFactsFromPrivateSources')).toBeGreaterThanOrEqual(0);
+      expect(doctorRec.calls.indexOf('listWorldFactsFromPrivateSources')).toBeLessThan(doctorRec.calls.indexOf('countDerivedVisibility'));
       expect(doctor.status).toBe('warn');
       expect(doctor.details).toMatchObject({ derived_counts: 'unknown', count: 'lower_bound' });
       expect(Number(doctor.details!.world_facts_remotely_readable)).toBeGreaterThan(0);
