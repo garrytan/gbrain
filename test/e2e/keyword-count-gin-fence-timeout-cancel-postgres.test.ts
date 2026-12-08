@@ -267,9 +267,13 @@ describe('Postgres countKeywordPages GIN fence + timeout cancel + probe decoupli
     const domExecuted = domNodes.filter(n => (n['Actual Loops'] ?? 0) > 0);
     expect(domExecuted.some(n => n['Index Name'] === 'idx_chunks_search_vector')).toBe(true);
     expect(domExecuted.some(n => n['Index Name'] === 'idx_chunks_page')).toBe(false);
-    // Fallback bound when pg_stats is unavailable (e.g. RLS) is strictly capped at 40,000 rows / OFFSET 10,000.
-    expect(domStmt.sql).toContain('<= 40000');
-    expect(domStmt.sql).toContain('LEAST(10000');
+    // Broad-scope share probe uses bounded 64-point PK sampling with zero pg_stats or reltuples queries (works under RLS and before ANALYZE).
+    expect(domStmt.sql).toContain('generate_series(0, 63)');
+    expect(domStmt.sql).not.toContain('pg_stats');
+    expect(domStmt.sql).not.toContain('reltuples');
+    // Every executed scan on pages stays bounded (<= 1001 rows for the OFFSET 1000 check or 1-row pages_pkey probes), never a full-table scan.
+    expect(domExecuted.some(n => n['Index Name'] === 'pages_pkey')).toBe(true);
+    expect(domExecuted.every(n => n['Relation Name'] !== 'pages' || (n['Actual Rows'] ?? 0) <= 1001)).toBe(true);
   }, 120_000);
 
   test('expired queued count on a saturated pool cancels at checkout without discarding the live backend connection', async () => {
