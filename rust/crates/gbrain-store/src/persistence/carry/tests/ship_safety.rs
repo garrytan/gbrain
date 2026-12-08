@@ -538,3 +538,26 @@ fn ship_required_request_columns_refuse_sql_null() {
         assert_eq!(native_count(&s, "persistence_requests"), 0);
     }
 }
+
+#[test]
+fn owner_registration_repeats_identical_bytes_and_refuses_changed_owner_or_epoch() {
+    let s = store();
+    s.insert_worktree(&crate::persistence::WorktreeInsert {
+        id: U1.into(), owner_host_id: Some(U2.into()), owner_epoch: Some(2),
+        topology_generation: None, state: None, manifest: None,
+    }).unwrap();
+    s.insert_host_binding(&crate::persistence::HostBindingInsert {
+        worktree_id: U1.into(), host_id: U2.into(), local_path: "/srv/brain".into(),
+        coordination_path: "/srv/coordination".into(), git_durability: None, carry_durability: false,
+    }).unwrap();
+    let key = keys::meta(&format!("shared_skill_owner_protocol/{U1}"));
+    s.register_shared_skill_owner_protocol(U1, U2, 2).unwrap();
+    let before = s.read().unwrap().get(&key).unwrap().unwrap();
+    assert_eq!(before, format!("{U2}\0{}", 2).into_bytes());
+    s.register_shared_skill_owner_protocol(U1, U2, 2).unwrap();
+    assert_eq!(s.read().unwrap().get(&key).unwrap().unwrap(), before);
+    for (host, epoch) in [(U3, 2), (U2, 3)] {
+        assert!(s.register_shared_skill_owner_protocol(U1, host, epoch).is_err());
+        assert_eq!(s.read().unwrap().get(&key).unwrap().unwrap(), before);
+    }
+}
