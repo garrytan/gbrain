@@ -28,6 +28,8 @@ carry, the same transaction writes the `carry_seal` record, so the managed carry
 finish returns its stored receipt. The seal is its own record: a later run that replaces the `accepted` marker with its
 own install, and releases it, does not unseal the carry.
 
+The managed export of a failback (`carryManagedExport`, `rust/docs/store/persistence.md`, "Export (failback)") is not fenced: it only reads, and the fence guards writes.
+
 `accepted` stays in the store: it is the proof that the probe passed, so a run resumed after a kill finishes and never
 rolls back.
 

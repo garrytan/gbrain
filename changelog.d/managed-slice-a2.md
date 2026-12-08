@@ -1,0 +1,17 @@
+**`gbrain engine swap --to <old engine>` now fails a managed brain back from the Rust engine with its managed mode.**
+
+### Added
+- Failback of a managed brain (with `GBRAIN_SWAP_MANAGED=1` or config `engine.swap.managed` on). Besides the pages, facts, open loops, config keys and sources, it copies the managed-mode tables the Rust engine changed since the swap (the mode record, worktrees, bindings, requests, effects, counters, local writers, topology changes, worktree refreshes, sync markers and op checkpoints) back to the old primary. The old primary's writer guard stays on while it copies, the mode record is written last, and a managed difference found at verify refuses with `failback_mismatch` (code `failback_managed_mismatch`).
+- The Rust store serves the rows of those tables through `carryManagedExport`: read only, in pages of at most 1000 rows, allowed under a write fence.
+- `failback_unavailable` names six managed reasons: `managed_not_drained`, `managed_identity_changed`, `managed_publication_changed`, `managed_source_identity`, `managed_unbounded` and `managed_export_unserved`.
+- The failback plan prints a "Managed mode" section: the relations it copies, the ones it does not, `request_page_id_cleared`, and the known limits. `gbrain engine swap --status` shows managed relation counts.
+
+### Changed
+- A managed brain's failback with the switch off now refuses `managed_storage` at stage `failback` and writes nothing. An unmanaged brain's failback, plan and output are unchanged.
+
+### Known limits
+- `persistence_consumers` is not copied, and `persistence_writer_protocols` keeps the rows it had at the swap.
+- `persistence_requests.page_id` is cleared when the page is not on the old primary; the plan counts these as `request_page_id_cleared`.
+- `sync_wanted_markers.job_id` comes back null, and `op_checkpoint_paths.created_at` is not exported (a kept row keeps the primary's value; a new row gets the column default).
+- A jsonb SQL NULL and a JSON `null` read the same on export. A trigger disabled and enabled again inside one owner transaction cannot be detected.
+- Failback does not rebind a worktree to another host and does not fence the Rust store while it copies. The storage format does not change.

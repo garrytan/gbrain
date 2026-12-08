@@ -313,6 +313,57 @@ A run checks the plan hash (`preview_changed`), that no other process owns the R
 
 A brain that fails back can swap again later with a new plan.
 
+<a id="failback-managed"></a>
+### Failback of a managed brain
+
+A brain that uses managed storage (see [`managed_storage`](#managed_storage)) fails back only with the managed-swap switch
+on (`GBRAIN_SWAP_MANAGED=1`, or config `engine.swap.managed`); with it off the plan and the run refuse
+`managed_storage` at stage `failback` before they read the Rust store. With it on, failback also copies the managed-mode
+tables the Rust engine changed since the swap: `persistence_brain` (the mode record), `persistence_worktrees`,
+`persistence_host_bindings`, `persistence_source_bindings`, `persistence_requests`, `persistence_effects`,
+`persistence_counters`, `persistence_local_writers`, `persistence_topology_changes`, `persistence_worktree_refreshes`,
+`sync_wanted_markers`, `op_checkpoints` and `op_checkpoint_paths`. The plan lists them under "Managed mode".
+
+- **Read.** The Rust store serves each relation through its managed export, one page at a time. Failback needs the
+  command's own process to own the Rust store; a remote caller is refused.
+- **Write.** The old primary's writer guard stays on. Every managed write runs in one transaction as the swap run with
+  the write context a coordinated writer declares, so the guard checks every row; no trigger is disabled and the session
+  is never a replica. Rows the Rust engine deleted are deleted (children first), the rest are written (parents first),
+  the two id sequences (`persistence_requests.sequence`, `persistence_effects.id`) move past the carried rows, and the mode
+  record is written last, so a stopped copy never leaves a primary that reads as managed with half its rows.
+- **Verify.** Both sides are read as Postgres text and compared per relation. A managed difference is
+  [`failback_mismatch`](#failback_mismatch) with code `failback_managed_mismatch`; the mode record is compared again after
+  the switch, and a difference there undoes the switch.
+- **Stops.** A stop at any step is finished by running the plan and the run again; a stop after the switch is finished
+  with `--resume`. A copy that stops with an error names its Postgres code in the record and refuses
+  `failback_unavailable`; the rows written before the stop stay on the fenced old primary.
+
+A managed failback refuses `failback_unavailable` when it cannot copy safely. The reason is the first word of the message:
+
+| Reason | Meaning |
+|---|---|
+| `managed_not_drained` | The Rust engine holds unfinished work: a queued or running request, an effect under recovery, a binding of another host, or a locked writer administration. Finish or stop it. |
+| `managed_identity_changed` | The Rust store's brain identity is not the old primary's. |
+| `managed_publication_changed` | The Rust store's writer protocol floor or shared-skill publication differs from the old primary's. |
+| `managed_source_identity` | A request or binding names a source whose incarnation differs on the old primary, or a source added since the swap. |
+| `managed_unbounded` | A relation exports more rows than failback copies in one run. |
+| `managed_export_unserved` | This build's Rust store does not serve the export, or it did not serve it. |
+
+The plan names what a managed failback does not reproduce exactly. None of these is a refusal.
+
+- `persistence_requests.page_id` is the old primary's page id for the request's page. When the page is not on the old
+  primary the id is cleared; the plan counts these as `request_page_id_cleared`.
+- `persistence_consumers` is not copied, and `persistence_writer_protocols` keeps the rows it had at the swap.
+- A request's or effect's terminal JSON is copied as the Rust store holds it.
+- `sync_wanted_markers.job_id` comes back null: the Rust store does not hold the primary's job id.
+- `op_checkpoint_paths.created_at` is not exported. A row the old primary keeps keeps its value; a new row gets the
+  column default.
+- A jsonb SQL NULL and a JSON `null` read the same on export.
+- A trigger that the table owner or a superuser disables and enables again inside one transaction cannot be detected, so
+  the writes made while it was off are not seen.
+- Failback does not rebind a worktree to another host and does not fence the Rust store while it copies (the export
+  only reads). The storage format does not change: the old primary keeps the format it had.
+
 <a id="collation_order_differs"></a>
 ### Lists whose order changes: `collation_order_differs`
 
@@ -582,6 +633,8 @@ storage on, or turn the switch on and swap with the managed carry. Do not turn m
 swap does not carry the deletion review holds managed storage keeps, so retention could then delete a page that waits for
 review. A persistence state that is missing or malformed refuses with
 `storage_error` instead; it never reads as unmanaged.
+
+The same switch decides [failback](#failback-managed) of a managed brain: with it off, the plan and the run refuse `managed_storage` at stage `failback` ("Failback is refused") and nothing is read from the Rust store or written to the old engine.
 
 `GBRAIN_SWAP_MANAGED` wins whenever it is set, and an empty value reads as off. `gbrain config get engine.swap.managed`
 shows only the stored value, so the refusal's `detail` names which of the two decided. A `.env` file in the working
@@ -853,7 +906,11 @@ There is no finished swap to undo: no run record, a run that never switched, a c
 engine, or an old primary that does not record the run at cutover. It also refuses when a read call cannot return
 every row (a source removed on Rust, or 1000 or more open loops of one status in a source), when a page that changed
 keeps its body in segments, or when a fact was added on Rust after the swap (its fence row, event type, dimension
-and attribution columns have no read call). Nothing was written. Read
+and attribution columns have no read call). A managed brain also refuses with one of six reasons, named first in the
+message: `managed_not_drained`, `managed_identity_changed`, `managed_publication_changed`, `managed_source_identity`,
+`managed_unbounded` and `managed_export_unserved` (see [failback of a managed brain](#failback-managed)). A managed copy
+that stopped with an error refuses too, and the record names the error's code. Nothing was written, except that a
+stopped managed copy keeps the rows it wrote on the fenced old primary. Read
 `gbrain engine swap --status` and report what it shows.
 
 <a id="failback_mismatch"></a>
@@ -863,6 +920,10 @@ After the copy, a read call answered differently on the old primary than on the 
 authority and the old primary stays fenced with the partial copy, which no client reads. A write that reached the Rust
 engine during failback is the usual cause: stop every writer and run the failback plan again once; report a second
 mismatch.
+
+For a managed brain a difference in a managed relation (or in the mode record after the switch) is the same refusal with
+code `failback_managed_mismatch`; the message names the relations. The record stays at `copied`, the Rust engine keeps
+authority and the old primary stays fenced.
 
 <a id="verification_incomplete"></a>
 ### `verification_incomplete`

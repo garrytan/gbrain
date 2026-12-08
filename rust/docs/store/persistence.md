@@ -1146,3 +1146,32 @@ finish leaves it there. The base release already lists 26, so it opens a carried
 (`carry_state`, `carry_digest/...`, `carry_finish`) live in the `M` keyspace under names no other reader scans, so a
 build that does not know them ignores them. A build that stops at 25 refuses the store by number before it reads
 anything.
+
+## Export (failback)
+
+`Store::carry_managed_export(relation, after, limit)` (napi `carryManagedExport`) is the reverse of the managed carry's
+row writes: it reads a relation's native records back as the `persistence_*` rows a SQL engine holds, so a failback can
+write them to the old primary (`src/core/engine-swap/managed-failback.ts`, `docs/guides/engine-swap.md#failback-managed`).
+The code is `crates/gbrain-store/src/persistence/carry/export.rs`.
+
+- **Relations.** Thirteen relations, the ones whose rows the store keeps as records: `persistence_brain`, `persistence_worktrees`,
+  `persistence_host_bindings`, `persistence_source_bindings`, `persistence_requests`, `persistence_effects`,
+  `persistence_counters`, `persistence_local_writers`, `persistence_topology_changes`, `persistence_worktree_refreshes`,
+  `sync_wanted_markers`, `op_checkpoints` and `op_checkpoint_paths`. A derived relation (`git_canonical_brain`,
+  `persistence_consumers`, `persistence_writer_protocols`: the store keeps no records of it) or an unknown name is
+  `invalid_argument`. `persistence_brain` is one row: the mode record joined with the store
+  identity and the publication flag; it takes no `after`.
+- **Rows as text.** Each row maps every column of the relation's carry spec to its Postgres text, or null for SQL NULL:
+  uuids in lower case, integers in decimal, booleans as `t` and `f`, timestamps as ISO instants with microseconds,
+  arrays as array literals, jsonb as its text. A column the record does not hold is `invalid_state` with
+  `carry_export_incomplete: <relation>.<column>`: the export would write a row the carry could not have read.
+- **Paging.** Rows come in native key order. `limit` is from 1 to 1000 (`MAX_EXPORT_ROWS`), otherwise
+  `invalid_argument`. `next` is the hex of the last key returned, or null on the last page; pass it as `after` to
+  continue. The pages are not one snapshot: a caller that needs one relation unchanged between its pages must stop the
+  writers first, and failback does (it refuses unfinished work, and the Rust engine takes no write while the command
+  owns the store).
+- **Differences from the primary's row.** `op_checkpoint_paths.created_at` is not exported (a path is a key with an empty
+  value). `sync_wanted_markers.job_id` is exported null: the primary's job ids are not carried, so the id a native
+  marker names is not a primary job. A jsonb SQL NULL and a JSON `null` export the same text.
+- **Read only.** The call takes no seed and writes nothing, and the swap fence does not refuse it: the fence guards
+  writes, and an `accepted` or `fenced` store still exports. The store's generation does not change.
