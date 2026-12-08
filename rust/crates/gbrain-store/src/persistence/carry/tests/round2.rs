@@ -381,3 +381,92 @@ fn a_malformed_sequence_floor_is_invalid_argument_and_writes_nothing() {
     assert!(e.starts_with("invalid_argument"), "{e}");
     assert_eq!(finish(&s).floors.next_sequence, 1);
 }
+
+/// A store the managed carry filled with worktrees, a refresh and a sync marker: the backup of it restores.
+fn carried_store_with_managed_records(worktree_state: &str) -> Store {
+    let s = store();
+    let mut worktree = worktree_row(&s, U1);
+    worktree.insert("state".into(), Some(worktree_state.into()));
+    put_one(&s, "persistence_worktrees", worktree);
+    put_one(
+        &s,
+        "persistence_worktree_refreshes",
+        full(
+            &s,
+            "persistence_worktree_refreshes",
+            &[
+                ("id", U5),
+                ("worktree_id", U1),
+                ("source_ids", "{default}"),
+                ("principal_id", U2),
+                ("owner_epoch", "4"),
+                ("topology_generation", "2"),
+                ("state", "queued"),
+                ("old_head", "a"),
+                ("target_head", "b"),
+                ("upstream_ref", "origin/main"),
+                ("preserved_uncommitted", "{x,y}"),
+                ("outcome", "{}"),
+                ("created_at", TS),
+                ("updated_at", TS),
+                ("barrier_sequence", "11"),
+            ],
+        ),
+    );
+    put_one(
+        &s,
+        "sync_wanted_markers",
+        full(
+            &s,
+            "sync_wanted_markers",
+            &[
+                ("source_id", "default"),
+                ("intent", "sync"),
+                ("generation", "3"),
+                ("first_due_at", TS),
+                ("updated_at", TS),
+                ("requested_by", "cli"),
+                ("job_id", "7"),
+            ],
+        ),
+    );
+    finish(&s);
+    s
+}
+
+#[test]
+fn the_backup_of_a_carried_store_is_classified_and_restores() {
+    let s = carried_store_with_managed_records("active");
+    // The records sit under `d 0x08` (notifier), `d 0x09` (worktrees) and `d 0x10` (refreshes).
+    let mut tags = std::collections::BTreeSet::new();
+    crate::kv::scan_prefix(
+        &*s.read().unwrap(),
+        &[keys::PERSISTENCE],
+        false,
+        &mut |k, _| {
+            tags.insert(k[1]);
+            true
+        },
+    )
+    .unwrap();
+    assert!(
+        [0x08, 0x09, 0x10].iter().all(|t| tags.contains(t)),
+        "{tags:?}"
+    );
+    let census = s.restore_census(&[]).unwrap();
+    assert!(census.unclassified.is_empty(), "{:?}", census.unclassified);
+    assert!(census.blockers.is_empty(), "{:?}", census.blockers);
+}
+
+#[test]
+fn a_carried_worktree_that_was_recovering_refuses_restore_as_recovery_required() {
+    let s = carried_store_with_managed_records("recovering");
+    let census = s.restore_census(&[]).unwrap();
+    assert!(census.unclassified.is_empty(), "{:?}", census.unclassified);
+    assert_eq!(census.recovery_records, 1);
+    assert_eq!(
+        census.blockers.iter().map(|b| b.reason).collect::<Vec<_>>(),
+        ["recovery_required"]
+    );
+}
+
