@@ -218,6 +218,10 @@ export function readSettings(): Settings {
     if (idEp) out.installation_endpoint_url = idEp;
   }
   const ids = readInstallationIds(s.installation_ids);
+  if (out.installation_id && !out.installation_endpoint_url) {
+    const owner = Object.entries(ids).find(([, id]) => id === out.installation_id)?.[0];
+    if (owner) out.installation_endpoint_url = owner;
+  }
   if (Object.keys(ids).length) out.installation_ids = ids;
   if (typeof s.legacy_installation_id === 'string' && UUID_RE.test(s.legacy_installation_id)) {
     out.legacy_installation_id = s.legacy_installation_id;
@@ -323,7 +327,8 @@ export function setTier(tier: Tier): Settings {
       else delete n.endpoint_url;
     }
     if (tier === 'community') {
-      if (s.installation_id && !s.installation_endpoint_url && !n.legacy_installation_id) {
+      const mappedIds = new Set(Object.values(ids));
+      if (s.installation_id && !s.installation_endpoint_url && !mappedIds.has(s.installation_id) && !n.legacy_installation_id) {
         n.legacy_installation_id = s.installation_id;
       }
       if (canon) {
@@ -957,8 +962,9 @@ function pickForgetTarget(endpoint: TelemetryEndpoint, canon: string, s: Setting
   const bound = boundIdForCanonical(canon, s);
   if (bound) return { id: bound, key: canon };
   if (!endpoint.isDefault) {
-    if (s.installation_id && !s.installation_endpoint_url) return { id: s.installation_id, key: null };
-    if (s.legacy_installation_id) return { id: s.legacy_installation_id, key: null };
+    const mappedIds = new Set(Object.values(s.installation_ids ?? {}));
+    if (s.installation_id && !s.installation_endpoint_url && !mappedIds.has(s.installation_id)) return { id: s.installation_id, key: null };
+    if (s.legacy_installation_id && !mappedIds.has(s.legacy_installation_id)) return { id: s.legacy_installation_id, key: null };
   }
   return null;
 }

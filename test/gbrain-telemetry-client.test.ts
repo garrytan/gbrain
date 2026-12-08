@@ -1452,9 +1452,20 @@ describe('gbrain telemetry endpoint: live default and test isolation (GST-5723)'
         });
       }
 
-      // Corrupt settings.json (non-object installation_ids, malformed URLs) never throws.
+      // Corrupt settings.json (non-object installation_ids, malformed URLs) never throws, and a corrupt active binding never falls back to legacy when installation_ids already owns the UUID.
       writeFileSync(settingsPath, JSON.stringify({ tier: 'community', endpoint_url: 'not-a-url', installation_ids: 'corrupt', installation_id: 'not-a-uuid' }));
       expect(readSettings()).toEqual({ tier: 'community' });
+      const ownedUuid = '11111111-1111-4111-8111-111111111111';
+      writeFileSync(settingsPath, JSON.stringify({
+        tier: 'community',
+        installation_id: ownedUuid,
+        installation_endpoint_url: 'not-a-url',
+        installation_ids: { 'https://server-a.acme-example.test': ownedUuid },
+      }));
+      expect(readSettings().installation_endpoint_url).toBe('https://server-a.acme-example.test');
+      await withEnv({ GBRAIN_TELEMETRY_URL: 'https://server-b.acme-example.test', GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, async () => {
+        expect((await forgetInstallation()).status).toBe('endpoint_mismatch');
+      });
 
       // Credential-bearing valid URL is stripped before persisting; switching endpoints resets client_errors.
       rmSync(settingsPath, { force: true });
