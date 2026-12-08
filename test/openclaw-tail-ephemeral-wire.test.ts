@@ -1737,5 +1737,143 @@ describe('OpenClaw 2026.12.4 double-assemble() lifecycle regressions (GST-5785)'
       rmSync(ws, { recursive: true, force: true });
     }
   });
+
+  test('cross-session globalFallbackMode downgrade does not drop an already in-flight session turn (route latching)', async () => {
+    const ws = makeWorkspace(['Latched task']);
+    try {
+      const coord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const engine = createGBrainContextEngine({
+        workspaceDir: ws,
+        contextFolding: false,
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: coord,
+      });
+      const sessA = { sessionId: 'sess-a-inflight', sessionKey: 'agent:main:main' };
+      const sessB = { sessionId: 'sess-b-alien', sessionKey: 'agent:main:other' };
+
+      // Session A starts Turn 1 in Layout A and passes before_prompt_build (returns undefined)
+      await engine.assemble({ ...sessA, messages: [], prompt: 'In-flight A' });
+      expect(coord.handleBeforePromptBuild({ ...sessA, turnId: 'run:a1' })).toBeUndefined();
+
+      // Session B encounters an unsupported provider payload and degrades coordinator process-wide!
+      await engine.assemble({ ...sessB, messages: [], prompt: 'Alien B' });
+      expect(coord.markModelRequestFallback({ ...sessB, processWide: true })).toBe('prompt_build');
+
+      // Session A's post-before_prompt_build assemble() #2 AND before_model_request STILL deliver on its latched Layout A route!
+      await engine.assemble({ ...sessA, messages: [], prompt: 'In-flight A' });
+      const tailA = coord.resolveForModelRequest({ ...sessA, turnId: 'run:a1' });
+      expect(tailA).toContain('Latched task');
+      coord.markModelRequestDelivered(sessA);
+
+      // Session A's NEXT turn (Turn 2) picks up the global prompt_build downgrade cleanly!
+      await engine.assemble({
+        ...sessA,
+        messages: [
+          { role: 'user', content: 'In-flight A' },
+          { role: 'assistant', content: 'Done A' },
+        ],
+        prompt: 'Turn 2 A',
+      });
+      expect(coord.resolveForModelRequest({ ...sessA, turnId: 'run:a2' })).toBeNull();
+      const bpbA2 = coord.handleBeforePromptBuild({ ...sessA, turnId: 'run:a2' });
+      expect(bpbA2?.appendContext).toContain('Latched task');
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  test('prompt-less sliding-window history change does not reuse previous turn tail, and provider retries with fresh runId redeliver in both Layout A and Layout B', async () => {
+    const ws = makeWorkspace(['Retry task']);
+    try {
+      // 1. ID-less prompt-less caller with sliding window (same length, different trailing user message) rebuilds fresh tail
+      const swCoord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: false });
+      const swEng = createGBrainContextEngine({
+        workspaceDir: ws,
+        contextFolding: false,
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: swCoord,
+        resolveEntities: async (candidates) => {
+          if (candidates.some((c) => c.query.includes('Alice'))) {
+            return {
+              text: '## Brain pages mentioned this turn\n- people/alice-example',
+              pointers: [{ slug: 'people/alice-example', display: 'Alice Example', synopsis: 'Founder', source_id: 'default', arm: 'title' as const, confidence: 0.9 }],
+            };
+          }
+          if (candidates.some((c) => c.query.includes('Bob'))) {
+            return {
+              text: '## Brain pages mentioned this turn\n- people/bob-example',
+              pointers: [{ slug: 'people/bob-example', display: 'Bob Example', synopsis: 'Advisor', source_id: 'default', arm: 'title' as const, confidence: 0.9 }],
+            };
+          }
+          return null;
+        },
+      });
+      const swRef = { sessionId: 's-promptless-sw', sessionKey: 'agent:main:main' };
+      await swEng.assemble({
+        ...swRef,
+        messages: [{ role: 'user', content: 'Tell me about Alice Example' }],
+      });
+      expect(swCoord.resolveForModelRequest({ ...swRef, turnId: null })).toContain('people/alice-example');
+      swCoord.markModelRequestDelivered(swRef);
+
+      // Same length=1, no prompt, no turnId, but trailing user message changed to Bob -> MUST NOT reuse Alice!
+      await swEng.assemble({
+        ...swRef,
+        messages: [{ role: 'user', content: 'Tell me about Bob Example' }],
+      });
+      const bobTail = swCoord.resolveForModelRequest({ ...swRef, turnId: null });
+      expect(bobTail).toContain('people/bob-example');
+      expect(bobTail).not.toContain('people/alice-example');
+
+      // 2. Layout A provider retry (after before_model_request marked delivery) with a fresh runId rebinds & redelivers
+      const aCoord = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: true });
+      const aEng = createGBrainContextEngine({
+        workspaceDir: ws,
+        contextFolding: false,
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: aCoord,
+      });
+      const aRef = { sessionId: 's-retry-a', sessionKey: 'agent:main:main' };
+      const hist = [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'yo' }];
+      // Attempt 1 (run:r1) fails at provider after before_model_request
+      await aEng.assemble({ ...aRef, messages: hist, prompt: 'retry me' });
+      expect(aCoord.handleBeforePromptBuild({ ...aRef, turnId: 'run:r1' })).toBeUndefined();
+      await aEng.assemble({ ...aRef, messages: hist, prompt: 'retry me' });
+      expect(aCoord.resolveForModelRequest({ ...aRef, turnId: 'run:r1' })).toContain('Retry task');
+      aCoord.markModelRequestDelivered(aRef);
+
+      // Attempt 2 (fresh run:r2, unchanged history & prompt) rebinds cleanly and does NOT falsely degrade on assemble #2
+      await aEng.assemble({ ...aRef, messages: hist, prompt: 'retry me' });
+      expect(aCoord.handleBeforePromptBuild({ ...aRef, turnId: 'run:r2' })).toBeUndefined();
+      await aEng.assemble({ ...aRef, messages: hist, prompt: 'retry me' });
+      expect(aCoord.effectiveMode(aRef)).toBe('model_request');
+      expect(aCoord.resolveForModelRequest({ ...aRef, turnId: 'run:r2' })).toContain('Retry task');
+      aCoord.markModelRequestDelivered(aRef);
+
+      // 3. Layout B retry with fresh runId redelivers to the rebuilt prompt while same-runId double-fire stays idempotent
+      const bCoord = new TurnTailCoordinator({ initialMode: 'prompt_build', hasPromptBuildHook: true });
+      const bEng = createGBrainContextEngine({
+        workspaceDir: ws,
+        contextFolding: false,
+        promptCacheMode: 'tail_ephemeral',
+        tailCoordinator: bCoord,
+      });
+      const bRef = { sessionId: 's-retry-b', sessionKey: 'agent:main:main' };
+      await bEng.assemble({ ...bRef, messages: hist, prompt: 'what next?' });
+      expect(bCoord.handleBeforePromptBuild({ ...bRef, turnId: 'run:b1' })?.appendContext).toContain('Retry task');
+      // Same-run assemble #2 keeps deliveredByPromptBuild=true and before_prompt_build(run:b1) stays idempotent
+      await bEng.assemble({ ...bRef, messages: hist, prompt: 'what next?' });
+      expect(bCoord.handleBeforePromptBuild({ ...bRef, turnId: 'run:b1' })).toBeUndefined();
+      expect(bCoord.resolveForModelRequest({ ...bRef, turnId: 'run:b1' })).toBeNull();
+      // Retry attempt (re-assemble + new run:b2) redelivers cleanly, and post-retry assemble #2 still blocks before_model_request
+      await bEng.assemble({ ...bRef, messages: hist, prompt: 'what next?' });
+      expect(bCoord.handleBeforePromptBuild({ ...bRef, turnId: 'run:b2' })?.appendContext).toContain('Retry task');
+      await bEng.assemble({ ...bRef, messages: hist, prompt: 'what next?' });
+      expect(bCoord.resolveForModelRequest({ ...bRef, turnId: 'run:b2' })).toBeNull();
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
 });
 

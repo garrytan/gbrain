@@ -144,6 +144,7 @@ async function assembleTailEphemeral(
     turnId: explicitTurnId,
     hasPrompt: params.hasCurrentPrompt,
     messageCount: params.messages.length,
+    historyDigest,
   });
   if (preserved) {
     const foldingBudget =
@@ -333,6 +334,7 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
       turnId: explicitTurnId,
       hasPrompt: params.hasCurrentPrompt,
       messageCount: params.messages.length,
+      historyDigest,
     });
     const deliveryMode = preserved
       ? params.tailCoordinator.effectiveMode({ sessionId: params.sessionId, sessionKey: params.sessionKey })

@@ -197,7 +197,10 @@ interface PromptSignature {
   hash: string;
   length: number;
   head: string;
+  tail: string;
 }
+
+const MAX_PROMPT_WRAP_CANDIDATES = 4;
 
 export interface TurnAssembleBoundary {
   turnId?: string | null;
@@ -225,6 +228,7 @@ export interface StagedTurnTail {
   deliveredByPromptBuild: boolean;
   deliveredByModelRequest: boolean;
   handledByFallback: boolean;
+  provisionalRunRebind: boolean;
   assembleCount: number;
   expectedMode: EphemeralDeliveryMode;
   createdAtMs: number;
@@ -243,6 +247,7 @@ function buildPromptSignature(raw: string | null | undefined): PromptSignature |
     hash: createHash('sha256').update(normalized).digest('hex'),
     length: normalized.length,
     head: normalized.slice(0, 512),
+    tail: normalized.slice(-64),
   };
 }
 
@@ -255,6 +260,7 @@ function promptsMatchSameTurn(prev: PromptSignature | null, nextRaw: string | nu
   }
   if (next.length < prev.length) return false;
   let from: number = 0;
+  let hashChecks = 0;
   const maxStart = next.length - prev.length;
   while (from <= maxStart) {
     const idx: number = next.indexOf(prev.head, from);
@@ -262,7 +268,9 @@ function promptsMatchSameTurn(prev: PromptSignature | null, nextRaw: string | nu
     const beforeOk = idx === 0 || next[idx - 1] === '\n';
     const afterIdx = idx + prev.length;
     const afterOk = afterIdx === next.length || next[afterIdx] === '\n';
-    if (beforeOk && afterOk) {
+    if (beforeOk && afterOk && next.startsWith(prev.tail, afterIdx - prev.tail.length)) {
+      if (hashChecks >= MAX_PROMPT_WRAP_CANDIDATES) return false;
+      hashChecks += 1;
       const candidate = next.slice(idx, afterIdx);
       if (createHash('sha256').update(candidate).digest('hex') === prev.hash) {
         return true;
@@ -429,11 +437,15 @@ export class TurnTailCoordinator {
     return this.degraded.size;
   }
 
+  private sessionDegradedMode(ref: SessionRef): EphemeralDeliveryMode | null {
+    const keys = sessionLookupKeys(ref);
+    if (!keys) return null;
+    return this.degraded.get(keys.primary) ?? (keys.alias ? this.degraded.get(keys.alias) : undefined) ?? null;
+  }
+
   effectiveMode(ref: SessionRef): EphemeralDeliveryMode {
     const baseline = this.globalFallbackMode ? strictestMode(this.initialMode, this.globalFallbackMode) : this.initialMode;
-    const keys = sessionLookupKeys(ref);
-    if (!keys) return baseline;
-    const d = this.degraded.get(keys.primary) ?? (keys.alias ? this.degraded.get(keys.alias) : undefined);
+    const d = this.sessionDegradedMode(ref);
     return d ? strictestMode(baseline, d) : baseline;
   }
 
@@ -454,6 +466,7 @@ export class TurnTailCoordinator {
     turnId: string | null;
     hasPrompt: boolean;
     messageCount: number;
+    historyDigest?: string | null;
   }): StagedTurnTail | null {
     if (params.hasPrompt || params.turnId) return null;
     const existing = this.findEntry(params);
@@ -462,6 +475,14 @@ export class TurnTailCoordinator {
     }
     if (existing.withdrawalVersion !== currentWithdrawalVersion()) return null;
     if (params.messageCount > existing.preTurnMessageCount) return null;
+    if (
+      existing.preTurnHistoryDigest !== null &&
+      params.historyDigest !== undefined &&
+      params.historyDigest !== null &&
+      params.historyDigest !== existing.preTurnHistoryDigest
+    ) {
+      return null;
+    }
     return existing;
   }
 
@@ -534,6 +555,10 @@ export class TurnTailCoordinator {
       const escalateProcessWide = !this.everDeliveredHook && this.silentTurnsWithoutDelivery >= 2;
       this.degradeSession(ref, existing.expectedMode, escalateProcessWide);
     }
+    if (isSameTurn && existing && !existing.handledByFallback) {
+      const sessionDeg = this.sessionDegradedMode(ref);
+      return sessionDeg ? strictestMode(existing.expectedMode, sessionDeg) : existing.expectedMode;
+    }
     return this.effectiveMode(ref);
   }
 
@@ -592,8 +617,19 @@ export class TurnTailCoordinator {
       deliveredByPromptBuild: isSameTurn && existing ? existing.deliveredByPromptBuild : false,
       deliveredByModelRequest: isSameTurn && existing ? existing.deliveredByModelRequest : false,
       handledByFallback: isSameTurn && existing ? existing.handledByFallback : false,
+      provisionalRunRebind: Boolean(
+        isSameTurn &&
+        existing &&
+        !params.turnId &&
+        (existing.deliveredByPromptBuild || existing.deliveredByModelRequest || existing.provisionalRunRebind),
+      ),
       assembleCount: isSameTurn && existing ? existing.assembleCount + 1 : 1,
-      expectedMode: params.expectedMode,
+      expectedMode: isSameTurn && existing && !existing.handledByFallback
+        ? (() => {
+          const sessionDeg = this.sessionDegradedMode(params);
+          return sessionDeg ? strictestMode(existing.expectedMode, sessionDeg) : existing.expectedMode;
+        })()
+        : params.expectedMode,
       createdAtMs: isSameTurn && existing ? existing.createdAtMs : Date.now(),
     };
     if (this.order.length >= COORDINATOR_SESSION_CAP) {
@@ -605,6 +641,26 @@ export class TurnTailCoordinator {
     this.order.push(entry);
   }
 
+  private bindVerifyOrRebindRetry(entry: StagedTurnTail, candidate: string | null): boolean {
+    if (
+      entry.provisionalRunRebind &&
+      candidate &&
+      (entry.boundTurnId || entry.boundRunId) &&
+      !sameTurnId(entry, candidate)
+    ) {
+      entry.boundTurnId = candidate;
+      entry.boundRunId = turnNamespaceOf(candidate) === 'run' ? candidate : null;
+      entry.deliveredByPromptBuild = false;
+      entry.deliveredByModelRequest = false;
+      entry.assembleCount = 1;
+      entry.provisionalRunRebind = false;
+      return true;
+    }
+    if (!bindOrVerifyTurnId(entry, candidate)) return false;
+    if (candidate) entry.provisionalRunRebind = false;
+    return true;
+  }
+
   handleBeforePromptBuild(params: SessionRef & { turnId: string | null }): { appendContext: string } | undefined {
     const entry = this.findEntry(params);
     if (!entry) return undefined;
@@ -612,8 +668,8 @@ export class TurnTailCoordinator {
       this.clearSession(params);
       return undefined;
     }
-    if (!bindOrVerifyTurnId(entry, params.turnId)) return undefined;
-    if (this.effectiveMode(params) !== 'prompt_build') return undefined;
+    if (!this.bindVerifyOrRebindRetry(entry, params.turnId)) return undefined;
+    if (entry.expectedMode !== 'prompt_build') return undefined;
     if (entry.deliveredByPromptBuild || entry.deliveredByModelRequest) return undefined;
     const formatted = formatEphemeralTurnTail(entry.dynamicTail);
     if (!formatted) return undefined;
@@ -623,15 +679,18 @@ export class TurnTailCoordinator {
   }
 
   resolveForModelRequest(params: SessionRef & { turnId: string | null }): string | null {
-    if (this.effectiveMode(params) !== 'model_request') return null;
     const entry = this.findEntry(params);
     if (!entry || !entry.dynamicTail.trim()) return null;
     if (entry.withdrawalVersion !== currentWithdrawalVersion()) {
       this.clearSession(params);
       return null;
     }
-    if (entry.expectedMode !== 'model_request' || entry.deliveredByPromptBuild) return null;
-    if (!bindOrVerifyTurnId(entry, params.turnId)) return null;
+    if (entry.expectedMode !== 'model_request' || entry.deliveredByPromptBuild || entry.handledByFallback) {
+      return null;
+    }
+    const sessionDeg = this.sessionDegradedMode(params);
+    if (sessionDeg && sessionDeg !== 'model_request') return null;
+    if (!this.bindVerifyOrRebindRetry(entry, params.turnId)) return null;
     return entry.dynamicTail;
   }
 
