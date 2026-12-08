@@ -699,3 +699,30 @@ fn the_idle_probe_counts_worktree_work_only_for_the_owner() {
     refresh(&s, WT, "fenced");
     assert!(!probe(&s, HOST, json!({})), "a fence holds the effect");
 }
+
+#[test]
+fn c5_terminal_skill_history_survives_draining_but_new_and_running_work_refuse() {
+    let s = store();
+    worktree(&s, WT, Some(HOST), "draining");
+    let input = |n: u8, state: &str| -> WriteRequestInsert {
+        serde_json::from_value(json!({
+            "principalKind": "local_cli", "principalId": "p1",
+            "requestId": format!("b0000000-0000-4000-8000-0000000000{n:02x}"),
+            "operation": "put_skill", "sourceId": "default", "sourceIncarnation": incarnation(&s),
+            "slug": "skills/example", "digest": "d", "intent": {}, "authority": {},
+            "intentBytes": 0, "terminalReservation": 0, "targetKind": "skill_bundle",
+            "protocolVersion": 2, "admitterVersion": "v", "counterKeys": [], "state": state, "worktreeId": WT,
+        })).unwrap()
+    };
+    for (n, state) in [(41, "committed"), (42, "failed"), (43, "conflict"), (44, "cancelled")] {
+        let inserted = s.insert_write_request(&input(n, state)).unwrap();
+        assert_eq!(inserted["state"], state);
+        let stamp: crate::persistence::ClaimStamp = serde_json::from_value(json!({
+            "id": inserted["id"], "token": OTHER_WT, "leaseMs": 1000, "phaseJson": "{}"
+        })).unwrap();
+        assert!(s.stamp_write_claim(&stamp).is_err(), "terminal history must not restart on a draining worktree");
+    }
+    for (n, state) in [(45, "queued"), (46, "running")] {
+        assert!(s.insert_write_request(&input(n, state)).is_err(), "new {state} work must refuse");
+    }
+}

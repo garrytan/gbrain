@@ -199,6 +199,33 @@ for (const arm of arms) {
       await expectManagedEqual(w.primary, w.rust);
     });
 
+    scenario(arm, 'C5: new and running skill work on a draining worktree still refuses', async w => {
+      await execReplica(w.rust, `UPDATE persistence_brain SET writer_protocol_floor = 2, skill_bundles_enabled = true WHERE singleton = 1`);
+      await execReplica(w.rust, `INSERT INTO persistence_writer_protocols (worktree_id, host_id, owner_epoch, protocol_version)
+        SELECT id, owner_host_id, owner_epoch, 2 FROM persistence_worktrees WHERE id = $1::uuid`, [WT(1)]);
+      const insert = (tx: BrainEngine, state: string, id: string) => tx.executeRaw(`INSERT INTO persistence_requests
+        (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority,
+         intent_bytes, terminal_reservation, intent, worktree_id, state, target_kind, protocol_version)
+        VALUES ('local_cli', 'managed-failback', $1::uuid, 'put_skill', 'work-example',
+          (SELECT incarnation FROM sources WHERE id = 'work-example'), 'skills/example', 'd', '{}'::jsonb,
+          0, 0, '{}'::jsonb, $2::uuid, $3, 'skill_bundle', 2)`, [id, WT(1), state]);
+      await w.rust.transaction(async tx => {
+        await tx.executeRaw(`SELECT set_config('gbrain.persistence_protocol','2',true)`);
+        await insert(tx, 'queued', REQ(8));
+      });
+      await execReplica(w.rust, `UPDATE persistence_worktrees SET state = 'draining' WHERE id = $1::uuid`, [WT(1)]);
+      for (const state of ['queued', 'running']) {
+        await expect(w.rust.transaction(async tx => {
+          await tx.executeRaw(`SELECT set_config('gbrain.persistence_protocol','2',true)`);
+          await insert(tx, state, REQ(9));
+        })).rejects.toThrow('canonical owner capability');
+      }
+      await expect(w.rust.transaction(async tx => {
+        await tx.executeRaw(`SELECT set_config('gbrain.persistence_protocol','2',true)`);
+        await tx.executeRaw(`UPDATE persistence_requests SET state = 'running' WHERE request_id = $1::uuid`, [REQ(8)]);
+      })).rejects.toThrow('canonical owner capability');
+    });
+
     // C6 / N5: the plan counts and digests what the run writes, whatever the old primary holds before the copy.
     scenario(arm, 'C6: a request naming a page made on the Rust engine: the plan and the run both keep its page id', async w => {
       await writeManagedAfterSwap(w.rust);
