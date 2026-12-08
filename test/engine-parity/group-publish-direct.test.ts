@@ -41,7 +41,7 @@ parityTest('grouped publication checkpoint CAS retains existing and mismatched r
   return kept;
 });
 parityTest('grouped publication store remains held without an internal capability lift', {
-  methods: ['groupPublishStore'], requires: 'managed_persistence',
+  methods: ['groupPublishStore'],
 }, async (engine, backend) => {
   const store = await engine.groupPublishStore();
   if (backend === 'rust') return refusal(() => store.hostBinding(id));

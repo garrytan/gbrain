@@ -14,7 +14,7 @@ async function refusal(run: () => Promise<unknown>): Promise<never> {
   throw new Error('expected engine_capability_missing');
 }
 parityTest('Git durability stores retain their production managed-persistence hold', {
-  methods: ['gitDurabilityStore'], requires: 'managed_persistence',
+  methods: ['gitDurabilityStore'],
 }, async (engine, backend) => {
   const store = await engine.gitDurabilityStore();
   if (backend === 'rust') return refusal(() => store.hostBindingPaths());
