@@ -1,3 +1,4 @@
+import { refuseSessionConnection } from './session-refusal.ts';
 /**
  * One protocol v3 connection on the owner (docs/designs/rust-engine/multi-user-server.md, "M1 as built"; interface
  * I-7). The owner's dispatcher (owner-ipc/server.ts) is shared by every transport; this module is the v3 layer in
@@ -261,14 +262,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   /** An error in v3 form: on a network connection, without stack or cause. */
   const encodeErr = (error: unknown): Wire => encodeSessionError(error, network);
 
-  const refuseConnection = (error: unknown) => {
-    if (socket.destroyed) return;
-    const frame = { t: 'refused', error: encodeErr(error) };
-    const drain = setTimeout(() => socket.destroy(), 1000).unref();
-    socket.once('close', () => clearTimeout(drain));
-    if (network) socket.end(encodeLengthFrame(frame)!);
-    else { ctx.send!(frame); socket.end(); }
-  };
+  const refuseConnection = (error: unknown) => refuseSessionConnection(socket, network, ctx.send, encodeErr, error);
 
   const leavePreauth = () => { if (preauthCounted) { preauthCounted = false; state.preauth--; } };
 

@@ -1,3 +1,4 @@
+import { resolveCancelSettleMs } from './postgres-engine/cancel-settle.ts';
 import postgres from '#postgres'
 import { tryAcquirePoolLongHold, PoolCapacityError } from './pool-budget.ts';
 import { capabilitiesForEngineKind, type EngineCapabilities } from './engine-capabilities.ts';
@@ -488,16 +489,8 @@ export { hasPostgresCancellationCapability } from './postgres-engine/cancellatio
 // engine-dynamic-import-ok justification. The gateway is the only current
 // exception because its local try/catch preserves a soft fallback.
 
-/**
- * #6278: how long a cancelled statement may stay unsettled after its cancel request before the reserved
- * connection is discarded to settle it client-side. A transaction-mode pooler (Supavisor :6543) may not
- * forward the cancel, leaving the backend in ClientRead where no server timeout applies.
- */
-export const DEFAULT_CANCEL_SETTLE_MS = 2_000;
-export function cancelSettleMs(): number {
-  const raw = Number(process.env.GBRAIN_CANCEL_SETTLE_MS);
-  return Number.isFinite(raw) && raw >= 100 ? raw : DEFAULT_CANCEL_SETTLE_MS;
-}
+export { DEFAULT_CANCEL_SETTLE_MS } from './postgres-engine/cancel-settle.ts';
+export function cancelSettleMs(): number { return resolveCancelSettleMs(process.env.GBRAIN_CANCEL_SETTLE_MS); }
 
 function escapeSqlStringLiteral(value: string): string {
   return value.replace(/'/g, "''");
