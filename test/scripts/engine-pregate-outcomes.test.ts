@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { assessEngines, type ExpectedRefusal } from '../../scripts/lib/engine-pregate-outcomes.ts';
+import { assessEngines as assessAt, type ExpectedRefusal } from '../../scripts/lib/engine-pregate-outcomes.ts';
+import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
 import { RESPONSE_SCHEMAS } from '../../src/core/verbs.ts';
 import { CONFORMANCE_CASES } from '../../src/core/verbs/conformance-fixtures.ts';
 
@@ -15,8 +16,10 @@ const clean = (engine = 'pglite'): any => ({ engine, ran: true, init: step(),
   lme: { questions: 1, answered: 1, scoreable: 1, scored: 1, all_arms: 1, errors: 0, degraded: {},
     arms: { keyword: { ...m }, vector: { ...m }, hybrid: { ...m } } },
 });
+/** The checks below run on a one-question sample, the size the clean fixture answers. */
+const assessEngines = (engines: unknown, rows: readonly unknown[], requested: readonly string[]) => assessAt(engines, rows, requested, 1);
 const row: ExpectedRefusal = { engine: 'rust', surface: 'import_smoke', case: 'import', code: 'engine_capability_missing', member: 'readLedgerSource', capability: 'persistence_journal', reason: 'Named import gap' };
-const refused = () => { const e = clean('rust'); e.import_smoke.import = { status: 'refuse', detail: 'engine_capability_missing: readLedgerSource needs the persistence_journal capability' }; return e; };
+const refused = () => { const e = clean('rust'); e.import_smoke.import = { status: 'refuse', detail: "engine_capability_missing: This brain's engine does not support readLedgerSource yet (it needs the persistence_journal capability), so nothing ran." }; return e; };
 
 test('a complete engine is clean, but every expected-pass failure is red', () => {
   expect(assessEngines([clean()], [], ['pglite']).problems).toEqual([]);
@@ -173,4 +176,33 @@ test('an empty engine selection is refused', async () => {
   expect(problems([clean()], [], [])).toEqual(['no engine was requested']);
   const { parseArgs } = await import('../../scripts/engine-pregate.ts');
   for (const engines of [',', ' , ', '']) expect(() => parseArgs(['--evals', '.', '--engines', engines], {})).toThrow(/no engine/);
+});
+
+test('a refusal is the listed gap only when its text says nothing ran', () => {
+  const detail = (outcome?: 'none' | 'partial' | 'unknown') => { const e = capabilityMissing('persistence_journal', 'readLedgerSource', outcome); return `${e.code}: ${e.message}`; };
+  // The exact engine wording (src/core/rust-engine/errors.ts), pinned so a wording change is seen here first.
+  expect(detail()).toBe("engine_capability_missing: This brain's engine does not support readLedgerSource yet (it needs the persistence_journal capability), so nothing ran.");
+  expect(detail('partial')).toBe("engine_capability_missing: This brain's engine does not support readLedgerSource yet (it needs the persistence_journal capability).");
+  const at = (text: string) => { const e = refused(); e.import_smoke.import.detail = text; return problems([e], [row], ['rust']); };
+  expect(at(detail())).toEqual([]);
+  for (const text of [detail('partial'), detail('unknown'), 'engine_capability_missing: readLedgerSource needs the persistence_journal capability']) {
+    expect({ text, red: at(text).length > 0 }).toEqual({ text, red: true });
+  }
+});
+
+test('retrieval must cover the run\'s own sample, with no more scoreable questions than questions', () => {
+  expect(assessAt([clean()], [], ['pglite'], 1).problems).toEqual([]);
+  // An engine that ran 1 of 1 questions does not cover a 48-question sample.
+  expect(assessAt([clean()], [], ['pglite'], 48).problems.join(' ')).toContain('retrieval incomplete');
+  for (const size of [undefined, null, 0, '1', 1.5]) expect({ size, red: assessAt([clean()], [], ['pglite'], size).problems.length > 0 }).toEqual({ size, red: true });
+  const over = clean(); Object.assign(over.lme, { scoreable: 2, scored: 2, all_arms: 2 });
+  expect(assessAt([over], [], ['pglite'], 1).problems.join(' ')).toContain('retrieval incomplete');
+});
+
+test('an option given with no value is refused, not read as absent', async () => {
+  const { parseArgs } = await import('../../scripts/engine-pregate.ts');
+  expect(() => parseArgs(['--evals', '.', '--engines'], {})).toThrow(/--engines needs a value/);
+  expect(() => parseArgs(['--evals', '.', '--engines', '--write-baseline'], {})).toThrow(/--engines needs a value/);
+  expect(() => parseArgs(['--evals', '.', '--per-type'], {})).toThrow(/--per-type needs a value/);
+  expect(parseArgs(['--evals', '.', '--engines', 'pglite', '--write-baseline'], {}).engines).toEqual(['pglite']);
 });

@@ -336,7 +336,7 @@ describe('run completeness and paid-provider environment', () => {
     expect(lmeIncomplete({ questions: 5, answered: 3, errors: 0, degraded: {}, arms })).toBe('only 3 of 5 questions ran');
     expect(lmeIncomplete({ questions: 5, answered: 5, errors: 0, degraded: {}, arms })).toBeNull();
     // --write-baseline takes only complete engines measured with this run's settings.
-    const settings = { a: 1 };
+    const settings = { a: 1, questions: 5 };
     const engines = [
       // Whole retrieval: every arm scored on every scoreable question (the nightly validator's own rule).
       { engine: 'pglite', lme: { questions: 5, answered: 5, errors: 0, degraded: {}, scoreable: 5, scored: 5, all_arms: 5, arms: { keyword: arms.keyword, vector: arms.keyword, hybrid: arms.keyword }, settings } },
@@ -347,7 +347,7 @@ describe('run completeness and paid-provider environment', () => {
   });
 
   test('--write-baseline takes only retrieval the nightly validator accepts as complete', () => {
-    const settings = { a: 1 };
+    const settings = { a: 1, questions: 5 };
     const m = { p_at_5: 0.2, r_at_5: 1, mrr: 1, ndcg_at_5: 1 };
     const whole = { questions: 5, answered: 5, errors: 0, degraded: {}, scoreable: 4, scored: 4, all_arms: 4, arms: { keyword: m, vector: m, hybrid: m }, settings };
     const engines = [
@@ -1046,7 +1046,7 @@ describe('the Rust arm', () => {
 
   test('the known import gap on master stays a FAIL and says plainly that it is expected', () => {
     const ok = { status: 'pass' as const, detail: '' };
-    const gap = { status: 'refuse' as const, detail: 'engine_capability_missing: readLedgerSource needs the persistence_journal capability' };
+    const gap = { status: 'refuse' as const, detail: "engine_capability_missing: This brain's engine does not support readLedgerSource yet (it needs the persistence_journal capability), so nothing ran." };
     const base = knownGapRust();
     const s = rustStatus([base]);
     expect(s.status).toBe('fail');
@@ -1065,6 +1065,39 @@ describe('the Rust arm', () => {
     const step = wf.slice(wf.indexOf('- name: Fail when the Rust addon is missing or the Rust engine was not checked'));
     expect(step).toContain(`rust="$(jq -r '.rust.status // "unknown"' "$OUT/report.json"`);
     expect(step).toContain('if [ "$rust" != "pass" ]; then');
+  });
+});
+
+describe('round-3 review fixes', () => {
+  test('a non-finite score on one question makes the arm mean non-finite, so it never becomes the baseline', () => {
+    const m1 = { p_at_5: 0.4, r_at_5: 1, mrr: 1, ndcg_at_5: 1 };
+    const row = (id: string, mrr: number) => ({ question_id: id, question_type: 't', ms: { restore: 0, import: 0, embed: 0, search: 0 },
+      arms: Object.fromEntries((['keyword', 'vector', 'hybrid'] as const).map(a => [a, { retrieved: [], mode_ran: a, degraded: [], ...m1, ...(a === 'vector' ? { mrr } : {}) }])) }) as any;
+    const rows = [row('q1', Number.NaN), row('q2', 1)];
+    expect(Number.isFinite(meanMetrics(rows, 'vector')!.mrr)).toBe(false);
+    const arms = { keyword: meanMetrics(rows, 'keyword')!, vector: meanMetrics(rows, 'vector')!, hybrid: meanMetrics(rows, 'hybrid')! };
+    const settings = { a: 1, questions: 2 };
+    const lme = { questions: 2, answered: 2, errors: 0, degraded: {}, scoreable: 2, scored: 2, all_arms: 2, arms, settings };
+    expect(baselineCandidates([{ engine: 'pglite', lme }], settings)).toEqual([]);
+  });
+
+  test('--write-baseline refuses an engine that ran a smaller sample than the run', () => {
+    const m = { p_at_5: 0.2, r_at_5: 1, mrr: 1, ndcg_at_5: 1 };
+    const settings = { a: 1, questions: 48 };
+    const one = { questions: 1, answered: 1, errors: 0, degraded: {}, scoreable: 1, scored: 1, all_arms: 1, arms: { keyword: m, vector: m, hybrid: m }, settings };
+    expect(baselineCandidates([{ engine: 'pglite', lme: one }], settings)).toEqual([]);
+  });
+
+  test('the summary calls a Rust import refusal expected only when it is the listed refusal exactly', () => {
+    const at = (detail: string) => { const base = knownGapRust(); return [{ ...base, import_smoke: { ...base.import_smoke!, import: { status: 'refuse' as const, detail } } }]; };
+    expect(rustStatus(at(knownGapRust().import_smoke!.import.detail)).expected).toBe(RUST_IMPORT_GAP);
+    for (const detail of [
+      "engine_capability_missing: This brain's engine does not support readSourceMembership yet (it needs the persistence_journal capability), so nothing ran.",
+      "engine_capability_missing: This brain's engine does not support readLedgerSource yet (it needs the persistence_journal capability).",
+    ]) {
+      expect({ detail, expected: rustStatus(at(detail)).expected }).toEqual({ detail, expected: undefined });
+      expect(reportOf(at(detail))).not.toContain(RUST_IMPORT_GAP);
+    }
   });
 });
 

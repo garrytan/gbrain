@@ -25,21 +25,30 @@ const isFenceDifference = (surface: string, name: string, v: Obj | undefined) =>
   && FENCE_CASE.test(name) && typeof v.detail === 'string' && v.detail.startsWith(TRUSTED_CLI) && FENCE_SEEN_PRIVATE.test(v.detail.slice(TRUSTED_CLI.length));
 
 /**
- * The code, member and capability of one whole capability refusal, or null. The detail must be exactly one error, in
- * the engine's wording (src/core/rust-engine/errors.ts) or the short form, so text around it can not lend a field.
+ * The code, member and capability of one whole capability refusal, or null. The detail must be exactly one error in
+ * the engine's wording (src/core/rust-engine/errors.ts), so text around it can not lend a field, and it must say that
+ * nothing ran: a partial or unknown outcome left writes behind, so it is never a listed gap.
  */
-const REFUSAL = /^([a-z][a-z0-9_]*): (?:This brain's engine does not support ([\w.]+) yet \(it needs the ([a-z_]+) capability\)(?:, so nothing ran)?\.|([\w.]+) needs the ([a-z_]+) capability)$/;
-function refusalOf(detail: string) {
-  const m = REFUSAL.exec(detail);
-  return m ? { code: m[1], member: m[2] ?? m[4], capability: m[3] ?? m[5] } : null;
+const REFUSAL = /^([a-z][a-z0-9_]*): This brain's engine does not support ([\w.]+) yet \(it needs the ([a-z_]+) capability\), so nothing ran\.$/;
+
+/** Whether a refusal's text is exactly this listed row's refusal. */
+export function isListedRefusal(row: ExpectedRefusal, detail: unknown): boolean {
+  const m = typeof detail === 'string' ? REFUSAL.exec(detail) : null;
+  return !!m && m[1] === row.code && m[2] === row.member && m[3] === row.capability;
 }
 
-/** Why a retrieval result is not whole (every question answered and scored on every arm, with finite metrics), or null. */
-export function retrievalProblem(value: unknown): string | null {
+/**
+ * Why a retrieval result is not whole (every question of the run's sample answered and scored on every arm, with
+ * finite metrics), or null. `questions` is the run's sample size, not the engine's own count.
+ */
+export function retrievalProblem(value: unknown, questions: unknown): string | null {
   const l = object(value);
   if (!l) return 'retrieval did not run';
   const count = (k: string) => (typeof l[k] === 'number' && Number.isInteger(l[k]) && l[k] > 0 ? l[k] as number : null);
+  if (!(typeof questions === 'number' && Number.isInteger(questions) && questions > 0)) return 'the run names no sample size';
+  if (l.questions !== questions) return `the engine ran ${say(l.questions)} of the run's ${questions} questions`;
   if (count('questions') === null || l.answered !== l.questions) return 'not every question ran';
+  if ((count('scoreable') ?? 0) > l.questions) return 'more scoreable questions than questions';
   if (l.errors !== 0 || l.stopped_early || (Array.isArray(l.cleanup_errors) ? l.cleanup_errors.length : l.cleanup_errors)) return 'an error or an early stop';
   if (count('scoreable') === null || l.scored !== l.scoreable || l.all_arms !== l.scoreable) return 'not every scoreable question scored every arm';
   const degraded = object(l.degraded);
@@ -52,7 +61,7 @@ export function retrievalProblem(value: unknown): string | null {
 }
 
 /** Every requested engine must run completely. A row must match its own terminal refusal and be observed once. */
-export function assessEngines(engines: unknown, rows: readonly unknown[], requested: readonly string[]) {
+export function assessEngines(engines: unknown, rows: readonly unknown[], requested: readonly string[], questions: unknown) {
   const problems: string[] = [];
   const expected: ExpectedRefusal[] = [];
   const observed = new Set<string>();
@@ -76,8 +85,7 @@ export function assessEngines(engines: unknown, rows: readonly unknown[], reques
       const key = JSON.stringify([engine, surface, name]);
       const row = approvals.get(key);
       const detail = typeof v?.detail === 'string' ? v.detail : '';
-      const got = refusalOf(detail);
-      if (row && v?.status === 'refuse' && got?.code === row.code && got.member === row.member && got.capability === row.capability) {
+      if (row && v?.status === 'refuse' && isListedRefusal(row, detail)) {
         if (observed.has(key)) problems.push(`duplicate observed refusal: ${key}`);
         observed.add(key); expected.push(row);
       } else problems.push(`${engine} ${surface} ${name}: ${typeof v?.status === 'string' ? v.status : 'missing/invalid'} ${detail}`);
@@ -102,7 +110,7 @@ export function assessEngines(engines: unknown, rows: readonly unknown[], reques
         else record(surface, name, cases[i]);
       }
     }
-    const gap = retrievalProblem(e.lme);
+    const gap = retrievalProblem(e.lme, questions);
     if (gap) problems.push(`${engine}: retrieval incomplete or degraded (${gap})`);
   }
   for (const [key, row] of approvals) if (requested.includes(row.engine) && !observed.has(key)) problems.push(`stale expected refusal: ${key}`);

@@ -61,6 +61,7 @@ const rustVerbs = () => ({ cli: { seeded: false, seed_error: SEED_REFUSAL, ms: 1
 const knownReport = () => ({
   schema: 'engine-pregate/1',
   addon: { present: true },
+  sample: { questions: 48 },
   rust: { status: 'fail', detail: 'the brain did not work: import refuse: engine_capability_missing: persistence_journal', expected: KNOWN_GAP },
   engines: [
     cleanEngine('pglite'),
@@ -117,7 +118,7 @@ describe('engine pre-gate issue routing', () => {
     rust.import_smoke.import = { status: 'refuse', detail: IMPORT_REFUSAL };
     const engines = [cleanEngine('pglite'), cleanEngine('postgres'), rust];
     // The Rust summary exactly as scripts/engine-pregate.ts writes it for these engines, not a hand-set marker.
-    const report = { schema: 'engine-pregate/1', addon: { present: true }, engines, rust: rustStatus(engines as unknown as EngineReport[]) };
+    const report = { schema: 'engine-pregate/1', addon: { present: true }, sample: { questions: 48 }, engines, rust: rustStatus(engines as unknown as EngineReport[]) };
     expect(report.rust.status).toBe('fail');
     const f = fakeClient([standing]);
     expect(await fileIssue(f.client, knownRun(report), 7, REPO)).toMatchObject({ action: 'update', issue: 41, reasons: [] });
@@ -126,6 +127,16 @@ describe('engine pre-gate issue routing', () => {
     await expectNewIssueEachTime('an unlisted failure beside the listed refusal', knownRun(more), /pglite import_smoke list/);
     // A report with no refusal observed is no known gap, whatever its Rust summary says.
     await expectNewIssueEachTime('nothing refused', knownRun({ ...report, engines: [cleanEngine('pglite'), cleanEngine('postgres'), { ...structuredClone(rust), import_smoke: cleanEngine('rust').import_smoke }] }), /stale expected refusal/);
+  });
+
+  test('the router and the shared assessment agree: a zero degraded count is clean, a run off its sample is not', async () => {
+    const exact = () => { const r = knownReport(); r.engines = [cleanEngine('pglite'), cleanEngine('postgres'), { ...cleanEngine('rust'), import_smoke: { ...cleanEngine('rust').import_smoke, import: { status: 'refuse', detail: IMPORT_REFUSAL } } }] as any; return r; };
+    const zero = exact(); (zero.engines[0] as any).lme.degraded = { hybrid: 0 };
+    expect(await fileIssue(fakeClient([standing]).client, knownRun(zero), 7, REPO)).toMatchObject({ action: 'update', issue: 41, reasons: [] });
+    const small = exact(); small.sample = { questions: 96 };
+    await expectNewIssueEachTime('engines ran a smaller sample than the run', knownRun(small), /retrieval incomplete/);
+    const none = exact(); delete (none as any).sample;
+    await expectNewIssueEachTime('no sample size in the report', knownRun(none), /retrieval incomplete/);
   });
 
   test('a malformed engine error opens a new issue instead of stopping the job', async () => {
@@ -137,7 +148,7 @@ describe('engine pre-gate issue routing', () => {
   test('an exact known refusal alone updates the standing issue; capability-wide gaps open a new issue', async () => {
     const exact = knownReport();
     exact.engines = [cleanEngine('pglite'), cleanEngine('postgres'), { ...cleanEngine('rust'),
-      import_smoke: { ...cleanEngine('rust').import_smoke, import: { status: 'refuse', detail: 'engine_capability_missing: readLedgerSource needs the persistence_journal capability' } } }];
+      import_smoke: { ...cleanEngine('rust').import_smoke, import: { status: 'refuse', detail: IMPORT_REFUSAL } } }];
     const f = fakeClient([{ ...standing, number: 52 }, standing]);
     const filed = await fileIssue(f.client, knownRun(exact), 7, REPO);
     expect(filed).toMatchObject({ action: 'update', issue: 41, title: KNOWN_TITLE, reasons: [] });

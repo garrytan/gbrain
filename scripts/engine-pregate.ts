@@ -36,7 +36,7 @@
  *     [--out <dir>] [--cache <path>] [--per-type 8] [--engines pglite,postgres,rust] [--write-baseline]
  */
 import expectedRefusals from './engine-pregate-expected-refusals.json';
-import { FENCE_CASE, FENCE_SEEN_PRIVATE, TRUSTED_CLI, assessEngines, retrievalProblem } from './lib/engine-pregate-outcomes.ts';
+import { FENCE_CASE, FENCE_SEEN_PRIVATE, TRUSTED_CLI, assessEngines, isListedRefusal, retrievalProblem } from './lib/engine-pregate-outcomes.ts';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -133,9 +133,13 @@ export interface EmbedCacheLike {
 
 // ─── Arguments ─────────────────────────────────────────────────────
 
+/** An option's value, or null when the option is absent. An option with no value is refused, never read as absent. */
 function flag(argv: string[], name: string): string | null {
   const i = argv.indexOf(name);
-  return i >= 0 && i + 1 < argv.length ? argv[i + 1] : null;
+  if (i < 0) return null;
+  const value = argv[i + 1];
+  if (value === undefined || value.startsWith('--')) throw new Error(`${name} needs a value`);
+  return value;
 }
 
 export interface Options {
@@ -923,7 +927,8 @@ export function scoredCount(rows: readonly QuestionRow[]): number {
 export function meanMetrics(rows: QuestionRow[], arm: Arm): Metrics | undefined {
   const scored = rows.filter(r => !r.error && !isAbs(r.question_id) && armScored(arm, r.arms[arm]));
   if (scored.length === 0) return undefined;
-  const mean = (k: keyof Metrics) => scored.reduce((s, r) => s + (Number.isFinite(r.arms[arm]![k]) ? r.arms[arm]![k] : 0), 0) / scored.length;
+  // A non-finite score stays non-finite in the mean, so the validator rejects the arm instead of averaging in a 0.
+  const mean = (k: keyof Metrics) => scored.reduce((s, r) => s + r.arms[arm]![k], 0) / scored.length;
   return { p_at_5: mean('p_at_5'), r_at_5: mean('r_at_5'), mrr: mean('mrr'), ndcg_at_5: mean('ndcg_at_5') };
 }
 
@@ -1192,7 +1197,7 @@ export function lmeComplete(l: Completeness): boolean {
  * scored on every scoreable question, finite metrics), and measured with this run's settings.
  */
 export function baselineCandidates<E extends { lme?: Completeness & { settings?: Record<string, unknown> } }>(engines: readonly E[], sample: Record<string, unknown>): E[] {
-  return engines.filter(e => e.lme && lmeComplete(e.lme) && retrievalProblem(e.lme) === null && e.lme.settings && baselineMismatch(sample, e.lme.settings) === null);
+  return engines.filter(e => e.lme && lmeComplete(e.lme) && retrievalProblem(e.lme, sample.questions) === null && e.lme.settings && baselineMismatch(sample, e.lme.settings) === null);
 }
 
 /** The embedding endpoint as scheme, host and port: user information, path and query can hold a credential. */
@@ -1302,7 +1307,9 @@ export function rustStatus(engines: readonly EngineReport[]): RustStatus {
     const detail = `the brain did not work: ${k} ${smoke[k].status}: ${smoke[k].detail}`;
     // Still a failure: the note only says this red is the known gap, not a new regression. It is the known gap only
     // when nothing else in the Rust run failed; any other failure is named and the run is not marked expected.
-    if (!(k === 'import' && isKnownRefusal(smoke[k].detail))) return { status: 'fail', detail };
+    // The label follows the exact policy: only the listed import refusal, in its nothing-ran wording, is the known gap.
+    const listed = k === 'import' && expectedRefusals.some(r => r.engine === 'rust' && r.surface === 'import_smoke' && r.case === 'import' && isListedRefusal(r, smoke[k].detail));
+    if (!listed) return { status: 'fail', detail };
     const others = besidesKnownGap(e);
     return others.length ? { status: 'fail', detail: `${detail}; and, besides the known gap: ${others.join('; ')}` } : { status: 'fail', detail, expected: RUST_IMPORT_GAP };
   }
@@ -1513,7 +1520,7 @@ async function runInWork(o: Options, work: string, started: Date, t0: number, lo
     baseline: { path: 'scripts/engine-pregate-baseline.json', comparable: baselineRefused === null, ...(baselineRefused ? { refused: baselineRefused } : {}) },
     engines,
     rust: rustStatus(engines),
-    validation: assessEngines(engines, expectedRefusals, o.engines),
+    validation: assessEngines(engines, expectedRefusals, o.engines, sample.questions),
     ms: performance.now() - t0,
   };
   writeFileSync(join(o.out, 'report.json'), JSON.stringify(report, null, 2) + '\n');

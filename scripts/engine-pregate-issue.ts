@@ -94,7 +94,7 @@ function engineProblems(kind: string, e: Obj | null): string[] {
   if (Array.isArray(l.cleanup_errors) ? l.cleanup_errors.length : l.cleanup_errors) out.push(`${kind} retrieval cleanup failed: ${text(l.cleanup_errors)}`);
   const degraded = obj(l.degraded);
   if (!degraded) out.push(`${kind} retrieval has no degraded count`);
-  else for (const [arm, count] of Object.entries(degraded)) out.push(`${kind} ${arm} arm degraded on ${text(count, 20)} question(s)`);
+  else for (const [arm, count] of Object.entries(degraded)) if (count !== 0) out.push(`${kind} ${arm} arm degraded on ${text(count, 20)} question(s)`);
   const arms = obj(l.arms);
   const missing = ARMS.filter(arm => !obj(arms?.[arm]));
   if (missing.length) out.push(`${kind} retrieval has no ${missing.join(', ')} score`);
@@ -141,7 +141,8 @@ export function knownOnlyProblems(f: RunFacts): string[] {
   }
   for (const kind of ['pglite', 'postgres']) out.push(...engineProblems(kind, engines.find(e => e?.engine === kind) ?? null));
   // Last, so the named reasons above lead the issue body.
-  const assessed = assessEngines(r.engines, expectedRefusals, ['pglite', 'postgres', 'rust']);
+  // Retrieval must cover the run's own sample; a report with no sample size fails that check.
+  const assessed = assessEngines(r.engines, expectedRefusals, ['pglite', 'postgres', 'rust'], obj(r.sample)?.questions);
   out.push(...assessed.problems);
   if (assessed.expected.length === 0) out.push('no listed refusal was observed, so this red is not the known gap');
   return out;
