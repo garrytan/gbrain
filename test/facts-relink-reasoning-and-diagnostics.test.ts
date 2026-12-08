@@ -65,10 +65,30 @@ describe('facts relink parseSubjects tolerance (#11241)', () => {
     expect(parseSubjects(truncated, 3)).toBeNull();
     expect(parseSubjects(truncated, 3, { allowTruncated: true })).toEqual(new Map([[0, 'Acme Example'], [1, null]]));
 
-    // A nested subjects array inside an error/example wrapper on a normal stop must never be accepted as verdicts.
+    // A nested subjects array inside an error/example wrapper (even starting on a new line) must never be accepted.
     const nestedError = '{"error":"invalid","example":{"subjects":[{"i":0,"subject":null}]}}';
     expect(parseSubjects(nestedError, 1)).toBeNull();
     expect(parseSubjects(nestedError, 1, { allowTruncated: true })).toBeNull();
+
+    const multilineNestedComplete = '{"error":"invalid","example":\n{"subjects":[{"i":0,"subject":null}]}}';
+    expect(parseSubjects(multilineNestedComplete, 1, { allowTruncated: true })).toBeNull();
+
+    const multilineNestedTruncated = '{"error":"invalid","example":\n{"subjects":[{"i":0,"subject":null},{"i":1,"subj';
+    expect(parseSubjects(multilineNestedTruncated, 1, { allowTruncated: true })).toBeNull();
+  });
+
+  test('rejects ambiguous conflicting fenced draft + unfenced final JSON and strips unclosed <think> after prose', () => {
+    const conflictingDraft = [
+      'Example:',
+      '```json',
+      '{"subjects":[{"i":0,"subject":null}]}',
+      '```',
+      'Final answer: {"subjects":[{"i":0,"subject":"Acme Example"}]}',
+    ].join('\n');
+    expect(parseSubjects(conflictingDraft, 1)).toBeNull();
+
+    const proseBeforeUnclosedThink = 'Sure, let me analyze this.\n<think>draft {"subjects":[{"i":0,"subject":null}]}';
+    expect(parseSubjects(proseBeforeUnclosedThink, 1)).toBeNull();
   });
 });
 
@@ -271,11 +291,52 @@ describe('facts relink headroom, length retry, and diagnostics (#11241)', () => 
     expect(budgetSignaled).toBe(true);
     expect(verdicts).toEqual([
       { id: 41, slug: null, reason: 'no_subject' },
-      { id: 42, slug: null, reason: 'model_unparseable' },
+      { id: 42, slug: null, reason: 'budget_exhausted' },
     ]);
     expect(diagnostics).toHaveLength(1);
     expect(diagnostics[0]!.kind).toBe('length_truncated');
     expect(diagnostics[0]!.retried).toBe(true);
+  });
+
+  test('uses answering fallback model effective cap to avoid duplicate 32k retry and does not retry OpenAI 429 TPM errors', async () => {
+    let fallbackCalls = 0;
+    const diagnostics: RelinkModelDiagnostic[] = [];
+    __setChatTransportForTests(async () => {
+      fallbackCalls += 1;
+      return baseResult({
+        text: '',
+        stopReason: 'length',
+        usage: { input_tokens: 80, output_tokens: THINKING_MODEL_MAX_OUTPUT_TOKENS, reasoning_tokens: THINKING_MODEL_MAX_OUTPUT_TOKENS, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        model: 'openai:o3',
+        providerId: 'openai',
+      });
+    });
+
+    await judgeBatch(
+      {} as BrainEngine,
+      'default',
+      'litellm:compact-primary',
+      [{ id: 51, fact: 'Fallback note' }],
+      undefined,
+      { onDiagnostic: d => diagnostics.push(d) },
+    );
+    expect(fallbackCalls).toBe(1);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]!.retried).toBe(false);
+    expect(diagnostics[0]!.max_tokens).toBe(THINKING_MODEL_MAX_OUTPUT_TOKENS);
+
+    let rateLimitCalls = 0;
+    __setChatTransportForTests(async () => {
+      rateLimitCalls += 1;
+      throw new Error('Request too large for gpt-5 in organization org-example on tokens per min (TPM): Limit 30000, Requested 45000.');
+    });
+    await expect(judgeBatch(
+      {} as BrainEngine,
+      'default',
+      'litellm:generic-model',
+      [{ id: 52, fact: 'Rate limited note' }],
+    )).rejects.toThrow(/tokens per min/i);
+    expect(rateLimitCalls).toBe(1);
   });
 });
 
@@ -333,5 +394,65 @@ describe('facts relink end-to-end report & ingest_log safety (#11241)', () => {
     const logs = await engine.executeRaw<{ summary: string }>(`SELECT summary FROM ingest_log WHERE source_type = 'facts:relink' ORDER BY id DESC LIMIT 1`);
     expect(logs[0]!.summary).toContain('length_truncated');
     expect(logs[0]!.summary).not.toContain(sentinel);
+  });
+
+  test('rewinds next_after_id before earliest unfinished fact when partial length retry hits BudgetExhausted mid-page', async () => {
+    await engine.setConfig('pricing.overrides', JSON.stringify({ 'litellm:deepseek-v4': { input: 1, output: 2 } }));
+    const factIds: number[] = [];
+    for (let k = 0; k < 30; k++) {
+      const inserted = await engine.insertFact(
+        { fact: `Unlinked routine observation number ${k} with no named entity.`, kind: 'fact', entity_slug: null, visibility: 'world', source: 'chat 2026-10-01' } as never,
+        { source_id: 'default' },
+      );
+      factIds.push(Number(inserted.id));
+    }
+    let calls = 0;
+    __setChatTransportForTests(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return baseResult({
+          text: '{"subjects":[{"i":0,"subject":null},{"i":1,"subj',
+          stopReason: 'length',
+          usage: { input_tokens: 100, output_tokens: 4096, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        });
+      }
+      throw new BudgetExhausted('cap reached', { reason: 'cost', spent: 1, cap: 1 });
+    });
+
+    const first = await runFactsRelink(engine, {
+      config,
+      sourceId: 'default',
+      llm: true,
+      limit: 100,
+      maxUsd: 1,
+    });
+    expect(calls).toBe(2);
+    expect(first.stopped).toBe('budget_exhausted');
+    expect(first.status).toBe('partial');
+    expect(first.has_more).toBe(true);
+    expect(first.skipped.no_subject).toBe(1);
+    expect(first.skipped.budget_exhausted).toBe(29);
+    expect(first.next_after_id).toBe(factIds[1]! - 1);
+
+    let resumeCalls = 0;
+    __setChatTransportForTests(async (opts: ChatOpts) => {
+      resumeCalls += 1;
+      const count = String(opts.messages[0]!.content).split('\n').filter(Boolean).length;
+      return baseResult({
+        text: JSON.stringify({ subjects: Array.from({ length: count }, (_, idx) => ({ i: idx, subject: null })) }),
+      });
+    });
+    const second = await runFactsRelink(engine, {
+      config,
+      sourceId: 'default',
+      llm: true,
+      limit: 100,
+      afterId: first.next_after_id!,
+      maxUsd: 1,
+    });
+    expect(resumeCalls).toBe(2);
+    expect(second.scanned).toBe(29);
+    expect(second.skipped.no_subject).toBe(29);
+    expect(second.has_more).toBe(false);
   });
 });

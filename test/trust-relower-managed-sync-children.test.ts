@@ -167,25 +167,62 @@ for (const kind of testBackends()) {
           VALUES('notes/explicit-unknown', 'note', 'Explicit Unknown', 'Body.', 'own', '{"trust_tier":"unknown"}'::jsonb) RETURNING id`,
       );
       const unknownPageId = Number(unknownPage!.id);
-      const [childFact] = await engine.executeRaw<{ id: number }>(
-        `INSERT INTO facts(source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num)
-          VALUES('own', 'notes/explicit-unknown', 'Child above explicit unknown page', 'fact', 'world', 'test', 'notes/explicit-unknown', 1) RETURNING id`,
+      const pageCeiling = unknownPageId - 1;
+      await engine.setConfig(
+        WRITE_GATE_SCAN_BASELINE_KEY,
+        JSON.stringify({ until: { pages: pageCeiling, facts: 0, takes: 0, timeline_entries: 0 } }),
       );
-      const childFactId = Number(childFact!.id);
+      try {
+        expect(unknownPageId).toBeGreaterThan(pageCeiling);
+        const [childFact] = await engine.executeRaw<{ id: number }>(
+          `INSERT INTO facts(source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num)
+            VALUES('own', 'notes/explicit-unknown', 'Child above explicit unknown page', 'fact', 'world', 'test', 'notes/explicit-unknown', 1) RETURNING id`,
+        );
+        const childFactId = Number(childFact!.id);
+
+        await engine.transaction(tx => withTrustBackfill(tx, async () => {
+          await tx.executeRaw(`UPDATE pages SET trust_tier = 'unknown', write_origin = '{"channel":"managed_sync_import","source_uri":"notes/explicit-unknown.md"}'::jsonb WHERE id = $1`, [unknownPageId]);
+          await tx.executeRaw(`UPDATE facts SET trust_tier = 'operator_curated', write_origin = '{"channel":"managed_sync_import","source_uri":"notes/explicit-unknown.md"}'::jsonb WHERE id = $1`, [childFactId]);
+        }));
+
+        const preview = await relowerClaimedRows(engine, { dryRun: true, sources: ['own'] });
+        expect(preview.rows).toBe(1);
+        expect(preview.tables.find(t => t.table === 'facts')?.to.unknown).toBe(1);
+
+        const applied = await relowerClaimedRows(engine, { sources: ['own'] });
+        expect({ ...applied, mode: 'dry_run' }).toEqual(preview);
+        expect(await tierOf('facts', childFactId)).toEqual({ tier: 'unknown', channel: 'trust_relower' });
+        expect(await originOf('facts', childFactId)).toEqual({ channel: 'trust_relower', source_uri: 'notes/explicit-unknown.md' });
+      } finally {
+        await engine.setConfig(
+          WRITE_GATE_SCAN_BASELINE_KEY,
+          JSON.stringify({ detector_version: 0, until: { pages: 1e12, facts: 0, takes: 0, timeline_entries: 0 } }),
+        );
+      }
+    }, 120_000);
+
+    test('ordinary trust backfill dryRun matches apply for children of an unclassified managed_sync_import page at unknown', async () => {
+      const { runTrustBackfill } = await import('../src/core/trust/backfill.ts');
+      const [page] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO pages(slug, type, title, compiled_truth, source_id, frontmatter)
+          VALUES('notes/backfill-parity', 'note', 'Backfill Parity', 'Body.', 'own', '{}'::jsonb) RETURNING id`,
+      );
+      const pageId = Number(page!.id);
+      const [fact] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts(source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug, row_num)
+          VALUES('own', 'notes/backfill-parity', 'Fact under unclassified managed_sync_import page', 'fact', 'world', 'test', 'notes/backfill-parity', 1) RETURNING id`,
+      );
+      const factId = Number(fact!.id);
 
       await engine.transaction(tx => withTrustBackfill(tx, async () => {
-        await tx.executeRaw(`UPDATE pages SET trust_tier = 'unknown', write_origin = '{"channel":"managed_sync_import","source_uri":"notes/explicit-unknown.md"}'::jsonb WHERE id = $1`, [unknownPageId]);
-        await tx.executeRaw(`UPDATE facts SET trust_tier = 'operator_curated', write_origin = '{"channel":"managed_sync_import","source_uri":"notes/explicit-unknown.md"}'::jsonb WHERE id = $1`, [childFactId]);
+        await tx.executeRaw(`UPDATE pages SET trust_tier = 'unknown', write_origin = '{"channel":"managed_sync_import","source_uri":"notes/backfill-parity.md"}'::jsonb WHERE id = $1`, [pageId]);
+        await tx.executeRaw(`UPDATE facts SET trust_tier = 'unknown', write_origin = '{"channel":"managed_sync_import","source_uri":"notes/backfill-parity.md"}'::jsonb WHERE id = $1`, [factId]);
       }));
 
-      const preview = await relowerClaimedRows(engine, { dryRun: true, sources: ['own'] });
-      expect(preview.rows).toBe(1);
-      expect(preview.tables.find(t => t.table === 'facts')?.to.unknown).toBe(1);
-
-      const applied = await relowerClaimedRows(engine, { sources: ['own'] });
-      expect({ ...applied, mode: 'dry_run' }).toEqual(preview);
-      expect(await tierOf('facts', childFactId)).toEqual({ tier: 'unknown', channel: 'trust_relower' });
-      expect(await originOf('facts', childFactId)).toEqual({ channel: 'trust_relower', source_uri: 'notes/explicit-unknown.md' });
+      const preview = await runTrustBackfill(engine, { dryRun: true });
+      const applied = await runTrustBackfill(engine);
+      expect(applied.tables.find(t => t.table === 'facts')?.projected).toEqual(preview.tables.find(t => t.table === 'facts')?.projected);
+      expect((await tierOf('facts', factId)).tier).toBe('operator_curated');
     }, 120_000);
 
     test('propagation pass lowers managed_sync_import child rows on a derived page lowered via derivation_inputs', async () => {

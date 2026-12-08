@@ -263,7 +263,7 @@ function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilin
     const d = 'chronicle_depth', dr = 'chronicle_depth_r';
     const depthCaps = least(frontmatterTrustCapsSql(`${d}.frontmatter`));
     const projected = least([...frontmatterTrustCapsSql(`${d}.frontmatter`), ...pageTerms(d, s, dr)]);
-    const recorded = cols.has('pages', 'write_origin') ? `(${d}.trust_tier <> 'unknown' OR ${explicitlyLoweredOriginSql(d)} OR ${d}.write_origin->>'channel' = 'managed_sync_import')` : `${d}.trust_tier <> 'unknown'`;
+    const recorded = cols.has('pages', 'write_origin') ? `(${d}.trust_tier <> 'unknown' OR ${explicitlyLoweredOriginSql(d)}${relower ? ` OR ${d}.write_origin->>'channel' = 'managed_sync_import'` : ''})` : `${d}.trust_tier <> 'unknown'`;
     const storedCap = `LEAST(${trustRankSql(`${d}.trust_tier`)}, ${depthCaps})`;
     const classified = relower
       ? `CASE WHEN ${relowerableSql(d)} THEN LEAST(${storedCap}, COALESCE(${projected}, ${trustRankSql(`${d}.trust_tier`)})) ELSE ${storedCap} END`
@@ -302,7 +302,7 @@ function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilin
     const classified = relower ? `CASE WHEN ${relowerableSql(p)} THEN LEAST(${stored}, COALESCE(${rule}, ${stored})) ELSE ${stored} END` : stored;
     const inherited = `LEAST(${rank('operator_curated')}, ${classified})`;
     if (!hasTrust) return rule;
-    const recorded = cols.has('pages', 'write_origin') ? `(${p}.trust_tier <> 'unknown' OR ${explicitlyLoweredOriginSql(p)} OR ${p}.write_origin->>'channel' = 'managed_sync_import')` : `${p}.trust_tier <> 'unknown'`;
+    const recorded = cols.has('pages', 'write_origin') ? `(${p}.trust_tier <> 'unknown' OR ${explicitlyLoweredOriginSql(p)}${relower ? ` OR ${p}.write_origin->>'channel' = 'managed_sync_import'` : ''})` : `${p}.trust_tier <> 'unknown'`;
     return `CASE WHEN ${p}.id IS NULL THEN NULL WHEN ${recorded} THEN ${inherited} ELSE ${rule} END`;
   };
   const pageJoins = (p: string, s: string, r: string, on: string) =>

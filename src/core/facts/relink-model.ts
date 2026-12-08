@@ -23,11 +23,12 @@ const RELINK_REASONING_HEADROOM_TOKENS = 4096;
 /** Expanded ceiling for a single retry when a batch still truncates on `stopReason === 'length'`. */
 const RELINK_LENGTH_RETRY_MAX_TOKENS = 16_384;
 const DIAGNOSTIC_SNIPPET_MAX_CHARS = 200;
-const MAX_TOKENS_REJECT_RE = /max_tokens|max_completion_tokens|context[ _-]?length|token limit|exceeds.*context|too large/i;
+const MAX_TOKENS_REJECT_RE = /\b(?:max_tokens|max_output_tokens|max_completion_tokens|context[ _-]?length|maximum context|token limit)\b|exceeds.*(?:context|max_tokens)/i;
+const RATE_LIMIT_RE = /\b(?:rate[ _-]?limit|tokens per min|requests per min|TPM|RPM|429)\b/i;
 
 export type ModelVerdict =
   | { id: number; slug: string }
-  | { id: number; slug: null; reason: 'no_subject' | 'ambiguous' | 'unverified_match' | 'no_page' | 'model_unparseable' };
+  | { id: number; slug: null; reason: 'no_subject' | 'ambiguous' | 'unverified_match' | 'no_page' | 'model_unparseable' | 'budget_exhausted' };
 
 export type RelinkModelDiagnosticKind =
   | 'length_truncated'
@@ -128,41 +129,58 @@ function scanBalancedObjects(text: string): unknown[] {
 }
 
 /**
- * Recover complete direct element objects from an unfinished top-level
- * `{"subjects":[...` array (called only when the model stopped with `length`).
- * Stops immediately if unexpected tokens appear, so nested `subjects` arrays
- * inside an error/example wrapper are never mistaken for verdicts.
+ * Recover complete direct element objects from an actually unfinished root
+ * `{"subjects":[...` object (called only when the model stopped with `length`).
+ * Finds the unclosed depth-0 `{` and anchors directly at it (never inside a
+ * complete or nested error/example envelope).
  */
 function recoverTruncatedSubjectsArray(text: string, size: number): Map<number, string | null> | null {
-  const unfenced = text.replace(/^\s*```(?:json)?\s*\n?/i, '');
-  const match = /^\s*\{\s*"subjects"\s*:\s*\[/m.exec(unfenced);
+  let depth = 0;
+  let unclosedStart = -1;
+  let inString = false;
+  let escaped = false;
+  for (let idx = 0; idx < text.length; idx++) {
+    const ch = text[idx]!;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"' && depth > 0) inString = true;
+    else if (ch === '{') { if (depth++ === 0) unclosedStart = idx; }
+    else if (ch === '}' && depth > 0 && --depth === 0) unclosedStart = -1;
+  }
+  if (depth === 0 || unclosedStart < 0) return null;
+  const root = text.slice(unclosedStart);
+  const match = /^\{\s*"subjects"\s*:\s*\[/.exec(root);
   if (!match) return null;
-  let pos = match.index + match[0].length;
+  let pos = match[0].length;
   const out = new Map<number, string | null>();
-  while (pos < unfenced.length) {
-    while (pos < unfenced.length && /\s/.test(unfenced[pos]!)) pos++;
-    if (pos >= unfenced.length) break;
-    if (unfenced[pos] === ',') { pos++; continue; }
-    if (unfenced[pos] !== '{') break;
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
+  while (pos < root.length) {
+    while (pos < root.length && /\s/.test(root[pos]!)) pos++;
+    if (pos >= root.length) break;
+    if (root[pos] === ',') { pos++; continue; }
+    if (root[pos] !== '{') break;
+    let elemDepth = 0;
+    let elemInString = false;
+    let elemEscaped = false;
     let end = -1;
-    for (let idx = pos; idx < unfenced.length; idx++) {
-      const ch = unfenced[idx]!;
-      if (inString) {
-        if (escaped) escaped = false;
-        else if (ch === '\\') escaped = true;
-        else if (ch === '"') inString = false;
+    for (let idx = pos; idx < root.length; idx++) {
+      const ch = root[idx]!;
+      if (elemInString) {
+        if (elemEscaped) elemEscaped = false;
+        else if (ch === '\\') elemEscaped = true;
+        else if (ch === '"') elemInString = false;
         continue;
       }
-      if (ch === '"') inString = true;
-      else if (ch === '{') depth++;
-      else if (ch === '}' && --depth === 0) { end = idx; break; }
+      if (ch === '"') elemInString = true;
+      else if (ch === '{') elemDepth++;
+      else if (ch === '}' && --elemDepth === 0) { end = idx; break; }
     }
     if (end < 0) break;
     try {
-      const parsed = JSON.parse(unfenced.slice(pos, end + 1));
+      const parsed = JSON.parse(root.slice(pos, end + 1));
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const rec = parsed as Record<string, unknown>;
         const keys = Object.keys(rec);
@@ -176,34 +194,61 @@ function recoverTruncatedSubjectsArray(text: string, size: number): Map<number, 
       }
     } catch { break; }
     pos = end + 1;
-    while (pos < unfenced.length && /\s/.test(unfenced[pos]!)) pos++;
-    if (pos < unfenced.length && unfenced[pos] === ',') { pos++; continue; }
+    while (pos < root.length && /\s/.test(root[pos]!)) pos++;
+    if (pos < root.length && root[pos] === ',') { pos++; continue; }
     break;
   }
   return out.size > 0 ? out : null;
 }
 
+/**
+ * Strip closed `<think>...</think>` and unclosed `<think>...` reasoning blocks
+ * appearing outside JSON objects/strings so literal `<think>` inside a JSON
+ * subject string is preserved while prose before an unclosed `<think>` never
+ * leaks draft reasoning into the parser.
+ */
 function stripThinkBlocks(text: string): string {
-  const stripped = text.replace(/<think>[\s\S]*?<\/think>/gi, ' ');
-  return /^\s*<think>/i.test(stripped) ? '' : stripped;
+  const lower = text.toLowerCase();
+  let out = '';
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let idx = 0; idx < text.length; idx++) {
+    if (depth === 0 && !inString && lower.startsWith('<think>', idx)) {
+      const close = lower.indexOf('</think>', idx + 7);
+      if (close < 0) break;
+      out += ' ';
+      idx = close + 7;
+      continue;
+    }
+    const ch = text[idx]!;
+    out += ch;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"' && depth > 0) inString = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}' && depth > 0) depth--;
+  }
+  return out;
 }
 
-function extractFencedBlocks(text: string): string[] {
-  const blocks: string[] = [];
-  const re = /```(?:json)?\s*\n?([\s\S]*?)```/gi;
-  for (let m = re.exec(text); m; m = re.exec(text)) {
-    const body = (m[1] ?? '').trim();
-    if (body) blocks.push(body);
-  }
-  return blocks;
+function mapsEqual(a: Map<number, string | null>, b: Map<number, string | null>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [k, v] of a) if (!b.has(k) || b.get(k) !== v) return false;
+  return true;
 }
 
 /**
  * Parse a relink judge response into a map of batch index -> quoted subject (or null).
  * Tolerates markdown code fences, prose preambles/epilogues (including braces),
- * and inline `<think>...</think>` blocks. When `allowTruncated` is true
- * (`stopReason === 'length'`), also recovers complete direct entries from an
- * unfinished top-level `{"subjects":[...` array.
+ * and `<think>` blocks outside JSON. Rejects ambiguous responses containing
+ * disagreeing `subjects` objects so a draft never overrides a final verdict.
+ * When `allowTruncated` is true (`stopReason === 'length'`), recovers complete
+ * direct entries from an unfinished root `{"subjects":[...` object.
  */
 export function parseSubjects(
   text: string,
@@ -213,26 +258,18 @@ export function parseSubjects(
   if (!text || !text.trim()) return null;
   const cleaned = stripThinkBlocks(text).trim();
   if (!cleaned) return null;
-  const candidates = [...extractFencedBlocks(cleaned).reverse(), cleaned];
 
-  for (const candidate of candidates) {
-    try {
-      const direct = extractSubjectsMap(JSON.parse(candidate), size);
-      if (direct) return direct;
-    } catch { /* scan balanced objects below */ }
-
-    const objects = scanBalancedObjects(candidate);
-    for (let idx = objects.length - 1; idx >= 0; idx--) {
-      const found = extractSubjectsMap(objects[idx], size);
-      if (found) return found;
-    }
+  const matches: Array<Map<number, string | null>> = [];
+  for (const obj of scanBalancedObjects(cleaned)) {
+    const found = extractSubjectsMap(obj, size);
+    if (found) matches.push(found);
+  }
+  if (matches.length > 0) {
+    return matches.every(m => mapsEqual(m, matches[0]!)) ? matches[0]! : null;
   }
 
   if (opts?.allowTruncated) {
-    for (const candidate of candidates) {
-      const partial = recoverTruncatedSubjectsArray(candidate, size);
-      if (partial) return partial;
-    }
+    return recoverTruncatedSubjectsArray(cleaned, size);
   }
 
   return null;
@@ -343,11 +380,14 @@ export async function judgeBatch(
     });
   } catch (err) {
     // Small-context non-reasoning OpenAI-compatible endpoints can reject 4096 when input + max_tokens
-    // exceeds their context window: fall back once to the compact batch cap before surfacing model_unavailable.
+    // exceeds their context window: fall back once to the compact batch cap when it actually lowers
+    // the gateway-effective cap, without retrying rate-limit (TPM/RPM/429) rejections.
     const msg = err instanceof Error ? err.message : String(err);
-    if (requestedMaxTokens > baseMaxTokens && !(err instanceof BudgetExhausted) && (err as Error)?.name !== 'AbortError' && MAX_TOKENS_REJECT_RE.test(msg)) {
+    const baseEffective = thinkingOffOutputCap(model, baseMaxTokens);
+    if (baseEffective < effectiveMaxTokens && !(err instanceof BudgetExhausted) && (err as Error)?.name !== 'AbortError'
+      && MAX_TOKENS_REJECT_RE.test(msg) && !RATE_LIMIT_RE.test(msg)) {
       requestedMaxTokens = baseMaxTokens;
-      effectiveMaxTokens = thinkingOffOutputCap(model, requestedMaxTokens);
+      effectiveMaxTokens = baseEffective;
       result = await chat({
         model, system: SYSTEM, messages: [{ role: 'user', content: prompt }],
         maxTokens: requestedMaxTokens, temperature: 0, abortSignal: signal, responseSchema: RESPONSE_SCHEMA, thinking: 'off',
@@ -357,14 +397,20 @@ export async function judgeBatch(
     }
   }
 
+  // Use the answering route (which may be a chat_fallback_chain model) to determine the actual
+  // gateway-effective output cap so a fallback to a 32k thinking model never pays for a duplicate retry.
+  const answeringModel = result.model || model;
+  effectiveMaxTokens = thinkingOffOutputCap(answeringModel, requestedMaxTokens);
+
   let subjects = parseIfAllowed(result);
   let retried = false;
+  let retryBudgetExhausted = false;
 
   // Retry once with higher headroom when hidden reasoning or a long batch hits `stopReason === 'length'`,
-  // comparing gateway-effective caps so thinking-by-default routes already at 32k never pay for an identical retry.
+  // comparing gateway-effective caps on the answering route.
   if (result.stopReason === 'length' && (!subjects || subjects.size < batch.length)) {
     const retryRequested = Math.min(RELINK_LENGTH_RETRY_MAX_TOKENS, Math.max(requestedMaxTokens * 2, 8192));
-    const effectiveRetry = thinkingOffOutputCap(model, retryRequested);
+    const effectiveRetry = thinkingOffOutputCap(answeringModel, retryRequested);
     if (effectiveRetry > effectiveMaxTokens) {
       retried = true;
       try {
@@ -378,12 +424,13 @@ export async function judgeBatch(
         if (retryCount >= firstCount) {
           result = retryResult;
           subjects = retrySubjects;
-          effectiveMaxTokens = effectiveRetry;
+          effectiveMaxTokens = thinkingOffOutputCap(retryResult.model || answeringModel, retryRequested);
         }
       } catch (err) {
         if (err instanceof BudgetExhausted) {
           if (subjects && subjects.size > 0) {
             // Preserve partial verdicts already paid for on attempt 1 and signal caller to stop before the next batch.
+            retryBudgetExhausted = true;
             opts?.onBudgetExhausted?.();
           } else {
             throw err;
@@ -404,7 +451,7 @@ export async function judgeBatch(
   if (!subjects) return batch.map(f => ({ id: f.id, slug: null, reason: 'model_unparseable' as const }));
   const out: ModelVerdict[] = [];
   for (const [i, f] of batch.entries()) {
-    if (!subjects.has(i)) { out.push({ id: f.id, slug: null, reason: 'model_unparseable' }); continue; }
+    if (!subjects.has(i)) { out.push({ id: f.id, slug: null, reason: retryBudgetExhausted ? 'budget_exhausted' : 'model_unparseable' }); continue; }
     const subject = subjects.get(i);
     if (!subject) { out.push({ id: f.id, slug: null, reason: 'no_subject' }); continue; }
     // The answer must quote the fact: an injected or invented name never links.
