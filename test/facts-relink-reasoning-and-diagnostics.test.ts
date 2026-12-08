@@ -78,6 +78,18 @@ describe('facts relink parseSubjects tolerance (#11241)', () => {
 
     const arrayNestedTruncated = '["example",{"subjects":[{"i":0,"subject":null},';
     expect(parseSubjects(arrayNestedTruncated, 1, { allowTruncated: true })).toBeNull();
+
+    const arrayNestedComplete = '["<think>",{"subjects":[{"i":0,"subject":"Draft"}]},';
+    expect(parseSubjects(arrayNestedComplete, 1, { allowTruncated: true })).toBeNull();
+
+    const arrayNestedPlain = '["example",{"subjects":[{"i":0,"subject":"Draft"}]}]';
+    expect(parseSubjects(arrayNestedPlain, 1)).toBeNull();
+
+    const proseBracketBeforeThink = 'Note [see context: <think>draft {"subjects":[{"i":0,"subject":"Draft"}]}';
+    expect(parseSubjects(proseBracketBeforeThink, 1)).toBeNull();
+
+    const proseBracketBeforeValidJson = 'Note [1]: {"subjects":[{"i":0,"subject":"Acme Example"}]}';
+    expect(parseSubjects(proseBracketBeforeValidJson, 1)).toEqual(new Map([[0, 'Acme Example']]));
   });
 
   test('rejects ambiguous conflicting fenced draft + unfenced final JSON and strips unclosed <think> after prose', () => {

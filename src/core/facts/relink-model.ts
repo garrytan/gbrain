@@ -106,9 +106,19 @@ function extractSubjectsMap(parsed: unknown, size: number): Map<number, string |
   return out;
 }
 
+/** True when a depth-0 `[` begins a JSON array value rather than prose text like `[note`. */
+function isJsonArrayStart(text: string, openIdx: number): boolean {
+  let pos = openIdx + 1;
+  while (pos < text.length && /\s/.test(text[pos]!)) pos++;
+  if (pos >= text.length) return false;
+  const ch = text[pos]!;
+  if (ch === '"' || ch === '{' || ch === '[' || ch === ']' || ch === '-' || (ch >= '0' && ch <= '9')) return true;
+  return text.startsWith('true', pos) || text.startsWith('false', pos) || text.startsWith('null', pos);
+}
+
 function scanBalancedObjects(text: string): unknown[] {
   const out: unknown[] = [];
-  let depth = 0;
+  const stack: Array<'{' | '['> = [];
   let start = -1;
   let inString = false;
   let escaped = false;
@@ -120,10 +130,20 @@ function scanBalancedObjects(text: string): unknown[] {
       else if (ch === '"') inString = false;
       continue;
     }
-    if (ch === '"' && depth > 0) inString = true;
-    else if (ch === '{') { if (depth++ === 0) start = idx; }
-    else if (ch === '}' && depth > 0 && --depth === 0) {
-      try { out.push(JSON.parse(text.slice(start, idx + 1))); } catch { /* skip non-JSON braces */ }
+    if (ch === '"' && stack.length > 0) inString = true;
+    else if (ch === '{') {
+      if (stack.length === 0) start = idx;
+      stack.push('{');
+    } else if (ch === '[') {
+      if (stack.length > 0 || isJsonArrayStart(text, idx)) stack.push('[');
+    } else if (ch === '}' && stack[stack.length - 1] === '{') {
+      stack.pop();
+      if (stack.length === 0 && start >= 0) {
+        try { out.push(JSON.parse(text.slice(start, idx + 1))); } catch { /* skip non-JSON braces */ }
+        start = -1;
+      }
+    } else if (ch === ']' && stack[stack.length - 1] === '[') {
+      stack.pop();
     }
   }
   return out;
@@ -133,10 +153,10 @@ function scanBalancedObjects(text: string): unknown[] {
  * Recover complete direct element objects from an actually unfinished root
  * `{"subjects":[...` object (called only when the model stopped with `length`).
  * Finds the unclosed depth-0 `{` and anchors directly at it (never inside a
- * complete or nested error/example envelope).
+ * complete or nested object/array envelope).
  */
 function recoverTruncatedSubjectsArray(text: string, size: number): Map<number, string | null> | null {
-  let depth = 0;
+  const stack: Array<'{' | '['> = [];
   let unclosedStart = -1;
   let inString = false;
   let escaped = false;
@@ -148,11 +168,20 @@ function recoverTruncatedSubjectsArray(text: string, size: number): Map<number, 
       else if (ch === '"') inString = false;
       continue;
     }
-    if (ch === '"' && depth > 0) inString = true;
-    else if (ch === '{') { if (depth++ === 0) unclosedStart = idx; }
-    else if (ch === '[') { depth++; }
-    else if ((ch === '}' || ch === ']') && depth > 0 && --depth === 0) unclosedStart = -1;
+    if (ch === '"' && stack.length > 0) inString = true;
+    else if (ch === '{') {
+      if (stack.length === 0) unclosedStart = idx;
+      stack.push('{');
+    } else if (ch === '[') {
+      if (stack.length > 0 || isJsonArrayStart(text, idx)) stack.push('[');
+    } else if (ch === '}' && stack[stack.length - 1] === '{') {
+      stack.pop();
+      if (stack.length === 0) unclosedStart = -1;
+    } else if (ch === ']' && stack[stack.length - 1] === '[') {
+      stack.pop();
+    }
   }
+  const depth = stack.length;
   if (depth === 0 || unclosedStart < 0) return null;
   const root = text.slice(unclosedStart);
   const match = /^\{\s*"subjects"\s*:\s*\[/.exec(root);
@@ -237,8 +266,8 @@ function stripThinkBlocks(text: string): string {
       continue;
     }
     if (ch === '"' && depth > 0) inString = true;
-    else if (ch === '{' || ch === '[') depth++;
-    else if ((ch === '}' || ch === ']') && depth > 0) depth--;
+    else if (ch === '{') depth++;
+    else if (ch === '}' && depth > 0) depth--;
   }
   return out;
 }
