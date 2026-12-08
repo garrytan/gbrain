@@ -88,8 +88,11 @@ describe('bare gbrain sync under live autopilot', () => {
   const dbPath = join(gbrainDotDir, 'pglite');
   const repoDir = join(rootTmp, 'brain-repo');
   let engine: PGLiteEngine;
+  let prevSyncFailuresDir: string | undefined;
 
   beforeAll(async () => {
+    prevSyncFailuresDir = process.env.GBRAIN_SYNC_FAILURES_DIR;
+    process.env.GBRAIN_SYNC_FAILURES_DIR = gbrainDotDir;
     mkdirSync(gbrainDotDir, { recursive: true });
     mkdirSync(repoDir, { recursive: true });
     writeFileSync(
@@ -123,12 +126,14 @@ describe('bare gbrain sync under live autopilot', () => {
     await engine.executeRaw('DELETE FROM sync_notifier_leases').catch(() => undefined);
     await engine.setConfig('sync.include_working_tree', 'false');
     await engine.setConfig('autopilot.git_pull', 'true');
-    for (const f of ['autopilot.lock', 'autopilot.heartbeat.json', 'autopilot-disabled', 'autopilot-paused', 'autopilot-operator-paused']) {
+    for (const f of ['autopilot.lock', 'autopilot.heartbeat.json', 'autopilot-disabled', 'autopilot-paused', 'autopilot-operator-paused', 'sync-failures.jsonl']) {
       rmSync(join(gbrainDotDir, f), { force: true });
     }
   });
 
   afterAll(async () => {
+    if (prevSyncFailuresDir === undefined) delete process.env.GBRAIN_SYNC_FAILURES_DIR;
+    else process.env.GBRAIN_SYNC_FAILURES_DIR = prevSyncFailuresDir;
     await disposePersistenceConsumer(engine).catch(() => undefined);
     await engine.disconnect();
     rmSync(rootTmp, { recursive: true, force: true });
