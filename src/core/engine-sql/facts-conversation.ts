@@ -11,7 +11,6 @@ import type { SourceWindow } from '../page-body/derivations.ts';
 import type { FactAttribution } from '../engine.ts';
 import type { FactVisibility } from '../facts/visibility.ts';
 import { AUDIT_ROW_SOURCES, NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE } from '../facts/audit-sources.ts';
-import { cronExcludedPageSql } from '../facts/noise-scrubber-config.ts';
 import { OWNER_MOVE_NOTE, OWNER_RELINK_NOTE } from '../facts/conversation-owner-guard.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import { folderRestrictedSql } from '../search/private-visibility.ts';
@@ -96,16 +95,30 @@ export async function readPrincipalCounters(raw: EngineRawRead, key: string): Pr
 }
 
 /**
+ * The statement of `countConversationPagesToExtract`, master's caller text byte for byte, with the GST-5464 cron-page
+ * exclusion `cronExcludedPageSql('p', '$6', '$7')` written out (test/facts-conversation-sites-sql-pin.test.ts pins that it
+ * still equals the helper's text). One constant because engine-sql may hand-number placeholders only in constant text.
+ */
+const CONVERSATION_PAGES_TO_EXTRACT_SQL = `SELECT count(*)::int AS n FROM pages p
+    WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.type=ANY($2::text[])
+      AND (NOT $6::boolean OR NOT (
+    p.frontmatter->'transcript_archive'->>'harness' = 'openclaw'
+    AND (p.frontmatter->'transcript_archive'->>'cron_job' IS NOT NULL OR p.slug ~ '^conversations/openclaw/[0-9]{4}-[0-9]{2}-[0-9]{2}/cron-[^/]+-[0-9a-f]{8}(-p[0-9]+)?$')
+    AND NOT (
+      (trim(both '-' from regexp_replace(regexp_replace(lower(trim(coalesce(p.frontmatter->'transcript_archive'->>'cron_job', ''))), '[^a-z0-9._-]+', '-', 'g'), '-+', '-', 'g')) <> '' AND trim(both '-' from regexp_replace(regexp_replace(lower(trim(coalesce(p.frontmatter->'transcript_archive'->>'cron_job', ''))), '[^a-z0-9._-]+', '-', 'g'), '-+', '-', 'g')) = ANY($7::text[]))
+      OR (p.frontmatter->'transcript_archive'->>'cron_job' IS NULL AND char_length(coalesce(lower((regexp_match(p.slug, '^conversations/openclaw/[0-9]{4}-[0-9]{2}-[0-9]{2}/cron-([^/]+?)-[0-9a-f]{8}(?:-p[0-9]+)?$'))[1]), '')) BETWEEN 1 AND 22 AND coalesce(lower((regexp_match(p.slug, '^conversations/openclaw/[0-9]{4}-[0-9]{2}-[0-9]{2}/cron-([^/]+?)-[0-9a-f]{8}(?:-p[0-9]+)?$'))[1]), '') = ANY($7::text[]))
+    )
+  ))
+      AND ($3::boolean OR NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=p.source_id AND f.source_markdown_slug=p.slug
+        AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source IN ($4,$5) AND f.expired_at IS NULL))`;
+
+/**
  * Live pages of the given types in a source that a run would extract: all of them with `force`, else those with no active outcome row.
  * GST-5464: with `excludeCron`, an OpenClaw cron page (`cronExcludedPageSql`) is left out unless its job is one of `allowJobs`.
  */
 export async function countConversationPagesToExtract(raw: EngineRawRead, sourceId: string, pageTypes: string[], force: boolean,
   excludeCron = false, allowJobs: readonly string[] = []): Promise<number> {
-  const [row] = await raw<{ n: number | string }>(`SELECT count(*)::int AS n FROM pages p
-    WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.type=ANY($2::text[])
-      AND ${cronExcludedPageSql('p', '$6', '$7')}
-      AND ($3::boolean OR NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=p.source_id AND f.source_markdown_slug=p.slug
-        AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source IN ($4,$5) AND f.expired_at IS NULL))`,
+  const [row] = await raw<{ n: number | string }>(CONVERSATION_PAGES_TO_EXTRACT_SQL,
   [sourceId, pageTypes, force, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE, excludeCron, [...allowJobs]]);
   return Number(row?.n ?? 0);
 }

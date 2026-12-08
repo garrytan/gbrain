@@ -212,14 +212,17 @@ const LINK_PAGE_ALIASES_JOIN = `LEFT JOIN LATERAL (SELECT jsonb_agg(alias_norm O
 
 /** Every live page (of one source when given) with its aliases and knowledge revision, by source then slug. */
 export async function listLinkPageMetadata(exec: LegacyUnscopedRead, sourceId?: string): Promise<LinkPageMetadataRow[]> {
-  return exec.executeRaw<LinkPageMetadataRow>(`SELECT ${LINK_PAGE_METADATA_COLUMNS} FROM pages p ${LINK_PAGE_ALIASES_JOIN}
-    WHERE p.deleted_at IS NULL${sourceId ? ' AND p.source_id=$1' : ''} ORDER BY p.source_id COLLATE "C", p.slug COLLATE "C"`, sourceId ? [sourceId] : []);
+  const scoped = sourceId ? sqlFragment` AND p.source_id=${sourceId}` : sqlFragment``;
+  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(LINK_PAGE_METADATA_COLUMNS)} FROM pages p ${trustedSql(LINK_PAGE_ALIASES_JOIN)}
+    WHERE p.deleted_at IS NULL${scoped} ORDER BY p.source_id COLLATE "C", p.slug COLLATE "C"`);
+  return exec.executeRaw<LinkPageMetadataRow>(text, params);
 }
 
 /** The live pages of one source whose slug is in `slugs`, by slug (a sync's link extraction). */
 export async function listLinkPageMetadataForSlugs(exec: LegacyUnscopedRead, sourceId: string, slugs: readonly string[]): Promise<LinkPageMetadataRow[]> {
-  return exec.executeRaw<LinkPageMetadataRow>(`SELECT ${LINK_PAGE_METADATA_COLUMNS}
-        FROM pages p ${LINK_PAGE_ALIASES_JOIN} WHERE p.deleted_at IS NULL AND p.source_id = $1 AND p.slug = ANY($2::text[]) ORDER BY p.slug COLLATE "C"`, [sourceId, [...slugs]]);
+  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(LINK_PAGE_METADATA_COLUMNS)}
+        FROM pages p ${trustedSql(LINK_PAGE_ALIASES_JOIN)} WHERE p.deleted_at IS NULL AND p.source_id = ${sourceId} AND p.slug = ANY(${[...slugs]}::text[]) ORDER BY p.slug COLLATE "C"`);
+  return exec.executeRaw<LinkPageMetadataRow>(text, params);
 }
 
 /**

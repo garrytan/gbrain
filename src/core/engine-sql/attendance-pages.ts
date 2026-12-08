@@ -26,10 +26,21 @@ export interface AttendanceMatch {
   has_email: boolean;
 }
 
-/** `lower(normalize(x, NFKD))`, combining marks dropped, stroke and ligature letters spelled out, whitespace collapsed. */
-const foldSql = (expr: string) => `trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(${expr}, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g'))`;
-/** A frontmatter field as a jsonb array: an array as it is, a string as a one-element array, anything else empty. */
-const jbArr = (f: string) => `CASE WHEN jsonb_typeof(frontmatter->'${f}')='array' THEN frontmatter->'${f}' WHEN jsonb_typeof(frontmatter->'${f}')='string' THEN jsonb_build_array(frontmatter->>'${f}') ELSE '[]'::jsonb END`;
+/**
+ * The statement of `listAttendanceMatches`, master's caller text byte for byte (pinned by
+ * test/engine-sql-caller-raw-sql-pins.test.ts). It is one constant because its placeholders repeat ($3, $4 and $6 occur
+ * several times), and engine-sql may hand-number placeholders only in constant text (scripts/check-engine-sql-dynamic.ts).
+ * `exact` is the slug, title, alias or page-alias match under `lower()` or the NFKD accent fold (combining marks dropped,
+ * stroke and ligature letters spelled out, whitespace collapsed); a frontmatter `email`/`emails`/`aliases` field counts as
+ * a one-element array when it is a string.
+ */
+const ATTENDANCE_MATCH_SQL = `SELECT slug,
+        ($4::text <> '' AND (EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'email')='array' THEN frontmatter->'email' WHEN jsonb_typeof(frontmatter->'email')='string' THEN jsonb_build_array(frontmatter->>'email') ELSE '[]'::jsonb END) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'emails')='array' THEN frontmatter->'emails' WHEN jsonb_typeof(frontmatter->'emails')='string' THEN jsonb_build_array(frontmatter->>'emails') ELSE '[]'::jsonb END) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4))) AS by_email, (slug=ANY($2::text[]) OR ($3::text <> '' AND (trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(title, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g'))=$6 OR lower(title)=lower($3) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'aliases')='array' THEN frontmatter->'aliases' WHEN jsonb_typeof(frontmatter->'aliases')='string' THEN jsonb_build_array(frontmatter->>'aliases') ELSE '[]'::jsonb END) al WHERE lower(al)=lower($3) OR trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(al, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g'))=$6) OR ($6::text <> '' AND EXISTS (SELECT 1 FROM page_aliases pa WHERE pa.source_id=pages.source_id AND pa.slug=pages.slug AND pa.alias_norm=$6))))) AS exact, (EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'email')='array' THEN frontmatter->'email' WHEN jsonb_typeof(frontmatter->'email')='string' THEN jsonb_build_array(frontmatter->>'email') ELSE '[]'::jsonb END) em WHERE trim(em) LIKE '%@%') OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'emails')='array' THEN frontmatter->'emails' WHEN jsonb_typeof(frontmatter->'emails')='string' THEN jsonb_build_array(frontmatter->>'emails') ELSE '[]'::jsonb END) em WHERE trim(em) LIKE '%@%')) AS has_email
+        FROM pages
+        WHERE source_id=$1 AND deleted_at IS NULL AND type='person'
+          AND ((slug=ANY($2::text[]) OR ($3::text <> '' AND (trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(title, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g'))=$6 OR lower(title)=lower($3) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'aliases')='array' THEN frontmatter->'aliases' WHEN jsonb_typeof(frontmatter->'aliases')='string' THEN jsonb_build_array(frontmatter->>'aliases') ELSE '[]'::jsonb END) al WHERE lower(al)=lower($3) OR trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(al, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g'))=$6) OR ($6::text <> '' AND EXISTS (SELECT 1 FROM page_aliases pa WHERE pa.source_id=pages.source_id AND pa.slug=pages.slug AND pa.alias_norm=$6))))) OR ($4::text <> '' AND (EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'email')='array' THEN frontmatter->'email' WHEN jsonb_typeof(frontmatter->'email')='string' THEN jsonb_build_array(frontmatter->>'email') ELSE '[]'::jsonb END) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(frontmatter->'emails')='array' THEN frontmatter->'emails' WHEN jsonb_typeof(frontmatter->'emails')='string' THEN jsonb_build_array(frontmatter->>'emails') ELSE '[]'::jsonb END) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4))) OR ($5::text <> '' AND trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(title, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g')) LIKE $5 ESCAPE '\\'))
+        ORDER BY by_email DESC, exact DESC, slug ASC
+        LIMIT 4`;
 
 /**
  * Up to four live `person` pages of the source an attendee can mean, as `{ slug, by_email, exact, has_email }`, best
@@ -40,15 +51,6 @@ const jbArr = (f: string) => `CASE WHEN jsonb_typeof(frontmatter->'${f}')='array
  * from these rows.
  */
 export async function listAttendanceMatches(raw: Raw, sourceId: string, slugs: readonly string[], name: string, query: AttendanceQuery): Promise<AttendanceMatch[]> {
-  const emailMatchSql = `($4::text <> '' AND (EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('email')}) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('emails')}) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4)))`;
-  const exactSql = `(slug=ANY($2::text[]) OR ($3::text <> '' AND (${foldSql('title')}=$6 OR lower(title)=lower($3) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('aliases')}) al WHERE lower(al)=lower($3) OR ${foldSql('al')}=$6) OR ($6::text <> '' AND EXISTS (SELECT 1 FROM page_aliases pa WHERE pa.source_id=pages.source_id AND pa.slug=pages.slug AND pa.alias_norm=$6)))))`;
-  const hasEmailSql = `(EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('email')}) em WHERE trim(em) LIKE '%@%') OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('emails')}) em WHERE trim(em) LIKE '%@%'))`;
-  return raw.executeRaw<AttendanceMatch>(`SELECT slug,
-        ${emailMatchSql} AS by_email, ${exactSql} AS exact, ${hasEmailSql} AS has_email
-        FROM pages
-        WHERE source_id=$1 AND deleted_at IS NULL AND type='person'
-          AND (${exactSql} OR ${emailMatchSql} OR ($5::text <> '' AND ${foldSql('title')} LIKE $5 ESCAPE '\\'))
-        ORDER BY by_email DESC, exact DESC, slug ASC
-        LIMIT 4`,
+  return raw.executeRaw<AttendanceMatch>(ATTENDANCE_MATCH_SQL,
   [sourceId, [...slugs], name, query.email, query.firstPrefix, query.foldedName]);
 }

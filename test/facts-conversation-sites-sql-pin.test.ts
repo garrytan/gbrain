@@ -20,6 +20,7 @@ import { unbackedEntitySql } from '../src/core/facts/withdrawal-schema.ts';
 import { CONVERSATION_SLOT_SQL } from '../src/core/chronicle/ontology.ts';
 import { retiredPageSql } from '../src/core/entities/resolve.ts';
 import { folderRestrictedSql } from '../src/core/search/private-visibility.ts';
+import { cronExcludedPageSql } from '../src/core/facts/noise-scrubber-config.ts';
 import { LABEL_RETIRED_MARKER, RELINKED_DERIVED_ROW } from '../src/core/engine-sql/facts-conversation.ts';
 
 const SRC = 'src-a';
@@ -205,6 +206,10 @@ describe('the members that spell a helper out still carry the helper\'s text', (
     expect(LABEL_RETIRED_MARKER).toBe('retired: conversation-labels');
     // #10443: a clear expires every active extractor row (the relinked and the retired ones too), so only the carry read names the predicate.
     expect(BASE_SQL.listClearedRelinkedFacts).toContain(RELINKED_DERIVED_ROW);
+  });
+
+  test('the cron-page exclusion the page-count member spells out (GST-5464)', () => {
+    expect(BASE_SQL.countConversationPagesToExtract).toContain(`AND ${cronExcludedPageSql('p', '$6', '$7')}\n`);
   });
 
   test('the retired-page and folder-restricted tests of the entity-hint member', () => {
