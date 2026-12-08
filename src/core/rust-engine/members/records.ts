@@ -7,6 +7,7 @@ export const RECORDS_MEMBERS = {
   addTakesBatch: 'takes',
   updateTakeEmbeddings: 'takes',
   listTakes: 'takes',
+  searchTakesVector: 'takes',
   getTakeEmbeddings: 'takes',
   countStaleTakes: 'takes',
   listStaleTakes: 'takes',

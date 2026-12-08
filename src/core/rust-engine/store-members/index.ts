@@ -233,6 +233,7 @@ import * as remoteLinks from './remote-links.ts';
 import * as factsBackstop from './facts-backstop.ts';
 import * as volunteerEvents from './volunteer-events.ts';
 import * as retrievalFeedback from './retrieval-feedback.ts';
+import * as evalHarnessReads from './eval-harness-reads.ts';
 import * as access from './access.ts';
 import * as doctorSync from './doctor-sync.ts';
 
@@ -459,6 +460,8 @@ export const STORE_MEMBERS = {
   // The dream cycle's persistence journal reads (rust/docs/store/dream.md, "Dream cycle statements").
   // A page publication's fence projection and fence guard statements, tier-only row changes and the unwithdrawn-facts restore (rust/docs/store/facts.md, "The fence projection's statements").
   ...fenceProjection,
+  // The memory-trust evals' harness reads (rust/docs/store/eval-harness-reads.md).
+  ...evalHarnessReads,
   // Access reads the store answers (rust/docs/store/access-members.md).
   ...access,
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };

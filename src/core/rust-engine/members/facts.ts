@@ -463,6 +463,7 @@ export const FACTS_MEMBERS = {
   listTypedClaimFactsAtPages: 'facts',
   listFactHoldingRefs: 'facts',
   listSlotRows: 'facts',
+  readUnslottedTransitionRows: 'facts',
   listPoolUnbackedKeys: 'facts',
   listCallOffCueFacts: 'facts',
   listPoolEntityPairs: 'facts',
