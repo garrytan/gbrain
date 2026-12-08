@@ -39,7 +39,7 @@ const served = new Set(readFileSync(join(ROOT, 'test/engine-parity/rust-served-s
 
 describe('the closed list of remote whole operations', () => {
   test('the page lifecycle writes are on it: put_page, delete_page and restore_page', () => {
-    expect(['put_page', 'delete_page', 'restore_page'].filter(name => !Object.hasOwn(REMOTE_WHOLE_OPERATIONS, name))).toEqual([]);
+    expect(['put_page', 'delete_page', 'restore_page', 'extract_entities'].filter(name => !Object.hasOwn(REMOTE_WHOLE_OPERATIONS, name))).toEqual([]);
   });
 
   // The named exception: a read-scope operation that writes in one parameter form only (Operation.mutating).

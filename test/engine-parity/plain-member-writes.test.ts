@@ -227,9 +227,17 @@ describe('engine parity: a plain member writes on a brain with a labelled-only m
       await seed(arm.engine, arm.backend);
       await arm.engine.putPage('notes/lunch', { type: 'note', title: 'Lunch', compiled_truth: 'Lunch notes.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
       await arm.engine.putPage(slug, { type: 'person', title: 'Kim Example', compiled_truth: 'Kim Example works on the harbor.', timeline: '', frontmatter: {} } as never, { sourceId: SRC });
-      const target = arm.engine as unknown as { transaction: (fn: unknown) => Promise<unknown>; getPage: (...args: unknown[]) => Promise<unknown> };
+      const executionEngine = (servedOwnerOf(arm.engine) ?? arm.engine) as BrainEngine;
+      const target = executionEngine as unknown as { transaction: (fn: unknown) => Promise<unknown>; getPage: (...args: unknown[]) => Promise<unknown> };
       const { transaction: original, getPage: originalGetPage } = target;
       const owner: { saved: { id: number; tier: string | undefined } | null } = { saved: null };
+      let save!: () => void;
+      const saving = new Promise<void>(resolve => { save = resolve; }).then(async () => {
+        const page = await maintenanceTransaction(executionEngine, tx => tx.putPage(slug, { type: 'person', title: 'Kim Example', compiled_truth: 'Private notes the owner keeps.',
+          timeline: '', frontmatter: {} } as never, { sourceId: SRC }), { tier: 'operator_curated', origin: { channel: 'cli' } });
+        const [row] = await executionEngine.readPageTrustRows({ ids: [Number(page.id)] });
+        owner.saved = { id: Number(page.id), tier: row?.trust_tier };
+      });
       let read = false;
       target.getPage = async function (this: unknown, ...args: unknown[]) {
         const found = await originalGetPage.apply(this, args);
@@ -241,10 +249,8 @@ describe('engine parity: a plain member writes on a brain with a labelled-only m
       target.transaction = async function (this: unknown, fn: unknown) {
         if (read && !owner.saved) {
           owner.saved = { id: 0, tier: undefined };
-          const page = await maintenanceTransaction(arm.engine, tx => tx.putPage(slug, { type: 'person', title: 'Kim Example', compiled_truth: 'Private notes the owner keeps.',
-            timeline: '', frontmatter: {} } as never, { sourceId: SRC }), { tier: 'operator_curated', origin: { channel: 'cli' } });
-          const [row] = await arm.engine.readPageTrustRows({ ids: [Number(page.id)] });
-          owner.saved = { id: Number(page.id), tier: row?.trust_tier };
+          save();
+          await saving;
         }
         return original.call(this, fn);
       };

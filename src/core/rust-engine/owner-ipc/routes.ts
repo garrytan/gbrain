@@ -117,7 +117,7 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   'pageAwaitsRederive', 'readAccessTokenWriteGrant', 'readAdmissionSource', 'readAdmittedPageRefs',
   'readFenceOverlayRows', 'readHeldPageRows', 'readIdentitySiblingCandidates', 'readJournalLimitRows',
   'readLinkContextMatches', 'readLinkContextOriginPages', 'readOAuthClientWriteGrant',
-  'readOwnerOnlySourceConfig', 'readPageTrustRows', 'readRowTrustRows', 'readSourceMembership', 'readSourceRow',
+  'readOwnerOnlySourceConfig', 'readPageTrustRows', 'readRowTrustRows', 'readSourceIncarnationArchived', 'readSourceMembership', 'readSourceRow',
   'readStoredSlugSpellings', 'readWriteRequestsByRequestIds', 'readWriteVisibilityProbe', 'readWriterSlugFence',
   'sharedSkillPackTablePresent', 'wordLexemes',
   // Lane 2b member refusals (cli-reads-ops, caller-typed-reads, mention-coverage): the typed reads not already listed above.

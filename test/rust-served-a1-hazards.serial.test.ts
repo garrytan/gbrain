@@ -220,6 +220,38 @@ describeAddon('served typed reads that named a source or a principal (A1 hazards
     for (const d of [dir, teamDir]) if (d) rmSync(d, { recursive: true, force: true });
   });
 
+  test('source incarnation and archive state use the exact source grant on both routes', async () => {
+    await createRustSource(owner, 'archived-state', {});
+    await owner.archiveSource('archived-state', 24);
+    const sourceRead = owner.readSourceIncarnationArchived;
+    let reads = 0;
+    owner.readSourceIncarnationArchived = async function (...args) {
+      reads++;
+      return sourceRead.apply(this, args);
+    };
+    try {
+      for (const [source, claim] of [
+        ['default', aliceClaim()],
+        ['archived-state', { ...aliceClaim(), allowedSources: ['archived-state'] }],
+        ['missing-state', { ...aliceClaim(), allowedSources: ['missing-state'] }],
+      ] as const) {
+        const expected = await sourceRead.call(owner, source);
+        const result = await sendMember('readSourceIncarnationArchived', [source], claim);
+        expect(result).toEqual({ plain: { code: 'ok', value: expected }, held: { code: 'ok', value: expected } });
+      }
+      reads = 0;
+      for (const [source, claim] of [
+        ['team', aliceClaim()], ['default', { ...aliceClaim(), allowedSources: [] }],
+        ['default', null], [null, aliceClaim()], [42, aliceClaim()], [{ sourceId: 'default' }, aliceClaim()],
+      ] as const) {
+        const result = await sendMember('readSourceIncarnationArchived', [source], claim);
+        expect(result).toEqual({ plain: { code: 'ok', value: null }, held: { code: 'ok', value: null } });
+      }
+      expect(reads).toBe(0);
+      expect(await client.readSourceIncarnationArchived('team')).toEqual(await sourceRead.call(owner, 'team'));
+    } finally { owner.readSourceIncarnationArchived = sourceRead; }
+  });
+
   test('each read answers only the caller\'s granted sources and its own principal, on both routes', async () => {
     const got: Record<string, unknown> = {};
     const want: Record<string, unknown> = {};

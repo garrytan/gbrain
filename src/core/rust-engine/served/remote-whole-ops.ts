@@ -71,6 +71,8 @@ export const REMOTE_WHOLE_OPERATIONS: Readonly<Record<string, string>> = {
   // Ruled 2026-11-26 (option A): a caller's own queued write, and the other remote page writes.
   cancel_write_request: 'test/engine-parity/write-request-cancel.test.ts',
   capture: 'test/engine-parity/plain-member-writes.test.ts',
+  // Extraction rechecks the bound writer inside its write transaction, on the owner as put_page does.
+  extract_entities: 'test/engine-parity/plain-member-writes.test.ts',
   put_pages: 'test/engine-parity/remote-links.test.ts',
   // Ruled 2026-11-27: a read-scope operation marked `mutating` (test/rust-served-remote-whole-ops.test.ts names it), and
   // only in its persist form (REMOTE_WHOLE_PARAM_FORMS): it writes the caller's own OAuth client row and its audit row.

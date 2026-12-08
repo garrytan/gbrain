@@ -1004,6 +1004,7 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   },
   getWorktreeBinding: oneSource,
   readAdmissionSource: oneSource,
+  readSourceIncarnationArchived: oneSource,
   readSourceMembership: (_e, grant, [sourceId, opts, ...rest]) => {
     refuseLock('readSourceMembership', 'source membership', opts, 'source_membership_lock_refused');
     return typeof sourceId === 'string' && grant.has(sourceId) ? run(sourceId, opts, ...rest) : empty(null);

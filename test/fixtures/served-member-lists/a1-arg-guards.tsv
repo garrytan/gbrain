@@ -178,6 +178,7 @@ readSegmentDerivations	client picks occurrence ids
 readSegmentRegions	page and chunk ids come from the client; no privacy or member check, so it answers the stored byte position of any chunk
 readSegmentTexts	client picks content hashes; no page binding
 readSharedSkillPolicyRow	the source id comes from the client; the stored shared-skill policy of any source comes back, with no check of the caller's own grant
+readSourceIncarnationArchived	answers source incarnation and archive status only for the exact granted source; the server guard (served/remote-arg-scope.ts) answers null without reading for a source outside the grant
 readSourceMembership	tells whether any client-named source exists, its incarnation and whether it is archived; the server guard (served/remote-arg-scope.ts) answers null for a source outside the grant, row kept by ruling EMBER-L3-g1-split:1727-PST
 readSourcesNotReadable	the readable set and `excludePrivate` come from the client; the server guard (served/remote-arg-scope.ts) reads the grant as the readable set and sets excludePrivate, row kept by ruling EMBER-L3-g1-split:1727-PST
 readStoredSlugSpellings	Client picks scope and the after cursor; pages through stored slugs of any source (enumeration); severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
