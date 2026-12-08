@@ -14,7 +14,7 @@ import { legacyClaimFingerprints, mayHaveLegacyFingerprint } from './legacy-fing
 
 export interface RawPage {
   id: number; slug: string; deleted: boolean; revision: string; content_hash: string | null; tier: string;
-  visible: boolean; large: boolean; incarnation: string;
+  visible: boolean; large: boolean; incarnation: string; needs_rederive?: boolean;
 }
 export interface RawFact {
   id: number; entity_slug: string | null; sms: string | null; entity_page_id: number | null; fact: string; fp: string;
@@ -23,13 +23,13 @@ export interface RawFact {
   kind: string; visibility: string; notability: string; context: string | null; confidence: number;
   valid_from: string | null; valid_until: string | null; claim_metric: string | null; claim_value: number | null;
   claim_unit: string | null; claim_period: string | null; event_type: string | null; dimension: string | null;
-  value: string | null; value_hash: string | null; row_num: number | null; tier: string;
+  value: string | null; value_hash: string | null; row_num: number | null; tier: string; needs_rederive?: boolean;
 }
 export interface RawTake {
   id: number; page_id: number; row_num: number; claim: string; claim_fp: string; th?: string; kind: string; holder: string; weight: number;
   since_date: string | null; until_date: string | null; source: string | null; active: boolean;
   resolved_at: string | null; resolved_outcome: boolean | null; resolved_value: number | null; resolved_unit: string | null;
-  resolved_source: string | null; resolved_by: string | null; resolved_quality: string | null; tier: string;
+  resolved_source: string | null; resolved_by: string | null; resolved_quality: string | null; tier: string; needs_rederive?: boolean;
 }
 export interface RawEndpoint { id: number; slug: string; source_id: string; incarnation: string }
 export interface RawLink {
@@ -96,7 +96,7 @@ export async function readBeliefState(tx: BrainEngine, sourceId: string, slugs: 
   const endpoint = (id: unknown): RawEndpoint | null => id == null ? null : byId.get(Number(id)) ?? null;
   const pages: RawPage[] = pageRows.map(r => ({ id: Number(r.id), slug: String(r.slug), deleted: r.deleted === true, revision: String(r.revision),
     content_hash: (r.content_hash as string | null) ?? null, tier: String(r.trust_tier), visible: r.visible === true, large: r.large === true,
-    incarnation: String(r.incarnation) }));
+    incarnation: String(r.incarnation), needs_rederive: r.needs_rederive === true }));
   const entityPageOf = new Map((entityPages ?? []).map(([slug, id]) => [slug, Number(id)]));
   const factRows = facts ? facts.map(toFact) : null;
   const takeRows = takes ? takes.map(toTake) : null;
@@ -153,7 +153,7 @@ function toFact(r: Record<string, unknown>): RawFact {
     valid_from: iso(r.valid_from), valid_until: iso(r.valid_until), claim_metric: (r.claim_metric as string | null) ?? null,
     claim_value: num(r.claim_value), claim_unit: (r.claim_unit as string | null) ?? null, claim_period: (r.claim_period as string | null) ?? null,
     event_type: (r.event_type as string | null) ?? null, dimension: (r.dimension as string | null) ?? null, value: (r.value as string | null) ?? null,
-    value_hash: (r.value_hash as string | null) ?? null, row_num: num(r.row_num), tier: String(r.trust_tier) };
+    value_hash: (r.value_hash as string | null) ?? null, row_num: num(r.row_num), tier: String(r.trust_tier), needs_rederive: r.needs_rederive === true };
 }
 
 function toTake(r: Record<string, unknown>): RawTake {
@@ -162,5 +162,6 @@ function toTake(r: Record<string, unknown>): RawTake {
     until_date: (r.until_date as string | null) ?? null, source: (r.source as string | null) ?? null, active: r.active === true,
     resolved_at: iso(r.resolved_at), resolved_outcome: (r.resolved_outcome as boolean | null) ?? null, resolved_value: num(r.resolved_value),
     resolved_unit: (r.resolved_unit as string | null) ?? null, resolved_source: (r.resolved_source as string | null) ?? null,
-    resolved_by: (r.resolved_by as string | null) ?? null, resolved_quality: (r.resolved_quality as string | null) ?? null, tier: String(r.trust_tier) };
+    resolved_by: (r.resolved_by as string | null) ?? null, resolved_quality: (r.resolved_quality as string | null) ?? null, tier: String(r.trust_tier),
+    needs_rederive: r.needs_rederive === true };
 }
