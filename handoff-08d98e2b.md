@@ -4,7 +4,7 @@ fx-wt worktree commit: af5f964b4b
 
 ## Branches
 
-- A1 Rust: `vorflux/managed-a1-master`, `afef18111944271f02d48889defca9f6852be446`. No source change or master merge in this session yet.
+- A1 Rust: `vorflux/managed-a1-master`, `afef18111944271f02d48889defca9f6852be446`. The accepted cut merged current master without conflict; see the A1-cut section below.
 - A2: `vorflux/managed-a2-handoff`, `c473474e7fd842c07998cb36a0298a42a808471b`, pushed.
 - Evidence: `vorflux/managed-handoff-evidence`; this file travels with the next evidence commit.
 - Fixture worktree: `/var/tmp/m3/fx-wt`, detached at `af5f964b4bea5d2c09d42f42a82a33954c1b222a`.
@@ -52,7 +52,7 @@ Parent accepted these named losses. After merging master, rerun the checks as or
 ## Machine and ongoing builds
 
 Worktrees: `/var/tmp/m3/a2`, `/var/tmp/m3/a1m`, `/var/tmp/m3/fx-wt`, `/var/tmp/m3/evidence`.
-Red worktree `/var/tmp/m3/red` contains only an intentionally copied modified edge test. Save its diff before removing it, or remove it with an explicit narrow cleanup.
+Red worktree removed after byte-comparing its modified edge file to the committed A2 file; its final diff is saved in /var/tmp/m3/r2/red-worktree-final.patch.
 No test or verify job remains except the x45 fixture builds.
 Fixture background job `394881e4`, no timeout. At last checkpoint: PGLite 57k/270k, PG 42k/270k; retries 0.
 Logs: `/var/tmp/m3/fx45/build-x45.log`, `build-pg-x45.log`; completion files `builds.rc`, `builds.done`.
@@ -66,3 +66,12 @@ A1 PR-cut supersedes the accepted draft-only delivery; due Wednesday Dec 9, 6 PM
 A2 READY-for-trunk due Monday Dec 14, 6 PM PST.
 45x note due Friday Dec 11, 6 PM PST: finish fixtures, then swap/census/digest benchmark at 4 KiB and 1 MiB.
 Parent receives only READY, BLOCKED, DECISION or DONE. Lead with TL;DR and 'We learned X. You should do X.' Link last. Do not send routine progress.
+
+## A1-cut now started
+
+Master at merge: `fddd14b0d38d6fdec191ffafe1d8370eac18ce34`.
+Merge commit: `a02bef0dba45db4895ac6b22dd96799f487bec43`, on `vorflux/managed-a1-master` in `/var/tmp/m3/a1m`.
+Master is an ancestor. All changed paths versus master fall within the original A1 Rust/doc/test/changelog allowlist; no unexpected path differs.
+Conservative source size: 2,963 added Rust lines excluding standalone tests but INCLUDING inline tests, comments and blanks. Full diff 264,312 bytes.
+A1 addon build job `b08ab6f1` runs with A1's own target directory. Typecheck and plain push job `aa5ae568` runs.
+Next: cheap guards beside master, all four parity lanes at merged head, real ship receipt with no PR, refreshed draft. No readiness claim for the merged head yet.
