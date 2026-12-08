@@ -25,7 +25,6 @@ src/commands/core.ts	setMarking	call:serializePageToMarkdown	INLINE
 src/commands/core.ts	suggestCandidates	sql	INLINE	
 src/commands/doctor/checks/atom-body-recheck.ts	unchangedBodyAtoms	call:contentHash	INLINE	doctor atom_provenance_drift re-check (#6825): the group query joins only inline pages, and a page read back segmented is skipped (isSegmentedPage), keeping its drift verdict; compares a page_versions edition with the live body
 src/commands/doctor/checks/atom-body-recheck.ts	unchangedBodyAtoms	field	INLINE	doctor atom_provenance_drift re-check (#6825): the group query joins only inline pages, and a page read back segmented is skipped (isSegmentedPage), keeping its drift verdict; compares a page_versions edition with the live body
-src/commands/doctor/checks/atom-body-recheck.ts	unchangedBodyAtoms	sql	INLINE	doctor atom_provenance_drift re-check (#6825): the group query joins only inline pages, and a page read back segmented is skipped (isSegmentedPage), keeping its drift verdict; compares a page_versions edition with the live body
 src/commands/core.ts	suggestCandidates	field	INLINE	
 src/commands/doctor/checks/calibration.ts	checkLinkResolutionOpportunity	field	LEAD	
 src/commands/enrich.ts	enrichOneLocked	field	SEGW	
@@ -183,6 +182,14 @@ src/core/eligibility/fence-overlay.ts	worldLinkContexts	field	INLINE	segmented f
 src/core/eligibility/scan.ts	assess	field	STREAM	
 src/core/embed-stale-images.ts	embedStaleImages	sql	INLINE	
 src/core/embedding-migration-worst-case.ts	REPROJECTED_PAGE	sql	META	
+src/core/engine-sql/atom-backlog.ts	ATOM_BACKLOG_ALL_CONNECTORS_OUT_SQL	sql	STREAM	moved from extract-atoms.ts countExtractAtomsBacklog (minCompiledTruthChars): octet_length of a NULL body is not true, so a segmented page is never counted (skip until per-segment extraction)
+src/core/engine-sql/atom-backlog.ts	ATOM_BACKLOG_ALL_SQL	sql	STREAM	moved from extract-atoms.ts countExtractAtomsBacklog (minCompiledTruthChars): octet_length of a NULL body is not true, so a segmented page is never counted (skip until per-segment extraction)
+src/core/engine-sql/atom-backlog.ts	ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL	sql	STREAM	moved from extract-atoms.ts countExtractAtomsBacklog (minCompiledTruthChars): octet_length of a NULL body is not true, so a segmented page is never counted (skip until per-segment extraction)
+src/core/engine-sql/atom-backlog.ts	ATOM_BACKLOG_SCOPED_SQL	sql	STREAM	moved from extract-atoms.ts countExtractAtomsBacklog (minCompiledTruthChars): octet_length of a NULL body is not true, so a segmented page is never counted (skip until per-segment extraction)
+src/core/engine-sql/atom-backlog.ts	ATOM_BACKLOG_SCOPED_POLICY_OFF_SQL	sql	STREAM	sync 21: the doctor policy_excluded count variant of the sibling ATOM_BACKLOG_*_SQL row above; same minCompiledTruthChars octet_length predicate (a NULL segmented body is not counted), no body read
+src/core/engine-sql/atom-backlog.ts	ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_POLICY_OFF_SQL	sql	STREAM	sync 21: the doctor policy_excluded count variant of the sibling ATOM_BACKLOG_*_SQL row above; same minCompiledTruthChars octet_length predicate (a NULL segmented body is not counted), no body read
+src/core/engine-sql/atom-backlog.ts	ATOM_BACKLOG_ALL_POLICY_OFF_SQL	sql	STREAM	sync 21: the doctor policy_excluded count variant of the sibling ATOM_BACKLOG_*_SQL row above; same minCompiledTruthChars octet_length predicate (a NULL segmented body is not counted), no body read
+src/core/engine-sql/atom-backlog.ts	ATOM_BACKLOG_ALL_CONNECTORS_OUT_POLICY_OFF_SQL	sql	STREAM	sync 21: the doctor policy_excluded count variant of the sibling ATOM_BACKLOG_*_SQL row above; same minCompiledTruthChars octet_length predicate (a NULL segmented body is not counted), no body read
 src/core/engine-sql/brief-reads.ts	readBriefEditPage	sql	INLINE	moved from context/proactive-brief.ts editItem: reads the body only at or under 64 KiB, below the segmented threshold; a segmented page's NULL body skips the edit arm
 src/core/engine-sql/brief-reads.ts	readBriefPageVersions	sql	INLINE	moved from context/proactive-brief.ts editItem: reads the body only at or under 64 KiB, below the segmented threshold; a segmented page's NULL body skips the edit arm
 src/core/engine-sql/chronicle-executor.ts	CHRONICLE_EXECUTOR_SQL	sql	STREAM	the chronicle discovery read (discoveryPages), moved unchanged from cycle/chronicle.ts discover: coalesce(compiled_truth, truth_lead), so a segmented page ships its lead
@@ -210,6 +217,8 @@ src/core/engine-sql/doctor-search.ts	RECENT_PAGE_BODIES_SQL	sql	LEAD
 src/core/engine-sql/doctor-search.ts	TRUNCATED_MARKDOWN_BODIES_SQL	sql	META	
 src/core/engine-sql/chunks.ts	listChunklessPagesWithContent	field	STREAM	lane 1e file
 src/core/engine-sql/entity-reads.ts	ENTITY_CARD_COLUMNS_SQL	sql	LEAD	boundedBodyPrefixSql AS compiled_truth
+src/core/engine-sql/doctor-derived.ts	readBodyRecheckPage	sql	INLINE	moved from commands/doctor/checks/atom-body-recheck.ts unchangedBodyAtoms unchanged: the group query joins only inline pages, and a page read back segmented is skipped (isSegmentedPage), keeping its drift verdict
+src/core/engine-sql/doctor-derived.ts	listBodyRecheckVersions	sql	INLINE	moved from commands/doctor/checks/atom-body-recheck.ts unchangedBodyAtoms unchanged: reads inline page_versions only (body_storage = inline), whose edition the re-check compares with the live inline body
 src/core/engine-sql/fence-census.ts	LIST_FENCE_CENSUS_PAGES_BY_ID_SQL	sql	INLINE	moved from fence-repair/census.ts unchanged: strpos over compiled_truth and timeline of inline pages only; a segmented page's NULL body holds no fence text here, so it is not counted fenced
 src/core/engine-sql/fence-census.ts	LIST_FENCE_CENSUS_PAGES_UPDATED_SQL	sql	INLINE	moved from fence-repair/census.ts unchanged: strpos over compiled_truth and timeline of inline pages only; a segmented page's NULL body holds no fence text here, so it is not counted fenced
 src/core/engine-sql/export-reads.ts	listExportPageKeys	sql	STREAM	moved from commands/export.ts runExport unchanged: octet_length of the inline body columns for the batch size; a segmented page reads body_bytes
@@ -256,6 +265,7 @@ src/core/engine-sql/persistence-effect-scans.ts	listEmbeddingCandidates	sql	META
 src/core/engine-sql/reflex-reads.ts	reflexPagesStatement	sql	LEAD	moved from context/retrieval-reflex.ts resolveEntitiesToPointers and weakTitleHits (boundedBodyPrefixSql AS compiled_truth)
 src/core/engine-sql/pages.ts	putPage	call:contentHash	META	hash of the incoming inline body
 src/core/engine-sql/pages.ts	putPage	field	SEGW	incoming PageInput body (a string); see putPage sql
+src/core/engine-sql/remediation-records.ts	REMEDIATION_RECORDS_SQL	sql	META	moved from reindex-consent.ts estimateReindexSpend, same statement: character length of inline bodies for the reindex cost estimate; a segmented page's NULL columns add nothing to the sum
 src/core/engine-sql/salience.ts	listEnrichCandidates	sql	META	
 src/core/engine-sql/search-reads.ts	generatedPagesIn	sql	LEAD	moved from search/provenance-demotion.ts readGeneratedPages (same statement, typed engine method)
 src/core/engine-sql/secret-spans-rows.ts	PAGE_SQL	sql	INLINE	inline body columns; a segmented body is read whole through materializeSegmentedBody by repair/secret-spans.ts readFields, refused page_too_large over the single-string ceiling
@@ -813,15 +823,9 @@ src/core/engine-sql/visibility-scans.ts	listAliasOnlyPrivatePages	sql	META	moved
 src/core/engine-sql/visibility-scans.ts	listAtomLineageRows	sql	META	moved from src/core/repair/visibility.ts planLineage, same statement
 src/core/engine-sql/visibility-scans.ts	listChronicleEventVisibilityRows	sql	META	moved from src/core/repair/visibility.ts planEvents, same statement
 src/shadow/seed-pieces.ts	PieceRunner.record	field	NONE	not the page body: the primary's Postgres timeline id in the seed binding (restore detection)
-src/commands/doctor/checks/calibration.ts	checkLinkResolutionOpportunity	sql	LEAD	
-src/commands/doctor/checks/content-quality.ts	runContentSanity	sql	META	
-src/commands/doctor/checks/data-integrity.ts	runMarkdownBody	sql	META	
-src/commands/doctor/checks/graph-health.ts	runGraphCoverage	field	NONE	not the page body: timeline count alias
-src/commands/doctor/checks/graph-health.ts	runGraphCoverage	sql	NONE	not the page body: timeline coverage count alias
 src/commands/extract-mentions-explain.ts	explainMention	sql	STREAM	
 src/commands/extract-mentions-explain.ts	pageNames	sql	STREAM	
 src/commands/extract-mentions-explain.ts	rejectedDeclaration	sql	STREAM	
-src/core/core-memory.ts	listCorePages	sql	INLINE	
 src/core/cycle/extract-facts.ts	expireDeletedPageFacts	sql	INLINE	reads the deleted page's stored fence through readFenceBlocks, which reads a segmented page as segmented: no fence proof, so its rows expire only when a live generation recorded them (GBRA-161 PR 2)
 src/core/cycle/propose-takes.ts	listCandidatePages	sql	STREAM	
 src/core/cycle/synthesize-concepts.ts	runPhaseSynthesizeConcepts	sql	INLINE	
@@ -843,7 +847,6 @@ src/core/repair/conversation-labels.ts	countLabelFacts	sql	STREAM
 src/core/repair/extractor-facts.ts	restorePageFacts	sql	STREAM	
 src/core/repair/frontmatter.ts	pagesByOrigin	sql	LEAD	
 src/core/repair/lost-fence-rows.ts	scanLostFenceRows	sql	INLINE	page_versions rows that hold a body copy (compiled_truth IS NOT NULL); a segmented version has none and is not read
-src/core/repair/orphan-children.ts	PROBE_SQL	sql	META	
 src/core/repair/overwritten-edits.ts	versionMarkdown	sql	SEGW	selects body_storage; a segmented version answers version_changed
 src/core/repair/redacted-facts.ts	pageTexts	sql	INLINE	page_versions rows that hold a body copy (compiled_truth IS NOT NULL); a segmented version has none and is not read
 src/core/repair/safe-chunks.ts	safeChunksRepair	sql	META	

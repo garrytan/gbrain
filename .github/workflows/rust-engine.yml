@@ -1010,6 +1010,10 @@ jobs:
           lane private-reads "env $req bash scripts/run-with-receipt.sh rust-private-reads private-reads -- $t test/rust-engine-private-reads.test.ts"
           lane transaction-gate "env $req bash scripts/run-with-receipt.sh rust-store transaction-gate -- $t test/rust-engine-transaction-gate.test.ts"
           lane transaction-lifetime "env $req bash scripts/run-with-receipt.sh rust-store transaction-lifetime -- $t test/rust-engine-transaction-lifetime.test.ts"
+          # A link write whose relationship-state refresh fails leaves no link change behind (one transaction).
+          lane link-write-atomic "env $req bash scripts/run-with-receipt.sh rust-store link-write-atomic -- $t test/rust-engine-link-write-atomic.test.ts"
+          # A seeded store refuses a suppressFlagged read by name instead of answering it unfiltered.
+          lane seeded-suppress-flagged "env $req bash scripts/run-with-receipt.sh rust-store seeded-suppress-flagged -- $t test/rust-engine-seeded-suppress-flagged.test.ts"
           lane store "env $arm $t test/rust-engine-store.test.ts test/rust-engine-shell.test.ts test/rust-engine-differential.test.ts test/rust-engine-store-snapshot.test.ts"
           # Parity files. A new Bun process cost about 2.4 s of CPU before its first test (measured: the same 20 small
           # files alone, then in one process, 3 at a time on 3 CPUs), and 548 of the 549 files ran under 30 s on the
@@ -1061,6 +1065,7 @@ jobs:
           lane init-force-engine-preservation "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/init-force-engine-preservation.test.ts"   # 51s
           lane rust-missing-store-read-commands "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-missing-store-read-commands.test.ts"   # 11s
           lane doctor-missing-brain-rust "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/doctor-missing-brain-rust.test.ts"   # 8s
+          lane rust-engine-sync-admission-stamp "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-engine-sync-admission-stamp.test.ts"   # 2s
           lane rust-embedding-vector-presence "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-embedding-vector-presence.test.ts"   # 1s
           lane rust-engine-spend-rollback "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-engine-spend-rollback.test.ts"   # 0s
           # One lane: run its command, keep its log, record "<exit> <seconds>". Always exits 0 so xargs runs every lane.

@@ -131,7 +131,7 @@ import type { ConnectorSourceRow, LoopFactState, OrphanBinding, OrphanCheckpoint
 import type { LiveOriginPage, OriginClaimantRow, RepairScanPage, RepairScanQuery, SafeChunksPendingRow, TwinMergeLosers, UnreviewedSyncTombstone } from './engine-sql/repair-page-scans.ts';
 import type { LinkTargetPage, LinksRearm, OwnedLink, WriterReadPolicy } from './engine-sql/remote-links.ts';
 import type { ManagedSyncOrphanRows, ManagedSyncRetireMode, ManagedSyncRetireTarget, SourceManagedSyncFailure } from './engine-sql/managed-sync-orphans.ts';
-import type { OriginIndexState, OriginTwinCount } from './engine-sql/repair-page-reads.ts';
+import type { OriginIndexState, OriginTwinCount, TornPages } from './engine-sql/repair-page-reads.ts';
 import type { PageRevisionWriter, RevisionWriterRequest } from './engine-sql/sync-run-reads.ts';
 import type { SourceDeleteResult, SourceSyncStampOptions, SourceIncarnationListRow as SourcesIncarnationRow, SyncCheckpointAdvance } from './engine-sql/sources.ts';
 import type { IgnoredLabelPageRow } from './engine-sql/entity-reads.ts';
@@ -1858,6 +1858,12 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   deleteManagedSyncFailureObservation(key: string, observationId: string): Promise<boolean>;
   /** Rows of a listed page child column whose page no longer exists (engine-sql/repair-page-reads.ts); an unlisted column throws. */
   countPageChildOrphans(target: { table: string; col: string }): Promise<number>;
+  /** Deletes those orphans, or clears the reference of an ON DELETE SET NULL column; how many rows changed. */
+  clearPageChildOrphans(target: { table: string; col: string }): Promise<number>;
+  /** Pages whose stored body, timeline or frontmatter cannot be read back (torn TOAST): the count and the first 20 by id. */
+  probeTornPages(): Promise<TornPages>;
+  /** How many pages brain-wide name readers whose stored readers differ from them. */
+  countAccessReaderDrift(): Promise<number>;
   /** The state of `pages_live_origin_key`, the one-live-page-per-origin invariant (#6948). */
   readOriginIndexState(): Promise<OriginIndexState>;
   /** Live duplicate-origin groups per source, by source id, at most `limit` sources. */

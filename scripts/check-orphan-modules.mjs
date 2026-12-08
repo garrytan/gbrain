@@ -47,6 +47,7 @@ const ALLOWLIST = new Map([
   ['src/core/engine-sql/head-blocker.ts', 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry'],
   ['src/core/engine-sql/owned-content.ts', 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry'],
   ['src/core/engine-sql/pinned-questions.ts', 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry'],
+  ['src/core/engine-sql/remediation-records.ts', 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry'],
   ['src/core/persistence/fact-purge-path-members.ts', 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry'],
   ['src/core/secret-store/marker-sql.ts', 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry'],
   // Empty: every module is reachable from an entrypoint or a test.
@@ -60,8 +61,6 @@ const ALLOWLIST = new Map([
 // string in a reviewer-visible edit. Modules reached from `scripts/**` carry
 // reason 'script-reachable', which the guard verifies.
 const PERMITTED_TEST_ONLY = [
-  { path: 'src/commands/doctor/checks/topology-recovery-stopped.ts', reason: 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry' },
-  { path: 'src/core/rust-engine/store-members/catalog.ts', reason: 'held: lands ahead of its caller as a Rust engine landing part; the landing part that wires it in removes this entry' },
   { path: 'src/core/bootstrap/template-repo.ts', reason: 'script-reachable' },
   { path: 'src/core/google/provenance.ts', reason: 'held: Google provenance lister (GST-3849 PR 1) lands ahead of its callers, the per-account purge and eval suppression in the approved Google Workspace plan; the PR that wires the first caller removes this entry' },
   { path: 'src/eval/longmemeval/diagnostics.ts', reason: 'script-reachable' },

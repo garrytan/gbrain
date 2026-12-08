@@ -20,7 +20,7 @@ test/engine-parity/chunk-vector-overflow.test.ts	1	0
 test/engine-parity/chunks.test.ts	16	0
 test/engine-parity/cli-reads-export.test.ts	17	1
 test/engine-parity/cli-reads-ops.test.ts	24	0
-test/engine-parity/code-eval-salience.test.ts	12	0
+test/engine-parity/code-eval-salience.test.ts	13	0
 test/engine-parity/collate-aggregated-lists.test.ts	4	0
 test/engine-parity/collate-doctor-access.test.ts	0	0
 test/engine-parity/collate-engine-sql.test.ts	28	1
@@ -42,6 +42,12 @@ test/engine-parity/decide-proposals.test.ts	8	0
 test/engine-parity/decide-store.test.ts	35	0
 test/engine-parity/delegated-grant.test.ts	2	0
 test/engine-parity/delete-page-if-unchanged.test.ts	5	0
+test/engine-parity/doctor-acc.test.ts	9	0
+test/engine-parity/doctor-brain.test.ts	5	0
+test/engine-parity/doctor-checkpoints.test.ts	11	0
+test/engine-parity/doctor-join-checks.test.ts	8	0
+test/engine-parity/doctor-pages.test.ts	17	0
+test/engine-parity/doctor-sync.test.ts	2	0
 test/engine-parity/dream-config-members.test.ts	5	0
 test/engine-parity/dream-cycle-sites.test.ts	10	0
 test/engine-parity/duplicate-import.test.ts	4	0
@@ -93,6 +99,7 @@ test/engine-parity/list-reads.test.ts	2	0
 test/engine-parity/local-writer-admin.test.ts	2	0
 test/engine-parity/local-writer-rotate.test.ts	4	0
 test/engine-parity/loop-mutes.test.ts	4	1
+test/engine-parity/managed-claims-on-rust.test.ts	6	0
 test/engine-parity/managed-recovery-on-rust.test.ts	8	0
 test/engine-parity/managed-restore-federation.test.ts	0	1
 test/engine-parity/managed-sync-pass-on-rust.test.ts	0	9
@@ -122,6 +129,7 @@ test/engine-parity/page-vector-overflow.test.ts	2	0
 test/engine-parity/page-visibility.test.ts	8	0
 test/engine-parity/page-write-readers.test.ts	1	0
 test/engine-parity/pages.test.ts	46	2
+test/engine-parity/persistence-binding-reads.test.ts	3	0
 test/engine-parity/person-duplicates.test.ts	5	0
 test/engine-parity/private-page-reads.test.ts	3	0
 test/engine-parity/put-source-fork.test.ts	3	0
@@ -151,11 +159,12 @@ test/engine-parity/source-suggestion.test.ts	1	0
 test/engine-parity/spend-log.test.ts	11	0
 test/engine-parity/stats-pages-by-type-ties.test.ts	2	0
 test/engine-parity/stats-vectors.test.ts	3	0
-test/engine-parity/stats.test.ts	9	0
+test/engine-parity/stats.test.ts	10	0
 test/engine-parity/stored-slug-spellings.test.ts	1	0
 test/engine-parity/sync-aliases.test.ts	11	0
 test/engine-parity/sync-checkpoint-callers.test.ts	1	0
 test/engine-parity/sync-import-provenance.test.ts	4	0
+test/engine-parity/sync-pass-row-first-lease.test.ts	1	0
 test/engine-parity/sync-restored-file-holds.test.ts	0	1
 test/engine-parity/sync-stamp.test.ts	1	1
 test/engine-parity/takes-prepare.test.ts	5	0

@@ -32,133 +32,44 @@ src/commands/db-repair.ts	execute_raw	5
 src/commands/decide/claims-sweep.ts	execute_raw	1
 src/commands/decide/proposals.ts	execute_raw	2
 src/commands/diag.ts	execute_raw	4
-src/commands/doctor/checks/access-lineage.ts	execute_raw	2
-src/commands/doctor/checks/access-pages-read-by-nobody.ts	execute_raw	5	GBRA-582 item 9 (handover PR 2): set-based read-by-nobody scan over pages.page_readers and access_group_members; no typed engine method exists yet
 src/commands/doctor/checks/access-reach.ts	execute_raw	6	reads sources, access_member_sources, pages, access_members, access_tokens and oauth_clients for the read-only doctor reach checks (access_shared_source_unread, access_disabled_member_credentials; GST-2994, #9586, open before this ratchet landed); no typed engine method exists yet
-src/commands/doctor/checks/agent-session-facts.ts	execute_raw	1
-src/commands/doctor/checks/atom-body-recheck.ts	execute_raw	4	#10886: counts managed atoms whose source page has a current reused managed-atoms completion (atomsContentHash) before the bounded page_versions re-check
-src/commands/doctor/checks/atom-fence-rows.ts	execute_raw	1
-src/commands/doctor/checks/atom-retirements.ts	execute_raw	2
-src/commands/doctor/checks/attest-read-access.ts	execute_raw	1
-src/commands/doctor/checks/calibration.ts	execute_raw	10
-src/commands/doctor/checks/captured-facts.ts	execute_raw	1
-src/commands/doctor/checks/connectors.ts	execute_raw	1
-src/commands/doctor/checks/consolidation-cycle.ts	execute_raw	2
-src/commands/doctor/checks/content-quality.ts	execute_raw	9
-src/commands/doctor/checks/conversation-outcomes.ts	execute_raw	3
-src/commands/doctor/checks/coordination-lock.ts	execute_raw	1
-src/commands/doctor/checks/core-health.ts	execute_raw	9
-src/commands/doctor/checks/core-memory.ts	execute_raw	1
-src/commands/doctor/checks/data-integrity.ts	execute_raw	4
+src/commands/doctor/checks/consolidation-cycle.ts	execute_raw	1
+src/commands/doctor/checks/core-health.ts	execute_raw	3
 src/commands/doctor/checks/database-encoding.ts	execute_raw	1
-src/commands/doctor/checks/db-ahead-of-git.ts	execute_raw	1
-src/commands/doctor/checks/db-connection.ts	execute_raw	1
-src/commands/doctor/checks/default-source-path.ts	execute_raw	5
-src/commands/doctor/checks/derivation-pricing.ts	execute_raw	1
-src/commands/doctor/checks/derivation-purge-sweeps.ts	execute_raw	1
-src/commands/doctor/checks/edge-validity.ts	execute_raw	4
-src/commands/doctor/checks/embed-backfill-stalled.ts	execute_raw	2
-src/commands/doctor/checks/embedding-health.ts	execute_raw	4
-src/commands/doctor/checks/embedding-identity.ts	execute_raw	1
-src/commands/doctor/checks/embedding-plane.ts	execute_raw	1
-src/commands/doctor/checks/extraction-input.ts	execute_raw	2
-src/commands/doctor/checks/extraction-sync.ts	execute_raw	12
-src/commands/doctor/checks/extractor-facts.ts	execute_raw	1
-src/commands/doctor/checks/facts-pages.ts	execute_raw	1
-src/commands/doctor/checks/facts-redaction-marker.ts	execute_raw	1
-src/commands/doctor/checks/fence-integrity.ts	execute_raw	1
-src/commands/doctor/checks/folder-access.ts	execute_raw	3
-src/commands/doctor/checks/foreign-writers.ts	execute_raw	2
-src/commands/doctor/checks/frontmatter-hook.ts	execute_raw	1
-src/commands/doctor/checks/frontmatter-keys.ts	execute_raw	1
+src/commands/doctor/checks/default-source-path.ts	execute_raw	1
+src/commands/doctor/checks/embed-backfill-stalled.ts	execute_raw	1
+src/commands/doctor/checks/embedding-health.ts	execute_raw	1
+src/commands/doctor/checks/extraction-sync.ts	execute_raw	3
 src/commands/doctor/checks/function-search-path.ts	execute_raw	1
-src/commands/doctor/checks/generations.ts	execute_raw	3
-src/commands/doctor/checks/git-convergence.ts	execute_raw	3
-src/commands/doctor/checks/git-holds.ts	execute_raw	6	readNoncanonicalReaders: the read-only misspelled readers key count, the same shape as readNoncanonicalPrivate
-src/commands/doctor/checks/git-index-lag.ts	execute_raw	1
-src/commands/doctor/checks/global-maintenance-timeouts.ts	execute_raw	2
-src/commands/doctor/checks/google-api-access.ts	execute_raw	1
-src/commands/doctor/checks/google-calendar.ts	execute_raw	1
-src/commands/doctor/checks/grant-new-ops.ts	execute_raw	2
-src/commands/doctor/checks/graph-embedding.ts	execute_raw	5
-src/commands/doctor/checks/graph-health.ts	execute_raw	3
-src/commands/doctor/checks/graph-health.ts	sql_template	3
-src/commands/doctor/checks/guest-source.ts	execute_raw	4
-src/commands/doctor/checks/image-embedding-coverage.ts	execute_raw	2
+src/commands/doctor/checks/git-convergence.ts	execute_raw	1
+src/commands/doctor/checks/graph-embedding.ts	execute_raw	1
+src/commands/doctor/checks/guest-source.ts	execute_raw	2
 src/commands/doctor/checks/keyword-plan.ts	execute_raw	4	explain: applies transaction-local KEYWORD_STATEMENT_SETTINGS/enable_seqscan via searchSettingsStatement before EXPLAIN so canary matches runtime
-src/commands/doctor/checks/knowledge-health.ts	execute_raw	7
 src/commands/doctor/checks/landing-gaps.ts	execute_raw	1
 src/commands/doctor/checks/learning-note.ts	execute_raw	3	nightly learning PR 4: the learning_items ledger (v334) has no typed engine methods yet; doctor learning_note reads the newest run, its items by kind and the 30-day kept and undone shares
-src/commands/doctor/checks/legacy-job-authority.ts	execute_raw	5
-src/commands/doctor/checks/legacy-token-grants.ts	execute_raw	1
-src/commands/doctor/checks/local-audits.ts	execute_raw	1
-src/commands/doctor/checks/local-edit-adoptions.ts	execute_raw	1
-src/commands/doctor/checks/loop-facts.ts	execute_raw	1
-src/commands/doctor/checks/maintenance-drift.ts	execute_raw	4
-src/commands/doctor/checks/managed-guard.ts	execute_raw	2
+src/commands/doctor/checks/managed-guard.ts	execute_raw	1
 src/commands/doctor/checks/managed-sync-convergence.ts	execute_raw	1
 src/commands/doctor/checks/managed-sync-movement.ts	execute_raw	1
-src/commands/doctor/checks/mcp-request-log.ts	execute_raw	4
-src/commands/doctor/checks/member-access.ts	execute_raw	4
-src/commands/doctor/checks/memory-writeback.ts	execute_raw	2
-src/commands/doctor/checks/missing-recorded-files.ts	execute_raw	1
-src/commands/doctor/checks/ontology-facts.ts	execute_raw	1
 src/commands/doctor/checks/origin-twins.ts	execute_raw	1
-src/commands/doctor/checks/orphan-bindings.ts	execute_raw	3
 src/commands/doctor/checks/orphan-estimate.ts	execute_raw	2
-src/commands/doctor/checks/overwritten-edits.ts	execute_raw	1
-src/commands/doctor/checks/owner-host-stale.ts	execute_raw	2
-src/commands/doctor/checks/parked-effects.ts	execute_raw	2
+src/commands/doctor/checks/owner-host-stale.ts	execute_raw	1
 src/commands/doctor/checks/people-promotions.ts	execute_raw	2	#9906 people candidates: new tables (v347) with no typed engine methods yet; owner-only CLI
-src/commands/doctor/checks/persistence-capacity.ts	execute_raw	3
-src/commands/doctor/checks/persistence-compaction.ts	execute_raw	2
-src/commands/doctor/checks/persistence-requests.ts	execute_raw	7
+src/commands/doctor/checks/persistence-requests.ts	execute_raw	1
 src/commands/doctor/checks/pglite-worker.ts	sql_template	1
 src/commands/doctor/checks/postgres-tls.ts	execute_raw	1
 src/commands/doctor/checks/privacy-label-ignored.ts	execute_raw	2	+1 GST-4709: scopeHasRepo checks sources + sync.repo_path in one SQL query without the 50-source listSources cap
-src/commands/doctor/checks/purge-mirror.ts	execute_raw	1
-src/commands/doctor/checks/purged-page-facts.ts	execute_raw	1
-src/commands/doctor/checks/queue-assets.ts	execute_raw	4	+1 #9966: index_audit moved from the module connection sql template (that row removed) to engine.executeRaw, so it runs on the engine doctor was given
-src/commands/doctor/checks/queue-jobs.ts	execute_raw	2
-src/commands/doctor/checks/routing-federation.ts	execute_raw	7
-src/commands/doctor/checks/rows-behind.ts	execute_raw	1
-src/commands/doctor/checks/runtime-build-skew.ts	execute_raw	1
-src/commands/doctor/checks/safe-index.ts	execute_raw	1
+src/commands/doctor/checks/queue-assets.ts	execute_raw	2	+1 #9966: index_audit moved from the module connection sql template (that row removed) to engine.executeRaw, so it runs on the engine doctor was given
+src/commands/doctor/checks/routing-federation.ts	execute_raw	1
 src/commands/doctor/checks/schema-function-bodies.ts	execute_raw	1
-src/commands/doctor/checks/schema-health.ts	execute_raw	1
 src/commands/doctor/checks/schema-health.ts	sql_template	3
 src/commands/doctor/checks/search-eval.ts	execute_raw	2
-src/commands/doctor/checks/shared-agent-access.ts	execute_raw	2
 src/commands/doctor/checks/shared-skills.ts	execute_raw	1
-src/commands/doctor/checks/slug-collisions.ts	execute_raw	2
-src/commands/doctor/checks/slug-path-mismatch.ts	execute_raw	2
-src/commands/doctor/checks/stale-embedding-effects.ts	execute_raw	2
-src/commands/doctor/checks/storage-manifest.ts	execute_raw	2
-src/commands/doctor/checks/strict-facts-outside-git.ts	execute_raw	1
-src/commands/doctor/checks/supervisor-health.ts	execute_raw	1
-src/commands/doctor/checks/sync-failures.ts	execute_raw	1
-src/commands/doctor/checks/timeline-history.ts	execute_raw	1
-src/commands/doctor/checks/transcript-archive.ts	execute_raw	1
-src/commands/doctor/checks/transcript-secrets.ts	execute_raw	1
-src/commands/doctor/checks/trust-release-unpreviewed.ts	execute_raw	1
-src/commands/doctor/checks/trust-sources-unclaimed.ts	execute_raw	1
-src/commands/doctor/checks/unbound-source.ts	execute_raw	1
-src/commands/doctor/checks/uncommitted-sync-deletions.ts	execute_raw	1
+src/commands/doctor/checks/slug-collisions.ts	execute_raw	1
+src/commands/doctor/checks/slug-path-mismatch.ts	execute_raw	1
 src/commands/doctor/checks/unindexed-files.ts	execute_raw	1
-src/commands/doctor/checks/unlinked-facts.ts	execute_raw	6
-src/commands/doctor/checks/unscoped-multi-user-token.ts	execute_raw	2
-src/commands/doctor/checks/unwithdrawn-facts.ts	execute_raw	1
-src/commands/doctor/checks/vector-coverage.ts	execute_raw	2
 src/commands/doctor/checks/vector-plan.ts	execute_raw	4
-src/commands/doctor/checks/wakeshift.ts	execute_raw	3
 src/commands/doctor/checks/write-gate-hold-ambiguous.ts	execute_raw	1	lists held writes the v333 upgrade left unbound with candidate pages; doctor checks read raw SQL (same shape as trust-release-unpreviewed.ts)
 src/commands/doctor/checks/write-gate-holds-stranded.ts	execute_raw	5	read-only doctor check: a row-security visibility preflight, one keyset read of held rows, one per-batch page and rename lookup and, when something is listed, the count of listed holds noted for the maintenance sweep with its privilege and row-security preflight (raised from 3); all stay raw SQL until holds have a typed engine method (a raw-SQL refusal on the Rust engine is reported as a named unknown)
-src/commands/doctor/checks/writer-version.ts	execute_raw	1
-src/commands/doctor/last-known.ts	execute_raw	2
-src/commands/doctor/registry.ts	execute_raw	1
-src/commands/doctor/report-remote.ts	execute_raw	1
-src/commands/doctor/schema-pack-checks.ts	execute_raw	3
-src/commands/doctor/skill-checks.ts	execute_raw	5
 src/commands/edge-proposals.ts	execute_raw	6
 src/commands/embed.ts	execute_raw	1
 src/commands/embeddings.ts	execute_raw	1
@@ -328,7 +239,6 @@ src/core/context/compiled-withdrawal-digest.ts	execute_raw	9	GST-5458 sb2-01 pur
 src/core/context/corpus-source.ts	execute_raw	2
 src/core/contextual-retrieval-service.ts	execute_raw	3
 src/core/conversation-parser/llm-base.ts	execute_raw	2
-src/core/core-memory.ts	execute_raw	2
 src/core/cycle/calibration-profile.ts	execute_raw	2	GST-4658: cold-start diagnostics over takes/take_horizons distinguishing unresolved/undated bets from unmapped holder; converts with calibration-profile.ts
 src/core/cycle/concept-publication.ts	execute_raw	3
 src/core/cycle/concept-redirects.ts	execute_raw	2
@@ -391,7 +301,6 @@ src/core/extract-ner.ts	sql_template	1
 src/core/extract-takes-from-pages.ts	execute_raw	1
 src/core/extract-timeline-from-meetings.ts	execute_raw	5
 src/core/extract/receipt-writer.ts	execute_raw	2
-src/core/extract/rollup-writer.ts	execute_raw	3
 src/core/extraction-lag.ts	execute_raw	1
 src/core/extraction-watermark.ts	execute_raw	5
 src/core/facts/absorb-log.ts	execute_raw	1
@@ -401,14 +310,12 @@ src/core/facts/capture-dedup.ts	execute_raw	4
 src/core/facts/claim-conflicts.ts	execute_raw	3
 src/core/facts/conversation-entity-hints.ts	execute_raw	1
 src/core/facts/conversation-incremental.ts	execute_raw	1
-src/core/facts/conversation-memo.ts	execute_raw	4
 src/core/facts/conversation-publication.ts	execute_raw	23	#10443: publication narrows the expired copies of a claim it narrows to private, so kept history never shows the claim wider than its replacement (one UPDATE, the conversation facts area converts as a whole)
 src/core/facts/conversation-relink-carry.ts	execute_raw	1
 src/core/facts/conversation-relink.ts	execute_raw	7	GBRA-574 F #9674 (opened before this ratchet): +1 the relink --unbacked read of name-tag rows
 src/core/facts/dead-absorb-retry.ts	execute_raw	2
 src/core/facts/derivation-inputs.ts	execute_raw	1	#9653: releaseHiddenMoment, a delete of an already-hidden page ends the automatic purge hold
 src/core/facts/drain.ts	execute_raw	2
-src/core/facts/embedding-identity.ts	execute_raw	2
 src/core/facts/facts-home.ts	execute_raw	4
 src/core/facts/fence-write.ts	execute_raw	2
 src/core/facts/file-body-guard.ts	execute_raw	1
@@ -651,7 +558,6 @@ src/core/persistence/prepared-maintenance.ts	execute_raw	14	GST-4049: the manage
 src/core/persistence/protocol.ts	execute_raw	1
 src/core/persistence/publication-deadline.ts	execute_raw	1
 src/core/persistence/purge-deleted.ts	execute_raw	9	#9653: the automatic purge's read of concepts hidden by an input purge, beside the sync-tombstone hold it mirrors; +1 GST-4183 3c-B: the microsecond deleted_at of the unmanaged preview pages, so a purge approval binds the exact soft-delete
-src/core/persistence/purge-parks.ts	execute_raw	6
 src/core/persistence/purged-intent.ts	execute_raw	2
 src/core/persistence/put-page-screen.ts	execute_raw	1
 src/core/persistence/rebuildable-cache.ts	execute_raw	1
@@ -736,7 +642,6 @@ src/core/repair/ontology-facts.ts	execute_raw	4
 src/core/repair/open-facts.ts	execute_raw	11
 src/core/repair/origin-twins-heal.ts	execute_raw	4
 src/core/repair/origin-twins.ts	execute_raw	11
-src/core/repair/orphan-children.ts	execute_raw	6
 src/core/repair/overwritten-edits.ts	execute_raw	3
 src/core/repair/provenance.ts	execute_raw	1
 src/core/repair/prune-noisy-mentions.ts	execute_raw	11	GST-5451 batched prune of derived plain-text auto-mention links via idx_links_to, REPEATABLE READ snapshot planning, in-tx lockPageKeys/FOR SHARE TOCTOU and source locks, and active-source-fenced single-token mention_gazetteer_entries cleanup; follows sibling repairs in src/core/repair/ until typed repair store methods land with the Rust store
@@ -813,7 +718,6 @@ src/core/search/safe-chunks.ts	execute_raw	1
 src/core/search/slot-history.ts	execute_raw	1	GBRA-574 F #9674 (opened before this ratchet): the readable-page lookup that maps a bare name tag to the page later written at <dir>/<tag>
 src/core/search/two-pass.ts	execute_raw	5
 src/core/session-lane.ts	execute_raw	3
-src/core/shared-skills/adopted-packs.ts	execute_raw	1
 src/core/shared-skills/catalog.ts	execute_raw	4
 src/core/shared-skills/compatibility.ts	execute_raw	2
 src/core/shared-skills/content-freshness.ts	execute_raw	1
