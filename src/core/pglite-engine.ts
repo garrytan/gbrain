@@ -1905,6 +1905,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   probeIdleWork(spec: idleProbeImpl.IdleProbeSpec, opts?: { signal?: AbortSignal; lane?: ReservedConnection; direct?: boolean }) {
     return idleProbeImpl.probeIdleWork(opts?.lane ?? this, spec, { signal: opts?.signal });
   }
+  relationExists(table: string) { return purgeReceiptImpl.relationExists(this, table); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this); }

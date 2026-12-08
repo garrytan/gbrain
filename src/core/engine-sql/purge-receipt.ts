@@ -26,3 +26,8 @@ export async function listDerivationClaimForms(tx: Raw, claims: readonly string[
   const rows = await tx.executeRaw<{ f: string }>(text, params);
   return rows.map(row => row.f);
 }
+
+export async function relationExists(tx: Raw, table: string): Promise<boolean> {
+  const [row] = await tx.executeRaw<{ present: boolean }>('SELECT to_regclass($1) IS NOT NULL AS present', [table]);
+  return row?.present === true;
+}

@@ -1591,6 +1591,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     const exec: idleProbeImpl.IdleProbeExec = opts?.lane ?? (opts?.direct ? { executeRaw: (sql, params, o) => this.executeRawDirect(sql, params, o) } : this);
     return idleProbeImpl.probeIdleWork(exec, spec, { signal: opts?.signal });
   }
+  relationExists(table: string) { return purgeReceiptImpl.relationExists(this, table); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this, { executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[]) => this.executeRawDirect<T>(sql, params) }); }
