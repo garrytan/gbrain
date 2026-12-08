@@ -6,8 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 1407/2470
-# facts_second: 8/32
+# covered: 1411/2470
+# facts_second: 11/32
 # repair_followup: 6/28
 # repair_foundations: 8/54
 # lifecycle: 9/12
@@ -59,7 +59,7 @@
 # purge_plan: 4/4
 # projection_rebuild: 0/34
 # facts_repair: 4/28
-# facts_trust: 7/36
+# facts_trust: 8/36
 # facts_recall: 7/9
 # facts_conversation: 3/3
 # belief_ledger: 1/16
@@ -147,11 +147,11 @@ listOrphanedFenceRows	facts_second	no	0	no	-	-	-
 listFactsFromQuotedPages	facts_second	yes	1	no	yes	yes	serves
 readSupersessionReplacement	facts_second	no	0	no	-	-	-
 linkSupersededFact	facts_second	no	0	no	-	-	-
-listPageAliasNames	facts_second	no	0	no	-	-	-
-listCaptureDuplicateCandidates	facts_second	no	0	no	-	-	-
+listPageAliasNames	facts_second	yes	1	no	yes	yes	serves
+listCaptureDuplicateCandidates	facts_second	yes	1	no	yes	yes	serves
 readPendingWriteReceipt	facts_second	no	0	no	-	-	-
 listLivePersonTitles	facts_second	no	0	no	-	-	-
-listLiveEntityPages	facts_second	no	0	no	-	-	-
+listLiveEntityPages	facts_second	yes	1	no	yes	yes	serves
 listFactsToRetireFromPage	facts_second	no	0	no	-	-	-
 readWithdrawalAnchor	facts_second	no	0	no	-	-	-
 readReviewAcceptedMark	facts_second	no	0	no	-	-	-
@@ -258,7 +258,7 @@ getPage	pages	yes	145	yes	yes	yes	serves
 readPageSnapshot	pages	yes	72	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	5	no	yes	yes	serves
 lockPageKeys	pages	yes	3	no	yes	yes	serves
-putPage	pages	yes	664	yes	yes	yes	serves
+putPage	pages	yes	666	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	44	yes	yes	yes	serves
@@ -692,7 +692,7 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	yes	1	no	yes	yes	serves
 insertFact	facts	yes	74	yes	yes	yes	serves
-insertFacts	facts	yes	110	no	yes	yes	serves
+insertFacts	facts	yes	111	no	yes	yes	serves
 deleteFactsForPage	facts	yes	3	no	yes	yes	serves
 expireFact	facts	yes	30	no	yes	yes	serves
 listFactsByEntity	facts	yes	37	yes	yes	yes	serves
@@ -1788,7 +1788,7 @@ listOwnerTierFacts	facts_trust	no	0	no	-	-	-
 listRestatedPrivateCopies	facts_trust	no	0	no	-	-	-
 countDerivedFactTaint	facts_trust	no	0	no	-	-	-
 readFactEntitySlugById	facts_trust	no	0	no	-	-	-
-listLivePageTitles	facts_trust	no	0	no	-	-	-
+listLivePageTitles	facts_trust	yes	1	no	yes	yes	serves
 computeFactFingerprints	facts_trust	no	0	no	-	-	-
 listOversizedStaleFacts	facts_trust	no	0	no	-	-	-
 listContestedProposalPairs	facts_trust	yes	1	no	yes	yes	serves
