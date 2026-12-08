@@ -236,6 +236,7 @@ test/engine-parity/receipt-diagnostics-direct.test.ts
 test/engine-parity/remirror-effects-direct.test.ts
 test/engine-parity/repair-frontmatter-holds.test.ts
 test/engine-parity/repair-slug-spelling.test.ts
+test/engine-parity/request-index-direct.test.ts
 test/engine-parity/revival-guards-direct.test.ts
 test/engine-parity/search-deep-query.test.ts
 test/engine-parity/search-privacy-retention.test.ts

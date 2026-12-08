@@ -6,6 +6,7 @@ import type * as FenceCensusSql from '../engine-sql/fence-census.ts';
 import type { FileFinding, PageFinding, ScanRecord } from '../fence-repair/census-store.ts';
 
 export interface DoctorMembers {
+  readRequestIndexStates(names: readonly string[]): Promise<DoctorPersistenceSql.RequestIndexRow[]>;
   readSyncAdmissionSettingRow(key: string, op: string, fingerprint: string): Promise<DoctorCheckpointsSql.SyncAdmissionSettingRecord>;
   listCapacityCounters(): Promise<DoctorPersistenceSql.CapacityCounterRow[]>;
   /** The fence candidate records of live source incarnations (one source's when `sourceIds` is given), by fingerprint. */
