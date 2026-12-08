@@ -58,12 +58,9 @@ and stays.
 
 ## Publication
 
-`shared_skill_publication.rs` holds the activation flag and the pack rows. The SQL engines keep the flag on
-`persistence_brain` (`skill_bundles_enabled`, `writer_protocol_floor`); a Rust brain has no managed persistence epoch and
-no worktree bindings, so the flag has its own record and activation checks what `skill-activation.ts` and
-`activation.ts` check, in the same order: a registered canonical root (a live source with a local path), no legacy cycle
-lock, no blocking write request, no effect with a recovery record, no queued or running effect. The TypeScript caller
-(`src/core/persistence/skill-activation.ts`) turns each blocker into the same `writer_not_quiesced` refusal and hint.
+`shared_skill_publication.rs` holds the native activation flag and pack rows. SQL engines keep their flag on `persistence_brain`. Native stores can also hold managed worktree bindings. Publication on such a store requires a fresh trusted-native registration for its active worktree's current owner host and epoch, plus live source membership. Copied SQL protocol rows are not native registration evidence. A successor must register its own epoch. Host-ID equality is not authentication; native callers are trusted in-process.
+
+The native activation primitive retains its checks: registered canonical root, no legacy lock, no blocking request, and no running or recovering effects. The TypeScript activation entry on Rust refuses `engine_capability_missing` with reason `raw_sql` before SQL. Managed shared-skill activation on Rust waits for those raw-SQL steps to be ported. SQL activation remains unchanged. Managed carry refuses publication-enabled input before identity or fence changes; see [persistence.md](persistence.md#the-shared-skill-flag).
 
 | Key | Value | Mirrors |
 | --- | --- | --- |
@@ -74,12 +71,13 @@ lock, no blocking write request, no effect with a recovery record, no queued or 
 | --- | --- | --- |
 | `readSharedSkillPublication()` | `{ skill_bundles_enabled, writer_protocol_floor }` | the `persistence_brain` read of `assertSharedSkillPersistence` |
 | `activateSharedSkillPublication(dryRun)` | `{ registration_required }`, `{ legacy_lock }`, `{ blocked }` (the first blocker with its `phase`), or `{ activated, protocol_version: 2, filesystem_sources }`; a dry run writes nothing | `activateSharedSkillPersistence` |
+| `registerSharedSkillOwnerProtocol(worktreeId, hostId, expectedOwnerEpoch)` | records fresh native evidence after active owner/epoch/host-binding validation; Rust adapter only | native owner protocol guard |
 | `readSharedSkillSource(sourceId)` | `{ id, incarnation, archived, local_path, aliases }` or null | the source read of `sourceRoot` |
 | `readSharedSkillPack({ sourceId, incarnation })` | the pack row or null | `SELECT ... FROM shared_skill_packs` |
 | `listSharedSkillHeadKeys({ sourceId, incarnation, packId, limit, names })` | `[{ name, revision, deleted }]` | the head-key read of a publication |
 | `readSharedSkillHeadRevisions({ sourceId, incarnation, packId, limit, names })` | the heads with their revisions | the head read of a publication |
-| `checkSharedSkillPublication({ sourceId, incarnation, packId, expectedPackRevision, heads, revisions })` | `{ conflict: 'pack' \| 'head' }`, or `{ pruned, capacity, incoming_bytes }` after the prune of eligible revisions | the pack and head locks, the prune and the capacity read of `validate` |
-| `writeSharedSkillPack({ sourceId, incarnation, packId, revision, manifest, manifestHash })` | null; refuses `42501` while publication is disabled | the `shared_skill_packs` upsert |
+| `checkSharedSkillPublication({ sourceId, incarnation, packId, expectedPackRevision, heads, revisions })` | `{ conflict: 'pack' \| 'head' }`, or `{ pruned, capacity, incoming_bytes }` after the prune of eligible revisions; rechecks current source binding and fresh owner registration | the pack and head locks, the prune and the capacity read of `validate` |
+| `writeSharedSkillPack({ sourceId, incarnation, packId, revision, manifest, manifestHash })` | null; refuses `42501` while publication is disabled and rechecks current owner registration on a managed native store | the `shared_skill_packs` upsert |
 | `readSharedSkillRetention({ sourceId, incarnation })` | the retained, protected and eligible counts and bytes of the source and the brain | `sharedSkillRetentionStatus` without the limits |
 
 A publication runs in one bound store transaction (`engine.transaction`), and each statement goes through the

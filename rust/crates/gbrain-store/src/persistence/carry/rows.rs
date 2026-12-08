@@ -292,7 +292,21 @@ fn extra_value(row: &Row, col: &str, ty: Ty) -> Result<Value> {
 }
 
 fn put_request(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
+    crate::journal::invalidate_extant_max_sequence(tx)?;
     recovery_value(row)?;
+    for column in [
+        "recovery_bytes",
+        "intent_bytes",
+        "terminal_reservation",
+        "compacted",
+        "publication_started",
+        "target_kind",
+        "protocol_version",
+        "preparation_attempts",
+        "transient_interruptions",
+    ] {
+        row.req(column)?;
+    }
     let state = row.req("state")?;
     one_of(row, "state", &state, REQUEST_STATES)?;
     let principal_kind = row.req("principal_kind")?;
@@ -343,6 +357,7 @@ fn put_request(tx: &mut dyn KvWrite, row: &Row) -> Result<()> {
 }
 
 fn remove_request(tx: &mut dyn KvWrite, id: &SeedRow) -> Result<()> {
+    crate::journal::invalidate_extant_max_sequence(tx)?;
     tx.delete(&keys::request(&part(id, "id")?.to_ascii_lowercase()))
 }
 
@@ -352,7 +367,9 @@ fn recovery_value(row: &Row) -> Result<Option<Value>> {
     let recovery = json_value(row, "recovery")?;
     if recovery.as_ref().is_some_and(Value::is_null) {
         return Err(StoreError::invalid(format!(
-            "carry {}.recovery: JSON null cannot preserve the recovery barrier",row.relation)));
+            "carry {}.recovery: JSON null cannot preserve the recovery barrier",
+            row.relation
+        )));
     }
     Ok(recovery)
 }

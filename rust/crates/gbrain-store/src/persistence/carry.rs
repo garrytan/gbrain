@@ -28,14 +28,12 @@
 //! record's `brain_id` and creation time are set to `persistence_brain.brain_id` and `writer_version_cutoff`.
 
 mod derive;
-mod publication;
 mod rows;
-mod validate;
 #[cfg(test)]
 mod tests;
+mod validate;
 
 use self::rows::{Kind, Spec, native, spec, specs};
-pub(crate) use publication::source_has_current_protocol_2;
 use crate::error::{
     CONSTRAINT_VIOLATION, INVALID_ARGUMENT, INVALID_STATE, Result, STORE_CORRUPT, StoreError,
 };
@@ -248,7 +246,8 @@ fn digest_of(read: &dyn KvRead, relation: &str) -> Result<IntervalDigest> {
 }
 
 pub(super) fn carried_writer_cutoff(read: &dyn KvRead) -> Result<Option<Option<String>>> {
-    Ok(rows_of(read, "persistence_brain")?.first()
+    Ok(rows_of(read, "persistence_brain")?
+        .first()
         .map(|row| text(row, "writer_version_cutoff").map(str::to_owned)))
 }
 
@@ -366,10 +365,15 @@ fn check_entries(spec: &Spec, rows: &[SeedRow], entries: &[(Vec<u8>, [u8; 32])])
 }
 
 /// Seals the carry. [`Store::accept_swap_fence`] calls it inside the accept's own transaction: from then on the native
-/// store is the authority and its writers run, whatever a later run does to the fence marker. A store that holds no
-/// carry (a swap that carried nothing) is not sealed.
+/// store is the authority and its writers run, whatever a later run does to the fence marker. Acceptance also seals
+/// seed-only stores; a legacy accepted marker is sufficient until its seal is materialized.
 fn sealed(read: &dyn KvRead) -> Result<bool> {
-    Ok(read.get(&keys::meta(SEAL))?.is_some())
+    Ok(read.get(&keys::meta(SEAL))?.is_some()
+        || get_json::<crate::swap_fence::SwapFence>(
+            read,
+            &keys::meta(crate::swap_fence::SWAP_FENCE_RECORD),
+        )?
+        .is_some_and(|f| f.state == crate::swap_fence::SwapFenceState::Accepted))
 }
 
 /// Once the carry is sealed (the swap fence was accepted) the native store is the authority and its writers run: a
@@ -519,7 +523,7 @@ impl Store {
             }
             Ok(rows.len() as u64)
         })?;
-        self.publish_seeded_format()?;
+        self.publish_seeded_format_locked()?;
         Ok(CarryStored { stored })
     }
 
@@ -551,7 +555,7 @@ impl Store {
             }
             Ok(deleted)
         })?;
-        self.publish_seeded_format()?;
+        self.publish_seeded_format_locked()?;
         Ok(CarryDeleted { deleted })
     }
 
@@ -583,7 +587,7 @@ impl Store {
             }
             Ok(held.len() as u64)
         })?;
-        self.publish_seeded_format()?;
+        self.publish_seeded_format_locked()?;
         Ok(CarryCleared { cleared })
     }
 
@@ -665,6 +669,9 @@ impl Store {
                 ))
             })?),
         };
+        let _publishing = crate::seed::PUBLISH_FORMAT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let _run = crate::swap_fence::RunScope::open(run_id);
         let mut finish = self.write_as(seed_trust(), |tx| {
             carry_claim(tx, seed_id)?;
@@ -685,6 +692,10 @@ impl Store {
                     INVALID_STATE,
                     "carry_incomplete: persistence_brain must contain singleton 1 before finish",
                 ));
+            }
+            if text(&brain[0], "skill_bundles_enabled").is_some_and(|v| matches!(v, "t" | "true")) {
+                return Err(StoreError::new("engine_capability_missing",
+                    "persistence_brain singleton 1: managed carry with skill_bundles_enabled is not supported"));
             }
             let stale_consumers = check_consumers(&*tx, now_us)?;
             let requests = crate::journal::rebuild_request_indexes(tx)?;
@@ -731,7 +742,7 @@ impl Store {
             put_json(tx, &keys::meta(RECEIPT), &finish)?;
             Ok(finish)
         })?;
-        self.publish_seeded_format()?;
+        self.publish_seeded_format_locked()?;
         // Every answer, a retry and a sealed receipt included, leaves the handle and `FORMAT` at the committed identity.
         self.reconcile_identity()?;
         finish.floors.brain_id = self.brain_id();
@@ -744,10 +755,7 @@ impl Store {
     /// the carry; `FORMAT` follows by atomic rename. A failed rename leaves the record ahead of the file, so every
     /// finish compares the record with the handle and the file, and a retry repairs what an earlier call left.
     fn reconcile_identity(&self) -> Result<()> {
-        // Seed publication uses the same FORMAT.tmp; hold its lock through read, compare and rename.
-        let _publishing = crate::seed::PUBLISH_FORMAT
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        // The caller holds PUBLISH_FORMAT through commit and both FORMAT publication steps.
         let stored: Option<StoredFormat> = get_json(&*self.read()?, &keys::meta("format"))?;
         let Some(stored) = stored else {
             return Ok(());
@@ -1027,108 +1035,18 @@ fn adopt_identity(tx: &mut dyn KvWrite) -> Result<Option<String>> {
     Ok(brain_id)
 }
 
-/// Adopts the shared-skill publication flag the carried `persistence_brain` row holds. The primary lets a source
-/// publish only through an active worktree bound to it whose current owner host and epoch have a protocol-2
-/// registration (`assertSharedSkillPersistence`; the activation guard asks the same of every such worktree). The store
-/// keeps one flag, so it adopts it only when its carried mode is enabled and every worktree bound to a live source
-/// meets that; otherwise it keeps the flag off (the floor as carried) and answers `not_adopted`. Returns `adopted`,
-/// `not_adopted` or `off`.
+/// Publication-enabled imports refuse before identity changes. Keep publication off for supported imports.
 fn adopt_publication_flag(tx: &mut dyn KvWrite) -> Result<&'static str> {
-    let Some(row) = rows_of(&*tx, "persistence_brain")?.into_iter().next() else {
-        return Ok("off");
-    };
-    let enabled = crate::persistence::brain_managed_in(&*tx)?;
-    let wants = text(&row, "skill_bundles_enabled").is_some_and(|v| matches!(v, "t" | "true"));
+    let row = rows_of(&*tx, "persistence_brain")?
+        .into_iter()
+        .next()
+        .unwrap();
     let floor = text(&row, "writer_protocol_floor")
-        .and_then(|n| n.parse::<i64>().ok())
+        .and_then(|n| n.parse().ok())
         .unwrap_or(1);
     let activated = text(&row, "activated_at")
         .and_then(crate::seed::timestamp_us)
         .unwrap_or(0);
-    let adopt = enabled && wants && owners_registered(&*tx)?;
-    crate::shared_skill_publication::set_publication_flag_in(tx, adopt, floor, activated)?;
-    Ok(match (wants, adopt) {
-        (false, _) => "off",
-        (true, true) => "adopted",
-        (true, false) => "not_adopted",
-    })
-}
-
-/// Every live source that can publish a skill (not archived, with a local path, not the storage shelf) has a source
-/// binding of its incarnation, and the binding's worktree is `active` with its owner host and epoch registered at
-/// protocol 2. A source with no binding at all fails: the primary refuses a publication for it, and the one flag
-/// cannot open for the brain while any such source exists.
-fn owners_registered(read: &dyn KvRead) -> Result<bool> {
-    let sources: Vec<_> = crate::sources::all_sources(read)?
-        .into_iter()
-        .filter(|s| !s.archived)
-        .collect();
-    let live: BTreeSet<(String, String)> = sources
-        .iter()
-        .map(|s| (s.id.clone(), s.incarnation.to_ascii_lowercase()))
-        .collect();
-    let mut unbound: BTreeSet<(String, String)> = sources
-        .iter()
-        .filter(|s| {
-            s.local_path.is_some()
-                && s.config.get("role").and_then(serde_json::Value::as_str)
-                    != Some("storage_manifest")
-        })
-        .map(|s| (s.id.clone(), s.incarnation.to_ascii_lowercase()))
-        .collect();
-    let registered: BTreeSet<(String, String, i64)> =
-        rows_of(read, "persistence_writer_protocols")?
-            .iter()
-            .filter(|r| text(r, "protocol_version") == Some("2"))
-            .filter_map(|r| {
-                Some((
-                    text(r, "worktree_id")?.to_ascii_lowercase(),
-                    text(r, "host_id")?.to_ascii_lowercase(),
-                    text(r, "owner_epoch")?.parse().ok()?,
-                ))
-            })
-            .collect();
-    let Some(nat) = native("persistence_source_bindings") else {
-        return Ok(true);
-    };
-    let mut bound: Vec<(String, String, String)> = Vec::new();
-    crate::kv::scan_prefix(read, &(nat.prefix)()?, false, &mut |_, v| {
-        if let Ok(b) = serde_json::from_slice::<serde_json::Value>(v) {
-            let field = |k: &str| {
-                b.get(k)
-                    .and_then(|x| x.as_str())
-                    .map(str::to_ascii_lowercase)
-            };
-            if let (Some(source), Some(incarnation), Some(worktree)) = (
-                b.get("source_id").and_then(|x| x.as_str()),
-                field("source_incarnation"),
-                field("worktree_id"),
-            ) {
-                bound.push((source.to_owned(), incarnation, worktree));
-            }
-        }
-        true
-    })?;
-    // Looked up after the scan: a read inside a scan callback would open the table twice.
-    for (source, incarnation, worktree) in bound {
-        if !live.contains(&(source.clone(), incarnation.clone())) {
-            continue;
-        }
-        let record: Option<serde_json::Value> =
-            get_json(read, &super::worktrees::worktree_key(&worktree))?;
-        let covered = record.is_some_and(|w| {
-            w.get("state").and_then(|x| x.as_str()) == Some("active")
-                && w.get("owner_host_id")
-                    .and_then(|x| x.as_str())
-                    .zip(w.get("owner_epoch").and_then(serde_json::Value::as_i64))
-                    .is_some_and(|(host, epoch)| {
-                        registered.contains(&(worktree.clone(), host.to_ascii_lowercase(), epoch))
-                    })
-        });
-        if !covered {
-            return Ok(false);
-        }
-        unbound.remove(&(source, incarnation));
-    }
-    Ok(unbound.is_empty())
+    crate::shared_skill_publication::set_publication_flag_in(tx, false, floor, activated)?;
+    Ok("off")
 }

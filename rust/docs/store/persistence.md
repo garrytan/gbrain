@@ -187,8 +187,8 @@ The consumer's housekeeping after a write (`persistence-housekeeping.ts`).
 | `brain.claimHousekeepingTurn({ op, hostId, intervalMs, leaseMs, consumerKinds, consumerLiveMs })` | `true` when the turn is free (no row, or a stamp older than the interval after a finished turn, or than the lease while one is held); the row is then leased to the caller. No resident consumer is ever live here, so none blocks a claim | `claimHousekeepingTurn` |
 | `brain.completeHousekeepingTurn({ op, hostId })` | marks a leased turn done; any other row is left as it is | `completeHousekeepingTurn` |
 | `brain.readReceiptBudget(retentionKey, floorDays)` | `{ retention, used, cutoff }`: the config value, the brain counter's terminal bytes, and now minus `floorDays` | `readReceiptBudget` |
-| `brain.listCompactableReceipts(retentionDays)` | compactable receipts completed more than `retentionDays` ago with every effect committed and not an unresolved caller refusal, oldest completion first (`(completed_at, sequence)`), at most 100. The open-sync-cursor and newest-sync-receipt exclusions never match (no managed-sync rows, no worktree) | `listCompactableReceipts` |
-| `brain.readReceiptCompactionWindow(hours)`, `brain.listReceiptCompactionCandidates(states, cutoff, maxSequence)`, `brain.countKeptFailedReceipts(cutoff)` | the `repair receipt-compaction` reads: now minus `hours` as a UTC ISO time with microseconds and the newest request sequence as text (null on an empty journal); the receipts in `states` with no recovery, not compacted, completed before `cutoff`, at or below `maxSequence` and with every effect committed, leaving out a receipt of a managed-sync run whose cursor is not done or a pass whose outcome is `open`, oldest first; and the count of failed, conflicted and cancelled receipts before `cutoff`. The newest-sync-receipt exclusion never matches (no worktree). `repair receipt-compaction` (`src/core/repair/receipt-compaction.ts:55-97`) reads these with `executeRaw`, which a Rust brain refuses with `raw_sql`; no TypeScript member calls these methods | `readReceiptCompactionWindow`, `listReceiptCompactionCandidates`, `countKeptFailedReceipts` |
+| `brain.listCompactableReceipts(retentionDays)` | compactable receipts completed more than `retentionDays` ago with every effect committed and not an unresolved caller refusal, oldest completion first (`(completed_at, sequence)`), at most 100. The open-sync-cursor and newest-sync-receipt exclusions apply to carried managed state; they do not match a native store without those rows | `listCompactableReceipts` |
+| `brain.readReceiptCompactionWindow(hours)`, `brain.listReceiptCompactionCandidates(states, cutoff, maxSequence)`, `brain.countKeptFailedReceipts(cutoff)` | the `repair receipt-compaction` reads: now minus `hours` as a UTC ISO time with microseconds and the newest request sequence as text (null on an empty journal); the receipts in `states` with no recovery, not compacted, completed before `cutoff`, at or below `maxSequence` and with every effect committed, leaving out a receipt of a managed-sync run whose cursor is not done or a pass whose outcome is `open`, oldest first; and the count of failed, conflicted and cancelled receipts before `cutoff`. The newest-sync-receipt exclusion applies to carried worktrees; see the managed-carry compaction contract below. `repair receipt-compaction` (`src/core/repair/receipt-compaction.ts:55-97`) reads these with `executeRaw`, which a Rust brain refuses with `raw_sql`; no TypeScript member calls these methods | `readReceiptCompactionWindow`, `listReceiptCompactionCandidates`, `countKeptFailedReceipts` |
 | `brain.listReservationsAfter(after, limit)` | `{ id, sequence, compacted }` past `after`, in sequence order | `listReservationsAfter` |
 | `brain.listTrueUpRequests(ids)` | the terminal requests among `ids`, in no set order, with `effect_bytes` (the request's effect rows summed as `EFFECT_BYTES_SQL` sums them, as text) and `unfinished` (an effect is `queued` or `running`) | `listTrueUpRequests` |
 | `brain.trueUpReservations(rows)` | the bytes given back, as text. Each `{ id, old, kept, effects }` whose request still reserves `old`, still has `effects` effect bytes and has no `queued` or `running` effect now reserves `kept`. The freed bytes, summed per counter (the brain and the request's principal), leave the counters that exist, clamped at zero; each clamped counter adds one to config `persistence.true_up.clamped`. A changed or unknown request changes nothing. `invalid` for a malformed id or effect byte count | `trueUpReservations` |
@@ -397,12 +397,11 @@ the notifier's live-job read are in [jobs.md](jobs.md); the source's `last_commi
 Which binaries admitted and published the retained requests (`writer-versions.ts`), from the
 `admitter_*` and `consumer_*` stamps on each request. Postgres reads its cutoff from
 `persistence_brain.writer_version_cutoff`, the moment migration 178 started stamping requests. This
-engine stamps every request from the brain's creation, so its cutoff is the brain's creation time. No
-request is bound to a worktree here, so an unstamped consumer has no owner host to fall back to.
+engine uses the brain's creation time only without a carried persistence-brain row. A carried non-NULL cutoff replaces that default; a carried SQL NULL stays NULL and yields no recent-writer rows. Carried requests can name a worktree, whose owner supplies an unstamped consumer's host.
 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
-| `brain.readWriterVersionCutoff()` | the brain's creation time as ISO text, `null` without a format record | `readWriterVersionCutoff` |
+| `brain.readWriterVersionCutoff()` | the carried cutoff (including SQL NULL), or the brain's creation time without carried state; `null` without a format record | `readWriterVersionCutoff` |
 | `brain.listWriterVersions(limit)` | per role, the latest request of each host and principal (a consumer only for a committed request), newest first (null times first, ties by role, host with no host first, principal, in byte order; of requests with one latest time, the lowest request id names the version), at most `limit` | `listWriterVersions` |
 | `brain.recentWriterVersions(days)` | the committed requests published in the last `days`, grouped per role, host, principal and version with a `requests` count; admitters count from the cutoff by admission, consumers by publication; newest first, ties by role, host with no host first, principal and version in byte order. A `days` out of range refuses as `readSegmentedGateEvidence` does | `recentWriterVersions` |
 | `brain.readSegmentedGateEvidence(days)` | every writer seen in the last `days`, grouped per role, host, principal, version and segment-reader mark, with `requests`, `first_seen` and `last_seen`, newest first (ties by role, host with no host first, principal, version and mark, in byte order): admitters in any state, consumers of committed requests published in the window (the worktree owner for an unstamped host) and importers per ingest log row (`ingest:<source_type>`, from the `logIngest` writer stamp). No consumer row is stored here, so no `resident` row is answered. A `days` that is not finite or past the interval's 32-bit day field refuses with `interval out of range`, and a window start before 4714 BC (or past this clock's range) with `timestamp out of range`, as the SQL refuses them | `readSegmentedGateEvidence` (writer-versions.ts `segmentedGateEvidence`) |
@@ -996,11 +995,11 @@ does not defend against a table owner who does this.
 | Member | What it does |
 | --- | --- |
 | `managedCarryPlan()` | `{ version: 1, relations: [{ relation, key, columns, carry }] }`. `carry` is `rows` (stored as records) or `derived` (validated and digested, nothing stored per row). Read only; needs no seed. |
-| `carryManagedRows({ seedId, runId, relation, rows, digests })` | `{ stored }`. Upserts by key and stores one digest entry per row under the carry's own prefix. `invalid_argument` for an unknown relation or column, a missing column, or digests that do not align or are not hex. A run id that differs from the one the carry holds refuses with `invalid_state`. Each entry is checked against its row (see "Entries are derived"). |
-| `carryManagedDelete({ seedId, runId, relation, sorts })` | `{ deleted }`. Removes the records and digest entries for the hex sort keys. An effect record is removed only when its stored id matches the entry, so a delete then insert that reorders keys cannot remove the new row. |
-| `carryManagedClear({ seedId, runId, relation })` | `{ cleared }`. Removes every carried record of the relation and all its digest entries in one write, so a run can restart the relation's pre-copy. A derived relation clears its entries only. `persistence_brain` resets the mode record and the shared-skill flag; it does not undo the identity adoption below. |
-| `carryManagedEntries({ seedId, relation, sorts })` | `[{ sort, digest \| null }]`. |
-| `carryManagedDigest({ seedId, relation })` | `{ rows, digest }` over the digest entries, with the `relationDigest` algebra (`u32be(len sort) \|\| sort \|\| digest32`, in sort order). |
+| `carryManagedRows(seedId, runId, relation, rows, digests)` | `{ stored }`. Upserts by key and stores one digest entry per row under the carry's own prefix. `invalid_argument` for an unknown relation or column, a missing column, or digests that do not align or are not hex. A run id that differs from the one the carry holds refuses with `invalid_state`. Each entry is checked against its row (see "Entries are derived"). |
+| `carryManagedDelete(seedId, runId, relation, sorts)` | `{ deleted }`. Removes the records and digest entries for the hex sort keys. An effect record is removed only when its stored id matches the entry, so a delete then insert that reorders keys cannot remove the new row. |
+| `carryManagedClear(seedId, runId, relation)` | `{ cleared }`. Removes every carried record of the relation and all its digest entries in one write, so a run can restart the relation's pre-copy. A derived relation clears its entries only. `persistence_brain` resets the mode record and the shared-skill flag; it does not undo the identity adoption below. |
+| `carryManagedEntries(seedId, relation, sorts)` | `[{ sort, digest \| null }]`. |
+| `carryManagedDigest(seedId, relation)` | `{ rows, digest }` over the digest entries, with the `relationDigest` algebra (`u32be(len sort) \|\| sort \|\| digest32`, in sort order). |
 | `carryManagedFinish(seedId, runId, primaryNow?, primarySequenceFloor?)` | `{ relations: [{ relation, rows, digest }], floors }`. Idempotent. `primaryNow` is the primary's clock as an ISO-8601 instant (optional; a malformed one is `invalid_argument`); it tells a lapsed consumer from a live one (see "Consumers"). |
 
 Which relations are `rows` and which are `derived`:
@@ -1091,26 +1090,19 @@ it`), as it is for the seeded-format publish: a store without it would not carry
 
 Native admission accounting keeps separate internal charge provenance; completing a carried nonterminal request releases
 its rebuilt admission charge without changing the copied request bytes. Sync claim `seen_sequence` reads the largest
-extant request sequence, not the allocation floor. A carried SQL-null writer cutoff remains null in writer-version reads.
+extant request sequence, not the allocation floor. A legacy store initializes a derived maximum once; normal writes maintain it and carried replacement/deletion invalidates it. Validation streams request/effect payloads and retains compact reference IDs, not all decoded payloads. Checkpoint paths must have their `(op, fingerprint)` parent at finish. Required request SQL columns and JSON-null recovery values refuse atomically. Effect allocation refuses the signed bigserial ceiling without wrapping. Decoder errors name the column without echoing its value. A carried SQL-null writer cutoff remains null in writer-version reads.
 Publication checks on a carried brain revalidate the live source binding, active worktree, current owner host/epoch and
-protocol-2 registration. Native brains without a copied persistence-brain row retain their existing publication behavior.
+fresh native protocol registration for that host and epoch, not copied SQL protocol evidence. Host-ID equality is not authentication; these native calls trust the in-process caller. Native brains without a copied persistence-brain row retain their existing publication behavior.
 
 - **Sequence floor.** The primary's request sequence can be ahead of its largest stored sequence (the newest request was
   deleted). `carryManagedFinish` takes a fourth argument, the primary's sequence as text (`carry_managed_finish_with_floor`), and raises `next_sequence` to it when it is above the carried maximum, so a number
   the primary already handed out is not handed out again. A floor of 0 or a floor below the carried maximum changes
   nothing; a value that is not an unsigned 64-bit integer refuses with `invalid_argument` and writes nothing. The run reads
   the floor from the primary's `persistence_requests.sequence` sequence (`last_value`, or 0 when it was never used).
-  Limits: (1) an addon built before this argument ignores it, so the follower's `carry_floor_ignored` check refuses the
-  finish behind the fence (the old engine keeps authority); the carry is refused, not done with the wrong counter. (2) The
+  No enabled TypeScript managed-swap caller checks this floor in this cut. A future caller must refuse an older addon that ignores the argument before changing authority. The
   read assumes the sequence caches one value per session (`CACHE 1`, which the schema declares); a sequence with a larger
   cache could be ahead of `last_value` by up to its cache size.
-- **Restore.** A backup of a carried store is classified: the notifier (`d 0x08`), worktrees (`d 0x09`) and refreshes
-  (`d 0x10`) records are known persistence families, as in the TypeScript restore census. A carried worktree that was
-  `recovering` and a carried refresh in `recovery_required` count as recovery records, so the restore refuses with
-  `recovery_required`. A carried store that holds an active local writer refuses restore as `archived_authority`; that
-  refusal is deliberate. A permitted restore archives the old topology, removes its host/source bindings, clears owner,
-  manifest and heartbeat, increments owner epoch and topology generation, and leaves worktrees draining. Missing, malformed
-  or overflowing topology counters refuse atomically.
+- **Restore.** Native restore refuses any `carried_managed_state` with `engine_capability_missing` before changing identity, receipts, authority or files. It also refuses notifier state, naming `sync_notifier_leases`, `sync_notifier_sources` or `sync_wanted_markers`. This cut does not support restore quarantine for those states. Native topology without carried state keeps its existing quarantine path: it clears fresh owner registrations, archives topology, removes bindings and increments owner/topology counters. Malformed or overflowing counters refuse atomically.
 - **Receipt compaction.** The listing `listCompactableReceipts` and the preview `listReceiptCompactionCandidates` keep
   the receipts of a managed-sync run whose cursor is open or a pass whose outcome is `open`, and the newest committed
   managed-sync receipt of each carried worktree, as the SQL does (`persistence-housekeeping.ts`). The two SQL statements
@@ -1120,17 +1112,11 @@ protocol-2 registration. Native brains without a copied persistence-brain row re
 
 ### The shared-skill flag
 
-`persistence_brain` rows do not write the flag. Finish adopts the carried `(skill_bundles_enabled, writer_protocol_floor)`
-only when the primary's own rule for publishing holds: every live source with a local path (not archived, not the
-storage shelf) has a source binding of its incarnation, and the bound worktree is `active` with a current
-`owner_host_id` and `owner_epoch` that have a protocol-2 row in `persistence_writer_protocols`
-(`assertSharedSkillPersistence` and the SQL activation guard). A live source with a local path and no binding fails the
-rule: the primary refuses a publication for it. Otherwise it stores the
-flag off at the carried floor. `floors.shared_publication` says which: `adopted`, `not_adopted` or `off` (the row does
-not want skills). The swap run refuses a `not_adopted` answer (`carry_shared_publication_not_adopted`,
-`src/core/engine-swap/managed-carry-publication.ts`) and the old engine keeps authority. Owners can change after the
-cutover, but publication checks revalidate each source's current owner, epoch and protocol registration before check or write.
-The stored flag alone does not authorize publication. A `persistence_writer_protocols` row with a protocol other than 2 is refused, as the table's check does.
+`persistence_brain` rows do not write the flag. Finish refuses a row whose `skill_bundles_enabled` is true with `engine_capability_missing`, naming `persistence_brain singleton 1`. The refusal precedes identity, FORMAT and fence writes. A supported import keeps the flag off at the carried protocol floor and returns `floors.shared_publication: "off"`.
+
+This capability refusal avoids an unsupported publication-authority transition without a format bump. Managed shared-skill activation on Rust waits for the raw-SQL steps to be ported: the TypeScript activation entry refuses `engine_capability_missing` with reason `raw_sql` before executing SQL. PGLite and Postgres activation remain unchanged.
+
+For a natively activated managed store, the trusted adapter calls `registerSharedSkillOwnerProtocol(worktreeId, hostId, expectedOwnerEpoch)`. Registration checks the active worktree, current owner/epoch and host binding. Publication rechecks live source membership and the current registration. A successor must register its own epoch; copied SQL protocol rows cannot substitute. Host-ID equality is not authentication. Native callers are trusted in-process; untrusted native caller authentication is outside this contract.
 
 ### Consumers
 
@@ -1140,7 +1126,7 @@ so a running primary's consumers do not stop the pre-copy. Finish refuses a cons
 their rows through `carryManagedDelete`, then finishes again). A row whose `renewed_at` is 60 s or more behind
 `primaryNow` (`CONSUMER_LAPSED_MS`, `src/core/persistence/consumer-heartbeat.ts`) is a dead process's leftover: it is not
 refused, and `floors.stale_consumers` counts them. Their entries stay in the relation's `rows` and `digest`, so the
-finish digest equals the primary's. Without `primaryNow` every row counts as live. A `primaryNow` that is not an ASCII ISO-8601 instant is `invalid_argument` (a non-ASCII text never reaches the byte-offset parse), and the shadow child refuses a non-string one with `invalid_argument` rather than read it as absent.
+finish digest equals the primary's. Without `primaryNow` every row counts as live. A `primaryNow` that is not an ASCII ISO-8601 instant is `invalid_argument` (a non-ASCII text never reaches the byte-offset parse); NAPI accepts this positional argument as optional text. No enabled TypeScript managed-swap child validates it in this cut.
 
 ### Numbers in jsonb columns
 
@@ -1150,9 +1136,7 @@ that would lose digits (`1.50`, `18446744073709551617`, more than about 17 signi
 
 The check is made by the store on each row it receives. A row that holds such a number when the pre-copy reads it
 refuses the run before the write fence. A row that gets one after the pre-copy, or any row of a run with no pre-copy,
-is first seen behind the fence: the run refuses there with this message and keeps the fence, and the way out is
-`gbrain engine swap --abort` (see `docs/guides/engine-swap.md#abort`). The run does not check the number's text on the
-primary before the fence, so it cannot refuse that row earlier.
+must still refuse atomically. These are native calls, not an enabled TypeScript managed-swap workflow. The CLI currently provides only a read-only plan; it has no managed carry or abort command. A future caller must define pre-fence validation and recovery before changing authority.
 
 ### Store format
 

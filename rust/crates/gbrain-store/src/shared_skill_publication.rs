@@ -34,6 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const PACK: u8 = 0x0c;
 const FLAG: &str = "shared_skill_publication";
+const OWNER_PROTOCOL: &str = "shared_skill_owner_protocol/";
 
 const RECENT_PER_SKILL: usize = 20;
 const GRACE_US: i64 = DAY_US;
@@ -173,6 +174,44 @@ fn owner_changed() -> crate::error::StoreError {
         "shared_skill_publication",
         "writer_not_quiesced: canonical owner capability must be revalidated".to_string(),
     )
+}
+
+fn owner_protocol_key(worktree_id: &str) -> Vec<u8> {
+    keys::meta(&format!("{OWNER_PROTOCOL}{worktree_id}"))
+}
+
+fn current_owner_protocol(read: &dyn KvRead, source_id: &str, incarnation: &str) -> Result<bool> {
+    if !crate::persistence::brain_managed_in(read)? {
+        return Ok(true);
+    }
+    let Some(source) = crate::sources::read_source(read, source_id)? else {
+        return Ok(false);
+    };
+    if source.archived || source.incarnation != incarnation {
+        return Ok(false);
+    }
+    let Some(binding) = crate::persistence::worktree_binding_in(read, source_id, None)? else {
+        return Ok(false);
+    };
+    if binding["source_incarnation"].as_str() != Some(incarnation)
+        || binding["state"].as_str() != Some("active")
+    {
+        return Ok(false);
+    }
+    let Some(host_id) = binding["owner_host_id"].as_str() else {
+        return Ok(false);
+    };
+    let Some(owner_epoch) = binding["owner_epoch"].as_str() else {
+        return Ok(false);
+    };
+    let Some(worktree_id) = binding["worktree_id"].as_str() else {
+        return Ok(false);
+    };
+    if crate::persistence::host_binding_in(read, worktree_id, host_id)?.is_none() {
+        return Ok(false);
+    }
+    Ok(read.get(&owner_protocol_key(worktree_id))?.as_deref()
+        == Some(format!("{host_id}\0{owner_epoch}").as_bytes()))
 }
 
 fn stored_bytes(metadata: &Value, files: &Value) -> i64 {
@@ -398,6 +437,32 @@ impl Store {
         })
     }
 
+    /// Records the trusted native caller's observed current owner epoch for a worktree. The
+    /// host id is compared with the active owner and host binding; it is not authentication.
+    pub fn register_shared_skill_owner_protocol(
+        &self,
+        worktree_id: &str,
+        host_id: &str,
+        expected_owner_epoch: i64,
+    ) -> Result<()> {
+        self.write(|tx| {
+            let Some(worktree) = crate::persistence::worktree_owner_in(&*tx, worktree_id)? else {
+                return Err(owner_changed());
+            };
+            if worktree["state"].as_str() != Some("active")
+                || worktree["owner_host_id"].as_str() != Some(host_id)
+                || worktree["owner_epoch"].as_str() != Some(&expected_owner_epoch.to_string())
+                || crate::persistence::host_binding_in(&*tx, worktree_id, host_id)?.is_none()
+            {
+                return Err(owner_changed());
+            }
+            tx.put(
+                &owner_protocol_key(worktree_id),
+                format!("{host_id}\0{expected_owner_epoch}").as_bytes(),
+            )
+        })
+    }
+
     /// The source a publication binds: `{id, incarnation, archived, local_path, aliases}`, where
     /// `aliases` are the other live sources registered at the same local path; null when absent.
     pub fn read_shared_skill_source(&self, source_id: &str) -> Result<Value> {
@@ -488,7 +553,7 @@ impl Store {
             if !publication_enabled(&*tx)? {
                 return Err(disabled());
             }
-            if !crate::persistence::source_has_current_protocol_2(&*tx, &c.source_id, &inc)? {
+            if !current_owner_protocol(&*tx, &c.source_id, &inc)? {
                 return Err(owner_changed());
             }
             let pack: Option<PackRecord> = get_json(&*tx, &pack_key(&c.source_id, &inc))?;
@@ -528,7 +593,7 @@ impl Store {
             if !publication_enabled(&*tx)? {
                 return Err(disabled());
             }
-            if !crate::persistence::source_has_current_protocol_2(&*tx, &w.source_id, &inc)? {
+            if !current_owner_protocol(&*tx, &w.source_id, &inc)? {
                 return Err(owner_changed());
             }
             put_json(

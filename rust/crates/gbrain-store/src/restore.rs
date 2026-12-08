@@ -447,6 +447,20 @@ fn quarantine_managed_topology(tx: &mut dyn KvWrite) -> Result<Value> {
     let mut worktrees = rows(0x01)?;
     let hosts = rows(0x02)?;
     let sources = rows(0x03)?;
+    let mut registrations = Vec::new();
+    scan_prefix(
+        &*tx,
+        &keys::meta("shared_skill_owner_protocol/"),
+        false,
+        &mut |key, _| {
+            registrations.push(key.to_vec());
+            true
+        },
+    )?;
+    for key in registrations {
+        tx.delete(&key)?;
+    }
+
     let archived_worktrees: Vec<Value> = worktrees.iter().map(|(_, row)| row.clone()).collect();
     for (key, row) in &mut worktrees {
         let Value::Object(fields) = row else {
@@ -692,6 +706,34 @@ fn quarantine_source(
     Ok(())
 }
 
+fn refuse_unsupported_managed_restore(read: &dyn KvRead) -> Result<()> {
+    if read
+        .get(&keys::meta(crate::swap_fence::CARRY_STATE))?
+        .is_some()
+    {
+        return Err(StoreError::new(
+            "engine_capability_missing",
+            "carried_managed_state: restore cannot quarantine carried authority and finish receipts",
+        ));
+    }
+    let mut held = None;
+    scan_prefix(read, &[keys::PERSISTENCE, 0x08], false, &mut |key, _| {
+        held = Some(match key.get(2) {
+            Some(1) => "sync_notifier_leases",
+            Some(2) => "sync_notifier_sources",
+            _ => "sync_wanted_markers",
+        });
+        false
+    })?;
+    if let Some(relation) = held {
+        return Err(StoreError::new(
+            "engine_capability_missing",
+            format!("{relation}: restore cannot quarantine notifier execution state"),
+        ));
+    }
+    Ok(())
+}
+
 impl Store {
     fn restore_identity(&self) -> Result<StoreIdentity> {
         let info = self.info();
@@ -731,6 +773,10 @@ impl Store {
         // One restore at a time: a second one rotating the id while the first has not yet written `FORMAT`
         // could leave `FORMAT` behind the record by more than one rotation, which an open refuses.
         let _one_at_a_time = RESTORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _publishing = crate::seed::PUBLISH_FORMAT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        refuse_unsupported_managed_restore(&*self.read()?)?;
         if plan.restore_id.is_empty() || plan.restore_id.contains('\0') {
             return Err(StoreError::new(
                 INVALID_ARGUMENT,
@@ -754,6 +800,7 @@ impl Store {
         // (backup/snapshot.ts): the source rebase is writer administration (`write_scope.rs`).
         let _topology = crate::write_scope::grant::topology_change();
         let report = self.write(|tx| {
+            refuse_unsupported_managed_restore(&*tx)?;
             if tx.get(&config_key)?.is_some() {
                 return Err(StoreError::new(INVALID_STATE, format!("restore {} was already applied", plan.restore_id)));
             }

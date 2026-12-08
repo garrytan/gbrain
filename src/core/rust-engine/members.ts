@@ -324,6 +324,7 @@ export const RUST_ENGINE_MEMBERS = {
   readPersistenceBrainId: 'persistence_journal',
   readLocalWriterRow: 'persistence_journal',
   insertLocalWriterRow: 'persistence_journal',
+  registerSharedSkillOwnerProtocol: 'persistence_journal',
   ownsSchemaTables: 'persistence_journal',
   readLedgerSource: 'persistence_journal',
   // access_control

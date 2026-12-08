@@ -37,7 +37,7 @@ impl<'a> Row<'a> {
             None => Ok(None),
             Some(text) => f(text)
                 .map(Some)
-                .ok_or_else(|| self.bad(col, format!("cannot read {text:?}"))),
+                .ok_or_else(|| self.bad(col, "cannot decode column value")),
         }
     }
 

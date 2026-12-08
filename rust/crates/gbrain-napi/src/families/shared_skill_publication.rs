@@ -33,6 +33,21 @@ impl Brain {
         self.run(env, move |s| s.activate_shared_skill_publication(dry_run))
     }
 
+    /// `registerSharedSkillOwnerProtocol(worktreeId, hostId, expectedOwnerEpoch)`: records the
+    /// trusted in-process caller's current owner evidence.
+    #[napi]
+    pub fn register_shared_skill_owner_protocol<'env>(
+        &self,
+        env: &'env Env,
+        worktree_id: String,
+        host_id: String,
+        expected_owner_epoch: i64,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.register_shared_skill_owner_protocol(&worktree_id, &host_id, expected_owner_epoch)
+        })
+    }
+
     /// `readSharedSkillSource(sourceId)`: the source a publication binds, with its aliases, or null.
     #[napi]
     pub fn read_shared_skill_source<'env>(

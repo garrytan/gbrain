@@ -57,19 +57,17 @@ use crate::config::read_config;
 use crate::env::{Env, is_uuid, iso, parse_iso};
 use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
 use crate::journal::{
-    PRINCIPAL_KINDS, Principal, RequestRecord, next_sequence, read_request,
-    write_request,
+    PRINCIPAL_KINDS, Principal, RequestRecord, next_sequence, read_request, write_request,
 };
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-mod binding_reads;
-mod carry;
-pub(crate) use carry::source_has_current_protocol_2;
 #[cfg(test)]
 mod accounting_tests;
+mod binding_reads;
+mod carry;
 mod checkpoint_rows;
 mod checkpoint_validation;
 mod connector_attempts;
@@ -140,7 +138,9 @@ mod worktree_claim_tests;
 mod worktree_rows;
 mod worktrees;
 pub(crate) use worktrees::worktree_owner_host;
-pub(crate) use worktrees::{brain_managed_in, is_brain_mode_key};
+pub(crate) use worktrees::{
+    brain_managed_in, host_binding_in, is_brain_mode_key, worktree_binding_in, worktree_owner_in,
+};
 
 /// Whether the source holds a worktree binding at its current incarnation (the doctor's `bound`).
 pub(crate) fn is_source_claimed(read: &dyn KvRead, source_id: &str) -> Result<bool> {
@@ -1068,7 +1068,7 @@ pub(crate) fn stamp_write_claim_in(
     let mut row = record.to_row();
     row["passed_sync"] = json!(passed_sync);
     row["seen_sequence"] = if sync_kind(&record.intent) {
-        json!(crate::journal::extant_max_sequence(&*tx)?.to_string())
+        json!(crate::journal::extant_max_sequence_cached(tx)?.to_string())
     } else {
         Value::Null
     };

@@ -492,6 +492,10 @@ impl Store {
             return Ok(());
         }
         let _publishing = PUBLISH_FORMAT.lock().unwrap_or_else(|e| e.into_inner());
+        self.publish_seeded_format_locked()
+    }
+
+    pub(crate) fn publish_seeded_format_locked(&self) -> Result<()> {
         if format::is_seeded(self.info().format_version) {
             return Ok(());
         }

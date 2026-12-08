@@ -138,8 +138,21 @@ fn restore_archives_managed_topology_and_revokes_its_owner() {
         "sourceId": "default", "incarnation": incarnation, "worktreeId": worktree, "topologyGeneration": 7
     })).unwrap()).unwrap();
     store.stamp_worktree_heartbeats(host).unwrap();
+    store
+        .register_shared_skill_owner_protocol(worktree, host, 4)
+        .unwrap();
 
     let report = store.restore_quarantine(&default_only()).unwrap();
+    assert!(
+        store
+            .read()
+            .unwrap()
+            .get(&keys::meta(&format!(
+                "shared_skill_owner_protocol/{worktree}"
+            )))
+            .unwrap()
+            .is_none()
+    );
     let key = [
         vec![keys::PERSISTENCE, 0x09, 0x01],
         worktree.as_bytes().to_vec(),

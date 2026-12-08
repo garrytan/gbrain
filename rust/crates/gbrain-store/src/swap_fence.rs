@@ -141,6 +141,11 @@ fn valid_run(run_id: &str) -> Result<()> {
 /// one, refuses `invalid_state` while another run's is `fenced`, and writes `fenced` for the run otherwise. The carry's
 /// finish calls it in the transaction that verifies the carry, so no native write can land between the two.
 pub(crate) fn fence_in(tx: &mut dyn KvWrite, run_id: &str) -> Result<SwapFence> {
+    if let Some(prior) = read(&*tx)?
+        && prior.state == SwapFenceState::Accepted
+    {
+        seal_carry(tx, &prior.run_id)?;
+    }
     match read(&*tx)? {
         Some(f) if f.run_id == run_id => return Ok(f),
         Some(f) if f.state == SwapFenceState::Fenced => {
@@ -197,6 +202,7 @@ impl Store {
         self.write(|tx| match read(&*tx)? {
             Some(f) if f.run_id == run_id => {
                 if f.state == SwapFenceState::Fenced
+                    && tx.get(&keys::meta(CARRY_SEAL))?.is_none()
                     && let Some(carry) = get_json::<serde_json::Value>(&*tx, &keys::meta(CARRY_STATE))?
                     && (carry.get("run_id").and_then(serde_json::Value::as_str) != Some(run_id)
                         || tx.get(&keys::meta("carry_finish"))?.is_none())

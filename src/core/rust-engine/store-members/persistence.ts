@@ -37,3 +37,10 @@ export const insertLocalWriterRow: StoreMember<[row: LocalWriterInsert], boolean
   storeCall({ member: 'insertLocalWriterRow' }, () => brain.insertLocalWriterRow({
     id: row.id, lane: row.lane, credentialHash: row.credentialHash, grantCeiling: row.grant,
   }));
+
+/** Records the trusted activation path's observed active owner epoch; host id equality is not authentication. */
+export const registerSharedSkillOwnerProtocol: StoreMember<[worktreeId: string, hostId: string, ownerEpoch: string], void> =
+  async (brain, worktreeId, hostId, ownerEpoch) => {
+    await storeCall({ member: 'registerSharedSkillOwnerProtocol' }, () =>
+      brain.registerSharedSkillOwnerProtocol(worktreeId, hostId, Number(ownerEpoch)));
+  };

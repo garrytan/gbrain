@@ -147,7 +147,10 @@ fn principal() -> Principal {
 }
 
 fn ensure_brain(s: &Store) {
-    if rows_of(&*s.read().unwrap(), "persistence_brain").unwrap().is_empty() {
+    if rows_of(&*s.read().unwrap(), "persistence_brain")
+        .unwrap()
+        .is_empty()
+    {
         let mut brain = brain_row_u5(s);
         brain.insert("brain_id".into(), Some(s.brain_id()));
         put_one(s, "persistence_brain", brain);
@@ -399,7 +402,7 @@ fn rows_become_the_records_the_native_readers_return() {
                 ("enabled", "t"),
                 ("activated_at", TS),
                 ("writer_protocol_floor", "2"),
-                ("skill_bundles_enabled", "t"),
+                ("skill_bundles_enabled", "f"),
                 ("writer_version_cutoff", TS),
                 ("mode_epoch", "6"),
             ],
@@ -512,7 +515,7 @@ fn rows_become_the_records_the_native_readers_return() {
     );
     assert_eq!(
         crate::shared_skill_publication::publication_flag_in(&*read).unwrap(),
-        (true, 2)
+        (false, 2)
     );
 }
 
@@ -1656,8 +1659,7 @@ fn protocol_row(s: &Store, epoch: &str, version: &str) -> SeedRow {
 }
 
 #[test]
-fn the_shared_skill_flag_is_adopted_only_when_the_current_owner_epoch_has_a_protocol_2_registration()
- {
+fn enabled_shared_skill_carry_refuses_and_disabled_topology_stays_supported() {
     let s = store();
     // The seed has copied the sources before the carry begins; the carry claims the store the seed owns.
     let incarnation = U6;
@@ -1706,9 +1708,21 @@ fn the_shared_skill_flag_is_adopted_only_when_the_current_owner_epoch_has_a_prot
             ],
         ),
     );
-    put_one(&s, "persistence_brain", brain_with_skills(&s));
-    // The registration is of the previous epoch: the primary refuses publication for the source, so the flag is
-    // not adopted.
+    let mut brain = brain_with_skills(&s);
+    put_one(&s, "persistence_brain", brain.clone());
+    // An enabled carried row is outside the native engine's capability and refuses before identity or fence writes.
+    let before_identity = s.brain_id();
+    let e = code(s.carry_managed_finish(SEED, RUN, None));
+    assert!(
+        e.starts_with("engine_capability_missing: persistence_brain singleton 1:"),
+        "{e}"
+    );
+    assert_eq!(s.brain_id(), before_identity);
+    assert!(s.swap_fence().unwrap().is_none());
+
+    // Keep the feature off while retaining the supported owner/topology fixtures below.
+    brain.insert("skill_bundles_enabled".into(), Some("f".into()));
+    put_one(&s, "persistence_brain", brain);
     put_one(
         &s,
         "persistence_writer_protocols",
@@ -1719,17 +1733,17 @@ fn the_shared_skill_flag_is_adopted_only_when_the_current_owner_epoch_has_a_prot
     };
     let first = finish(&s);
     assert_eq!(flag(&s), (false, 2));
-    assert_eq!(first.floors.shared_publication, "not_adopted");
-    // The owner registers at its current epoch: the carry (a delta) brings the row, and finish adopts the flag.
+    assert_eq!(first.floors.shared_publication, "off");
+    // A current protocol registration still leaves the carried feature off on the native engine.
     put_one(
         &s,
         "persistence_writer_protocols",
         protocol_row(&s, "2", "2"),
     );
     let second = finish(&s);
-    assert_eq!(flag(&s), (true, 2));
-    assert_eq!(second.floors.shared_publication, "adopted");
-    // The owner moves on to epoch 3 without registering: the flag is taken back.
+    assert_eq!(flag(&s), (false, 2));
+    assert_eq!(second.floors.shared_publication, "off");
+    // The owner moves on to epoch 3 without registering; supported topology carry still succeeds with the feature off.
     put_one(
         &s,
         "persistence_worktrees",
@@ -1747,7 +1761,7 @@ fn the_shared_skill_flag_is_adopted_only_when_the_current_owner_epoch_has_a_prot
             ],
         ),
     );
-    assert_eq!(finish(&s).floors.shared_publication, "not_adopted");
+    assert_eq!(finish(&s).floors.shared_publication, "off");
     assert_eq!(flag(&s), (false, 2));
     // A protocol 1 registration is not one the table holds.
     let e = code(put(
@@ -1791,10 +1805,11 @@ fn the_shared_skill_flag_is_adopted_only_when_the_current_owner_epoch_has_a_prot
             ],
         ),
     );
-    put_one(&s, "persistence_brain", brain_with_skills(&s));
-    assert_eq!(finish(&s).floors.shared_publication, "adopted");
-    assert_eq!(flag(&s), (true, 2));
-
+    let mut brain = brain_with_skills(&s);
+    brain.insert("skill_bundles_enabled".into(), Some("f".into()));
+    put_one(&s, "persistence_brain", brain);
+    assert_eq!(finish(&s).floors.shared_publication, "off");
+    assert_eq!(flag(&s), (false, 2));
 }
 
 fn consumer(s: &Store, pid: &str, renewed_at: &str) -> SeedRow {

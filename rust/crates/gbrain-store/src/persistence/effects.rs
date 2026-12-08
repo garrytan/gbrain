@@ -416,7 +416,9 @@ pub(crate) fn insert_publication_effects_in(
                 "insert or update on table \"persistence_effects\" violates foreign key constraint \"persistence_effects_worktree_id_fkey\": worktree_id {worktree} names no persistence_worktrees row"
             )));
         }
-        next_id += 1;
+        next_id = next_id
+            .checked_add(1)
+            .ok_or_else(|| violation("persistence_effects ID sequence exhausted"))?;
         let record = EffectRecord {
             id: next_id,
             request_id: request_id.clone(),
@@ -530,7 +532,9 @@ fn insert_source_effects_in(
     let now = env.now_micros();
     let mut next_id = max_effect_id(&*tx)?;
     for kind in &missing {
-        next_id += 1;
+        next_id = next_id
+            .checked_add(1)
+            .ok_or_else(|| violation("persistence_effects ID sequence exhausted"))?;
         let record = EffectRecord {
             id: next_id,
             request_id: request_id.clone(),

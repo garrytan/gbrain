@@ -38,6 +38,8 @@ import { isMissingSchemaObject } from '../core/utils.ts';
 import { claimWorktree, getWorktreeBinding, readPersistenceBrain } from '../core/persistence/ownership.ts';
 import { runManagedSourceLifecycle } from '../core/persistence/source-lifecycle.ts';
 import { activateSharedSkillPersistence } from '../core/persistence/skill-activation.ts';
+import { isRustBrain } from '../core/shared-skills/rust-publication.ts';
+import { capabilityMissing } from '../core/rust-engine/errors.ts';
 import { disposePersistenceConsumer } from '../core/persistence/service.ts';
 import { hostIdFor } from '../core/persistence/identity.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from '../core/persistence/filesystem-guard.ts';
@@ -579,6 +581,15 @@ export async function provisionSkillSource(
   }
 
   let activatedPersistence = false;
+  if (isRustBrain(engine)) {
+    const register = engine.registerSharedSkillOwnerProtocol;
+    if (!register) throw capabilityMissing('persistence_journal', 'shared skill owner registration');
+    if (!binding.owner_host_id || binding.state !== 'active') {
+      throw opError('owner_unavailable', `Could not register canonical owner for source "${sourceId}".`,
+        'Run gbrain sources writer status --json to inspect bindings.');
+    }
+    await register.call(engine, binding.worktree_id, binding.owner_host_id, String(binding.owner_epoch));
+  }
   const freshBrain = await readPersistenceBrain(engine);
   if (!freshBrain.skill_bundles_enabled || !freshBrain.enabled || freshBrain.writer_protocol_floor !== 2) {
     await activateSharedSkillPersistence(engine, { confirmQuiesced: true });

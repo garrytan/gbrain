@@ -199,7 +199,8 @@ impl Store {
                 return Ok(None);
             };
             let mut row = record.to_row();
-            row["seen_sequence"] = json!(crate::journal::extant_max_sequence(&*tx)?.to_string());
+            row["seen_sequence"] =
+                json!(crate::journal::extant_max_sequence_cached(tx)?.to_string());
             Ok(Some(row))
         })
     }

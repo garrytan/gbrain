@@ -10,6 +10,7 @@ import { assertWriterAdminState, WRITER_INSPECTION_HINT } from './admin-intent.t
 import { assertWriterAdminUnlocked } from './admin-lock.ts';
 import { notQuiescedError } from './blocking-effects.ts';
 import { NOT_PAGE_EMBEDDING_LEASE } from '../page-embedding-lease.ts';
+import { sqlEngineKind } from '../sql-engine-kind.ts';
 
 export async function activateSharedSkillPersistence(engine: BrainEngine,
   options: { confirmQuiesced?: boolean; dryRun?: boolean; expectedState?: string } = {}): Promise<{ activated: boolean; protocol_version: 2; filesystem_sources: number; drift_audit?: ActivationReport['drift_audit'] }> {
@@ -17,6 +18,7 @@ export async function activateSharedSkillPersistence(engine: BrainEngine,
     'Stop and exclude older canonical writers and direct-file skill servers before enabling shared skill publication.',
     'Run this activation on every canonical owner only after verifying process shutdown and canonical-root write access.');
   if (options.confirmQuiesced !== true) throw quiescence();
+  sqlEngineKind(engine.kind, 'shared skill activation');
   const hostId = options.dryRun || options.expectedState !== undefined ? existingHostIdFor(engine) : hostIdFor(engine);
   const loadBindings = async (tx: BrainEngine): Promise<WorktreeBinding[]> => {
     const roots = await tx.executeRaw<{ source_id: string }>(`SELECT b.source_id FROM persistence_source_bindings b

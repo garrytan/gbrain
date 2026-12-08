@@ -44,6 +44,7 @@ const COUNTERS: &str = "journal_counters";
 /// all touch one key: `journal_outstanding` for the brain and `journal_outstanding/<principal>`.
 const OUTSTANDING: &str = "journal_outstanding";
 const NEXT_SEQUENCE: &str = "next_sequence";
+const EXTANT_MAX_SEQUENCE: &str = "request_extant_max_sequence";
 /// Internal provenance: a separate metadata key says this request incremented
 /// `journal_outstanding`. It never changes serialized request bytes.
 const ADMISSION_CHARGED: &str = "journal_admission_charged";
@@ -413,18 +414,39 @@ pub(crate) fn max_sequence(read: &dyn KvRead) -> Result<u64> {
     }
 }
 
-/// The greatest sequence held by an extant request, independent of the allocation floor.
-pub(crate) fn extant_max_sequence(read: &dyn KvRead) -> Result<u64> {
+/// The metadata key that caches the greatest sequence held by an extant request.
+pub(crate) fn extant_max_sequence_key() -> Vec<u8> {
+    keys::meta(EXTANT_MAX_SEQUENCE)
+}
+
+/// For an old store with no cache, scans request rows once and initializes it. The cache is
+/// independent of the allocation floor because carried rows can retain lower sequences.
+pub(crate) fn extant_max_sequence_cached(tx: &mut dyn KvWrite) -> Result<u64> {
+    let key = extant_max_sequence_key();
+    if let Some(bytes) = tx.get(&key)? {
+        return keys::be8(&bytes)
+            .ok_or_else(|| StoreError::new(STORE_CORRUPT, "bad extant sequence cache"));
+    }
     let mut max = 0;
     let mut failure = None;
-    scan_prefix(read, &[keys::REQUEST], false, &mut |_, value| {
+    scan_prefix(&*tx, &[keys::REQUEST], false, &mut |_, value| {
         match serde_json::from_slice::<RequestRecord>(value) {
             Ok(record) => max = max.max(record.sequence),
             Err(error) => failure = Some(StoreError::from(error)),
         }
         failure.is_none()
     })?;
-    failure.map_or(Ok(max), Err)
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    tx.put(&key, &max.to_be_bytes())?;
+    Ok(max)
+}
+
+/// Removes the derived sequence cache after a carried replacement or deletion. The next claim
+/// lazily rebuilds it from the surviving request rows.
+pub(crate) fn invalidate_extant_max_sequence(tx: &mut dyn KvWrite) -> Result<()> {
+    tx.delete(&extant_max_sequence_key())
 }
 
 /// What [`rebuild_request_indexes`] found.
@@ -540,6 +562,10 @@ pub(crate) fn rebuild_request_indexes(tx: &mut dyn KvWrite) -> Result<RequestFlo
     if floors.max_sequence > 0 {
         raise_counter(tx, NEXT_SEQUENCE, floors.max_sequence)?;
     }
+    tx.put(
+        &extant_max_sequence_key(),
+        &floors.max_sequence.to_be_bytes(),
+    )?;
     Ok(floors)
 }
 
@@ -574,6 +600,14 @@ pub(crate) fn read_request(
 }
 
 pub(crate) fn write_request(tx: &mut dyn KvWrite, record: &RequestRecord) -> Result<()> {
+    let key = extant_max_sequence_key();
+    if let Some(bytes) = tx.get(&key)? {
+        let max = keys::be8(&bytes)
+            .ok_or_else(|| StoreError::new(STORE_CORRUPT, "bad extant sequence cache"))?;
+        if record.sequence > max {
+            tx.put(&key, &record.sequence.to_be_bytes())?;
+        }
+    }
     put_json(tx, &keys::request(&record.id), record)
 }
 
@@ -727,13 +761,13 @@ fn finish_in(
     Ok(record)
 }
 
-/// A marker proves current or carried native admission. An unmarked request with no typed columns
-/// is a pre-provenance native admission and retains the old charge-compatible behavior.
+/// A marker proves current or carried native admission. Old native rows can later gain claim
+/// fields, but never the typed admission's topology generation; keep their charge-compatible
+/// completion behavior without charging typed-born rows.
 pub(crate) fn admission_charge_due(read: &dyn KvRead, record: &RequestRecord) -> Result<bool> {
-    Ok(
-        !TERMINAL.contains(&record.state.as_str())
-            && (read.get(&admission_charge_key(&record.id))?.is_some() || record.extra.is_empty()),
-    )
+    Ok(!TERMINAL.contains(&record.state.as_str())
+        && (read.get(&admission_charge_key(&record.id))?.is_some()
+            || !record.extra.contains_key("topology_generation")))
 }
 
 /// Releases capacity only when its admission charged it. Both completion paths use this because a

@@ -3264,6 +3264,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
 
   /** Registers a local writer unless its id or credential hash is already registered; true when this call inserted the row. */
   insertLocalWriterRow(row: LocalWriterInsert): Promise<boolean>;
+  /** Rust only: trusted native activation records the observed owner epoch; host id equality is not authentication. */
+  registerSharedSkillOwnerProtocol?(worktreeId: string, hostId: string, ownerEpoch: string): Promise<void>;
 
   /**
    * The current value of each named transaction-local setting (`current_setting(name, true)`), in `names` order, null

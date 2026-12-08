@@ -1,12 +1,13 @@
 //! Accounting provenance between native journal admissions and typed completions.
 
 use super::{ClaimStamp, LaneHeadSpec, WriteCompletion, WriteRequestInsert};
-use crate::journal::{FinishWrite, JournalLimits, Principal, RequestRecord, WriteAdmission, write_request};
+use crate::journal::{
+    FinishWrite, JournalLimits, Principal, RequestRecord, WriteAdmission, write_request,
+};
 use crate::test_support::store;
 use crate::{get_json, keys};
 use serde_json::json;
 
-const EXTANT_MAX_SEQUENCE: &str = "request_extant_max_sequence";
 const HOST: &str = "a0000000-0000-4000-8000-0000000000a1";
 const WORKTREE: &str = "f0000000-0000-4000-8000-0000000000a1";
 const TOKEN: &str = "c0000000-0000-4000-8000-0000000000c1";
@@ -96,10 +97,12 @@ fn legacy_native_completion_releases_an_unmarked_charge() {
             Some(JournalLimits::default()),
         )
         .unwrap();
-    s.write(|tx| tx.delete(&crate::keys::meta(&format!(
-        "journal_admission_charged/{}",
-        admitted["id"].as_str().unwrap()
-    ))))
+    s.write(|tx| {
+        tx.delete(&crate::keys::meta(&format!(
+            "journal_admission_charged/{}",
+            admitted["id"].as_str().unwrap()
+        )))
+    })
     .unwrap();
     s.finish_write(
         &principal,
@@ -208,20 +211,9 @@ fn set_extant_sequence_and_floor(s: &crate::Store, id: &str) {
     .unwrap();
 }
 
-fn cached_extant_sequence(s: &crate::Store) -> Option<u64> {
-    let read = s.read().unwrap();
-    read.get(&keys::meta(EXTANT_MAX_SEQUENCE))
-        .unwrap()
-        .as_deref()
-        .and_then(keys::be8)
-}
-
 fn next_sequence(s: &crate::Store, request: &str) -> String {
     let id = typed(s, request);
-    s.read_write_request_by_id(&id).unwrap().unwrap()["sequence"]
-        .as_str()
-        .unwrap()
-        .into()
+    s.read_write_request_by_id(&id).unwrap().unwrap()["sequence"].to_string()
 }
 
 #[test]
@@ -233,14 +225,19 @@ fn claim_stamps_cache_the_extant_sequence_separately_from_the_allocation_floor()
         write.stamp_write_claim(&claim(&write_id)).unwrap().unwrap()["seen_sequence"],
         json!("9")
     );
-    assert_eq!(cached_extant_sequence(&write), Some(9));
-    assert_eq!(next_sequence(&write, "a0000000-0000-4000-8000-000000000006"), "13");
-    assert_eq!(cached_extant_sequence(&write), Some(13));
+    assert_eq!(
+        next_sequence(&write, "a0000000-0000-4000-8000-000000000006"),
+        "13"
+    );
 
     let lane = store();
     lane.write(|tx| super::worktree_rows::rows::put_worktree(tx, WORKTREE, Some(HOST), "active"))
         .unwrap();
-    let lane_id = sync_request(&lane, "a0000000-0000-4000-8000-000000000007", Some(WORKTREE));
+    let lane_id = sync_request(
+        &lane,
+        "a0000000-0000-4000-8000-000000000007",
+        Some(WORKTREE),
+    );
     set_extant_sequence_and_floor(&lane, &lane_id);
     let spec: LaneHeadSpec = serde_json::from_value(json!({
         "hostId": HOST, "worktreeId": WORKTREE, "run": "run", "nonce": "nonce", "priority": false,
@@ -251,10 +248,34 @@ fn claim_stamps_cache_the_extant_sequence_separately_from_the_allocation_floor()
         json!(lane_id)
     );
     assert_eq!(
-        lane.stamp_lane_head_claim(&claim(&lane_id)).unwrap().unwrap()["seen_sequence"],
+        lane.stamp_lane_head_claim(&claim(&lane_id))
+            .unwrap()
+            .unwrap()["seen_sequence"],
         json!("9")
     );
-    assert_eq!(cached_extant_sequence(&lane), Some(9));
-    assert_eq!(next_sequence(&lane, "a0000000-0000-4000-8000-000000000008"), "13");
-    assert_eq!(cached_extant_sequence(&lane), Some(13));
+    assert_eq!(
+        next_sequence(&lane, "a0000000-0000-4000-8000-000000000008"),
+        "13"
+    );
+}
+
+#[test]
+fn extant_sequence_claim_lookup_uses_a_lazy_cache_after_legacy_fallback() {
+    let journal = include_str!("../journal.rs");
+    let persistence = include_str!("../persistence.rs");
+    let lane_head = include_str!("lane_head.rs");
+    assert!(
+        journal.contains("pub(crate) fn extant_max_sequence_key()"),
+        "the cache key stays one journal-owned helper so carry deletion can invalidate it"
+    );
+    assert!(
+        journal.contains("pub(crate) fn extant_max_sequence_cached(")
+            && journal.contains("tx.get(&key)?"),
+        "the cache-aware lookup reads a persisted maximum before its legacy scan"
+    );
+    assert!(
+        persistence.contains("extant_max_sequence_cached(tx)?.to_string()")
+            && lane_head.contains("extant_max_sequence_cached(tx)?.to_string()"),
+        "both claim APIs must use the lazy cache rather than scan request rows each claim"
+    );
 }

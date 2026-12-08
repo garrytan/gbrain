@@ -179,9 +179,9 @@ fn source(id: &str, path: Option<&str>, incarnation: &str) -> SeedRow {
     row
 }
 
-/// A brain row that enables shared publication, source `main` bound to worktree 1 (owner host 2, epoch 2, protocol 2
-/// registered), and `extra` as the other sources.
-fn owned_main_store(extra: Vec<SeedRow>) -> Store {
+/// A source `main` bound to worktree 1 (owner host 2, epoch 2, protocol 2 registered), and `extra` as the other
+/// sources. Publication-enabled carry rows refuse on the native engine; the remaining topology fixtures keep it off.
+fn owned_main_store(extra: Vec<SeedRow>, skill_bundles_enabled: bool) -> Store {
     let s = store();
     let mut sources = vec![source("main", Some("/p"), U6)];
     sources.extend(extra);
@@ -218,7 +218,12 @@ fn owned_main_store(extra: Vec<SeedRow>) -> Store {
             ],
         ),
     );
-    put_one(&s, "persistence_brain", brain_with_skills(&s));
+    let mut brain = brain_with_skills(&s);
+    brain.insert(
+        "skill_bundles_enabled".into(),
+        Some(if skill_bundles_enabled { "t" } else { "f" }.into()),
+    );
+    put_one(&s, "persistence_brain", brain);
     put_one(
         &s,
         "persistence_writer_protocols",
@@ -228,19 +233,19 @@ fn owned_main_store(extra: Vec<SeedRow>) -> Store {
 }
 
 #[test]
-fn shared_publication_is_adopted_only_when_every_live_source_with_a_local_path_has_an_owner() {
-    let flag = |s: &Store| {
-        crate::shared_skill_publication::publication_flag_in(&*s.read().unwrap()).unwrap()
-    };
-    // The owned source alone: adopted.
-    let s = owned_main_store(vec![]);
-    assert_eq!(finish(&s).floors.shared_publication, "adopted");
-    assert_eq!(flag(&s), (true, 2));
-    // Another live source with a local path and no owner binding: the primary refuses a skill publication for it,
-    // so the one flag cannot open for the brain.
-    let s = owned_main_store(vec![source("other", Some("/q"), U4)]);
-    assert_eq!(finish(&s).floors.shared_publication, "not_adopted");
-    assert_eq!(flag(&s), (false, 2));
+fn publication_enabled_rows_refuse_while_supported_topology_rows_keep_the_feature_off() {
+    // The native engine refuses enabled carried publication before evaluating the otherwise-supported owner fixtures.
+    let s = owned_main_store(vec![], true);
+    let e = code(s.carry_managed_finish(SEED, RUN, None));
+    assert!(
+        e.starts_with("engine_capability_missing: persistence_brain singleton 1:"),
+        "{e}"
+    );
+    assert!(s.swap_fence().unwrap().is_none());
+
+    // Topology fixtures remain supported when the carried feature is disabled.
+    let s = owned_main_store(vec![source("other", Some("/q"), U4)], false);
+    assert_eq!(finish(&s).floors.shared_publication, "off");
     // A source with no local path publishes nothing, an archived one is not live, and a storage shelf is not a
     // publishing source.
     let mut archived = source("old", Some("/o"), U5);
@@ -251,9 +256,8 @@ fn shared_publication_is_adopted_only_when_every_live_source_with_a_local_path_h
         "config".into(),
         Some(r#"{"role": "storage_manifest"}"#.into()),
     );
-    let s = owned_main_store(vec![source("remote", None, U4), archived, shelf]);
-    assert_eq!(finish(&s).floors.shared_publication, "adopted");
-    assert_eq!(flag(&s), (true, 2));
+    let s = owned_main_store(vec![source("remote", None, U4), archived, shelf], false);
+    assert_eq!(finish(&s).floors.shared_publication, "off");
 }
 
 fn disk_store(name: &str) -> (Store, std::path::PathBuf) {
@@ -578,13 +582,17 @@ fn compaction_keeps_a_receipt_of_a_run_whose_cursor_is_still_open() {
 
 #[test]
 fn ship_publication_rechecks_the_current_owner_epoch() {
-    let s = owned_main_store(vec![]);
-    assert_eq!(finish(&s).floors.shared_publication, "adopted");
+    let s = owned_main_store(vec![], false);
+    assert_eq!(finish(&s).floors.shared_publication, "off");
     s.accept_swap_fence(RUN).unwrap();
     s.accept_worktree_owner(U1, U3).unwrap();
     let check = crate::shared_skill_publication::SharedSkillPublicationCheck {
-        source_id: "main".into(), incarnation: U6.into(), ..Default::default()
+        source_id: "main".into(),
+        incarnation: U6.into(),
+        ..Default::default()
     };
-    assert!(s.check_shared_skill_publication(&check).is_err(),
-        "publication must not reuse the previous owner's protocol registration");
+    assert!(
+        s.check_shared_skill_publication(&check).is_err(),
+        "publication must not reuse the previous owner's protocol registration"
+    );
 }

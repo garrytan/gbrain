@@ -1,10 +1,10 @@
 //! Native effect allocation must refuse the SQL-valid `bigserial` ceiling without wrapping.
 
 use super::*;
+use crate::Store;
 use crate::error::CONSTRAINT_VIOLATION;
 use crate::persistence::WriteRequestInsert;
 use crate::test_support::store;
-use crate::Store;
 use serde_json::json;
 
 const REQUEST: &str = "b0000000-0000-4000-8000-0000000000e1";
@@ -20,7 +20,10 @@ fn request(s: &Store) -> String {
         "admitterVersion": "v", "counterKeys": [], "state": "queued",
     }))
     .unwrap();
-    s.insert_write_request(&input).unwrap()["id"].as_str().unwrap().to_owned()
+    s.insert_write_request(&input).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
 fn seed_effect(s: &Store, id: i64) {
@@ -87,8 +90,16 @@ fn publication_effect_batches_roll_back_when_the_second_id_reaches_the_ceiling()
             source_incarnation: incarnation,
             worktree_id: None,
             effects: vec![
-                QueuedEffect { kind: Some("first".into()), data: Some(json!({})), gated: None },
-                QueuedEffect { kind: Some("second".into()), data: Some(json!({})), gated: None },
+                QueuedEffect {
+                    kind: Some("first".into()),
+                    data: Some(json!({})),
+                    gated: None,
+                },
+                QueuedEffect {
+                    kind: Some("second".into()),
+                    data: Some(json!({})),
+                    gated: None,
+                },
             ],
         })
         .unwrap_err(),

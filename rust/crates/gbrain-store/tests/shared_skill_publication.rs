@@ -155,22 +155,75 @@ fn a_managed_native_owner_cannot_publish_without_its_own_fresh_registration() {
     let host = "22222222-2222-4222-8222-222222222222";
     b.set_brain_enabled(true).unwrap();
     b.insert_worktree(&WorktreeInsert {
-        id: worktree.into(), owner_host_id: Some(host.into()), owner_epoch: Some(2),
-        topology_generation: None, state: None, manifest: None,
-    }).unwrap();
+        id: worktree.into(),
+        owner_host_id: Some(host.into()),
+        owner_epoch: Some(2),
+        topology_generation: None,
+        state: None,
+        manifest: None,
+    })
+    .unwrap();
     b.insert_host_binding(&HostBindingInsert {
-        worktree_id: worktree.into(), host_id: host.into(), local_path: "/srv/brain".into(),
-        coordination_path: "/srv/coordination".into(), git_durability: None, carry_durability: false,
-    }).unwrap();
+        worktree_id: worktree.into(),
+        host_id: host.into(),
+        local_path: "/srv/brain".into(),
+        coordination_path: "/srv/coordination".into(),
+        git_durability: None,
+        carry_durability: false,
+    })
+    .unwrap();
     b.insert_source_binding(&SourceBindingInsert {
-        source_id: "default".into(), incarnation: inc.clone(), worktree_id: worktree.into(),
-        relative_path: None, topology_generation: None,
-    }).unwrap();
+        source_id: "default".into(),
+        incarnation: inc.clone(),
+        worktree_id: worktree.into(),
+        relative_path: None,
+        topology_generation: None,
+    })
+    .unwrap();
     b.activate_shared_skill_publication(false).unwrap();
 
     assert!(
-        b.check_shared_skill_publication(&check(&inc, None, json!([]))).is_err(),
+        b.check_shared_skill_publication(&check(&inc, None, json!([])))
+            .is_err(),
         "a native managed owner needs fresh native registration; copied carry protocol evidence must not authorize it"
+    );
+    b.register_shared_skill_owner_protocol(worktree, host, 2)
+        .unwrap();
+    b.check_shared_skill_publication(&check(&inc, None, json!([])))
+        .unwrap();
+
+    let successor = "33333333-3333-4333-8333-333333333333";
+    b.insert_host_binding(&HostBindingInsert {
+        worktree_id: worktree.into(),
+        host_id: successor.into(),
+        local_path: "/srv/new".into(),
+        coordination_path: "/srv/new-coordination".into(),
+        git_durability: None,
+        carry_durability: false,
+    })
+    .unwrap();
+    b.accept_worktree_owner(worktree, successor).unwrap();
+    assert!(
+        b.check_shared_skill_publication(&check(&inc, None, json!([])))
+            .is_err()
+    );
+    b.register_shared_skill_owner_protocol(worktree, successor, 3)
+        .unwrap();
+    b.check_shared_skill_publication(&check(&inc, None, json!([])))
+        .unwrap();
+    b.apply_write_trust(
+        &[
+            "gbrain.topology_change".into(),
+            "gbrain.write_sources".into(),
+        ],
+        &["on".into(), "[\"default\"]".into()],
+    )
+    .unwrap();
+    b.set_source_archived("default", true).unwrap();
+    b.clear_write_trust();
+    assert!(
+        b.check_shared_skill_publication(&check(&inc, None, json!([])))
+            .is_err()
     );
 }
 

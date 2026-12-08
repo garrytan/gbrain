@@ -127,7 +127,6 @@ fn restore_refuses_carried_managed_authority_before_releasing_its_source_claim()
         authority_before,
         "carried-authority refusal writes nothing"
     );
-
 }
 
 #[test]
