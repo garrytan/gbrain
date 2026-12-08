@@ -14,6 +14,7 @@ import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts'
 import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
 
 export interface FactsStatementMembers {
+  deletePurgedPageTrustProposals(sourceId: string, pageId: number, factIds: number[], takeIds: number[]): Promise<number>;
   listRekeyLosers(sourceId: string, move: OntologyRepairSql.RekeyMove): Promise<Array<{ id: number | string; keep: number | string }>>;
   deleteRekeyLosers(ids: number[]): Promise<void>;
   repointSupersededToKept(ids: number[], keeps: number[]): Promise<void>;
