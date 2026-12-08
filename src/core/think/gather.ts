@@ -19,6 +19,7 @@ import type { BrainEngine, TakeHit, Take } from '../engine.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { EXTERNAL_DATA_RULE, needsDataEnvelope, trustAttributes } from '../eligibility/labels.ts';
 import { hybridSearch } from '../search/hybrid.ts';
+import { withLiteralQueryOperators } from '../search/query-operators.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
 import { resolveHardExcludes } from '../search/source-boost.ts';
 import { boundedProjectedPrefix } from '../page-window/document.ts';
@@ -179,14 +180,14 @@ export async function runGather(
   // sized for breadth (default 40) could collapse to 1-6 pages and starve
   // synthesis. Precision trimming is the synth prompt's job here.
   const pagesPromise = (window ? Promise.all([
-    hybridSearch(engine, opts.question, {
+    hybridSearch(engine, opts.question, withLiteralQueryOperators({
       limit: Math.min(gatherLimit * 4, 200),
       expansion: false,
       ...INTERNAL_BREADTH_SEARCH_OPTS,
       ...pageScope,
       decide,
       onMeta,
-    }),
+    })),
     engine.listPages({
       ...(window.startMs !== null ? { effective_after: new Date(window.startMs).toISOString() } : {}),
       ...(window.endMs !== null ? { effective_before: new Date(window.endMs).toISOString() } : {}),
@@ -207,14 +208,14 @@ export async function runGather(
     windowDiagnostic = { dropped: filtered.droppedOutOfWindow, undatedKept: filtered.undatedKept };
     outsideWindowSlugs = filtered.dropped.map(page => page.slug);
     return filtered.kept.slice(0, gatherLimit);
-  }) : hybridSearch(engine, opts.question, {
+  }) : hybridSearch(engine, opts.question, withLiteralQueryOperators({
     limit: gatherLimit,
     expansion: false,
     ...INTERNAL_BREADTH_SEARCH_OPTS,
     ...pageScope,
     decide,
     onMeta,
-  })).catch((e) => {
+  }))).catch((e) => {
     warnings.push('GATHER_HYBRID_FAILED');
     process.stderr.write(`[think.gather] hybrid stream failed: ${(e as Error).message}\n`);
     return [] as SearchResult[];
