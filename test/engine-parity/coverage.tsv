@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 487/729
+# covered: 489/731
+# belief_tombstones_direct: 2/2
 # version_purge_reads_direct: 3/3
 # lane_claim_direct: 4/4
 # source_watermarks_direct: 3/3
@@ -104,6 +105,8 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+readBeliefTombstones	belief_tombstones_direct	yes	1	no	yes	yes	serves
+readLegacyClaimFingerprints	belief_tombstones_direct	yes	1	no	yes	yes	serves
 readLatestVersionId	version_purge_reads_direct	yes	1	no	yes	yes	serves
 stampVersionChangeReason	version_purge_reads_direct	yes	1	no	yes	yes	serves
 listPurgeVersionBodies	version_purge_reads_direct	yes	1	no	yes	yes	serves

@@ -3,6 +3,8 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const LEDGER_MEMBERS = {
+  readBeliefTombstones: 'belief_ledger',
+  readLegacyClaimFingerprints: 'belief_ledger',
   readBeliefRedactions: 'belief_ledger',
   registerPurgeRedaction: 'belief_ledger',
   releasePurgeRedactionsForField: 'belief_ledger',
