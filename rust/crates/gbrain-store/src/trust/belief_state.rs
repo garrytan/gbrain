@@ -10,24 +10,25 @@
 //! `track_counts` off. Each row has the keys and the value kinds of the SQL read's JSON.
 
 use super::TrustTier;
-use crate::Store;
 use crate::env::iso;
 use crate::error::Result;
 use crate::facts::{
-    FactRecord, OwnerOnlySources, PrivacyPolicy, entity_rows, fact_fingerprint, page_hidden_with,
-    page_rows, read_fact, real,
+    entity_rows, fact_fingerprint, page_hidden_with, page_rows, read_fact, real, FactRecord,
+    OwnerOnlySources, PrivacyPolicy,
 };
+use crate::generations::needs_rederive::is_marked;
 use crate::kv::KvRead;
 use crate::link_queries::link_temporal::transitions_owned_by;
 use crate::link_queries::origin_links;
-use crate::links::{LinkRecord, no_nul, out_links};
+use crate::links::{no_nul, out_links, LinkRecord};
 use crate::page_body::purge_scan::page_is_segmented;
-use crate::pages::{PageRecord, read_page, read_page_by_id};
+use crate::pages::{read_page, read_page_by_id, PageRecord};
 use crate::sources::read_source;
-use crate::takes::{TakeRecord, page_takes, real_out};
+use crate::takes::{page_takes, real_out, TakeRecord};
 use crate::version_prune::PAGE_INLINE_MAX_BYTES;
+use crate::Store;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -91,16 +92,17 @@ fn fact_row(read: &dyn KvRead, f: &FactRecord, known: &BTreeMap<String, String>)
         "claim_value": f.claim_value, "claim_unit": f.claim_unit, "claim_period": f.claim_period,
         "event_type": f.event_type, "dimension": f.dimension, "value": f.value,
         "value_hash": f.value_hash, "row_num": f.row_num, "trust_tier": f.tier().as_str(),
+        "needs_rederive": is_marked(read, "facts", f.id)?,
     }))
 }
 
-fn take_row(k: &TakeRecord, known: &BTreeMap<String, String>) -> Value {
+fn take_row(read: &dyn KvRead, k: &TakeRecord, known: &BTreeMap<String, String>) -> Result<Value> {
     let th = text_hash(&k.claim);
     let claim_fp = known
         .get(&th)
         .cloned()
         .unwrap_or_else(|| fact_fingerprint(&k.claim));
-    json!({
+    Ok(json!({
         "id": k.id, "page_id": k.page_id, "row_num": k.row_num, "claim": k.claim, "th": th,
         "claim_fp": claim_fp, "kind": k.kind, "holder": k.holder, "weight": real_out(k.weight),
         "since_date": k.since_date, "until_date": k.until_date, "source": k.source,
@@ -109,7 +111,8 @@ fn take_row(k: &TakeRecord, known: &BTreeMap<String, String>) -> Value {
         "resolved_unit": k.resolved_unit, "resolved_source": k.resolved_source,
         "resolved_by": k.resolved_by, "resolved_quality": k.resolved_quality,
         "trust_tier": k.trust.tier().as_str(),
-    })
+        "needs_rederive": is_marked(read, "takes", k.id)?,
+    }))
 }
 
 fn link_row(l: &LinkRecord) -> Value {
@@ -177,6 +180,7 @@ impl Store {
                 "trust_tier": TrustTier::stored(p.trust_tier.as_deref()).as_str(),
                 "visible": !page_hidden_with(read, p, &q.visibility, &owner_only)?,
                 "incarnation": incarnation, "large": page_large(read, p)?,
+                "needs_rederive": is_marked(read, "pages", p.id)?,
             }));
         }
         let mut facts: BTreeMap<u64, FactRecord> = BTreeMap::new();
@@ -241,7 +245,10 @@ impl Store {
             counts: None,
             facts,
             entity_pages: None,
-            takes: takes.iter().map(|k| take_row(k, &q.known_fp)).collect(),
+            takes: takes
+                .iter()
+                .map(|k| take_row(read, k, &q.known_fp))
+                .collect::<Result<Vec<_>>>()?,
             links: links.values().map(link_row).collect(),
             transitions: transitions
                 .iter()
