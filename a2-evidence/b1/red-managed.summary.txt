@@ -1,0 +1,4 @@
+OperationError: The swap is refused: the config names the pglite engine, not rust.
+(fail) managed failback copy, PGLite primary > T4: a stop after restoreAuthority, before save switched is finished by a rerun > T4: a stop after restoreAuthority, before save switched is finished by a rerun [1529.33ms]
+ 0 pass
+ 1 fail

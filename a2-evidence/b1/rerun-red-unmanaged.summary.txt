@@ -1,0 +1,6 @@
+OperationError: The swap is refused: the config names the pglite engine, not rust.
+(fail) failback to a PGLite primary > a plain plan and run (not --resume) after that stop finishes it too > a plain plan and run (not --resume) after that stop finishes it too [2087.14ms]
+OperationError: The swap is refused: the config names the pglite engine, not rust.
+(fail) failback to a PGLite primary > a plain plan and run after that stop and a Rust write fails closed back to Rust > a plain plan and run after that stop and a Rust write fails closed back to Rust [2086.50ms]
+ 0 pass
+ 2 fail

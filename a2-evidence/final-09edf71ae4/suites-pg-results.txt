@@ -1,0 +1,15 @@
+test/engine-swap-managed-failback.test.ts rc=0
+test/engine-swap-managed-failback-copy.test.ts rc=0
+test/engine-swap-managed-failback-refusals.test.ts rc=0
+test/engine-swap-unmanaged-failback-bytes.test.ts rc=0
+test/engine-swap-failback.test.ts rc=0
+test/engine-swap-failback-cli.test.ts rc=0
+test/engine-swap-managed-failback-run.serial.test.ts rc=0
+test/engine-swap-run-postgres.serial.test.ts rc=0
+test/engine-swap-abort.serial.test.ts rc=0
+test/engine-swap-managed-carry.test.ts rc=0
+test/engine-swap-managed-carry-run.serial.test.ts rc=0
+test/engine-swap-pg-fence.test.ts rc=0
+test/engine-sql-managed-carry-tracking.test.ts rc=0
+test/engine-sql-managed-carry-tracking-identity.test.ts rc=0
+test/engine-sql-managed-carry-tracking-integrity.test.ts rc=0

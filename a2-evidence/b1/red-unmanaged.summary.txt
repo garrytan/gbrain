@@ -1,0 +1,12 @@
+(pass) failback to a PGLite primary > the plan names the accepted losses with counts before anything is written > the plan names the accepted losses with counts before anything is written [224.11ms]
+(pass) failback to a PGLite primary > swap, write on Rust, failback: every write is copied back and verified by the same reads on both engines > swap, write on Rust, failback: every write is copied back and verified by the same reads on both engines [1534.39ms]
+(pass) failback to a PGLite primary > verification fails when a changed page is not copied back, and authority stays on Rust > verification fails when a changed page is not copied back, and authority stays on Rust [391.23ms]
+OperationError: The swap is refused: the config names the pglite engine, not rust.
+(fail) failback to a PGLite primary > a stop after authority moved back and before the switched record is finished by --resume > a stop after authority moved back and before the switched record is finished by --resume [1358.05ms]
+(fail) failback to a PGLite primary > a Rust write made after that stop fails the resume closed and gives authority back to Rust > a Rust write made after that stop fails the resume closed and gives authority back to Rust [1318.02ms]
+(pass) failback to a PGLite primary > a fact added on Rust after the swap refuses failback by name, before any write > a fact added on Rust after the swap refuses failback by name, before any write [179.34ms]
+(pass) failback to a PGLite primary > a changed page with an image chunk refuses failback by name, before any write > a changed page with an image chunk refuses failback by name, before any write [96.61ms]
+(pass) failback to a PGLite primary > failback refuses while a writer is active, before any write > failback refuses while a writer is active, before any write [159.26ms]
+(pass) failback to a PGLite primary > failback refuses without a succeeded swap, and on a changed plan > failback refuses without a succeeded swap, and on a changed plan [246.14ms]
+ 7 pass
+ 2 fail

@@ -1,0 +1,4 @@
+(pass) managed failback copy, PGLite primary > T4: a stop after restoreAuthority, before save switched is finished by a rerun > T4: a stop after restoreAuthority, before save switched is finished by a rerun [2803.68ms]
+(pass) managed failback copy, PGLite primary > T4: a stop after restoreAuthority, before save switched (plain rerun) is finished by a rerun > T4: a stop after restoreAuthority, before save switched (plain rerun) is finished by a rerun [2537.63ms]
+ 2 pass
+ 0 fail

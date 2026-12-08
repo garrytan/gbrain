@@ -1,0 +1,5 @@
+[verify-parallel] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[verify-parallel] running 112 checks: 111 in the pool, then 1 solo (pool=8, timeout=120s, typecheck=250s, logs=/tmp/gbrain-verify-0kgVzI)
+[verify-parallel] slowest checks (wall seconds, see outcomes.tsv): typecheck 239s, check:search-path 64s, check:newlines 42s, check:module-size 38s, check:test-placeholders 25s
+[verify-parallel] 1 check(s) self-skipped (recorded as skip, not pass):
+[verify-parallel] elapsed=248s | pass=111 fail=0 skip=1 | all checks green

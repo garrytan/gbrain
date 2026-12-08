@@ -1,0 +1,29 @@
+bun test v1.4.5 (a7733435c)
+
+test/persistence-mode-reader-guard.test.ts:
+51 |       const rel = relative(ROOT, path).split('\\').join('/');
+52 |       if (GENERATED.test(rel) || rel in ALLOWED) continue;
+53 |       const hits = rawModeReads(readFileSync(path, 'utf8'));
+54 |       if (hits.length) offenders.push(`${rel}: ${hits[0].slice(0, 120)}`);
+55 |     }
+56 |     expect(offenders).toEqual([]);
+                           ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   "src/core/engine-sql/managed-failback-sql.ts: SELECT enabled FROM persistence_brain WHERE singleton = 1 FOR UPDATE",
++ ]
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/var/tmp/m3/a2/test/persistence-mode-reader-guard.test.ts:56:23)
+(fail) persistence mode readers (#6482) > no product file outside managed-mode.ts selects persistence_brain.enabled [410.25ms]
+(pass) persistence mode readers (#6482) > the allow-list only names files that still need it [0.62ms]
+(pass) persistence mode readers (#6482) > the matcher sees every reader shape this guard replaced [0.12ms]
+
+ 2 pass
+ 1 fail
+ 16 expect() calls
+Ran 3 tests across 1 file. [514.00ms]

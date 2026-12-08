@@ -1,0 +1,11 @@
+(pass) failback to a PGLite primary > the plan names the accepted losses with counts before anything is written > the plan names the accepted losses with counts before anything is written [251.43ms]
+(pass) failback to a PGLite primary > swap, write on Rust, failback: every write is copied back and verified by the same reads on both engines > swap, write on Rust, failback: every write is copied back and verified by the same reads on both engines [1461.38ms]
+(pass) failback to a PGLite primary > verification fails when a changed page is not copied back, and authority stays on Rust > verification fails when a changed page is not copied back, and authority stays on Rust [461.62ms]
+(pass) failback to a PGLite primary > a stop after authority moved back and before the switched record is finished by --resume > a stop after authority moved back and before the switched record is finished by --resume [2043.20ms]
+(pass) failback to a PGLite primary > a Rust write made after that stop fails the resume closed and gives authority back to Rust > a Rust write made after that stop fails the resume closed and gives authority back to Rust [3412.30ms]
+(pass) failback to a PGLite primary > a fact added on Rust after the swap refuses failback by name, before any write > a fact added on Rust after the swap refuses failback by name, before any write [231.85ms]
+(pass) failback to a PGLite primary > a changed page with an image chunk refuses failback by name, before any write > a changed page with an image chunk refuses failback by name, before any write [93.70ms]
+(pass) failback to a PGLite primary > failback refuses while a writer is active, before any write > failback refuses while a writer is active, before any write [164.41ms]
+(pass) failback to a PGLite primary > failback refuses without a succeeded swap, and on a changed plan > failback refuses without a succeeded swap, and on a changed plan [252.64ms]
+ 9 pass
+ 0 fail

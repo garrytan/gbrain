@@ -1,0 +1,13 @@
+(pass) failback to a PGLite primary > the plan names the accepted losses with counts before anything is written > the plan names the accepted losses with counts before anything is written [484.48ms]
+(pass) failback to a PGLite primary > swap, write on Rust, failback: every write is copied back and verified by the same reads on both engines > swap, write on Rust, failback: every write is copied back and verified by the same reads on both engines [2163.76ms]
+(pass) failback to a PGLite primary > verification fails when a changed page is not copied back, and authority stays on Rust > verification fails when a changed page is not copied back, and authority stays on Rust [554.45ms]
+(pass) failback to a PGLite primary > a stop after authority moved back and before the switched record is finished by --resume > a stop after authority moved back and before the switched record is finished by --resume [1764.55ms]
+(pass) failback to a PGLite primary > a Rust write made after that stop fails the resume closed and gives authority back to Rust > a Rust write made after that stop fails the resume closed and gives authority back to Rust [2885.63ms]
+(pass) failback to a PGLite primary > a plain plan and run (not --resume) after that stop finishes it too > a plain plan and run (not --resume) after that stop finishes it too [1965.96ms]
+(pass) failback to a PGLite primary > a plain plan and run after that stop and a Rust write fails closed back to Rust > a plain plan and run after that stop and a Rust write fails closed back to Rust [2676.31ms]
+(pass) failback to a PGLite primary > a fact added on Rust after the swap refuses failback by name, before any write > a fact added on Rust after the swap refuses failback by name, before any write [244.10ms]
+(pass) failback to a PGLite primary > a changed page with an image chunk refuses failback by name, before any write > a changed page with an image chunk refuses failback by name, before any write [125.26ms]
+(pass) failback to a PGLite primary > failback refuses while a writer is active, before any write > failback refuses while a writer is active, before any write [246.75ms]
+(pass) failback to a PGLite primary > failback refuses without a succeeded swap, and on a changed plan > failback refuses without a succeeded swap, and on a changed plan [398.83ms]
+ 11 pass
+ 0 fail
