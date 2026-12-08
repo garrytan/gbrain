@@ -1,31 +1,9 @@
-/**
- * BrainEngine parity — extraction family (link/timeline extraction freshness
- * watermark, attendance-blocked marker, stale reserved frontmatter keys).
- *
- * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: every extraction-watermark method returns the same observable
- *    result on every engine arm (PGLite always; Postgres with DATABASE_URL; a
- *    Rust arm later through test/engine-parity/harness.ts): which pages are
- *    stale, how a stamp or an attendance block changes that, and which pages
- *    still carry a parser-reserved frontmatter key.
- *  - Regression: an engine that drifts on the stale predicate (NULL stamp,
- *    older than the extractor version, edited since the stamp, soft-deleted or
- *    quarantined pages) makes `gbrain extract --stale` and the
- *    `links_extraction_lag` doctor check re-extract a whole brain or never
- *    extract an edited page.
- *  - Why existing coverage misses it: the per-engine extraction tests never
- *    compare two engines on one scenario, and test/e2e/engine-parity.test.ts
- *    does not touch the watermark.
- *  - Seam: none. Typed methods only (no executeRaw: D18). Timestamps are fixed
- *    far-future ISO strings so the cases do not depend on the wall clock.
- *    A `held` failure record and `wanted_links` rows have no typed writer, so
- *    those arms of the predicate are covered only as "no effect when absent".
- */
-import { describe, expect } from 'bun:test';
+
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PageInput } from '../../src/core/types.ts';
 import { createSource, parityArms, pick } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { describe, expect } from 'bun:test';
 
 const { parityTest } = parityArms(testBackends());
 

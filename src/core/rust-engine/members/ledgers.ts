@@ -34,6 +34,9 @@ export const LEDGER_MEMBERS = {
   clearChangedTakeResolutions: 'takes',
   writeFenceTakeResolutions: 'takes',
   hasFenceAbsentHold: 'takes',
+  // The extract receipt write's page reads and the extract_rollup_7d day upsert (store A 0x0A, extract_bookkeeping.rs).
+  readExtractReceiptSlot: 'pages',
+  readExtractReceiptSeal: 'pages',
   upsertExtractRollupDay: 'pages',
   deletePurgedSlugStoreRows: 'pages',
   listPageSecretOccurrences: 'pages',

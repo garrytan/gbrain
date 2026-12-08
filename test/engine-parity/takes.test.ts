@@ -1,27 +1,8 @@
-/**
- * BrainEngine parity — takes family (+ contradiction probe cache and dream
- * verdict cache, which hang off the same tables' lifecycle).
- *
- * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract: every takes method (batch write, list/search, embeddings and
- *    their staleness, update/supersede/resolve, scorecard and calibration,
- *    synthesis evidence), the contradiction-probe run/cache methods and the
- *    dream-verdict cache return the same observable result on every engine
- *    arm (PGLite always; Postgres with DATABASE_URL; a Rust arm later through
- *    test/engine-parity/harness.ts).
- *  - Regression: an engine that drifts on take ordering and filters, on which
- *    holder rows an allow-list hides, on resolve/supersede immutability, on
- *    scorecard/Brier/calibration math, or on cache hit/miss semantics: the
- *    numbers `gbrain takes` and the dream cycle report.
- *  - Why existing coverage misses it: the takes and cache tests each run one
- *    engine; test/e2e/takes-postgres.test.ts needs Postgres and never diffs it
- *    against PGLite on one scenario.
- *  - Seam: none. Real engines, typed methods only (no executeRaw: D18).
- */
-import { describe, expect } from 'bun:test';
+
 import type { BrainEngine, Take, TakeBatchInput, TakeHit } from '../../src/core/engine.ts';
 import { basisEmbedding, createSource, parityArms, pick, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { describe, expect } from 'bun:test';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -875,6 +856,29 @@ describe('engine parity: takes reads (group D)', () => {
       expect(withTakes).toEqual([]);
       expect(unknown).toEqual([]);
       return { withTakes, unknown };
+    },
+  );
+
+  parityTest(
+    'listHeldFenceTakeRows returns the page takes by row number while its take fence generation is held fence_absent',
+    { methods: ['putPage', 'addTakesBatch', 'recordHeldGenerationRow', 'listHeldFenceTakeRows'] },
+    async (engine) => {
+      const a = await page(engine, 'notes/held-b');
+      await engine.addTakesBatch([take(a.id, 2, 'second', { active: false, weight: 0.25, since_date: '2026-01' }), take(a.id, 1, 'first', { source: 'a note' })]);
+      const spec = { sourceId: 'default', kind: 'take_fence', ownerKey: 'page:notes/held-b' };
+      const before = await engine.listHeldFenceTakeRows({ ...spec, pageId: a.id });
+      await engine.transaction(tx => tx.recordHeldGenerationRow(spec, { holdId: 'h-fence', runId: null, inputPin: 'h-fence', inputSize: 1, setHash: 'h',
+        reason: 'fence_absent', context: '{}', proposal: null, proposalBytes: 0 }));
+      const rows = await engine.listHeldFenceTakeRows({ ...spec, pageId: a.id });
+      const otherReason = { ...spec, ownerKey: 'page:notes/held-c' };
+      await engine.transaction(tx => tx.recordHeldGenerationRow(otherReason, { holdId: 'h-proof', runId: null, inputPin: 'h-proof', inputSize: 1, setHash: 'h',
+        reason: 'no_proof', context: '{}', proposal: null, proposalBytes: 0 }));
+      const noProof = await engine.listHeldFenceTakeRows({ ...otherReason, pageId: a.id });
+      const out = { before, rows: rows.map(r => ({ ...r, weight: Number(r.weight) })), noProof };
+      expect(out.before).toEqual([]);
+      expect(out.rows.map(r => [r.row_num, r.claim, r.active, r.weight, r.since_date, r.source])).toEqual([[1, 'first', true, 0.5, null, 'a note'], [2, 'second', false, 0.25, '2026-01', null]]);
+      expect(out.noProof).toEqual([]);
+      return out;
     },
   );
 

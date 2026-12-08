@@ -1,32 +1,4 @@
-/**
- * BrainEngine parity harness: one scenario, every engine arm, same answer.
- *
- * `parityArms(testBackends())` opens one engine per selected backend:
- * PGLite on every run, Postgres too when DATABASE_URL is set, and the Rust
- * engine last when GBRAIN_TEST_RUST_ARM=1 (rust-arm.ts says what it owes
- * each case). The Rust arm slots into `openArm()`/`resetArm()` (the
- * exhaustive switch below): no parity case changes.
- *
- * `const { parityTest } = parityArms(testBackends());` then
- * `parityTest(name, { methods }, scenario)` runs `scenario` on each arm in
- * turn, from a reset brain, and then:
- *   1. fails when a method named in `methods` was not called on the engine
- *      handle (a coverage declaration has to be backed by a real call);
- *   2. fails when two arms returned different observables (`toEqual`).
- * Scenarios assert engine-independent expectations inline and return only
- * stable, comparable data (no timestamps, no generated ids unless reset
- * makes them deterministic). Assertions go through typed BrainEngine
- * methods, never `executeRaw` (D18: the Rust engine has no SQL dialect).
- *
- * A case that needs a capability some arm lacks declares `requires`
- * (arm-capabilities.ts): raw SQL runs on the SQL arms and must be refused by
- * the Rust arm; the Postgres-only schema migration lock runs on Postgres only.
- *
- * `methods` is read statically by `test/engine-parity/coverage.ts` to build
- * `test/engine-parity/coverage.tsv`, so it must be an array literal of
- * string literals.
- */
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { enableBeliefLedger } from '../../src/core/belief/coverage.ts';
@@ -39,11 +11,13 @@ import { disposePersistenceConsumer } from '../../src/core/persistence/service.t
 import type { TestBackend } from '../helpers/test-backends.ts';
 import { armHas, isCapabilityRefusal, missingCapability, type EngineCapability } from './arm-capabilities.ts';
 import { checkRustTally } from './rust-tally.ts';
+import { itemSetHash } from '../../src/core/generations/publish.ts';
 import { IDENTITY_DOWNGRADE_OP } from '../../src/core/persistence/sync-status-sql.ts';
 import {
   archiveRustSource, createRustSource, newRustBrain, putRustOpCheckpointRow, rustPageDeletedAt, rustAccessBrain, openRustBrain, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal, type DivergenceRow, createRustMember, type MemberSeed,
 } from './rust-arm.ts';
 import { isEngineMember, readStopPins, refusalFacts, rustServes, rustServesCapability, setupRefusalStep, setupStep, today, type StopPin } from './rust-refusals.ts';
+import { afterAll, beforeAll, expect, test } from 'bun:test';
 
 /** The backends a parity arm can run on: the SQL ones every suite selects, and the opt-in Rust engine. */
 export type ParityBackend = TestBackend | 'rust';
@@ -546,6 +520,37 @@ async function recordFactsReconcileImpl(
 }
 
 /**
+ * Fixture: a facts-fence generation of page `slug` that retired the fact `factId`, written through the typed ledger
+ * writer the fence publish uses (`activateGenerationRows`, generations/publish.ts `activateGeneration`): it
+ * supersedes the page's live generation and records one `retired` item whose preimage is the row as it stood, with the
+ * completeness and item set hash `publishFenceGeneration` (generations/fence.ts) writes for a fence that parsed empty.
+ * `preimage` overrides the preimage fields. `state: 'held'` records the page's held row instead
+ * (`recordHeldGenerationRow`, publish.ts `recordHeld`), which, as in production, records no item.
+ */
+async function recordFenceRetirementImpl(
+  engine: BrainEngine, sourceId: string, slug: string, factId: number,
+  opts: { fact: string; visibility: string; state?: 'live' | 'held'; generation?: number; preimage?: Record<string, unknown> },
+): Promise<void> {
+  const key = { sourceId, kind: 'fact_fence', ownerKey: `page:${slug}` };
+  const setHash = itemSetHash([]);
+  if (opts.state === 'held') {
+    const context = { slug, fence: 'facts', writer: 'parity', read: 'absent', rows: 1, partial: false };
+    await engine.transaction(tx => tx.recordHeldGenerationRow(key, { holdId: `parity-hold-${factId}`, runId: null, inputPin: null, inputSize: null,
+      setHash, reason: 'fence_absent', context: JSON.stringify(context), proposal: '[]', proposalBytes: 2 }));
+    return;
+  }
+  const preimage = { id: factId, fact: opts.fact, visibility: opts.visibility, row_num: 1, expired_at: null, ...opts.preimage };
+  const completeness = { complete: true, writer: 'parity', proof: 'fenceParsedEmpty', fence: null, fence_bytes: null };
+  await engine.transaction(async tx => {
+    const live = await tx.readLiveGenerationRow(key);
+    await tx.activateGenerationRows(key, live?.id ?? null, { generation: opts.generation ?? 1, runId: null, operationId: `parity-fence-${factId}`,
+      inputPin: null, inputSize: null, completeness: JSON.stringify(completeness), setHash, restoreOf: null, activationId: null, locator: null },
+    [{ item_key: `fact:${factId}`, identity_hash: `fact-identity-${factId}`, action: 'retired', preimage,
+      preimage_bytes: Buffer.byteLength(JSON.stringify(preimage), 'utf8'), pending: false }]);
+  });
+}
+
+/**
  * Fixture: an identity-downgrade record (sync-identity-downgrades.ts) for the soft-deleted page `slug` of `sourceId`, keyed
  * by that page's id, as `recordIdentityDowngrades` writes it through executeRaw. `old_deleted_at` is the page's
  * `deleted_at` as the engine keeps it (Postgres text, or the Rust store's ISO form with microseconds) unless `record` replaces it.
@@ -588,6 +593,7 @@ export const enableBeliefCoverage: typeof enableBeliefCoverageImpl = (...args) =
 export const restrictFolder: typeof restrictFolderImpl = (...args) => setupStep('restrictFolder', () => restrictFolderImpl(...args));
 export const recordPagePurge: typeof recordPagePurgeImpl = (...args) => setupStep('recordPagePurge', () => recordPagePurgeImpl(...args));
 export const recordFactsReconcile: typeof recordFactsReconcileImpl = (...args) => setupStep('recordFactsReconcile', () => recordFactsReconcileImpl(...args));
+export const recordFenceRetirement: typeof recordFenceRetirementImpl = (...args) => setupStep('recordFenceRetirement', () => recordFenceRetirementImpl(...args));
 
 /** Wrap an engine so every direct method call on the handle is recorded. */
 function recordingEngine(engine: BrainEngine, calls: Set<string>, refusals: unknown[] = []): BrainEngine {

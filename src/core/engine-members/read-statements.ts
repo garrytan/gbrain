@@ -24,7 +24,7 @@ import type { RankCoverageStatementOpts, RankEntitiesStatementOpts, RankEntityRo
 import type { WithdrawalDiscoveryKind, WithdrawalDiscoveryRead, WithdrawalDiscoveryRows } from '../engine-sql/withdrawal-discovery.ts';
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 import type * as GraduationCatalogSql from '../engine-sql/graduation-catalog.ts';
-import type { ExtractRollupDelta } from '../engine-sql/extract-bookkeeping.ts';
+import type { ExtractReceiptSlot, ExtractRollupDelta } from '../engine-sql/extract-bookkeeping.ts';
 import type { HorizonBasis, HorizonScanRow, TakeHorizonRow } from '../engine-sql/takes-reads.ts';
 import type { PageQuoteTier, PageQuoteTierSpec } from '../engine-sql/trust-tier-reads.ts';
 import type { PurgedSlugStoreRows } from '../engine-sql/purge-slug-stores.ts';
@@ -93,7 +93,7 @@ export interface ReadStatementMembers {
   /** #5575 37-1/37-2/A5: the newest live fact at each fence row key (eligibility/stamp.ts applyFenceRowTrust): tier, activation flag, pending supersede ref. */
   listFenceRowTrust(keys: readonly FenceRowKey[]): Promise<FenceRowTrust[]>;
   /** Unverified auto-extracted pages visible in scope (`sourceIds` wins over `sourceId`), newest first. */
-  listExtractionPendingPages(opts: { sourceIds?: string[]; sourceId?: string; limit: number; offset: number }): Promise<ExtractionPendingRow[]>;
+  listExtractionPendingPages(opts: { sourceIds?: string[]; sourceId?: string; excludePrivate?: boolean; limit: number; offset: number }): Promise<ExtractionPendingRow[]>;
   /** Active facts with no entity in `sourceIds`, newest id first; `worldOnly` keeps world facts, `excludePrivateProvenance` drops private-provenance facts. */
   listUnattributedFacts(opts: { sourceIds: string[]; worldOnly: boolean; excludePrivateProvenance: boolean; limit: number; offset: number }): Promise<UnattributedFactRow[]>;
   /** Missing link targets in scope, most-referenced first, with their total; `excludePrivate` drops private origins and private bare-name matches. */
@@ -298,6 +298,10 @@ export interface ReadStatementMembers {
   readOpCheckpointDoc(op: string, fingerprint: string): Promise<unknown>;
   /** Store one JSON document as an op checkpoint row (`completed_keys = [doc]`). */
   writeOpCheckpointDoc(op: string, fingerprint: string, doc: unknown): Promise<void>;
+  /** The page an extract receipt's slug holds, live or a tombstone (SQL in engine-sql/extract-bookkeeping.ts), or null. */
+  readExtractReceiptSlot(sourceId: string, slug: string): Promise<ExtractReceiptSlot | null>;
+  /** Whether the page's chunks are sealed at `safeVersion` with its current text; null for no page or a NULL answer. */
+  readExtractReceiptSeal(sourceId: string, slug: string, safeVersion: number): Promise<boolean | null>;
   /** Add one extract event's deltas to its `(kind, source_id, day)` extract_rollup_7d row (the pre-v141 statement on request). */
   upsertExtractRollupDay(d: ExtractRollupDelta, opts?: { preV141?: boolean }): Promise<void>;
   /**
