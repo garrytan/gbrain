@@ -505,8 +505,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
         return;
       }
       case 'cbresult': onCallbackResult(frame, tail); return;
-      case 'txn': { const held = principal; // at once: a call frame sent before it holds its id from arrival (queued); a member key's begin and commit take the ordinary grant check (MUST-1)
-        void onTxnFrame(frame, probeCallRefusal(principal, 'txn', 'transaction', frame), held?.kind === 'member_token' ? () => txnGrantRefusal(side.engine, token!, held, opts.verify) : undefined).catch(refuseConnection); return; }
+      case 'txn': { const held = principal; void onTxnFrame(frame, probeCallRefusal(principal, 'txn', 'transaction', frame), held?.kind === 'member_token' ? () => txnGrantRefusal(side.engine, token!, held, opts.verify) : undefined).catch(refuseConnection); return; } // at once: a call frame sent before it holds its id from arrival (queued); a member key's begin and commit take the ordinary grant check (MUST-1)
       case 'repl_follow': case 'repl_ack': case 'repl_snap_window': case 'repl_detach': follower?.onFrame(frame, tail); return;
       case 'hello': refuseConnection(servedProtocol('frame_malformed', 'reason=second_hello')); return;
       default: return; // unknown frame types are ignored (I-7)

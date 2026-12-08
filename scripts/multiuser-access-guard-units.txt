@@ -47,3 +47,6 @@ test/multiuser-lock-skips.serial.test.ts
 # config keys its class lets it read, on both served call paths. The served file needs the addon, which this job builds.
 test/rust-served-config-classes.test.ts
 test/rust-served-member-source-config.serial.test.ts
+# The served grant check (ruling EMBER-mu-trunk4-accept:2220-PST): a member key is refused grant_moved only when its
+# grant really moved, a skipped conversion or a later-second recheck is no move, and begin and commit take the check.
+test/rust-served-grant-check.serial.test.ts
