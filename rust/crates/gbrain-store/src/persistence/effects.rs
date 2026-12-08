@@ -744,3 +744,6 @@ mod tests {
         assert_eq!(bad.message, "invalid input syntax for type uuid: \"w\"");
     }
 }
+
+#[cfg(test)]
+mod overflow_tests;
