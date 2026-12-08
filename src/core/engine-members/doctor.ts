@@ -1,3 +1,4 @@
+import type * as DoctorAccSql from '../engine-sql/doctor-acc.ts';
 import type * as DoctorCheckpointsSql from '../engine-sql/doctor-checkpoints.ts';
 import type * as DoctorPersistenceSql from '../engine-sql/doctor-persistence.ts';
 import type { CandidateRecord } from '../fence-repair/census-store.ts';
@@ -6,6 +7,9 @@ import type * as FenceCensusSql from '../engine-sql/fence-census.ts';
 import type { FileFinding, PageFinding, ScanRecord } from '../fence-repair/census-store.ts';
 
 export interface DoctorMembers {
+  readFeedbackStatus(): Promise<DoctorAccSql.FeedbackStatusRow>;
+  listAccessMemberRows(includeRemoved: boolean): Promise<DoctorAccSql.Row[]>;
+  isAccessStateUnreadable(): Promise<boolean>;
   readRequestIndexStates(names: readonly string[]): Promise<DoctorPersistenceSql.RequestIndexRow[]>;
   readSyncAdmissionSettingRow(key: string, op: string, fingerprint: string): Promise<DoctorCheckpointsSql.SyncAdmissionSettingRecord>;
   listCapacityCounters(): Promise<DoctorPersistenceSql.CapacityCounterRow[]>;

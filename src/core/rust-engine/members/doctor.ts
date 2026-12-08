@@ -3,6 +3,9 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const DOCTOR_MEMBERS = {
+  readFeedbackStatus: 'health',
+  listAccessMemberRows: 'access_control',
+  isAccessStateUnreadable: 'access_control',
   readSyncAdmissionSettingRow: 'config',
   listSourceCheckpointRecords: 'persistence_journal',
   insertOpCheckpointIfAbsent: 'persistence_journal',

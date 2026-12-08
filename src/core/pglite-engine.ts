@@ -1,3 +1,4 @@
+import * as doctorAccImpl from './engine-sql/doctor-acc.ts';
 import * as telemetryImpl from './engine-sql/telemetry.ts';
 import type { SearchTelemetryBucket } from './engine-sql/telemetry.ts';
 import * as retrievalFeedbackImpl from './engine-sql/retrieval-feedback.ts';
@@ -1926,6 +1927,9 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   applyRetrievalRatings(args: RetrievalRatingBatch) { return retrievalFeedbackImpl.applyRetrievalRatings(this, args); }
   recordSearchTelemetry(bucket: SearchTelemetryBucket) { return telemetryImpl.recordSearchTelemetry(this.engineSql, bucket); }
   readSearchStats(cutoffDate: string) { return telemetryImpl.readSearchStats(unscopedExecutor(this.engineSql, 'search telemetry has no source or caller policy'), cutoffDate); }
+  isAccessStateUnreadable() { return doctorAccImpl.isAccessStateUnreadable(this.rawRead); }
+  listAccessMemberRows(includeRemoved: boolean) { return doctorAccImpl.listAccessMemberRows(this.rawRead, includeRemoved); }
+  readFeedbackStatus() { return doctorAccImpl.readFeedbackStatus(this.rawRead); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this); }
