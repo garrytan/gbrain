@@ -10,6 +10,44 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.819.0] - 2026-12-08
+
+**The nightly engine check now keeps its embedding cache and its copy of the LongMemEval-S test set between runs, even when the run fails, so it no longer starts cold every night.**
+
+**The possible-duplicates review list no longer shows pages that search hides.**
+
+<!-- behavior-change: extraction_pending_reader_policy -->
+**The extraction review queue no longer shows remote readers the names of pages they may not read.**
+
+**The Rust store dependency check follows indirect imports instead of letting them bypass the planned crate boundaries.**
+
+**The nightly scale tier picks its brain sizes again, and a planner crash now turns the run red.**
+
+### Fixed
+- The engine check's last step fails while the Rust engine is not checked, and the cache action saved only after a passing job, so the embedding cache and the dataset were never kept. Every run embedded all 48 questions from scratch and the PGLite arm ran past its 15-minute budget. Each cache now restores at the start and saves in its own step just before the final Rust check, which runs even after a failure. A failed save never fails the job, so the nightly issue still names the real cause. The 15-minute budget and the 48 questions are unchanged. (#11167)
+- A damaged cache can no longer stop the check or carry over to the next night. A restored dataset that fails its sha256 check is downloaded again, and that checked copy is saved, so the next run restores it instead of the damaged one. A restored embedding cache is removed, and the run starts from an empty cache, when its file cannot be read, SQLite's full integrity check fails (it also catches an index that would hand back another text's vector), or any stored vector is cut short or holds NaN, which the integrity check alone passes. A saved cache keeps no write-ahead log, so any write-ahead log left in a restored cache counts as damage, even one that passes every frame check. The embedding cache saves only after the engine check ran on it to its report, the cache is still sound and reads every row the engine check counted in it when it finished, and the run added vectors, so a night that embedded nothing new stores no duplicate and a smaller cache never replaces a fuller one. A damaged cached vector is also embedded again instead of being served.
+- Each cache is keyed on the dataset checksum or the embedding model's digest, so a new dataset or model starts a fresh cache.
+
+- `extraction_pending` with `include: possible_duplicates` read entity names from every live page of the source. A remote caller could see the slug, title and aliases of a page that every other read surface hides, as a flagged row or as a near match. This held for a page marked in `needs_rederive`, a quarantined page, a page whose text projection is not served yet, and a page in an archived source. The entity-name read now applies the same gates as search, for remote callers and the local owner alike. This includes pinned-question pages and the trust floor: a reader whose token sets a minimum trust tier, or a brain in `trust.read_policy` filter mode, no longer sees pages below that tier in the list. Soft-deleted pages were already left out and stay left out.
+
+- `extraction_pending` now applies the same page-read policy as `list_pages` and `get_page`. A remote connection no longer gets the slug, title, type, source or extraction source of a private page, a page under a folder rule or `readable_by` list that does not name it, or a page in an owner-only source, and `count` counts only the pages it may read. The local CLI gets the same rows as before, and a remote owner gets the same pages `list_pages` shows them.
+- The queue's read now lives in one typed statement (`listExtractionPendingPages`), where an explicit empty source list reads no rows instead of every source.
+
+- Resolve namespace aliases, glob imports, chained re-exports, literal macro paths, Unicode identifiers, and paths inside attributes to their defining storage domain.
+- Check source loaded through literal module paths and include targets, including files outside the source directory.
+- Run fail-first boundary regression tests in Rust CI and keep test modules under the dependency check.
+- Correct the existing dependency count from 680 to 685. Five pre-existing edges were hidden by the old resolver. Known loss: the shrink-only ratchet starts five higher than the old file claimed; no runtime dependencies change.
+
+The store dependency guard now rejects unsupported source-loading and macro forms instead of approximating Rust expansion. Strict serde paths and macro-argument scanning close the additional bypasses. Rust CI also runs when install dependencies change.
+
+Macro policy checks now compare domains, preserve ordinary names beside generated names, and validate nested conditional serde paths.
+
+File modules passed through macro arguments are now refused, mixed `cfg_attr` module paths are checked, serde `borrow` lifetimes no longer cause false rejections, and a macro that is never used no longer blocks an unrelated import. Modules that a macro declares through a variable or inside its arguments are now refused, a name that a macro re-exports can no longer hide its owner, a test-only attribute on a macro no longer marks the next module as test-only, and a plain function call no longer counts as a use of a macro with the same name. Every module declaration and every `pub use` inside macro tokens is now refused, and a source file that no module declaration reaches now fails the check, so a macro can no longer load a file the check never reads. A glob import of an enum no longer hides a struct with the same parent, and `#[serde(crate = "serde")]` is no longer refused. A serde `bound` path through a module with a non-ASCII name is no longer refused, and an attribute that contains the identifier `STRING` no longer crashes the check.
+
+Test code inside a file that starts with `#![cfg(test)]` now counts as test code, and a `use` inside macro tokens now resolves the paths beside it. Serde `bound` and type paths that name another crate no longer cause false rejections. A macro path that starts at the crate root with `super::`, a `self` or `super` glob inside a macro body, and a raw identifier shaped like a keyword are now refused. A module path that points at a pipe, a directory or a file outside `rust/` is now refused before the check reads it, so the check can no longer hang on such a file. An import written inside macro arguments, such as `assert_eq!({ use crate::kv::Generated; ... }, 0)`, now counts as an import, so it can no longer reach an item a macro generates.
+
+- The scale tier's nightly planner (`scripts/scale/trend.ts`) crashed on every scheduled run since 2026-10-13: the plan job checks out only `scripts/scale`, and the planner had started to import engine code outside it. The workflow hid the crash and fell back to the 10k and 20k sizes, so the 50k tier never ran and the ceiling trend was never assessed, while every nightly showed green. The interactive ceilings now live in an import-free `scripts/scale/ceilings.ts`, and the workflow no longer swallows a planner crash. The first nightly runs after this change may go red; that red is real, not a regression.
+
 ## [0.60.818.0] - 2026-12-08
 
 **Hardened `gbrain creds set`, secret-free `gbrain creds status --json`, and additive redacted vault metadata.**
