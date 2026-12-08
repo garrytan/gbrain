@@ -1,3 +1,4 @@
+import * as handoverReadsImpl from './engine-sql/handover-reads.ts';
 import * as doctorJoinImpl from './engine-sql/doctor-join.ts';
 import * as sourceArchiveImpl from './engine-sql/source-archive.ts';
 import * as pagePurgeSweepImpl from './engine-sql/page-purge-sweep.ts';
@@ -1959,6 +1960,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   listAccessGroupMemberships() { return doctorJoinImpl.listAccessGroupMemberships(this.rawRead); }
   readRetainedSources(sourceIds: readonly string[]) { return cliReadsImpl.readRetainedSources(this.cliReads, sourceIds); }
   readAccessGroups(id: string | null) { return accessControlImpl.readAccessGroups(this, id); }
+  listHandoverReaderPages(principals: readonly string[], limit: number) { return handoverReadsImpl.listHandoverReaderPages(this.rawRead, principals, limit); }
+  listMemberSourceRows(memberId: string | null) { return handoverReadsImpl.listMemberSourceRows(this.rawRead, memberId); }
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this); }

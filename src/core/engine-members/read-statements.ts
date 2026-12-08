@@ -1,3 +1,4 @@
+import type * as HandoverSql from '../engine-sql/handover-reads.ts';
 import type { SiblingCandidateQuery,SiblingCandidateRow } from '../engine-sql/entity-reads.ts';
 import type { FactWithdrawalClaim, FactWithdrawalClaimSpec } from '../engine.ts';
 import type { CallerPageAccessRow, PagePolicyPart } from '../engine-sql/page-visibility.ts';
@@ -14,6 +15,8 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  listMemberSourceRows(memberId: string | null): Promise<HandoverSql.MemberSourceRow[]>;
+  listHandoverReaderPages(principals: readonly string[], limit: number): Promise<HandoverSql.HandoverReaderPage[]>;
   readRetainedSources(sourceIds: readonly string[]): Promise<string[]>;
   countSourcePages(sourceId: string, opts?: { includeDeleted?: boolean }): Promise<number>;
   readSiblingGroupRows(sourceId: string, slugs: readonly string[], opts?: { excludePrivate?: boolean }): Promise<SiblingCandidateRow[]>;
