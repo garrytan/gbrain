@@ -42,6 +42,10 @@ export interface ManagedFailbackDeps {
   hostId?: string;
   /** The value of GBRAIN_SWAP_MANAGED in the calling process. */
   managedSwitchEnv?: string;
+  /** Tests: the most rows one relation may export before failback refuses (default MANAGED_FAILBACK_MAX_ROWS). */
+  managedMaxRows?: number;
+  /** Tests: rows per export page (default MANAGED_FAILBACK_PAGE, at most 1000). */
+  managedPageSize?: number;
 }
 
 const MODE_RELATION = 'persistence_brain';
@@ -181,9 +185,10 @@ export async function scanExport(ctx: ManagedCtx, relation: string, onPage?: (ro
   let after: string | null = null;
   let known = shape ?? null;
   for (;;) {
-    const page: ManagedExportPage = await exp(relation, after, MANAGED_FAILBACK_PAGE);
+    const page: ManagedExportPage = await exp(relation, after, ctx.managedPageSize ?? MANAGED_FAILBACK_PAGE);
     rows += page.rows.length;
-    if (rows > MANAGED_FAILBACK_MAX_ROWS) throw managedUnavailable('managed_unbounded', `${relation} exports more than ${MANAGED_FAILBACK_MAX_ROWS} rows.`);
+    const cap = ctx.managedMaxRows ?? MANAGED_FAILBACK_MAX_ROWS;
+    if (rows > cap) throw managedUnavailable('managed_unbounded', `${relation} exports more than ${cap} rows.`);
     if (page.rows.length) {
       known ??= await shapeOf(ctx.primary, relation, Object.keys(page.rows[0]!));
       const expected = await expectedRows(ctx.primary, relation, page.rows);
@@ -246,7 +251,7 @@ async function checkSources(ctx: ManagedCtx, diff: FailbackDiff): Promise<void> 
   const mine = new Map((await readSourceIncarnations(ctx.primary)).map(r => [r.id, r.incarnation]));
   for (const relation of ['persistence_source_bindings', 'persistence_requests', 'sync_wanted_markers']) {
     for (let after: string | null = null; ;) {
-      const page: ManagedExportPage = await ctx.managedExport!(relation, after, MANAGED_FAILBACK_PAGE);
+      const page: ManagedExportPage = await ctx.managedExport!(relation, after, ctx.managedPageSize ?? MANAGED_FAILBACK_PAGE);
       for (const r of page.rows) {
         if (r.source_incarnation == null) continue;
         if (r.source_id == null || mine.get(r.source_id) !== r.source_incarnation) {

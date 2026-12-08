@@ -161,7 +161,7 @@ function planOf(record: SwapRecord, diff: FailbackDiff, losses: FailbackLosses, 
 }
 
 function managedCtx(deps: FailbackDeps, record: SwapRecord): ManagedCtx {
-  return { primary: deps.primary, rust: deps.rust, managedExport: deps.managedExport, hostId: deps.hostId, managedSwitchEnv: deps.managedSwitchEnv, runId: record.run_id };
+  return { primary: deps.primary, rust: deps.rust, managedExport: deps.managedExport, hostId: deps.hostId, managedSwitchEnv: deps.managedSwitchEnv, managedMaxRows: deps.managedMaxRows, managedPageSize: deps.managedPageSize, runId: record.run_id };
 }
 
 /** The diff, the managed part (null for an unmanaged brain) and the plan they make. Read only. */

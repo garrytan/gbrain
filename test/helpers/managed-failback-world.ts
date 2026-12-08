@@ -140,3 +140,19 @@ export async function relationRows(engine: BrainEngine, relation: string): Promi
   });
   return out;
 }
+
+/** Runs `sql` on an engine in a transaction that declares protocol 2, as the request and effect triggers need for any write. */
+export async function execProtocol2(engine: BrainEngine, sql: string, params: unknown[] = []): Promise<void> {
+  await engine.transaction(async tx => {
+    await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+    await tx.executeRaw(sql, params);
+  });
+}
+
+/** Runs `sql` on the stand-in with triggers and foreign keys off for that transaction: it makes a state the Rust store's own writers refuse. */
+export async function execReplica(engine: BrainEngine, sql: string, params: unknown[] = []): Promise<void> {
+  await engine.transaction(async tx => {
+    await tx.executeRaw("SET LOCAL session_replication_role = 'replica'");
+    await tx.executeRaw(sql, params);
+  });
+}
