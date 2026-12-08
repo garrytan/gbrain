@@ -267,6 +267,13 @@ test('an escaped import specifier selects inspection instead of skipping', () =>
   const f = fixture(); f.commit('src/eval/example/probe.ts', "import '../../core/rust-engine/addon\\x2dloader.ts';");
   inspected(f.run('--branch', 'fix/plain'));
 });
+test('a require.resolve call spelled with spaces or optional chaining selects inspection, so a rollback fails', () => {
+  for (const call of ['require . resolve', 'require\n  .resolve', 'require?.resolve', 'require?.']) {
+    const f = fixture(); f.git('merge', '-q', '--ff-only', 'master'); f.commit('keep.txt', 'base');
+    f.commit('src/eval/example/probe.ts', `const addonPath = ${call}('../../core/rust-engine/addon-loader.ts');`);
+    const r = f.run('--branch', 'fix/plain'); expect(r.stdout.toString()).not.toContain('not a Rust PR'); expect(r.exitCode).toBe(1);
+  }
+});
 test('a line-continued import specifier selects inspection instead of skipping', () => {
   for (const eol of ['\n', '\r\n']) {
     const f = fixture(); f.commit('src/eval/example/probe.ts', `import '../../core/rust-engine/addon-\\${eol}loader.ts';`);

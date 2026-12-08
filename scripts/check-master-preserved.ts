@@ -276,12 +276,12 @@ function hasChangedAddonImporter(root: string, ref: string, changed: string[]): 
   const aliases = Object.entries(options.paths ?? {}) as [string, string[]][];
   const isLoader = (path: string): boolean =>
     posix.normalize(path).replace(/\.(?:js|ts)$/, '').replace(/\/index$/, '') === 'src/core/rust-engine/addon-loader';
-  // Direct literal imports (including type/dynamic imports and re-exports) count.
+  // Direct literal imports (including type/dynamic imports and re-exports) count; require.resolve may carry spaces or optional chaining.
   // Conservative text matches can over-select; transitive importers are outside scope.
   return changed.some(path => {
     if (!/\.[cm]?[jt]sx?$/.test(path) || !/^100(644|755) blob /.test(entries.get(path) ?? '')) return false;
     const source = git(root, 'show', `${ref}:${path}`);
-    const imports = source.matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?|require(?:\.resolve)?\s*\(\s*)["'`]((?:[^"'`\\\r\n]|\\(?:\r\n|[\s\S]))+)["'`]/g);
+    const imports = source.matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?|require(?:\s*\??\.\s*resolve)?\s*(?:\?\.\s*)?\(\s*)["'`]((?:[^"'`\\\r\n]|\\(?:\r\n|[\s\S]))+)["'`]/g);
     for (const match of imports) {
       const specifier = match[1]!;
       // An escape or line continuation can spell the loader path; this text match does not decode them, so it selects inspection.
