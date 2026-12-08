@@ -242,7 +242,8 @@ for (const arm of arms) {
       const body = { type: 'note' as const, title: 'request page', compiled_truth: 'The page a request names.', timeline: '' };
       await w.rust.putPage('notes/request-page', body, { sourceId: 'work-example' });
       await rustManaged(w.rust);
-      await execProtocol2(w.rust, `UPDATE persistence_requests SET slug = 'notes/request-page', page_id = 5000 WHERE request_id = $1::uuid`, [REQ(1)]);
+      const original = (await w.rust.getPage('notes/request-page', { sourceId: 'work-example' }))!.id;
+      await execProtocol2(w.rust, `UPDATE persistence_requests SET slug = 'notes/request-page', page_id = $2 WHERE request_id = $1::uuid`, [REQ(1), original]);
       await execProtocol2(w.rust, 'UPDATE persistence_requests SET page_id = 5001 WHERE request_id = $1::uuid', [REQ(2)]);
       const plan = await inHome(w, () => planFailback(w.deps));
       expect(plan.managed!.losses.request_page_id_cleared).toBe(1);
