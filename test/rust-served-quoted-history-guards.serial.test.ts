@@ -68,6 +68,7 @@ let dir = '';
 let owner: RustEngine;
 let listener: ServedListener;
 let key = '';
+let ownerKey = '';
 const fact: Record<string, number> = {};
 const page: Record<string, number> = {};
 const open: ServedConnection[] = [];
@@ -75,8 +76,8 @@ const factName = (v: unknown) => Object.keys(fact).find(k => fact[k] === Number(
 const pageName = (v: unknown) => (Number(v) === 0 ? '-' : Object.keys(page).find(k => page[k] === Number(v)) ?? `unknown:${String(v)}`);
 
 /** The member sent with the member key on an ordinary frame and inside a transaction the caller holds. */
-async function sendMember(member: string, args: unknown[]): Promise<{ frame: Outcome; txn: Outcome }> {
-  const c = await connectServed(`gbrain+tcp://127.0.0.1:${listener.port}`, { token: key });
+async function sendMember(member: string, args: unknown[], token = key): Promise<{ frame: Outcome; txn: Outcome }> {
+  const c = await connectServed(`gbrain+tcp://127.0.0.1:${listener.port}`, { token });
   open.push(c);
   const frame = await settle(c.request('call', member, args));
   const ref = await c.txn('begin', { readOnly: true }) as string;
@@ -174,6 +175,15 @@ describeAddon('the quoted page matches and the version history page rows on the 
       }] as never, { source_id: 'default' });
       fact[name] = Number(out.ids[0]);
     }
+    // The brain owner's own key, and a private fact of its recall pool taken from a chat page (inserted last, so no id above moves).
+    const mintedOwner = await mintLegacyToken(e, { name: 'owner-key', scopes: ['read'], takesHolders: ['world'], sourceGrant: ['default'] });
+    await bindCredential(e, { kind: 'token', id: mintedOwner.id }, { member: OWNER });
+    ownerKey = mintedOwner.token;
+    const priv = await owner.insertFacts([{
+      fact: 'fact privOnOpen', kind: 'fact', visibility: 'private', source: 'test', entity_slug: 'people/someone-example',
+      source_markdown_slug: 'chats/open', row_num: 99, valid_from: new Date('2026-05-06T12:00:00Z'),
+    }] as never, { source_id: 'default' });
+    fact.privOnOpen = Number(priv.ids[0]);
     listener = await listenServed(owner.ownerServer()!, { host: '127.0.0.1', port: 0 });
   }, 120_000);
 
@@ -222,6 +232,21 @@ describeAddon('the quoted page matches and the version history page rows on the 
       otherTypes: both(REFUSED),
       otherPrefixes: both(REFUSED),
     });
+  });
+
+  test('the owner key reads the quoted page matches of a private fact in its recall pool; a member key is still refused', async () => {
+    const spec = quotedPageMatchSpec();
+    const ids = [fact.onOpen!, fact.privOnOpen!];
+    const got = {
+      local: matchRows(await owner.listFactQuotedPageMatches({ ids, ...spec }) as Match[]),
+      owner: each(await sendMember('listFactQuotedPageMatches', [{ ids, ...spec }], ownerKey), matches),
+      member: each(await sendMember('listFactQuotedPageMatches', [{ ids, ...spec }]), matches),
+      // The owner key's source grant still holds: a fact in a source the key is not granted refuses the call.
+      ownerOtherSource: each(await sendMember('listFactQuotedPageMatches', [{ ids: [fact.onOpen!, fact.inOther!], ...spec }], ownerKey), matches),
+      ownerUnknownFact: each(await sendMember('listFactQuotedPageMatches', [{ ids: [fact.onOpen!, 987654321], ...spec }], ownerKey), matches),
+    };
+    const rows = ['onOpen>chats/open|default|chats/open|chat|false', 'privOnOpen>chats/open|default|chats/open|chat|false'];
+    expect(got).toEqual({ local: rows, owner: both(rows), member: both(REFUSED), ownerOtherSource: both(REFUSED), ownerUnknownFact: both(REFUSED) });
   });
 
   test('the version history page rows answer only the live pages the member may read', async () => {

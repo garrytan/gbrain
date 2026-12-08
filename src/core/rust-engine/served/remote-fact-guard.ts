@@ -21,8 +21,8 @@
  * (`invalid_params`/`too_many_ids`). An empty id list runs the member (its own empty answer).
  *
  * The check is no wider than the caller's own fact reads: it uses the owner's any-visibility form and the brain's page privacy floor
- * only for the two reads whose ids come from the caller's own pool (`pool` on `listFactHoldingRefs` and `listFactSourcePages`; the
- * any-visibility form only for the brain owner's credential), so an id outside the world rule refuses even for the owner on the other two. A local caller's call
+ * only for the three reads whose ids come from the caller's own pool (`pool` on `listFactHoldingRefs`, `listFactSourcePages` and
+ * `listFactQuotedPageMatches`; the any-visibility form only for the brain owner's credential), so an id outside the world rule refuses even for the owner on the other two. A local caller's call
  * runs unchanged. The readable-fact check itself is served/remote-fact-readable.ts.
  */
 import { opError } from '../../ops/contract.ts';
@@ -51,8 +51,9 @@ const FACT_ID_GUARDS: Readonly<Record<string, FactIdGuard>> = {
   // Slice g4, group E: the reads that name the facts of a recall result (evidence dates, source pages); the owner's recall pool holds private facts and every pool sets its own page privacy floor.
   listFactHoldingRefs: { ids: args => args[0], what: 'The fact holding refs read', pool: true },
   listFactSourcePages: { ids: args => args[0], what: 'The fact source pages read', pool: true },
-  // Ask B: the recall fence's quoted page matches (its rows are then cut to readable pages, remote-output-guard.ts).
-  listFactQuotedPageMatches: { ids: args => (args[0] && typeof args[0] === 'object' ? (args[0] as { ids?: unknown }).ids : undefined), what: 'The quoted page matches read' },
+  // Ask B: the recall fence's quoted page matches (its rows are then cut to readable pages, remote-output-guard.ts). The ids are the
+  // caller's recall pool, so the owner's private facts pass as they do for the two reads above; a member's check is unchanged.
+  listFactQuotedPageMatches: { ids: args => (args[0] && typeof args[0] === 'object' ? (args[0] as { ids?: unknown }).ids : undefined), what: 'The quoted page matches read', pool: true },
 };
 
 /** The members FACT_ID_GUARDS checks, for the test that pins the trust floor classes (remote-trust-floor.ts). */
