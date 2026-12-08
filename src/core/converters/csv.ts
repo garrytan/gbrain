@@ -1,0 +1,215 @@
+import { detectBinaryNullByte, detectBinarySignature } from '../capture-content.ts';
+import { currentConversionBudget } from './budget.ts';
+import { BoundedMarkdownWriter } from './guards/bounded-writer.ts';
+import {
+  DocumentConversionError,
+  MIME_CSV,
+  MIME_TSV,
+  PRIORITY_SPECIFIC_FORMAT,
+  type ConversionBudgetLimits,
+  type DocumentConverter,
+  type DocumentConverterResult,
+  type StreamInfo,
+} from './types.ts';
+
+const UTF8_FATAL = new TextDecoder('utf-8', { fatal: true });
+
+function parseDelimitedRows(
+  text: string,
+  delimiter: string,
+  maxRows: number,
+  maxCols: number,
+): { rows: string[][]; truncatedReason?: string } {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+  let truncatedReason: string | undefined;
+  let colCapped = false;
+  let i = 0;
+  const len = text.length;
+
+  const pushField = (): void => {
+    if (row.length < maxCols) {
+      row.push(field);
+    } else {
+      colCapped = true;
+    }
+    field = '';
+  };
+
+  const pushRow = (): boolean => {
+    pushField();
+    // Skip completely empty trailing row at EOF.
+    if (row.length === 1 && row[0] === '' && i >= len) {
+      row = [];
+      return true;
+    }
+    if (rows.length >= maxRows) {
+      truncatedReason = `max_rows (${maxRows})`;
+      return false;
+    }
+    rows.push(row);
+    row = [];
+    return true;
+  };
+
+  while (i < len) {
+    const ch = text[i]!;
+    if (inQuotes) {
+      if (ch === '"') {
+        if (i + 1 < len && text[i + 1] === '"') {
+          field += '"';
+          i += 2;
+        } else {
+          inQuotes = false;
+          i++;
+        }
+      } else {
+        field += ch;
+        i++;
+      }
+      continue;
+    }
+
+    if (ch === '"' && field.length === 0) {
+      inQuotes = true;
+      i++;
+    } else if (ch === delimiter) {
+      pushField();
+      i++;
+    } else if (ch === '\r') {
+      if (i + 1 < len && text[i + 1] === '\n') i += 2;
+      else i++;
+      if (!pushRow()) break;
+    } else if (ch === '\n') {
+      i++;
+      if (!pushRow()) break;
+    } else {
+      field += ch;
+      i++;
+    }
+  }
+
+  if (!truncatedReason && (field.length > 0 || row.length > 0)) {
+    pushRow();
+  }
+  if (!truncatedReason && colCapped) {
+    truncatedReason = `max_cols (${maxCols})`;
+  }
+
+  return { rows, ...(truncatedReason ? { truncatedReason } : {}) };
+}
+
+export class CsvConverter implements DocumentConverter {
+  readonly id = 'csv';
+  readonly priority = PRIORITY_SPECIFIC_FORMAT;
+
+  accepts(_bytes: Buffer, info: StreamInfo): boolean {
+    if (info.detectedContainer !== null && info.detectedContainer !== undefined) return false;
+    const ext = info.extension?.toLowerCase();
+    const mime = info.mimetype?.toLowerCase();
+    return (
+      ext === '.csv' ||
+      ext === '.tsv' ||
+      mime === MIME_CSV ||
+      mime === MIME_TSV
+    );
+  }
+
+  convert(
+    bytes: Buffer,
+    info: StreamInfo,
+    limits: ConversionBudgetLimits,
+  ): DocumentConverterResult {
+    currentConversionBudget()?.check();
+
+    if (bytes.byteLength > limits.maxInputBytes) {
+      throw new DocumentConversionError(
+        'document_limit_exceeded',
+        `Delimited file size (${bytes.byteLength} bytes) exceeds the ${limits.maxInputBytes}-byte limit.`,
+        'Split the CSV/TSV file into smaller chunks under 32 MiB before importing.',
+        'csv_input_size_limit',
+      );
+    }
+
+    const binSig = detectBinarySignature(bytes);
+    if (binSig !== null || detectBinaryNullByte(bytes) !== -1) {
+      throw new DocumentConversionError(
+        'document_unsupported',
+        `File claiming to be CSV/TSV contains binary data (${binSig ?? 'NUL byte'}).`,
+        'Verify the file extension matches its real format and re-export as UTF-8 CSV or TSV.',
+        'csv_binary_payload',
+      );
+    }
+
+    const slice =
+      bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+        ? bytes.subarray(3)
+        : bytes;
+
+    let text: string;
+    try {
+      text = UTF8_FATAL.decode(slice);
+    } catch {
+      throw new DocumentConversionError(
+        'document_unreadable',
+        'CSV/TSV file is not valid UTF-8.',
+        'Re-save the spreadsheet export with UTF-8 encoding and retry.',
+        'csv_invalid_utf8',
+      );
+    }
+
+    const isTsv =
+      info.extension?.toLowerCase() === '.tsv' ||
+      info.mimetype?.toLowerCase() === MIME_TSV;
+    const delimiter = isTsv ? '\t' : ',';
+    const { rows, truncatedReason } = parseDelimitedRows(
+      text,
+      delimiter,
+      limits.maxCsvRows,
+      limits.maxCsvCols,
+    );
+
+    const writer = new BoundedMarkdownWriter({
+      maxBytes: limits.maxOutputBytes,
+      onOverflow: 'truncate',
+    });
+
+    if (rows.length === 0) {
+      writer.appendLine('*(Empty table.)*');
+    } else {
+      const colCount = Math.min(
+        limits.maxCsvCols,
+        Math.max(1, ...rows.map((r) => r.length)),
+      );
+      const pad = (r: string[]): string[] => {
+        const out = r.slice(0, colCount);
+        while (out.length < colCount) out.push('');
+        return out;
+      };
+
+      if (writer.appendTableRow(pad(rows[0]!))) {
+        if (writer.appendLine(`| ${Array.from({ length: colCount }, () => '---').join(' | ')} |`)) {
+          for (let i = 1; i < rows.length; i++) {
+            currentConversionBudget()?.check();
+            if (!writer.appendTableRow(pad(rows[i]!))) break;
+          }
+        }
+      }
+    }
+
+    if (truncatedReason && !writer.truncated) {
+      writer.markTruncated(truncatedReason);
+    }
+
+    const finished = writer.finish();
+    return {
+      markdown: finished.markdown || '*(Empty table.)*',
+      converterId: this.id,
+      convertedFrom: isTsv ? MIME_TSV : MIME_CSV,
+      truncated: finished.truncated,
+      ...(finished.truncatedReason ? { truncatedReason: finished.truncatedReason } : {}),
+    };
+  }
+}

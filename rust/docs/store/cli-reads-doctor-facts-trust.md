@@ -18,8 +18,8 @@ A deferral row is covered when a completed `facts-absorb` job for the same page 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
 | `brain.countRowTrustTiers(table)` | per stored `trust_tier` (a missing one reads `unknown`) the live rows of `facts`, `takes` or `timeline_entries` | `readTrustTierCounts` |
-| `brain.countClaimLiftedRows(table)` | the rows whose `write_origin.channel` is `trust_claim` | the gate on the relower candidate loop |
-| `brain.countLegacyUnknownBySource({ceilings, sourceIds})` | per source, the rows at tier `unknown` at or below the per-table id ceilings (pages, facts, takes, timeline entries), in the optional source scope | `legacyUnknownBySource` |
+| `brain.countClaimLiftedRows(table)` | the rows whose `write_origin.channel` is `trust_claim`, `trust_backfill`, or `trust_relower` with no `owner_decision` | the Rust/TS parity counter for relowerable rows |
+| `brain.countLegacyUnknownBySource({ceilings, sourceIds})` | per source, the unclassified rows at tier `unknown` (excluding rows explicitly lowered/settled with `channel = trust_relower`, `owner_decision`, or `input_lowered`) at or below the per-table id ceilings (pages, facts, takes, timeline entries), in the optional source scope | `legacyUnknownBySource` |
 | `brain.countDerivedFactTaint()` | the fact half of the derived taint share (already a store read; now reached by the doctor; the other tables are `countDerivedRowTaint`, docs/store/trust.md) | `readDerivedTaintShare` |
 
 Every table name is checked against the four modelled tables; any other (`links`, an injected name) is a typed `invalid_argument`. A soft-deleted page leaves the page count only: its facts, takes and timeline entries still count, as on PGLite and Postgres.
@@ -31,7 +31,7 @@ Served in TypeScript, not by a store method:
 
 `trust_scan` (`countUnscannedTrustRows`) now reads takes and timeline entries too (see [trust.md](trust.md)); a row carries its page's source. Only `links` is still refused.
 
-The relower candidates loop of `trust backfill` is classifier SQL and stays a raw read on Rust. It runs only when `countClaimLiftedRows(table)` is above zero, and no Rust writer produces a `trust_claim` origin, so on a Rust brain the loop is skipped. It is filed in `TODOS.md`.
+The relower candidates loop of `trust backfill` is classifier SQL and stays a raw read on Rust. It runs only when `countClaimLiftedRows(table)` is above zero, and no Rust writer produces a `trust_claim`, `trust_backfill`, or `trust_relower` origin, so on a Rust brain the loop is skipped. It is filed in `TODOS.md`.
 
 ## What a fresh Rust brain starts with
 

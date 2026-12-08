@@ -69,7 +69,7 @@ async function recordIdentityReads<T>(engine: BrainEngine, fn: () => Promise<T>)
     target[name] = function (this: unknown, ...args: unknown[]) { reads.push(label(args)); return original.apply(this, args); };
   };
   wrap('readPersistenceBrainId', () => 'brain');
-  wrap('readLocalWriterRow', args => ((args[1] as Parameters<BrainEngine['readLocalWriterRow']>[1])?.lock ? 'writer(lock)' : 'writer'));
+  wrap('readLocalWriterRow', args => ((args[1] as { lock?: boolean } | undefined)?.lock ? 'writer(lock)' : 'writer'));
   try {
     return { result: await fn(), reads };
   } finally {

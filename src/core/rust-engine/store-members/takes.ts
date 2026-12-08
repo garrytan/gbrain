@@ -1,12 +1,12 @@
 /**
- * Takes members (BrainEngine addTakesBatch, listTakes, searchTakes, searchTakesVector, updateTake, supersedeTake, resolveTake,
- * getScorecard, getCalibrationCurve, addSynthesisEvidence, listActiveTakesForPages, matchTakeRows, deleteTakeRows).
- * The store keeps the `takes` and `synthesis_evidence` rows (rust/docs/store/takes.md). This shell does what the shared SQL module does before its
+ * Takes members (BrainEngine addTakesBatch, listTakes, searchTakes, updateTake, supersedeTake, resolveTake,
+ * getScorecard, getCalibrationCurve, addSynthesisEvidence, listActiveTakesForPages). The store keeps the `takes` and
+ * `synthesis_evidence` rows (rust/docs/store/takes.md). This shell does what the shared SQL module does before its
  * statement runs (weight normalization, defaults, limit clamps, the GBrainErrors), so both engines say the same thing.
  *
- * A read-eligibility policy is honoured whole: the store hides the takes of soft-deleted and quarantined pages, as
- * `projectionEligibleSql` always does, and applies the trust floor and flag suppression over the tier each take write
- * stamped (rust/crates/gbrain-store/src/takes/trust.rs) and the take's write-gate receipts.
+ * A read-eligibility policy is honoured without `floor` and `suppressFlagged`: the store hides the takes of
+ * soft-deleted and quarantined pages, as `projectionEligibleSql` always does. A trust floor or flag suppression
+ * refuses (the store keeps no trust tiers or write-gate receipts for takes).
  */
 import { clampSearchLimit } from '../../engine.ts';
 import type {
@@ -21,10 +21,10 @@ import type { SearchOpts } from '../../types.ts';
 import { GBrainError } from '../../types.ts';
 import { refuseMember, storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
 
-/** Page-read options these members accept and that change nothing here, as the takes SQL never reads them (trust applies through `eligibility`). */
+/** Page-read options these members accept and that change nothing here (no trust tiers or chunk safety on takes). */
 const IGNORED_READ_OPTIONS = ['minTrust', 'suppressFlagged', 'requireSafeChunks'] as const;
 
-/** `SearchOpts` keys that do not change which takes `searchTakes` and `searchTakesVector` return (their SQL never reads them). */
+/** `SearchOpts` keys that do not change which takes `searchTakes` returns (its SQL never reads them). */
 const SEARCH_IGNORED = [
   ...IGNORED_READ_OPTIONS,
   'offset', 'onVectorPoolMeta', 'vectorLegacyGuard', 'hnswIterativeScan', 'cjkKeyword', 'onKeywordIncomplete',
@@ -255,9 +255,3 @@ export const listActiveTakesForPages: StoreMember<[pageIds: number[], opts?: { t
     for (const take of rows) out.get(take.page_id)?.push(toTake(take));
     return out;
   };
-
-// The count and list reads of takes, salience and code edges (engine-sql/takes-reads.ts).
-export * from './takes-reads.ts';
-
-// The take proposal queue of propose_takes and `gbrain takes propose` (engine-sql/take-proposals.ts).
-export * from './take-proposals.ts';

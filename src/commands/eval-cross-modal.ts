@@ -22,7 +22,9 @@ import { tmpdir } from 'os';
 import { createHash } from 'crypto';
 
 import { gbrainPath, loadConfig } from '../core/config.ts';
-import { configureGateway, getChatModel, isAvailable } from '../core/ai/gateway.ts';
+import { configureGateway, getChatFallbackChain, getChatModel, isAvailable } from '../core/ai/gateway.ts';
+import { getRecipe } from '../core/ai/recipes/index.ts';
+import { PROVIDER_TIER_DEFAULTS } from '../core/model-config.ts';
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 import { runWithLimit } from '../core/worker-pool.ts';
 import { resolveCycleDefault, cycleDefaultSuffix } from '../core/eval/cycle-default.ts';
@@ -30,6 +32,7 @@ import {
   DEFAULT_DIMENSIONS,
   DEFAULT_SLOTS,
   estimateCost,
+  estimateSlotCallMicros,
   runEval,
 } from '../core/cross-modal-eval/runner.ts';
 import type {
@@ -59,7 +62,7 @@ REQUIRED (batch mode, v0.40.1.0 Track D / T3):
                            are filtered out. Mutually exclusive with --task.
 
 BATCH FLAGS:
-  --limit N                Slice the first N rows (default 10).
+  --limit N                Slice the first N rows (default up to 10, capped to fit --max-usd when --limit and --yes are omitted).
   --concurrent N           Semaphore cap; max N questions in-flight at once
                            (default 3, ceiling = 3 questions x 3 model slots =
                            9 parallel API calls). Per D6.
@@ -311,20 +314,97 @@ export function substituteUnavailableDefaultSlots(
   log: (line: string) => void = line => { process.stderr.write(line); },
 ): SlotConfig[] {
   let fallback: string | null = null;
+  let fallbackChain: string[] = [];
   try {
     const configured = getChatModel();
     if (isAvailable('chat', configured)) fallback = configured;
+    fallbackChain = getChatFallbackChain().filter(m => isAvailable('chat', m));
   } catch {
     /* gateway unconfigured — leave the defaults in place */
   }
   if (!fallback) return slots;
+
+  const providerFamily = (modelId: string): string | null => {
+    const p = splitProviderModelId(modelId).provider;
+    return p === 'claude-cli' ? 'anthropic' : p;
+  };
+  const canonicalModelKey = (modelId: string): string => {
+    const { provider, model } = splitProviderModelId(modelId);
+    const resolvedModel = (provider ? getRecipe(provider)?.aliases?.[model] : undefined) ?? model;
+    const fam = providerFamily(modelId);
+    return fam ? `${fam}:${resolvedModel}` : resolvedModel;
+  };
+
+  const usedModelKeys = new Set<string>();
+  const usedProviders = new Set<string>();
+  for (const s of slots) {
+    if (explicit[s.id] || isAvailable('chat', s.model)) {
+      usedModelKeys.add(canonicalModelKey(s.model));
+      const p = providerFamily(s.model);
+      if (p) usedProviders.add(p);
+    }
+  }
+
+  const providerDeepDefaults: string[] = [];
+  const providerReasoningDefaults: string[] = [];
+  const availableFamilies = new Set<string>();
+  for (const s of slots) {
+    if (isAvailable('chat', s.model)) {
+      const fam = providerFamily(s.model);
+      if (fam) availableFamilies.add(fam);
+    }
+  }
+  for (const entry of PROVIDER_TIER_DEFAULTS) {
+    const deep = entry.tiers('deep');
+    if (isAvailable('chat', deep)) {
+      providerDeepDefaults.push(deep);
+      const fam = providerFamily(deep);
+      if (fam) availableFamilies.add(fam);
+    }
+    const reasoning = entry.tiers('reasoning');
+    if (isAvailable('chat', reasoning)) providerReasoningDefaults.push(reasoning);
+  }
+  const hasMultiKeyedProviders = availableFamilies.size >= 2;
+
+  const pickSubstitute = (): { model: string; viaConfigured: boolean } => {
+    // 1. Prefer an available model from a provider family not yet on the panel
+    //    so multi-provider installs (e.g. OpenAI + Anthropic) keep distinct
+    //    judges instead of duplicating the configured chat model across slots.
+    for (const candidate of [fallback!, ...fallbackChain, ...providerDeepDefaults]) {
+      const p = providerFamily(candidate);
+      if (p && !usedProviders.has(p) && !usedModelKeys.has(canonicalModelKey(candidate))) {
+        return { model: candidate, viaConfigured: candidate === fallback };
+      }
+    }
+    // 2. Next, prefer a configured/fallback model (and secondary tier when
+    //    multiple provider families are keyed, e.g. Google + Anthropic) whose
+    //    canonical model is not yet assigned to another slot.
+    const distinctCandidates = hasMultiKeyedProviders
+      ? [fallback!, ...fallbackChain, ...providerDeepDefaults, ...providerReasoningDefaults]
+      : [fallback!, ...fallbackChain];
+    for (const candidate of distinctCandidates) {
+      if (!usedModelKeys.has(canonicalModelKey(candidate))) {
+        return { model: candidate, viaConfigured: candidate === fallback };
+      }
+    }
+    // 3. Single-provider last resort: use the configured chat model (#4636).
+    return { model: fallback!, viaConfigured: true };
+  };
+
   return slots.map(s => {
     if (explicit[s.id] || isAvailable('chat', s.model)) return s;
+    const chosen = pickSubstitute();
+    usedModelKeys.add(canonicalModelKey(chosen.model));
+    const chosenProvider = providerFamily(chosen.model);
+    if (chosenProvider) usedProviders.add(chosenProvider);
+    const desc = chosen.viaConfigured
+      ? `the configured chat model ${chosen.model}`
+      : `available provider model ${chosen.model}`;
     log(
       `[eval cross-modal] slot ${s.id} default ${s.model} has no usable provider here; ` +
-      `using the configured chat model ${fallback} instead (#4636).\n`,
+      `using ${desc} instead (#4636).\n`,
     );
-    return { ...s, model: fallback as string };
+    return { ...s, model: chosen.model };
   });
 }
 
@@ -757,9 +837,41 @@ function readBatchRows(path: string): BatchReadResult {
   return { rows, upstream_errors, malformed_count };
 }
 
+/**
+ * Gate batch correction retries against the remaining --max-usd headroom when
+ * --yes was not passed so a malformed slot retry cannot push spend above cap.
+ * Uses unrounded integer microdollars for both baseline and retries and denies
+ * retries when the retrying slot or any baseline slot is unpriced.
+ */
+function makeBatchRetryBudgetGate(
+  maxUsd: number,
+  slots: SlotConfig[],
+  rowsCount: number,
+  cycles: number,
+  maxTokens: number,
+): (slot: SlotConfig) => boolean {
+  if (!Number.isFinite(maxUsd) || maxUsd <= 0) return () => false;
+  const maxMicros = Math.floor(maxUsd * 1_000_000 + 1e-6);
+  let baselinePerCycleMicros = 0;
+  for (const s of slots) {
+    const micros = estimateSlotCallMicros(s, maxTokens);
+    if (micros === null) return () => false;
+    baselinePerCycleMicros += micros;
+  }
+  const effectiveCycles = Math.min(3, Math.max(1, Math.floor(cycles)));
+  let remainingMicros = Math.max(0, maxMicros - baselinePerCycleMicros * effectiveCycles * rowsCount);
+  return (slot: SlotConfig) => {
+    const retryMicros = estimateSlotCallMicros(slot, maxTokens);
+    if (retryMicros === null || retryMicros > remainingMicros) return false;
+    remainingMicros -= retryMicros;
+    return true;
+  };
+}
+
 async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promise<number> {
   // Defaults specific to batch mode.
-  const limit = parsed.limit ?? 10;
+  const DEFAULT_BATCH_LIMIT = 10;
+  let limit = parsed.limit ?? DEFAULT_BATCH_LIMIT;
   const concurrent = parsed.concurrent ?? 3;
   const cycles = parsed.cycles ?? 1; // default 1 in batch to bound cost
   const dimensions = parsed.dimensions ?? DEFAULT_DIMENSIONS;
@@ -778,9 +890,15 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
     );
     return 1;
   }
+  if (cycles < 1 || cycles > 3) {
+    process.stderr.write(
+      `Error: --cycles must be between 1 and 3 (got ${cycles}).\n`,
+    );
+    return 1;
+  }
 
-  // Read + slice rows BEFORE configuring the gateway so a malformed batch
-  // file fails fast without spending any setup time.
+  // Read rows BEFORE configuring the gateway so a malformed batch file
+  // fails fast without spending any setup time.
   let rows: BatchRow[];
   let upstreamErrors: UpstreamErrorRow[];
   let malformedCount: number;
@@ -800,7 +918,6 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
     process.stderr.write(`Error: --batch file has zero usable rows\n`);
     return 1;
   }
-  if (limit < rows.length) rows = rows.slice(0, limit);
 
   // Configure gateway (same path as single-task mode). When runEval is
   // injected (test mode), skip the gateway availability gate — the injected
@@ -824,9 +941,32 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
     });
   }
 
-  // Pre-flight cost estimate. Refuse if over --max-usd without --yes.
+  // Pre-flight cost estimate. When --limit and --yes are both omitted, fit the
+  // implicit batch size under --max-usd (keeping the $5 default guard intact,
+  // while explicit --limit and --yes runs such as the nightly probe keep 10).
   const perQuestion = estimateCost(slots, cycles, maxTokens);
-  const estTotal = perQuestion.perRunMaxUSD * rows.length;
+  if (parsed.limit === undefined && !parsed.yes && perQuestion.perRunMaxUSD > 0) {
+    const perQMicros = Math.round(perQuestion.perRunMaxUSD * 1e6);
+    const maxMicros = Math.floor(maxUsd * 1e6 + 1e-6);
+    let budgetFit = Number.isFinite(maxMicros) && perQMicros > 0
+      ? Math.min(limit, Math.floor(maxMicros / perQMicros))
+      : limit;
+    while (budgetFit > 0 && Math.round(budgetFit * perQuestion.perRunMaxUSD * 1e6) / 1e6 > maxUsd) {
+      budgetFit--;
+    }
+    if (budgetFit >= 1 && budgetFit < limit) {
+      if (rows.length > budgetFit) {
+        process.stderr.write(
+          `[eval cross-modal batch] capping implicit --limit from ${limit} to ${budgetFit} to fit --max-usd $${maxUsd.toFixed(2)} ` +
+          `(pass --limit ${limit} --yes or raise --max-usd to score all ${Math.min(limit, rows.length)}).\n`,
+        );
+      }
+      limit = budgetFit;
+    }
+  }
+  if (limit < rows.length) rows = rows.slice(0, limit);
+
+  const estTotal = Math.round(perQuestion.perRunMaxUSD * rows.length * 1e6) / 1e6;
   process.stderr.write(
     `[eval cross-modal batch] estimated cost: ~$${estTotal.toFixed(2)} ` +
     `for ${rows.length} questions x ${cycles} cycle(s) x 3 slots ` +
@@ -847,6 +987,7 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
   // end of the batch (per D10 — keeps ~/.gbrain/eval-receipts/ clean).
   const batchTempDir = mkdtempSync(join(tmpdir(), 'gbrain-batch-receipts-'));
   const runEvalFn = opts.runEval ?? runEval;
+  const canRetry = parsed.yes ? undefined : makeBatchRetryBudgetGate(maxUsd, slots, rows.length, cycles, maxTokens);
 
   try {
     const results = await runWithLimit({
@@ -867,6 +1008,7 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
           cycles,
           receiptDir: batchTempDir,
           maxTokens,
+          ...(canRetry ? { canRetry } : {}),
         });
       },
     });

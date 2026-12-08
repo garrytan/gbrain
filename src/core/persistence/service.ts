@@ -7,7 +7,7 @@ import type { GBrainConfig } from '../config.ts';
 import { OperationError } from '../ops/contract.ts';
 import { isPhysicalRootDirectoryChangedMessage, relocatedRootTransferFix } from './physical-root-record.ts';
 import { LANE_BUSY, PersistenceConsumer, type PersistenceConsumerLike, type PrepareMutation } from './consumer.ts';
-import { ownerSocketRole, WaiterOnlyConsumer, type ElectedOwner } from './consumer-election.ts';
+import { WaiterOnlyConsumer, type ElectedOwner } from './consumer-election.ts';
 import { RESIDENT_CONSUMER_KINDS, startConsumerHeartbeat, type ConsumerHeartbeat } from './consumer-heartbeat.ts';
 import { enginePoolStats } from '../postgres-engine/pool-stats.ts';
 import { claimOwnerKind, isOneShotCommand } from './claim-phase.ts';
@@ -29,7 +29,6 @@ import { writeSwitchOn } from './switches.ts';
 import { pendingWriteHint } from './health.ts';
 import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
 import { receiptDeliveredHint } from './connector-errors.ts';
-import { nullUnlessCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { PgAccessReason } from '../pg-access-classify.ts';
 import { contentRefusalFromReceipt } from '../import-screen.ts';
 import { fenceIssuesFromDetail, fenceLocationFromDetail } from '../fence-repair/refusal.ts';
@@ -38,6 +37,7 @@ import { heldFileDiagnostic, storedCheckoutRefusal } from './verb-errors.ts';
 import { isMissingPageMessage } from './page-identity.ts';
 import { registerPersistenceConsumerConfig } from '../embedding-disabled.ts';
 import { sharedFileAudienceReason } from './publication-failure.ts';
+import { storedEditRefusal } from './page-edit.ts';
 
 interface Service { consumer: PersistenceConsumerLike; heartbeat?: ConsumerHeartbeat; stopping: boolean; unregisterStop?: () => void; unregisterReopen?: () => void; }
 const services = new WeakMap<BrainEngine, Service>();
@@ -151,8 +151,7 @@ export function startPersistenceConsumer(engine: BrainEngine, config: GBrainConf
   const oneShot = isOneShotCommand() && kind !== 'serve' && !RESIDENT_CONSUMER_KINDS.includes(kind) ? { waiting: () => (settledWaiters.get(engine)?.size ?? 0) > 0 } : undefined;
   const full = () => new PersistenceConsumer(engine, config, preparePersistedMutation,
     { drainNotice: kind === 'serve', oneShot, onSettled: row => { recordSettlement(engine); rememberSettled(engine, row.id); for (const listener of settledWaiters.get(engine)?.get(row.id) ?? []) listener(row); } });
-  // A Rust engine follows its owner role (consumer-election.ts): only the process that owns the store consumes.
-  const service: Service = (kind !== 'serve' && RESIDENT_CONSUMER_KINDS.includes(kind) && engine.kind === 'postgres') || ownerSocketRole(engine) !== undefined
+  const service: Service = kind !== 'serve' && RESIDENT_CONSUMER_KINDS.includes(kind) && engine.kind === 'postgres'
     ? { consumer: new WaiterOnlyConsumer(engine, config, full, { kind, hostId: hostIdFor(engine), pool: () => enginePoolStats(engine),
       // GST-4230: the operator's autopilot pause holds the daemon and its workers, so neither takes over the owner's writes.
       ...(kind === 'autopilot' || kind === 'jobs' ? { held: autopilotPauseReason } : {}) }), stopping: false }
@@ -310,8 +309,6 @@ export async function awaitWrite(engine: BrainEngine, row: WriteRequest, config:
       const read = await readProgress(engine, id, deadline - performance.now());
       if ('cancelled' in read) continue;
       if ('error' in read) {
-        // An engine that does not serve the progress read refuses by name; polling it again cannot succeed.
-        rethrowCapabilityRefusal(read.error);
         failure = { error: read.error, attempts: (failure?.attempts ?? 0) + 1 };
         const { classifyPgAccessError } = await import('../pg-access-classify.ts');
         if (FATAL_READ_REASONS.includes(classifyPgAccessError(read.error).reason)) break;
@@ -345,7 +342,7 @@ export async function awaitWrite(engine: BrainEngine, row: WriteRequest, config:
   if (handed) row = handed;
   // A stopped wait then reads the receipt once, so a write that committed meanwhile is banked rather than reported pending.
   if (!isTerminal(row) && opts.signal?.aborted && !service.stopping) {
-    const latest = await getWriteRequestProgress(engine, id).catch(nullUnlessCapabilityRefusal);
+    const latest = await getWriteRequestProgress(engine, id).catch(() => null);
     if (latest) row = { ...row, ...latest };
     if (isTerminal(row)) return { kind: 'terminal', row: await getWriteRequestById(engine, id).catch(() => null) ?? row };
   }
@@ -458,6 +455,8 @@ export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number 
   if (audience) error.reason = audience;
   const checkout = isTerminal(row) ? storedCheckoutRefusal((row.error_detail as { origin?: unknown } | null | undefined)?.origin, row.source_id, row.slug || null) : undefined;
   if (checkout) Object.assign(error, { suggestion: checkout.suggestion, fix: checkout.fix, detail: checkout.detail, docs: checkout.docs });
+  const editRef = isTerminal(row) ? storedEditRefusal(row.error_detail) : undefined;
+  if (editRef) Object.assign(error, { ...(editRef.detail ? { detail: editRef.detail } : {}), ...(editRef.suggestion ? { suggestion: editRef.suggestion } : {}), docs: editRef.docs });
   // GST-2462 (D2): a page whose file left git can still be narrowed: name the page rule, not only the ghost-page repair (which deletes it).
   if (isTerminal(row) && reason === 'source_changed' && (row.error_detail as { origin?: unknown } | null | undefined)?.origin === 'canonical_file_missing') error.suggestion = `${error.suggestion} The page's file is gone, so a visibility edit cannot publish; to narrow who reads it without restoring the file, add a page rule on the brain host: gbrain access rule add --slug ${row.slug} --readers <member> --source ${row.source_id} (it previews; --yes applies, and removing the rule undoes it). See docs/guides/write-refusals.md#canonical_file_missing.`;
   // #6317 (B1b): a waiter-only process names the owner that publishes for it, so the caller is told who holds the write instead of polling blind.
@@ -485,12 +484,6 @@ export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number 
   // extraction's locked check, may hold one): it gets the plain refusal, as factWithdrawnRefusal answers it.
   const withdrawn = isTerminal(row) && row.authority?.remote === false ? withdrawnFromDetail(row.error_detail) : undefined;
   if (withdrawn) error.withdrawn = withdrawn;
-  // An engine's typed capability refusal: the waiter's error names the member and capability the way the refusal did
-  // (rust-engine/errors.ts), so a caller classifies it as that refusal. The message already names both.
-  const refusal = reason === 'engine_capability_missing' ? row.error_detail as { origin?: unknown; member?: unknown; capability?: unknown } | null | undefined : null;
-  if (isTerminal(row) && refusal?.origin === 'engine_capability' && typeof refusal.member === 'string' && typeof refusal.capability === 'string') {
-    Object.assign(error, { reason: refusal.capability, detail: `member=${refusal.member} capability=${refusal.capability} outcome=none written=nothing` });
-  }
   if (reason === 'page_identity_changed' && isMissingPageMessage(row.error_message)) error.canonical = 'page_not_found';
   error.receiptFields = { operation: row.operation, source_id: row.source_id, slug: row.slug || null, principal_kind: row.principal_kind, principal_id: row.principal_id };
   error.writeRequest = receipt as WriteReceipt;

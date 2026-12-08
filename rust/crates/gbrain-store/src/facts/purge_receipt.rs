@@ -36,7 +36,7 @@ use crate::chunks::read_chunks;
 use crate::cli_reads::pg_text::pg_lower;
 use crate::error::{INVALID_ARGUMENT, Result, StoreError};
 use crate::facts::purge::outcome_marker;
-use crate::facts::{fact_fingerprint, fact_normalize, invalid, source_rows};
+use crate::facts::{invalid, source_rows};
 use crate::generations::hop_limit;
 use crate::keys;
 use crate::kv::scan_prefix;
@@ -45,6 +45,7 @@ use crate::page_body::body_storage_columns;
 use crate::pages::{PageRecord, all_pages, read_page_by_id, versions_of};
 use crate::takes::all_takes;
 use crate::timeline::TimelineRecord;
+use crate::trust::fingerprint::WithdrawalMatcher;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -281,10 +282,11 @@ impl Store {
         )?;
         let all = q.subject == "*";
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let facts = source_rows(&*read, &q.source_id)?
             .iter()
             .filter(|f| {
-                fact_fingerprint(&f.fact) == q.fact_hash
+                matcher.current(&f.fact) == q.fact_hash
                     && (all || f.entity_slug.as_deref() == Some(q.subject.as_str()))
                     && !outcome_marker(f)
             })
@@ -296,7 +298,7 @@ impl Store {
                 pages
                     .get(&t.page_id)
                     .is_some_and(|p| all || p.slug == q.subject)
-                    && fact_fingerprint(&t.claim) == q.fact_hash
+                    && matcher.current(&t.claim) == q.fact_hash
             })
             .count();
         Ok(json!({ "facts": facts, "takes": takes }))
@@ -319,8 +321,9 @@ impl Store {
             ],
         )?;
         let target = to_halfvec(&parse_vector(&q.embedding)?, None)?;
-        let claim = fact_normalize(&q.fact);
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
+        let claim = matcher.normalize(&q.fact);
         let mut ranked: Vec<(f64, u64, bool)> = Vec::new();
         for row in source_rows(&*read, &q.source_id)? {
             let Some(vector) = row.embedding.as_deref() else {
@@ -336,7 +339,7 @@ impl Store {
                     target.len()
                 )));
             }
-            let contains = fact_normalize(&row.fact).contains(&claim);
+            let contains = matcher.normalize(&row.fact).contains(&claim);
             ranked.push((cosine_distance(vector, &target), row.id, contains));
         }
         ranked.sort_by(|(da, a, _), (db, b, _)| {

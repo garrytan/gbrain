@@ -34,6 +34,8 @@ export interface OriginTarget {
   scope?: SyncOriginScope | null;
 }
 
+interface TargetRow { id: number; slug: string; source_path: string | null; deleted_at: unknown }
+
 /** The read-only preview of the origin-twin repair, which names the page that keeps the file. */
 export function originTwinsFix(sourceId: string) {
   return readFix(`Previews which page of source ${sourceId} keeps each shared origin; read-only.`, { argv: ['gbrain', 'repair', 'origin-twins', '--source', sourceId] });
@@ -75,11 +77,10 @@ function gitRootOf(path: string): string | null {
 }
 
 /** The origin form of a source pinned to source-root slugs at a subdirectory of its repository; undefined otherwise. */
-async function originScopeOf(tx: BrainEngine, sourceId: string): Promise<SyncOriginScope | undefined> {
-  const source = await tx.getSource(sourceId);
-  // `config->>'slug_root_mode'` of a config that is not an object (a jsonb scalar) is NULL.
-  const config = source?.config, mode = config && typeof config === 'object' && !Array.isArray(config) ? (config as Record<string, unknown>).slug_root_mode : null;
-  return sourceOriginScope(sourceId, source?.local_path ?? null, typeof mode === 'string' ? mode : null);
+async function originScopeOf(tx: Exec, sourceId: string): Promise<SyncOriginScope | undefined> {
+  const [source] = await tx.executeRaw<{ local_path: string | null; mode: string | null }>(
+    "SELECT local_path, config->>'slug_root_mode' AS mode FROM sources WHERE id=$1", [sourceId]);
+  return sourceOriginScope(sourceId, source?.local_path ?? null, source?.mode ?? null);
 }
 
 /** `originScopeOf` from a source's `local_path` and `config.slug_root_mode`, for a caller that already has the source row. */
@@ -115,7 +116,9 @@ function sameOrigin(recorded: string, recordedSlug: string | undefined, origin: 
  */
 export async function assertOriginUnclaimed(tx: BrainEngine, target: OriginTarget): Promise<void> {
   if (!(tx as { _heldPageKeys?: unknown })._heldPageKeys) throw new Error('assertOriginUnclaimed requires engine.transaction(): the origin lock and the write must commit together');
-  const row = await tx.readPageOrigin({ sourceId: target.sourceId, pageId: target.pageId, slug: target.slug });
+  const [row] = target.pageId != null
+    ? await tx.executeRaw<TargetRow>('SELECT id, slug, source_path, deleted_at FROM pages WHERE id=$1 AND source_id=$2', [target.pageId, target.sourceId])
+    : target.slug ? await tx.executeRaw<TargetRow>('SELECT id, slug, source_path, deleted_at FROM pages WHERE source_id=$1 AND slug=$2', [target.sourceId, target.slug]) : [];
   const origin = target.sourcePath ?? row?.source_path ?? null;
   if (!origin || row && row.deleted_at != null && !target.revive) return;
   const scope = target.scope === undefined ? await originScopeOf(tx, target.sourceId) : target.scope ?? undefined;
@@ -124,7 +127,12 @@ export async function assertOriginUnclaimed(tx: BrainEngine, target: OriginTarge
   const prefix = scope?.slugMode === 'source-root' && scope.scope ? `${scope.scope}/` : null;
   const forms = [origin, ...(prefix ? [prefix + origin] : []), ...(prefix && origin.startsWith(prefix) ? [origin.slice(prefix.length)] : [])];
   const spellings = [...new Set(forms.map(originKey))].sort();
-  const holders = (await tx.listOriginClaims(target.sourceId, spellings, { lockKeys: [...new Set(forms.map(lockKey))].sort(), excludePageId: row ? Number(row.id) : null }))
+  for (const key of [...new Set(forms.map(lockKey))].sort()) {
+    await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`gbrain:origin:${JSON.stringify([target.sourceId, key])}`]);
+  }
+  const pathSql = process.platform === 'win32' ? "lower(replace(source_path,chr(92),'/'))=ANY($2::text[])" : 'source_path=ANY($2::text[])';
+  const holders = (await tx.executeRaw<{ slug: string; source_path: string }>(
+    `SELECT slug, source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND ${pathSql} AND id<>$3 ORDER BY slug`, [target.sourceId, spellings, row?.id ?? -1]))
     .filter(holder => sameOrigin(holder.source_path, holder.slug, origin, slug, scope));
   if (holders.length) throw originAlreadyClaimed(target.sourceId, origin, holders.map(holder => holder.slug), slug);
 }
@@ -137,9 +145,13 @@ export async function assertOriginUnclaimed(tx: BrainEngine, target: OriginTarge
  */
 export async function bindOrigin(tx: BrainEngine, target: OriginTarget & { sourcePath: string; onlyIfUnset?: boolean; liveOnly?: boolean }): Promise<number> {
   await assertOriginUnclaimed(tx, target);
+  const by = target.pageId != null ? 'id=$2' : 'slug=$2';
+  const params = [target.sourceId, target.pageId ?? target.slug, target.sourcePath];
   try {
-    return await tx.bindPageOrigin({ sourceId: target.sourceId, pageId: target.pageId, slug: target.slug, sourcePath: target.sourcePath,
-      onlyIfUnset: target.onlyIfUnset, liveOnly: target.liveOnly });
+    const changed = (await tx.executeRaw(`UPDATE pages SET source_path=$3 WHERE source_id=$1 AND ${by} AND ${target.onlyIfUnset ? 'source_path IS NULL' : 'source_path IS DISTINCT FROM $3'}`
+      + `${target.liveOnly ? ' AND deleted_at IS NULL' : ''} RETURNING id`, params)).length;
+    await tx.executeRaw(`UPDATE pages SET database_only_reason=NULL WHERE source_id=$1 AND ${by} AND source_path=$3 AND database_only_reason='origin_twin'`, params);
+    return changed;
   } catch (error) {
     throw classifyOriginUniqueViolation(error, target) ?? error;
   }
@@ -147,7 +159,8 @@ export async function bindOrigin(tx: BrainEngine, target: OriginTarget & { sourc
 
 /** Every soft-deleted page `restorePage(slug, opts)` would revive, guarded (a restore without a source revives the slug in every source). */
 export async function assertRevivalUnclaimed(tx: BrainEngine, slug: string, sourceId?: string): Promise<void> {
-  const rows = await tx.listRevivalPages(slug, sourceId ?? null);
+  const rows = await tx.executeRaw<{ id: number; source_id: string }>(
+    'SELECT id, source_id FROM pages WHERE slug=$1 AND deleted_at IS NOT NULL AND ($2::text IS NULL OR source_id=$2) ORDER BY source_id', [slug, sourceId ?? null]);
   for (const row of rows) await assertOriginUnclaimed(tx, { sourceId: row.source_id, pageId: Number(row.id), revive: true });
 }
 
@@ -162,10 +175,8 @@ export function pickCanonicalOrigin<T extends { slug: string }>(pages: readonly 
   return canonical.length === 1 ? canonical[0]! : { ambiguous: pages.map(page => page.slug).sort() };
 }
 
-export async function canonicalOriginPage(engine: Pick<BrainEngine, 'listLiveOriginPages' | 'listOriginClaimants'>, sourceId: string, sourcePath: string): Promise<{ id: number; slug: string } | { ambiguous: string[] } | null> {
-  // Typed reads (the live pages recording the origin, then their slugs); the slug order never reaches output: pickCanonicalOrigin sorts the ambiguous slugs itself and a single row has no order.
-  const live = await engine.listLiveOriginPages(sourceId, [sourcePath]);
-  if (!live.length) return null;
-  const claimants = await engine.listOriginClaimants(sourceId, live.map(page => page.id));
-  return pickCanonicalOrigin(claimants.map(row => ({ id: Number(row.id), slug: row.slug })).sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)), sourcePath);
+export async function canonicalOriginPage(engine: Exec, sourceId: string, sourcePath: string): Promise<{ id: number; slug: string } | { ambiguous: string[] } | null> {
+  const rows = await engine.executeRaw<{ id: number; slug: string }>(
+    'SELECT id, slug FROM pages WHERE source_id=$1 AND source_path=$2 AND deleted_at IS NULL ORDER BY slug', [sourceId, sourcePath]);
+  return pickCanonicalOrigin(rows.map(row => ({ id: Number(row.id), slug: row.slug })), sourcePath);
 }

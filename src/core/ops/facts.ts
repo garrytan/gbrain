@@ -60,6 +60,7 @@ import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { parseSinceParam } from '../facts/since-parse.ts';
 import { callerSessionKey } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { groupFactsByEntity, parseQuestionParam, QUESTION_MAX_CHARS, questionRecallNotices, rankFactsByQuestion, namesakesOrMerge, unlinkedNamesakes, type EntityCandidate, type QuestionRecall } from '../facts/question-recall.ts';
 
 // ============================================================
@@ -212,6 +213,7 @@ const extract_facts: Operation = {
       ...(r.withdrawn_skipped ? { withdrawn_skipped: r.withdrawn_skipped } : {}),
       ...(r.refused?.length ? { refused: r.refused } : {}),
       ...(r.would_dedup_same_page ? { would_dedup_same_page: r.would_dedup_same_page } : {}),
+      ...(r.dedup_vetoed ? { dedup_vetoed: r.dedup_vetoed } : {}),
       ...hintAccounting,
     };
   },
@@ -425,9 +427,8 @@ const recall: Operation = {
     const queryText = typeof p.query === 'string' && p.query.trim().length > 0 ? p.query.trim() : null;
     // #10225: a query with no fact selector ranks facts by the query instead of returning the newest ones.
     const explicitQuestion = parseQuestionParam(p);
-    // Sync 21: master kept the newest-facts read on an engine without raw SQL (`lacksRawSql`, the Rust brain). The trunk's Rust store serves every
-    // read the ranking makes through typed members (remote-access-matrix 'recall query' answers the same on the Rust arm), so every engine ranks.
-    const question = explicitQuestion ?? (queryText && !entityParam && !sessionParam && !since && p.supersessions !== true
+    // An engine without raw SQL (Rust) cannot rank, so a plain query there keeps the newest-facts read.
+    const question = explicitQuestion ?? (queryText && !entityParam && !sessionParam && !since && p.supersessions !== true && !lacksRawSql(ctx.engine)
       ? queryText.slice(0, QUESTION_MAX_CHARS) : null);
     let ranking: QuestionRecall | null = null;
     // Shared per-source opts for the fact-list arms (visibility, grep and the
@@ -708,11 +709,12 @@ const dropAll = <T>(items: T[]) => ({ items: [] as T[], meta: { budget: 0, used:
  * wrote) of the facts a pack or delta delivers, in one batched read keyed by
  * the facts' own ids, so hot memory (and every MCP `_meta`) stays unchanged.
  * Fail-soft like the rest of the pack: a failed read leaves `provenance` null.
- * Exported for test/engine-parity/fact-provenance.test.ts.
  */
-export async function withProvenance<T extends { id: number }>(engine: BrainEngine, sourceId: string, facts: T[]): Promise<Array<T & { provenance: string | null }>> {
+async function withProvenance<T extends { id: number }>(engine: BrainEngine, sourceId: string, facts: T[]): Promise<Array<T & { provenance: string | null }>> {
   if (facts.length === 0) return [];
-  const rows = await engine.listFactProvenance(sourceId, facts.map((f) => f.id)).catch(() => []);
+  const rows = await engine.executeRaw<{ id: number | string; source: string | null }>(
+    'SELECT id, source FROM facts WHERE source_id = $1 AND id = ANY($2::bigint[])', [sourceId, facts.map((f) => f.id)],
+  ).catch(() => []);
   const byId = new Map(rows.map((r) => [Number(r.id), r.source]));
   return facts.map((f) => ({ ...f, provenance: byId.get(f.id) ?? null }));
 }
@@ -796,7 +798,7 @@ const context_pack: Operation = {
         entities: names,
         sources: walk.sources,
         entityRefs: refs,
-        sessionId: typeof p.session_id === 'string' ? p.session_id : undefined,
+        sessionId: typeof p.session_id === 'string' ? p.session_id : ctx.sessionId,
         includePrivate,
         maxEntities: PACK_DEFAULT_MAX_ENTITIES,
         eligibility,
@@ -929,7 +931,7 @@ const context_pack: Operation = {
         ...(c.references_unavailable ? { references_unavailable: c.references_unavailable } : {}),
       })),
       open_threads,
-      facts: (ctx.remote === false ? rawFacts.slice(0, facts.length) : facts).map((f) => ({
+      facts: (ctx.remote === false ? (() => { const byId = new Map(rawFacts.map((r) => [r.id, r])); return facts.map((f) => byId.get(f.id) ?? f); })() : facts).map((f) => ({
         fact: f.fact,
         kind: f.kind,
         entity_slug: f.entity_slug,
@@ -942,6 +944,8 @@ const context_pack: Operation = {
         provenance: f.provenance,
         ...(f.trust_tier ? { trust_tier: f.trust_tier, origin: f.origin } : {}),
         ...(f.quoted ? { quoted: f.quoted } : {}),
+        ...(f.lane ? { lane: f.lane } : {}),
+        ...(f.reinforced_days ? { reinforced_days: f.reinforced_days } : {}),
       })),
       entity_facts: entityFacts.map((f) => ({
         source_id: f.source_id, slug: f.slug, fact_id: String(f.id), fact: f.fact, kind: f.kind, entity_slug: f.entity_slug, valid_from: f.valid_from,

@@ -70,6 +70,12 @@ export function ownerOnlyLineageReadable(engine: object): boolean {
   return !(version !== undefined && version < OWNER_ONLY_LINEAGE_SINCE);
 }
 
+/** The SQL test behind ownerOnlySourcesPresent, for a statement that folds it into other work. */
+export function ownerOnlyPresentSql(engine: object): string {
+  const version = schemaVersionSeen(engine);
+  return version !== undefined && version < OWNER_ONLY_LINEAGE_SINCE ? ANY_OWNER_ONLY_SQL : `${OWNER_ONLY_LINEAGE_FN}()`;
+}
+
 /**
  * May the brain hold an owner-only row: an owner-only source, or a row derived from a removed one (v322's marks)? Read
  * through gbrain_owner_only_lineage() unless the engine recorded a schema below v320, where the source test alone

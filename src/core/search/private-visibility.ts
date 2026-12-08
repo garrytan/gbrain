@@ -151,18 +151,13 @@ export function folderRulesAllowedSql(alias: string, satisfied: readonly string[
   return `(${alias}.folder_rule_ids IS NULL${listed}${lineage})${coverageSql(alias)}`;
 }
 
-/** A page under a pending prefix, or any page while the folder-rule state is unreadable, read live from the database. */
-export function liveCoverageSql(alias: string): string {
-  return ` AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = ${alias}.source_id AND ${ruleCoversSql(`${alias}.slug`, 'pc.prefix')}) AND NOT (SELECT gbrain_access_state_unreadable())`;
-}
-
 /**
  * The pending or invalid prefixes of the current record as a conjunct (empty when none); an ill-formed entry hides
  * everything. Outside any caller record the prefixes are read live, so a page under a pending prefix stays hidden;
  * a database role that row-level security keeps from reading them reads every page as covered.
  */
 function coverageSql(alias: string): string {
-  if (!callerAccessStore.getStore()) return liveCoverageSql(alias);
+  if (!callerAccessStore.getStore()) return ` AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = ${alias}.source_id AND ${ruleCoversSql(`${alias}.slug`, 'pc.prefix')}) AND NOT (SELECT gbrain_access_state_unreadable())`;
   const coverage = currentCallerAccess().folderCoverage;
   if (!coverage.length) return '';
   return coverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? ' AND FALSE'
@@ -574,31 +569,10 @@ export function callerReadersAllowedSql(alias: string, row: 'page' | 'snapshot' 
 
 type LabelledRecord = Pick<CallerAccess, 'identity' | 'audienceIdentities' | 'satisfiedRuleIds' | 'lineage' | 'owner'>;
 
-/**
- * The two sets the SQL renderer applies for a caller's identity and satisfied folder rules: a whole set is emptied when any entry
- * of it is invalid (readersAllowedSql and labelledOnlySql: validIdentity; folderRulesAllowedSql and labelledOnlySql:
- * validQualifiedRuleId), so a caller holding one invalid entry reads nothing through that set. An engine that matches entries one
- * by one (the Rust store) must be sent these sets, never the raw ones.
- */
-export function sqlAppliedSets(identity: readonly string[], satisfiedRuleIds: readonly string[]): { identity: string[]; satisfiedRuleIds: string[] } {
-  return {
-    identity: identity.length && validIdentity(identity) ? [...identity] : [],
-    satisfiedRuleIds: satisfiedRuleIds.length && satisfiedRuleIds.every(validQualifiedRuleId) ? [...satisfiedRuleIds] : [],
-  };
-}
-
 /** GBRA-108 design 1: every principal a labelled-only read may be named by (the identity, or each audience entry's). */
-function labelledIdentity(access: Pick<LabelledRecord, 'identity' | 'audienceIdentities'>): string[] {
-  return sqlAppliedSets([...new Set([...access.identity, ...access.audienceIdentities.flat()])].sort(), []).identity;
-}
-
-/**
- * GBRA-108 design 1: the two sets a labelled-only conjunct tests a page against, as labelledOnlySql embeds them: the principals
- * the page's readers may name (empty when any is not a valid identity) and the folder rules a page may hold (empty when any
- * is not a valid qualified id). The Rust store takes them as data (`LabelledOnly`), so both engines judge the same sets.
- */
-export function labelledOnlyTerms(access: Pick<LabelledRecord, 'identity' | 'audienceIdentities' | 'satisfiedRuleIds'>): { identity: string[]; satisfiedRuleIds: string[] } {
-  return { identity: labelledIdentity(access), satisfiedRuleIds: sqlAppliedSets([], access.satisfiedRuleIds).satisfiedRuleIds };
+function labelledIdentity(access: LabelledRecord): string[] {
+  const identity = [...new Set([...access.identity, ...access.audienceIdentities.flat()])].sort();
+  return identity.length && validIdentity(identity) ? identity : [];
 }
 
 /**
@@ -610,9 +584,8 @@ export function labelledOnlyTerms(access: Pick<LabelledRecord, 'identity' | 'aud
  * `readers` false tests only the rules (a version snapshot carries its own readers). Ids embed as validated literals.
  */
 function labelledOnlySql(alias: string, access: LabelledRecord, readers = true): string {
-  const terms = labelledOnlyTerms(access);
-  const identity = textArraySql(terms.identity);
-  const satisfied = textArraySql(terms.satisfiedRuleIds);
+  const identity = textArraySql(labelledIdentity(access));
+  const satisfied = textArraySql(access.satisfiedRuleIds.every(validQualifiedRuleId) ? access.satisfiedRuleIds : []);
   const named = `(${readers ? `COALESCE(${alias}.page_readers && ${identity}, false) OR ` : ''}COALESCE(${alias}.folder_rule_ids && ${satisfied}, false))`;
   if (!access.lineage || access.owner) return named;
   return `(${named} OR ((${alias}.type IN ('atom', 'question', 'concept', 'event') OR ${alias}.frontmatter ? 'derived_from')
@@ -1248,7 +1221,25 @@ export async function findPrivateOnlySlugs(
   opts: { includeDeleted?: boolean } = {},
 ): Promise<Set<string>> {
   if (slugs.length === 0) return new Set();
-  return new Set(await engine.readPrivateOnlySlugs(slugs, scope, opts));
+  const params: unknown[] = [slugs];
+  let scopeClause = '';
+  if (scope.sourceIds && scope.sourceIds.length > 0) {
+    params.push(scope.sourceIds);
+    scopeClause = `AND p.source_id = ANY($${params.length}::text[])`;
+  } else if (scope.sourceId) {
+    params.push(scope.sourceId);
+    scopeClause = `AND p.source_id = $${params.length}`;
+  }
+  const rows = await engine.executeRaw<{ slug: string }>(
+    `SELECT p.slug FROM pages p
+      WHERE p.slug = ANY($1::text[])
+        ${opts.includeDeleted ? '' : 'AND p.deleted_at IS NULL'}
+        ${scopeClause}
+      GROUP BY p.slug
+      HAVING bool_and(NOT (${privatePagesFilterForCaller('p')}))`,
+    params,
+  );
+  return new Set(rows.map(r => r.slug));
 }
 
 const CACHE_TTL_MS = 30_000;

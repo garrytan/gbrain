@@ -98,10 +98,32 @@ async function loadResets(engine: BrainEngine): Promise<Record<string, string>> 
  */
 export async function countDeadDreamSubmissions(engine: BrainEngine): Promise<DeadDreamSubmissions[]> {
   const resets = await loadResets(engine);
-  const dead = await engine.countDeadDreamSubmissionRows({
-    keyPrefixes: DREAM_BREAKER_KEY_PREFIXES, patternsSourcePrefix: DREAM_PATTERNS_SOURCE_KEY_PREFIX, synthFilePrefix: DREAM_SYNTH_FILE_KEY_PREFIX,
-    resets, windowHours: 24,
-  });
+  const dead = await engine.executeRaw<DeadDreamSubmissions>(
+    `WITH ended AS (
+       SELECT regexp_replace(COALESCE(idempotency_key, data->>'__released_idempotency_key'), ':c[0-9]+of[0-9]+$', '') AS base_key,
+              COALESCE(data->>'source_id', 'default') AS source_id, status, queue, finished_at
+         FROM minion_jobs
+        WHERE name = 'subagent' AND finished_at > now() - interval '24 hours'
+          AND (status = 'dead' OR (status = 'cancelled' AND tokens_input + tokens_output > 0))
+     ), counted AS (
+       SELECT base_key, queue, finished_at, base_key AS content_key FROM ended
+        WHERE status = 'dead' AND left(base_key, ${DREAM_BREAKER_KEY_PREFIXES[0].length}) = $1
+       UNION ALL
+       SELECT $4::text || source_id, queue, finished_at, NULL FROM ended
+        WHERE left(base_key, ${DREAM_BREAKER_KEY_PREFIXES[1].length}) = $2
+       UNION ALL
+       SELECT $5::text || source_id || ':' || substring(base_key from ':filename:([^:]*):[^:]*$'), queue, finished_at, base_key FROM ended
+        WHERE status = 'dead' AND left(base_key, ${DREAM_BREAKER_KEY_PREFIXES[0].length}) = $1 AND base_key ~ ':filename:[^:]*:[^:]*$'
+     )
+     SELECT base_key, COUNT(DISTINCT queue)::int AS dead_submissions, MAX(finished_at)::text AS last_dead_at
+       FROM counted
+      WHERE finished_at > COALESCE(($3::text::jsonb ->> base_key)::timestamptz, '-infinity'::timestamptz)
+      GROUP BY base_key
+     -- A per-transcript count is its own row only once its deaths span two content keys; one key already counts itself.
+     HAVING left(base_key, length($5::text)) <> $5::text OR COUNT(DISTINCT content_key) > 1
+      ORDER BY dead_submissions DESC, base_key`,
+    [DREAM_BREAKER_KEY_PREFIXES[0], DREAM_BREAKER_KEY_PREFIXES[1], JSON.stringify(resets), DREAM_PATTERNS_SOURCE_KEY_PREFIX, DREAM_SYNTH_FILE_KEY_PREFIX],
+  );
   const cutoff = Date.now() - 24 * 3_600_000;
   for (const [baseKey, times] of Object.entries(await loadContained(engine))) {
     const after = Math.max(cutoff, Date.parse(resets[baseKey] ?? '') || -Infinity);
@@ -131,8 +153,10 @@ async function loadContained(engine: BrainEngine): Promise<Record<string, string
 export async function recordContainedPaidFailure(engine: BrainEngine, phase: string, sourceId: string): Promise<void> {
   const baseKey = `${DREAM_PHASE_KEY_PREFIX}${phase}:${sourceId}`;
   await engine.transaction(async tx => {
-    await tx.ensureDreamMapConfigRow(DREAM_BREAKER_CONTAINED_KEY);
-    const row = await tx.lockDreamMapConfigRow(DREAM_BREAKER_CONTAINED_KEY);
+    await tx.executeRaw("INSERT INTO config (key, value) VALUES ($1, '{}') ON CONFLICT (key) DO NOTHING", [DREAM_BREAKER_CONTAINED_KEY]);
+    const [row] = await tx.executeRaw<{ value: string; now: string }>(
+      `SELECT value, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS now FROM config WHERE key=$1 FOR UPDATE`,
+      [DREAM_BREAKER_CONTAINED_KEY]);
     let current: Record<string, unknown> = {};
     try { const parsed = JSON.parse(row?.value ?? '{}'); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) current = parsed; } catch { /* rewrite a corrupt value */ }
     const cutoff = Date.parse(row!.now) - 24 * 3_600_000;
@@ -142,7 +166,7 @@ export async function recordContainedPaidFailure(engine: BrainEngine, phase: str
       if (kept.length) next[key] = kept;
     }
     next[baseKey] = [...next[baseKey] ?? [], row!.now].slice(-50);
-    await tx.writeDreamMapConfigRow(DREAM_BREAKER_CONTAINED_KEY, JSON.stringify(next));
+    await tx.executeRaw('UPDATE config SET value=$2 WHERE key=$1', [DREAM_BREAKER_CONTAINED_KEY, JSON.stringify(next)]);
   });
 }
 
@@ -224,5 +248,14 @@ export function dreamBreakerRefusal(breaker: DreamBreaker, baseKey: string): str
  * keys both survive. Stored in config, so it survives restarts.
  */
 export async function resetDreamBreakerKey(engine: BrainEngine, baseKey: string): Promise<void> {
-  await engine.recordDreamBreakerReset(DREAM_BREAKER_RESETS_KEY, dreamBreakerBaseKey(baseKey));
+  await engine.executeRaw(
+    `INSERT INTO config (key, value)
+       VALUES ($1, jsonb_build_object($2::text, to_char((now() + interval '1 millisecond') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))::text)
+     ON CONFLICT (key) DO UPDATE SET value = ((
+       SELECT COALESCE(jsonb_object_agg(entry.key, entry.value), '{}'::jsonb)
+         FROM jsonb_each_text(CASE WHEN jsonb_typeof(gbrain_try_jsonb(config.value)) = 'object' THEN gbrain_try_jsonb(config.value) ELSE '{}'::jsonb END) entry
+        WHERE entry.key <> $2::text AND entry.value ~ '^[0-9]{4}-' AND entry.value::timestamptz > now() - interval '24 hours'
+     ) || EXCLUDED.value::jsonb)::text`,
+    [DREAM_BREAKER_RESETS_KEY, dreamBreakerBaseKey(baseKey)],
+  );
 }

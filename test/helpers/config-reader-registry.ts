@@ -28,7 +28,6 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'dedupe.exa_cache.', prefix: true, reason: 'one cached Exa answer per query hash (entities/evidence/exa.ts), so a query is never paid for twice' },
   { key: 'dedupe.auto.', prefix: true, reason: 'the per-class switch gbrain dedupe auto --off/--on writes (entities/evidence/auto.ts, dedupe.auto.c2 and dedupe.auto.c7); planAutoLinks reads it' },
   { key: 'version', reason: 'schema version stamp written by migrate.ts' },
-  { key: 'persistence.writer_admin_lock', reason: 'the writer administration lock gbrain writer lock/unlock writes (persistence/admin-contract.ts); writer claim, activate and transfer refuse while it is set, so it is not a config set knob' },
   { key: 'correct.lease.', prefix: true, reason: 'the per-rule and per-connection leases correct, gbrain rules approve and retire hold while they write (rules/correct.ts); a lease older than five minutes is taken over' },
   { key: 'rules.confirmed.approval.', prefix: true, reason: 'the owner\'s approval of a correction that has not finished yet (rules/confirm.ts), under the reserved rules.confirmed. prefix; written only by gbrain rules approve, refused to config set' },
   { key: 'correct.receipt.', prefix: true, reason: 'one receipt per correction (rules/correct.ts): which step a correct call reached and what is next; written only by correct, gbrain rules approve and retire' },
@@ -74,7 +73,6 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'ocr_skipped_budget', reason: 'image-OCR run counter (import-file.ts), read by doctor queue_assets' },
   { key: 'page_state.revision_backfill', reason: 'page-state revision backfill progress marker' },
   { key: 'schema_migration_timeout', reason: 'the last schema migration that ran out of its statement budget, written and cleared by migrate.ts (migration-timeout.ts, #7108)' },
-  { key: 'persistence.writer_admin_lock', reason: 'the brain-level writer admin lock that only gbrain sources writer lock/unlock set (persistence/admin-lock.ts); gbrain config set refuses it as reserved, and the typed lock reads (writer-admin, worktree claim, administration) read it' },
   { key: 'persistence.database_only_sources', reason: 'list maintained by gbrain sources writer activate/deactivate; config unset (which takes any key) is the documented escape hatch' },
   { key: 'persistence.maintenance.last_compaction', reason: 'receipt compaction pass cursor (compaction-pass.ts)' },
   { key: 'persistence.true_up.compacted_through', reason: 'receipt true-up cursor (receipt-true-up.ts)' },
@@ -119,7 +117,6 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/ledger/store.ts', expr: 'dispatchedKey(replay)', why: 'the open-hold index key of a replayed settle (ledger.dispatched.<hash>, internal ledger state)' },
   { file: 'src/commands/autopilot/install-consent.ts', expr: 'k', why: P },
   { file: 'src/commands/config.ts', expr: 'key', why: 'gbrain config get <key>: the operator names the key' },
-  { file: 'src/core/rust-engine/store-members/managed-sync-orphans.ts', expr: 'key', why: P },
   { file: 'src/core/heal-audit.ts', expr: 'key', why: P },
   { file: 'src/core/ledger/store.ts', expr: 'k', why: P },
   { file: 'src/core/people/candidates.ts', expr: 'key', why: P },
@@ -192,26 +189,9 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/questions/auto-think-migration.ts', expr: 'key', why: P },
   { file: 'src/core/questions/phase.ts', expr: 'key', why: P },
   { file: 'src/core/reindex-consent.ts', expr: 'key', why: P },
-  // readLiveMember reads a stdio server's member binding under the config key its caller names.
-  { file: 'src/core/rust-engine/store-members/access-members.ts', expr: 'key', why: P },
   { file: 'src/core/rust-engine/store-members/config.ts', expr: 'key', why: P },
-  // readStoredConfigValue reads the stored value through the same store call, so config.ts has a second parameter read.
-  { file: 'src/core/rust-engine/store-members/config.ts', expr: 'key', why: P },
-  // readSyncAdmissionSettingRow reads the sync admission setting under the config key its doctor check names.
-  { file: 'src/core/rust-engine/store-members/doctor-checkpoints.ts', expr: 'key', why: P },
-  // link-queries.ts reads the link extraction generation (a registered const key) and hands `(key) => getConfig(brain,
-  // key)` adapters to primeRelationSemantics and effectiveRangesEnabled; the scan reads `brain`, the store member's
-  // first argument, and the helpers' own getConfig reads carry the keys and are scanned there.
-  { file: 'src/core/rust-engine/store-members/link-queries.ts', expr: 'brain', why: P },
-  { file: 'src/core/rust-engine/store-members/link-queries.ts', expr: 'brain', why: P },
-  { file: 'src/core/rust-engine/store-members/link-queries.ts', expr: 'brain', why: P },
-  // The store getConfig member takes the native brain first and the key second, so the scan reads `brain`; both calls
-  // are `(key) => getConfig(brain, key)` adapters handed to resolveEntityTypes and the doctor orphan/timeline policy
-  // loaders, whose getConfig reads (direct or in the helpers they call) carry the keys and are scanned there.
   { file: 'src/core/rust-engine/store-members/stats.ts', expr: 'brain', why: P },
   { file: 'src/core/rust-engine/store-members/stats.ts', expr: 'brain', why: P },
-  // readMayActFor reads a stdio server's may_act_for under the config key its caller names.
-  { file: 'src/core/rust-engine/store-members/write-misc.ts', expr: 'key', why: P },
   { file: 'src/core/search/evidence-delivery.ts', expr: 'key', why: P },
   { file: 'src/core/search/evidence-delivery.ts', expr: 'input.configKey ?? RETURN_UNIT_CONFIG_KEY', why: 'per-op return-unit key option (search. prefix), else the registered default' },
   { file: 'src/core/search/mode.ts', expr: 'k', why: P },

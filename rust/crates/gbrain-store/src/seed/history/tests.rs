@@ -7,9 +7,25 @@ use crate::env::iso;
 use crate::error::{CONSTRAINT_VIOLATION, PAGE_NOT_FOUND, SOURCE_NOT_FOUND};
 use crate::seed::decode::timestamp_us;
 use crate::seed::{ImportResult, SeedRow};
-use crate::test_support::store;
+use crate::test_support::store as test_store;
 use crate::{get_json, keys};
 use serde_json::{Value, json};
+
+fn configured_native_store() -> Store {
+    let store = test_store();
+    store
+        .configure_seed_fingerprint_context(SEED, "native-v1")
+        .unwrap();
+    store
+}
+
+fn configured_en_us_store() -> Store {
+    let store = test_store();
+    store
+        .configure_seed_fingerprint_context(SEED, "en-us-v1")
+        .unwrap();
+    store
+}
 
 const SEED: &str = "seed-1";
 const REV: &str = "11111111-1111-4111-8111-111111111111";
@@ -53,8 +69,12 @@ fn page_row(id: &str, slug: &str, body: &str) -> SeedRow {
 }
 
 /// A store with the default source and two pages (ids 7 and 9).
-fn seeded_pages() -> Store {
-    let s = store();
+fn seeded_pages_with_context(context: &str) -> Store {
+    let s = match context {
+        "native-v1" => configured_native_store(),
+        "en-us-v1" => configured_en_us_store(),
+        _ => unreachable!(),
+    };
     let r = import(
         &s,
         "pages",
@@ -65,6 +85,10 @@ fn seeded_pages() -> Store {
     );
     assert_eq!(r.imported, 2);
     s
+}
+
+fn seeded_pages() -> Store {
+    seeded_pages_with_context("native-v1")
 }
 
 fn version_row(id: &str, page_id: &str) -> SeedRow {
@@ -719,7 +743,7 @@ fn proposal_row(id: &str, status: &str, target: &str) -> SeedRow {
 
 #[test]
 fn trust_proposals_keep_status_decisions_and_index_keys() {
-    let s = store();
+    let s = configured_native_store();
     let r = import(
         &s,
         "trust_proposals",
@@ -993,7 +1017,7 @@ fn attempt_row(fact_id: &str, outcome: &str, attempted_at: &str) -> SeedRow {
 
 #[test]
 fn fact_relink_attempts_keep_attempted_at_and_both_keys() {
-    let s = store();
+    let s = configured_native_store();
     let recent = iso(std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -1051,6 +1075,89 @@ fn fact_relink_attempts_keep_attempted_at_and_both_keys() {
         )
         .unwrap();
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// A Postgres primary keys a withdrawal by `gbrain_fact_fingerprint_v1` (rows from before v174) or, on glibc
+/// `en_US.utf8`, by the locale's fold of the claim, and the seed copies the hash as it is. `listUnwithdrawnFacts` must
+/// still report the retired row withdrawn, as the primary's SQL does, so `gbrain repair unwithdrawn-facts` does not
+/// bring a forgotten fact back.
+#[test]
+fn a_seeded_withdrawal_under_another_fingerprint_keeps_a_retired_fact_withdrawn() {
+    use crate::trust::fact_fingerprint_v1;
+    for (claim, hash) in [
+        // v1 keeps the sentence dot the current fingerprint drops.
+        (
+            "Alice founded acme.",
+            fact_fingerprint_v1("Alice founded acme."),
+        ),
+        // en_US folds U+1680 to a space; the store keeps it.
+        (
+            "Alice\u{1680}founded acme.",
+            crate::facts::fact_fingerprint("Alice founded acme"),
+        ),
+    ] {
+        assert_ne!(hash, crate::facts::fact_fingerprint(claim), "{claim:?}");
+        let s = seeded_pages_with_context(if claim.contains('\u{1680}') {
+            "en-us-v1"
+        } else {
+            "native-v1"
+        });
+        import(
+            &s,
+            "facts",
+            vec![row(&[
+                ("id", "501"),
+                ("source_id", "default"),
+                ("entity_slug", "people/alice-example"),
+                ("fact", claim),
+                ("kind", "fact"),
+                ("visibility", "world"),
+                ("valid_from", "2026-01-01 00:00:00+00"),
+                ("expired_at", "2026-02-01 00:00:00+00"),
+                ("source", "meeting"),
+                ("created_at", "2026-01-01 12:00:00+00"),
+            ])],
+        );
+        import(
+            &s,
+            "derived_generations",
+            vec![generation_row("301", "page:people/alice-example", "live")],
+        );
+        let preimage =
+            json!({ "id": 501, "row_num": 1, "fact": claim, "visibility": "world" }).to_string();
+        import(
+            &s,
+            "derived_generation_items",
+            vec![item_row("301", "fact:501", "retired", Some(&preimage))],
+        );
+        let read = || {
+            s.list_unwithdrawn_facts(
+                &serde_json::from_value(json!({"sourceIds": ["default"], "fenceKind": "fence"}))
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            read()[0]["withdrawn"],
+            json!(false),
+            "the control {claim:?}"
+        );
+        let r = import(
+            &s,
+            "fact_withdrawals",
+            vec![row(&[
+                ("source_id", "default"),
+                ("visibility", "world"),
+                ("subject", "*"),
+                ("fact_hash", &hash),
+                ("withdrawn_at", "2026-03-04 05:06:07+00"),
+            ])],
+        );
+        assert_eq!((r.imported, r.skipped), (1, 0), "{claim:?}");
+        let rows = read();
+        assert_eq!(rows.len(), 1, "{claim:?}");
+        assert_eq!(rows[0]["withdrawn"], json!(true), "{claim:?}");
+    }
 }
 
 fn generation_row(id: &str, owner: &str, state: &str) -> SeedRow {

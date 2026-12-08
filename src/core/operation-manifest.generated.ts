@@ -395,8 +395,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "section": {
         "type": "string",
-        "description": "Only the section under this heading (case-insensitive, first match), with its heading_path.",
-        "fullSurfaceOnly": true
+        "description": "Heading section (first match), with heading_path and edit_target."
       },
       "grep": {
         "type": "string",
@@ -982,7 +981,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "outputRedaction": {
       "exempt": "the diff is the caller's own authorized view of the page it just edited (the get_page boundary), secret-redacted when created because the receipt retains it"
     },
-    "description": "Change part of a page: prefer this over put_page for small changes. expected_revision: from get_page include_content:true. Each old_text must match exactly once (in `within` if set); applied in order, all or none. Stale revision: revision_conflict.",
+    "description": "Partial edit: prefer this over put_page for small changes. Pass edits (each old_text matches exactly once, all or none) or section. expected_revision: from get_page. Stale: revision_conflict.",
     "params": {
       "slug": {
         "type": "string",
@@ -992,12 +991,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "expected_revision": {
         "type": "string",
         "required": true,
-        "description": "From get_page include_content:true."
+        "description": "From get_page."
       },
       "edits": {
         "type": "array",
-        "required": true,
-        "description": "1-50 replacements.",
+        "description": "1-50 replacements (or use section).",
         "items": {
           "type": "object",
           "properties": {
@@ -1010,7 +1008,46 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
               "type": "string",
               "required": true,
               "description": "Replacement; empty deletes."
+            },
+            "expect_matches": {
+              "type": "integer",
+              "fullSurfaceOnly": true,
+              "description": "Expected non-overlapping match count (1-100, default 1); replaces all if exact."
             }
+          }
+        }
+      },
+      "section": {
+        "type": "object",
+        "description": "Heading section edit (not with edits).",
+        "properties": {
+          "heading": {
+            "type": "string",
+            "required": true,
+            "description": "Heading text."
+          },
+          "mode": {
+            "type": "string",
+            "required": true,
+            "enum": [
+              "replace",
+              "append",
+              "prepend"
+            ],
+            "description": "Edit mode."
+          },
+          "content": {
+            "type": "string",
+            "required": true,
+            "description": "Markdown body."
+          },
+          "occurrence": {
+            "type": "integer",
+            "description": "1-based index."
+          },
+          "create_if_missing": {
+            "type": "boolean",
+            "description": "Append if missing."
           }
         }
       },
@@ -8520,6 +8557,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_callers",
       "hidden": true
     },
+    "localOnly": true,
     "area": "code",
     "effect": "read",
     "destructive": false
@@ -8554,6 +8592,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_callees",
       "hidden": true
     },
+    "localOnly": true,
     "area": "code",
     "effect": "read",
     "destructive": false
@@ -8584,6 +8623,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_def",
       "hidden": true
     },
+    "localOnly": true,
     "area": "code",
     "effect": "read",
     "destructive": false
@@ -8614,6 +8654,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_refs",
       "hidden": true
     },
+    "localOnly": true,
     "area": "code",
     "effect": "read",
     "destructive": false
@@ -8652,6 +8693,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_blast",
       "hidden": true
     },
+    "localOnly": true,
     "area": "code",
     "effect": "read",
     "destructive": false
@@ -8690,6 +8732,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_flow",
       "hidden": true
     },
+    "localOnly": true,
     "area": "code",
     "effect": "read",
     "destructive": false

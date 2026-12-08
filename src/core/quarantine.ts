@@ -112,8 +112,10 @@ export function filterOutQuarantined<T extends { frontmatter?: Record<string, un
 
 /** Slugs of a source's live quarantined pages (the SQL marker test), for
  *  file walks that never read the page row before deriving links/timeline. */
-export async function quarantinedSlugs(engine: Pick<BrainEngine, 'listQuarantinedSlugs'>, sourceId: string): Promise<Set<string>> {
-  return new Set(await engine.listQuarantinedSlugs(sourceId));
+export async function quarantinedSlugs(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string): Promise<Set<string>> {
+  const rows = await engine.executeRaw<{ slug: string }>(
+    `SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND NOT ${quarantineFilterFragment('pages')}`, [sourceId]);
+  return new Set(rows.map((row) => row.slug));
 }
 
 // ---------------------------------------------------------------------------

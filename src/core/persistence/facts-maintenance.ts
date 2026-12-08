@@ -44,6 +44,8 @@ export interface ManagedFactsResult {
   withdrawn_skipped?: number;
   /** #6333 shadow: same-page rewordings the managed preparer counted; nothing was dropped. */
   would_dedup_same_page?: number;
+  /** sb2-02 (GST-5459): near-duplicate cosine drops vetoed (under 'on') or observed (under 'shadow') by the dedup safety guard. */
+  dedup_vetoed?: number;
   /** GBRA-130 A-36: entity requests that ended refused for their own page; the other entities' facts committed. */
   refused?: ManagedFactsRefusal[];
 }
@@ -166,7 +168,6 @@ async function validateManagedFactsCompletion(engine: BrainEngine, session: Mana
 
 export async function resolveManagedFactsEmbedding(engine: BrainEngine, config: GBrainConfig,
   lock = false): Promise<FactEmbeddingSignature | null> {
-  // The key order never reaches output: the rows are folded into an object that the decision below reads by key name.
   const rows = await engine.executeRaw<{ key: string; value: string }>(`SELECT key,value FROM config
     WHERE key IN ('embedding_model','embedding_dimensions','embedding_disabled') ORDER BY key${lock ? ' FOR SHARE' : ''}`);
   const values = Object.fromEntries(rows.map(row => [row.key, row.value]));
@@ -371,6 +372,7 @@ async function collectManagedFacts(engine: BrainEngine, session: ManagedFactsSes
       result.fact_ids.push(...(out.fact_ids as number[] ?? []));
       if (out.withdrawn_skipped) result.withdrawn_skipped = (result.withdrawn_skipped ?? 0) + Number(out.withdrawn_skipped);
       if (out.would_dedup_same_page) result.would_dedup_same_page = (result.would_dedup_same_page ?? 0) + Number(out.would_dedup_same_page);
+      if (out.dedup_vetoed) result.dedup_vetoed = (result.dedup_vetoed ?? 0) + Number(out.dedup_vetoed);
       if (out.inserted && out.fenced && !result.entity_slugs.includes(row.slug)) result.entity_slugs.push(row.slug);
     }
   }

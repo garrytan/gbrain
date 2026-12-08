@@ -24,15 +24,26 @@ export function stripPageTextNul(operation: string, params: Record<string, unkno
     return out;
   };
   for (const key of PAGE_TEXT_PARAMS[operation] ?? []) if (Object.hasOwn(params, key)) params[key] = strip(params[key]);
-  if (operation !== 'edit_page' || !Array.isArray(params.edits)) return removed;
-  params.edits = params.edits.map((edit: unknown, index: number) => {
-    if (!edit || typeof edit !== 'object') return edit;
-    const { old_text, new_text } = edit as { old_text?: unknown; new_text?: unknown };
-    if (typeof old_text === 'string' && old_text.includes('\0')) {
-      throw nulSelectorError(index);
+  if (operation !== 'edit_page') return removed;
+  if (Array.isArray(params.edits)) {
+    params.edits = params.edits.map((edit: unknown, index: number) => {
+      if (!edit || typeof edit !== 'object') return edit;
+      const { old_text, new_text } = edit as { old_text?: unknown; new_text?: unknown };
+      if (typeof old_text === 'string' && old_text.includes('\0')) {
+        throw nulSelectorError(index);
+      }
+      return { ...edit, new_text: strip(new_text) };
+    });
+  }
+  if (params.section && typeof params.section === 'object' && !Array.isArray(params.section)) {
+    const sec = params.section as Record<string, unknown>;
+    if (typeof sec.heading === 'string' && sec.heading.includes('\0')) {
+      throw nulSelectorError(0);
     }
-    return { ...edit, new_text: strip(new_text) };
-  });
+    if (typeof sec.content === 'string') {
+      params.section = { ...sec, content: strip(sec.content) };
+    }
+  }
   return removed;
 }
 

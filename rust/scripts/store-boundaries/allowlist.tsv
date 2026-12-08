@@ -1,0 +1,783 @@
+# Cross-domain imports of rust/crates/gbrain-store that exist today, as module pairs: from<TAB>to.
+# Built from the union of origin/rust-engine/main at d840700ca2 and origin/master at 29663f434c, so the
+# PRs that bring the Rust engine branch to master pass unchanged. Imports into `core` are always allowed
+# and are not listed. Remove a row when the import is gone; add one only with a design doc update.
+# Plan and where each import lands after the split: docs/designs/RUST_STORE_CRATE_BOUNDARIES.md.
+
+# core -> pages
+(root)	page_body
+(root)	sources
+journal	pages
+journal	sources
+jsonb	pages
+keyed_index	alias_fanout_reads
+keyed_index	page_body
+keyed_index	page_ops
+keyed_index	pages
+keyed_index	sources
+page_columns	aliases
+page_columns	extraction
+page_columns	page_body
+page_columns	pages
+page_columns	salience
+page_index	page_ops
+page_index	pages
+page_projection	pages
+swap_fence	pages
+transactions	pages
+transactions	sources
+
+# core -> access
+(root)	access_flag
+(root)	access_key_split
+(root)	owner_only_marks
+(root)	shared_skill_members
+(root)	trust
+(root)	write_scope
+(root)	write_trust
+config	access_flag
+page_columns	trust
+
+# core -> links
+keyed_index	link_queries
+keyed_index	links
+
+# core -> search
+(root)	chunks
+(root)	keyword
+(root)	legacy_postings
+(root)	vectors
+journal	chunks
+keyed_index	chunks
+keyed_index	embeddings
+keyed_index	keyword
+page_index	keyword
+verify	keyword
+
+# core -> facts
+(root)	facts
+
+# core -> sync
+(root)	seed
+snapshot	seed
+
+# core -> ops
+(root)	persistence
+fingerprint_fixture	cli_reads
+journal	persistence
+jsonb_exact	cli_reads
+page_projection	persistence
+
+# pages -> access
+aliases	trust
+aliases	write_trust
+cascade	guest_marks
+cascade	guest_promotions
+cascade	guest_sources
+cascade	secret_store
+cascade	trust
+extraction	guest_sources
+generations	access_flag
+label_door	trust
+list_reads	owner_only
+list_reads	trust
+page_body	trust
+page_mutation_reads	access_rules
+page_mutation_reads	owner_only
+page_ops	secret_store
+page_ops	trust
+page_withdrawals	trust
+pages	access_flag
+pages	guest_sources
+pages	owner_only_marks
+pages	trust
+pages	write_receipt
+pages	write_scope
+pages	write_trust
+salience	trust
+sources	guest_sources
+sources	owner_only
+sources	owner_only_marks
+sources	trust
+write_misc	guest_sources
+write_misc	owner_only
+write_misc	owner_only_marks
+
+# pages -> links
+cascade	code_edges
+cascade	edge_proposals
+cascade	entity_identities
+cascade	link_queries
+cascade	mention_state
+cascade	wanted_links
+extract_bookkeeping	links
+generations	links
+label_door	links
+list_reads	link_queries
+meeting_pages	links
+moved_page_reads	links
+page_body	links
+page_ops	links
+page_ops	mention_state
+pages	links
+raw_files	links
+salience	links
+slug_spelling_repair	link_slug_reads
+slug_spellings	link_slug_reads
+sources	link_slug_reads
+
+# pages -> search
+aliases	embeddings
+cascade	chunks
+cascade	embeddings
+cascade	retrieval_feedback
+cascade	vectors
+extraction	embeddings
+list_reads	chunks
+list_reads	keyword
+page_body	chunk_queries
+page_body	chunks
+page_body	embeddings
+page_ops	chunks
+page_ops	retrieval_feedback
+page_ops	search
+pages	chunks
+pages	embeddings
+pages	keyword
+pages	search
+sources	chunks
+sources	retrieval_feedback
+
+# pages -> facts
+alias_fanout_reads	facts
+aliases	facts
+cascade	chronicle_state
+cascade	facts
+cascade	takes
+generations	dream
+generations	facts
+generations	takes
+generations	timeline
+label_door	facts
+label_door	timeline_queries
+list_reads	facts
+list_reads	takes
+page_body	facts
+page_mutation_reads	facts
+page_ops	facts
+page_ops	takes
+page_withdrawals	facts
+page_withdrawals	timeline_queries
+pages	facts
+pages	timeline
+pages	timeline_queries
+raw_files	facts
+salience	facts
+salience	takes
+schema_detect	facts
+sources	facts
+sources	timeline_queries
+write_guards	facts
+write_misc	facts
+
+# pages -> sync
+generations	seed
+list_reads	import_members
+
+# pages -> ops
+cascade	eval_capture
+cascade	persistence
+cascade	volunteer_events
+generations	cli_reads
+generations	telemetry
+list_reads	cli_reads
+meeting_pages	cli_reads
+page_body	cli_reads
+page_body	persistence
+page_ops	cli_reads
+page_ops	eval_capture
+page_ops	persistence
+page_ops	volunteer_events
+purge_version_bodies	cli_reads
+sources	cli_reads
+sources	eval_capture
+sources	jobs
+sources	persistence
+sources	volunteer_events
+write_guards	persistence
+
+# access -> pages
+access_flag	pages
+access_policy	pages
+access_policy	sources
+access_read_log	pages
+federation_exposure	pages
+guest_marks	pages
+guest_promotions	pages
+guest_promotions	sources
+guest_sources	pages
+guest_sources	sources
+owner_only	generations
+owner_only	pages
+owner_only	sources
+owner_only_marks	generations
+owner_only_marks	pages
+owner_only_marks	sources
+page_visibility	pages
+read_shared	sources
+secret_store	page_body
+secret_store	pages
+secret_store	sources
+shared_skill_catalog	sources
+shared_skill_members	sources
+shared_skill_publication	sources
+trust	cascade
+trust	generations
+trust	page_body
+trust	pages
+trust	sources
+trust	version_prune
+write_attribution	pages
+write_attribution	sources
+write_scope	page_body
+write_scope	pages
+write_scope	sources
+
+# access -> links
+access_read_log	links
+guest_marks	links
+guest_promotions	links
+guest_sources	links
+owner_only_marks	links
+trust	link_queries
+trust	links
+
+# access -> search
+owner_only	keyword
+owner_only_marks	keyword
+trust	embeddings
+
+# access -> facts
+federation_exposure	facts
+guest_promotions	concept_rebuild
+guest_promotions	facts
+owner_only	facts
+owner_only	takes
+owner_only	timeline_queries
+owner_only_marks	facts
+owner_only_marks	takes
+owner_only_marks	timeline
+page_visibility	facts
+trust	facts
+trust	memory_mutation_reads
+trust	takes
+trust	timeline
+trust	timeline_queries
+write_attribution	facts
+write_attribution	takes
+write_attribution	timeline
+write_scope	facts
+write_scope	takes
+write_scope	timeline
+write_trust	facts
+
+# access -> sync
+owner_only	seed
+owner_only_marks	seed
+
+# access -> ops
+access_members	jobs
+access_read_log	telemetry
+guest_sources	cli_reads
+read_shared	cli_reads
+secret_store	cli_reads
+secret_store	repair_secret_spans
+shared_skill_members	cli_reads
+shared_skill_publication	cli_reads
+shared_skill_publication	jobs
+shared_skill_publication	persistence
+trust	cli_reads
+trust	eval_capture
+trust	persistence
+write_attribution	persistence
+write_scope	cli_reads
+write_scope	jobs
+write_scope	persistence
+
+# links -> pages
+code_edges	pages
+code_edges	sources
+edge_proposals	extraction
+edge_proposals	pages
+entity_identities	alias_fanout_reads
+entity_identities	pages
+identity_auto	pages
+identity_reviews	alias_fanout_reads
+identity_reviews	pages
+identity_reviews	sources
+link_queries	generations
+link_queries	page_body
+link_queries	pages
+link_queries	sources
+link_slug_reads	aliases
+link_slug_reads	pages
+links	generations
+links	pages
+links	sources
+mention_state	aliases
+mention_state	page_body
+mention_state	pages
+mention_state	sources
+remote_links	pages
+wanted_links	cascade
+wanted_links	pages
+wanted_links	sources
+
+# links -> access
+link_queries	trust
+
+# links -> search
+code_edges	chunks
+link_queries	chunk_queries
+link_queries	chunks
+link_queries	keyword
+link_queries	search
+
+# links -> facts
+code_edges	dream
+code_edges	takes
+code_edges	timeline_queries
+edge_proposals	dream
+entity_identities	facts
+identity_reviews	facts
+link_queries	facts
+link_queries	takes
+link_queries	timeline_queries
+links	facts
+mention_state	facts
+remote_links	facts
+wanted_links	facts
+
+# links -> sync
+link_queries	seed
+
+# links -> ops
+identity_reviews	cli_reads
+identity_reviews	persistence
+link_queries	cli_reads
+link_queries	persistence
+link_queries	stats
+mention_state	cli_reads
+
+# search -> pages
+chunk_queries	aliases
+chunk_queries	generations
+chunk_queries	page_body
+chunk_queries	pages
+chunk_queries	sources
+chunks	cascade
+chunks	pages
+chunks	sources
+embedding_catalog	aliases
+embedding_catalog	pages
+embedding_catalog	sources
+embedding_install	pages
+embeddings	aliases
+embeddings	generations
+embeddings	page_body
+embeddings	pages
+embeddings	sources
+embeddings	version_prune
+keyword	generations
+keyword	page_body
+keyword	page_ops
+keyword	pages
+keyword	sources
+legacy_postings	pages
+page_embedding_budget	pages
+retrieval_feedback	pages
+vectors	generations
+vectors	pages
+vectors	sources
+
+# search -> access
+chunk_queries	trust
+keyword	owner_only
+keyword	trust
+keyword	write_scope
+vectors	trust
+
+# search -> links
+keyword	links
+retrieval_feedback	links
+vectors	links
+
+# search -> facts
+chunk_queries	facts
+chunk_queries	timeline_queries
+chunks	facts
+embedding_catalog	facts
+embeddings	takes
+keyword	facts
+keyword	timeline
+vectors	facts
+vectors	takes
+vectors	timeline
+
+# search -> sync
+chunks	import_members
+
+# search -> ops
+keyword	cli_reads
+
+# facts -> pages
+chronicle_ledger	page_body
+chronicle_ledger	pages
+chronicle_ledger	sources
+chronicle_reads	page_body
+chronicle_reads	pages
+chronicle_state	page_body
+chronicle_state	pages
+chronicle_state	sources
+concept_rebuild	aliases
+concept_rebuild	generations
+concept_rebuild	pages
+concept_rebuild	raw_files
+dream_reads	pages
+drift_conflicts	pages
+drift_conflicts	sources
+facts	alias_fanout_reads
+facts	aliases
+facts	cascade
+facts	generations
+facts	page_body
+facts	page_ops
+facts	pages
+facts	raw_files
+facts	sources
+handover_reads	pages
+memory_mutation_reads	pages
+memory_mutation_reads	sources
+ontology	generations
+ontology	pages
+ontology	sources
+question_reads	pages
+tail_reads	generations
+tail_reads	pages
+takes	cascade
+takes	extraction
+takes	generations
+takes	pages
+takes	sources
+timeline	generations
+timeline	pages
+timeline	sources
+timeline_queries	generations
+timeline_queries	pages
+timeline_queries	sources
+
+# facts -> access
+concept_rebuild	access_policy
+concept_rebuild	guest_marks
+concept_rebuild	guest_promotions
+concept_rebuild	secret_store
+concept_rebuild	trust
+dream_reads	access_rules
+facts	access_flag
+facts	access_policy
+facts	access_rules
+facts	guest_sources
+facts	owner_only
+facts	owner_only_marks
+facts	secret_store
+facts	trust
+facts	write_receipt
+memory_mutation_reads	owner_only
+memory_mutation_reads	trust
+ontology	trust
+tail_reads	trust
+takes	guest_sources
+takes	owner_only
+takes	owner_only_marks
+takes	trust
+takes	write_receipt
+timeline	guest_sources
+timeline	owner_only
+timeline	owner_only_marks
+timeline	trust
+timeline	write_receipt
+timeline	write_trust
+timeline_queries	owner_only
+
+# facts -> links
+concept_rebuild	edge_proposals
+concept_rebuild	entity_identities
+concept_rebuild	link_queries
+concept_rebuild	links
+contradictions	links
+dream	links
+dream_config	links
+facts	links
+facts	mention_state
+facts	wanted_links
+memory_mutation_reads	links
+ontology	links
+session_state	links
+takes	links
+timeline	links
+timeline_queries	links
+
+# facts -> search
+concept_rebuild	chunks
+facts	chunk_queries
+facts	chunks
+facts	embeddings
+facts	keyword
+tail_reads	chunk_queries
+tail_reads	chunks
+takes	embeddings
+takes	keyword
+
+# facts -> sync
+chronicle_ledger	seed
+
+# facts -> ops
+chronicle_ledger	cli_reads
+chronicle_ledger	persistence
+concept_rebuild	cli_reads
+concept_rebuild	persistence
+concept_rebuild	telemetry
+dream_config	cli_reads
+dream_reads	persistence
+drift_conflicts	cli_reads
+drift_conflicts	persistence
+facts	cli_reads
+facts	eval_capture
+facts	jobs
+facts	persistence
+facts	stats
+facts	telemetry
+facts	volunteer_events
+memory_mutation_reads	cli_reads
+session_state	persistence
+takes	cli_reads
+takes	persistence
+takes	telemetry
+
+# sync -> pages
+content_setup	sources
+engine_migration	generations
+engine_migration	pages
+git_gap_census	pages
+git_gap_census	sources
+import_members	aliases
+import_members	pages
+import_members	sources
+restore	pages
+restore	sources
+seed	aliases
+seed	extraction
+seed	generations
+seed	page_body
+seed	page_ops
+seed	pages
+seed	purge_version_bodies
+seed	raw_files
+seed	salience
+seed	sources
+synopsis_tier	pages
+synopsis_tier	source_cr_mode
+synopsis_tier	sources
+
+# sync -> access
+engine_migration	trust
+restore	guest_marks
+restore	shared_skill_publication
+restore	write_scope
+seed	access_flag
+seed	guest_marks
+seed	guest_promotions
+seed	guest_sources
+seed	owner_only
+seed	owner_only_marks
+seed	shared_skill_members
+seed	trust
+seed	write_receipt
+seed	write_trust
+
+# sync -> links
+git_gap_census	links
+seed	code_edges
+seed	entity_identities
+seed	link_queries
+seed	links
+seed	wanted_links
+
+# sync -> search
+git_gap_census	chunks
+import_members	chunks
+import_members	embeddings
+import_members	search
+seed	chunks
+seed	embeddings
+seed	keyword
+seed	search
+
+# sync -> facts
+engine_migration	facts
+git_gap_census	facts
+seed	chronicle_ledger
+seed	chronicle_state
+seed	facts
+seed	takes
+seed	timeline
+seed	timeline_queries
+
+# sync -> ops
+engine_migration	cli_reads
+git_gap_census	cli_reads
+git_gap_census	persistence
+restore	jobs
+restore	persistence
+seed	cli_reads
+seed	eval_capture
+seed	eval_harness_catalog
+seed	jobs
+seed	persistence
+seed	telemetry
+
+# ops -> pages
+chat_usage	pages
+cli_reads	alias_fanout_reads
+cli_reads	aliases
+cli_reads	extraction
+cli_reads	generations
+cli_reads	page_body
+cli_reads	page_extraction_state
+cli_reads	page_ops
+cli_reads	pages
+cli_reads	raw_files
+cli_reads	sources
+eval_capture	cascade
+eval_capture	pages
+eval_capture	sources
+eval_harness_catalog	aliases
+eval_harness_catalog	pages
+jobs	pages
+jobs	sources
+persistence	aliases
+persistence	cascade
+persistence	generations
+persistence	label_door
+persistence	page_body
+persistence	page_ops
+persistence	pages
+persistence	raw_files
+persistence	sources
+repair_attribution	pages
+repair_fence_scans	page_body
+repair_fence_scans	pages
+repair_plan_scans	page_body
+repair_plan_scans	pages
+repair_plan_scans	sources
+repair_scans	pages
+repair_scans	raw_files
+repair_secret_spans	aliases
+repair_secret_spans	page_body
+repair_secret_spans	pages
+repair_secret_spans	raw_files
+repair_twin_merge	aliases
+repair_twin_merge	pages
+repair_twin_merge	raw_files
+repair_versions	pages
+stats	generations
+stats	pages
+stats	salience
+stats	sources
+telemetry	pages
+volunteer_events	page_ops
+volunteer_events	pages
+
+# ops -> access
+cli_reads	access_rules
+cli_reads	guest_sources
+cli_reads	owner_only
+cli_reads	owner_only_marks
+cli_reads	trust
+cli_reads	write_receipt
+jobs	access_members
+jobs	owner_only
+jobs	owner_only_marks
+persistence	guest_sources
+persistence	owner_only
+persistence	owner_only_marks
+persistence	shared_skill_publication
+repair_attribution	trust
+repair_scans	owner_only
+repair_scans	trust
+
+# ops -> links
+chat_usage	links
+cli_reads	link_queries
+cli_reads	links
+cli_reads	mention_state
+cli_reads	wanted_links
+eval_capture	links
+eval_harness_reads	links
+jobs	links
+persistence	link_queries
+persistence	links
+repair_scans	link_queries
+repair_scans	links
+repair_secret_spans	links
+repair_twin_merge	link_queries
+repair_twin_merge	links
+repair_versions	links
+stats	links
+telemetry	links
+volunteer_events	links
+
+# ops -> search
+cli_reads	chunks
+cli_reads	keyword
+cli_reads	page_embedding_budget
+cli_reads	search
+persistence	chunks
+persistence	embeddings
+persistence	keyword
+repair_fence_scans	chunks
+repair_scans	chunks
+repair_secret_spans	chunks
+stats	chunks
+
+# ops -> facts
+cli_reads	facts
+cli_reads	takes
+cli_reads	timeline
+eval_capture	facts
+eval_capture	timeline_queries
+eval_harness_catalog	facts
+eval_harness_reads	facts
+jobs	dream
+jobs	facts
+jobs	timeline_queries
+persistence	facts
+persistence	timeline
+persistence	timeline_queries
+repair_attribution	facts
+repair_scans	facts
+repair_scans	timeline
+repair_secret_spans	facts
+repair_secret_spans	takes
+repair_secret_spans	timeline
+repair_secret_spans	timeline_queries
+repair_twin_merge	facts
+repair_twin_merge	timeline_queries
+stats	facts
+stats	takes
+stats	timeline
+telemetry	facts
+volunteer_events	facts
+
+# ops -> sync
+jobs	seed

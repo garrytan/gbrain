@@ -11,7 +11,7 @@ use gbrain_store::eval_capture::EvalCandidateInput;
 use gbrain_store::pages::{PageInput, PutPageOptions};
 use gbrain_store::redb_kv::RedbKv;
 use gbrain_store::sources::SourceInput;
-use gbrain_store::tail_reads::{LiveChunksInput, LiveTakesInput, VersionHistoryPagesInput};
+use gbrain_store::tail_reads::{LiveChunksInput, LiveTakesInput};
 use gbrain_store::takes::TakeInput;
 use gbrain_store::{OpenOptions, Store, SystemEnv};
 use serde::de::DeserializeOwned;
@@ -254,64 +254,6 @@ fn version_history_reads_the_named_pages_with_their_frontmatter() {
             .unwrap()
             .is_empty()
     );
-}
-
-#[test]
-fn version_history_page_rows_answer_listed_ids_and_live_slug_matches_in_scope() {
-    let b = Brain::new("tail-reads-version-rows");
-    b.source("other");
-    let shared_default = b.page("notes/shared", "default", json!({})) as i64;
-    let shared_other = b.page("notes/shared", "other", json!({})) as i64;
-    let gone = b.page("notes/gone", "default", json!({})) as i64;
-    let live = b.page("notes/live", "default", json!({})) as i64;
-    b.store.soft_delete_page("notes/gone", None).unwrap();
-    let rows = |input: Value| -> Vec<(i64, String, bool)> {
-        let input: VersionHistoryPagesInput = de(input);
-        b.store
-            .read_version_history_page_rows(&input)
-            .unwrap()
-            .iter()
-            .map(|r| {
-                (
-                    r["id"].as_i64().unwrap(),
-                    r["source_id"].as_str().unwrap().to_string(),
-                    r["deleted"].as_bool().unwrap(),
-                )
-            })
-            .collect()
-    };
-    let d = |id: i64| (id, "default".to_string(), false);
-    let o = |id: i64| (id, "other".to_string(), false);
-    // A listed id answers whether or not it is deleted; an unknown or negative id answers nothing.
-    assert_eq!(
-        rows(json!({"ids": [gone, live, 987_654, -1], "slug": "notes/never"})),
-        [(gone, "default".to_string(), true), d(live)]
-    );
-    // The slug match is live-only and every source without a scope; sourceIds beats sourceId; an empty
-    // sourceIds falls back to sourceId; the scope never narrows the listed ids.
-    assert_eq!(
-        rows(json!({"ids": [], "slug": "notes/shared"})),
-        [d(shared_default), o(shared_other)]
-    );
-    assert_eq!(
-        rows(json!({"ids": [], "slug": "notes/shared", "sourceId": "default"})),
-        [d(shared_default)]
-    );
-    assert_eq!(
-        rows(
-            json!({"ids": [], "slug": "notes/shared", "sourceId": "default", "sourceIds": ["other"]})
-        ),
-        [o(shared_other)]
-    );
-    assert_eq!(
-        rows(json!({"ids": [], "slug": "notes/shared", "sourceId": "default", "sourceIds": []})),
-        [d(shared_default)]
-    );
-    assert_eq!(
-        rows(json!({"ids": [live, shared_other], "slug": "notes/shared", "sourceId": "default"})),
-        [d(shared_default), o(shared_other), d(live)]
-    );
-    assert!(rows(json!({"ids": [], "slug": "notes/gone"})).is_empty());
 }
 
 #[test]

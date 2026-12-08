@@ -155,7 +155,11 @@ function yieldLoop(): Promise<void> {
  */
 async function brainMaturity(engine: BrainEngine): Promise<NonNullable<BackupStatus['maturity']> | null | undefined> {
   try {
-    const row = await engine.readBrainMaturity();
+    const [row] = await engine.executeRaw<{ pages: number; facts: number; since: string | Date | null }>(
+      `SELECT (SELECT COUNT(*)::int FROM pages WHERE deleted_at IS NULL) AS pages,
+              (SELECT COUNT(*)::int FROM facts WHERE expired_at IS NULL) AS facts,
+              LEAST((SELECT MIN(created_at) FROM sources), (SELECT MIN(created_at) FROM pages)) AS since`,
+    );
     if (!row) return null; // an aggregate SELECT always yields one row: none means the read did not happen
     const items = Number(row.pages) + Number(row.facts);
     if (!Number.isFinite(items)) return undefined; // a row without numeric counts: coaching treats it as mature (pre-E7 default)
@@ -170,9 +174,13 @@ async function brainMaturity(engine: BrainEngine): Promise<NonNullable<BackupSta
 /** null = the count could not be established (engine down / schema quirk). */
 async function countLivePages(engine: BrainEngine): Promise<number | null> {
   try {
-    // An empty rowset / non-numeric n is UNESTABLISHED (null), not zero — returning 0
+    const rows = await engine.executeRaw<{ n: number }>(
+      'SELECT COUNT(*)::int AS n FROM pages WHERE deleted_at IS NULL',
+    );
+    const n = rows[0]?.n;
+    // An empty rowset / non-numeric n is UNESTABLISHED, not zero — returning 0
     // would fabricate a "no pages at risk" all-clear and skip the degraded flag.
-    return await engine.countBrainLivePages();
+    return typeof n === 'number' && Number.isFinite(n) ? n : null;
   } catch {
     return null;
   }

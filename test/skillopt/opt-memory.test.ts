@@ -140,3 +140,13 @@ test('buildOptMemoryRecord fills the fixed fields and second-precision UTC ts', 
   expect(r).toMatchObject({ schema_version: 1, ts: '2026-11-30T17:00:00Z', source: 'gbrain-skill-optimizer', rationale: 'not stated by the optimizer', outcome_status: 'pending' });
   expect(validateOptMemoryRecord(r).ok).toBe(true);
 });
+
+test('opt-memory rejects unparseable ts dates and strips extra unknown keys before serializing', () => {
+  expect(validateOptMemoryRecord(record({ ts: 'not-a-date' }))).toEqual({ ok: false, error: 'invalid_ts' });
+  expect(validateOptMemoryRecord(record({ ts: '2026-99-99T00:00:00Z' }))).toEqual({ ok: false, error: 'invalid_ts' });
+  expect(appendOptMemory(dir, SKILL, [record({ ts: '2026-99-99T00:00:00Z' })])).toEqual({ written: 0, blocked: 0, invalid: 1 });
+  const withExtra = { ...record(), leaked_field: 'should-not-serialize' } as OptMemoryRecord;
+  const parsed = JSON.parse(serializeOptMemoryRecord(withExtra)) as Record<string, unknown>;
+  expect('leaked_field' in parsed).toBe(false);
+  expect(parsed.skill).toBe(SKILL);
+});

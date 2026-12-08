@@ -8,6 +8,7 @@ import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { catalogueError } from '../error-catalogue.ts';
 import { isValidSourceId } from '../source-id.ts';
+import { EXPIRED_ARCHIVE_SQL, removedSourceScrubCtes } from '../source-delete.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { redactSourceConfig } from '../source-config-redact.ts';
 import { discoverGitRoot } from '../sync-git.ts';
@@ -29,9 +30,9 @@ import { sourceCheckoutMissingRefusal } from './verb-errors.ts';
 import { assertWriterAdminState, WRITER_INSPECTION_HINT } from './admin-intent.ts';
 import { assertWriterAdminUnlocked } from './admin-lock.ts';
 import { rebindContentReceipts } from '../shared-skills/receipt-root.ts';
+import { sqlContentReceiptStore } from '../engine-sql/writer-admin.ts';
 import { assertLinkedWorktreeIntact } from './worktree-link.ts';
-import { requireTopologyRawSql } from './topology-stop.ts';
-import { scrubCapturedSource } from './capture-scrub.ts';
+import { scrubCapturedPages, scrubCapturedSource } from './capture-scrub.ts';
 
 export interface SourceLifecycleInput {
   operation:'add'|'claim'|'archive'|'restore'|'remove'|'purge'|'rebind'|'reclone';
@@ -88,8 +89,9 @@ function localRoot(path:string,create=false):{source:string;worktree:string}{
 }
 
 export async function installTopologyBinding(tx:BrainEngine,sourceId:string,incarnation:string,root:{source:string;worktree:string},bindings:WorktreeBinding[]):Promise<string>{
-  const store=await tx.topologyStore();
-  const others=await store.otherHostBindings(hostIdFor(tx),sourceId);
+  const others=await tx.executeRaw<{source_id:string;relative_path:string;local_path:string}>(`SELECT b.source_id,b.relative_path,h.local_path
+    FROM persistence_source_bindings b JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$1::uuid
+    WHERE b.source_id<>$2`,[hostIdFor(tx),sourceId]);
   const sourcePath=nativeFilesystemPath(root.source);
   const overlap=others.find(other=>{const path=nativeFilesystemPath(join(other.local_path,other.relative_path));return containsPath(path,sourcePath)||containsPath(sourcePath,path);});
   if(overlap) throw opError('overlapping_path','Sources cannot claim overlapping canonical directories.',
@@ -104,10 +106,15 @@ export async function installTopologyBinding(tx:BrainEngine,sourceId:string,inca
   const physical=await claimPhysicalRoot(tx,worktree,{hostId:hostIdFor(tx),
     ...(compatible?{worktreeId:compatible.worktree_id,coordinationPath:compatible.coordination_path!}:{})});
   const id=physical.worktreeId;
-  if(!await store.worktreeExists(id))await store.insertWorktree(id,hostIdFor(tx));
-  await store.insertHostBinding(id,hostIdFor(tx),worktree,physical.coordinationPath);
+  const [existing]=await tx.executeRaw('SELECT id FROM persistence_worktrees WHERE id=$1::uuid',[id]);
+  if(!existing)await tx.executeRaw('INSERT INTO persistence_worktrees(id,owner_host_id,owner_epoch) VALUES($1::uuid,$2::uuid,1)',[id,hostIdFor(tx)]);
+  await tx.executeRaw(`INSERT INTO persistence_host_bindings(worktree_id,host_id,local_path,coordination_path) VALUES($1::uuid,$2::uuid,$3,$4)
+    ON CONFLICT(worktree_id,host_id) DO NOTHING`,[id,hostIdFor(tx),worktree,physical.coordinationPath]);
   const rel=relative(nativeFilesystemPath(worktree),nativeFilesystemPath(root.source)).split(sep).join('/');
-  await store.upsertSourceBinding(sourceId,incarnation,id,rel);
+  await tx.executeRaw(`INSERT INTO persistence_source_bindings(source_id,source_incarnation,worktree_id,relative_path,topology_generation)
+    SELECT $1,$2::uuid,$3::uuid,$4,topology_generation FROM persistence_worktrees WHERE id=$3::uuid
+    ON CONFLICT(source_id) DO UPDATE SET source_incarnation=EXCLUDED.source_incarnation,worktree_id=EXCLUDED.worktree_id,
+      relative_path=EXCLUDED.relative_path,topology_generation=EXCLUDED.topology_generation`,[sourceId,incarnation,id,rel]);
   return id;
 }
 
@@ -119,7 +126,8 @@ function missingCheckoutError(sourceId:string,path:string,state?:{pages:number;m
     `Restore the checkout at ${path} and retry, or switch the brain to classic mode with gbrain sources writer deactivate --dry-run (then the printed apply_command) and retire the source there with gbrain sources archive ${sourceId}.`);
 }
 async function assertRetirableWithoutCheckout(tx:BrainEngine,sourceId:string,path:string):Promise<void>{
-  const state=await (await tx.topologyStore()).retirableState(sourceId);
+  const [state]=await tx.executeRaw<{pages:number;members:number}>(`SELECT (SELECT count(*)::int FROM pages WHERE source_id=$1) AS pages,
+    (SELECT count(*)::int FROM persistence_source_bindings b JOIN persistence_source_bindings o ON o.worktree_id=b.worktree_id AND o.source_id<>b.source_id WHERE b.source_id=$1) AS members`,[sourceId]);
   if(Number(state.pages)>0||Number(state.members)>0) throw missingCheckoutError(sourceId,path,{pages:Number(state.pages),members:Number(state.members)});
 }
 
@@ -143,8 +151,6 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       {fix:ownerStatusFix(input.sourceId)});
   if(['remove','purge','archive'].includes(input.operation)&&input.sourceId==='default') throw opError('invalid_params','The default source cannot be removed or archived.',
     `The default source holds the brain's primary pages and always stays registered. ${input.operation} a named source instead; the command in fix lists them.`,{fix:sourcesListFix()});
-  // The named Rust stop (topology-stop.ts): a managed clone or reclone refuses before its principal, replay or path checks run.
-  if(input.operation==='reclone'||input.operation==='add'&&input.remoteUrl) requireTopologyRawSql(engine,'managed_source_clone');
   const principal=await topologyPrincipal(engine);
   const intent=topologyIntent(input);
   const prior=await priorTopologyChange(engine,principal,requestId,intent);
@@ -162,8 +168,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
   if(['rebind','claim'].includes(input.operation)&&!root) throw opError('invalid_params','The source operation requires its canonical path.',
     `Pass the canonical directory for '${input.sourceId}' (the one the command in fix reports, or its verified successor), then rerun the ${input.operation}.`,
     {fix:ownerStatusFix(input.sourceId)});
-  const topology=await engine.topologyStore();
-  const before=await topology.readSource(input.sourceId) as SourceState|null;
+  const [before]=await engine.executeRaw<SourceState>('SELECT id,incarnation,archived,local_path,config,name,last_commit FROM sources WHERE id=$1',[input.sourceId]);
   let duplicateImport: { entries: import('../duplicate-import-check.ts').PriorDirectoryImport[]; truncated_sources: number } | null = null;
   if(input.operation==='add'&&root&&!input.createDirectory&&(!before||before.local_path===null)){
     const {findPriorDirectoryImport,duplicateImportRefusal,boundDuplicateImportReceipt}=await import('../duplicate-import-check.ts');
@@ -173,7 +178,9 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
   }
   // #8984: idempotency is per principal, so a request_id another CLI registration admitted against an earlier incarnation
   // (the registration was replaced since) refuses too; one bound to this incarnation still resumes under the new registration.
-  const superseded:TopologyChange|null|undefined=prior?prior:['remove','purge'].includes(input.operation)?await topology.supersededRetire(requestId,input.sourceId,principal,before?.incarnation??null):undefined;
+  const [superseded]=prior?[prior]:['remove','purge'].includes(input.operation)?await engine.executeRaw<TopologyChange>(`SELECT * FROM persistence_topology_changes
+    WHERE request_id=$1::uuid AND source_id=$2 AND principal_id<>$3::uuid AND operation IN ('remove','purge') AND source_incarnation IS DISTINCT FROM $4::uuid
+    ORDER BY created_at LIMIT 1`,[requestId,input.sourceId,principal,before?.incarnation??null]):[];
   if(superseded&&superseded.source_incarnation!==before?.incarnation){
     if(!input.dryRun) await topologyTransaction(engine,async tx=>{await lockTopologyPrincipal(tx,principal);await settleTopologyRetire(tx,superseded,'failed',{...superseded.outcome,error:RETIRE_SUPERSEDED});});
     throw retireSuperseded(superseded);
@@ -193,7 +200,8 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
   // run said would succeed. A binding claimed before activation has no digest yet, and the retire records that first
   // manifest (clone recovery needs it), so its dry run says so.
   const retire=['archive','remove','purge'].includes(input.operation);
-  const manifestRequired=!retire||(await topology.bindingDigests(input.sourceId)).some(row=>!row.digest);
+  const manifestRequired=!retire||(await engine.executeRaw<{digest:string|null}>(
+    `SELECT w.manifest->>'digest' AS digest FROM persistence_source_bindings b JOIN persistence_worktrees w ON w.id=b.worktree_id WHERE b.source_id=$1`,[input.sourceId])).some(row=>!row.digest);
   // #8625: the operation a moved checkout's exit names; restore, archive and the others pass no path.
   const exit={sourceId:input.sourceId,operation:input.operation as 'add'|'claim'|'rebind'};
   if(input.dryRun&&input.operation==='rebind'&&root){
@@ -254,23 +262,24 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     const retireBatch=async(limit:number):Promise<number|null>=>{ deleting=false; try{ const n=await topologyTransaction(engine,async tx=>{
         await assertWriterAdminState(tx,input.expectedAdminState);
         const sources=await lockTopologyRows(tx,input.sourceId,bindings);
-        const store=await tx.topologyStore();
-        const source=await store.retireState(input.sourceId,input.expiredOnly===true);
+        const [source]=await tx.executeRaw<{incarnation:string;archived:boolean;due:boolean}>(
+          `SELECT incarnation,archived,${input.expiredOnly?EXPIRED_ARCHIVE_SQL:'true'} AS due FROM sources WHERE id=$1`,[input.sourceId]);
         const admitted=await priorTopologyChange(tx,principal,requestId,intent);
         if(source?.incarnation!==before!.incarnation||!source.due||input.operation==='purge'&&!input.expiredOnly&&!source.archived
           ||admitted&&!(isRetireAdmission(admitted)&&admitted.source_incarnation===source.incarnation)
-          ||await store.oauthClientOf(input.sourceId)!==null) return 0;
+          ||(await tx.executeRaw('SELECT client_id FROM oauth_clients WHERE source_id=$1 LIMIT 1',[input.sourceId])).length) return 0;
         await assertTopologyRequestsSettled(tx,sources,bindings.map(binding=>binding.worktree_id));
         await lockTopologyPrincipal(tx,principal);
         if(!admitted) await admitTopologyRetire(tx,{principal,requestId,intent,operation:input.operation,sourceId:input.sourceId,
           incarnation:source.incarnation,worktrees:bindings.map(binding=>binding.worktree_id),expiredOnly:input.expiredOnly});
         const gone=await withCoordinatedWrite(tx,sources,async()=>{
           deleting=true;
-          const rows=await store.deletePageBatch(input.sourceId,limit);
+          const rows=await tx.executeRaw('DELETE FROM pages WHERE id IN (SELECT id FROM pages WHERE source_id=$1 LIMIT $2) RETURNING id',[input.sourceId,limit]);
           deleting=false;
+          await scrubCapturedPages(tx,input.sourceId,[],rows.map(row=>Number(row.id))); // the batch's capture images hold the pages' bodies (shadow write capture)
           return rows;
         },principalAttribution({kind:'local_cli',id:principal}));
-        return gone;
+        return gone.length;
       }); retiredPages+=n; return n; }catch(error){
         if(deleting&&error instanceof OperationError&&error.code==='write_pending'&&error.reason==='statement_timeout'&&limit>1) return null;
         throw error;
@@ -282,11 +291,10 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       }
     return await topologyTransaction(engine,async tx=>{
     await assertWriterAdminState(tx,input.expectedAdminState);
-    const store=await tx.topologyStore();
-    await store.synchronousCommit();
+    await tx.executeRaw("SELECT set_config('synchronous_commit','on',true)");
     const sources=await lockTopologyRows(tx,input.sourceId,bindings);
     if(input.operation==='claim'&&!input.automaticClaim) await assertWriterAdminUnlocked(tx);
-    const source=await store.readSource(input.sourceId) as SourceState|null;
+    const [source]=await tx.executeRaw<SourceState>('SELECT id,incarnation,archived,local_path,config,name,last_commit FROM sources WHERE id=$1',[input.sourceId]);
     if(source)source.config=parseSourceConfig(source.config);
     const repeated=replayTopologyChange(await priorTopologyChange(tx,principal,requestId,intent));
     if(repeated){await lockTopologyPrincipal(tx,principal);return repeated;}
@@ -313,8 +321,8 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     if(input.operation==='claim'&&!currentBinding&&source?.local_path&&realpathSync(source.local_path)!==root!.source)
       throw opError('source_changed','The requested claim path differs from the configured source root.',
         `Claim '${input.sourceId}' at the local_path the command in fix reports, or move it to the new directory with gbrain sources set-path ${input.sourceId}; nothing was claimed.`,{fix:sourcesListFix()});
-    const expired=input.expiredOnly?await store.isExpiredArchive(input.sourceId):null;
-    const noop=expired===false || input.operation==='archive'&&source?.archived || input.operation==='restore'&&!source?.archived
+    const expired=input.expiredOnly?await tx.executeRaw(`SELECT id FROM sources WHERE id=$1 AND ${EXPIRED_ARCHIVE_SQL}`,[input.sourceId]):null;
+    const noop=expired?.length===0 || input.operation==='archive'&&source?.archived || input.operation==='restore'&&!source?.archived
       || ['claim','rebind'].includes(input.operation)&&sameBinding&&!!source?.local_path&&nativeFilesystemPath(source.local_path)===nativeFilesystemPath(root!.source);
     if(noop){
       await lockTopologyPrincipal(tx,principal);
@@ -342,49 +350,54 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       `Nothing was restored. Recreate the checkout of '${input.sourceId}' with gbrain sources reclone ${input.sourceId}, then run gbrain sources restore ${input.sourceId} again.`,
       {fix:ownerStatusFix(input.sourceId)});
     await refreshManagedFilesystemRoots(tx,managedFilesystemDatastorePath(engine));
-    await store.markTopologyChange();
+    await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
     const result=await withCoordinatedWrite(tx,sources,async()=>{
       let incarnation=source?.incarnation??randomUUID();
       let pagesDeleted=retiredPages;
       if(input.operation==='add'||input.operation==='claim'){
         if(root&&input.createDirectory&&!existsSync(root.source)){mkdirSync(root.source,{recursive:true});flushTopologyDirectory(dirname(root.source));}
-        if(source) await store.updateSourceRoot(input.sourceId,root!.source,input.name??null,{...source.config,...input.config});
-        else await store.insertSource(input.sourceId,input.name??input.sourceId,root?.source??null,input.config??{},incarnation);
+        if(source) await tx.executeRaw("UPDATE sources SET local_path=$2,name=COALESCE($3,name),config=$4::text::jsonb WHERE id=$1",
+          [input.sourceId,root!.source,input.name??null,JSON.stringify({...source.config,...input.config})]);
+        else await tx.executeRaw('INSERT INTO sources(id,name,local_path,config,incarnation) VALUES($1,$2,$3,$4::text::jsonb,$5::uuid)',
+          [input.sourceId,input.name??input.sourceId,root?.source??null,JSON.stringify(input.config??{}),incarnation]);
         if(root){const id=await installTopologyBinding(tx,input.sourceId,incarnation,root,bindings);if(!worktrees.includes(id))worktrees.push(id);}
-      }else if(input.operation==='archive') await store.archiveSource(input.sourceId,{...source?.config,federated:false});
-      else if(input.operation==='restore') await store.restoreSource(input.sourceId,{...source?.config,federated:input.refederate!==false&&source?.config?.qm_scope!==true});
+      }else if(input.operation==='archive') await tx.executeRaw(`UPDATE sources SET archived=true,archived_at=COALESCE(archived_at,now()),
+        archive_expires_at=COALESCE(archive_expires_at,now()+interval '72 hours'),config=$2::text::jsonb WHERE id=$1`,[input.sourceId,JSON.stringify({...source?.config,federated:false})]);
+      else if(input.operation==='restore') await tx.executeRaw(`UPDATE sources SET archived=false,archived_at=NULL,archive_expires_at=NULL,
+        config=$2::text::jsonb WHERE id=$1`,[input.sourceId,JSON.stringify({...source?.config,federated:input.refederate!==false&&source?.config?.qm_scope!==true})]);
       else if(input.operation==='rebind'&&relocated){
         // #5914 (P1.3c): the recorded root now resolves through a symlink to the new directory; the worktree keeps its id
         // and its ownership records move to the real path (reservation under the new sha256(root) name, stamp naming it).
         const moved=relocatePhysicalRoot(currentBinding!.local_path!,root!.worktree,relocated);
-        await store.setSourceLocalPath(input.sourceId,root!.source);
-        await store.setHostBindingPath(currentBinding!.worktree_id,hostIdFor(tx),moved.root);
+        await tx.executeRaw('UPDATE sources SET local_path=$2 WHERE id=$1',[input.sourceId,root!.source]);
+        await tx.executeRaw('UPDATE persistence_host_bindings SET local_path=$3 WHERE worktree_id=$1::uuid AND host_id=$2::uuid',[currentBinding!.worktree_id,hostIdFor(tx),moved.root]);
         const rel=relative(nativeFilesystemPath(moved.root),nativeFilesystemPath(root!.source)).split(sep).join('/');
-        await store.setBindingRelativePath(input.sourceId,rel);
+        await tx.executeRaw('UPDATE persistence_source_bindings SET relative_path=$2 WHERE source_id=$1',[input.sourceId,rel]);
         manifests.set(moved.root,manifests.get(root!.worktree)!);
       }else if(input.operation==='rebind'){
-        await store.setSourceLocalPath(input.sourceId,root!.source);
+        await tx.executeRaw('UPDATE sources SET local_path=$2 WHERE id=$1',[input.sourceId,root!.source]);
         const id=await installTopologyBinding(tx,input.sourceId,incarnation,root!,bindings);if(!worktrees.includes(id))worktrees.push(id);
       }else{
-        const ref=await store.oauthClientOf(input.sourceId);
-        if(ref!==null) throw opError('source_referenced','OAuth clients still reference this source. Revoke and remove those registrations first.',
-          `${retiredPages?`Only the ${retiredPages} page(s) this run already deleted were removed.`:'Nothing was removed.'} OAuth client ${ref} (and possibly others) is bound to '${input.sourceId}'; list them with the command in fix and ask the user before revoking any, since revoking disconnects that client.`,
+        const refs=await tx.executeRaw<{client_id:string}>('SELECT client_id FROM oauth_clients WHERE source_id=$1 LIMIT 1',[input.sourceId]);
+        if(refs.length) throw opError('source_referenced','OAuth clients still reference this source. Revoke and remove those registrations first.',
+          `${retiredPages?`Only the ${retiredPages} page(s) this run already deleted were removed.`:'Nothing was removed.'} OAuth client ${refs[0].client_id} (and possibly others) is bound to '${input.sourceId}'; list them with the command in fix and ask the user before revoking any, since revoking disconnects that client.`,
           {fix:readFix('Lists OAuth clients with the source each is bound to.',{argv:['gbrain','auth','clients','--json']})});
-        pagesDeleted+=await store.countSourcePages(input.sourceId);
-        await store.deleteSourceIncarnation(input.sourceId,incarnation);
-        await store.rescrubRemovedSource(input.sourceId);
+        const [impact]=await tx.executeRaw<{count:string}>('SELECT count(*)::text AS count FROM pages WHERE source_id=$1',[input.sourceId]);
+        pagesDeleted+=Number(impact.count);
+        await tx.executeRaw(`WITH gone AS (DELETE FROM sources WHERE id=$1 AND incarnation=$2::uuid RETURNING id),${removedSourceScrubCtes('EXISTS (SELECT 1 FROM gone)')} SELECT 1`,[input.sourceId,incarnation]);
+        await tx.executeRaw(`WITH ${removedSourceScrubCtes('true')} SELECT 1`,[input.sourceId]);
         await scrubCapturedSource(tx,input.sourceId); // images of pages deleted before the purge, which no batch returned, hold their bodies too
-        await store.deleteSourceBinding(input.sourceId,incarnation);
+        await tx.executeRaw('DELETE FROM persistence_source_bindings WHERE source_id=$1 AND source_incarnation=$2::uuid',[input.sourceId,incarnation]);
         await supersedeTopologyRetires(tx,input.sourceId,incarnation,principal,requestId);
-        await store.deleteManagedSyncCursors(input.sourceId);
+        await tx.executeRaw("DELETE FROM op_checkpoints WHERE op='managed-sync' AND completed_keys->0->>'sourceId'=$1",[input.sourceId]);
       }
       if(source&&!['remove','purge'].includes(input.operation)) await supersedeTopologyRetires(tx,input.sourceId,source.incarnation,principal,requestId);
-      const contentReceipts=input.operation==='rebind'?await rebindContentReceipts(store,worktrees,hostIdFor(tx),relocated?undefined:[input.sourceId]):[];
+      const contentReceipts=input.operation==='rebind'?await rebindContentReceipts(sqlContentReceiptStore(tx),worktrees,hostIdFor(tx),relocated?undefined:[input.sourceId]):[];
       await advanceTopology(tx,worktrees);
       for(const id of worktrees){
-        const host=await store.hostBinding(id,hostIdFor(tx));
-        if(host&&manifests.has(host.local_path)) await store.setWorktreeManifest(id,{...manifests.get(host.local_path),canonical_stamp:await topologyCanonicalStamp(tx,id)});
-        else if(!manifestRequired&&host) await store.mergeCanonicalStamp(id,await topologyCanonicalStamp(tx,id));
+        const [host]=await tx.executeRaw<{local_path:string}>('SELECT local_path FROM persistence_host_bindings WHERE worktree_id=$1::uuid AND host_id=$2::uuid',[id,hostIdFor(tx)]);
+        if(host&&manifests.has(host.local_path)) await tx.executeRaw('UPDATE persistence_worktrees SET manifest=$2::text::jsonb WHERE id=$1::uuid',[id,JSON.stringify({...manifests.get(host.local_path),canonical_stamp:await topologyCanonicalStamp(tx,id)})]);
+        else if(!manifestRequired&&host) await tx.executeRaw(`UPDATE persistence_worktrees SET manifest=COALESCE(manifest,'{}'::jsonb)||jsonb_build_object('canonical_stamp',$2::text) WHERE id=$1::uuid`,[id,await topologyCanonicalStamp(tx,id)]);
       }
       // This durable registry intentionally retains old checkout paths, so
       // stale installations cannot write after a source moved or disappeared.

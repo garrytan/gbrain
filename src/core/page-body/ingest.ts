@@ -172,10 +172,10 @@ export function rowUnchanged(live: ManifestRow, next: ManifestRowInput): boolean
     && live.dateMin === next.dateMin && live.dateMax === next.dateMax;
 }
 
-async function sourceIncarnation(engine: Pick<BrainEngine, 'readSourceIncarnation'>, sourceId: string): Promise<string> {
-  const row = await engine.readSourceIncarnation(sourceId);
+async function sourceIncarnation(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string): Promise<string> {
+  const [row] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [sourceId]);
   if (!row) throw new Error(`Source ${sourceId} not found.`);
-  return String(row.incarnation);
+  return row.incarnation;
 }
 
 /** Open the staging row every segmented write records (kind, principal, base); returns its id. */
@@ -322,7 +322,7 @@ async function stageBody(engine: BrainEngine, input: SegmentedBodyInput, staging
   const body: SegmentedBodyColumns = {
     content_hash: contentHash, body_bytes: byteStart, truth_bytes: truthBytes, body_lines: lineStart, segment_count: rows.length,
     segmenter_version: SEGMENTER_VERSION, truth_lead: leads.truth, timeline_lead: leads.timeline,
-    body_flags: { ...input.flags, has_protected: hasProtected },
+    body_flags: { ...input.flags, has_protected: hasProtected, outline_commonmark: true },
   };
   if (!input.live) {
     const createChunks = input.chunking.quarantined || byteStart <= SEGMENTED_CREATE_SEAL_MAX_BYTES ? { slug: input.slug, chunks: [] as SegmentChunkInput[] } : null;
@@ -354,10 +354,14 @@ async function stageBody(engine: BrainEngine, input: SegmentedBodyInput, staging
  * index probe per occurrence (content_chunks_occurrence_generation_idx), never a
  * scan of the page's chunk rows.
  */
-export async function occurrencesWithoutChunks(engine: Pick<BrainEngine, 'listChunkedOccurrences'>, pageId: number, generation: number,
+export async function occurrencesWithoutChunks(engine: Pick<BrainEngine, 'executeRaw'>, pageId: number, generation: number,
   rows: readonly ManifestRowInput[]): Promise<ManifestRowInput[]> {
   if (!rows.length) return [];
-  const chunked = new Set(await engine.listChunkedOccurrences(pageId, rows.map(row => row.occurrenceId), generation));
+  const chunked = new Set((await engine.executeRaw<{ occurrence_id: number }>(`SELECT o AS occurrence_id FROM unnest($2::bigint[]) AS o
+    WHERE EXISTS (SELECT 1 FROM content_chunks c
+      -- chunk-visibility-ok: write path; the generation predicate is explicit, at the generation the caller diffed against
+      WHERE c.page_id=$1 AND c.occurrence_id=o AND c.body_generation<=$3::bigint)`,
+  [pageId, rows.map(row => row.occurrenceId), generation])).map(row => Number(row.occurrence_id)));
   return rows.filter(row => !chunked.has(row.occurrenceId));
 }
 
@@ -443,7 +447,7 @@ export async function stageOccurrenceChunks(engine: BrainEngine, input: { pageId
         if (part.length) rows += await engine.transaction(async tx => {
           await tx.lockPageKeys([{ sourceId: input.sourceId, slug: input.slug }]);
           await faultPoint('segmented:projection_insert', { sourceId: input.sourceId, slug: input.slug });
-          const page = await tx.readSegmentedPageHead(input.pageId);
+          const [page] = await tx.executeRaw<{ body_generation: number | string }>('SELECT body_generation FROM pages WHERE id=$1', [input.pageId]);
           if (Number(page?.body_generation) !== input.generation) { moved = true; return 0; }
           if (input.renew && !await input.renew(tx)) { lost = true; return 0; }
           const open = await occurrencesWithoutChunks(tx, input.pageId, input.generation, part);

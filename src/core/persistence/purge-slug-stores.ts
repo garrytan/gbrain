@@ -1,8 +1,13 @@
-import type { SlugStoreScrubber } from '../engine-sql/purge-slug-stores.ts';
+import type { BrainEngine } from '../engine.ts';
+import { dropPurgedCandidates, holdOwnedByDeletedPageSql, noteKeptHoldsCte } from '../write-gate-binding.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
 import { scrubCapturedPages } from './capture-scrub.ts';
 
-export type { SlugStoreScrubber };
+/** Each store keyed to a page by source and slug outside any foreign key, with its slug column, keyed as the purge receipt names it. */
+const SLUG_STORES: ReadonlyArray<readonly [table: string, column: string]> = [
+  ['take_proposals', 'page_slug'], ['open_loops', 'page_slug'], ['core_edit_notices', 'slug'],
+  ['page_aliases', 'slug'], ['slug_aliases', 'canonical_slug'], ['slug_rename_history', 'new_slug'],
+];
 
 /**
  * #9146: the six stores keyed to a page by source and slug with no foreign key to pages: proposed takes, open loops,
@@ -17,26 +22,29 @@ export type { SlugStoreScrubber };
  * older than it). Returns rows removed per store, keyed as the purge receipt names them.
  */
 export async function scrubPurgedSlugStores(
-  engine: SlugStoreScrubber,
+  engine: Pick<BrainEngine, 'executeRaw'>,
   sourceId: string,
   slugs: readonly string[],
   opts: { ifPresent?: boolean; secretOccurrences?: readonly string[]; pageIds?: readonly number[] } = {},
 ): Promise<Record<string, number>> {
   if (!slugs.length) return {};
-  const { removed, secretStore } = await engine.deletePurgedSlugStoreRows(sourceId, slugs, { ifPresent: opts.ifPresent });
+  const removed: Record<string, number> = {};
+  for (const [table, column] of SLUG_STORES) {
+    if (opts.ifPresent) {
+      const [present] = await engine.executeRaw<{ present: boolean }>('SELECT to_regclass($1) IS NOT NULL AS present', [table]);
+      if (!present?.present) continue;
+    }
+    removed[table] = (await engine.executeRaw(`DELETE FROM ${table} WHERE source_id = $1 AND ${column} = ANY($2::text[]) RETURNING 1`, [sourceId, [...slugs]])).length;
+  }
   for (const [table, n] of Object.entries(await sweepPeopleStores(engine, sourceId, { slugs }))) if (n) removed[table] = n;
   // The shadow write capture's copies of the pages (old bodies included), while a Postgres shadow runs; not a receipt store (it exists only while a shadow runs).
   await scrubCapturedPages(engine, sourceId, slugs, opts.pageIds ?? []);
-  if (secretStore) {
+  const [store] = opts.ifPresent ? await engine.executeRaw<{ present: boolean }>("SELECT to_regclass('secret_store_occurrence') IS NOT NULL AS present") : [{ present: true }];
+  if (store?.present) {
     const onPages = [...opts.secretOccurrences ?? [], ...(await pageSecretOccurrences(engine, opts.pageIds ?? [])).map(o => o.id)];
     const secrets = await (await import('../secret-store/store.ts')).purgeSecretsForSlugs(engine, sourceId, slugs, onPages);
     removed.secret_store_occurrence = secrets.occurrences;
     removed.secret_store = secrets.entries;
-  } else if (!opts.ifPresent) {
-    // A brain whose slug-store delete already ran the secret scrub itself (the Rust engine) names what went; otherwise the
-    // receipt still names both stores, at 0.
-    removed.secret_store_occurrence ??= 0;
-    removed.secret_store ??= 0;
   }
   return removed;
 }
@@ -46,8 +54,9 @@ export async function scrubPurgedSlugStores(
  * page_id to NULL, so one still under a slug the page had before a rename is found only this way. Pass the ids of pages the
  * delete removed to scrubPurgedSlugStores as `secretOccurrences`.
  */
-export async function pageSecretOccurrences(engine: Pick<SlugStoreScrubber, 'listPageSecretOccurrences'>, pageIds: readonly number[]): Promise<Array<{ id: string; page_id: number }>> {
-  return engine.listPageSecretOccurrences(pageIds);
+export async function pageSecretOccurrences(engine: Pick<BrainEngine, 'executeRaw'>, pageIds: readonly number[]): Promise<Array<{ id: string; page_id: number }>> {
+  if (!pageIds.length) return [];
+  return engine.executeRaw<{ id: string; page_id: number }>('SELECT id::text AS id, page_id FROM secret_store_occurrence WHERE page_id = ANY($1::int[]) AND commit_sha IS NULL', [[...pageIds]]);
 }
 
 /**
@@ -59,9 +68,21 @@ export async function pageSecretOccurrences(engine: Pick<SlugStoreScrubber, 'lis
  * was re-opened by the same content arriving again, after the soft delete is a later write, kept for review.
  */
 export async function scrubPurgedSlugHolds(
-  engine: Pick<SlugStoreScrubber, 'deletePurgedSlugHolds'>,
+  engine: Pick<BrainEngine, 'executeRaw'>,
   sourceId: string,
   pages: ReadonlyArray<{ slug: string; id?: number | null; deletedAt?: string | null }>,
 ): Promise<{ write_gate_holds: number; write_gate_receipts: number }> {
-  return engine.deletePurgedSlugHolds(sourceId, pages);
+  if (!pages.length) return { write_gate_holds: 0, write_gate_receipts: 0 };
+  // One statement: the holds kept for another page are noted in the delete decision's own snapshot (write-gate-binding.ts),
+  // once the notes table exists (a brain whose v337 migration has not run yet still purges).
+  const upto = '(d.upto IS NULL OR GREATEST(h.created_at, h.last_seen_at) <= d.upto)';
+  const [notes] = await engine.executeRaw<{ ok: boolean }>("SELECT pg_catalog.to_regclass('write_gate_hold_rechecks') IS NOT NULL AS ok");
+  const noted = notes?.ok ? `, ${noteKeptHoldsCte('$1', 'd.id', 'd.slug', q => `EXISTS (SELECT 1 FROM d WHERE d.id = ${q}.id)`, 'FROM d', upto)}` : '';
+  const holds: string[] = (await engine.executeRaw<{ id: string }>(`WITH d AS (SELECT * FROM unnest($2::text[], $3::bigint[], $4::timestamptz[]) AS d(slug, id, upto))${noted}
+    DELETE FROM write_gate_holds h USING d
+    WHERE h.source_id = $1 AND ${holdOwnedByDeletedPageSql('h', 'd.id', 'd.slug')} AND ${upto} RETURNING h.id::text AS id`,
+  [sourceId, pages.map(p => p.slug), pages.map(p => p.id ?? null), pages.map(p => p.deletedAt ?? null)])).map(h => h.id);
+  holds.push(...await dropPurgedCandidates(engine, sourceId, pages));
+  const receipts = holds.length ? (await engine.executeRaw("DELETE FROM write_gate_receipts WHERE target_table = 'write_gate_holds' AND target_id = ANY($1::text[]) RETURNING 1", [holds])).length : 0;
+  return { write_gate_holds: holds.length, write_gate_receipts: receipts };
 }

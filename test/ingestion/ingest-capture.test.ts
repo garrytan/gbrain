@@ -5,7 +5,18 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { defaultInboxSnapshotDir, writeImmutableSnapshot } from '../../src/core/ingestion/snapshot-store.ts';
+import { withEnv } from '../helpers/with-env.ts';
+import {
+  buildSyntheticDocx,
+  buildSyntheticXlsx,
+  buildSyntheticPptx,
+} from '../helpers/synthetic-documents.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { resetPgliteState } from '../helpers/reset-pglite.ts';
 import {
@@ -136,6 +147,98 @@ describe('ingest_capture handler — validation + routing', () => {
     await expect(handler(makeJob({ event: ev }))).rejects.toThrow(
       /content_type 'image\/\*' requires a content-type processor/,
     );
+  });
+
+  test('rejects legacy inbox-folder unknown path-pointer events and raw-path unknown pointers without saving a page', async () => {
+    const handler = makeIngestCaptureHandler(engine);
+    const rawPath = '/Users/alice-example/.gbrain/inbox/report.docx';
+    const legacyInboxEv = makeEvent({
+      source_id: 'inbox-folder',
+      source_kind: 'inbox-folder',
+      source_uri: rawPath,
+      content_type: 'unknown',
+      content: rawPath,
+      content_hash: computeContentHash(rawPath),
+      metadata: { original_filename: 'report.docx', size_bytes: 2048, is_text: false },
+    });
+    await expect(handler(makeJob({ event: legacyInboxEv, slug: 'inbox/legacy-docx' }))).rejects.toThrow(
+      /refusing non-text payload/,
+    );
+
+    const inboxUnknownNoMeta = makeEvent({
+      source_id: 'inbox-folder',
+      source_kind: 'inbox-folder',
+      source_uri: rawPath,
+      content_type: 'unknown',
+      content: rawPath,
+      content_hash: computeContentHash(rawPath),
+    });
+    await expect(handler(makeJob({ event: inboxUnknownNoMeta, slug: 'inbox/legacy-docx-nometa' }))).rejects.toThrow(
+      /refusing unrecognized path-pointer payload/,
+    );
+
+    const rawPathPointerEv = makeEvent({
+      source_kind: 'custom-watcher',
+      source_uri: rawPath,
+      content_type: 'unknown',
+      content: rawPath,
+      content_hash: computeContentHash(rawPath),
+    });
+    await expect(handler(makeJob({ event: rawPathPointerEv, slug: 'inbox/raw-path-pointer' }))).rejects.toThrow(
+      /refusing unrecognized path-pointer payload/,
+    );
+
+    const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages');
+    expect(rows).toHaveLength(0);
+  });
+
+  test('preserves gbrain-ingestion-source-v1 inline text emitters using unknown content_type', async () => {
+    const handler = makeIngestCaptureHandler(engine);
+    const ev = makeEvent({
+      source_id: 'skillpack-example',
+      source_kind: 'skillpack-example',
+      source_uri: 'skillpack-example:item-42',
+      content_type: 'unknown',
+      content: '# Inline note from v1 skillpack',
+    });
+    const result = await handler(makeJob({ event: ev, slug: 'inbox/v1-unknown-inline' }));
+    expect(result.status).toBe('imported');
+  });
+
+  test('rejects text-labeled event with metadata.is_text === false or NUL bytes without saving a page', async () => {
+    const handler = makeIngestCaptureHandler(engine);
+    const rawPath = '/Users/alice-example/.gbrain/inbox/deck.pptx';
+    await expect(
+      handler(makeJob({
+        event: makeEvent({ content_type: 'text/plain', content: rawPath, metadata: { is_text: false } }),
+        slug: 'inbox/non-text-flag',
+      })),
+    ).rejects.toThrow(/refusing non-text payload/);
+
+    await expect(
+      handler(makeJob({
+        event: makeEvent({ content_type: 'text/markdown', content: 'header\0binary-body' }),
+        slug: 'inbox/bin-nul',
+      })),
+    ).rejects.toThrow(/refusing binary payload/);
+
+    const rows = await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages');
+    expect(rows).toHaveLength(0);
+  });
+
+  test('accepts ordinary text notes mentioning AVI, WAVE, WEBP, RIFF, or SQLite format 3', async () => {
+    const handler = makeIngestCaptureHandler(engine);
+    const notes = [
+      ['inbox/note-avi', 'Convert AVI files to mp4'],
+      ['inbox/note-wave', 'Release WAVE 3 notes'],
+      ['inbox/note-webp', 'Project WEBP export'],
+      ['inbox/note-riff', 'RIFF vs WAVE differences'],
+      ['inbox/note-sqlite', 'SQLite format 3 uses B-trees.'],
+    ] as const;
+    for (const [slug, content] of notes) {
+      const r = await handler(makeJob({ event: makeEvent({ content_type: 'text/markdown', content, untrusted_payload: false }), slug }));
+      expect(r.status).toBe('imported');
+    }
   });
 
   test('untrusted_payload flag round-trips to the result', async () => {
@@ -843,5 +946,246 @@ describe('ingest_capture handler — tombstones (#3756)', () => {
     const result = await handler(makeJob({ event: ev }));
     expect(result.slug).toBe('inbox/from-event-slug');
     expect(result.status).toBe('imported');
+  });
+});
+
+describe('ingest_capture handler — private snapshot document conversion & security boundary', () => {
+  async function stageSnapshot(snapshotDir: string, bytes: Buffer | Uint8Array): Promise<{ snapshotPath: string; sha256: string }> {
+    const buf = Buffer.from(bytes);
+    const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+    return writeImmutableSnapshot(snapshotDir, buf, sha256);
+  }
+
+  test('converts .docx/.xlsx/.pptx/.csv/.svg from private snapshotDir without leaking local paths', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gbrain-ic-snap-'));
+    const snapshotDir = path.join(tmpDir, '.snapshots');
+    try {
+      const handler = makeIngestCaptureHandler(engine, { snapshotDir });
+      const cases: Array<{
+        name: string;
+        mime: IngestionEvent['content_type'];
+        bytes: Buffer | Uint8Array;
+        expectText: string;
+        slug: string;
+      }> = [
+        {
+          name: 'brief.docx',
+          mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          bytes: buildSyntheticDocx({ bodyXml: '<w:p><w:r><w:t>Acme Example Q4 Plan</w:t></w:r></w:p>' }),
+          expectText: 'Acme Example Q4 Plan',
+          slug: 'inbox/brief-docx',
+        },
+        {
+          name: 'metrics.xlsx',
+          mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          bytes: buildSyntheticXlsx({
+            sheets: [{
+              name: 'KPI',
+              rowsXml: '<row r="1"><c r="A1" t="inlineStr"><is><t>Metric</t></is></c><c r="B1" t="inlineStr"><is><t>Value</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>ARR</t></is></c><c r="B2"><v>5000</v></c></row>',
+            }],
+          }),
+          expectText: 'ARR',
+          slug: 'inbox/metrics-xlsx',
+        },
+        {
+          name: 'deck.pptx',
+          mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+          bytes: buildSyntheticPptx({
+            slides: [{
+              id: 1,
+              slideXml: '<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Slide Headline Alpha</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+            }],
+          }),
+          expectText: 'Slide Headline Alpha',
+          slug: 'inbox/deck-pptx',
+        },
+        {
+          name: 'contacts.csv',
+          mime: 'text/csv',
+          bytes: Buffer.from('person,org\nalice-example,acme-example\n', 'utf8'),
+          expectText: 'alice-example',
+          slug: 'inbox/contacts-csv',
+        },
+        {
+          name: 'flow.svg',
+          mime: 'image/svg+xml',
+          bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><title>System Flow</title><script>alert(1)</script><text>Node Beta</text></svg>', 'utf8'),
+          expectText: 'Node Beta',
+          slug: 'inbox/flow-svg',
+        },
+      ];
+
+      for (const c of cases) {
+        const snap = await stageSnapshot(snapshotDir, c.bytes);
+        const ev = makeEvent({
+          source_kind: 'inbox-folder',
+          content_type: c.mime,
+          content: `snapshot:sha256:${snap.sha256}`,
+          untrusted_payload: false,
+          metadata: {
+            original_filename: c.name,
+            snapshot_sha256: snap.sha256,
+            is_text: false,
+          },
+        });
+        const result = await handler(makeJob({ event: ev, slug: c.slug }));
+        expect(result.status).toBe('imported');
+
+        const page = await engine.getPage(c.slug, { sourceId: 'default' });
+        expect(page?.compiled_truth).toContain(c.expectText);
+        // Active SVG script must be stripped.
+        expect(page?.compiled_truth).not.toContain('alert(1)');
+        // Never leak the local temp path into stored Markdown.
+        expect(page?.compiled_truth).not.toContain(tmpDir);
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('replays applied idempotency_key BEFORE reading snapshot (succeeds after snapshot deletion)', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gbrain-ic-replay-'));
+    const snapshotDir = path.join(tmpDir, '.snapshots');
+    try {
+      const handler = makeIngestCaptureHandler(engine, { snapshotDir });
+      const docxBytes = buildSyntheticDocx({ bodyXml: '<w:p><w:r><w:t>Replay Idempotency Proof</w:t></w:r></w:p>' });
+      const snap = await stageSnapshot(snapshotDir, docxBytes);
+      const idempotencyKey = `replay-key-${snap.sha256.slice(0, 12)}`;
+      const ev = makeEvent({
+        source_kind: 'inbox-folder',
+        content_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        content: `snapshot:sha256:${snap.sha256}`,
+        untrusted_payload: false,
+        metadata: {
+          original_filename: 'replay.docx',
+          snapshot_sha256: snap.sha256,
+          is_text: false,
+        },
+      });
+
+      const first = await handler({ ...makeJob({ event: ev, slug: 'inbox/replay-docx' }), idempotency_key: idempotencyKey });
+      expect(first.status).toBe('imported');
+
+      // Delete the snapshot before replay — readAppliedCapture MUST short-circuit
+      // before touching snapshotDir so replays never fail on GC'd snapshots.
+      fs.unlinkSync(snap.snapshotPath);
+      expect(fs.existsSync(snap.snapshotPath)).toBe(false);
+
+      const second = await handler({ ...makeJob({ event: ev, slug: 'inbox/replay-docx' }), idempotency_key: idempotencyKey });
+      expect(second.slug).toBe('inbox/replay-docx');
+      expect(second.status).toBe('imported');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('refuses untrusted payloads, arbitrary paths, URIs, symlinks, and tampered snapshots', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gbrain-ic-sec-'));
+    const snapshotDir = path.join(tmpDir, '.snapshots');
+    try {
+      const handler = makeIngestCaptureHandler(engine, { snapshotDir });
+      const validSnap = await stageSnapshot(
+        snapshotDir,
+        buildSyntheticDocx({ bodyXml: '<w:p><w:r><w:t>Valid Doc</w:t></w:r></w:p>' }),
+      );
+
+      // 1. Untrusted payload with document MIME refused even with a real snapshot.
+      const untrustedEv = makeEvent({
+        content_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        content: `snapshot:sha256:${validSnap.sha256}`,
+        untrusted_payload: true,
+        metadata: { original_filename: 'doc.docx', snapshot_sha256: validSnap.sha256 },
+      });
+      await expect(handler(makeJob({ event: untrustedEv, slug: 'inbox/sec-untrusted' }))).rejects.toThrow();
+
+      // 2. Arbitrary local path / file:// / http:// / data: URIs refused even when untrusted_payload: false.
+      for (const badContent of [
+        '/etc/passwd',
+        'file:///etc/passwd',
+        'http://127.0.0.1/secret.docx',
+        'https://example.com/secret.docx',
+        'data:text/csv;base64,YSxiCjEsMg==',
+      ]) {
+        const uriEv = makeEvent({
+          content_type: 'text/csv',
+          content: badContent,
+          untrusted_payload: false,
+          metadata: { original_filename: 'evil.csv' },
+        });
+        await expect(handler(makeJob({ event: uriEv, slug: 'inbox/sec-uri' }))).rejects.toThrow();
+      }
+
+      // 3. Traversal SHA refused.
+      const traversalEv = makeEvent({
+        content_type: 'text/csv',
+        content: 'snapshot:sha256:../etc/passwd',
+        untrusted_payload: false,
+        metadata: { original_filename: 'evil.csv', snapshot_sha256: '../etc/passwd' },
+      });
+      await expect(handler(makeJob({ event: traversalEv, slug: 'inbox/sec-traversal' }))).rejects.toThrow();
+
+      // 4. Symlink inside .snapshots/ refused.
+      const outside = path.join(tmpDir, 'outside-secret.csv');
+      fs.writeFileSync(outside, 'secret,value\nkey,123\n');
+      const fakeSha = 'a'.repeat(64);
+      fs.symlinkSync(outside, path.join(snapshotDir, fakeSha));
+      const symlinkEv = makeEvent({
+        content_type: 'text/csv',
+        content: `snapshot:sha256:${fakeSha}`,
+        untrusted_payload: false,
+        metadata: { original_filename: 'sym.csv', snapshot_sha256: fakeSha },
+      });
+      await expect(handler(makeJob({ event: symlinkEv, slug: 'inbox/sec-symlink' }))).rejects.toThrow();
+
+      // 5. Tampered bytes (SHA-256 mismatch) refused.
+      const tamperedSnap = await stageSnapshot(snapshotDir, Buffer.from('a,b\n1,2\n', 'utf8'));
+      fs.writeFileSync(tamperedSnap.snapshotPath, 'tampered,bytes\n9,9\n');
+      const tamperedEv = makeEvent({
+        content_type: 'text/csv',
+        content: `snapshot:sha256:${tamperedSnap.sha256}`,
+        untrusted_payload: false,
+        metadata: { original_filename: 'tampered.csv', snapshot_sha256: tamperedSnap.sha256 },
+      });
+      await expect(handler(makeJob({ event: tamperedEv, slug: 'inbox/sec-tampered' }))).rejects.toThrow();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('preserves raw text/html behavior by default (Choice E1)', async () => {
+    const handler = makeIngestCaptureHandler(engine);
+    const ev = makeEvent({
+      content_type: 'text/html',
+      content: '<html><body><h1>Raw HTML Preserved</h1></body></html>',
+    });
+    const result = await handler(makeJob({ event: ev, slug: 'inbox/raw-html-e1' }));
+    expect(result.status).toBe('imported');
+    const page = await engine.getPage('inbox/raw-html-e1', { sourceId: 'default' });
+    expect(page?.compiled_truth).toContain('<h1>Raw HTML Preserved</h1>');
+  });
+
+  test('default jobs.ts registration (no snapshotDir arg) resolves GBRAIN_HOME/inbox/.snapshots consistently', async () => {
+    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'gbrain-default-inbox-'));
+    try {
+      await withEnv({ GBRAIN_HOME: fakeHome }, async () => {
+        const snapDir = defaultInboxSnapshotDir();
+        expect(snapDir).toBe(path.join(fakeHome, '.gbrain', 'inbox', '.snapshots'));
+        const snap = await stageSnapshot(snapDir, Buffer.from('k,v\nalpha,beta\n', 'utf8'));
+        const handler = makeIngestCaptureHandler(engine);
+        const ev = makeEvent({
+          source_kind: 'inbox-folder',
+          content_type: 'text/csv',
+          content: `snapshot:sha256:${snap.sha256}`,
+          untrusted_payload: false,
+          metadata: { original_filename: 'default-home.csv', snapshot_sha256: snap.sha256, is_text: false },
+        });
+        const result = await handler(makeJob({ event: ev, slug: 'inbox/default-home-csv' }));
+        expect(result.status).toBe('imported');
+        const page = await engine.getPage('inbox/default-home-csv', { sourceId: 'default' });
+        expect(page?.compiled_truth).toContain('alpha');
+      });
+    } finally {
+      fs.rmSync(fakeHome, { recursive: true, force: true });
+    }
   });
 });

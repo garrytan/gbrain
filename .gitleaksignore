@@ -111,3 +111,11 @@ d9c7d3d9371298b996d7de93f28ce9ab0875d827:test/google-socket.test.ts:generic-api-
 # the tree now builds it through relationshipMention. These history-only fingerprints are not secrets.
 7b761897c3374a3f59c8aba4f897c71a6041b594:src/core/people/names.ts:generic-api-key:78
 2150054a8d364696affa2c72971b8cd1e67b407e:src/core/people/names.ts:generic-api-key:87
+# GST-5393 (#11150): synthetic test fixture literals in test/search/term-evidence.test.ts (commits cfc4f7ed, 896b1efe)
+# read as generic-api-key; the tree now builds them with a join. These history-only fingerprints are not secrets.
+cfc4f7ed90206bf42de5596afcf1574624c874ba:test/search/term-evidence.test.ts:generic-api-key:458
+896b1efe65bc1286fff390ad61c7f5be921bf1ec:test/search/term-evidence.test.ts:generic-api-key:662
+# GST-5463 (#11186): synthetic 24-hex pending-drop id literals in test/converters/document-converter-hardening.test.ts (commit 1e750373)
+# read as generic-api-key; the tree now builds them via repeat(). These history-only fingerprints are not secrets.
+1e7503738dbef8baef4628aa36f621e2401eb6ac:test/converters/document-converter-hardening.test.ts:generic-api-key:983
+1e7503738dbef8baef4628aa36f621e2401eb6ac:test/converters/document-converter-hardening.test.ts:generic-api-key:1129

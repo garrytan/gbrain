@@ -57,8 +57,6 @@ const CASES: Case[] = [
   { member: 'readMaxTimelineEntryId', table: 'timeline_entries', call: (e) => e.readMaxTimelineEntryId() },
   { member: 'storedTimelineRowsByPageIds', table: 'timeline_entries', call: (e) => e.storedTimelineRowsByPageIds([1]) },
   { member: 'countSegmentedTimelinePages', table: 'timeline_entries', call: (e) => e.countSegmentedTimelinePages(['default'], 10) },
-  // The segmented-storage check's writer evidence (engine-sql/writer-versions.ts), read through segmentedWriterBlockers.
-  { member: 'readSegmentedGateEvidence', table: 'persistence_consumers', call: (e) => e.readSegmentedGateEvidence(7) },
   // Part A: the source reads source resolution makes inside a doctor check (the cycle-freshness check resolves its source), each a statement the doctor bounded through executeRaw on master.
   { member: 'listLocalPathSources', table: 'sources', call: (e) => e.listLocalPathSources() },
   { member: 'listSourceRoutingRows', table: 'sources', call: (e) => e.listSourceRoutingRows() },
@@ -66,11 +64,6 @@ const CASES: Case[] = [
   { member: 'readSourceRow', table: 'sources', call: (e) => e.readSourceRow('default') },
   { member: 'listActiveSourceConfigs', table: 'sources', call: (e) => e.listActiveSourceConfigs() },
   { member: 'listSourceRecords', table: 'sources', call: (e) => e.listSourceRecords() },
-  // The generations check (fence holds), open_shared_pages (brainServes) and edge_validity (stale relationships), each a statement the doctor bounded through executeRaw on master.
-  { member: 'listFenceHoldRows', table: 'derived_generations', call: (e) => e.listFenceHoldRows(['default'], ['fact_fence']) },
-  { member: 'readFenceHoldFiles', table: 'pages', call: (e) => e.readFenceHoldFiles(['default'], ['people/probe']) },
-  { member: 'listActiveAccessMembers', table: 'access_members', call: (e) => e.listActiveAccessMembers() },
-  { member: 'staleLinkRelationshipKeys', table: 'links', call: (e) => e.staleLinkRelationshipKeys(10) },
 ];
 
 test('the bounded typed reads are exactly the members a doctor check reaches', () => {
@@ -130,7 +123,7 @@ for (const kind of testBackends()) {
       // The two bounds, asserted apart: under the doctor's deadline each Part A source read must reach the engine's read path
       // with the statement timeout (the scope's deadline, which the engine turns into a server statement_timeout) AND the abort
       // signal (which discards the connection at the deadline), as master's executeRaw call received both.
-      const PART_A_MEMBERS = CASES.filter((c) => ['listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'readSourceRow', 'listActiveSourceConfigs', 'listSourceRecords', 'listFenceHoldRows', 'readFenceHoldFiles', 'listActiveAccessMembers', 'staleLinkRelationshipKeys'].includes(c.member));
+      const PART_A_MEMBERS = CASES.filter((c) => ['listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'readSourceRow', 'listActiveSourceConfigs', 'listSourceRecords'].includes(c.member));
       for (const { member, call } of PART_A_MEMBERS) {
         test(`${member} reaches the engine with the doctor's statement timeout`, async () => {
           const seen: Array<{ deadlineAt: number | undefined }> = [];

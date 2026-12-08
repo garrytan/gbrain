@@ -12,7 +12,6 @@ import { computeQueueHealthCheck } from './queue-jobs.ts';
 import { checkSubagentCapability } from './search-eval.ts';
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
-import { answersFromCatalog, catalogTableExists } from '../../../core/rust-engine/store-members/catalog.ts';
 
 async function runQueueHealth(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
@@ -42,11 +41,9 @@ async function runQueueHealth(ctx: DoctorContext): Promise<Check[]> {
   // probe is a no-op.
   progress.heartbeat('facts_health');
   try {
-    const factsExists = answersFromCatalog(engine)
-      ? [{ exists: catalogTableExists(engine, 'facts') }]
-      : await engine.executeRaw<{ exists: boolean }>(
-        `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'facts') AS exists`,
-      );
+    const factsExists = await engine.executeRaw<{ exists: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'facts') AS exists`,
+    );
     if (factsExists[0]?.exists) {
       const health = await engine.getFactsHealth('default');
       const status: 'ok' | 'warn' = health.total_active >= 0 ? 'ok' : 'warn';
@@ -56,7 +53,10 @@ async function runQueueHealth(ctx: DoctorContext): Promise<Check[]> {
         .join(', ') || '—';
       // #5831: atom pages are no longer a fact source; name what earlier extraction left behind.
       // Fenced rows name their page in source_markdown_slug; DB-only rows lead their context with it.
-      const atomFacts = await engine.countAtomFacts();
+      const [atoms] = await engine.executeRaw<{ n: number }>(
+        `SELECT count(*)::int AS n FROM facts
+          WHERE expired_at IS NULL AND (source_markdown_slug LIKE 'atoms/%' OR context LIKE 'atoms/%')`);
+      const atomFacts = Number(atoms?.n ?? 0);
       checks.push({
         name: 'facts_health',
         status,
@@ -169,7 +169,11 @@ async function runImageAssets(ctx: DoctorContext): Promise<Check[]> {
   if (engine) {
     progress.heartbeat('image_assets');
     try {
-      const rows = await engine.listImageAssetFiles();
+      const rows = await engine.executeRaw<{ storage_path: string; source_local_path: string | null; page_source_path: string | null; metadata: unknown }>(
+        `SELECT f.storage_path, f.metadata, s.local_path AS source_local_path, p.source_path AS page_source_path FROM files f
+           LEFT JOIN sources s ON s.id = COALESCE(f.source_id, 'default') LEFT JOIN pages p ON p.id = f.page_id
+          WHERE f.mime_type LIKE 'image/%' ORDER BY f.id LIMIT 1000`
+      );
       let vanished = 0;
       let foreign = 0;
       let remote = 0;

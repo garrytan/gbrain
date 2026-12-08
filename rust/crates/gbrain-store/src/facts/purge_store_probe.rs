@@ -68,8 +68,6 @@ pub enum StoreProbe {
         store: String,
         source_id: String,
         slug: String,
-        #[serde(default)]
-        page_id: Option<i64>,
     },
     PageRows {
         store: String,
@@ -276,7 +274,6 @@ impl StoreProbe {
                 store,
                 source_id,
                 slug,
-                ..
             } => nul(&[("store", store), ("sourceId", source_id), ("slug", slug)]),
             StoreProbe::PageRows { store, .. } => nul(&[("store", store)]),
             StoreProbe::FactRefs {
@@ -364,8 +361,7 @@ impl StoreProbe {
                 store,
                 source_id,
                 slug,
-                page_id,
-            } => slug_key(read, store, source_id, slug, *page_id, op),
+            } => slug_key(read, store, source_id, slug, op),
             StoreProbe::PageRows { store, page_id } => {
                 let Some(id) = page_u64(*page_id) else {
                     return Ok(0);
@@ -483,7 +479,6 @@ fn slug_key(
     store: &str,
     source_id: &str,
     slug: &str,
-    page_id: Option<i64>,
     op: &str,
 ) -> Result<usize> {
     match store {
@@ -497,15 +492,7 @@ fn slug_key(
         "slug_aliases" => crate::aliases::count_alias_rows(read, source_id, slug, true),
         "eval_candidates.retrieved_slugs" => count_retrieved_slug(read, source_id, slug),
         "files" => crate::raw_files::purge::count_detached_named(read, source_id, slug),
-        "write_gate_holds" => {
-            crate::trust::write_gate::count_for_slug(read, source_id, slug, page_id)
-        }
-        "retrieval_event_pages"
-        | "retrieval_event_links"
-        | "retrieval_feedback"
-        | "retrieval_weights" => {
-            crate::retrieval_feedback::count_for_purge_slug(read, store, source_id, slug)
-        }
+        "write_gate_holds" => crate::trust::write_gate::count_for_slug(read, source_id, slug),
         "mention_gazetteer_entries" => {
             crate::mention_state::count_for_target(read, source_id, slug)
         }

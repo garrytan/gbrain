@@ -15,6 +15,8 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { operations, type OperationContext } from '../../src/core/operations.ts';
 import { degradedRecallNotice } from '../../src/core/interop-notices.ts';
+import { degradedStampFor } from '../../src/core/degraded-stamp.ts';
+import { retrievalIncompleteLine } from '../../src/cli/op-notices.ts';
 import { countPendingProjections, coverageRelevance } from '../../src/core/search/retrieval-coverage.ts';
 import { installFixtureChunks } from '../helpers/page-projection.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
@@ -128,6 +130,32 @@ for (const kind of testBackends()) {
         await engine.executeRaw("UPDATE pages SET deleted_at = now() WHERE slug = 'media/frames/weekly-digest-412-cover-2'");
       }
     });
+
+    test('a capped zero behind 1000 pending images does not suppress projection_pending for an empty text search', async () => {
+      await engine.executeRaw(
+        "INSERT INTO pages(source_id, slug, title, type, page_kind, compiled_truth, chunker_version, frontmatter, text_projection_revision) SELECT 'default', 'media/cap-img-' || lpad(i::text, 4, '0'), 'Cap Img ' || i, 'image', 'image', 'img ' || i, 4, '{}'::jsonb, NULL FROM generate_series(1, 1000) AS i",
+      );
+      await page('notes/capped-markdown-after-images', 'concept', 'Capped Markdown After Images', 'unique-unindexed-token');
+      await engine.executeRaw("UPDATE pages SET text_projection_revision = NULL WHERE slug = 'notes/capped-markdown-after-images'");
+      try {
+        const c = call(engine);
+        const results = await search.handler(c.ctx, { query: 'zzqv-no-indexed-match' }) as Array<{ slug: string }>;
+        expect(results).toEqual([]);
+        expect(c.meta.retrieval.degraded).toContainEqual({ stage: 'projection_pending' });
+        expect(c.meta.retrieval.coverage.pending_projection).toBe(1000);
+        expect(c.meta.retrieval.coverage.capped).toBe(true);
+        expect(c.meta.retrieval.coverage.could_affect.pending_projection).toBeUndefined();
+        expect(c.meta.retrieval.hint).toBeTruthy();
+        expect(degradedStampFor('search', results, c.meta)?.reasons).toContain('projection_pending');
+        const notice = degradedRecallNotice(c.meta.retrieval.degraded, { transport: 'stdio', coverage: c.meta.retrieval.coverage });
+        expect(notice?.code).toBe('degraded_recall');
+        expect(notice?.why).toContain('projection_pending');
+        expect(notice?.why).not.toContain('0 of 1000+');
+        expect(retrievalIncompleteLine(c.meta.retrieval)).toBe('Retrieval incomplete: projection_pending.\n');
+      } finally {
+        await engine.executeRaw("DELETE FROM pages WHERE slug LIKE 'media/cap-img-%' OR slug = 'notes/capped-markdown-after-images'");
+      }
+    }, 60_000);
   });
 }
 
@@ -163,5 +191,18 @@ describe('the projection_pending notice is worded by class', () => {
     const n = notice(5, 2);
     expect(n.why).toContain('2 image page(s)');
     expect(n.why).toContain('3 recently written page(s) are being indexed');
+  });
+
+  test('capped pending zero stays loud in degradedRecallNotice and retrievalIncompleteLine unless top_hit_exact rules it out', () => {
+    const cappedZero = { pending_projection: 1000, capped: true as const, could_affect: { pending_projection: 0 } };
+    const n = degradedRecallNotice([{ stage: 'projection_pending' }], { transport: 'stdio', coverage: cappedZero });
+    expect(n?.code).toBe('degraded_recall');
+    expect(n?.why).toContain('projection_pending');
+    expect(n?.why).not.toContain('0 of 1000+');
+    expect(retrievalIncompleteLine({ degraded: [{ stage: 'projection_pending' }], coverage: cappedZero })).toBe('Retrieval incomplete: projection_pending.\n');
+
+    const exactTop = { ...cappedZero, top_hit_exact: true as const };
+    expect(degradedRecallNotice([{ stage: 'projection_pending' }], { transport: 'stdio', coverage: exactTop })).toBeNull();
+    expect(retrievalIncompleteLine({ degraded: [{ stage: 'projection_pending' }], coverage: exactTop })).toBe('');
   });
 });

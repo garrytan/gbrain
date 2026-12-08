@@ -175,6 +175,34 @@ describe('engine parity: open loops', () => {
   );
 
   parityTest(
+    'readEntityOpenLoops leaves out a loop of another source whose counterparty email equals the slug',
+    { methods: ['upsertOpenLoop', 'readEntityOpenLoops'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'private');
+      const loopId = loopIds(await engine.upsertOpenLoop(loop({ dedupKey: 'p1', sourceId: 'private', counterpartySlug: 'people/alice-example', counterpartyEmail: 'people/alice-example', summary: 'private summary', lastActivityAt: T3 })));
+      const read = async (sourceId: string) =>
+        (await engine.readEntityOpenLoops('people/alice-example', sourceId, 5)).map(r => observe(loopId, r as unknown as Record<string, unknown>));
+      const card = await read('default');
+      expect(card).toEqual([]);
+      return { card, own: await read('private') };
+    },
+  );
+
+  parityTest(
+    'readEntityOpenLoops finds an older linked loop behind 1,000 newer loops that match only by email',
+    { methods: ['upsertOpenLoop', 'readEntityOpenLoops'] },
+    async (engine) => {
+      const loopId = loopIds(await engine.upsertOpenLoop(loop({ dedupKey: 'linked', counterpartySlug: 'people/alice-example', counterpartyEmail: null, lastActivityAt: T1 })));
+      for (let i = 0; i < 1000; i++) {
+        await engine.upsertOpenLoop(loop({ dedupKey: `email-${i}`, counterpartyEmail: 'people/alice-example', lastActivityAt: T3 }));
+      }
+      const card = (await engine.readEntityOpenLoops('people/alice-example', 'default', 3)).map(r => observe(loopId, r as unknown as Record<string, unknown>)?.id);
+      expect(card).toEqual([1]);
+      return { card };
+    },
+  );
+
+  parityTest(
     'readEntityOpenLoops breaks a tie in last activity by the newest loop id, so tied loops read in one order',
     { methods: ['upsertOpenLoop', 'readEntityOpenLoops'] },
     async (engine) => {
@@ -188,6 +216,28 @@ describe('engine parity: open loops', () => {
       const all = await read(10);
       expect(all).toEqual([5, 4, 3, 2, 1]);
       return { all, two: await read(2), three: await read(3) };
+    },
+  );
+
+  parityTest(
+    'upsertOpenLoop refuses an offset time that names a day the calendar lacks, and leaves a closed loop as it was',
+    { methods: ['upsertOpenLoop', 'closeOpenLoop', 'listOpenLoops'] },
+    async (engine, backend) => {
+      const ids = loopIds(await engine.upsertOpenLoop(loop()));
+      await engine.closeOpenLoop(null, ids.at(1), 'dropped', 'x');
+      const before = await listAll(engine, ids, { status: 'dropped' });
+      const refused = async (run: () => Promise<unknown>) => { try { await run(); return false; } catch { return true; } };
+      // 2026-02-30 does not exist. PGLite refuses it. Date.parse reads it as 2026-03-02, and the newer activity would
+      // reopen the loop and overwrite its summary: that is what the Rust member did before it checked the calendar.
+      // The Postgres arm is not compared: postgres.js sends a timestamptz parameter through `new Date(x).toISOString()`,
+      // which carries the day over the same way, so this case would pass or fail there on the driver, not the engine.
+      const impossible = ['2026-02-30T12:00:00+02:00', '2026-04-31T08:00:00-05:00'];
+      if (backend === 'postgres') return { refusals: impossible.map(() => true), rows: before };
+      const refusals = [];
+      for (const lastActivityAt of impossible) {
+        refusals.push(await refused(() => engine.upsertOpenLoop(loop({ summary: 'overwritten', lastActivityAt }))));
+      }
+      return { refusals, rows: await listAll(engine, ids, { status: 'dropped' }) };
     },
   );
 

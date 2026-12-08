@@ -10,6 +10,7 @@ test/agent-register.test.ts	PGLite integration (pre-flight → tx → audit → 
 test/agent-register.test.ts	resolvePreset	7	readFileSync
 test/agent-register.test.ts	structural guards	2	readFileSync
 test/ai/silent-drop-regression.test.ts	(file-level)	3	source-surface-helper
+test/apply-migrations.test.ts	apply-migrations refuses unsupported --skip-verify (#10997)	6	readFileSync
 test/apply-migrations.test.ts	failed migration prints phase detail (#921)	1	readFileSync
 test/apply-migrations.test.ts	runApplyMigrations exit codes (v0.36.1.x #1062)	1	readFileSync
 test/archived-source-scoping.test.ts	#3880 structural pins — all-source local_path selections filter archived	2	readFileSync
@@ -62,7 +63,7 @@ test/budget/no-pricing-registration.test.ts	trust boundary: a remote caller cann
 test/build-llms.test.ts	CLAUDE.md restructure content contracts	9	readFileSync
 test/build-llms.test.ts	INSTALL_FOR_AGENTS.md install-canary markers	2	readFileSync
 test/build-llms.test.ts	build-llms generator	7	readFileSync
-test/canonical-writer-inventory.test.ts	(file-level)	5	readFileSync
+test/canonical-writer-inventory.test.ts	(file-level)	4	readFileSync
 test/chat-key-plane.test.ts	#3944 both planner surfaces share the helper (source guard)	2	readFileSync,source-surface-helper
 test/check-bootstrap-guards.test.ts	check-grok-pin.sh	9	readFileSync
 test/check-bootstrap-guards.test.ts	check-opencode-pin.sh	6	readFileSync
@@ -89,6 +90,7 @@ test/cli-force-exit-teardown-arming.test.ts	cli.ts — disconnect hard-deadline 
 test/cli.test.ts	BigInt-safe output normalization (#2450)	5	source-surface-helper
 test/cli.test.ts	CLI structure	2	source-surface-helper
 test/cli.test.ts	CLI version	2	readFileSync
+test/code-intel-remote-suspension-message.test.ts	remote code reads stay suspended with a useful refusal	5	readFileSync
 test/codex-plugin-manifest.test.ts	codex mcp.json	3	readFileSync
 test/codex-plugin-manifest.test.ts	curated tree membership + scanner guard	6	readFileSync
 test/codex-plugin-manifest.test.ts	generator negative fixtures (a guard that cannot fail is not coverage)	9	readFileSync
@@ -96,14 +98,16 @@ test/codex-plugin-manifest.test.ts	variant ${def.plugin_name} (persona ${persona
 test/company-brainify-export-purge.test.ts	company-brainify copies	1	readFileSync
 test/compile-context-core.serial.test.ts	compile-context core arm	5	readFileSync
 test/compile-view.test.ts	compileView — determinism	3	readFileSync
-test/compile-view.test.ts	compileView — source isolation + read errors	3	readFileSync
+test/compile-view.test.ts	compileView — source isolation + read errors	5	readFileSync
 test/config.test.ts	config source correctness	1	readFileSync
 test/connection-resilience.test.ts	Eng-review D3 — executeRaw has no per-call retry wrapper	3	readFileSync,source-surface-helper
 test/connector-install-links.test.ts	docs carry the hosted gbrain.io links the helpers build	2	readFileSync
 test/context-audit-skill.test.ts	#4988 context-audit skill token estimate	2	readFileSync
 test/contextual-retrieval-service-pure.test.ts	inline import contextual synopsis containment	1	readFileSync
 test/conversation-facts-type-allowlist-drift.test.ts	(file-level)	18	readFileSync
+test/converters/capture-import-admission.test.ts	Pillar 2 — Managed git-backed brain converted-document admission	1	readFileSync
 test/coordinated-write-census.test.ts	(file-level)	2	readFileSync
+test/creds-set-status.test.ts	gbrain creds CLI subprocess end-to-end	8	readFileSync
 test/cycle-abort.test.ts	#1972 — complete cooperative-abort coverage	3	readFileSync
 test/cycle-abort.test.ts	#4077 — synthesize/patterns cooperative-abort threading	3	readFileSync
 test/cycle-abort.test.ts	CycleOpts.signal contract (v0.20.5)	3	readFileSync
@@ -117,7 +121,7 @@ test/cycle-patterns.test.ts	patterns private-queue keepalive wiring	1	readFileSy
 test/cycle-phase-deadline-drift.test.ts	propose_takes deadline < job timeout (#4168)	4	readFileSync
 test/cycle/nightly-probe-routes.test.ts	resolveNightlyProbeModelRoutes	6	source-surface-helper
 test/cycle/nightly-probe-routes.test.ts	resolveNightlyProbeModelRoutesForDaemon (autopilot step dep)	3	source-surface-helper
-test/deletion-inventory.test.ts	deletion inventory	5	readFileSync
+test/deletion-inventory.test.ts	deletion inventory	3	readFileSync
 test/derived-state-maintainers-7637.test.ts	owner behaviour is unchanged	6	readFileSync
 test/destructive-guard.test.ts	FK-RESTRICT lifecycle (clientsReferencingSource + purge skip)	9	readFileSync
 test/destructive-guard.test.ts	assessDestructiveImpact	5	readFileSync
@@ -127,9 +131,7 @@ test/detached-stderr.test.ts	jobs.ts detach branch (source pin, #4418)	2	source-
 test/divergence-safe-pull-5429.serial.test.ts	--no-autostash (#5429, bug fix)	4	readFileSync
 test/docs-mcp-deploy.test.ts	DEPLOY.md documents the owner magic-link flow (#5007)	1	readFileSync,source-surface-helper
 test/docs-navigation.test.ts	primary documentation navigation	2	readFileSync
-test/doctor-acc-sql.test.ts	doctor reads, second set: pages that name readers and the chat census	3	readFileSync
-test/doctor-acc-sql.test.ts	doctor reads, second set: statement text	2	readFileSync
-test/doctor-atom-provenance-drift.test.ts	computeAtomProvenanceDriftCheck	21	readFileSync
+test/doctor-atom-provenance-drift.test.ts	computeAtomProvenanceDriftCheck	21	doctor-source-helper
 test/doctor-embedding-env-override.test.ts	cross-surface parity (source-grep regression guard)	1	doctor-source-helper
 test/doctor-fix.test.ts	gbrain doctor --fix CLI integration	3	readFileSync
 test/doctor-frontmatter-partial.test.ts	doctor frontmatter_integrity — load-bearing render strings	5	doctor-source-helper
@@ -144,17 +146,17 @@ test/doctor-volunteer-channels.test.ts	checkVolunteerChannels	9	doctor-source-he
 test/doctor-wedged-queue.test.ts	issue #1801 fix #3 — computeWedgedQueueCheck	14	doctor-source-helper
 test/doctor-wedged-queue.test.ts	issue #1801 fix #3 — remote queue_health state→status regression	1	doctor-source-helper
 test/doctor.test.ts	BUG 4 — in-progress sync via live lock, not stale freshness	8	doctor-source-helper
-test/doctor.test.ts	doctor command	35	doctor-source-helper,source-surface-helper
+test/doctor.test.ts	doctor command	35	doctor-source-helper
 test/doctor.test.ts	issue #972 — link_resolution_opportunity check	8	doctor-source-helper
 test/doctor.test.ts	stub_guard_24h check (v0.34.5)	5	doctor-source-helper
 test/doctor.test.ts	supervisor crash classifier wiring (v0.35.x)	4	doctor-source-helper,source-surface-helper
-test/doctor.test.ts	sync_freshness — clone-unavailable content-lag fallback	6	doctor-source-helper,source-surface-helper
+test/doctor.test.ts	sync_freshness — clone-unavailable content-lag fallback	6	doctor-source-helper
 test/doctor.test.ts	v0.31.8 — wedge migration force-retry hint (D19)	4	doctor-source-helper
-test/doctor.test.ts	v0.32.4 — sync_freshness check	13	doctor-source-helper,source-surface-helper
+test/doctor.test.ts	v0.32.4 — sync_freshness check	13	doctor-source-helper
 test/doctor.test.ts	v0.40.4 — graph_signals_coverage check	7	doctor-source-helper
-test/doctor.test.ts	v0.41.27.0 — sync_freshness git short-circuit	9	doctor-source-helper,source-surface-helper
-test/doctor.test.ts	v0.41.32.0 — commit-relative staleness	5	doctor-source-helper,source-surface-helper
-test/doctor.test.ts	v0.42 (#1699) — quarantined_pages + flagged_pages checks	1	doctor-source-helper,readFileSync,source-surface-helper
+test/doctor.test.ts	v0.41.27.0 — sync_freshness git short-circuit	9	doctor-source-helper
+test/doctor.test.ts	v0.41.32.0 — commit-relative staleness	5	doctor-source-helper
+test/doctor.test.ts	v0.42 (#1699) — quarantined_pages + flagged_pages checks	1	doctor-source-helper
 test/drain-lease-key-share-7442.test.ts	#7442: the drain-lease fence lets the renewal through and still holds off a takeover	5	readFileSync
 test/dry-fix.test.ts	autoFixDryViolations	12	readFileSync
 test/e2e/bootstrap-real-codex.serial.test.ts	bootstrap rendered protocol — ambient boundaries (always runs)	5	readFileSync
@@ -167,7 +169,6 @@ test/e2e/workspace-generic-compat.test.ts	generic agent-workspace compat (INSTAL
 test/embedding-dim-check-facts.test.ts	doctor checkFactsEmbeddingWidthConsistency wiring (T6)	4	doctor-source-helper
 test/embedding-dim-check-facts.test.ts	postgres-engine fact insert cast (T6, codex #20)	1	source-surface-helper
 test/enforced-member-classes.test.ts	enforced member allow-list	6	readFileSync
-test/engine-sql-jobs.test.ts	(file-level)	8	readFileSync
 test/engine-status-brain-ref-safety.test.ts	the PGLite lock is unchanged	3	readFileSync
 test/engine-status-brain-ref-safety.test.ts	the brain_ref write is best-effort and off the critical path	4	readFileSync
 test/engine-swap-cli.test.ts	engine_swap_refused recovery table	1	readFileSync
@@ -263,7 +264,7 @@ test/migrate.test.ts	migrate v14 — pages_updated_at_index (handler-based, engi
 test/migrate.test.ts	migrate v20 — sources_table_additive	6	readFileSync
 test/migrate.test.ts	migrate v23 — files_source_id_page_id_ledger	6	readFileSync
 test/migrate.test.ts	migrate v36 — subagent_provider_neutral_persistence_v0_27	7	source-surface-helper
-test/migrate.test.ts	migrate v66 — embed_stale_partial_index (D6)	4	readFileSync,source-surface-helper
+test/migrate.test.ts	migrate v66 — embed_stale_partial_index (D6)	3	readFileSync,source-surface-helper
 test/migrate.test.ts	migrate v89 — round-trip on PGLite	4	readFileSync
 test/migrate.test.ts	migrate — DROP INDEX CONCURRENTLY invalid-remnant cleanup (#1178, file-wide)	3	source-surface-helper
 test/migrate.test.ts	migrate — runner behavioral (v14 handler + v15 backfill)	2	readFileSync
@@ -273,6 +274,7 @@ test/migrate.test.ts	resolvePoolSize — env var + explicit override	4	source-su
 test/migrate.test.ts	resolveSessionTimeouts — env var overrides	5	source-surface-helper
 test/migrate.test.ts	v117 — context_volunteer_events_table	5	readFileSync,source-surface-helper
 test/migration-resume.test.ts	Bug 3 — orchestrator no longer writes the ledger directly	6	bun-file
+test/migrations-static-metadata-registry.test.ts	v0.13.0 — Frontmatter relationship indexing migration	6	readFileSync
 test/migrations-v0_11_0.test.ts	AGENTS.md marker injection	6	readFileSync
 test/migrations-v0_11_0.test.ts	GBRAIN_HOME resolution (#5549)	2	readFileSync
 test/migrations-v0_11_0.test.ts	cron manifest rewrite — gbrain builtins only	8	readFileSync
@@ -290,9 +292,10 @@ test/openclaw-plugin-manifest.test.ts	bundled-skill reference closure (nothing b
 test/openclaw-plugin-manifest.test.ts	plugin membership curation (skills = plugin ∪ exclusions, disjoint)	9	readFileSync
 test/openclaw-plugin-manifest.test.ts	root OpenClaw plugin manifest	2	readFileSync
 test/openclaw-route.test.ts	OpenClaw route	4	readFileSync
-test/openclaw-skill-plugin.test.ts	(file-level)	108	readFileSync
+test/openclaw-skill-plugin.test.ts	(file-level)	109	readFileSync
 test/owner-widening-census-gst3058.test.ts	(file-level)	1	exec-scan
 test/page-embedding-budget-statements.test.ts	the ledger grant statement writes out page-spend.ts\'s reservation text	1	readFileSync
+test/page-purge-text-sweep-parity.test.ts	(file-level)	3	readFileSync
 test/paid-lanes-switch-5903.test.ts	#5903 e2e-status accepts a skipped tier2 only under GBRAIN_PAID_LANES=0	9	readFileSync
 test/persistence-git-subdir-origin.test.ts	(file-level)	6	readFileSync
 test/persistence-request-indexes.test.ts	(file-level)	4	readFileSync
@@ -310,7 +313,6 @@ test/postgres-engine.test.ts	postgres-engine / search date filtering	2	source-su
 test/postgres-engine.test.ts	postgres-engine / search path timeout isolation	7	source-surface-helper
 test/postgres15-sql-compat-7112.test.ts	#7112: shipped SQL parses on every supported Postgres (15+)	2	readFileSync
 test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers	4	readFileSync
-test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: the doctor goldens\' fences/deterministic page slug	2	readFileSync
 test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: the persistence journal claim statement (for the RP2 landing, rust-engine/land-rp2)	2	readFileSync
 test/private-visibility.test.ts	shared private predicate lives once (#4352 remediation)	1	readFileSync
 test/purge-root-metafile-7613.test.ts	(file-level)	3	readFileSync
@@ -381,6 +383,7 @@ test/scripts/e2e-runner.test.ts	second	5	readFileSync
 test/scripts/e2e-runner.test.ts	sequential E2E runner (GITHUB_ACTIONS=${githubActions})	9	readFileSync
 test/scripts/e2e-shard-budget.test.ts	E2E shard-time budget	4	readFileSync
 test/scripts/e2e-wiring.test.ts	(file-level)	14	readFileSync
+test/scripts/engine-pregate-issue.test.ts	engine pre-gate issue routing	11	readFileSync
 test/scripts/engine-raw-sql-ratchet.test.ts	check-engine-raw-sql-ratchet.ts: shrink-only baseline	11	readFileSync
 test/scripts/fix-wave-gate.test.ts	fix-wave gate workflow	3	readFileSync
 test/scripts/full-ci-workflow.test.ts	full CI on pull requests	8	readFileSync
@@ -396,9 +399,9 @@ test/scripts/native-setup-toolchain.test.ts	scripts/native/setup-toolchain.ts do
 test/scripts/nightly-e2e.test.ts	full E2E shard classification (#6040)	2	readFileSync
 test/scripts/nightly-e2e.test.ts	nightly E2E scheduling	4	readFileSync
 test/scripts/nightly-issue.test.ts	.github/nightly-known-red.tsv	2	readFileSync
-test/scripts/nightly-issue.test.ts	master-red: push-to-master runs	29	readFileSync
+test/scripts/nightly-issue.test.ts	master-red: push-to-master runs	30	readFileSync
 test/scripts/nightly-issue.test.ts	nightly-watch coverage ratchet	2	readFileSync
-test/scripts/nightly-issue.test.ts	nightly-watch incidents	9	readFileSync
+test/scripts/nightly-issue.test.ts	nightly-watch incidents	10	readFileSync
 test/scripts/nightly-issue.test.ts	nightly-watch routing and guard	9	readFileSync
 test/scripts/nightly-issue.test.ts	operator messages carry docs anchors that resolve	1	readFileSync
 test/scripts/openclaw-cell-receipts.test.ts	(file-level)	2	readFileSync
@@ -417,13 +420,9 @@ test/scripts/release-restamp.test.ts	release:unstamp and merge: direct	7	readFil
 test/scripts/require-executed-tests.test.ts	require-executed-tests	9	readFileSync
 test/scripts/run-verify-parallel.test.ts	guard registration ⇒ execution coverage	1	readFileSync
 test/scripts/run-verify-parallel.test.ts	run-verify-parallel.sh — no-timeout-binary fallback rc capture (regression)	8	readFileSync
-test/scripts/rust-cli-parity-workflow.test.ts	Rust CLI parity workflow	5	readFileSync
-test/scripts/rust-engine-addon-shards-workflow.test.ts	Rust engine addon job: one cell per target part, one pool of test lanes	10	readFileSync
-test/scripts/rust-engine-addon-shards-workflow.test.ts	Rust engine addon job: the macOS pool is two parallel cells	7	readFileSync
-test/scripts/rust-engine-addon-shards-workflow.test.ts	scripts/rust-engine-pool-split.ts	3	readFileSync
 test/scripts/serial-files.test.ts	scripts/serial-files.tsv (serial lane manifest)	5	readFileSync
-test/scripts/silent-read-catches.test.ts	what counts	11	readFileSync
-test/scripts/sql-move-check.test.ts	sql-move-check: the real engine-sql copies	4	readFileSync
+test/scripts/silent-read-catches.test.ts	what counts	10	readFileSync
+test/scripts/sql-move-check.test.ts	sql-move-check: the real engine-sql copies	3	readFileSync
 test/scripts/stable-daily.test.ts	stable-daily.yml	2	readFileSync
 test/scripts/stress-gate.test.ts	docs anchors	1	readFileSync
 test/scripts/stress-gate.test.ts	gate plan	8	readFileSync
@@ -443,6 +442,7 @@ test/serve-http-github-webhook.test.ts	handler wiring (source pin)	1	source-surf
 test/serve-http-mcp-transport-cleanup.test.ts	POST /mcp transport cleanup (#2844)	2	source-surface-helper
 test/serve-http-metrics.test.ts	serve-http.ts wiring (structural — the two defects of the original PR)	2	source-surface-helper
 test/serve-stdin-eof-drain.test.ts	serve-sync-runner stays off the boot path (#4409)	1	readFileSync
+test/session-start-budget-fitter.test.ts	import-allowlist & engine-free guard	1	readFileSync
 test/setup-brain-layout-personal.test.ts	setup --shape personal	9	readFileSync
 test/setup-household.test.ts	setup --shape household	3	readFileSync
 test/setup-migrations.test.ts	gbrain setup: setup migrations on the brain it creates (Cat 41 run 4)	4	readFileSync
@@ -456,7 +456,6 @@ test/shadow-replay.test.ts	replay child (in-memory arms)	4	readFileSync
 test/shadow-replay.test.ts	review fixes (ship final review of the queued head)	4	readFileSync
 test/shadow-replay.test.ts	review fixes (ship pass 2)	3	readFileSync
 test/shadow-replay.test.ts	the per-brain hash key (review of 3e7a623341)	3	readFileSync
-test/shadow-retrieval-stamp-map.test.ts	the retrieval stamp in the shadow write map	3	readFileSync
 test/shadow-write-order-switch.test.ts	the in-transaction sampling switch is for tests only	1	readFileSync
 test/shared-skills-adoption-keeps-files.test.ts	re-adoption after a reviewed SKILL.md edit (${name})	12	readFileSync
 test/shared-skills-case-collisions.test.ts	two skills cannot publish paths that collide by letter case (${name})	7	readFileSync
@@ -479,7 +478,7 @@ test/skill-resolver-hook-lane.test.ts	skill-resolver lane: delivery per harness	
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: fail open	6	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: session GC before the process exits	1	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: skill vectors	2	readFileSync
-test/skill-resolver-module-graph.test.ts	the skill resolver module graph	4	readFileSync
+test/skill-resolver-module-graph.test.ts	(file-level)	5	readFileSync
 test/skill-resolver-off-pin.test.ts	(file-level)	1	readFileSync
 test/skill-resolver-packaging.test.ts	skill resolver packaging	4	bun-file,readFileSync
 test/skill-saves.test.ts	gbrain skills save-dir|saved|saves (CLI)	8	readFileSync
@@ -509,7 +508,7 @@ test/skills-loop-follow.test.ts	G2 personal-source provisioning and two-machine 
 test/skills-loop-observe.test.ts	observed capture	16	readFileSync
 test/skills-loop-observe.test.ts	skill-saved hooks	10	readFileSync
 test/skills-loop-retire.test.ts	retire	6	readFileSync
-test/skills-loop-retire.test.ts	review follow-ups	3	readFileSync
+test/skills-loop-retire.test.ts	review follow-ups	4	readFileSync
 test/skills-loop.test.ts	activate	22	readFileSync
 test/skills-loop.test.ts	skill loop review notes: per-folder history, diff, modes, the lock, file and folder swaps, the base record	23	readFileSync
 test/skills-refusal-honesty.test.ts	agent-loaded text reports refusals and asks for narrow access	3	readFileSync

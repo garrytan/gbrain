@@ -1,6 +1,5 @@
 /** Source mutations use authenticated resident ingress before any PGLite open. */
 import type { BrainEngine } from '../core/engine.ts';
-import { nullUnlessCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { loadConfig } from '../core/config.ts';
@@ -17,7 +16,7 @@ import { adminHostConfig } from './persistence-admin.ts';
 import type { AddSourceOpts } from '../core/sources-ops.ts';
 
 export const SOURCE_LIFECYCLE_HELP = `Managed source administration:
-  gbrain sources add <id> [--path <directory> | --url <https-url> | --kind github|google|meetings|slack|imessage]
+  gbrain sources add <id> [--path <directory> | --url <https-url> | --kind github|google|meetings|slack|imessage|apple-contacts|published-works]
   gbrain sources archive <id>
   gbrain sources restore <id> [--no-federate]
   gbrain sources remove <id> --confirm-destructive
@@ -47,22 +46,26 @@ async function preflightSlack(parsed: ParsedSourceLifecycle): Promise<void> {
 export async function executeSourceLifecycle(engine: BrainEngine, parsed: ParsedSourceLifecycle): Promise<Record<string, unknown>> {
   checkManagedOptions(parsed);
   await preflightSlack(parsed);
+  const options = parsed.operation === 'source_add' ? parsed.params.options as AddSourceOpts | undefined : undefined;
+  if (options?.publishedWorks) {
+    const { preflightPublishedWorksAdd } = await import('../core/published-works/source-add.ts');
+    const pre = await preflightPublishedWorksAdd(engine, options.id, options.publishedWorks, { dryRun: parsed.params.dry_run === true });
+    options.publishedWorks = { ...options.publishedWorks, feeds: pre.feeds };
+  }
   return runPersistenceAdministration(engine, parsed.operation, parsed.params);
 }
 
 /** GST-2732: what a committed add means for default search and a plain folder, on stderr and as `notices`. */
-/** @internal Exported for test/engine-parity/refusal-blocker-sites.test.ts. */
-export async function addOutcome(result: Record<string, unknown>, parsed?: ParsedSourceLifecycle, engine?: BrainEngine): Promise<Record<string, unknown>> {
+async function addOutcome(result: Record<string, unknown>, parsed?: ParsedSourceLifecycle, engine?: BrainEngine): Promise<Record<string, unknown>> {
   const options = parsed?.operation === 'source_add' ? parsed.params.options as AddSourceOpts | undefined : undefined;
   if (!options || result.dry_run === true || result.state !== 'committed') return result;
   let federated = (result.config as Record<string, unknown> | undefined)?.federated;
   if (federated === undefined && engine) {
-    // The typed source read: a Rust brain refuses raw SQL, and a refusal must not read as "no source row".
-    const source = await engine.getSource(options.id).catch(nullUnlessCapabilityRefusal);
-    federated = source ? source.config?.federated ?? false : undefined;
+    const rows = await engine.executeRaw<{ f: unknown }>(`SELECT config->'federated' AS f FROM sources WHERE id = $1`, [options.id]).catch(() => []);
+    federated = rows[0]?.f ?? (rows.length ? false : undefined);
   }
   if (federated === undefined) return result;
-  const connector = !!(options.github || options.google || options.meetings || options.slack);
+  const connector = !!(options.github || options.google || options.meetings || options.slack || options.publishedWorks);
   const notices = await (await import('./sources-add-next.ts')).reportAddOutcome({ id: options.id, chosen: connector ? true : options.federated,
     federated: federated === true,
     path: options.localPath && typeof result.local_path === 'string' ? result.local_path : null, json: false, say: line => console.error(line.trim()) });
@@ -107,8 +110,15 @@ export async function runSourceLifecycleCli(args: string[], getEngine: () => Pro
       return;
     }
     if (parsed) {
-      // --pat-file must refuse before the resident owner can create anything.
+      // --pat-file and published-works feeds must validate/resolve before the resident owner can create anything.
       await preflightSlack(parsed);
+      if (parsed.operation === 'source_add') {
+        const opts = parsed.params.options as AddSourceOpts | undefined;
+        if (opts?.publishedWorks) {
+          const { resolvePublishedWorksFeedsClient } = await import('../core/published-works/source-add.ts');
+          opts.publishedWorks.feeds = await resolvePublishedWorksFeedsClient(opts.id, opts.publishedWorks);
+        }
+      }
       const delegated = await maybeDelegateLocalAdministration(parsed.operation,
         { ...parsed.params, ...(parsed.legacyOnly ? { legacy_hardening: true } : {}) }, config,
         { timeoutMs: getCliOptions().timeoutMs ?? undefined });

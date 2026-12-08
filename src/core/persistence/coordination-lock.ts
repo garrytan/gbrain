@@ -4,6 +4,7 @@ import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { sha256 } from './digest.ts';
 import { localHostId, persistenceHome } from './identity.ts';
+import type { SqlEngine } from './model.ts';
 import { acquireNativeLock } from './native-lock.ts';
 import { coordinationPathInsideRoot, physicalRootError, readWedgedPhysicalRootReservation, repairReservationCoordinationPath,
   reservationRepairGuardPath } from './physical-root-record.ts';

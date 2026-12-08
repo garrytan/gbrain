@@ -14,14 +14,13 @@
  * indexes of migration v219 (`pages_source_path_name_idx`,
  * `pages_file_uri_name_idx`): the path index normalizes backslashes, so on
  * POSIX the slash-only basename is rechecked on the rows it finds. Tombstones
- * are not claimants (#6517): a soft-deleted twin has given the file up. Both reads are typed engine members
- * (engine-sql/file-claims.ts; the Rust store scans the source's page records with the same predicates).
+ * are not claimants (#6517): a soft-deleted twin has given the file up.
  */
 import { existsSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { BrainEngine } from '../engine.ts';
-import { resolveSourceLocalFilePath } from '../markdown.ts';
+import { resolveRecordedSourceFilePath, resolveSourceLocalFilePath } from '../markdown.ts';
 import { opError } from '../ops/contract.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { recordedPathFromFileUri } from '../write-through.ts';
@@ -31,6 +30,8 @@ export interface FileClaimTarget {
   path: string; canonicalPath: string; recordedUri: string | null;
   /** #6712 wave: the target file is gone (`absentCanonicalPath`), so a candidate whose recorded file is gone too claims it by path. */
   absent?: true;
+  /** #11057: also resolve non-Markdown recorded paths (code/image files) when checking absent hold claimants. */
+  includeNonMarkdown?: boolean;
 }
 export interface FileClaimant { id: number; slug: string }
 
@@ -43,24 +44,59 @@ export function absentCanonicalPath(path: string): string {
 }
 
 export function recordedReconcilePath(root: string, page: { slug: string; source_path?: string | null; source_uri?: string | null },
-  mode: 'git-root' | 'source-root'): string | null {
-  const path = resolveSourceLocalFilePath(root, page.source_path, page.slug, mode);
+  mode: 'git-root' | 'source-root', includeNonMarkdown = false): string | null {
+  const path = includeNonMarkdown
+    ? resolveRecordedSourceFilePath(root, page.source_path, page.slug, mode)
+    : resolveSourceLocalFilePath(root, page.source_path, page.slug, mode);
   if (path) return path;
   const recorded = recordedPathFromFileUri(page.source_uri, root);
   return recorded ? join(root, recorded) : null;
 }
-export { fileClaimCandidatesQuery, type FileClaimCandidatesWindow } from '../engine-sql/file-claims.ts';
+export interface FileClaimCandidatesWindow {
+  sourceId: string; pageId: number; afterId: number; maxId: number;
+  /** The target file's name. */
+  fileName: string;
+  /** Names a `file:` URI may end with. */
+  uriNames: string[];
+}
+/**
+ * The paged census query and its binds: $1 source, $2 the page itself, $3/$4 the id window, then the name
+ * predicates. The path index normalizes backslashes, so on POSIX the indexed name is the file name after its
+ * last backslash and the slash-only basename is rechecked against the file name; on Windows both separators
+ * are path separators and the indexed name is the whole check. Every placeholder is referenced on every
+ * platform (#6659: an unreferenced untyped bind fails with 42P18). Exported so the Postgres plan test runs
+ * the exact text.
+ */
+export function fileClaimCandidatesQuery(window: FileClaimCandidatesWindow, platform: NodeJS.Platform = process.platform): { sql: string; params: unknown[] } {
+  const { sourceId, pageId, afterId, maxId, fileName, uriNames } = window;
+  const params: unknown[] = [sourceId, pageId, afterId, maxId];
+  const bind = (value: unknown) => { params.push(value); return `$${params.length}`; };
+  const indexedName = `regexp_replace(replace(btrim(source_path), chr(92), '/'), '^.*/', '')`;
+  const pathMatch = platform === 'win32'
+    ? `source_path IS NOT NULL AND ${indexedName}=${bind(fileName)}`
+    : `source_path IS NOT NULL AND ${indexedName}=${bind(fileName.replace(/^.*\\/s, ''))} AND regexp_replace(btrim(source_path),'^.*/','')=${bind(fileName)}`;
+  const uriMatch = `source_uri LIKE 'file:%' AND regexp_replace(source_uri, '^.*/', '')=ANY(${bind(uriNames)}::text[])`;
+  return {
+    sql: `SELECT id,slug,source_path,source_uri FROM pages WHERE source_id=$1 AND id<>$2 AND id>$3 AND id<=$4 AND deleted_at IS NULL AND (
+    (${pathMatch}) OR (${uriMatch}))
+    ORDER BY id LIMIT 100`,
+    params,
+  };
+}
 /** Every other live page of the source whose recorded origin resolves to the target's canonical file, in id order. */
-export async function findLiveFileClaimants(engine: Pick<BrainEngine, 'readSourceMaxPageId' | 'listFileClaimCandidates'>, target: FileClaimTarget): Promise<FileClaimant[]> {
+export async function findLiveFileClaimants(engine: Pick<BrainEngine, 'executeRaw'>, target: FileClaimTarget): Promise<FileClaimant[]> {
   const { sourceId, slug, root, mode, canonicalPath } = target;
   const fileName = basename(target.path), uriName = pathToFileURL(target.path).pathname.split('/').pop()!;
   const uriNames = [...new Set([fileName, uriName, ...(target.recordedUri ? [target.recordedUri.replace(/^.*\//s, '')] : [])])];
-  const maxId = await engine.readSourceMaxPageId(sourceId);
+  const [ceiling] = await engine.executeRaw<{ id: number | string | null }>('SELECT max(id) AS id FROM pages WHERE source_id=$1', [sourceId]);
+  const maxId = Number(ceiling?.id ?? 0);
   const claimants: FileClaimant[] = [];
   for (let afterId = 0; ;) {
-    const candidates = await engine.listFileClaimCandidates({ sourceId, pageId: target.pageId, afterId, maxId, fileName, uriNames, win32: process.platform === 'win32' });
+    const query = fileClaimCandidatesQuery({ sourceId, pageId: target.pageId, afterId, maxId, fileName, uriNames });
+    const candidates = await engine.executeRaw<{ id: number | string; slug: string; source_path: string | null; source_uri: string | null }>(
+      query.sql, query.params);
     for (const candidate of candidates) {
-      const candidatePath = recordedReconcilePath(root, candidate, mode);
+      const candidatePath = recordedReconcilePath(root, candidate, mode, target.includeNonMarkdown);
       if (!candidatePath || !isWriteTargetContained(candidatePath, root)) continue;
       let canonicalCandidate: string;
       try { canonicalCandidate = realpathSync(candidatePath); }

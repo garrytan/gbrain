@@ -242,9 +242,12 @@ hook is missing or untrusted.
 
 ## Always-loaded core memory
 
-Codex does not put MCP server instructions in the prompt, so core memory
-([guide](../guides/core-memory.md)) reaches Codex through its user-global
-instruction file:
+When `gbrain setup codex`'s `SessionStart` hook is wired, core memory
+([guide](../guides/core-memory.md)) arrives automatically at session start
+(fitted under Codex's 10,000-byte UTF-8 `additionalContext` cap;
+`GBRAIN_CORE=0` suppresses it for one session). Without hooks (the plugin,
+`connect`, or `--no-hooks`), Codex does not put MCP server instructions in the
+prompt, so core memory reaches Codex through its user-global instruction file:
 
 ```bash
 gbrain compile-context --target codex-global

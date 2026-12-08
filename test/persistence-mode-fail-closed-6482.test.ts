@@ -28,7 +28,7 @@ const MALFORMED: ReadonlyArray<readonly [string, readonly unknown[]]> = [
   ['numeric enabled', [{ enabled: 1 }]], ['duplicated', [{ enabled: false }, { enabled: true }]],
 ];
 
-type FakeEngine = SqlEngine & Pick<BrainEngine, 'readManagedModeRows' | 'readJournalLimitRows' | 'getSourceStrictness'>;
+type FakeEngine = SqlEngine & Pick<BrainEngine, 'readManagedModeRows' | 'getSourceStrictness'>;
 function fake(rows: readonly unknown[] | Error, seen: string[] = []): FakeEngine {
   const read = async (sql: string) => { seen.push(sql); if (rows instanceof Error) throw rows; return rows as unknown[]; };
   // The typed reads the import guard uses answer the same rows (and the same error) the raw statement does.
@@ -91,8 +91,7 @@ describe('readManagedMode', () => {
     }
     expect(await inspectPersistenceBrain(fake([{ brain_id: 'b', enabled: false, mode_epoch: '1', skill_bundles_enabled: null, writer_protocol_floor: null }])))
       .toEqual({ row: { brain_id: 'b', enabled: false, mode_epoch: '1', skill_bundles_enabled: null, writer_protocol_floor: null }, problem: null });
-    const diagnostics = await readWriterDiagnostics({ ...fake([]), kind: 'pglite',
-      readWriterDiagnosticRows: async () => ({ worktrees: [], counters: [], blockers: [], queue: [], effects: [], failures: [] }) } as unknown as BrainEngine);
+    const diagnostics = await readWriterDiagnostics({ ...fake([]), kind: 'pglite' } as unknown as BrainEngine);
     expect(diagnostics).toMatchObject({ enabled: false, brain_id: null });
     expect((diagnostics as { persistence_mode_problem?: string }).persistence_mode_problem).toContain('missing (0 row(s))');
   });
@@ -107,28 +106,6 @@ describe('connector entry paths on an impossible read', () => {
   }, 120_000);
   afterAll(async () => { await engine.disconnect(); });
   beforeEach(async () => { await resetPgliteState(engine); });
-
-  test('a Rust brain answers the singleton a fresh SQL brain stores, through its writer admin state and no SQL', async () => {
-    const sql = await readPersistenceBrain(engine);
-    const statements: string[] = [];
-    const adminState = (brain: unknown) => async () => JSON.stringify({ brain, sources: null, worktrees: null, embedding_leases: null });
-    const freshBrain = { id: 'rust-brain-id', enabled: false, mode_epoch: 1, skill_bundles_enabled: false, writer_protocol_floor: 1 };
-    const rust = { kind: 'rust', readWriterAdminState: adminState(freshBrain),
-      readManagedModeRows: async () => [{ enabled: false }],
-      executeRaw: async (text: string) => { statements.push(text); throw new Error('a Rust brain has no SQL'); } } as unknown as SqlEngine;
-    const expected = { ...sql, brain_id: 'rust-brain-id' };
-    expect(await readPersistenceBrain(rust)).toEqual(expected);
-    expect(await readPersistenceBrain(rust, { lock: 'share' })).toEqual(expected);
-    expect(await inspectPersistenceBrain(rust)).toEqual({ row: expected, problem: null });
-    expect(await readManagedMode(rust)).toBe(false);
-    expect(statements).toEqual([]);
-    // The stored mode and epoch come through: a managed Rust brain reads as managed.
-    const managed = { ...rust, readWriterAdminState: adminState({ ...freshBrain, enabled: true, mode_epoch: 2 }) } as unknown as SqlEngine;
-    expect(await readPersistenceBrain(managed)).toEqual({ ...expected, enabled: true, mode_epoch: '2' });
-    // Without a brain row the singleton is missing, and the strict reader refuses as it does on a SQL brain.
-    const blank = { ...rust, readWriterAdminState: adminState(null) } as unknown as SqlEngine;
-    await expect(readPersistenceBrain(blank)).rejects.toMatchObject({ code: 'storage_error' });
-  });
 
   /** The real engine, except that the mode read answers `rows`; every statement after the mode read is recorded. */
   function misreading(rows: readonly unknown[]) {

@@ -60,5 +60,5 @@ Usage: gbrain trust claim-sources [--dry-run] [--source <id>]... [--resume] [--b
   they were captured, clipped, imported, extracted or written by an agent (they keep their lower tier).
   Nothing becomes "confirmed by you". Connector sources (Google, GitHub) cannot be claimed. --dry-run lists
   without writing; --resume finishes an interrupted claim. Needs you at a terminal; --yes never claims.
-  --relower only lowers: rows a claim lifted whose own signals now say they were written by an agent (atoms
-  extracted before gbrain recorded that) go back to that tier. --relower --dry-run lists them first.
+  --relower only lowers: rows classified by a claim, deterministic backfill, or earlier relower (without an
+  owner decision) whose own signals or parent page now rank lower go down to that tier. --relower --dry-run lists them first.

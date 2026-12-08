@@ -23,7 +23,7 @@ fn slug_of(id: u8) -> String {
 
 /// Pages 7, 9 and 11 at slugs of their own, every one with an entry of generation 0.
 fn three_pages() -> Store {
-    let s = store();
+    let s = configured_native_store();
     let ids = [UNCHANGED, BLOCKED, ALLOWED];
     let rows = ids
         .iter()

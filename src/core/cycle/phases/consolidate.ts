@@ -28,6 +28,10 @@ import type { BrainEngine, FactRow } from '../../engine.ts';
 import type { PhaseResult } from '../../cycle.ts';
 import { cosineSimilarity } from '../../facts/classify.ts';
 import { claimsDiverge, EXPLICIT_DUPLICATE_THRESHOLD } from '../../facts/capture-dedup.ts';
+import {
+  emptyDedupVetoReasonCounts, evaluateDedupVeto, readDedupVetoMode,
+  type CorpusDfLookup, type DedupVetoMode, type DedupVetoResult,
+} from '../../facts/idf-veto.ts';
 import { sameInstantTies, type SameInstantTie } from '../../facts/claim-ties.ts';
 import { createHash } from 'node:crypto';
 import { isAborted } from '../../abort-check.ts';
@@ -41,6 +45,7 @@ import { DEFAULT_WRITE_GATE_CONFIG, type WriteGateConfig } from '../../write-gat
 import { loadImportSanityConfig } from '../../import-screen.ts';
 import { decideTakeWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../../write-gate-store.ts';
 import type { TaintInput, WriteTrust } from '../../trust/tier.ts';
+import { readersSourcedFactSql } from '../../access/member-facts.ts';
 
 export interface ConsolidatePhaseOpts {
   dryRun?: boolean;
@@ -136,13 +141,21 @@ export const DEFAULT_CLUSTER_THRESHOLD = 0.85;
 const eventTime = (f: FactRow): Date => f.valid_from ?? f.created_at;
 
 async function writeValidUntilChain(tx: BrainEngine, cluster: FactRow[]): Promise<void> {
-  const values = new Map((await tx.listConsolidationClaimValues(cluster.map(f => f.id))).map(r => [Number(r.id), r.claim_value]));
+  const values = new Map((await tx.executeRaw<{ id: number; claim_value: number | string | null }>(
+    'SELECT id, claim_value FROM facts WHERE id = ANY($1::bigint[])', [cluster.map(f => f.id)])).map(r => [Number(r.id), r.claim_value]));
   const members = [...cluster].sort((a, b) => a.id - b.id);
   for (const { member: older, next: newer } of consolidationCloses(members, f => ({ text: f.fact, value: values.get(f.id),
     at: eventTime(f).getTime(), dated: f.valid_from !== null }))) {
-    // The successor's effective time is read in SQL (the member takes its id), so the close keeps its full precision. Only
-    // UPDATE when the new value would actually change: no updated_at churn, and zero affected rows on a stable re-run.
-    await tx.setConsolidatedFactValidUntil(newer.id, older.id);
+    await tx.executeRaw(
+      // The successor's effective time is read in SQL, so the close keeps its full precision. Only UPDATE when the new
+      // value would actually change: no updated_at churn, and zero affected rows on a stable re-run.
+      `UPDATE facts
+         SET valid_until = LEAST(valid_until, s.at)
+        FROM (SELECT COALESCE(valid_from, created_at) AS at FROM facts WHERE id = $1) s
+       WHERE facts.id = $2
+         AND facts.valid_until IS DISTINCT FROM LEAST(facts.valid_until, s.at)`,
+      [newer.id, older.id],
+    );
   }
 }
 
@@ -161,9 +174,23 @@ export function parseClusterThreshold(value: string): number {
 
 /** GST-359 C2: `facts` without those on a page that names readers (a member page): they never become a take on the entity page. */
 async function withoutReadersSourced(engine: BrainEngine, facts: FactRow[]): Promise<FactRow[]> {
-  const rows = await engine.listReadersSourcedFactIds(facts.map(f => f.id));
+  const rows = await engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${readersSourcedFactSql('facts')}`, [facts.map(f => f.id)]);
   const restricted = new Set(rows.map(row => Number(row.id)));
   return facts.filter(f => !restricted.has(f.id));
+}
+
+async function createConsolidateVetoTracker(engine: BrainEngine) {
+  const dedupVetoMode = await readDedupVetoMode(engine);
+  let count = 0;
+  const reasons = emptyDedupVetoReasonCounts();
+  const onVeto = (v: DedupVetoResult) => {
+    count += 1;
+    if (v.reason) reasons[v.reason] += 1;
+  };
+  return {
+    clusterOpts: { dedupVetoMode, onVeto } as ClusterFactsOptions,
+    detailFields: () => (count > 0 ? { dedup_vetoed: count, dedup_veto_reasons: reasons } : {}),
+  };
 }
 
 export async function runPhaseConsolidate(
@@ -186,6 +213,7 @@ export async function runPhaseConsolidate(
   let clustersGateHeld = 0;
   let clustersGateRejected = 0;
   let clustersHeldSameInstant = 0;
+  const vetoTracker = await createConsolidateVetoTracker(engine);
   const sameInstantClusters: SameInstantCluster[] = [];
   // #6023: a dry run lists the clusters it would write so an operator can
   // inspect them before `--yes`; capped so the envelope stays bounded.
@@ -198,7 +226,22 @@ export async function runPhaseConsolidate(
   // GBRA-574: an unbacked name key has none, so its bucket is never read). Uses the partial idx_facts_unconsolidated index.
   let buckets: Array<{ source_id: string; entity_slug: string; count: number }>;
   try {
-    buckets = await engine.countUnconsolidatedFactsBySource({ sourceId: opts.sourceId, worldOnly: managed, minPerBucket });
+    buckets = await engine.executeRaw<{
+      source_id: string; entity_slug: string; count: number;
+    }>(`
+      SELECT source_id, entity_slug, COUNT(*)::int AS count
+      FROM facts
+      WHERE consolidated_at IS NULL
+        AND expired_at IS NULL
+        AND (valid_until IS NULL OR valid_until > now())
+        AND entity_slug IS NOT NULL
+        AND EXISTS (SELECT 1 FROM pages bucket_page WHERE bucket_page.source_id = facts.source_id AND bucket_page.slug = facts.entity_slug AND bucket_page.deleted_at IS NULL)
+        AND (attributed_to IS NULL OR attributed_to = 'user')
+        AND ($2::boolean=false OR visibility='world')
+        AND ($1::text IS NULL OR source_id=$1) AND NOT ${readersSourcedFactSql('facts')}
+      GROUP BY source_id, entity_slug
+      HAVING COUNT(*) >= $3
+    `, [opts.sourceId ?? null, managed, minPerBucket]);
   } catch (err) {
     return {
       phase: 'consolidate',
@@ -263,15 +306,22 @@ export async function runPhaseConsolidate(
       // external facts cluster apart from owner facts and their takes are external.
       const taint = new Map((await readTaintInputs(engine, unconsolidated.map(f => ({ table: 'facts' as const, id: f.id })))).map(i => [Number(i.id), i]));
       const clusters = [false, true].flatMap(external =>
-        clusterFacts(unconsolidated.filter(f => isExternalTier(taint.get(f.id)!.tier) === external), threshold, claims));
+        clusterFacts(unconsolidated.filter(f => isExternalTier(taint.get(f.id)!.tier) === external), threshold, claims, vetoTracker.clusterOpts));
 
       // Resolve entity_slug → page_id. If page missing in this source, skip.
-      const pageRows = await engine.findConsolidationPageIds(b.source_id, b.entity_slug);
+      const pageRows = await engine.executeRaw<{ id: number }>(
+        `SELECT id FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL LIMIT 1`,
+        [b.source_id, b.entity_slug],
+      );
       if (pageRows.length === 0) continue;
       const pageId = pageRows[0].id;
 
       // Existing row_num max for this page → start appending after it.
-      let nextRowNum = (await engine.readConsolidationTakesMaxRowNum(pageId)) + 1;
+      const rowMaxRows = await engine.executeRaw<{ max: number }>(
+        `SELECT COALESCE(MAX(row_num), 0)::int AS max FROM takes WHERE page_id = $1`,
+        [pageId],
+      );
+      let nextRowNum = (rowMaxRows[0]?.max ?? 0) + 1;
       const recordsTies = !dryRun && !maintenance;
       if (recordsTies) await clearConsolidationTies(engine, b.source_id, b.entity_slug);
 
@@ -344,7 +394,13 @@ export async function runPhaseConsolidate(
         // resurrect a claim the user retired. `ORDER BY id` keeps the choice
         // deterministic if a page already holds more than one matching row
         // (duplicates minted by the pre-fix since_date lookup).
-        const existing = await engine.findConsolidatedTakes(pageId, best.fact);
+        const existing = await engine.executeRaw<{ id: number; resolved_at: Date | null }>(
+          `SELECT id, resolved_at FROM takes
+           WHERE page_id = $1 AND claim = $2 AND kind = 'fact' AND holder = 'self'
+           ORDER BY id
+           LIMIT 1`,
+          [pageId, best.fact],
+        );
 
         // #5575: the take, its source refresh, the consolidation marks and the
         // valid_until writeback are one maintenance transaction at the cluster's
@@ -371,12 +427,15 @@ export async function runPhaseConsolidate(
             // would bypass that guard. Reuse its id so the facts still consolidate
             // into it, but leave the row untouched.
             if (existing[0].resolved_at === null) {
-              await tx.refreshConsolidatedTakeSource(sources.slice(0, 200), takeId);
+              await tx.executeRaw(`UPDATE takes SET source = $1, updated_at = now() WHERE id = $2`, [sources.slice(0, 200), takeId]);
             }
           } else {
             const inserted = await tx.addTakesBatch([takeRow]);
             if (inserted < 1) return { result: null, rows: [] };
-            const idRows = await tx.findConsolidatedTakeIds(pageId, nextRowNum);
+            const idRows = await tx.executeRaw<{ id: number }>(
+              `SELECT id FROM takes WHERE page_id = $1 AND row_num = $2`,
+              [pageId, nextRowNum],
+            );
             if (idRows.length === 0) return { result: { created: true, takeId: null }, rows: [] };
             takeId = idRows[0].id;
             created = true;
@@ -429,6 +488,7 @@ export async function runPhaseConsolidate(
       same_instant_clusters: sameInstantClusters,
       buckets_failed: bucketsFailed,
       bucket_failures: bucketFailures, ...deferral?.detailFields('buckets_deferred'),
+      ...vetoTracker.detailFields(),
       ...(factsConsolidated === 0 && clustersSkippedRetired > 0 ? { reason: 'retired_take' } : {}),
     },
   };
@@ -501,7 +561,9 @@ export interface ClaimShape {
 }
 
 async function loadClaimShapes(engine: BrainEngine, ids: number[]): Promise<Map<number, ClaimShape>> {
-  const rows = ids.length === 0 ? [] : await engine.listConsolidationClaimShapes(ids);
+  const rows = ids.length === 0 ? [] : await engine.executeRaw<{
+    id: number; claim_metric: string | null; claim_unit: string | null; claim_period: string | null;
+  }>(`SELECT id, claim_metric, claim_unit, claim_period FROM facts WHERE id = ANY($1::bigint[])`, [ids]);
   return new Map(rows.map(r => [Number(r.id), { metric: r.claim_metric, unit: r.claim_unit, period: r.claim_period }]));
 }
 
@@ -574,9 +636,21 @@ export function untypedClusterThreshold(threshold: number): number {
  * no-embedding singletons sit out the cycle. v0.32+ fact-extraction
  * pipeline ensures embeddings are computed at insertFact time.
  */
-export function clusterFacts(facts: FactRow[], threshold: number, claims: Map<number, ClaimShape> = new Map()): FactRow[][] {
+export interface ClusterFactsOptions {
+  dedupVetoMode?: DedupVetoMode;
+  dfLookup?: CorpusDfLookup;
+  onVeto?: (result: DedupVetoResult) => void;
+}
+
+export function clusterFacts(
+  facts: FactRow[],
+  threshold: number,
+  claims: Map<number, ClaimShape> = new Map(),
+  opts: ClusterFactsOptions = {},
+): FactRow[][] {
   const sorted = [...facts].sort((a, b) => (b.valid_from ?? b.created_at).getTime() - (a.valid_from ?? a.created_at).getTime());
   const clusters: FactRow[][] = [];
+  const vetoMode = opts.dedupVetoMode ?? 'on';
   for (const f of sorted) {
     if (!f.embedding || !f.embedding_model || f.embedded_text_hash !== createHash('md5').update(f.fact).digest('hex')) {
       clusters.push([f]);
@@ -592,6 +666,13 @@ export function clusterFacts(facts: FactRow[], threshold: number, claims: Map<nu
       const untyped = (claims.get(f.id)?.metric ?? null) === null;
       if (untyped && claimsDiverge(f.fact, head.fact)) continue;
       if (cosineSimilarity(f.embedding, head.embedding) >= (untyped ? untypedClusterThreshold(threshold) : threshold)) {
+        if (untyped && vetoMode !== 'off') {
+          const veto = evaluateDedupVeto(f.fact, head.fact, { dfLookup: opts.dfLookup });
+          if (veto.vetoed) {
+            opts.onVeto?.(veto);
+            if (vetoMode === 'on') continue;
+          }
+        }
         c.push(f);
         placed = true;
         break;

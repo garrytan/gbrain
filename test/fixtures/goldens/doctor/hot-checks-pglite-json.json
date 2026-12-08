@@ -592,7 +592,7 @@
                 "explicit_retention_days": null,
                 "over_target": false,
                 "target_bytes": 8589934592,
-                "used_bytes": 201398
+                "used_bytes": "<volatile>"
               },
               "inspected": 2,
               "outstanding": [],
@@ -602,7 +602,7 @@
               "verify": "gbrain doctor --only persistence_capacity --json"
             },
             "elapsed_ms": "<volatile>",
-            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds 201398 reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
+            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds <reserved-bytes> reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
             "name": "persistence_capacity",
             "priority": "hygiene",
             "status": "ok"
@@ -709,21 +709,6 @@
             "message": "sync.admission is normal: managed sync admits everything it classifies.",
             "name": "sync_admission_restricted",
             "priority": "hygiene",
-            "status": "ok"
-          },
-          {
-            "category": "ops",
-            "details": {
-              "count": 0,
-              "docs": "docs/ENGINES.md#topology-recovery-on-the-rust-engine",
-              "more": false,
-              "recovering": [],
-              "stop": null
-            },
-            "elapsed_ms": "<volatile>",
-            "message": "No topology change is recovering on this host.",
-            "name": "topology_recovery_stopped",
-            "priority": "p0",
             "status": "ok"
           },
           {
@@ -885,16 +870,16 @@
               "actor": "user",
               "argv": [
                 "gbrain",
-                "embeddings",
-                "enable",
+                "init",
+                "--force",
                 "--embedding-model",
                 "voyage:voyage-4",
                 "--embedding-dimensions",
                 "1024",
-                "--brain",
-                "host"
+                "--path",
+                "<home>/.gbrain/brain.pglite"
               ],
-              "command": "gbrain embeddings enable --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --brain host",
+              "command": "gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --path <home>/.gbrain/brain.pglite",
               "consent": [
                 "credentials",
                 "paid"
@@ -1629,7 +1614,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack: gbrain-base-v2 v1.7.0 (28 types, 17 link verbs)",
+            "message": "Active pack: gbrain-base-v2 v1.7.0 (28 types, 19 link verbs)",
             "name": "schema_pack_active",
             "priority": "hygiene",
             "status": "ok"
@@ -1649,16 +1634,16 @@
               "actor": "user",
               "argv": [
                 "gbrain",
-                "embeddings",
-                "enable",
+                "init",
+                "--force",
                 "--embedding-model",
                 "voyage:voyage-4",
                 "--embedding-dimensions",
                 "1024",
-                "--brain",
-                "host"
+                "--path",
+                "<home>/.gbrain/brain.pglite"
               ],
-              "command": "gbrain embeddings enable --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --brain host",
+              "command": "gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --path <home>/.gbrain/brain.pglite",
               "consent": [
                 "credentials",
                 "paid"
@@ -1700,16 +1685,16 @@
               "actor": "user",
               "argv": [
                 "gbrain",
-                "embeddings",
-                "enable",
+                "init",
+                "--force",
                 "--embedding-model",
                 "voyage:voyage-4",
                 "--embedding-dimensions",
                 "1024",
-                "--brain",
-                "host"
+                "--path",
+                "<home>/.gbrain/brain.pglite"
               ],
-              "command": "gbrain embeddings enable --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --brain host",
+              "command": "gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --path <home>/.gbrain/brain.pglite",
               "consent": [
                 "credentials",
                 "paid"
@@ -2034,10 +2019,6 @@
                 },
                 {
                   "name": "persistence_requests_slug_sequence",
-                  "state": "valid"
-                },
-                {
-                  "name": "persistence_requests_source_slug_c",
                   "state": "valid"
                 },
                 {
@@ -4441,6 +4422,32 @@
             "status": "ok"
           },
           {
+            "category": "brain",
+            "details": {
+              "checked": 0,
+              "confirmed": [],
+              "docs": "docs/guides/checkpoint-compaction.md"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No tracked compiled summaries.",
+            "name": "compiled_context_withdrawal_stale",
+            "priority": "p0",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "checked": 0,
+              "docs": "docs/guides/checkpoint-compaction.md",
+              "issues": []
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No compiled summary hygiene issues.",
+            "name": "compiled_context_withdrawal_hygiene",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
             "category": "ops",
             "details": {
               "consumers": [],
@@ -5642,16 +5649,16 @@
               "actor": "user",
               "argv": [
                 "gbrain",
-                "embeddings",
-                "enable",
+                "init",
+                "--force",
                 "--embedding-model",
                 "voyage:voyage-4",
                 "--embedding-dimensions",
                 "1024",
-                "--brain",
-                "host"
+                "--path",
+                "<home>/.gbrain/brain.pglite"
               ],
-              "command": "gbrain embeddings enable --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --brain host",
+              "command": "gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --path <home>/.gbrain/brain.pglite",
               "consent": [
                 "credentials",
                 "paid"
@@ -5746,7 +5753,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack gbrain-base-v2@1.7.0+f1691ae3 is current (no successor declared)",
+            "message": "Active pack gbrain-base-v2@1.7.0+c897d4c4 is current (no successor declared)",
             "name": "pack_upgrade_available",
             "priority": "hygiene",
             "status": "ok"
@@ -6691,7 +6698,7 @@
                 "explicit_retention_days": null,
                 "over_target": false,
                 "target_bytes": 8589934592,
-                "used_bytes": 201398
+                "used_bytes": "<volatile>"
               },
               "inspected": 2,
               "outstanding": [],
@@ -6701,7 +6708,7 @@
               "verify": "gbrain doctor --only persistence_capacity --json"
             },
             "elapsed_ms": "<volatile>",
-            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds 201398 reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
+            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds <reserved-bytes> reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
             "name": "persistence_capacity",
             "priority": "hygiene",
             "status": "ok"
@@ -6808,21 +6815,6 @@
             "message": "sync.admission is normal: managed sync admits everything it classifies.",
             "name": "sync_admission_restricted",
             "priority": "hygiene",
-            "status": "ok"
-          },
-          {
-            "category": "ops",
-            "details": {
-              "count": 0,
-              "docs": "docs/ENGINES.md#topology-recovery-on-the-rust-engine",
-              "more": false,
-              "recovering": [],
-              "stop": null
-            },
-            "elapsed_ms": "<volatile>",
-            "message": "No topology change is recovering on this host.",
-            "name": "topology_recovery_stopped",
-            "priority": "p0",
             "status": "ok"
           },
           {
@@ -6984,16 +6976,16 @@
               "actor": "user",
               "argv": [
                 "gbrain",
-                "embeddings",
-                "enable",
+                "init",
+                "--force",
                 "--embedding-model",
                 "voyage:voyage-4",
                 "--embedding-dimensions",
                 "1024",
-                "--brain",
-                "host"
+                "--path",
+                "<home>/.gbrain/brain.pglite"
               ],
-              "command": "gbrain embeddings enable --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --brain host",
+              "command": "gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --path <home>/.gbrain/brain.pglite",
               "consent": [
                 "credentials",
                 "paid"
@@ -7728,7 +7720,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack: gbrain-base-v2 v1.7.0 (28 types, 17 link verbs)",
+            "message": "Active pack: gbrain-base-v2 v1.7.0 (28 types, 19 link verbs)",
             "name": "schema_pack_active",
             "priority": "hygiene",
             "status": "ok"
@@ -7748,16 +7740,16 @@
               "actor": "user",
               "argv": [
                 "gbrain",
-                "embeddings",
-                "enable",
+                "init",
+                "--force",
                 "--embedding-model",
                 "voyage:voyage-4",
                 "--embedding-dimensions",
                 "1024",
-                "--brain",
-                "host"
+                "--path",
+                "<home>/.gbrain/brain.pglite"
               ],
-              "command": "gbrain embeddings enable --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --brain host",
+              "command": "gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --path <home>/.gbrain/brain.pglite",
               "consent": [
                 "credentials",
                 "paid"
@@ -7799,16 +7791,16 @@
               "actor": "user",
               "argv": [
                 "gbrain",
-                "embeddings",
-                "enable",
+                "init",
+                "--force",
                 "--embedding-model",
                 "voyage:voyage-4",
                 "--embedding-dimensions",
                 "1024",
-                "--brain",
-                "host"
+                "--path",
+                "<home>/.gbrain/brain.pglite"
               ],
-              "command": "gbrain embeddings enable --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --brain host",
+              "command": "gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --path <home>/.gbrain/brain.pglite",
               "consent": [
                 "credentials",
                 "paid"
@@ -8133,10 +8125,6 @@
                 },
                 {
                   "name": "persistence_requests_slug_sequence",
-                  "state": "valid"
-                },
-                {
-                  "name": "persistence_requests_source_slug_c",
                   "state": "valid"
                 },
                 {
@@ -10552,6 +10540,32 @@
             "status": "ok"
           },
           {
+            "category": "brain",
+            "details": {
+              "checked": 0,
+              "confirmed": [],
+              "docs": "docs/guides/checkpoint-compaction.md"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No tracked compiled summaries.",
+            "name": "compiled_context_withdrawal_stale",
+            "priority": "p0",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "checked": 0,
+              "docs": "docs/guides/checkpoint-compaction.md",
+              "issues": []
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No compiled summary hygiene issues.",
+            "name": "compiled_context_withdrawal_hygiene",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
             "category": "ops",
             "details": {
               "consumers": [],
@@ -11753,16 +11767,16 @@
               "actor": "user",
               "argv": [
                 "gbrain",
-                "embeddings",
-                "enable",
+                "init",
+                "--force",
                 "--embedding-model",
                 "voyage:voyage-4",
                 "--embedding-dimensions",
                 "1024",
-                "--brain",
-                "host"
+                "--path",
+                "<home>/.gbrain/brain.pglite"
               ],
-              "command": "gbrain embeddings enable --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --brain host",
+              "command": "gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024 --path <home>/.gbrain/brain.pglite",
               "consent": [
                 "credentials",
                 "paid"
@@ -11857,7 +11871,7 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "Active pack gbrain-base-v2@1.7.0+f1691ae3 is current (no successor declared)",
+            "message": "Active pack gbrain-base-v2@1.7.0+c897d4c4 is current (no successor declared)",
             "name": "pack_upgrade_available",
             "priority": "hygiene",
             "status": "ok"

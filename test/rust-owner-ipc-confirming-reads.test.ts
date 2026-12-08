@@ -11,8 +11,8 @@ import {
   OWNER_IPC_ROUTES, confirmingReadAdvice, ownerBusy, ownerCallCancelled, ownerCallTimeout, ownerGone, ownerIpcProtocol,
   ownerMemberOnlyReads, ownerPeerRefused,
 } from '../src/core/rust-engine/owner-ipc/routes.ts';
-import { CODES } from '../src/core/error-registry.ts';
 import { cliRenderContext, toAgentError } from '../src/core/agent-output.ts';
+import { CODES } from '../src/core/error-registry.ts';
 
 const forwarded = Object.entries(OWNER_IPC_ROUTES).filter(([, route]) => route === 'forward').map(([member]) => member);
 const writes = forwarded.filter(member => !ownerMemberOnlyReads(member));
@@ -24,20 +24,6 @@ describe('the confirming read for each forwarded write', () => {
   test('every forwarded write has an entry, and no read or unknown member has one', () => {
     expect(writes.filter(member => !(member in OWNER_IPC_CONFIRMING_READS))).toEqual([]);
     expect(Object.keys(OWNER_IPC_CONFIRMING_READS).filter(member => !writes.includes(member))).toEqual([]);
-  });
-
-  // Value: protects=a member that looks like a read but writes is not resent as a read after an owner exit; fails_when=readJobInbox
-  // (marks inbox messages read), selectFactsReconcileDrain (settles due pages) or listOriginClaims (advisory locks) is listed as a
-  // read; why_new=the typed members were first classified by name; seam=none; no_claim=every other typed member (checked by reading
-  // each implementation, see the merge report)
-  test('members that write while they read are writes with a confirming read', () => {
-    for (const member of ['readJobInbox', 'selectFactsReconcileDrain', 'listOriginClaims']) {
-      expect(ownerMemberOnlyReads(member)).toBe(false);
-      expect(member in OWNER_IPC_CONFIRMING_READS).toBe(true);
-    }
-    expect(ownerGone('readJobInbox', 42, true)).toMatchObject({ code: 'owner_unavailable', reason: 'outcome_unknown', retryable: false });
-    expect(confirmingReadAdvice('readJobInbox')).toContain('readChildCompletions');
-    expect(confirmingReadAdvice('selectFactsReconcileDrain')).toContain('listFactsReconcileBacklog');
   });
 
   test('each member an entry names exists and only reads', () => {

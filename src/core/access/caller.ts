@@ -35,16 +35,23 @@ import type { Action } from '../agent-output.ts';
 import { markNotAdmitted, OperationError, opError } from '../ops/contract.ts';
 import { hostOnlyError } from '../ops/op-fix.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
+import { edgeTrimSql } from '../edge-whitespace.ts';
 import { GUEST, STDIO_MAY_ACT_FOR_KEY, mayActForCovers, singleMemberAudience, type AudiencePrincipal } from './audience.ts';
 import { audienceMemberIds, parseMayActFor } from './members.ts';
 import { stdioBindRoute } from './stdio-bind-route.ts';
 import { labelledOnlyFor } from './labelled-only.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { transientDatabaseFailure, transientInterruption } from '../persistence/transient-retry.ts';
-import { readAudiencePrincipals as readAudiencePrincipalsOver, readLiveMember as readLiveMemberOver, readMayActFor as readMayActForOver, type LiveMemberRow, type LiveMemberVia, type MemberBindingVia, type MayActForVia } from '../engine-sql/access-control.ts';
+import { readAudiencePrincipals as readAudiencePrincipalsOver, readLiveMember as readLiveMemberOver, readMayActFor as readMayActForOver, type LiveMemberRow, type MemberBindingVia, type MayActForVia } from '../engine-sql/access-control.ts';
 
 /** Config key binding a local stdio MCP server to one member. */
 export const STDIO_MEMBER_KEY = 'mcp.stdio_member';
+
+const MEMBERS_WHERE_SQL = (predicate: string) => `SELECT m.id, COALESCE(array_agg(g.group_id ORDER BY g.group_id) FILTER (WHERE g.group_id IS NOT NULL), '{}') AS groups
+  FROM access_members m LEFT JOIN access_group_members g ON g.member_id = m.id
+  WHERE ${predicate} AND m.disabled_at IS NULL AND m.tombstoned_at IS NULL
+  GROUP BY m.id`;
+const MEMBER_SQL = (member: string) => MEMBERS_WHERE_SQL(`m.id = (${member})`);
 
 /** The objects v282 added that the lookup reads: a schema without them predates the member tables. */
 const MEMBER_TABLES = ['access_members', 'access_group_members'];
@@ -84,8 +91,6 @@ export function identityLookupUnavailable(error: unknown): OperationError | null
 
 /** An engine that reads a live member: a typed engine, or a narrow executeRaw caller (the same SQL over it). */
 export type LiveMemberEngine = Pick<BrainEngine, 'readLiveMember'> | Pick<BrainEngine, 'executeRaw'>;
-/** The typed-only form (a Rust brain without raw SQL, every persistence SqlEngine view): this line's name for what LiveMemberEngine accepts first. */
-export type MemberLookupEngine = Pick<BrainEngine, 'readLiveMember'>;
 
 async function liveIdentity(engine: LiveMemberEngine, via: MemberBindingVia, key: string): Promise<string[]> {
   let row: LiveMemberRow | null;
@@ -371,13 +376,15 @@ export interface AppliedAccess {
   relaxation: 'none' | 'granted_sources' | 'operator' | 'owner';
 }
 
-export async function appliedAccessSummary(engine: Pick<BrainEngine, 'listAppliedPolicyRevisions'>, auth?: AuthInfo, sourceIds: readonly (string | undefined)[] = []): Promise<AppliedAccess> {
+export async function appliedAccessSummary(engine: Pick<BrainEngine, 'executeRaw'>, auth?: AuthInfo, sourceIds: readonly (string | undefined)[] = []): Promise<AppliedAccess> {
   const access = currentCallerAccess();
   const member = access.identity.find(p => p.startsWith('member:'))?.slice('member:'.length) ?? null;
   let policyRev: Record<string, number> | null = null;
   if (access.restricted) {
     try {
-      const rows = await engine.listAppliedPolicyRevisions();
+      const rows = await engine.executeRaw<{ source_id: string; rev: number | string | null }>(
+        `SELECT s.source_id, (SELECT r.revision FROM access_policy_revisions r WHERE r.source_id = s.source_id AND r.applied_at IS NOT NULL
+          ORDER BY r.revision DESC LIMIT 1) AS rev FROM access_policy_state s ORDER BY s.source_id`);
       const visible = auth ? new Set([auth.sourceId, ...(auth.allowedSources ?? []), ...sourceIds].filter(Boolean)) : null;
       policyRev = Object.fromEntries(rows.filter(r => r.rev !== null && (!visible || visible.has(r.source_id))).map(r => [r.source_id, Number(r.rev)]));
     } catch { policyRev = null; }

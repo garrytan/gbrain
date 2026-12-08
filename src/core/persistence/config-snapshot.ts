@@ -12,19 +12,19 @@
 import type { BrainEngine } from '../engine.ts';
 import { BULK_CONFIG_EXCLUDED_WHERE, isBulkConfigExcludedKey } from '../config-snapshot.ts';
 import { registerEngineView } from './switches.ts';
-import { syncRows } from '../engine-sql/managed-sync-store.ts';
 
 const KEY_READ = 'SELECT value FROM config WHERE key=$1';
 const flat = (sql: string) => sql.replace(/\s+/g, ' ').trim();
 
 export async function preparationConfigView(engine: BrainEngine): Promise<BrainEngine> {
-  const rows = await syncRows<{ key: string; value: string }>(engine, 'config_all');
+  const rows = await engine.executeRaw<{ key: string; value: string }>(
+    `SELECT key,value FROM config WHERE ${BULK_CONFIG_EXCLUDED_WHERE}`,
+  );
   const values = new Map(rows.map(row => [row.key, row.value]));
   const value = (key: string) => values.has(key) ? values.get(key)! : null;
   return registerEngineView(new Proxy(engine, { get(target, key) {
     if (key === 'getConfig') return async (name: string, opts?: { timeoutMs?: number }) => isBulkConfigExcludedKey(name) ? target.getConfig(name, opts) : value(name);
     if (key === 'getAllConfig') return async () => Object.fromEntries(values);
-    if (key === 'readStoredConfigValue') return async (name: string) => isBulkConfigExcludedKey(name) ? target.readStoredConfigValue(name) : value(name);
     if (key === 'executeRaw') return (sql: string, params?: unknown[], opts?: { signal?: AbortSignal; timeoutMs?: number }) =>
       flat(sql) === KEY_READ && typeof params?.[0] === 'string' && !isBulkConfigExcludedKey(params[0])
         ? Promise.resolve(values.has(params[0]) ? [{ value: values.get(params[0]) }] : [])

@@ -1,8 +1,5 @@
 /**
- * The persistence brain identity (BrainEngine readPersistenceBrainId), served from the id the store mints when it
- * creates a brain (`brain.getBrainIdentity()`, rust/docs/store/journal.md). PGLite reads the same value from its
- * `persistence_brain` row: a lowercase hyphenated UUID, or null when the row is missing. A store without an id
- * rejects `writer_not_initialized`; the member answers null for it, as PGLite does for a missing row.
+ * The persistence brain identity (BrainEngine readPersistenceBrainId), served from the id the store mints when it creates a brain.
  */
 import { storeErrorCode } from '../store-errors.ts';
 import { storeCall, type StoreMember } from './common.ts';

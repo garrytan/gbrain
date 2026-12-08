@@ -15,7 +15,8 @@
  * read once per batch and carried on the first row of each source; each page
  * row carries only its own page-subject withdrawals, already merged with a
  * '*' row for the same claim at the earlier time. Read per page, the '*' ledger
- * cost a scan of fact_withdrawals and its whole JSON on every page.
+ * cost a scan of fact_withdrawals and its whole JSON on every page, enough to
+ * push a 39k-file source's sync past its 600 s deadline.
  *
  * Page bodies are unbounded, so a call covers the longest prefix of `refs`
  * whose bodies fit `maxBytes` (always at least one ref); `covered` says how
@@ -26,8 +27,7 @@
  * Engines run every statement on `query`, so
  * Postgres can bind the batch's sources for RLS (`engine.readPageSnapshotsBatch`).
  */
-import { overlayWithdrawalBody, withLegacyLedgerRows } from './facts/withdrawal-overlay.ts';
-import { FACT_SPACE_CLASS } from './facts/withdrawal-schema.ts';
+import { overlayWithdrawalBody } from './facts/withdrawal-overlay.ts';
 import { readPageSnapshot, resolveGlobalPurges } from './page-state/snapshot.ts';
 import type { GlobalPurgeMarker, PageSnapshot, PageWithdrawal } from './page-state/types.ts';
 import { REVISION_BACKFILL_PENDING } from './page-state/types.ts';
@@ -50,16 +50,15 @@ export interface PageSnapshotBatch {
 /**
  * A page's withdrawals as the per-page read lists them: its own withdrawals (each already at the earlier of its own
  * and a '*' row's time for the same claim, which SQL computed) and every other '*' withdrawal of its source, ordered by
- * visibility then fact hash in byte order (the statement's COLLATE "C"), with its purge rows after them.
+ * visibility then fact hash, with its purge rows after them.
  */
 function withSourceWide(own: PageWithdrawal[], sourceWide: PageWithdrawal[]): PageWithdrawal[] {
   if (!sourceWide.length) return own;
   const key = (w: PageWithdrawal) => `${w.visibility}\u0000${w.fact_hash}`;
   const withdrawn = own.filter(w => !w.purged);
   const mine = new Set(withdrawn.map(key));
-  const bytes = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
   const merged = [...withdrawn, ...sourceWide.filter(w => !mine.has(key(w)))]
-    .sort((a, b) => bytes(a.visibility, b.visibility) || bytes(a.fact_hash, b.fact_hash));
+    .sort((a, b) => a.visibility < b.visibility ? -1 : a.visibility > b.visibility ? 1 : a.fact_hash < b.fact_hash ? -1 : a.fact_hash > b.fact_hash ? 1 : 0);
   return [...merged, ...own.filter(w => w.purged)];
 }
 
@@ -84,23 +83,23 @@ export async function readPageSnapshotsBatch(
     WHERE subject='*' AND source_id IN (SELECT source_id FROM chosen WHERE id IS NOT NULL) GROUP BY source_id, visibility, fact_hash
   ) SELECT p.*,
     (SELECT s.incarnation FROM sources s WHERE s.id=p.source_id) AS source_incarnation,
-    COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag COLLATE "C") FROM tags t WHERE t.page_id=p.id), '[]'::jsonb) AS snapshot_tags,
+    COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id=p.id), '[]'::jsonb) AS snapshot_tags,
     wd.snapshot_withdrawals, wd.snapshot_global_purges,
     CASE WHEN p.batch_n=(SELECT min(c.batch_n) FROM chosen c WHERE c.source_id=p.source_id) THEN (SELECT jsonb_agg(jsonb_build_object(
-      'visibility',g.visibility,'fact_hash',g.fact_hash,'withdrawn_at',g.withdrawn_at) ORDER BY g.visibility COLLATE "C",g.fact_hash COLLATE "C") FROM source_wide g
+      'visibility',g.visibility,'fact_hash',g.fact_hash,'withdrawn_at',g.withdrawn_at) ORDER BY g.visibility,g.fact_hash) FROM source_wide g
       WHERE g.source_id=p.source_id) END AS snapshot_source_withdrawals,
-    CASE WHEN wd.snapshot_withdrawals <> '[]'::jsonb OR (wd.snapshot_global_purges->>'count')::int > 0 OR wd.source_wide THEN (SELECT string_agg(regexp_replace(lower(line), '${FACT_SPACE_CLASS}+', ' ', 'g'), chr(10) ORDER BY ord)
+    CASE WHEN wd.snapshot_withdrawals <> '[]'::jsonb OR (wd.snapshot_global_purges->>'count')::int > 0 OR wd.source_wide THEN (SELECT string_agg(regexp_replace(lower(line), '[[:space:]]+', ' ', 'g'), chr(10) ORDER BY ord)
       FROM unnest(string_to_array(p.compiled_truth,chr(10))) WITH ORDINALITY AS lines(line,ord)) END AS fingerprint_body,
-    CASE WHEN wd.snapshot_withdrawals <> '[]'::jsonb OR (wd.snapshot_global_purges->>'count')::int > 0 OR wd.source_wide THEN (SELECT string_agg(regexp_replace(lower(line), '${FACT_SPACE_CLASS}+', ' ', 'g'), chr(10) ORDER BY ord)
+    CASE WHEN wd.snapshot_withdrawals <> '[]'::jsonb OR (wd.snapshot_global_purges->>'count')::int > 0 OR wd.source_wide THEN (SELECT string_agg(regexp_replace(lower(line), '[[:space:]]+', ' ', 'g'), chr(10) ORDER BY ord)
       FROM unnest(string_to_array(p.timeline,chr(10))) WITH ORDINALITY AS lines(line,ord)) END AS fingerprint_timeline
     FROM chosen p
     CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM source_wide g WHERE g.source_id=p.source_id) AS source_wide,
       COALESCE((SELECT jsonb_agg(jsonb_build_object('visibility',w.visibility,'fact_hash',w.fact_hash,'withdrawn_at',LEAST(w.withdrawn_at,g.withdrawn_at))
-      ORDER BY w.visibility COLLATE "C",w.fact_hash COLLATE "C") FROM (SELECT visibility,fact_hash,min(withdrawn_at) AS withdrawn_at
+      ORDER BY w.visibility,w.fact_hash) FROM (SELECT visibility,fact_hash,min(withdrawn_at) AS withdrawn_at
         FROM fact_withdrawals WHERE source_id=p.source_id AND visibility IN ('private','world') AND subject=p.slug
         GROUP BY visibility,fact_hash) w LEFT JOIN source_wide g ON g.source_id=p.source_id AND g.visibility=w.visibility AND g.fact_hash=w.fact_hash), '[]'::jsonb)
       || COALESCE((SELECT jsonb_agg(jsonb_build_object('visibility',x.visibility,'fact_hash',x.fact_hash,'withdrawn_at',x.purged_at,'purged',true)
-        ORDER BY x.visibility COLLATE "C",x.fact_hash COLLATE "C") FROM (SELECT visibility,fact_hash,min(purged_at) AS purged_at
+        ORDER BY x.visibility,x.fact_hash) FROM (SELECT visibility,fact_hash,min(purged_at) AS purged_at
           FROM fact_purges WHERE source_id=p.source_id AND subject=p.slug
           GROUP BY visibility,fact_hash) x), '[]'::jsonb) AS snapshot_withdrawals,
       (SELECT jsonb_build_object('count',count(*),'latest',max(g.purged_at)) FROM fact_purges g
@@ -134,9 +133,8 @@ export async function readPageSnapshotsBatch(
     const withdrawals = [...withSourceWide(row.snapshot_withdrawals as PageWithdrawal[], sourceWide.get(page.source_id) ?? []), ...await resolveGlobalPurges(query, page.source_id, globalPurges,
       [String(row.fingerprint_body ?? ''), String(row.fingerprint_timeline ?? '')])];
     if (!isSegmentedPage(page)) {
-      const overlay = await withLegacyLedgerRows(query, [page.compiled_truth, page.timeline], withdrawals, { sourceId: page.source_id, marker: globalPurges });
-      page.compiled_truth = overlayWithdrawalBody(page.compiled_truth, String(row.fingerprint_body ?? ''), overlay);
-      page.timeline = overlayWithdrawalBody(page.timeline, String(row.fingerprint_timeline ?? ''), overlay);
+      page.compiled_truth = overlayWithdrawalBody(page.compiled_truth, String(row.fingerprint_body ?? ''), withdrawals);
+      page.timeline = overlayWithdrawalBody(page.timeline, String(row.fingerprint_timeline ?? ''), withdrawals);
     }
     snapshots.set(key, { page, tags: row.snapshot_tags as string[], revision: row.knowledge_revision == null ? REVISION_BACKFILL_PENDING : String(row.knowledge_revision),
       sourceIncarnation: String(row.source_incarnation), withdrawals, ...(globalPurges.count > 0 ? { globalPurges } : {}),

@@ -45,13 +45,21 @@ import type { OperationContext } from '../core/ops/contract.ts';
 import { privateLabelsLedger } from './repair-private-labels.ts';
 import { openFactsLedger, openFactsUndoLedger, readFactIdsFile } from './repair-open-facts.ts';
 import { createdBeforeRequired, memberModeRefused } from '../core/repair/open-facts.ts';
+import { DEFAULT_PRUNE_BATCH_SIZE, MAX_BELIEF_JOURNALED_BATCH_SIZE, MAX_PRUNE_BATCH_SIZE } from '../core/repair/prune-noisy-mentions.ts';
 import { isAbsolute } from 'node:path';
 import { readFileSync } from 'node:fs';
 
 /** The content-repair lane's command word (#6377): parsed like a kind, dispatched to repair-content.ts, never a RepairKind. */
 export const CONTENT_LANE = 'content';
+export const BACKFILL_ATTENDED_LANE = 'backfill-attended';
 const REPAIR_CONTENT_HELP = `       gbrain repair content [--source <id>] [--only <path>]... [--skip <path>]... [--no-llm] [--max-usd <n>] [--diff]
                              [--apply [--expect <hash>[,<hash>]]] [--json]`;
+const REPAIR_BACKFILL_ATTENDED_HELP = '       gbrain repair backfill-attended [--source <id>] [--batch-size <n>] [--limit <n>] [--after <page-id>] [--apply] [--json]';
+const REPAIR_BACKFILL_ATTENDED_SUMMARY = `  backfill-attended
+               Deterministic, zero-LLM backfill of missing person --attended--> meeting/transcript edges from
+               frontmatter (attendees, participants, people, speakers) and Markdown headers/speakers. Dry-run by default;
+               --apply inserts missing links in bounded keyset-cursor batches (--batch-size 1..500, default 100) without
+               mutating pages or files on disk.`;
 /** #7247: the usage line of the timeline-order kind, which also takes --slug (the hash covers the selection). */
 const REPAIR_ORDER_HELP = '       gbrain repair timeline-order [--source <id>] [--slug <slug>]... [--apply --expect <preview-hash> --yes] [--json]';
 /** #8109: the usage line of the contact-rows kind, which also takes --slug. */
@@ -118,7 +126,9 @@ ${REPAIR_ORDER_HELP}
 ${REPAIR_CONTACTS_HELP}
        gbrain repair rename-identity --source <id> [--slug <new-slug> [--from <old-slug>] [--close]
                                      [--apply --expect <preview-hash> --yes]] [--json]
+       gbrain repair prune-noisy-mentions [--source <id>] [--batch-size <n>] [--limit <n>] [--dry-run | --apply] [--json]
 ${REPAIR_CONTENT_HELP}
+${REPAIR_BACKFILL_ATTENDED_HELP}
 
 Repair residual damage that \`gbrain doctor\` reports. Dry run unless --apply.
 
@@ -128,9 +138,11 @@ ${REPAIR_REGISTRY.map(spec => `  ${spec.kind.length < 13 ? spec.kind.padEnd(12) 
 
 Lanes:
 ${REPAIR_CONTENT_SUMMARY}
+${REPAIR_BACKFILL_ATTENDED_SUMMARY}
 
 Options:
   --apply        Write the repair (no prompt). Without it, only preview.
+  --dry-run      Explicit preview alias (the default when --apply is omitted); cannot be combined with --apply.
   --source <id>  Limit to one source (default: every active source).
   --limit <n>    Repair at most n items; rerun the same command to continue.
   --no-embed     safe-chunks, contextual-mode: no provider call; embed later with gbrain embed --stale.
@@ -225,6 +237,9 @@ Options:
                  or --held is required; --mode defaults to restore); the hash and the apply command carry them.
   --yes          frontmatter, conversation-labels, stuck-recovery, ghost-pages, legacy-twins, rename-identity, slug-spelling, url-clone-fences, uncommitted-deletions, generations, fact-claim-dates, duplicate-facts --apply: the user agreed
                  to the previewed changes (destructive consent; without it a terminal asks, and a non-interactive run exits 3 with the consent payload).
+  --batch-size <n>
+                 prune-noisy-mentions: plain auto-mention rows deleted per short batch transaction (default ${DEFAULT_PRUNE_BATCH_SIZE}, max ${MAX_PRUNE_BATCH_SIZE}; sources with a completed belief ledger baseline cap per-transaction journaled origin pages at ${MAX_BELIEF_JOURNALED_BATCH_SIZE}).
+                 backfill-attended: candidate origin pages processed per short batch transaction (default 100, max 500).
   --json         Machine-readable output with a stable shape (frontmatter: every per-file diff).
 
 Any other option is refused. --max-usd caps only a paid-model kind's model spend; to cap
@@ -242,8 +257,8 @@ A sources add --url clone whose pull stops at pull_blocked_local_changes: docs/g
 Proposed readers for the pages every member's key reads (visibility --propose): docs/guides/repair.md#propose-readers.
 Renames whose identity sync did not keep (rename-identity): docs/guides/live-sync.md#renaming-a-page.`;
 
-const BOOLEAN_FLAGS = new Set(['--apply', '--all', '--json', '--no-embed', '--include-ambiguous', '--include-cross-entity', '--diff', '--yes', '--no-llm', '--all-drifted', '--include-failures', '--force', '--close', '--held', '--allow-without-owner', '--propose', '--whole-class']);
-const VALUE_FLAGS = new Set(['--readers', '--slugs-file', '--out', '--rules', '--source', '--limit', '--expect', '--only', '--skip', '--slug', '--max-usd', '--prefer', '--request', '--class', '--since', '--keep', '--request-id', '--older-than', '--from', '--side', '--state', '--after', '--cursor', '--provenance', '--kind', '--mode', '--run', '--key', '--generation', '--day', '--cwd', '--session', '--principal', '--created-before', '--ids-file', '--undo']);
+const BOOLEAN_FLAGS = new Set(['--apply', '--dry-run', '--all', '--json', '--no-embed', '--include-ambiguous', '--include-cross-entity', '--diff', '--yes', '--no-llm', '--all-drifted', '--include-failures', '--force', '--close', '--held', '--allow-without-owner', '--propose', '--whole-class']);
+const VALUE_FLAGS = new Set(['--readers', '--slugs-file', '--out', '--rules', '--source', '--limit', '--batch-size', '--expect', '--only', '--skip', '--slug', '--max-usd', '--prefer', '--request', '--class', '--since', '--keep', '--request-id', '--older-than', '--from', '--side', '--state', '--after', '--cursor', '--provenance', '--kind', '--mode', '--run', '--key', '--generation', '--day', '--cwd', '--session', '--principal', '--created-before', '--ids-file', '--undo']);
 /** Flags only some kinds accept, with the kinds that do. */
 const KIND_FLAGS: Record<string, readonly string[]> = {
   '--only': ['frontmatter', 'fences', 'slug-conflicts', 'file-drift', CONTENT_LANE], '--skip': ['frontmatter', 'fences', 'slug-conflicts', 'file-drift', CONTENT_LANE], '--diff': ['frontmatter', 'fences', 'slug-conflicts', CONTENT_LANE], '--yes': ['frontmatter', 'conversation-labels', 'stuck-recovery', 'ghost-pages', 'legacy-twins', 'rename-identity', 'slug-spelling', 'url-clone-fences'],
@@ -252,22 +267,23 @@ const KIND_FLAGS: Record<string, readonly string[]> = {
   '--held': ['file-drift', 'generations'], '--side': ['file-drift'], '--state': ['file-drift'], '--cursor': ['file-drift'], '--provenance': ['file-drift'], '--whole-class': ['file-drift'],
   '--keep': ['stuck-recovery'], '--request-id': ['stuck-recovery'],
   '--older-than': ['receipt-compaction'], '--include-failures': ['receipt-compaction'], '--force': ['receipt-compaction'],
-  '--after': ['uncommitted-deletions', 'open-facts'], '--created-before': ['open-facts'], '--ids-file': ['open-facts'], '--undo': ['open-facts'],
+  '--after': ['uncommitted-deletions', 'open-facts', BACKFILL_ATTENDED_LANE], '--created-before': ['open-facts'], '--ids-file': ['open-facts'], '--undo': ['open-facts'],
   '--kind': ['generations'], '--mode': ['generations'], '--run': ['generations'], '--key': ['generations'], '--generation': ['generations'], '--day': ['fact-claim-dates'], '--rules': ['secret-spans'],
   '--cwd': ['agent-session-facts'], '--session': ['agent-session-facts'], '--principal': ['agent-session-facts'],
   '--readers': ['visibility'], '--slugs-file': ['visibility'], '--allow-without-owner': ['visibility'], '--propose': ['visibility'], '--out': ['visibility'],
+  '--batch-size': ['prune-noisy-mentions', BACKFILL_ATTENDED_LANE],
 };
 const VALUE_EXAMPLES: Record<string, string> = { '--source': 'default', '--limit': '50', '--expect': 'PLAN_HASH', '--only': 'notes/a.md', '--skip': 'notes/a.md',
   '--slug': 'notes/a', '--max-usd': '0.50', '--prefer': 'file', '--request': 'REQUEST_UUID', '--class': 'review_required', '--since': '7d', '--side': 'deleted', '--state': 'tombstone_edited', '--keep': 'prior',
   '--request-id': '123e4567-e89b-42d3-a456-426614174000', '--older-than': '30d', '--from': 'notes/old', '--after': '1200', '--cursor': 'NEXT_CURSOR', '--provenance': 'never_committed',
   '--kind': 'atom', '--mode': 'restore', '--run': 'RUN_ID', '--key': 'page:notes/a', '--generation': '42', '--day': '2026-01-15', '--rules': 'openai,aws_access_key',
-  '--cwd': '/srv/agent-workers', '--session': 'SESSION_ID', '--principal': 'worker-a', '--created-before': '2026-06-01T00:00:00Z', '--ids-file': 'ids.txt', '--undo': 'LEDGER_PATH', '--readers': 'alice-example,group:team-a', '--slugs-file': 'slugs.txt', '--out': '/srv/proposals' };
+  '--cwd': '/srv/agent-workers', '--session': 'SESSION_ID', '--principal': 'worker-a', '--created-before': '2026-06-01T00:00:00Z', '--ids-file': 'ids.txt', '--undo': 'LEDGER_PATH', '--readers': 'alice-example,group:team-a', '--slugs-file': 'slugs.txt', '--out': '/srv/proposals', '--batch-size': '10000' };
 /** A usage refusal whose fix is the read-only preview (gbrain repair without --apply writes nothing). */
 const invalid = (message: string, suggestion: string, preview: string[] = ['gbrain', 'repair', '--json']) => opError('invalid_params', message, suggestion,
   { fix: readFix('Previews the repair; without --apply it writes nothing.', { argv: preview }) });
 
-interface RepairArgs { kind?: string; apply: boolean; all: boolean; json: boolean; noEmbed: boolean; includeAmbiguous: boolean; includeCrossEntity: boolean; diff: boolean; yes: boolean;
-  noLlm: boolean; source?: string; limit?: string; expect?: string; maxUsd?: number; only: string[]; skip: string[]; slugs: string[];
+interface RepairArgs { kind?: string; apply: boolean; dryRun: boolean; all: boolean; json: boolean; noEmbed: boolean; includeAmbiguous: boolean; includeCrossEntity: boolean; diff: boolean; yes: boolean;
+  noLlm: boolean; source?: string; limit?: string; batchSize?: number; expect?: string; maxUsd?: number; only: string[]; skip: string[]; slugs: string[];
   allDrifted: boolean; prefer?: 'file' | 'database'; requests: string[]; driftClass?: string; since?: string;
   held: boolean; side?: string; state?: string; provenance?: string; cursor?: string; wholeClass: boolean;
   keep?: 'prior' | 'disk' | 'withdrawn'; requestId?: string; olderThan?: string; includeFailures: boolean; force: boolean; from?: string; close: boolean; afterPage?: number;
@@ -285,6 +301,27 @@ function maxUsdRefusal(flag: string, cap: string | undefined, kind: string | und
 }
 
 /**
+ * `--dry-run` and `--apply` conflict: preserve every original selector and limit flag
+ * in both the read-only preview `fix.argv` and the operator suggestion so neither
+ * suggested command ever widens repair scope.
+ */
+function dryRunApplyRefusal(args: string[]): OperationError {
+  const preview: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    const flag = token.split('=')[0]!;
+    if (flag === '--apply' || flag === '--json') continue;
+    preview.push(token);
+    if (VALUE_FLAGS.has(flag) && !token.includes('=') && i + 1 < args.length) preview.push(args[++i]!);
+  }
+  return invalid(
+    '`--dry-run` and `--apply` cannot be combined; `--dry-run` forces a preview.',
+    'Drop --apply to preview, or rerun the same command without --dry-run to apply.',
+    ['gbrain', 'repair', ...preview, '--json'],
+  );
+}
+
+/**
  * #6696 C7: `--keep` belongs to stuck-recovery; on file-drift the side that wins is `--prefer`. The fix is the same
  * command with `--keep <v>` replaced by `--prefer database` (an existing --prefer kept), as a read-only preview.
  */
@@ -293,7 +330,7 @@ function fileDriftKeepRefusal(args: string[], keep: string): OperationError {
   for (let i = 0; i < args.length; i++) {
     const token = args[i]!;
     const flag = token.split('=')[0]!;
-    if (flag === '--apply' || flag === '--yes' || flag === '--json') continue;
+    if (flag === '--apply' || flag === '--dry-run' || flag === '--yes' || flag === '--json') continue;
     if (flag === '--keep' || flag === '--expect') { if (!token.includes('=')) i++; continue; }
     preview.push(token);
   }
@@ -317,13 +354,14 @@ function readSlugsFile(path: string): string[] {
 
 /** Strict parse: every flag is known, value flags carry a value, at most one kind. */
 export function parseRepairArgs(args: string[]): RepairArgs {
-  const parsed: RepairArgs = { apply: false, all: false, json: false, noEmbed: false, includeAmbiguous: false, includeCrossEntity: false, diff: false, yes: false, noLlm: false, only: [], skip: [], slugs: [],
+  const parsed: RepairArgs = { apply: false, dryRun: false, all: false, json: false, noEmbed: false, includeAmbiguous: false, includeCrossEntity: false, diff: false, yes: false, noLlm: false, only: [], skip: [], slugs: [],
     allDrifted: false, held: false, wholeClass: false, requests: [], includeFailures: false, force: false, close: false, cwdPrefixes: [], sessions: [], allowWithoutOwner: false, propose: false, classes: [] };
   const used = new Set<string>();
   const positional: string[] = [];
   let maxUsdText: string | undefined;
   let maxUsdFlag: string | undefined;
   let keepText: string | undefined;
+  let batchSizeText: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const token = args[i]!;
     if (!token.startsWith('-')) { positional.push(token); continue; }
@@ -338,6 +376,7 @@ export function parseRepairArgs(args: string[]): RepairArgs {
     if (BOOLEAN_FLAGS.has(flag)) {
       if (equal >= 0) throw invalid(`${flag} does not accept a value.`, `Write ${flag} on its own, without =value; leave it out to keep it off.`);
       if (flag === '--apply') parsed.apply = true;
+      else if (flag === '--dry-run') parsed.dryRun = true;
       else if (flag === '--all') parsed.all = true;
       else if (flag === '--json') parsed.json = true;
       else if (flag === '--include-ambiguous') parsed.includeAmbiguous = true;
@@ -360,6 +399,7 @@ export function parseRepairArgs(args: string[]): RepairArgs {
     const value = equal >= 0 ? token.slice(equal + 1) : args[++i];
     if (!value || value.startsWith('--')) throw invalid(`${flag} requires a value.`, `Give ${flag} its value right after it, e.g. ${flag} ${VALUE_EXAMPLES[flag]}${flag === '--expect' ? ' (the plan_hash the preview printed)' : ''}.`);
     if (flag === '--source') parsed.source = value;
+    else if (flag === '--batch-size') batchSizeText = value;
     else if (flag === '--expect') parsed.expect = value;
     else if (flag === '--only') parsed.only.push(value);
     else if (flag === '--skip') parsed.skip.push(value);
@@ -448,6 +488,7 @@ export function parseRepairArgs(args: string[]): RepairArgs {
   if (positional.length > 1) throw new OperationError('invalid_params', `Unexpected argument '${positional[1]}'; gbrain repair takes at most one kind.`,
     `Kinds: ${REPAIR_KINDS.join(', ')}.`);
   parsed.kind = positional[0];
+  if (parsed.dryRun && parsed.apply) throw dryRunApplyRefusal(args);
   if (keepText !== undefined && parsed.kind === 'file-drift') throw fileDriftKeepRefusal(args, keepText);
   if (parsed.readers === undefined && (parsed.slugsFile !== undefined || parsed.allowWithoutOwner)) {
     throw invalid(`${parsed.slugsFile !== undefined ? '--slugs-file' : '--allow-without-owner'} applies only with --readers.`,
@@ -455,8 +496,8 @@ export function parseRepairArgs(args: string[]): RepairArgs {
   }
   if (parsed.out !== undefined && !parsed.propose) throw invalid('--out applies only with --propose.', 'Preview proposed readers: gbrain repair visibility --propose --out <dir>.', ['gbrain', 'repair', 'visibility', '--propose', '--json']);
   if (parsed.propose) {
-    const extra = args.map(token => token.split('=')[0]!).find(flag => flag.startsWith('-') && !['--propose', '--source', '--out', '--json'].includes(flag));
-    if (extra) throw invalid(`${extra} does not apply with --propose: it only previews, so it takes --source, --out and --json.`,
+    const extra = args.map(token => token.split('=')[0]!).find(flag => flag.startsWith('-') && !['--propose', '--dry-run', '--source', '--out', '--json'].includes(flag));
+    if (extra) throw invalid(`${extra} does not apply with --propose: it only previews, so it takes --dry-run, --source, --out and --json.`,
       'Run gbrain repair visibility --propose, then preview and apply each printed --readers command on its own.', ['gbrain', 'repair', 'visibility', '--propose', ...(parsed.source ? ['--source', parsed.source] : []), '--json']);
   }
   if (parsed.slugsFile !== undefined && parsed.slugs.length) throw invalid('Pass --slug or --slugs-file, not both.', 'List every page in the slugs file, or name them with --slug.', ['gbrain', 'repair', 'visibility', '--json']);
@@ -473,6 +514,23 @@ export function parseRepairArgs(args: string[]): RepairArgs {
     if (keepText !== 'prior' && keepText !== 'disk' && keepText !== 'withdrawn') throw invalid(`--keep must be prior, disk or withdrawn (got "${keepText}").`,
       'Pass --keep prior to write the recorded prior bytes back, --keep disk to keep the bytes on disk, or --keep withdrawn to write a withdrawal mirror\'s withdrawn bytes; the preview lists which are available.', ['gbrain', 'repair', 'stuck-recovery', '--json']);
     parsed.keep = keepText;
+  }
+  if (batchSizeText !== undefined) {
+    if (parsed.kind === BACKFILL_ATTENDED_LANE) {
+      if (!/^[1-9]\d{0,3}$/.test(batchSizeText) || Number(batchSizeText) > 500) {
+        throw opError('invalid_params', `--batch-size must be an integer between 1 and 500 (got "${batchSizeText}").`,
+          'Pass --batch-size as a positive whole number up to 500, e.g. --batch-size 100.');
+      }
+      parsed.batchSize = Number(batchSizeText);
+    } else {
+      const parsedBatch = Number(batchSizeText);
+      if (!/^[1-9]\d{0,6}$/.test(batchSizeText) || !Number.isSafeInteger(parsedBatch) || parsedBatch < 1 || parsedBatch > MAX_PRUNE_BATCH_SIZE) {
+        throw invalid(`--batch-size must be an integer between 1 and ${MAX_PRUNE_BATCH_SIZE} (got "${batchSizeText}").`,
+          `Pass a bounded batch size such as --batch-size ${DEFAULT_PRUNE_BATCH_SIZE}.`,
+          ['gbrain', 'repair', 'prune-noisy-mentions', ...(parsed.source ? ['--source', parsed.source] : []), '--json']);
+      }
+      parsed.batchSize = parsedBatch;
+    }
   }
   const llmKind = LLM_REPAIR_REGISTRY.some(spec => spec.kind === parsed.kind) || parsed.kind === CONTENT_LANE;
   if (maxUsdFlag) {
@@ -616,7 +674,7 @@ export function renderRepairResult(result: RepairResult, opts: { diff: boolean }
 
 export async function runRepairCommand(engine: BrainEngine, args: string[]): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) { console.log(REPAIR_HELP); return; }
-  const { kind, apply, all, json, noEmbed, includeAmbiguous, includeCrossEntity, source, expect, only, skip, slugs, diff, noLlm, maxUsd, limit: limitText,
+  const { kind, apply, all, json, noEmbed, includeAmbiguous, includeCrossEntity, source, expect, only, skip, slugs, diff, noLlm, maxUsd, limit: limitText, batchSize,
     prefer, requests, allDrifted, driftClass, since, held, side, state, provenance, cursor, wholeClass, keep, requestId, olderThan, includeFailures, force, from, close, afterPage,
     generationKind, generationMode, run, key, generation, day, rules, cwdPrefixes, sessions, principal, readers, slugsFile, allowWithoutOwner, propose, out,
     classes, createdBefore, idsFile, undo } = parseRepairArgs(args);
@@ -650,8 +708,14 @@ export async function runRepairCommand(engine: BrainEngine, args: string[]): Pro
     const { runRepairContentCommand } = await import('./repair-content.ts');
     return runRepairContentCommand(engine, { apply, json, diff, noLlm, noEmbed, source, expect, maxUsd, only, skip, limit });
   }
+  if (kind === BACKFILL_ATTENDED_LANE) {
+    if (all) throw opError('invalid_params', 'Pass either backfill-attended or --all, not both.', 'Drop --all to run backfill-attended, or drop backfill-attended to run every automatic kind.');
+    const { runRepairBackfillAttendedCommand } = await import('./repair-backfill-attended.ts');
+    await runRepairBackfillAttendedCommand(engine, { apply, json, source, batchSize, limit, afterPage });
+    return;
+  }
   if (kind && !REPAIR_KINDS.includes(kind as RepairKind)) {
-    throw new OperationError('invalid_params', `Unknown repair kind '${kind}'.`, `Kinds: ${REPAIR_KINDS.join(', ')}; lanes: ${CONTENT_LANE}.`);
+    throw new OperationError('invalid_params', `Unknown repair kind '${kind}'.`, `Kinds: ${REPAIR_KINDS.join(', ')}; lanes: ${CONTENT_LANE}, ${BACKFILL_ATTENDED_LANE}.`);
   }
   if (kind && all) throw invalid('Pass either a kind or --all, not both.', `Drop --all to repair only ${kind}, or drop ${kind} to run every automatic kind.`,
     ['gbrain', 'repair', kind, ...(source ? ['--source', source] : []), '--json']);
@@ -709,6 +773,7 @@ export async function runRepairCommand(engine: BrainEngine, args: string[]): Pro
     ...(k === kind && k === 'rename-identity' ? { from, close } : {}), ...(k === kind && afterPage !== undefined ? { afterPage } : {}),
     ...(k === kind && generations ? { generations } : {}), ...(k === kind && day ? { day } : {}), ...(k === kind && rules ? { rules } : {}),
     ...(k === kind && k === 'agent-session-facts' ? { cwdPrefixes, sessions, principal } : {}), ...(k === kind && readersRequest ? { readers: readersRequest } : {}),
+    ...(k === kind && k === 'prune-noisy-mentions' && batchSize !== undefined ? { batchSize } : {}),
     ...(apply ? { stop: stop.signal, recordDatabaseStops: true } : {}) })).finally(() => releaseSignals?.());
   if (apply) clearHealthMemo(engine);
   const paidKinds = results.filter(r => r.paid).map(r => r.kind);

@@ -10,9 +10,8 @@
  * only the chunks still missing a vector.
  *
  * The lease is a `gbrain_cycle_locks` row (`embed-page:<page id>`) written with
- * plain statements (the engine's take/renew/releasePageEmbeddingLease
- * members), so it holds across processes and through a transaction pooler
- * without pinning a connection during the provider call. The holder
+ * plain statements, so it holds across processes and through a transaction
+ * pooler without pinning a connection during the provider call. The holder
  * refreshes it and renews it once more inside its install transaction, which
  * installs nothing when that renewal matches no row. A waiter gives up at its
  * deadline or after one TTL and gets a busy lease instead of the page. A holder
@@ -24,6 +23,8 @@ import { hostname } from 'node:os';
 import type { BrainEngine } from './engine.ts';
 import { opError, type OperationError } from './ops/contract.ts';
 import { readFix } from './ops/op-fix.ts';
+import { quoteIdentifier } from './search/embedding-column.ts';
+import { chunkGenerationFilter } from './search/safe-chunks.ts';
 
 export const PAGE_EMBEDDING_LEASE_TTL_MINUTES = 2;
 const LEASE_REFRESH_MS = 30_000;
@@ -123,6 +124,9 @@ export function stillPendingChunks<C extends { chunk_index: number; chunk_text: 
 }
 
 /** Chunk indexes of the page's live rows with no vector in `column`, read while the caller holds the page's lease. */
-export async function vectorlessChunkIndexes(engine: Pick<BrainEngine, 'listVectorlessChunkIndexes'>, pageId: number, column: string): Promise<Set<number>> {
-  return new Set(await engine.listVectorlessChunkIndexes(pageId, column));
+export async function vectorlessChunkIndexes(engine: Pick<BrainEngine, 'executeRaw'>, pageId: number, column: string): Promise<Set<number>> {
+  const rows = await engine.executeRaw<{ chunk_index: number }>(
+    `SELECT cc.chunk_index FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+      WHERE cc.page_id = $1 AND cc.${quoteIdentifier(column)} IS NULL AND ${chunkGenerationFilter('p', 'cc')}`, [pageId]);
+  return new Set(rows.map(row => Number(row.chunk_index)));
 }

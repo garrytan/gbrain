@@ -1,12 +1,13 @@
 /**
  * Open loops: the upsert, list and close members (BrainEngine upsertOpenLoop, listOpenLoops, closeOpenLoop), the entity
- * card's open-loop read (readEntityOpenLoops, over the list read), and the
- * `loops_close` retry read closedLoopWithActiveFact and the loop-fact retirement scan loopFactDrift (engine-sql/facts-repair.ts), over
+ * card's open-loop read (readEntityOpenLoops, over the list read), over
  * `rust/crates/gbrain-store/src/facts/loops.rs`. The store returns times as ISO text; these members turn them into
  * Dates, as the SQL engines return them, and loops-store.ts normalizes the rows the same way on every engine.
  *
  * Times sent to the store: ISO text ending in `Z` with at most 6 fractional digits passes as written. An ISO time
- * with an offset (`+02:00`) and at most 3 fractional digits is rewritten through `Date#toISOString`. Any other
+ * with an offset (`+02:00`) and at most 3 fractional digits is rewritten through `Date#toISOString`, unless its date
+ * names a day the calendar lacks (`02-30`): that goes as written and the store refuses it, as PGLite does (Postgres,
+ * through postgres.js, reads it as the next valid day: TODOS.md). Any other
  * spelling (a bare date, a time with no zone) refuses with `invalid_argument`, where Postgres would read it in the
  * session time zone (rust/docs/store/facts.md).
  */
@@ -24,8 +25,16 @@ const OFFSET_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?[+-]\d{2}:\d
 function storeTime(value: string | null | undefined): string | null {
   if (value === null || value === undefined) return null;
   if (UTC_ISO.test(value) || !OFFSET_ISO.test(value)) return value;
+  if (!calendarExists(value)) return value;
   const ms = Date.parse(value);
   return Number.isFinite(ms) ? new Date(ms).toISOString() : value;
+}
+
+/** True when the date of an offset time is a day the calendar has: `Date.parse` carries 02-30 over to 03-02, where Postgres refuses it. */
+function calendarExists(value: string): boolean {
+  const [, y, mo, d] = /^(\d{4})-(\d{2})-(\d{2})/.exec(value) ?? [];
+  const day = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d)));
+  return day.getUTCFullYear() === Number(y) && day.getUTCMonth() === Number(mo) - 1 && day.getUTCDate() === Number(d);
 }
 
 /** `string_to_array($1, ',')` over the joined ids: null reads every source, an empty string matches none. */
@@ -90,31 +99,21 @@ export const countOpenLoopsByCounterpartyEmail: Member<'countOpenLoopsByCounterp
 };
 
 /**
- * `readEntityOpenLoops` over the store's list read: the open loops for the counterparty slug in the source. The list
- * read also matches a counterparty email equal to the slug, so the shim keeps only slug matches before the limit, and
- * it orders ties on activity by id descending where the SQL engines leave them unordered.
+ * `readEntityOpenLoops` over the store's list read: the open loops whose counterparty page is the slug in the source.
+ * The list read also matches a counterparty email equal to the slug, in any source, so the shim keeps only rows whose
+ * counterparty slug and counterparty source (the loop's own source when unset) both match, before the limit. The list
+ * read returns at most 1,000 rows; when it is full and the kept rows do not reach the limit, an older matching loop may
+ * lie past it, so the member refuses rather than return a short card. Ties on activity order by id descending.
  */
 export const readEntityOpenLoops: Member<'readEntityOpenLoops'> = async (brain, slug, sourceId, limit) => {
   const m = 'readEntityOpenLoops';
   if (!Number.isSafeInteger(limit) || limit < 1) refuseMember(m, 'a limit that is not a positive integer');
   const query = { sourceIds: null, status: 'open', loopType: null, counterparty: slug, counterpartySourceId: sourceId, loopId: null, limit: 1000 };
   const rows: Record<string, unknown>[] = await storeCall({ member: m, sourceId }, () => brain.listOpenLoops(query));
-  return rows.filter(r => r.counterparty_slug === slug).slice(0, limit).map(toRow).map(r => ({
+  const kept = rows.filter(r => r.counterparty_slug === slug && (r.counterparty_source_id ?? r.source_id) === sourceId);
+  if (rows.length >= query.limit && kept.length < limit) refuseMember(m, 'more than 1,000 open loops match the slug as a page or an email');
+  return kept.slice(0, limit).map(toRow).map(r => ({
     id: r.id as number, loop_type: r.loop_type as string, summary: r.summary as string,
     due_at: r.due_at as Date | null, last_activity_at: r.last_activity_at as Date, fact_id: r.fact_id as number | null,
   }));
-};
-
-/** `closedLoopWithActiveFact`: the closed loop whose commitment fact is still active, or null. The id binds as `bigint`. */
-export const closedLoopWithActiveFact: Member<'closedLoopWithActiveFact'> = (brain, sourceId, loopId) => {
-  const m = 'closedLoopWithActiveFact';
-  if (!Number.isSafeInteger(loopId)) refuseMember(m, 'a loop id that is not an integer');
-  return storeCall({ member: m, sourceId: sourceId ?? undefined }, () => brain.closedLoopWithActiveFact(sourceId, loopId));
-};
-
-/** `loopFactDrift`: the closed loops whose commitment fact is still active and held by no open loop, in id order. The id binds as `bigint`. */
-export const loopFactDrift: Member<'loopFactDrift'> = (brain, sourceIds, loopId) => {
-  const m = 'loopFactDrift';
-  if (loopId !== null && !Number.isSafeInteger(loopId)) refuseMember(m, 'a loop id that is not an integer');
-  return storeCall({ member: m }, () => brain.loopFactDrift(sourceIds, loopId));
 };

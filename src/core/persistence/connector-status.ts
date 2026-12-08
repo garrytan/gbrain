@@ -10,12 +10,13 @@
  * `connector_held_items` stay connector-only.
  */
 import type { BrainEngine } from '../engine.ts';
-import { OperationError, opError } from '../ops/contract.ts';
+import { CONNECTOR_KINDS_SQL } from './connector-kinds.ts';
+import { opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { CONNECTOR_STOPPED_RUNS, readManagedConnectorState, type ConnectorPurgedItem, type ConnectorRunCounts, type ConnectorRunFailure, type UpgradeRecovery } from './connector-state.ts';
 import { classifySyncFault, type SyncFaultVerdict } from './sync-fault-class.ts';
 import { cliRenderContext, renderAction, type Action } from '../agent-output.ts';
-import { connectorSourceRows, managedBrain, readAllSourceHolds } from '../connectors/item-holds-store.ts';
+import { managedBrain, readAllSourceHolds } from '../connectors/item-holds-store.ts';
 import type { ItemHoldRecord } from '../connectors/item-holds.ts';
 import { fenceAutoRepairFor, gitHoldItem, readGitHoldCodeCounts, readGitHoldListing, readSyncConversions, readSyncHoldPolicy, type GitHoldItem, type SyncConversion } from './sync-holds.ts';
 import { holdLine } from '../../commands/sync-diagnostics.ts';
@@ -53,26 +54,17 @@ export interface ConnectorLastError extends ConnectorRunFailure, SyncFaultVerdic
 }
 
 /**
+ * #9968: read beside each connector source: whether a request on the source's bound worktree still holds a recovery
+ * record, the scope the connector sync's own check uses (several sources can share one worktree).
+ */
+const RETAINED_SQL = `EXISTS (SELECT 1 FROM persistence_source_bindings b JOIN persistence_requests r ON r.worktree_id=b.worktree_id
+  WHERE b.source_id=sources.id AND r.recovery IS NOT NULL) AS retained`;
+
+/**
  * #9968: a recorded recovery_required failure with no retained publication behind it (no request on the source's worktree
  * still holds a recovery record) is history, not a stop: the next sync that ends without an error clears it.
  */
 const recoverySettled = (failure: ConnectorRunFailure | null | undefined, retained: boolean) => failure?.code === 'recovery_required' && !retained;
-
-/**
- * #9968 composed with the trunk's typed source rows: the ids among `sourceIds` whose bound worktree still holds a
- * recovery record (RETAINED_SQL's scope), through the typed readRetainedSources member (engine-sql/cli-reads-import.ts).
- * The Rust engine does not serve it yet and refuses with engine_capability_missing: every source then counts as
- * retained, so a recorded recovery_required failure stays a stop there, as it was before #9968.
- */
-async function readRetainedSources(engine: Pick<BrainEngine, 'readRetainedSources'>, sourceIds: readonly string[]): Promise<Set<string>> {
-  if (sourceIds.length === 0) return new Set();
-  try {
-    return new Set(await engine.readRetainedSources(sourceIds));
-  } catch (err) {
-    if (err instanceof OperationError && err.code === 'engine_capability_missing') return new Set(sourceIds);
-    throw err;
-  }
-}
 
 /** #6831: the read-only next step for a recorded connector run failure: its receipt when it names one, else the source's status. */
 function connectorFailureFix(sourceId: string, failure: ConnectorRunFailure): Action {
@@ -84,9 +76,9 @@ function connectorFailureFix(sourceId: string, failure: ConnectorRunFailure): Ac
 }
 
 /** #6831: the connector run failure recorded for a source (null for a non-connector source or a last run that finished). */
-export async function readConnectorLastError(engine: Pick<BrainEngine, 'executeRaw' | 'listSourceRecords' | 'readSourceIncarnation' | 'readRetainedSources'>, sourceId: string): Promise<ConnectorLastError | null> {
-  const [row] = await connectorSourceRows(engine, [sourceId]);
-  const source = row ? { ...row, retained: (await readRetainedSources(engine, [row.id])).has(row.id) } : undefined;
+export async function readConnectorLastError(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string): Promise<ConnectorLastError | null> {
+  const [source] = await engine.executeRaw<{ incarnation: string; retained: boolean }>(
+    `SELECT incarnation::text,${RETAINED_SQL} FROM sources WHERE id=$1 AND NOT archived AND config->>'kind' IN (${CONNECTOR_KINDS_SQL})`, [sourceId]);
   const failure = source ? (await readManagedConnectorState(engine, sourceId, source.incarnation)).last_failure : null;
   if (!failure) return null;
   const settled = recoverySettled(failure, source!.retained);
@@ -94,10 +86,10 @@ export async function readConnectorLastError(engine: Pick<BrainEngine, 'executeR
     ...classifySyncFault({ code: failure.code, message: failure.message }), fix: connectorFailureFix(sourceId, failure) };
 }
 
-export async function readConnectorSourceStatuses(engine: Pick<BrainEngine, 'executeRaw' | 'listSourceRecords' | 'readSourceIncarnation' | 'readRetainedSources'>, sourceIds?: string[]): Promise<Map<string, ConnectorSourceStatus>> {
-  const rows = await connectorSourceRows(engine, sourceIds);
-  const retained = await readRetainedSources(engine, rows.map(r => r.id));
-  const sources = rows.map(r => ({ ...r, retained: retained.has(r.id) }));
+export async function readConnectorSourceStatuses(engine: Pick<BrainEngine, 'executeRaw'>, sourceIds?: string[]): Promise<Map<string, ConnectorSourceStatus>> {
+  const sources = await engine.executeRaw<{ id: string; incarnation: string; retained: boolean }>(
+    `SELECT id,incarnation::text,${RETAINED_SQL} FROM sources WHERE NOT archived AND config->>'kind' IN (${CONNECTOR_KINDS_SQL}) AND ($1::text[] IS NULL OR id=ANY($1::text[]))`,
+    [sourceIds ?? null]);
   const statuses = new Map<string, ConnectorSourceStatus>();
   for (const source of sources) {
     const state = await readManagedConnectorState(engine, source.id, source.incarnation);
@@ -189,7 +181,7 @@ export interface GitHoldStatus {
 export const CONVERSION_STATUS_LIMIT = 5;
 
 /** Held files and recent conversions of each listed source that has any (sources with neither are absent). */
-export async function readGitHoldStatuses(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'listSourceRecords' | 'readSourceIncarnation'>, sourceIds: string[]): Promise<Map<string, GitHoldStatus>> {
+export async function readGitHoldStatuses(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'>, sourceIds: string[]): Promise<Map<string, GitHoldStatus>> {
   const out = new Map<string, GitHoldStatus>();
   if (!sourceIds.length) return out;
   const { cap } = await readSyncHoldPolicy(engine);

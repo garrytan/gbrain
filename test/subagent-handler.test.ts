@@ -1325,7 +1325,7 @@ describe('oneshot mode dispatch (#4216)', () => {
 describe('finalizeWriteAccounting read-error posture (CX-A3)', () => {
   const { finalizeWriteAccounting } = require('../src/core/minions/handlers/subagent-persistence.ts');
   const explodingEngine = {
-    listSubagentWriteOutcomes: async () => { throw new Error('pool reaped mid-read'); },
+    executeRaw: async () => { throw new Error('pool reaped mid-read'); },
   } as unknown as import('../src/core/engine.ts').BrainEngine;
   const result = { result: 'done', turns_count: 3, stop_reason: 'end_turn', tokens: { in: 1, out: 1, cache_read: 0, cache_create: 0 } };
 
@@ -1343,8 +1343,7 @@ describe('finalizeWriteAccounting read-error posture (CX-A3)', () => {
 
   test('zero attempts + dirty stop_reason + require_writes → UnrecoverableError (CX-A4)', async () => {
     const okEngine = {
-      listSubagentWriteOutcomes: async () => [],
-      hasSubagentToolExecution: async () => false,
+      executeRaw: async () => [],
     } as unknown as import('../src/core/engine.ts').BrainEngine;
     const truncated = { ...result, stop_reason: 'max_tokens' };
     await expect(finalizeWriteAccounting(okEngine, 999, truncated, { requireWrites: true }))
@@ -1557,5 +1556,18 @@ describe('legacy loop: an accepted tool write that is still pending (#5474)', ()
     const ctx = { ...(await makeCtx({ prompt: 'go' })), deadlineAtMs: farDeadline() };
     expect((await makeSubagentHandler({ engine, client, toolRegistry: [lookalike] })(ctx)).stop_reason).toBe('end_turn');
     expect(dispatches).toBe(1);
+  });
+
+  test('repeated failing tool stops with stop_reason=doom_loop on direct path (GST-5462)', async () => {
+    const client = new FakeMessagesClient(Array.from({ length: 6 }, (_, i) => ({
+      content: [{ type: 'tool_use', id: `dl_${i}`, name: 'broken', input: { slug: 'notes/loop-example' } } as any],
+      stop_reason: 'tool_use' as any,
+    })));
+    const ctx = await makeCtx({ prompt: 'loop broken tool' });
+    const res = await makeSubagentHandler({ engine, client, toolRegistry: [makeThrowingTool('broken')] })(ctx);
+    expect(res.stop_reason).toBe('doom_loop');
+    expect(res.turns_count).toBe(5);
+    expect(client.calls.length).toBe(5);
+    expect(res.doom_loop).toMatchObject({ tool_name: 'broken', kind: 'error', count: 5, burst: false });
   });
 });

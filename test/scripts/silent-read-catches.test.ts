@@ -108,24 +108,6 @@ describe('what counts', () => {
     expect(scan('export function f(engine: any) { return engine.getLinks("a").catch(console.error); }')).toEqual([]);
   });
 
-  test('a raw read behind a local closure counts under its own metric, and only when the read-shaped rules miss it', () => {
-    const closure = (body: string, handler = '() => undefined') => `export function f(engine: any) { const refresh = async () => { ${body} }; refresh().catch(${handler}); }`;
-    expect(scan(closure("await engine.executeRaw('select 1');"))).toEqual(['src/x.ts#f promise_catch_raw_closure 1']);
-    expect(scan(closure("await executeRawJsonb(engine, 'select 1');"))).toEqual(['src/x.ts#f promise_catch_raw_closure 1']);
-    expect(scan('export function f(engine: any) { function refresh() { return engine.executeRawDirect("select 1"); } refresh().catch(() => {}); }'))
-      .toEqual(['src/x.ts#f promise_catch_raw_closure 1']);
-    // An enclosing function's closure is followed too.
-    expect(scan("export function f(engine: any) { const refresh = () => engine.executeRaw('select 1'); return () => { refresh().catch(() => null); }; }"))
-      .toEqual(['src/x.ts#f<anon@1> promise_catch_raw_closure 1']);
-    // A typed read in the closure, a handler that answers something, and a closure declared after the catch do not count.
-    expect(scan(closure('await engine.countPages();'))).toEqual([]);
-    expect(scan(closure("await engine.executeRaw('select 1');", 'err => console.error(err)'))).toEqual([]);
-    expect(scan("export function f(engine: any) { refresh().catch(() => undefined); function later() {} const refresh = () => engine.executeRaw('x'); }")).toEqual([]);
-    // A read-verb closure name stays with promise_catch_empty, so no site counts twice.
-    expect(scan("export function f(engine: any) { const loadRows = () => engine.executeRaw('select 1'); loadRows().catch(() => []); }"))
-      .toEqual(['src/x.ts#f promise_catch_empty 1']);
-  });
-
   test('the two forms keep separate metrics', () => {
     expect(scan('export async function f(engine: any) { await engine.getLinks("a").catch(() => []); try { await engine.getPage("a"); } catch {} }'))
       .toEqual(['src/x.ts#f catch_empty 1', 'src/x.ts#f promise_catch_empty 1']);
@@ -268,7 +250,7 @@ describe('plug-in point', () => {
   test('rule names and metrics are unique, and the baseline metrics are the rules\' metrics', () => {
     expect(new Set(SILENT_READ_RULES.map(r => r.name)).size).toBe(SILENT_READ_RULES.length);
     expect(new Set(SILENT_READ_RULES.map(r => r.metric)).size).toBe(SILENT_READ_RULES.length);
-    expect(SILENT_READ_RULES.map(r => r.metric)).toEqual(['catch_empty', 'promise_catch_empty', 'promise_catch_raw_closure', 'capability_refusal_swallowed']);
+    expect(SILENT_READ_RULES.map(r => r.metric)).toEqual(['catch_empty', 'promise_catch_empty', 'capability_refusal_swallowed']);
   });
 
   test('the capability-refusal rule is registered: it counts in a scan, under its own metric and opt-out marker', () => {
@@ -285,7 +267,7 @@ describe('plug-in point', () => {
 
   test('the rise message names each rule\'s fix, once per distinct fix', () => {
     const msg = riseFix(SILENT_READ_RULES);
-    expect(msg).toContain('catch_empty / promise_catch_empty / promise_catch_raw_closure: return a typed degraded marker');
+    expect(msg).toContain('catch_empty / promise_catch_empty: return a typed degraded marker');
     expect(msg).toContain('capability_refusal_swallowed: let the refusal through');
     expect(msg).toContain('capability-refusal-ok: <reason>');
   });

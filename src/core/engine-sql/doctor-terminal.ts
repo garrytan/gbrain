@@ -60,42 +60,13 @@ const READ_TERMINAL_FAILURE_GROUPS_SQL = `WITH base AS (
       WHERE ((r.recovery IS NOT NULL AND r.state IN ('committed','recovering','failed','conflict','cancelled')) OR (r.state IN ('failed','conflict','cancelled') AND COALESCE(r.completed_at, r.updated_at) > now()-($1::int*interval '1 day')))
         AND ($2::text[] IS NULL OR r.source_id=ANY($2::text[]))
     ), resolved AS (
-      SELECT r.id, EXISTS (SELECT 1 FROM persistence_requests c WHERE (c.source_id=r.source_id AND c.slug=r.slug AND c.sequence>r.sequence AND (
+      SELECT r.id FROM base r WHERE NOT r.has_recovery AND EXISTS (SELECT 1 FROM persistence_requests c WHERE (c.source_id=r.source_id AND c.slug=r.slug AND c.sequence>r.sequence AND (
     (c.digest=r.digest AND c.state IN ('committed','failed','queued','running','recovering'))
     OR (c.state IN ('committed','queued','running','recovering') AND (c.operation IN ('delete_page','purge_page') OR r.operation='put_page'))
     OR (r.slug='__managed_sync_checkpoint__' AND r.operation='submit_job' AND c.state='committed' AND c.operation='submit_job'
       AND COALESCE((SELECT k.intent->>'kind' FROM persistence_requests k WHERE k.id=r.id),'managed_sync_checkpoint')='managed_sync_checkpoint'
       AND COALESCE(c.intent->>'kind','managed_sync_checkpoint')='managed_sync_checkpoint')
     OR (r.operation='put_page' AND c.state='failed' AND c.operation='put_page' AND COALESCE(NOT (c.intent ? 'kind'), false))
-    OR (r.operation='submit_job' AND c.state='committed'
-      AND (c.operation IN ('put_page','edit_page','append_page','delete_page','purge_page') OR (c.operation='submit_job' AND c.worktree_id IS NOT NULL
-        AND (r.slug<>'__managed_sync_checkpoint__' OR c.intent->>'kind' IN ('managed_sync_import','managed_sync_delete'))))
-      AND r.intent_kind IN ('managed_sync_import','managed_sync_delete'))
-    OR (r.operation='submit_job' AND c.operation='submit_job' AND c.state='committed' AND r.intent_kind IN ('connector_v2_import','connector_v2_delete','connector_v2_checkpoint') AND COALESCE(c.intent ? 'retryOf', false)
-      AND EXISTS (SELECT 1 FROM persistence_requests k, persistence_requests cc WHERE k.id=r.id AND cc.sequence=c.sequence
-        AND k.intent->>'kind' IN ('connector_v2_import','connector_v2_delete','connector_v2_checkpoint')
-        AND cc.intent->>'kind'=k.intent->>'kind' AND cc.principal_kind=k.principal_kind AND cc.principal_id=k.principal_id
-        AND cc.source_incarnation=k.source_incarnation
-        AND EXISTS (WITH RECURSIVE lineage(request_id, sequence, intent, depth) AS (
-            SELECT cc.request_id, cc.sequence, cc.intent, 0
-            UNION ALL
-            SELECT p.request_id, p.sequence, p.intent, l.depth+1 FROM lineage l JOIN persistence_requests p
-              ON p.principal_kind=k.principal_kind AND p.principal_id=k.principal_id
-              AND p.request_id=CASE WHEN l.intent->>'retryOf' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' THEN (l.intent->>'retryOf')::uuid END
-            WHERE l.depth<32 AND p.sequence<l.sequence AND p.source_id=k.source_id
-              AND p.source_incarnation=k.source_incarnation AND p.operation=k.operation AND p.slug=k.slug AND p.intent->>'kind'=k.intent->>'kind')
-          SELECT 1 FROM lineage WHERE request_id=k.request_id))))) AND c.state='committed') AS settled
-      FROM base r WHERE NOT r.has_recovery AND EXISTS (SELECT 1 FROM persistence_requests c WHERE (c.source_id=r.source_id AND c.slug=r.slug AND c.sequence>r.sequence AND (
-    (c.digest=r.digest AND c.state IN ('committed','failed','queued','running','recovering'))
-    OR (c.state IN ('committed','queued','running','recovering') AND (c.operation IN ('delete_page','purge_page') OR r.operation='put_page'))
-    OR (r.slug='__managed_sync_checkpoint__' AND r.operation='submit_job' AND c.state='committed' AND c.operation='submit_job'
-      AND COALESCE((SELECT k.intent->>'kind' FROM persistence_requests k WHERE k.id=r.id),'managed_sync_checkpoint')='managed_sync_checkpoint'
-      AND COALESCE(c.intent->>'kind','managed_sync_checkpoint')='managed_sync_checkpoint')
-    OR (r.operation='put_page' AND c.state='failed' AND c.operation='put_page' AND COALESCE(NOT (c.intent ? 'kind'), false))
-    OR (r.operation='submit_job' AND c.state='committed'
-      AND (c.operation IN ('put_page','edit_page','append_page','delete_page','purge_page') OR (c.operation='submit_job' AND c.worktree_id IS NOT NULL
-        AND (r.slug<>'__managed_sync_checkpoint__' OR c.intent->>'kind' IN ('managed_sync_import','managed_sync_delete'))))
-      AND r.intent_kind IN ('managed_sync_import','managed_sync_delete'))
     OR (r.operation='submit_job' AND c.operation='submit_job' AND c.state='committed' AND r.intent_kind IN ('connector_v2_import','connector_v2_delete','connector_v2_checkpoint') AND COALESCE(c.intent ? 'retryOf', false)
       AND EXISTS (SELECT 1 FROM persistence_requests k, persistence_requests cc WHERE k.id=r.id AND cc.sequence=c.sequence
         AND k.intent->>'kind' IN ('connector_v2_import','connector_v2_delete','connector_v2_checkpoint')
@@ -111,20 +82,19 @@ const READ_TERMINAL_FAILURE_GROUPS_SQL = `WITH base AS (
               AND p.source_incarnation=k.source_incarnation AND p.operation=k.operation AND p.slug=k.slug AND p.intent->>'kind'=k.intent->>'kind')
           SELECT 1 FROM lineage WHERE request_id=k.request_id))))))
     ), tagged AS (
-      SELECT b.*, (x.id IS NOT NULL OR (NOT b.has_recovery AND b.error_code='sync_pass_superseded')) AS resolved,
-        (COALESCE(x.settled, false) OR (NOT b.has_recovery AND b.error_code='sync_pass_superseded')) AS settled, (b.has_recovery OR b.ended_at > now()-($3::int*interval '1 day')) AS in_window, COALESCE((b.knock_on AND NOT b.has_recovery AND COALESCE(b.build ~ '^\\d+\\.\\d+\\.\\d+(\\.\\d+)?$' AND string_to_array(b.build || CASE WHEN b.build ~ '^\\d+\\.\\d+\\.\\d+$' THEN '.0' ELSE '' END, '.')::int[] < '{0,60,216,0}'::int[], false)) OR (NOT b.has_recovery AND NOT b.knock_on AND b.routed_message = 'Publication failed (P0001)' AND b.origin IS NULL AND b.error_code IN ('storage_error','writer_coordinator_required')) OR (NOT b.has_recovery AND NOT b.knock_on AND b.origin IS NULL AND b.error_code = 'fence_unrenderable' AND COALESCE(b.build ~ '^\\d+\\.\\d+\\.\\d+(\\.\\d+)?$' AND string_to_array(b.build || CASE WHEN b.build ~ '^\\d+\\.\\d+\\.\\d+$' THEN '.0' ELSE '' END, '.')::int[] < '{0,60,218,0}'::int[], false)) OR (NOT b.has_recovery AND NOT b.knock_on AND b.error_code = 'revision_conflict' AND (b.origin IS NOT DISTINCT FROM 'grandfather_retired' OR b.intent_kind IS NOT DISTINCT FROM 'managed_grandfather')), false) AS historical_build
+      SELECT b.*, (x.id IS NOT NULL OR (NOT b.has_recovery AND b.error_code='sync_pass_superseded')) AS resolved, (b.has_recovery OR b.ended_at > now()-($3::int*interval '1 day')) AS in_window, COALESCE((b.knock_on AND NOT b.has_recovery AND COALESCE(b.build ~ '^\\d+\\.\\d+\\.\\d+(\\.\\d+)?$' AND string_to_array(b.build || CASE WHEN b.build ~ '^\\d+\\.\\d+\\.\\d+$' THEN '.0' ELSE '' END, '.')::int[] < '{0,60,216,0}'::int[], false)) OR (NOT b.has_recovery AND NOT b.knock_on AND b.routed_message = 'Publication failed (P0001)' AND b.origin IS NULL AND b.error_code IN ('storage_error','writer_coordinator_required')) OR (NOT b.has_recovery AND NOT b.knock_on AND b.origin IS NULL AND b.error_code = 'fence_unrenderable' AND COALESCE(b.build ~ '^\\d+\\.\\d+\\.\\d+(\\.\\d+)?$' AND string_to_array(b.build || CASE WHEN b.build ~ '^\\d+\\.\\d+\\.\\d+$' THEN '.0' ELSE '' END, '.')::int[] < '{0,60,218,0}'::int[], false)) OR (NOT b.has_recovery AND NOT b.knock_on AND b.error_code = 'revision_conflict' AND (b.origin IS NOT DISTINCT FROM 'grandfather_retired' OR b.intent_kind IS NOT DISTINCT FROM 'managed_grandfather')), false) AS historical_build
       FROM base b LEFT JOIN resolved x ON x.id=b.id
     )
     SELECT GROUPING(state) AS set, source_id, state, error_code, origin, reason, cause, operation, intent_kind, has_recovery, blocked_reason, compacted, knock_on, routed_message, build, resolved,
       count(*) FILTER (WHERE in_window)::int AS rows, count(*) FILTER (WHERE in_window)::int AS in_window,
-      count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND NOT settled AND ended_at > now()-interval '1 day')::int AS n_24h,
-      count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND NOT settled AND ended_at <= now()-interval '1 day' AND ended_at > now()-interval '2 day')::int AS d2,
-      count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND NOT settled AND ended_at <= now()-interval '2 day' AND ended_at > now()-interval '3 day')::int AS d3,
-      count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND NOT settled AND ended_at <= now()-interval '3 day' AND ended_at > now()-interval '4 day')::int AS d4,
-      count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND NOT settled AND ended_at <= now()-interval '4 day' AND ended_at > now()-interval '5 day')::int AS d5,
-      count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND NOT settled AND ended_at <= now()-interval '5 day' AND ended_at > now()-interval '6 day')::int AS d6,
-      count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND NOT settled AND ended_at <= now()-interval '6 day' AND ended_at > now()-interval '7 day')::int AS d7,
-      count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND NOT settled AND ended_at <= now()-interval '7 day' AND ended_at > now()-interval '8 day')::int AS d8,
+      count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND ended_at > now()-interval '1 day')::int AS n_24h,
+      count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND ended_at <= now()-interval '1 day' AND ended_at > now()-interval '2 day')::int AS d2,
+      count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND ended_at <= now()-interval '2 day' AND ended_at > now()-interval '3 day')::int AS d3,
+      count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND ended_at <= now()-interval '3 day' AND ended_at > now()-interval '4 day')::int AS d4,
+      count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND ended_at <= now()-interval '4 day' AND ended_at > now()-interval '5 day')::int AS d5,
+      count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND ended_at <= now()-interval '5 day' AND ended_at > now()-interval '6 day')::int AS d6,
+      count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND ended_at <= now()-interval '6 day' AND ended_at > now()-interval '7 day')::int AS d7,
+      count(*) FILTER (WHERE state IN ('failed','conflict','cancelled') AND ended_at <= now()-interval '7 day' AND ended_at > now()-interval '8 day')::int AS d8,
       to_char(min(ended_at) FILTER (WHERE in_window) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') AS oldest,
       floor(EXTRACT(EPOCH FROM now()-min(ended_at) FILTER (WHERE in_window)))::bigint AS oldest_age,
       count(DISTINCT slug) FILTER (WHERE in_window AND NOT resolved AND NOT has_recovery AND NOT historical_build)::int AS distinct_slugs,
@@ -160,10 +130,6 @@ const LIST_TERMINAL_FAILURE_BATCH_SQL = `SELECT r.request_id::text AS request_id
       AND COALESCE((SELECT k.intent->>'kind' FROM persistence_requests k WHERE k.id=r.id),'managed_sync_checkpoint')='managed_sync_checkpoint'
       AND COALESCE(c.intent->>'kind','managed_sync_checkpoint')='managed_sync_checkpoint')
     OR (r.operation='put_page' AND c.state='failed' AND c.operation='put_page' AND COALESCE(NOT (c.intent ? 'kind'), false))
-    OR (r.operation='submit_job' AND c.state='committed'
-      AND (c.operation IN ('put_page','edit_page','append_page','delete_page','purge_page') OR (c.operation='submit_job' AND c.worktree_id IS NOT NULL
-        AND (r.slug<>'__managed_sync_checkpoint__' OR c.intent->>'kind' IN ('managed_sync_import','managed_sync_delete'))))
-      AND r.intent_kind IN ('managed_sync_import','managed_sync_delete'))
     OR (r.operation='submit_job' AND c.operation='submit_job' AND c.state='committed' AND r.intent_kind IN ('connector_v2_import','connector_v2_delete','connector_v2_checkpoint') AND COALESCE(c.intent ? 'retryOf', false)
       AND EXISTS (SELECT 1 FROM persistence_requests k, persistence_requests cc WHERE k.id=r.id AND cc.sequence=c.sequence
         AND k.intent->>'kind' IN ('connector_v2_import','connector_v2_delete','connector_v2_checkpoint')
@@ -215,8 +181,3 @@ export async function listOpenPassCheckpointBlockers(raw: EngineTerminalRead, pa
 export async function listWorktreeBlockerRequests(raw: EngineTerminalRead, worktreeId: string, checkpoint: string): Promise<WorktreeBlockerRequest[]> {
   return raw<WorktreeBlockerRequest>(LIST_WORKTREE_BLOCKER_REQUESTS_SQL, [worktreeId, checkpoint]);
 }
-
-/** The statements, for the test that pins them to the text their reader composed. */
-export const DOCTOR_TERMINAL_STATEMENTS = {
-  groups: READ_TERMINAL_FAILURE_GROUPS_SQL, batch: LIST_TERMINAL_FAILURE_BATCH_SQL,
-} as const;

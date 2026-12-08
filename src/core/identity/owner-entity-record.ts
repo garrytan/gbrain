@@ -1,4 +1,5 @@
 import type { BrainEngine } from '../engine.ts';
+import { AUDIT_ROW_SOURCES, CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
 import { type OwnerEntityBasis, type OwnerIdentity, RESERVED_OWNER_SLUG } from './owner.ts';
 
 export const OWNER_ENTITY_RECORD_OP = 'owner-identity-entity';
@@ -28,7 +29,12 @@ function parseEntries(raw: unknown, sourceId: string, incarnation: string): Reco
 }
 
 export async function listSourceOwnerRecords(engine: BrainEngine, sourceId?: string): Promise<SourceOwnerRecord[]> {
-  const rows = await engine.listSourceOwnerRecordRows(OWNER_ENTITY_RECORD_OP, sourceId ?? null);
+  const rows = await engine.executeRaw<{ source_id: string; source_incarnation: string; completed_keys: unknown }>(
+    `SELECT s.id AS source_id, s.incarnation::text AS source_incarnation, c.completed_keys
+     FROM sources s LEFT JOIN op_checkpoints c ON c.op=$1 AND c.fingerprint=s.id
+     WHERE s.archived IS NOT TRUE${sourceId ? ' AND s.id=$2' : ''} ORDER BY s.id`,
+    sourceId ? [OWNER_ENTITY_RECORD_OP, sourceId] : [OWNER_ENTITY_RECORD_OP],
+  );
   return rows.map(row => ({
     source_id: row.source_id,
     source_incarnation: row.source_incarnation,
@@ -50,7 +56,15 @@ export async function listRecordedOwnerEntities(engine: BrainEngine): Promise<Re
 
 export async function activeDerivedOwnerEntities(engine: BrainEngine, sourceId: string, slugs: readonly string[]): Promise<string[]> {
   if (!slugs.length) return [];
-  return engine.listActiveDerivedOwnerEntities(sourceId, slugs);
+  const rows = await engine.executeRaw<{ entity_slug: string }>(
+    `SELECT DISTINCT f.entity_slug FROM facts f
+     WHERE f.source_id=$1 AND f.entity_slug=ANY($2::text[])
+       AND f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())
+       AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.source <> ALL($3::text[])
+     ORDER BY f.entity_slug`,
+    [sourceId, [...new Set(slugs)], [...AUDIT_ROW_SOURCES]],
+  );
+  return rows.map(row => row.entity_slug);
 }
 
 export function ownerEntityBasis(identity: OwnerIdentity, sourceId: string, entitySlug: string): OwnerEntityBasis {

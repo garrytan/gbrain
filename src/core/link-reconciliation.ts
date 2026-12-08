@@ -1,17 +1,18 @@
 import type { BrainEngine, LinkBatchInput } from './engine.ts';
-import type { Page } from './types.ts';
 import { extractPageLinks, unwrapWikilink, resolvedLinkCandidate,
   isCrossSourceLinksEnabled, type LinkCandidate, type LinkExtractionPack, type PageLinksResult, type SlugResolver } from './link-extraction.ts';
-import { isSourceFederated } from './sources-load.ts';
+import { fetchSource, isSourceFederated, parseSourceConfig } from './sources-load.ts';
 import { parseMarkdown } from './markdown.ts';
 import { isValidSourceId } from './source-id.ts';
+import { slugifyPath } from './sync.ts';
 import { buildSourceLocalReferenceIndex } from './source-local-reference-index.ts';
 import { collectWantedLinks, isWantedPagesEnabled, wantedReadAt } from './wanted-links.ts';
 import { readLineGrammarSettings } from './line-grammar.ts';
 import { DerivedLinkSettingsChangedError } from './derived-links.ts';
 import { isSegmentedPage } from './page-body/page-shape.ts';
-import { extractSegmentedPageLinks, segmentedTemporalBody } from './page-body/segment-links.ts';
+import { extractSegmentedPageLinks } from './page-body/segment-links.ts';
 import type { TemporalBody } from './link-temporal-apply.ts';
+import { buildPersonAttendanceIndex, isAttendanceOriginPage, parseAttendanceEntry } from './attendance-extraction.ts';
 
 export interface LinkPageMetadata {
   slug: string;
@@ -19,17 +20,71 @@ export interface LinkPageMetadata {
   type: string;
   title: string;
   aliases?: unknown;
+  page_aliases?: unknown;
+  email?: unknown;
+  emails?: unknown;
+  subtype?: unknown;
+  legacy_type?: unknown;
+  category?: unknown;
+  source_type?: unknown;
+  tags?: unknown;
   knowledge_revision: string;
 }
 
-export async function loadLinkPageMetadata(engine: Pick<BrainEngine, 'listLinkPageMetadata'>, sourceId?: string): Promise<LinkPageMetadata[]> {
-  return engine.listLinkPageMetadata(sourceId);
+export function isLinkPageMetadataAttendanceOrigin(meta: LinkPageMetadata | undefined): boolean {
+  if (!meta) return false;
+  return isAttendanceOriginPage({
+    type: meta.type,
+    slug: meta.slug,
+    frontmatter: { subtype: meta.subtype, legacy_type: meta.legacy_type },
+  });
+}
+
+const LINK_PAGE_METADATA_COLUMNS = `p.slug, p.source_id, p.type, p.title, p.frontmatter->'aliases' AS aliases,
+  pa.page_aliases, p.frontmatter->>'email' AS email, p.frontmatter->'emails' AS emails,
+  p.frontmatter->>'subtype' AS subtype, p.frontmatter->>'legacy_type' AS legacy_type,
+  p.frontmatter->>'category' AS category, p.frontmatter->>'source_type' AS source_type,
+  p.frontmatter->'tags' AS tags, p.knowledge_revision`;
+
+const PAGE_ALIASES_JOIN = `LEFT JOIN LATERAL (SELECT jsonb_agg(alias_norm) AS page_aliases FROM page_aliases pa
+  WHERE pa.source_id = p.source_id AND pa.slug = p.slug) pa ON true`;
+
+export async function loadLinkPageMetadata(engine: Pick<BrainEngine, 'executeRaw'>, sourceId?: string): Promise<LinkPageMetadata[]> {
+  return engine.executeRaw<LinkPageMetadata>(`SELECT ${LINK_PAGE_METADATA_COLUMNS} FROM pages p ${PAGE_ALIASES_JOIN}
+    WHERE p.deleted_at IS NULL${sourceId ? ' AND p.source_id=$1' : ''} ORDER BY p.source_id, p.slug`, sourceId ? [sourceId] : []);
 }
 
 export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sourceId: string): SlugResolver {
-  const index = buildSourceLocalReferenceIndex(pages.filter(page => page.source_id === sourceId));
+  const inSource = pages.filter(page => page.source_id === sourceId);
+  const index = buildSourceLocalReferenceIndex(inSource);
+  const slugsBySource = new Map<string, Set<string>>();
+  for (const page of pages) {
+    let set = slugsBySource.get(page.source_id);
+    if (!set) { set = new Set(); slugsBySource.set(page.source_id, set); }
+    set.add(page.slug);
+  }
+  const people = inSource.filter(page => page.type === 'person').map(page => ({
+    slug: page.slug,
+    title: page.title,
+    aliases: page.aliases,
+    extraAliases: Array.isArray(page.page_aliases) ? page.page_aliases.filter((v): v is string => typeof v === 'string') : undefined,
+    email: page.email,
+    emails: page.emails,
+  }));
+  const attendanceIndex = buildPersonAttendanceIndex(people);
   return {
-    async resolveAttendance(name, dirHint) { return this.resolve(name, dirHint); },
+    async resolveAttendance(name, dirHint) {
+      if (!name) return null;
+      const res = attendanceIndex.resolve(name, dirHint, sourceId);
+      if (res.status === 'matched') return res.slug;
+      if (res.status === 'unmatched') {
+        const parsed = parseAttendanceEntry(name);
+        if (parsed.explicitSlug && (!parsed.sourcePrefix || parsed.sourcePrefix === sourceId)) {
+          return this.resolve(parsed.explicitSlug, dirHint);
+        }
+      }
+      return null;
+    },
     async resolve(name, dirHint) {
       if (!name) return null;
       let value = name.trim();
@@ -40,6 +95,14 @@ export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sour
       }
       const matches = index.resolveMatches(value, dirHint);
       return matches.length === 1 ? matches[0] : null;
+    },
+    async resolveQualified(targetSourceId, targetSlug) {
+      const set = slugsBySource.get(targetSourceId);
+      if (!set) return null;
+      const trimmed = targetSlug.trim();
+      if (set.has(trimmed)) return trimmed;
+      const slugified = slugifyPath(trimmed);
+      return set.has(slugified) ? slugified : null;
     },
     async resolveBasenameMatches(name) { return index.basenameMatches(name); },
   };
@@ -98,6 +161,7 @@ export async function reconcileSourceLinks(
       const page = snapshot.page;
       const sourcesOf = makeLinkSourceResolver(page.slug, sourceId, endpoints, policy);
       const linkOpts = { pack: opts.pack, globalBasename: opts.globalBasename, lineGrammar,
+        ...(policy.skipBodyLinks ? { skipBodyLinks: true } : {}),
         targetType: (slug: string, source?: string) => {
           const resolved = sourcesOf.resolve({ targetSlug: slug, targetSourceId: source, linkType: '', context: '' });
           return resolved.ok ? metadata.get(`${resolved.toSourceId}\0${slug}`)?.type : undefined;
@@ -184,16 +248,8 @@ export async function replaceFileLinks(engine: BrainEngine, slug: string, source
   const result = await engine.replaceDerivedLinks({ slug, sourceId, expectedRevision: snapshot.revision,
     sourceIncarnation: snapshot.sourceIncarnation }, rows, { includeFrontmatter, preserveExisting: true,
     includeLegacyNullProducer: false,
-    expectedEndpoints: capturedLinkEndpoints(rows, metadata), ...await storedTemporalBody(engine, snapshot.page, sourceId) });
+    expectedEndpoints: capturedLinkEndpoints(rows, metadata) });
   return result.created;
-}
-
-/**
- * The publication's temporal inputs come from the stored body. A segmented body cannot be read as one string, so its
- * inputs are read block by block (as the database pass does); any other page keeps the publication's own read.
- */
-async function storedTemporalBody(engine: BrainEngine, page: Page, sourceId: string): Promise<{ temporalBody?: TemporalBody }> {
-  return isSegmentedPage(page) ? { temporalBody: await segmentedTemporalBody(engine, { id: Number(page.id), slug: page.slug, source_id: sourceId }) } : {};
 }
 
 /**
@@ -213,7 +269,7 @@ export async function replacePageFileLinks(engine: BrainEngine, slug: string, so
     from_source_id: sourceId, to_source_id: sourceId, origin_source_id: sourceId }));
   const result = await engine.replaceDerivedLinks({ slug, sourceId, expectedRevision: snapshot.revision,
     sourceIncarnation: snapshot.sourceIncarnation }, rows, { includeFrontmatter, preserveExisting: true,
-    includeLegacyNullProducer: false, ...await storedTemporalBody(engine, snapshot.page, sourceId) });
+    includeLegacyNullProducer: false });
   return result.created;
 }
 
@@ -225,8 +281,9 @@ export async function replacePageFileLinks(engine: BrainEngine, slug: string, so
  * attendance reconciliation (`replaceFileLinks`) needs the unscoped form.
  */
 export async function fileLinkOwnership(engine: BrainEngine, sourceId: string, scope?: { slugs: readonly string[] }) {
-  const pages: LinkPageMetadata[] = scope
-    ? await engine.listLinkPageMetadataForSlugs(sourceId, scope.slugs)
+  const pages = scope
+    ? await engine.executeRaw<LinkPageMetadata>(`SELECT ${LINK_PAGE_METADATA_COLUMNS}
+        FROM pages p ${PAGE_ALIASES_JOIN} WHERE p.deleted_at IS NULL AND p.source_id = $1 AND p.slug = ANY($2::text[]) ORDER BY p.slug`, [sourceId, [...scope.slugs]])
     : await loadLinkPageMetadata(engine);
   const metadata = new Map(pages.map(row => [`${row.source_id}\0${row.slug}`, row]));
   const resolver = makeIndexedLinkResolver(pages, sourceId);
@@ -234,8 +291,11 @@ export async function fileLinkOwnership(engine: BrainEngine, sourceId: string, s
   const policy = await loadLinkSourcePolicy(engine, sourceId);
   const resolve = (slug: string, candidate: LinkCandidate) => resolveCandidateSources(candidate, slug, sourceId,
     allSlugs, slugToSources, policy.allowCrossSource, policy);
-  const origins = await engine.listAttendedOriginSlugs(sourceId, scope?.slugs);
-  return { metadata, resolver, resolve, origins: new Set(origins) };
+  const origins = await engine.executeRaw<{ slug: string }>(`SELECT DISTINCT o.slug FROM links l
+    JOIN pages o ON o.id=l.origin_page_id WHERE o.source_id=$1 AND l.link_source IN ('markdown','wikilink-resolved','frontmatter')
+      AND l.link_type='attended' AND l.to_page_id=l.origin_page_id${scope ? ' AND o.slug = ANY($2::text[])' : ''}`,
+    scope ? [sourceId, [...scope.slugs]] : [sourceId]);
+  return { metadata, resolver, resolve, origins: new Set(origins.map(row => row.slug)) };
 }
 
 export function indexLinkSources(pages: ReadonlyArray<{ slug: string; source_id: string }>) {
@@ -250,13 +310,19 @@ export function indexLinkSources(pages: ReadonlyArray<{ slug: string; source_id:
   return { allSlugs, slugToSources };
 }
 
-export interface LinkSourcePolicy { allowCrossSource: boolean; crossSource: boolean; defaultSourceId: string }
+export interface LinkSourcePolicy { allowCrossSource: boolean; crossSource: boolean; defaultSourceId: string; skipBodyLinks?: boolean }
 
 export async function loadLinkSourcePolicy(engine: BrainEngine, sourceId: string): Promise<LinkSourcePolicy> {
   const [source, crossSource, defaultSourceId] = await Promise.all([
-    engine.readSourceState(sourceId), isCrossSourceLinksEnabled(engine), resolveLinkFallbackDefault(engine),
+    fetchSource(engine, sourceId), isCrossSourceLinksEnabled(engine), resolveLinkFallbackDefault(engine),
   ]);
-  return { allowCrossSource: source !== null && !source.archived && isSourceFederated(source.config), crossSource, defaultSourceId };
+  const kind = source ? parseSourceConfig(source.config).kind : undefined;
+  return {
+    allowCrossSource: source !== null && !source.archived && isSourceFederated(source.config),
+    crossSource,
+    defaultSourceId,
+    ...(kind === 'published-works' ? { skipBodyLinks: true } : {}),
+  };
 }
 
 export type LinkCandidateAdmission = { ok: true; row: LinkBatchInput } | Exclude<CandidateSourceResolution, { ok: true }>;
@@ -440,13 +506,22 @@ export async function lookupRefsForSlugs(
   const allSlugs = new Set<string>();
   const slugToSources = new Map<string, string[]>();
   const metadata: Array<{ slug: string; source_id: string; type: string; knowledge_revision: string }> = [];
-  const rows = slugs.length === 0 ? [] : await engine.listPageRefsForSlugs(slugs);
-  metadata.push(...rows);
-  for (const ref of rows) {
-    allSlugs.add(ref.slug);
-    const list = slugToSources.get(ref.slug) ?? [];
-    list.push(ref.source_id);
-    slugToSources.set(ref.slug, list);
+  const CHUNK = 200;
+  for (let i = 0; i < slugs.length; i += CHUNK) {
+    const chunk = slugs.slice(i, i + CHUNK);
+    const placeholders = chunk.map((_, j) => `$${j + 1}`).join(', ');
+    const rows = await engine.executeRaw<{ slug: string; source_id: string; type: string; knowledge_revision: string }>(
+      `SELECT slug, source_id, type, knowledge_revision FROM pages
+        WHERE deleted_at IS NULL AND slug IN (${placeholders})`,
+      chunk,
+    );
+    metadata.push(...rows);
+    for (const ref of rows) {
+      allSlugs.add(ref.slug);
+      const list = slugToSources.get(ref.slug) ?? [];
+      list.push(ref.source_id);
+      slugToSources.set(ref.slug, list);
+    }
   }
   return { allSlugs, slugToSources, metadata };
 }

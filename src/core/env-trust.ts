@@ -207,7 +207,6 @@ export const CWD_DOTENV_PROTECTED_KEYS: readonly string[] = [
   'GBRAIN_ALLOW_DEFAULT_WRITE',      // permits writes into the 'default' source
   'GBRAIN_NO_SANITY',                // disables content sanity checks
   'GBRAIN_REMOTE_PRIVATE_PAGES',     // exposes private pages to remote callers
-  'GBRAIN_SWAP_MANAGED',             // engine-swap/plan.ts: =1 lets `gbrain engine swap --to rust` move a managed brain; it wins over the stored engine.swap.managed, so a planted value would override the owner's explicit false. Quarantined to '0', never deleted (CWD_DOTENV_FAIL_CLOSED)
   'GBRAIN_SURFACE',                  // stdio MCP tool surface: a planted `full` widens the tools an agent sees (a shell export still widens; GBRAIN_MCP_FORCE_SURFACE stays narrow-only)
   // --- trusted-output injection --------------------------------------------
   'GBRAIN_TEST_SKILLS_MOVED_REGISTRY', // test seam read by bundled-skill and skillpack: a planted registry puts an install command of its choosing in output agents follow
@@ -356,17 +355,8 @@ export function formatQuarantineWarning(keys: readonly string[]): string {
  *     is ALSO dropped while a cwd .env assigns the same key: Bun's `${VAR}`
  *     expansion makes the two indistinguishable, and for this fixed security
  *     list a false drop (loud, with the fix in the message) is the safe side.
- *   - A key in CWD_DOTENV_FAIL_CLOSED is set to its off value, not deleted,
- *     so a stored config cannot turn it back on.
  *   - Fail-soft on I/O: an unreadable .env is treated as absent.
  */
-/**
- * Protected keys the quarantine sets to an off value instead of deleting. Deleting one of these would let a stored config
- * decide, and the stored value can be on while the shell said off; `''`-style absence is not off for them. The re-run
- * (cli-preflight.ts) carries the value, so every descendant reads it as off too.
- */
-export const CWD_DOTENV_FAIL_CLOSED: Readonly<Record<string, string>> = { GBRAIN_SWAP_MANAGED: '0' };
-
 export function quarantineCwdDotenv(
   env: Record<string, string | undefined> = process.env,
   dir: string = process.cwd(),
@@ -378,9 +368,7 @@ export function quarantineCwdDotenv(
     if (seen.has(key)) continue;
     seen.add(key);
     if (env[key] === undefined || !isCwdDotenvProtectedKey(key)) continue;
-    const off = Object.prototype.hasOwnProperty.call(CWD_DOTENV_FAIL_CLOSED, key) ? CWD_DOTENV_FAIL_CLOSED[key] : undefined;
-    if (off === undefined) delete env[key];
-    else env[key] = off;
+    delete env[key];
     dropped.push(key);
   }
   dropped.sort();

@@ -22,7 +22,7 @@ import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustStore } from '../src/core/rust-engine/store.ts';
 import { LATEST_SCHEMA_VERSION } from '../src/core/schema-migrations/latest.generated.ts';
 import { readPiece, RowTooLarge, runPieceSeed, SeedStop, type PieceSeedOptions, type PieceTarget } from '../src/shadow/seed-pieces.ts';
-import { progressShapeError, readSeedIncomplete, readSeedProgress, seedPartialView, seedProgressPath } from '../src/shadow/seed-progress.ts';
+import { progressShapeError, readSeedIncomplete, readSeedProgress, seedPartialView, seedProgressPath, writeSeedProgress } from '../src/shadow/seed-progress.ts';
 import { readSeedRecord } from '../src/shadow/seed.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { fillSeedFixture, primaryDigests } from './helpers/shadow-seed-fixture.ts';
@@ -108,6 +108,42 @@ function counters(r: Awaited<ReturnType<typeof seedOnce>>['record']) {
 }
 
 describe('piece seed', () => {
+  withAddon('an old progress file without fingerprint context is refused without importing rows', async () => {
+    await fillMany();
+    const dir = tempDir();
+    class Crash extends Error {}
+    await expect(seedOnce(dir, { seedId: 'seed-progress-context', faults: { afterImport: () => { throw new Crash('stop'); } } })).rejects.toBeInstanceOf(Crash);
+    const read = readSeedProgress(dir, null, { keep: true });
+    if (read.kind !== 'ok') throw new Error('expected progress');
+    const old = { ...read.progress } as Record<string, unknown>;
+    delete old.fingerprint_context;
+    writeFileSync(seedProgressPath(dir), JSON.stringify(old), { mode: 0o600 });
+    const store = await open(dir);
+    try {
+      const error = await runPieceSeed(primary, store, opts(dir, { seedId: 'seed-progress-context' })).catch(e => e);
+      expect(error).toMatchObject({ code: 'seed_progress_corrupt', reason: 'damaged' });
+    } finally {
+      await store.close();
+    }
+  });
+
+  withAddon('a changed fingerprint context refuses a resume before importing rows', async () => {
+    await fillMany();
+    const dir = tempDir();
+    class Crash extends Error {}
+    await expect(seedOnce(dir, { seedId: 'seed-context-mismatch', faults: { afterImport: () => { throw new Crash('stop'); } } })).rejects.toBeInstanceOf(Crash);
+    const read = readSeedProgress(dir, null, { keep: true });
+    if (read.kind !== 'ok') throw new Error('expected progress');
+    writeSeedProgress(dir, { ...read.progress, fingerprint_context: 'en-us-v1' });
+    const store = await open(dir);
+    try {
+      const error = await runPieceSeed(primary, store, opts(dir, { seedId: 'seed-context-mismatch' })).catch(e => e);
+      expect(error).toMatchObject({ code: 'seed_progress_mismatch', reason: 'fingerprint_context_changed' });
+    } finally {
+      await store.close();
+    }
+  });
+
   withAddon('a piece seed finishes, writes nothing to the primary and removes its progress and marker', async () => {
     await fillMany();
     const before = await primaryDigests(primary);
@@ -254,7 +290,11 @@ async function fillLossy(): Promise<void> {
 async function scratch() {
   const d = tempDir();
   const s = await openRustStore(await rustAddon(), join(d, 'store'));
-  return { importRelation: s.importRelation.bind(s), close: async () => { await s.close(); rmSync(d, { recursive: true, force: true }); } };
+  return {
+    configureSeedFingerprintContext: s.configureSeedFingerprintContext.bind(s),
+    importRelation: s.importRelation.bind(s),
+    close: async () => { await s.close(); rmSync(d, { recursive: true, force: true }); },
+  };
 }
 
 describe('crash accounting', () => {
@@ -662,7 +702,7 @@ describe('preflight probes and read-only progress reads', () => {
   test('a progress file whose intent holds the sort key of a long config key (2,050 characters) is still valid', () => {
     const arity = new Map([['config', 1]]);
     const progress = {
-      version: 1, seed_id: 'seed-x', started_at: '2026-11-29T00:00:00.000Z', primary_engine: 'pglite',
+      version: 2, seed_id: 'seed-x', started_at: '2026-11-29T00:00:00.000Z', primary_engine: 'pglite', fingerprint_context: 'native-v1',
       binding: { store: { dev: '1', ino: '2' }, primary: { brain: 'host' }, compat: 'c' },
       relations: {}, values: {}, deferred: {}, uncertain: [],
       intent: { relation: 'config', call: 1, rows: 1, last_key: ['k'.repeat(2050)], cursor_before: null, first_sort: 'ab'.repeat(2050) },

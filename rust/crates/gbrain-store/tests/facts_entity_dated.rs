@@ -271,6 +271,39 @@ fn the_mention_read_matches_a_phrase_by_its_words_and_gates_the_active_branch_by
 }
 
 #[test]
+fn a_phrase_of_separators_only_matches_no_fact() {
+    let b = brain("facts-mentioned-dated-separators");
+    page(&b, "notes/open");
+    let at = |day: &str| format!("{day}T00:00:00.000Z");
+    insert(
+        &b,
+        vec![
+            json!({ "fact": "Alice became the lead on Project Alpha", "entity_slug": "bob", "valid_from": at("2022-01-01") }),
+            json!({ "fact": "ended mention of Project Alpha", "entity_slug": "bob", "valid_from": at("2019-01-01"), "valid_until": at("2019-12-31") }),
+        ],
+    );
+    let none = json!({ "active": [], "ended": [] });
+    // `--` and `__` have no word: their pattern is `%%`, which every fact matches, so the read must drop them.
+    for (text, pattern) in [("--", "%%"), ("__", "%%"), ("- _", "%%")] {
+        let got = mentioned(
+            &b,
+            json!({ "phrases": [{ "text": text, "pattern": pattern }] }),
+        );
+        assert_eq!(got, none, "the phrase {text:?} matched facts");
+    }
+    // Beside a real phrase it changes nothing.
+    let with_word = mentioned(
+        &b,
+        json!({ "phrases": [{ "text": "--", "pattern": "%%" }, { "text": "Project Alpha", "pattern": "%Project%Alpha%" }] }),
+    );
+    assert_eq!(with_word, mentioned(&b, json!({})));
+    assert_eq!(
+        names(&with_word["active"]),
+        ["Alice became the lead on Project Alpha"]
+    );
+}
+
+#[test]
 fn a_phrase_that_stems_to_nothing_passes_the_active_gate_and_a_percent_is_literal() {
     let b = brain("facts-mentioned-dated-stopword");
     page(&b, "notes/open");
@@ -331,4 +364,115 @@ fn a_bad_mention_query_is_refused() {
             "{what} must be refused"
         );
     }
+}
+
+/// Start a seed with its validated fingerprint fold before writing any fixture rows.
+fn seeded_brain(name: &str, context: &str) -> Brain {
+    let b = brain(name);
+    b.configure_seed_fingerprint_context("dated-fingerprint-seed", context)
+        .unwrap();
+    b.import_relation("dated-fingerprint-seed", "sources", Vec::new())
+        .unwrap();
+    b
+}
+
+/// Import one ledger row copied from the primary. The validated seed context decides which hash names its claim.
+fn seeded_withdrawal(b: &Brain, hash: &str) {
+    let row: gbrain_store::seed::SeedRow = [
+        ("source_id", "default"),
+        ("visibility", "world"),
+        ("subject", "*"),
+        ("fact_hash", hash),
+        ("withdrawn_at", "2026-07-01 00:00:00+00"),
+    ]
+    .iter()
+    .map(|(k, v)| ((*k).to_owned(), Some((*v).to_owned())))
+    .collect();
+    assert_eq!(
+        b.import_relation("dated-fingerprint-seed", "fact_withdrawals", vec![row])
+            .unwrap()
+            .imported,
+        1
+    );
+}
+
+#[test]
+fn an_en_us_dated_read_hides_u1680_and_circled_letter_claims_from_its_ledger() {
+    let cases = [
+        (
+            "Alpha\u{1680}Beta",
+            "1a989ea86150171c687b0727f218eedbb94c4665a7da9b0add1bf5de607f2bf1",
+        ),
+        (
+            "Ⓐlpha Beta",
+            "cd57259eaff5d4e5cfd1628ed5da065f1b98afdfb79ca296b57174dbbe95d0f9",
+        ),
+    ];
+    for (i, (claim, hash)) in cases.into_iter().enumerate() {
+        let b = seeded_brain(&format!("dated-en-us-{i}"), "en-us-v1");
+        seeded_withdrawal(&b, hash);
+        page(&b, "notes/open");
+        insert(
+            &b,
+            vec![
+                json!({ "fact": claim, "valid_from": "2016-01-01T00:00:00.000Z", "valid_until": "2016-12-31T00:00:00.000Z" }),
+                json!({ "fact": "ended and kept", "valid_from": "2018-01-01T00:00:00.000Z", "valid_until": "2019-01-01T00:00:00.000Z" }),
+            ],
+        );
+        assert_eq!(
+            names(&read(&b, json!({}))["ended"]),
+            ["ended and kept"],
+            "{claim:?}"
+        );
+    }
+}
+
+#[test]
+fn an_en_us_mention_read_hides_current_and_legacy_u85_history_hashes() {
+    for (i, hash) in [
+        "aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec",
+        "1307b1a4c5c4075976f02e9a9e958d15637aef9411454ed9b48008db1507d28d",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let b = seeded_brain(&format!("mentioned-en-us-u85-{i}"), "en-us-v1");
+        seeded_withdrawal(&b, hash);
+        page(&b, "notes/open");
+        insert(
+            &b,
+            vec![
+                json!({ "fact": "Alpha\u{85}Beta.", "valid_from": "2016-01-01T00:00:00.000Z", "valid_until": "2016-12-31T00:00:00.000Z" }),
+                json!({ "fact": "Alpha Beta ended and kept", "valid_from": "2018-01-01T00:00:00.000Z", "valid_until": "2019-01-01T00:00:00.000Z" }),
+            ],
+        );
+        assert_eq!(
+            names(
+                &mentioned(
+                    &b,
+                    json!({ "phrases": [{ "text": "Alpha Beta", "pattern": "%Alpha%Beta%" }] })
+                )["ended"]
+            ),
+            ["Alpha Beta ended and kept"],
+            "ledger hash {hash}"
+        );
+    }
+}
+
+#[test]
+fn a_native_dated_read_does_not_treat_an_en_us_hash_as_a_distinct_claim() {
+    let b = seeded_brain("dated-native-cross-fold", "native-v1");
+    // This is the en-US hash of `Alpha U+1680 Beta`, while the native fold retains U+1680.
+    seeded_withdrawal(
+        &b,
+        "1a989ea86150171c687b0727f218eedbb94c4665a7da9b0add1bf5de607f2bf1",
+    );
+    page(&b, "notes/open");
+    insert(
+        &b,
+        vec![
+            json!({ "fact": "Alpha\u{1680}Beta", "valid_from": "2016-01-01T00:00:00.000Z", "valid_until": "2016-12-31T00:00:00.000Z" }),
+        ],
+    );
+    assert_eq!(names(&read(&b, json!({}))["ended"]), ["Alpha\u{1680}Beta"]);
 }

@@ -16,7 +16,7 @@ import type { Check } from '../../doctor.ts';
 import { checkError } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { claimSourcesFix, readUnclaimedLegacySources } from '../../../core/trust/claim.ts';
-import { TRUST_CLAIM_RESUME_COMMAND } from '../../../core/trust/claim-state.ts';
+import { TRUST_CLAIM_RESUME_COMMAND, claimedSourceSql, notConnectorSourceSql } from '../../../core/trust/claim-state.ts';
 import { relowerClaimedRows, TRUST_RELOWER_COMMAND, type TrustRelowerReport } from '../../../core/trust/backfill.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 
@@ -36,15 +36,16 @@ async function runTrustSourcesUnclaimed(ctx: DoctorContext): Promise<Check[]> {
         message: `A claim did not finish lifting ${pending.join(', ')}. Run ${TRUST_CLAIM_RESUME_COMMAND.join(' ')} on the brain host; it continues the confirmed claim and asks nothing.`,
         fix: { argv: [...TRUST_CLAIM_RESUME_COMMAND], consent: [], actor: 'agent', requires_exclusive: false, verify: VERIFY,
           why: 'Finishes the backfill of sources the owner already claimed, in resumable batches; nothing goes above "your notes".' } });
-    } else if ((relower = await relowerClaimedRows(engine, { dryRun: true, sources: (owned = await engine.listTrustClaimTargets('owned')).map(s => s.id) })).rows > 0) {
+    } else if ((relower = await relowerClaimedRows(engine, { dryRun: true, sources: (owned = await engine.executeRaw<{ id: string; claimed: boolean }>(
+      `SELECT s.id, ${claimedSourceSql('s')} AS claimed FROM sources s WHERE ${notConnectorSourceSql('s')}`)).map(s => s.id) })).rows > 0) {
       const ended = relower.sources.filter(id => !owned.find(s => s.id === id)?.claimed);
       const named = ended.length ? relower.sources.flatMap(id => ['--source', id]) : [];
       checks.push({ name: 'trust_sources_unclaimed', status: 'warn', details: { ...details, relower: { rows: relower.rows, sources: relower.sources, sample: relower.sample.slice(0, 5) } },
-        message: `${relower.rows} row(s) a claim lifted to "your notes" say they were written by an agent (atoms extracted, synthesized concepts, or Life Chronicle events, from before gbrain recorded that). `
+        message: `${relower.rows} row(s) lifted by a claim or backfill rank above their own signals or parent page (lowered pages, extracted atoms, synthesized concepts, or Life Chronicle events). `
           + `Preview with ${[...TRUST_RELOWER_COMMAND, '--dry-run', ...named].join(' ')}, then run ${[...TRUST_RELOWER_COMMAND, ...named].join(' ')}; it only lowers.`,
         fix: { argv: [...TRUST_RELOWER_COMMAND, ...named], consent: [], actor: 'agent', requires_exclusive: false, verify: VERIFY,
           preview_argv: [...TRUST_RELOWER_COMMAND, '--dry-run', '--json', ...named],
-          why: 'Lowers claim-lifted rows to the tier their own signals name (lower only; nothing is raised or confirmed).' } });
+          why: 'Lowers claim-lifted or backfilled rows to the tier their own signals or parent page name (lower only; nothing is raised or confirmed).' } });
     } else if (unclaimed.length === 0) {
       checks.push({ name: 'trust_sources_unclaimed', status: 'ok', details, message: 'No unclaimed source holds rows from before trust tiers.' });
     } else {

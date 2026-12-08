@@ -6,7 +6,7 @@
  * addon; test/rust-engine-store.test.ts runs the real one.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openRustEngine, RustEngine, rustMemberCapability } from '../src/core/rust-engine.ts';
@@ -23,7 +23,6 @@ import { connectOwner, installOwnerClient, ownerConnectionFor } from '../src/cor
 import { ownerLockPath, ownerSocketPath } from '../src/core/rust-engine/owner-ipc/protocol.ts';
 import { tryAcquireNativeLock } from '../src/core/persistence/native-lock.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { WRITE_SCOPE_SETTINGS } from '../src/core/rust-engine/store-members/write-scope.ts';
 
 /** A store that opens and closes and does nothing else: the lifecycle tests need no real brain. */
 class FakeBrain {
@@ -223,11 +222,11 @@ describe('openRustEngine', () => {
     await engine.disconnect();
   });
 
-  // The election opens the store before the owner socket listens, so no client call reaches an owner whose store is
-  // still opening. When the open then fails, or a disconnect abandons it, the owner role is given up and the lock is
-  // free for the next owner.
+  // A client call that reaches the owner socket while the store is still opening waits for the open. When the open then
+  // fails, or a disconnect abandons it, giving up the owner role drains that call: it must end, not wait for the open
+  // that is waiting for it, and the lock must be free for the next owner.
   for (const outcome of ['fails', 'is abandoned'] as const) {
-    test(`no client reaches the owner while the open is pending, and the owner role is given up when the open ${outcome}`, async () => {
+    test(`an early client call ends when the open ${outcome}, and the owner role is given up`, async () => {
       const dir = mkdtempSync(join(tmpdir(), 'gbrain-rust-shell-early-'));
       const db = join(dir, 'brain.rust');
       const gate = deferredAddon();
@@ -237,18 +236,19 @@ describe('openRustEngine', () => {
       let close = () => {};
       try {
         await gate.opening();
-        const early = await connectOwner(ownerSocketPath(db), { timeoutMs: 500 }).then(
-          (conn) => { close = installOwnerClient({ kind: 'rust', capabilities: new Set<string>() } as unknown as BrainEngine, conn); return 'connected'; },
-          () => 'refused',
-        );
-        expect(early).toBe('refused');
+        const client = { kind: 'rust', capabilities: new Set<string>() } as unknown as BrainEngine;
+        close = installOwnerClient(client, await connectOwner(ownerSocketPath(db)));
+        const call = client.getConfig('k').then(() => 'resolved', (error: { code?: string }) => error.code ?? 'rejected');
+        for (let i = 0; i < 100 && (engine.ownerStats()?.active ?? 0) === 0; i++) await Bun.sleep(10);
+        expect(engine.ownerStats()?.active).toBe(1);
         const timeout = Bun.sleep(3_000).then(() => 'hung');
         let disconnected: Promise<void> = Promise.resolve();
         if (outcome === 'fails') gate.failOpen();
         else { disconnected = engine.disconnect(); gate.finishOpen(); }
         expect(await Promise.race([settled, timeout])).not.toBe('hung');
+        expect(await Promise.race([call, timeout])).not.toBe('hung');
         expect(await Promise.race([disconnected.then(() => 'done'), timeout])).toBe('done');
-        expect(await settled).not.toBe('resolved');
+        expect(await call).not.toBe('resolved');
         expect(engine.connected).toBe(false);
         expect(engine.ownerRole).toBeNull();
         // The lock was given up: the next connect becomes the owner again.
@@ -401,76 +401,14 @@ describe('Rust kind on SQL-only paths', () => {
     expect(rows.engine_capability_missing?.reasons).toEqual([...ENGINE_CAPABILITIES]);
   });
 
-  test('sqlEngineKind refuses a Rust brain instead of treating it as Postgres, and stageBatchBytes batches its staging like the SQL engines', async () => {
+  test('sqlEngineKind and stageBatchBytes refuse a Rust brain instead of treating it as Postgres', async () => {
     expect(isSqlEngineKind('pglite')).toBe(true);
     expect(isSqlEngineKind('rust')).toBe(false);
     expect(sqlEngineKind('postgres', 'x')).toBe('postgres');
     const error = await refusal(() => sqlEngineKind('rust', 'gbrain migrate'));
     expect([error.code, error.reason]).toEqual(['engine_capability_missing', 'raw_sql']);
     expect(stageBatchBytes('pglite')).toBe(STAGE_BATCH_BYTES.pglite);
-    expect(stageBatchBytes('rust')).toBe(STAGE_BATCH_BYTES.pglite);
-  });
-});
-
-/**
- * Transaction-local settings on the Rust shell (store-members/transactions.ts, rust/docs/store/transactions.md item
- * 12). The name checks run before any store call, so the fake store answers them. Postgres accepts a custom name only
- * as two or more simple identifiers separated by dots, and an unknown name with no dot not at all; the Rust engine
- * keeps a `gbrain.*` name only when Postgres would take it and no schema SQL reads it.
- */
-describe('Rust transaction settings: the names the shell keeps', () => {
-  const SETTINGS_FILE = join(import.meta.dir, '..', 'src/core/rust-engine/store-members/transactions.ts');
-  /** The names of one `const <name>: ReadonlySet<string> = new Set([...])` in transactions.ts. */
-  function setNames(constName: string): string[] {
-    // test-reads-source-ok[structural]: which list a name sits in is not observable (scope and custom names behave alike), and transactions.ts may export only engine members.
-    const match = readFileSync(SETTINGS_FILE, 'utf8').match(new RegExp(`const ${constName}: ReadonlySet<string> = new Set\\(\\[([^\\]]*)\\]\\)`));
-    expect(match).not.toBeNull();
-    return [...match![1]!.matchAll(/'([^']+)'/g)].map((m) => m[1]!);
-  }
-  /** Every `gbrain.*` name SQL under src reads with current_setting('gbrain.<name>'. */
-  function schemaReadNames(): string[] {
-    const names = new Set<string>();
-    const walk = (dir: string) => {
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        const path = join(dir, entry.name);
-        if (entry.isDirectory()) walk(path);
-        else if (/\.(ts|sql)$/.test(entry.name)) {
-          for (const m of readFileSync(path, 'utf8').matchAll(/current_setting\(\s*'(gbrain\.[a-z0-9_.]+)'/g)) names.add(m[1]!);
-        }
-      }
-    };
-    walk(join(import.meta.dir, '..', 'src'));
-    return [...names].sort();
-  }
-  const refused = async (run: () => Promise<unknown>) => {
-    const error = await refusal(run);
-    return [error.code, error.reason];
-  };
-
-  test('a name Postgres rejects, and a name schema SQL reads, refuse; a custom gbrain name is kept', async () => {
-    const engine = open();
-    await engine.connect({ engine: 'pglite', database_path: BRAIN_PATH });
-    try {
-      for (const name of ['gbrain.', 'gbrain..x', 'gbrain.1x', 'parity_first', ...setNames('SCHEMA_READ_SETTINGS')]) {
-        expect({ name, read: await refused(() => engine.readTransactionSettings([name])) })
-          .toEqual({ name, read: ['engine_capability_missing', 'transactions'] });
-        expect({ name, apply: await refused(() => engine.applyTransactionSettings([name], ['v'])) })
-          .toEqual({ name, apply: ['engine_capability_missing', 'transactions'] });
-      }
-      // Outside a transaction a kept name reads unset, as on PGLite.
-      expect(await engine.readTransactionSettings(['gbrain.parity_first', 'gbrain.parity.nested'])).toEqual([null, null]);
-    } finally {
-      await engine.disconnect();
-    }
-  });
-
-  test('every gbrain setting schema SQL reads is one the store keeps or one the shell refuses', () => {
-    const kept = [...setNames('TRUST_SETTINGS'), ...WRITE_SCOPE_SETTINGS, ...setNames('SCOPE_SETTINGS')];
-    const refusedNames = setNames('SCHEMA_READ_SETTINGS');
-    expect(kept.length).toBeGreaterThan(0);
-    expect(refusedNames.length).toBeGreaterThan(0);
-    const read = schemaReadNames();
-    expect(read).toContain('gbrain.writer_quiesced');
-    expect(read.filter((name) => !kept.includes(name) && !refusedNames.includes(name))).toEqual([]);
+    const staged = await refusal(() => stageBatchBytes('rust'));
+    expect(staged.code).toBe('engine_capability_missing');
   });
 });

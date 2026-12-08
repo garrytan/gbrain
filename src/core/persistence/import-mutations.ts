@@ -28,7 +28,6 @@ import type { WorktreeBinding } from './ownership.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
 import { writeThroughConfigured } from './switches.ts';
-import { forwardWholeOperation } from '../rust-engine/owner-ipc/whole-op.ts';
 import { recordPlainDirectoryAgreement } from './plain-directory-drift.ts';
 
 /** One file of a managed import batch: its path and the source-relative path its slug is derived from. */
@@ -111,8 +110,6 @@ export async function importManagedFiles(engine: BrainEngine, files: readonly Ma
   if (caller && caller.kind !== 'application' || currentVerifiedLocalWriter()?.remote) {
     throw trustedCliRequired('Managed filesystem import requires the trusted local CLI.');
   }
-  const viaOwner = forwardWholeOperation<PromiseSettledResult<ImportResult>[]>(engine, 'importManagedFiles', [files, opts]);
-  if (viaOwner) return viaOwner;
   opts.signal?.throwIfAborted();
   const settled: PromiseSettledResult<ImportResult>[] = new Array(files.length);
   const fail = (i: number, reason: unknown) => { settled[i] = { status: 'rejected', reason }; };
@@ -175,7 +172,8 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
   const members = planned.map(entry => ({ ...entry, key: digest({ principal, incarnation: binding.source_incarnation, inputPath: entry.inputPath, sourcePath: entry.sourcePath,
     path: entry.path, inputHash: entry.inputHash, noEmbed: !!opts.noEmbed, activePack: opts.activePack ?? null, ...(opts.plainDirectorySync ? { plainDirectorySync: true } : {}) }),
     params: undefined as PendingImport | undefined, stored: undefined as StoredImport | undefined }));
-  const readPending = async (keys: string[]) => new Map((await (await engine.groupPublishStore()).readImportCheckpoints<StoredImport>(IMPORT_OP, keys)).map(row => [row.fingerprint, row.completed_keys[0]]));
+  const readPending = async (keys: string[]) => new Map((await engine.executeRaw<{ fingerprint: string; completed_keys: [StoredImport] }>(
+    'SELECT fingerprint,completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=ANY($2::text[])', [IMPORT_OP, keys])).map(row => [row.fingerprint, row.completed_keys[0]]));
   const resume = (member: (typeof members)[number], stored: StoredImport) => {
     // The key binds the input hash and slug, so a mismatch is a checkpoint this binary cannot pair with the bytes.
     if (stored.inputHash !== member.inputHash || stored.slug !== member.slug) throw opError('internal_error', 'A pending import checkpoint does not match the file it is keyed by.',
@@ -215,8 +213,9 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
       } catch (error) { refuse(member, error); }
     } });
     if (fresh.length) {
-      await (await engine.groupPublishStore()).insertImportCheckpoints(IMPORT_OP, fresh.map(member => member.key),
-        fresh.map(member => { const { content: _content, ...stored } = member.params!; return JSON.stringify([stored]); }));
+      await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
+        SELECT $1,k,c::jsonb FROM unnest($2::text[],$3::text[]) AS u(k,c) ON CONFLICT DO NOTHING`,
+      [IMPORT_OP, fresh.map(member => member.key), fresh.map(member => { const { content: _content, ...stored } = member.params!; return JSON.stringify([stored]); })]);
       const stored = await readPending(fresh.map(member => member.key));
       for (const member of fresh) { try { resume(member, stored.get(member.key)!); } catch (error) { refuse(member, error); } }
     }
@@ -245,7 +244,9 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
   });
   if (!cleared.length) return;
   try {
-    await (await engine.groupPublishStore()).deleteImportCheckpoints(IMPORT_OP, cleared.map(member => member.key), cleared.map(member => JSON.stringify([member.stored])));
+    await engine.executeRaw(`DELETE FROM op_checkpoints o USING unnest($2::text[],$3::text[]) AS d(k,c)
+      WHERE o.op=$1 AND o.fingerprint=d.k AND o.completed_keys=d.c::jsonb`,
+    [IMPORT_OP, cleared.map(member => member.key), cleared.map(member => JSON.stringify([member.stored]))]);
   } catch (error) { for (const member of cleared) fail(member.i, error); }
 }
 
@@ -314,7 +315,7 @@ async function unchangedManagedImport(ctx: OperationContext, binding: WorktreeBi
     const row = screeningRequest({ source_id: binding.source_id, source_incarnation: binding.source_incarnation, slug: intent.slug,
       page_id: snapshot.page.id, worktree_id: binding.worktree_id, authority, intent, operation: 'put_page' });
     const prepared = await prepareManagedImportMutation(ctx.engine, row, ctx.config, { snapshot });
-    if ((await inspectUnchanged(ctx.engine, { prepared, snapshot, sourcePath: intent.sourcePath, databaseOnly: false })).admitReason) return false;
+    if ((await inspectUnchanged(ctx.engine, { prepared, snapshot, sourcePath: intent.sourcePath, databaseOnly: !prepared.file })).admitReason) return false;
     await prepared.validate?.(ctx.engine);
     if (intent.plainDirectorySync) await recordPlainDirectoryAgreement(ctx.engine, binding.source_id, binding.source_incarnation, snapshot);
     return true;

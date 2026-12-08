@@ -375,8 +375,6 @@ function recordedMs(v: string | Date | null): number {
 
 /** Link reads that may apply a temporal edge policy. `temporal` absent = every edge, unannotated (reference consumers). */
 export interface LinkReadScope extends PageReadScope {
-  /** `getLinks` only, the engine migration's copy: a page a `needs_rederive` mark hides still answers its links (and as an origin), as the marks themselves travel with the copy. */
-  includeRederiveHidden?: boolean;
   temporal?: EdgeTemporalOpts;
   /** Opt-in keyset page (get_links / get_backlinks ops); unset reads every row, as internal callers need. */
   page?: LinkReadPage;

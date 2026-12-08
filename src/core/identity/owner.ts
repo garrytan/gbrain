@@ -20,8 +20,7 @@ import type { BrainEngine } from '../engine.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { listMembers } from '../access/members.ts';
 import { MEMBER_PAGE_PREFIX, RESERVED_OWNER_SLUG } from '../access/principals.ts';
-import type { ExactIdentityRow } from '../engine-sql/exact-identity.ts';
-import { sortSourcesById, sourceConfigText, sourceRecordsRawConfig } from '../source-rows.ts';
+import { exactIdentityStatement, type ExactIdentityRow } from '../engine-sql/exact-identity.ts';
 import { resolvePersonTypes } from '../schema-pack/entity-types.ts';
 import { isConnectorSourceKind } from '../persistence/connector-kinds.ts';
 
@@ -83,7 +82,12 @@ export async function ownerIdentity(engine: BrainEngine, opts: { member?: string
   };
   for (const m of people) { const e = spelled(m.email); if (e) claim(e, m.id); }
 
-  const sources = await engine.listGoogleSourceMembers();
+  const sources = await engine.executeRaw<{ id: string; account: string | null; members: string[] | null }>(
+    `SELECT s.id, s.config->>'g_account' AS account,
+            (SELECT array_agg(b.member_id ORDER BY b.member_id) FROM access_member_sources b WHERE b.source_id = s.id) AS members
+       FROM sources s
+      WHERE s.archived IS NOT TRUE AND s.config->>'kind' = 'google'
+      ORDER BY s.id`);
   const skipped: SkippedSource[] = [];
   const googleOf = new Map<string, string[]>();
   for (const s of sources) {
@@ -112,7 +116,8 @@ export async function ownerIdentity(engine: BrainEngine, opts: { member?: string
     for (const source_id of ids) identifiers.push({ kind: 'google_account', value: account, source_id });
   }
   if (member) {
-    const links = await engine.listOwnerMemberLinks(member);
+    const links = await engine.executeRaw<{ system: string; external_id: string }>(
+      'SELECT system, external_id FROM access_member_links WHERE member_id = $1 ORDER BY system, external_id', [member]);
     for (const l of links) identifiers.push({ kind: 'member_link', system: l.system, value: l.external_id });
   }
 
@@ -124,16 +129,18 @@ export async function ownerIdentity(engine: BrainEngine, opts: { member?: string
   let pages: Array<{ slug: string; source_id: string }> = [];
   let degraded: OwnerIdentity['degraded'];
   if (emails.length) {
-    const liveSources = sortSourcesById(await sourceRecordsRawConfig(engine));
+    const liveSources = await engine.executeRaw<{ id: string; kind: string | null }>(
+      "SELECT id, config->>'kind' AS kind FROM sources WHERE archived IS NOT TRUE ORDER BY id");
     const sourceIds = liveSources.map(r => r.id);
-    const connectorSources = new Set(liveSources.filter(r => isConnectorSourceKind(sourceConfigText(r.config, 'kind'))).map(r => r.id));
+    const connectorSources = new Set(liveSources.filter(r => isConnectorSourceKind(r.kind)).map(r => r.id));
     const resolved = await resolvePersonTypes(engine, sourceIds);
     if (resolved.status === 'pack_unavailable') degraded = 'person_types_unavailable';
-    const wanted = new Set(emails);
-    pages = (await engine.listExactIdentityCandidates({
+    const { text, params } = exactIdentityStatement({
       probes: { titleKeys: [], titleRaw: '', basenames: [], aliasKeys: [], emails: [...new Set(emails.flatMap(e => [...(spellings.get(e) ?? [e])]))].sort() },
       sourceIds, types: resolved.filter, emailsOnly: true, limit: CANDIDATE_CAP,
-    }))
+    });
+    const wanted = new Set(emails);
+    pages = (await engine.executeRaw<ExactIdentityRow>(text, params))
       .filter(r => frontmatterEmails(r).some(e => wanted.has(e)))
       .map(r => ({ slug: r.slug, source_id: r.source_id }));
     const own = pages.length === 1 ? pages : pages.filter(p => !connectorSources.has(p.source_id));

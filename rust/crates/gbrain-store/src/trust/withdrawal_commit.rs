@@ -19,7 +19,7 @@
 //! that is not an integer and a remote provenance floor the store does not model, as
 //! `memory_mutation_reads` does.
 
-use super::fingerprint::{fact_fingerprint, fact_fingerprint_v1};
+use super::fingerprint::WithdrawalMatcher;
 use super::withdrawals::{at, check_visibility};
 use crate::Store;
 use crate::embeddings::signature_key;
@@ -111,16 +111,11 @@ impl WithdrawnClaimQuery {
     }
 }
 
-/// The two fingerprints of `text` (`gbrain_fact_fingerprint`, `gbrain_fact_fingerprint_v1`), once each.
-fn prints(text: &str) -> Vec<String> {
-    let (a, b) = (fact_fingerprint(text), fact_fingerprint_v1(text));
-    if a == b { vec![a] } else { vec![a, b] }
-}
-
 /// The expired facts of the claim's source and visibility whose claim has the fingerprint `hash`
 /// (either form) and that a withdrawal under `subject` reached: the `LEFT JOIN facts f` rows.
 fn reached_rows(
     read: &dyn KvRead,
+    matcher: &WithdrawalMatcher,
     q: &WithdrawnClaimQuery,
     subject: &str,
     hash: &str,
@@ -129,7 +124,7 @@ fn reached_rows(
     for f in source_rows(read, &q.source_id)? {
         if f.visibility != q.visibility
             || f.expired_at_us.is_none()
-            || !prints(&f.fact).iter().any(|p| p == hash)
+            || !matcher.hashes(&f.fact).iter().any(|p| p == hash)
             || !reached(read, &f, subject)?
         {
             continue;
@@ -292,16 +287,17 @@ impl Store {
         q.check(OP)?;
         check_visibility(OP, &q.visibility)?;
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         // GROUP BY (subject, visibility, withdrawn_at): rows of either fingerprint with one time share a group.
         let mut groups: Vec<(String, i64, bool, bool)> = Vec::new();
         for subject in q.subjects() {
-            for hash in prints(&q.fact) {
+            for hash in matcher.hashes(&q.fact) {
                 let Some(when) = at(&*read, &[&q.source_id, &q.visibility, subject, &hash])? else {
                     continue;
                 };
                 let (mut seen, mut backed) = (false, false);
                 if let Some(floor) = &q.remote_floor {
-                    for f in reached_rows(&*read, q, subject, &hash)? {
+                    for f in reached_rows(&*read, &matcher, q, subject, &hash)? {
                         backed = true;
                         seen = seen || q.seen(&*read, &f, floor)?;
                     }
@@ -334,18 +330,19 @@ impl Store {
             )));
         };
         let read = self.read()?;
-        let print = fact_fingerprint(&q.fact);
+        let matcher = WithdrawalMatcher::load(&*read)?;
+        let print = matcher.current(&q.fact);
         let (mut visible, mut hidden) = (false, false);
         for f in source_rows(&*read, &q.source_id)? {
             if f.visibility != q.visibility
                 || f.expired_at_us.is_none()
-                || fact_fingerprint(&f.fact) != print
+                || matcher.current(&f.fact) != print
             {
                 continue;
             }
             let mut joined = false;
             'w: for subject in q.subjects() {
-                for hash in prints(&f.fact) {
+                for hash in matcher.hashes(&f.fact) {
                     if at(&*read, &[&q.source_id, &f.visibility, subject, &hash])?.is_some()
                         && reached(&*read, &f, subject)?
                     {

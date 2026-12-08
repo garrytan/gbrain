@@ -21,29 +21,23 @@
  *   change re-arms the paid fallback.
  */
 import type { BrainEngine } from '../engine.ts';
-import { answersFromCatalog, catalogTableExists } from '../rust-engine/store-members/catalog.ts';
+import { TERMINAL_AUDIT_SOURCE } from './audit-sources.ts';
 import { CONVERSATION_UNRESOLVED, RELINK_REASONS } from './relink-reasons.ts';
 import { AUTHORED_LINK_SOURCES } from './conversation-entity-hints.ts';
 
 export const PAID_REEXTRACT = 'paid_reextract';
 
-/** The miss reasons a page created at or after the attempt re-arms: every `RELINK_REASONS` entry that is not memoized. */
-export const REARMED_REASONS: string[] = Object.entries(RELINK_REASONS).filter(([, r]) => !r.memoized).map(([code]) => code);
-
-const REARMED = REARMED_REASONS.map(code => `'${code}'`).join(', ');
+const REARMED = Object.entries(RELINK_REASONS).filter(([, r]) => !r.memoized).map(([code]) => `'${code}'`).join(', ');
 
 const AUTHORED = [...AUTHORED_LINK_SOURCES].map(source => `'${source}'`).join(', ');
 
 /**
  * SQL (fact alias `f`): the free relink already tried this row, no page created since has re-armed an unmemoized miss,
  * and (#10588) the row's page gained no authored link since, which hands the relink new hints for any miss.
- * A page stamped in the attempt's own clock tick counts as created since (`>=`): PGLite's clock moves in whole
- * milliseconds, so a strict `>` left a miss memoized for good when the page landed in that millisecond. At worst the
- * relink tries the row once more.
  */
 export const conversationTriedSql = `EXISTS (SELECT 1 FROM fact_relink_attempts a WHERE a.source_id = f.source_id AND a.fact_id = f.id
   AND a.outcome = '${CONVERSATION_UNRESOLVED}'
-  AND NOT (a.reason IN (${REARMED}) AND EXISTS (SELECT 1 FROM pages np WHERE np.source_id = f.source_id AND np.deleted_at IS NULL AND np.created_at >= a.attempted_at))
+  AND NOT (a.reason IN (${REARMED}) AND EXISTS (SELECT 1 FROM pages np WHERE np.source_id = f.source_id AND np.deleted_at IS NULL AND np.created_at > a.attempted_at))
   AND NOT EXISTS (SELECT 1 FROM pages cp JOIN links l ON l.from_page_id = cp.id
     WHERE cp.source_id = f.source_id AND cp.slug = f.source_markdown_slug AND l.link_source IN (${AUTHORED}) AND l.created_at > a.attempted_at)
   AND NOT EXISTS (SELECT 1 FROM pages cp JOIN links l ON l.origin_page_id = cp.id
@@ -53,22 +47,17 @@ export const conversationTriedSql = `EXISTS (SELECT 1 FROM fact_relink_attempts 
 export const conversationPaidSql = `EXISTS (SELECT 1 FROM fact_relink_attempts pa JOIN pages pp ON pp.source_id = pa.source_id AND pp.slug = pa.target_slug AND pp.deleted_at IS NULL
   WHERE pa.source_id = f.source_id AND pa.tier = '${PAID_REEXTRACT}' AND pa.target_slug = f.source_markdown_slug AND pa.reason = COALESCE(pp.content_hash, ''))`;
 
-/**
- * Whether the brain has the `fact_relink_attempts` table. The Rust engine answers from its `facts` capability
- * (rust-engine/store-members/catalog.ts); PGLite and Postgres ask the catalog.
- */
-export async function hasRelinkAttemptsTable(db: BrainEngine): Promise<boolean> {
-  if (answersFromCatalog(db)) return catalogTableExists(db, 'fact_relink_attempts');
-  return db.factRelinkAttemptsTableExists();
-}
-
 /** After a page's extraction completes: its paid-attempt memo for the current content (replacing older ones). */
 export async function recordReextractMemo(db: BrainEngine, sourceId: string, slug: string): Promise<void> {
-  if (!await hasRelinkAttemptsTable(db)) return;
-  const outcome = await db.readReextractOutcomeRow(sourceId, slug);
+  const [table] = await db.executeRaw<{ t: string | null }>(`SELECT to_regclass('fact_relink_attempts')::text AS t`);
+  if (!table?.t) return;
+  const [outcome] = await db.executeRaw<{ id: number | string; hash: string }>(
+    `SELECT f.id, COALESCE(p.content_hash, '') AS hash FROM facts f JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL
+      WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.source = $3 AND f.expired_at IS NULL ORDER BY f.id DESC LIMIT 1`, [sourceId, slug, TERMINAL_AUDIT_SOURCE]);
   if (!outcome) return;
-  await db.deleteFactRelinkMemos(sourceId, PAID_REEXTRACT, slug);
-  await db.upsertFactRelinkAttempt(sourceId,
-    { factId: Number(outcome.id), outcome: PAID_REEXTRACT, reason: outcome.hash, tier: PAID_REEXTRACT, model: null, targetSlug: slug, runId: null },
-    { keepModelAndRun: true });
+  await db.executeRaw(`DELETE FROM fact_relink_attempts WHERE source_id = $1 AND tier = $2 AND target_slug = $3`, [sourceId, PAID_REEXTRACT, slug]);
+  await db.executeRaw(`INSERT INTO fact_relink_attempts (source_id, fact_id, outcome, reason, tier, model, target_slug, run_id, attempted_at)
+    VALUES ($1, $2, $3, $4, $3, NULL, $5, NULL, now())
+    ON CONFLICT (source_id, fact_id) DO UPDATE SET outcome = EXCLUDED.outcome, reason = EXCLUDED.reason, tier = EXCLUDED.tier, target_slug = EXCLUDED.target_slug, attempted_at = EXCLUDED.attempted_at`,
+  [sourceId, Number(outcome.id), PAID_REEXTRACT, outcome.hash, slug]);
 }

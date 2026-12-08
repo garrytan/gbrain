@@ -13,6 +13,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
 import { doctorSource } from './helpers/doctor-source.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { withQueueMembers } from './helpers/queue-engine-members.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import {
   computeOrphanedPrivateQueueCheck,
@@ -20,7 +21,6 @@ import {
   computeWedgedQueueCheck,
 } from '../src/commands/doctor.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { withQueueMembers } from './helpers/queue-engine-members.ts';
 
 let base: PGLiteEngine;
 let pgLike: BrainEngine;
@@ -29,11 +29,10 @@ beforeAll(async () => {
   base = new PGLiteEngine();
   await base.connect({});
   await base.initSchema();
-  // The doctor checks read .kind, .executeRaw, the queue members and the cycle-lock read.
+  // computeWedgedQueueCheck reads .kind and the queue-health members, which run their statements on .executeRaw.
   pgLike = withQueueMembers({
     kind: 'postgres',
     executeRaw: base.executeRaw.bind(base),
-    readCycleLocks: base.readCycleLocks.bind(base),
   }) as unknown as BrainEngine;
 });
 

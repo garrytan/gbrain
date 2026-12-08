@@ -26,7 +26,10 @@ const raced = (error: unknown): null => {
 async function liveSlugAliases(engine: BrainEngine, sourceId: string, targets: string[]): Promise<Map<string, string>> {
   if (!targets.length) return new Map();
   try {
-    const rows = await engine.readLiveSlugAliases(sourceId, targets);
+    const rows = await engine.executeRaw<{ alias_slug: string; canonical_slug: string }>(`SELECT a.alias_slug, a.canonical_slug FROM slug_aliases a
+      WHERE a.source_id=$1 AND a.alias_slug IN (SELECT unnest($2::text[]))
+        AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id=a.source_id AND p.slug=a.alias_slug AND p.deleted_at IS NULL)
+        AND EXISTS (SELECT 1 FROM pages c WHERE c.source_id=a.source_id AND c.slug=a.canonical_slug AND c.deleted_at IS NULL)`, [sourceId, [...new Set(targets)]]);
     return new Map(rows.map(row => [row.alias_slug, row.canonical_slug]));
   } catch (error) {
     if (isMissingSchemaObject(error, 'table', 'slug_aliases')) return new Map();
@@ -36,18 +39,22 @@ async function liveSlugAliases(engine: BrainEngine, sourceId: string, targets: s
 
 interface SourceSlugIndex { count: number; hash: bigint; maxId: number; index: Map<string, string[]> }
 const sourceSlugIndexes = new WeakMap<BrainEngine, Map<string, Promise<SourceSlugIndex | null>>>();
+const SLUG_FINGERPRINT = 'count(*)::int AS n, coalesce(sum(hashtextextended(slug, 0)), 0)::text AS h, coalesce(max(id), 0)::int AS m';
+
 async function refreshSourceSlugIndex(engine: BrainEngine, sourceId: string, state: SourceSlugIndex | null): Promise<SourceSlugIndex> {
   if (state) {
-    const probe = await engine.readSourceSlugProbe(sourceId, state.maxId);
-    const hash = BigInt(probe.hash);
-    if (!probe.added.length && probe.count === state.count && hash === state.hash) return state;
-    if (probe.count === state.count + probe.added.length && hash === state.hash + BigInt(probe.addedHash)) {
-      return { count: probe.count, hash, maxId: probe.maxId, index: buildBasenameIndex(probe.added, state.index) };
+    const [probe] = await engine.executeRaw<{ n: number; h: string; m: number; added: string[]; added_h: string }>(`SELECT ${SLUG_FINGERPRINT},
+      coalesce(array_agg(slug) FILTER (WHERE id > $2), '{}') AS added, coalesce(sum(hashtextextended(slug, 0)) FILTER (WHERE id > $2), 0)::text AS added_h
+      FROM pages WHERE source_id=$1`, [sourceId, state.maxId]);
+    const hash = BigInt(probe!.h);
+    if (!probe!.added.length && probe!.n === state.count && hash === state.hash) return state;
+    if (probe!.n === state.count + probe!.added.length && hash === state.hash + BigInt(probe!.added_h)) {
+      return { count: probe!.n, hash, maxId: probe!.m, index: buildBasenameIndex(probe!.added, state.index) };
     }
   }
-  // afterId 0: every page id is above it, so `added` is every slug.
-  const all = await engine.readSourceSlugProbe(sourceId, 0);
-  return { count: all.count, hash: BigInt(all.hash), maxId: all.maxId, index: buildBasenameIndex(all.added) };
+  const [all] = await engine.executeRaw<{ n: number; h: string; m: number; slugs: string[] }>(
+    `SELECT ${SLUG_FINGERPRINT}, coalesce(array_agg(slug), '{}') AS slugs FROM pages WHERE source_id=$1`, [sourceId]);
+  return { count: all!.n, hash: BigInt(all!.h), maxId: all!.m, index: buildBasenameIndex(all!.slugs) };
 }
 
 /**
@@ -66,6 +73,22 @@ export async function sourceBasenameIndex(engine: BrainEngine, sourceId: string)
 }
 
 /**
+ * Link endpoints by slug: every live page in the origin source, plus other
+ * sources' pages for the slugs the origin lacks or a link names elsewhere ($3).
+ * The origin read and each source's residual read use (source_id, slug).
+ */
+export const LINK_ENDPOINTS_SQL = `WITH own AS (
+    SELECT slug, source_id, type, knowledge_revision,
+      to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso
+    FROM pages WHERE source_id=$1 AND slug=ANY($2::text[]) AND deleted_at IS NULL),
+  elsewhere AS (SELECT array_agg(k) AS refs FROM unnest($2::text[]) k WHERE k=ANY($3::text[]) OR NOT EXISTS (SELECT 1 FROM own WHERE own.slug=k))
+  SELECT slug, source_id, type, knowledge_revision, updated_at_iso FROM own
+  UNION ALL
+  SELECT p.slug, p.source_id, p.type, p.knowledge_revision, NULL::text AS updated_at_iso FROM elsewhere e, sources s, LATERAL (SELECT slug, source_id, type, knowledge_revision
+    FROM pages WHERE source_id=s.id AND slug=ANY(e.refs) AND deleted_at IS NULL OFFSET 0) p
+  WHERE s.id<>$1`;
+
+/**
  * `primeSemantics`: install the pack relation semantics now, during preparation, so apply's
  * replacement does not read them again inside the publication transaction.
  * A stored segmented page (its body unread) is extracted block by block (page-body/segment-links.ts), incrementally:
@@ -80,7 +103,9 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
   // One settings snapshot for the whole extraction; publication validates it (derived-links.ts). An unreadable
   // setting leaves the page's links unpublished (stale) rather than extracted under defaults.
   const settings: LineGrammarSettings | null = await readLineGrammarSettings(engine).catch(() => null);
+  const policy = await loadLinkSourcePolicy(engine, sourceId);
   const opts = { globalBasename: await isGlobalBasenameEnabled(engine),
+    ...(policy.skipBodyLinks ? { skipBodyLinks: true } : {}),
     lineGrammar: { enabled: settings?.enabled ?? false, allowUndeclaredTypes: settings?.allowUndeclaredTypes ?? false },
     pack: (await loadActivePackForLocalEngine(engine, { sourceId }))?.manifest ?? null };
   if (!opts.pack || !settings) return { pageKeys: [{ sourceId, slug }], attendanceComplete: true, settings,
@@ -100,17 +125,21 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
     return extractSegmentedPageLinks(engine, segmented, resolver, { ...o, roleText });
   };
   const referenced = new Set([slug]);
-  const initial = await extract({ ...opts, onResolvedFrontmatterTarget: target => referenced.add(target) });
+  const foreignTargets = new Set<string>();
+  const initial = await extract({ ...opts, onResolvedFrontmatterTarget: (target, targetSrc) => {
+    referenced.add(target);
+    if (targetSrc && targetSrc !== sourceId) foreignTargets.add(target);
+  } });
   // A link written against a renamed page's old slug follows its slug alias, like get_page does.
   const aliases = await liveSlugAliases(engine, sourceId, initial.candidates.map(c => c.targetSlug));
   const retarget = <T extends { targetSlug: string; targetSourceId?: string }>(c: T): T =>
     aliases.has(c.targetSlug) && (c.targetSourceId ?? sourceId) === sourceId ? { ...c, targetSlug: aliases.get(c.targetSlug)! } : c;
   const keys = [...new Set([...referenced, ...initial.candidates.map(retarget).flatMap(c => [c.targetSlug, c.fromSlug ?? slug])])].sort();
+  for (const c of initial.candidates) if (c.targetSourceId && c.targetSourceId !== sourceId) foreignTargets.add(c.targetSlug);
   // Another source's same-slug page only decides a slug the origin lacks (a counted cross_source drop) or one a link names there.
-  const endpointRows = await engine.listLinkEndpointPages(sourceId, keys,
-    [...new Set(initial.candidates.filter(c => c.targetSourceId && c.targetSourceId !== sourceId).map(c => c.targetSlug))]);
+  const endpointRows = await engine.executeRaw<{ slug: string; source_id: string; type: string; knowledge_revision: string; updated_at_iso?: string | null }>(LINK_ENDPOINTS_SQL,
+    [sourceId, keys, [...foreignTargets]]);
   const endpoints = indexLinkSources(endpointRows);
-  const policy = await loadLinkSourcePolicy(engine, sourceId);
   const metadata = new Map(endpointRows.map(row => [`${row.source_id}\0${row.slug}`, row]));
   endpoints.allSlugs.add(slug);
   endpoints.slugToSources.set(slug, [...new Set([sourceId, ...(endpoints.slugToSources.get(slug) ?? [])])]);

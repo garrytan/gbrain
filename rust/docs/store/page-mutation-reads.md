@@ -10,7 +10,7 @@ caller ran). The store answers from the page and version records the other famil
 
 | Member | Returns |
 | --- | --- |
-| `brain.readStoredPageHead(sourceId, slug)` | `{ id, type, trust_tier, title, frontmatter, body_storage }` of the page at the slug in the source, a soft-deleted page too (the statement has no `deleted_at` filter), or null. `body_storage` reads `inline` for a page that is not segmented. A record the store never stamped reads `trust_tier` as `unknown`, the column default. A remote `put_page` unquotes a page's own quoted read against it |
+| `brain.readStoredPageHead(sourceId, slug)` | `{ type, trust_tier, title, frontmatter }` of the page at the slug in the source, a soft-deleted page too (the statement has no `deleted_at` filter), or null. A record the store never stamped reads `trust_tier` as `unknown`, the column default. A remote `put_page` unquotes a page's own quoted read against it |
 | `brain.readVersionSourcePath(versionId, pageId)` | The version's `source_path` when the version belongs to the page, else null. A `revert_version` on an unclaimed rooted source whose current revision has no file is judged file-backed by it |
 
 The enforced member CLI (`GBRAIN_ENFORCED_MEMBER`, `src/cli/enforced-member.ts`) reads four more things around a write; the SQL is in the same
@@ -34,7 +34,7 @@ remote read (`page_hidden`). `readHiddenPageSlugs` (the output guard) serves a l
 
 A labelled-only member's read of an existing page is served and equal to PGLite and Postgres: it reads true for a page that names the member (or one of
 its identities, or a folder rule it satisfies), false for one that does not, null for no row, soft-deleted rows included (row ec05-1 of
-`internal/docs/designs/RUST_ENGINE.md`). Tests: `crates/gbrain-store/tests/enforced_member_reads.rs`,
+`docs/designs/RUST_ENGINE.md`). Tests: `crates/gbrain-store/tests/enforced_member_reads.rs`,
 `test/engine-parity/enforced-member-reads.test.ts`, `test/enforced-member-store-refusals.test.ts`, `test/token-member-cli-parity.serial.test.ts`.
 
 `capture --file` reads the source's local path through `readSourceLocalPath`, the member

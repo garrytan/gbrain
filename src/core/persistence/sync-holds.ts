@@ -60,19 +60,14 @@ export { CARRIED_SAMPLE, carriedHolds, heldDriftPreviewArgv, mirrorDatabaseOnlyH
 import { HOLD_ATTEMPTS_NEEDS_HUMAN, HOLD_ESCALATE_MS } from './sync-fault-class.ts';
 import { retiredSyncSetting, type RetiredSyncKeyName } from '../sync-config-keys.ts';
 
-import { GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP } from '../engine-sql/persistence-journal.ts';
-import * as holdStore from '../engine-sql/sync-hold-store.ts';
-import { GIT_HOLD_SUMMARY_COUNTERS as SUMMARY_COUNTERS, SYNC_CONVERSION_KEEP, SYNC_CONVERSION_OP, gitHoldFingerprint, summaryFingerprint, type GitHoldSummaryWeights as SummaryWeights, type SyncConversion } from '../engine-sql/sync-hold-store.ts';
-export { gitHoldFingerprint, summaryFingerprint } from '../engine-sql/sync-hold-store.ts';
-import { requestGitHoldRetry as requestGitHoldRetryOver } from '../engine-sql/git-holds.ts';
-import { GIT_HOLD_RETRY_OP, readGitHoldRecords as readGitHoldRecordsOver, readGitHoldRetryRequest as readGitHoldRetryRequestOver, readGitHoldReportInputs as readGitHoldReportInputsOver, type GitHoldRecordsQuery, type GitHoldReportInputs } from '../engine-sql/sync-hold-reads.ts';
-export { GIT_HOLD_OP, GIT_HOLD_RETRY_OP, GIT_HOLD_SUMMARY_OP };
-import { SYNC_IMPORT_PROVENANCE_OP } from './sync-pass-pages-sql.ts';
-import { syncRows } from '../engine-sql/managed-sync-store.ts';
-export { SYNC_IMPORT_PROVENANCE_OP };
+export const GIT_HOLD_OP = 'sync-hold';
+export const GIT_HOLD_SUMMARY_OP = 'sync-hold-summary';
+export const GIT_HOLD_RETRY_OP = 'sync-hold-retry';
+export const SYNC_IMPORT_PROVENANCE_OP = 'sync-import-provenance';
 /** One row per source incarnation: the blocked requests recent managed syncs converted in place. */
-export { SYNC_CONVERSION_KEEP, SYNC_CONVERSION_OP, type SyncConversion };
+export const SYNC_CONVERSION_OP = 'sync-conversions';
 /** How many conversions the log keeps per source. */
+export const SYNC_CONVERSION_KEEP = 20;
 /** Default for `GBRAIN_SYNC_HOLD_CAP`: how many holds a result lists in detail. Storage is never capped. */
 export const GIT_HOLD_CAP = 500;
 export const GIT_HOLD_ESCALATE_COUNT = 50;
@@ -81,19 +76,6 @@ export const GIT_HOLD_ESCALATE_PCT = 5;
 export const GIT_HOLD_ESCALATE_MIN_SCREENED = 40;
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
-/** The hold store's typed members (engine-sql/sync-hold-store.ts); an executeRaw-only view runs the same statements. */
-type HoldStoreMember = 'lockGitHoldSummary' | 'adjustGitHoldSummary' | 'readGitHoldRow' | 'writeGitHoldRow' | 'replaceGitHoldRow' | 'deleteGitHoldRow' | 'countGitHolds'
-  | 'readGitHoldListingRows' | 'readGitHoldCodeCountRows' | 'readGitImageHoldCountRows' | 'readSyncConversionRows';
-type HoldStore = Exec & Partial<Pick<BrainEngine, HoldStoreMember>>;
-/** An engine (its typed readGitHoldRecords) or an executeRaw-only view of one. */
-type HoldsReader = Pick<BrainEngine, 'readGitHoldRecords'> | Exec;
-/** An engine (its typed readGitHoldRetryRequest) or an executeRaw-only view of one. */
-type RetryReader = Pick<BrainEngine, 'readGitHoldRetryRequest'> | Exec;
-/** An engine (its typed readGitHoldReportInputs and readGitHoldRecords) or an executeRaw-only view of one; the fence auto-repair read still needs executeRaw. */
-type ReportReader = Pick<BrainEngine, 'readGitHoldReportInputs' | 'readGitHoldRecords' | 'executeRaw'> | Exec;
-
-const readGitHoldReportInputsFor = (engine: ReportReader, sourceId: string, fingerprint: string): Promise<GitHoldReportInputs> =>
-  'readGitHoldReportInputs' in engine ? engine.readGitHoldReportInputs(sourceId, fingerprint) : readGitHoldReportInputsOver(engine, sourceId, fingerprint);
 
 export type GitHoldCode = ContentRefusal['code'] | 'rename_held' | 'parser_regression' | 'managed_image_sync_unsupported' | 'concurrent_write' | 'preparation_stalled' | 'worktree_dirty' | 'file_drift'
   | 'legacy_slug_conflict' | 'write_interrupted' | 'origin_conflict'
@@ -337,9 +319,20 @@ export interface GitHoldItem {
   docs: string;
 }
 
+export function gitHoldFingerprint(sourceId: string, incarnation: string, path: string): string {
+  return `${sourceId}:${incarnation}:${path}`;
+}
+
+export const summaryFingerprint = (sourceId: string, incarnation: string) => `${sourceId}:${incarnation}`;
+
 /** Locks the source's summary row (creating it), so hold writes of one source serialize. */
-function lockSummary(tx: HoldStore, sourceId: string, incarnation: string): Promise<number> {
-  return tx.lockGitHoldSummary ? tx.lockGitHoldSummary(sourceId, incarnation) : holdStore.lockGitHoldSummary(tx, sourceId, incarnation);
+async function lockSummary(tx: Exec, sourceId: string, incarnation: string): Promise<number> {
+  const [row] = await tx.executeRaw<{ count: number | string }>(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
+      VALUES($1,$2,jsonb_build_array(jsonb_build_object('source_id',$3::text,'incarnation',$4::text,'count',0,'stale',0)))
+    ON CONFLICT(op,fingerprint) DO UPDATE SET updated_at=now()
+    RETURNING COALESCE((completed_keys->0->>'count')::int,0) AS count`,
+  [GIT_HOLD_SUMMARY_OP, summaryFingerprint(sourceId, incarnation), sourceId, incarnation]);
+  return Number(row?.count ?? 0);
 }
 
 /**
@@ -348,8 +341,13 @@ function lockSummary(tx: HoldStore, sourceId: string, incarnation: string): Prom
  * `concurrent` the #6194 `concurrent_write` holds; `stalled` the #6278 `preparation_stalled` holds; `dirty` the #6340 `worktree_dirty` holds;
  * `drift` the #6712 `file_drift` holds, which never escalate (each is a database edit a person decides on, not a generator fault).
  */
-function adjustSummary(tx: HoldStore, sourceId: string, incarnation: string, delta: number, weights: SummaryWeights): Promise<void> {
-  return tx.adjustGitHoldSummary ? tx.adjustGitHoldSummary(sourceId, incarnation, delta, weights) : holdStore.adjustGitHoldSummary(tx, sourceId, incarnation, delta, weights);
+const SUMMARY_COUNTERS = ['stale', 'images', 'fences', 'concurrent', 'stalled', 'dirty', 'drift'] as const;
+type SummaryWeights = Record<typeof SUMMARY_COUNTERS[number], number>;
+async function adjustSummary(tx: Exec, sourceId: string, incarnation: string, delta: number, weights: SummaryWeights): Promise<void> {
+  const pairs = SUMMARY_COUNTERS.map((name, i) => `'${name}',GREATEST(0,COALESCE((completed_keys->0->>'${name}')::int,0)+$${i + 4}::int)`).join(',');
+  await tx.executeRaw(`UPDATE op_checkpoints SET completed_keys=jsonb_build_array((completed_keys->0)||jsonb_build_object(
+      'count',GREATEST(0,COALESCE((completed_keys->0->>'count')::int,0)+$3::int),${pairs})),updated_at=now() WHERE op=$1 AND fingerprint=$2`,
+  [GIT_HOLD_SUMMARY_OP, summaryFingerprint(sourceId, incarnation), delta, ...SUMMARY_COUNTERS.map(name => weights[name])]);
 }
 
 const staleWeight = (record: Pick<GitHoldRecord, 'page_id'> | null) => record && record.page_id !== null ? 1 : 0;
@@ -362,30 +360,21 @@ const driftWeight = (record: Pick<GitHoldRecord, 'code'> | null) => record?.code
 const weightsOf = (record: Pick<GitHoldRecord, 'code' | 'page_id'>, sign = 1): SummaryWeights => ({ stale: sign * staleWeight(record), images: sign * imageWeight(record),
   fences: sign * fenceWeight(record), concurrent: sign * concurrentWeight(record), stalled: sign * stalledWeight(record), dirty: sign * dirtyWeight(record), drift: sign * driftWeight(record) });
 
-function readRow(tx: HoldStore, sourceId: string, incarnation: string, path: string): Promise<GitHoldRecord | null> {
-  return tx.readGitHoldRow ? tx.readGitHoldRow<GitHoldRecord>(sourceId, incarnation, path) : holdStore.readGitHoldRow<GitHoldRecord>(tx, sourceId, incarnation, path);
+async function readRow(tx: Exec, sourceId: string, incarnation: string, path: string): Promise<GitHoldRecord | null> {
+  const [row] = await tx.executeRaw<{ record: GitHoldRecord }>('SELECT completed_keys->0 AS record FROM op_checkpoints WHERE op=$1 AND fingerprint=$2',
+    [GIT_HOLD_OP, gitHoldFingerprint(sourceId, incarnation, path)]);
+  return row?.record ?? null;
 }
 
-function writeRow(tx: HoldStore, record: GitHoldRecord): Promise<void> {
-  return tx.writeGitHoldRow ? tx.writeGitHoldRow(record.source_id, record.incarnation, record.path, record)
-    : holdStore.writeGitHoldRow(tx, record.source_id, record.incarnation, record.path, record);
-}
-
-function replaceRow(tx: HoldStore, input: { sourceId: string; incarnation: string; path: string }, expected: GitHoldRecord, next: GitHoldRecord): Promise<boolean> {
-  return tx.replaceGitHoldRow ? tx.replaceGitHoldRow(input.sourceId, input.incarnation, input.path, expected, next)
-    : holdStore.replaceGitHoldRow(tx, input.sourceId, input.incarnation, input.path, expected, next);
-}
-
-function deleteRow(tx: HoldStore, input: { sourceId: string; incarnation: string; path: string }): Promise<void> {
-  return tx.deleteGitHoldRow ? tx.deleteGitHoldRow(input.sourceId, input.incarnation, input.path) : holdStore.deleteGitHoldRow(tx, input.sourceId, input.incarnation, input.path);
-}
+/** GBRA-542: the hold record as readers return it, marked when its source is a read-only mirror (`s`: the sources row). */
+const READ_HOLD_RECORD_SQL = `CASE WHEN COALESCE(s.config->>'mirror_read_only','false')='true' THEN jsonb_set(h.completed_keys->0,'{read_only_checkout}','true'::jsonb) ELSE h.completed_keys->0 END`;
 
 /**
  * Records or replaces a hold. Call it inside the transaction that advances the
  * run past the file. Idempotent on (path, upstream_version); returns `skipped`
  * when a newer run already wrote this path's hold.
  */
-export async function writeGitHold(tx: Exec & Pick<BrainEngine, 'readOpCheckpointRecord'>, input: Omit<GitHoldRecord, 'version' | 'held_at' | 'updated_at'>): Promise<'inserted' | 'updated' | 'skipped'> {
+export async function writeGitHold(tx: Exec, input: Omit<GitHoldRecord, 'version' | 'held_at' | 'updated_at'>): Promise<'inserted' | 'updated' | 'skipped'> {
   await lockSummary(tx, input.source_id, input.incarnation);
   const existing = await readRow(tx, input.source_id, input.incarnation, input.path);
   if (existing && existing.observed_at > input.observed_at) return 'skipped';
@@ -399,7 +388,9 @@ export async function writeGitHold(tx: Exec & Pick<BrainEngine, 'readOpCheckpoin
     ...(existing.meta.content_repair && !input.meta.content_repair ? { content_repair: existing.meta.content_repair } : {}) } : {};
   const record: GitHoldRecord = { version: 1, ...input, meta: { ...kept, ...(keepDeleted ? { keep_deleted: keepDeleted } : {}), ...input.meta, attempts, ...escalationStamps(existing, input, now) },
     held_at: existing && existing.upstream_version === input.upstream_version && existing.code === input.code ? existing.held_at : now, updated_at: now };
-  await writeRow(tx, record);
+  await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
+    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
+  [GIT_HOLD_OP, gitHoldFingerprint(input.source_id, input.incarnation, input.path), JSON.stringify([record])]);
   if (existing) {
     const next = weightsOf(input), prior = weightsOf(existing);
     if (SUMMARY_COUNTERS.some(name => next[name] !== prior[name])) {
@@ -458,7 +449,10 @@ async function rewriteHoldMeta(tx: Exec, input: { sourceId: string; incarnation:
   if (!meta) return null;
   const now = new Date().toISOString();
   const record: GitHoldRecord = { ...existing, meta: { ...existing.meta, ...escalationStamps(existing, existing, now), ...meta }, updated_at: now };
-  return await replaceRow(tx, input, existing, record) ? record : null;
+  const rows = await tx.executeRaw(`UPDATE op_checkpoints SET completed_keys=$3::text::jsonb, updated_at=now()
+      WHERE op=$1 AND fingerprint=$2 AND completed_keys=$4::text::jsonb RETURNING 1`,
+  [GIT_HOLD_OP, gitHoldFingerprint(input.sourceId, input.incarnation, input.path), JSON.stringify([record]), JSON.stringify([existing])]);
+  return rows.length ? record : null;
 }
 
 /**
@@ -476,12 +470,12 @@ export function recordKeepDeleted(tx: Exec, input: { sourceId: string; incarnati
  * run doing it, so an older run never clears a newer hold.
  */
 export async function clearGitHold(tx: Exec, input: { sourceId: string; incarnation: string; path: string; observedAt: string }): Promise<boolean> {
-  // An unlocked look first, so a path with no hold takes no summary lock.
-  if (!await readRow(tx, input.sourceId, input.incarnation, input.path)) return false;
+  const [any] = await tx.executeRaw('SELECT 1 FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [GIT_HOLD_OP, gitHoldFingerprint(input.sourceId, input.incarnation, input.path)]);
+  if (!any) return false;
   await lockSummary(tx, input.sourceId, input.incarnation);
   const existing = await readRow(tx, input.sourceId, input.incarnation, input.path);
   if (!existing || existing.observed_at > input.observedAt) return false;
-  await deleteRow(tx, input);
+  await tx.executeRaw('DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [GIT_HOLD_OP, gitHoldFingerprint(input.sourceId, input.incarnation, input.path)]);
   await adjustSummary(tx, input.sourceId, input.incarnation, -1, weightsOf(existing, -1));
   return true;
 }
@@ -497,24 +491,9 @@ export async function clearDeletionHold(tx: Exec, input: { sourceId: string; inc
   return clearGitHold(tx, { ...input, observedAt: hold.observed_at });
 }
 
-/** GBRA-133: a deleted-side `file_drift` or a `concurrent_write` hold whose file is gone from the level and the disk (sync-pass.ts `deletionCandidates`). */
-export interface DeletionCandidate { path: string; page_id: number | null; slug: string | null }
-
-/**
- * GBRA-133: the candidates whose page is no longer live (no live page has its id or its slug), so both sides of the held
- * deletion agree and the stamp releases the hold. One statement; none without candidates.
- */
-export async function settledDeletionHolds(tx: Exec, sourceId: string, candidates: readonly DeletionCandidate[] | undefined): Promise<string[]> {
-  if (!candidates?.length) return [];
-  const live = await syncRows<{ id: string; slug: string }>(tx, 'settled_live_pages',
-    [sourceId, candidates.flatMap(c => c.page_id === null ? [] : [c.page_id]), candidates.flatMap(c => c.slug === null ? [] : [c.slug])]);
-  const ids = new Set(live.map(row => row.id)), slugs = new Set(live.map(row => row.slug));
-  return candidates.filter(c => (c.page_id === null || !ids.has(String(c.page_id))) && (c.slug === null || !slugs.has(c.slug))).map(c => c.path);
-}
-
 /** GST-2568: the fingerprints of a source's holds; a managed pass reads them before it runs to count the holds it released (`releasedHoldCount`). */
 export async function sourceHoldFingerprints(engine: Exec, sourceId: string): Promise<Set<string>> {
-  const rows = await syncRows<{ fingerprint: string }>(engine, 'hold_fingerprints', [GIT_HOLD_OP, sourceId]);
+  const rows = await engine.executeRaw<{ fingerprint: string }>("SELECT fingerprint FROM op_checkpoints WHERE op=$1 AND completed_keys->0->>'source_id'=$2", [GIT_HOLD_OP, sourceId]);
   return new Set(rows.map(row => row.fingerprint));
 }
 
@@ -529,15 +508,18 @@ export async function releasedHoldCount(engine: Exec, sourceId: string, before: 
 export async function heldGitPaths(tx: Exec, sourceId: string, incarnation: string, paths: readonly string[]): Promise<Set<string>> {
   if (!paths.length) return new Set();
   const byPrint = new Map(paths.map(path => [gitHoldFingerprint(sourceId, incarnation, path), path]));
-  const rows = await syncRows<{ fingerprint: string }>(tx, 'held_fingerprints', [GIT_HOLD_OP, [...byPrint.keys()]]);
+  const rows = await tx.executeRaw<{ fingerprint: string }>('SELECT fingerprint FROM op_checkpoints WHERE op=$1 AND fingerprint=ANY($2::text[])', [GIT_HOLD_OP, [...byPrint.keys()]]);
   return new Set(rows.map(row => byPrint.get(row.fingerprint)!));
 }
 /**
  * #6188: records on a fence hold why the last repair left it held (the repair kind and the maintenance phase call it),
  * without touching its observation time or counts. False when the hold is gone or is not a fence hold.
  */
-export async function recordFenceHoldRepair(engine: HoldStore, input: { sourceId: string; incarnation: string; path: string; state: FenceHoldRepairState }): Promise<boolean> {
-  return setHoldMeta(engine, input, record => record.code === 'invalid_fence', 'fence_repair', input.state);
+export async function recordFenceHoldRepair(engine: Exec, input: { sourceId: string; incarnation: string; path: string; state: FenceHoldRepairState }): Promise<boolean> {
+  const rows = await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,meta,fence_repair}',$3::text::jsonb),updated_at=now()
+    WHERE op=$1 AND fingerprint=$2 AND completed_keys->0->>'code'='invalid_fence' RETURNING 1`,
+  [GIT_HOLD_OP, gitHoldFingerprint(input.sourceId, input.incarnation, input.path), JSON.stringify(input.state)]);
+  return rows.length === 1;
 }
 
 /**
@@ -545,55 +527,45 @@ export async function recordFenceHoldRepair(engine: HoldStore, input: { sourceId
  * bytes it judged (`upstreamVersion`, the hold's `upstream_version`): a hold re-written for changed bytes is left alone.
  * Observation time and counts are untouched. False when the hold is gone, holds other bytes or has another code.
  */
-export async function recordContentHoldRepair(engine: HoldStore, input: { sourceId: string; incarnation: string; path: string; upstreamVersion: string | null; state: ContentHoldRepairState }): Promise<boolean> {
-  return setHoldMeta(engine, input, record => record.code === 'frontmatter_slug_conflict' && (record.upstream_version ?? null) === input.upstreamVersion,
-    'content_repair', input.state);
+export async function recordContentHoldRepair(engine: Exec, input: { sourceId: string; incarnation: string; path: string; upstreamVersion: string | null; state: ContentHoldRepairState }): Promise<boolean> {
+  const rows = await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,meta,content_repair}',$3::text::jsonb),updated_at=now()
+    WHERE op=$1 AND fingerprint=$2 AND completed_keys->0->>'code'='frontmatter_slug_conflict' AND completed_keys->0->>'upstream_version' IS NOT DISTINCT FROM $4 RETURNING 1`,
+  [GIT_HOLD_OP, gitHoldFingerprint(input.sourceId, input.incarnation, input.path), JSON.stringify(input.state), input.upstreamVersion]);
+  return rows.length === 1;
 }
 
-/**
- * Sets one key of a hold's `meta` while `matches` holds, through the typed hold row (read, then a replace only while the
- * row is still what was read; a row that moved meanwhile is read again). The row's observation time and counts are kept.
- */
-async function setHoldMeta(engine: HoldStore, input: { sourceId: string; incarnation: string; path: string }, matches: (record: GitHoldRecord) => boolean,
-  key: 'fence_repair' | 'content_repair', value: object): Promise<boolean> {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const record = await readRow(engine, input.sourceId, input.incarnation, input.path);
-    if (!record || !matches(record)) return false;
-    const next = { ...record, meta: { ...(record.meta ?? {}), [key]: value } } as GitHoldRecord;
-    if (await replaceRow(engine, input, record, next)) return true;
-  }
-  return false;
-}
-
-export async function readGitHold(engine: HoldStore & Partial<Pick<BrainEngine, 'readGitHoldReportInputs'>>, sourceId: string, incarnation: string, path: string): Promise<GitHoldRecord | null> {
-  const record = await readRow(engine, sourceId, incarnation, path);
-  if (!record) return null;
-  // The record marks a read-only mirror (GBRA-542); the source's mirror flag is the typed report input's, read only for a hold that exists.
-  const { mirror } = await readGitHoldReportInputsFor(engine, sourceId, summaryFingerprint(sourceId, incarnation));
-  return mirror === 'true' ? { ...record, read_only_checkout: true } : record;
+export async function readGitHold(engine: Exec, sourceId: string, incarnation: string, path: string): Promise<GitHoldRecord | null> {
+  const [row] = await engine.executeRaw<{ record: GitHoldRecord }>(`SELECT ${READ_HOLD_RECORD_SQL} AS record FROM op_checkpoints h LEFT JOIN sources s ON s.id=$3
+    WHERE h.op=$1 AND h.fingerprint=$2`, [GIT_HOLD_OP, gitHoldFingerprint(sourceId, incarnation, path), sourceId]);
+  return row?.record ?? null;
 }
 
 /** #5493: unsupported-image holds per source's current incarnation (sources with none are absent); they never escalate. */
-export async function readGitImageHoldCounts(engine: HoldStore, sourceIds: string[]): Promise<Map<string, number>> {
+export async function readGitImageHoldCounts(engine: Exec, sourceIds: string[]): Promise<Map<string, number>> {
   if (!sourceIds.length) return new Map();
-  const rows = engine.readGitImageHoldCountRows ? await engine.readGitImageHoldCountRows(sourceIds) : await holdStore.readGitImageHoldCountRows(engine, sourceIds);
-  return new Map(rows.map(row => [row.source_id, row.images]));
+  const rows = await engine.executeRaw<{ source_id: string; images: number | string }>(`SELECT s.id AS source_id, COALESCE((h.completed_keys->0->>'images')::int,0) AS images
+    FROM op_checkpoints h JOIN sources s ON h.fingerprint=s.id||':'||s.incarnation::text
+    WHERE h.op=$1 AND s.id=ANY($2::text[]) AND COALESCE((h.completed_keys->0->>'images')::int,0)>0`, [GIT_HOLD_SUMMARY_OP, sourceIds]);
+  return new Map(rows.map(row => [row.source_id, Number(row.images)]));
 }
 
 /** Outstanding holds of the source's current incarnation (one indexed read). */
-export function countGitHolds(engine: HoldStore, sourceId: string, incarnation: string): Promise<number> {
-  return engine.countGitHolds ? engine.countGitHolds(sourceId, incarnation) : holdStore.countGitHolds(engine, sourceId, incarnation);
+export async function countGitHolds(engine: Exec, sourceId: string, incarnation: string): Promise<number> {
+  const [row] = await engine.executeRaw<{ count: number | string }>("SELECT COALESCE((completed_keys->0->>'count')::int,0) AS count FROM op_checkpoints WHERE op=$1 AND fingerprint=$2",
+    [GIT_HOLD_SUMMARY_OP, summaryFingerprint(sourceId, incarnation)]);
+  return Number(row?.count ?? 0);
 }
 
 /**
  * Git-source holds of each source's current incarnation (sources with none are
  * omitted). Connector holds are read by `readAllSourceHolds`; only `sources
- * status` and `sources retry-held` merge the two. Reads through the typed
- * readGitHoldRecords member when the engine has it (a Rust brain), else the same
- * statement over an executeRaw-only view.
+ * status` and `sources retry-held` merge the two.
  */
-export async function readGitSourceHolds(engine: HoldsReader, opts: GitHoldRecordsQuery = {}): Promise<GitSourceHolds[]> {
-  const rows = 'readGitHoldRecords' in engine ? await engine.readGitHoldRecords<GitHoldRecord>(opts) : await readGitHoldRecordsOver<GitHoldRecord>(engine, opts);
+export async function readGitSourceHolds(engine: Exec, opts: { sourceIds?: string[]; runId?: string } = {}): Promise<GitSourceHolds[]> {
+  const rows = await engine.executeRaw<{ record: GitHoldRecord }>(`SELECT ${READ_HOLD_RECORD_SQL} AS record FROM op_checkpoints h
+    JOIN sources s ON s.id=h.completed_keys->0->>'source_id' AND s.incarnation::text=h.completed_keys->0->>'incarnation'
+    WHERE h.op=$1 AND ($2::text[] IS NULL OR s.id=ANY($2::text[])) AND ($3::text IS NULL OR h.completed_keys->0->>'run_id'=$3)
+    ORDER BY s.id,h.fingerprint`, [GIT_HOLD_OP, opts.sourceIds ?? null, opts.runId ?? null]);
   const out = new Map<string, GitSourceHolds>();
   for (const { record } of rows) {
     const entry = out.get(record.source_id) ?? { sourceId: record.source_id, incarnation: record.incarnation, count: 0, holds: [] };
@@ -608,10 +580,17 @@ export async function readGitSourceHolds(engine: HoldsReader, opts: GitHoldRecor
  * (its summary row) and its first `limit` holds in path order, limited in SQL
  * so a source with 20k holds never loads them all.
  */
-export async function readGitHoldListing(engine: HoldStore, sourceIds: string[], limit: number): Promise<GitSourceHolds[]> {
+export async function readGitHoldListing(engine: Exec, sourceIds: string[], limit: number): Promise<GitSourceHolds[]> {
   if (!sourceIds.length) return [];
-  const rows = engine.readGitHoldListingRows ? await engine.readGitHoldListingRows<GitHoldRecord>(sourceIds, limit)
-    : await holdStore.readGitHoldListingRows<GitHoldRecord>(engine, sourceIds, limit);
+  const rows = await engine.executeRaw<{ source_id: string; incarnation: string; count: number | string; record: GitHoldRecord | null }>(`SELECT s.id AS source_id,
+      s.incarnation::text AS incarnation, COALESCE((sm.completed_keys->0->>'count')::int,0) AS count, h.record
+    FROM sources s
+    JOIN op_checkpoints sm ON sm.op=$1 AND sm.fingerprint=s.id||':'||s.incarnation::text
+    LEFT JOIN LATERAL (SELECT x.fingerprint, CASE WHEN COALESCE(s.config->>'mirror_read_only','false')='true' THEN jsonb_set(x.completed_keys->0,'{read_only_checkout}','true'::jsonb) ELSE x.completed_keys->0 END AS record FROM op_checkpoints x
+      WHERE x.op=$2 AND x.completed_keys->0->>'source_id'=s.id AND x.completed_keys->0->>'incarnation'=s.incarnation::text
+      ORDER BY x.fingerprint LIMIT $4) h ON true
+    WHERE s.id=ANY($3::text[]) AND COALESCE((sm.completed_keys->0->>'count')::int,0)>0
+    ORDER BY s.id, h.fingerprint`, [GIT_HOLD_SUMMARY_OP, GIT_HOLD_OP, sourceIds, Math.max(0, Math.floor(limit))]);
   const out = new Map<string, GitSourceHolds>();
   for (const row of rows) {
     const entry = out.get(row.source_id) ?? { sourceId: row.source_id, incarnation: row.incarnation, count: Number(row.count), holds: [] };
@@ -622,11 +601,13 @@ export async function readGitHoldListing(engine: HoldStore, sourceIds: string[],
 }
 
 /** GST-2843: each listed source's holds counted per code, over every hold of its current incarnation (not a listing's first rows). */
-export async function readGitHoldCodeCounts(engine: HoldStore, sourceIds: string[]): Promise<Map<string, Record<string, number>>> {
+export async function readGitHoldCodeCounts(engine: Exec, sourceIds: string[]): Promise<Map<string, Record<string, number>>> {
   const out = new Map<string, Record<string, number>>();
   if (!sourceIds.length) return out;
-  const rows = engine.readGitHoldCodeCountRows ? await engine.readGitHoldCodeCountRows(sourceIds) : await holdStore.readGitHoldCodeCountRows(engine, sourceIds);
-  for (const row of rows) out.set(row.source_id, { ...out.get(row.source_id), [String(row.code)]: row.n });
+  const rows = await engine.executeRaw<{ source_id: string; code: string; n: number | string }>(`SELECT s.id AS source_id, x.completed_keys->0->>'code' AS code, count(*) AS n
+    FROM sources s JOIN op_checkpoints x ON x.op=$1 AND x.completed_keys->0->>'source_id'=s.id AND x.completed_keys->0->>'incarnation'=s.incarnation::text
+    WHERE s.id=ANY($2::text[]) GROUP BY 1,2`, [GIT_HOLD_OP, sourceIds]);
+  for (const row of rows) out.set(row.source_id, { ...out.get(row.source_id), [row.code]: Number(row.n) });
   return out;
 }
 
@@ -641,7 +622,8 @@ export async function holdBasisMoved(engine: Pick<BrainEngine, 'executeRaw'>, so
     ? hold.meta.keep_deleted : undefined;
   const watched = paths.flatMap(path => { const hold = holds.get(path); return hold?.code === 'concurrent_write' && hold.page_id != null && hold.meta.page_revision ? [Number(hold.page_id)]
     : kept(hold) ? [Number(kept(hold)!.page_id)] : []; });
-  const rows = watched.length ? await syncRows<{ id: number; revision: string; deleted: boolean }>(engine, 'pages_basis', [sourceId, watched]) : [];
+  const rows = watched.length ? await engine.executeRaw<{ id: number; revision: string; deleted: boolean }>('SELECT id, knowledge_revision::text AS revision, deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id=$1 AND id=ANY($2::int[])',
+    [sourceId, watched]) : [];
   const revisions = new Map(rows.map(row => [Number(row.id), row.revision]));
   const tombstones = new Map(rows.filter(row => row.deleted).map(row => [Number(row.id), row.revision]));
   return new Set(paths.filter(path => {
@@ -1165,35 +1147,45 @@ export async function fenceAutoRepairFor(engine: Exec, records: ReadonlyArray<Pi
 }
 
 /** A blocked sync request a run converted in place: held (the file is refused) or re-frozen (the file now imports). */
+export interface SyncConversion { request_id: string; path: string | null; slug: string | null; run_id: string; outcome: 'held' | 'refrozen'; converted_at: string }
+
 /** Appends a conversion to the source's log (newest first, bounded); call it in the transaction that saves the converted cursor. */
-export async function recordSyncConversion(tx: Pick<BrainEngine, 'recordSyncConversion'>, sourceId: string, incarnation: string, conversion: Omit<SyncConversion, 'converted_at'>): Promise<void> {
-  await tx.recordSyncConversion(sourceId, incarnation, { ...conversion, converted_at: new Date().toISOString() });
+export async function recordSyncConversion(tx: Exec, sourceId: string, incarnation: string, conversion: Omit<SyncConversion, 'converted_at'>): Promise<void> {
+  const entry = JSON.stringify([{ ...conversion, converted_at: new Date().toISOString() }]);
+  await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
+      VALUES($1,$2,jsonb_build_array(jsonb_build_object('source_id',$3::text,'incarnation',$4::text,'conversions',$5::text::jsonb)))
+    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=jsonb_build_array((op_checkpoints.completed_keys->0)||jsonb_build_object('conversions',
+      (SELECT COALESCE(jsonb_agg(c ORDER BY n),'[]'::jsonb) FROM jsonb_array_elements($5::text::jsonb||COALESCE(op_checkpoints.completed_keys->0->'conversions','[]'::jsonb))
+        WITH ORDINALITY AS e(c,n) WHERE n<=$6))),updated_at=now()`,
+  [SYNC_CONVERSION_OP, summaryFingerprint(sourceId, incarnation), sourceId, incarnation, entry, SYNC_CONVERSION_KEEP]);
 }
 
 /** The conversion log of each listed source's current incarnation, newest first (sources with none are absent). */
-export async function readSyncConversions(engine: HoldStore, sourceIds: string[], limit: number): Promise<Map<string, SyncConversion[]>> {
+export async function readSyncConversions(engine: Exec, sourceIds: string[], limit: number): Promise<Map<string, SyncConversion[]>> {
   const out = new Map<string, SyncConversion[]>();
   if (!sourceIds.length || limit <= 0) return out;
-  const rows = engine.readSyncConversionRows ? await engine.readSyncConversionRows<SyncConversion>(sourceIds)
-    : await holdStore.readSyncConversionRows<SyncConversion>(engine, sourceIds);
+  const rows = await engine.executeRaw<{ source_id: string; conversions: SyncConversion[] | null }>(`SELECT s.id AS source_id, c.completed_keys->0->'conversions' AS conversions
+    FROM sources s JOIN op_checkpoints c ON c.op=$1 AND c.fingerprint=s.id||':'||s.incarnation::text WHERE s.id=ANY($2::text[])`, [SYNC_CONVERSION_OP, sourceIds]);
   for (const row of rows) if (Array.isArray(row.conversions) && row.conversions.length) out.set(row.source_id, row.conversions.slice(0, limit));
   return out;
 }
 
-/**
- * `sources retry-held` on a Git source: the next sync re-screens these paths even if Git did not touch them. The request
- * keeps each path once, in byte order, stamped now.
- */
-export async function requestGitHoldRetry(engine: Exec & Partial<Pick<BrainEngine, 'requestGitHoldRetry'>>, sourceId: string, incarnation: string, paths: string[]): Promise<void> {
-  const requestedAt = new Date().toISOString();
-  if (engine.requestGitHoldRetry) await engine.requestGitHoldRetry(sourceId, incarnation, paths, requestedAt);
-  else await requestGitHoldRetryOver(engine, sourceId, incarnation, paths, requestedAt);
+/** `sources retry-held` on a Git source: the next sync re-screens these paths even if Git did not touch them. */
+export async function requestGitHoldRetry(engine: Exec, sourceId: string, incarnation: string, paths: string[]): Promise<void> {
+  await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
+      VALUES($1,$2,jsonb_build_array(jsonb_build_object('version',1,'source_id',$3::text,'incarnation',$5::text,'paths',$4::text::jsonb,'requested_at',now())))
+    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=jsonb_build_array(jsonb_build_object('version',1,'source_id',$3::text,'incarnation',$5::text,
+      'paths',(SELECT COALESCE(jsonb_agg(DISTINCT p),'[]'::jsonb) FROM (
+        SELECT jsonb_array_elements_text(COALESCE(op_checkpoints.completed_keys->0->'paths','[]'::jsonb)) AS p
+        UNION SELECT jsonb_array_elements_text($4::text::jsonb)) paths),
+      'requested_at',now())),updated_at=now()`,
+  [GIT_HOLD_RETRY_OP, summaryFingerprint(sourceId, incarnation), sourceId, JSON.stringify(paths), incarnation]);
 }
 
-export async function readGitHoldRetryPaths(engine: RetryReader, sourceId: string, incarnation: string): Promise<string[]> {
-  const fingerprint = summaryFingerprint(sourceId, incarnation);
-  const keys = 'readGitHoldRetryRequest' in engine ? await engine.readGitHoldRetryRequest(fingerprint) : await readGitHoldRetryRequestOver(engine, fingerprint);
-  const paths = keys?.[0]?.paths;
+export async function readGitHoldRetryPaths(engine: Exec, sourceId: string, incarnation: string): Promise<string[]> {
+  const [row] = await engine.executeRaw<{ completed_keys: Array<{ paths?: unknown }> }>('SELECT completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=$2',
+    [GIT_HOLD_RETRY_OP, summaryFingerprint(sourceId, incarnation)]);
+  const paths = row?.completed_keys?.[0]?.paths;
   return Array.isArray(paths) ? paths.filter((p): p is string => typeof p === 'string') : [];
 }
 
@@ -1201,8 +1193,10 @@ export async function readGitHoldRetryPaths(engine: RetryReader, sourceId: strin
 export async function clearGitHoldRetryPaths(engine: Exec, sourceId: string, incarnation: string, taken: string[]): Promise<void> {
   if (!taken.length) return;
   const fingerprint = summaryFingerprint(sourceId, incarnation);
-  await syncRows(engine, 'retry_paths_remove', [GIT_HOLD_RETRY_OP, fingerprint, taken]);
-  await syncRows(engine, 'retry_paths_prune', [GIT_HOLD_RETRY_OP, fingerprint]);
+  await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,paths}',
+      (SELECT COALESCE(jsonb_agg(p),'[]'::jsonb) FROM jsonb_array_elements_text(completed_keys->0->'paths') p WHERE NOT (p = ANY($3::text[])))),
+      updated_at=now() WHERE op=$1 AND fingerprint=$2`, [GIT_HOLD_RETRY_OP, fingerprint, taken]);
+  await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2 AND jsonb_array_length(completed_keys->0->'paths')=0`, [GIT_HOLD_RETRY_OP, fingerprint]);
 }
 
 /**
@@ -1346,32 +1340,36 @@ export function syncImportParsers(schemaPack: string | null): (path: string) => 
 
 const provenanceFingerprint = (sourceId: string, incarnation: string, pageId: number) => `${sourceId}:${incarnation}:${pageId}`;
 
-/** The engine members the provenance records go through (engine-sql/op-checkpoint.ts), so a Rust brain serves them from its store. */
-type ProvenanceExec = Pick<BrainEngine, 'readOpCheckpointRecords' | 'writeOpCheckpointRecords'>;
-
-export async function recordSyncImportProvenance(tx: ProvenanceExec, value: Omit<SyncImportProvenance, 'recorded_at' | 'validated'>): Promise<void> {
+export async function recordSyncImportProvenance(tx: Exec, value: Omit<SyncImportProvenance, 'recorded_at' | 'validated'>): Promise<void> {
   const record: SyncImportProvenance = { ...value, validated: true, recorded_at: new Date().toISOString() };
-  await tx.writeOpCheckpointRecords(SYNC_IMPORT_PROVENANCE_OP, [{ fingerprint: provenanceFingerprint(value.source_id, value.incarnation, value.page_id), record }]);
+  await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
+    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
+  [SYNC_IMPORT_PROVENANCE_OP, provenanceFingerprint(value.source_id, value.incarnation, value.page_id), JSON.stringify([record])]);
 }
 
 /** Several pages' provenance in one statement (a waiver run); the last value for a page wins. */
-export async function recordSyncImportProvenances(tx: ProvenanceExec, values: ReadonlyArray<Omit<SyncImportProvenance, 'recorded_at' | 'validated'>>): Promise<void> {
+export async function recordSyncImportProvenances(tx: Exec, values: ReadonlyArray<Omit<SyncImportProvenance, 'recorded_at' | 'validated'>>): Promise<void> {
   if (!values.length) return;
   const recorded_at = new Date().toISOString();
   const rows = new Map(values.map(value => [provenanceFingerprint(value.source_id, value.incarnation, value.page_id), { ...value, validated: true, recorded_at }]));
-  await tx.writeOpCheckpointRecords(SYNC_IMPORT_PROVENANCE_OP, [...rows].map(([fingerprint, record]) => ({ fingerprint, record })));
+  await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
+    SELECT $1, entry->>'fingerprint', jsonb_build_array(entry->'record') FROM jsonb_array_elements($2::text::jsonb) AS entry
+    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
+  [SYNC_IMPORT_PROVENANCE_OP, JSON.stringify([...rows].map(([fingerprint, record]) => ({ fingerprint, record })))]);
 }
 
 /** The provenance of several pages in one statement, keyed by page id; pages without a record are absent. */
-export async function readSyncImportProvenances(engine: ProvenanceExec, sourceId: string, incarnation: string, pageIds: readonly number[]): Promise<Map<number, SyncImportProvenance>> {
+export async function readSyncImportProvenances(engine: Exec, sourceId: string, incarnation: string, pageIds: readonly number[]): Promise<Map<number, SyncImportProvenance>> {
   if (!pageIds.length) return new Map();
-  const records = await engine.readOpCheckpointRecords(SYNC_IMPORT_PROVENANCE_OP, pageIds.map(id => provenanceFingerprint(sourceId, incarnation, id))) as SyncImportProvenance[];
-  return new Map(records.map(record => [Number(record.page_id), record]));
+  const rows = await engine.executeRaw<{ record: SyncImportProvenance }>('SELECT completed_keys->0 AS record FROM op_checkpoints WHERE op=$1 AND fingerprint = ANY($2::text[])',
+    [SYNC_IMPORT_PROVENANCE_OP, pageIds.map(id => provenanceFingerprint(sourceId, incarnation, id))]);
+  return new Map(rows.map(row => [Number(row.record.page_id), row.record]));
 }
 
-export async function readSyncImportProvenance(engine: ProvenanceExec, sourceId: string, incarnation: string, pageId: number): Promise<SyncImportProvenance | null> {
-  const [record] = await engine.readOpCheckpointRecords(SYNC_IMPORT_PROVENANCE_OP, [provenanceFingerprint(sourceId, incarnation, pageId)]) as Array<SyncImportProvenance | null>;
-  return record ?? null;
+export async function readSyncImportProvenance(engine: Exec, sourceId: string, incarnation: string, pageId: number): Promise<SyncImportProvenance | null> {
+  const [row] = await engine.executeRaw<{ record: SyncImportProvenance }>('SELECT completed_keys->0 AS record FROM op_checkpoints WHERE op=$1 AND fingerprint=$2',
+    [SYNC_IMPORT_PROVENANCE_OP, provenanceFingerprint(sourceId, incarnation, pageId)]);
+  return row?.record ?? null;
 }
 
 export interface RecoveredFrontmatter {
@@ -1447,12 +1445,17 @@ export function fencesNormalizedReport(sourceId: string, tally: FencesTally | un
  * source's outstanding total, escalation, and the exact inspect and repair
  * commands. Remote callers get the counts and a relay instruction only.
  */
-export async function buildHoldReport(engine: ReportReader, input: { sourceId: string; incarnation: string; runId: string; remote: boolean;
+export async function buildHoldReport(engine: Exec, input: { sourceId: string; incarnation: string; runId: string; remote: boolean;
   policy: SyncHoldPolicy | Promise<SyncHoldPolicy>; screened: number; pendingScreen?: boolean; needsHuman?: (record: GitHoldRecord, auto: FenceAutoRepair | undefined) => boolean }): Promise<Pick<import('../../commands/sync.ts').SyncResult,
   'held' | 'held_count' | 'held_needs_human' | 'holds_outstanding' | 'holds_escalated' | 'holds_truncated' | 'holds_pending_screen' | 'holds_fix'>> {
   // #6712 PR 4b: the summary, this run's holds and the policy (a caller may pass its read in flight) in one round trip.
-  const [{ summary, mirror }, sourceHolds, policy] = await Promise.all([readGitHoldReportInputsFor(engine, input.sourceId, summaryFingerprint(input.sourceId, input.incarnation)),
-    readGitSourceHolds(engine, { sourceIds: [input.sourceId], runId: input.runId }), input.policy]);
+  const [[summary], sourceHolds, policy, [source]] = await Promise.all([engine.executeRaw<{ count: number | string; images: number | string; fences: number | string; stalled: number | string; concurrent: number | string; dirty: number | string; drift: number | string }>(`SELECT COALESCE((completed_keys->0->>'count')::int,0) AS count,
+      COALESCE((completed_keys->0->>'drift')::int,0) AS drift,
+      COALESCE((completed_keys->0->>'images')::int,0) AS images, COALESCE((completed_keys->0->>'fences')::int,0) AS fences, COALESCE((completed_keys->0->>'stalled')::int,0) AS stalled,
+      COALESCE((completed_keys->0->>'concurrent')::int,0) AS concurrent, COALESCE((completed_keys->0->>'dirty')::int,0) AS dirty
+    FROM op_checkpoints WHERE op=$1 AND fingerprint=$2`,
+  [GIT_HOLD_SUMMARY_OP, summaryFingerprint(input.sourceId, input.incarnation)]), readGitSourceHolds(engine, { sourceIds: [input.sourceId], runId: input.runId }), input.policy,
+    engine.executeRaw<{ mirror: string | null }>("SELECT config->>'mirror_read_only' AS mirror FROM sources WHERE id=$1", [input.sourceId])]);
   const outstanding = Number(summary?.count ?? 0);
   const runHolds = sourceHolds[0]?.holds ?? [];
   if (!outstanding && !runHolds.length) return {};
@@ -1469,7 +1472,7 @@ export async function buildHoldReport(engine: ReportReader, input: { sourceId: s
   // #7199: this run's holds whose verdict waits on a person (sync-status.ts holdVerdict).
   const needsHuman = input.needsHuman ? runHolds.filter(hold => input.needsHuman!(hold, auto)).length : 0;
   const steps = holdRepairSteps(input.sourceId, { fences, others: Math.max(0, outstanding - fences - stalled - concurrent - dirty - drift - slugConflicts), ...(stalled ? { stalled } : {}),
-    ...(concurrent ? { concurrent } : {}), ...(dirty ? { dirty } : {}), ...(drift ? { drift } : {}), ...(slugConflicts ? { slug_conflicts: slugConflicts } : {}), ...(mirror === 'true' ? { mirror: true } : {}) }, auto);
+    ...(concurrent ? { concurrent } : {}), ...(dirty ? { dirty } : {}), ...(drift ? { drift } : {}), ...(slugConflicts ? { slug_conflicts: slugConflicts } : {}), ...(source?.mirror === 'true' ? { mirror: true } : {}) }, auto);
   // #6278: the escalation text is routed by code: stalled holds point at the writer, not at a generator.
   const runStalled = runHolds.filter(hold => stalledWeight(hold)).length;
   const escalation = runStalled * 2 > runHolds.length

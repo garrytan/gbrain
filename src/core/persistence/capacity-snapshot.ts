@@ -22,15 +22,15 @@
  * continues across a slow read is neither cleared nor announced again.
  */
 import type { Notice } from '../agent-output.ts';
-import type { BrainEngine } from '../engine.ts';
 import { principalKey, type Principal, type SqlEngine } from './model.ts';
-/** An engine that reads the journal limits (the snapshot's forecast does). */
-type JournalEngine = SqlEngine & Pick<BrainEngine, 'readJournalLimitRows' | 'readCapacityForecastInputs' | 'getConfigValues'>;
 import { BACKGROUND_PRODUCERS } from './admission-origin.ts';
 import { readCapacityConfig, readCapacityForecast } from './capacity-forecast.ts';
 import { CAPACITY_VERIFY } from './capacity-verify.ts';
 import { deadlineBoundEngine, deadlineFailure, engineCacheKey, withStatementDeadline } from '../statement-deadline.ts';
 import { engineKey } from '../engine-key.ts';
+import type { BrainEngine } from '../engine.ts';
+/** An engine that reads the journal limits (the snapshot's forecast does). */
+type JournalEngine = SqlEngine & Pick<BrainEngine, 'readJournalLimitRows' | 'readCapacityForecastInputs' | 'getConfigValues'>;
 
 export const CAPACITY_SNAPSHOT_TTL_MS = 60_000;
 export const CAPACITY_NOTICE_INTERVAL_MS = 60 * 60_000;

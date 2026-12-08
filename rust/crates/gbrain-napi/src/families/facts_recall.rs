@@ -1,6 +1,5 @@
 //! The candidate-pool reads of a fact recall: `readFactsEmbeddingColumn`, `listNearestFacts`, `listSlotRows`,
-//! `listEntityDatedFacts`, `listMentionedEntityDatedFacts`, `listPoolUnbackedKeys`, `listCallOffCueFacts`, `listPoolEntityPairs` and
-//! `listPooledFactRows`, and memory_recall's two reads,
+//! `listPoolUnbackedKeys`, `listCallOffCueFacts`, `listPoolEntityPairs` and `listPooledFactRows`, and memory_recall's two reads,
 //! `readFactWrittenDates` and `readOwnMemberFactIds` (its dates and own-page flag).
 //!
 //! One `#[napi] impl Brain` block; each method runs one `gbrain_store::facts::recall` call on the pool through

@@ -216,13 +216,16 @@ default.
 | `mentions.auto_link` | `true` | `false` removes mention links and derived names on the next sweep; `true` relinks everything on the next sweep. `auto_link=false` also turns it off. |
 | `mentions.newer_on_cards` | `true` | `context_pack` cards list up to 8 pages that mention the entity and are dated after the entity's own page, newest first, each with its date, slug, title and the `referenced_by` preview (2,000 characters per card, 6,000 per pack, under the same read policy as the `entity` card). `false` leaves them off. |
 | `mentions.entity_types` | none | `+type` adds a linkable type, `-type` removes one (person, company, organization and entity always stay). |
-| `mentions.ignore` | none | Names never linked, comma-separated or a JSON array. |
+| `mentions.ignore` | none | Names never auto-linked by plain-text mentions (overrides existing pages and `mentions.allow`), comma-separated or a JSON array. |
+| `mentions.allow` | none | Single-word names explicitly opted into plain-text auto-mentions (overrides the common-word gate and `DEFAULT_IGNORE_LIST`; `mentions.ignore` and `mentions.exclude_slugs` still win), comma-separated or a JSON array. |
 | `mentions.exclude_slugs` | none | Pages never linked by any of their names (title or alias), comma-separated or a JSON array of slugs. Use it for an entity whose name is also a common word, such as a person titled 인하 against "로 인하여" ("due to"). The next sweep removes mention links already written to the page. |
 | frontmatter `mention_ignore: [names]` | none | Names not linked from that one page. |
 | `mentions.alias_deny` | none | Names never derived as an alias (comma list or JSON array); frontmatter `alias_deny:` does the same for one page. |
 | `mentions.multiword_aliases` | `true` | `false` derives one-word declared aliases only. |
 | `mentions.sibling_merge` | `true` | `false` stops showing identity siblings and linking a shared name to each sibling; frontmatter `identity: separate` does it for one page. |
 | `search.alias_fanout_max` | `4` | Other names search and query also search per call; `0` turns the fan-out off. |
+
+Single-word common English words, stopwords, punctuated words (such as `this.`), pure numbers, and built-in `DEFAULT_IGNORE_LIST` names are suppressed from the shared mention gazetteer (plain-text auto-mentions, typed NER extraction, and meeting-timeline entity mentions) even when capitalized in headings or sentences or when a page with that title exists. Opt individual single-word names back in with `mentions.allow`. Explicit `[[wikilinks]]`, `[markdown](links)`, manual `add_link`, and multi-word aliases are unaffected. Existing plain-text auto-mentions pointing to suppressed single-word targets can be previewed and pruned in bounded batches with `gbrain repair prune-noisy-mentions` (dry-run by default or with `--dry-run`; pass `--apply` to prune).
 
 A name written only in Katakana must stand as a whole Katakana run: デン
 links 「デン」, デンに, 喫茶デン and デン・カフェ, but not インシデント or デンタル.

@@ -12,7 +12,6 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import type { ClaimHeadSpec, LaneHeadSpec, LaneHeadStamp } from '../src/core/engine-sql/persistence-claims.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { performSync } from '../src/commands/sync/perform.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -61,37 +60,7 @@ function recordClaims(e: BrainEngine): { claims: Map<string, number>; restore: (
     if (/^UPDATE persistence_requests( r)? SET state='running'/.test(sql.trim())) for (const row of out) if (row.id && row.state === 'running') claims.set(String(row.id), chose.get(this) ?? sent);
     return out as never;
   } as BrainEngine['executeRaw'];
-  // claimNextWrite reads its FIFO head through the typed selectClaimableWrite member (engine-sql/persistence-claims.ts).
-  const head = e.selectClaimableWrite;
-  e.selectClaimableWrite = async function (this: BrainEngine, spec: ClaimHeadSpec) {
-    chose.set(this, Date.now());
-    return head.call(this, spec);
-  } as BrainEngine['selectClaimableWrite'];
-  // claimNextWrite stamps its claim through the typed stampWriteClaim member (engine-sql/persistence-journal.ts), not executeRaw.
-  const stamp = e.stampWriteClaim;
-  e.stampWriteClaim = async function (this: BrainEngine, id: string, token: string, leaseMs: number, phaseJson: string) {
-    const sent = Date.now();
-    const row = await stamp.call(this, id, token, leaseMs, phaseJson);
-    if (row?.id && row.state === 'running') claims.set(String(row.id), chose.get(this) ?? sent);
-    return row;
-  } as BrainEngine['stampWriteClaim'];
-  // claimNextLaneHead reads its lane head and stamps the claim through the typed selectClaimableLaneHead and
-  // stampLaneHeadClaim members (engine-sql/persistence-claims.ts), not executeRaw.
-  const laneHead = e.selectClaimableLaneHead;
-  e.selectClaimableLaneHead = async function (this: BrainEngine, spec: LaneHeadSpec) {
-    chose.set(this, Date.now());
-    return laneHead.call(this, spec);
-  } as BrainEngine['selectClaimableLaneHead'];
-  const laneStamp = e.stampLaneHeadClaim;
-  e.stampLaneHeadClaim = async function (this: BrainEngine, claim: LaneHeadStamp) {
-    const sent = Date.now();
-    const row = await laneStamp.call(this, claim) as { id?: string; state?: string } | null;
-    if (row?.id && row.state === 'running') claims.set(String(row.id), chose.get(this) ?? sent);
-    return row;
-  } as BrainEngine['stampLaneHeadClaim'];
-  return { claims, restore: () => {
-    e.executeRaw = execute; e.selectClaimableWrite = head; e.stampWriteClaim = stamp; e.selectClaimableLaneHead = laneHead; e.stampLaneHeadClaim = laneStamp;
-  } };
+  return { claims, restore: () => { e.executeRaw = execute; } };
 }
 function writer(source: string, slugs: string[], intervalMs = 0, go?: string, preparingHoldMs = 0, ready?: string) {
   const out = join(home, `worker-${randomUUID()}.json`);
@@ -151,16 +120,15 @@ async function writeDuringDrain(lanes: number, slug: (queued: Row[]) => string, 
   if (preparingHoldMs) setClaimOwnerForTest({ kind: 'mcp', pid: 1, version: 'test', nonce: 'another-process' });
   // `inFlight` (forced probe of that claim): once this process has claimed a group, each lane head claim waits inside its
   // claim transaction, past the parking point, until the test parks, and the test parks only while one waits.
-  // The lane head read is the typed selectClaimableLaneHead member, called inside the claim transaction.
   let parked = Promise.withResolvers<void>(), pending = 0;
-  const recorded = e.selectClaimableLaneHead;
-  if (inFlight) e.selectClaimableLaneHead = async function (this: BrainEngine, spec: LaneHeadSpec) {
-    if (!holdStarts && recorder.claims.size > 0) {
+  const recorded = e.executeRaw;
+  if (inFlight) e.executeRaw = async function (this: BrainEngine, sql: string, params?: unknown[], opts?: unknown) {
+    if (!holdStarts && recorder.claims.size > 0 && sql.includes("r.intent->>'lane'=$3")) {
       pending++;
       try { await parked.promise; } finally { pending--; }
     }
-    return recorded.call(this, spec);
-  } as BrainEngine['selectClaimableLaneHead'];
+    return recorded.call(this, sql, params, opts as never) as never;
+  } as BrainEngine['executeRaw'];
   installFaultHook(async (point, detail) => {
     if (!laneHold && holdStarts && point === 'consumer:claiming') {
       parkedClaims++;
@@ -240,7 +208,7 @@ async function writeDuringDrain(lanes: number, slug: (queued: Row[]) => string, 
     const [written] = await finish();
     const result = await drain;
     return { source, target, before, written: written!, result, claims: recorder.claims, final: await rows(e, source), beside, held: heldHere ?? written!.held };
-  } finally { gate.resolve(); e.selectClaimableLaneHead = recorded; recorder.restore(); installFaultHook(undefined); setClaimOwnerForTest(undefined); }
+  } finally { gate.resolve(); e.executeRaw = recorded; recorder.restore(); installFaultHook(undefined); setClaimOwnerForTest(undefined); }
 }
 
 for (const [lanes, force, inFlight] of [[2, false, false], [1, false, false], [2, true, false], [2, true, true]] as const) {

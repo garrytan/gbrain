@@ -251,7 +251,12 @@ gbrain extract-conversation-facts --types conversation --max-cost-usd 5
 ```
 
 This is the shipped batch extractor (`gbrain extract-conversation-facts
---help` for workers, per-page `--slug`, resumability). Entity pages,
+--help` for workers, per-page `--slug`, resumability, and `--include-cron [jobs]`).
+Archived OpenClaw scheduled-job (cron) day pages stay archived but are skipped by
+default (`facts.extract_cron_jobs`, default `none`) while deterministic
+agent-noise scrubbing is active (`facts.agent_noise_scrubber`, default `on`;
+setting it to `off` or `shadow` also bypasses the default cron skip unless
+`--include-cron` is explicitly passed). Entity pages,
 backlinks, and deeper enrichment route through the existing
 [ingest](../ingest/SKILL.md) / [enrich](../enrich/SKILL.md) skills — do not
 re-implement them here.
@@ -329,7 +334,8 @@ every time.
   refusal carries the current tail sha in its fix: re-read, then append again.
 - To fix a line you saw in a window read, call `edit_page` with `within` set to
   the window's `edit_target` range. That tells repeated lines ("ok", "thanks")
-  apart without matching the rest of the page.
+  apart without matching the rest of the page. For heading-scoped updates on a
+  page, read with `get_page` `section:` and write back with `edit_page` `section:`.
 - An append bigger than one request goes through an upload session with mode
   `append`; `gbrain append` does this by itself.
 

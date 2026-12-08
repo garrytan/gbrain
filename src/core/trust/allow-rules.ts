@@ -99,28 +99,40 @@ function normalize(r: Record<string, unknown>): TrustAllowRule {
 }
 
 /** Adds a rule, or returns the active rule with the same (source, prefix, family). */
-export async function addTrustAllowRule(engine: Pick<BrainEngine, 'addTrustAllowRule'>, input: TrustAllowRuleInput, by: Principal | null): Promise<{ rule: TrustAllowRule; created: boolean }> {
+export async function addTrustAllowRule(engine: Pick<BrainEngine, 'executeRaw'>, input: TrustAllowRuleInput, by: Principal | null): Promise<{ rule: TrustAllowRule; created: boolean }> {
   const rule = normalizeTrustAllowRule(input);
-  const added = await engine.addTrustAllowRule({ sourceId: rule.sourceId, uriPrefix: rule.uriPrefix, reasonFamily: rule.reasonFamily, createdBy: principalLabel(by), reason: rule.reason });
-  if (!added.source_active) {
+  const [source] = await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE id = $1 AND NOT archived', [rule.sourceId]);
+  if (!source) {
     throw opError('invalid_params', `Source ${rule.sourceId} is not an active source on this brain.`, 'Pass --source with an active source id; gbrain sources list shows them.');
   }
-  return { rule: normalize(added.row!), created: added.created };
+  const [inserted] = await engine.executeRaw<Record<string, unknown>>(
+    `INSERT INTO trust_allow_rules (source_id, uri_prefix, reason_family, created_by, reason) VALUES ($1, $2, $3, $4, $5)
+      ON CONFLICT DO NOTHING RETURNING *`, [rule.sourceId, rule.uriPrefix, rule.reasonFamily, principalLabel(by), rule.reason]);
+  if (inserted) return { rule: normalize(inserted), created: true };
+  const [existing] = await engine.executeRaw<Record<string, unknown>>(
+    `SELECT * FROM trust_allow_rules WHERE removed_at IS NULL AND source_id = $1
+       AND uri_prefix IS NOT DISTINCT FROM $2 AND reason_family IS NOT DISTINCT FROM $3 ORDER BY id LIMIT 1`,
+    [rule.sourceId, rule.uriPrefix, rule.reasonFamily]);
+  return { rule: normalize(existing!), created: false };
 }
 
 /** Marks a rule removed (the row stays as the receipt). Null when no active rule has that id. */
-export async function removeTrustAllowRule(engine: Pick<BrainEngine, 'removeTrustAllowRule'>, id: number, by: Principal | null): Promise<TrustAllowRule | null> {
-  const row = await engine.removeTrustAllowRule(id, principalLabel(by));
+export async function removeTrustAllowRule(engine: Pick<BrainEngine, 'executeRaw'>, id: number, by: Principal | null): Promise<TrustAllowRule | null> {
+  const [row] = await engine.executeRaw<Record<string, unknown>>(
+    'UPDATE trust_allow_rules SET removed_at = now(), removed_by = $2 WHERE id = $1 AND removed_at IS NULL RETURNING *', [id, principalLabel(by)]);
   return row ? normalize(row) : null;
 }
 
-export async function getTrustAllowRule(engine: Pick<BrainEngine, 'readTrustAllowRule'>, id: number): Promise<TrustAllowRule | null> {
-  const row = await engine.readTrustAllowRule(id);
+export async function getTrustAllowRule(engine: Pick<BrainEngine, 'executeRaw'>, id: number): Promise<TrustAllowRule | null> {
+  const [row] = await engine.executeRaw<Record<string, unknown>>('SELECT * FROM trust_allow_rules WHERE id = $1', [id]);
   return row ? normalize(row) : null;
 }
 
-export async function listTrustAllowRules(engine: Pick<BrainEngine, 'listTrustAllowRuleRows'>, opts: { sourceIds?: string[]; includeRemoved?: boolean } = {}): Promise<TrustAllowRule[]> {
-  return (await engine.listTrustAllowRuleRows(opts)).map(normalize);
+export async function listTrustAllowRules(engine: Pick<BrainEngine, 'executeRaw'>, opts: { sourceIds?: string[]; includeRemoved?: boolean } = {}): Promise<TrustAllowRule[]> {
+  const rows = await engine.executeRaw<Record<string, unknown>>(
+    `SELECT * FROM trust_allow_rules WHERE ($1::boolean OR removed_at IS NULL) AND ($2::text[] IS NULL OR source_id = ANY($2::text[])) ORDER BY id`,
+    [opts.includeRemoved === true, opts.sourceIds?.length ? opts.sourceIds : null]);
+  return rows.map(normalize);
 }
 
 /** The server-stamped fields of a write the gate assessed. Never frontmatter. */
@@ -160,7 +172,7 @@ export function matchTrustAllowRule(rules: readonly Pick<TrustAllowRule, 'id' | 
  * never allowed (fail-closed stays fail-closed). Rules are read once per write.
  */
 export async function applyTrustAllowRules<T extends { verdict: string; families: readonly string[]; detectorError: boolean }>(
-  engine: Pick<BrainEngine, 'listTrustAllowRuleRows'>, assessment: T, write: { sourceId: string; sourceUri: string | null }): Promise<T> {
+  engine: Pick<BrainEngine, 'executeRaw'>, assessment: T, write: { sourceId: string; sourceUri: string | null }): Promise<T> {
   if (assessment.verdict === 'allow' || assessment.detectorError || assessment.families.length === 0) return assessment;
   let rules: TrustAllowRule[];
   try { rules = await listTrustAllowRules(engine, { sourceIds: [write.sourceId] }); }

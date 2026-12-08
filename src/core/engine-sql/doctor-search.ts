@@ -9,11 +9,7 @@
  * (rust/crates/gbrain-store/src/cli_reads/doctor_search.rs, rust/docs/store/cli-reads-doctor-search.md).
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
-import { escapeLikePattern } from '../cjk.ts';
-import { RETIRED_ATOMS_EXCLUDE_PREFIX } from '../search/source-boost.ts';
 import { GIT_HOLD_SUMMARY_OP } from './sync-hold-op.ts';
-
-export type { EngineRawRead } from './cli-reads-ops.ts';
 
 /**
  * The members of this file. Each replaced a statement doctor ran through its deadline-bound executeRaw, so
@@ -23,7 +19,7 @@ export const DOCTOR_SEARCH_MEMBERS: readonly string[] = [
   'listOrphanedAliasCounts', 'readSoftDeletedAliasCounts', 'listPageTypePairs',
   'listTruncatedMarkdownBodies', 'countSegmentedMarkdownBodies', 'listRecentPageBodies', 'countSegmentedRecentPages',
   'countPagesHiddenByPrefix', 'listGitImageHoldCounts', 'readProjectionBacklog',
-  'countAtomExtractionBacklog', 'listAtomBacklogSourceIds',
+  'countAtomExtractionBacklog',
 ];
 
 /** Rows `listTruncatedMarkdownBodies` reads: the list limit of the markdown_body_completeness check plus one (a full list means a floor). */
@@ -99,53 +95,16 @@ const PAGES_HIDDEN_BY_PREFIX_SQL = `SELECT COUNT(DISTINCT p.id)::int AS n
        FROM pages p
        JOIN sources s ON s.id = p.source_id
        WHERE EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id)
-         AND p.deleted_at IS NULL AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND ((p.text_projection_revision = p.knowledge_revision) IS TRUE OR (p.text_projection_revision = '00000000-0000-0000-0000-000000000153'::uuid) IS TRUE) AND NOT s.archived AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine') AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'pinned_question')
+         AND p.deleted_at IS NULL AND ((p.text_projection_revision = p.knowledge_revision) IS TRUE OR (p.text_projection_revision = '00000000-0000-0000-0000-000000000153'::uuid) IS TRUE) AND NOT s.archived AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine') AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'pinned_question')
          AND p.slug LIKE $1 ESCAPE '\\'`;
 // chunk-visibility-ok: the same statement scoped to the caller's sources
 const PAGES_HIDDEN_BY_PREFIX_IN_SOURCES_SQL = `SELECT COUNT(DISTINCT p.id)::int AS n
        FROM pages p
        JOIN sources s ON s.id = p.source_id
        WHERE EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id)
-         AND p.deleted_at IS NULL AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND ((p.text_projection_revision = p.knowledge_revision) IS TRUE OR (p.text_projection_revision = '00000000-0000-0000-0000-000000000153'::uuid) IS TRUE) AND NOT s.archived AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine') AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'pinned_question')
+         AND p.deleted_at IS NULL AND ((p.text_projection_revision = p.knowledge_revision) IS TRUE OR (p.text_projection_revision = '00000000-0000-0000-0000-000000000153'::uuid) IS TRUE) AND NOT s.archived AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine') AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'pinned_question')
          AND p.slug LIKE $1 ESCAPE '\\'
          AND p.source_id = ANY($2::text[])`;
-
-/**
- * The retired-atoms prefix (`atoms/_`, source-boost.ts RETIRED_ATOMS_EXCLUDE_PREFIX) hides nested retired folders as
- * well (`atoms/<kind>/_...`), so its count also takes the slugs of that shape (master's doctor read, GST-4658).
- */
-const RETIRED_ATOMS_HIDDEN_PATTERN = `${escapeLikePattern(RETIRED_ATOMS_EXCLUDE_PREFIX)}%`;
-// chunk-visibility-ok: the exclude-policy audit count with the nested retired-atoms shape added
-const PAGES_HIDDEN_BY_RETIRED_ATOMS_SQL = `SELECT COUNT(DISTINCT p.id)::int AS n
-       FROM pages p
-       JOIN sources s ON s.id = p.source_id
-       WHERE EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id)
-         AND p.deleted_at IS NULL AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND ((p.text_projection_revision = p.knowledge_revision) IS TRUE OR (p.text_projection_revision = '00000000-0000-0000-0000-000000000153'::uuid) IS TRUE) AND NOT s.archived AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine') AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'pinned_question')
-         AND (p.slug LIKE $1 ESCAPE '\\' OR p.slug LIKE 'atoms/%/\\_%' ESCAPE '\\')`;
-// chunk-visibility-ok: the same statement scoped to the caller's sources
-const PAGES_HIDDEN_BY_RETIRED_ATOMS_IN_SOURCES_SQL = `SELECT COUNT(DISTINCT p.id)::int AS n
-       FROM pages p
-       JOIN sources s ON s.id = p.source_id
-       WHERE EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id)
-         AND p.deleted_at IS NULL AND ((NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE')))) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = p.id::text)) AND ((p.text_projection_revision = p.knowledge_revision) IS TRUE OR (p.text_projection_revision = '00000000-0000-0000-0000-000000000153'::uuid) IS TRUE) AND NOT s.archived AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine') AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'pinned_question')
-         AND (p.slug LIKE $1 ESCAPE '\\' OR p.slug LIKE 'atoms/%/\\_%' ESCAPE '\\')
-         AND p.source_id = ANY($2::text[])`;
-
-/** The statement of each read, for the test that pins them to the text the checks built. */
-export const DOCTOR_SEARCH_SQL = {
-  orphanedAliasCounts: ORPHANED_ALIAS_COUNTS_SQL,
-  softDeletedAliasCount: SOFT_DELETED_ALIAS_COUNT_SQL,
-  pageTypePairs: PAGE_TYPE_PAIRS_SQL,
-  truncatedMarkdownBodies: TRUNCATED_MARKDOWN_BODIES_SQL,
-  segmentedMarkdownBodies: SEGMENTED_MARKDOWN_BODIES_SQL,
-  recentPageBodies: RECENT_PAGE_BODIES_SQL,
-  recentPageBodiesInSources: RECENT_PAGE_BODIES_IN_SOURCES_SQL,
-  segmentedRecentPages: SEGMENTED_RECENT_PAGES_SQL,
-  segmentedRecentPagesInSources: SEGMENTED_RECENT_PAGES_IN_SOURCES_SQL,
-  pagesHiddenByPrefix: PAGES_HIDDEN_BY_PREFIX_SQL,
-  pagesHiddenByPrefixInSources: PAGES_HIDDEN_BY_PREFIX_IN_SOURCES_SQL,
-  gitImageHoldCounts: GIT_IMAGE_HOLD_COUNTS_SQL,
-} as const;
 
 /** Alias rows (both tables) whose target page row is absent, per source, in source order. */
 export async function listOrphanedAliasCounts(raw: EngineRawRead): Promise<OrphanedAliasCount[]> {
@@ -193,10 +152,9 @@ export async function countSegmentedRecentPages(raw: EngineRawRead, sourceIds: s
 
 /** Chunked pages search serves (live, projected, unarchived source, not quarantined or pinned) whose slug matches the LIKE `pattern` (`\` escapes). */
 export async function countPagesHiddenByPrefix(raw: EngineRawRead, pattern: string, sourceIds: string[] | null): Promise<number> {
-  const retired = pattern === RETIRED_ATOMS_HIDDEN_PATTERN;
   const [row] = sourceIds
-    ? await raw<{ n: string | number }>(retired ? PAGES_HIDDEN_BY_RETIRED_ATOMS_IN_SOURCES_SQL : PAGES_HIDDEN_BY_PREFIX_IN_SOURCES_SQL, [pattern, sourceIds])
-    : await raw<{ n: string | number }>(retired ? PAGES_HIDDEN_BY_RETIRED_ATOMS_SQL : PAGES_HIDDEN_BY_PREFIX_SQL, [pattern]);
+    ? await raw<{ n: string | number }>(PAGES_HIDDEN_BY_PREFIX_IN_SOURCES_SQL, [pattern, sourceIds])
+    : await raw<{ n: string | number }>(PAGES_HIDDEN_BY_PREFIX_SQL, [pattern]);
   return Number(row?.n ?? 0);
 }
 
@@ -204,12 +162,4 @@ export async function countPagesHiddenByPrefix(raw: EngineRawRead, pattern: stri
 export async function listGitImageHoldCounts(raw: EngineRawRead, sourceIds: string[]): Promise<GitImageHoldCount[]> {
   const rows = await raw<{ source_id: string; images: string | number }>(GIT_IMAGE_HOLD_COUNTS_SQL, [GIT_HOLD_SUMMARY_OP, sourceIds]);
   return rows.map((row) => ({ source_id: row.source_id, images: Number(row.images) }));
-}
-
-// moved from commands/doctor/checks/extraction-sync.ts countExtractAtomsBacklogBySource unchanged
-const LIST_ATOM_BACKLOG_SOURCE_IDS_SQL = `SELECT source_id FROM pages WHERE deleted_at IS NULL GROUP BY source_id ORDER BY source_id COLLATE "C"`;
-
-/** The sources with a live page, by id in byte order: the roster extract_atoms_backlog counts per source on the unscoped path. */
-export async function listAtomBacklogSourceIds(raw: EngineRawRead): Promise<Array<{ source_id: string }>> {
-  return raw<{ source_id: string }>(LIST_ATOM_BACKLOG_SOURCE_IDS_SQL);
 }

@@ -13,13 +13,12 @@ import type { ProgressOptions } from '../progress.ts';
 import { detectManifestScope, storedManifestScope, worktreeManifest, type StoredWorktreeManifest, type WorktreeManifest } from './worktree-manifest.ts';
 import { hostIdFor } from './identity.ts';
 import { repairWedgedReservation, resolveCoordinationLock } from './coordination-lock.ts';
-import type { RawSqlEngine, SqlEngine, WriteRequest } from './model.ts';
-import type { PublicationJournalStore, WorktreeOwnerRow } from '../engine-sql/publication-journal.ts';
+import type { SqlEngine, WriteRequest } from './model.ts';
 import { acquireNativeLock, tryAcquireNativeLock, type NativeLockHandle } from './native-lock.ts';
 import { acquireShared, deferToLease, exclusiveAcquired, foreignWaiterAhead, joinLease, noteWaiting, yieldLease } from './worktree-lease.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { assertPhysicalRoot, claimPhysicalRoot, preparePhysicalRootTransfer, readPhysicalRootReservation, restampPhysicalRoot } from './physical-root.ts';
-import { assertPhysicalRootReservation, isNewDeviceDirectoryMessage, readPhysicalRootStamp, readWedgedPhysicalRootReservation, relocatedRootTransferFix } from './physical-root-record.ts';
+import { assertPhysicalRootReservation, isNewDeviceDirectoryMessage, readPhysicalRootStamp, relocatedRootTransferFix } from './physical-root-record.ts';
 import { checkoutGitMetadata, nativeFilesystemPath } from './root-registry.ts';
 import { assertWriterAdminState } from './admin-intent.ts';
 import { readGraduationRow } from './graduation-schema.ts';
@@ -28,7 +27,9 @@ import { hardenedGitSync } from '../hardened-git.ts';
 import { assertWriterAdminUnlocked } from './admin-lock.ts';
 import { inspectPhysicalRootRecovery, repairPhysicalRoot, type PhysicalRootRecovery } from './physical-root-recovery.ts';
 import type { ContentReceiptRebind } from '../shared-skills/receipt-root.ts';
-import type { GitDurabilitySetting, WorktreeBinding } from '../engine-sql/write-misc.ts';
+import type { RawSqlEngine } from './model.ts';
+import { readWedgedPhysicalRootReservation } from './physical-root-record.ts';
+import { getWorktreeBindingRaw, type GitDurabilitySetting, type WorktreeBinding } from '../engine-sql/write-misc.ts';
 import { claimWorktreeBinding } from '../engine-sql/worktree-claim.ts';
 import { writerAdminTransaction } from '../engine-sql/writer-admin.ts';
 
@@ -50,24 +51,6 @@ function sourceHistory(root: string, relativePath: string, commit: string): 'hel
   const probe = hardenedGitSync(top.stdout.toString().trim(), ['rev-parse', '--verify', '--quiet', `${commit}^{commit}`], { timeoutMs: 30_000, maxBytes: 4096, stderr: true });
   if (probe.ok) return 'held';
   return probe.reason === 'exit' && probe.status === 1 && !(probe.stderr ?? '').trim() ? 'missing' : 'unverified';
-}
-/**
- * #10260: the unarchived sources bound to a worktree at their current incarnation, with the commit sync last imported
- * (sources never synced are left out), by source id. Read from the writer-admin state and the source records, which every
- * engine serves, so the check needs no store member of its own.
- */
-async function syncedSources(tx: BrainEngine, worktreeId: string): Promise<Array<{ source: string; path: string; commit: string }>> {
-  const state = JSON.parse(await tx.readWriterAdminState()) as { sources: unknown[][] | null; bindings: unknown[][] | null };
-  // `sources` rows are [id, incarnation, archived, local_path, kind]; `bindings` rows [source_id, incarnation, worktree_id, relative_path, generation].
-  const current = new Map((state.sources ?? []).filter(row => row[2] !== true).map(row => [String(row[0]), String(row[1])]));
-  const bound = (state.bindings ?? []).filter(row => row[2] === worktreeId && current.get(String(row[0])) === String(row[1]))
-    .map(row => ({ source: String(row[0]), path: String(row[3]) })).sort((a, b) => (a.source < b.source ? -1 : a.source > b.source ? 1 : 0));
-  const synced: Array<{ source: string; path: string; commit: string }> = [];
-  for (const row of bound) {
-    const [last] = await tx.listSourceLastCommits([row.source]);
-    if (last?.last_commit) synced.push({ ...row, commit: last.last_commit });
-  }
-  return synced;
 }
 function assertSourceHistory(sourceId: string, root: string, sources: Array<{ source: string; path: string; commit: string }> | undefined): void {
   for (const source of sources ?? []) {
@@ -103,24 +86,13 @@ export async function graduationVerifyInheritsPersistence(engine: BrainEngine): 
 export async function persistenceEnabledForHealth(engine: BrainEngine): Promise<boolean> {
   return await managedPersistenceEnabled(engine) || await graduationVerifyInheritsPersistence(engine);
 }
-/** The source's binding as this host sees it (`BrainEngine.getWorktreeBinding`); null when the source has none. */
-export async function getWorktreeBinding(engine: SqlEngine, sourceId: string, hostId: string | null = hostIdFor(engine)): Promise<WorktreeBinding | null> {
-  return (engine as unknown as Pick<BrainEngine, 'getWorktreeBinding'>).getWorktreeBinding(sourceId, hostId);
-}
 /**
- * A shared-read memo's typed binding read (group-publish.ts `preparationReads`, page-mutations.ts `batchSharedReads`):
- * one read per source and host, keyed by the member and its arguments. An absent binding is never kept: a later write
- * of the same preparation may claim the worktree, and `claimWorktree` reads the binding it made through the same engine.
+ * The source's binding as this host sees it (`BrainEngine.getWorktreeBinding`); null when the source has none. An engine
+ * that carries the typed member answers it (a Rust brain does); an `executeRaw`-only handle runs the same statement.
  */
-export function sharedWorktreeBinding(reads: Map<string, Promise<unknown>>, once: <T>(id: string, read: () => Promise<T>) => Promise<T>,
-  read: BrainEngine['getWorktreeBinding']): BrainEngine['getWorktreeBinding'] {
-  return (sourceId, hostId) => {
-    const memo = JSON.stringify(['getWorktreeBinding', sourceId, hostId]);
-    return once(memo, () => read(sourceId, hostId)).then(binding => {
-      if (!binding) reads.delete(memo);
-      return binding;
-    });
-  };
+export async function getWorktreeBinding(engine: SqlEngine | (SqlEngine & Pick<BrainEngine, 'getWorktreeBinding'>), sourceId: string, hostId: string | null = hostIdFor(engine)): Promise<WorktreeBinding | null> {
+  if ('getWorktreeBinding' in engine && typeof engine.getWorktreeBinding === 'function') return engine.getWorktreeBinding(sourceId, hostId);
+  return getWorktreeBindingRaw(engine, sourceId, hostId);
 }
 /** `automatic` is only the ordinary first-write claim; the writer admin lock never blocks it. */
 export async function claimWorktree(engine: BrainEngine, sourceId: string, path: string, hostId = hostIdFor(engine), expectedAdminState?: string,
@@ -312,20 +284,14 @@ export async function probeWorktreeWriter(binding: WorktreeBinding, engine?: Bra
   await lock.release();
   return true;
 }
-/**
- * The live owner binding of a bound request, checked under the worktree row's share lock. `journal` is the
- * transaction's publication journal store, opened by the caller before it starts sending: a caller that pipelines this
- * with its source locks (group-publish.ts) relies on the worktree lock going out synchronously, first, so worktrees
- * stay locked before sources (scripts/persistence/lock-order.ts `worktrees_before_sources`). Opening the store here
- * would yield before the lock and let the caller's source locks go out ahead of it.
- */
-export async function guardOwnership(tx: SqlEngine, journal: PublicationJournalStore, row: WriteRequest, hostId: string): Promise<WorktreeBinding | null> {
+export async function guardOwnership(tx: SqlEngine, row: WriteRequest, hostId: string): Promise<WorktreeBinding | null> {
   if (!row.worktree_id) return null;
   // The worktree lock and the binding read are sent together; the server takes the lock first.
-  const [owner, binding] = await pipelined(tx, [
-    () => journal.shareWorktreeOwner(row.worktree_id!),
+  const [[owner], binding] = await pipelined(tx, [
+    () => tx.executeRaw<{ owner_host_id: string; owner_epoch: string | number; state: string }>(
+      'SELECT owner_host_id,owner_epoch,state FROM persistence_worktrees WHERE id=$1::uuid FOR SHARE', [row.worktree_id]),
     () => getWorktreeBinding(tx, row.source_id, hostId),
-  ]) as [WorktreeOwnerRow | null, WorktreeBinding | null];
+  ]) as [Array<{ owner_host_id: string; owner_epoch: string | number; state: string }>, WorktreeBinding | null];
   if (!owner || !binding || binding.worktree_id !== row.worktree_id || binding.source_incarnation !== row.source_incarnation ||
     owner.owner_host_id !== hostId || owner.state !== 'active' || String(binding.topology_generation) !== String(row.topology_generation)) {
     throw opError('owner_unavailable', 'The accepted worktree ownership or source topology changed.',
@@ -419,7 +385,7 @@ export async function prepareWriterTransfer(engine: BrainEngine, sourceId: strin
           throw error;
         }
         // #10260: re-creating a lost reservation over a checkout whose Git repository is gone too would adopt whatever was left behind.
-        if (!recovery.before.reservation) gitChecked = await syncedSources(tx, binding.worktree_id);
+        if (!recovery.before.reservation) gitChecked = await store.syncedSources(binding.worktree_id);
         assertSourceHistory(sourceId, binding.local_path!, gitChecked);
       }
       if (!opts.selfTransfer) assertPhysicalRoot(binding.local_path!, { worktreeId: binding.worktree_id, coordinationPath: binding.coordination_path });

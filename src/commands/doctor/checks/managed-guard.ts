@@ -1,6 +1,5 @@
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
-import { answersFromCatalog, catalogSkipCheck } from '../../../core/rust-engine/store-members/catalog.ts';
 import { GUARDED_TABLES, PAGE_CHILD_TABLES } from '../../../core/persistence/writer-guard-schema.ts';
 
 const RUNBOOK = 'docs/guides/write-refusals.md#managed-guard-page-children';
@@ -54,7 +53,6 @@ export const GUARDED_TABLE_COLUMNS: Readonly<Record<string, readonly string[]>> 
  */
 export async function checkManagedGuardSchemaDrift(engine: BrainEngine): Promise<Check> {
   const name = 'managed_guard_schema_drift';
-  if (answersFromCatalog(engine)) return catalogSkipCheck(name, 'no_relation_catalog');
   try {
     const rows = await engine.executeRaw<{ table_name: string; column_name: string; is_nullable: string; column_default: string | null; is_identity: string | null; is_generated: string | null }>(
       `SELECT table_name,column_name,is_nullable,column_default,is_identity,is_generated FROM information_schema.columns
@@ -100,7 +98,11 @@ export async function checkManagedGuardSchemaDrift(engine: BrainEngine): Promise
 export async function checkPublicationRefusals(engine: BrainEngine): Promise<Check> {
   const name = 'publication_refusals';
   try {
-    const row = await engine.readPublicationRefusals() as { guard: number; trigger: number; opaque: number };
+    const [row] = await engine.executeRaw<{ guard: number; trigger: number; opaque: number }>(
+      `SELECT COUNT(*) FILTER (WHERE error_code='writer_coordinator_required' AND error_detail->>'origin'='database_guard')::int AS guard,
+              COUNT(*) FILTER (WHERE error_detail->>'origin'='database_trigger')::int AS trigger,
+              COUNT(*) FILTER (WHERE error_detail IS NULL AND error_message LIKE 'Publication failed (P0001)%')::int AS opaque
+       FROM persistence_requests WHERE state IN ('failed','conflict','recovering') AND COALESCE(completed_at,updated_at) > now()-interval '7 days'`);
     const details = { guard_refusals: row.guard, trigger_refusals: row.trigger, unclassified_p0001: row.opaque, window_days: 7, runbook: RUNBOOK };
     const total = row.guard + row.trigger + row.opaque;
     if (!total) return { name, status: 'ok', message: 'No write was refused by a database guard in the last 7 days.', details };

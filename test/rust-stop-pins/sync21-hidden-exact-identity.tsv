@@ -1,2 +1,0 @@
-# Parity cases that stop on a typed refusal on the Rust arm although the Rust engine serves the member. Edited by hand.
-# One file per owner (test/rust-stop-pins/<owner>.tsv); see remote-access.tsv for the columns.

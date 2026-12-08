@@ -1,13 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
-import type { GroupPublishStore } from '../engine-sql/group-publish-store.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import type { WriteAttribution } from './attribution.ts';
 import { readPersistenceBrain } from './managed-mode.ts';
 import { settleAtCommit } from '../page-state/transactions.ts';
-import { isTrustTier, nestWriteTrust, type TrustTier, type WriteTrust } from '../trust/tier.ts';
-import { WRITE_CONTEXT_SETTINGS } from '../engine-sql/transaction-settings.ts';
+import { isTrustTier, nestWriteTrust, trustRankSql, type TrustTier, type WriteTrust } from '../trust/tier.ts';
 import type { TrustTable } from '../trust/schema.ts';
+import { WRITE_CONTEXT_SETTINGS } from '../engine-sql/transaction-settings.ts';
 
 /** What the transaction-setting scopes need from the engine: typed reads and writes of `current_setting` / `set_config`. */
 type SettingsEngine = Pick<BrainEngine, 'readTransactionSettings' | 'applyTransactionSettings'>;
@@ -100,20 +99,9 @@ export function insideCoordinatedWrite(): boolean {
  * enclosing coordinated write restores the outer values when it ends.
  */
 export async function setMemberAttribution(engine: Pick<BrainEngine, 'executeRaw'>, attribution: WriteAttribution): Promise<void> {
-  const { sql, values } = memberAttributionStatement(attribution);
-  await engine.executeRaw(sql, values);
-}
-/** The statement that sets a member's attribution and trust settings, with the names it sets and their values. */
-function memberAttributionStatement(attribution: WriteAttribution) {
-  const names = [...ATTRIBUTION_SETTINGS, ...TRUST_SETTINGS];
   // The member's trust declaration replaces the previous member's (an undeclared member resets to none: `unknown`).
-  return { names, values: [attribution.requestId ?? '', attribution.principal.kind, attribution.principal.id, ...trustValues(attribution.trust ?? null)],
-    sql: `SELECT ${names.map((name, index) => `set_config('${name}',$${index + 1},true)`).join(',')}` };
-}
-/** `setMemberAttribution` through an opened group publish store, which sends the same statement on the SQL engines. */
-export async function setMemberAttributionIn(store: Pick<GroupPublishStore, 'setMemberSettings'>, attribution: WriteAttribution): Promise<void> {
-  const { sql, names, values } = memberAttributionStatement(attribution);
-  await store.setMemberSettings(sql, names, values);
+  await engine.executeRaw(`SELECT ${[...ATTRIBUTION_SETTINGS, ...TRUST_SETTINGS].map((name, index) => `set_config('${name}',$${index + 1},true)`).join(',')}`,
+    [attribution.requestId ?? '', attribution.principal.kind, attribution.principal.id, ...trustValues(attribution.trust ?? null)]);
 }
 /** Attribution without coordinator capability, for unmanaged legacy transactions. */
 export function withWriteAttribution<T>(engine: SettingsEngine, attribution: WriteAttribution, fn: () => Promise<T>): Promise<T> {
@@ -130,9 +118,10 @@ export function withWriteTrust<T>(engine: SettingsEngine, trust: WriteTrust, fn:
   return withTransactionSettings(engine, TRUST_SETTINGS, outer => nestedTrustValues(outer, trust), fn);
 }
 /** The trust declaration in force on this transaction, or null (rows would be stamped `unknown`). */
-export async function currentWriteTrust(engine: Pick<BrainEngine, 'readCurrentWriteTrust'>): Promise<WriteTrust | null> {
-  const row = await engine.readCurrentWriteTrust();
-  return storedWriteTrust(row.tier ?? '', row.origin ?? '');
+export async function currentWriteTrust(engine: Pick<BrainEngine, 'executeRaw'>): Promise<WriteTrust | null> {
+  const [row] = await engine.executeRaw<{ tier: string | null; origin: string | null }>(
+    `SELECT current_setting('gbrain.write_trust_tier',true) AS tier, current_setting('gbrain.write_origin',true) AS origin`);
+  return storedWriteTrust(row?.tier ?? '', row?.origin ?? '');
 }
 /**
  * The owner-confirmation capability (CEO-9): inside `fn`, an UPDATE may raise

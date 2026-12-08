@@ -15,7 +15,7 @@ copied id. A write stamps the seed trust: a backfill at `user_confirmed`.
 
 Keys (tag `M`):
 
-- `M shadow_seed` holds `{ seed_id, started_at_us, relations: { <relation>: { imported, skipped, dropped } } }`, the
+- `M shadow_seed` holds `{ seed_id, fingerprint_context, started_at_us, relations: { <relation>: { imported, skipped, dropped } } }`, the
   seed that owns the store and the running totals of each relation.
 
 ## Claiming the store
@@ -31,19 +31,39 @@ moves aside under `retired/` and nothing is deleted), or `gbrain engine shadow s
 
 ### The store format a seed writes
 
-A store the seed writes is at store format 19 (`SEEDED_FORMAT_VERSION`), not at the native format (`FORMAT_VERSION`, 20 today). The same
+A store the seed writes is at store format 27 (`SEEDED_FORMAT_VERSION`), not at the native format (`FORMAT_VERSION`, 25 today). The same
 transaction that writes the manifest (or the owner-only hold) also moves the format record, and the call
 then rewrites `FORMAT` to match (one call at a time, so concurrent calls on a store all succeed; a `FORMAT` that is missing from
-the directory fails the call with `store_io` and leaves the open handle at its native number, and the next open rebuilds it), so a build that does not list 19 refuses the store and cannot read it
-without the row marks the seed writes. A reseed into a new store directory writes 19 too. A store the
-previous build seeded at a native format is upgraded to `FORMAT_VERSION` and moved to 19 by the next writable open of this build, except the open the
+the directory fails the call with `store_io` and leaves the open handle at its native number, and the next open rebuilds it), so a build that does not list 27 refuses the store and cannot read it
+without the row marks or its required fingerprint context. A reseed into a new store directory writes 27 too. A store at the earlier seeded format 26 is moved to 27 by the next writable open, but a manifest without a recognized `fingerprint_context` is refused with `shadow_reseed_required`, not inferred from its local locale or converted automatically. A store the
+previous build seeded at a native format is upgraded to `FORMAT_VERSION` and moved to 27 by the next writable open of this build (a store the previous build seeded at 19 is upgraded and moved to 27 the same way), except the open the
 seed makes to resume a partial store (`OpenOptions::keep_seed_format`, `keepSeedFormat` in the addon): that open
 leaves the number, the seed checks that the build and schema match the ones that started it, and its first write
-moves the store. A refused resume therefore leaves a partial store the original build still opens. The shadow child's
+moves the store. A refused resume therefore leaves a partial store the original build still opens. That open never
+upgrades a store: one this build would upgrade (an older build wrote it, with or without a seed record) is refused with
+`format_upgrade_refused` and no record is written, and the seed reports it as `incompatible_build` with both format
+numbers. That includes an empty store an older build created before it wrote any seed progress;
+`gbrain engine shadow seed --restart` clears it. A store that holds a seed record but no format record is damaged and is
+refused with `store_corrupt`, by the admission's seed check (`storedSeedIdAt`) and by the open that keeps the
+format number, before it would be set up as a new brain. Before it creates or writes anything, that open classes the
+store from `FORMAT` and one read-only read of the record file (its presence, its tables, the commit sequence and every
+record the open reads before it writes, `config` `version` included). It sets up only an empty store (no `FORMAT` file,
+and a record file that is missing, has no byte or no table, or holds nothing but a commit sequence of 0) and opens only
+a healthy store at this build's format (a commit, and records that read). Every other store is refused with
+`store_corrupt`: one without a format record that holds a `FORMAT` file, any entry or a commit, a `FORMAT` that does not
+parse or names another brain, a record file redb does not read or with other tables, a format record with no commit, or
+a record the open-time steps cannot read. Each refusal comes before the open writes anything, and the write that sets
+up a new brain reads the commit sequence again inside itself. The open judges the format the records are at, never `FORMAT` alone, which can lag them: a record file another
+handle holds is `store_locked`, and one a crash left open gets redb's own recovery first (it rewrites pages, no record).
+A number of another line is `format_unknown`. The shadow child's
 admission asks which seed the store holds through a read-only open (`storedSeedIdAt` in the addon), and only a store of the
-right seed is then opened writable and moved to 19, so a misplaced store of another seed stays byte for byte as it was. When
-the read-only open cannot run (a record file a crash left open), it asks through the open that keeps the number instead (a store at an older native format is then upgraded and moved to 19 in one transaction). A read-only open
-leaves its number as it is. A native brain, with no manifest, stays on the native line (`FORMAT_VERSION`). See `docs/store/format.md`.
+right seed is then opened writable and moved to the seeded number, so a misplaced store of another seed stays as it was. A record file a crash left
+open is first repaired by redb's own recovery (no record and no format number changes) and then read. When the read-only
+open still cannot run (another handle has the store), it asks through the open that keeps the number instead: that open is
+then `store_locked` too, and the child asks again later. A `format_upgrade_refused` there refuses the store for the
+child, which names no evidence epoch, as for a store of another seed; but when the read-only open found the store held,
+that refusal stays `rust_store_locked` (the holder let go in between), and the next ask reads the seed read-only. A read-only open
+leaves its number as it is. A native brain, with no manifest, stays on the native line (`FORMAT_VERSION`). A seed first probes the primary's actual fingerprint functions and records either `native-v1` or `en-us-v1` atomically with its ownership claim and seeded format transition. A conflicting context, another seed id, or an old missing/unknown context is refused without importing rows. See `docs/store/format.md`.
 
 ### The owner-only held flag and a store seeded by older code
 
@@ -105,7 +125,7 @@ facts, takes and timeline entries. A seeded store without it, or with the first 
 record, but not the row marks), was seeded by code that dropped them, so `owner_only_mark_state` reports `closed` and `held` as true for
 it, and the read guard treats it as held and closed (every concept and question counts as owner-only lineage, as
 under a global mark): reseed it. A function-form read of it (a non-owner read that judges a page, fact, take or timeline entry) is refused, see
-[Refusals](#shadow_reseed_required). The owner's reads and the closed form are not refused. A store that no seed made has
+[Refusals](#shadow_reseed_required). With verified fingerprint context, the owner's reads and the closed form are not refused by this row-mark guard. Missing or unknown fingerprint context refuses the open first. A store that no seed made has
 no manifest and no record rule.
 
 A rollback to v0.60.789.0 or older keeps the `2`: those builds trust any marker and never rewrite it, but their follow drops
@@ -438,6 +458,8 @@ Nothing is read or changed when a call refuses.
 
 ### shadow_reseed_required
 
+A seeded store with missing or unknown fingerprint context refuses every open before data reads or writes, including owner and read-only opens. The error says `Nothing was read or changed`, names this section, and gives `gbrain engine shadow reseed --plan` plus the printed `--yes --expect <plan_hash>` step. Confirm that the primary is authoritative first. This non-destructive reseed keeps the old copy under `retired/`. Keep an affected backup archive unchanged and make a new backup after a verified reseed. Never delete an authoritative Rust brain. A format-26 store with independently verified context still opens read-only at 26 without changing bytes; a writable open promotes it to 27. Older builds refuse 27.
+
 The copy was seeded by code that did not copy the owner-only marks of facts, takes and timeline entries (its
 `M owner_only_mirror` record is absent or `1`; this build writes `2`), or this build seeded it and a follow of
 v0.60.789.0 or older then dropped marks (the record is `2-dropped-by-older-build`), so it cannot tell which rows the primary hides from a
@@ -445,8 +467,7 @@ non-owner. A read that judges those rows in the function form (a page, fact, tak
 not the owner, with the `fn` or `lineage` owner-only form) refuses with the code `shadow_reseed_required`. The message
 names the kind of row read, the marker the copy holds (`absent` or its value) and the one this build needs (`2`), and says
 nothing was read or changed. The refusal comes from one place (`owner_only::reseed_required`), so every read says it the
-same way. The owner's reads, the closed form (which already hides every row while the copy is held and closed), and a store
-no seed made are not refused.
+same way. For verified fingerprint context, the owner's reads and the closed form (which already hides every row while the copy is held and closed) are not refused by this row-mark guard. Missing or unknown context refuses every open first. A store no seed made is not refused by either seed guard.
 
 The next step is not an automatic one: ask the brain owner to confirm that the primary is authoritative and to approve
 replacing the shadow copy, then run `gbrain engine shadow reseed --plan` and the `--yes --expect <plan_hash>` step it

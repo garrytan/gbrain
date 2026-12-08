@@ -39,7 +39,6 @@ import {
   saveBackupStatus,
   type BackupStatus,
 } from '../src/core/backup/status-file.ts';
-import { countBrainLivePages as countBrainLivePagesSql, readBrainMaturity as readBrainMaturitySql } from '../src/core/engine-sql/health.ts';
 
 const ENV_KEYS = [
   'GBRAIN_HOME',
@@ -132,21 +131,15 @@ function stubEngine(opts: {
 } = {}): BrainEngine {
   return {
     kind: opts.kind ?? 'pglite',
-    countBrainLivePages() { return countBrainLivePagesSql(this as never); },
-    readBrainMaturity() { return readBrainMaturitySql(this as never); },
-    executeRaw: async (sql: string) => {
+    executeRaw: async (sql: string, params: unknown[] = []) => {
       opts.onCall?.();
       if (sql.includes('FROM persistence_brain')) return [{ enabled: opts.managed === true }];
+      if (sql.includes('FROM persistence_source_bindings')) {
+        return (opts.bound ?? []).includes(String(params[0])) ? [{ source_id: params[0], worktree_id: 'wt-example' }] : [];
+      }
       if (sql.includes('FROM pages')) return [{ n: opts.pages ?? 0 }];
       if (sql.includes('FROM sources')) return opts.sources ?? [];
       return [];
-    },
-    // loadAllSources reads the sources table through the typed member; it counts as one call, as the raw read did.
-    listSourceRecords: async () => { opts.onCall?.(); return opts.sources ?? []; },
-    // The writer-binding read is a typed member too: one call, a row only for a bound source.
-    getWorktreeBinding: async (sourceId: string) => {
-      opts.onCall?.();
-      return (opts.bound ?? []).includes(sourceId) ? { source_id: sourceId, worktree_id: 'wt-example' } : null;
     },
   } as unknown as BrainEngine;
 }
@@ -472,13 +465,7 @@ describe('getBackupStatus — cache choke point', () => {
     let throwCalls = 0;
     const throwing = {
       kind: 'pglite',
-      countBrainLivePages() { return countBrainLivePagesSql(this as never); },
-      readBrainMaturity() { return readBrainMaturitySql(this as never); },
       executeRaw: async () => {
-        throwCalls++;
-        throw new Error('boom');
-      },
-      listSourceRecords: async () => {
         throwCalls++;
         throw new Error('boom');
       },
@@ -536,14 +523,11 @@ describe('computeBackupCoverage — pages count unestablished', () => {
   function pagesRowEngine(pagesRows: unknown[]): BrainEngine {
     return {
       kind: 'pglite',
-      countBrainLivePages() { return countBrainLivePagesSql(this as never); },
-      readBrainMaturity() { return readBrainMaturitySql(this as never); },
       executeRaw: async (sql: string) => {
         if (sql.includes('FROM pages')) return pagesRows;
         if (sql.includes('FROM sources')) return [];
         return [];
       },
-      listSourceRecords: async () => [],
     } as unknown as BrainEngine;
   }
 
@@ -810,15 +794,12 @@ describe('computeBackupCoverage: API connector sources', () => {
   test('a failing persistence read degrades the verdict instead of exempting the connector', async () => {
     const engine = {
       kind: 'pglite',
-      countBrainLivePages() { return countBrainLivePagesSql(this as never); },
-      readBrainMaturity() { return readBrainMaturitySql(this as never); },
       executeRaw: async (sql: string) => {
         if (sql.includes('FROM persistence_brain')) throw new Error('persistence table unreadable');
         if (sql.includes('FROM pages')) return [{ n: 1 }];
         if (sql.includes('FROM sources')) return [srcRow('conn-src', join(tmp, 'x'), { config: { kind: 'google' } })];
         return [];
       },
-      listSourceRecords: async () => [srcRow('conn-src', join(tmp, 'x'), { config: { kind: 'google' } })],
     } as unknown as BrainEngine;
 
     const s = await computeBackupCoverage(engine, { localGitProbes: true });
@@ -961,12 +942,7 @@ describe('degraded verdict never clobbers a probed cache', () => {
       saveBackupStatus(warn);
       const broken = {
         kind: 'pglite',
-        countBrainLivePages() { return countBrainLivePagesSql(this as never); },
-        readBrainMaturity() { return readBrainMaturitySql(this as never); },
         executeRaw: async () => {
-          throw new Error('engine down');
-        },
-        listSourceRecords: async () => {
           throw new Error('engine down');
         },
       } as unknown as BrainEngine;

@@ -1,19 +1,20 @@
 import type { BrainEngine, FactAttribution, FactRow } from '../engine.ts';
-import type { WithdrawalRow } from '../engine-sql/facts-trust.ts';
 import { verbError, type OperationError } from '../ops/contract.ts';
 import { isAvailable, embedOne, getEmbeddingModel } from '../ai/gateway.ts';
 import { cosineSimilarity } from './classify.ts';
 import { FACT_WITHDRAWN_MESSAGE, FACT_WITHDRAWN_SUGGESTION, isFactWithdrawn } from './withdrawal.ts';
 import { assertFactNotPurged } from './withdrawal.ts';
-import { cosineVerdict } from './capture-dedup.ts';
+import { cosineVerdict, isCaptureLane } from './capture-dedup.ts';
+import { readDedupVetoMode, type DedupVetoMode, type DedupVetoResult } from './idf-veto.ts';
 import { interleaveFusion } from '../search/fusion-lists.ts';
 import { readSupersessionThreshold } from './supersession-threshold.ts';
+import { ownerReadPolicyFragment, readPolicyFragment, remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { folderAccessForAll } from '../access/caller.ts';
 import { memberIdentity } from '../access/members.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { slugUnderBoundPrefixes } from '../ops/context.ts';
-import { ownedPageWithdrawalSubject } from '../access/member-facts.ts';
+import { ownedPageWithdrawalSubject, onOwnedMemoryPageSql, withdrawalCoversFactSql, withdrawalReachedFactSql } from '../access/member-facts.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
 import { sameClaimSlot } from './typed-claim.ts';
 
@@ -54,9 +55,8 @@ export async function prepareFactEmbedding(fact: string, signal?: AbortSignal, d
   return { embedding: null, embedding_model: null, degraded: true };
 }
 /**
- * `excludePrivate`: the caller cannot read private pages. It gets the plain fact_withdrawn refusal with no `withdrawn`
- * detail, whether the withdrawn rows sit on pages it can read, on pages it cannot read, or on no page at all, so the
- * refusal never tells those cases apart and never carries anything read from a page the caller may not see.
+ * `excludePrivate`: the caller cannot read private pages. A withdrawal whose withdrawn rows all sit on pages it
+ * cannot read is refused exactly as a page it may not see is, so the refusal never confirms a claim it cannot see.
  * `remote`: GST-2346, a remote save onto a member page meets only memberPageWithdrawal's withdrawals.
  */
 export async function assertFactNotWithdrawn(engine: BrainEngine, sourceId: string, input: SingleFactIntent, opts: { excludePrivate?: boolean; remote?: boolean } = {}): Promise<void> {
@@ -69,6 +69,7 @@ export async function assertFactNotWithdrawn(engine: BrainEngine, sourceId: stri
   if (await isFactWithdrawn(engine, sourceId, input.visibility, input.fact, input.entity_slug, ownedPageWithdrawalSubject(input.page_slug))) throw await factWithdrawnRefusal(engine, sourceId, input, opts);
 }
 
+type WithdrawalRow = { subject: string; withdrawn_at: string; visibility: 'world' | 'private' };
 
 function withdrawnRefusal(row: WithdrawalRow | undefined): OperationError {
   const error = verbError('invalid_params', FACT_WITHDRAWN_MESSAGE, FACT_WITHDRAWN_SUGGESTION);
@@ -89,7 +90,16 @@ async function memberPageWithdrawal(engine: BrainEngine, sourceId: string, input
   const identity = (await memberIdentity(engine, memberId).catch(() => null))?.identity ?? [];
   const satisfied = identity.length ? (await folderAccessForAll(engine, [identity])).satisfiedRuleIds : [];
   const owner = identity.length > 0 && await ownerMemberId(engine) === memberId;
-  const row = await engine.readMemberPageWithdrawal({ sourceId, visibility: input.visibility, fact: input.fact, entitySlug: input.entity_slug, page, owner, identity, satisfied });
+  const reads = (alias: string) => owner ? ownerReadPolicyFragment(alias, identity, satisfied) : readPolicyFragment(alias, identity, true, satisfied);
+  const readable = `(f.source_markdown_slug = $5::text OR (${owner ? 'TRUE' : `f.visibility = 'world'`}
+    AND NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id = f.source_id AND pp.slug = f.source_markdown_slug AND NOT ${reads('pp')})
+    AND NOT EXISTS (SELECT 1 FROM pages ep WHERE ep.source_id = f.source_id AND ep.slug = f.entity_slug AND NOT ${reads('ep')})))`;
+  const [row] = await engine.executeRaw<WithdrawalRow>(`SELECT w.subject,w.visibility,w.withdrawn_at::text AS withdrawn_at FROM fact_withdrawals w
+    WHERE w.source_id=$1 AND w.visibility=$2 AND w.fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3))
+      AND (w.subject=$5::text OR ((w.subject='*' OR w.subject=$4::text) AND EXISTS (SELECT 1 FROM facts f
+        WHERE f.source_id=w.source_id AND f.visibility=w.visibility AND f.expired_at IS NOT NULL
+          AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint($3) AND ${withdrawalReachedFactSql('w', 'f')} AND ${readable})))
+    ORDER BY (w.subject<>'*') DESC, w.withdrawn_at DESC LIMIT 1`, [sourceId, input.visibility, input.fact, input.entity_slug, page]);
   return row ?? null;
 }
 
@@ -101,14 +111,20 @@ async function memberPageWithdrawal(engine: BrainEngine, sourceId: string, input
  * those cases apart and never carries anything read from a page the caller may not see.
  */
 export async function factWithdrawnRefusal(engine: BrainEngine, sourceId: string, input: SingleFactIntent, opts: { excludePrivate?: boolean; remote?: boolean } = {}): Promise<OperationError> {
-  // A caller that cannot read private pages gets the same plain refusal for every withdrawal (see assertFactNotWithdrawn).
+  // GST-359 D: a member writing to its own member page sees that page's withdrawn rows.
+  const seen = (param: number) => `(${remoteProvenanceFloorSql('f')} OR COALESCE(f.source_markdown_slug = $${param}::text, false))`;
   // A remote caller gets no detail, even where an operator relaxed remote page privacy (excludePrivate off).
   if (opts.excludePrivate === true || opts.remote === true) return withdrawnRefusal(undefined);
-  const met = await engine.readClaimWithdrawal({
-    sourceId, visibility: input.visibility, fact: input.fact, entitySlug: input.entity_slug,
-    ownPage: ownedPageWithdrawalSubject(input.page_slug), excludePrivate: false,
-  });
-  return withdrawnRefusal(met.row ?? undefined);
+  const [row] = await engine.executeRaw<WithdrawalRow>(`SELECT w.subject,w.visibility,w.withdrawn_at::text AS withdrawn_at
+    FROM fact_withdrawals w LEFT JOIN facts f ON f.source_id=w.source_id AND f.visibility=w.visibility AND f.expired_at IS NOT NULL
+      AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact),gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalReachedFactSql('w', 'f')}
+    WHERE w.source_id=$1 AND w.visibility=$2 AND w.fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3))
+      AND (w.subject='*' OR w.subject=$4::text OR w.subject=$6::text)
+    GROUP BY w.subject,w.visibility,w.withdrawn_at
+    HAVING $5::boolean=false OR COALESCE(bool_or(${seen(6)}), false) OR NOT COALESCE(bool_or(f.id IS NOT NULL), false)
+    ORDER BY (w.subject<>'*') DESC, w.withdrawn_at DESC LIMIT 1`,
+  [sourceId, input.visibility, input.fact, input.entity_slug, false, ownedPageWithdrawalSubject(input.page_slug)]);
+  return withdrawnRefusal(row);
 }
 export const CANDIDATE_FUSION_KEY = 'facts.candidate_fusion';
 export type CandidateFusion = 'rrf_free' | 'interleave';
@@ -142,17 +158,22 @@ export async function listSupersessionCandidates(engine: BrainEngine, sourceId: 
  * SQL-only, so publication can verify the semantic decision under its guard.
  * `lane` is the writer's `facts.source`: capture lanes never drop by cosine (#5888).
  */
-export async function decideSingleFact(engine: BrainEngine, sourceId: string, input: SingleFactIntent, embedding: Float32Array | null, embeddingModel?: string | null, lane?: string | null, opts: { excludePrivate?: boolean } = {}): Promise<FactDecision> {
-  const remoteFloor = opts.excludePrivate === true && !input.page_slug;
-  const exact = await engine.findActiveSingleFact({ sourceId, entitySlug: input.entity_slug, visibility: input.visibility, fact: input.fact,
-    attributedTo: input.attributed_to ?? null, pageSlug: input.page_slug ?? null, remoteFloor });
+export async function decideSingleFact(engine: BrainEngine, sourceId: string, input: SingleFactIntent, embedding: Float32Array | null, embeddingModel?: string | null, lane?: string | null, opts: { excludePrivate?: boolean; dropOnly?: boolean; dedupVetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void } = {}): Promise<FactDecision> {
+  const [exact] = await engine.executeRaw<FactCandidate>(`SELECT * FROM facts WHERE source_id=$1
+    AND entity_slug IS NOT DISTINCT FROM $2 AND visibility=$3 AND expired_at IS NULL
+    AND (valid_until IS NULL OR valid_until>now()) AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($4)
+    AND ($5::text IS NULL OR attributed_to IS NULL OR attributed_to=$5)${opts.excludePrivate && !input.page_slug ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}
+    AND ${input.page_slug ? 'source_markdown_slug=$6' : `($6::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
+    ORDER BY id LIMIT 1`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null]);
   if (exact) return { status: 'duplicate', candidate: { ...exact, id: Number(exact.id) } };
   if (embedding && input.entity_slug) {
     const candidates = await listSupersessionCandidates(engine, sourceId, input.entity_slug, input.fact, embedding, embeddingModel, undefined, input.attributed_to ?? null,
       input.page_slug ? { onlyPage: input.page_slug } : { excludeMemberPages: true });
-    const metadata = await engine.listSingleFactMetadata({ sourceId, ids: candidates.map(c => c.id), remoteFloor });
-    let candidate: FactCandidate | null = null;
-    let score = -1;
+    const metadata = await engine.executeRaw<{ id: number; source_markdown_slug: string | null; row_num: number | null; trust_tier: FactRow['trust_tier'];
+      claim_metric: string | null; claim_unit: string | null; claim_period: string | null }>(
+      `SELECT id,source_markdown_slug,row_num,trust_tier,claim_metric,claim_unit,claim_period FROM facts WHERE source_id=$1 AND id=ANY($2::int[])${opts.excludePrivate && !input.page_slug ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}`,
+      [sourceId, candidates.map(c => c.id)]);
+    const scored: Array<{ candidate: FactCandidate; score: number }> = [];
     for (const found of candidates) {
       const fence = metadata.find(m => Number(m.id) === found.id);
       if (!fence) continue;
@@ -163,12 +184,39 @@ export async function decideSingleFact(engine: BrainEngine, sourceId: string, in
         c.valid_until && new Date(c.valid_until).getTime() <= Date.now() ||
         (input.page_slug ? c.source_markdown_slug !== input.page_slug : c.source_markdown_slug && c.source_markdown_slug !== input.entity_slug) ||
         input.slot && c.claim_metric && !sameClaimSlot(input.slot, c)) continue;
-      const next = cosineSimilarity(embedding, c.embedding);
-      if (next > score) { score = next; candidate = c; }
+      scored.push({ candidate: c, score: cosineSimilarity(embedding, c.embedding) });
     }
-    if (candidate && cosineVerdict(lane, score, input.fact, candidate.fact, (await readSupersessionThreshold(engine, embeddingModel, embedding.length)).threshold) === 'duplicate') return {
-      status: candidate.kind === input.kind ? 'superseded' : 'duplicate', candidate,
-    };
+    if (scored.length > 0 && !isCaptureLane(lane)) {
+      scored.sort((a, b) => b.score - a.score);
+      const threshold = (await readSupersessionThreshold(engine, embeddingModel, embedding.length)).threshold;
+      const top = scored[0]!;
+      // Preserve manual same-kind supersession on the highest-cosine candidate only (B1).
+      if (opts.dropOnly !== true && top.candidate.kind === input.kind) {
+        if (cosineVerdict(lane, top.score, input.fact, top.candidate.fact, threshold) === 'duplicate') {
+          return { status: 'superseded', candidate: top.candidate };
+        }
+      } else {
+        let vetoMode: DedupVetoMode | undefined = opts.dedupVetoMode;
+        let firstVeto: DedupVetoResult | null = null;
+        for (const entry of scored) {
+          if (threshold === null || entry.score < threshold) break;
+          // Never fall back to unguarded same-kind supersession on a runner-up candidate.
+          if (opts.dropOnly !== true && entry.candidate.kind === input.kind) continue;
+          vetoMode ??= await readDedupVetoMode(engine);
+          let observed: DedupVetoResult | null = null;
+          const verdict = cosineVerdict(lane, entry.score, input.fact, entry.candidate.fact, threshold, {
+            mode: 'drop_only',
+            veto: { mode: vetoMode, onVeto: v => { observed = v; } },
+          });
+          if (verdict === 'duplicate') {
+            if (observed) opts.onVeto?.(observed);
+            return { status: entry.candidate.kind === input.kind ? 'superseded' : 'duplicate', candidate: entry.candidate };
+          }
+          firstVeto ??= observed;
+        }
+        if (firstVeto) opts.onVeto?.(firstVeto);
+      }
+    }
   }
   return { status: 'inserted', candidate: null };
 }
@@ -188,7 +236,7 @@ function replacesDerivedSuggestion(sourceId: string, slug: string): string {
 export async function replacementVisibility(engine: BrainEngine, sourceId: string, targetId: number,
   defaulted: 'world' | 'private', opts: { remote: boolean }): Promise<'world' | 'private'> {
   if (defaulted === 'private' || opts.remote || !Number.isSafeInteger(targetId)) return defaulted;
-  const target = await engine.readFactVisibility(targetId, sourceId);
+  const [target] = await engine.executeRaw<{ visibility: string }>('SELECT visibility FROM facts WHERE id=$1 AND source_id=$2', [targetId, sourceId]);
   return target?.visibility === 'private' ? 'private' : defaulted;
 }
 
@@ -204,7 +252,12 @@ export async function decideReplacement(engine: BrainEngine, sourceId: string, i
   const ownPage = input.page_slug && input.page_slug === opts.pageSlug ? input.page_slug : null;
   const notFound = () => verbError('not_found', `No fact with id "${targetId}" to replace.`,
     'Pass the fact_id of an active fact from recall (facts[].fact_id) about the same entity, or omit replaces to save a new fact.');
-  const target = await engine.readReplacementTarget({ targetId, sourceId, excludePrivate: opts.excludePrivate, ownPage, lock: opts.lock });
+  const [target] = await engine.executeRaw<FactCandidate & { withdrawn: boolean }>(`SELECT f.*,
+      EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=f.source_id AND w.visibility=f.visibility
+        AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact),gbrain_fact_fingerprint_v1(f.fact))
+        AND ${withdrawalCoversFactSql('w', 'f')}) AS withdrawn
+    FROM facts f WHERE f.id=$1 AND f.source_id=$2${!opts.excludePrivate ? '' : ownPage ? ` AND (f.source_markdown_slug = $3 OR ${remoteProvenanceFloorSql('f')})` : ` AND ${remoteProvenanceFloorSql('f')}`}${opts.lock ? ' FOR UPDATE OF f' : ''}`,
+    opts.excludePrivate && ownPage ? [targetId, sourceId, ownPage] : [targetId, sourceId]);
   if (!target || (opts.remote && target.visibility !== 'world' && !(ownPage && target.source_markdown_slug === ownPage))) throw notFound();
   // #5913 [R2]: a slug-bound writer learns nothing about a fact outside its prefixes; the answer is the missing-id one.
   if (opts.slugPrefixes && [target.entity_slug, target.source_markdown_slug].some(slug => slug && !slugUnderBoundPrefixes(opts.slugPrefixes!, slug))) throw notFound();

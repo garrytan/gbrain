@@ -12,7 +12,6 @@ use crate::cli_reads::pg_text::jsonb_text;
 use crate::error::{Result, StoreError};
 use crate::jsonb_exact::{Exact, JsonbColumn};
 use crate::kv::{KvRead, scan_prefix};
-use crate::keys;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -235,66 +234,10 @@ pub(crate) fn table_rows(
         "pinned_questions" => crate::jobs::purge_probe_pin_rows(read)?,
         "context_volunteer_events" => crate::volunteer_events::purge_probe_rows(read)?,
         "persistence_topology_changes" => crate::persistence::purge_probe_topology_rows(read)?,
-        "retrieval_event_pages"
-        | "retrieval_event_links"
-        | "retrieval_feedback"
-        | "retrieval_weights" => crate::retrieval_feedback::purge_probe_rows(read, table)?,
         "subagent_messages" => crate::jobs::purge_probe_message_rows(read)?,
         "subagent_tool_executions" => crate::jobs::purge_probe_tool_rows(read)?,
-        "shared_skill_revisions" => inventory_json_rows(read, &[keys::ACCESS_MEMBERS, crate::shared_skill_catalog::REVISION], table, source_id)?,
-        "session_context_state" => inventory_json_rows(read, &[keys::SESSION_STATE], table, source_id)?,
-        "persistence_worktree_refreshes" => inventory_json_rows(read, &[keys::PERSISTENCE, 0x10], table, source_id)?,
-        "take_grade_cache" => inventory_json_rows(read, &[keys::TAKE, 0x05], table, source_id)?,
-        "link_edge_proposals" => inventory_json_rows(read, &[keys::CONTRADICTIONS, 0x04], table, source_id)?,
-        "sync_notifier_sources" => inventory_json_rows(read, &[keys::PERSISTENCE, 0x08, 0x02], table, source_id)?,
         _ => return Ok(None),
     }))
-}
-
-
-/// The inventory-only persisted records whose wire shape is JSON. Their keys select the table; this adapter exposes
-/// exactly the SQL inventory columns the store retains, leaving an unavailable column NULL rather than claiming text.
-fn inventory_json_rows(read: &dyn KvRead, prefix: &[u8], table: &str, source_id: &str) -> Result<Vec<ProbeRow>> {
-    let mut out = Vec::new();
-    let mut failure = None;
-    scan_prefix(read, prefix, false, &mut |key, bytes| {
-        let Ok(value) = serde_json::from_slice::<Value>(bytes) else { failure = Some(StoreError::new(crate::error::STORE_CORRUPT, "an inventory probe record is not valid JSON")); return false; };
-        let text = |name: &str| value.get(name).and_then(Value::as_str).map(ProbeCell::text).unwrap_or(ProbeCell::Null);
-        let json = |name: &str| value.get(name).map(ProbeCell::jsonb).unwrap_or(ProbeCell::Null);
-        let row = match table {
-            "shared_skill_revisions" => ProbeRow { source_id: value.get("source_id").and_then(Value::as_str).map(str::to_owned), cells: vec![
-                ("source_id", text("source_id")), ("pack_id", text("pack_id")), ("name", text("name")), ("metadata", json("metadata")), ("files", json("files")), ("policy_epoch", text("policy_epoch")),
-            ] },
-            "session_context_state" => {
-                let key_text = String::from_utf8_lossy(&key[prefix.len()..]).into_owned();
-                let parts: Vec<&str> = key_text.split('\0').collect();
-                ProbeRow { source_id: parts.first().map(|s| (*s).to_owned()), cells: vec![
-                    ("source_id", parts.first().map(|s| ProbeCell::text(s)).unwrap_or(ProbeCell::Null)), ("client_id", parts.get(1).map(|s| ProbeCell::text(s)).unwrap_or(ProbeCell::Null)), ("session_id", parts.get(2).map(|s| ProbeCell::text(s)).unwrap_or(ProbeCell::Null)),
-                    ("standing_entities", json("standing_entities")), ("surfaced_slugs", json("surfaced_slugs")), ("checkpoint_manifest", json("checkpoint_manifest")),
-                ] }
-            }
-            "persistence_worktree_refreshes" => ProbeRow { source_id: None, cells: vec![
-                ("source_ids", value.get("source_ids").and_then(Value::as_array).map(|a| ProbeCell::text_array(&a.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>())).unwrap_or(ProbeCell::Null)),
-                ("state", text("state")), ("old_head", text("old_head")), ("target_head", text("target_head")), ("upstream_ref", text("upstream_ref")), ("preserved_uncommitted", json("preserved_uncommitted")), ("outcome", json("outcome")),
-            ] },
-            "take_grade_cache" => ProbeRow { source_id: None, cells: vec![
-                ("prompt_version", text("prompt_version")), ("judge_model_id", text("judge_model_id")), ("evidence_signature", text("evidence_signature")), ("wave_version", text("wave_version")), ("verdict", text("verdict")),
-            ] },
-            "link_edge_proposals" => ProbeRow { source_id: value.get("source_id").and_then(Value::as_str).map(str::to_owned), cells: vec![
-                ("source_id", text("source_id")), ("link_type", text("link_type")), ("evidence_hash", text("evidence_hash")), ("status", text("status")), ("model", text("model")), ("generated_line", text("generated_line")), ("detail", text("detail")),
-            ] },
-            "sync_notifier_sources" => {
-                let source = String::from_utf8_lossy(&key[prefix.len()..]).into_owned();
-                ProbeRow { source_id: Some(source.clone()), cells: vec![
-                    ("source_id", ProbeCell::text(&source)), ("source_incarnation", text("source_incarnation")), ("syncer_host_id", text("syncer_host_id")), ("state", text("state")), ("reason", text("reason")), ("last_error_code", text("last_error_code")), ("last_error", text("last_error")), ("trace_path", text("trace_path")), ("observed_head", text("observed_head")), ("detection_mode", text("detection_mode")), ("owner_host_id", text("owner_host_id")), ("owner_kind", text("owner_kind")),
-                ] }
-            }
-            _ => return true,
-        };
-        if row.source_id.as_deref().is_none_or(|id| id == source_id) { out.push(row); }
-        true
-    })?;
-    failure.map_or(Ok(out), Err)
 }
 
 /// Test helpers of the streamed probes.

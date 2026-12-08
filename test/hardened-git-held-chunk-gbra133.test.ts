@@ -11,6 +11,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hardenedGitStream, type HardenedGitInput } from '../src/core/hardened-git.ts';
+import { collected } from './helpers/gc-collect.ts';
 
 let root: string;
 beforeAll(() => {
@@ -21,27 +22,6 @@ beforeAll(() => {
   git('add', '-A'); git('commit', '-qm', 'notes');
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));
-
-/**
- * #7358 / GST-5063: which of `refs` full collection frees from a fresh timer callback once the test's own async
- * continuation frames have returned. JSC scans the machine stack conservatively and its concurrent DFG/FTL compiler
- * (`JITWorkList`) can transiently retain a value profile for a few milliseconds under shard load, so we retry up to
- * 10x20ms within a 1.5s elapsed cap (>3x shorter than the 5s exited-stdout idle timer); anything JS still reaches
- * (a timer, a closure, a stream listener, a cache) stays pinned across every round.
- */
-async function collected(refs: ReadonlyArray<WeakRef<object>>, maxElapsedMs = 1_500): Promise<boolean[]> {
-  const deadline = performance.now() + maxElapsedMs;
-  const pass = () => new Promise<boolean[]>(resolve => setTimeout(() => { Bun.gc(true); resolve(refs.map(ref => ref.deref() === undefined)); }, 0));
-  let result = await pass();
-  if (performance.now() >= deadline) return refs.map(() => false);
-  for (let i = 0; i < 10 && result.some(ok => !ok) && performance.now() < deadline; i++) {
-    await new Promise(resolve => setTimeout(resolve, 20));
-    const next = await pass();
-    if (performance.now() >= deadline) break;
-    result = next;
-  }
-  return result;
-}
 
 /** One read whose every chunk the caller holds until the stream has settled, as a paused level read's last chunk can be. */
 async function heldRead(refs: Array<WeakRef<object>>, stdinRefs?: Array<WeakRef<object>>, makeStdin: () => HardenedGitInput & object = () => Buffer.from('')): Promise<{ settledFirst: boolean; postSettleTimers: number[] }> {

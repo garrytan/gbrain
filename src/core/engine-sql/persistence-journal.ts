@@ -10,19 +10,12 @@
  * Decisions (who may claim, whether a write fits, what a refusal says) stay with the callers.
  */
 import type { LegacyUnscopedRead } from './brands.ts';
-import { COVERAGE_COUNT_CAP } from '../search/retrieval-coverage.ts';
 import type { SqlExecutor, QueryOpts } from './executor.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { JOURNAL_LIMITS_SQL } from '../persistence/limits.ts';
 import { COMPACTED_RECEIPT_BYTES_SQL, EFFECT_BYTES_SQL } from '../persistence/receipt-bytes.ts';
 import { TOKEN_GRANT_ROW_COLUMNS, type TokenGrantRow } from '../grants/model.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
-import { GIT_HOLD_SUMMARY_OP, MANAGED_SYNC_PASS_OP } from './sync-hold-op.ts';
-
-/** The op of a held file's checkpoint row (sync-holds.ts re-exports it). */
-export const GIT_HOLD_OP = 'sync-hold';
-/** The op of a source's held-file summary row (sync-holds.ts re-exports it). */
-export { GIT_HOLD_SUMMARY_OP };
 
 /** Creates missing counter rows; takes no lock on existing ones. Keys sorted. */
 export const ENSURE_COUNTERS_SQL = 'INSERT INTO persistence_counters(key) SELECT k FROM unnest($1::text[]) WITH ORDINALITY AS u(k,n) ORDER BY n ON CONFLICT DO NOTHING';
@@ -143,60 +136,6 @@ export function readJournalLimitRows(exec: LegacyUnscopedRead): Promise<Array<{ 
   return exec.executeRaw<{ key: string | null; value: string | null }>(JOURNAL_LIMITS_SQL);
 }
 
-/** The held-page read: $1 the hold op, $2 the page ids as text. Joins each hold to its page by key. */
-export const HELD_PAGES_SQL = `SELECT h.completed_keys->0 AS record, p.knowledge_revision::text AS revision
-      FROM op_checkpoints h
-      JOIN sources s ON s.id=h.completed_keys->0->>'source_id' AND s.incarnation::text=h.completed_keys->0->>'incarnation'
-      LEFT JOIN pages p ON p.id=(h.completed_keys->0->>'page_id')::int
-      WHERE h.op=$1 AND (h.completed_keys->0->>'page_id')=ANY($2::text[])
-      ORDER BY h.fingerprint COLLATE "C"`;
-
-/** The current-incarnation hold rows naming these page ids, each with its page's revision, in fingerprint order. */
-export function readHeldPageRows<R>(exec: LegacyUnscopedRead, pageIds: string[]): Promise<Array<{ record: R; revision: string | null }>> {
-  return exec.executeRaw<{ record: R; revision: string | null }>(HELD_PAGES_SQL, [GIT_HOLD_OP, pageIds]);
-}
-
-/** The query of `readHeldHitRows`: the hits' page ids, the read's live sources, and the relevance types and patterns. */
-export interface HeldHitQuery { pageIds: string[]; sourceIds: string[]; types: string[]; patterns: string[] }
-/** The hold rows of the hits (`record` and the page's `revision`), then one row with `could_affect` alone. */
-export interface HeldHitRow<R> { record: R | null; revision: string | null; could_affect: number | string | null }
-// moved from persistence/held-reads.ts stampHeldHits unchanged, with its HOLD_PAGE_JOIN and COVERAGE_COUNT_CAP (1000) written out
-const HELD_HIT_ROWS_SQL = `(SELECT h.completed_keys->0 AS record, p.knowledge_revision::text AS revision, NULL::int AS could_affect FROM op_checkpoints h
-      JOIN sources s ON s.id=h.completed_keys->0->>'source_id' AND s.incarnation::text=h.completed_keys->0->>'incarnation'
-      LEFT JOIN pages p ON p.id=(h.completed_keys->0->>'page_id')::int
-        WHERE h.op=$1 AND (h.completed_keys->0->>'page_id')=ANY($2::text[]) ORDER BY h.fingerprint COLLATE "C")
-      UNION ALL
-      SELECT NULL, NULL, (SELECT count(*)::int FROM (SELECT 1 FROM op_checkpoints h
-      JOIN sources s ON s.id=h.completed_keys->0->>'source_id' AND s.incarnation::text=h.completed_keys->0->>'incarnation'
-      LEFT JOIN pages p ON p.id=(h.completed_keys->0->>'page_id')::int
-        WHERE h.op=$1 AND s.archived IS NOT TRUE AND s.id=ANY($3::text[])
-          AND ((h.completed_keys->0->>'page_id')=ANY($2::text[]) OR p.type=ANY($4::text[])
-            OR lower(concat_ws(' ', h.completed_keys->0->>'path', h.completed_keys->0->>'slug', p.title)) ~ ANY($5::text[]))
-        LIMIT 1000) x)`;
-// The cap is the coverage count cap every engine applies; a change to one must change the other.
-if (!HELD_HIT_ROWS_SQL.includes(`LIMIT ${COVERAGE_COUNT_CAP}) x)`)) throw new Error('readHeldHitRows: the LIMIT is not COVERAGE_COUNT_CAP');
-
-/** The current-incarnation holds naming the hits' pages, in fingerprint order, then how many held files (capped) could affect the read. */
-export function readHeldHitRows<R>(exec: LegacyUnscopedRead, query: HeldHitQuery): Promise<Array<HeldHitRow<R>>> {
-  return exec.executeRaw<HeldHitRow<R>>(HELD_HIT_ROWS_SQL, [GIT_HOLD_OP, query.pageIds, query.sourceIds, query.types, query.patterns]);
-}
-
-/** One source's held-file counts from its summary row. */
-export interface HeldCoverageRow { source_id: string; count: number | string; stale: number | string; fences: number | string; concurrent: number | string; stalled: number | string; dirty: number | string; drift: number | string }
-
-/** The held-file summary rows of live sources with at least one held file, in source order; null `sourceIds` reads every source. */
-export function readHeldCoverageRows(exec: LegacyUnscopedRead, sourceIds: string[] | null): Promise<HeldCoverageRow[]> {
-  return exec.executeRaw<HeldCoverageRow>(`SELECT s.id AS source_id,
-        COALESCE((h.completed_keys->0->>'count')::int,0) AS count, COALESCE((h.completed_keys->0->>'stale')::int,0) AS stale,
-        COALESCE((h.completed_keys->0->>'fences')::int,0) AS fences, COALESCE((h.completed_keys->0->>'concurrent')::int,0) AS concurrent,
-        COALESCE((h.completed_keys->0->>'stalled')::int,0) AS stalled, COALESCE((h.completed_keys->0->>'dirty')::int,0) AS dirty,
-        COALESCE((h.completed_keys->0->>'drift')::int,0) AS drift
-      FROM op_checkpoints h JOIN sources s ON h.fingerprint=s.id||':'||s.incarnation::text
-      WHERE h.op=$1 AND s.archived IS NOT TRUE AND ($2::text[] IS NULL OR s.id=ANY($2::text[]))
-        AND COALESCE((h.completed_keys->0->>'count')::int,0)>0
-      ORDER BY s.id COLLATE "C"`, [GIT_HOLD_SUMMARY_OP, sourceIds]);
-}
-
 /** The request a principal admitted under `requestId`, or null. */
 export async function readWriteRequest(exec: LegacyUnscopedRead, principalKind: string, principalId: string, requestId: string): Promise<WriteRequest | null> {
   const [row] = await exec.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND request_id=$3::uuid',
@@ -217,57 +156,10 @@ export async function readOwnerHostBinding(exec: LegacyUnscopedRead, worktreeId:
   return binding?.local_path ?? null;
 }
 
-/**
- * At most two request rows with this request_id, whoever submitted them (ops/persistence.ts hostOperatorReceipt): the
- * trusted local CLI reads a receipt by request_id alone only when exactly one row has it.
- */
-export async function readWriteRequestsByRequestId(exec: LegacyUnscopedRead, requestId: string): Promise<WriteRequest[]> {
-  return exec.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE request_id=$1::uuid LIMIT 2', [requestId]);
-}
-
-/**
- * `listWriteRequestRows` filters. `before` is a sequence as decimal text; a null list skips its fence and an empty
- * list matches nothing. `slugPrefixes` are lower-case (one ending in `/` matches under it, any other matches the slug
- * or under it); `operations` match `authority.attestedOp`, else `operation`; `slugAllowList` holds exact slugs or
- * `<prefix>/*`.
- */
-export interface WriteRequestListFilter {
-  before: string | null; limit: number; slugPrefixes: string[] | null; operations: string[] | null; slugAllowList: string[] | null;
-}
-
-/**
- * One candidate page of `list_write_requests` (persistence/control.ts): a principal's requests in one live source
- * (the source has the request's incarnation and is not archived), newest sequence first, through the filter. The
- * caller authorizes each row and pages.
- */
-export function listWriteRequestRows(exec: LegacyUnscopedRead, principalKind: string, principalId: string, sourceId: string,
-  filter: WriteRequestListFilter): Promise<WriteRequest[]> {
-  return exec.executeRaw<WriteRequest>(`SELECT r.* FROM persistence_requests r
-      JOIN sources s ON s.id=r.source_id AND s.incarnation=r.source_incarnation AND NOT s.archived
-      WHERE r.principal_kind=$1 AND r.principal_id=$2 AND r.source_id=$3
-      AND ($4::bigint IS NULL OR r.sequence<$4::bigint)
-      AND ($6::text[] IS NULL OR EXISTS (SELECT 1 FROM unnest($6::text[]) AS p(prefix)
-        WHERE length(p.prefix)>0 AND (CASE WHEN right(p.prefix,1)='/'
-          THEN left(lower(r.slug),length(p.prefix))=p.prefix
-          ELSE lower(r.slug)=p.prefix OR left(lower(r.slug),length(p.prefix)+1)=p.prefix||'/' END)))
-      AND ($7::text[] IS NULL OR COALESCE(r.authority->>'attestedOp', r.operation)=ANY($7::text[]))
-      AND ($8::text[] IS NULL OR EXISTS (SELECT 1 FROM unnest($8::text[]) AS a(pattern)
-        WHERE CASE WHEN right(a.pattern,2)='/*' THEN left(r.slug,length(a.pattern)-1)=left(a.pattern,length(a.pattern)-1)
-          ELSE r.slug=a.pattern END))
-      ORDER BY r.sequence DESC LIMIT $5`,
-  [principalKind, principalId, sourceId, filter.before, filter.limit, filter.slugPrefixes, filter.operations, filter.slugAllowList]);
-}
-
 /** The request with journal id `id`, or null. */
 export async function readWriteRequestById(exec: LegacyUnscopedRead, id: string, opts?: QueryOpts): Promise<WriteRequest | null> {
   const [row] = await exec.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=$1::uuid', [id], opts);
   return row ?? null;
-}
-
-/** The requests admitted under any of the client request ids `requestIds`, any principal, by sequence. */
-export async function listWriteRequestsByRequestIds(exec: LegacyUnscopedRead, requestIds: readonly string[]): Promise<WriteRequest[]> {
-  if (!requestIds.length) return [];
-  return exec.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE request_id=ANY($1::uuid[]) ORDER BY sequence', [[...requestIds]]);
 }
 
 /** #5984: the columns a waiter needs while a request is unfinished; the full row is read once it is terminal. */
@@ -440,12 +332,9 @@ export async function stampWriteClaim(exec: SqlExecutor, id: string, token: stri
   return claimed ?? null;
 }
 
-/** The one statement `lockWriteRequest` sends (a row lock, no row written): the shadow write sampler judges the member by it (shadow/write-capture.ts). */
-export const LOCK_WRITE_REQUEST_SQL = 'SELECT * FROM persistence_requests WHERE id=$1::uuid FOR UPDATE';
-
 /** Request `id` locked FOR UPDATE until the transaction ends, or null. */
 export async function lockWriteRequest(exec: SqlExecutor, id: string): Promise<WriteRequest | null> {
-  const [row] = await exec.executeRaw<WriteRequest>(LOCK_WRITE_REQUEST_SQL, [id]);
+  const [row] = await exec.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=$1::uuid FOR UPDATE', [id]);
   return row ?? null;
 }
 
@@ -544,56 +433,4 @@ export function publicationEffectsParams(spec: PublicationEffectsSpec): unknown[
 export async function insertPublicationEffects(exec: SqlExecutor, spec: PublicationEffectsSpec): Promise<string[]> {
   const rows = await exec.executeRaw<{ kind: string }>(PUBLICATION_EFFECTS_SQL, publicationEffectsParams(spec));
   return rows.map(row => row.kind);
-}
-
-/**
- * The effects a managed-request withdrawal queues (facts/withdrawal.ts `recordFactWithdrawal`): the text it sent
- * through `executeRaw`, byte for byte. One row per kind, stamped with the source's incarnation and its bound worktree;
- * an unknown source inserts nothing and a kind already queued for the request is kept.
- */
-export const WITHDRAWAL_EFFECTS_SQL = `INSERT INTO persistence_effects(request_id,kind,data,source_id,source_incarnation,worktree_id)
-          SELECT $1::uuid,k.kind,$3::text::jsonb,s.id,s.incarnation,b.worktree_id
-          FROM sources s LEFT JOIN persistence_source_bindings b ON b.source_id=s.id AND b.source_incarnation=s.incarnation
-          CROSS JOIN (VALUES ('withdrawal-mirror'),('git'),('embedding')) AS k(kind)
-          WHERE s.id=$2 ON CONFLICT(request_id,kind) DO NOTHING`;
-
-/** One page a withdrawal changed, as its effects name it. */
-export interface WithdrawalEffectTarget { slug: string; page_id: number; revision: string }
-
-/** What `insertWithdrawalEffects` inserts for a withdrawal under write request `requestId`. */
-export interface WithdrawalEffectsSpec { requestId: string; sourceId: string; targets: readonly WithdrawalEffectTarget[] }
-
-/** The data every effect of a withdrawal carries: version 2, its targets in slug order. */
-export function withdrawalEffectsData(spec: WithdrawalEffectsSpec): { version: 2; targets: WithdrawalEffectTarget[] } {
-  return { version: 2, targets: [...spec.targets].sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0) };
-}
-
-/** The withdrawal effects insert's parameters; the data binds as one text parameter, so postgres.js does not double-encode it. */
-export function withdrawalEffectsParams(spec: WithdrawalEffectsSpec): unknown[] {
-  return [spec.requestId, spec.sourceId, JSON.stringify(withdrawalEffectsData(spec))];
-}
-
-/** Queues a withdrawal's `withdrawal-mirror`, `git` and `embedding` effects (see `WITHDRAWAL_EFFECTS_SQL`). */
-export async function insertWithdrawalEffects(exec: SqlExecutor, spec: WithdrawalEffectsSpec): Promise<void> {
-  await exec.executeRaw(WITHDRAWAL_EFFECTS_SQL, withdrawalEffectsParams(spec));
-}
-
-/** The raw progress row of a drain lease's holder (`readDrainHolderProgress`). */
-export interface DrainHolderProgressRow { committed: number | string; last_committed_at: Date | string | null; last_saved_at: Date | string | null }
-
-/**
- * The source's managed-sync commits since `since` (ISO), its last managed-sync commit, and its last cursor save, pass
- * row write or hold summary write, through the source's writer binding; null when no binding exists.
- */
-export async function readDrainHolderProgress(exec: LegacyUnscopedRead, sourceId: string, since: string): Promise<DrainHolderProgressRow | null> {
-  const [row] = await exec.executeRaw<DrainHolderProgressRow>(`
-    SELECT (SELECT count(*) FROM persistence_requests r WHERE r.worktree_id=b.worktree_id AND r.state='committed'
-        AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%' AND r.completed_at >= $2::timestamptz) AS committed,
-      (SELECT max(r.completed_at) FROM persistence_requests r WHERE r.worktree_id=b.worktree_id AND r.source_incarnation=b.source_incarnation
-        AND r.state='committed' AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%') AS last_committed_at,
-      GREATEST((SELECT max(c.updated_at) FROM op_checkpoints c WHERE c.op='managed-sync' AND c.completed_keys->0->>'sourceId'=$1),
-        (SELECT c.updated_at FROM op_checkpoints c WHERE c.op=$3 AND c.fingerprint=b.source_id||':'||b.source_incarnation::text),
-        (SELECT c.updated_at FROM op_checkpoints c WHERE c.op='sync-hold-summary' AND c.fingerprint=b.source_id||':'||b.source_incarnation::text)) AS last_saved_at
-    FROM persistence_source_bindings b WHERE b.source_id=$1`, [sourceId, since, MANAGED_SYNC_PASS_OP]);
-  return row ?? null;
 }

@@ -221,59 +221,6 @@ function findBinding(fn: ts.Node, name: string, before: number): ts.VariableDecl
   return found;
 }
 
-/**
- * The body of a local function the guarded code calls by name (`refresh().catch(...)` where `const refresh = () => ...` or
- * `function refresh()` is declared in this function or an enclosing one, before the catch).
- */
-function localCalleeBody(site: SiteContext, call: ts.Expression): ts.Node | undefined {
-  const x = unwrap(call);
-  if (!ts.isCallExpression(x)) return undefined;
-  const callee = unwrap(x.expression);
-  if (!ts.isIdentifier(callee)) return undefined;
-  for (let scope: ts.Node | undefined = site.catchNode.parent; scope; scope = scope.parent) {
-    if (!(ts.isFunctionLike(scope) || ts.isSourceFile(scope))) continue;
-    const decl = findBinding(scope, callee.text, site.catchNode.pos);
-    if (decl?.initializer && (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer))) return decl.initializer.body;
-    if (decl) return undefined;
-    let fnDecl: ts.FunctionDeclaration | undefined;
-    const holder = ts.isSourceFile(scope) ? scope : ((scope as ts.FunctionLikeDeclaration).body ?? scope);
-    ts.forEachChild(holder, n => { if (ts.isFunctionDeclaration(n) && n.name?.text === callee.text && n.body) fnDecl = n; });
-    if (fnDecl) return fnDecl.body;
-  }
-  return undefined;
-}
-
-/** The raw-SQL entry points a Rust brain refuses (engine_capability_missing, reason raw_sql). */
-export const RAW_SQL_CALLS: ReadonlySet<string> = new Set(['executeRaw', 'executeRawDirect', 'executeRawJsonb', 'scopedRawRead']);
-
-/** Does the node call a raw-SQL entry point? Callbacks are searched; nested declarations are not. */
-function containsRawSql(node: ts.Node): boolean {
-  let hit = false;
-  const visit = (n: ts.Node): void => {
-    if (hit) return;
-    if (ts.isCallExpression(n)) {
-      const c = unwrap(n.expression);
-      const name = ts.isPropertyAccessExpression(c) ? c.name.text : ts.isIdentifier(c) ? c.text : '';
-      if (RAW_SQL_CALLS.has(name)) { hit = true; return; }
-    }
-    if (ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n)) return;
-    ts.forEachChild(n, visit);
-  };
-  visit(node);
-  return hit;
-}
-
-/**
- * A `.catch(fn)` on a call to a local function whose name is no read verb (`refresh().catch(() => undefined)`) but whose
- * body runs raw SQL. The read-shaped rules do not see through the call; on a Rust brain the raw read is refused and the
- * handler hides the refusal. Only sites the read-shaped rules miss count, so no site counts twice.
- */
-export function catchesRawSqlClosure(site: SiteContext): boolean {
-  if (site.kind !== 'promise-catch' || !ts.isExpression(site.guarded) || isReadShaped(site)) return false;
-  const body = localCalleeBody(site, site.guarded);
-  return body !== undefined && containsRawSql(body);
-}
-
 /** Is the guarded code read-shaped. A receiver that is a plain local (`p.catch(...)`) is judged by its initializer. */
 export function isReadShaped(site: SiteContext): boolean {
   if (containsRead(site.guarded)) return true;
@@ -375,13 +322,6 @@ export const SILENT_READ_RULES: readonly SilentReadRule[] = [
     metric: 'promise_catch_empty',
     fix: EMPTY_ANSWER_FIX,
     matcher: site => site.kind === 'promise-catch' && isReadShaped(site) && handlerAnswersEmpty(site),
-  },
-  // A raw read behind a local closure (trunk lead ruling rawread-silent-A): its own shrink-only metric, baselined once.
-  {
-    name: 'silent-read-promise-raw-closure',
-    metric: 'promise_catch_raw_closure',
-    fix: EMPTY_ANSWER_FIX,
-    matcher: site => catchesRawSqlClosure(site) && handlerAnswersEmpty(site),
   },
   // A Rust brain refuses untyped raw SQL by name; a catch must not turn that refusal into a quiet fallback.
   {

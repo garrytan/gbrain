@@ -9,18 +9,23 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import { StatementDeadlineError } from '../../../core/statement-deadline.ts';
 import type { Check } from '../../doctor.ts';
 import { agentFix } from '../check-fix.ts';
-import { ATOM_RESTORE_HOLD_DAYS } from '../../../core/persistence/atom-retirement-hold.ts';
-import { sortSourcesById } from '../../../core/source-rows.ts';
+import { ATOM_RESTORE_HOLD_DAYS, atomRetirementsSql } from '../../../core/persistence/atom-retirement-hold.ts';
 
 const DOCS = 'docs/guides/repair.md#atoms-restore';
 
 export async function atomRetirementsRestorableCheck(engine: BrainEngine, sourceIds?: string[]): Promise<Check> {
   try {
-    const sources = sourceIds ?? sortSourcesById(await engine.listAllSources()).map(row => row.id);
-    const rows = await engine.listRestorableAtomRetirements(sources);
-    const ledgerCovered = Number(await engine.countLedgerCoveredAtomRetirements(sources));
-    const bySource = rows.map(row => ({ ...row, count: Number(row.count), origins: Number(row.origins) }));
+    const sources = sourceIds ?? (await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id')).map(row => row.id);
+    const rows = await engine.executeRaw<{ source_id: string; count: number; ledger_covered: number; origins: number; oldest: string | null; newest: string | null; hold_until: string }>(`
+      SELECT p.source_id, count(*)::int AS count,
+             count(*) FILTER (WHERE c.ledger_generation IS NOT NULL)::int AS ledger_covered,
+             count(DISTINCT c.origin_kind||':'||c.origin)::int AS origins, min(c.retired_at) AS oldest, max(c.retired_at) AS newest,
+             to_char((min(p.deleted_at) + interval '${ATOM_RESTORE_HOLD_DAYS} days') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS hold_until
+        FROM (${atomRetirementsSql('p.source_id=ANY($1::text[])')}) c JOIN pages p ON p.id=c.id
+       WHERE c.restorable GROUP BY p.source_id ORDER BY p.source_id`, [sources]);
+    const bySource = rows.map(({ ledger_covered: _lc, ...row }) => ({ ...row, count: Number(row.count), origins: Number(row.origins) }));
     const count = bySource.reduce((sum, row) => sum + row.count, 0);
+    const ledgerCovered = rows.reduce((sum, row) => sum + Number(row.ledger_covered), 0);
     const details = { count, origins: bySource.reduce((sum, row) => sum + row.origins, 0),
       oldest_retired_at: bySource.map(row => row.oldest).filter(Boolean).sort()[0] ?? null,
       newest_retired_at: bySource.map(row => row.newest).filter(Boolean).sort().at(-1) ?? null,

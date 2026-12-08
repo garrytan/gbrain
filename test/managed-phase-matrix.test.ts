@@ -34,6 +34,7 @@ import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { claimPersistenceEffect } from '../src/core/persistence/effect-journal.ts';
 import { dispatchFactsBackstopEffect } from '../src/core/persistence/effect-facts.ts';
+import { __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import type { ChatOpts, ChatResult } from '../src/core/ai/gateway.ts';
@@ -69,7 +70,7 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => {
   for (const engine of engines) { await disposePersistenceConsumer(engine); await engine.disconnect(); }
-  await closePostgres?.(); __setEmbedTransportForTests(null); __setChatTransportForTests(null); resetGateway();
+  await closePostgres?.(); __setEmbedTransportForTests(null); __setChatTransportForTests(null); __resetFactsDrainNoticesForTests(); resetGateway();
   rmSync(dataDir, { recursive: true, force: true });
   console.log(`[phase-matrix] ${backends.join('+')} timings (ms):\n${timings.join('\n')}\n[phase-matrix] total ${Date.now() - matrixStart} ms`);
   expect(Date.now() - matrixStart).toBeLessThan(300_000);
@@ -562,6 +563,7 @@ async function runPhase(engine: BrainEngine, phase: CyclePhase, entry: Entry, ch
     });
   } finally {
     __setChatTransportForTests(null);
+    __resetFactsDrainNoticesForTests();
     await disposePersistenceConsumer(engine);
     await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
     for (const key of Object.keys(entry.config ?? {})) await engine.executeRaw('DELETE FROM config WHERE key=$1', [key]);

@@ -23,9 +23,6 @@ import type { IdentityDowngrade } from '../sync-identity-downgrades.ts';
 import type { HeldManagedAtom } from '../persistence/atom-maintenance.ts';
 import type { CredentialResealHold } from '../page-state/credential-reseal.ts';
 
-export type { EngineRawRead } from './cli-reads-ops.ts';
-export type { CandidateRecord, DerivedOriginPark };
-
 /**
  * The members of this file. Each replaced a statement doctor ran through its deadline-bound executeRaw, so
  * src/core/statement-deadline.ts keeps that bound on them (BOUNDED_TYPED_READS).

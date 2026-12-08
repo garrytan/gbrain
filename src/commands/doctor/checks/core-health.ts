@@ -13,10 +13,8 @@ import { checkLinkSourceCheck } from '../../../core/link-source-check-repair.ts'
 import { loadConfig } from '../../../core/config.ts';
 import type { ProgressReporter } from '../../../core/progress.ts';
 import type { Check } from '../../doctor.ts';
-import { PAGE_CHILD_FK_TARGETS } from '../../../core/repair/orphan-children.ts';
+import { PAGE_CHILD_FK_TARGETS, orphanPredicate } from '../../../core/repair/orphan-children.ts';
 import { checkError } from '../check-fix.ts';
-import { capabilityRefusal, capabilityUnknownCheck } from '../budget.ts';
-import { answersFromCatalog, catalogSkipCheck, reportsCapability } from '../../../core/rust-engine/store-members/catalog.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 
 /**
@@ -141,12 +139,6 @@ export async function whoknowsHealthCheck(_engine: BrainEngine): Promise<Check> 
  * healthy PGLite brain into a false warning.
  */
 export async function pgvectorCheck(engine: BrainEngine): Promise<Check> {
-  // Rust: no pgvector extension; vector search is the store's vector_search capability.
-  if (answersFromCatalog(engine)) {
-    return reportsCapability(engine, 'vector_search')
-      ? { name: 'pgvector', status: 'ok', message: 'Vector search is served by the engine store (no pgvector extension)' }
-      : catalogSkipCheck('pgvector', 'capability_not_reported', 'vector_search');
-  }
   try {
     const ext = await engine.executeRaw<{ extname: string }>(
       `SELECT extname FROM pg_extension WHERE extname = 'vector'`,
@@ -170,7 +162,6 @@ export async function pgvectorCheck(engine: BrainEngine): Promise<Check> {
  * off the actual index shape via checkPagesUpsertArbiter.
  */
 export async function pagesUpsertArbiterCheck(engine: BrainEngine): Promise<Check> {
-  if (answersFromCatalog(engine)) return catalogSkipCheck('pages_upsert_arbiter', 'store_keyed_pages');
   try {
     const { checkPagesUpsertArbiter } = await import('../../../core/pages-upsert-arbiter.ts');
     const status = await checkPagesUpsertArbiter(engine);
@@ -253,7 +244,6 @@ export async function jsonbIntegrityCheck(
   engine: BrainEngine,
   progress?: Pick<ProgressReporter, 'heartbeat'>,
 ): Promise<Check> {
-  if (answersFromCatalog(engine)) return catalogSkipCheck('jsonb_integrity', 'no_jsonb_storage');
   try {
     const targets: Array<{ table: string; col: string; expected: 'object' | 'array'; jsonPayloadOnly?: boolean }> = [
       { table: 'pages',                    col: 'frontmatter',    expected: 'object' },
@@ -333,7 +323,21 @@ export async function checkVolunteerChannels(
     // seq-scans the table. Accepted DELIBERATELY for the local info check
     // (table is TTL-pruned at 90 days) — do NOT reuse on a hot path.
     const scoped = Array.isArray(opts.sourceIds) && opts.sourceIds.length > 0;
-    const rows = await engine.listVolunteerChannels(scoped ? opts.sourceIds! : null);
+    const rows = await engine.executeRaw<{ channel: string; n: string | number; last_fired: string | Date | null }>(
+      scoped
+        ? `SELECT channel, count(*)::int AS n, max(volunteered_at) AS last_fired
+             FROM context_volunteer_events
+            WHERE source_id = ANY($1::text[])
+              AND volunteered_at > now() - interval '7 days'
+            GROUP BY channel
+            ORDER BY channel`
+        : `SELECT channel, count(*)::int AS n, max(volunteered_at) AS last_fired
+             FROM context_volunteer_events
+            WHERE volunteered_at > now() - interval '7 days'
+            GROUP BY channel
+            ORDER BY channel`,
+      scoped ? [opts.sourceIds] : [],
+    );
     const channels: Record<string, { count: number; last_fired: string | null }> = {};
     for (const r of rows) {
       channels[r.channel] = {
@@ -390,11 +394,6 @@ export async function checkVolunteerChannels(
     // Discriminate table-absent (pre-v117 brain) from transient failures —
     // a connection blip on a fully-migrated brain must not be misreported
     // as an old schema. Info-only either way; never block doctor.
-    const refusal = capabilityRefusal(e);
-    if (refusal) {
-      const unknown = capabilityUnknownCheck(name, refusal);
-      return { ...unknown, details: { ...unknown.details, window_days: 7, channels: {} } };
-    }
     const msg = e instanceof Error ? e.message : String(e);
     const tableAbsent = isMissingSchemaObject(e, 'table', 'context_volunteer_events');
     return {
@@ -410,7 +409,15 @@ export async function checkVolunteerChannels(
 
 export async function takesWeightGridCheck(engine: BrainEngine): Promise<Check> {
   try {
-    const { off_grid: offGrid, total } = await engine.countOffGridTakeWeights();
+    const rows = await engine.executeRaw<{ off_grid: string | number; total: string | number }>(
+      `SELECT
+         count(*) FILTER (WHERE weight IS NOT NULL
+                          AND abs(weight::numeric - ROUND(weight::numeric * 20) / 20) > 0.001)::int AS off_grid,
+         count(*)::int AS total
+       FROM takes`,
+    );
+    const total = Number(rows[0]?.total ?? 0);
+    const offGrid = Number(rows[0]?.off_grid ?? 0);
     if (total === 0) {
       return { name: 'takes_weight_grid', status: 'ok', message: 'No takes yet' };
     }
@@ -472,10 +479,10 @@ export async function childTableOrphansCheck(engine: BrainEngine): Promise<Check
   const errors: string[] = [];
   for (const target of PAGE_CHILD_FK_TARGETS) {
     try {
-      // Each target is an engine member, so an engine without raw SQL can still answer it.
-      const n = target.table === 'content_chunks' && target.col === 'page_id'
-        ? await engine.countOrphanChunks()
-        : await engine.countPageChildOrphans(target);
+      const rows = await engine.executeRaw<{ n: string | number }>(
+        `SELECT COUNT(*)::int AS n FROM ${target.table} WHERE ${orphanPredicate(target)}`,
+      );
+      const n = Number(rows[0]?.n ?? 0);
       if (n > 0) {
         totalOrphans += n;
         breakdown.push(`${target.table}.${target.col}=${n}`);
@@ -535,12 +542,25 @@ export async function childTableOrphansCheck(engine: BrainEngine): Promise<Check
  * fail-closed enforcement in the synthesis/import write paths is the v2
  * follow-up once real brains run clean.
  *
- * Pure helper (typed engine read only, engine-sql/doctor-pages.ts) for parity with
+ * Pure helper (engine.executeRaw only) for parity with
  * childTableOrphansCheck so tests can target it directly.
  */
 export async function rawProvenanceCheck(engine: BrainEngine): Promise<Check> {
+  const where = `
+        p.deleted_at IS NULL
+    AND (COALESCE(p.frontmatter->>'dream_generated', '') = 'true' OR p.type = 'synthesis')
+    AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ?| ARRAY['raw_trace', 'raw_source', 'source_uri'])
+    AND COALESCE(p.frontmatter->>'raw_trace_exempt', '') <> 'true'
+    AND NOT (p.type = 'atom'
+      AND COALESCE(p.frontmatter->>'extracted_by', '') LIKE 'extract\\_atoms%'
+      AND COALESCE(p.frontmatter, '{}'::jsonb) ?| ARRAY['source_slug', 'source_path'])
+    AND NOT EXISTS (SELECT 1 FROM raw_data rd WHERE rd.page_id = p.id)
+    AND NOT EXISTS (SELECT 1 FROM synthesis_evidence se WHERE se.synthesis_page_id = p.id)`;
   try {
-    const { count: n, slugs: sample } = await engine.readRawProvenanceGaps();
+    const rows = await engine.executeRaw<{ n: string | number }>(
+      `SELECT COUNT(*)::int AS n FROM pages p WHERE ${where}`,
+    );
+    const n = Number(rows[0]?.n ?? 0);
     if (n === 0) {
       return {
         name: 'raw_provenance',
@@ -548,7 +568,10 @@ export async function rawProvenanceCheck(engine: BrainEngine): Promise<Check> {
         message: 'All synthesized pages carry a raw trace or explicit exemption',
       };
     }
-    const slugs = sample.join(', ');
+    const sample = await engine.executeRaw<{ slug: string }>(
+      `SELECT p.slug FROM pages p WHERE ${where} ORDER BY p.slug LIMIT 5`,
+    );
+    const slugs = sample.map(r => r.slug).join(', ');
     return {
       name: 'raw_provenance',
       status: 'warn',
@@ -578,7 +601,9 @@ export async function rawProvenanceCheck(engine: BrainEngine): Promise<Check> {
  */
 export async function checkSourceConfigShape(engine: BrainEngine): Promise<Check> {
   try {
-    const rows = await engine.readDoctorSources('config_shape');
+    const rows = await engine.executeRaw<{ id: string; typ: string | null }>(
+      `SELECT id, jsonb_typeof(config) AS typ FROM sources WHERE jsonb_typeof(config) <> 'object'`,
+    );
     if (rows.length === 0) {
       return {
         name: 'source_config_shape',

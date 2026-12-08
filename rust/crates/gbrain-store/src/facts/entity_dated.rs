@@ -36,7 +36,8 @@ use crate::keyword::{FtsConfig, TsQuery, plainto_tsquery_in, to_tsvector_in, ts_
 use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::pages::read_page;
-use crate::trust::withdrawals::withdrawals_of_with_v2;
+use crate::trust::fingerprint::WithdrawalMatcher;
+use crate::trust::withdrawals::withdrawals_of_with_matcher;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -102,10 +103,11 @@ enum Branch {
     Ended,
 }
 
-/// Whether the withdrawal ledger covers the row's claim (`fact_withdrawals` of its source and visibility under the current, v2
-/// or v1 fingerprint, with a subject `withdrawalCoversFactSql` reaches).
-fn withdrawn(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
-    for (subject, _) in withdrawals_of_with_v2(read, &row.source_id, &row.visibility, &row.fact)? {
+/// Whether the withdrawal ledger covers the row's claim under `matcher`'s validated fold, with a subject `withdrawalCoversFactSql` reaches.
+fn withdrawn(read: &dyn KvRead, matcher: &WithdrawalMatcher, row: &FactRecord) -> Result<bool> {
+    for (subject, _) in
+        withdrawals_of_with_matcher(read, matcher, &row.source_id, &row.visibility, &row.fact)?
+    {
         if covers_fact(read, row, &subject)? {
             return Ok(true);
         }
@@ -114,7 +116,12 @@ fn withdrawn(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
 }
 
 /// `ENDED_FACT_SQL`, plus the retired conversation slot rows the ended branch leaves out.
-fn ended(read: &dyn KvRead, row: &FactRecord, now: i64) -> Result<bool> {
+fn ended(
+    read: &dyn KvRead,
+    matcher: &WithdrawalMatcher,
+    row: &FactRecord,
+    now: i64,
+) -> Result<bool> {
     let closed = row.superseded_by.is_some()
         || (row.expired_at_us.is_none() && row.valid_until_us.is_some_and(|until| until <= now));
     if !closed {
@@ -127,7 +134,7 @@ fn ended(read: &dyn KvRead, row: &FactRecord, now: i64) -> Result<bool> {
     {
         return Ok(false);
     }
-    if withdrawn(read, row)? {
+    if withdrawn(read, matcher, row)? {
         return Ok(false);
     }
     // Filed on a page: that page row must still exist (a soft-deleted one counts), unless the row is a slot row of another source.
@@ -273,6 +280,7 @@ impl Store {
     ) -> Result<Value> {
         let now = self.env.now_micros();
         let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
         let active_pool = Pool::new(op, pool, now)?;
         let ended_args = PoolArgs {
             include_expired: true,
@@ -292,7 +300,7 @@ impl Store {
             }
             if own(&row, Branch::Ended)?
                 && ended_pool.admits(&*read, &row, &mut owner_only)?
-                && ended(&*read, &row, now)?
+                && ended(&*read, &matcher, &row, now)?
             {
                 closed.push(row);
             }
@@ -344,9 +352,11 @@ impl Store {
         let limit = count_arg(OP, "limit", a.limit)?;
         let windows = bounds_of(OP, &a.windows)?;
         let config = FtsConfig::parse(a.fts_config.as_deref())?;
+        // A phrase of separators only has the pattern `%%`, which every fact matches: it names no word, so it matches nothing.
         let phrases = a
             .phrases
             .iter()
+            .filter(|p| p.pattern.chars().any(|c| c != '%'))
             .map(|p| {
                 Ok(Phrase {
                     pattern: p.pattern.clone(),

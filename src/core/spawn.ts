@@ -103,3 +103,11 @@ export const bunSpawnSync = ((first: unknown, options?: unknown) =>
   Array.isArray(first)
     ? launch(Bun.spawnSync, first, hidden(options))
     : launch(Bun.spawnSync, hidden(first))) as typeof Bun.spawnSync;
+
+const CLAUDE_BINARY_NAMES = new Set(['claude', 'claude.exe', 'claude.cmd']);
+
+export function isClaudeBinary(bin: string | undefined): boolean {
+  if (!bin) return false;
+  const base = bin.split(/[\\/]/).pop()?.toLowerCase() ?? '';
+  return CLAUDE_BINARY_NAMES.has(base);
+}

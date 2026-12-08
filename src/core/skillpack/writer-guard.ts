@@ -1,8 +1,9 @@
 import { OperationError } from '../ops/contract.ts';
 import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, relative, resolve, sep, win32 } from 'node:path';
-import { assertLegacyFilesystemWriter, assertManagedFilesystemWrite, type RootsEngine } from '../persistence/filesystem-guard.ts';
+import { assertLegacyFilesystemWriter, assertManagedFilesystemWrite } from '../persistence/filesystem-guard.ts';
 import type { SqlEngine } from '../persistence/model.ts';
+import { type RootsEngine } from '../persistence/filesystem-guard.ts';
 
 function refuse(error: unknown): never {
   if (error instanceof OperationError && error.code === 'writer_coordinator_required') {

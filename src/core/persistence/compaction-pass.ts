@@ -74,17 +74,19 @@ const EARLY_SQL = (r: string) => `((${r}.state IN ('committed','cancelled') AND 
  */
 export async function housekeepReceipts(engine: BrainEngine): Promise<ReceiptCompactionResult> {
   const result: ReceiptCompactionResult = { compacted: 0, freed_bytes: 0, skipped_by_reason: {} };
-  const [target, state] = await Promise.all([readReceiptTargetBytes(engine), engine.readReceiptBudget(RECEIPT_RETENTION_KEY, HOUSEKEEPING_FLOOR_DAYS)]);
+  const [target, [state]] = await Promise.all([readReceiptTargetBytes(engine), engine.executeRaw<{ retention: string | null; used: string | null; cutoff: string }>(
+    `SELECT (SELECT value FROM config WHERE key=$1) AS retention,(SELECT terminal_bytes::text FROM persistence_counters WHERE key='brain') AS used,
+      to_char((now()-($2::double precision*interval '1 day')) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cutoff`, [RECEIPT_RETENTION_KEY, HOUSEKEEPING_FLOOR_DAYS])]);
   if (!state || state.retention !== null || target === 0 || Number(state.used ?? 0) <= target) return result;
   if (await readCompactableReceiptBytes(engine) <= target) return result;
   const states = ['committed', 'cancelled', 'failed', 'conflict'];
   const rows = await engine.executeRaw<Pick<WriteRequest, 'id' | 'principal_kind' | 'principal_id'>>(`SELECT id,principal_kind,principal_id FROM persistence_requests r
-    WHERE state=ANY($1::text[]) AND recovery IS NULL AND NOT compacted AND completed_at < $2::timestamptz
+    WHERE state IN ('committed','conflict','failed','cancelled') AND recovery IS NULL AND NOT compacted AND completed_at < $1::timestamptz
     AND ${EARLY_SQL('r')}
     AND NOT EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.state<>'committed')
     ${OPEN_SYNC_CURSOR_EXCLUSION('r')}
     ${NEWEST_SYNC_RECEIPT_EXCLUSION('r')}
-    ORDER BY sequence LIMIT 100`, [states, state.cutoff]);
+    ORDER BY completed_at, sequence LIMIT 100`, [state.cutoff]);
   for (const row of rows) {
     const done = await compactReceipt(engine, row, { states, completedBefore: state.cutoff }).catch(error => {
       if (['55P03', '57014'].includes(getCode(error) ?? '')) return { skipped: 'lock_timeout' };

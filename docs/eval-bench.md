@@ -1121,8 +1121,14 @@ machine-readable form:
    for v1 readers — `gold_total` / `gold_found`, `distinct_sessions_in_top_k`,
    `retrieved[]` (every returned chunk row with its raw `session_id`, rank,
    score and `rerank_score`), `retrieved_session_ids`, `search_meta`
-   (`vector_enabled`, `expansion_applied`, `degraded`, `reranked`, `autocut`)
-   and `retrieval_config_hash`.
+   (`vector_enabled`, `expansion_applied`, `degraded`, `reranked`, `autocut`),
+   `retrieval_config_hash`, `engine_kind`, the isolated retrieval-only
+   `search_latency_ms`, `retrieved_context_tokens` (one deterministic estimate
+   of the rendered retrieved sessions, same basis with or without a reader) and
+   the provider-reported `reader_input_tokens` diagnostic (`null` when no
+   reader ran). Error rows keep any latency and context tokens measured before
+   the failure; a failure before retrieval is marked `pre_search_failure`
+   instead of recording a zero latency.
 2. The `--by-type` flag emits a final `schema_version: 2` aggregate line keyed
    by `question_type` (values illustrative):
 
@@ -1145,6 +1151,15 @@ machine-readable form:
    "expansion_replay_miss": 0, "gold_missing_from_haystack": 0, "slug_collisions": 0,
    "excluded_abstention": 3, "errors": 0}}
 ```
+
+The summary also carries a `memscore` block: the quality value (`qa_accuracy`
+when the run was judged, otherwise `recall_all@k`, named in `quality_label`),
+`search_latency_ms`, `retrieved_context_tokens` and `reader_input_tokens`
+stats, `engine_kind`, `pre_search_failures`, and `complete` with
+`incomplete_reasons` (missing telemetry or questions, mixed configs or
+engines). Every run that scored rows also prints the same three numbers to
+stderr as one `MemScore (QA|recall_all@k): <quality> / <latency> p50 /
+<tokens>tok` line, with `[reader: …tok]` appended when a reader ran.
 
 `metric` names the headline: `all_rate` is strict `recall_all@k`, `any_rate`
 the lenient `recall_any@k` (rates are `null` on an empty bucket, never NaN).
@@ -1244,20 +1259,28 @@ the same scoring over an entire LongMemEval JSONL output, with cost guardrails.
 gbrain eval longmemeval ~/datasets/longmemeval_s.jsonl \
   --limit 10 --output /tmp/run.jsonl
 
-# Step 2: batch-score those hypotheses (real cost: ~$0.70 for 10 questions,
-# 1 cycle, 3 model slots at default --max-usd 5 budget cap).
+# Step 2: batch-score those hypotheses (1 cycle, 3 model slots;
+# google:gemini-4-neon keeps thinking at low with a 32,000-token output cap, so
+# the pre-flight estimate is ~$0.62/question — ~$6.20 for 10 questions. Omitting
+# --limit and --yes fits the batch under --max-usd 5 automatically at 8 rows;
+# pass --max-usd 7 or --yes to run all 10).
 gbrain eval cross-modal --batch /tmp/run.jsonl \
-  --limit 10 --cycles 1 --concurrent 3 --max-usd 5 --json
+  --limit 10 --cycles 1 --concurrent 3 --max-usd 7 --json
 echo "exit=$?"  # 0=all-pass, 1=any-fail, 2=any-error-or-inconclusive
 ```
 
 **Key behaviors:**
 - Default `--cycles 1` in batch mode (single-task default is 3 in TTY) to bound
-  cost. Pass `--cycles 3` to match single-task strictness.
+  cost. Pass `--cycles 3` to match single-task strictness. Values outside
+  1-3 exit 1 with a usage error.
 - `--concurrent 3` runs up to 3 questions in parallel x 3 model slots each =
   9 simultaneous API calls. Below tier-1 rate limits for all three providers.
 - `--max-usd FLOAT` refuses to start if the pre-flight cost estimate exceeds
   the cap, unless `--yes` bypasses (required for non-interactive cron / CI).
+- A judge reply that fails JSON parsing or the expected-dimension check gets
+  one same-model correction retry. Without `--yes`, batch retries run only
+  while the remaining `--max-usd` headroom covers them; an unpriced slot gets
+  no retry.
 - Filters `kind: "by_type_summary"` rows automatically (the LongMemEval
   `--by-type` summary line is metadata, not a question).
 - `--batch` is mutually exclusive with `--task`; fail-fast usage error if both
@@ -1301,9 +1324,13 @@ score for your brain. It answers the 10 committed questions in
 `test/fixtures/longmemeval-nightly.jsonl` from an isolated in-memory
 benchmark brain, with your search mode, reranker and model routes, and has
 three judges grade the answers. It uses the direct reader (`--reader-mode
-direct`, the original terse prompt and 512-token budget), because the judges
-grade directness and the default notes reader's notes and reasoning would be
-graded as the answer (#6627). Standalone `gbrain eval longmemeval` runs keep
+direct`, 512-token budget) with a probe-specific directness instruction
+(`PROBE_READER_SYSTEM_TEXT`) that leads with the factual answer without
+retrieval-session provenance preambles unless provenance is requested or the
+evidence is uncertain or conflicting, because the judges grade directness and
+the default notes reader's notes and reasoning would be graded as the answer
+(#6627). Standalone `gbrain eval longmemeval` runs keep the frozen baseline
+prompts and
 the notes default. A PASS says the retrieval-plus-answer
 pipeline and the judges work end to end tonight; it says nothing about the
 pages in your own brain. The fixture is embedded in the gbrain binary, so
@@ -1325,17 +1352,21 @@ a key-aware default can differ from the daemon's.
 |---|---|---|
 | Reader | `models.eval.longmemeval` → `models.tier.reasoning` → `models.default` → `GBRAIN_MODEL` → key-aware reasoning default | `gbrain eval longmemeval --model` |
 | Trajectory extractor | `models.tier.utility` → `models.default` → `GBRAIN_MODEL` → key-aware utility default | the claim extractor; the rows' `methodology_note` names it |
-| Judge slot A / B / C | `models.eval.cross_modal.slot_a` / `slot_b` / `slot_c` (aliases expand), else the panel default `openai:gpt-6.2-sol` / `anthropic:claude-opus-5-5` / `deepseek:deepseek-v4-pro` | `gbrain eval cross-modal --slot-<x>-model` |
+| Judge slot A / B / C | `models.eval.cross_modal.slot_a` / `slot_b` / `slot_c` (aliases expand), else the panel default `google:gemini-4-neon` / `anthropic:claude-opus-5-5` / `deepseek:deepseek-v4-pro` | `gbrain eval cross-modal --slot-<x>-model` |
 
 A slot key always wins, even when its provider has no key here (that slot
 then errors at call time). An unset slot whose default provider has no key on
-this install takes the brain's chat model instead (#4636). Slots A and C share
-that substitute: on a brain with no OpenAI or DeepSeek key, two of the three
-judges are one model, and setting only `slot_b` to the chat model makes all
-three judges one model. When `models.tier.reasoning` is set and neither
+this install takes a substitute instead (#4636): first a keyed model from a
+provider not yet on the panel, then a keyed model not yet on the panel, and
+the brain's chat model only as the last resort. With keys for two or more
+providers the judges stay distinct models. On a single-provider brain the
+unkeyed slots share the chat model unless its configured fallback chain
+offers another keyed model: on an Anthropic-only brain two of the three
+judges are one model, and setting only `slot_b` to the chat model makes
+all three judges one model. When `models.tier.reasoning` is set and neither
 `models.chat` nor `models.eval.longmemeval` is, the chat model and the reader
-both resolve to that tier, so the substitute is also the reader: those judges
-grade their own answers.
+both resolve to that tier, so a chat-model substitute is also the reader:
+those judges grade their own answers.
 
 **No metered chat calls on a subscription-only brain.** Route the reader and
 the extractor through tiers on `claude-cli`, and set the three slot keys to
@@ -1417,9 +1448,11 @@ agent reads the `detail` and `failures` of the latest
 
 Cost: two numbers that cover different calls, so neither bounds the other.
 - `est_cost_usd` is the batch's pre-flight estimate for its judge calls
-  only (an assumed 5,000 input and 4,000 output tokens per judge call). At
-  the fixture's 10 questions it depends on the panel: about $1.80 on the
-  default three-provider panel and $2.80 on a sonnet/opus/sonnet panel (the
+  only (an assumed 5,000 input tokens plus each judge's thinking-off output
+  cap per call: 32,000 for `google:gemini-4-neon`, 4,096 for
+  `anthropic:claude-opus-5-5`, and 4,000 for `deepseek:deepseek-v4-pro`). At
+  the fixture's 10 questions it depends on the panel: about $6.20 on the
+  default three-provider panel and $2.00 on a sonnet/opus/sonnet panel (the
   #4636 substitute on an Anthropic-only brain). Unpriced judges such as
   `claude-cli:*` add nothing, and a row written without a batch summary (a
   run that failed part-way) records 0.

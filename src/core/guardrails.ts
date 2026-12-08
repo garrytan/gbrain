@@ -33,8 +33,6 @@
  *
  * @module guardrails
  */
-import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -105,22 +103,11 @@ export function unregisterGuardrailProvider(id: string): boolean {
 /** Test/whole-reset helper. Clears all registered providers. */
 export function __resetGuardrailProvidersForTests(): void {
   providers.clear();
-  loadedModule = null;
 }
-
-/** The module loadGuardrailProvidersFromEnv imported: its real path and the SHA-256 of the bytes read when it loaded. */
-let loadedModule: { path: string; sha256: string | null } | null = null;
-/** The classifier module this process runs (loaded at startup), or null; a later change to the file does not change it. */
-export function loadedGuardrailModule(): { path: string; sha256: string | null } | null { return loadedModule; }
 
 /** Whether any guardrail is registered. Lets hot paths skip work cheaply. */
 export function hasGuardrails(): boolean {
   return providers.size > 0;
-}
-
-/** The ids of the registered providers, sorted: which content classifier this process runs on a write. */
-export function guardrailProviderIds(): string[] {
-  return [...providers.keys()].sort();
 }
 
 /**
@@ -217,11 +204,7 @@ export async function loadGuardrailProvidersFromEnv(
 
   // Import via file:// URL so the spec is taken literally rather than
   // resolved against this module's location.
-  const file = resolve(homePath ? homedir() + spec.slice(1) : spec);
-  const target = pathToFileURL(file).href;
-  let fingerprint: { path: string; sha256: string | null };
-  try { const real = realpathSync(file); fingerprint = { path: real, sha256: createHash('sha256').update(readFileSync(real)).digest('hex') }; }
-  catch { fingerprint = { path: file, sha256: null }; }
+  const target = pathToFileURL(resolve(homePath ? homedir() + spec.slice(1) : spec)).href;
 
   // #3688 residual: snapshot BEFORE the import, not after. A module that
   // registers its providers as a top-level side effect (calling
@@ -259,7 +242,6 @@ export async function loadGuardrailProvidersFromEnv(
       `export, or a register() function).`,
     );
   }
-  loadedModule = fingerprint;
   return { loaded, modulePath: spec };
 }
 

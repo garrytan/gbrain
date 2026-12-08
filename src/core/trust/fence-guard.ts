@@ -33,16 +33,16 @@
  *   (trust/held-removals.ts).
  */
 import type { BrainEngine, NewFact } from '../engine.ts';
-import { currentWriteTrust } from '../persistence/context.ts';
-import type { HeldTable } from '../engine-sql/trust-fence.ts';
+import { currentWriteTrust, openedFactRowSql } from '../persistence/context.ts';
 import type { WriteGateConfig } from '../write-gate.ts';
 import { decideFactWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../write-gate-store.ts';
 import { gateInput } from './gate-outcomes.ts';
 import { insertTrustProposal } from './proposals.ts';
 import { recordContestedFact } from './supersede-handlers.ts';
-import { compareTrust, storedTrustTier, type TrustTier, type WriteTrust } from './tier.ts';
+import { compareTrust, storedTrustTier, trustRankSql, type TrustTier, type WriteTrust } from './tier.ts';
 
 type FenceFact = NewFact & { row_num: number };
+const WRITER_RANK = trustRankSql(`COALESCE(NULLIF(current_setting('gbrain.write_trust_tier', true), ''), 'unknown')`);
 
 export interface FenceGuard<T extends FenceFact> {
   /** The fence rows to insert (held and rejected rows removed, moved rows removed). */
@@ -60,18 +60,32 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
   /** #8819: rows the fence never held, which this write keeps as they are. */ kept?: readonly number[] },
   expire: () => Promise<unknown>): Promise<FenceGuard<T>> {
   const { sourceId, slug, incoming } = input;
-  // #8194: a row `gbrain repair open-facts` opens (withOpenFacts: only private to world, same row number and claim) is guarded at
-  // any tier, so it is detached before the expiry and moves back in place as world, keeping its id and tier.
   // GST-2511: a contested row a widening proposal stored narrower (pending, rejected or undone) is held at its visibility
   // while the fence still asks for world at its position. GST-2891: whatever the writer's tier: re-deriving the unchanged
   // row (a sync after an unrelated edit, a re-put) is not the owner's accept, which alone applies the widening.
-  // The typed read (engine-sql/trust-fence.ts) returns those rows with the rows above the writer and the opened rows.
-  const guarded = (await tx.listFenceFactRows({ sourceId, slug, incoming })).filter(row => !input.kept?.includes(Number(row.id)));
-  if (guarded.length) await tx.detachFenceFactRows(guarded.map(g => Number(g.id)));
+  const held = `f.visibility <> 'world' AND EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.action IN ('supersede_fact', 'confirm') AND tp.related_table = 'facts'
+      AND tp.related_id = f.id AND tp.status IN ('pending', 'rejected', 'undone') AND tp.before_state->'visibility' IS NOT NULL)
+    AND EXISTS (SELECT 1 FROM jsonb_to_recordset($3::text::jsonb) AS w(row_num integer, fact text, visibility text)
+      WHERE w.row_num = f.row_num AND w.fact = f.fact AND w.visibility = 'world')`;
+  // #8194: a row `gbrain repair open-facts` opens (withOpenFacts: only private to world, same row number and claim) is guarded at
+  // any tier, so it is detached before the expiry and moves back in place as world, keeping its id and tier.
+  const opened = openedFactRowSql('f', '$3');
+  const guarded = (await tx.executeRaw<{ id: number; row_num: number; fact: string; visibility: string; trust_tier: string; above: boolean; opened: boolean }>(
+    `SELECT f.id, f.row_num, f.fact, f.visibility, f.trust_tier, ${trustRankSql('f.trust_tier')} > ${WRITER_RANK} AS above, ${opened} AS opened FROM facts f
+      WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND f.expired_at IS NULL
+        AND (COALESCE(f.source, '') NOT LIKE 'cli:extract-conversation-facts%'
+          OR EXISTS (SELECT 1 FROM jsonb_to_recordset($3::text::jsonb) AS c(row_num integer) WHERE c.row_num = f.row_num))
+        AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($3::text::jsonb) AS n(row_num integer, fact text, visibility text)
+          WHERE n.row_num = f.row_num AND n.fact = f.fact AND n.visibility = f.visibility)
+        AND (${trustRankSql('f.trust_tier')} > ${WRITER_RANK} OR (${held}) OR ${opened})
+      ORDER BY f.row_num FOR UPDATE`, [sourceId, slug, incoming])).filter(row => !input.kept?.includes(Number(row.id)));
+  if (guarded.length) await tx.executeRaw('UPDATE facts SET row_num = NULL WHERE id = ANY($1::bigint[])', [guarded.map(g => Number(g.id))]);
   await expire();
   // A fence with no rows and nothing guarded has nothing to place or gate (#6007: no reads on a fence-free publish).
   if (!input.rows.length && !guarded.length) return { rows: [], async finish() { return []; } };
-  const occupied = new Set(await tx.listOccupiedFenceRowNums(sourceId, slug));
+  const occupied = new Set((await tx.executeRaw<{ row_num: number }>(
+    'SELECT row_num FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num IS NOT NULL AND expired_at IS NULL', [sourceId, slug]))
+    .map(r => Number(r.row_num)));
   let rows = input.rows;
   const contested: typeof guarded = [];
   const moves: Array<{ id: number; row_num: number; visibility: string }> = [];
@@ -99,7 +113,8 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
     rows = rows.filter(r => r !== target);
   }
   // #6574: every guarded row moves in one statement; each starts detached (row_num NULL), so no move collides with another.
-  if (moves.length) await tx.moveGuardedFenceRows(moves);
+  if (moves.length) await tx.executeRaw(`UPDATE facts f SET row_num = m.row_num, visibility = m.visibility FROM jsonb_to_recordset($1::text::jsonb) AS m(id bigint, row_num integer, visibility text)
+    WHERE f.id = m.id`, [JSON.stringify(moves)]);
   const gated: Array<{ row: T; decision: GatedRowDecision }> = [];
   const inserted: T[] = [];
   // Only new rows are gated; owner-tier writers (tool_observed and above) never are, so they read no gate config.
@@ -118,7 +133,18 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
     if (at && g.visibility !== 'world' && at.visibility === 'world') widened.set(at.row_num, { from: g.visibility });
   }
   const restated = rows.filter(r => fresh.has(r.row_num) && r.visibility === 'world' && !widened.has(r.row_num));
-  const trustedPrivate = restated.length ? await tx.listTrustedPrivateCopies(sourceId, slug, restated.map(r => ({ row_num: r.row_num, fact: r.fact, entity: r.entity_slug ?? null }))) : [];
+  const trustedPrivate = restated.length ? await tx.executeRaw<{ row_num: number; id: number; visibility: string; trust_tier: string }>(
+    `SELECT DISTINCT ON (r.row_num) r.row_num, f.id, f.visibility, f.trust_tier
+      FROM jsonb_to_recordset($3::text::jsonb) AS r(row_num integer, fact text, entity text)
+      JOIN facts f ON f.source_id = $1 AND f.expired_at IS NULL AND (f.source_markdown_slug = $2 OR f.entity_slug = r.entity)
+        AND f.fact = r.fact AND f.visibility <> 'world' AND ${trustRankSql('f.trust_tier')} > ${WRITER_RANK}
+      WHERE (f.source_markdown_slug = $2
+          AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = $1 AND w.source_markdown_slug = $2 AND w.expired_at IS NULL AND w.visibility = 'world' AND w.fact = f.fact))
+        OR (f.entity_slug = r.entity AND f.source_markdown_slug IS DISTINCT FROM $2 AND (f.valid_until IS NULL OR f.valid_until > now())
+          AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = $1 AND w.entity_slug = r.entity AND w.expired_at IS NULL AND w.visibility = 'world'
+            AND w.fact = f.fact AND (w.valid_until IS NULL OR w.valid_until > now())))
+      ORDER BY r.row_num, COALESCE(f.source_markdown_slug = $2, false) DESC, f.id`,
+    [sourceId, slug, JSON.stringify(restated.map(r => ({ row_num: r.row_num, fact: r.fact, entity: r.entity_slug ?? null })))]) : [];
   for (const r of restated) {
     const copy = trustedPrivate.find(t => Number(t.row_num) === r.row_num);
     if (copy) widened.set(r.row_num, { from: copy.visibility, copy: { id: Number(copy.id), trust_tier: copy.trust_tier } });
@@ -138,7 +164,8 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
     rows: inserted,
     async finish(db) {
       const refs: string[] = [];
-      const at = async (rowNum: number) => await db.readLiveFenceFactAt(sourceId, slug, rowNum) ?? undefined;
+      const at = async (rowNum: number) => (await db.executeRaw<{ id: number; trust_tier: string }>(
+        `SELECT id, trust_tier FROM facts WHERE source_id = $1 AND source_markdown_slug = $2 AND row_num = $3 AND expired_at IS NULL`, [sourceId, slug, rowNum]))[0];
       for (const g of contested) {
         const replacement = fresh.has(Number(g.row_num)) ? await at(Number(g.row_num)) : undefined;
         if (replacement) {
@@ -168,24 +195,30 @@ export async function guardFenceRows<T extends FenceFact>(tx: BrainEngine, input
 
 /** The page's live fence facts more trusted than the writer: the rows its field rewrite could lower. */
 export async function factsAboveWriter(tx: BrainEngine, sourceId: string, slug: string): Promise<Array<{ id: number; tier: TrustTier }>> {
-  return (await tx.listFactsAboveWriter(sourceId, slug)).map(r => ({ id: Number(r.id), tier: storedTrustTier(r.trust_tier) }));
+  return (await tx.executeRaw<{ id: number; trust_tier: string }>(`SELECT id, trust_tier FROM facts WHERE source_id = $1 AND source_markdown_slug = $2
+      AND row_num IS NOT NULL AND expired_at IS NULL AND ${trustRankSql('trust_tier')} > ${WRITER_RANK}`, [sourceId, slug]))
+    .map(r => ({ id: Number(r.id), tier: storedTrustTier(r.trust_tier) }));
 }
 
 /** What a lower-tier write would have done to a held take or timeline row. */
 export type HeldChange = 'removed' | 'replaced' | 'deactivated' | 'detail_changed';
-export type { HeldTable } from '../engine-sql/trust-fence.ts';
+export type HeldTable = 'takes' | 'timeline_entries';
 export interface HeldRow { id: number; tier: TrustTier; change: HeldChange }
 
+const OPEN_CONTEST = (table: HeldTable) => `EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.status = 'pending' AND tp.action = 'forget'
+  AND tp.target_table = '${table}' AND tp.target_id = x.id)`;
 
 /**
- * Of the page's rows `ids`, the rows a write may not delete or overwrite, locked: rows more trusted than `writer` (the
- * transaction's declared tier when omitted) and, with `pending`, rows an open contest already holds. A reconcile that
- * restates the page text passes `pending`: the held row is absent from that text by design. The read is the typed
- * engine member `listHeldRows` (engine-sql/trust-fence.ts).
+ * Of `ids`, the rows a write may not delete or overwrite, locked: rows more trusted than `writer` (the transaction's
+ * declared tier when omitted) and, with `pending`, rows an open contest already holds. A reconcile that restates the
+ * page text passes `pending`: the held row is absent from that text by design.
  */
-export async function heldRows(tx: BrainEngine, table: HeldTable, pageId: number, ids: readonly number[], opts: { writer?: TrustTier; pending?: boolean } = {}): Promise<Map<number, TrustTier>> {
+export async function heldRows(tx: BrainEngine, table: HeldTable, ids: readonly number[], opts: { writer?: TrustTier; pending?: boolean } = {}): Promise<Map<number, TrustTier>> {
   if (!ids.length) return new Map();
-  const rows = await tx.listHeldRows({ table, pageId, ids, ...(opts.writer ? { writer: opts.writer } : {}), ...(opts.pending ? { pending: true } : {}) });
+  const writer = opts.writer ? trustRankSql('$2::text') : WRITER_RANK;
+  const rows = await tx.executeRaw<{ id: number; trust_tier: string }>(`SELECT x.id, x.trust_tier FROM ${table} x WHERE x.id = ANY($1::bigint[])
+      AND (${trustRankSql('x.trust_tier')} > ${writer}${opts.pending ? ` OR ${OPEN_CONTEST(table)}` : ''}) ORDER BY x.id FOR UPDATE`,
+  opts.writer ? [[...ids], opts.writer] : [[...ids]]);
   return new Map(rows.map(r => [Number(r.id), storedTrustTier(r.trust_tier)]));
 }
 
@@ -202,7 +235,19 @@ export async function guardFenceTakes(tx: BrainEngine, pageId: number, incoming:
 /** guardFenceTakes over several pages' rows at once (a reconcile batch); `pending` also holds rows an open contest holds. */
 export async function guardTakeRows(tx: BrainEngine, incoming: ReadonlyArray<{ page_id: number; row_num: number; claim: string; kind: string; holder: string; active: boolean }>,
   gone: ReadonlyArray<{ page_id: number; row_num: number }>, opts: { pending?: boolean } = {}): Promise<Array<HeldRow & { page_id: number; row_num: number }>> {
-  const rows = await tx.listGuardedTakeRows({ incoming, gone, pending: opts.pending === true });
+  if (!incoming.length && !gone.length) return [];
+  const rows = await tx.executeRaw<{ id: number; page_id: number; row_num: number; trust_tier: string; change: HeldChange }>(`SELECT x.id, x.page_id, x.row_num, x.trust_tier,
+      CASE WHEN n.row_num IS NULL THEN 'removed' WHEN (x.claim, x.kind, x.holder) IS DISTINCT FROM (n.claim, n.kind, n.holder) THEN 'replaced'
+        ELSE 'deactivated' END AS change
+    FROM takes x
+    LEFT JOIN jsonb_to_recordset($1::text::jsonb) AS n(page_id integer, row_num integer, claim text, kind text, holder text, active boolean)
+      ON n.page_id = x.page_id AND n.row_num = x.row_num
+    LEFT JOIN jsonb_to_recordset($2::text::jsonb) AS g(page_id integer, row_num integer) ON g.page_id = x.page_id AND g.row_num = x.row_num
+    WHERE x.page_id = ANY($3::integer[]) AND (${trustRankSql('x.trust_tier')} > ${WRITER_RANK}${opts.pending ? ` OR ${OPEN_CONTEST('takes')}` : ''})
+      AND (g.row_num IS NOT NULL OR (n.row_num IS NOT NULL
+        AND ((x.claim, x.kind, x.holder) IS DISTINCT FROM (n.claim, n.kind, n.holder) OR (x.active AND NOT n.active))))
+    ORDER BY x.page_id, x.row_num FOR UPDATE OF x`,
+  [JSON.stringify(incoming), JSON.stringify(gone), [...new Set([...incoming, ...gone].map(r => r.page_id))]]);
   return rows.map(r => ({ id: Number(r.id), page_id: Number(r.page_id), row_num: Number(r.row_num), tier: storedTrustTier(r.trust_tier), change: r.change }));
 }
 

@@ -29,7 +29,7 @@ import { join } from 'node:path';
 import { catalogStatus } from '../../../core/skills/resolver/build.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS, warmDeadlineMs } from '../../../core/skills/resolver/limits.ts';
 import { logsDir } from '../../../core/skills/resolver/paths.ts';
-import { OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION, OPENCLAW_ROUTER_MARGIN_MS, OPENCLAW_ROUTER_PLUGIN_VERSION, OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../../../core/setup/openclaw-skill-plugin-code.ts';
+import { OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION, OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION, OPENCLAW_ROUTER_MARGIN_MS, OPENCLAW_ROUTER_PLUGIN_VERSION, OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../../../core/setup/openclaw-skill-plugin-code.ts';
 import { readResolverSection, routerSettings } from '../../../core/skills/resolver/config.ts';
 import { routerTimeoutMs } from '../../../core/skills/resolver/router.ts';
 import { OPENCLAW_LOG_WINDOW_MS, readOpenclawLogTail, openclawAgentPolicy, openclawGuardRuns, openclawHostDrift, openclawLoaderVersion, openclawOwnerUnverified, openclawSkillLibDir, openclawSkillPluginDir, openclawSkillPluginRegistered, readOpenclawSkillState, type OpenclawPathReads } from '../../../core/setup/openclaw-skill-plugin.ts';
@@ -250,9 +250,11 @@ export function describeOpenclawSkill(v: OpenclawSkillView): { line: string; pro
   }
   else if (on.length && (v.loader_version === null || v.loader_version < OPENCLAW_SKILL_PLUGIN_CODE_VERSION)) problem = {
     code: 'skill_resolver_plugin_outdated',
-    what: v.loader_version !== null && v.loader_version >= OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION
-      ? `the installed plugin code (version ${v.loader_version}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it still respawns the resolver worker synchronously on library updates instead of pre-warming replacements asynchronously`
-      : `the installed plugin code (${v.loader_version === null ? 'no readable version' : `version ${v.loader_version}`}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it ignores newer settings (the operator rule, --brief pins, --require-owner-sender, --owner-skill, opt-in skills.resolver.per_harness.openclaw.router), keeps the ${WARM_DEADLINE_MS} ms deadline on catalogs over ${LARGE_CATALOG_SKILLS} skills (now ${LARGE_CATALOG_DEADLINE_MS} ms), may not withdraw the owner's context on another person's turn, and its turn lines do not say whether the sender was a verified owner sender (owner_sender)`,
+    what: v.loader_version !== null && v.loader_version >= OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION
+      ? `the installed plugin code (version ${v.loader_version}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it does not record verified skill activations into skill-activated.json (used by gbrain skills candidates) or map newer rebuild causes`
+      : v.loader_version !== null && v.loader_version >= OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION
+        ? `the installed plugin code (version ${v.loader_version}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it still respawns the resolver worker synchronously on library updates instead of pre-warming replacements asynchronously and does not record skill activations into skill-activated.json`
+        : `the installed plugin code (${v.loader_version === null ? 'no readable version' : `version ${v.loader_version}`}) is older than this gbrain's (${OPENCLAW_SKILL_PLUGIN_CODE_VERSION}), so it ignores newer settings (the operator rule, --brief pins, --require-owner-sender, --owner-skill, opt-in skills.resolver.per_harness.openclaw.router), keeps the ${WARM_DEADLINE_MS} ms deadline on catalogs over ${LARGE_CATALOG_SKILLS} skills (now ${LARGE_CATALOG_DEADLINE_MS} ms), may not withdraw the owner's context on another person's turn, and its turn lines do not say whether the sender was a verified owner sender (owner_sender)`,
   };
   else if (on.length && v.running_version !== null && v.running_version < OPENCLAW_SKILL_PLUGIN_CODE_VERSION) problem = { code: 'skill_resolver_plugin_outdated', what: `the gateway still runs older plugin code (${v.running_version ? `version ${v.running_version}` : 'from before version 6'}) on its newest logged turn, so it ignores newer settings until it restarts (the warning clears after the first turn on the new code)` };
   else if (on.length && v.library !== 'ok') problem = { code: v.library === 'mismatch' ? 'skill_resolver_library_mismatch' : 'skill_resolver_library_missing', what: `the library the state names is ${v.library}` };

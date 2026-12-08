@@ -18,6 +18,8 @@ import { join } from 'node:path';
 
 import {
   PROBE_QA_DIMENSIONS,
+  PROBE_READER_PROMPT_VERSION,
+  PROBE_READER_SYSTEM_TEXT,
   buildCrossModalProbeCall,
   buildLongMemEvalProbeCall,
   runCrossModalBatchForProbe,
@@ -158,17 +160,21 @@ describe('nightly-probe-adapters: model routes reach the eval commands', () => {
   ];
 
   interface Case { name: string; modelRoutes?: NightlyProbeModelRoutes; argv: string[] }
+  const PROBE_READER_OVERRIDE = {
+    system: PROBE_READER_SYSTEM_TEXT,
+    promptVersion: PROBE_READER_PROMPT_VERSION,
+  };
   const LONGMEMEVAL_CASES: Array<Case & { runOpts: Record<string, unknown> }> = [
     {
       name: 'with routes: --model carries the reader, RunOpts.extractorModel the extractor',
       modelRoutes: ROUTES,
       argv: ['/f.jsonl', '--output', '/w/lme.jsonl', '--no-embed-cache', '--reader-mode', 'direct', '--model', 'claude-cli:claude-opus-5-5'],
-      runOpts: { searchConfigSnapshot: SNAPSHOT, exitOnError: false, extractorModel: 'claude-cli:claude-sonnet-5' },
+      runOpts: { searchConfigSnapshot: SNAPSHOT, exitOnError: false, readerPromptOverride: PROBE_READER_OVERRIDE, extractorModel: 'claude-cli:claude-sonnet-5' },
     },
     {
       name: 'no routes: the pre-#5872 call (embed cache off, C-N5; direct reader, #6627)',
       argv: ['/f.jsonl', '--output', '/w/lme.jsonl', '--no-embed-cache', '--reader-mode', 'direct'],
-      runOpts: { searchConfigSnapshot: SNAPSHOT, exitOnError: false },
+      runOpts: { searchConfigSnapshot: SNAPSHOT, exitOnError: false, readerPromptOverride: PROBE_READER_OVERRIDE },
     },
   ];
   const CROSS_MODAL_CASES: Array<Case & { opts: Record<string, unknown> }> = [

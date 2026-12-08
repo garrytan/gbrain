@@ -1,0 +1,44 @@
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { digestQuery } from '../src/core/persistence/graduation-digest.ts';
+import { probeSeedFingerprintContext } from '../src/shadow/seed-fingerprint-context.ts';
+
+const native = {
+  current_85: '1a989ea86150171c687b0727f218eedbb94c4665a7da9b0add1bf5de607f2bf1',
+  v1_85: '1764b1b906e9be477ba15605fb175e52ddfd4126ced91a4382af71b2c0f6207a',
+  current_1680: '007749db262244560731842390ca7a030f47ec425e088926734bbee8ecacb42d',
+  current_circled: '7d9633ae307dae04a8b362df41dca4b38a653823d69f27a259e7b6928508d3a6',
+};
+const enUs = {
+  current_85: 'aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec',
+  v1_85: '1307b1a4c5c4075976f02e9a9e958d15637aef9411454ed9b48008db1507d28d',
+  current_1680: native.current_85,
+  current_circled: '6037a5f7d69a4952b3a903fee85ebe8980ea6af978ced9a592da3e6fbea5e177',
+};
+
+let pglite: PGLiteEngine;
+beforeAll(async () => { pglite = new PGLiteEngine(); await pglite.connect({}); await pglite.initSchema(); });
+afterAll(async () => { await pglite.disconnect(); });
+
+function source(row: Record<string, string>) {
+  return async () => [row];
+}
+
+test('the actual PGLite fingerprint functions have native-v1 semantics', async () => {
+  expect(await probeSeedFingerprintContext(digestQuery(pglite))).toBe('native-v1');
+  expect(await pglite.executeRaw(`SELECT
+    gbrain_fact_fingerprint(E'Alpha\\u0085Beta.') AS current_85,
+    gbrain_fact_fingerprint_v1(E'Alpha\\u0085Beta.') AS v1_85,
+    gbrain_fact_fingerprint(E'Alpha\\u1680Beta.') AS current_1680,
+    gbrain_fact_fingerprint(U&'\\24B6') AS current_circled`)).toEqual([native]);
+});
+
+test('the supported en_US fingerprint vector selects en-us-v1', async () => {
+  expect(await probeSeedFingerprintContext(source(enUs))).toBe('en-us-v1');
+});
+
+test('an unsupported fingerprint vector refuses before import', async () => {
+  const err = await probeSeedFingerprintContext(source({ ...native, current_circled: '0'.repeat(64) })).catch(e => e);
+  expect(err).toMatchObject({ code: 'shadow_seed_fingerprint_context' });
+  expect(String(err.message)).toContain('no rows were imported');
+});

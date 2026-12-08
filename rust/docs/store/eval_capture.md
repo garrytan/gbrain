@@ -38,17 +38,16 @@ never touched, as in PGLite.
 
 The page purge's retrieval and name scrubs: `brain.scrubEvalCandidateSlugs(sourceId, slugs) -> number` runs
 `remove_retrieved_slugs` in its own write transaction (`Store::scrub_eval_candidate_slugs`) and serves the eval candidate count of the
-`deletePurgedFeedbackRows` member. The other stores that purge scrubs exist natively. The bulk delete scrubs them inside its own
-write (`scrub_purged_slugs`, `page_ops.rs`), and each has a store call that runs the same scrub in its own write and answers the
-count, which the `deletePurgedFeedbackRows` and `deletePurgedNameStoreRows` members return:
+`deletePurgedFeedbackRows` member. The other stores that purge scrubs exist natively, and the store scrubs them inside the
+bulk delete's own write (`scrub_purged_slugs`, `page_ops.rs:495-498`), not through a store call of their own:
 
-- the retrieval event pages and links, the ratings and the weights: `retrieval_feedback::scrub_purged_slugs`, or
-  `brain.scrubPurgedFeedbackRows(sourceId, slugs)` for the counts ([retrieval-feedback.md](retrieval-feedback.md));
-- the volunteer log: `volunteer_events::scrub_purged_slugs`, or `brain.deleteVolunteerEventsForSlugs`
-  ([volunteer-events.md](volunteer-events.md));
-- the gazetteer entries: `mention_state::scrub_purged_entries`, or `brain.scrubPurgedGazetteerEntries(sourceId, slugs)`
-  ([mention-state.md](mention-state.md)).
+- the retrieval event pages and links, the ratings and the weights: `retrieval_feedback::scrub_purged_slugs`
+  (`retrieval_feedback.rs:586`, [retrieval-feedback.md](retrieval-feedback.md));
+- the volunteer log: `volunteer_events::scrub_purged_slugs` (`volunteer_events.rs:276`,
+  [volunteer-events.md](volunteer-events.md));
+- the gazetteer entries: `mention_state::scrub_purged_entries` ([mention-state.md](mention-state.md)).
 
-`deletePages` and `purgeDeletedPages` run all of these; the single `deletePage` runs none. `clearQueryCache` answers 0 in the
-TypeScript member, because the store keeps no query cache. The retention prune of the retrieval tables and the weight reset stay raw SQL.
+`deletePages` and `purgeDeletedPages` run all of these; the single `deletePage` runs none. The TypeScript members that would
+report these counts (`deletePurgedFeedbackRows`, `deletePurgedNameStoreRows`, `clearQueryCache`, named in
+`src/core/engine-sql/purge-stores.ts`) are not in this checkout's `src`, so nothing here answers them. The retention prune of the retrieval tables and the weight reset stay raw SQL.
 A candidate scrub in a purge transaction runs after the pages are gone, as `remove_retrieved_slugs` requires.

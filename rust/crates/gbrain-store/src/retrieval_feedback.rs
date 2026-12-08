@@ -587,8 +587,7 @@ pub(crate) fn scrub_purged_slugs(
     tx: &mut dyn crate::kv::KvWrite,
     source_id: &str,
     slugs: &[String],
-) -> Result<PurgedFeedbackCounts> {
-    let mut counts = PurgedFeedbackCounts::default();
+) -> Result<()> {
     let mut doomed: Vec<Vec<u8>> = Vec::new();
     for (sub, keep) in [
         (keys::TELEMETRY_RETRIEVAL_EVENT_PAGE, 3usize),
@@ -633,12 +632,6 @@ pub(crate) fn scrub_purged_slugs(
             };
             if gone {
                 doomed.push(k.to_vec());
-                *match sub {
-                    keys::TELEMETRY_RETRIEVAL_EVENT_PAGE => &mut counts.retrieval_event_pages,
-                    keys::TELEMETRY_RETRIEVAL_EVENT_LINK => &mut counts.retrieval_event_links,
-                    keys::TELEMETRY_FEEDBACK => &mut counts.retrieval_feedback,
-                    _ => &mut counts.retrieval_weights,
-                } += 1;
             }
             true
         })?;
@@ -646,32 +639,7 @@ pub(crate) fn scrub_purged_slugs(
     for k in doomed {
         tx.delete(&k)?;
     }
-    Ok(counts)
-}
-
-/// How many rows of each retrieval store a purge removed, under the names `deletePurgedFeedbackRows` answers them by.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct PurgedFeedbackCounts {
-    pub retrieval_event_pages: u64,
-    pub retrieval_event_links: u64,
-    pub retrieval_feedback: u64,
-    pub retrieval_weights: u64,
-}
-
-impl Store {
-    /// `deletePurgedFeedbackRows` on the retrieval stores: the event pages, event links, ratings and weights of `source_id`
-    /// that name one of `slugs`, deleted in one write, each store's count answered. No slug deletes nothing.
-    pub fn scrub_purged_feedback_rows(
-        &self,
-        source_id: &str,
-        slugs: &[String],
-    ) -> Result<PurgedFeedbackCounts> {
-        no_nul("deletePurgedFeedbackRows", &[("sourceId", source_id)])?;
-        if slugs.is_empty() {
-            return Ok(PurgedFeedbackCounts::default());
-        }
-        self.write(|tx| scrub_purged_slugs(tx, source_id, slugs))
-    }
+    Ok(())
 }
 
 /// The rows of a removed source (`removedSourceScrubCtes`, src/core/engine-sql/sources.ts): its event pages, event
@@ -753,110 +721,4 @@ mod tests {
         let status = store.read_feedback_status().unwrap();
         assert_eq!(status["highest"][0]["weight"], 1.0, "{status}");
     }
-}
-
-/// The retrieval rows an inventory purge probe searches. The records' keys contain every column that a receipt or
-/// inventory probe uses; fields kept only in the value are NULL here and therefore cannot be false-positive matches.
-pub(crate) fn purge_probe_rows(
-    read: &dyn KvRead,
-    table: &str,
-) -> Result<Vec<crate::facts::purge_probe::ProbeRow>> {
-    use crate::facts::purge_probe::{ProbeCell, ProbeRow};
-    let (sub, parts) = match table {
-        "retrieval_event_pages" => (keys::TELEMETRY_RETRIEVAL_EVENT_PAGE, 3),
-        "retrieval_event_links" => (keys::TELEMETRY_RETRIEVAL_EVENT_LINK, 4),
-        "retrieval_feedback" => (keys::TELEMETRY_FEEDBACK, 5),
-        "retrieval_weights" => (keys::TELEMETRY_RETRIEVAL_WEIGHT, 3),
-        _ => return Ok(Vec::new()),
-    };
-    let prefix = table_prefix(sub);
-    let mut rows = Vec::new();
-    scan_prefix(read, &prefix, false, &mut |key, _| {
-        let key = String::from_utf8_lossy(&key[prefix.len()..]);
-        let p: Vec<&str> = key.splitn(parts, '\0').collect();
-        let row = match sub {
-            keys::TELEMETRY_RETRIEVAL_EVENT_PAGE => ProbeRow {
-                source_id: Some(p[1].into()),
-                cells: vec![
-                    ("event_id", ProbeCell::text(p[0])),
-                    ("source_id", ProbeCell::text(p[1])),
-                    ("slug", ProbeCell::text(p[2])),
-                    ("content_hash", ProbeCell::Null),
-                ],
-            },
-            keys::TELEMETRY_RETRIEVAL_EVENT_LINK => ProbeRow {
-                source_id: Some(p[1].into()),
-                cells: vec![
-                    ("event_id", ProbeCell::text(p[0])),
-                    ("source_id", ProbeCell::text(p[1])),
-                    ("edge_key", ProbeCell::text(p[2])),
-                    ("to_slug", ProbeCell::text(p[3])),
-                ],
-            },
-            keys::TELEMETRY_FEEDBACK => ProbeRow {
-                source_id: Some(p[3].into()),
-                cells: vec![
-                    ("event_id", ProbeCell::text(p[0])),
-                    ("signal", ProbeCell::text(p[1])),
-                    ("element_kind", ProbeCell::text(p[2])),
-                    ("source_id", ProbeCell::text(p[3])),
-                    ("element_key", ProbeCell::text(p[4])),
-                    ("client_id", ProbeCell::Null),
-                ],
-            },
-            _ => ProbeRow {
-                source_id: Some(p[0].into()),
-                cells: vec![
-                    ("source_id", ProbeCell::text(p[0])),
-                    ("element_kind", ProbeCell::text(p[1])),
-                    ("element_key", ProbeCell::text(p[2])),
-                    ("content_hash", ProbeCell::Null),
-                ],
-            },
-        };
-        rows.push(row);
-        true
-    })?;
-    Ok(rows)
-}
-
-/// `slug_key` receipt probes of the retrieval tables, whose key fields match the SQL predicates exactly.
-pub(crate) fn count_for_purge_slug(
-    read: &dyn KvRead,
-    table: &str,
-    source_id: &str,
-    slug: &str,
-) -> Result<usize> {
-    let (sub, parts) = match table {
-        "retrieval_event_pages" => (keys::TELEMETRY_RETRIEVAL_EVENT_PAGE, 3),
-        "retrieval_event_links" => (keys::TELEMETRY_RETRIEVAL_EVENT_LINK, 4),
-        "retrieval_feedback" => (keys::TELEMETRY_FEEDBACK, 5),
-        "retrieval_weights" => (keys::TELEMETRY_RETRIEVAL_WEIGHT, 3),
-        _ => return Ok(0),
-    };
-    let prefix = table_prefix(sub);
-    let mut total = 0;
-    scan_prefix(read, &prefix, false, &mut |key, _| {
-        let key = String::from_utf8_lossy(&key[prefix.len()..]);
-        let p: Vec<&str> = key.splitn(parts, '\0').collect();
-        let matched = match sub {
-            keys::TELEMETRY_RETRIEVAL_EVENT_PAGE => p[1] == source_id && p[2] == slug,
-            keys::TELEMETRY_RETRIEVAL_EVENT_LINK => {
-                p[1] == source_id && (p[3] == slug || edge_names(p[2], &[slug.to_string()]))
-            }
-            keys::TELEMETRY_FEEDBACK => {
-                p[3] == source_id
-                    && ((p[2] == "page" && p[4] == slug)
-                        || (p[2] == "link" && edge_names(p[4], &[slug.to_string()])))
-            }
-            _ => {
-                p[0] == source_id
-                    && ((p[1] == "page" && p[2] == slug)
-                        || (p[1] == "link" && edge_names(p[2], &[slug.to_string()])))
-            }
-        };
-        total += usize::from(matched);
-        true
-    })?;
-    Ok(total)
 }

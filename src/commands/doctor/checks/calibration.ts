@@ -18,11 +18,11 @@ import {
 // exclude resolver + LIKE escaper + visibility clause so the doctor count can't
 // drift from what search actually filters.
 import { resolveHardExcludes, DEFAULT_HARD_EXCLUDES, RETIRED_ATOMS_EXCLUDE_PREFIX } from '../../../core/search/source-boost.ts';
-import { escapeLikePattern } from '../../../core/search/sql-ranking.ts';
+import { escapeLikePattern, buildVisibilityClause } from '../../../core/search/sql-ranking.ts';
+import { safeChunksFilter } from '../../../core/search/safe-chunks.ts';
 import type { Check } from '../../doctor.ts';
 import { checkError, doctorVerify, withSkippedSegmented } from '../check-fix.ts';
 import { boundUnknownDetails } from '../bounded-unknown.ts';
-import { capabilityRefusal, capabilityUnknownCheck } from '../budget.ts';
 import { pricingSetArgv } from '../../../core/budget/no-pricing.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 
@@ -63,11 +63,27 @@ export async function checkContextualRetrievalCoverage(
 ): Promise<Check> {
   try {
     const { MARKDOWN_CHUNKER_VERSION } = await import('../../../core/chunkers/recursive.ts');
-    const counts = await engine.countContextualCoverage(MARKDOWN_CHUNKER_VERSION, opts.sourceIds ?? null);
-    const chunkerDrift = counts.chunker_drift;
-    const unsealed = counts.unsealed;
-    const unsealedCode = counts.unsealed_code;
-    const modeNull = counts.mode_null;
+    const rows = await engine.executeRaw<{ chunker_drift: number; unsealed: number; unsealed_code: number; mode_null: number }>(
+      `SELECT
+         COUNT(*) FILTER (WHERE page_kind = 'markdown' AND chunker_version < $1)::int AS chunker_drift,
+         -- #5004/#5247: pages of every kind the safe-chunk fence withholds from
+         -- every remote read. Counted separately from drift: the chunker version
+         -- may move past the fence floor, and only the fence has this consequence.
+         COUNT(*) FILTER (WHERE NOT (${safeChunksFilter('pages')}))::int AS unsealed,
+         COUNT(*) FILTER (WHERE page_kind = 'code' AND NOT (${safeChunksFilter('pages')}))::int AS unsealed_code,
+         -- #4009 belt+braces: extract receipts are audit artifacts stamped
+         -- mode 'none' at write time, but a reindex DB fallback can clear
+         -- the stamp — never count them as "never evaluated".
+         COUNT(*) FILTER (WHERE page_kind = 'markdown' AND contextual_retrieval_mode IS NULL AND type <> 'extract_receipt')::int AS mode_null
+       FROM pages
+       WHERE deleted_at IS NULL
+         ${opts.sourceIds ? 'AND source_id = ANY($2::text[])' : ''}`,
+      opts.sourceIds ? [MARKDOWN_CHUNKER_VERSION, opts.sourceIds] : [MARKDOWN_CHUNKER_VERSION],
+    );
+    const chunkerDrift = rows[0]?.chunker_drift ?? 0;
+    const unsealed = rows[0]?.unsealed ?? 0;
+    const unsealedCode = rows[0]?.unsealed_code ?? 0;
+    const modeNull = rows[0]?.mode_null ?? 0;
 
     // Synopsis-failures audit summary (best-effort; missing audit file = 0).
     let failureSummaryLine = '';
@@ -154,12 +170,29 @@ export async function checkHiddenBySearchPolicy(engine: BrainEngine, opts: { sou
       return { name, status: 'ok', message: 'No search-exclude prefixes active.' };
     }
 
-    // One count per prefix (PREFIXES are LIKE-escaped, env-supplied ones may contain %/_/\ , with an explicit ESCAPE
-    // clause in the statement). Candidate gate is EXISTS(content_chunks); the statement carries buildVisibilityClause's
-    // page-level visibility (soft-delete, archived source, quarantine). A remote caller's grant confines the counts to
-    // its own sources.
-    const hidden = await Promise.all(prefixes.map((pfx) => engine.countPagesHiddenByPrefix(`${escapeLikePattern(pfx)}%`, opts.sourceIds ?? null)));
-    const row: Record<string, number> = Object.fromEntries(hidden.map((n, i) => [`c${i}`, n]));
+    // ONE query: COUNT(DISTINCT p.id) per prefix in a single pass. Prefixes are
+    // bound params, LIKE-escaped (env-supplied prefixes may contain %/_/\) with
+    // an explicit ESCAPE clause. Candidate gate is EXISTS(content_chunks);
+    // buildVisibilityClause mirrors search's page-level visibility (soft-delete,
+    // archived source, quarantine) and REQUIRES the `sources s` join.
+    const visibility = buildVisibilityClause('p', 's');
+    const filters = prefixes
+      .map((pfx, i) => pfx === RETIRED_ATOMS_EXCLUDE_PREFIX
+        ? `COUNT(DISTINCT p.id) FILTER (WHERE p.slug LIKE $${i + 1} ESCAPE '\\' OR p.slug LIKE 'atoms/%/${escapeLikePattern('_')}%' ESCAPE '\\')::int AS c${i}`
+        : `COUNT(DISTINCT p.id) FILTER (WHERE p.slug LIKE $${i + 1} ESCAPE '\\')::int AS c${i}`)
+      .join(',\n         ');
+    const params: unknown[] = prefixes.map((pfx) => `${escapeLikePattern(pfx)}%`);
+    // A remote caller's grant confines the counts to its own sources.
+    if (opts.sourceIds) params.push(opts.sourceIds);
+    const sql =
+      `SELECT
+         ${filters}
+       FROM pages p
+       JOIN sources s ON s.id = p.source_id
+       WHERE EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id)
+         ${visibility}${opts.sourceIds ? `\n         AND p.source_id = ANY($${params.length}::text[])` : ''}`;
+    const rows = await engine.executeRaw<Record<string, number>>(sql, params);
+    const row = rows[0] ?? {};
 
     const defaults = new Set(DEFAULT_HARD_EXCLUDES);
     const perPrefix = prefixes
@@ -227,6 +260,8 @@ export async function checkLinkResolutionOpportunity(
     } else {
       allSlugs = await engine.getAllSlugs();
     }
+    const scope = opts.sourceIds ? ' AND source_id = ANY($1::text[])' : '';
+    const scopeParams = opts.sourceIds ? [opts.sourceIds] : undefined;
     if (allSlugs.size === 0) {
       return { name, status: 'ok', message: 'Brain is empty — nothing to scan' };
     }
@@ -245,10 +280,16 @@ export async function checkLinkResolutionOpportunity(
     // full N-page walk hit the 60s budget every run on large brains and
     // returned a perpetual partial; this bounds the work to a fixed sample.
     const SAMPLE_LIMIT = 1000;
-    const sampled = await engine.listRecentPageBodies(opts.sourceIds ?? null);
+    const sampled = await engine.executeRaw<{ compiled_truth: string | null; timeline: string | null }>(
+      `SELECT compiled_truth, timeline FROM pages WHERE deleted_at IS NULL${scope} ORDER BY id DESC LIMIT ${SAMPLE_LIMIT}`,
+      scopeParams,
+    );
     // Decision #10: a segmented page's body columns are NULL, so the sample scans it as an empty body.
-    const segmented = await engine.countSegmentedRecentPages(opts.sourceIds ?? null).catch(() => 0);
-    const result = (check: Check) => withSkippedSegmented(check, segmented);
+    const [segmented] = await engine.executeRaw<{ n: number }>(
+      `SELECT COUNT(*)::int AS n FROM (SELECT body_storage FROM pages WHERE deleted_at IS NULL${scope} ORDER BY id DESC LIMIT ${SAMPLE_LIMIT}) s WHERE s.body_storage = 'segmented'`,
+      scopeParams,
+    ).catch(() => []);
+    const result = (check: Check) => withSkippedSegmented(check, Number(segmented?.n ?? 0));
     const totalPages = allSlugs.size;
     const sampledNote = totalPages > SAMPLE_LIMIT
       ? ` (scanned the ${SAMPLE_LIMIT} most-recent of ${totalPages} pages)`
@@ -315,9 +356,6 @@ export async function checkLinkResolutionOpportunity(
       ...(sampleDetails ? { details: sampleDetails } : {}),
     });
   } catch (e) {
-    // A refused read leaves the opportunity unknown: warn with the refusal, never an ok skip.
-    const refusal = capabilityRefusal(e);
-    if (refusal) return capabilityUnknownCheck(name, refusal);
     return {
       name,
       status: 'ok',
@@ -329,9 +367,24 @@ export async function checkLinkResolutionOpportunity(
 export async function checkAbandonedThreads(engine: BrainEngine, opts: { sourceIds?: string[] } = {}): Promise<Check> {
   try {
     // A remote caller's grant counts only takes on its own sources' pages.
-    // since_date is TEXT and may be month-precision ('YYYY-MM'); the count normalizes it to the 1st, in lockstep with
-    // the detail query in serve-http.ts (`gbrain calibration` abandoned-threads) so the doctor count matches its listing.
-    const count = await engine.countAbandonedTakes(opts.sourceIds ?? null);
+    const rows = await engine.executeRaw<{ count: number }>(
+      // since_date is TEXT and may be month-precision ('YYYY-MM'); 'YYYY-MM'::date
+      // throws "invalid input syntax for type date", so normalize to the 1st
+      // before casting — same guarded cast as the detail query in serve-http.ts
+      // (`gbrain calibration` abandoned-threads), which must stay in lockstep so
+      // the doctor count matches the listing it points users at.
+      `SELECT COUNT(*)::int AS count FROM takes
+         WHERE active = true
+           AND resolved_at IS NULL
+           AND superseded_by IS NULL
+           AND weight >= 0.7
+           AND since_date IS NOT NULL
+           AND (since_date || CASE WHEN length(since_date) = 7 THEN '-01' ELSE '' END)::date
+               < (now() - INTERVAL '12 months')` +
+        (opts.sourceIds ? `\n           AND page_id IN (SELECT id FROM pages WHERE source_id = ANY($1::text[]))` : ''),
+      opts.sourceIds ? [opts.sourceIds] : undefined,
+    );
+    const count = rows[0]?.count ?? 0;
     if (count === 0) {
       return {
         name: 'abandoned_threads',
@@ -363,13 +416,13 @@ export async function checkCalibrationFreshness(engine: BrainEngine, opts: { sou
       remote: opts.remote !== false,
     });
     const useList = resolvedOwner.holders.length > 1;
+    const holderParam = useList ? resolvedOwner.holders : resolvedOwner.canonical;
     // A remote caller's grant reads only its own sources' profiles.
-    const latest = await engine.getLatestCalibrationProfile({
-      holder: resolvedOwner.canonical,
-      ...(useList ? { holders: resolvedOwner.holders } : {}),
-      ...(opts.sourceIds ? { sourceIds: opts.sourceIds } : {}),
-    });
-    const generated = latest?.generated_at;
+    const rows = await engine.executeRaw<{ generated_at: Date | null }>(
+      `SELECT MAX(generated_at) AS generated_at FROM calibration_profiles WHERE ${useList ? 'holder = ANY($1::text[])' : 'holder = $1'}${opts.sourceIds ? ' AND source_id = ANY($2::text[])' : ''}`,
+      opts.sourceIds ? [holderParam, opts.sourceIds] : [holderParam],
+    );
+    const generated = rows[0]?.generated_at;
     if (!generated) {
       return {
         name: 'calibration_freshness',
@@ -412,7 +465,14 @@ export async function checkCalibrationFreshness(engine: BrainEngine, opts: { sou
 export async function checkGradeConfidenceDrift(engine: BrainEngine, opts: { sourceIds?: string[] } = {}): Promise<Check> {
   try {
     // A remote caller's grant counts only verdicts on takes of its own sources' pages.
-    const applied = await engine.countAppliedTakeGrades(opts.sourceIds ?? null);
+    const rows = await engine.executeRaw<{ applied_count: number }>(
+      `SELECT COUNT(*)::int AS applied_count FROM take_grade_cache WHERE applied = true` +
+        (opts.sourceIds
+          ? ' AND take_id IN (SELECT t.id FROM takes t JOIN pages p ON p.id = t.page_id WHERE p.source_id = ANY($1::text[]))'
+          : ''),
+      opts.sourceIds ? [opts.sourceIds] : undefined,
+    );
+    const applied = rows[0]?.applied_count ?? 0;
     if (applied < 30) {
       return {
         name: 'grade_confidence_drift',
@@ -460,7 +520,11 @@ export async function checkGradeConfidenceDrift(engine: BrainEngine, opts: { sou
  */
 export async function checkSubagentHealth(engine: BrainEngine): Promise<Check> {
   try {
-    const bounces = await engine.countLeasePressure({ windowMs: 86_400_000 });
+    const bounceRows = await engine.executeRaw<{ count: string }>(
+      `SELECT count(*)::text AS count FROM minion_lease_pressure_log
+        WHERE bounced_at > now() - interval '24 hours'`,
+    );
+    const bounces = parseInt(bounceRows[0]?.count ?? '0', 10);
     if (bounces === 0) {
       return {
         name: 'subagent_health',
@@ -476,7 +540,13 @@ export async function checkSubagentHealth(engine: BrainEngine): Promise<Check> {
       };
     }
     // 1-999 bounces: cross-check forward progress.
-    const completed = await engine.countRecentCompletedJobs('subagent', 86_400);
+    const completedRows = await engine.executeRaw<{ count: string }>(
+      `SELECT count(*)::text AS count FROM minion_jobs
+        WHERE finished_at > now() - interval '24 hours'
+          AND status = 'completed'
+          AND name = 'subagent'`,
+    );
+    const completed = parseInt(completedRows[0]?.count ?? '0', 10);
     if (bounces >= 100 && completed === 0) {
       return {
         name: 'subagent_health',
@@ -508,7 +578,15 @@ export async function checkSubagentHealth(engine: BrainEngine): Promise<Check> {
 export async function checkVoiceGateHealth(engine: BrainEngine, opts: { sourceIds?: string[] } = {}): Promise<Check> {
   try {
     // A remote caller's grant reads only its own sources' profiles.
-    const { total, failures } = await engine.readVoiceGateHealth({ sourceIds: opts.sourceIds });
+    const rows = await engine.executeRaw<{ total: number; failures: number }>(
+      `SELECT COUNT(*)::int AS total,
+              COALESCE(SUM(CASE WHEN voice_gate_passed = false THEN 1 ELSE 0 END), 0)::int AS failures
+         FROM calibration_profiles
+         WHERE generated_at >= (now() - INTERVAL '7 days')${opts.sourceIds ? ' AND source_id = ANY($1::text[])' : ''}`,
+      opts.sourceIds ? [opts.sourceIds] : undefined,
+    );
+    const total = rows[0]?.total ?? 0;
+    const failures = rows[0]?.failures ?? 0;
     if (total === 0) {
       return {
         name: 'voice_gate_health',

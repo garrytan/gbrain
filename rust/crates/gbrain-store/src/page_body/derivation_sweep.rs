@@ -193,7 +193,13 @@ fn judge(
     Ok((
         true,
         candidate,
-        candidate && holds_claim(d, &record.needles, &record.patterns),
+        candidate
+            && holds_claim(
+                &crate::trust::fingerprint::WithdrawalMatcher::load(read)?,
+                d,
+                &record.needles,
+                &record.patterns,
+            ),
     ))
 }
 

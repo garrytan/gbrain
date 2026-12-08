@@ -1,4 +1,0 @@
-**A new test proves PGLite, Postgres and the Rust engine plan and write the same fact fences.**
-
-### Added
-- `test/engine-parity/unfenced-facts.test.ts` runs the unfenced-facts planner and the fence writer on all three engines and compares what they return: the skip counters, the per-page grouping, the row numbers new facts get, reuse of leftover cells, duplicates, the rows a dropped fence still holds, whitespace and line-break adoption, the repeated-marker warning, and the page files `fenceUnfencedFacts` writes. The three engines agree on every case, so no product behavior changes. The test also records one by-design difference: a page with no recorded file origin is refused on a multi-process Postgres brain unless `persistence.unbound_write=database_only`, while PGLite and the Rust engine claim it and report the missing file.

@@ -10,9 +10,9 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { Operation } from '../ops/contract.ts';
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { guestSourceSql } from './note.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 export const GUEST_ORIGIN = 'guest';
 /** get_brain_identity lists it: this brain stamps the guest warning on every read, so a guest broker may switch on. */
@@ -34,8 +34,11 @@ export async function withGuestSourceSql<T>(read: (guestSql: typeof guestSourceS
  * Whether any source is a guest source, read from the sources themselves on every call; a failed read answers yes. Like
  * search's read policy (search/read-policy-sql.ts), it reads sources as `read_source`: a live read check, not a listing.
  */
-export async function brainHasGuestSource(engine: Pick<BrainEngine, 'hasGuestSource'>): Promise<boolean> {
-  try { return await engine.hasGuestSource(); } catch { return true; }
+export async function brainHasGuestSource(engine: Pick<BrainEngine, 'executeRaw'>): Promise<boolean> {
+  try {
+    const [row] = await engine.executeRaw<{ present: boolean }>(`SELECT EXISTS (SELECT 1 FROM sources read_source WHERE ${guestSourceSql('read_source.config', 'read_source.id')}) AS present`);
+    return row?.present !== false;
+  } catch { return true; }
 }
 
 export interface GuestStamp {
@@ -116,12 +119,14 @@ function day(v: Date | string): string | null {
  * absent from the map, and a failed read returns an empty map: callers mark those rows unattributed. An engine that
  * refuses the read (`engine_capability_missing`) refuses the caller.
  */
-export async function loadGuestMarks(engine: Pick<BrainEngine, 'readGuestMarks'>, pageIds: readonly number[]): Promise<Map<number, GuestStamp>> {
+export async function loadGuestMarks(engine: Pick<BrainEngine, 'executeRaw'>, pageIds: readonly number[]): Promise<Map<number, GuestStamp>> {
   const out = new Map<number, GuestStamp>();
   const ids = [...new Set(pageIds)];
   if (!ids.length) return out;
   try {
-    const rows: MarkRow[] = await engine.readGuestMarks(ids);
+    const rows = await engine.executeRaw<MarkRow>(`SELECT m.page_id, m.sender_label, m.group_slug, m.audience_member, m.saved_at, m.writer_kind, m.writer_id,
+        EXISTS (SELECT 1 FROM guest_promotions g WHERE g.guest_page_id = m.page_id) AS promoted
+      FROM guest_marks m WHERE m.page_id = ANY($1::int[])`, [ids]);
     for (const r of rows) {
       out.set(Number(r.page_id), { sender: r.sender_label, group: r.group_slug, audience_member: r.audience_member, saved_at: day(r.saved_at),
         promoted: r.promoted === true, writer: `${r.writer_kind}:${r.writer_id}` });

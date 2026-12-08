@@ -1,9 +1,8 @@
-//! The claim fingerprints of the fact withdrawal ledger: Postgres `gbrain_fact_fingerprint`,
-//! `gbrain_fact_fingerprint_v1` and (on `en_US.utf8`) `gbrain_fact_fingerprint_v2`
-//! (src/core/facts/withdrawal-schema.ts) as Rust functions.
+//! The claim fingerprints of the fact withdrawal ledger: Postgres `gbrain_fact_fingerprint` and
+//! `gbrain_fact_fingerprint_v1` (src/core/facts/withdrawal-schema.ts) as Rust functions, plus the
+//! hashes the same functions give on a Postgres brain on glibc `en_US.utf8`.
 //!
-//! A copy of the facts family's fingerprint (facts.rs on the facts-sites line), which this base
-//! does not have yet. The two copies merge into one when both lines meet.
+//! WithdrawalMatcher selects one validated store fold for ledger lookup and backing identity.
 
 use sha2::{Digest, Sha256};
 
@@ -72,9 +71,10 @@ pub(crate) fn pg_space(c: char) -> bool {
 const FINGERPRINT_PUNCTUATION: &str = "!\"$%&'()*,-/:;<=>?@[\\]^_`{|}~\u{2018}\u{2019}\u{201a}\u{201c}\u{201d}\u{201e}\u{00ab}\u{00bb}\u{2039}\u{203a}\u{2013}\u{2014}\u{2015}\u{2026}\u{00b7}\u{2022}\u{00a1}\u{00bf}";
 
 /// `gbrain_fact_normalize(text)`: lower-case, punctuation and whitespace runs to one space, a
-/// sentence-ending dot dropped, trimmed.
-pub(crate) fn fact_normalize(text: &str) -> String {
-    normalize_with(text, pg_space)
+/// sentence-ending dot dropped, trimmed. Private: store code folds a claim only through
+/// [`WithdrawalMatcher`], so a seeded store never mixes folds.
+fn fact_normalize(text: &str) -> String {
+    normalize_with(text, pg_space, pg_lower_char)
 }
 
 /// `[[:space:]]` of a Postgres brain on glibc `en_US.utf8`, probed on Postgres 16: [`pg_space`] without U+0085, with
@@ -83,20 +83,118 @@ fn en_us_space(c: char) -> bool {
     (c != '\u{85}' && pg_space(c)) || c == '\u{1680}'
 }
 
-/// `gbrain_fact_fingerprint_v2(text)` of a Postgres brain on glibc `en_US.utf8`: the fingerprint before v353, which
-/// folded whitespace by the locale, where it differs from every current fingerprint (the claim keeps U+0085, which the
-/// current fold always folds); `None` otherwise, as on PGLite. A shadow seed copies a Postgres primary's ledger hashes
-/// as they are, so a row from before v353 can carry it.
-pub(crate) fn fact_fingerprint_v2(text: &str) -> Option<String> {
-    text.contains('\u{85}')
-        .then(|| hex(&normalize_with(text, en_us_space)))
+/// Code points in [`LOWER_KEEP`] that `lower()` on glibc `en_US.utf8` still maps, as Rust's `char::to_lowercase` does
+/// (probed on Postgres 16, glibc 2.39: 69 code points, for example U+24B6 to U+24D0).
+const EN_US_LOWERED: [(u32, u32); 13] = [
+    (0x24B6, 0x24CF),
+    (0x2C2F, 0x2C2F),
+    (0xA7C0, 0xA7C0),
+    (0xA7C7, 0xA7C7),
+    (0xA7C9, 0xA7C9),
+    (0xA7D0, 0xA7D0),
+    (0xA7D6, 0xA7D6),
+    (0xA7D8, 0xA7D8),
+    (0xA7F5, 0xA7F5),
+    (0x10570, 0x1057A),
+    (0x1057C, 0x1058A),
+    (0x1058C, 0x10592),
+    (0x10594, 0x10595),
+];
+
+fn en_us_lowered(c: char) -> bool {
+    let cp = c as u32;
+    EN_US_LOWERED
+        .iter()
+        .any(|&(lo, hi)| (lo..=hi).contains(&cp))
 }
 
-/// `gbrain_fact_normalize` with whitespace by `space`.
-fn normalize_with(text: &str, space: fn(char) -> bool) -> String {
+/// `lower()` of one code point on glibc `en_US.utf8`.
+fn en_us_lower_char(c: char) -> char {
+    if en_us_lowered(c) {
+        return c.to_lowercase().next().unwrap_or(c);
+    }
+    pg_lower_char(c)
+}
+
+/// Fingerprint semantics fixed by the store's validated seed context.
+///
+/// Current and v1 are versions
+/// within ONE fold. A hash from another fold is never evidence of claim identity.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WithdrawalMatcher {
+    context: crate::withdrawal_context::SeedFingerprintContext,
+}
+
+impl WithdrawalMatcher {
+    pub(crate) fn load(read: &dyn crate::kv::KvRead) -> crate::Result<Self> {
+        Ok(Self {
+            context: crate::withdrawal_context::context(read)?,
+        })
+    }
+
+    pub(crate) fn normalize(&self, text: &str) -> String {
+        match self.context {
+            crate::withdrawal_context::SeedFingerprintContext::Native => fact_normalize(text),
+            crate::withdrawal_context::SeedFingerprintContext::EnUs => {
+                normalize_with(text, en_us_space, en_us_lower_char)
+            }
+        }
+    }
+
+    pub(crate) fn current(&self, text: &str) -> String {
+        hex(&self.normalize(text))
+    }
+
+    pub(crate) fn hashes(&self, text: &str) -> Vec<String> {
+        let current = self.current(text);
+        let legacy = self.legacy(text);
+        let mut hashes = vec![current];
+        if legacy != hashes[0] {
+            hashes.push(legacy);
+        }
+        hashes
+    }
+
+    pub(crate) fn legacy(&self, text: &str) -> String {
+        match self.context {
+            crate::withdrawal_context::SeedFingerprintContext::Native => fact_fingerprint_v1(text),
+            crate::withdrawal_context::SeedFingerprintContext::EnUs => {
+                hex(&collapse_with(text, en_us_space, en_us_lower_char))
+            }
+        }
+    }
+
+    /// The ledger keys of a lookup: the claim's own hashes, or the caller's digest only when it
+    /// gives no claim text. A digest from another fold never joins this fold's keys.
+    pub(crate) fn lookup_hashes(&self, text: &str, supplied: &str) -> Vec<String> {
+        if text.is_empty() {
+            return vec![supplied.to_owned()];
+        }
+        self.hashes(text)
+    }
+
+    /// `lower(text)` in this store's fold: the text a discovery `LIKE` pattern is matched against.
+    pub(crate) fn lower(&self, text: &str) -> String {
+        match self.context {
+            crate::withdrawal_context::SeedFingerprintContext::Native => {
+                text.chars().map(pg_lower_char).collect()
+            }
+            crate::withdrawal_context::SeedFingerprintContext::EnUs => {
+                text.chars().map(en_us_lower_char).collect()
+            }
+        }
+    }
+
+    pub(crate) fn same_claim(&self, a: &str, b: &str) -> bool {
+        self.normalize(a) == self.normalize(b)
+    }
+}
+
+/// `gbrain_fact_normalize` with whitespace by `space` and `lower()` by `lower`.
+fn normalize_with(text: &str, space: fn(char) -> bool, lower: fn(char) -> char) -> String {
     let mut spaced = String::with_capacity(text.len());
     let mut in_space = false;
-    for c in text.chars().map(pg_lower_char) {
+    for c in text.chars().map(lower) {
         let c = if FINGERPRINT_PUNCTUATION.contains(c) {
             ' '
         } else {
@@ -136,18 +234,24 @@ fn normalize_with(text: &str, space: fn(char) -> bool) -> String {
 }
 
 /// `gbrain_fact_fingerprint(text)`: the sha256 hex of `gbrain_fact_normalize(text)`.
-pub(crate) fn fact_fingerprint(text: &str) -> String {
+#[cfg(test)]
+fn fact_fingerprint(text: &str) -> String {
     hex(&fact_normalize(text))
 }
 
 /// `gbrain_fact_fingerprint_v1(text)`: the sha256 hex of
 /// `regexp_replace(lower(btrim(claim)), '[[:space:]]+', ' ', 'g')`. `btrim` trims only `' '`, and
 /// nothing is trimmed after the collapse.
-pub(crate) fn fact_fingerprint_v1(text: &str) -> String {
+fn fact_fingerprint_v1(text: &str) -> String {
+    hex(&collapse_with(text, pg_space, pg_lower_char))
+}
+
+/// The input of `gbrain_fact_fingerprint_v1` with whitespace by `space` and `lower()` by `lower`.
+fn collapse_with(text: &str, space: fn(char) -> bool, lower: fn(char) -> char) -> String {
     let mut collapsed = String::with_capacity(text.len());
     let mut in_space = false;
-    for c in text.trim_matches(' ').chars().map(pg_lower_char) {
-        if pg_space(c) {
+    for c in text.trim_matches(' ').chars().map(lower) {
+        if space(c) {
             if !in_space {
                 collapsed.push(' ');
             }
@@ -157,7 +261,7 @@ pub(crate) fn fact_fingerprint_v1(text: &str) -> String {
             in_space = false;
         }
     }
-    hex(&collapsed)
+    collapsed
 }
 
 fn hex(text: &str) -> String {
@@ -165,4 +269,48 @@ fn hex(text: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// The native fold, for tests that pin the SQL functions. Production code has no route to it.
+#[cfg(test)]
+pub(crate) mod native {
+    pub(crate) fn fact_normalize(text: &str) -> String {
+        super::fact_normalize(text)
+    }
+    pub(crate) fn fact_fingerprint(text: &str) -> String {
+        super::fact_fingerprint(text)
+    }
+    pub(crate) fn fact_fingerprint_v1(text: &str) -> String {
+        super::fact_fingerprint_v1(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::withdrawal_context::SeedFingerprintContext;
+
+    #[test]
+    fn effective_fold_never_unions_cross_fold_claims() {
+        let native = WithdrawalMatcher {
+            context: SeedFingerprintContext::Native,
+        };
+        let seeded = WithdrawalMatcher {
+            context: SeedFingerprintContext::EnUs,
+        };
+        assert!(!native.same_claim("Alpha Beta", "Alpha\u{1680}Beta"));
+        assert!(!native.same_claim("Ⓐ", "ⓐ"));
+        assert!(seeded.same_claim("Alpha Beta", "Alpha\u{1680}Beta"));
+        assert!(seeded.same_claim("Ⓐ", "ⓐ"));
+        assert!(!seeded.same_claim("Alpha\u{85}Beta.", "Alpha\u{1680}Beta."));
+        assert_eq!(
+            seeded.current("Alpha\u{85}Beta."),
+            "aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec"
+        );
+        assert_eq!(
+            seeded.hashes("Alpha\u{85}Beta.")[1],
+            "1307b1a4c5c4075976f02e9a9e958d15637aef9411454ed9b48008db1507d28d"
+        );
+        assert!(seeded.same_claim("Alpha\u{85}Beta.", "Alpha\u{85}Beta"));
+    }
 }

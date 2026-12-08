@@ -5,7 +5,15 @@
  * slots, outline and page flags are opaque JSON to the engine: the segmenter
  * owns their contents.
  */
-import type { ChunkInput, CRMode, PageType, PageKind, EffectiveDateSource } from '../types.ts';
+import type { ChunkInput, PageType, PageKind, EffectiveDateSource } from '../types.ts';
+/**
+ * Segmented page storage (Wave B): the row shapes shared by the engine
+ * methods (engine-sql/page-body.ts), the pure segmenter (page-body/segmenter.ts)
+ * and the ingest/publication path. Parser state, protected regions, facts
+ * slots, outline and page flags are opaque JSON to the engine: the segmenter
+ * owns their contents.
+ */
+import type { CRMode } from '../types.ts';
 
 export type BodyStorage = 'inline' | 'segmented';
 export type BodyRegion = 'truth' | 'timeline';

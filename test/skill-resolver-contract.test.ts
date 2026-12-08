@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { buildSkillIndex, normalizeTurnInput, resolveSkills, ResolverError } from '../src/core/skills/resolver/index.ts';
 import { readJsonSource } from '../src/core/skills/resolver/sources.ts';
 import { loadSchema, validate } from './helpers/json-schema-lite.ts';
-import { __setPickerTransportForTests } from '../src/core/skills/resolver/router-http.ts';
+import { __setPickerTransportForTests } from '@gskills/core/testing';
 
 const dirs: string[] = [];
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });

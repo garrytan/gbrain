@@ -13,10 +13,9 @@
  *    shadowed a readable page with the same slug in a later one.
  *  - Why existing coverage misses it: backlinks-type-exists-gbra449.test.ts checks which types a refusal names, and
  *    its unknown-type reads all target a readable page.
- *  - Seam: none. Real engines, through the operation handler and the MCP dispatcher. The target lookup is the typed
- *    member `listReferrerTargetSources(slug, sources, { excludePrivate })`, which every arm serves, Rust included, as
- *    it serves `countPagesBy`'s `untrusted` option (an unknown type on a readable target names the visible types).
- *    The MCP case compares the hidden and missing answers byte for byte on every arm.
+ *  - Seam: none. Real engines, through the operation handler and the MCP dispatcher. The Rust engine does not serve
+ *    the referrer read (raw SQL), so the handler cases declare `requires: 'raw_sql'` and the Rust arm must stop on
+ *    that typed refusal; the MCP case runs on every arm and compares the hidden and missing answers byte for byte.
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -66,7 +65,7 @@ const READS: Array<Record<string, unknown>> = [
 ];
 
 describe('engine parity: get_backlinks hidden target equals missing target', () => {
-  parityTest('a hidden target answers like a missing one, on every read shape', { methods: ['putPage', 'listReferrerTargetSources'] }, async (engine, backend) => {
+  parityTest('a hidden target answers like a missing one, on every read shape', { methods: ['putPage'], requires: 'raw_sql' }, async (engine, backend) => {
     await seed(engine);
     const ctx = remoteCtx(engine, backend);
     const out: Record<string, unknown> = {};
@@ -82,7 +81,7 @@ describe('engine parity: get_backlinks hidden target equals missing target', () 
     return out;
   });
 
-  parityTest('a hidden page does not shadow a readable page with the same slug in another source', { methods: ['putPage', 'addLink', 'listReferrerTargetSources'] }, async (engine, backend) => {
+  parityTest('a hidden page does not shadow a readable page with the same slug in another source', { methods: ['putPage', 'addLink'], requires: 'raw_sql' }, async (engine, backend) => {
     await createSource(engine, backend, 'source-b');
     __resetPrivateVisibilityCacheForTests();
     const b = { sourceId: 'source-b' };
@@ -109,7 +108,7 @@ describe('engine parity: get_backlinks hidden target equals missing target', () 
     return JSON.parse(JSON.stringify(absent, (k, v) => (k === 'date' ? undefined : v)));
   });
 
-  parityTest('a trusted local caller still has an unknown type refused on a private page', { methods: ['putPage', 'listReferrerTargetSources'] }, async (engine, backend) => {
+  parityTest('a trusted local caller still has an unknown type refused on a private page', { methods: ['putPage'], requires: 'raw_sql' }, async (engine, backend) => {
     await seed(engine);
     const got = await answer({ ...remoteCtx(engine, backend), remote: false, takesHoldersAllowList: undefined } as OperationContext,
       { slug: 'notes/hidden-private', group: 'page', type: UNKNOWN_TYPE });

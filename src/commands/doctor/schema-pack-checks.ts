@@ -11,8 +11,7 @@ import { statSync } from 'node:fs';
 import { redactConnectionInfo } from '../../core/audit/redact-connection-info.ts';
 import { formatPackBytes, OVERSIZED_PACK_RUNBOOK, schemaPackMaxBytes } from '../../core/schema-pack/loader.ts';
 import { loadActivePackForLocalEngine } from '../../core/schema-pack/best-effort.ts';
-import type { PageTypeOwnerRow } from '../../core/engine-sql/doctor-derived.ts';
-import { sanitizeTypeForDisplay, storedTypeMissesPack } from '../../core/schema-pack/type-usage.ts';
+import { WRITER_OWNED_PAGE_SQL, sanitizeTypeForDisplay, storedTypeMissesPack } from '../../core/schema-pack/type-usage.ts';
 
 // =================================================================
 // v0.39 T7 + T9 — schema-pack doctor checks
@@ -114,9 +113,16 @@ export async function checkSchemaPackConsistency(
   opts: { sourceIds?: string[] } = {},
 ): Promise<Check> {
   const scoped = opts.sourceIds !== undefined;
-  let rows: PageTypeOwnerRow[];
+  let rows: Array<{ src: string; type: string | null; own: boolean; n: string }>;
   try {
-    rows = await engine.countPagesByTypeAndOwner(opts.sourceIds);
+    rows = await engine.executeRaw(
+      `SELECT COALESCE(p.source_id, 'default') AS src, p.type, ${WRITER_OWNED_PAGE_SQL} AS own, COUNT(*)::text AS n
+         FROM pages p
+        WHERE p.deleted_at IS NULL${scoped ? ' AND p.source_id = ANY($1::text[])' : ''}
+        GROUP BY p.source_id, p.type, own
+        ORDER BY p.source_id`,
+      scoped ? [opts.sourceIds] : [],
+    );
   } catch (e) {
     return { name: 'schema_pack_consistency', ...notVerified(e, 'gbrain schema review-orphans') };
   }
@@ -183,7 +189,14 @@ export async function checkSchemaPackSourceDrift(engine: BrainEngine, opts: { so
     // multi-source brains where different sources point at conflicting packs.
     // A remote caller's grant confines the comparison to its own sources'
     // override keys, so it never counts another source's override.
-    const rows = await engine.listSchemaPackSourceOverrides(opts.sourceIds ?? null);
+    const rows = opts.sourceIds
+      ? await engine.executeRaw<{ key: string; value: string }>(
+        `SELECT key, value FROM config WHERE key = ANY($1::text[])`,
+        [opts.sourceIds.map((id) => `schema_pack.source.${id}`)],
+      )
+      : await engine.executeRaw<{ key: string; value: string }>(
+        `SELECT key, value FROM config WHERE key LIKE 'schema_pack.source.%'`,
+      );
     if (rows.length === 0) {
       return { name: 'schema_pack_source_drift', status: 'ok', message: 'No per-source pack overrides — drift N/A.' };
     }

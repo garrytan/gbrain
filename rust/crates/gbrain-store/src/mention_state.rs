@@ -247,14 +247,6 @@ pub(crate) fn scrub_purged_entries(
     Ok(removed)
 }
 
-impl Store {
-    /// `deletePurgedNameStoreRows` on the gazetteer: deletes the entries of `source_id` whose target is one of `slugs`
-    /// in one write and answers how many went. No slug deletes nothing.
-    pub fn scrub_purged_gazetteer_entries(&self, source_id: &str, slugs: &[String]) -> Result<u64> {
-        self.write(|tx| scrub_purged_entries(tx, source_id, slugs))
-    }
-}
-
 /// The `mention_gazetteer_entries` rows a purge verification probes (facts/purge_probe.rs `table_rows`): every saved
 /// entry of every source, with its `source_id`, `name_norm` and `target_slug` as text.
 pub(crate) fn purge_probe_rows(

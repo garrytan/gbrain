@@ -16,7 +16,6 @@
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { checkError, doctorVerify } from '../check-fix.ts';
-import { lacksRawSql } from '../../../core/engine-capabilities.ts';
 import { fenceItem, isAccepted, listOutsideFencePages, loadFenceAcceptance } from '../../../core/transcripts/fence-acceptance.ts';
 
 const NAME = 'outside_content_fences';
@@ -25,14 +24,10 @@ async function runOutsideContentFences(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
   try {
     const engine = connectedEngine(ctx);
-    // A Rust brain has no raw SQL, so it cannot read the importer provenance or fingerprint the rows an acceptance binds
-    // (listOutsideFencePages), and `transcripts accept-fences` refuses there (engine_capability_missing raw_sql): nobody
-    // can have accepted a page on it. It serves the per-page counts it served before #9427 and lists every page.
-    const rustCounts = lacksRawSql(engine);
-    const [listed, acceptance] = rustCounts ? [[], []] : await Promise.all([listOutsideFencePages(engine), loadFenceAcceptance(engine)]);
+    const [listed, acceptance] = await Promise.all([listOutsideFencePages(engine), loadFenceAcceptance(engine)]);
     const open = listed.filter(page => !isAccepted(page, acceptance));
     const transcripts = open.filter(page => page.imported_transcript).length;
-    const items = rustCounts ? await engine.listOutsideContentFenceCounts() : open.map(fenceItem);
+    const items = open.map(fenceItem);
     const accepted = listed.length - open.length;
     const details = { pages: items.length, items, ...(accepted ? { accepted_transcripts: accepted } : {}), docs: 'docs/guides/repair.md#outside-content-fences' };
     if (!items.length) {

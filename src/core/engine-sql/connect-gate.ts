@@ -71,14 +71,3 @@ export async function readGraduationGateRow(exec: LegacyUnscopedRead, opts: { wi
       `SELECT role, run_id::text AS run_id, state, source_data_dir FROM persistence_graduation WHERE singleton = 1`);
   return row ?? null;
 }
-
-/** What a committed writer deactivation recorded: the brain, the retired epoch, the worktrees and the source roots. */
-export interface RetiredDeactivationRow {
-  outcome: { brain_id?: string; retired_mode_epoch?: number; worktrees?: Array<{ id: string; roots: string[] }>; source_roots?: string[] };
-}
-
-/** The outcome of every committed writer deactivation, in no order. */
-export async function listRetiredDeactivations(exec: LegacyUnscopedRead): Promise<RetiredDeactivationRow[]> {
-  return exec.executeRaw<RetiredDeactivationRow>(
-    "SELECT outcome FROM persistence_topology_changes WHERE operation='writer_deactivate' AND state='committed'");
-}

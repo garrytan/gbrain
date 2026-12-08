@@ -12,7 +12,6 @@ import type { Check } from '../../doctor.ts';
 import { agentFix, checkError } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { scanProvenanceDrift, type SourceDrift } from '../../../core/trust/provenance-drift.ts';
-import { sortSourcesById } from '../../../core/source-rows.ts';
 
 const DOCS = 'docs/guides/repair.md#provenance';
 
@@ -20,7 +19,7 @@ async function runProvenanceStampDrift(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
   try {
     const engine = connectedEngine(ctx);
-    const sourceIds = ctx.sourceIds ?? sortSourcesById(await engine.listAllSources()).map(row => row.id);
+    const sourceIds = ctx.sourceIds ?? (await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id')).map(row => row.id);
     const scans: SourceDrift[] = [];
     for (const sourceId of sourceIds) scans.push(await scanProvenanceDrift(engine, sourceId));
     // #10190: a needs_review page (a later local edit changed the stamp again) has no repair target: it is named and never

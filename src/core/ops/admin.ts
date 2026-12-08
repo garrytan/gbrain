@@ -24,7 +24,8 @@ import { enforceClientSlugFence, sourceScopeOpts } from './context.ts';
 import { VERSION } from '../../version.ts';
 import { resolveActiveEmbeddingColumnFromEngine } from '../search/embedding-column.ts';
 import { memoizedHealth } from '../health-memo.ts';
-import { currentCallerAccess, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+import { remoteReadPolicySql } from '../persistence/page-visibility.ts';
+import { currentCallerAccess, worldOnlyFacts } from '../search/private-visibility.ts';
 import { LARGE_PAGES_CAPABILITY } from './get-page-body.ts';
 import { GUEST_MARKER_CAPABILITY } from '../guests/marker.ts';
 import { KNOWN_NAMES_CAPABILITY } from './known-names.ts';
@@ -33,6 +34,7 @@ import { openSegmentedBody } from '../page-body/read-range.ts';
 import { segmentedReadDocument } from '../page-window/segmented.ts';
 import { getVersionsKnownAsOf, KNOWN_AS_OF_PARAM, VERSIONS_DIFF_PARAM } from './known-as-of.ts';
 import type { GetVersionsOpts, PageVersionRows } from '../page-state/version-types.ts';
+import { scopedRawRead } from './scoped-raw-read.ts';
 import { STATS_BY_PARAMS, statsBy, wantsStatsBy } from './stats-by.ts';
 
 // --- Admin ---
@@ -72,9 +74,10 @@ const get_stats: Operation = {
 async function visibleMostConnected(ctx: OperationContext, scope: { sourceId?: string; sourceIds?: string[] }, entries: Array<{ slug: string; link_count: number }>) {
   if (ctx.remote === false || !entries?.length) return entries;
   const sourceIds = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : null);
-  const policy = await resolveExcludePrivatePages(ctx.engine, true) ? 'read' : 'access';
-  const rows = await ctx.engine.listVisiblePageSlugs(entries.map(e => e.slug), sourceIds, policy);
-  const visible = new Set(rows);
+  const rows = await ctx.engine.executeRaw<{ slug: string }>(`SELECT DISTINCT p.slug FROM pages p
+    WHERE p.slug = ANY($1::text[]) AND p.deleted_at IS NULL AND ($2::text[] IS NULL OR p.source_id = ANY($2::text[]))
+      AND ${await remoteReadPolicySql(ctx.engine, 'p')}`, [entries.map(e => e.slug), sourceIds]);
+  const visible = new Set(rows.map(r => r.slug));
   return entries.filter(e => visible.has(e.slug));
 }
 
@@ -235,15 +238,28 @@ async function versionsThroughAlias<B extends boolean = true>(ctx: OperationCont
   if (hideDeleted && rows.length > 0) {
     const ids = [...new Set(rows.map(r => r.page_id).filter(id => id != null).map(String))];
     if (ids.length > 0) {
-      const pageRows = await ctx.engine.readVersionHistoryPageRows({ ids: ids.map(Number), slug, sourceId: opts.sourceId, sourceIds: opts.sourceIds });
-      const liveRows = pageRows.filter(r => !r.deleted);
-      const liveIds = new Set(liveRows.map(r => String(r.id)));
-      if (rows.some(r => r.page_id != null && !liveIds.has(String(r.page_id)))) {
-        const liveSources = [...new Set(liveRows.map(r => r.source_id))];
-        rows = liveSources.length > 0
-          ? (await ctx.engine.getVersions<B>(slug, { ...opts, sourceId: undefined, sourceIds: liveSources }))
-              .filter(r => r.page_id != null && liveIds.has(String(r.page_id))) as unknown as PageVersionRows<B>
-          : [] as unknown as PageVersionRows<B>;
+      const scopeParams: unknown[] = [ids, slug];
+      const scopeSql = opts.sourceIds && opts.sourceIds.length > 0
+        ? (scopeParams.push(opts.sourceIds), 'AND source_id = ANY($3::text[])')
+        : opts.sourceId ? (scopeParams.push(opts.sourceId), 'AND source_id = $3') : '';
+      const pageRows = await scopedRawRead<{ id: number | string | null; source_id: string | null; deleted_at: unknown; present: boolean }>(
+        ctx.engine,
+        opts,
+        `SELECT id, source_id, deleted_at, TRUE AS present FROM pages WHERE id = ANY($1::bigint[]) OR (slug = $2 AND deleted_at IS NULL ${scopeSql})
+         UNION ALL
+         SELECT NULL::bigint, NULL::text, NULL::timestamptz, FALSE AS present`,
+        scopeParams,
+      );
+      if (pageRows.length > 0) {
+        const liveRows = pageRows.filter(r => r.present && r.deleted_at == null && r.id != null && r.source_id != null);
+        const liveIds = new Set(liveRows.map(r => String(r.id)));
+        if (rows.some(r => r.page_id != null && !liveIds.has(String(r.page_id)))) {
+          const liveSources = [...new Set(liveRows.map(r => r.source_id as string))];
+          rows = liveSources.length > 0
+            ? (await ctx.engine.getVersions<B>(slug, { ...opts, sourceId: undefined, sourceIds: liveSources }))
+                .filter(r => r.page_id != null && liveIds.has(String(r.page_id))) as unknown as PageVersionRows<B>
+            : [] as unknown as PageVersionRows<B>;
+        }
       }
     }
   }
@@ -298,13 +314,14 @@ const get_versions: Operation = {
     const versions = canReadWriteAttribution(ctx) ? await attributeVersions(ctx.engine, plain) : plain;
     // Wave B: a segmented version's body is never returned whole; body_ref names its size (no read serves an older segmented body yet, #7800).
     const out = [];
-    const snapshotRows = ctx.remote === false || versions.length === 0 ? [] : await ctx.engine.listVersionTrustTiers(versions.map(v => Number(v.id)), { writeOrigin: true });
-    const snapshotTiers = new Map<number, unknown>(snapshotRows.map(r => [r.id, r.trust_tier] as const));
-    const versionOrigins = new Map<number, unknown>(snapshotRows.map(r => [r.id, r.write_origin] as const));
+    const snapshotTiers = ctx.remote === false || versions.length === 0 ? new Map<number, unknown>() : new Map((await ctx.engine.listVersionTrustTiers(versions.map(v => Number(v.id)))).map(r => [r.id, r.trust_tier] as const));
     const reason = await remoteReasons(ctx, String(p.slug), versions);
-    const livePages = ctx.remote === false || versions.length === 0 ? [] : await ctx.engine.readPagesForVersionHistory([...new Set(versions.map(v => Number(v.page_id)))]);
-    const lives = new Map(livePages.map(live => [Number(live.id), live] as const));
-    const quarantines = new Map(livePages.map(live => [Number(live.id), historyQuarantine(ctx, live)] as const));
+    const versionRows = ctx.remote === false || versions.length === 0 ? [] : await ctx.engine.executeRaw<{ version_id: number | string | null; id: number | string; slug: string; source_id: string; frontmatter: Record<string, unknown>; write_origin: unknown }>(
+      'SELECT pv.id AS version_id, p.id, p.slug, p.source_id, p.frontmatter, pv.write_origin FROM pages p LEFT JOIN page_versions pv ON pv.page_id = p.id AND pv.id = ANY($2::bigint[]) WHERE p.id = ANY($1::bigint[])',
+      [[...new Set(versions.map(v => Number(v.page_id)))], versions.map(v => Number(v.id))]);
+    const lives = new Map(versionRows.map(row => [Number(row.id), row] as const));
+    const versionOrigins = new Map(versionRows.flatMap(row => (row.version_id != null ? [[Number(row.version_id), row.write_origin] as const] : [])));
+    const quarantines = new Map([...lives.values()].map(live => [Number(live.id), historyQuarantine(ctx, live)] as const));
     for (const v of versions) {
       const quarantined = quarantines.get(Number(v.page_id))?.(v.frontmatter as Record<string, unknown> | null) ?? null;
       if (quarantined?.body_omitted) {
@@ -394,7 +411,7 @@ const revert_version: Operation = {
     pageMutationSource(ctx, p, 'revert_version');
     enforceClientSlugFence(ctx, p.slug as string, 'revert_version');
     if (ctx.dryRun) return { dry_run: true, action: 'revert_version', slug: p.slug, version_id: p.version_id };
-    return submitPageMutation(ctx, { operation: 'revert_version', params: p });
+    return submitPageMutation(ctx, { operation: 'revert_version', params: p, includeDanglingLinks: true });
   },
   cliHints: { name: 'revert', positional: ['slug', 'version_id'] },
 };

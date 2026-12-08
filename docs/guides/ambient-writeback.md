@@ -381,8 +381,10 @@ source already has the same normalized text, and
 
 Similar but differently worded facts are always kept. Capture counts them as
 near duplicates (cosine 0.92 or higher on the same entity, with no difference
-in a negation, number or date) so the threshold can be measured before it
-ever removes anything. A correction such as "is not moving" or a changed
+in a negation, number or date, and, under `facts.dedup_veto` (default `on`),
+no differing technical identifier, version, file path, signed number,
+comparison operator, paired slot label or mid-sentence proper name) so the
+threshold can be measured before it ever removes anything. A correction such as "is not moving" or a changed
 amount is never treated as a duplicate. If the duplicate check cannot read
 the database, the fact is kept and a warning names the lane. Explicit
 `remember` is never skipped, so use it for anything that must persist.
@@ -390,7 +392,7 @@ the database, the fact is kept and a warning names the lane. Explicit
 Each skip prints `[facts] capture dedup: lane=<lane> dropped a duplicate of
 fact #<id> (rule=same_entity|named_entity)` on stderr and adds a
 `writeback_dedup` heartbeat event (lane, `duplicate`, `near_duplicate`
-counts). `gbrain doctor` shows the 7-day totals as `cross_lane_duplicates_7d`
+and `dedup_vetoed` counts). `gbrain doctor` shows the 7-day totals as `cross_lane_duplicates_7d`
 and `near_duplicates_shadow_7d` under `memory_writeback`. Hot memory and the
 `context_pack`/`delta` facts show one line per duplicate group (the newest
 row, with every entity in `entity_slugs`).
@@ -461,6 +463,38 @@ with no facts of its own, or a request with no session id, gets no hot facts;
 entity cards, volunteered pages and `recall` are unchanged, and so is the
 `_meta.brain_hot_memory` block on MCP tool calls. `gbrain config unset
 context.hot_memory.session_only` restores the fallback.
+
+### Hot memory ranking (`context.hot_memory.ranking`)
+
+By default (`recent`), hot memory keeps legacy 24-hour fallback behavior, which
+leaves a quiet session after a weekend with no fallback facts. To recover
+standing preferences and decisions across idle gaps while protecting what just
+happened, enable `recency_head` (DB plane, opt-in):
+
+```bash
+gbrain config set context.hot_memory.ranking recency_head
+```
+
+**Say to your agent:** *"Turn on recency-head hot memory ranking so standing
+preferences survive a quiet weekend."* Your agent runs the command above.
+
+With `recency_head` enabled on `turn_context` and `context_pack`:
+
+- **Session-first backfill:** Current-session facts stay first; remaining open
+  slots backfill from the last 90 days of ranked history unless
+  `context.hot_memory.session_only` is enabled.
+- **Protected 25% recency head:** The newest `ceil(topK / 4)` trusted facts stay
+  pinned at the front and survive token-budget trimming ahead of older tail
+  facts. Untrusted, unconfirmed, and quoted third-party rows never enter the
+  protected head.
+- **Capture-cluster reinforcement:** Tail slots rank by blended ACT-R
+  activation and trust/confidence decay, rewarding trusted facts corroborated
+  across distinct UTC days in the same visibility and member-page domain.
+
+Passive MCP `_meta.brain_hot_memory` payloads keep the 24-hour fallback window
+so idle brains do not inflate tool responses. `reinforced` is accepted and uses
+the same ranked path until persistent cross-day reinforcement ships in Step 2;
+`gbrain config unset context.hot_memory.ranking` returns to legacy `recent`.
 
 ## Privacy and visibility
 

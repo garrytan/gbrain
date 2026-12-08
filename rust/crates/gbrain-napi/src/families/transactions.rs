@@ -72,8 +72,8 @@ impl Brain {
 
     /// `checkTransaction()`: resolves `null` while the bound transaction can run a statement.
     /// Rejects `store_closed` once it has ended and `invalid_state` ("the transaction is aborted:
-    /// ...") once it is rollback-only. The transaction settings call it first, since they read and
-    /// write no record. Memory only.
+    /// ...") once it is rollback-only, as every member `run` runs does. The transaction settings
+    /// and the transaction's end call it. Memory only.
     #[napi]
     pub fn check_transaction<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
         self.run(env, |s| s.check_transaction())
@@ -85,10 +85,11 @@ impl Brain {
         self.run(env, |s| s.commit_transaction())
     }
 
-    /// `rollbackTransaction()`: rolls back (a no-op once ended). Resolves `null`.
+    /// `rollbackTransaction()`: rolls back (a no-op once ended). Resolves `null`. Runs on an
+    /// aborted or ended transaction (`run_unchecked`): it is how such a transaction ends.
     #[napi]
     pub fn rollback_transaction<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
-        self.run(env, |s| s.rollback_transaction())
+        self.run_unchecked(env, |s| s.rollback_transaction())
     }
 
     /// `holdPageKeys(keys, hinted)`: `lockPageKeys` inside the transaction. Resolves every held

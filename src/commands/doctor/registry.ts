@@ -148,6 +148,7 @@ import { factAdmissionFloorsEntry } from './checks/fact-admission-floors.ts';
 import { unlinkedFactsEntry } from './checks/unlinked-facts.ts';
 import { edgeValidityEntry } from './checks/edge-validity.ts';
 import { coreMemoryEntry } from './checks/core-memory.ts';
+import { compiledContextWithdrawalEntry } from './checks/compiled-context-withdrawal.ts';
 import { dedupeAutoLinksEntry, entityDuplicatesEntry, personTitleDuplicatesEntry } from './checks/entity-duplicates.ts';
 import { plannerStatsEntry } from './checks/planner-stats.ts';
 import { revisionBackfillEntry } from './checks/revision-backfill.ts';
@@ -208,7 +209,6 @@ import { commitNotifierEntry } from './checks/commit-notifier.ts';
 import { managedSyncConvergenceEntry } from './checks/managed-sync-convergence.ts';
 import { managedSyncBlockedEntry } from './checks/managed-sync-blocked.ts';
 import { syncAdmissionEntry } from './checks/sync-admission.ts';
-import { topologyRecoveryStoppedEntry } from './checks/topology-recovery-stopped.ts';
 import { atomHeldFailedEntry } from './checks/atom-holds.ts';
 import { modelBatchesStuckEntry } from './checks/model-batches.ts';
 import { extractionInputTruncatedEntry } from './checks/extraction-input.ts';
@@ -223,7 +223,6 @@ import {
 import { STOP_DOCTOR, cheapTier, type DoctorContext, type DoctorEntry, type DoctorTier } from './context.ts';
 import {
   BUDGET_EXPIRED, DoctorBudgetError, budgetExpired, type BudgetExpired, ENTRY_BUDGET_KEY, ENTRY_BUDGET_MS_DEFAULT, budgetUnknownCheck, entryRunsAt,
-  capabilityRefusal, capabilityUnknownCheck,
   isBudgetUnknown, opsNotApplicableCheck, raceBudget, startDeferredDeadline,
 } from './budget.ts';
 import { StatementDeadlineError, deadlineBoundEngine, withStatementDeadline, type StatementDeadline } from '../../core/statement-deadline.ts';
@@ -233,7 +232,6 @@ import { entryRunsAtPriority } from './priority.ts';
 import { withGitListingCache } from '../../core/git-visible-files.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { applyLastKnown, lastKnownMode, queueRefresh, readLastKnown, unmeasuredCheck, writeLastKnown, type EntryOutcome, type LastKnownMode } from './last-known.ts';
-import { readConfigValue } from '../../core/config-values.ts';
 
 export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   resolverHealthEntry,
@@ -270,7 +268,6 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   managedSyncMovementEntry,
   managedSyncBlockedEntry,
   syncAdmissionEntry,
-  topologyRecoveryStoppedEntry,
   persistenceCompactionEntry,
   soakCountersEntry,
   serveBuildDriftEntry,
@@ -393,6 +390,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   // Held writes no live page matches: held for a soft-deleted page, or for no page (doctor/checks/write-gate-holds-stranded.ts).
   writeGateHoldsStrandedEntry,
   coreMemoryEntry,
+  compiledContextWithdrawalEntry,
   persistenceConsumersEntry,
   // GBRA-133: this role's session connections across every process, against the pooler's limit (read-only).
   sessionLaneBudgetEntry,
@@ -508,13 +506,17 @@ function selected(entry: DoctorEntry, only: ReadonlySet<string> | null | undefin
 }
 
 /** `--only`: keep the requested checks; a requested check that produced nothing says why. */
-function onlyResult(checks: Check[], only: ReadonlySet<string>, stopped: boolean): Check[] {
+function onlyResult(checks: Check[], only: ReadonlySet<string>, unrun: ReadonlySet<string>, stopped: boolean): Check[] {
   const missing = [...only].filter((n) => !checks.some((c) => c.name === n));
   const kept = checks.filter((c) => only.has(c.name) || (stopped && missing.length > 0 && c.name === 'connection'));
   for (const name of missing) {
-    kept.push(stopped
-      ? { name, status: 'warn', message: 'Not run: the database checks stopped early (see the connection check).', details: { health: 'unknown' }, fix_unavailable_reason: 'check_errored' }
-      : infoCheck(name, 'No finding: this check does not apply to this brain right now.', 'not_applicable'));
+    if (stopped) {
+      kept.push({ name, status: 'warn', message: 'Not run: the database checks stopped early (see the connection check).', details: { health: 'unknown' }, fix_unavailable_reason: 'check_errored' });
+    } else if (unrun.has(name)) {
+      kept.push({ name, status: 'warn', message: 'Not run: no entry checked this name with the selected options.', details: { health: 'unknown', exact: false }, fix_unavailable_reason: 'check_errored' });
+    } else {
+      kept.push(infoCheck(name, 'No finding: this check does not apply to this brain right now.', 'not_applicable'));
+    }
   }
   return kept;
 }
@@ -558,6 +560,7 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
     const startedAt = Date.now();
     const preLaneReserveMs = dbLaneAt >= 0 && ctx.deadline?.deadlineAt != null ? Math.floor((ctx.deadline.deadlineAt - startedAt) / 2) : 0;
     const checks: Check[] = [];
+    const unrun = new Set(ctx.only);
     let entryBudgetMs: number | null = null;
     for (const entry of entries) {
       if (!selected(entry, ctx.only) || (!CONNECTION_LANE.has(entry) && !entryRunsAtPriority(entry, ctx.priority ?? 'all'))) continue;
@@ -585,13 +588,7 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
       const scope: StatementDeadline = { startedAt: started, deadlineAt: budgetMs === null ? null : started + budgetMs, expired: false, memo, runDeadlineAt: ctx.deadline?.deadlineAt ?? null };
       ctx.entryDeadlineAt = scope.deadlineAt ?? undefined;
       const run = withStatementDeadline(scope, () => entry.run(ctx))
-        .catch((error: unknown): BudgetExpired | Check[] => {
-          if (error instanceof StatementDeadlineError || scope.expired) return BUDGET_EXPIRED;
-          // An engine that refuses a capability this check reads (the Rust engine): each emitted check is unknown.
-          const refusal = capabilityRefusal(error);
-          if (refusal) return emitted.map((n) => capabilityUnknownCheck(n, refusal));
-          throw error;
-        });
+        .catch((error: unknown): BudgetExpired => { if (error instanceof StatementDeadlineError || scope.expired) return BUDGET_EXPIRED; throw error; });
       const result = budgetMs === null ? await run : await raceBudget(run, budgetMs);
       ctx.entryDeadlineAt = undefined;
       const elapsed = Date.now() - started;
@@ -611,7 +608,12 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
           }
         }
         // An engine-free --only run stops at the database gate by design: only a failed or skipped connect stopped the database checks early.
-        return ctx.only ? onlyResult(checks, ctx.only, ctx.connectError !== undefined || ctx.connectionFailed === true || ctx.fastMode) : checks;
+        return ctx.only ? onlyResult(checks, ctx.only, unrun, ctx.connectError !== undefined || ctx.connectionFailed === true || ctx.fastMode) : checks;
+      }
+      if (unrun.size && !(entry.scopeAllOnly && ctx.scope !== 'all')) {
+        for (const name of emitted) {
+          if (ctx.engine || !entry.engineChecks?.includes(name)) unrun.delete(name);
+        }
       }
       const pastDeadline = ctx.deadline?.deadlineAt != null && Date.now() >= ctx.deadline.deadlineAt;
       const produced = result.map((c) => {
@@ -628,7 +630,7 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
     }
     ctx.progress.finish();
     if (lastKnown && rawEngine && !ctx.connectionFailed) return withLastKnown(rawEngine, checks, outcomes, lastKnown);
-    return ctx.only ? onlyResult(checks, ctx.only, false) : checks;
+    return ctx.only ? onlyResult(checks, ctx.only, unrun, false) : checks;
   });
 }
 
@@ -661,10 +663,10 @@ async function readEntryBudget(ctx: DoctorContext): Promise<number> {
   const deadlineAt = Math.min(startedAt + SETUP_READ_MS, ctx.deadline?.deadlineAt ?? Infinity);
   try {
     const read = withStatementDeadline({ startedAt, deadlineAt, expired: false }, () =>
-      readConfigValue(ctx.engine!, ENTRY_BUDGET_KEY));
-    const value = await raceBudget(read, deadlineAt - startedAt);
-    if (budgetExpired(value)) { read.catch(() => undefined); return ENTRY_BUDGET_MS_DEFAULT; }
-    const n = value === undefined ? NaN : Number(value);
+      ctx.engine!.executeRaw<{ value: string }>('SELECT value FROM config WHERE key=$1', [ENTRY_BUDGET_KEY]));
+    const rows = await raceBudget(read, deadlineAt - startedAt);
+    if (budgetExpired(rows)) { read.catch(() => undefined); return ENTRY_BUDGET_MS_DEFAULT; }
+    const n = rows[0] === undefined ? NaN : Number(rows[0].value);
     return Number.isSafeInteger(n) && n > 0 ? n : ENTRY_BUDGET_MS_DEFAULT;
   } catch {
     return ENTRY_BUDGET_MS_DEFAULT;

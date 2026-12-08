@@ -17,9 +17,11 @@ beforeAll(() => { root = mkdtempSync(join(tmpdir(), 'gbrain-purge-cap-')); });
 afterAll(() => { rmSync(root, { recursive: true, force: true }); });
 
 async function runWithCount(dbRequests: string[], mirroredRequests: string[]) {
-  // The check reads through the typed engine member (both engines and the Rust engine serve it), not raw SQL.
   const engine = {
-    listRecentPurgeRequests: async (_days: number, cap: number) => dbRequests.slice(0, cap),
+    executeRaw: async (_sql: string, params?: unknown[]) => {
+      const limit = Number(params?.[1] ?? dbRequests.length);
+      return dbRequests.slice(0, limit).map(request => ({ request }));
+    },
   } as unknown as BrainEngine;
   const home = join(root, randomUUID());
   mkdirSync(home, { recursive: true });

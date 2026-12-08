@@ -90,17 +90,6 @@ export interface StagingRefusalDetail {
   stage?: PublicationStage; attempt?: { consumer_version: string; consumer_host_id: string | null };
 }
 /**
- * A write the engine refused with its typed capability refusal (`engine_capability_missing`, the Rust engine): the member
- * it refused and the capability that member needs. The refusal repeats on every attempt, so the write ends with it.
- * Owner-only (`member` and `capability` are not public keys); the receipt's code and message name both.
- */
-export interface CapabilityRefusalDetail {
-  origin: 'engine_capability'; member: string; capability: string;
-  /** A refusal at publication: the claims it was refused on, and the limit (capability-retry.ts) that ended it. */
-  attempts?: number; limit?: number;
-  stage?: PublicationStage; attempt?: { consumer_version: string; consumer_host_id: string | null };
-}
-/**
  * A shared-skill publication refused because a shared file would reach callers a skill that keeps it does not show it
  * to (`shared-skills/publication.ts` refuseHiddenExposure). The closed reason outlives the receipt, so a waiter or a
  * replay of a queued request reads the same typed reason the direct refusal carries.
@@ -113,16 +102,7 @@ export function sharedFileAudienceReason(detail: unknown): SharedFileAudienceRea
   const origin = (detail as { origin?: unknown } | null | undefined)?.origin;
   return (SHARED_FILE_AUDIENCE_REASONS as readonly unknown[]).includes(origin) ? origin as SharedFileAudienceReason : undefined;
 }
-export interface PublicationFailure { code: string; message: string; detail?: PublicationFailureDetail | FenceRefusalDetail | WithdrawalRefusalDetail | OwnerExceptionDetail | CanonicalFileDetail | CheckoutRefusalDetail | PendingImportDetail | SourceChangedDetail | StagingRefusalDetail | CapabilityRefusalDetail | SharedFileAudienceDetail }
-
-/** The site of a capability refusal, read from its `member=... capability=...` detail (rust-engine/errors.ts), or undefined. */
-export function capabilityRefusalDetail(error: Pick<OperationError, 'code' | 'detail' | 'reason'>): CapabilityRefusalDetail | undefined {
-  if (error.code !== 'engine_capability_missing') return undefined;
-  const site = typeof error.detail === 'string' ? /^member=(.+) capability=([a-z_]+) outcome=/.exec(error.detail) : null;
-  const capability = site?.[2] ?? (typeof error.reason === 'string' ? error.reason : undefined);
-  if (!capability) return undefined;
-  return { origin: 'engine_capability', member: (site?.[1] ?? 'unknown').slice(0, 200), capability };
-}
+export interface PublicationFailure { code: string; message: string; detail?: PublicationFailureDetail | FenceRefusalDetail | WithdrawalRefusalDetail | OwnerExceptionDetail | CanonicalFileDetail | CheckoutRefusalDetail | PendingImportDetail | SourceChangedDetail | StagingRefusalDetail | SharedFileAudienceDetail }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STAGING_STATES: readonly unknown[] = ['open', 'sealed', 'prepared', 'committed', 'aborted', 'expired'];

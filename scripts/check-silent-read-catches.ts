@@ -14,9 +14,6 @@
  *                        nothing: it is empty (`catch {}`, comment only, rethrow-only), or its
  *                        last statement returns / assigns / pushes an empty answer
  *   promise_catch_empty  the same for `.catch(fn)` handlers: `.catch(() => [])`, `.catch(() => {})`
- *   promise_catch_raw_closure  a `.catch(fn)` that answers empty on a call to a local function with no read-verb
- *                        name whose body runs raw SQL (`refresh().catch(() => undefined)`): a Rust brain refuses the
- *                        read and the handler hides it. Baselined once at 15 rows; the rows only shrink.
  *   capability_refusal_swallowed  a catch or `.catch(fn)` around a raw-SQL engine call (executeRaw,
  *                        executeRawDirect, executeRawJsonb) whose handler can fall back before it rethrows a capability
  *                        refusal (scripts/capability-refusal-rule.ts; engine implementation files excluded)

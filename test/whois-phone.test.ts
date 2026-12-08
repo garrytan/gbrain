@@ -53,6 +53,27 @@ describe('whois by phone', () => {
     expect(hits(r).sort()).toEqual(['source-a:people/erin-example:phone', 'source-b:people/frank-example:phone']);
   });
 
+  test.each([
+    ['"+1 555 555 0100"'],
+    ["'+1 555 555 0100'"],
+    ['"(555) 555-0100"'],
+    ['\u201c+1 555 555 0100\u201d'],
+    ['\u00ab+1 555 555 0100\u00bb'],
+    ['  "555-555-0100"  '],
+  ])('quoted phone query %s classifies as phone and matches (#11113)', async (query) => {
+    const r = await whois(ctx(), query);
+    expect(r.query_kind).toBe('phone');
+    expect(hits(r)).toEqual(['source-a:people/alice-example:phone']);
+  });
+
+  test('quoted non-phone name stays a name query and quoted partial phone does not match (#11113)', async () => {
+    const nameRes = await whois(ctx(), '"Alice Example"');
+    expect(nameRes.query_kind).toBe('name');
+    expect(hits(nameRes)).toEqual(['source-a:people/alice-example:title']);
+    const partialRes = await whois(ctx(), '"555-0100"');
+    expect(partialRes.matches).toEqual([]);
+  });
+
   test('a partial number, the last digits or a different number never match', async () => {
     for (const query of ['555-0100', '0100', '5550100', '555-555-0109']) expect((await whois(ctx(), query)).matches).toEqual([]);
   });

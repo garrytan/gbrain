@@ -34,7 +34,6 @@ import type { BrainEngine } from '../../core/engine.ts';
 import { OperationError } from '../../core/ops/contract.ts';
 import { loadConfig, gbrainPath } from '../../core/config.ts';
 import { connectMigrationEngine } from './run-engine.ts';
-import { servesRawSql } from '../../core/rust-engine/errors.ts';
 
 let testEngineOverride: BrainEngine | null = null;
 export function __setTestEngineOverride(engine: BrainEngine | null): void {
@@ -71,15 +70,6 @@ async function phaseASchema(
         status: 'failed',
         detail: `expected schema version >= 38 (takes + access_tokens.permissions); got ${v}. Run \`gbrain apply-migrations --yes\` to apply.`,
       };
-    }
-    if (!servesRawSql(engine)) {
-      // The Rust engine has no SQL catalog to read: its takes keyspace holds the takes and synthesis_evidence records.
-      const catalog = await engine.listCatalogRelations();
-      const kinds = new Set(catalog.store === 'keyspaces' ? catalog.keyspaces.filter(k => k.family === 'takes').flatMap(k => k.kinds.map(kind => kind.name)) : []);
-      if (!kinds.has('take') || !kinds.has('take_evidence')) {
-        return { name: 'schema', status: 'failed', detail: `expected the takes keyspace with take + take_evidence records; found ${[...kinds].join(', ') || 'none'}` };
-      }
-      return { name: 'schema', status: 'complete', detail: 'schema v38 applied; the takes keyspace holds takes + synthesis evidence' };
     }
     // Quick post-condition: takes + synthesis_evidence tables exist
     const rows = await engine.executeRaw<{ tablename: string }>(

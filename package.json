@@ -240,6 +240,7 @@
     "@aws-sdk/s3-request-presigner": "3.1028.0",
     "@dqbd/tiktoken": "^1.0.22",
     "@electric-sql/pglite": "0.4.3",
+    "@gskills/core": "https://github.com/garrytan/gskills/releases/download/v1.0.0/gskills-core-1.0.0.tgz",
     "@jsquash/avif": "^2.1.1",
     "@jsquash/png": "^3.1.1",
     "@modelcontextprotocol/sdk": "1.32.1",
@@ -252,6 +253,7 @@
     "exifr": "^7.1.3",
     "express": "^5.1.0",
     "express-rate-limit": "^7.5.0",
+    "fast-xml-parser": "5.12.1",
     "heic-decode": "^2.1.0",
     "js-yaml": "^4.3.2",
     "jsonc-parser": "^3.3.1",
@@ -280,7 +282,7 @@
     "bun": ">=1.4.4"
   },
   "license": "MIT",
-  "version": "0.60.809.0",
+  "version": "0.60.817.0",
   "overrides": {
     "cross-spawn": "^7.1.0",
     "@aws-sdk/util-format-url": "3.972.9",

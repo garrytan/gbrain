@@ -1,16 +1,14 @@
 /**
- * The statements a page write ran through `executeRaw` that belong to no other storage domain
- * (internal/docs/research/rust-put-write-path.md): the source-state reads of admission, publication and effect recovery, the
- * shared-skillpack screen, the writer-binding read of ownership, the chronicle retire check, the access-member
- * read of `brainServes`, the credential-holder read of whoami's `shared`, memory-proposal upkeep and the path attach of
- * `sources add`. Each function keeps the statement text its call site ran, so PGLite
- * and Postgres answer exactly as before; a Rust brain answers from its store
- * (rust/crates/gbrain-store/src/write_misc.rs, rust/docs/store/write_misc.md).
+ * The statements a page write ran through `executeRaw` that belong to no other storage domain: the source-state reads
+ * of admission, publication and effect recovery, the shared-skillpack screen, the writer-binding read of ownership,
+ * the chronicle retire check, the access-member read of `brainServes`, the credential-holder read of whoami's `shared`,
+ * memory-proposal upkeep and the path attach of `sources add`. Each function keeps the statement text its call site
+ * ran, so PGLite and Postgres answer exactly as before. The Rust engine has no native method for most of these members
+ * yet, so they refuse there (members.ts); `hasNonOwnerAccessHolder` is answered by its store.
  */
 import { GUEST_SOURCES_HIDDEN_SQL } from '../guests/note.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
-import { OWNER_MEMBER_KEY } from '../search/private-visibility.ts';
 import type { SqlExecutor } from './executor.ts';
 
 /** A source's identity and state as a write reads it (`readSourceState`); `config` is always an object. */
@@ -68,6 +66,16 @@ export async function sharedSkillPackTablePresent(exec: LegacyUnscopedRead): Pro
 }
 
 /**
+ * Whether a resident notifier has recorded coverage for any source (a `sync_notifier_sources` row with `observed_at`):
+ * one half of whether search carries the freshness notice (notifier/status.ts freshnessReported).
+ */
+export async function notifierCoverageRecorded(exec: LegacyUnscopedRead): Promise<boolean> {
+  const [row] = await exec.executeRaw<{ covered: unknown }>('SELECT EXISTS (SELECT 1 FROM sync_notifier_sources WHERE observed_at IS NOT NULL) AS covered');
+  const covered = row?.covered;
+  return covered === true || covered === 't' || covered === 1;
+}
+
+/**
  * The completed keys of one resumable op's checkpoint (op-checkpoint.ts loadOpCheckpoint): the append-only child rows
  * (`op_checkpoint_paths`) and the legacy `completed_keys` array, deduplicated in first-seen order. A non-array legacy
  * value is skipped, so the child rows still load, and reported as `corruptParent`.
@@ -95,33 +103,6 @@ export async function readOpCheckpointKeys(exec: LegacyUnscopedRead, op: string,
   return { keys: [...keys], corruptParent };
 }
 
-/** One checkpoint parent as `readOpCheckpointRecord` returns it. */
-export interface OpCheckpointRecord {
-  /** The stored JSON, as written (a JSON array on every write path). */
-  completed_keys: unknown;
-  /** The stamp on the database clock, ISO 8601 with milliseconds, UTC. */
-  updated_at: string;
-  /** Whether the stamp is within `freshWithinDays` of the database clock; null when the caller did not ask. */
-  fresh: boolean | null;
-}
-
-/**
- * The parent row of one checkpoint whose keys are JSON records rather than text keys: the repair runner's cursor
- * (repair/core.ts, op `repair`) and the preview-approval sets (persistence/preview-approval.ts, op
- * `repair-approval`). Freshness is measured on the database clock, the clock the checkpoint purge uses.
- */
-export async function readOpCheckpointRecord(exec: LegacyUnscopedRead, op: string, fingerprint: string,
-  opts: { freshWithinDays?: number } = {}): Promise<OpCheckpointRecord | null> {
-  const days = opts.freshWithinDays === undefined ? null : String(opts.freshWithinDays);
-  const [row] = await exec.executeRaw<{ completed_keys: unknown; updated_at: string; fresh: boolean | null }>(
-    `SELECT completed_keys,
-            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at,
-            updated_at >= now() - ($3::text || ' days')::interval AS fresh
-       FROM op_checkpoints WHERE op=$1 AND fingerprint=$2`,
-    [op, fingerprint, days]);
-  return row ? { completed_keys: row.completed_keys, updated_at: row.updated_at, fresh: row.fresh ?? null } : null;
-}
-
 /**
  * The page clock of the get_health memo (health-memo.ts): the brain id and `page_generation_clock_seq`, which every
  * page insert, update or delete advances, as `<brain id>:<clock>`.
@@ -136,22 +117,8 @@ export async function readHealthMemoClock(exec: LegacyUnscopedRead): Promise<str
 /** The live sources whose own contextual-retrieval mode is per_chunk_synopsis, by id (synopsis-sweep.ts). */
 export async function listSynopsisSourceIds(exec: LegacyUnscopedRead): Promise<string[]> {
   const rows = await exec.executeRaw<{ id: string }>(
-    `SELECT id FROM sources WHERE contextual_retrieval_mode = 'per_chunk_synopsis' AND NOT archived ORDER BY id COLLATE "C"`);
+    `SELECT id FROM sources WHERE contextual_retrieval_mode = 'per_chunk_synopsis' AND NOT archived ORDER BY id`);
   return rows.map(r => r.id);
-}
-
-/**
- * Whether a live markdown page names the synopsis tier in its frontmatter where the frontmatter is trusted: a page of
- * `default`, or of a source that trusts its pages' overrides, that is not archived (synopsis-sweep.ts, #9683: the probe
- * the sweep's single statement used to carry as a NULL row).
- */
-export async function hasSynopsisFrontmatterOverride(exec: LegacyUnscopedRead): Promise<boolean> {
-  const [row] = await exec.executeRaw<{ present: boolean }>(
-    `SELECT EXISTS (SELECT 1 FROM pages p LEFT JOIN sources s ON s.id = p.source_id
-       WHERE p.deleted_at IS NULL AND p.page_kind = 'markdown' AND NOT COALESCE(s.archived, false)
-         AND p.frontmatter @> '{"contextual_retrieval":"per_chunk_synopsis"}'::jsonb
-         AND (p.source_id = 'default' OR COALESCE(s.trust_frontmatter_overrides, false))) AS present`);
-  return row?.present === true;
 }
 
 /** Every shared skillpack bound to its source's current incarnation, with its roots on host `hostId`. */
@@ -161,38 +128,6 @@ export function listSharedSkillPackRoots(exec: LegacyUnscopedRead, hostId: strin
       JOIN sources s ON s.id=p.source_id AND s.incarnation=p.source_incarnation
       LEFT JOIN persistence_source_bindings b ON b.source_id=p.source_id AND b.source_incarnation=p.source_incarnation
       LEFT JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$1::uuid`, [hostId]);
-}
-
-/** Whether source incarnation `incarnation` of `sourceId` holds a shared skillpack row (ghost-pages.ts, #6910). */
-export async function hasSharedSkillPack(exec: LegacyUnscopedRead, sourceId: string, incarnation: string): Promise<boolean> {
-  const rows = await exec.executeRaw('SELECT 1 FROM shared_skill_packs WHERE source_id=$1 AND source_incarnation=$2::uuid', [sourceId, incarnation]);
-  return rows.length > 0;
-}
-
-/**
- * #6910 (shared-skills/knowledge-guard.ts sharedPackMember): whether one of `paths` (source-relative, `/`-separated) is a
- * file of a live skill head's current revision of the source incarnation, or lies under a live skill's `skills/<name>/`.
- */
-export async function isSharedSkillPackMember(exec: LegacyUnscopedRead, sourceId: string, incarnation: string, paths: string[]): Promise<boolean> {
-  const [row] = await exec.executeRaw<{ member: boolean }>(`SELECT EXISTS (SELECT 1 FROM shared_skill_heads h
-      JOIN shared_skill_revisions r ON r.source_id=h.source_id AND r.source_incarnation=h.source_incarnation AND r.pack_id=h.pack_id AND r.name=h.name AND r.revision=h.revision
-      WHERE h.source_id=$1 AND h.source_incarnation=$2::uuid AND NOT h.deleted AND (
-        EXISTS (SELECT 1 FROM jsonb_array_elements(r.files) f WHERE f->>'path' = ANY($3::text[]))
-        OR EXISTS (SELECT 1 FROM unnest($3::text[]) p WHERE starts_with(p, 'skills/' || h.name || '/')))) AS member`, [sourceId, incarnation, paths]);
-  return row?.member === true;
-}
-
-/** The recorded file aliases of page `slug` of `sourceId`, soft-deleted or live (the knowledge guard's screen, #6910). */
-export function readPageFileAliases(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<Array<{ source_path: string | null; source_uri: string | null }>> {
-  return exec.executeRaw<{ source_path: string | null; source_uri: string | null }>(
-    'SELECT source_path,source_uri FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, slug]);
-}
-
-/** Page `slug` of `sourceId` when it is a tombstone (soft-deleted), with its recorded source path; null otherwise (#7345). */
-export async function readPageTombstoneSourcePath(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<{ source_path: string | null } | null> {
-  const [row] = await exec.executeRaw<{ source_path: string | null }>(
-    'SELECT source_path FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NOT NULL', [sourceId, slug]);
-  return row ?? null;
 }
 
 /** A source's #5182 per-host Git-durability opt-in: null until an operator records one. */
@@ -236,44 +171,10 @@ export async function getWorktreeBinding(exec: LegacyUnscopedRead, sourceId: str
   return row ?? null;
 }
 
-/** One worktree host `hostId` binds, with its owner, epoch, state and topology generation: what the topology lock checks a new root against. */
-export interface HostTopologyRow {
-  worktree_id: string; owner_host_id: string | null; owner_epoch: string | number; state: WorktreeBinding['state'];
-  topology_generation: string | number; local_path: string; coordination_path: string;
-}
-
-/** Every worktree host `hostId` binds, with its owner, epoch, state and topology generation (persistence/topology-locks.ts), in no set order. */
-export function listHostTopologyRows(exec: LegacyUnscopedRead, hostId: string): Promise<HostTopologyRow[]> {
-  return exec.executeRaw<HostTopologyRow>(`SELECT w.id AS worktree_id,w.owner_host_id,w.owner_epoch,w.state,w.topology_generation,
-        h.local_path,h.coordination_path FROM persistence_host_bindings h JOIN persistence_worktrees w ON w.id=h.worktree_id WHERE h.host_id=$1::uuid`, [hostId]);
-}
-
-/** One git effect gbrain is about to commit: its relative path, its source's local path and its worktree's path on the host. */
-export interface PendingGitEffectPath { rel: string; source_path: string | null; worktree_path: string | null }
-
-/** The queued and running git effects that name a relative path, at most 10,000, in no set order (doctor foreign_writers; the statement it sent through `executeRaw`). */
-export function listPendingGitEffectPaths(exec: LegacyUnscopedRead, hostId: string | null): Promise<PendingGitEffectPath[]> {
-  return exec.executeRaw<PendingGitEffectPath>(
-      `SELECT e.data->>'relative_path' AS rel, s.local_path AS source_path, h.local_path AS worktree_path
-         FROM persistence_effects e LEFT JOIN sources s ON s.id=e.source_id
-         LEFT JOIN persistence_host_bindings h ON h.worktree_id=e.worktree_id AND h.host_id=$1::uuid
-        WHERE e.kind='git' AND e.state IN ('queued','running') AND e.data ? 'relative_path' LIMIT 10000`, [hostId]);
-}
-
-/**
- * Every host binding of `hostId` with a local path, each with the source a worktree binding names on it (null when
- * none), by byte local path (doctor foreign_writers' repository list; the statement it sent through `executeRaw`).
- */
-export function listHostRepositoryRoots(exec: LegacyUnscopedRead, hostId: string): Promise<Array<{ local_path: string; source_id: string | null }>> {
-  return exec.executeRaw<{ local_path: string; source_id: string | null }>(
-        `SELECT h.local_path, s.source_id FROM persistence_host_bindings h LEFT JOIN persistence_source_bindings s ON s.worktree_id=h.worktree_id
-          WHERE h.host_id=$1::uuid AND h.local_path IS NOT NULL ORDER BY h.local_path COLLATE "C"`, [hostId]);
-}
-
-/** The source bindings of one worktree, by byte source id. */
-export function listWorktreeMembers(exec: LegacyUnscopedRead, worktreeId: string): Promise<Array<{ source_id: string; relative_path: string }>> {
-  return exec.executeRaw<{ source_id: string; relative_path: string }>(
-    'SELECT source_id,relative_path FROM persistence_source_bindings WHERE worktree_id=$1::uuid ORDER BY source_id COLLATE "C"', [worktreeId]);
+/** `getWorktreeBinding` for a handle that has only `executeRaw` (ownership.ts, the backup path): the same statement, the same row. */
+export async function getWorktreeBindingRaw(handle: Pick<SqlExecutor, 'executeRaw'>, sourceId: string, hostId: string | null): Promise<WorktreeBinding | null> {
+  const [row] = await handle.executeRaw<WorktreeBinding>(WORKTREE_BINDING_SQL, [sourceId, hostId]);
+  return row ?? null;
 }
 
 /** Whether the page has an extracted chronicle generation with events. */
@@ -286,7 +187,7 @@ export async function hasExtractedEvents(exec: LegacyUnscopedRead, sourceId: str
 
 /** The ids of the access members that are neither disabled nor tombstoned, by id. */
 export async function listActiveAccessMembers(exec: LegacyUnscopedRead): Promise<string[]> {
-  const rows = await exec.executeRaw<{ id: string }>('SELECT id FROM access_members WHERE disabled_at IS NULL AND tombstoned_at IS NULL ORDER BY id COLLATE "C"');
+  const rows = await exec.executeRaw<{ id: string }>('SELECT id FROM access_members WHERE disabled_at IS NULL AND tombstoned_at IS NULL ORDER BY id');
   return rows.map(row => row.id);
 }
 
@@ -314,13 +215,19 @@ export async function hasNonOwnerAccessHolder(exec: LegacyUnscopedRead, ownerMem
 }
 
 /**
- * Whether one of `memberIds` carries the labelled-only grant and is not the configured owner (`access.owner_member`):
- * the read a remote read or write runs to decide its caller is labelled-only (access/labelled-only.ts labelledOnlyFor).
- * A disabled or removed member counts, as the statement reads every row. A failed read is thrown; the caller decides.
+ * One `access_tokens` row as `gbrain auth list` reads it. The statement is `SELECT *` so every schema generation reads
+ * (`private_pages`, `private_facts` and `member_id` arrive with their migrations; absent reads as none), so further
+ * columns may be present.
  */
-export async function hasLabelledOnlyMemberAmong(exec: LegacyUnscopedRead, memberIds: readonly string[]): Promise<boolean> {
-  return (await exec.executeRaw(`SELECT 1 FROM access_members WHERE labelled_only AND id = ANY($1::text[])
-      AND id IS DISTINCT FROM (SELECT btrim(value) FROM config WHERE key = $2) LIMIT 1`, [[...memberIds], OWNER_MEMBER_KEY])).length > 0;
+export interface AccessTokenRow {
+  id: string; name: string; scopes: string[] | null; created_at: Date | string | null; last_used_at: Date | string | null;
+  revoked_at: Date | string | null; private_pages?: unknown; private_facts?: unknown; member_id?: string | null;
+  [column: string]: unknown;
+}
+
+/** Every legacy access token, revoked ones too, newest first. */
+export async function listAccessTokens(exec: LegacyUnscopedRead): Promise<AccessTokenRow[]> {
+  return exec.executeRaw<AccessTokenRow>('SELECT * FROM access_tokens ORDER BY created_at DESC');
 }
 
 /** `attachSourcePath` options: a non-null `name` replaces the name; a non-null `federated` sets `config.federated`. */

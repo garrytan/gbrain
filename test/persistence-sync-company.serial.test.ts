@@ -158,12 +158,12 @@ for (const phase of ['admitted', 'complete']) for (const caller of ['explicit', 
     const fetcher = spyOn(globalThis, 'fetch').mockImplementation((async () => {
       networkCalls++; throw new Error('Unexpected network call in company cancellation fixture');
     }) as unknown as typeof fetch);
-    // The company profile read is the typed readSourceIncarnation member; cancel right after it answers.
-    const readSource = engine.readSourceIncarnation;
-    engine.readSourceIncarnation = async function(this: BrainEngine, sourceId) {
-      const row = await readSource.call(this, sourceId);
+    // The company profile reads the source's config and incarnation through the typed readSourceIncarnation member.
+    const readIncarnation = engine.readSourceIncarnation;
+    engine.readSourceIncarnation = async function(this: BrainEngine, sourceId: string) {
+      const row = await readIncarnation.call(this, sourceId);
       if (!observed && sourceId === f.sourceId) {
-        expect((row as { config: { company_brain: unknown } }).config.company_brain).toBeDefined();
+        expect((row?.config as { company_brain?: unknown } | undefined)?.company_brain).toBeDefined();
         observed = true; controller.abort(new Error('company profile fixture cancelled'));
       }
       return row;
@@ -177,7 +177,7 @@ for (const phase of ['admitted', 'complete']) for (const caller of ['explicit', 
       expect(observed).toBe(true);
       expect(networkCalls).toBe(0);
       expect(await snapshot()).toEqual(before);
-    } finally { engine.readSourceIncarnation = readSource; fetcher.mockRestore(); await disposePersistenceConsumer(engine); }
+    } finally { engine.readSourceIncarnation = readIncarnation; fetcher.mockRestore(); await disposePersistenceConsumer(engine); }
   });
 }
 

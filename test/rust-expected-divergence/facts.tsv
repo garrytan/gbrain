@@ -1,3 +1,0 @@
-# Parity cases of the facts family where the Rust engine is expected to answer differently from PGLite. Edited by hand.
-# Columns (tab separated): parity file, case name, normaliser, why the answer differs (see search.tsv for the rules).
-test/engine-parity/slot-ends-unslotted-gap.test.ts	the Org A stint ends at the unslotted Org C report on PGLite and Postgres, at Org D on Rust (known gap)	slot-end-presence	GST-5166: the Rust engine has no raw SQL and no typed member for readUnslottedTransitionRows yet, so applySlotEnds and slotWindows skip it there and a slot ends at the next slotted value instead of a later unslotted transition. Closes in part 8 (with 8.2) before the opt-in swap; remove this row then.

@@ -857,8 +857,10 @@ for (const backend of testBackends()) {
         const q = "In plain words, how has Acme Example's primary database changed over time?";
         const failing = new Proxy(engine, {
           get(target, prop) {
-            if (prop === 'listEntityDatedFacts' || prop === 'listMentionedEntityDatedFacts') {
-              return () => Promise.reject(new Error('general history read failed'));
+            if (prop === 'executeRaw') {
+              return (sql: string, params?: unknown[]) => sql.includes("COALESCE(f.dim_status, 'active') = 'active'")
+                ? Promise.reject(new Error('general history read failed'))
+                : target.executeRaw(sql, params);
             }
             const v = (target as unknown as Record<string, unknown>)[prop as string];
             return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;

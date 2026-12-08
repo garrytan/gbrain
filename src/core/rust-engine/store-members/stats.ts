@@ -1,8 +1,6 @@
 /**
- * Brain statistics, health and the ingest log (BrainEngine getStats, getHealth, countOnboardSignal, countBrainLivePages, countLivePagesBySource,
- * countChunksBySource,
- * readBrainMaturity, logIngest,
- * getIngestLog, listEnrichCandidates, findAnomalies).
+ * Brain statistics, health and the ingest log (BrainEngine getStats, getHealth, logIngest, getIngestLog,
+ * listEnrichCandidates, findAnomalies).
  *
  * The store counts; these members resolve what PGLite resolves in TypeScript and finish the same arithmetic:
  *  - getHealth reads the orphan policy overrides, the timeline grading and the entity types (schema pack, through
@@ -11,23 +9,19 @@
  *    with countStalePagesForExtraction and scores as `engine-sql/health.ts` does;
  *  - findAnomalies computes the window bounds (an invalid `since` throws the same RangeError), zero-fills the store's
  *    per-day counts over the same days and runs `computeAnomaliesFromBuckets`.
- * The store counts a chunk as embedded when it has a stored vector, and reads the salience weight. getStats, getHealth
- * and countOnboardSignal's `stale_chunks` count refuse a brain whose config selects another embedding column, as the embedding members do (rust/docs/store/stats.md).
+ * The store counts a chunk as embedded when it has a stored vector, and reads the salience weight. getStats and getHealth
+ * refuse a brain whose config selects another embedding column, as the embedding members do (rust/docs/store/stats.md).
  */
 import type {
   AnomaliesOpts, AnomalyResult, BrainHealth, BrainStats, EnrichCandidate, EnrichCandidatesOpts, IngestLogEntry, IngestLogInput,
 } from '../../types.ts';
 import { MIN_ENTITY_PAGES_FOR_COVERAGE } from '../../types.ts';
-import type { BrainMaturityRow, ChunksBySourceRow, LivePagesBySourceRow, OnboardSignal } from '../../engine-sql/health.ts';
-import { throwIfAborted as throwIfQueryAborted } from '../../engine-sql/executor.ts';
 import { computeAnomaliesFromBuckets, type CohortDayRow, type CohortTodayRow } from '../../cycle/anomaly.ts';
 import { effectiveLinkExtractorWatermark } from '../../link-extraction-watermark.ts';
 import { loadOrphanPolicyOverrides, shouldExcludeFromOrphanReporting } from '../../orphan-policy.ts';
-import { resolveEntityTypes, type EntityTypeFilter, type TypeFilterEngine } from '../../schema-pack/entity-types.ts';
+import { resolveEntityTypes } from '../../schema-pack/entity-types.ts';
 import { loadTimelineGradedPredicate } from '../../timeline-grading.ts';
 import { withDates } from '../store-codec.ts';
-import { writerStamp } from '../../persistence/writer-versions.ts';
-import type { RustEngine } from '../../rust-engine.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, requireTextColumn, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { storePagePolicy } from './private-provenance.ts';
@@ -57,17 +51,27 @@ export const getStats: StoreMember<[opts?: ScopeOpts], BrainStats> = async (brai
   return storeCall({ member: 'getStats' }, () => brain.getStats({ scope }));
 };
 
+const SOURCE_OVERRIDE_PREFIX = 'schema_pack.source.';
+/** `c.key LIKE 'schema_pack.source.%'`: the `_` is a LIKE wildcard. */
+const SOURCE_OVERRIDE_LIKE = /^schema[\s\S]pack\.source\./;
+
 /**
- * The engine `resolveEntityTypes` reads, over the store: getConfig, and the typed override-source read a Rust brain
- * takes (config keys and sources). `executeRaw` is never reached on that path; it refuses like the engine member.
+ * The engine `resolveEntityTypes` reads: getConfig, and the one `executeRaw` it runs for a brain-wide reading (the
+ * registered sources with a schema pack override), answered from the store's config keys and sources.
  */
-function entityTypeEngine(brain: StoreBrain): TypeFilterEngine {
+function entityTypeEngine(brain: StoreBrain) {
   return {
-    kind: 'rust',
     getConfig: (key: string) => getConfig(brain, key),
-    listConfigKeys: (prefix: string) => listConfigKeys(brain, prefix),
-    listAllSources: (opts) => listAllSources(brain, opts),
-    executeRaw: async () => refuseMember('getHealth', 'a schema pack query the store does not answer'),
+    executeRaw: async <T>(_sql: string, params?: unknown[]): Promise<T[]> => {
+      if (params?.[1] !== SOURCE_OVERRIDE_PREFIX) refuseMember('getHealth', 'a schema pack query the store does not answer');
+      const sources = new Set((await listAllSources(brain, { includeArchived: true })).map((s) => s.id));
+      const keys = await listConfigKeys(brain, 'schema');
+      return keys
+        .filter((key) => SOURCE_OVERRIDE_LIKE.test(key))
+        .map((key) => [...key].slice(SOURCE_OVERRIDE_PREFIX.length).join(''))
+        .filter((id) => sources.has(id))
+        .map((source_id) => ({ source_id }) as T);
+    },
   };
 }
 
@@ -153,44 +157,6 @@ export const getHealth: StoreMember<[opts?: ScopeOpts], BrainHealth> = async (br
   };
 };
 
-/**
- * One onboarding count (engine-sql/health.ts countOnboardSignal), brain-wide: the caller resolves `entityTypes`. A
- * signal that is already aborted rejects with `AbortError` before the store runs, as the SQL executor does.
- */
-export const countOnboardSignal: StoreMember<[signal: OnboardSignal, entityTypes: EntityTypeFilter, opts?: { signal?: AbortSignal }], number> =
-  async (brain, signal, entityTypes, opts) => {
-    throwIfQueryAborted(opts);
-    if (signal === 'stale_chunks') await requireTextColumn(brain, 'countOnboardSignal');
-    const input = { signal, entityTypes: { types: [...entityTypes.types], per_source: entityTypes.per_source.map((b) => ({ source_id: b.source_id, types: [...b.types] })) } };
-    return storeCall({ member: 'countOnboardSignal' }, () => brain.countOnboardSignal(input));
-  };
-
-/** Backup coverage's page count (engine-sql/health.ts countBrainLivePages): live pages in every source. */
-export const countBrainLivePages: StoreMember<[], number | null> = async (brain) =>
-  Number(await storeCall({ member: 'countBrainLivePages' }, () => brain.countBrainLivePages()));
-
-interface LiveCountsRow { source_id: string; pages: number; chunks: number; embedded: number }
-
-/** `gbrain sources status`'s live page counts (engine-sql/health.ts countLivePagesBySource), one row per source that has a live page. */
-export const countLivePagesBySource: StoreMember<[], LivePagesBySourceRow[]> = async (brain) =>
-  (await storeCall({ member: 'countLivePagesBySource' }, () => brain.liveCountsBySource()) as LiveCountsRow[])
-    .map(row => ({ source_id: row.source_id, n: Number(row.pages) }));
-
-/**
- * `gbrain sources status`'s chunk counts (engine-sql/health.ts countChunksBySource): the chunks of live pages per source
- * that has any, and those with a stored vector. The store holds one vector column, so `column` is the text column.
- */
-export const countChunksBySource: StoreMember<[column: string], ChunksBySourceRow[]> = async (brain) => {
-  await requireTextColumn(brain, 'countChunksBySource');
-  return (await storeCall({ member: 'countChunksBySource' }, () => brain.liveCountsBySource()) as LiveCountsRow[])
-    .filter(row => Number(row.chunks) > 0)
-    .map(row => ({ source_id: row.source_id, total: Number(row.chunks), embedded: Number(row.embedded) }));
-};
-
-/** Backup coverage's young-brain row (engine-sql/health.ts readBrainMaturity); `since` as a Date, as Postgres returns it. */
-export const readBrainMaturity: StoreMember<[], BrainMaturityRow | null> = async (brain) =>
-  withDates(await storeCall({ member: 'readBrainMaturity' }, () => brain.readBrainMaturity()) as BrainMaturityRow, ['since']);
-
 /** The text node-postgres binds for a non-null parameter; null and undefined bind SQL NULL. */
 function boundText(value: unknown): string | null {
   if (value === undefined || value === null) return null;
@@ -200,19 +166,14 @@ function boundText(value: unknown): string | null {
   return String(value);
 }
 
-/** One ingest-log row, stamped as PGLite stamps it: the binary's version, the engine's host id and the segment-reader mark. */
-export const logIngest = async function logIngest(this: RustEngine, brain: StoreBrain, entry: IngestLogInput): Promise<void> {
+export const logIngest: StoreMember<[entry: IngestLogInput], void> = async (brain, entry) => {
   const sourceId = entry.source_id ?? 'default';
-  const stamp = writerStamp({ mint: false, engine: this });
   await storeCall({ member: 'logIngest', sourceId: boundText(sourceId) ?? undefined }, () => brain.logIngest({
     source_id: boundText(sourceId),
     source_type: boundText(entry.source_type),
     source_ref: boundText(entry.source_ref),
     pages_updated_json: JSON.stringify(entry.pages_updated) ?? null,
     summary: boundText(entry.summary),
-    writer_version: stamp.version,
-    writer_host_id: stamp.hostId,
-    writer_segment_reader: true,
   }));
 };
 
@@ -260,11 +221,10 @@ interface StoreAnomalies {
 }
 
 export const findAnomalies: StoreMember<[opts: AnomaliesOpts], AnomalyResult[]> = async (brain, opts) => {
-  // PGLite reads only excludePrivate of the read policy here: minTrust, suppressFlagged, requireSafeChunks and the
-  // takes-holder allow-list an MCP caller's policy carries change nothing.
+  // PGLite reads only excludePrivate of the read scope here: minTrust, suppressFlagged and requireSafeChunks change nothing.
   const o = takeOptions('findAnomalies', opts, ['sourceId', 'sourceIds', 'since', 'lookback_days', 'sigma', 'excludePrivate'],
-    ['minTrust', 'suppressFlagged', 'requireSafeChunks', 'takesHoldersAllowList']);
-  const excludePrivate = storePagePolicy('findAnomalies', o.excludePrivate, { callerReaders: true });
+    ['minTrust', 'suppressFlagged', 'requireSafeChunks']);
+  const excludePrivate = storePagePolicy('findAnomalies', o.excludePrivate);
   const sigma = (o.sigma as number | undefined) ?? 3.0;
   const lookbackDays = Math.max(1, (o.lookback_days as number | undefined) ?? 30);
   const sinceIso = (o.since as string | undefined) ?? new Date().toISOString().slice(0, 10);
@@ -289,10 +249,4 @@ export const findAnomalies: StoreMember<[opts: AnomaliesOpts], AnomalyResult[]> 
     }
   }
   return computeAnomaliesFromBuckets(baseline, found.today, sigma);
-};
-
-/** The liveness round trip (engine-sql/health.ts pingStore): the store opens a read snapshot. An aborted `signal` rejects first. */
-export const pingStore: StoreMember<[opts?: { signal?: AbortSignal; direct?: boolean }], void> = async (brain, opts) => {
-  throwIfQueryAborted(opts);
-  await storeCall({ member: 'pingStore' }, () => brain.pingStore());
 };

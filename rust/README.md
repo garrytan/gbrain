@@ -80,6 +80,11 @@ cargo test
 cargo deny check      # licenses, sources, advisories; needs `cargo install cargo-deny --locked`
 ```
 
+From the repo root, `node rust/scripts/check-store-boundaries.mjs` (plain Node, no Rust needed, under a second)
+fails when a file in `crates/gbrain-store` adds an import across the planned crate-split boundaries that
+`rust/scripts/store-boundaries/allowlist.tsv` does not list; `--self-test` runs its fixtures. CI runs both as the
+first step of the Rust engine workflow. The plan: [docs/designs/RUST_STORE_CRATE_BOUNDARIES.md](../docs/designs/RUST_STORE_CRATE_BOUNDARIES.md).
+
 ## Build times
 
 Measured on an 8-core, 30 GB Linux x64 machine with the crates already downloaded (a cold first
@@ -123,7 +128,7 @@ Rules for every method:
 - One process owns a brain. A second `open`, from this process or another, rejects `store_locked`
   while the first is open; nothing is waited for.
 - `FORMAT` is read before the records are opened. A `format_version` this build does not read
-  (`addon.formatVersions` lists them: the native line, with the one number 19, which only a seeded shadow store carries, below its newest) rejects `format_unknown` and nothing is written. A missing
+  (`addon.formatVersions` lists them: the native line, the older seeded number 19, which is opened only to upgrade it, and, highest, the one number 26 that only a seeded shadow store carries) rejects `format_unknown` and nothing is written. A missing
   `FORMAT` is rebuilt from the records. Every format number, its upgrade and what an older build
   does with a newer brain are in [`docs/store/format.md`](docs/store/format.md).
 
@@ -145,7 +150,7 @@ are config entries a fresh brain records ([docs/store/config.md](docs/store/conf
 `writeGateDetectorVersion` is the detector version of the write gate's scan baseline;
 `concurrentWrites` lets many write transactions run at once (off unless true or
 `GBRAIN_RUST_CONCURRENT_WRITES=1`). `keepSeedFormat` leaves a store that holds a seed record at its format number
-instead of moving it to 19 on open; only the shadow seed's resume uses it ([docs/store/format.md](docs/store/format.md)). `close` waits for calls already running, then gives up the lock.
+instead of moving it to 26 on open, and refuses a store this build would upgrade (`format_upgrade_refused`) instead of upgrading it; only the shadow seed's resume uses it ([docs/store/format.md](docs/store/format.md)). `close` waits for calls already running, then gives up the lock.
 
 ### Methods by family
 
@@ -207,10 +212,11 @@ Errors from the addon are real `Error` objects with a `code`:
 | `store_locked` | Another handle or process has the brain open. |
 | `store_missing` | `open` with `createMissing: false` found no brain in the directory (no `FORMAT`, no record file). Nothing was created. The TypeScript wrapper maps it to `brain_missing`. |
 | `format_unknown` | `FORMAT` or the format record is not a version this build reads. Nothing was written. |
+| `format_upgrade_refused` | An open with `keepSeedFormat` (the shadow seed resuming a partial store) found a store this build would upgrade: one an older build wrote, a partial seed or not (`gbrain engine shadow seed --restart` clears it). No record was written, so that build still opens it (a record file a crash left open gets redb's own recovery first, which rewrites pages but no record). The seed reports it as `seed_progress_mismatch` (`incompatible_build`, with `store_format` and `build_format`); the shadow child refuses the store and names no evidence epoch. |
 | `store_closed` | The brain is not open on this handle. |
 | `engine_swap_write_fenced` | An engine swap run fences the store until its route probe passes (`gbrain_store::swap_fence`, [docs/store/swap-fence.md](docs/store/swap-fence.md)). Nothing was written. The message names the run; the TypeScript wrapper maps it to the typed `engine_swap_write_fenced` refusal. |
 | `store_io` | The file system or the storage engine failed; the write did not commit. |
-| `store_corrupt` | The records fail their integrity check, or `FORMAT` names another brain. A restore rotates the brain id in the format record first and `FORMAT` after; a `FORMAT` that still names the id the record says it rotated from is stale, not another brain, and the next open rebuilds it. Restores run one at a time in a process, and a restore first brings a stale `FORMAT` up to the id the record holds before it commits another rotation, so `FORMAT` is never more than one rotation behind; if that write fails it refuses with `store_io` and changes nothing. |
+| `store_corrupt` | The records fail their integrity check, or `FORMAT` names another brain. The open a seed makes to resume a store (`keepSeedFormat`) classes the store before it writes anything and refuses every store that is not empty or healthy at this build's format: a `FORMAT` that does not parse, a record file redb does not read or with other tables, a format record with no commit, a store with no format record that holds any entry or commit (a `FORMAT` file too), and a record its open-time steps cannot read. A restore rotates the brain id in the format record first and `FORMAT` after; a `FORMAT` that still names the id the record says it rotated from is stale, not another brain, and the next open rebuilds it. Restores run one at a time in a process, and a restore first brings a stale `FORMAT` up to the id the record holds before it commits another rotation, so `FORMAT` is never more than one rotation behind; if that write fails it refuses with `store_io` and changes nothing. |
 | `invalid_state` | The call does not fit the handle's state (`open` on an open handle; `restoreQuarantine` inside a transaction, or with a restore id already applied), or `finishWrite` met a request that already ended; also any read, write, savepoint or commit on a transaction that is rollback-only after a panic or a failed statement it could not undo ([docs/store/transactions.md](docs/store/transactions.md)). |
 | `snapshot_cancelled` | `snapshotTo` was cancelled with `snapshotCancel`. It removed what it wrote and released its read before it rejected. |
 | `read_only_transaction` | A write inside a read-only transaction (Postgres SQLSTATE `25006`). Nothing was written. `restoreQuarantine` on a handle that was opened read-only raises it first, before it repairs `FORMAT` or touches anything else. |

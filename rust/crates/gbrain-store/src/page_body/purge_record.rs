@@ -185,6 +185,31 @@ pub(crate) fn backfill_source_index(kv: &dyn crate::kv::Kv) -> Result<()> {
     }
 }
 
+/// What [`backfill_source_index`] reads of `read` before its first write, read without a write: every sweep record it
+/// would index parses. An open that keeps the format number makes every refusal before its first write
+/// (`Store::open_kv_with`); the repair commits a batch of 256 records before it reads the next.
+pub(crate) fn judge_at_open(read: &dyn KvRead) -> Result<()> {
+    if read.get(&repair_done_key())?.is_some() {
+        return Ok(());
+    }
+    let prefix = kind_key(DERIVATION_PURGE);
+    let end = crate::kv::prefix_end(&prefix).unwrap_or_else(|| vec![0xFF; 64]);
+    let mut failure = None;
+    read.scan(
+        &prefix,
+        &end,
+        false,
+        &mut |_, v| match serde_json::from_slice::<SweepRecord>(v) {
+            Ok(_) => true,
+            Err(e) => {
+                failure = Some(StoreError::from(e));
+                false
+            }
+        },
+    )?;
+    failure.map_or(Ok(()), Err)
+}
+
 pub(super) fn record_key(request_id: &str) -> Vec<u8> {
     let mut key = kind_key(DERIVATION_PURGE);
     key.extend_from_slice(request_id.as_bytes());
@@ -239,9 +264,10 @@ pub(super) fn sweep_drops(
     occurrence: i64,
 ) -> Result<bool> {
     // Read the records first: `swept` scans the manifest, and a write transaction takes one scan at a time.
+    let matcher = crate::trust::fingerprint::WithdrawalMatcher::load(read)?;
     for record in records_of_source(read, &page.source_id)? {
         let rewritten: HashSet<i64> = record.page_ids.iter().copied().collect();
-        if holds_claim(row, &record.needles, &record.patterns)
+        if holds_claim(&matcher, row, &record.needles, &record.patterns)
             && swept(read, row, page, occurrence, &rewritten)?
         {
             return Ok(true);

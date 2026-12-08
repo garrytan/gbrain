@@ -166,8 +166,12 @@ async function readPage(engine: BrainEngine, page: TakePage): Promise<PageState>
   if (countOutsideCode(content, TAKES_FENCE_BEGIN) !== 1) return { skipped: 'unparsed' };
   const parsed = parseTakesFence(content);
   if (parsed.warnings.length || !parsed.takes.length) return { skipped: 'unparsed' };
-  const stored = await engine.listTakePointers(snapshot.page.id);
-  const journal = await engine.listTakeSupersedeReceipts(page.source_id, snapshot.page.id, page.slug);
+  const stored = await engine.executeRaw<{ row_num: number; superseded_by: number | null }>(
+    'SELECT row_num, superseded_by FROM takes WHERE page_id = $1', [snapshot.page.id]);
+  const journal = await engine.executeRaw<{ old_row: string | null; new_row: string | null }>(
+    `SELECT outcome->>'old_row' AS old_row, outcome->>'new_row' AS new_row FROM persistence_requests
+      WHERE operation = 'takes_supersede' AND state = 'committed' AND source_id = $1
+        AND (page_id = $2 OR (page_id IS NULL AND slug = $3))`, [page.source_id, snapshot.page.id, page.slug]);
   const pairs = (rows: Array<[unknown, unknown]>): Array<[number, number]> => rows
     .map(([o, n]) => [Number(o), Number(n)] as [number, number])
     .filter(([o, n]) => Number.isSafeInteger(o) && Number.isSafeInteger(n) && o > 0 && n > 0);
@@ -198,7 +202,11 @@ function ambiguityFix(page: TakePage, ambiguous: SupersessionAnalysis['ambiguous
 }
 
 async function candidatePages(engine: BrainEngine, sourceIds: string[], after: RepairCursor | null): Promise<TakePage[]> {
-  const pages: TakePage[] = await engine.listTakeSupersessionCandidates(sourceIds);
+  const pages = await engine.executeRaw<TakePage>(
+    `SELECT p.id, p.source_id, p.slug FROM pages p
+      WHERE p.source_id = ANY($1::text[]) AND p.deleted_at IS NULL
+        AND EXISTS (SELECT 1 FROM takes t WHERE t.page_id = p.id AND (t.active = false OR t.source ILIKE '%superseded by #%'))
+      ORDER BY p.id`, [sourceIds]);
   return pages.filter(page => afterCursor({ phase: 0, id: page.id }, after));
 }
 
@@ -210,7 +218,7 @@ const revisionConflict = (page: TakePage) => opError('revision_conflict', 'The p
 
 async function writeReprojection(tx: BrainEngine, plan: PagePlan): Promise<void> {
   for (const row of plan.reproject) {
-    await tx.setTakeSupersededBy(plan.page.id, row.row_num, row.to);
+    await tx.executeRaw('UPDATE takes SET superseded_by = $3 WHERE page_id = $1 AND row_num = $2', [plan.page.id, row.row_num, row.to]);
   }
 }
 

@@ -272,6 +272,17 @@ one is skipped as `no_entity`. When `gbrain decide status` shows a large
 `no_entity` share, link those facts with `gbrain facts relink`
 ([guide](facts-relink.md)); linked facts are queued for the next sweep.
 
+By default the sweep compares each fact with up to five neighbours in a
+model-calibrated cosine band with no upper cap: `voyage:voyage-4@1024` uses
+`min: 0.70, max: null` and `openai:text-embedding-3-large@1536` uses
+`min: 0.65, max: null`; other embedding models or widths keep
+`min: 0.80, max: null`. Setting `decide.slots.conflict.cosine_bands` replaces
+the entire JSON override map, so include any existing `<provider:model>@<dims>`
+entries you want to keep (for example,
+`gbrain config set decide.slots.conflict.cosine_bands '{"voyage:voyage-4@1024": {"min": 0.80, "max": null}}'`).
+Post-`forget` similar-fact checks and the overnight review lane keep the
+`0.80` floor.
+
 ```bash
 gbrain decide sweep --slot conflict [--since <fact id>] [--source <id>] [--json]   # run the sweep now
 gbrain decide proposals list [--status pending|accepted|rejected|stale|undone|all]  # both facts' text, locally
@@ -605,6 +616,7 @@ stored.
 
 ```bash
 gbrain decide receipts [--slot <slot>] [--since <hours>] [--json]    # aggregates only
+gbrain decide receipts --reliability [--slot <slot>] [--since <hours>] [--json]  # per-slot & per-model reliability rollup
 gbrain decide receipts --slot evidence --what-if-threshold 0.4       # replay a threshold, no provider call
 ```
 

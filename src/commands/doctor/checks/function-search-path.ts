@@ -14,7 +14,6 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { agentFix, checkError } from '../check-fix.ts';
-import { answersFromCatalog, catalogSkipCheck } from '../../../core/rust-engine/store-members/catalog.ts';
 import { PINNED_FUNCTION_NAMES, PINNED_PATH_SQL } from '../../../core/function-search-path.ts';
 import { v277 } from '../../../core/schema-migrations/v277-function-search-path-pg-temp.ts';
 
@@ -27,7 +26,7 @@ export async function functionSearchPathProblems(engine: BrainEngine): Promise<{
             quote_ident(n.nspname) || '.' || quote_ident(p.proname) || '(' || oidvectortypes(p.proargtypes) || ')' AS qualified,
             ${PINNED_PATH_SQL} AS path
        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace CROSS JOIN LATERAL unnest(p.proconfig) AS c(setting)
-      WHERE n.nspname = 'public' AND p.prokind = 'f' AND p.proname = ANY($1::text[]) AND c.setting LIKE 'search_path=%' ORDER BY p.oid::regprocedure::text COLLATE "C"`,
+      WHERE n.nspname = 'public' AND p.prokind = 'f' AND p.proname = ANY($1::text[]) AND c.setting LIKE 'search_path=%' ORDER BY 1`,
     [[...PINNED_FUNCTION_NAMES]]);
   const bad = rows.filter(r => !/(^|,)\s*pg_temp$/i.test(r.path));
   return {
@@ -40,7 +39,6 @@ async function runFunctionSearchPath(ctx: DoctorContext): Promise<Check[]> {
   const engine = connectedEngine(ctx);
   const checks: Check[] = [];
   ctx.progress.heartbeat('function_search_path');
-  if (answersFromCatalog(engine)) return [catalogSkipCheck('function_search_path', 'no_sql_functions')];
   try {
     const { functions, fix } = await functionSearchPathProblems(engine);
     const risk = `${functions.length} function(s) do not end their search_path with pg_temp (${functions.join(', ')}), so a temp table or view named like a purge or withdrawal ledger hides it from the guard that reads it.`;

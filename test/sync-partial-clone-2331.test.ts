@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { __setNoLazyFetchForTests, __setPinnedWindowForTests } from '../src/core/persistence/sync-blobs.ts';
+import { __setNoLazyFetchForTests, __setPinnedWindowForTests, readTreeBlobs } from '../src/core/persistence/sync-blobs.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import { __resetHistoryIndexesForTest, readOriginEvidence } from '../src/core/persistence/sync-origin-evidence.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
@@ -83,6 +83,99 @@ function bloblessClone(root: string, names: string[], checkout: boolean, filter 
   rmSync(remote.marker, { force: true });
   return remote;
 }
+
+/**
+ * A directory whose `git` acts as a Git older than 2.45 (Ubuntu 24.04 ships 2.43): where the real Git reports an object a
+ * partial clone never fetched (`ls-tree -l` prints `BAD` for its size, `cat-file --batch` prints `<oid> missing`), it fails
+ * the whole command the way the older Git does. A sync under it must hold the same files with the same code.
+ */
+function oldGitBin(root: string): string {
+  const bin = join(root, '..', 'old-git-bin'), real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'git'), [
+    '#!/bin/sh',
+    'echo "$*" >> "' + join(root, '..', 'old-git-calls') + '"',
+    'out=$(mktemp); err=$(mktemp); trap \'rm -f "$out" "$err"\' EXIT',
+    "PATH='" + process.env.PATH + "' '" + real + "' \"$@\" >\"$out\" 2>\"$err\"; rc=$?",
+    'case " $* " in',
+    '  *" ls-tree "*"-l "*) oid=$(tr \'\\000\' \'\\n\' <"$out" | awk \'$4 == "BAD" { print $3; exit }\') ;;',
+    '  *" cat-file --batch"*) oid=$(grep -a -m1 -E \'^[0-9a-f]{40,64} missing$\' "$out" | cut -d" " -f1) ;;',
+    'esac',
+    'if [ -n "$oid" ]; then echo "fatal: could not fetch $oid from promisor remote" >&2; exit 128; fi',
+    'cat "$out"; cat "$err" >&2; exit $rc', ''].join('\n'));
+  chmodSync(join(bin, 'git'), 0o755);
+  return bin;
+}
+
+test('older Git size recovery never walks unrelated tree objects', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'gbrain-old-git-bounded-')), root = join(home, 'repo');
+  mkdirSync(root);
+  try {
+    git(root, 'init', '-q');
+    writeFileSync(join(root, 'missing.md'), 'missing'); writeFileSync(join(root, 'present.md'), 'present');
+    commit(root, 'bounded read');
+    const marker = promisor(root), head = git(root, 'rev-parse', 'HEAD');
+    dropObject(root, git(root, 'rev-parse', 'HEAD:missing.md'));
+    const bin = oldGitBin(root);
+    const blobs = await withEnv({ PATH: bin + ':' + process.env.PATH }, () => readTreeBlobs(root, head, ['missing.md', 'present.md']));
+    expect(blobs.get('present.md')?.size).toBe(7);
+    expect(Number.isNaN(blobs.get('missing.md')?.size)).toBe(true);
+    expect(existsSync(marker)).toBe(false);
+    expect(readFileSync(join(home, 'old-git-calls'), 'utf8')).not.toContain(`${head}^{tree}`);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('older Git shim delegates through a next-git PATH wrapper without recursion', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'gbrain-old-git-wrapper-')), root = join(home, 'repo'), wrapper = join(home, 'wrapper');
+  mkdirSync(root); mkdirSync(wrapper);
+  const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  const original = process.env.PATH ?? '';
+  // Stop recursion after three calls so a regression fails without exhausting host processes.
+  writeFileSync(join(wrapper, 'git'), `#!/bin/sh
+n=\${GBRAIN_WRAPPER_DEPTH:-0}; [ "$n" -lt 3 ] || exit 97
+export GBRAIN_WRAPPER_DEPTH=$((n+1))
+self="\${0%/*}"; rest=""; found=""
+IFS=:
+for part in $PATH; do
+ [ "$part" = "$self" ] && continue
+ rest="\${rest:+$rest:}$part"
+ [ -z "$found" ] && [ -x "$part/git" ] && found="$part/git"
+done
+PATH="$rest" exec "$found" "$@"
+`);
+  chmodSync(join(wrapper, 'git'), 0o755);
+  try {
+    await withEnv({ PATH: wrapper + ':' + original }, async () => {
+      const bin = oldGitBin(root);
+      const expected = execFileSync(real, ['--version'], { encoding: 'utf8' }).trim();
+      const actual = execFileSync(join(bin, 'git'), ['--version'], { env: { ...process.env, PATH: bin + ':' + process.env.PATH }, encoding: 'utf8', timeout: 5000 }).trim();
+      expect(actual).toBe(expected);
+    });
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('older Git recovers present sizes beside missing blobs without a process per path or a fetch', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'gbrain-old-git-sizes-')), root = join(home, 'repo');
+  mkdirSync(root);
+  try {
+    git(root, 'init', '-q');
+    const paths = Array.from({ length: 1000 }, (_, i) => `present-${i}.md`).concat('missing.md');
+    for (const path of paths) writeFileSync(join(root, path), path === 'missing.md' ? 'missing' : 'present');
+    commit(root, 'mixed blobs');
+    const marker = promisor(root), head = git(root, 'rev-parse', 'HEAD');
+    dropObject(root, git(root, 'rev-parse', 'HEAD:missing.md'));
+    const bin = oldGitBin(root);
+    const blobs = await withEnv({ PATH: bin + ':' + process.env.PATH }, () => readTreeBlobs(root, head, paths));
+    expect(blobs.size).toBe(paths.length);
+    expect(blobs.get('present-0.md')?.size).toBe(7);
+    expect(blobs.get('present-999.md')?.size).toBe(7);
+    expect(Number.isNaN(blobs.get('missing.md')?.size)).toBe(true);
+    expect(existsSync(marker)).toBe(false);
+    const calls = readFileSync(join(home, 'old-git-calls'), 'utf8').trim().split('\n');
+    expect(calls.filter(call => call.includes(' cat-file -s '))).toHaveLength(0);
+    expect(calls.length).toBeLessThanOrEqual(5);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
 
 for (const backend of testBackends()) describe('[' + backend + '] managed sync in a partial clone fetches nothing (GST-2331)', () => {
   const databaseUrl = backend === 'postgres' ? process.env.DATABASE_URL : undefined;
@@ -165,6 +258,18 @@ for (const backend of testBackends()) describe('[' + backend + '] managed sync i
       expect(held[0]!.message).toContain('partial clone');
       expect(await live(engine)).toEqual([]);
     }, root => { remote = bloblessClone(root, ['seed', 'a'], false); });
+  }, 240_000);
+
+  test('under a Git older than 2.45, a blobless clone without a checkout still holds every committed file git_object_missing and fetches nothing', () => {
+    let remote: ReturnType<typeof server> | undefined, bin = '';
+    return brain(async ({ engine }) => {
+      await withEnv({ PATH: bin + ':' + process.env.PATH }, () => performManagedSync(engine, OPTS));
+      expect(existsSync(remote!.marker)).toBe(false);
+      const held = await holds(engine);
+      expect(held.map(hold => [hold.path, hold.code]).sort()).toEqual([['notes/a.md', 'git_object_missing'], ['notes/seed.md', 'git_object_missing']]);
+      expect(held[0]!.message).toContain('partial clone');
+      expect(await live(engine)).toEqual([]);
+    }, root => { remote = bloblessClone(root, ['seed', 'a'], false); bin = oldGitBin(root); });
   }, 240_000);
   test('a missing blob is fetched on neither read path, nor by a Git that ignores GIT_NO_LAZY_FETCH, even where the environment allows the file transport: the cat-file --batch window and the git show fallback each hold it', async () => {
     for (const arm of [{ window: null, lazyOff: true, allowFile: false }, { window: 0, lazyOff: true, allowFile: false }, { window: null, lazyOff: false, allowFile: false }, { window: 0, lazyOff: false, allowFile: false },

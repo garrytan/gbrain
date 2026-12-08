@@ -1,2 +1,0 @@
-# fixture baseline
-src/core/ops/new-read.ts	readNames	executeRaw	1	known-gap	no	yes	Reads names for the names operation and has no typed member yet, so the user gets an error until one serves it.

@@ -7,10 +7,8 @@
  */
 import { basename } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
-import type { SynthesisCompletionPrefix } from '../engine-sql/jobs-queue.ts';
 import type { MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
-import { isRustEngineKind } from '../sql-engine-kind.ts';
 import type { DiscoveredTranscript } from './transcript-discovery.ts';
 import type { PhaseResult } from '../cycle.ts';
 
@@ -76,7 +74,15 @@ export async function partitionCompletedSynthesis(
  * stampDreamProvenance).
  */
 async function loadRetainedOutputSources(engine: BrainEngine, sourceId: string): Promise<Set<string>> {
-  const rows = await engine.listRetainedDreamOutputSources(sourceId);
+  const rows = await engine.executeRaw<{ raw_source: string }>(
+    `SELECT DISTINCT frontmatter->>'raw_source' AS raw_source
+       FROM pages
+      WHERE source_id = $1
+        AND deleted_at IS NULL
+        AND frontmatter->>'dream_generated' = 'true'
+        AND COALESCE(frontmatter->>'raw_source', '') <> ''`,
+    [sourceId],
+  );
   return new Set(rows.map(row => basename(row.raw_source)));
 }
 
@@ -88,7 +94,7 @@ async function loadRetainedOutputSources(engine: BrainEngine, sourceId: string):
 async function readManagedSourceIncarnation(engine: BrainEngine, sourceId: string): Promise<string | null> {
   try {
     if (!await managedPersistenceEnabled(engine)) return null;
-    const row = await engine.readDreamSourceIncarnation(sourceId);
+    const [row] = await engine.executeRaw<{ incarnation: string | null }>('SELECT incarnation FROM sources WHERE id = $1', [sourceId]);
     return row?.incarnation ?? null;
   } catch {
     return null;
@@ -121,9 +127,21 @@ async function readManagedSourceIncarnation(engine: BrainEngine, sourceId: strin
 async function loadSuccessfulSynthesisKeys(
   engine: BrainEngine,
   sourceId: string,
-  keyPrefix: SynthesisCompletionPrefix,
+  keyPrefix: 'dream:synth:' | 'dream:synth-v2:',
 ): Promise<string[]> {
-  return engine.listSynthesisCompletionKeys(sourceId, keyPrefix);
+  const rows = await engine.executeRaw<{ idempotency_key: string }>(
+    `SELECT idempotency_key
+       FROM minion_jobs
+      WHERE name = 'subagent'
+        AND status = 'completed'
+        AND COALESCE(NULLIF(data->>'source_id', ''), 'default') = $1
+        AND idempotency_key LIKE $2
+     UNION
+     SELECT idempotency_key FROM dream_synthesis_completions
+      WHERE source_id = $1 AND idempotency_key LIKE $2`,
+    [sourceId, `${keyPrefix}%`],
+  );
+  return rows.map(row => row.idempotency_key);
 }
 
 /**
@@ -132,8 +150,16 @@ async function loadSuccessfulSynthesisKeys(
  */
 export async function recentSynthesisCompletions(engine: BrainEngine, sourceId: string, hours: number): Promise<Array<{ key: string; at: number }>> {
   if (hours <= 0) return [];
-  const rows = await engine.listRecentSynthesisCompletions(sourceId, hours);
-  return rows.map(row => ({ key: row.idempotency_key, at: row.at.getTime() }));
+  const rows = await engine.executeRaw<{ idempotency_key: string; at: string | Date }>(
+    `SELECT idempotency_key, finished_at AS at FROM minion_jobs
+      WHERE name = 'subagent' AND status = 'completed' AND finished_at > now() - ($3 || ' hours')::interval
+        AND COALESCE(NULLIF(data->>'source_id', ''), 'default') = $1 AND idempotency_key LIKE $2
+     UNION ALL
+     SELECT idempotency_key, completed_at FROM dream_synthesis_completions
+      WHERE source_id = $1 AND idempotency_key LIKE $2 AND completed_at > now() - ($3 || ' hours')::interval`,
+    [sourceId, 'dream:synth-v2:%', String(hours)],
+  );
+  return rows.map(row => ({ key: row.idempotency_key, at: new Date(row.at).getTime() }));
 }
 
 /**
@@ -190,7 +216,7 @@ export interface CompletedSynthChildRow {
  * and strict `:c<i>of<n>` chunk keys (`0 <= i < n`) are queried.
  */
 export async function loadCompletedSynthChildren(
-  engine: Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'listCompletedSynthJobs' | 'kind'>>,
+  engine: Pick<BrainEngine, 'executeRaw'>,
   successfulKeys: string[],
   transcripts: ReadonlyArray<Pick<DiscoveredTranscript, 'filePath' | 'contentHash'>>,
   identity: string,
@@ -220,16 +246,10 @@ export async function loadCompletedSynthChildren(
     }
   }
   if (pathsByKey.size === 0) return new Map();
-  // A Rust brain refuses raw SQL: it reads each transcript's completed children through the typed
-  // per-key member, then keeps only the exact keys this batch asked for.
-  const perKey = isRustEngineKind(engine.kind) ? engine.listCompletedSynthJobs?.bind(engine) : undefined;
-  const rows = perKey
-    ? (await Promise.all([...pathsByPrefix.keys()].map(prefix => perKey(prefix))))
-      .flat().filter(row => pathsByKey.has(row.idempotency_key)).sort((a, b) => Number(a.id) - Number(b.id))
-    : await engine.executeRaw<CompletedSynthChildRow>(
-      "SELECT id, idempotency_key FROM minion_jobs WHERE status = 'completed' AND idempotency_key = ANY($1::text[]) ORDER BY id",
-      [[...pathsByKey.keys()]],
-    );
+  const rows = await engine.executeRaw<CompletedSynthChildRow>(
+    "SELECT id, idempotency_key FROM minion_jobs WHERE status = 'completed' AND idempotency_key = ANY($1::text[]) ORDER BY id",
+    [[...pathsByKey.keys()]],
+  );
   const byPath = new Map<string, CompletedSynthChildRow[]>();
   for (const paths of pathsByPrefix.values()) {
     for (const path of paths) if (!byPath.has(path)) byPath.set(path, []);

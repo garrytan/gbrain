@@ -127,17 +127,46 @@ export interface ColumnDimResult {
  * verify probe compares the runtime embedder against the registry-ACTIVE
  * column, which need not be the legacy one).
  *
- * Engine member `readChunkVectorColumn` (engine-sql/embedding-catalog.ts on
- * Postgres and PGLite; the per-vector records on Rust). Returns
- * { exists: false, dims: null } when the column doesn't exist. Returns
- * { exists: true, dims: null } on a column whose type isn't a pgvector type
- * (defensive).
+ * Uses information_schema + a vector-specific catalog query, with the column
+ * name bound as a parameter. Returns { exists: false, dims: null } when the
+ * column doesn't exist. Returns { exists: true, dims: null } on a column
+ * whose type isn't a pgvector type (defensive).
  */
 export async function readContentChunksColumnDim(
-  engine: Pick<BrainEngine, 'readChunkVectorColumn'>,
+  engine: BrainEngine,
   columnName: string,
 ): Promise<ColumnDimResult> {
-  return engine.readChunkVectorColumn(columnName);
+  // Probe column existence first to avoid noisy errors on fresh brains.
+  const existsRows = await engine.executeRaw<{ exists: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND table_name = 'content_chunks'
+         AND column_name = $1
+     ) AS exists`,
+    [columnName],
+  );
+  const exists = !!existsRows?.[0]?.exists;
+  if (!exists) return { exists: false, dims: null };
+
+  // pgvector stores dim in pg_type.typmod when atttypmod is set; format_type
+  // returns the human-readable `vector(N)` / `halfvec(N)`. We parse N out.
+  const formatRows = await engine.executeRaw<{ formatted: string | null }>(
+    `SELECT format_type(a.atttypid, a.atttypmod) AS formatted
+       FROM pg_attribute a
+       JOIN pg_class c ON c.oid = a.attrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public'
+        AND c.relname = 'content_chunks'
+        AND a.attname = $1
+        AND NOT a.attisdropped`,
+    [columnName],
+  );
+  const formatted = formatRows?.[0]?.formatted ?? null;
+  if (!formatted) return { exists: true, dims: null };
+
+  const m = formatted.match(/(?:vector|halfvec)\((\d+)\)/i);
+  return { exists: true, dims: m ? parseInt(m[1], 10) : null };
 }
 
 /**
@@ -145,7 +174,7 @@ export async function readContentChunksColumnDim(
  * default `embedding` column specifically. Thin wrapper over
  * readContentChunksColumnDim so both share one catalog query shape.
  */
-export async function readContentChunksEmbeddingDim(engine: Pick<BrainEngine, 'readChunkVectorColumn'>): Promise<ColumnDimResult> {
+export async function readContentChunksEmbeddingDim(engine: BrainEngine): Promise<ColumnDimResult> {
   return readContentChunksColumnDim(engine, 'embedding');
 }
 
@@ -178,10 +207,9 @@ export interface EmbeddingMismatchOpts {
    * PGLite vs Postgres branching. Required so the recipe matches the
    * brain's actual engine. Pre-v0.37 default was 'postgres' (the SQL
    * recipe), which produced the wrong recipe for the default install
-   * on PGLite. A Rust brain gets its own text: its store fixes the vector
-   * width when the brain is created, and no command changes it yet.
+   * on PGLite.
    */
-  engineKind: 'pglite' | 'postgres' | 'rust';
+  engineKind: 'pglite' | 'postgres';
   /**
    * Active PGLite database path. Used only for the PGLite branch; if
    * omitted, falls back to the default `gbrainPath('brain.pglite')`.
@@ -196,20 +224,6 @@ export function embeddingMismatchMessage(opts: EmbeddingMismatchOpts): string {
   const header = source === 'doctor'
     ? `Embedding dimension mismatch detected.`
     : `Refusing to silently re-template existing brain.`;
-
-  if (engineKind === 'rust') {
-    // Loss "no vector-width change on Rust" (internal/docs/designs/RUST_ENGINE.md): no command changes or keeps the width, so
-    // the recipe names none.
-    return [
-      header,
-      ``,
-      `  Existing column: vector(${currentDims})`,
-      `  Requested:       vector(${requestedDims})${requestedModel ? `  (${requestedModel})` : ''}`,
-      ``,
-      `Nothing was changed. A Rust brain's vector width is fixed when the brain is created, and no command changes it yet.`,
-      `To embed now, set embedding_model and embedding_dimensions in your config back to a model at vector(${currentDims}).`,
-    ].join('\n');
-  }
 
   if (engineKind === 'pglite') {
     const activePath = databasePath ?? gbrainPath('brain.pglite');
@@ -539,15 +553,14 @@ function isCustomDimValidForProvider(
 export interface FactsColumnDimResult {
   /** Whether the `facts.embedding` column exists (false on pre-v40 brains). */
   exists: boolean;
-  /** The declared width (`atttypmod`), or null when the column doesn't exist or declares none. */
+  /** Parsed dim from format_type, or null when the column doesn't exist. */
   dims: number | null;
   /** Column type — `halfvec` (pgvector >=0.7) or `vector` (older). */
   columnType: 'halfvec' | 'vector' | null;
 }
 
 /**
- * Read the actual width + type of `facts.embedding` through the typed
- * `readFactsEmbeddingColumn` member (served on every engine). Mirrors
+ * Read the actual width + type of `facts.embedding`. Mirrors
  * `readContentChunksEmbeddingDim` but for the facts table; covers
  * BOTH `vector(N)` and `halfvec(N)` shapes per codex #19.
  *
@@ -555,12 +568,44 @@ export interface FactsColumnDimResult {
  * brains (facts table absent) and a fully-populated result otherwise.
  */
 export async function readFactsEmbeddingDim(engine: BrainEngine): Promise<FactsColumnDimResult> {
-  // The column's type name and declared width (atttypmod); a facts table with no
-  // embedding column, as on very old upgrade chains, reads as absent.
-  const column = await engine.readFactsEmbeddingColumn();
-  if (!column) return { exists: false, dims: null, columnType: null };
-  if ((column.type === 'halfvec' || column.type === 'vector') && Number.isInteger(column.dims) && column.dims > 0) {
-    return { exists: true, dims: column.dims, columnType: column.type };
+  // Probe the embedding column directly. The facts table itself may
+  // exist on a partial-v40 brain but without the embedding column on
+  // very-old upgrade chains; both null branches yield exists:false.
+  const existsRows = await engine.executeRaw<{ exists: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public'
+         AND table_name = 'facts'
+         AND column_name = 'embedding'
+     ) AS exists`,
+  );
+  const exists = !!existsRows?.[0]?.exists;
+  if (!exists) return { exists: false, dims: null, columnType: null };
+
+  const formatRows = await engine.executeRaw<{ formatted: string | null }>(
+    `SELECT format_type(a.atttypid, a.atttypmod) AS formatted
+       FROM pg_attribute a
+       JOIN pg_class c ON c.oid = a.attrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public'
+        AND c.relname = 'facts'
+        AND a.attname = 'embedding'
+        AND NOT a.attisdropped`,
+  );
+  const formatted = formatRows?.[0]?.formatted ?? null;
+  if (!formatted) return { exists: true, dims: null, columnType: null };
+
+  // Order matters: try `halfvec(N)` BEFORE `vector(N)` because the
+  // half-vector regex would otherwise be shadowed by the generic
+  // `vector` match (halfvec is a separate pgvector type that also
+  // contains "vec" as a substring).
+  const halfMatch = formatted.match(/halfvec\((\d+)\)/i);
+  if (halfMatch) {
+    return { exists: true, dims: parseInt(halfMatch[1], 10), columnType: 'halfvec' };
+  }
+  const vecMatch = formatted.match(/vector\((\d+)\)/i);
+  if (vecMatch) {
+    return { exists: true, dims: parseInt(vecMatch[1], 10), columnType: 'vector' };
   }
   return { exists: true, dims: null, columnType: null };
 }

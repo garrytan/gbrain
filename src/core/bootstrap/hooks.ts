@@ -65,6 +65,8 @@ export interface ClaudeHookEnv {
    * the same event never fires twice (Claude Code merges settings scopes).
    */
   GBRAIN_HOOK_LANE?: string;
+  /** Set to '1' on skill-resolver hooks backed by @gskills/core so standalone gskills treats them as non-legacy peers. */
+  GSKILLS_CORE_ROUTER?: string;
   /**
    * #4618 seat label credited on captured sessions (`--seat`). Undefined
    * keeps the seat a prior install of the same marker rendered; '' clears it
@@ -237,12 +239,13 @@ export function buildClaudeHookCommand(
   if (env.GBRAIN_SOURCE !== undefined) assignments.push(`GBRAIN_SOURCE=${env.GBRAIN_SOURCE}`);
   if (env.GBRAIN_HOME) assignments.push(`GBRAIN_HOME=${env.GBRAIN_HOME}`);
   if (env.GBRAIN_HOOK_LANE) assignments.push(`GBRAIN_HOOK_LANE=${env.GBRAIN_HOOK_LANE}`);
+  if (env.GSKILLS_CORE_ROUTER) assignments.push(`GSKILLS_CORE_ROUTER=${env.GSKILLS_CORE_ROUTER}`);
   if (env.GBRAIN_SEAT) assignments.push(`GBRAIN_SEAT=${env.GBRAIN_SEAT}`);
   const parts = ['env', ...assignments, ...(launcher ? [launcher] : []), gbrainBin, 'hook', CLAUDE_HOOK_SUBCOMMAND[event]];
   return parts.map(shellQuote).join(' ');
 }
 
-const HOOK_ENV_KEYS: ReadonlySet<string> = new Set(['GBRAIN_SOURCE', 'GBRAIN_HOME', 'GBRAIN_HOOK_LANE', 'GBRAIN_SEAT']);
+const HOOK_ENV_KEYS: ReadonlySet<string> = new Set(['GBRAIN_SOURCE', 'GBRAIN_HOME', 'GBRAIN_HOOK_LANE', 'GSKILLS_CORE_ROUTER', 'GBRAIN_SEAT']);
 
 /**
  * The inverse of buildClaudeHookCommand: `env K=V… [<abs launcher>] <abs bin> hook <sub>` with

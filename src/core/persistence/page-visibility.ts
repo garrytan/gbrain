@@ -1,6 +1,5 @@
 import { OperationError, opError } from '../ops/contract.ts';
-import { withLiveConfigRead } from '../config-snapshot.ts';
-import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, OWNER_MEMBER_KEY, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
 import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
 import { hostFix } from '../ops/op-fix.ts';
 import { parseMarkdown } from '../markdown.ts';
@@ -13,21 +12,20 @@ import { ACCESS_ID_RE, hasReaders, normalizePrincipal, normalizeReaders, readers
 import { catalogueError } from '../error-catalogue.ts';
 import { authorizedSlug, type SqlEngine, type WriteAuthority } from './model.ts';
 import type { BrainEngine } from '../engine.ts';
-import type { PagePolicyPart } from '../engine-sql/page-visibility.ts';
-import { renderWriterReadPolicy, type WriterReadPolicy } from '../engine-sql/remote-links.ts';
-import { requireOauthClientColumns } from '../engine-sql/oauth-clients.ts';
+import { readConfigMap, type ConfigReader } from '../config-values.ts';
 import { noGrantFloorReads } from '../source-resolver.ts';
 import { hasScope } from '../scope.ts';
 import { viewedEngine } from './switches.ts';
-import { ownerOnlySourcesPresent, sourceIsOwnerOnly } from '../access/owner-only.ts';
+import { ownerOnlyPresentSql, ownerOnlySourceSql, ownerOnlySourcesPresent, sourceIsOwnerOnly } from '../access/owner-only.ts';
+import { renderWriterReadPolicy, type WriterReadPolicy } from '../engine-sql/remote-links.ts';
 
 /** An engine that also reads a stored writer's slug fence (storedOwnerSpeaksForItself and the checks that call it). */
 /** An engine that resolves a writer's live member identity (access/caller.ts memberIdentityFor). */
-export type MemberEngine = SqlEngine & Pick<BrainEngine, 'readLiveMember' | 'getConfigValues' | 'hasLabelledOnlyMember' | 'hasLabelledOnlyMemberAmong' | 'getConfig' | 'readLinkedMember' | 'readAccessTokenAttest' | 'readOauthClientAttest'>;
+export type MemberEngine = SqlEngine & Pick<BrainEngine, 'readLiveMember' | 'hasLabelledOnlyMember' | 'getConfig' | 'readLinkedMember'>;
 export type FenceEngine = MemberEngine & Pick<BrainEngine, 'readWriterSlugFence'>;
 
 /** An engine that also runs the opening probe of a page write's visibility check (authorizePageVisibility). */
-export type VisibilityEngine = FenceEngine & Pick<BrainEngine, 'readWriteVisibilityProbe' | 'readPagePrivacyHidden' | 'readLinkTargetPages' | 'readPageHiddenFromWriter'>;
+export type VisibilityEngine = FenceEngine & Pick<BrainEngine, 'readWriteVisibilityProbe'>;
 
 /** Publication uses fresh policy, independent of the read-side telemetry cache (read through the resolver). */
 export async function excludesPrivateWrites(engine: SqlEngine, remote: boolean): Promise<boolean> {
@@ -83,7 +81,7 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
   // private page stays refused as before, so a write there never republishes it or opens its version history.
   let owner: boolean | undefined;
   const ownerOnLivePage = async () => await storedOwnerWrite(engine, authority)
-    && await engine.readPagePrivacyHidden(authority.sourceId, slug) !== null; // a live row
+    && (await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL LIMIT 1', [authority.sourceId, slug])).length > 0;
   if (!labelled && excludePrivate) {
     // Privacy is hidden whatever the policy says, and an empty identity is the strictest reading (an identity only
     // opens a page that names readers or sits under a folder rule), so a page visible with none needs no policy read
@@ -95,20 +93,25 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
   const policy = await readRemotePolicyNow(engine);
   const hidePrivate = excludePrivate || !policy.privacyRelaxed;
   if (!hidePrivate && !policy.restricted && !labelled) return;
-  // A live page is hidden when the writer's member-access policy fails it, or, when `hide`, its privacy part does. A
-  // soft-deleted row (no live one) is judged by the same policy (readPageHiddenFromWriter), so a write never republishes it.
-  const hiddenUnder = async (hide: boolean) => {
-    const [row] = await engine.readLinkTargetPages(authority.sourceId, [slug], await writerReadPolicy(engine, authority, policy.restricted, ownerOnlyPresent));
-    if (row) return !(row.readable && (!hide || row.visible));
-    return engine.readPageHiddenFromWriter(authority.sourceId, slug, await writerReadPolicy(engine, authority, policy.restricted, ownerOnlyPresent), hide);
-  };
+  const hiddenUnder = async (hide: boolean) => (await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2
+    AND NOT (${await writerReadPolicySql(engine, authority, 'pages', hide, policy.restricted, ownerOnlyPresent)}) LIMIT 1`, [authority.sourceId, slug])).length > 0;
   if (!await hiddenUnder(hidePrivate && owner !== true)) return;
   if (hidePrivate && owner === undefined && await ownerOnLivePage() && !await hiddenUnder(false)) return;
   throw pageNotVisibleError();
 }
 
-/** The read policy a stored remote write's writer is held to, re-resolved live, as gathered inputs (renderWriterReadPolicy renders them): the writer's identities, folder access, owner record and labelled-only grant.
- * The member-access part always applies (an empty identity, the strictest reading, when the brain has no restrictions); no operator hatch relaxes it. */
+/**
+ * The read policy a stored remote write's writer is held to, re-resolved live: the member-access part always (an
+ * empty identity, the strictest reading, when the brain has no restrictions), then the privacy part when
+ * `hidePrivate`. No operator hatch relaxes the member-access part. GBRA-108 design 1: a labelled-only writer is held to
+ * pages that name it too, the same rule its reads follow.
+ */
+export async function writerReadPolicySql(engine: FenceEngine, authority: WriteAuthority, pageAlias: string, hidePrivate: boolean,
+  restricted?: boolean, ownerOnlyPresent?: boolean): Promise<string> {
+  return renderWriterReadPolicy(await writerReadPolicy(engine, authority, restricted, ownerOnlyPresent), pageAlias, hidePrivate);
+}
+
+/** What writerReadPolicySql renders, gathered: the writer's identities, folder access, owner record and labelled-only grant. */
 export async function writerReadPolicy(engine: FenceEngine, authority: WriteAuthority, restricted?: boolean, ownerOnlyPresent?: boolean): Promise<WriterReadPolicy> {
   restricted ??= (await readRemotePolicyNow(engine)).restricted;
   const identities = restricted ? await writerIdentities(engine, authority) : [[]];
@@ -129,8 +132,8 @@ async function writerLabelledOnly(engine: MemberEngine, authority: WriteAuthorit
   const bound = attested ? [] : await memberIdentityFor(engine, authority);
   const actor = attested ? parseStoredActor(authority.actingFor) : null;
   const stored = actor ? [`member:${actor.member}`] : Array.isArray(authority.actingFor) ? authority.actingFor.filter(p => p.startsWith('member:')) : [];
-  // The owner read live (a typed read every engine serves, never the request's config snapshot), as labelledOnlyFor does.
-  const ownerId = (await withLiveConfigRead(() => engine.getConfig(OWNER_MEMBER_KEY)))?.trim();
+  const [owner] = await engine.executeRaw<{ value: string }>('SELECT value FROM config WHERE key = $1', [OWNER_MEMBER_KEY]);
+  const ownerId = owner?.value?.trim();
   const members = [...identities, bound, ...stored.map(p => [p])].filter(id => !(ownerId && id.includes(`member:${ownerId}`)));
   return labelledOnlyFor(engine, members);
 }
@@ -142,7 +145,7 @@ async function writerLabelledOnly(engine: MemberEngine, authority: WriteAuthorit
  * (authorizePageVisibility), so only a slug with no live page is checked here. Refused with the readers line to add and
  * the page rule the operator could add instead.
  */
-export async function assertLabelledOnlyCreate(engine: MemberEngine & Pick<BrainEngine, 'readSlugFolderRules'>, authority: WriteAuthority, slug: string,
+export async function assertLabelledOnlyCreate(engine: MemberEngine, authority: WriteAuthority, slug: string,
   stored: { deleted_at?: unknown } | null | undefined, frontmatter: unknown): Promise<void> {
   if (!authority.remote || (stored && stored.deleted_at == null)) return;
   if (!await anyLabelledOnlyMember(engine)) return;
@@ -151,16 +154,16 @@ export async function assertLabelledOnlyCreate(engine: MemberEngine & Pick<Brain
   const named = new Set(identities.flat());
   const folder = await folderAccessForAll(engine, identities);
   // GST-3989: under folder rules a page is read only by whom every covering rule lists, so naming the writer in readable_by cannot let it read the page back.
-  // The rules covering the slug are read typed; the writer holds them all when each is one it satisfies.
-  const covering = await engine.readSlugFolderRules(authority.sourceId, slug) ?? [];
-  const covered = covering.length > 0;
-  if (covered ? covering.every(id => folder.satisfiedRuleIds.includes(id)) : (normalizeReaders(frontmatter) ?? []).some(r => named.has(r))) return;
-  if (covered) {
+  const [row] = await engine.executeRaw<{ covered: boolean; held: boolean }>('SELECT cardinality(r) > 0 AS covered, r <@ $3::text[] AS held FROM (SELECT COALESCE(gbrain_access_folder_rules($1, $2), ARRAY[]::text[]) AS r) x',
+    [authority.sourceId, slug, folder.satisfiedRuleIds]);
+  if (row?.covered === true ? row.held === true : (normalizeReaders(frontmatter) ?? []).some(r => named.has(r))) return;
+  if (row?.covered === true) {
     throw opError('access_labelled_only_unnamed', `This connection is labelled-only, and a folder rule over ${slug} leaves it out, so it could never read a page it creates there; nothing was written.`,
       'Write the page under a folder this connection reads, or ask the user to add it to that folder rule on the brain host.');
   }
   const reader = [...named].sort().find(p => p.startsWith('member:'))?.slice('member:'.length) ?? [...named].sort()[0] ?? 'alice-example';
-  const ownerId = (await withLiveConfigRead(() => engine.getConfig(OWNER_MEMBER_KEY)).catch(() => null))?.trim();
+  const [owner] = await engine.executeRaw<{ value: string }>('SELECT value FROM config WHERE key = $1', [OWNER_MEMBER_KEY]).catch(() => []);
+  const ownerId = owner?.value?.trim();
   const ruleReaders = ownerId && ACCESS_ID_RE.test(ownerId) && ownerId !== reader ? `${reader},${ownerId}` : reader;
   throw opError('access_labelled_only_unnamed', `This connection is labelled-only, so a page it creates must name it: add readable_by: [${reader}] (or one of its groups) to the frontmatter of ${slug}, or ask the user for a page or folder rule over it that lists them; nothing was written.`,
     `Add readable_by: [${reader}] (or one of its groups) to the frontmatter and submit again with a new request_id, or ask the user to add a page or folder rule that lists it on the brain host.`,
@@ -169,7 +172,7 @@ export async function assertLabelledOnlyCreate(engine: MemberEngine & Pick<Brain
 }
 
 /** The readers check (remoteReadersChecked) and the labelled-only create check (assertLabelledOnlyCreate) of one remote page write. */
-export async function remoteLabelsChecked<T extends { parsedPage: { frontmatter: unknown } }>(engine: MemberEngine & Pick<BrainEngine, 'readSlugFolderRules'>, authority: WriteAuthority, slug: string,
+export async function remoteLabelsChecked<T extends { parsedPage: { frontmatter: unknown } }>(engine: MemberEngine, authority: WriteAuthority, slug: string,
   stored: { frontmatter?: unknown; deleted_at?: unknown } | null | undefined, prepared: T): Promise<T> {
   const ready = await remoteReadersChecked(engine, authority, stored?.frontmatter, prepared);
   await assertLabelledOnlyCreate(engine, authority, slug, stored, ready.parsedPage.frontmatter);
@@ -208,11 +211,6 @@ export async function remoteReadPolicySql(engine: BrainEngine, pageAlias: string
   return await resolveExcludePrivatePages(engine, true) ? privatePagesFilterForCaller(pageAlias) : callerAccessAllowedSql(pageAlias);
 }
 
-/** Which part of the page policy remoteReadPolicySql applies, for the typed visibility reads (engine-sql/page-visibility.ts). */
-async function remoteReadPolicyPart(engine: BrainEngine): Promise<PagePolicyPart> {
-  return await resolveExcludePrivatePages(engine, true) ? 'read' : 'access';
-}
-
 /**
  * Whether an existing page is hidden from the current remote caller (never for a trusted local caller). GBRA-431: the
  * full read policy, so a `visibility: private` page answers like a missing one as well as a page whose readers omit
@@ -220,8 +218,9 @@ async function remoteReadPolicyPart(engine: BrainEngine): Promise<PagePolicyPart
  */
 export async function remoteTargetHidden(engine: BrainEngine, remote: boolean | undefined, sourceId: string, slug: string, memberAccessOnly = false): Promise<boolean> {
   if (remote === false) return false;
-  const policy = memberAccessOnly ? 'access' : await remoteReadPolicyPart(engine);
-  return engine.readPageHiddenFromCaller(sourceId, slug, { policy });
+  const policy = memberAccessOnly ? callerAccessAllowedSql('pages') : await remoteReadPolicySql(engine, 'pages');
+  const rows = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND NOT ${policy} LIMIT 1`, [sourceId, slug]);
+  return rows.length > 0;
 }
 
 /**
@@ -234,12 +233,13 @@ export async function remoteTargetHidden(engine: BrainEngine, remote: boolean | 
  */
 export async function remotePageAccess(engine: BrainEngine, pages: readonly { source_id: string; slug: string }[]): Promise<{ known: Set<string>; readable: Set<string>; accessible: Set<string> }> {
   if (pages.length === 0) return { known: new Set(), readable: new Set(), accessible: new Set() };
-  const policy = await remoteReadPolicyPart(engine);
-  const rows = await engine.readCallerPageAccess(pages, { policy });
-  // `accessible` is the member-access part alone: the same typed read under the 'access' policy (one read when that is already the policy).
-  const access = policy === 'access' ? rows : await engine.readCallerPageAccess(pages, { policy: 'access' });
+  const policy = await remoteReadPolicySql(engine, 'p');
+  const rows = await engine.executeRaw<{ source_id: string; slug: string; readable: boolean; accessible: boolean }>(`SELECT p.source_id, p.slug,
+      bool_or(p.deleted_at IS NULL AND ${policy}) AS readable, bool_or(p.deleted_at IS NULL AND ${callerAccessAllowedSql('p')}) AS accessible FROM pages p
+    JOIN unnest($1::text[], $2::text[]) AS t(source_id, slug) ON p.source_id = t.source_id AND p.slug = t.slug
+    GROUP BY p.source_id, p.slug`, [pages.map(p => p.source_id), pages.map(p => p.slug)]);
   const key = (r: { source_id: string; slug: string }) => `${r.source_id}\u0000${r.slug}`;
-  return { known: new Set(rows.map(key)), readable: new Set(rows.filter(r => r.readable).map(key)), accessible: new Set(access.filter(r => r.readable).map(key)) };
+  return { known: new Set(rows.map(key)), readable: new Set(rows.filter(r => r.readable).map(key)), accessible: new Set(rows.filter(r => r.accessible).map(key)) };
 }
 
 /**
@@ -306,19 +306,20 @@ export async function remoteReadersChecked<T extends { parsedPage: { frontmatter
 export async function defaultSourceMemberWriter(engine: BrainEngine, authority: Pick<WriteAuthority, 'remote' | 'actingFor' | 'principal' | 'sourceId'>): Promise<string | null> {
   const { principal } = authority;
   if (!authority.remote || authority.actingFor || (principal.kind !== 'legacy_token' && principal.kind !== 'oauth_client')) return null;
-  const member = await engine.readCredentialMemberId({ kind: principal.kind === 'legacy_token' ? 'token' : 'client', id: principal.id });
-  return member && await noGrantFloorReads(engine, authority.sourceId) ? `member:${member}` : null;
+  const [row] = await engine.executeRaw<{ member_id: string | null }>(principal.kind === 'legacy_token'
+    ? 'SELECT member_id FROM access_tokens WHERE id::text = $1'
+    : 'SELECT member_id FROM oauth_clients WHERE client_id = $1', [principal.id]);
+  return row?.member_id && await noGrantFloorReads(engine, authority.sourceId) ? `member:${row.member_id}` : null;
 }
 
 /**
  * GST-2059: whether a default-source member writer is the brain owner (config access.owner_member, an enabled member),
  * whose new pages stay shared. A disabled or removed owner member is not the owner here, so its pages keep the stamp.
  */
-export async function defaultSourceWriterIsOwner(engine: Pick<BrainEngine, 'getConfigValues' | 'readLiveMember'>, writer: string | null): Promise<boolean> {
+export async function defaultSourceWriterIsOwner(engine: ConfigReader & Pick<BrainEngine, 'readLiveMember'>, writer: string | null): Promise<boolean> {
   if (!writer) return false;
-  // The config table itself through the keyed typed read, never `getConfig`: a batch's config snapshot would keep a former
-  // owner exempt from the member-only reader labels (master's P-0 fix, test/owner-writer-fresh-read.test.ts).
-  const owner = (await engine.getConfigValues([OWNER_MEMBER_KEY])).find(row => row.key === OWNER_MEMBER_KEY)?.value?.trim();
+  // The config table itself, never `getConfig`: a batch's config snapshot would keep a former owner exempt from the member-only reader labels.
+  const owner = (await readConfigMap(engine, [OWNER_MEMBER_KEY])).get(OWNER_MEMBER_KEY)?.trim();
   if (!owner || !ACCESS_ID_RE.test(owner) || writer !== `member:${owner}`) return false;
   return (await engine.readLiveMember('member', owner)) !== null;
 }
@@ -369,8 +370,9 @@ export async function storedOwnerWrite(engine: FenceEngine, authority: WriteAuth
 export async function ownerRewriteOf(engine: BrainEngine, authority: WriteAuthority, sourceId: string, slug: string, wholePage: boolean): Promise<OwnerRewrite | null> {
   if (!await storedOwnerWrite(engine, authority)) return null;
   await readHonorAliases(viewedEngine(engine));
-  const hidden = await engine.readPagePrivacyHidden(sourceId, slug);
-  return { privacyPrivate: hidden === true, wholePage };
+  const [row] = await engine.executeRaw<{ hidden: boolean }>(`SELECT NOT (${privacyPartSql('p')}) AS hidden FROM pages p
+    WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL`, [sourceId, slug]);
+  return { privacyPrivate: row?.hidden === true, wholePage };
 }
 export interface OwnerRewrite { privacyPrivate: boolean; wholePage: boolean }
 

@@ -24,7 +24,6 @@ import type { BrainEngine } from '../engine.ts';
 import { CONNECTOR_SOURCE_KINDS } from '../persistence/connector-identity.ts';
 import { WRITE_GATE_SCAN_BASELINE_KEY } from '../write-gate-schema.ts';
 import { OWNER_TIER_FLOOR } from './tier.ts';
-import { readConfigValue, type ConfigReader } from '../config-values.ts';
 
 export const TRUST_CLAIMED_AT_KEY = 'trust_claimed_at';
 export const TRUST_CLAIM_LIFTED_AT_KEY = 'trust_claim_lifted_at';
@@ -66,11 +65,11 @@ export function dropClaimUnlessOwnerDefault(config: Record<string, unknown>): Re
 export type LegacyCeilings = Partial<Record<'pages' | 'facts' | 'takes' | 'timeline_entries', number>> | null;
 
 /** Each table's max id when the trust migrations ran, or null (no baseline recorded: every row counts as legacy). */
-export async function readLegacyCeilings(engine: ConfigReader): Promise<LegacyCeilings> {
-  const value = await readConfigValue(engine, WRITE_GATE_SCAN_BASELINE_KEY);
-  if (value === undefined) return null;
+export async function readLegacyCeilings(engine: Pick<BrainEngine, 'executeRaw'>): Promise<LegacyCeilings> {
+  const [row] = await engine.executeRaw<{ value: string }>('SELECT value FROM config WHERE key = $1', [WRITE_GATE_SCAN_BASELINE_KEY]);
+  if (!row) return null;
   try {
-    const until = (JSON.parse(value) as { until?: Record<string, unknown> }).until;
+    const until = (JSON.parse(row.value) as { until?: Record<string, unknown> }).until;
     if (!until || typeof until !== 'object') return null;
     const out: NonNullable<LegacyCeilings> = {};
     for (const table of ['pages', 'facts', 'takes', 'timeline_entries'] as const) {
@@ -86,4 +85,19 @@ export async function readLegacyCeilings(engine: ConfigReader): Promise<LegacyCe
 /** SQL predicate: the `table` row aliased `alias` is a legacy row. `alias` is a trusted alias; the ceiling is an integer. */
 export function legacyRowSql(table: 'pages' | 'facts' | 'takes' | 'timeline_entries', alias: string, ceilings: LegacyCeilings): string {
   return ceilings ? `${alias}.id <= ${Math.trunc(ceilings[table] ?? 0)}` : 'TRUE';
+}
+
+/**
+ * SQL predicate: the row aliased `alias` has a `write_origin` recording an explicit lowering or owner settlement
+ * (`trust_relower`, `owner_decision`, or `input_lowered`). An `unknown`-tier row with such an origin was deliberately
+ * placed at `unknown` and is never re-raised by `trust backfill` or `claim-sources`, whereas an `unknown`-tier row
+ * with NULL or any non-lowering origin (e.g. an edit before trust classification) remains unclassified legacy (#11106).
+ */
+export function explicitlyLoweredOriginSql(alias: string): string {
+  return `(${alias}.write_origin IS NOT NULL AND (COALESCE(${alias}.write_origin->>'channel', '') = 'trust_relower' OR ${alias}.write_origin ? 'owner_decision' OR ${alias}.write_origin ? 'input_lowered'))`;
+}
+
+/** SQL predicate: the row aliased `alias` has no explicit lowering/settlement origin (complement of `explicitlyLoweredOriginSql`). */
+export function unclassifiedUnknownOriginSql(alias: string): string {
+  return `(${alias}.write_origin IS NULL OR (COALESCE(${alias}.write_origin->>'channel', '') <> 'trust_relower' AND NOT (${alias}.write_origin ? 'owner_decision') AND NOT (${alias}.write_origin ? 'input_lowered')))`;
 }

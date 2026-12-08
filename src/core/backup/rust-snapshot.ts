@@ -36,9 +36,6 @@ import { RESTORE_REFUSAL_DOCS, buildQuarantinePlan, checkStoreIdentity, restoreA
 /** The snapshot is retaken while it holds unfinished work: this many snapshots, over this long. */
 export const SNAPSHOT_ATTEMPTS = 3;
 export const SNAPSHOT_BUDGET_MS = 60_000;
-/** The store format number of a store a shadow seed made (`SEEDED_FORMAT_VERSION` in rust/crates/gbrain-store/src/format.rs; rust/docs/store/format.md, format 19). */
-const SEEDED_STORE_FORMAT = 19;
-
 const STORE_ENTRIES = ['store/records.redb', 'store/FORMAT', 'store/SNAPSHOT.json'] as const;
 
 interface RustSourceInventory { id: string; incarnation: string; local_path: string | null; managed_relative_path: string | null }
@@ -357,15 +354,10 @@ export async function restoreRustBackup(options: { archive: string; into: string
       bindSourceInventory(metadata.sources, await store.brain.listAllSources({ includeArchived: true }) as SnapshotSource[]);
       const toCheck = mirror.state === 'ok' ? purgesToCheck(mirror.lines, metadata.sources) : { committed: [], intentOnly: [] };
       census = await store.restoreCensus(toCheck.committed.map(i => i.request));
-      // The writable open upgrades an older store in place (and moves a store that holds a seed record to the seeded-store
-      // number, 19), so the census reports the format this build writes. The archive names the format it was made in, which
-      // phase 1 read from the bytes before the open; an open never lowers it, and the build must still open what it raised it
-      // to, except the move to the seeded-store number (19, below a native 20) that a store holding a seed record gets. The
-      // generation and the format the identity check compares are the ones phase 1 verified against the archive.
-      const opened = census.store.engine_format_version;
-      const archivedFormat = phase1.engine_format_version ?? opened;
-      if ((opened < archivedFormat && opened !== SEEDED_STORE_FORMAT) || !addon.formatVersions.includes(opened)) throw new AgentInstallError('invalid_backup', `The restored store opened at format ${opened}, but the archive holds format ${archivedFormat} and this build writes formats ${addon.formatVersions.join(', ')}. Staging is preserved; no usable root was published. Preserve the archive and use a verified backup.`);
-      checkStoreIdentity(metadata, { ...census.store, engine_format_version: archivedFormat, generation: phase1.generation ?? census.store.generation });
+      // The generation and the format are the ones phase 1 verified against the archive: this open moves the generation (the
+      // quarantine) and moves a seeded store from format 7 to 26, so the census reads the numbers after the open.
+      checkStoreIdentity(metadata, { ...census.store, generation: phase1.generation ?? census.store.generation,
+        engine_format_version: phase1.engine_format_version ?? census.store.engine_format_version });
       const refusal = restoreRefusalFor({ census, mode, mirror: mirror.state === 'corrupt' ? 'corrupt' : mirror.state === 'unavailable' ? 'unavailable' : 'ok' });
       if (refusal) throw withRuntime(refusal, addon, restoreId);
       if (toCheck.intentOnly.length) {

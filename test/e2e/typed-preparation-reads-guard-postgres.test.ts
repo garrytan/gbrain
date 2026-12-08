@@ -5,17 +5,14 @@
  * maintenance preparation that is in neither list fails this file, so it cannot silently outlive the preparation budget.
  *
  * It runs representative Postgres flows with the view's observer seam installed: managed maintenance (the page and
- * maintenance preparers), a managed sync (the engineReads view), the fact-fence backstop (fact adoption), an
- * amends-link page write and a wanted-links write (link extraction resolving its targets) and a segmented-body sync
- * replace (body staging).
+ * maintenance preparers), a managed sync (the engineReads view), the fact-fence backstop (fact adoption) and a
+ * segmented-body sync replace (body staging). The amends-link and wanted-links flows join when their code lands.
  * CI runs one process per e2e file (scripts/run-e2e.sh), so every imported flow runs here under the observer.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { observePreparationMembers, TYPED_PREPARATION_READS } from '../../src/core/persistence/bounded-reads.ts';
 import { registerPostgresTests } from '../helpers/test-backends.ts';
-import { defineAmendsLinkPostgresCases } from '../helpers/amends-link-postgres-cases.ts';
 import { defineSegmentedSyncReplacePostgresArm } from '../helpers/segmented-sync-replace-postgres-arm.ts';
-import { defineWantedLinksPostgresCases } from '../helpers/wanted-links-postgres-cases.ts';
 
 /** Engine methods a bounded view may hand out unwrapped, each with the reason. Keep it short: prefer a typed read. */
 const STAGING_WRITE = 'a segmented body staging write the managed sync makes before its claim, not a preparation read';
@@ -42,9 +39,7 @@ if (RUN) {
     () => import('../managed-facts-backstop.test.ts'),
   );
   // The Postgres-only flows come from their shared helpers: an e2e file may not import another e2e test file.
-  defineAmendsLinkPostgresCases();
   defineSegmentedSyncReplacePostgresArm();
-  defineWantedLinksPostgresCases();
 }
 
 (RUN ? describe : describe.skip)('typed preparation reads guard (Postgres)', () => {

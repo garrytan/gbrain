@@ -8,19 +8,21 @@ import { extractPageLinks, isAutoLinkEnabled, isGlobalBasenameEnabled, makeResol
 import { protectedRegions } from '../fence-scan.ts';
 import { PROTECTED_PAIRS, sanitizeRemoteBody } from '../remote-body.ts';
 import { confirmBodyPin, openSegmentedBody, readBodyRange, type BodyAudience } from '../page-body/read-range.ts';
+import { privacyPartSql } from '../search/private-visibility.ts';
 import { authorizeStoredRequest } from './authority.ts';
 import { completeEffect } from './effect-journal.ts';
 import { sourceBasenameIndex } from './links-preparation.ts';
 import { REMOTE_AUTO_LINKS_KEY, REMOTE_MENTION_LINK_SOURCE, type AppendedRange, type PersistenceEffect } from './effect-model.ts';
 import { guardEffectSource } from './effect-recovery.ts';
-import type { WriteAuthority, WriteRequest } from './model.ts';
-import { excludesPrivateWrites, writerReadPolicy } from './page-visibility.ts';
+import type { SqlEngine, WriteAuthority, WriteRequest } from './model.ts';
+import { excludesPrivateWrites, writerReadPolicySql } from './page-visibility.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { extractSegmentedPageLinks } from '../page-body/segment-links.ts';
 import { inlineRegions } from '../page-body/tail-digest.ts';
 import { validateSlug } from '../utils.ts';
 import { isRemoteWantedPagesEnabled, replaceWantedLinks } from '../wanted-links.ts';
 import { isGuestWrite, skipsGuestNote } from '../guests/derived.ts';
+import { writerReadPolicy } from './page-visibility.ts';
 
 /** `mcp.remote_auto_links`: unset is on; false/0/no/off (any case) turns the remote `links` effect off. */
 export async function isRemoteAutoLinksEnabled(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean> {

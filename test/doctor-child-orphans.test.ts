@@ -1,7 +1,7 @@
 /**
  * Test: `childTableOrphansCheck` (closes #1063).
  *
- * Pure-helper test surface — the check function only consumes `engine.executeRaw` (and `countOrphanChunks`),
+ * Pure-helper test surface — the check function only consumes `engine.executeRaw`,
  * so a structurally-typed mock satisfies the contract. This is faster and more
  * focused than spinning up real PGLite, AND it doesn't require disabling FK
  * constraints to seed orphans (which PGLite blocks at INSERT time anyway via
@@ -15,20 +15,11 @@
 import { describe, test, expect } from 'bun:test';
 import { childTableOrphansCheck } from '../src/commands/doctor.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { countOrphanChunks } from '../src/core/engine-sql/chunk-reads.ts';
-import { countPageChildOrphans } from '../src/core/engine-sql/repair-page-reads.ts';
 
-/**
- * Build a structurally-typed BrainEngine whose executeRaw returns per-SQL results. The targets read through the engine
- * members `countOrphanChunks` and `countPageChildOrphans`; the mock runs the SQL engines' statements for them through
- * the same handler, so every target's SQL is still seen here.
- */
+/** Build a structurally-typed BrainEngine whose executeRaw returns per-SQL results. */
 function makeMockEngine(handler: (sql: string) => Promise<unknown[]>): BrainEngine {
-  const executeRaw = handler as BrainEngine['executeRaw'];
   return {
-    executeRaw,
-    countOrphanChunks: () => countOrphanChunks({ executeRaw } as never),
-    countPageChildOrphans: (target: { table: string; col: string }) => countPageChildOrphans({ executeRaw } as never, target),
+    executeRaw: handler,
   } as unknown as BrainEngine;
 }
 

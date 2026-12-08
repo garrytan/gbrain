@@ -29,7 +29,7 @@ typed members: `readGitHold` (`persistence/sync-holds.ts`) is `readGitHoldRow` p
 What still stops on Rust: the apply of a repaired page of a database-only source. The write is accepted, the page publication refuses
 with `engine_capability_missing` at `guardFenceRows` (`trust/fence-guard.ts`, the facts-fence re-projection of every page publish: its
 `UPDATE facts SET row_num`, row-number read, move and trusted-private statements still run through `executeRaw`, a facts-lane gap listed
-in `internal/docs/research/rust-engine-raw-sql-gaps.md`), the request stays queued, and the repair stops with the typed `raw_sql` refusal
+in `docs/research/rust-engine-raw-sql-gaps.md`), the request stays queued, and the repair stops with the typed `raw_sql` refusal
 "repair write publication" (`repair/settle.ts`). The same stop ends any page write that carries a facts fence. A managed source needs
 the `managed_persistence` capability, which a Rust brain holds.
 

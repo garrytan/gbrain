@@ -39,7 +39,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { SQL } from 'bun';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { EngineConfig } from '../src/core/types.ts';
@@ -208,33 +208,47 @@ function childEnv(home: string, o: Options, rust: boolean, pgPassword?: string):
  * after timeoutMs is killed and this rejects with `cli_timeout: ...`, so the caller can never read a killed call as an
  * answer: main records it as the error that stopped that engine, and the other engines and the report still run.
  */
-export function spawnBounded(argv: string[], label: string, o: { env: Record<string, string>; cwd: string; signal?: AbortSignal; timeoutMs: number }): Promise<Run> {
+export function spawnBounded(argv: string[], label: string, o: { env: Record<string, string>; cwd: string; signal?: AbortSignal; timeoutMs: number; group?: boolean; graceMs?: number }): Promise<Run> {
   const t0 = performance.now();
   o.signal?.throwIfAborted();
   return new Promise((res, rej) => {
-    const p = spawn(argv[0]!, argv.slice(1), { cwd: o.cwd, env: o.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    // group: the child leads its own process group and a kill reaches every process in it, so a forked worker (rsync
+    // forks two) can neither hold the output pipes open past the limit nor keep running after it.
+    const p = spawn(argv[0]!, argv.slice(1), { cwd: o.cwd, env: o.env, stdio: ['ignore', 'pipe', 'pipe'], detached: o.group === true });
     let stdout = '';
     let stderr = '';
     let timedOut = false;
     p.stdout.on('data', d => { stdout += d; });
     p.stderr.on('data', d => { stderr += d; });
-    const kill = () => p.kill('SIGKILL');
+    let settled = false;
+    let grace: ReturnType<typeof setTimeout> | undefined;
+    const settle = (code: number | null, err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(grace);
+      o.signal?.removeEventListener('abort', kill);
+      if (err) rej(err);
+      else if (timedOut) rej(new Error(`${CLI_TIMEOUT}: ${label} ran over ${o.timeoutMs / 1000} s and was killed`));
+      else res({ stdout, stderr, code: code ?? -1, ms: performance.now() - t0 });
+    };
+    const kill = () => {
+      // A killed process can still hold the output pipes (a worker stuck in uninterruptible I/O, or one that left the
+      // group), and then 'close' never comes: a hard deadline after the kill settles the call anyway.
+      grace ??= setTimeout(() => { p.stdout.destroy(); p.stderr.destroy(); p.unref(); settle(null); }, o.graceMs ?? KILL_GRACE_MS);
+      if (o.group && p.pid) try { process.kill(-p.pid, 'SIGKILL'); return; } catch { /* the group is gone: kill the child alone */ }
+      p.kill('SIGKILL');
+    };
     const timer = setTimeout(() => { timedOut = true; kill(); }, o.timeoutMs);
     o.signal?.addEventListener('abort', kill, { once: true });
     // A child that cannot start (a missing binary, EAGAIN) emits 'error', not 'close': reject so the caller sees it.
-    p.on('error', err => {
-      clearTimeout(timer);
-      o.signal?.removeEventListener('abort', kill);
-      rej(new Error(`${label} could not start: ${err.message}`));
-    });
-    p.on('close', code => {
-      clearTimeout(timer);
-      o.signal?.removeEventListener('abort', kill);
-      if (timedOut) rej(new Error(`${CLI_TIMEOUT}: ${label} ran over ${o.timeoutMs / 1000} s and was killed`));
-      else res({ stdout, stderr, code: code ?? -1, ms: performance.now() - t0 });
-    });
+    p.on('error', err => settle(null, new Error(`${label} could not start: ${err.message}`)));
+    p.on('close', code => settle(code));
   });
 }
+
+/** How long a killed child may take to close its output pipes before its call settles without waiting for them. */
+export const KILL_GRACE_MS = 5_000;
 
 /**
  * How long one gbrain call may take: CALL_TIMEOUT_MS, cut to what is left before the run deadline (a
@@ -477,7 +491,19 @@ export function classifyCases(results: Array<{ name: string; verb: string; statu
   });
 }
 
-export interface SurfaceResult { cases: CaseRow[]; seeded: boolean; error?: string; ms: number }
+/** `seed_error`: why the conformance entity seed (its first call, put_page) failed, when it did. */
+export interface SurfaceResult { cases: CaseRow[]; seeded: boolean; seed_error?: string; error?: string; ms: number }
+
+/**
+ * Whether the conformance run's entity seed (its first call, put_page) went through, and if not, why. The checks that
+ * need the entity skip the same way whatever made the seed fail, so the report keeps the seed's own error for the
+ * issue router to tell the known refusal from a new one.
+ */
+export function seedOutcome(calls: CallRecord[]): { seeded: boolean; seed_error?: string } {
+  const seed = calls[0]?.name === 'put_page' ? calls[0] : null;
+  if (!seed) return { seeded: false, seed_error: 'no put_page seed call was recorded' };
+  return seed.isError ? { seeded: false, seed_error: seed.text.slice(0, 500) } : { seeded: true };
+}
 
 /**
  * Wraps a conformance client so a call past its timeout stops the whole surface. runConformance catches each call's
@@ -525,10 +551,10 @@ async function conformance(b: Brain, work: string, surface: 'cli' | 'mcp'): Prom
     const report = await runConformance(recorded, { marker: `pregate-${surface}`, synthesize: true });
     const timedOut = guarded.timedOut();
     if (timedOut) throw timedOut;
-    const seed = calls[0]?.name === 'put_page' ? calls[0] : null;
+    const seed = calls[0]?.name === 'put_page';
     return {
       cases: classifyCases(report.results, seed ? calls.slice(1) : calls, surface),
-      seeded: !!seed && !seed.isError,
+      ...seedOutcome(calls),
       ms: performance.now() - t0,
     };
   } catch (e) {
@@ -617,9 +643,16 @@ const isAbs = (id: string) => id.includes('_abs');
  * Postgres, its database) is snapshotted once, and restored in place before each question, so the paths and the
  * directory stamps `gbrain init` recorded stay valid. Questions run one at a time.
  */
-export interface Snapshot { restore(): Promise<void>; dispose(): Promise<void> }
+export interface Snapshot { restore(signal?: AbortSignal): Promise<void>; dispose(): Promise<void> }
 
-export async function snapshotBrain(b: Brain, admin: Pick<SQL, 'unsafe'> | null): Promise<Snapshot> {
+/**
+ * The error a snapshot restore throws when its file copy runs past its limit (CALL_TIMEOUT_MS, cut to the run
+ * deadline) and is killed; the engine's run stops on it, since every later restore would wait the same.
+ */
+export const RESTORE_TIMEOUT = 'restore_timeout';
+
+/** `restoreMs`, `graceMs` and `rsync` exist for tests: smaller limits and a stand-in copy program. */
+export async function snapshotBrain(b: Brain, admin: Pick<SQL, 'unsafe'> | null, o: { restoreMs?: number; graceMs?: number; rsync?: string } = {}): Promise<Snapshot> {
   const snap = `${b.home}.snapshot`;
   const cp = (from: string, to: string) => {
     const r = Bun.spawnSync(['cp', '-a', from, to]);
@@ -630,13 +663,25 @@ export async function snapshotBrain(b: Brain, admin: Pick<SQL, 'unsafe'> | null)
   const db = b.pgDatabase;
   if (db) await adminDdl(admin!, `CREATE DATABASE "${db}_snap" TEMPLATE "${db}"`);
   return {
-    async restore() {
+    async restore(signal) {
       // In place, never remove-and-copy: the content root's own directory (its inode and birth time) is stamped at
       // init, and a recreated directory is refused as a relocated root. rsync keeps every directory that exists in both.
       // --checksum compares content: by default rsync skips a file whose size and whole-second time match, so a store
       // file the last question changed in the same second as the snapshot copy would carry its data into this one.
-      const r = Bun.spawnSync(['rsync', '-a', '--delete', '--checksum', `${snap}/`, `${b.home}/`]);
-      if (!r.success) throw new Error(`rsync ${snap} -> ${b.home}: ${r.stderr.toString().trim()}`);
+      // Bounded and asynchronous: a synchronous copy that hung would also block the question timer, so the run would
+      // never reach its report. A cancelled question kills the copy.
+      const label = 'snapshot restore (rsync)';
+      const limit = o.restoreMs ?? CALL_TIMEOUT_MS;
+      let r: Run;
+      try {
+        r = await spawnBounded([o.rsync ?? 'rsync', '-a', '--delete', '--checksum', `${snap}/`, `${b.home}/`], label,
+          { env: { PATH: process.env.PATH ?? '' }, cwd: dirname(b.home), signal, group: true, graceMs: o.graceMs, timeoutMs: b.deadline === undefined ? limit : Math.min(limit, callBudgetMs(b.deadline, label)) });
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        throw new Error(msg.startsWith(CLI_TIMEOUT) ? `${RESTORE_TIMEOUT}: ${msg.slice(CLI_TIMEOUT.length + 2)}` : msg);
+      }
+      signal?.throwIfAborted();
+      if (r.code !== 0) throw new Error(`rsync ${snap} -> ${b.home}: ${r.stderr.trim()}`);
       if (db) {
         await adminDdl(admin!, `DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`);
         await adminDdl(admin!, `CREATE DATABASE "${db}" TEMPLATE "${db}_snap"`);
@@ -716,6 +761,7 @@ export async function cleanup(what: string, step: () => Promise<unknown>, ms = C
 function stopCause(msg: string): string | undefined {
   if (msg.startsWith(STORE_CLOSE_FAILED)) return `its store did not close (${msg.slice(0, 300)}), so no restore runs over it`;
   if (msg.startsWith(ADMIN_DDL_TIMEOUT)) return `its database setup timed out (${msg.slice(0, 300)}), and every later restore would wait the same`;
+  if (msg.startsWith(RESTORE_TIMEOUT)) return `its snapshot restore timed out (${msg.slice(0, 300)}), and every later restore would wait the same`;
   if (msg.startsWith(CLI_TIMEOUT)) return `a gbrain call timed out (${msg.slice(0, 300)})`;
   return undefined;
 }
@@ -800,7 +846,7 @@ export async function withStore<T>(engine: Pick<BrainEngine, 'connect' | 'discon
 async function lmeQuestion(b: Brain, snap: Snapshot, q: Question, work: string, m: EvalsModules['metrics'], signal: AbortSignal): Promise<QuestionRow> {
   const row: QuestionRow = { question_id: q.question_id, question_type: q.question_type, arms: {}, ms: { restore: 0, import: 0, embed: 0, search: 0 } };
   let t = performance.now();
-  await snap.restore();
+  await snap.restore(signal);
   signal.throwIfAborted();
   row.ms.restore = performance.now() - t;
   const pages = sessionPages(q);

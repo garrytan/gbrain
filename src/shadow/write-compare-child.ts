@@ -13,6 +13,7 @@ import { configDir } from '../core/config.ts';
 import { safeCode } from './child-checks.ts';
 import { decodeValue, encodeValue } from './codec.ts';
 import { shadowAdapterVersion } from './adapter-identity.ts';
+import { readSeedRecord } from './seed.ts';
 import { droppedWeight, ID_TARGET_WRITES, nothingToCompare, pageRefs, PILOT_WRITES, writeFamily, pageSet, readBack, readBackText, SAVE_FAILURE_EXIT_MS, WRITE_SAMPLE_FORMAT, writeReturn, type PageRef, type StateColumnsRead, type WriteEvent, type WriteOutcome, type WriteTally } from './write-compare.ts';
 
 /** Columns the seed always reports as unmapped and the typed read-back never shows (rust/docs/store/seed.md, "Some unmapped columns are expected": `pages.generation`, the primary's cache clock, and `pages.content_author` / `content_author_hash`, who wrote the text, which no typed read returns). */
@@ -94,6 +95,11 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       engine = (d.openEngine ?? ((addon, path) => openRustEngine({ addon, databasePath: path }) as unknown as Record<string, any>))(d.load.addon as RustEngineAddonHandle, dir);
       await engine.connect({ database_path: dir });
       const store = await engine.storeFor('seed');
+      // The child has no primary connection. Its finished seed record carries the SQL semantics
+      // that the primary probe validated before the preimage was captured.
+      const context = readSeedRecord(d.dir)?.fingerprint_context;
+      if (!context) return ['uncomparable', 'seed_fingerprint_context_unavailable'];
+      await store.configureSeedFingerprintContext(`write-compare-${runs}`, context);
       // The three page columns the typed reads do not return come from one read-only store call. An addon without it cannot be compared (a store with no `brain` is a test double).
       if (store.brain && typeof store.brain.readPageComparisonColumns !== 'function') return ['uncomparable', 'addon_unavailable'];
       const columns: StateColumnsRead | undefined = store.brain && (async (refs: PageRef[]) => store.brain.readPageComparisonColumns(refs.map((r) => ({ source_id: r.source, slug: r.slug }))));

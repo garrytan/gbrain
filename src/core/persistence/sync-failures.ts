@@ -5,10 +5,10 @@ import { checkpointRetryCommand } from './checkpoint-validation.ts';
 import type { SyncProcessingOptions } from './sync-authority.ts';
 import type { SyncCursorOptions } from './sync-prepare.ts';
 import { resolveManagedSyncContext, syncGit, syncGitPath } from './sync-discovery.ts';
+import { readGitHold } from './sync-holds.ts';
 import { pruneMirrorOnlyManagedFailures } from './managed-sync-orphans.ts';
 import { publicFailureDetail } from './publication-failure.ts';
 import { VERSION } from '../../version.ts';
-import { syncRows } from '../engine-sql/managed-sync-store.ts';
 
 export interface ManagedSyncFailure {
   source_id: string;
@@ -53,8 +53,25 @@ export interface ManagedSyncRootCause { request_id: string | null; slug: string 
 export async function recordManagedSyncFailure(engine: BrainEngine, value: Omit<ManagedSyncFailure, 'first_seen' | 'attempts' | 'repeats'> & { first_seen?: string }): Promise<{ failure: ManagedSyncFailure; ledgerRecorded: boolean }> {
   const failure = { ...value, gbrain_version: VERSION, first_seen: value.first_seen ?? new Date().toISOString(), attempts: 1, repeats: 1 };
   const recorded = await engine.transaction(async tx => {
-    await syncRows(tx, 'sync_commit_on');
-    const [row] = await syncRows<{ completed_keys: [ManagedSyncFailure] }>(tx, 'failure_record', [value.cursor_key, JSON.stringify([failure])]);
+    await tx.executeRaw("SELECT set_config('synchronous_commit','on',true)");
+    const [row] = await tx.executeRaw<{ completed_keys: [ManagedSyncFailure] }>(`
+      WITH pair AS (SELECT completed_keys->0 AS was, $2::text::jsonb->0 AS incoming FROM op_checkpoints WHERE op='managed-sync-failure' AND fingerprint=$1),
+      same AS (SELECT was, incoming, was->>'path'=incoming->>'path' AND was->>'code'=incoming->>'code' AND was->>'message'=incoming->>'message' AS same,
+        COALESCE((was->>'repeats')::int,1)+1 AS repeats FROM pair)
+      INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-sync-failure',$1,$2::text::jsonb)
+      ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=CASE
+        WHEN op_checkpoints.completed_keys->0->>'observation_id'=EXCLUDED.completed_keys->0->>'observation_id'
+        THEN CASE WHEN (SELECT same AND incoming->>'invocation' IS NOT NULL AND was->>'invocation' IS DISTINCT FROM incoming->>'invocation' FROM same)
+          THEN jsonb_build_array(op_checkpoints.completed_keys->0 || jsonb_build_object('repeats',(SELECT repeats FROM same),'invocation',EXCLUDED.completed_keys->0->>'invocation'))
+          ELSE op_checkpoints.completed_keys END
+        WHEN op_checkpoints.completed_keys->0->>'target' IS DISTINCT FROM EXCLUDED.completed_keys->0->>'target'
+        THEN EXCLUDED.completed_keys
+        ELSE jsonb_build_array(EXCLUDED.completed_keys->0 || jsonb_build_object(
+          'first_seen',op_checkpoints.completed_keys->0->>'first_seen',
+          'attempts',COALESCE((op_checkpoints.completed_keys->0->>'attempts')::int,0)+1,
+          'repeats',(SELECT CASE WHEN same THEN repeats ELSE 1 END FROM same))) END,
+        updated_at=now()
+      RETURNING completed_keys`, [value.cursor_key, JSON.stringify([failure])]);
     return row.completed_keys[0];
   });
   let ledgerRecorded = false;
@@ -66,7 +83,8 @@ export async function recordManagedSyncFailure(engine: BrainEngine, value: Omit<
 }
 
 export async function clearManagedSyncFailureAfterSuccess(engine: BrainEngine, key: string): Promise<void> {
-  const removed = await syncRows(engine, 'failure_clear', [key]);
+  const removed = await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op='managed-sync-failure' AND fingerprint=$1
+    AND NOT EXISTS(SELECT 1 FROM op_checkpoints c WHERE c.op='managed-sync' AND c.fingerprint=$1 AND COALESCE(c.completed_keys->0->>'done','false')<>'true') RETURNING fingerprint`, [key]);
   if (removed.length) try { clearManagedSyncFailure(key); } catch { }
 }
 
@@ -76,7 +94,7 @@ export interface ManagedSyncImported { sourceId: string; incarnation: string; ro
 /** The imported state of a managed source on its owner host; throws when this host does not own an active binding. */
 export async function readManagedSyncImported(engine: BrainEngine, sourceId: string): Promise<ManagedSyncImported | null> {
   const context = await resolveManagedSyncContext(engine, { sourceId, noPull: true });
-  const [source] = await syncRows<{ last_commit: string | null }>(engine, 'source_last_commit', [sourceId, context.incarnation]);
+  const [source] = await engine.executeRaw<{ last_commit: string | null }>('SELECT last_commit FROM sources WHERE id=$1 AND incarnation=$2::uuid', [sourceId, context.incarnation]);
   if (!source?.last_commit) return null;
   return { sourceId, incarnation: context.incarnation, root: context.root, gitRoot: context.gitRoot, target: source.last_commit };
 }
@@ -96,20 +114,24 @@ export async function unsettledReason(engine: BrainEngine, run: ManagedSyncImpor
   if (failure.path.startsWith('<')) return 'no_recorded_file';
   const gitPath = syncGitPath(run, failure.path);
   const present = blobAt(run.gitRoot, run.target, gitPath) !== null;
-  const live = await engine.listLiveOriginPages(run.sourceId, [failure.path, gitPath]);
+  const live = await engine.executeRaw('SELECT 1 FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path = ANY($2::text[]) LIMIT 1', [run.sourceId, [failure.path, gitPath]]);
   if (!present) return live.length ? 'not_deleted' : null;
   if (!live.length) return 'not_imported';
-  return await engine.readGitHoldRow(run.sourceId, run.incarnation, failure.path) ? 'held' : null;
+  return await readGitHold(engine, run.sourceId, run.incarnation, failure.path) ? 'held' : null;
 }
 
 async function deleteFailure(engine: BrainEngine, key: string, failure: ManagedSyncFailure): Promise<boolean> {
-  const removed = await engine.deleteManagedSyncFailureObservation(key, failure.observation_id);
-  if (removed) try { clearManagedSyncFailure(key); } catch { }
-  return removed;
+  const removed = await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op='managed-sync-failure' AND fingerprint=$1
+    AND completed_keys->0->>'observation_id'=$2 RETURNING fingerprint`, [key, failure.observation_id]);
+  if (removed.length) try { clearManagedSyncFailure(key); } catch { }
+  return removed.length > 0;
 }
 
 async function sourceFailureRows(engine: BrainEngine, sourceId: string): Promise<Array<{ key: string; failure: ManagedSyncFailure; unfinished: boolean }>> {
-  return engine.listSourceManagedSyncFailures<ManagedSyncFailure>(sourceId);
+  const rows = await engine.executeRaw<{ key: string; failure: ManagedSyncFailure; unfinished: boolean }>(`SELECT f.fingerprint AS key,f.completed_keys->0 AS failure,
+      EXISTS(SELECT 1 FROM op_checkpoints c WHERE c.op='managed-sync' AND c.fingerprint=f.fingerprint AND COALESCE(c.completed_keys->0->>'done','false')<>'true') AS unfinished
+    FROM op_checkpoints f WHERE f.op='managed-sync-failure' AND f.completed_keys->0->>'source_id'=$1 ORDER BY f.fingerprint`, [sourceId]);
+  return rows;
 }
 
 /**
@@ -146,9 +168,24 @@ export async function acknowledgeManagedSyncFailures(engine: BrainEngine, run: M
 }
 
 export async function readManagedSyncFailures(engine: BrainEngine, sourceIds?: string[]): Promise<ManagedSyncFailure[]> {
-  const rows = await engine.readManagedSyncFailureRows<{ sourceId: string; incarnation: string; runId: string; index: number; target: string; pending?: { requestId: string };
-      syncOptions: SyncCursorOptions | null; processingOptions: Partial<SyncProcessingOptions> | null },
-    Pick<WriteRequest, 'state' | 'request_id' | 'error_code' | 'error_message' | 'error_detail'>, ManagedSyncFailure>(sourceIds ?? null);
+  const rows = await engine.executeRaw<{ cursor_key: string; value: { sourceId: string; incarnation: string; runId: string; index: number; target: string; pending?: { requestId: string };
+      syncOptions: SyncCursorOptions | null; processingOptions: Partial<SyncProcessingOptions> | null };
+    receipt: Pick<WriteRequest, 'state' | 'request_id' | 'error_code' | 'error_message' | 'error_detail'> | null; failure: ManagedSyncFailure | null; path: string | null; updated_at: string }>(`
+    SELECT c.fingerprint AS cursor_key,jsonb_build_object('sourceId',s.id,'incarnation',s.incarnation,'runId',c.completed_keys->0->>'runId',
+      'index',c.completed_keys->0->'index','target',c.completed_keys->0->>'target',
+      'syncOptions',c.completed_keys->0->'syncOptions','processingOptions',c.completed_keys->0->'processingOptions',
+      'pending',jsonb_build_object('requestId',c.completed_keys->0->'pending'->>'requestId')) AS value,
+      CASE WHEN r.id IS NULL THEN NULL ELSE jsonb_build_object('state',r.state,'request_id',r.request_id,'error_code',r.error_code,'error_message',r.error_message,'error_detail',r.error_detail) END AS receipt,
+      f.completed_keys->0 AS failure,m.completed_keys->((c.completed_keys->0->>'index')::int)->>'path' AS path,c.updated_at
+    FROM op_checkpoints c
+    JOIN sources s ON s.id=c.completed_keys->0->>'sourceId' AND s.incarnation::text=c.completed_keys->0->>'incarnation'
+    LEFT JOIN persistence_requests r ON r.source_id=s.id AND r.source_incarnation=s.incarnation AND r.request_id=(c.completed_keys->0->'pending'->>'requestId')::uuid
+      AND r.principal_id=c.completed_keys->0->'authority'->'writer'->'principal'->>'id'
+      AND r.principal_kind=c.completed_keys->0->'authority'->'writer'->'principal'->>'kind'
+    LEFT JOIN op_checkpoints f ON f.op='managed-sync-failure' AND f.fingerprint=c.fingerprint
+    LEFT JOIN op_checkpoints m ON m.op='managed-sync-manifest' AND m.fingerprint=c.completed_keys->0->>'runId'
+    WHERE c.op='managed-sync' AND COALESCE(c.completed_keys->0->>'done','false')<>'true'
+      AND ($1::text[] IS NULL OR s.id=ANY($1::text[]))`, [sourceIds ?? null]);
   const failures: ManagedSyncFailure[] = rows.map(row => {
     const c = row.value, r = row.receipt;
     const options = { ...(c.syncOptions ? { syncOptions: c.syncOptions } : {}), ...(c.processingOptions ? { processingOptions: c.processingOptions } : {}) };
@@ -162,7 +199,11 @@ export async function readManagedSyncFailures(engine: BrainEngine, sourceIds?: s
       run_id: c.runId, target: c.target, cursor_key: row.cursor_key, phase: r ? 'receipt' : 'resume', state: r?.state ?? 'unfinished',
       observation_id: c.pending?.requestId ?? `${c.runId}:${c.index}`, first_seen: new Date(row.updated_at).toISOString(), attempts: 1 };
   });
-  const orphaned = await engine.readOrphanedManagedSyncFailureRows<ManagedSyncFailure>(sourceIds ?? null);
+  const orphaned = await engine.executeRaw<{ failure: ManagedSyncFailure }>(`
+    SELECT f.completed_keys->0 AS failure FROM op_checkpoints f
+    JOIN sources s ON s.id=f.completed_keys->0->>'source_id' AND s.incarnation::text=f.completed_keys->0->>'source_incarnation'
+    WHERE f.op='managed-sync-failure' AND ($1::text[] IS NULL OR s.id=ANY($1::text[]))
+      AND NOT EXISTS(SELECT 1 FROM op_checkpoints c WHERE c.op='managed-sync' AND c.fingerprint=f.fingerprint)`, [sourceIds ?? null]);
   return [...failures, ...orphaned.map(row => row.failure)];
 }
 

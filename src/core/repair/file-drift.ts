@@ -74,10 +74,8 @@ import { classifyDrift } from '../persistence/reconcile-additive.ts';
 import { isUnboundSourcePage } from '../persistence/unbound-source.ts';
 import { protectedReconcileKey, reconcileCanonical, RECONCILE_SCAN_KEYS, type ReconcileDecision } from '../persistence/reconcile-merge.ts';
 import { fileWinsContent } from '../persistence/file-wins-content.ts';
-import { ABSENT_FILE_HASH, canonicalDeletionState, missingFileRoute, readCanonicalFileText, readDeletedDriftTarget, readReconcileState, assertReconcileRevision, validateReconcileArtifact, type DeletedDriftChange, type DeletedDriftTarget, type ReconcileArtifact } from '../persistence/reconcile-state.ts';
-import { sourceDbOnlyVerdict } from '../persistence/source-storage.ts';
-import { readMovedPage } from '../persistence/moved-pages.ts';
-import { clearGitHold, movedPagesPreviewArgv, readGitHold, recordKeepDeleted, fileDriftActionVerb, fileDriftSide, FILE_DRIFT_DELETED_STATES, FILE_DRIFT_SIDES, GIT_HOLD_OP, heldDriftPreviewArgv, requestGitHoldRetry, type FileDriftDeletedState, type FileDriftSide, type GitHoldRecord } from '../persistence/sync-holds.ts';
+import { ABSENT_FILE_HASH, readCanonicalFileText, readDeletedDriftTarget, readReconcileState, assertReconcileRevision, validateReconcileArtifact, type DeletedDriftChange, type DeletedDriftTarget, type ReconcileArtifact } from '../persistence/reconcile-state.ts';
+import { clearGitHold, readGitHold, recordKeepDeleted, fileDriftActionVerb, fileDriftSide, FILE_DRIFT_DELETED_STATES, FILE_DRIFT_SIDES, GIT_HOLD_OP, heldDriftPreviewArgv, requestGitHoldRetry, type FileDriftDeletedState, type FileDriftSide, type GitHoldRecord } from '../persistence/sync-holds.ts';
 import { prepareRepairPublication, repairScreenConfig, submitManagedFileRepair } from '../persistence/file-repair.ts';
 import { maintenancePreflight, submitDatabaseMaintenanceIntent, submitMaintenanceIntent } from '../persistence/prepared-maintenance.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
@@ -89,7 +87,7 @@ import { DETACHED_REASON } from '../persistence/detached-pages.ts';
 import { DELETION_PROVENANCES, readDeletionProvenance, type DeletionProvenance } from '../persistence/sync-origin-evidence.ts';
 import { ghostPageNow, scanGhostSource, type GhostOwner, type GhostPage } from '../ghost-pages.ts';
 import { MASS_RECONCILE_MIN_PAGES, MASS_RECONCILE_RATIO, massReconcileAllowed } from '../sync-reconcile.ts';
-import { ghostBacking, ghostKeptDetail, ghostMoveVeto, GHOST_PURGE_FUSE_HOURS, GHOST_REPAIR_LIMIT, ghostScanRefusal, massGhosts, massRefusal, retireGhost } from './ghost-pages.ts';
+import { GHOST_PURGE_FUSE_HOURS, GHOST_REPAIR_LIMIT, ghostScanRefusal, massGhosts, massRefusal, retireGhost } from './ghost-pages.ts';
 import { prepareReconcileResult } from '../persistence/reconcile-prepare.ts';
 import { canonicalOriginPage, originConflictMessage, originTwinsFix } from '../persistence/origin-guard.ts';
 import { assertReconcileOutputPath, assertReconcileSize } from '../persistence/reconcile-backup.ts';
@@ -98,7 +96,7 @@ import { discardedFilePaths, unimportedFile, unimportedFileText, type Unimported
 import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import { recordsNoFileOrigin } from '../persistence/unbound-pages.ts';
 import { sourceMirrorReadOnly } from '../persistence/mirror-read-only.ts';
-import { comparedListing, comparePage, heldLiveDrift, linesNotCarried, mirrorDriftRoute, newerPageParagraph, readDriftEvidence, type ComparedPage } from './file-drift-compare.ts';
+import { assessFileGoneDeletion, comparedListing, comparePage, heldLiveDrift, isHeldFileGoneTarget, isLiveFileGone, linesNotCarried, mirrorDriftRoute, newerPageParagraph, readDriftEvidence, type ComparedPage } from './file-drift-compare.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairPlanOptions, type RepairScope } from './core.ts';
 
@@ -355,10 +353,11 @@ function unknownDriftDetail(sourceId: string, { slug, reason }: UnknownDrift): s
  * compared through its hold's file (heldLiveDrift), as --held compares it; without the hold it reads as no_drift.
  */
 async function slugFileDriftHold(engine: BrainEngine, sourceId: string, slug: string): Promise<GitHoldRecord | undefined> {
-  // The source's current-incarnation holds (typed listSourceHoldRecords); the file_drift one of this slug, first by path in byte order.
-  const holds = (await engine.listSourceHoldRecords(GIT_HOLD_OP, { sourceIds: [sourceId] }))
-    .map(row => row.record as unknown as GitHoldRecord).filter(record => record.code === 'file_drift' && record.slug === slug);
-  return holds.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)))[0];
+  const [row] = await engine.executeRaw<{ record: GitHoldRecord }>(`SELECT h.completed_keys->0 AS record FROM op_checkpoints h
+    JOIN sources s ON s.id=h.completed_keys->0->>'source_id' AND s.incarnation::text=h.completed_keys->0->>'incarnation'
+    WHERE h.op=$1 AND s.id=$2 AND h.completed_keys->0->>'code'='file_drift' AND h.completed_keys->0->>'slug'=$3
+    ORDER BY (h.completed_keys->0->>'path') COLLATE "C" LIMIT 1`, [GIT_HOLD_OP, sourceId, slug]);
+  return row?.record;
 }
 
 async function selectHeld(engine: BrainEngine, sourceId: string, opts: RepairPlanOptions):
@@ -392,7 +391,9 @@ async function selectHeld(engine: BrainEngine, sourceId: string, opts: RepairPla
   }
   const only = opts.prefer && !opts.side && groups.size === 1 ? [...groups.values()][0]! : null;
   if (only?.side === 'deleted') throw stateRequired(sourceId, opts, [only.state!]);
-  const selected = targets.filter(target => !opts.side || target.side === opts.side && (!opts.state || target.state === opts.state));
+  const selected = targets.filter(target => !opts.side
+    || (opts.side === 'deleted' && opts.state === 'file_gone' ? isHeldFileGoneTarget(target.hold)
+      : target.side === opts.side && (!opts.state || target.state === opts.state)));
   let window = selected.filter(target => target.inWindow).map(({ inWindow: _inWindow, ...target }) => target);
   // GBRA-133: a gone file's provenance (sync-origin-evidence.ts), read for every held file a --provenance selection filters, else for one window.
   const gone = window.filter(target => target.state === 'file_gone').slice(0, opts.provenance ? undefined : HELD_WINDOW_PAGES);
@@ -578,31 +579,24 @@ export async function prepareDriftPage(engine: BrainEngine, sourceId: string, sl
  */
 async function fileGonePage(engine: BrainEngine, sourceId: string, slug: string, opts: RepairPlanOptions & { prefer: DriftSide }, assessmentAt: string, target?: HeldTarget):
   Promise<{ page: PlannedPage; detail: string } | { skip: string; detail: string }> {
-  const now = await ghostPageNow(engine, sourceId, slug);
-  if (!now.ghost) return { skip: `unknown_${now.reason}`, detail: now.reason };
-  if (!opts.allDrifted && !opts.held && !selectedByGlobs(now.ghost.path, opts)) return { skip: 'not_selected', detail: now.ghost.path };
-  const binding = await getWorktreeBinding(engine, sourceId);
-  const root = join(binding!.local_path!, binding!.relative_path);
-  const deletion = canonicalDeletionState(root, join(root, ...now.ghost.path.split('/')));
-  if (deletion !== 'gone') return { skip: deletion === 'in_head' ? 'deletion_uncommitted' : 'unknown_deletion_state', detail: missingFileRoute(sourceId, slug, now.ghost.path, deletion) };
-  // GST-2584: a file that moved left this page behind; neither side of this repair carries it, the fold does.
-  const deletedBy = target?.provenance ?? (await readDeletionProvenance(root, [now.ghost.path])).get(now.ghost.path) ?? { kind: 'unknown' as const };
-  const moved = await readMovedPage(engine, { sourceId, root, old: { page_id: now.ghost.page_id, slug, revision: now.ghost.revision, path: now.ghost.path }, provenance: deletedBy });
-  if (moved.verdict === 'moved') return { skip: 'moved_to', detail: `${moved.detail}; nothing is written for it here. Fold it into ${moved.survivor.slug} instead (its alias, links, facts, timeline and saved versions carried, the old page soft-deleted and restorable): ${shellQuote(movedPagesPreviewArgv(sourceId, slug))}` };
-  if (opts.prefer === 'file' && sourceDbOnlyVerdict(root, slug) === 'unknown') return { skip: 'storage_invalid',
-    detail: `gbrain.yml's storage section is invalid or ambiguous about db_only, so whether ${slug} is database-only is unknown and --prefer file would delete it (#8007): run gbrain storage status, fix gbrain.yml, commit it, then sync source ${sourceId} again` };
-  if (opts.provenance === 'never_committed' && target?.provenance?.kind === 'never_committed') {
-    return { page: { slug, prefer: 'database', exceptions: [], detach_page: { path: now.ghost.path, page_id: now.ghost.page_id, revision: now.ghost.revision, observed_at: target.hold.observed_at } },
-      detail: `keeps the page database-only: no commit ever held ${now.ghost.path}, so the page holds the only copy; no file is written and the page forgets that path` };
+  const detachNeverCommitted = opts.provenance === 'never_committed' && target?.provenance?.kind === 'never_committed';
+  const assessed = await assessFileGoneDeletion(engine, sourceId, slug, {
+    prefer: opts.prefer,
+    provenance: target?.provenance,
+    pathFilter: !opts.allDrifted && !opts.held ? path => selectedByGlobs(path, opts) : undefined,
+    detachNeverCommitted,
+  });
+  if (!assessed.eligible) return { skip: assessed.skip, detail: assessed.detail };
+  const { ghost, owner, provenance: deletedBy } = assessed;
+  if (detachNeverCommitted) {
+    return { page: { slug, prefer: 'database', exceptions: [], detach_page: { path: ghost.path, page_id: ghost.page_id, revision: ghost.revision, observed_at: target!.hold.observed_at } },
+      detail: `keeps the page database-only: no commit ever held ${ghost.path}, so the page holds the only copy; no file is written and the page forgets that path` };
   }
-  const backing = opts.prefer === 'file' ? await ghostBacking(engine, now.ghost, now.owner, deletedBy) : 'file_backed';
-  if (backing !== 'file_backed') return { skip: backing, detail: ghostKeptDetail(backing, now.ghost, root) };
-  const veto = opts.prefer === 'file' ? await ghostMoveVeto(engine, now.ghost, now.owner) : null;
-  if (veto) return { skip: veto.reason, detail: veto.detail.message };
-  if (opts.prefer === 'file') return { page: { slug, prefer: 'file', exceptions: [], soft_delete: { ghost: now.ghost, owner: now.owner } },
-    detail: `soft-deletes the page: its file ${now.ghost.path} is gone from the last commit (purged after ${GHOST_PURGE_FUSE_HOURS} h; gbrain restore ${slug} --force undoes it until then)` };
+  if (opts.prefer === 'file') return { page: { slug, prefer: 'file', exceptions: [], soft_delete: { ghost, owner } },
+    detail: `soft-deletes the page: its file ${ghost.path} is gone from the last commit (purged after ${GHOST_PURGE_FUSE_HOURS} h; gbrain restore ${slug} --force undoes it until then)` };
+  const now = { ghost, owner };
   // GST-2579: recreating the file undoes the commit that deleted it; in bulk the deletion is kept, an exact --slug names the commit and needs consent.
-  const undone: UnimportedFile | null = deletedBy.kind === 'never_committed' ? null : { path: now.ghost.path, reason: 'unimported_delete',
+  const undone: UnimportedFile | null = deletedBy.kind === 'never_committed' ? null : { path: ghost.path, reason: 'unimported_delete',
     commit: deletedBy.kind === 'deleted_by_commit' ? { sha: deletedBy.commit, author: deletedBy.author, date: deletedBy.date } : null };
   if (undone && !opts.slugs?.length) return { skip: 'kept_newer_delete', detail: `kept the deletion, nothing is written for it: recreating the file would undo ${unimportedFileText(undone)}. `
     + `Delete the page with --prefer file, or, if the user decides to bring the file back, preview the page alone: gbrain repair file-drift --source ${sourceId} --slug ${slug} --prefer database` };
@@ -666,7 +660,7 @@ async function applyKeepDeleted(ctx: OperationContext, page: ApprovedPage, artif
     if (error instanceof OperationError && error.code === 'changed_since_preview') return changed(error.message);
     throw error;
   }
-  const source = await ctx.engine.readSourceIncarnation(page.source_id);
+  const [source] = await ctx.engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [page.source_id]);
   const recorded = await ctx.engine.transaction(tx => recordKeepDeleted(tx, { sourceId: page.source_id, incarnation: source!.incarnation, path: pin.path, observedAt: pin.observed_at,
     state: pin.state, decision: { request_id: requestId, decided_at: new Date().toISOString(), page_id: pin.page_id, revision: pin.revision } }));
   if (!recorded) return changed('its hold was re-checked or cleared');
@@ -735,7 +729,7 @@ export async function prepareDriftDetach(engine: BrainEngine, row: WriteRequest)
   return { observedRevision: pin.revision, databaseOnlyReason: 'detached',
     validate: async tx => { await locked(tx); },
     apply: async tx => {
-      await tx.detachPageOrigin(pin.page_id, DETACHED_REASON);
+      await tx.executeRaw('UPDATE pages SET source_path=NULL, source_uri=NULL, database_only_reason=$2 WHERE id=$1', [pin.page_id, DETACHED_REASON]);
       return { status: 'detached', slug: row.slug, source_id: row.source_id, path: pin.path,
         hold_cleared: await clearGitHold(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, path: pin.path, observedAt: pin.observed_at }) };
     } };
@@ -768,7 +762,7 @@ async function applyDeletedSide(ctx: OperationContext, page: ApprovedPage, artif
       const live = await assertDeletedPin(ctx.engine, page.source_id, pin);
       await asLocalCli(ctx.engine, () => submitManagedFileRepair(ctx, { sourceId: page.source_id, requestId, slug: artifact.slug, path: pin.path, sourcePath: pin.source_path,
         content: live.raw.toString('utf8'), beforeHash: pin.raw_file_hash, resultDigest: artifact.import_file.result_digest, ...(pin.revision ? { expected_revision: pin.revision } : {}),
-        noEmbed: !embed, holdObservedAt: pin.observed_at, repairKind: 'file-drift' }));
+        noEmbed: !embed, holdObservedAt: pin.observed_at }));
     }
     return { applied: true, outcome: 'repaired', detail: { request_id: requestId, prefer: artifact.prefer, action, state: pin.state } };
   } catch (error) {
@@ -848,7 +842,7 @@ async function compareSelection(engine: BrainEngine, sourceId: string, opts: Rep
   const held = opts.held ? await selectHeld(engine, sourceId, opts) : null;
   const selected = held ? null : await selectSlugs(engine, sourceId, opts);
   const mirror = await sourceMirrorReadOnly(engine, sourceId);
-  const targets: { slug: string | null; hold?: GitHoldRecord; mirror?: boolean }[] = held ? [...held.legacy.map(hold => ({ slug: hold.slug, hold, mirror })), ...held.targets.slice(0, HELD_WINDOW_PAGES).map(target => ({ slug: target.hold.slug, hold: target.hold, mirror }))]
+  const targets: { slug: string | null; hold?: GitHoldRecord; mirror?: boolean; provenance?: DeletionProvenance }[] = held ? [...held.legacy.map(hold => ({ slug: hold.slug, hold, mirror })), ...held.targets.slice(0, HELD_WINDOW_PAGES).map(target => ({ slug: target.hold.slug, hold: target.hold, mirror, provenance: target.provenance }))]
     : mirror ? await Promise.all(selected!.slugs.map(async slug => ({ slug, hold: await slugFileDriftHold(engine, sourceId, slug), mirror }))) : selected!.slugs.map(slug => ({ slug }));
   const residuals: Record<string, number> = { ...(held?.notSelected || selected?.notSelected ? { not_selected: held?.notSelected ?? selected!.notSelected } : {}), ...(held?.before ? { before_cursor: held.before } : {}) };
   const count = (key: string) => { residuals[key] = (residuals[key] ?? 0) + 1; };
@@ -980,7 +974,7 @@ export const fileDriftRepair: RepairHandler = {
     const targets: Array<{ slug: string | null; held?: HeldTarget }> = held ? held.targets.slice(0, HELD_WINDOW_PAGES).map(target => ({ slug: target.hold.slug, held: target })) : slugs.map(slug => ({ slug }));
     const windowEnd = Math.min(Date.now() + HELD_WINDOW_BUDGET_MS, opts.deadline ?? Infinity);
     let previewed = 0;
-    const source = held ? null : await engine.readSourceIncarnation(sourceId);
+    const [source] = held ? [] : await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [sourceId]);
     const newerPages: string[] = [];
     opts.progress?.start('repair.file_drift.preview', targets.length);
     await asLocalCli(engine, async () => {
@@ -1003,8 +997,8 @@ export const fileDriftRepair: RepairHandler = {
           await authorizeReconcile(engine, sourceId, slug);
           const found = await heldLiveDrift(engine, sourceId, slug, { hold: target?.hold ?? (mirrorFile ? await slugFileDriftHold(engine, sourceId, slug) : undefined), mirror: mirrorFile });
           const live = opts.slugs?.length && found.reason === 'database_only' ? await unboundCollisionDrift(engine, sourceId, slug) ?? found : found;
-          // #9576: a page stored database-only (a stale mirror import) reads its missing file as database_only with nothing to compare.
-          const fileGone = live.reason === 'canonical_file_missing' || target?.state === 'file_gone' && live.reason === 'database_only' && live.still_present === false;
+          // #9576 / #11057: a page stored database-only (a stale mirror import) reads its missing file as database_only with nothing to compare.
+          const fileGone = isLiveFileGone(live, target?.hold);
           if (target && (target.state === 'file_gone') !== fileGone) {
             count('side_changed');
             listing.push({ item: `${sourceId}:${slug}`, class: 'side_changed', detail: `its file is ${fileGone ? 'gone' : 'present'} now; gbrain sources status ${sourceId} --json shows its current Decision after the next sync` });

@@ -141,10 +141,9 @@ describe('sql-move-check', () => {
   });
 });
 
-// The eleven statements #9812 copied into engine-sql, each found by the text it starts with, and the file that held
-// the inline text. The callers keep their inline copy until the cut that switches them over: until then the row's
-// engine-sql copy must equal the origin's text byte for byte; that cut marks the row `moved`, and from then on the
-// statement lives in engine-sql only and its old origin no longer holds it.
+// The eleven statements copied into engine-sql, each found by the text it starts with, and the file whose inline text
+// it must equal byte for byte. The callers still hold their own copy until the cut that switches them over; that cut
+// moves each row's origin to the engine-sql text it now calls, or drops the row with the inline statement.
 const REPO = resolve(import.meta.dir, '..', '..');
 const COPIED: { module: string; start: string; origin: string }[] = [
   { module: 'code-traversal-cache', start: 'SELECT response_json, computed_at', origin: 'code-intel/traversal-cache.ts' },
@@ -179,15 +178,7 @@ describe('sql-move-check: the real engine-sql copies', () => {
     expect(COPIED.length).toBe(11);
   });
 
-  for (const { module, start, origin, moved } of COPIED) {
-    if (moved) {
-      it(`${module}: \"${start.replace(/\n/g, ' ').slice(0, 44)}\" lives in engine-sql only; ${origin} no longer holds it`, () => {
-        const text = literalStartingWith(read(`engine-sql/${module}.ts`), start);
-        expect(text).not.toBeNull();
-        expect(read(origin)).not.toContain(text!);
-      });
-      continue;
-    }
+  for (const { module, start, origin } of COPIED) {
     it(`${module}: "${start.replace(/\n/g, ' ').slice(0, 44)}" equals its origin in ${origin} byte for byte`, () => {
       const text = literalStartingWith(read(`engine-sql/${module}.ts`), start);
       expect(text).not.toBeNull();
@@ -196,7 +187,7 @@ describe('sql-move-check: the real engine-sql copies', () => {
   }
 
   it('a one-character change to a copied statement is caught', () => {
-    for (const { module, start, origin } of COPIED.filter(row => !row.moved)) {
+    for (const { module, start, origin } of COPIED) {
       const text = literalStartingWith(read(`engine-sql/${module}.ts`), start)!;
       const changed = text.replace(/\s=\s|\sAND\s|\sFROM\s|\sON\s/, (m) => m.replace(' ', '  '));
       expect(changed).not.toBe(text);

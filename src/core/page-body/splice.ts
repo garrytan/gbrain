@@ -150,7 +150,9 @@ async function suffixRows(engine: BrainEngine, page: SplicePage, from: number): 
 
 /** Seq of the live row holding stored byte p (the last row starting at or before it). */
 async function rowAt(engine: BrainEngine, page: SplicePage, p: number): Promise<number> {
-  return (await engine.readManifestSeqAt(page.id, page.generation, p)) ?? 0;
+  const [row] = await engine.executeRaw<{ seq: number }>('SELECT seq FROM page_body_manifest WHERE page_id=$1 AND staging_id IS NULL AND gen_from<=$2'
+    + ' AND (gen_to IS NULL OR gen_to>$2) AND byte_start<=$3 ORDER BY byte_start DESC, seq DESC LIMIT 1', [page.id, page.generation, p]);
+  return Number(row?.seq ?? 0);
 }
 
 /** One region of the whole body with the replacements applied (the rescan path). */
@@ -389,7 +391,11 @@ export async function spliceSegmentedBody(engine: BrainEngine, input: SegmentedS
       body_bytes: page.bodyBytes + delta, truth_bytes: page.truthBytes + truthDelta, body_lines: page.bodyLines + lines,
       segment_count: seq, segmenter_version: SEGMENTER_VERSION,
       truth_lead: lead('truth', page.truthLead), timeline_lead: lead('timeline', page.timelineLead),
-      body_flags: { ...flags, has_protected: flags.has_protected === true || out.some(item => (item.row.protectedRegions as StoredRegion[]).length > 0) },
+      body_flags: {
+        ...flags,
+        has_protected: flags.has_protected === true || out.some(item => (item.row.protectedRegions as StoredRegion[]).length > 0),
+        ...(flags.outline_commonmark === true || input.full ? { outline_commonmark: true } : {}),
+      },
     };
     const chunkable = await occurrencesWithoutChunks(engine, page.id, page.generation, changed);
     const chunks = await stageOccurrenceChunks(engine, { pageId: page.id, sourceId: input.sourceId, slug: input.slug, generation, occurrences: chunkable,
