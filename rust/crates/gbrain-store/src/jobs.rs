@@ -87,12 +87,16 @@ mod pinned_questions;
 mod private_queues;
 mod reads;
 mod restore;
+#[cfg(test)]
+mod scope_tests;
 mod spend;
 mod spend_log;
 mod status;
 mod subagent;
 mod sweeps;
 pub(crate) mod synthesis_completions;
+#[cfg(test)]
+mod transaction_scope_tests;
 pub(crate) mod wake;
 
 pub(crate) use access_tokens::bind_token_member;

@@ -233,6 +233,22 @@ fails.
 into the domain that owns it or take the item from `core`. If the plan agrees with the new
 edge, add the pair to `allowlist.tsv` and its row to Appendix A in the same PR.
 
+## 8. Multi-user modules
+
+The multi-user branch (`rust-engine/multiuser`) adds 18 top-level store modules that
+neither master nor `rust-engine/main` has. Their rows are in `domains.tsv`.
+
+| Domain | Modules | Why |
+|---|---|---|
+| core | `clock_floor`, `commit_log`, `diverged_tail`, `fence`, `follower`, `leases`, `primary`, `replica`, `takeover`, `write_origin` | The replication substrate. `kv`, `occ_kv`, `redb_kv`, `transactions`, `journal`, `format` and `snapshot` import them in production code, and they import `kv`, `keys`, `error` and `env` back, so a separate replication crate would be a cycle with core. |
+| core | `call_context`, `counter_op`, `lock_skips`, `open_writes`, `scope` | Transaction plumbing: `occ_kv`, `kv` and `transactions` import them. `scope` (the per-call member scope that a write transaction rechecks) imports only core; `js_trim` lives in it so that `access_record` takes it from core. |
+| access | `access_derive`, `access_record` | The caller record and the access derivation, next to the other access modules. |
+| ops | `consumers` | The replication consumer table; it imports `telemetry`. |
+
+Three test files of core modules build tokens, members or purge records from other domains, so they
+sit in an ops module and import the core module they test: the scope tests and the
+transaction scope tests in `jobs`, the primary tests in `persistence`.
+
 ## Appendix A: every cross-domain import today
 
 One row per module pair. "Sites" counts import sites; "(test)" means only test code
@@ -1067,7 +1083,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `volunteer_events` | `page_ops` | 1 | `page_ops` | dep ops → pages |
 | `volunteer_events` | `pages` | 3 | `pages`, `pages::PageInput`, `pages::PutPageOptions` | dep ops → pages |
 
-### ops → access (16 module pairs, allowed direction)
+### ops → access (17 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
@@ -1078,6 +1094,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `cli_reads` | `trust` | 12 | `trust::RowTrust`, `trust::TrustPolicy`, `trust::TrustTier`, `trust::activation_suppressed`, +2 | dep ops → access |
 | `cli_reads` | `write_receipt` | 1 | `write_receipt::ActorColumns` | dep ops → access |
 | `jobs` | `access_members` | 2 | `access_members::any_member`, `access_members::member_not_removed` | dep ops → access |
+| `jobs` | `access_record` | 1 (test) | `access_record::RecordInputs::default` | dep ops → access; multi-user: the scope tests, which build tokens, sit in `jobs` (see "Multi-user modules") |
 | `jobs` | `owner_only` | 1 | `owner_only::owner_only_config` | dep ops → access |
 | `jobs` | `owner_only_marks` | 1 | `owner_only_marks::hold` | dep ops → access |
 | `persistence` | `guest_sources` | 2 | `guest_sources::refuse_local_path_on_guest` | dep ops → access |
@@ -1088,7 +1105,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `repair_scans` | `owner_only` | 1 | `owner_only::OwnerOnlySources` | dep ops → access |
 | `repair_scans` | `trust` | 1 | `trust::withdrawals::has_subject_withdrawal` | dep ops → access |
 
-### ops → links (19 module pairs, allowed direction)
+### ops → links (20 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
@@ -1100,6 +1117,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `eval_capture` | `links` | 6 | `links::no_nul` | dep ops → links |
 | `eval_harness_reads` | `links` | 1 | `links::no_nul` | dep ops → links |
 | `jobs` | `links` | 1 | `links::no_nul` | dep ops → links |
+| `persistence` | `entity_identities` | 2 | `entity_identities::IdentityLink`, `entity_identities::all_records` | dep ops → links; multi-user: the managed Apple connector reads the identity records |
 | `persistence` | `link_queries` | 6 | `link_queries::CoverageScope`, `link_queries::CoverageScope::default`, `link_queries::retrieval_coverage::token_match` | dep ops → links |
 | `persistence` | `links` | 6 | `links::in_links`, `links::no_nul`, `links::out_links` | dep ops → links |
 | `repair_scans` | `link_queries` | 2 | `link_queries::link_temporal::TransitionRecord`, `link_queries::link_temporal::all_transitions` | dep ops → links |

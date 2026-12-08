@@ -1370,12 +1370,7 @@ mod tests {
             .put_page("notes/fenced", &input, &PutPageOptions::default())
             .unwrap();
         store
-            .soft_delete_pages(
-                &["notes/fenced".to_string()],
-                &crate::page_ops::SourceOption {
-                    source_id: Some("default".into()),
-                },
-            )
+            .soft_delete_page("notes/fenced", Some("default"))
             .unwrap();
         let tables = |active_only: bool| -> Vec<String> {
             let q = TextScanQuery {

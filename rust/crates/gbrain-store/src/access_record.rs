@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::access_derive::{access_id_ok, normalize_principal};
 use crate::access_members::AccessMemberLookup;
-use crate::scope::AuthenticatedPrincipal;
+use crate::scope::{AuthenticatedPrincipal, js_trim};
 use crate::{Result, Store};
 
 const REMOTE_PRIVATE_PAGES_KEY: &str = "search.remote_private_pages";
@@ -62,27 +62,6 @@ fn parse_int_prefix(text: &str) -> Option<i64> {
     }
     let n: i64 = digits.parse().ok()?;
     Some(if neg { -n } else { n })
-}
-
-/// JavaScript's `String.prototype.trim` for the values config holds: it strips ECMAScript WhiteSpace and
-/// LineTerminator, which is not Rust's `char::is_whitespace` (that one also takes U+0085, which JavaScript keeps).
-pub(crate) fn js_trim(s: &str) -> &str {
-    s.trim_matches(|c: char| {
-        matches!(
-            c,
-            '\u{9}'..='\u{d}'
-                | '\u{20}'
-                | '\u{a0}'
-                | '\u{1680}'
-                | '\u{2000}'..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
-        )
-    })
 }
 
 /// The brain's remote read policy (`remotePolicyFrom`), as JSON.
@@ -343,30 +322,6 @@ mod tests {
         assert_eq!(parse_int_prefix("-7"), Some(-7));
         assert_eq!(parse_int_prefix("abc"), None);
         assert_eq!(parse_int_prefix(""), None);
-    }
-
-    #[test]
-    fn js_trim_strips_exactly_what_javascript_trim_strips() {
-        // WhiteSpace and LineTerminator of ECMAScript: the characters `String.prototype.trim` removes.
-        let stripped = [
-            '\u{9}', '\u{a}', '\u{b}', '\u{c}', '\u{d}', '\u{20}', '\u{a0}', '\u{1680}',
-            '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}',
-            '\u{2007}', '\u{2008}', '\u{2009}', '\u{200a}', '\u{2028}', '\u{2029}', '\u{202f}',
-            '\u{205f}', '\u{3000}', '\u{feff}',
-        ];
-        for c in stripped {
-            assert_eq!(
-                js_trim(&format!("{c}x{c}")),
-                "x",
-                "U+{:04X} is trimmed",
-                c as u32
-            );
-        }
-        // Rust counts these as white space or ignores them; JavaScript keeps them.
-        for c in ['\u{85}', '\u{180e}', '\u{200b}', '\u{2060}'] {
-            let s = format!("{c}x{c}");
-            assert_eq!(js_trim(&s), s, "U+{:04X} is kept", c as u32);
-        }
     }
 
     #[test]

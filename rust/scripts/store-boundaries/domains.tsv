@@ -2,14 +2,22 @@
 # Format: module<TAB>domain. `(root)` is lib.rs itself. Plan: docs/designs/RUST_STORE_CRATE_BOUNDARIES.md.
 # A new top-level module needs a row here (the check fails until it has one).
 
-# core: storage substrate, keys, errors, transactions, journal, format, and the hook points (crate gbrain-store-core)
+# core: storage substrate, keys, errors, transactions, journal, format, and the hook points (crate gbrain-store-core);
+# also the multi-user replication substrate (commit log, leases, fences, primary, replicas, follower, takeover), which kv, transactions and journal import
 (root)	core
+call_context	core
+clock_floor	core
+commit_log	core
 commit_profile	core
 config	core
+counter_op	core
+diverged_tail	core
 env	core
 error	core
+fence	core
 fingerprint_fixture	core
 fjall_kv	core
+follower	core
 format	core
 journal	core
 jsonb	core
@@ -18,17 +26,25 @@ keyed_index	core
 keys	core
 keyspaces	core
 kv	core
+leases	core
+lock_skips	core
 occ_kv	core
+open_writes	core
 page_columns	core
 page_index	core
 page_projection	core
+primary	core
 redb_kv	core
 relations	core
+replica	core
+scope	core
 snapshot	core
 swap_fence	core
+takeover	core
 test_support	core
 transactions	core
 verify	core
+write_origin	core
 write_watch	core
 
 # pages: pages, sources, bodies, aliases, versions, raw files, derived generations and the delete cascade (gbrain-store-pages)
@@ -66,6 +82,7 @@ write_guards	pages
 write_misc	pages
 
 # access: trust tiers, write provenance, access rules and members, owner-only and guest data, secrets, shared skills (gbrain-store-access)
+access_derive	access
 access_flag	access
 access_key_split	access
 access_member_links	access
@@ -73,6 +90,7 @@ access_members	access
 access_migrations	access
 access_policy	access
 access_read_log	access
+access_record	access
 access_rules	access
 federation_exposure	access
 guest_marks	access
@@ -153,6 +171,7 @@ synopsis_tier	sync
 budget_ledger	ops
 chat_usage	ops
 cli_reads	ops
+consumers	ops
 eval_capture	ops
 eval_harness_catalog	ops
 eval_harness_reads	ops

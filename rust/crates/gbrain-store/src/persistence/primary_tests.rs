@@ -2,11 +2,15 @@
 //! store served, reached through seams the integration tests in `tests/takeover.rs` cannot use. Each failed on
 //! a19ee62774 and passes after its fix.
 
-use super::*;
+use crate::Store;
+use crate::env::Env;
 use crate::error::WRITE_CONFLICT;
 use crate::leases::lost_reason;
+use crate::primary::*;
 use crate::test_support::mu_logged_store;
 use crate::transactions::{AFTER_COMMIT_FENCE, TxnMode, TxnOptions};
+use crate::write_origin::WriteOrigin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 /// A clock set by hand, starting at the wall clock.

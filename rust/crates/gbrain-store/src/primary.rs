@@ -64,7 +64,7 @@ impl PrimarySlot {
         PrimarySlot(Mutex::new(state))
     }
 
-    fn get(&self) -> PrimaryState {
+    pub(crate) fn get(&self) -> PrimaryState {
         self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
@@ -350,6 +350,3 @@ impl Store {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -114,6 +114,8 @@ mod noop_settle;
 mod notifier;
 mod op_checkpoint;
 mod pass_blockers;
+#[cfg(test)]
+mod primary_tests;
 
 /// Whether an `op_checkpoints` parent row (`op`, `fingerprint`) exists. A part holding NUL names no row.
 pub(crate) fn op_checkpoint_exists(read: &dyn KvRead, op: &str, fingerprint: &str) -> Result<bool> {

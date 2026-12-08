@@ -1,9 +1,10 @@
 //! The member gate and the per-call revalidation of [`Scope`].
 
-use super::*;
 use crate::access_members::AccessMemberInsert;
 use crate::jobs::TokenInsert;
+use crate::scope::*;
 use crate::test_support::store;
+use crate::{Result, Store};
 
 fn member(s: &Store, id: &str) {
     s.insert_access_member(&AccessMemberInsert {
@@ -254,4 +255,28 @@ fn the_embedded_caller_is_trusted_as_today() {
     assert!(!scope.is_principal());
     assert!(scope.principal().is_none());
     scope.revalidate(&s).unwrap();
+}
+
+#[test]
+fn js_trim_strips_exactly_what_javascript_trim_strips() {
+    // WhiteSpace and LineTerminator of ECMAScript: the characters `String.prototype.trim` removes.
+    let stripped = [
+        '\u{9}', '\u{a}', '\u{b}', '\u{c}', '\u{d}', '\u{20}', '\u{a0}', '\u{1680}', '\u{2000}',
+        '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}', '\u{2007}',
+        '\u{2008}', '\u{2009}', '\u{200a}', '\u{2028}', '\u{2029}', '\u{202f}', '\u{205f}',
+        '\u{3000}', '\u{feff}',
+    ];
+    for c in stripped {
+        assert_eq!(
+            js_trim(&format!("{c}x{c}")),
+            "x",
+            "U+{:04X} is trimmed",
+            c as u32
+        );
+    }
+    // Rust counts these as white space or ignores them; JavaScript keeps them.
+    for c in ['\u{85}', '\u{180e}', '\u{200b}', '\u{2060}'] {
+        let s = format!("{c}x{c}");
+        assert_eq!(js_trim(&s), s, "U+{:04X} is kept", c as u32);
+    }
 }

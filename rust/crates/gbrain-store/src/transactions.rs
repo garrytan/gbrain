@@ -2545,9 +2545,6 @@ mod review_tests;
 mod harness_review_tests;
 
 #[cfg(test)]
-mod scope_tests;
-
-#[cfg(test)]
 mod exclusive_panic_tests;
 
 #[cfg(test)]

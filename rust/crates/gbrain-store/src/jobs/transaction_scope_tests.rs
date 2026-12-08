@@ -2,12 +2,14 @@
 //! token record, its member and the brain owner): a change committed after the gate and before the commit writes
 //! nothing and refuses `permission_denied`.
 
-use super::*;
+use crate::Store;
 use crate::access_members::AccessMemberInsert;
+use crate::error::Result;
 use crate::error::WRITE_CONFLICT;
 use crate::jobs::TokenInsert;
 use crate::scope::{OWNER_MEMBER_KEY, Scope};
 use crate::test_support::mu_store;
+use crate::transactions::*;
 use sha2::Digest as _;
 
 fn member(s: &Store, id: &str) {

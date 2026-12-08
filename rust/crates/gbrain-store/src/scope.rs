@@ -25,6 +25,27 @@ use sha2::{Digest, Sha256};
 
 use crate::{Result, Store, StoreError};
 
+/// JavaScript's `String.prototype.trim` for the values config holds: it strips ECMAScript WhiteSpace and
+/// LineTerminator, which is not Rust's `char::is_whitespace` (that one also takes U+0085, which JavaScript keeps).
+pub(crate) fn js_trim(s: &str) -> &str {
+    s.trim_matches(|c: char| {
+        matches!(
+            c,
+            '\u{9}'..='\u{d}'
+                | '\u{20}'
+                | '\u{a0}'
+                | '\u{1680}'
+                | '\u{2000}'..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+        )
+    })
+}
+
 /// The config row naming the brain owner's member (`access.owner_member`).
 pub const OWNER_MEMBER_KEY: &str = "access.owner_member";
 
@@ -57,7 +78,7 @@ impl AuthenticatedPrincipal {
 }
 
 #[derive(Debug, Clone)]
-enum ScopeKind {
+pub(crate) enum ScopeKind {
     /// The embedded engine's own caller (today's behavior), with the access record it runs under.
     TrustedLocal(Value),
     /// A verified principal admitted by the member gate.
@@ -71,7 +92,7 @@ enum ScopeKind {
 /// [`Scope::from_principal`].
 #[derive(Debug, Clone)]
 pub struct Scope {
-    kind: ScopeKind,
+    pub(crate) kind: ScopeKind,
 }
 
 /// The one refusal every gate failure gives.
@@ -83,7 +104,7 @@ pub(crate) fn refused() -> StoreError {
 }
 
 /// `hashToken` (src/core/utils.ts): SHA-256, lowercase hex.
-fn token_hash(token: &str) -> String {
+pub(crate) fn token_hash(token: &str) -> String {
     let digest = Sha256::digest(token.as_bytes());
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -120,7 +141,7 @@ impl Store {
     fn live_owner_member(&self) -> Result<Option<String>> {
         let Some(owner) = self
             .get_config(OWNER_MEMBER_KEY)?
-            .map(|v| crate::access_record::js_trim(&v).to_string())
+            .map(|v| js_trim(&v).to_string())
             .filter(|v| !v.is_empty())
         else {
             return Ok(None);
@@ -220,6 +241,3 @@ impl Scope {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;
