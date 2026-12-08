@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import { withEnv } from './helpers/with-env.ts';
 import { logRerankFailure } from '../src/core/rerank-audit.ts';
 import { doctorSource, doctorFileSource } from './helpers/doctor-source.ts';
+import { DOCTOR_SEARCH_SQL } from '../src/core/engine-sql/doctor-search.ts';
 import { surfaceFileSource } from './helpers/source-surface.ts';
 
 // Health fixtures configure fake provider keys. Clear the gateway snapshot as
@@ -501,11 +502,14 @@ describe('doctor command', () => {
       doctorTs.indexOf('// 11a-2. effective_date_health'),
     );
     expect(block.length).toBeGreaterThan(0);
-    expect(block).toContain('GROUP BY source_id');
-    expect(block).toContain("source_type = 'facts:absorb'");
+    // The grouped read is the typed engine member (lane 14); its SQL lives in engine-sql/doctor-checkpoints.ts.
+    expect(block).toContain('listFactsAbsorbFailureGroups');
+    const sql = surfaceFileSource('pglite-engine', 'src/core/engine-sql/doctor-checkpoints.ts');
+    expect(sql).toContain('GROUP BY source_id');
+    expect(sql).toContain("source_type = 'facts:absorb'");
     expect(block).toContain('facts.absorb_warn_threshold');
     // 24h window
-    expect(block).toMatch(/INTERVAL\s+'24\s*hours?'/i);
+    expect(sql).toMatch(/INTERVAL\s+'24\s*hours?'/i);
     // Pre-v47 fallback (column missing) reports skipped not warn
     expect(block).toContain("Skipped (ingest_log.source_id unavailable");
     // RLS deny gives a useful message
@@ -1783,7 +1787,9 @@ describe('issue #972 — link_resolution_opportunity check', () => {
     expect(source).toContain("progress.heartbeat('link_resolution_opportunity')");
     // Issue #972 (T3): scan is bounded to a most-recent sample, not a full
     // per-page getPage walk.
-    expect(source).toMatch(/ORDER BY id DESC LIMIT \$\{?SAMPLE_LIMIT\}?|ORDER BY id DESC LIMIT 1000/);
+    // The read is the typed engine member; its statement carries the bound.
+    expect(source).toContain('listRecentPageBodies(');
+    expect(DOCTOR_SEARCH_SQL.recentPageBodies).toMatch(/ORDER BY id DESC LIMIT 1000$/);
     expect(source).not.toMatch(/await engine\.getPage\(ref\.slug/);
   });
 });
