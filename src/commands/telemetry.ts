@@ -52,7 +52,9 @@ async function status(json: boolean): Promise<void> {
     ...(s.held_events ? [`Waiting for your answer: ${s.held_events} setup/upgrade event(s), sent only if you choose anonymous or community, deleted on off`] : []),
     `Queued: ${s.queued_events} event(s), ${s.count_days} day(s) of counts`,
     `Last send: ${s.last_sent_at ?? 'never'}${s.last_status !== null ? ` (last try: ${s.last_status})` : ''}`,
-    `Sends to: ${s.endpoint ?? 'nowhere (disabled)'}`,
+    s.endpoint_mismatch
+      ? `Sends to: paused (consented on ${s.bound_endpoint ?? 'an earlier server'}; set GBRAIN_TELEMETRY_URL or re-run gbrain telemetry anonymous|community)`
+      : `Sends to: ${s.endpoint ?? 'nowhere (disabled)'}`,
     `Files: ${s.dir}`,
     'Search telemetry (gbrain search stats) is local only and never sent.',
     'Change it: gbrain telemetry off|anonymous|community. See what is sent: gbrain telemetry show.',

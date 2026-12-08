@@ -11,13 +11,15 @@ choose `anonymous` or `community`. By default, opted-in telemetry and `gbrain
 telemetry pulse` talk to gbrain's shared Supabase project
 (`frugpmstpnojnhfyimgv.supabase.co`) using its public publishable key, which for
 gbrain can reach only the two validated telemetry edge functions and has no
-privileges on gbrain's telemetry tables, view, or RPCs. Consent binds to the
-active endpoint URL, so an install previously opted into a custom server or a
-pre-default build will not silently send or forget against the default server
-unless you re-opt in or pass `GBRAIN_TELEMETRY_URL`. To target another server,
-set `GBRAIN_TELEMETRY_URL` in your own environment and supply its publishable
-key in `GBRAIN_TELEMETRY_KEY` if it needs one; set `GBRAIN_TELEMETRY_URL=""` to
-disable the endpoint altogether. A `.env` file in the current directory cannot
+privileges on gbrain's telemetry tables, view, or RPCs. Consent and install ids bind to the active endpoint URL in both directions, so
+an install bound to a custom server or a pre-default build will not silently
+send or forget against the default server (and a default-bound install will not
+silently send or forget against an override) unless you re-opt in or match
+`GBRAIN_TELEMETRY_URL`; switching servers preserves earlier install ids per
+endpoint so `gbrain telemetry forget` can still withdraw them. To target another
+server, set `GBRAIN_TELEMETRY_URL` in your own environment (or `~/.gbrain/.env`)
+and supply its publishable key in `GBRAIN_TELEMETRY_KEY` if it needs one; set
+`GBRAIN_TELEMETRY_URL=""` in either place to disable the endpoint altogether. A `.env` file in the current directory cannot
 set `GBRAIN_TELEMETRY_URL`, `GBRAIN_TELEMETRY_KEY`, `GBRAIN_TELEMETRY`,
 `GBRAIN_TELEMETRY_SOURCE` or `GBRAIN_TEST_BLOCK_LIVE_TELEMETRY` (quarantining
 `GBRAIN_TELEMETRY`, `GBRAIN_TELEMETRY_URL` or `GBRAIN_TEST_BLOCK_LIVE_TELEMETRY`

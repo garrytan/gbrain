@@ -1204,6 +1204,8 @@ describe('gbrain telemetry endpoint: live default and test isolation (GST-5723)'
     });
     for (const prodUrl of [
       'https://frugpmstpnojnhfyimgv.supabase.co',
+      'http://frugpmstpnojnhfyimgv.supabase.co',
+      'https://frugpmstpnojnhfyimgv.supabase.co.',
       'https://FRUGPMSTPNOJNHFYIMGV.SUPABASE.CO:443/',
       'https://frugpmstpnojnhfyimgv.supabase.co/custom',
     ]) {
@@ -1329,17 +1331,121 @@ describe('gbrain telemetry endpoint: live default and test isolation (GST-5723)'
       });
       expect(calls).toBe(0);
 
+      // Legacy unbound ID + switching to anonymous on default MUST keep ID origin unknown (never infer prod!).
+      writeFileSync(settingsPath, JSON.stringify({ tier: 'community', installation_id: customId, answered_at: new Date().toISOString(), epoch: 6 }));
       await withEnv({ GBRAIN_TELEMETRY_URL: undefined, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, async () => {
+        setTier('anonymous');
+        expect(readSettings().endpoint_url).toBe(DEFAULT_TELEMETRY_URL);
+        expect(readSettings().installation_endpoint_url).toBeUndefined();
+        expect(await forgetInstallation()).toEqual({
+          status: 'endpoint_mismatch',
+          bound_endpoint: null,
+          endpoint: DEFAULT_TELEMETRY_URL,
+        });
+        expect(readSettings().installation_id).toBe(customId);
+      });
+      expect(calls).toBe(0);
+
+      // Default-bound install works cleanly with implicit default sync and forget, and preserves staging's retired ID for later withdrawal.
+      rmSync(settingsPath, { force: true });
+      await withEnv({ GBRAIN_TELEMETRY_URL: 'https://staging.acme-example.test', GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, () => {
+        setTier('community');
+      });
+      const stagingId2 = readSettings().installation_id!;
+      await withEnv({ GBRAIN_TELEMETRY_URL: undefined, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, async () => {
+        expect(telemetryStatus()).toMatchObject({
+          endpoint_mismatch: true,
+          bound_endpoint: 'https://staging.acme-example.test',
+        });
         setTier('community');
         expect(readSettings().endpoint_url).toBe(DEFAULT_TELEMETRY_URL);
-        expect(readSettings().installation_id).not.toBe(stagingId);
-        expect(readSettings().installation_id).not.toBe(customId);
+        expect(readSettings().installation_id).not.toBe(stagingId2);
+        expect(readSettings().retired_installations?.some(r => r.id === stagingId2 && r.endpoint_url === 'https://staging.acme-example.test')).toBe(true);
+        const prodId = readSettings().installation_id!;
+
+        // Explicit custom override MUST NOT sync or forget a prod-bound install (bidirectional binding!).
+        await withEnv({ GBRAIN_TELEMETRY_URL: 'https://other.acme-example.test', GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, async () => {
+          expect(await syncTelemetry({ force: true })).toEqual({
+            status: 'endpoint_mismatch',
+            bound_endpoint: DEFAULT_TELEMETRY_URL,
+            endpoint: 'https://other.acme-example.test',
+          });
+          expect(await forgetInstallation()).toEqual({
+            status: 'endpoint_mismatch',
+            bound_endpoint: DEFAULT_TELEMETRY_URL,
+            endpoint: 'https://other.acme-example.test',
+          });
+          expect(readSettings().installation_id).toBe(prodId);
+        });
+        expect(calls).toBe(0);
+
+        // Switching back to staging withdraws ONLY the retired staging ID while keeping prod's active ID and queue intact!
+        let forgottenPayload: string | null = null;
+        const prevFetch = globalThis.fetch;
+        globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
+          calls++;
+          forgottenPayload = String(init?.body ?? '');
+          return Response.json({ forgotten: true, events_cleared: 2, accepted: 1, rejected: 0 });
+        }) as unknown as typeof fetch;
+        try {
+          await withEnv({ GBRAIN_TELEMETRY_URL: 'https://staging.acme-example.test', GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, async () => {
+            expect(await forgetInstallation()).toMatchObject({ status: 'forgotten', http: 200, events_cleared: 2 });
+          });
+          expect(JSON.parse(forgottenPayload!)).toEqual({ forget: stagingId2 });
+          expect(readSettings().installation_id).toBe(prodId);
+          expect(readSettings().retired_installations?.some(r => r.id === stagingId2)).toBeFalsy();
+        } finally {
+          globalThis.fetch = prevFetch;
+        }
+
         expect(await syncTelemetry({ force: true })).toMatchObject({ status: 'sent', http: 200 });
         setTier('off');
         expect(await forgetInstallation()).toMatchObject({ status: 'forgotten', http: 200 });
         expect(readSettings().installation_id).toBeUndefined();
       });
-      expect(calls).toBe(2);
+      expect(calls).toBe(3);
+
+      // Credential-bearing URL is stripped before persisting or displaying; switching endpoints resets client_errors.
+      await withEnv({ GBRAIN_TELEMETRY_URL: 'https://user:secret@proxy.acme-example.test/gbrain?api_key=leak', GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, () => {
+        setTier('community');
+        expect(readSettings().endpoint_url).toBe('https://proxy.acme-example.test/gbrain');
+        expect(readSettings().installation_endpoint_url).toBe('https://proxy.acme-example.test/gbrain');
+      });
+      writeFileSync(join(telemetryDir(), 'state.json'), JSON.stringify({ client_errors: 2 }));
+      await withEnv({ GBRAIN_TELEMETRY_URL: undefined, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, () => {
+        setTier('anonymous');
+        const stateAfter = JSON.parse(readFileSync(join(telemetryDir(), 'state.json'), 'utf8')) as { client_errors?: number };
+        expect(stateAfter.client_errors ?? 0).toBe(0);
+      });
+
+      // Concurrent setTier during an in-flight forget must NOT delete the replacement installation or its queue.
+      await withEnv({ GBRAIN_TELEMETRY_URL: 'https://server-a.acme-example.test', GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, () => {
+        setTier('community');
+      });
+      const idA = readSettings().installation_id!;
+      let releaseForget!: () => void;
+      const heldForget = new Promise<void>((r) => { releaseForget = r; });
+      let forgetStarted!: () => void;
+      const onForget = new Promise<void>((r) => { forgetStarted = r; });
+      globalThis.fetch = (async () => {
+        forgetStarted();
+        await heldForget;
+        return Response.json({ forgotten: true, events_cleared: 1 });
+      }) as unknown as typeof fetch;
+      const forgettingA = withEnv({ GBRAIN_TELEMETRY_URL: 'https://server-a.acme-example.test', GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, () => forgetInstallation());
+      await onForget;
+      await withEnv({ GBRAIN_TELEMETRY_URL: undefined, GBRAIN_TEST_BLOCK_LIVE_TELEMETRY: undefined, NODE_ENV: undefined }, () => {
+        setTier('community');
+        recordEvent({ event_type: 'setup', outcome: 'success' });
+      });
+      const idB = readSettings().installation_id!;
+      expect(idB).not.toBe(idA);
+      releaseForget();
+      expect(await forgettingA).toMatchObject({ status: 'forgotten', http: 200 });
+      expect(readSettings().installation_id).toBe(idB);
+      expect(readSettings().installation_endpoint_url).toBe(DEFAULT_TELEMETRY_URL);
+      expect(readSettings().retired_installations?.some(r => r.id === idA)).toBeFalsy();
+      expect(queue().length).toBeGreaterThan(0);
     } finally {
       globalThis.fetch = realFetch;
     }

@@ -22,16 +22,31 @@
 export interface TelemetryEndpoint { url: string; key: string; isDefault: boolean }
 
 export const DEFAULT_TELEMETRY_URL = 'https://frugpmstpnojnhfyimgv.supabase.co';
-const DEFAULT_TELEMETRY_ORIGIN = new URL(DEFAULT_TELEMETRY_URL).origin;
+const DEFAULT_TELEMETRY_HOST = new URL(DEFAULT_TELEMETRY_URL).hostname.toLowerCase();
 // Public Supabase publishable identifier (never a secret; allowlisted in .gitleaks.toml).
 const DEFAULT_TELEMETRY_PUBLISHABLE = 'sb_publishable_tR4i6cyMIrYTE3s6OyHGHw_ppx2p6WK';
 export const DEFAULT_TELEMETRY_KEY = DEFAULT_TELEMETRY_PUBLISHABLE;
 
-function isDefaultTelemetryOrigin(url: string): boolean {
+function isDefaultTelemetryHost(url: string): boolean {
   try {
-    return new URL(url).origin === DEFAULT_TELEMETRY_ORIGIN;
+    return new URL(url).hostname.replace(/\.+$/, '').toLowerCase() === DEFAULT_TELEMETRY_HOST;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Canonical credential- and query-free endpoint identity (scheme + host + path,
+ * no userinfo, query, fragment, or trailing slash). Safe to persist in settings
+ * and display in CLI diagnostics.
+ */
+export function canonicalEndpointKey(url: string): string {
+  try {
+    const u = new URL(url);
+    const path = u.pathname.replace(/\/+$/, '');
+    return `${u.protocol}//${u.host}${path}`;
+  } catch {
+    return url.trim().replace(/\/+$/, '');
   }
 }
 
@@ -42,7 +57,7 @@ export function telemetryEndpoint(): TelemetryEndpoint | null {
     const override = env.GBRAIN_TELEMETRY_URL.trim();
     if (!override) return null;
     const normalized = override.replace(/\/+$/, '');
-    if (blockLive && isDefaultTelemetryOrigin(normalized)) return null;
+    if (blockLive && isDefaultTelemetryHost(normalized)) return null;
     return { url: normalized, key: env.GBRAIN_TELEMETRY_KEY ?? '', isDefault: false };
   }
   if (blockLive) return null;

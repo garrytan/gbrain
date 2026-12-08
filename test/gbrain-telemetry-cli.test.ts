@@ -309,5 +309,18 @@ describe('gbrain telemetry CLI', () => {
     });
     const kept = JSON.parse((await runCli(['telemetry', '--json'], { home: customHome, env: customEnv })).stdout);
     expect(kept.installation_id).toBe(customId);
+
+    // Trusted ~/.gbrain/.env setting GBRAIN_TELEMETRY_URL="" disables the default live endpoint end to end, even after opt-in.
+    const dotenvHome = join(ROOT, 'dotenv-disabled');
+    const dotenvOpt = await runCli(['telemetry', 'anonymous', '--json'], { home: dotenvHome, env: unblockedEnv });
+    expect(dotenvOpt.exitCode).toBe(0);
+    mkdirSync(join(dotenvHome, '.gbrain'), { recursive: true });
+    writeFileSync(join(dotenvHome, '.gbrain', '.env'), 'GBRAIN_TELEMETRY_URL=""\n');
+    const dotenvStatus = await runCli(['telemetry', '--json'], { home: dotenvHome, env: unblockedEnv });
+    expect(dotenvStatus.exitCode).toBe(0);
+    expect(JSON.parse(dotenvStatus.stdout)).toMatchObject({ tier: 'anonymous', endpoint: null });
+    const dotenvSync = await runCli(['telemetry', 'sync', '--force', '--json'], { home: dotenvHome, env: unblockedEnv });
+    expect(dotenvSync.exitCode).toBe(0);
+    expect(JSON.parse(dotenvSync.stdout)).toMatchObject({ status: 'blocked' });
   }, 240_000);
 });

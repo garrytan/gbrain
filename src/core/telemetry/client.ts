@@ -27,7 +27,7 @@ import { configDir, isThinClient, loadConfigFileOnly, type GBrainConfig } from '
 import { VERSION } from '../../version.ts';
 import { isNewerVersion } from '../semver.ts';
 import enumsJson from './enums.json';
-import { DEFAULT_TELEMETRY_URL, telemetryEndpoint, type TelemetryEndpoint } from './endpoint.ts';
+import { canonicalEndpointKey, DEFAULT_TELEMETRY_URL, telemetryEndpoint, type TelemetryEndpoint } from './endpoint.ts';
 
 export type Tier = 'off' | 'anonymous' | 'community';
 export type Transport = 'none' | 'stdio' | 'http';
@@ -38,6 +38,11 @@ interface Bucket { consent_epoch?: number; command_counts?: CountMap; operation_
 type DayCounts = Record<string, Bucket>;
 
 /** epoch moves on every consent change and forget; a write captured under an older epoch is dropped. */
+export interface RetiredInstallation {
+  id: string;
+  endpoint_url: string | null;
+}
+
 export interface Settings {
   tier: Tier;
   installation_id?: string;
@@ -46,6 +51,7 @@ export interface Settings {
   epoch?: number;
   endpoint_url?: string;
   installation_endpoint_url?: string;
+  retired_installations?: RetiredInstallation[];
 }
 interface State { last_attempt_at?: string; last_sent_at?: string; last_status?: number | 'offline'; client_errors?: number }
 
@@ -203,10 +209,48 @@ const stillConsented = (epoch: number) => {
   const s = readSettings();
   return !forcedOff() && s.tier !== 'off' && epochOf(s) === epoch;
 };
-/** Implicit default fallback only acts on installs explicitly bound to that same default URL; explicit overrides always win. */
-const endpointMatchesConsent = (endpoint: TelemetryEndpoint, s: Settings): boolean => !endpoint.isDefault || s.endpoint_url === endpoint.url;
-const boundInstallationEndpoint = (s: Settings): string | null => s.installation_endpoint_url ?? s.endpoint_url ?? null;
-const endpointMatchesInstallation = (endpoint: TelemetryEndpoint, s: Settings): boolean => !endpoint.isDefault || boundInstallationEndpoint(s) === endpoint.url;
+const DEFAULT_CANONICAL_URL = canonicalEndpointKey(DEFAULT_TELEMETRY_URL);
+const MAX_RETIRED_INSTALLATIONS = 20;
+
+function isLoopbackUrl(url: string): boolean {
+  try {
+    const h = new URL(url).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    return h === '127.0.0.1' || h === 'localhost' || h === '::1';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Bidirectional endpoint binding:
+ * - Implicit default matches ONLY installs explicitly bound to DEFAULT_CANONICAL_URL.
+ * - Explicit overrides honor known bindings (default and non-loopback custom servers)
+ *   in both directions, while still allowing an explicit URL to identify an unbound
+ *   legacy install (bound === null) or a local loopback test stand-in on another port.
+ */
+function endpointMatchesBound(endpoint: TelemetryEndpoint, bound: string | null): boolean {
+  const canon = canonicalEndpointKey(endpoint.url);
+  if (endpoint.isDefault) return bound === canon;
+  if (bound === null) return true;
+  if (bound === canon) return true;
+  if (bound === DEFAULT_CANONICAL_URL) return false;
+  return isLoopbackUrl(bound) && isLoopbackUrl(canon);
+}
+
+const endpointMatchesConsent = (endpoint: TelemetryEndpoint, s: Settings): boolean =>
+  endpointMatchesBound(endpoint, s.endpoint_url ? canonicalEndpointKey(s.endpoint_url) : null);
+
+/** Unknown legacy ID ownership stays null — never inferred from current consent endpoint_url. */
+const boundInstallationEndpoint = (s: Settings): string | null =>
+  s.installation_endpoint_url ? canonicalEndpointKey(s.installation_endpoint_url) : null;
+
+const endpointMatchesInstallation = (endpoint: TelemetryEndpoint, s: Settings): boolean =>
+  endpointMatchesBound(endpoint, boundInstallationEndpoint(s));
+
+function preserveRetiredInstallation(list: readonly RetiredInstallation[] | undefined, id: string, endpointUrl: string | null): RetiredInstallation[] {
+  const kept = (list ?? []).filter(r => r.id !== id);
+  return [...kept, { id, endpoint_url: endpointUrl }].slice(-MAX_RETIRED_INSTALLATIONS);
+}
 
 let tierCache: { dir: string; tier: Tier; epoch: number; at: number } | null = null;
 function cachedTier(): { tier: Tier; epoch: number } {
@@ -245,21 +289,26 @@ function maxOnDiskEpoch(): number {
  */
 export function setTier(tier: Tier): Settings {
   const endpoint = telemetryEndpoint();
+  const canon = endpoint ? canonicalEndpointKey(endpoint.url) : null;
+  let resetRetryState = false;
   const next = updateSettings((s) => {
     const n: Settings = { ...s, tier, answered_at: new Date().toISOString() };
-    const endpointChanged = tier !== 'off' && !!endpoint && !!s.answered_at && s.endpoint_url !== endpoint.url;
-    if (tier !== 'off' && endpoint) n.endpoint_url = endpoint.url;
+    const prevConsentEp = s.endpoint_url ? canonicalEndpointKey(s.endpoint_url) : undefined;
+    const endpointChanged = tier !== 'off' && !!canon && !!s.answered_at && prevConsentEp !== canon;
+    resetRetryState = tier === 'off' || endpointChanged;
+    if (tier !== 'off' && canon) n.endpoint_url = canon;
     if (tier === 'community') {
       const boundIdEp = boundInstallationEndpoint(s);
-      const idCrossesDefault = !!endpoint && (
-        (endpoint.isDefault && boundIdEp !== endpoint.url)
-        || (!endpoint.isDefault && boundIdEp === DEFAULT_TELEMETRY_URL && endpoint.url !== DEFAULT_TELEMETRY_URL)
-      );
-      if (!n.installation_id || idCrossesDefault) {
+      const needFreshId = !n.installation_id || (!!endpoint && !endpointMatchesBound(endpoint, boundIdEp)) || (!!endpoint && boundIdEp === null && !!s.answered_at);
+      if (needFreshId) {
+        if (s.installation_id) {
+          n.retired_installations = preserveRetiredInstallation(s.retired_installations, s.installation_id, boundIdEp);
+        }
         n.installation_id = randomUUID();
-        if (endpoint) n.installation_endpoint_url = endpoint.url;
-      } else if (endpoint && !n.installation_endpoint_url) {
-        n.installation_endpoint_url = endpoint.url;
+        if (canon) n.installation_endpoint_url = canon;
+        else delete n.installation_endpoint_url;
+      } else if (canon && !n.installation_endpoint_url) {
+        n.installation_endpoint_url = canon;
       }
     }
     if (tier !== 'off') n.last_run_version ??= VERSION;
@@ -273,6 +322,10 @@ export function setTier(tier: Tier): Settings {
   }, true, (prev, n) => {
     if (epochOf(n) !== epochOf(prev) || !prev.answered_at) {
       clearFiles(tier === 'off' ? [...SENDABLE_FILES, 'pending.jsonl'] : SENDABLE_FILES);
+    }
+    if (resetRetryState && existsSync(file('state.json'))) {
+      const prevState = readJson<State>('state.json', {});
+      if (prevState.client_errors) writeJson('state.json', { ...prevState, client_errors: 0 });
     }
     if (tier === 'off' || forcedOff() || !endpoint) return;
     const now = Date.now();
@@ -709,9 +762,10 @@ export async function syncTelemetry(opts: { force?: boolean; now?: number } = {}
   if (currentTier() === 'off') return { status: 'off' };
   const endpoint = telemetryEndpoint();
   if (!endpoint) return { status: 'blocked' };
+  const canon = canonicalEndpointKey(endpoint.url);
   const initial = readSettings();
   if (!endpointMatchesConsent(endpoint, initial)) {
-    return { status: 'endpoint_mismatch', bound_endpoint: initial.endpoint_url ?? null, endpoint: endpoint.url };
+    return { status: 'endpoint_mismatch', bound_endpoint: initial.endpoint_url ? canonicalEndpointKey(initial.endpoint_url) : null, endpoint: canon };
   }
   flushCounts();
   const lock = acquire('sync.lock', 1);
@@ -722,10 +776,10 @@ export async function syncTelemetry(opts: { force?: boolean; now?: number } = {}
     let settings = readSettings();
     if (forcedOff() || settings.tier === 'off') return { status: 'off' };
     if (!endpointMatchesConsent(endpoint, settings)) {
-      return { status: 'endpoint_mismatch', bound_endpoint: settings.endpoint_url ?? null, endpoint: endpoint.url };
+      return { status: 'endpoint_mismatch', bound_endpoint: settings.endpoint_url ? canonicalEndpointKey(settings.endpoint_url) : null, endpoint: canon };
     }
     if (settings.tier === 'community' && !settings.installation_id) {
-      settings = updateSettings(s => (s.tier === 'community' && !s.installation_id ? { ...s, installation_id: randomUUID(), installation_endpoint_url: endpoint.url } : null), true) ?? readSettings();
+      settings = updateSettings(s => (s.tier === 'community' && !s.installation_id && endpointMatchesConsent(endpoint, s) ? { ...s, installation_id: randomUUID(), installation_endpoint_url: canon } : null), true) ?? readSettings();
       if (settings.tier === 'off') return { status: 'off' };
     }
     const queueLock = acquire('queue.lock', 50);
@@ -735,7 +789,7 @@ export async function syncTelemetry(opts: { force?: boolean; now?: number } = {}
       settings = readSettings();
       if (forcedOff() || settings.tier === 'off') return { status: 'off' };
       if (!endpointMatchesConsent(endpoint, settings)) {
-        return { status: 'endpoint_mismatch', bound_endpoint: settings.endpoint_url ?? null, endpoint: endpoint.url };
+        return { status: 'endpoint_mismatch', bound_endpoint: settings.endpoint_url ? canonicalEndpointKey(settings.endpoint_url) : null, endpoint: canon };
       }
       batch = buildBatch(settings, now);
     } finally {
@@ -760,7 +814,7 @@ export async function syncTelemetry(opts: { force?: boolean; now?: number } = {}
     try {
       const latest = readSettings();
       if (forcedOff() || latest.tier === 'off') return { status: 'off' };
-      if (!endpointMatchesConsent(endpoint, latest)) return { status: 'endpoint_mismatch', bound_endpoint: latest.endpoint_url ?? null, endpoint: endpoint.url };
+      if (!endpointMatchesConsent(endpoint, latest)) return { status: 'endpoint_mismatch', bound_endpoint: latest.endpoint_url ? canonicalEndpointKey(latest.endpoint_url) : null, endpoint: canon };
       if (epochOf(latest) !== epoch || latest.tier !== settings.tier || latest.installation_id !== settings.installation_id) return { status: 'busy' };
       try {
         reqPromise = fetch(`${endpoint.url}/functions/v1/gbrain-telemetry-ingest`, {
@@ -843,28 +897,60 @@ export type ForgetStatus = 'no_id' | 'blocked' | 'busy' | 'forgotten' | 'failed'
  * send window; refuses while a send holds sync.lock, so no in-flight post can
  * land after the server forgot the id. The tier is unchanged.
  */
+function pickForgetTarget(endpoint: TelemetryEndpoint, s: Settings): { kind: 'active' | 'retired'; id: string } | null {
+  const activeBound = boundInstallationEndpoint(s);
+  const retired = (s.retired_installations ?? []).filter((r): r is RetiredInstallation => Boolean(r && typeof r.id === 'string'));
+  if (s.installation_id && activeBound !== null && endpointMatchesBound(endpoint, activeBound)) {
+    return { kind: 'active', id: s.installation_id };
+  }
+  for (const r of retired) {
+    if (r.endpoint_url !== null && endpointMatchesBound(endpoint, canonicalEndpointKey(r.endpoint_url))) {
+      return { kind: 'retired', id: r.id };
+    }
+  }
+  if (s.installation_id && activeBound === null && endpointMatchesBound(endpoint, null)) {
+    return { kind: 'active', id: s.installation_id };
+  }
+  for (const r of retired) {
+    if (r.endpoint_url === null && endpointMatchesBound(endpoint, null)) {
+      return { kind: 'retired', id: r.id };
+    }
+  }
+  return null;
+}
+
+function firstBoundEndpointForMismatch(s: Settings): string | null {
+  if (s.installation_id) return boundInstallationEndpoint(s);
+  const first = (s.retired_installations ?? [])[0];
+  return first?.endpoint_url ? canonicalEndpointKey(first.endpoint_url) : null;
+}
+
 export async function forgetInstallation(): Promise<{ status: ForgetStatus; http?: number; events_cleared?: number; bound_endpoint?: string | null; endpoint?: string }> {
   const settings = readSettings();
-  if (!settings.installation_id) return { status: 'no_id' };
+  const hasAnyId = Boolean(settings.installation_id || (settings.retired_installations && settings.retired_installations.length > 0));
+  if (!hasAnyId) return { status: 'no_id' };
   const endpoint = telemetryEndpoint();
   if (!endpoint) return { status: 'blocked' };
-  if (!endpointMatchesInstallation(endpoint, settings)) {
-    return { status: 'endpoint_mismatch', bound_endpoint: boundInstallationEndpoint(settings), endpoint: endpoint.url };
+  const canon = canonicalEndpointKey(endpoint.url);
+  if (!pickForgetTarget(endpoint, settings)) {
+    return { status: 'endpoint_mismatch', bound_endpoint: firstBoundEndpointForMismatch(settings), endpoint: canon };
   }
   const lock = acquire('sync.lock', 1);
   if (!lock) return { status: 'busy' };
   try {
     const latest = readSettings();
-    if (!latest.installation_id) return { status: 'no_id' };
-    if (!endpointMatchesInstallation(endpoint, latest)) {
-      return { status: 'endpoint_mismatch', bound_endpoint: boundInstallationEndpoint(latest), endpoint: endpoint.url };
+    const stillHasAny = Boolean(latest.installation_id || (latest.retired_installations && latest.retired_installations.length > 0));
+    if (!stillHasAny) return { status: 'no_id' };
+    const target = pickForgetTarget(endpoint, latest);
+    if (!target) {
+      return { status: 'endpoint_mismatch', bound_endpoint: firstBoundEndpointForMismatch(latest), endpoint: canon };
     }
     let res: Response;
     try {
       res = await fetch(`${endpoint.url}/functions/v1/gbrain-telemetry-ingest`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', apikey: endpoint.key },
-        body: JSON.stringify({ forget: latest.installation_id }),
+        body: JSON.stringify({ forget: target.id }),
         signal: AbortSignal.timeout(10_000),
       });
     } catch {
@@ -872,7 +958,21 @@ export async function forgetInstallation(): Promise<{ status: ForgetStatus; http
     }
     const body = (await res.json().catch(() => ({}))) as Row;
     if (!res.ok || body.forgotten !== true) return { status: 'failed', http: res.status };
-    updateSettings(({ installation_id: _gone, installation_endpoint_url: _goneEp, ...rest }) => ({ ...rest, epoch: epochOf(rest as Settings) + 1 }), true, () => clearFiles(SENDABLE_FILES));
+    let clearedActive = false;
+    updateSettings((s) => {
+      const prevRetired = s.retired_installations ?? [];
+      const remaining = prevRetired.filter(r => r.id !== target.id);
+      if (s.installation_id === target.id) {
+        clearedActive = true;
+        const { installation_id: _gone, installation_endpoint_url: _goneEp, retired_installations: _oldRet, ...rest } = s;
+        return { ...rest, ...(remaining.length ? { retired_installations: remaining } : {}), epoch: epochOf(s) + 1 };
+      }
+      if (remaining.length === prevRetired.length) return null;
+      const { retired_installations: _oldRet, ...rest } = s;
+      return { ...rest, ...(remaining.length ? { retired_installations: remaining } : {}) };
+    }, true, () => {
+      if (clearedActive) clearFiles(SENDABLE_FILES);
+    });
     tierCache = null;
     return { status: 'forgotten', http: res.status, events_cleared: typeof body.events_cleared === 'number' ? body.events_cleared : 0 };
   } finally {
@@ -994,6 +1094,8 @@ export interface TelemetryStatus {
   last_sent_at: string | null;
   last_status: number | 'offline' | null;
   endpoint: string | null;
+  bound_endpoint: string | null;
+  endpoint_mismatch: boolean;
   dir: string;
 }
 
@@ -1001,23 +1103,28 @@ export function telemetryStatus(now = Date.now()): TelemetryStatus {
   const settings = readSettings();
   const state = readJson<State>('state.json', {});
   const endpoint = telemetryEndpoint();
+  const tier = currentTier();
   let host: string | null = null;
   try { host = endpoint ? new URL(endpoint.url).host : null; } catch { host = null; }
+  const boundEndpoint = settings.endpoint_url ? canonicalEndpointKey(settings.endpoint_url) : null;
+  const mismatch = tier !== 'off' && Boolean(endpoint) && !endpointMatchesConsent(endpoint!, settings);
   return {
-    tier: currentTier(),
+    tier,
     forced_off_by_env: forcedOff(),
     answered: !!settings.answered_at,
     installation_id: settings.installation_id ?? null,
-    queued_events: currentTier() === 'off' ? 0 : readQueue().filter(e => freshAt(now)(e) && rowEpoch(e) === epochOf(settings)).length,
+    queued_events: tier === 'off' ? 0 : readQueue().filter(e => freshAt(now)(e) && rowEpoch(e) === epochOf(settings)).length,
     held_events: heldEvents(now).length,
-    count_days: currentTier() === 'off' ? 0 : countDays().filter((day) => {
+    count_days: tier === 'off' ? 0 : countDays().filter((day) => {
       const stored = readJsonAt<DayCounts>(countFile(day), {});
       return Object.values(stored).some((b) => b && typeof b === 'object' && rowEpoch(b) === epochOf(settings));
     }).length,
     last_attempt_at: state.last_attempt_at ?? null,
     last_sent_at: state.last_sent_at ?? null,
     last_status: state.last_status ?? null,
-    endpoint: host,
+    endpoint: mismatch ? null : host,
+    bound_endpoint: boundEndpoint,
+    endpoint_mismatch: mismatch,
     dir: telemetryDir(),
   };
 }
