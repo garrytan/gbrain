@@ -242,7 +242,10 @@ describe('LocalStorage privateMode', () => {
       rmSync(symInTmp, { force: true });
     }
 
-    // 9. Existing 0o700 dir inside a world-writable parent WITHOUT sticky bit (0o777) is refused
+    // 9. Filesystem root '/' is refused before changing permissions
+    expect(() => new LocalStorage('/', { privateMode: true })).toThrow(StorageNotPrivateError);
+
+    // 10. Existing 0o700 dir inside a world-writable ancestor WITHOUT sticky bit (1 or 2 levels up) is refused
     const nonStickyParent = join(suiteRoot, 'non-sticky-parent');
     mkdirSync(nonStickyParent);
     chmodSync(nonStickyParent, 0o777);
@@ -250,6 +253,10 @@ describe('LocalStorage privateMode', () => {
     mkdirSync(childUnderNonSticky, { mode: 0o700 });
     chmodSync(childUnderNonSticky, 0o700);
     expect(() => new LocalStorage(childUnderNonSticky, { privateMode: true })).toThrow(StorageNotPrivateError);
+    const nestedUnderNonSticky = join(childUnderNonSticky, 'deep-leaf');
+    mkdirSync(nestedUnderNonSticky, { mode: 0o700 });
+    chmodSync(nestedUnderNonSticky, 0o700);
+    expect(() => new LocalStorage(nestedUnderNonSticky, { privateMode: true })).toThrow(StorageNotPrivateError);
 
     // 10. Existing 0o700 dir inside a world-writable parent WITH sticky bit (0o1777) is accepted
     const stickyParent = join(suiteRoot, 'sticky-parent');
@@ -337,24 +344,28 @@ describe('LocalStorage uploadExclusive, downloadBounded, listWithMeta', () => {
     expect(listPartialFiles(root)).toEqual([]);
   });
 
-  test('uploadExclusive falls back to wx direct write when hardlinks are unsupported (ENOTSUP)', async () => {
+  test('uploadExclusive rejects cleanly without leaving partial files when hardlinks are unsupported (ENOTSUP)', async () => {
     const linkSpy = spyOn(fs, 'linkSync').mockImplementation(() => {
       throw Object.assign(new Error('Operation not supported'), { code: 'ENOTSUP' });
     });
     try {
-      await storage.uploadExclusive('leases/no-hardlink.json', Buffer.from('first-writer'));
+      await expect(storage.uploadExclusive('leases/no-hardlink.json', Buffer.from('first-writer')))
+        .rejects.toThrow('requires filesystem hardlink support');
       expect(linkSpy).toHaveBeenCalledTimes(1);
-      expect((await storage.download('leases/no-hardlink.json')).toString('utf8')).toBe('first-writer');
-      if (IS_POSIX) expect(statSync(join(root, 'leases/no-hardlink.json')).mode & 0o777).toBe(0o600);
-      expect(listPartialFiles(root)).toEqual([]);
-
-      await expect(storage.uploadExclusive('leases/no-hardlink.json', Buffer.from('second-writer')))
-        .rejects.toBeInstanceOf(StorageAlreadyExistsError);
-      expect((await storage.download('leases/no-hardlink.json')).toString('utf8')).toBe('first-writer');
+      expect(existsSync(join(root, 'leases/no-hardlink.json'))).toBe(false);
       expect(listPartialFiles(root)).toEqual([]);
     } finally {
       linkSpy.mockRestore();
     }
+  });
+
+  test('private upload and uploadExclusive handle 240-byte basenames without exceeding NAME_MAX', async () => {
+    const longName = 'long/' + 'x'.repeat(236) + '.zst';
+    await storage.uploadExclusive(longName, Buffer.from('exclusive-long'));
+    expect((await storage.downloadBounded(longName, 64)).toString('utf8')).toBe('exclusive-long');
+    await storage.upload(longName, Buffer.from('updated-long'));
+    expect((await storage.downloadBounded(longName, 64)).toString('utf8')).toBe('updated-long');
+    expect(listPartialFiles(root)).toEqual([]);
   });
 
   test('uploadExclusive blocks traversal and root keys', async () => {
@@ -431,11 +442,14 @@ describe('LocalStorage uploadExclusive, downloadBounded, listWithMeta', () => {
     expect(await storage.listWithMeta('traces/missing')).toEqual([]);
     expect(await storage.listWithMeta('traces/ns-1/2026-12-07/a.zst')).toEqual([]);
 
-    // Stray .partial staging files are skipped while real dotfiles (.owner.json) remain listed
-    writeFileSync(join(root, 'traces/ns-1/.seg.zst.0123456789ab.partial'), 'in-flight');
+    // Stray .gbrain-stage.<24hex>.partial files are skipped, while real dotfiles and staging-shaped directories remain listed
+    writeFileSync(join(root, 'traces/ns-1/.gbrain-stage.0123456789abcdef01234567.partial'), 'in-flight');
+    mkdirSync(join(root, 'traces/ns-1/.gbrain-stage.abcdef0123456789abcdef01.partial'), { mode: 0o700 });
+    writeFileSync(join(root, 'traces/ns-1/.gbrain-stage.abcdef0123456789abcdef01.partial/real.zst'), 'ok');
     writeFileSync(join(root, 'traces/ns-1/.owner.json'), '{}');
-    const afterPartial = await storage.listWithMeta('traces/ns-1');
+    const afterPartial = await storage.listWithMeta('./traces/ns-1');
     expect(afterPartial.map(e => e.key)).toEqual([
+      'traces/ns-1/.gbrain-stage.abcdef0123456789abcdef01.partial/real.zst',
       'traces/ns-1/.owner.json',
       'traces/ns-1/2026-12-07/a.zst',
       'traces/ns-1/2026-12-08/conv-1/b.zst',
@@ -461,9 +475,18 @@ describe('LocalStorage uploadExclusive, downloadBounded, listWithMeta', () => {
       symlinkSync(join(root, 'sym-target-inside.txt'), join(root, 'sym-inside.txt'));
       await expect(storage.downloadBounded('sym-inside.txt', 1024)).rejects.toThrow('Path traversal blocked');
 
-      // 3. Symlinked parent directory pointing outside root
+      // 3. Symlinked parent directory pointing outside root or to sibling prefix inside root
       symlinkSync(outsideDir, join(root, 'sym-dir'));
       await expect(storage.downloadBounded('sym-dir/outside-secret.txt', 1024)).rejects.toThrow('Path traversal blocked');
+      await expect(storage.listWithMeta('sym-dir')).rejects.toThrow('Path traversal blocked');
+      await expect(storage.uploadExclusive('sym-dir/new.txt', Buffer.from('x'))).rejects.toThrow('Path traversal blocked');
+
+      await storage.upload('tenant-b/secret.txt', Buffer.from('tenant-b-data'));
+      mkdirSync(join(root, 'tenant-a'), { recursive: true, mode: 0o700 });
+      symlinkSync(join(root, 'tenant-b'), join(root, 'tenant-a/pivot'));
+      await expect(storage.downloadBounded('tenant-a/pivot/secret.txt', 1024)).rejects.toThrow('Path traversal blocked');
+      await expect(storage.listWithMeta('tenant-a/pivot')).rejects.toThrow('Path traversal blocked');
+      await expect(storage.uploadExclusive('tenant-a/pivot/pwn.txt', Buffer.from('x'))).rejects.toThrow('Path traversal blocked');
 
       // 4. Directory path rejected cleanly
       mkdirSync(join(root, 'sub-dir-only'), { recursive: true, mode: 0o700 });
@@ -638,21 +661,37 @@ describe('S3Storage uploadExclusive, downloadBounded, listWithMeta', () => {
     await new S3Storage(S3_CONFIG, matchClient).uploadExclusive('leases/claim', Buffer.from('MINE!'));
   });
 
-  test('uploadExclusive fails fast on pre-flight HeadObject 403 without sending PutObject', async () => {
+  test('uploadExclusive proceeds on pre-flight HeadObject 403 (AWS without s3:ListBucket) and maps 412+403 probe to StorageAlreadyExistsError', async () => {
+    let storedNonce: string | undefined;
+    let headCount = 0;
     const { client, sent } = stubS3Client(async cmd => {
-      if (cmd instanceof HeadObjectCommand) throw awsError('Forbidden', 403);
-      throw new Error('Unexpected command: ' + cmd.constructor.name);
+      if (cmd instanceof HeadObjectCommand) {
+        headCount++;
+        if (headCount === 1) throw awsError('Forbidden', 403);
+        return { Metadata: { 'gbrain-write-nonce': storedNonce! }, ETag: '"ok"', ContentLength: 2 };
+      }
+      if (cmd instanceof PutObjectCommand) {
+        expect(cmd.input.IfNoneMatch).toBe('*');
+        storedNonce = cmd.input.Metadata?.['gbrain-write-nonce'];
+        return { ETag: '"ok"' };
+      }
+      throw new Error('Unexpected command');
     });
-    let err: unknown;
-    try {
-      await new S3Storage(S3_CONFIG, client).uploadExclusive('traces/v1/ns-1/new.zst', Buffer.from('ok'));
-    } catch (e) {
-      err = e;
-    }
-    expect(isStorageAlreadyExistsError(err)).toBe(false);
-    expect((err as Error).name).toBe('Forbidden');
-    expect(sent.length).toBe(1);
-    expect(sent[0]!.command).toBeInstanceOf(HeadObjectCommand);
+    await new S3Storage(S3_CONFIG, client).uploadExclusive('traces/v1/ns-1/new.zst', Buffer.from('ok'));
+    expect(sent.map(s => s.command.constructor.name)).toEqual([
+      'HeadObjectCommand',
+      'PutObjectCommand',
+      'HeadObjectCommand',
+    ]);
+
+    // 412 PreconditionFailed followed by 403 probe still maps cleanly to StorageAlreadyExistsError
+    const { client: c412Forbid } = stubS3Client(async cmd => {
+      if (cmd instanceof HeadObjectCommand) throw awsError('Forbidden', 403);
+      if (cmd instanceof PutObjectCommand) throw awsError('PreconditionFailed', 412);
+      throw new Error('Unexpected command');
+    });
+    await expect(new S3Storage(S3_CONFIG, c412Forbid).uploadExclusive('traces/v1/ns-1/dup.zst', Buffer.from('ok')))
+      .rejects.toBeInstanceOf(StorageAlreadyExistsError);
   });
 
   test('uploadExclusive throws indeterminate error (not StorageAlreadyExistsError) when post-PUT read-back returns 404', async () => {
@@ -936,18 +975,30 @@ describe('SupabaseStorage uploadExclusive, downloadBounded, listWithMeta', () =>
     await expect(plainDupStorage.uploadExclusive('traces/huge-plain-dup.bin', new Uint8Array(100 * 1024 * 1024)))
       .rejects.toBeInstanceOf(StorageAlreadyExistsError);
 
-    // URL segment encoding preserves '/' while encoding '#', '?', '%'
+    // Unified URL segment encoding across upload, uploadExclusive, download, downloadBounded, exists, and getUrl
     const encodedUrls: string[] = [];
     const encStorage = new SupabaseStorage(SUPABASE_CONFIG, async (url) => {
       encodedUrls.push(url);
+      if (url.includes('/object/sign/')) return new Response(null, { status: 400 });
       return new Response(new Uint8Array([1, 2]), { status: 200, headers: { 'content-length': '2' } });
     });
-    await encStorage.uploadExclusive('traces/a#1?b=2%20c.zst', Buffer.from('ok'));
-    await encStorage.downloadBounded('traces/a#1?b=2%20c.zst', 10);
-    expect(encodedUrls).toEqual([
-      SUPABASE_URL + '/storage/v1/object/' + SUPABASE_BUCKET + '/traces/a%231%3Fb%3D2%2520c.zst',
-      SUPABASE_URL + '/storage/v1/object/' + SUPABASE_BUCKET + '/traces/a%231%3Fb%3D2%2520c.zst',
-    ]);
+    const specialKey = 'traces/a#1?b=2%20c.zst';
+    const expectedObjUrl = SUPABASE_URL + '/storage/v1/object/' + SUPABASE_BUCKET + '/traces/a%231%3Fb%3D2%2520c.zst';
+    await encStorage.upload(specialKey, Buffer.from('ok'));
+    await encStorage.uploadExclusive(specialKey, Buffer.from('ok'));
+    await encStorage.download(specialKey);
+    await encStorage.downloadBounded(specialKey, 10);
+    await encStorage.exists(specialKey);
+    const pubFallbackUrl = await encStorage.getUrl(specialKey);
+    expect(encodedUrls.slice(0, 5)).toEqual([expectedObjUrl, expectedObjUrl, expectedObjUrl, expectedObjUrl, expectedObjUrl]);
+    expect(encodedUrls[5]).toBe(SUPABASE_URL + '/storage/v1/object/sign/' + SUPABASE_BUCKET + '/traces/a%231%3Fb%3D2%2520c.zst');
+    expect(pubFallbackUrl).toBe(SUPABASE_URL + '/storage/v1/object/public/' + SUPABASE_BUCKET + '/traces/a%231%3Fb%3D2%2520c.zst');
+
+    // Dot segments and empty/root paths are rejected before URL construction
+    for (const badPath of ['../other-bucket/secret', 'a/../b', 'a/./b', '.', '..', '/abs', 'a//b']) {
+      await expect(encStorage.uploadExclusive(badPath, Buffer.from('x'))).rejects.toThrow(/Path traversal blocked|Invalid Supabase/);
+      await expect(encStorage.downloadBounded(badPath, 10)).rejects.toThrow(/Path traversal blocked|Invalid Supabase/);
+    }
   });
 
   test('downloadBounded aborts on Content-Length > maxBytes and mid-stream without buffering full payload', async () => {
@@ -1174,6 +1225,26 @@ describe('readBoundedStream safety', () => {
     await expect(readBoundedStream(failingIter(), 'fail-iter', 100, () => { abortedIterErr = true; }))
       .rejects.toThrow('socket closed');
     expect(abortedIterErr).toBe(true);
+
+    // 4. Cap breach calls onAbort BEFORE cancel so a cancel waiting on AbortSignal never deadlocks
+    const ac = new AbortController();
+    let cancelSawAborted = false;
+    const cancelWaitsForAbort = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(16));
+      },
+      cancel() {
+        cancelSawAborted = ac.signal.aborted;
+        return new Promise<void>(resolve => {
+          if (ac.signal.aborted) resolve();
+          else ac.signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+      },
+    });
+    await expect(readBoundedStream(cancelWaitsForAbort, 'abort-order', 4, () => ac.abort()))
+      .rejects.toBeInstanceOf(StorageObjectTooLargeError);
+    expect(ac.signal.aborted).toBe(true);
+    expect(cancelSawAborted).toBe(true);
   });
 });
 

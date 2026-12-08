@@ -39,6 +39,12 @@ function isS3NotFoundError(err: unknown): boolean {
   return e.name === 'NotFound' || e.name === 'NoSuchKey' || e.Code === 'NotFound' || e.Code === 'NoSuchKey' || e.$metadata?.httpStatusCode === 404;
 }
 
+function isS3ForbiddenError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
+  return e.name === 'Forbidden' || e.name === 'AccessDenied' || e.Code === 'Forbidden' || e.Code === 'AccessDenied' || e.$metadata?.httpStatusCode === 403;
+}
+
 function isS3PreconditionFailed(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const e = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
@@ -185,6 +191,11 @@ export class S3Storage implements StorageBackend {
     }
   }
 
+  /**
+   * Create an object exclusively via `IfNoneMatch: '*'` plus write-nonce read-back verification.
+   * Requires `s3:PutObject` and `s3:GetObject`; `s3:ListBucket` is optional (AWS returns 403
+   * instead of 404 when HEADing a missing key without `s3:ListBucket`).
+   */
   async uploadExclusive(path: string, data: Buffer | Uint8Array, contentType?: string): Promise<void> {
     const body = Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
     const nonce = randomBytes(16).toString('hex');
@@ -194,7 +205,7 @@ export class S3Storage implements StorageBackend {
       await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: path }));
       alreadyExists = true;
     } catch (err) {
-      if (!isS3NotFoundError(err)) throw err;
+      if (!isS3NotFoundError(err) && !isS3ForbiddenError(err)) throw err;
     }
     if (alreadyExists) throw new StorageAlreadyExistsError(path);
 
@@ -218,7 +229,7 @@ export class S3Storage implements StorageBackend {
         try {
           probeRes = await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: path }));
         } catch (probeErr) {
-          if (isS3NotFoundError(probeErr)) {
+          if (isS3NotFoundError(probeErr) || isS3ForbiddenError(probeErr)) {
             if (is412) throw new StorageAlreadyExistsError(path);
             throw err;
           }

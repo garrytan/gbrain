@@ -141,16 +141,19 @@ function destroyStreamSafe(body: unknown): void {
 }
 
 export async function abortStreamBody(body: unknown, onAbort?: () => void): Promise<void> {
+  onAbort?.();
   if (body && typeof body === 'object' && typeof (body as { cancel?: unknown }).cancel === 'function') {
     try {
-      await (body as { cancel: () => Promise<void> | void }).cancel();
+      const p = (body as { cancel: () => Promise<void> | void }).cancel();
+      if (p && typeof (p as Promise<void>).catch === 'function') {
+        void (p as Promise<void>).catch(() => {});
+      }
     } catch {
       // Best-effort cancel on over-cap body.
     }
   } else {
     destroyStreamSafe(body);
   }
-  onAbort?.();
 }
 
 /**
@@ -193,8 +196,8 @@ export async function readBoundedStream(
         if (!value || value.byteLength === 0) continue;
         total += value.byteLength;
         if (total > maxBytes) {
-          await cancelReaderSafe(reader);
           onAbort?.();
+          void cancelReaderSafe(reader);
           throw new StorageObjectTooLargeError(path, maxBytes, total);
         }
         // Copy accepted chunk so producer-reused buffers cannot corrupt earlier chunks.
@@ -203,8 +206,8 @@ export async function readBoundedStream(
       return Buffer.concat(chunks, total);
     } catch (err) {
       if (!isStorageObjectTooLargeError(err)) {
-        await cancelReaderSafe(reader);
         onAbort?.();
+        void cancelReaderSafe(reader);
       }
       throw err;
     } finally {
@@ -220,17 +223,17 @@ export async function readBoundedStream(
         const step = await iter.next();
         if (step.done) break;
         const raw = step.value;
-        // Copy accepted chunk so producer-reused buffers cannot corrupt earlier chunks.
-        const buf = typeof raw === 'string' ? Buffer.from(raw) : Buffer.from(raw);
-        if (buf.byteLength === 0) continue;
-        total += buf.byteLength;
+        const rawLen = typeof raw === 'string' ? Buffer.byteLength(raw) : raw.byteLength;
+        if (rawLen === 0) continue;
+        total += rawLen;
         if (total > maxBytes) {
           onAbort?.();
           destroyStreamSafe(streamBody);
           await closeIteratorSafe(iter);
           throw new StorageObjectTooLargeError(path, maxBytes, total);
         }
-        chunks.push(buf);
+        // Copy accepted chunk after cap check so over-cap chunks never allocate and reused buffers cannot alias.
+        chunks.push(typeof raw === 'string' ? Buffer.from(raw) : Buffer.from(raw));
       }
       return Buffer.concat(chunks, total);
     } catch (err) {

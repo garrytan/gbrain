@@ -1,6 +1,6 @@
-import { chmodSync, closeSync, constants as fsConstants, createReadStream, createWriteStream, fchmodSync, fstatSync, linkSync, lstatSync, openSync, readFileSync, readSync, statSync, writeFileSync, writeSync, unlinkSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, type Stats } from 'fs';
+import { chmodSync, closeSync, constants as fsConstants, createReadStream, createWriteStream, fstatSync, linkSync, lstatSync, openSync, readFileSync, readSync, statSync, writeFileSync, unlinkSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, type Stats } from 'fs';
 import { pipeline } from 'stream/promises';
-import { join, dirname, resolve, basename, relative, sep } from 'path';
+import { join, dirname, resolve, relative, sep } from 'path';
 import { createHash, randomBytes } from 'crypto';
 import {
   fileChangedDuringUpload,
@@ -23,7 +23,7 @@ export interface LocalStorageOptions {
 
 const SHARED_WORLD_WRITABLE_ROOTS = new Set(['/tmp', '/private/tmp', '/var/tmp', '/private/var/tmp']);
 const BOUNDED_READ_CHUNK_BYTES = 64 * 1024;
-const PARTIAL_FILE_RE = /^\..+\.[0-9a-f]{12}\.partial$/;
+const PARTIAL_FILE_RE = /^\.gbrain-stage\.[0-9a-f]{24}\.partial$/;
 
 function isWorldWritable(mode: number): boolean {
   return process.platform !== 'win32' && (mode & 0o002) !== 0;
@@ -81,10 +81,43 @@ function createOrTightenPrivateDir(target: string): void {
   if (process.platform !== 'win32') chmodSync(target, 0o700);
 }
 
+function assertPrivateAncestors(basePath: string, canonicalDir: string, leafSt: Stats): void {
+  if (process.platform === 'win32') return;
+  const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+  let childPath = canonicalDir;
+  let childSt = leafSt;
+  while (true) {
+    const parent = dirname(childPath);
+    if (parent === childPath) break;
+    const parentSt = statSync(parent);
+    const sticky = (parentSt.mode & 0o1000) !== 0;
+    if (isWorldWritable(parentSt.mode)) {
+      if (!sticky) {
+        throw new StorageNotPrivateError(basePath, `ancestor ${parent} is world-writable without sticky bit`);
+      }
+      if ((childSt.mode & 0o077) !== 0) {
+        throw new StorageNotPrivateError(basePath, `directory inside world-writable ancestor ${parent} has non-private mode 0${(childSt.mode & 0o7777).toString(8)}`);
+      }
+      if (uid !== undefined && childSt.uid !== uid) {
+        throw new StorageNotPrivateError(basePath, `directory inside world-writable ancestor ${parent} is not owned by the current user`);
+      }
+    } else if ((parentSt.mode & 0o020) !== 0 && !sticky && uid !== undefined && parentSt.uid !== uid) {
+      throw new StorageNotPrivateError(basePath, `ancestor ${parent} is group-writable without sticky bit`);
+    }
+    childPath = parent;
+    childSt = parentSt;
+  }
+}
+
 function initPrivateBasePath(basePath: string): string {
   const resolved = resolve(basePath);
-  if (process.platform !== 'win32' && SHARED_WORLD_WRITABLE_ROOTS.has(resolved)) {
-    throw new StorageNotPrivateError(basePath, 'refusing world-writable temporary root');
+  if (process.platform !== 'win32') {
+    if (dirname(resolved) === resolved) {
+      throw new StorageNotPrivateError(basePath, 'refusing filesystem root as private storage base');
+    }
+    if (SHARED_WORLD_WRITABLE_ROOTS.has(resolved)) {
+      throw new StorageNotPrivateError(basePath, 'refusing world-writable temporary root');
+    }
   }
 
   const existing = tryLstat(resolved);
@@ -101,6 +134,9 @@ function initPrivateBasePath(basePath: string): string {
       throw new StorageNotPrivateError(basePath, 'base path is not a directory');
     }
     if (process.platform !== 'win32') {
+      if (dirname(canonical) === canonical) {
+        throw new StorageNotPrivateError(basePath, 'refusing filesystem root as private storage base');
+      }
       if (SHARED_WORLD_WRITABLE_ROOTS.has(canonical)) {
         throw new StorageNotPrivateError(basePath, 'refusing world-writable temporary root');
       }
@@ -110,18 +146,7 @@ function initPrivateBasePath(basePath: string): string {
       if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
         throw new StorageNotPrivateError(basePath, 'base path is not owned by the current user');
       }
-      const parent = dirname(canonical);
-      if (parent !== canonical) {
-        const parentSt = statSync(parent);
-        if (isWorldWritable(parentSt.mode)) {
-          if ((parentSt.mode & 0o1000) === 0) {
-            throw new StorageNotPrivateError(basePath, 'base path parent is world-writable without sticky bit');
-          }
-          if ((st.mode & 0o077) !== 0) {
-            throw new StorageNotPrivateError(basePath, `base path inside world-writable directory has non-private mode 0${(st.mode & 0o7777).toString(8)}`);
-          }
-        }
-      }
+      assertPrivateAncestors(basePath, canonical, st);
       chmodSync(canonical, 0o700);
     }
     return canonical;
@@ -151,6 +176,7 @@ function initPrivateBasePath(basePath: string): string {
     if (SHARED_WORLD_WRITABLE_ROOTS.has(ancestorCanonical) || isWorldWritable(ancestorSt.mode)) {
       throw new StorageNotPrivateError(basePath, `refusing to create private storage inside world-writable directory ${ancestorCanonical}`);
     }
+    assertPrivateAncestors(basePath, ancestorCanonical, ancestorSt);
   }
   for (let i = missing.length - 1; i >= 0; i--) {
     createOrTightenPrivateDir(missing[i]!);
@@ -193,8 +219,25 @@ export class LocalStorage implements StorageBackend {
   }
 
   private partialPath(full: string): string {
-    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- full is containedKey() under the storage root; the partial is its sibling named from its basename and random hex
-    return join(dirname(full), `.${basename(full)}.${randomBytes(6).toString('hex')}.partial`);
+    // Fixed 38-byte staging name stays under NAME_MAX=255 regardless of destination basename length.
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- full is containedKey() under canonicalBase; random hex sibling stays in the same directory
+    return join(dirname(full), `.gbrain-stage.${randomBytes(12).toString('hex')}.partial`);
+  }
+
+  private assertNoSymlinkSegments(fullPath: string, originalPath: string): void {
+    const rel = relative(this.canonicalBase, fullPath);
+    if (!rel || rel === '.') return;
+    let cur = this.canonicalBase;
+    for (const part of rel.split(sep)) {
+      if (!part || part === '.') continue;
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- walking validated relative segments under canonicalBase
+      cur = join(cur, part);
+      const st = tryLstat(cur);
+      if (!st) break;
+      if (st.isSymbolicLink()) {
+        throw new Error('Path traversal blocked: symlink refused at ' + originalPath);
+      }
+    }
   }
 
   private ensureDir(dir: string): void {
@@ -262,6 +305,7 @@ export class LocalStorage implements StorageBackend {
 
   async uploadExclusive(path: string, data: Buffer | Uint8Array, _contentType?: string): Promise<void> {
     const full = this.containedKey(path);
+    this.assertNoSymlinkSegments(full, path);
     this.ensureDir(dirname(full));
     const partial = this.partialPath(full);
     try {
@@ -273,30 +317,7 @@ export class LocalStorage implements StorageBackend {
         const code = (err as NodeJS.ErrnoException).code;
         if (code === 'EEXIST') throw new StorageAlreadyExistsError(path);
         if (code === 'EPERM' || code === 'ENOTSUP' || code === 'ENOSYS') {
-          const mode = this.privateMode ? 0o600 : 0o666;
-          let fd: number;
-          try {
-            fd = openSync(full, 'wx', mode);
-          } catch (wxErr) {
-            if ((wxErr as NodeJS.ErrnoException).code === 'EEXIST') throw new StorageAlreadyExistsError(path);
-            throw wxErr;
-          }
-          let written = false;
-          try {
-            if (this.privateMode && process.platform !== 'win32') fchmodSync(fd, 0o600);
-            const buf = Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-            let offset = 0;
-            while (offset < buf.byteLength) {
-              const n = writeSync(fd, buf, offset, buf.byteLength - offset);
-              if (n <= 0) throw new Error(`Short write while storing ${path}`);
-              offset += n;
-            }
-            written = true;
-          } finally {
-            closeSync(fd);
-            if (!written) rmSync(full, { force: true });
-          }
-          return;
+          throw new Error(`LocalStorage.uploadExclusive requires filesystem hardlink support (${code}): ${path}`);
         }
         throw err;
       }
@@ -308,18 +329,7 @@ export class LocalStorage implements StorageBackend {
   async downloadBounded(path: string, maxBytes: number): Promise<Buffer> {
     validateMaxBytes(maxBytes);
     const full = this.containedKey(path);
-    let parentReal: string;
-    try {
-      parentReal = realpathSync(dirname(full));
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-        throw new Error(`File not found in storage: ${path}`);
-      }
-      throw err;
-    }
-    if (parentReal !== this.canonicalBase && !parentReal.startsWith(this.canonicalBase + '/')) {
-      throw new Error('Path traversal blocked: ' + path + ' resolves outside storage root');
-    }
+    this.assertNoSymlinkSegments(dirname(full), path);
     const openFlags = process.platform !== 'win32'
       ? (fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
       : fsConstants.O_RDONLY;
@@ -392,19 +402,20 @@ export class LocalStorage implements StorageBackend {
 
   async listWithMeta(prefix: string): Promise<StorageObjectMeta[]> {
     const dir = this.contained(prefix);
-    const cleanPrefix = prefix.replace(/\/+$/, '');
+    this.assertNoSymlinkSegments(dir, prefix);
     const dirStat = tryLstat(dir);
     if (!dirStat || !dirStat.isDirectory()) return [];
+    const cleanPrefix = relative(this.canonicalBase, dir).split(sep).join('/');
     const results: StorageObjectMeta[] = [];
     const walk = (d: string, rel: string) => {
       for (const entry of readdirSync(d, { withFileTypes: true })) {
-        if (PARTIAL_FILE_RE.test(entry.name)) continue;
         const entryRel = rel ? `${rel}/${entry.name}` : entry.name;
         // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- d is contained() under canonicalBase and entry.name comes from readdirSync
         const fullEntry = join(d, entry.name);
         if (entry.isDirectory()) {
           walk(fullEntry, entryRel);
         } else if (entry.isFile()) {
+          if (PARTIAL_FILE_RE.test(entry.name)) continue;
           const st = tryStat(fullEntry);
           if (!st) continue;
           results.push({
