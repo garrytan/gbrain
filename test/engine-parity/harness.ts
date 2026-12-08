@@ -328,6 +328,10 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
   const selected: ParityBackend[] = [...backends, ...(rustArmRequested() ? ['rust' as const] : [])];
   const testFile = callerTestFile(new Error().stack);
   const tally: RustTally = { compared: 0, refused: 0, diverged: 0 };
+  const sqlTally = {
+    pglite: { served: 0, refused: 0, skipped: 0 },
+    postgres: { served: 0, refused: 0, skipped: 0 },
+  };
   beforeAll(async () => {
     const opened: ParityArm[] = [];
     try {
@@ -342,6 +346,11 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
     const closing = arms;
     arms = [];
     for (const arm of closing) await arm.close();
+    for (const backend of ['pglite', 'postgres'] as const) {
+      if (!closing.some(arm => arm.backend === backend)) continue;
+      const counts = sqlTally[backend];
+      console.log(`[${backend} arm] ${testFile}: ${counts.served} served, ${counts.refused} typed refusals, ${counts.skipped} capability exclusions`);
+    }
     if (closing.some((arm) => arm.backend === 'rust')) {
       console.log(`[rust arm] ${testFile}: ${tally.compared} equal to PGLite, ${tally.refused} stopped on a typed refusal, ${tally.diverged} expected divergences`);
     }
@@ -364,7 +373,10 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
           },
         };
         const runs = armHas(arm.backend, opts.requires);
-        if (!runs && missingCapability(opts.requires!).kind === 'n/a') continue;
+        if (!runs && missingCapability(opts.requires!).kind === 'n/a') {
+          if (arm.backend !== 'rust') sqlTally[arm.backend].skipped++;
+          continue;
+        }
         if (arm.backend === 'rust') {
           const divergence = readDivergences().find((row) => row.file === testFile && row.name === name);
           try {
@@ -382,6 +394,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
             const refusal = await scenario(recordingEngine(arm.engine, calls), arm.backend, ctx).then(() => null, (e: unknown) => e);
             expect({ backend: arm.backend, refused: isCapabilityRefusal(refusal, opts.requires!) })
               .toEqual({ backend: arm.backend, refused: true });
+            sqlTally[arm.backend].refused++;
             continue;
           }
           value = await scenario(recordingEngine(arm.engine, calls), arm.backend, ctx);
@@ -395,6 +408,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
         const missing = opts.methods.filter((m) => !calls.has(m));
         expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
         results.push({ backend: arm.backend, value });
+        sqlTally[arm.backend].served++;
       }
       const [first, ...rest] = results;
       for (const other of rest) {

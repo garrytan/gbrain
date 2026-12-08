@@ -232,10 +232,51 @@ function facadeDeclarationMoveEquivalences(program: ts.Program, checker: ts.Type
       const member = engine && checker.getPropertyOfType(engine, method);
       if (!member) continue;
       const type = checker.getTypeOfSymbolAtLocation(member, member.valueDeclaration ?? member.declarations?.[0]!);
-      if (checker.isTypeAssignableTo(type, brainType) && checker.isTypeAssignableTo(brainType, type)) out.add(`${subpath}\0${name}\0${method}`);
+      if (equivalentMethodContracts(checker, type, brainType)) out.add(`${subpath}\0${name}\0${method}`);
     }
   }
   return out;
+}
+
+/**
+ * Unlike function-property assignability, TypeScript treats method parameters
+ * bivariantly. Compare each signature contract directly so a facade cannot
+ * hide a narrowed method parameter behind a declaration-move equivalence.
+ */
+export function equivalentMethodContracts(checker: ts.TypeChecker, left: ts.Type, right: ts.Type): boolean {
+  const leftSignatures = checker.getSignaturesOfType(left, ts.SignatureKind.Call);
+  const rightSignatures = checker.getSignaturesOfType(right, ts.SignatureKind.Call);
+  return leftSignatures.length === rightSignatures.length && leftSignatures.every((signature, index) =>
+    equivalentSignatureContract(checker, signature, rightSignatures[index]!));
+}
+
+function equivalentSignatureContract(checker: ts.TypeChecker, left: ts.Signature, right: ts.Signature): boolean {
+  if (
+    left.parameters.length !== right.parameters.length ||
+    left.minArgumentCount !== right.minArgumentCount ||
+    left.hasRestParameter !== right.hasRestParameter ||
+    (left.typeParameters?.length ?? 0) !== (right.typeParameters?.length ?? 0)
+  ) return false;
+  for (let index = 0; index < left.parameters.length; index++) {
+    if (!equivalentSymbolType(checker, left.parameters[index]!, right.parameters[index]!)) return false;
+  }
+  for (let index = 0; index < (left.typeParameters?.length ?? 0); index++) {
+    const leftConstraint = checker.getBaseConstraintOfType(left.typeParameters![index]!);
+    const rightConstraint = checker.getBaseConstraintOfType(right.typeParameters![index]!);
+    if (!equivalentTypes(checker, leftConstraint, rightConstraint)) return false;
+  }
+  return equivalentTypes(checker, checker.getReturnTypeOfSignature(left), checker.getReturnTypeOfSignature(right));
+}
+
+function equivalentSymbolType(checker: ts.TypeChecker, left: ts.Symbol, right: ts.Symbol): boolean {
+  const leftAt = left.valueDeclaration ?? left.declarations?.[0];
+  const rightAt = right.valueDeclaration ?? right.declarations?.[0];
+  if (!leftAt || !rightAt) return false;
+  return equivalentTypes(checker, checker.getTypeOfSymbolAtLocation(left, leftAt), checker.getTypeOfSymbolAtLocation(right, rightAt));
+}
+
+function equivalentTypes(checker: ts.TypeChecker, left: ts.Type | undefined, right: ts.Type | undefined): boolean {
+  return left === right || Boolean(left && right && checker.isTypeAssignableTo(left, right) && checker.isTypeAssignableTo(right, left));
 }
 
 function exportedType(program: ts.Program, checker: ts.TypeChecker, file: string, name: string): ts.Type | undefined {
