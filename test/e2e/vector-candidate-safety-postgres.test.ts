@@ -89,6 +89,7 @@ import type { SearchOpts } from '../../src/core/types.ts';
     capability.vectorIterativeScan = Promise.resolve(false);
     await engine.executeRaw('SET enable_seqscan = off');
     await engine.executeRaw('SET enable_sort = off');
+    await engine.executeRaw("SET hnsw.iterative_scan = 'off'");
     try {
       const events: unknown[] = [];
       const hits = await engine.searchVector(candidateVector, { ...opts, onVectorPoolMeta: meta => events.push(meta) });
@@ -103,6 +104,7 @@ import type { SearchOpts } from '../../src/core/types.ts';
       capability.vectorIterativeScan = previous;
       await engine.executeRaw('RESET enable_seqscan');
       await engine.executeRaw('RESET enable_sort');
+      await engine.executeRaw('RESET hnsw.iterative_scan');
     }
   }, 60_000);
 
@@ -167,6 +169,7 @@ import type { SearchOpts } from '../../src/core/types.ts';
     capability.vectorIterativeScan = Promise.resolve(false);
     await engine.executeRaw('SET enable_seqscan = off');
     await engine.executeRaw('SET enable_sort = off');
+    await engine.executeRaw("SET hnsw.iterative_scan = 'off'");
     delayExact = true;
     try {
       const events: Array<{ reason?: string; exactFallback?: boolean }> = [];
@@ -183,6 +186,7 @@ import type { SearchOpts } from '../../src/core/types.ts';
       capability.vectorIterativeScan = previous;
       await engine.executeRaw('RESET enable_seqscan');
       await engine.executeRaw('RESET enable_sort');
+      await engine.executeRaw('RESET hnsw.iterative_scan');
     }
   }, 30_000);
 });
