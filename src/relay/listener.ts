@@ -1,0 +1,613 @@
+/**
+ * Harness-agnostic outbound relay listener (`gbrain relay listen --harness <id>`).
+ *
+ * Connects to the relay control plane via the mode-0600 Unix-domain socket
+ * (`UpstreamIpcClient`) or an injected `RelayStore`, routes typed
+ * `bobochang.*.v1` intents deterministically through an `UpstreamHarnessAdapter`
+ * (ZERO LLM calls), and runs the periodic GHome `resolved.json` reconciler so
+ * parent approvals are never stranded while honoring the 10-minute
+ * `undoable_until` undo window.
+ */
+import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { relaySanitize } from './sanitize.ts';
+import { validateIntentPayload } from './schema.ts';
+import { assertPrivateFile } from './store-sqlite-open.ts';
+import type {
+  ChoreListPayload,
+  GamesAllowlistPayload,
+  RelayAwaitingParentCursor,
+  RelayIntentName,
+  RelayReconcilerRecord,
+  RelayStarBalance,
+  RelayStore,
+  RelayUpstreamRespondInput,
+  RelayUpstreamStatus,
+  RelayUpstreamWorkItem,
+  RewardsBalanceResponse,
+  ScheduleSyncResponse,
+} from './types.ts';
+import { validateUpstreamResponse, type UpstreamIpcClient } from './upstream-ipc.ts';
+import {
+  reconcileResolvedEntries,
+  type ReconcilePassSummary,
+  type ReconcilerBackend,
+} from './harness/ghome-reconciler.ts';
+import {
+  buildTriageCardFromWork,
+  OpenClawAdapter,
+  type OpenClawAdapterOptions,
+} from './harness/openclaw-adapter.ts';
+import type { UpstreamHarnessAdapter } from './harness/types.ts';
+
+export const SUPPORTED_RELAY_HARNESSES = ['openclaw'] as const;
+export type SupportedRelayHarness = (typeof SUPPORTED_RELAY_HARNESSES)[number];
+
+/** Intents routed deterministically into parent triage cards (`awaiting_parent`). */
+export const PARENT_TRIAGED_INTENTS: ReadonlySet<RelayIntentName> = new Set<RelayIntentName>([
+  'bobochang.youtube.channel_request.v1',
+  'bobochang.chore.checkin.v1',
+  'bobochang.reward.redeem.v1',
+  'bobochang.watch_digest.submit.v1',
+  'bobochang.crisis.alert.v1',
+  'bobochang.ask_dad.note.v1',
+  'bobochang.youtube.steering_action.v1',
+]);
+
+export interface RelayUpstreamTransport extends ReconcilerBackend {
+  register(opts: {
+    endpoint_id: string;
+    harness_id: string;
+    capabilities?: Record<string, unknown>;
+    nowMs?: number;
+  }): Promise<void> | void;
+  heartbeat(endpoint_id: string, status?: RelayUpstreamStatus, nowMs?: number): Promise<void> | void;
+  pull(opts: {
+    endpoint_id: string;
+    limit: number;
+    lease_ms: number;
+    nowMs?: number;
+  }): Promise<RelayUpstreamWorkItem[]> | RelayUpstreamWorkItem[];
+  progress(opts: {
+    op_id: string;
+    lease_epoch: number;
+    status: 'dispatched' | 'awaiting_parent';
+    lease_extend_ms?: number;
+    nowMs?: number;
+  }): Promise<boolean> | boolean;
+  getStarBalance?(child_id: string): Promise<RelayStarBalance> | RelayStarBalance;
+}
+
+export function createStoreBackedTransport(store: RelayStore): RelayUpstreamTransport {
+  return {
+    register: (opts) => {
+      store.registerEndpoint(opts);
+    },
+    heartbeat: (endpoint_id, status, nowMs) => {
+      store.touchEndpoint(endpoint_id, status ?? 'online', nowMs);
+    },
+    pull: (opts) => store.pullUpstreamWork(opts),
+    progress: (opts) => store.markUpstreamProgress(opts),
+    respond: (input: RelayUpstreamRespondInput, nowMs?: number) => {
+      const work = store.getWorkByOpId(input.op_id);
+      if (!work || work.message_id !== input.message_id) {
+        return { applied: false, reason: 'not_found' };
+      }
+      if (validateUpstreamResponse(input, work) !== null) {
+        store.respondUpstreamWork(
+          {
+            op_id: input.op_id,
+            message_id: input.message_id,
+            lease_epoch: input.lease_epoch,
+            status: 'failed',
+            response: null,
+            result_chunks: null,
+            error_code: 'upstream_response_rejected',
+            expected_reconciler_generation: input.expected_reconciler_generation,
+          },
+          nowMs,
+        );
+        return { applied: false, reason: 'response_rejected' };
+      }
+      return store.respondUpstreamWork(input, nowMs);
+    },
+    respondChoreCheckin: (input, nowMs) => store.respondChoreCheckin(input, nowMs),
+    respondRewardRedeem: (input, nowMs) => store.respondRewardRedeem(input, nowMs),
+    getStarBalance: (child_id) => store.getStarBalance(child_id),
+    listAwaitingParent: (limit?: number, after?: RelayAwaitingParentCursor) => store.listAwaitingParentWork(limit, after),
+    getWorkByOpId: (op_id: string) => store.getWorkByOpId(op_id),
+    getReconcilerState: (queue_id: string) => store.getReconcilerState(queue_id),
+    upsertReconcilerState: (record: RelayReconcilerRecord) => store.upsertReconcilerState(record),
+    listPendingReconcilerStates: () => store.listPendingReconcilerStates(),
+    applyChoreStarAward: (opts) => store.applyChoreStarAward(opts),
+  };
+}
+
+export function createIpcBackedTransport(client: UpstreamIpcClient): RelayUpstreamTransport {
+  return {
+    register: async (opts) => {
+      await client.register(opts);
+    },
+    heartbeat: async (endpoint_id, status) => {
+      await client.heartbeat({ endpoint_id, status });
+    },
+    pull: (opts) => client.pull({ endpoint_id: opts.endpoint_id, limit: opts.limit, lease_ms: opts.lease_ms }),
+    progress: (opts) => client.progress(opts),
+    respond: (input) => client.respond(input),
+    respondChoreCheckin: (input) => client.respondChoreCheckin(input),
+    respondRewardRedeem: (input) => client.respondRewardRedeem(input),
+    getStarBalance: (child_id) => client.getStarBalance(child_id),
+    listAwaitingParent: (limit, after) => client.awaitingParent(limit, after),
+    getWorkByOpId: (op_id) => client.getWorkByOpId(op_id),
+    getReconcilerState: (queue_id) => client.getReconciler(queue_id),
+    upsertReconcilerState: (record) => client.putReconciler(record),
+    listPendingReconcilerStates: () => client.reconcilerPending(),
+    applyChoreStarAward: (opts) =>
+      client.applyChoreStarAward({
+        child_id: opts.child_id,
+        op_id: opts.op_id,
+        stars_delta: opts.stars_delta,
+        local_date: opts.local_date,
+      }),
+  };
+}
+
+function validatePolicySection<T>(
+  rawSection: unknown,
+  sectionName: string,
+  intent: RelayIntentName,
+): Record<string, T> | undefined {
+  if (rawSection === undefined) return undefined;
+  if (!rawSection || typeof rawSection !== 'object' || Array.isArray(rawSection)) {
+    throw new Error(`Relay policy file section "${sectionName}" must be an object keyed by child_id`);
+  }
+  const validated: Record<string, T> = {};
+  for (const [childId, entry] of Object.entries(rawSection as Record<string, unknown>)) {
+    const check = validateIntentPayload(intent, 'response', entry);
+    if (!check.ok) {
+      throw new Error(`Relay policy file "${sectionName}.${childId}" failed schema validation: ${check.message}`);
+    }
+    if (!relaySanitize(entry, 'outbound').ok) {
+      throw new Error(`Relay policy file "${sectionName}.${childId}" failed outbound secret/path sanitization`);
+    }
+    validated[childId] = entry as T;
+  }
+  return validated;
+}
+
+/**
+ * Load and validate a private JSON policy snapshot file providing optional
+ * per-child schedule, chores, rewards, and games responses for
+ * `gbrain relay listen --policy-file`.
+ */
+export function loadRelayPolicyFile(filePath: string): RelayPolicyProvider {
+  assertPrivateFile(filePath, 'relay policy file');
+  const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Record<string, unknown>;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Relay policy file must contain a JSON object');
+  }
+  const scheduleByChild = validatePolicySection<ScheduleSyncResponse>(
+    parsed.schedule,
+    'schedule',
+    'bobochang.schedule.sync.v1',
+  );
+  const choresByChild = validatePolicySection<ChoreListPayload>(
+    parsed.chores,
+    'chores',
+    'bobochang.chore.list.v1',
+  );
+  const rewardsByChild = validatePolicySection<RewardsBalanceResponse>(
+    parsed.rewards,
+    'rewards',
+    'bobochang.rewards.balance.v1',
+  );
+  const gamesByChild = validatePolicySection<GamesAllowlistPayload>(
+    parsed.games,
+    'games',
+    'bobochang.games.allowlist.v1',
+  );
+
+  const provider: RelayPolicyProvider = {};
+  if (scheduleByChild) {
+    provider.getScheduleSync = (childId) => scheduleByChild[childId] ?? null;
+  }
+  if (choresByChild) {
+    provider.getChoreList = (childId) => choresByChild[childId] ?? null;
+  }
+  if (rewardsByChild) {
+    provider.getRewardsBalance = (childId) => rewardsByChild[childId] ?? null;
+  }
+  if (gamesByChild) {
+    provider.getGamesAllowlist = (childId) => gamesByChild[childId] ?? null;
+  }
+  return provider;
+}
+
+/**
+ * Resolve the configured star reward (1..50) for a `bobochang.chore.checkin.v1`
+ * work item from a policy provider's chore list, or undefined when unavailable.
+ */
+export async function resolveConfiguredChoreStars(
+  policyProvider: RelayPolicyProvider | undefined,
+  work: RelayUpstreamWorkItem,
+): Promise<number | null> {
+  if (!policyProvider?.getChoreList || work.intent !== 'bobochang.chore.checkin.v1') return null;
+  const ruleId = typeof work.payload?.rule_id === 'string' ? work.payload.rule_id : null;
+  if (!ruleId) return null;
+  const choreList = await policyProvider.getChoreList(work.child_id);
+  const matched = choreList?.chores?.find((c) => c.rule_id === ruleId);
+  if (!matched || !Number.isInteger(matched.stars) || matched.stars < 1 || matched.stars > 50) return null;
+  return matched.stars;
+}
+
+export function createHarnessAdapter(
+  harness: string,
+  opts: OpenClawAdapterOptions,
+): UpstreamHarnessAdapter {
+  if (harness === 'openclaw') {
+    return new OpenClawAdapter(opts);
+  }
+  throw new Error(
+    `Unsupported relay harness "${harness}". Supported harnesses: ${SUPPORTED_RELAY_HARNESSES.join(', ')}.`,
+  );
+}
+
+/** Optional deterministic policy snapshots for read-only child intents. */
+export interface RelayPolicyProvider {
+  getScheduleSync?(childId: string): Promise<ScheduleSyncResponse | null> | ScheduleSyncResponse | null;
+  getChoreList?(childId: string): Promise<ChoreListPayload | null> | ChoreListPayload | null;
+  getRewardsBalance?(childId: string): Promise<RewardsBalanceResponse | null> | RewardsBalanceResponse | null;
+  getGamesAllowlist?(childId: string): Promise<GamesAllowlistPayload | null> | GamesAllowlistPayload | null;
+}
+
+export interface RelayListenerOptions {
+  transport: RelayUpstreamTransport;
+  adapter: UpstreamHarnessAdapter;
+  endpointId?: string;
+  pollIntervalMs?: number;
+  reconcileIntervalMs?: number;
+  leaseMs?: number;
+  batchSize?: number;
+  defaultUndoWindowMs?: number;
+  policyProvider?: RelayPolicyProvider;
+  onLog?: (line: string) => void;
+}
+
+export interface RelayListenerTickResult {
+  pulled: number;
+  triaged: number;
+  answered: number;
+  failed: number;
+  reconcile: ReconcilePassSummary;
+}
+
+export class RelayListener {
+  readonly endpointId: string;
+  private readonly transport: RelayUpstreamTransport;
+  private readonly adapter: UpstreamHarnessAdapter;
+  private readonly pollIntervalMs: number;
+  private readonly reconcileIntervalMs: number;
+  private readonly leaseMs: number;
+  private readonly batchSize: number;
+  private readonly defaultUndoWindowMs?: number;
+  private readonly policyProvider?: RelayPolicyProvider;
+  private readonly onLog?: (line: string) => void;
+
+  private running = false;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private reconcileTimer: ReturnType<typeof setInterval> | null = null;
+  private inFlight = false;
+  private stopResolve: (() => void) | null = null;
+
+  constructor(opts: RelayListenerOptions) {
+    this.endpointId = opts.endpointId ?? `relay-${opts.adapter.id}-${randomBytes(6).toString('hex')}`;
+    this.transport = opts.transport;
+    this.adapter = opts.adapter;
+    this.pollIntervalMs = opts.pollIntervalMs ?? 2000;
+    this.reconcileIntervalMs = opts.reconcileIntervalMs ?? 5000;
+    this.leaseMs = opts.leaseMs ?? 60_000;
+    this.batchSize = opts.batchSize ?? 20;
+    this.defaultUndoWindowMs = opts.defaultUndoWindowMs;
+    this.policyProvider = opts.policyProvider;
+    this.onLog = opts.onLog;
+  }
+
+  supportedIntents(): RelayIntentName[] {
+    const intents: RelayIntentName[] = [
+      'bobochang.watch_seed.fetch.v1',
+      'bobochang.device_check.report.v1',
+      ...PARENT_TRIAGED_INTENTS,
+    ];
+    if (this.policyProvider?.getScheduleSync) intents.push('bobochang.schedule.sync.v1');
+    if (this.policyProvider?.getChoreList) intents.push('bobochang.chore.list.v1');
+    // Authoritative star ledger is always readable via transport.getStarBalance
+    if (this.transport.getStarBalance || this.policyProvider?.getRewardsBalance) {
+      intents.push('bobochang.rewards.balance.v1');
+    }
+    if (this.policyProvider?.getGamesAllowlist) intents.push('bobochang.games.allowlist.v1');
+    return intents;
+  }
+
+  async register(): Promise<void> {
+    await this.transport.register({
+      endpoint_id: this.endpointId,
+      harness_id: this.adapter.id,
+      capabilities: {
+        adapter_version: this.adapter.version,
+        triaged_intents: [...PARENT_TRIAGED_INTENTS],
+        supported_intents: this.supportedIntents(),
+      },
+    });
+  }
+
+  async reconcileOnce(nowMs = Date.now()): Promise<ReconcilePassSummary> {
+    const readResult = await this.adapter.readResolvedEntries();
+    return reconcileResolvedEntries({
+      backend: this.transport,
+      readResult,
+      nowMs,
+      defaultUndoWindowMs: this.defaultUndoWindowMs,
+      onError: (queueId, err) => {
+        this.onLog?.(`[relay-reconcile] ${queueId} error: ${err instanceof Error ? err.message : String(err)}`);
+      },
+    });
+  }
+
+  async runOnce(nowMs = Date.now()): Promise<RelayListenerTickResult> {
+    const health = await this.adapter.probeHealth();
+    await this.transport.heartbeat(this.endpointId, health.status, nowMs);
+
+    if (health.status === 'offline') {
+      const reconcile = await this.reconcileOnce(nowMs);
+      return { pulled: 0, triaged: 0, answered: 0, failed: 0, reconcile };
+    }
+
+    const items = await this.transport.pull({
+      endpoint_id: this.endpointId,
+      limit: this.batchSize,
+      lease_ms: this.leaseMs,
+      nowMs,
+    });
+
+    let triaged = 0;
+    let answered = 0;
+    let failed = 0;
+
+    for (const item of items) {
+      try {
+        const outcome = await this.handleWorkItem(item, nowMs);
+        if (outcome === 'triaged') triaged++;
+        else if (outcome === 'answered') answered++;
+        else failed++;
+      } catch (err) {
+        this.onLog?.(`[relay-listen] item ${item.op_id} failed: ${err instanceof Error ? err.message : String(err)}`);
+        failed++;
+      }
+    }
+
+    const reconcile = await this.reconcileOnce(nowMs);
+    return { pulled: items.length, triaged, answered, failed, reconcile };
+  }
+
+  private async handleWorkItem(
+    work: RelayUpstreamWorkItem,
+    nowMs: number,
+  ): Promise<'triaged' | 'answered' | 'failed'> {
+    if (!work.intent) {
+      await this.transport.respond(
+        {
+          op_id: work.op_id,
+          message_id: work.message_id,
+          lease_epoch: work.lease_epoch,
+          status: 'failed',
+          response: null,
+          error_code: 'unsupported_message_kind',
+        },
+        nowMs,
+      );
+      return 'failed';
+    }
+
+    if (work.intent === 'bobochang.device_check.report.v1') {
+      const reportId = typeof work.payload?.report_id === 'string' ? work.payload.report_id : '';
+      await this.transport.respond(
+        {
+          op_id: work.op_id,
+          message_id: work.message_id,
+          lease_epoch: work.lease_epoch,
+          status: 'answered',
+          response: { recorded: true, report_id: reportId },
+        },
+        nowMs,
+      );
+      return 'answered';
+    }
+
+    if (PARENT_TRIAGED_INTENTS.has(work.intent)) {
+      const card = buildTriageCardFromWork(work);
+      let submitRes: { accepted: boolean; detail?: string };
+      try {
+        submitRes =
+          work.intent === 'bobochang.crisis.alert.v1'
+            ? await this.adapter.notifyCrisisAlert(card)
+            : await this.adapter.submitTriageCard(card);
+      } catch (err) {
+        this.onLog?.(`[relay-listen] triage submit threw for ${work.op_id}: ${err instanceof Error ? err.message : String(err)}`);
+        submitRes = { accepted: false, detail: 'triage_submit_error' };
+      }
+      if (!submitRes.accepted) {
+        await this.transport.respond(
+          {
+            op_id: work.op_id,
+            message_id: work.message_id,
+            lease_epoch: work.lease_epoch,
+            status: 'failed',
+            response: null,
+            error_code: 'triage_submit_rejected',
+          },
+          nowMs,
+        );
+        return 'failed';
+      }
+      const progressed = await this.transport.progress({
+        op_id: work.op_id,
+        lease_epoch: work.lease_epoch,
+        status: 'awaiting_parent',
+        nowMs,
+      });
+      if (!progressed) {
+        this.onLog?.(`[relay-listen] stale lease or cancelled message for ${work.op_id}; skipping reconciler state`);
+        return 'failed';
+      }
+      const choreStars = await resolveConfiguredChoreStars(this.policyProvider, work);
+      await this.transport.upsertReconcilerState({
+        queue_id: work.queue_id,
+        op_id: work.op_id,
+        message_id: work.message_id,
+        child_id: work.child_id,
+        intent: work.intent,
+        ghome_op_id: null,
+        decision: null,
+        resolved_at: null,
+        undoable_until: null,
+        generation: 0,
+        state: 'awaiting_parent',
+        delivered_at: null,
+        updated_at: new Date(nowMs).toISOString(),
+        chore_stars: choreStars,
+      });
+      return 'triaged';
+    }
+
+    const deterministic = await this.resolvePolicyIntent(work);
+    if (deterministic) {
+      await this.transport.respond(
+        {
+          op_id: work.op_id,
+          message_id: work.message_id,
+          lease_epoch: work.lease_epoch,
+          status: 'answered',
+          response: deterministic,
+        },
+        nowMs,
+      );
+      return 'answered';
+    }
+
+    await this.transport.respond(
+      {
+        op_id: work.op_id,
+        message_id: work.message_id,
+        lease_epoch: work.lease_epoch,
+        status: 'failed',
+        response: null,
+        error_code: 'policy_unavailable',
+      },
+      nowMs,
+    );
+    return 'failed';
+  }
+
+  private async resolvePolicyIntent(
+    work: RelayUpstreamWorkItem,
+  ): Promise<Record<string, unknown> | null> {
+    switch (work.intent) {
+      case 'bobochang.schedule.sync.v1': {
+        const res = await this.policyProvider?.getScheduleSync?.(work.child_id);
+        return res ? { ...res } : null;
+      }
+      case 'bobochang.chore.list.v1': {
+        const res = await this.policyProvider?.getChoreList?.(work.child_id);
+        return res ? { ...res } : null;
+      }
+      case 'bobochang.rewards.balance.v1': {
+        const policySnap = await this.policyProvider?.getRewardsBalance?.(work.child_id);
+        if (this.transport.getStarBalance) {
+          const live = await this.transport.getStarBalance(work.child_id);
+          return {
+            balance_version: live.balance_version,
+            total_stars: live.total_stars,
+            streak_days: live.streak_days,
+            available_rewards: policySnap?.available_rewards ?? [],
+          };
+        }
+        return policySnap ? { ...policySnap } : null;
+      }
+      case 'bobochang.games.allowlist.v1': {
+        const res = await this.policyProvider?.getGamesAllowlist?.(work.child_id);
+        return res ? { ...res } : null;
+      }
+      default:
+        return null;
+    }
+  }
+
+  async start(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    try {
+      await this.register();
+      await this.runOnce();
+    } catch (err) {
+      this.running = false;
+      throw err;
+    }
+
+    const safeTick = async (): Promise<void> => {
+      if (!this.running || this.inFlight) return;
+      this.inFlight = true;
+      try {
+        await this.runOnce();
+      } catch (err) {
+        this.onLog?.(`[relay-listen] tick error: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        this.inFlight = false;
+      }
+    };
+
+    const safeReconcile = async (): Promise<void> => {
+      if (!this.running || this.inFlight) return;
+      this.inFlight = true;
+      try {
+        await this.reconcileOnce();
+      } catch (err) {
+        this.onLog?.(`[relay-listen] reconcile error: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        this.inFlight = false;
+      }
+    };
+
+    this.pollTimer = setInterval(() => {
+      void safeTick();
+    }, this.pollIntervalMs);
+
+    this.reconcileTimer = setInterval(() => {
+      void safeReconcile();
+    }, this.reconcileIntervalMs);
+
+    await new Promise<void>((resolve) => {
+      this.stopResolve = resolve;
+    });
+  }
+
+  async stop(): Promise<void> {
+    if (!this.running) return;
+    this.running = false;
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    if (this.reconcileTimer) {
+      clearInterval(this.reconcileTimer);
+      this.reconcileTimer = null;
+    }
+    try {
+      await this.transport.heartbeat(this.endpointId, 'offline');
+    } catch {
+      // silent-read-ok: best-effort offline heartbeat during listener shutdown
+    }
+    await this.adapter.close();
+    this.stopResolve?.();
+    this.stopResolve = null;
+  }
+}

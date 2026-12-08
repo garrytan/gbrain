@@ -598,6 +598,79 @@
     {
       "finding": "env.kv",
       "paths": [
+        "src/core/engine-sql/persistence-claims.ts"
+      ],
+      "pattern": "^\\$2::uuid,claim_expires_at=now\\(\\)\\+\\(\\$3::double precision\\*interval '1 millisecond'\\),$",
+      "reason": "1 occurrence: SQL bind placeholders assign the execution token and lease; this is SQL syntax, not a token value."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/rust-engine/members/access.ts"
+      ],
+      "pattern": "^access_control',$",
+      "reason": "1 occurrence: access_control is the fixed member capability name for revokeAccessToken, not a credential."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/rust-engine/owner-ipc/confirming-reads.ts"
+      ],
+      "pattern": "^listAccessTokens',$",
+      "reason": "2 occurrences: listAccessTokens names the confirming read for insertAccessToken and revokeAccessToken, not a token value."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "src/core/rust-engine/owner-ipc/confirming-reads.ts"
+      ],
+      "pattern": "^countOauthAccessTokens',$",
+      "reason": "1 occurrence: countOauthAccessTokens names the confirming read for expired OAuth credential deletion, not a credential."
+    },
+    {
+      "finding": "env.kv.js",
+      "paths": [
+        "test/engine-parity/wake-forget-direct.test.ts"
+      ],
+      "pattern": "^0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0';$",
+      "reason": "1 occurrence: fixed synthetic UUID identifies a credential in the wake-forget parity test; it is not an authentication token."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "test/fixtures/goldens/exports/types.json"
+      ],
+      "pattern": "^\\(nowEpochSeconds: number\\) => Promise<number>\",$",
+      "reason": "4 occurrences: the golden export records the deleteExpiredOauthCredentials TypeScript function signature, not a credential."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "test/fixtures/goldens/sql-text/_classification.json"
+      ],
+      "pattern": "^out-of-scope:part5 \\.\\./engine-sql/access-credentials \\(typed engine member family; facade extraction preserves the existing call boundary and this census entry\\)\",$",
+      "reason": "2 occurrences: the SQL census describes the access-credentials implementation family for deleteExpiredOauthCredentials and revokeAccessToken."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "test/fixtures/goldens/sql-text/_classification.json"
+      ],
+      "pattern": "^out-of-scope:part5 \\.\\./engine-sql/access-tokens \\(typed engine member family; facade extraction preserves the existing call boundary and this census entry\\)\",$",
+      "reason": "1 occurrence: the SQL census describes the access-tokens implementation family for insertAccessToken, not a token value."
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
+        "test/helpers/postgres-engine-sql-cases.ts"
+      ],
+      "pattern": "^out-of-scope:part5 \\.\\./engine-sql/access-credentials \\(typed engine member family; facade extraction preserves the existing call boundary and this census entry\\)',$",
+      "reason": "1 occurrence: the SQL test helper describes the access-credentials implementation family, not a credential."
+
+    },
+    {
+      "finding": "env.kv",
+      "paths": [
         "test/fixtures/goldens/doctor/hot-checks-pglite-json.json",
         "test/fixtures/goldens/doctor/hot-checks-postgres-json.json"
       ],

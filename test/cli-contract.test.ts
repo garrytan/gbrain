@@ -136,6 +136,22 @@ const JSON_ROWS: Record<string, JsonRow> = {
   value: { ok: ['value', '--json'], fail: ['value', '--json'] },
   // Opt-in telemetry: status reads local settings only; with no telemetry address the pulse is a telemetry_pulse_unavailable envelope.
   telemetry: { ok: ['telemetry', '--json'], fail: ['telemetry', 'pulse', '--json'], okOnEmpty: true },
+  // Standalone engine-free MCP relay surface (GST-5687): all subcommands run pre-connect without a brain.
+  'relay status': { ok: ['relay', 'status', '--json'], fail: ['relay', 'status', '--port', 'bogus', '--json'], okOnEmpty: true },
+  'relay canary': { ok: ['relay', 'canary', '--no-record', '--json'], fail: ['relay', 'canary', '--port', 'bogus', '--json'], okOnEmpty: true },
+  'relay token': { ok: ['relay', 'token', 'list', '--json'], fail: ['relay', 'token', 'mint', '--json'], okOnEmpty: true },
+  'relay sync-decision': {
+    ok: ['relay', 'sync-decision', '--queue-id', 'bobochang:00000000000000000000000000000000', '--decision', 'yes', '--direct', '--json'],
+    fail: ['relay', 'sync-decision', '--json'],
+    okOnEmpty: true,
+  },
+  // catalog-refresh fetches live YouTube feeds on success; unit mock coverage lives in test/relay-canary-catalog.test.ts.
+  'relay catalog-refresh': {
+    ok: ['relay', 'catalog-refresh', '--json'],
+    fail: ['relay', 'catalog-refresh', '--json'],
+    okOnEmpty: true,
+    okE2E: 'test/relay-canary-catalog.test.ts',
+  },
 };
 
 function parsedShape(mode: 'document' | 'ndjson', stdout: string): unknown[] {
