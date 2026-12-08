@@ -5,6 +5,10 @@ import type { AuthorizationParams } from '@modelcontextprotocol/sdk/server/auth/
 import type { OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
 import { InvalidClientError, InvalidGrantError, InvalidRequestError, InvalidTargetError, ServerError, TooManyRequestsError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import type { SqlQuery } from './sql-query.ts';
+import type { BrainEngine } from './engine.ts';
+import type { EngineCapabilities } from './engine-capabilities.ts';
+import { normalizeOauthClientRow } from './engine-sql/oauth-clients.ts';
+import { normalizeOauthCodeRow, oauthPgArray, type OauthTokenInsert } from './engine-sql/access-credentials.ts';
 import { generateToken, hashToken } from './utils.ts';
 import { hasScope, parseScopeString } from './scope.ts';
 import { TOKEN_TTL_MAX_SECONDS, intersectGrantedScopes } from './grants/model.ts';
@@ -12,11 +16,16 @@ import { safeHexEqual } from './timing-safe.ts';
 import { isStalePlanError } from './retry-matcher.ts';
 import { clientHoldsAuthorization, GrantError, recordFirstConsentInTransaction } from './grants/service.ts';
 
-export type OAuthTransaction = <T>(fn: (sql: SqlQuery) => Promise<T>) => Promise<T>;
+/**
+ * `tx` is the engine handle bound to the same transaction as `sql` (serve-http passes it): with it the grant's client lock,
+ * code and token statements run as engine members on that transaction (a store with no raw SQL, the Rust engine, runs them
+ * in its one write transaction); without it they are the same statements through `sql`.
+ */
+export type OAuthTransaction = <T>(fn: (sql: SqlQuery, tx?: BrainEngine) => Promise<T>) => Promise<T>;
 type ClientRow = Record<string, unknown>;
-export function oauthPgArray(values: string[]): string {
-  return `{${values.map(s => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`).join(',')}}`;
-}
+/** An engine member's typed row as the plain record the grant logic reads, or undefined when the member found none. */
+const asRow = (row: object | null): Record<string, unknown> | undefined => row ? { ...row } : undefined;
+export { oauthPgArray };
 
 function assertActive(row: ClientRow | undefined): asserts row is ClientRow {
   if (!row || row.deleted_at != null) throw new InvalidClientError('Invalid client or client has been revoked');
@@ -75,7 +84,10 @@ function policyDigest(row: ClientRow): string {
     'bound_slug_prefixes', 'bound_max_concurrent', 'budget_usd_per_day', 'surface', 'token_ttl',
     'allowed_operations', 'delegated_slug_prefixes', 'delegated_namespace', 'grant_profile',
     'grant_revision', 'grant_repair_reasons', 'registered_via'];
-  return hashToken(JSON.stringify(fields.map(field => row[field] ?? null)));
+  // The bigint columns read as a string on one engine and a number on another: digest the normalized row, so the row
+  // `begin` read and the row `locked` read agree whichever way each was read.
+  const normalized = normalizeOauthClientRow(row) as unknown as ClientRow;
+  return hashToken(JSON.stringify(fields.map(field => normalized[field] ?? null)));
 }
 
 export interface OAuthConsentDetails {
@@ -149,6 +161,19 @@ function openPair(token: string, sealed: unknown): SealedPair | null {
 
 /** Global ceiling on the in-memory pending store; a full store rejects new requests rather than evicting live ones. */
 const MAX_PENDING_TOTAL = 1000;
+
+/**
+ * Whether the store behind `handle` keeps refresh-token families (#9364): the `oauth_refresh_families` capability. A
+ * handle with no capability set (a PGLite or Postgres transaction) is a SQL store, which keeps them once v338 has run.
+ * A store without them (the Rust store, RUST_ENGINE.md row OA-1) could not sign out the rest of a sign-in when a refresh
+ * token is replayed, so it fails closed: a code exchange issues no refresh token (the response has no refresh_token key;
+ * the access token keeps its lifetime, and the app signs in again when it expires), and a refresh grant is refused.
+ */
+function keepsRefreshFamilies(handle: object | undefined): boolean {
+  const caps = (handle as { capabilities?: EngineCapabilities } | undefined)?.capabilities;
+  return !caps || caps.has('oauth_refresh_families');
+}
+
 /**
  * Per-client ceiling on requests still awaiting a decision. Without it a handful of callers could fill
  * the global store on behalf of one self-registered client; with it, no single client_id can consume
@@ -162,6 +187,8 @@ export class OAuthGrants {
   private familiesReady = false;
   constructor(private readonly options: {
     sql: SqlQuery;
+    /** The brain's engine: `begin` reads the client through it, so a store with no raw SQL (the Rust engine) serves the consent. */
+    engine?: BrainEngine;
     transaction?: OAuthTransaction;
     tokenTtl: number;
     refreshTtl: number;
@@ -177,23 +204,29 @@ export class OAuthGrants {
 
   private now(): number { return (this.options.now ?? Date.now)(); }
 
-  /** v338 adds refresh families; a schema without it keeps plain single-use rotation. Only a positive answer is cached. */
-  private async hasRefreshFamilies(sql: SqlQuery): Promise<boolean> {
+  /**
+   * v338 adds refresh families; a schema without it keeps plain single-use rotation. Only a positive answer is cached.
+   * A store without the `oauth_refresh_families` capability (the Rust engine, `tx` its handle) has no `oauth_refresh_rotations`
+   * table; it issues no refresh token at all (`keepsRefreshFamilies`, row OA-1).
+   */
+  private async hasRefreshFamilies(sql: SqlQuery, tx?: BrainEngine): Promise<boolean> {
     if (this.familiesReady) return true;
+    if (!keepsRefreshFamilies(tx)) return false;
     const [row] = await sql`SELECT to_regclass('oauth_refresh_rotations') IS NOT NULL AS ready`;
     return this.familiesReady = row?.ready === true;
   }
-  private async locked<T>(clientId: string, fn: (sql: SqlQuery, row: ClientRow) => Promise<T>): Promise<T> {
+  private async locked<T>(clientId: string, fn: (sql: SqlQuery, row: ClientRow, tx?: BrainEngine) => Promise<T>): Promise<T> {
     const options = this.options;
     if (!options.transaction) throw new ServerError('OAuth grant transactions are unavailable');
     // GST-2260: a stale plan on the client read runs the transaction again. That read comes before the callback writes
     // anything, so the second run is safe even when the caller's transaction is not a real one (mcp-provision).
     let entered = false;
-    const run = () => options.transaction!(async sql => {
-      const [row] = await sql`SELECT * FROM oauth_clients WHERE client_id = ${clientId} FOR UPDATE`;
+    const run = () => options.transaction!(async (sql, tx) => {
+      const row: ClientRow | undefined = tx ? asRow(await tx.readOauthClientForUpdate(clientId))
+        : (await sql`SELECT * FROM oauth_clients WHERE client_id = ${clientId} FOR UPDATE`)[0];
       entered = true;
       assertActive(row);
-      return fn(sql, row);
+      return fn(sql, row, tx);
     });
     try {
       return await run();
@@ -226,7 +259,9 @@ export class OAuthGrants {
     const resource = this.canonicalResource(params.resource);
     this.assertCapacity(clientId);
     if (!/^[A-Za-z0-9_-]{43}$/.test(params.codeChallenge)) throw new InvalidRequestError('S256 PKCE challenge required');
-    const [row] = await this.options.sql`SELECT * FROM oauth_clients WHERE client_id = ${clientId}`;
+    const engine = this.options.engine;
+    const row: ClientRow | undefined = engine ? asRow(await engine.readOauthClient(clientId))
+      : (await this.options.sql`SELECT * FROM oauth_clients WHERE client_id = ${clientId}`)[0];
     assertActive(row);
     if (!Array.isArray(row.grant_types) || !row.grant_types.includes('authorization_code')) {
       throw new InvalidClientError('Authorization code grant not authorized for this client');
@@ -236,10 +271,11 @@ export class OAuthGrants {
     }
     const editable = row.registered_via === 'dcr' && Number(row.grant_revision) === 0
       && !row.grant_types.includes('client_credentials') && row.source_grant !== 'none'
-      && !await clientHoldsAuthorization(this.options.sql, clientId);
-    const options = editable
-      ? (await this.options.sql`SELECT id, name FROM sources WHERE archived = false ORDER BY id`).map(r => ({ id: String(r.id), name: String(r.name) }))
-      : [];
+      && !await clientHoldsAuthorization(engine ?? this.options.sql, clientId);
+    // An engine lists the active sources through its member; ids sort byte for byte, so every engine and locale shows one order.
+    const options = !editable ? []
+      : engine ? (await engine.listAllSources({ includeArchived: false })).map(r => ({ id: String(r.id), name: String(r.name) })).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+        : (await this.options.sql`SELECT id, name FROM sources WHERE archived = false ORDER BY id COLLATE "C"`).map(r => ({ id: String(r.id), name: String(r.name) }));
     // No await between the capacity check and insert: concurrent DB reads cannot overfill the store or a client's budget.
     this.assertCapacity(clientId);
     const id = generateToken('');
@@ -293,26 +329,33 @@ export class OAuthGrants {
       return redirect.toString();
     }
     try {
-      const code = await this.locked(pending.details.clientId, async (sql, row) => {
+      const code = await this.locked(pending.details.clientId, async (sql, row, tx) => {
         if (pending.details.expiresAt <= this.now()) throw new OAuthConsentError(410, 'authorization_expired', 'This request expired. Restart the connection from your client.');
         if (policyDigest(row) !== pending.policy) throw new OAuthConsentError(409, 'client_policy_changed', 'Client permissions changed. Restart the connection and review the new request.');
         if (sourceChoice.editable) {
           // The first consent always consumes eligibility (revision 0 → 1), with or without a new source.
           try {
-            await recordFirstConsentInTransaction(sql, pending.details.clientId, choice?.sourceId, 'owner');
+            await recordFirstConsentInTransaction(tx ?? sql, pending.details.clientId, choice?.sourceId, 'owner');
           } catch (error) {
             if (error instanceof GrantError) throw new OAuthConsentError(409, 'client_policy_changed', 'Client permissions changed. Restart the connection and review the new request.');
             throw error;
           }
         }
         const code = generateToken('gbrain_code_');
-        await sql`
+        const expiresAt = Math.floor(this.now() / 1000) + 600;
+        if (tx) {
+          await tx.insertOauthCode({ code_hash: hashToken(code), client_id: pending.details.clientId, scopes: pending.details.scopes,
+            code_challenge: pending.params.codeChallenge, code_challenge_method: 'S256', redirect_uri: pending.params.redirectUri,
+            state: pending.params.state ?? null, resource: pending.details.resource, expires_at: expiresAt });
+        } else {
+          await sql`
           INSERT INTO oauth_codes (code_hash, client_id, scopes, code_challenge,
             code_challenge_method, redirect_uri, state, resource, expires_at)
           VALUES (${hashToken(code)}, ${pending.details.clientId}, ${oauthPgArray(pending.details.scopes)},
             ${pending.params.codeChallenge}, ${'S256'}, ${pending.params.redirectUri},
-            ${pending.params.state ?? null}, ${pending.details.resource}, ${Math.floor(this.now() / 1000) + 600})
+            ${pending.params.state ?? null}, ${pending.details.resource}, ${expiresAt})
         `;
+        }
         return code;
       });
       pending.status = 'approved';
@@ -326,9 +369,10 @@ export class OAuthGrants {
 
   async exchangeCode(clientId: string, code: string, verifier?: string, redirectUri?: string, resource?: URL, secretHash?: string): Promise<OAuthTokens> {
     const requested = this.canonicalResource(resource);
-    return this.locked(clientId, async (sql, client) => {
+    return this.locked(clientId, async (sql, client, tx) => {
       this.assertCredentialPolicy(client, secretHash);
-      const [row] = await sql`SELECT * FROM oauth_codes WHERE code_hash = ${hashToken(code)} AND client_id = ${clientId} FOR UPDATE`;
+      const row: Record<string, unknown> | undefined = tx ? asRow(await tx.readOauthCodeForUpdate(hashToken(code), clientId))
+        : (await sql`SELECT * FROM oauth_codes WHERE code_hash = ${hashToken(code)} AND client_id = ${clientId} FOR UPDATE`)[0];
       if (!row || !Number.isFinite(Number(row.expires_at)) || Number(row.expires_at) <= Math.floor(this.now() / 1000) || row.expires_at == null) throw new InvalidGrantError('Authorization code not found or expired');
       if (redirectUri === undefined || redirectUri !== row.redirect_uri) throw new InvalidGrantError('Redirect URI does not match authorization code');
       if (typeof verifier !== 'string' || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)
@@ -338,18 +382,22 @@ export class OAuthGrants {
       }
       const target = this.resource(row.resource, requested);
       const scopes = this.currentScopes(client, row.scopes as string[]);
-      await sql`DELETE FROM oauth_codes WHERE code_hash = ${hashToken(code)} AND client_id = ${clientId}`;
-      const family = await this.hasRefreshFamilies(sql) ? generateToken('') : undefined;
-      return this.issue(sql, client, scopes, target, true, 'authorization_code', family);
+      if (tx) await tx.deleteOauthCode(hashToken(code), clientId);
+      else await sql`DELETE FROM oauth_codes WHERE code_hash = ${hashToken(code)} AND client_id = ${clientId}`;
+      const family = await this.hasRefreshFamilies(sql, tx) ? generateToken('') : undefined;
+      return this.issue(sql, tx, client, scopes, target, keepsRefreshFamilies(tx), 'authorization_code', family);
     });
   }
 
   async refresh(clientId: string, token: string, requested?: string[], resource?: URL, secretHash?: string): Promise<OAuthTokens> {
     const requestedResource = this.canonicalResource(resource);
-    const outcome = await this.locked(clientId, async (sql, client) => {
+    const outcome = await this.locked(clientId, async (sql, client, tx) => {
       this.assertCredentialPolicy(client, secretHash);
-      const families = await this.hasRefreshFamilies(sql);
-      const [row] = await sql`SELECT * FROM oauth_tokens WHERE token_hash = ${hashToken(token)} AND token_type = 'refresh' AND client_id = ${clientId} FOR UPDATE`;
+      // A store without refresh families issues no refresh token (row OA-1); one already in it is refused, never rotated.
+      if (!keepsRefreshFamilies(tx)) throw new InvalidGrantError('Refresh tokens are not accepted on this brain\'s engine; sign in again.');
+      const families = await this.hasRefreshFamilies(sql, tx);
+      const row: Record<string, unknown> | undefined = tx ? asRow(await tx.readOauthRefreshTokenForUpdate(hashToken(token), clientId))
+        : (await sql`SELECT * FROM oauth_tokens WHERE token_hash = ${hashToken(token)} AND token_type = 'refresh' AND client_id = ${clientId} FOR UPDATE`)[0];
       if (!row && families) return this.replay(sql, clientId, token, requested, requestedResource);
       if (!row) throw new InvalidGrantError('Refresh token not found');
       if (row.expires_at == null || !Number.isFinite(Number(row.expires_at)) || Number(row.expires_at) <= Math.floor(this.now() / 1000)) throw new InvalidGrantError('Refresh token expired');
@@ -358,10 +406,11 @@ export class OAuthGrants {
       if (requested?.some(scope => !hasScope(parseScopeString(client.scope as string | undefined), scope))) throw new InvalidGrantError('Requested scope exceeds current client grant');
       const scopes = this.currentScopes(client, requested ?? original);
       const target = this.resource(row.resource, requestedResource);
-      await sql`DELETE FROM oauth_tokens WHERE token_hash = ${hashToken(token)} AND token_type = 'refresh' AND client_id = ${clientId}`;
-      if (!families) return this.issue(sql, client, scopes, target, true, 'refresh_token');
+      if (tx) await tx.deleteOauthRefreshToken(hashToken(token), clientId);
+      else await sql`DELETE FROM oauth_tokens WHERE token_hash = ${hashToken(token)} AND token_type = 'refresh' AND client_id = ${clientId}`;
+      if (!families) return this.issue(sql, tx, client, scopes, target, true, 'refresh_token');
       const family = typeof row.family_id === 'string' && row.family_id ? row.family_id : generateToken('');
-      const tokens = await this.issue(sql, client, scopes, target, true, 'refresh_token', family);
+      const tokens = await this.issue(sql, tx, client, scopes, target, true, 'refresh_token', family);
       const nowMs = this.now();
       const sealed = sealPair(token, { tokens, resource: target?.toString() ?? null, accessExpiresAt: Math.floor(nowMs / 1000) + Number(tokens.expires_in) });
       await sql`UPDATE oauth_refresh_rotations SET sealed_pair = NULL WHERE client_id = ${clientId} AND sealed_pair IS NOT NULL AND rotated_at_ms <= ${nowMs - REFRESH_REUSE_GRACE_MS}`;
@@ -434,19 +483,20 @@ export class OAuthGrants {
   }
 
   async clientCredentials(clientId: string, secret: string, requested?: string): Promise<OAuthTokens> {
-    return this.locked(clientId, async (sql, client) => {
+    return this.locked(clientId, async (sql, client, tx) => {
       if (!Array.isArray(client.grant_types) || !client.grant_types.includes('client_credentials')) throw new InvalidGrantError('Client credentials grant not authorized for this client');
       if (typeof client.client_secret_hash !== 'string' || !/^[a-f0-9]{64}$/i.test(client.client_secret_hash) || !safeHexEqual(client.client_secret_hash, hashToken(secret))) throw new InvalidClientError('Invalid client secret');
       this.assertCredentialPolicy(client, client.client_secret_hash);
-      return this.issue(sql, client, grantScopes(client, requested ? parseScopeString(requested) : undefined), undefined, false, 'client_credentials');
+      return this.issue(sql, tx, client, grantScopes(client, requested ? parseScopeString(requested) : undefined), undefined, false, 'client_credentials');
     });
   }
 
   async revokeToken(clientId: string, token: string, secretHash?: string): Promise<void> {
-    await this.locked(clientId, async (sql, client) => {
+    await this.locked(clientId, async (sql, client, tx) => {
       this.assertCredentialPolicy(client, secretHash);
-      await sql`DELETE FROM oauth_tokens WHERE token_hash = ${hashToken(token)} AND client_id = ${clientId}`;
-      if (await this.hasRefreshFamilies(sql)) {
+      if (tx) await tx.deleteOauthTokenByHash(hashToken(token), clientId);
+      else await sql`DELETE FROM oauth_tokens WHERE token_hash = ${hashToken(token)} AND client_id = ${clientId}`;
+      if (await this.hasRefreshFamilies(sql, tx)) {
         await sql`UPDATE oauth_refresh_rotations SET sealed_pair = NULL WHERE token_hash = ${hashToken(token)} AND client_id = ${clientId} AND sealed_pair IS NOT NULL`;
       }
     });
@@ -454,7 +504,16 @@ export class OAuthGrants {
 
   async revokeClient(clientId: string): Promise<void> {
     if (!this.options.transaction) throw new ServerError('OAuth grant transactions are unavailable');
-    await this.options.transaction(async sql => {
+    await this.options.transaction(async (sql, tx) => {
+      if (tx) {
+        // An engine brain has run its migrations, so the row has `deleted_at`: the revoke is the soft delete.
+        if (!await tx.readOauthClientForUpdate(clientId)) return;
+        await tx.softDeleteOauthClient(clientId);
+        await tx.deleteOauthClientCodes(clientId);
+        await tx.deleteOauthClientTokens(clientId);
+        if (await this.hasRefreshFamilies(sql, tx)) await sql`DELETE FROM oauth_refresh_rotations WHERE client_id = ${clientId}`;
+        return;
+      }
       const [row] = await sql`SELECT * FROM oauth_clients WHERE client_id = ${clientId} FOR UPDATE`;
       if (!row) return;
       // Inspect optional schema before the statement; catching a missing column inside a PG transaction aborts it.
@@ -472,6 +531,7 @@ export class OAuthGrants {
    * on a lock and can never deadlock one of them.
    */
   async sweepExpiredRotations(): Promise<number> {
+    if (!keepsRefreshFamilies(this.options.engine)) return 0;
     if (!await this.hasRefreshFamilies(this.options.sql)) return 0;
     await this.options.sql`UPDATE oauth_refresh_rotations SET sealed_pair = NULL WHERE token_hash IN (SELECT token_hash FROM oauth_refresh_rotations
       WHERE sealed_pair IS NOT NULL AND rotated_at_ms <= ${this.now() - REFRESH_REUSE_GRACE_MS} FOR UPDATE SKIP LOCKED)`;
@@ -485,12 +545,28 @@ export class OAuthGrants {
    * issues unmarked tokens, which never attest. The locked client row tells which: a failed INSERT would abort the
    * surrounding transaction, so the schema is inspected before the statement.
    */
-  private async issue(sql: SqlQuery, client: ClientRow, scopes: string[], resource: URL | undefined, refresh: boolean, grant: 'authorization_code' | 'refresh_token' | 'client_credentials', family?: string): Promise<OAuthTokens> {
+  private async issue(sql: SqlQuery, tx: BrainEngine | undefined, client: ClientRow, scopes: string[], resource: URL | undefined, refresh: boolean, grant: 'authorization_code' | 'refresh_token' | 'client_credentials', family?: string): Promise<OAuthTokens> {
     const clientId = client.client_id as string;
     const override = Number(client.token_ttl);
     const ttl = Math.min(Number.isFinite(override) && override > 0 ? override : this.options.tokenTtl, TOKEN_TTL_MAX_SECONDS);
     const now = Math.floor(this.now() / 1000);
     const marked = 'attest_actor' in client;
+    const access = generateToken('gbrain_at_');
+    const result: OAuthTokens = { access_token: access, token_type: 'bearer', expires_in: ttl, scope: scopes.join(' ') };
+    const tokens: Array<{ token: string; type: 'access' | 'refresh'; expiresAt: number }> = [{ token: access, type: 'access', expiresAt: now + ttl }];
+    if (refresh) {
+      const token = generateToken('gbrain_rt_');
+      tokens.push({ token, type: 'refresh', expiresAt: now + this.options.refreshTtl });
+      result.refresh_token = token;
+    }
+    if (tx) {
+      // The member runs on the grant's transaction handle (never the pool): the client row is locked by this transaction,
+      // and a write on another connection would wait on the foreign key to it. The Rust store runs the rows in one write.
+      const rows: OauthTokenInsert[] = tokens.map(t => ({ token_hash: hashToken(t.token), token_type: t.type, client_id: clientId,
+        scopes, expires_at: t.expiresAt, resource: resource?.toString() ?? null, created_at: now, ...(family ? { grant_type: grant, family_id: family } : marked ? { grant_type: grant } : {}) }));
+      await tx.issueOauthTokens(rows);
+      return result;
+    }
     const insert = (token: string, type: 'access' | 'refresh', expiresAt: number) => family
       ? sql`INSERT INTO oauth_tokens (token_hash, token_type, client_id, scopes, expires_at, resource, created_at, grant_type, family_id)
           VALUES (${hashToken(token)}, ${type}, ${clientId}, ${oauthPgArray(scopes)}, ${expiresAt}, ${resource?.toString() ?? null}, to_timestamp(${now}), ${grant}, ${family})`
@@ -499,14 +575,7 @@ export class OAuthGrants {
           VALUES (${hashToken(token)}, ${type}, ${clientId}, ${oauthPgArray(scopes)}, ${expiresAt}, ${resource?.toString() ?? null}, to_timestamp(${now}), ${grant})`
       : sql`INSERT INTO oauth_tokens (token_hash, token_type, client_id, scopes, expires_at, resource, created_at)
           VALUES (${hashToken(token)}, ${type}, ${clientId}, ${oauthPgArray(scopes)}, ${expiresAt}, ${resource?.toString() ?? null}, to_timestamp(${now}))`;
-    const access = generateToken('gbrain_at_');
-    await insert(access, 'access', now + ttl);
-    const result: OAuthTokens = { access_token: access, token_type: 'bearer', expires_in: ttl, scope: scopes.join(' ') };
-    if (refresh) {
-      const token = generateToken('gbrain_rt_');
-      await insert(token, 'refresh', now + this.options.refreshTtl);
-      result.refresh_token = token;
-    }
+    for (const t of tokens) await insert(t.token, t.type, t.expiresAt);
     return result;
   }
 }

@@ -3,7 +3,8 @@
  * workflow files, on the generated operation-loader lines (an operation named like a secret, such as reveal_secret),
  * on five Rust type annotations or match arms that read like `key: &RelationshipKey,` (each scoped to its own file),
  * and on the Rust store landing's lines that read like keys, private-key headers, phone numbers or card numbers (29 more
- * entries, each scoped to one file and anchored at both ends), and nothing else. gstack (lib/pregate/allowlist.ts) tests an entry's pattern anchored at the
+ * entries, each scoped to one file and anchored at both ends), on the persistence journal's claim line, and on the doctor
+ * goldens' `"key": "fences/deterministic",` page slug, and nothing else. gstack (lib/pregate/allowlist.ts) tests an entry's pattern anchored at the
  * finding's column in the added line, as `^(?:pattern)(?![\w-])`; for `env.kv` that column is the value after
  * `key: `. This file applies the same anchoring to every cache-key line in .github/workflows (each must be covered)
  * and to secret-shaped values (none may be).
@@ -327,8 +328,8 @@ describe('pregate allowlist: the persistence journal claim statement (for the RP
   const entry = rows[0]!;
 
   test('exactly one entry for the file, env.kv, one exact path, no glob, anchored at both ends, and nothing after the Rust entries', () => {
-    expect(policy.allowlist).toHaveLength(ORIGINAL + 29 + 1);
-    expect(policy.allowlist[policy.allowlist.length - 1]).toBe(entry);
+    expect(policy.allowlist).toHaveLength(ORIGINAL + 29 + 2);
+    expect(policy.allowlist[ORIGINAL + 29]).toBe(entry);
     expect(rows).toHaveLength(1);
     expect(entry.finding).toBe('env.kv');
     expect(entry.paths).toEqual([FILE]);
@@ -343,5 +344,37 @@ describe('pregate allowlist: the persistence journal claim statement (for the RP
       `$2::uuid,claim_expires_at=now(),`, `"${secret}",`, pemBody, `'${secret}'`,
     ]) expect({ probe, covered: anchored(entry.pattern, probe) }).toEqual({ probe, covered: false });
     expect(new RegExp(entry.pattern!).test(`execution_token="${secret}",claim_expires_at=now(),`)).toBe(false);
+  });
+});
+
+describe('pregate allowlist: the doctor goldens\' fences/deterministic page slug', () => {
+  // The doctor hot-check goldens hold `"key": "fences/deterministic",` (a page slug); the secrets check reads it as a
+  // secret-named key with a random-looking value. The one entry, the last, is for those two files and that value only.
+  const FILES = ['test/fixtures/goldens/doctor/hot-checks-pglite-json.json', 'test/fixtures/goldens/doctor/hot-checks-postgres-json.json'];
+  const secret = ['sk-live-', '0123456789abcdef', '0123456789abcdef'].join('');
+  const rows = policy.allowlist.filter(e => e.paths?.some(p => FILES.includes(p)));
+  const entry = rows[0]!;
+  const KEY = '"key": "';
+  const tails = FILES.flatMap(f => readFileSync(join(ROOT, f), 'utf8').split('\n').flatMap(line => {
+    const at = line.indexOf(`${KEY}fences/deterministic`);
+    return at < 0 ? [] : [line.slice(at + KEY.length)];
+  }));
+
+  test('exactly one entry, the last, env.kv, the two golden paths, no glob, anchored at both ends', () => {
+    expect(policy.allowlist[policy.allowlist.length - 1]).toBe(entry);
+    expect(rows).toHaveLength(1);
+    expect(entry.finding).toBe('env.kv');
+    expect(entry.paths).toEqual(FILES);
+    expect(entry.pattern!.startsWith('^') && entry.pattern!.endsWith('$')).toBe(true);
+    expect(entry.reason.length).toBeGreaterThan(20);
+  });
+
+  test('covers each golden line with the slug (two per file) and nothing a credential could ride on', () => {
+    expect(tails).toEqual(['fences/deterministic",', 'fences/deterministic",', 'fences/deterministic",', 'fences/deterministic",']);
+    for (const tail of tails) expect({ tail, covered: anchored(entry.pattern, tail) }).toEqual({ tail, covered: true });
+    for (const probe of [
+      'fences/deterministic", x', 'xfences/deterministic",', `fences/deterministic",${secret}`, `fences/deterministic${secret}",`,
+      `${secret}",`, 'fences/deterministic"', 'fences/other",', `"${secret}", fences/deterministic",`,
+    ]) expect({ probe, covered: anchored(entry.pattern, probe) }).toEqual({ probe, covered: false });
   });
 });

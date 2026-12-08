@@ -6,17 +6,20 @@
  * Every time is measured on the database clock. An owner-fenced caller (every remote credential not bound to the
  * brain owner, `ops/jobs.ts` agentOwnerFence) sees another principal only as its kind: a foreign submitter, parent,
  * queue-slot holder or lock holder is never named, and foreign children are left out of spend. Ownership is decided
- * in SQL by jobOwnedSql, the predicate the fenced row reads use.
+ * in SQL by jobOwnedSql (engine-sql/jobs-queue.ts jobOwnedFragment), the predicate the fenced row reads use.
  */
 import type { BrainEngine } from '../engine.ts';
+import type { SpendTreeRow } from '../engine-sql/jobs-spend.ts';
 import { parseGlobalFlags } from '../cli-options.ts';
 import type { Action } from '../agent-output.ts';
 import { currentSubmissionAuthority } from './submission-authority.ts';
 import { currentChatPhase } from '../ai/chat-usage.ts';
-import { jobOwnedSql, jobOwnerParams, type JobOwner, type MinionJob } from './types.ts';
+import type { JobOwner, MinionJob } from './types.ts';
 
 const HOLDER_ROW_QUEUE = 'gbrain-drain-lease';
 const LIST_CAP = 10;
+/** The most active jobs listed as slot holders across the waiting queues. */
+const HOLDER_LIMIT = 500;
 
 let labelOverride: string | null = null;
 /** Tests only: pin the label `submitterLabel` returns (null restores argv detection). */
@@ -135,7 +138,6 @@ function delayReason(job: MinionJob): { reason: DelayReason; detail?: string } {
 }
 
 type LockRow = { holder_pid: number; holder_host: string | null; acquired_at: unknown; ttl_expires_at: unknown; beacon: Record<string, unknown> | null; holder_owned: boolean };
-type SpendRow = { root: number; self: boolean; settled_cents: number | string | null; priced: number | string; unsettled: number | string };
 
 /** Insight for each job, keyed by id. Read-only. */
 export async function describeJobs(engine: BrainEngine, jobs: MinionJob[], opts: InsightOpts = {}): Promise<Map<number, JobInsight>> {
@@ -143,96 +145,36 @@ export async function describeJobs(engine: BrainEngine, jobs: MinionJob[], opts:
   if (jobs.length === 0) return out;
   const owner = opts.owner ?? null;
   const ids = jobs.map(j => j.id);
-  const ownerArgs = owner ? jobOwnerParams(owner) : [];
-  /** SQL: the row behind `alias` is the fenced caller's (its parameters from `$first`); always true when unfenced. */
-  const owned = (alias: string, first: number) => owner ? `COALESCE((${jobOwnedSql(first, alias)}), false)` : 'true';
 
-  const [clock] = await engine.executeRaw<{ now: string }>('SELECT now() AS now');
-  const now = new Date(clock.now).getTime();
-
-  const meta = new Map((await engine.executeRaw<{ id: number; submitter: string | null; owned: boolean; parent_owned: boolean }>(
-    `SELECT j.id, CASE WHEN j.submission_authority->>'kind' = 'application' THEN j.data->>'__submitter' END AS submitter,
-            ${owned('j', 2)} AS owned, ${owned('p', 2)} AS parent_owned
-       FROM minion_jobs j LEFT JOIN minion_jobs p ON p.id = j.parent_job_id
-      WHERE j.id = ANY($1::int[])`, [ids, ...ownerArgs])).map(r => [Number(r.id), r]));
+  const now = new Date(await engine.readDatabaseClock()).getTime();
 
   const waiting = jobs.filter(j => j.status === 'waiting');
-  const positions = new Map<number, number>();
-  const holders = new Map<string, Array<{ id: number; name: string; owned: boolean }>>();
-  if (waiting.length > 0) {
-    const ahead = await engine.executeRaw<{ id: number; ahead: number | string }>(
-      `SELECT j.id, (SELECT count(*) FROM minion_jobs w
-                      WHERE w.queue = j.queue AND w.status = 'waiting'
-                        AND (w.priority, w.created_at, w.id) < (j.priority, j.created_at, j.id)) AS ahead
-         FROM minion_jobs j WHERE j.id = ANY($1::int[])`, [waiting.map(j => j.id)]);
-    for (const r of ahead) positions.set(Number(r.id), num(r.ahead));
-    const active = await engine.executeRaw<{ id: number; name: string; queue: string; owned: boolean }>(
-      `SELECT a.id, a.name, a.queue, ${owned('a', 3)} AS owned FROM minion_jobs a
-        WHERE a.status = 'active' AND a.queue = ANY($1::text[]) AND a.queue <> $2 ORDER BY a.started_at ASC NULLS LAST, a.id ASC LIMIT 500`,
-      [[...new Set(waiting.map(j => j.queue))], HOLDER_ROW_QUEUE, ...ownerArgs]);
-    for (const r of active) {
-      const list = holders.get(r.queue) ?? [];
-      list.push({ id: Number(r.id), name: r.name, owned: r.owned === true });
-      holders.set(r.queue, list);
-    }
-  }
-
-  const children = new Map<number, Array<{ id: number; owned: boolean }>>();
   const parents = jobs.filter(j => j.status === 'waiting-children');
-  if (parents.length > 0) {
-    const rows = await engine.executeRaw<{ id: number; parent_job_id: number; owned: boolean }>(
-      `SELECT c.id, c.parent_job_id, ${owned('c', 2)} AS owned FROM minion_jobs c
-        WHERE c.parent_job_id = ANY($1::int[]) AND c.status NOT IN ('completed','failed','dead','cancelled') ORDER BY c.id ASC`,
-      [parents.map(j => j.id), ...ownerArgs]);
-    for (const r of rows) {
-      const list = children.get(Number(r.parent_job_id)) ?? [];
-      list.push({ id: Number(r.id), owned: r.owned === true });
-      children.set(Number(r.parent_job_id), list);
-    }
-  }
-
-  const locks = new Map<string, LockRow>();
   const lockIds = [...new Set(jobs.filter(j => j.status === 'waiting' || j.status === 'delayed').flatMap(locksFor))];
-  if (lockIds.length > 0) {
-    const rows = await engine.executeRaw<LockRow & { id: string; beacon: unknown }>(
-      `SELECT l.id, l.holder_pid, l.holder_host, l.acquired_at, l.ttl_expires_at, b.data->'drain_lease_beacon' AS beacon,
-              ${owned('h', 3)} AS holder_owned
-         FROM gbrain_cycle_locks l
-         LEFT JOIN minion_jobs b ON b.queue = $2 AND b.lock_token = l.acquisition_token::text
-         LEFT JOIN minion_jobs h ON (b.data->'drain_lease_beacon'->>'kind') = 'job'
-                                AND h.id::text = (b.data->'drain_lease_beacon'->>'id')
-        WHERE l.id = ANY($1::text[]) AND l.ttl_expires_at > now()`, [lockIds, HOLDER_ROW_QUEUE, ...ownerArgs]);
-    for (const r of rows) locks.set(r.id, { ...r, beacon: record(r.beacon) });
-  }
+  const read = await engine.readJobInsight({
+    jobIds: ids, waitingIds: waiting.map(j => j.id), waitingQueues: [...new Set(waiting.map(j => j.queue))],
+    parentIds: parents.map(j => j.id), lockIds, holderQueue: HOLDER_ROW_QUEUE, holderLimit: HOLDER_LIMIT, owner,
+  });
 
-  const spendRows = await engine.executeRaw<SpendRow>(
-    `WITH RECURSIVE tree(root, id, owned, depth) AS (
-       SELECT s.id, s.id, ${owned('s', 2)}, 0 FROM minion_jobs s WHERE s.id = ANY($1::int[])
-       UNION ALL
-       SELECT t.root, c.id, ${owned('c', 2)}, t.depth + 1 FROM minion_jobs c JOIN tree t ON c.parent_job_id = t.id WHERE t.depth < 20
-     )
-     SELECT t.root, (t.id = t.root) AS self,
-            sum(r.actual_cents) FILTER (WHERE r.status = 'settled' AND r.actual_cents IS NOT NULL) AS settled_cents,
-            count(*) FILTER (WHERE r.status = 'settled' AND r.actual_cents IS NOT NULL) AS priced,
-            count(*) FILTER (WHERE r.status <> 'settled' OR r.actual_cents IS NULL) AS unsettled
-       FROM tree t JOIN mcp_spend_reservations r ON r.job_id = t.id
-      WHERE t.id = t.root OR t.owned
-      GROUP BY 1, 2`, [ids, ...ownerArgs]);
-  const foreignTokens = new Map<number, { i: number; o: number; c: number }>();
-  if (owner !== null) {
-    const rows = await engine.executeRaw<{ parent_job_id: number; i: number | string; o: number | string; c: number | string }>(
-      `WITH RECURSIVE walk(root, id, depth) AS (
-         SELECT s.id, s.id, 0 FROM minion_jobs s WHERE s.id = ANY($1::int[])
-         UNION ALL
-         SELECT w.root, k.id, w.depth + 1 FROM minion_jobs k JOIN walk w ON k.parent_job_id = w.id
-          WHERE w.depth < 20 AND k.status = 'completed' AND ${owned('k', 2)}
-       )
-       SELECT w.root AS parent_job_id, sum(c.tokens_input) AS i, sum(c.tokens_output) AS o, sum(c.tokens_cache_read) AS c
-         FROM walk w JOIN minion_jobs c ON c.parent_job_id = w.id
-        WHERE c.status = 'completed' AND NOT ${owned('c', 2)}
-        GROUP BY 1`, [ids, ...ownerArgs]);
-    for (const r of rows) foreignTokens.set(Number(r.parent_job_id), { i: num(r.i), o: num(r.o), c: num(r.c) });
+  const meta = new Map(read.meta.map(r => [r.id, r]));
+  const positions = new Map(read.ahead.map(r => [r.id, r.ahead]));
+  const holders = new Map<string, Array<{ id: number; name: string; owned: boolean }>>();
+  for (const r of read.holders) {
+    const list = holders.get(r.queue) ?? [];
+    list.push({ id: r.id, name: r.name, owned: r.owned });
+    holders.set(r.queue, list);
   }
+  const children = new Map<number, Array<{ id: number; owned: boolean }>>();
+  for (const r of read.children) {
+    const list = children.get(r.parent_job_id) ?? [];
+    list.push({ id: r.id, owned: r.owned });
+    children.set(r.parent_job_id, list);
+  }
+  const locks = new Map<string, LockRow>();
+  for (const r of read.locks) locks.set(r.id, { ...r, beacon: record(r.beacon) });
+
+  const spendRows = await engine.readJobSpendTree({ jobIds: ids, owner });
+  const foreignTokens = new Map(read.foreign_tokens.map(r => [r.parent_job_id, r]));
 
   const ctx: BlockCtx = { positions, holders, children, locks, fenced: owner !== null, remote: opts.remote === true };
   for (const job of jobs) {
@@ -324,7 +266,7 @@ function liveness(job: MinionJob, now: number): Pick<JobInsight, 'heartbeat_age_
   };
 }
 
-function spendOf(job: MinionJob, rows: SpendRow[], foreign: { i: number; o: number; c: number } | undefined): JobSpend {
+function spendOf(job: MinionJob, rows: SpendTreeRow[], foreign: { i: number; o: number; c: number } | undefined): JobSpend {
   const priced = rows.reduce((n, r) => n + num(r.priced), 0);
   const cents = rows.reduce((n, r) => n + num(r.settled_cents), 0);
   return {
