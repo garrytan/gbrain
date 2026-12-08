@@ -31,3 +31,5 @@ export const listFactsForRelevance: Member<'listFactsForRelevance'> = async (bra
   })) as Array<Record<string,unknown>>;
   return rows.map(row => withDates(row,['valid_from','valid_until','created_at']) as unknown as Awaited<ReturnType<BrainEngine['listFactsForRelevance']>>[number]);
 };
+
+export const readEntityNewestFacts:Member<'readEntityNewestFacts'>=async(brain,q)=>{const member='readEntityNewestFacts';if(q.remote)refuseMember(member,'remote reader policy not yet ported in this slice');const rows=await storeCall({member,sourceId:q.sourceId},()=>brain.readEntityNewestFacts({sourceId:q.sourceId,slugs:q.slugs,excludePrivate:storePrivacyPolicy(member,false,()=>privateProvenanceFilterUnderPolicy('facts'),{callerReaders:true}),worldOnly:false,minTrust:q.minTrust||null})) as Array<Record<string,unknown>>;return rows.map(row=>withDates(row,['created_at']) as unknown as Awaited<ReturnType<BrainEngine['readEntityNewestFacts']>>[number]);};
