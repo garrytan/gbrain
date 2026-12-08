@@ -104,7 +104,7 @@ blobs with the TypeScript compiler API and never runs them. A file is a direct i
 (type-only or JSDoc), `import x = require()`, `typeof import()`, a triple-slash path, or any argument of any call or `new`
 names the loader (any `import()`, `require` or `require.resolve` spelling, `module.require`, `import.meta.resolve`,
 `createRequire()()`, `new URL()`). Literals, templates, `+` and same-file bindings fold; escapes decode. Comments and
-plain strings do not select. Without `typescript` (own tree, then `--repo`) a scan fails closed: `typescript_unavailable`.
+plain strings do not select. Without `typescript` (only beside the checker) a scan fails closed: `typescript_unavailable`.
 Scanning master also selects deleted or renamed importers and removed imports. Each side's committed
 `tsconfig.json` supplies `compilerOptions.paths` and `baseUrl`, including `@/*` to `src/*`.
 Exact and single-wildcard aliases resolve before loader matching. Only absent, `.` or `./` baseUrl is supported; other values and unsupported paths shapes fail closed with named errors. Non-object config or compilerOptions also fails closed. `tsconfig.json` is read as JSONC (comments and trailing commas allowed); invalid JSONC/config fails closed.

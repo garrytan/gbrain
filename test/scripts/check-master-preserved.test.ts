@@ -13,7 +13,7 @@ function fixture() {
   git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.com');
   const commit = (path: string, text: string) => {
     mkdirSync(join(root, path, '..'), { recursive: true });
-    writeFileSync(join(root, path), text); git('add', '--', path); git('commit', '-qm', path);
+    writeFileSync(join(root, path), text); git('add', '-f', '--', path); git('commit', '-qm', path);
     return git('rev-parse', 'HEAD');
   };
   const base = commit('keep.txt', 'base');
@@ -169,8 +169,23 @@ test('base workflow ignores candidate YAML, checker and exception replacements',
   });
   expect(result.exitCode).toBe(1);
   expect(result.stdout.toString()).toContain('STALE_COPY "keep.txt"');
-  expect(readFileSync(join(temp, 'master-preserved.ts'), 'utf8')).toBe(readFileSync(script, 'utf8'));
+  expect(readFileSync(join(temp, 'master-preserved/check-master-preserved.ts'), 'utf8')).toBe(readFileSync(script, 'utf8'));
 });
+test('base workflow fails closed when master changes its lockfile after the install', () => {
+  const f = fixture(); f.git('switch', '-q', 'master');
+  f.commit('scripts/check-master-preserved.ts', readFileSync(script, 'utf8')); f.commit('bun.lock', 'one');
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('remote', 'add', 'origin', f.root);
+  f.git('switch', '-q', 'part'); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'base');
+  f.git('update-ref', 'refs/pull/999/head', 'HEAD'); const head = f.git('rev-parse', 'HEAD');
+  f.git('switch', '-q', 'master'); f.commit('bun.lock', 'two'); f.git('switch', '-q', '--detach', head);
+  const workflow = require('js-yaml').load(readFileSync(join(import.meta.dir, '../../.github/workflows/rust-master-preserved-base.yml'), 'utf8'));
+  const temp = mkdtempSync('/var/tmp/master-preserved-runner-'); roots.push(temp);
+  const result = Bun.spawnSync(['bash', '-c', workflow.jobs['master-preserved'].steps.at(-1).run], {
+    cwd: temp, env: { PATH: process.env.PATH!, HOME: temp, HEAD_BRANCH: 'vorflux/part-test', PR_HEAD: head, PR_NUMBER: '999', RUNNER_TEMP: temp, GITHUB_WORKSPACE: f.root },
+  });
+  expect(result.exitCode).toBe(2); expect(result.stderr.toString()).toContain('master changed its lockfile during this run');
+});
+
 test('stale exception must name every undone master commit', () => {
   const f = fixture(); f.git('merge', '--ff-only', 'master'); f.commit('keep.txt', 'base'); trustedPolicy(f, f.git('rev-parse', `${f.base}:keep.txt`));
   f.git('switch', '-q', 'master');
@@ -639,6 +654,14 @@ for (const [name, source] of [
   ['a JSDoc type import', "/** @type {import('../../core/rust-engine/addon-loader.ts').RustEngineAddonLoad | undefined} */\nlet addon;"],
   ['a JSDoc @import tag', "/** @import { RustEngineAddonLoad } from '../../core/rust-engine/addon-loader.ts' */\nexport const x = 1;"],
   ['backslash separators', "import '..\\\\..\\\\core\\\\rust-engine\\\\addon-loader.ts';"],
+  ['a name another scope rebinds at run time', "const LOADER = '../../core/rust-engine/addon-' + 'loader.ts';\nexport function other(x: string) { const LOADER = x; return LOADER; }\nconst addon = await import(LOADER);"],
+  ['createRequire anchored at another file', "import { createRequire } from 'node:module';\nconst p = createRequire(new URL('../../core/rust-engine/x.ts', import.meta.url))('./addon-loader.ts');"],
+  ['Bun.resolveSync with another base directory', "const p = Bun.resolveSync('./addon-loader.ts', import.meta.dir + '/../../core/rust-engine');"],
+  ['a cache query suffix', "const addon = await import('../../core/rust-engine/addon-loader.ts' + '?v=1');"],
+  ['a parameter default', "async function load(path = '../../core/rust-engine/addon-loader.ts') { return import(path); }\nawait load();"],
+  ['a destructuring default', "const { path = '../../core/rust-engine/addon-loader.ts' } = {} as { path?: string };\nconst addon = await import(path);"],
+  ['an immediately invoked path helper', "const addon = await import((() => '../../core/rust-engine/addon-loader.ts')());"],
+  ['a same-file function that returns the path', "function loaderPath(): string { return '../../core/rust-engine/addon-loader.ts'; }\nconst addon = await import(loaderPath());"],
 ] as const) test(`plain branch importing the loader through ${name} is selected and a rollback fails`, () => {
   const f = fixture(); f.git('merge', '-q', '--ff-only', 'master'); f.commit('keep.txt', 'base');
   f.commit('src/eval/example/probe.ts', source);
@@ -668,6 +691,21 @@ for (const [name, source] of [
   expect(f.run('--branch', 'fix/plain').stdout.toString()).toContain('not a Rust PR');
 });
 
+test('a backslash alias key matches the specifier as written, so the alias importer is selected', () => {
+  const f = fixture(); f.git('switch', '-q', 'master');
+  f.commit('tsconfig.json', JSON.stringify({ compilerOptions: { paths: { 'rust\\engine': ['src/core/rust-engine/addon-loader.ts'] } } }));
+  f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); f.git('merge', '-q', '--ff-only', 'master');
+  f.commit('keep.txt', 'base'); f.commit('src/eval/example/alias.ts', "import 'rust\\\\engine';");
+  const r = f.run('--branch', 'fix/plain'); expect(r.stdout.toString()).not.toContain('not a Rust PR'); expect(r.exitCode).toBe(1);
+});
+
+test('a constant doubled past any path length folds no further and the scan still finishes', () => {
+  const f = fixture();
+  const lines = ["const a0 = 'xxxxxxxx';", ...Array.from({ length: 32 }, (_, i) => `const a${i + 1} = a${i} + a${i};`), 'export const m = import(a32);'];
+  f.commit('src/eval/example/big.ts', lines.join('\n'));
+  const r = f.run('--branch', 'fix/plain'); expect(r.exitCode).toBe(0); expect(r.stdout.toString()).toContain('not a Rust PR');
+});
+
 test('an empty file is never excused as a move, so deleting one empty file and adding another fails', () => {
   const f = fixture(); f.git('switch', '-q', 'master'); f.commit('empty-a.txt', '');
   f.git('update-ref', 'refs/remotes/origin/master', 'HEAD'); f.git('switch', '-q', 'part'); f.git('merge', '-q', '--ff-only', 'master');
@@ -680,17 +718,18 @@ test('an empty file is never excused as a move, so deleting one empty file and a
   expect(g.run().exitCode).toBe(0);
 });
 
-test('a checker copied outside the checkout loads the compiler from --repo and fails closed without it', () => {
+test('a checker copied outside the checkout loads the compiler only from beside itself, never from --repo', () => {
   const f = fixture(); f.commit('src/eval/example/plain.ts', 'export const x = 1;');
   const outside = mkdtempSync(join('/var/tmp', 'master-preserved-copy-')); roots.push(outside);
   const copy = join(outside, 'master-preserved.ts'); writeFileSync(copy, readFileSync(script, 'utf8'));
   const runCopy = () => Bun.spawnSync([process.execPath, '--no-env-file', copy, '--repo', f.root, '--no-fetch', '--branch', 'fix/plain'], { cwd: outside });
-  let r = runCopy(); expect(r.exitCode).toBe(2); expect(r.stderr.toString()).toContain('typescript_unavailable');
   symlinkSync(join(import.meta.dir, '../../node_modules'), join(f.root, 'node_modules'));
+  let r = runCopy(); expect(r.exitCode).toBe(2); expect(r.stderr.toString()).toContain('typescript_unavailable');
+  symlinkSync(join(import.meta.dir, '../../node_modules'), join(outside, 'node_modules'));
   r = runCopy(); expect(r.exitCode).toBe(0); expect(r.stdout.toString()).toContain('not a Rust PR');
 });
 
-test('a compiler committed in the candidate tree is never loaded', () => {
+test('a compiler committed in the candidate tree is never loaded, even with the candidate checked out', () => {
   const f = fixture(); const outside = mkdtempSync(join('/var/tmp', 'master-preserved-copy-')); roots.push(outside);
   const marker = join(outside, 'candidate-compiler-ran');
   const planted = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran'); module.exports = {};`;
@@ -698,12 +737,11 @@ test('a compiler committed in the candidate tree is never loaded', () => {
   f.commit('node_modules/typescript/lib/typescript.js', planted);
   f.commit('scripts/node_modules/typescript/lib/typescript.js', planted);
   f.commit('src/eval/example/plain.ts', 'export const x = 1;');
-  // CI layout: the working tree is trusted master; the candidate exists only as Git objects.
-  f.git('switch', '-q', 'master');
+  // A local review can point --repo at a checked-out pull request, so its working tree is never a compiler source.
   const copy = join(outside, 'master-preserved.ts'); writeFileSync(copy, readFileSync(script, 'utf8'));
   const runCopy = () => Bun.spawnSync([process.execPath, '--no-env-file', copy, '--repo', f.root, '--head', 'part', '--no-fetch', '--branch', 'fix/plain'], { cwd: outside });
   let r = runCopy(); expect(r.exitCode).toBe(2); expect(r.stderr.toString()).toContain('typescript_unavailable');
-  symlinkSync(join(import.meta.dir, '../../node_modules'), join(f.root, 'node_modules'));
+  symlinkSync(join(import.meta.dir, '../../node_modules'), join(outside, 'node_modules'));
   r = runCopy(); expect(r.exitCode).toBe(0); expect(r.stdout.toString()).toContain('not a Rust PR');
   expect(existsSync(marker)).toBe(false);
 });

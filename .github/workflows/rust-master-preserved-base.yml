@@ -48,7 +48,13 @@ jobs:
           [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
           git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
           [[ "$(git rev-parse FETCH_HEAD)" = "$PR_HEAD" ]]
-          checker="$RUNNER_TEMP/master-preserved.ts"
+          # The compiler came from the checked-out master; refuse a newer master checker that expects another one.
+          git diff --quiet HEAD origin/master -- package.json bun.lock || { echo 'master-preserved: ERROR: master changed its lockfile during this run; rerun the check' >&2; exit 2; }
+          # The copy resolves the compiler only from beside itself: master's frozen install, never the candidate.
+          dir="$RUNNER_TEMP/master-preserved"
+          mkdir -p "$dir"
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$dir/node_modules"
+          checker="$dir/check-master-preserved.ts"
           # This YAML and checker come from master; candidate objects are data.
           git show origin/master:scripts/check-master-preserved.ts > "$checker"
           cd "$RUNNER_TEMP"
