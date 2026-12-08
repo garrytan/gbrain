@@ -142,6 +142,24 @@ const heartbeat = async (engine: BrainEngine): Promise<string | null> =>
     expect(plan.managed).toBeDefined();
   }, 240_000);
 
+  test('A: the durable Rust fence blocks an already-open writer through the authority handoff', async () => {
+    const w = carry.world = await swappedAndWritten();
+    const plan = await inHome(w, () => planFailback(w.failback));
+    let blocked = false;
+    w.failback.progress = line => {
+      if (line === 'engine failback: planned') {
+        w.failback.beforeVerify = async () => {
+          try { await coordinated(w.rig.rust, tx => tx.putPage('notes/must-not-write', { type: 'note', title: 'Late writer', compiled_truth: 'Unconfirmed.', timeline: '' })); }
+          catch { blocked = true; }
+        };
+      }
+    };
+    await inHome(w, () => runFailback(w.failback, plan.plan_hash));
+    expect(blocked).toBe(true);
+    expect(await w.rig.rust.getPage('notes/must-not-write')).toBeNull();
+    await expect(coordinated(w.rig.rust, tx => tx.deletePage('notes/rust-only-example'))).rejects.toThrow();
+  }, 240_000);
+
   test('the Rust engine\'s page edits, new page and worktree heartbeat reach the old primary, which reads as managed again; the Rust store is not changed', async () => {
     const w = await swappedAndWritten();
     await inHome(w, () => journalRequest(w.rig.rust));
