@@ -51,6 +51,10 @@ pub const MAX_SORTS: usize = 5000;
 const STATE: &str = "carry_state";
 /// The meta record holding what the last finish answered, until a carry write voids it.
 const RECEIPT: &str = "carry_finish";
+/// The meta record the swap fence's accept writes, in the same transaction, when the store holds a carry: the carry is
+/// sealed for good. It names the accepting run. The fence marker itself can be replaced by a later run's install, so
+/// the seal does not read it.
+const SEAL: &str = "carry_seal";
 
 // ---- results -------------------------------------------------------------------------------
 
@@ -132,15 +136,32 @@ pub struct CarryFinish {
 
 // ---- the digest entries --------------------------------------------------------------------
 
-/// One entry: the caller's 32-byte row digest and the columns kept to find the record again.
+/// One entry: the caller's 32-byte row digest, the columns kept to find the record again and, for a relation stored
+/// as native records, the SHA-256 of the record's bytes as the carry wrote them (`native_fp`). Finish compares it with
+/// the record it finds, so a native write that changed a carried record after the copy is refused.
+///
+/// Stored as `digest(32) || json`, or `digest(32) || 0x01 || native_fp(32) || json` when the fingerprint is kept
+/// (JSON never starts with 0x01, so an entry an earlier build wrote reads with no fingerprint).
 struct CarryEntry {
     digest: [u8; 32],
+    native_fp: Option<[u8; 32]>,
     row: SeedRow,
 }
+
+/// The fingerprint of one native record.
+fn fingerprint(value: &[u8]) -> [u8; 32] {
+    Sha256::digest(value).into()
+}
+
+const FP_MARK: u8 = 0x01;
 
 impl CarryEntry {
     fn encode(&self) -> Result<Vec<u8>> {
         let mut out = self.digest.to_vec();
+        if let Some(fp) = &self.native_fp {
+            out.push(FP_MARK);
+            out.extend_from_slice(fp);
+        }
         out.extend_from_slice(&serde_json::to_vec(&self.row)?);
         Ok(out)
     }
@@ -151,8 +172,21 @@ impl CarryEntry {
             .get(..32)
             .and_then(|b| <[u8; 32]>::try_from(b).ok())
             .ok_or_else(corrupt)?;
-        let row = serde_json::from_slice(&bytes[32..]).map_err(|_| corrupt())?;
-        Ok(CarryEntry { digest, row })
+        let (native_fp, json) = if bytes.get(32) == Some(&FP_MARK) {
+            let fp = bytes
+                .get(33..65)
+                .and_then(|b| <[u8; 32]>::try_from(b).ok())
+                .ok_or_else(corrupt)?;
+            (Some(fp), &bytes[65..])
+        } else {
+            (None, &bytes[32..])
+        };
+        let row = serde_json::from_slice(json).map_err(|_| corrupt())?;
+        Ok(CarryEntry {
+            digest,
+            native_fp,
+            row,
+        })
     }
 }
 
@@ -327,11 +361,32 @@ fn check_entries(spec: &Spec, rows: &[SeedRow], entries: &[(Vec<u8>, [u8; 32])])
     Ok(())
 }
 
-/// Once the swap fence is `accepted` the native store is the authority and its writers run: a carry write (a replayed
-/// pre-copy batch, a delete, a clear) would overwrite what they committed. Every carry write reads the marker on its
-/// own transaction, so it serializes against the acceptance. `carry_sealed` is the message prefix.
+/// Seals the carry. [`Store::accept_swap_fence`] calls it inside the accept's own transaction: from then on the native
+/// store is the authority and its writers run, whatever a later run does to the fence marker. A store that holds no
+/// carry (a swap that carried nothing) is not sealed.
+pub(crate) fn seal(tx: &mut dyn KvWrite, accepted_by: &str) -> Result<()> {
+    if tx.get(&keys::meta(STATE))?.is_none() {
+        return Ok(());
+    }
+    put_json(
+        tx,
+        &keys::meta(SEAL),
+        &CarryState {
+            run_id: accepted_by.to_owned(),
+        },
+    )
+}
+
+fn sealed(read: &dyn KvRead) -> Result<bool> {
+    Ok(read.get(&keys::meta(SEAL))?.is_some())
+}
+
+/// Once the carry is sealed (the swap fence was accepted) the native store is the authority and its writers run: a
+/// carry write (a replayed pre-copy batch, a delete, a clear) would overwrite what they committed. Every carry write
+/// reads the seal on its own transaction, so it serializes against the acceptance. `carry_sealed` is the message
+/// prefix.
 fn refuse_sealed(tx: &dyn KvRead) -> Result<()> {
-    if crate::swap_fence::accepted(tx)? {
+    if sealed(tx)? {
         return Err(StoreError::new(
             INVALID_STATE,
             "carry_sealed: the engine swap fence was accepted; the carry takes no more rows, deletes or clears",
@@ -438,6 +493,7 @@ impl Store {
             check_columns(spec, row)?;
         }
         check_entries(spec, &rows, &parsed)?;
+        let _run = crate::swap_fence::RunScope::open(run_id);
         let stored = self.write_as(seed_trust(), |tx| {
             refuse_sealed(&*tx)?;
             carry_claim(tx, seed_id)?;
@@ -455,9 +511,18 @@ impl Store {
                     StoreError::new(e.code, message)
                 })?;
                 let (sort, digest) = &parsed[n];
+                let identity = identity_of(spec, row);
+                // The record `put` wrote, as it stands now: finish refuses a record that no longer reads so.
+                let native_fp = match native(relation) {
+                    Some(nat) if spec.kind == Kind::Rows => tx
+                        .get(&(nat.key)(&identity)?)?
+                        .map(|bytes| fingerprint(&bytes)),
+                    _ => None,
+                };
                 let entry = CarryEntry {
                     digest: *digest,
-                    row: identity_of(spec, row),
+                    native_fp,
+                    row: identity,
                 };
                 tx.put(&entry_key(relation, sort), &entry.encode()?)?;
             }
@@ -478,6 +543,7 @@ impl Store {
     ) -> Result<CarryDeleted> {
         let spec = spec(relation)?;
         let sorts = parse_sorts(sorts)?;
+        let _run = crate::swap_fence::RunScope::open(run_id);
         let deleted = self.write_as(seed_trust(), |tx| {
             refuse_sealed(&*tx)?;
             carry_claim(tx, seed_id)?;
@@ -509,6 +575,7 @@ impl Store {
         relation: &str,
     ) -> Result<CarryCleared> {
         let spec = spec(relation)?;
+        let _run = crate::swap_fence::RunScope::open(run_id);
         let cleared = self.write_as(seed_trust(), |tx| {
             refuse_sealed(&*tx)?;
             carry_claim(tx, seed_id)?;
@@ -578,10 +645,11 @@ impl Store {
                 ))
             })?),
         };
+        let _run = crate::swap_fence::RunScope::open(run_id);
         let mut finish = self.write_as(seed_trust(), |tx| {
             carry_claim(tx, seed_id)?;
             claim_run(tx, run_id)?;
-            if crate::swap_fence::accepted(&*tx)? {
+            if sealed(&*tx)? {
                 // A retry after acceptance: the carry is sealed, so the answer is the one the last finish stored.
                 return match get_json::<CarryFinish>(&*tx, &keys::meta(RECEIPT))? {
                     Some(receipt) => Ok(receipt),
@@ -601,6 +669,9 @@ impl Store {
             check_writer_protocols(&*tx)?;
             adopt_identity(tx)?;
             let shared_publication = adopt_publication_flag(tx)?;
+            // The run's fence goes up in the transaction that verifies the carry: a native write can neither land
+            // between the checks above and the fence (it would make them stale) nor after finish.
+            crate::swap_fence::fence_in(tx, run_id)?;
             let mut relations = Vec::new();
             for s in specs() {
                 let d = digest_of(&*tx, s.relation)?;
@@ -646,6 +717,16 @@ impl Store {
         let Some(stored) = stored else {
             return Ok(());
         };
+        if let Some(dir) = &self.dir
+            && crate::format::read(dir)?.is_none()
+        {
+            // Not a success: the committed identity is not on disk, and a store reopened without `FORMAT` would not
+            // carry it.
+            return Err(StoreError::new(
+                crate::error::STORE_IO,
+                "FORMAT is missing from the brain directory, so the carried brain identity could not be published; reopen the store to rebuild it",
+            ));
+        }
         if self.brain_id() != stored.brain_id {
             self.set_brain_id(&stored.brain_id);
         }
@@ -726,18 +807,20 @@ fn check_native_records(read: &dyn KvRead) -> Result<()> {
         let Some(n) = native(s.relation) else {
             continue;
         };
-        let mut wanted: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        // (native key, sort key, fingerprint)
+        type Wanted = (Vec<u8>, Vec<u8>, Option<[u8; 32]>);
+        let mut wanted: Vec<Wanted> = Vec::new();
         for_each_entry(read, s.relation, &mut |sort, entry| {
-            wanted.push(((n.key)(&entry.row)?, sort.to_vec()));
+            wanted.push(((n.key)(&entry.row)?, sort.to_vec(), entry.native_fp));
             Ok(())
         })?;
         let prefix = (n.prefix)()?;
-        let mut held: BTreeSet<Vec<u8>> = BTreeSet::new();
-        crate::kv::scan_prefix(read, &prefix, false, &mut |k, _| {
-            held.insert(k.to_vec());
+        let mut held: BTreeMap<Vec<u8>, [u8; 32]> = BTreeMap::new();
+        crate::kv::scan_prefix(read, &prefix, false, &mut |k, v| {
+            held.insert(k.to_vec(), fingerprint(v));
             true
         })?;
-        let named: BTreeSet<&Vec<u8>> = wanted.iter().map(|(k, _)| k).collect();
+        let named: BTreeSet<&Vec<u8>> = wanted.iter().map(|(k, _, _)| k).collect();
         let mismatch = |what: String| {
             StoreError::new(
                 INVALID_STATE,
@@ -749,13 +832,13 @@ fn check_native_records(read: &dyn KvRead) -> Result<()> {
                 ),
             )
         };
-        if let Some((_, sort)) = wanted.iter().find(|(k, _)| !held.contains(k)) {
+        if let Some((_, sort, _)) = wanted.iter().find(|(k, _, _)| !held.contains_key(k)) {
             return Err(mismatch(format!(
                 "the entry with sort {} has no native record",
                 to_hex(sort)
             )));
         }
-        if let Some(k) = held.iter().find(|k| !named.contains(k)) {
+        if let Some(k) = held.keys().find(|k| !named.contains(k)) {
             return Err(mismatch(format!(
                 "the native record under key {} has no digest entry",
                 to_hex(k)
@@ -763,6 +846,28 @@ fn check_native_records(read: &dyn KvRead) -> Result<()> {
         }
         if named.len() != wanted.len() {
             return Err(mismatch("two entries name one native record".into()));
+        }
+        // The same keys are there; each record must still be the bytes the carry wrote. A native writer that reached
+        // the store after the copy (a mode change, a counter bump, a request moving state) would otherwise be
+        // certified as the primary's row.
+        if let Some((key, sort, fp)) = wanted
+            .iter()
+            .find(|(k, _, fp)| fp.is_none_or(|fp| held.get(k) != Some(&fp)))
+        {
+            let how = if fp.is_some() {
+                "no longer the record the carry wrote"
+            } else {
+                "carried with no fingerprint (carry the relation again)"
+            };
+            return Err(StoreError::new(
+                INVALID_STATE,
+                format!(
+                    "carry_native_changed: {}: the native record under key {} (entry sort {}) is {how}",
+                    s.relation,
+                    to_hex(key),
+                    to_hex(sort)
+                ),
+            ));
         }
     }
     Ok(())
@@ -912,13 +1017,27 @@ fn adopt_publication_flag(tx: &mut dyn KvWrite) -> Result<&'static str> {
     })
 }
 
-/// Every source binding that names a live source (same incarnation, not archived) has an `active` worktree whose
-/// owner host and epoch are registered at protocol 2.
+/// Every live source that can publish a skill (not archived, with a local path, not the storage shelf) has a source
+/// binding of its incarnation, and the binding's worktree is `active` with its owner host and epoch registered at
+/// protocol 2. A source with no binding at all fails: the primary refuses a publication for it, and the one flag
+/// cannot open for the brain while any such source exists.
 fn owners_registered(read: &dyn KvRead) -> Result<bool> {
-    let live: BTreeSet<(String, String)> = crate::sources::all_sources(read)?
+    let sources: Vec<_> = crate::sources::all_sources(read)?
         .into_iter()
         .filter(|s| !s.archived)
-        .map(|s| (s.id, s.incarnation.to_ascii_lowercase()))
+        .collect();
+    let live: BTreeSet<(String, String)> = sources
+        .iter()
+        .map(|s| (s.id.clone(), s.incarnation.to_ascii_lowercase()))
+        .collect();
+    let mut unbound: BTreeSet<(String, String)> = sources
+        .iter()
+        .filter(|s| {
+            s.local_path.is_some()
+                && s.config.get("role").and_then(serde_json::Value::as_str)
+                    != Some("storage_manifest")
+        })
+        .map(|s| (s.id.clone(), s.incarnation.to_ascii_lowercase()))
         .collect();
     let registered: BTreeSet<(String, String, i64)> =
         rows_of(read, "persistence_writer_protocols")?
@@ -955,7 +1074,7 @@ fn owners_registered(read: &dyn KvRead) -> Result<bool> {
     })?;
     // Looked up after the scan: a read inside a scan callback would open the table twice.
     for (source, incarnation, worktree) in bound {
-        if !live.contains(&(source, incarnation)) {
+        if !live.contains(&(source.clone(), incarnation.clone())) {
             continue;
         }
         let record: Option<serde_json::Value> =
@@ -972,6 +1091,7 @@ fn owners_registered(read: &dyn KvRead) -> Result<bool> {
         if !covered {
             return Ok(false);
         }
+        unbound.remove(&(source, incarnation));
     }
-    Ok(true)
+    Ok(unbound.is_empty())
 }

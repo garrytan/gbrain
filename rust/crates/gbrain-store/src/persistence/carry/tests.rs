@@ -473,8 +473,9 @@ fn rows_become_the_records_the_native_readers_return() {
     .unwrap()
     .unwrap();
     assert_eq!(
+        // `job_id` is not carried: `minion_jobs` ids of the primary name no job here.
         (m["generation"].as_i64(), m["job_id"].as_i64()),
-        (Some(3), Some(7))
+        (Some(3), None)
     );
     let o: crate::persistence::housekeeping::HousekeepingRow = get_json(
         &*read,
@@ -1237,7 +1238,15 @@ fn worktree_row(s: &Store, id: &str) -> SeedRow {
     )
 }
 
+/// A native write that got in before the run's fence (finish installs it): the helper lifts the run's own `fenced`
+/// marker first, so the write stands for one that landed ahead of it.
 fn tamper(s: &Store, mut f: impl FnMut(&mut dyn KvWrite) -> Result<()>) {
+    if s.swap_fence()
+        .unwrap()
+        .is_some_and(|m| m.run_id == RUN && m.state == crate::swap_fence::SwapFenceState::Fenced)
+    {
+        s.release_swap_fence(RUN).unwrap();
+    }
     s.write_as(seed_trust(), |tx| f(tx)).unwrap();
 }
 
@@ -1525,8 +1534,9 @@ fn a_row_whose_native_key_changes_under_one_sql_key_takes_its_old_record_away() 
 }
 
 fn fence_accepted(s: &Store) {
-    s.install_swap_fence("fence-run").unwrap();
-    s.accept_swap_fence("fence-run").unwrap();
+    // Finish installs the run's own fence; the accept is the run's.
+    s.install_swap_fence(RUN).unwrap();
+    s.accept_swap_fence(RUN).unwrap();
 }
 
 #[test]
@@ -1979,3 +1989,5 @@ fn a_carry_moves_a_fresh_store_to_the_seeded_number_the_base_build_already_opens
     assert_eq!(std::fs::read(dir.join("FORMAT")).unwrap(), before);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+mod round2;
