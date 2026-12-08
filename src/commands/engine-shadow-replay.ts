@@ -85,7 +85,7 @@ export async function openReplayArm(arm: 'pglite' | 'rust', spec: import('../sha
     const load = await loadRustEngineAddon(spec.rust_dir ? { rustDir: spec.rust_dir } : {});
     if (!load.ok) throw new ReplayError('shadow_replay_addon_unavailable', `${load.code} (${load.reason})`);
     const { openRustEngine } = await import('../core/rust-engine.ts');
-    const e = openRustEngine({ addon: load.addon as never, databasePath: spec.arms.rust });
+    const e = openRustEngine({ addon: load.addon as never, databasePath: spec.arms.rust, seeded: { folderRules: spec.folder_rules ?? true } });
     await e.connect({ engine: 'pglite', database_path: spec.arms.rust } as never);
     return e as unknown as BrainEngine;
   }

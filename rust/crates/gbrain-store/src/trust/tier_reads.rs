@@ -26,6 +26,7 @@ use crate::Store;
 use crate::cli_reads::doctor_facts_trust::timeline_entries;
 use crate::cli_reads::pg_text::jsonb_value;
 use crate::error::{Result, StoreError};
+use crate::facts::purge_ledger;
 use crate::facts::trust_reads::all_fact_rows;
 use crate::facts::{PrivacyPolicy, page_hidden};
 use crate::keys;
@@ -66,6 +67,17 @@ pub struct PageRef {
     pub slug: String,
 }
 
+/// `listFlaggedPages({ sourceId, since })` with the claim rule the member passes: `ownerFloor` (`OWNER_TIER_FLOOR`) and
+/// `connectorKinds` (`CONNECTOR_SOURCE_KINDS`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FlaggedPagesQuery {
+    pub source_id: Option<String>,
+    pub since: Option<String>,
+    pub owner_floor: String,
+    pub connector_kinds: Vec<String>,
+}
+
 /// `listTrustScanRows(spec)` and `countUnscannedTrustRows(spec)`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -89,6 +101,15 @@ pub struct TrustScanQuery {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VersionIdsQuery {
     pub ids: Vec<i64>,
+}
+
+/// `listVersionTrustTiers({ ids, writeOrigin })`: `write_origin` also returns each version's own stored write origin.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VersionTiersQuery {
+    pub ids: Vec<i64>,
+    #[serde(default)]
+    pub write_origin: bool,
 }
 
 /// `listPageRefsByIds(ids)`.
@@ -184,13 +205,15 @@ pub(crate) fn all_versions(read: &dyn crate::kv::KvRead) -> Result<Vec<VersionRe
     })?;
     failure.map_or(Ok(out), Err)
 }
+use crate::env::{iso, parse_iso};
+use crate::facts::trust_owner::claim_pending;
 
 impl Store {
     /// `listCorePageRows`: the live pages whose frontmatter sets `always_load: true`, under the
     /// source and exclude filters and, with `excludePrivate`, the page policy; with `eligible`, less
     /// the quarantined pages (`quarantine` key) and the pages below the floor, each with its stored
-    /// tier, write origin and `suppressed` mark. Each row carries `withdrawn`: a withdrawal of its
-    /// source with subject `*` or its slug. By source then slug (byte order), at most `limit`.
+    /// tier, write origin and `suppressed` mark. Each row carries `withdrawn`: a withdrawal or
+    /// fact purge of its source with subject `*` or its slug. By source then slug (byte order), at most `limit`.
     pub fn list_core_page_rows(&self, q: &CorePageRowQuery) -> Result<Vec<Value>> {
         const OP: &str = "listCorePageRows";
         for source in q.source_ids.iter().flatten() {
@@ -258,7 +281,10 @@ impl Store {
                 "frontmatter": page.frontmatter,
                 "segmented": segmented.is_some(),
                 "body_bytes": segmented.and_then(|(_, bytes)| bytes),
-                "withdrawn": withdrawals::covers_page(&*read, &page.source_id, &page.slug)?,
+                "revision": page.knowledge_revision.clone(),
+                "withdrawn": withdrawals::covers_page(&*read, &page.source_id, &page.slug)?
+                    || purge_ledger::source_purges(&*read, &page.source_id)?.iter()
+                        .any(|purge| purge.subject == "*" || purge.subject == page.slug),
             });
             if q.eligible {
                 let tier = page_tier(&page);
@@ -416,12 +442,19 @@ impl Store {
     }
 
     /// `listVersionTrustTiers`: the stored snapshot tier of each listed version, by id. An id no
-    /// version has answers nothing.
-    pub fn list_version_trust_tiers(&self, q: &VersionIdsQuery) -> Result<Vec<Value>> {
+    /// version has answers nothing. With `writeOrigin`, each row also carries the version's own
+    /// stored write origin (null when none was stamped).
+    pub fn list_version_trust_tiers(&self, q: &VersionTiersQuery) -> Result<Vec<Value>> {
         let read = self.read()?;
         Ok(listed_versions(&*read, &q.ids)?
             .into_iter()
-            .map(|v| json!({ "id": v.id, "trust_tier": TrustTier::stored(v.trust_tier.as_deref()).as_str() }))
+            .map(|v| {
+                let mut row = json!({ "id": v.id, "trust_tier": TrustTier::stored(v.trust_tier.as_deref()).as_str() });
+                if q.write_origin {
+                    row["write_origin"] = v.write_origin.unwrap_or(Value::Null);
+                }
+                row
+            })
             .collect())
     }
 
@@ -454,6 +487,90 @@ impl Store {
                 None => (page.page_type.clone(), page_tier(&page)),
             };
             out.push(json!({ "id": v.id, "type": kind, "tier": tier.as_str() }));
+        }
+        Ok(out)
+    }
+
+pub fn list_flagged_pages(&self, q: &FlaggedPagesQuery) -> Result<Vec<Value>> {
+        const OP: &str = "listFlaggedPages";
+        let mut checked = vec![("ownerFloor", q.owner_floor.as_str())];
+        if let Some(source) = q.source_id.as_deref() {
+            checked.push(("sourceId", source));
+        }
+        no_nul(OP, &checked)?;
+        let since = match q.since.as_deref() {
+            Some(text) => Some(parse_iso(text).ok_or_else(|| {
+                StoreError::invalid(format!("{OP}: since is not an ISO time: \"{text}\""))
+            })?),
+            None => None,
+        };
+        let read = self.read()?;
+        let mut pending: BTreeMap<String, bool> = BTreeMap::new();
+        let mut out: Vec<PageRecord> = Vec::new();
+        for page in all_pages(&*read)? {
+            if page.deleted_at_us.is_some()
+                || page.frontmatter.contains_key("quarantine")
+                || q.source_id.as_deref().is_some_and(|s| s != page.source_id)
+                || since.is_some_and(|s| page.updated_at_us < s)
+            {
+                continue;
+            }
+            let tier = page_tier(&page);
+            if !activation_suppressed(&*read, "pages", page.id, tier)? {
+                continue;
+            }
+            if tier == TrustTier::Unknown {
+                let claimed = match pending.get(&page.source_id) {
+                    Some(&p) => p,
+                    None => {
+                        let p = claim_pending(
+                            &*read,
+                            &page.source_id,
+                            &q.owner_floor,
+                            &q.connector_kinds,
+                        )?;
+                        pending.insert(page.source_id.clone(), p);
+                        p
+                    }
+                };
+                if claimed {
+                    continue;
+                }
+            }
+            if !super::proposals::pending_on_target(&*read, "pages", page.id)? {
+                out.push(page);
+            }
+        }
+        out.sort_by_key(|p| (p.updated_at_us, p.id));
+        Ok(out
+            .into_iter()
+            .take(1000)
+            .map(|p| {
+                json!({
+                    "source_id": p.source_id,
+                    "slug": p.slug,
+                    "title": p.title,
+                    "trust_tier": page_tier(&p).as_str(),
+                    "updated_at": iso(p.updated_at_us),
+                })
+            })
+            .collect())
+    }
+
+pub fn list_activation_suppressed_page_ids(&self, q: &PageIdsQuery) -> Result<Vec<u64>> {
+        let read = self.read()?;
+        let wanted: BTreeSet<u64> = q
+            .ids
+            .iter()
+            .filter_map(|id| u64::try_from(*id).ok())
+            .collect();
+        let mut out = Vec::new();
+        for id in wanted {
+            if let Some(page) = read_page_by_id(&*read, id)?
+                && activation_suppressed(&*read, "pages", page.id, page_tier(&page))?
+            {
+                out.push(page.id);
+            }
         }
         Ok(out)
     }

@@ -11,6 +11,8 @@
  *    after the row's normaliser, and the raw answers must still differ (when the case starts to match, the row must go).
  *  - A case that reaches a member or an option the Rust engine refuses must END on the typed `engine_capability_missing`
  *    refusal naming that capability. A refusal the case caught on the way to another outcome does not count.
+ *  - A case with a `rustStop` pin must END on an Error with the pin's code whose message carries the pin, after calling
+ *    every member in `methods`; it counts as stopped. Returning, or ending on a capability refusal, fails (harness.ts).
  */
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,6 +23,7 @@ import { detectAddonTarget } from '../../src/core/rust-engine/addon-target.ts';
 import { RUST_ENGINE_MEMBERS } from '../../src/core/rust-engine/members.ts';
 import { STORE_MEMBERS } from '../../src/core/rust-engine/store-members/index.ts';
 import { openRustEngine, RustEngine } from '../../src/core/rust-engine.ts';
+import { liftManagedHoldWhenRequested } from './rust-managed.ts';
 
 export const RUST_ARM_FLAG = 'GBRAIN_TEST_RUST_ARM';
 
@@ -63,7 +66,8 @@ export interface RustBrainDir { engine: RustEngine; dir: string }
 /** A Rust engine on a new brain directory, not connected. `loadRustArmAddon` has run. */
 export function newRustBrain(): RustBrainDir {
   if (!addon) throw new Error('loadRustArmAddon has not run');
-  const engine = openRustEngine({ addon, databasePath: mkdtempSync(join(tmpdir(), 'gbrain-rust-arm-')) });
+  // GBRAIN_TEST_RUST_MANAGED=1 lifts the managed_persistence hold on this engine only (rust-managed.ts).
+  const engine = liftManagedHoldWhenRequested(openRustEngine({ addon, databasePath: mkdtempSync(join(tmpdir(), 'gbrain-rust-arm-')) }));
   return { engine, dir: engine.databasePath };
 }
 
@@ -80,8 +84,8 @@ export function removeBrainDir(dir: string): void {
 }
 
 /** Fixture: register a source on the Rust brain (BrainEngine has no typed "create source"). */
-export async function createRustSource(engine: unknown, id: string, config: Record<string, unknown>, localPath?: string): Promise<void> {
-  await (engine as RustEngine).openStore('createSource').brain.upsertSource({ id, name: id, config, local_path: localPath ?? null });
+export async function createRustSource(engine: unknown, id: string, config: Record<string, unknown>, localPath?: string, lastSyncAt?: string): Promise<void> {
+  await (engine as RustEngine).openStore('createSource').brain.upsertSource({ id, name: id, config, local_path: localPath ?? null, ...(lastSyncAt ? { last_sync_at: lastSyncAt } : {}) });
 }
 
 /** Fixture: archive a source on the Rust brain (BrainEngine has no typed "archive source"). */
@@ -89,12 +93,36 @@ export async function archiveRustSource(engine: unknown, id: string): Promise<vo
   await (engine as RustEngine).openStore('archiveSource').brain.setSourceArchived(id, true);
 }
 
-/**
- * Fixture: record a page's file origin on the Rust brain. The Rust engine's `refreshPageOrigin` member is not served yet
- * (it refuses with the pages capability), so the fixture reaches the store's own write, as `createRustSource` does.
- */
-export async function refreshRustPageOrigin(engine: unknown, slug: string, refresh: { sourceId: string; sourcePath: string; sourceUri?: string | null }): Promise<void> {
-  await (engine as RustEngine).openStore('refreshPageOrigin').brain.refreshPageOrigin(slug, refresh);
+/** Fixture: put a whole op checkpoint row on the Rust brain (the identity-downgrade recorder writes it through executeRaw). */
+export async function putRustOpCheckpointRow(engine: unknown, op: string, fingerprint: string, completedKeys: unknown[]): Promise<void> {
+  await (engine as RustEngine).openStore('putOpCheckpointRow').brain.putOpCheckpointRow(op, fingerprint, completedKeys);
+}
+
+/** Fixture: a page's `deleted_at` as the Rust store keeps it (ISO with microseconds; the engine member hands back a Date). */
+export async function rustPageDeletedAt(engine: unknown, sourceId: string, slug: string): Promise<string | null> {
+  const row = await (engine as RustEngine).openStore('readPageOrigin').brain.readPageOrigin({ sourceId, slug }) as { deleted_at: string | null } | null;
+  return row?.deleted_at ?? null;
+}
+
+/** Fixture: the Rust brain's access-rule store (the policy writes have no typed BrainEngine member). */
+export function rustAccessBrain(engine: unknown) {
+  return (engine as RustEngine).openStore('accessRules').brain;
+}
+
+/** Fixture: record a page purge on the Rust brain (the store's `page_purges` ledger has no typed BrainEngine writer). */
+export async function recordRustPagePurge(engine: unknown, sourceId: string, hashes: string[], slug: string, requestId: string | null): Promise<void> {
+  await (engine as RustEngine).openStore('recordPagePurge').brain.recordPagePurge(sourceId, hashes, slug, requestId);
+}
+
+/** A member the fixture seeds: an id, an optional email, a kind and groups, enabled unless `state` says otherwise. */
+export interface MemberSeed { id: string; email?: string; kind?: 'person' | 'audience'; groups?: readonly string[]; state?: 'disabled' | 'removed' }
+
+/** Fixture: seed an access member on the Rust brain through the store's typed member writes (BrainEngine has no typed member write here). */
+export async function createRustMember(engine: unknown, seed: MemberSeed): Promise<void> {
+  const brain = (engine as RustEngine).openStore('createMember').brain;
+  await brain.insertAccessMember({ id: seed.id, displayName: null, email: seed.email ?? null, kind: seed.kind ?? 'person', groups: [...(seed.groups ?? [])] });
+  if (seed.state === 'disabled') await brain.setAccessMemberDisabled(seed.id, true);
+  if (seed.state === 'removed') await brain.tombstoneAccessMember(seed.id);
 }
 
 export interface DivergenceRow { file: string; name: string; normalizer: string; reason: string }
@@ -104,6 +132,16 @@ export interface DivergenceRow { file: string; name: string; normalizer: string;
  * after the row's normaliser, so a row states exactly how the engines differ and nothing else.
  */
 export const DIVERGENCE_NORMALIZERS: Record<string, (value: unknown) => unknown> = {
+  // Rust's write guards also match a claim's en_US fingerprint (#11132), which folds U+1680, so a withdrawal of "X Y" also
+  // expires a new "X\u1680Y" row there. Set aside the entries keyed by a claim holding U+1680; every other entry must match.
+  'en-us-ogham-fold': (value) => {
+    if (Array.isArray(value)) return value.map((item) => DIVERGENCE_NORMALIZERS['en-us-ogham-fold']!(item));
+    if (value !== null && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).filter(([key]) => !key.includes('\u1680'))
+        .map(([key, item]) => [key, DIVERGENCE_NORMALIZERS['en-us-ogham-fold']!(item)]));
+    }
+    return value;
+  },
   // Keyword ranking is BM25 (design D5): scores differ and ties order differently. Set aside the score and the order
   // of the rows; the same pages must still be found.
   'ranking-order-and-score': (value) => {
@@ -117,6 +155,13 @@ export const DIVERGENCE_NORMALIZERS: Record<string, (value: unknown) => unknown>
       return Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'score').map(([key, item]) => [key, DIVERGENCE_NORMALIZERS['ranking-order-and-score']!(item)]));
     }
     return value;
+  },
+  // A guarded write under a source scope that is not JSON: Postgres raises 22P02 at the trigger's ::jsonb cast, Rust
+  // refuses it as no source (managed_writer_guard:allowlist). Set aside which refusal; the write must still be refused.
+  'scope-cast-refusal': (value) => {
+    if (value === null || typeof value !== 'object' || !('refused' in value)) return value;
+    const v = value as { refused: unknown };
+    return { ...v, refused: v.refused === null ? null : 'refused' };
   },
 };
 

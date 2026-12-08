@@ -1,0 +1,5 @@
+**A backup made by an earlier build now restores after an upgrade that moved the Rust store format.**
+
+### Fixed
+- Restoring a Rust-engine backup made before a store format change was refused with "The archived store format does not match the restored store", even though the archive was intact. The restore opens the new store for writing, which upgrades an older store in place, and it then compared the archive's format with the upgraded one. It now compares the archive with the format it read from the archived bytes before that open. A backup from an earlier build restores, and the restored store comes up at the current format.
+- A restore still publishes nothing unless every check passes. It refuses when the opened store reports a format this build does not write, or a format lower than the archive's. The existing refusal for a brain that still has live sign-in apps or local writers is unchanged. A backup from a newer build is still refused by the store's own format check, before anything is published; this change does not touch that.

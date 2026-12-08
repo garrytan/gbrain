@@ -1,20 +1,31 @@
 /**
- * The reads of stamped trust tiers that page history and the quote path made through `executeRaw`: SQL once for
- * both engines.
+ * The reads of stamped trust tiers that core memory, the trust scan, belief history, page history and the valid-time
+ * read made through `executeRaw`: SQL once for both engines, so a store that is not SQL serves (or refuses) the same
+ * members (rust/docs/store/trust.md, "Tier reads").
  *
+ * - `listCorePageRows`: the live `always_load` pages core memory lists, with the trust columns its delivery reads.
+ * - `listTrustScanRows` / `countUnscannedTrustRows`: the rows at or below the activation ceiling the trust scan reads.
+ * - `readBeliefHistoryRows` / `listVisibleBeliefLifetimes`: one page of the belief ledger and the visible lifetimes
+ *   its link events name.
  * - `listVersionTrustTiers` / `listVersionReasonWriters`: the snapshot tier of a page version, and the type and tier
  *   of the write that replaced it (the next snapshot, or the live page).
- * - `listPageTypesByIds`: the stored type of each listed page, for the reads that quote a third-party page's rows
- *   (search/transcript-quote.ts `pageTypesById`).
+ * - `listValidTimeIdentities`: the live pages a valid-time read may follow for a slug, with their file and checkout.
+ * - `pickValidTimeEdition`: the edition of one page in force on a date, over the page and its retained versions.
+ * - `listAmendmentsNotApplied`: the amendment records an as-of edition does not fold in.
+ * - `readPageVersionEdition`: the retained version an as-of read loads as its edition.
+ * - `readCursorEdition`: where the edition a window cursor pinned stands now.
+ * - `pageAwaitsRederive`: whether a purge hid the page until it is derived again (`needs_rederive`).
+ * - `listPageRefsByIds`: the source, slug and type of each listed page, deleted or not, for the reads that quote a
+ *   third-party page's rows (search/transcript-quote.ts `pageTypesById`, the get_chunks owner lookup).
  *
- * Every statement here is the statement its caller ran through `executeRaw`, byte for byte. Where master left the row
- * order to the plan the member sorts the rows in JavaScript (ids numeric), so every engine answers alike. Ids come
- * back as numbers.
+ * Every function takes the engine (or transaction) it runs on. Ids come back as numbers; ordered text sorts
+ * `COLLATE "C"`.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { activationSuppressedSql, pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
-import { quarantineFilterFragment } from '../quarantine.ts';
+import { QUARANTINE_FILTER_FRAGMENT, quarantineFilterFragment } from '../quarantine.ts';
+import { claimPendingSql } from '../trust/claim-state.ts';
 import {
   callerReadersAllowedSql, privacyForCaller, privateLinkOriginFilterFragment, privatePagesFilterForCaller, privatePagesFilterFragment,
   privateSnapshotFilterFragment, remoteReadFloorSql,
@@ -60,12 +71,28 @@ export interface CorePageRow {
   /** The body is stored in segments; `body_bytes` is then its size, else null. */
   segmented: boolean;
   body_bytes: number | null;
-  /** A withdrawal of the source covers the page (`*` or its slug). */
+  /** A withdrawal or fact purge of the source covers the page (`*` or its slug). */
   withdrawn: boolean;
+  /** The page's current knowledge revision for core edit anchors. */
+  revision: string | null;
   /** Present only with `eligibility`. */
   trust_tier?: string;
   write_origin?: unknown;
   suppressed?: boolean;
+}
+
+/** One pending remote-edit notice of a core page (core-memory.ts pendingCoreNotices). */
+export interface CoreEditNoticeRow { source_id: string; slug: string; revision: string | null; actor: string; created_at: string }
+
+/**
+ * The unacknowledged remote-edit notices of core pages, the newest per page, by source then slug in byte order, at
+ * most 50; only `sourceIds` when given (the core block's and doctor's notice lines).
+ */
+export async function listPendingCoreEditNotices(tx: Raw, sourceIds: readonly string[] | null): Promise<CoreEditNoticeRow[]> {
+  return tx.executeRaw<CoreEditNoticeRow>(
+    `SELECT DISTINCT ON (source_id COLLATE "C", slug COLLATE "C") source_id, slug, revision, actor, created_at::text AS created_at
+       FROM core_edit_notices WHERE acked_at IS NULL ${sourceIds ? 'AND source_id = ANY($1::text[])' : ''}
+      ORDER BY source_id COLLATE "C", slug COLLATE "C", id DESC LIMIT 50`, sourceIds ? [[...sourceIds]] : []);
 }
 
 /** The live `always_load` pages, by source then slug, at most `limit`. */
@@ -81,7 +108,9 @@ export async function listCorePageRows(tx: Raw, spec: CorePageRowSpec): Promise<
   const trustCols = policy ? sqlFragment` p.trust_tier, p.write_origin, ${suppressed} AS suppressed,` : none;
   const got = await rows<Record<string, unknown>>(tx, sqlFragment`SELECT p.id, p.source_id, p.slug, p.title, p.compiled_truth, p.frontmatter,
       p.body_storage, p.body_bytes,${trustCols}
-      EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = p.source_id AND (w.subject = '*' OR w.subject = p.slug)) AS withdrawn
+      p.knowledge_revision::text AS revision,
+      (EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = p.source_id AND (w.subject = '*' OR w.subject = p.slug))
+        OR EXISTS (SELECT 1 FROM fact_purges fp WHERE fp.source_id = p.source_id AND (fp.subject = '*' OR fp.subject = p.slug))) AS withdrawn
     FROM pages p WHERE p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} AND p.frontmatter @> '{"always_load": true}'::jsonb${sources}${exclude}${privacy}${eligible}
     ORDER BY p.source_id COLLATE "C", p.slug COLLATE "C" LIMIT ${spec.limit}`);
   return got.map(r => {
@@ -91,6 +120,7 @@ export async function listCorePageRows(tx: Raw, spec: CorePageRowSpec): Promise<
       title: (r.title as string | null) ?? null, compiled_truth: (r.compiled_truth as string | null) ?? null,
       frontmatter: (json(r.frontmatter) as Record<string, unknown> | null) ?? null,
       segmented, body_bytes: segmented && r.body_bytes != null ? Number(r.body_bytes) : null, withdrawn: r.withdrawn === true,
+      revision: r.revision == null ? null : String(r.revision),
       ...(policy ? { trust_tier: String(r.trust_tier), write_origin: json(r.write_origin) ?? null, suppressed: r.suppressed === true } : {}),
     };
   });
@@ -223,24 +253,28 @@ export async function listVisibleBeliefLifetimes(tx: Raw, lifetimes: readonly st
 // ---------------------------------------------------------------------------------------------------------------
 // Page history
 
-/** The stored snapshot tier of each listed version (null when none was stamped), by id. */
-export async function listVersionTrustTiers(tx: Raw, ids: readonly number[]): Promise<Array<{ id: number; trust_tier: string | null }>> {
-  const got = await rows<{ id: number | string; trust_tier: string | null }>(tx,
-    sqlFragment`SELECT pv.id, pv.trust_tier FROM page_versions pv WHERE pv.id = ANY(${[...ids]}::bigint[]) ORDER BY pv.id`);
-  return got.map(r => ({ id: Number(r.id), trust_tier: r.trust_tier ?? null }));
+/**
+ * The stored snapshot tier of each listed version (null when none was stamped), by id. With `writeOrigin` each row also
+ * carries the version's own stored `write_origin` (null when none was stamped).
+ */
+export async function listVersionTrustTiers(tx: Raw, ids: readonly number[], opts?: { writeOrigin?: boolean }): Promise<Array<{ id: number; trust_tier: string | null; write_origin?: unknown }>> {
+  const withOrigin = opts?.writeOrigin === true;
+  const got = await rows<{ id: number | string; trust_tier: string | null; write_origin?: unknown }>(tx,
+    sqlFragment`SELECT pv.id, pv.trust_tier${withOrigin ? sqlFragment`, pv.write_origin` : none} FROM page_versions pv WHERE pv.id = ANY(${[...ids]}::bigint[]) ORDER BY pv.id`);
+  return got.map(r => ({ id: Number(r.id), trust_tier: r.trust_tier ?? null, ...(withOrigin ? { write_origin: r.write_origin ?? null } : {}) }));
 }
 
 /**
  * For each listed version, the type and tier of the write that replaced it: the next snapshot of the page, or the live
  * page when there is none. By id.
  */
-export async function listVersionReasonWriters(engine: Raw, ids: readonly number[]): Promise<Array<{ id: number; type: string | null; tier: string | null }>> {
-  const got = await engine.executeRaw<{ id: number | string; type: string | null; tier: string | null }>(
-    `SELECT pv.id, COALESCE(nx.type, p.type) AS type, CASE WHEN nx.id IS NULL THEN p.trust_tier ELSE nx.trust_tier END AS tier
-       FROM page_versions pv JOIN pages p ON p.id = pv.page_id
-       LEFT JOIN LATERAL (SELECT n.id, n.type, n.trust_tier FROM page_versions n WHERE n.page_id = pv.page_id AND n.id > pv.id ORDER BY n.id LIMIT 1) nx ON true
-      WHERE pv.id = ANY($1::bigint[])`, [[...ids]]);
-  return got.map(r => ({ id: Number(r.id), type: r.type ?? null, tier: r.tier ?? null })).sort((a, b) => a.id - b.id);
+export async function listVersionReasonWriters(tx: Raw, ids: readonly number[]): Promise<Array<{ id: number; type: string | null; tier: string | null }>> {
+  const got = await rows<{ id: number | string; type: string | null; tier: string | null }>(tx, sqlFragment`SELECT pv.id,
+      COALESCE(nx.type, p.type) AS type, CASE WHEN nx.id IS NULL THEN p.trust_tier ELSE nx.trust_tier END AS tier
+    FROM page_versions pv JOIN pages p ON p.id = pv.page_id
+    LEFT JOIN LATERAL (SELECT n.id, n.type, n.trust_tier FROM page_versions n WHERE n.page_id = pv.page_id AND n.id > pv.id ORDER BY n.id LIMIT 1) nx ON true
+    WHERE pv.id = ANY(${[...ids]}::bigint[]) ORDER BY pv.id`);
+  return got.map(r => ({ id: Number(r.id), type: r.type ?? null, tier: r.tier ?? null }));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -258,6 +292,27 @@ export async function listPageRefsByIds(tx: Raw, ids: readonly number[]): Promis
   const got = await rows<{ id: number | string; source_id: string; slug: string; type: string | null }>(tx,
     sqlFragment`SELECT id, source_id, slug, type FROM pages WHERE id = ANY(${[...new Set(ids.map(Number))]}::bigint[]) ORDER BY id`);
   return got.map(r => ({ id: Number(r.id), source_id: r.source_id, slug: r.slug, type: r.type ?? null }));
+}
+
+/** The pages a quoting read names: by id (deleted or not), or by slug in the caller's sources (live pages only). */
+export type PageQuoteTierSpec = { ids: readonly number[] } | { slug: string; sourceIds: readonly string[] };
+
+/** A page's id, stored type and stored tier: what decides whether a remote reader gets its text quoted (quotesStored). */
+export interface PageQuoteTier { id: number; type: string | null; trust_tier: string | null }
+
+/**
+ * The stored type and tier of each page the spec names, by id: the listed ids, deleted pages included, or the live pages
+ * with the slug in the listed sources. No policy filter: the callers pass pages they already read under the caller's
+ * scope, and only decide how to quote what they return.
+ */
+export async function listPageQuoteTiers(tx: Raw, spec: PageQuoteTierSpec): Promise<PageQuoteTier[]> {
+  const got = 'ids' in spec
+    ? spec.ids.length === 0 ? [] : await rows<{ id: number | string; type: string | null; trust_tier: string | null }>(tx,
+      sqlFragment`SELECT id, type, trust_tier FROM pages WHERE id = ANY(${[...new Set(spec.ids.map(Number))]}::bigint[]) ORDER BY id`)
+    : spec.sourceIds.length === 0 ? [] : await rows<{ id: number | string; type: string | null; trust_tier: string | null }>(tx,
+      sqlFragment`SELECT id, type, trust_tier FROM pages
+        WHERE slug = ${spec.slug} AND source_id = ANY(${[...spec.sourceIds]}::text[]) AND deleted_at IS NULL ORDER BY id`);
+  return got.map(r => ({ id: Number(r.id), type: r.type ?? null, trust_tier: r.trust_tier ?? null }));
 }
 
 /** A page named by source and slug. */
@@ -435,12 +490,14 @@ export interface PageVersionEditionRow {
   /** `segmented` on the snapshot of a segmented page, else null. */
   body_storage: string | null;
   body_generation: number | null;
+  /** The version's own stored write origin; null when none was stamped. */
+  write_origin: unknown;
 }
 
 /** The version `versionId` of page `pageId`, or null when the page keeps no such version. */
 export async function readPageVersionEdition(tx: Raw, spec: { pageId: number; versionId: number }): Promise<PageVersionEditionRow | null> {
   const [v] = await rows<Record<string, unknown>>(tx, sqlFragment`SELECT id, title, type, tags, frontmatter, compiled_truth, timeline,
-           knowledge_revision::text AS revision, body_storage, body_generation
+           knowledge_revision::text AS revision, body_storage, body_generation, write_origin
       FROM page_versions WHERE id = ${spec.versionId} AND page_id = ${spec.pageId}`);
   if (!v) return null;
   const tags = Array.isArray(v.tags) ? v.tags.map(String) : typeof v.tags === 'string' ? (JSON.parse(v.tags) as unknown[]).map(String) : [];
@@ -450,6 +507,7 @@ export async function readPageVersionEdition(tx: Raw, spec: { pageId: number; ve
     compiled_truth: v.compiled_truth == null ? null : String(v.compiled_truth), timeline: v.timeline == null ? null : String(v.timeline),
     revision: v.revision == null ? null : String(v.revision), body_storage: v.body_storage == null ? null : String(v.body_storage),
     body_generation: v.body_generation == null ? null : Number(v.body_generation),
+    write_origin: v.write_origin ?? null,
   };
 }
 
@@ -476,32 +534,41 @@ export async function pageAwaitsRederive(tx: Raw, pageId: number): Promise<boole
   return Number(r?.n) > 0;
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// Quoting
+// Flagged pages
 
-/** A page named by id: its stored type. */
-export interface PageTypeRef { id: number; type: string | null }
+/** A live page the write gate withholds until the owner confirms it. */
+export interface FlaggedPageRow { source_id: string; slug: string; title: string | null; trust_tier: string; updated_at: string }
 
-/**
- * The stored type of each listed page, deleted or not, by id; an id no page has answers nothing. No scope or policy
- * filter: the callers pass ids of rows they already read under the caller's scope.
- */
-export async function listPageTypesByIds(engine: Raw, ids: readonly number[]): Promise<PageTypeRef[]> {
-  if (!ids.length) return [];
-  const rows = await engine.executeRaw<{ id: number | string; type: string | null }>('SELECT id, type FROM pages WHERE id = ANY($1::bigint[])', [[...new Set(ids.map(Number))]]);
-  return rows.map(r => ({ id: Number(r.id), type: r.type ?? null })).sort((a, b) => a.id - b.id);
+/** The write gate's receipts exist (a store that predates the write gate has none, so no page is flagged). */
+async function writeGateReceiptsExist(tx: Raw): Promise<boolean> {
+  const [table] = await tx.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_receipts')::text AS t`);
+  return !!table?.t;
 }
 
-/** One pending remote-edit notice of a core page (core-memory.ts pendingCoreNotices). */
-export interface CoreEditNoticeRow { source_id: string; slug: string; revision: string | null; actor: string; created_at: string }
+/**
+ * The live, non-quarantined pages that are activation-suppressed (a tier at or below the activation ceiling and a `flag`
+ * receipt in an activation reason family), less the unknown-tier pages of a source whose claim is still being lifted and
+ * the pages a pending proposal already lists; of `sourceId` and updated at or after `since` when given. By `updated_at`,
+ * then id, at most 1000. Answers nothing on a store without write-gate receipts.
+ */
+export async function listFlaggedPages(tx: Raw, opts: { sourceId?: string; since?: Date }): Promise<FlaggedPageRow[]> {
+  if (!(await writeGateReceiptsExist(tx))) return [];
+  const source = opts.sourceId ?? null, since = opts.since?.toISOString() ?? null;
+  return rows<FlaggedPageRow>(tx, sqlFragment`SELECT p.source_id, p.slug, p.title, p.trust_tier, p.updated_at FROM pages p
+      WHERE p.deleted_at IS NULL AND ${trustedSql(QUARANTINE_FILTER_FRAGMENT)} AND ${trustedSql(activationSuppressedSql('pages', 'p'))}
+        AND NOT (p.trust_tier = 'unknown' AND EXISTS (SELECT 1 FROM sources cs WHERE cs.id = p.source_id AND ${trustedSql(claimPendingSql('cs'))}))
+        AND (${source}::text IS NULL OR p.source_id = ${source}) AND (${since}::timestamptz IS NULL OR p.updated_at >= ${since})
+        AND NOT EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.status = 'pending' AND tp.target_table = 'pages' AND tp.target_id = p.id)
+      ORDER BY p.updated_at, p.id LIMIT 1000`);
+}
 
 /**
- * The unacknowledged remote-edit notices of core pages, the newest per page, by source then slug in byte order, at
- * most 50; only `sourceIds` when given (the core block's and doctor's notice lines).
+ * Which of the listed pages are activation-suppressed, by id, deleted or not: no scope or policy filter, since the caller
+ * names pages it already read. An id no page has, and every id on a store without write-gate receipts, answers nothing.
  */
-export async function listPendingCoreEditNotices(tx: Raw, sourceIds: readonly string[] | null): Promise<CoreEditNoticeRow[]> {
-  return tx.executeRaw<CoreEditNoticeRow>(
-    `SELECT DISTINCT ON (source_id COLLATE "C", slug COLLATE "C") source_id, slug, revision, actor, created_at::text AS created_at
-       FROM core_edit_notices WHERE acked_at IS NULL ${sourceIds ? 'AND source_id = ANY($1::text[])' : ''}
-      ORDER BY source_id COLLATE "C", slug COLLATE "C", id DESC LIMIT 50`, sourceIds ? [[...sourceIds]] : []);
+export async function listActivationSuppressedPageIds(tx: Raw, ids: readonly number[]): Promise<number[]> {
+  if (ids.length === 0 || !(await writeGateReceiptsExist(tx))) return [];
+  const got = await rows<{ id: number | string }>(tx, sqlFragment`SELECT p.id FROM pages p
+      WHERE p.id = ANY(${[...new Set(ids.map(Number))]}::bigint[]) AND ${trustedSql(activationSuppressedSql('pages', 'p'))} ORDER BY p.id`);
+  return got.map(r => Number(r.id));
 }

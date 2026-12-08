@@ -309,6 +309,36 @@ describe('#1434 — sole_non_default tier', () => {
   });
 });
 
+describe('#1434 — sole_non_default tier on a brain older than the archived column', () => {
+  test('fires from the pre-v34 listing when default is empty', async () => {
+    const engine = makeStub(
+      [
+        { id: 'default', local_path: null },
+        { id: 'studiovault', local_path: '/Users/india/vault' },
+      ],
+      null,
+      { archivedColumnMissing: true },
+    );
+    const result = await resolveSourceWithTier(engine, null, '/tmp');
+    expect(result.source_id).toBe('studiovault');
+    expect(result.tier).toBe('sole_non_default');
+  });
+
+  test("still honors the #3070 emptiness guard through the page split when 'default' holds pages", async () => {
+    const engine = makeStub(
+      [
+        { id: 'default', local_path: null },
+        { id: 'studiovault', local_path: '/Users/india/vault' },
+      ],
+      null,
+      { archivedColumnMissing: true, defaultActivePages: 1 },
+    );
+    await withEnv({ GBRAIN_NO_SOLE_NON_DEFAULT_NUDGE: '1' }, async () => {
+      expect((await resolveSourceWithTier(engine, null, '/tmp')).source_id).toBe('default');
+    });
+  });
+});
+
 describe('SOURCE_TIER_NAMES includes sole_non_default at index 5', () => {
   test('positioned between brain_default and seed_default', () => {
     const idx = SOURCE_TIER_NAMES.indexOf('sole_non_default');

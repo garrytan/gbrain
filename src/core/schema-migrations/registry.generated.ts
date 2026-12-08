@@ -350,6 +350,12 @@ import { v346 } from './v346-model-batches.ts';
 import { v347 } from './v347-people-candidates.ts';
 import { v348 } from './v348-backfill-needs-rederive-source-id.ts';
 import { v349 } from './v349-index-unfinished-persistence-effects.ts';
+import { v350 } from './v350-byte-order-slug-indexes.ts';
+import { v351 } from './v351-projection-jobs-byte-order-index.ts';
+import { v352 } from './v352-pages-projection-waiting-haystack-trgm.ts';
+import { v353 } from './v353-fact-fingerprint-v3.ts';
+import { v354 } from './v354-repair-needs-rederive-source-id.ts';
+import { v355 } from './v355-repair-unfinished-persistence-effects-index.ts';
 
 // Array order is historical (see HISTORICAL_ARRAY_ORDER in the generator); the
 // runner sorts by version before applying.
@@ -698,4 +704,10 @@ export const MIGRATIONS: Migration[] = [
   v347,
   v348,
   v349,
+  v350,
+  v351,
+  v352,
+  v353,
+  v354,
+  v355,
 ];

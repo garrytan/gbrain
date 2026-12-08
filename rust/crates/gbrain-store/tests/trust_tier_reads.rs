@@ -5,11 +5,13 @@ mod memory_env;
 
 use gbrain_store::error::INVALID_ARGUMENT;
 use gbrain_store::facts::InsertFactsArgs;
+use gbrain_store::facts::purge_ledger::FactPurgeInsert;
 use gbrain_store::sources::SourceInput;
 use gbrain_store::takes::TakeInput;
 use gbrain_store::timeline::{AddTimelineOptions, TimelineInput};
 use gbrain_store::trust::tier_reads::{
-    CorePageRowQuery, PageIdsQuery, PageKeyRef, PageQuoteTierQuery, TrustScanQuery, VersionIdsQuery,
+    CorePageRowQuery, PageIdsQuery, PageKeyRef, PageQuoteTierQuery, TrustScanQuery,
+    VersionIdsQuery, VersionTiersQuery,
 };
 use gbrain_store::trust::write_gate::ReceiptFields;
 use memory_env::{Brain, brain};
@@ -154,6 +156,64 @@ fn seed_core(b: &Brain) {
     );
     b.insert_fact_withdrawal("default", "world", "a claim", "core/withdrawn", None)
         .unwrap();
+}
+
+#[test]
+fn a_source_local_fact_purge_marks_only_its_wildcard_or_matching_core_page() {
+    let b = brain("tier-reads-core-purge");
+    other_source(&b);
+    b.upsert_source(&SourceInput {
+        id: "wild".into(),
+        ..SourceInput::default()
+    })
+    .unwrap();
+    core(&b, "default", "core/purged", None, json!({}));
+    core(&b, "default", "core/other", None, json!({}));
+    core(&b, "other", "core/purged", None, json!({}));
+    core(&b, "wild", "core/wild", None, json!({}));
+    for (source_id, subject, hash) in [
+        ("default", "core/purged", "a".repeat(64)),
+        ("default", "core/not-purged", "b".repeat(64)),
+        ("other", "core/other", "c".repeat(64)),
+        ("wild", "*", "d".repeat(64)),
+    ] {
+        assert!(
+            b.insert_fact_purge(&FactPurgeInsert {
+                source_id: source_id.into(),
+                visibility: "world".into(),
+                subject: subject.into(),
+                fact_hash: hash,
+                request_id: None,
+                actor: None,
+                reason: None,
+            })
+            .unwrap()
+        );
+    }
+    let rows = core_rows(&b, json!({}));
+    let marks: Vec<(String, bool)> = rows
+        .iter()
+        .map(|row| {
+            (
+                format!(
+                    "{}:{}",
+                    row["source_id"].as_str().unwrap(),
+                    row["slug"].as_str().unwrap()
+                ),
+                row["withdrawn"] == json!(true),
+            )
+        })
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            ("default:core/other".into(), false),
+            ("default:core/purged".into(), true),
+            ("other:core/purged".into(), false),
+            ("wild:core/wild".into(), true)
+        ]
+    );
+    assert!(rows.iter().all(|row| row["revision"].as_str().is_some()));
 }
 
 #[test]
@@ -584,6 +644,10 @@ fn ids(v: &[i64]) -> VersionIdsQuery {
     args(json!({ "ids": v }))
 }
 
+fn tiers_of(v: &[i64]) -> VersionTiersQuery {
+    args(json!({ "ids": v }))
+}
+
 #[test]
 fn version_reads_answer_the_snapshot_tier_and_the_write_that_replaced_it() {
     let b = brain("tier-reads-versions");
@@ -641,7 +705,7 @@ fn version_reads_answer_the_snapshot_tier_and_the_write_that_replaced_it() {
     );
 
     let tiers = b
-        .list_version_trust_tiers(&ids(&[a2, 987_654, -1, a1, b1]))
+        .list_version_trust_tiers(&tiers_of(&[a2, 987_654, -1, a1, b1]))
         .unwrap();
     assert_eq!(
         tiers,
@@ -651,7 +715,30 @@ fn version_reads_answer_the_snapshot_tier_and_the_write_that_replaced_it() {
             json!({ "id": a2, "trust_tier": "operator_curated" }),
         ]
     );
-    assert!(b.list_version_trust_tiers(&ids(&[])).unwrap().is_empty());
+    assert!(
+        b.list_version_trust_tiers(&tiers_of(&[]))
+            .unwrap()
+            .is_empty()
+    );
+
+    // With `writeOrigin` each row also carries the version's own stored origin; an unstamped one reads null.
+    let with_origin =
+        |v: &[i64]| -> VersionTiersQuery { args(json!({ "ids": v, "writeOrigin": true })) };
+    assert_eq!(
+        b.list_version_trust_tiers(&with_origin(&[a2, 987_654, a1, b1]))
+            .unwrap(),
+        [
+            json!({ "id": a1, "trust_tier": "agent_written", "write_origin": { "channel": "agent_written" } }),
+            json!({ "id": b1, "trust_tier": "operator_curated", "write_origin": { "channel": "operator_curated" } }),
+            json!({ "id": a2, "trust_tier": "operator_curated", "write_origin": { "channel": "operator_curated" } }),
+        ]
+    );
+    page(&b, "default", "hist/c", None, "note", json!({}));
+    let c1 = snapshot(&b, "hist/c");
+    assert_eq!(
+        b.list_version_trust_tiers(&with_origin(&[c1])).unwrap(),
+        [json!({ "id": c1, "trust_tier": "unknown", "write_origin": null })]
+    );
 
     let writers = b
         .list_version_reason_writers(&ids(&[a3, a2, b1, a1, 987_654]))

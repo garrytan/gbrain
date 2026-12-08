@@ -8,6 +8,7 @@ use common::{TempDir, open};
 use gbrain_store::Store;
 use gbrain_store::page_ops::PurgeOptions;
 use gbrain_store::pages::{PageInput, PutPageOptions};
+use gbrain_store::sources::SourceInput;
 use gbrain_store::persistence::PurgeFailureRow;
 use serde_json::{Value, json};
 
@@ -29,6 +30,20 @@ fn put(store: &Store, slug: &str) -> i64 {
     store.put_page(slug, &input, &options).unwrap();
     store
         .read_page_label_row("default", slug)
+        .unwrap()
+        .expect("page written")
+        .id as i64
+}
+
+fn put_in(store: &Store, slug: &str, source_id: &str) -> i64 {
+    let input: PageInput = serde_json::from_value(json!({
+        "type": "note", "title": slug, "compiled_truth": slug, "frontmatter": {},
+    }))
+    .unwrap();
+    let options: PutPageOptions = serde_json::from_value(json!({ "sourceId": source_id })).unwrap();
+    store.put_page(slug, &input, &options).unwrap();
+    store
+        .read_page_label_row(source_id, slug)
         .unwrap()
         .expect("page written")
         .id as i64
@@ -171,6 +186,40 @@ fn a_held_tombstone_of_json_null_is_released_only_by_a_live_page_and_a_park_of_n
     assert_eq!(doc(live), json!({ "slug": "x" }));
     assert_eq!(doc(gone)["held_request_id"], json!("req"));
     assert_eq!(doc(999_999)["held_request_id"], json!("req"));
+}
+
+#[test]
+fn preview_metadata_uses_source_qualified_keys_includes_young_tombstones_and_counts_every_page() {
+    let (_dir, store) = brain("retention-preview-metadata");
+    store
+        .upsert_source(&SourceInput { id: "other".into(), ..SourceInput::default() })
+        .unwrap();
+    put(&store, "preview/live");
+    put(&store, "preview/same");
+    put(&store, "preview/future");
+    put_in(&store, "preview/same", "other");
+    put_in(&store, "preview/other-live", "other");
+    store.soft_delete_page("preview/same", Some("default")).unwrap();
+    store.soft_delete_page("preview/future", Some("default")).unwrap();
+    store.soft_delete_page("preview/same", Some("other")).unwrap();
+
+    let mut rows = store
+        .read_purge_preview_metadata(&[
+            "default/preview/same".into(),
+            "other/preview/same".into(),
+            "default/preview/future".into(),
+            "default/missing".into(),
+        ])
+        .unwrap();
+    rows.sort_by(|a, b| (a.source_id.as_str(), a.slug.as_str()).cmp(&(b.source_id.as_str(), b.slug.as_str())));
+    assert_eq!(
+        rows.iter().map(|row| format!("{}/{}", row.source_id, row.slug)).collect::<Vec<_>>(),
+        ["default/preview/future", "default/preview/same", "other/preview/same"]
+    );
+    assert!(rows.iter().all(|row| row.deleted_us.parse::<i64>().is_ok()));
+    assert!(rows.iter().all(|row| row.store_pages == 5));
+    // `future` is immediate and therefore younger than the retention window, but a preview still reports it.
+    assert!(store.list_managed_purge_candidates("72", &[], &[]).unwrap().is_empty());
 }
 
 #[test]

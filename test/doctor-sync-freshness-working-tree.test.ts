@@ -35,6 +35,9 @@ function stubEngine(dir: string, head: string, config: Record<string, string> = 
   };
   return {
     executeRaw: async (sql: string) => (sql.includes('shared_skill_packs') ? [] : [row]),
+    listOwnedContentRows: async () => [],
+    listAdoptedSkillPackSourceIds: async () => [],
+    readDoctorSources: async () => [{ ...row, config: null, upstream_checked_at: null, upstream_commit: null, upstream_behind: null }],
     getConfig: async (key: string) => config[key] ?? null,
   } as never;
 }

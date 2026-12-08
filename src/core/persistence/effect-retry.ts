@@ -30,6 +30,7 @@ const unregisteredHost = (sourceId: string, requestId: string) => opError('permi
   { fix: ownerStatusFix(sourceId) });
 
 async function mountedEmbeddingSignature(engine: BrainEngine): Promise<string> {
+  // The key order never reaches output: the rows are folded into an object that is read by key name, and the signature uses those values, not the row order.
   const rows = await engine.executeRaw<{ key: string; value: string }>(`SELECT key,value FROM config
     WHERE key IN ('embedding_model','embedding_dimensions','search_embedding_column','embedding_columns') ORDER BY key FOR SHARE`);
   const values = Object.fromEntries(rows.map(row => [row.key, row.value]));
@@ -132,14 +133,10 @@ async function guardRetriedEffect(tx: BrainEngine, effect: PersistenceEffect, ho
 export async function retryParkedEffects(engine: BrainEngine, sourceId: string, requestId: string, dryRun: boolean,
   options: { internalId?: string; ownerHost?: boolean; parkedOnly?: boolean; failedCodes?: readonly string[] } = {}): Promise<Record<string, unknown> | null> {
   const [request, ambiguous] = options.internalId
-    ? await engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE source_id=$1 AND id=$2::uuid', [sourceId, options.internalId])
-    : await engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE source_id=$1 AND request_id=$2::uuid LIMIT 2', [sourceId, requestId]);
+    ? [await engine.readSourceRequestById<WriteRequest>(sourceId, options.internalId)]
+    : await engine.listSourceRequestsByRequestId<WriteRequest>(sourceId, requestId);
   if (!request || ambiguous) return null;
-  const tracked = await engine.executeRaw<PersistenceEffect>(`SELECT * FROM persistence_effects WHERE request_id=$1::uuid
-    AND ((kind IN ('git','withdrawal-mirror') AND (data ? 'parked' OR data ? 'retried'))
-      OR (NOT $2::boolean AND (state='failed' AND (kind<>'embedding' OR error_code='source_changed') OR kind='embedding' AND data ? 'parked'))
-      OR (kind='git' AND state='failed' AND error_code=ANY($3::text[]))) ORDER BY kind`,
-  [request.id, options.parkedOnly === true, [...options.failedCodes ?? []]]);
+  const tracked = await engine.listRetryTrackedEffects<PersistenceEffect>(request.id, options.parkedOnly === true, options.failedCodes ?? []);
   if (!tracked.length) return null;
   const hostId = existingHostIdFor(engine);
   if (!hostId) throw unregisteredHost(sourceId, requestId);
@@ -150,7 +147,7 @@ export async function retryParkedEffects(engine: BrainEngine, sourceId: string, 
     const effects = [];
     for (const selected of tracked) {
       await guardRetriedEffect(tx, selected, hostId, request);
-      const [effect] = await tx.executeRaw<PersistenceEffect>('SELECT * FROM persistence_effects WHERE id=$1 FOR UPDATE', [selected.id]);
+      const effect = (await tx.lockEffectRow<PersistenceEffect>(selected.id))!;
       const parked = effect.data.parked ?? [];
       const summary = { kind: effect.kind, error_code: effect.error_code, parked_targets: parked.length, targets: parked.slice(0, 20), retried: effect.data.retried ?? 0 };
       const parkedState = effect.error_code === 'targets_parked' ? 'parked' : 'failed';
@@ -173,14 +170,12 @@ export async function retryParkedEffects(engine: BrainEngine, sourceId: string, 
       const { parked: _parked, retry_slugs: retrying = [], failing_target: _target, ...data } = effect.data;
       const scanning = targetedWithdrawalEffect(effect) || effect.data.source_scan === true;
       const slugs = scanning ? [...new Set([...retrying, ...parked.flatMap(entry => entry.slug ? [entry.slug] : [])])] : [];
-      const [updated] = await tx.executeRaw<{ state: string }>(`UPDATE persistence_effects SET state='queued',data=$2::text::jsonb,error_code=NULL,
-        next_attempt_at=now(),claim_expires_at=NULL,claim_owner=NULL,updated_at=now() WHERE id=$1 AND state='failed' AND error_code IS NOT DISTINCT FROM $3
-        AND execution_token IS NULL AND recovery IS NULL RETURNING state`,
-      [effect.id, JSON.stringify({ ...data, ...(slugs.length ? { retry_slugs: slugs } : {}), target_failures: PARK_AFTER_FAILURES - 1,
+      // The requeue is a Git durability store write (engine-sql/git-durability.ts), so a Rust brain applies it to its effect record.
+      const updated = await (await tx.gitDurabilityStore()).requeueParkedEffect(String(effect.id), { ...data, ...(slugs.length ? { retry_slugs: slugs } : {}), target_failures: PARK_AFTER_FAILURES - 1,
         ...(!scanning && (effect.data.slug ?? effect.data.relative_path) ? { failing_target: effect.data.slug ?? effect.data.relative_path } : {}),
         ...(underOwner ? { retried_under: 'owner_host', retried_by_host: hostId } : {}),
         ...(effect.kind === 'embedding' ? { embedding_attempt_base: effect.attempts } : {}),
-        retried: (effect.data.retried ?? 0) + 1 }), effect.error_code]);
+        retried: (effect.data.retried ?? 0) + 1 }, effect.error_code);
       if (!updated) throw opError('write_claim_lost', 'The parked effect changed during retry approval.',
         `The ${effect.kind} effect of request ${requestId} changed (claimed, retried or settled by the worker) while this approval ran, so the transaction rolled back and nothing was queued. Preview its current state before deciding again.`,
         { fix: previewFix(sourceId, requestId) });

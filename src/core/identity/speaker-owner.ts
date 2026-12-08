@@ -100,8 +100,7 @@ export function speakerOwnerFromTurns(turns: ReadonlyArray<{ label: string; owne
  * brain (a team mailbox, a teammate's export), is nobody's own, so its pages stay speaker-unknown (null).
  */
 export async function sourceSpeakerOwnerStamp(engine: BrainEngine, sourceId: string): Promise<SpeakerOwnerStamp | null> {
-  const bound = (await engine.executeRaw<{ member_id: string }>(
-    'SELECT member_id FROM access_member_sources WHERE source_id = $1 ORDER BY member_id', [sourceId])).map(r => r.member_id);
+  const bound = await engine.listSourceBoundMemberIds(sourceId);
   if (bound.length) return bound.length === 1 ? { member: bound[0]! } : null;
   const owner = await ownerMemberId(engine);
   const people = (await listMembers(engine)).filter(m => m.status === 'enabled' && m.kind === 'person');

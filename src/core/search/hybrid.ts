@@ -22,7 +22,7 @@ import type {
 } from '../types.ts';
 import { affectsRecall } from '../types.ts';
 export { resolveDateBoundary, resolveSearchDateBounds } from './date-bounds.ts';
-import { hasReadPolicy } from './read-policy-sql.ts';
+import { readPolicyOf } from './read-policy-sql.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isTimeoutError, pushDegraded } from './hybrid/degraded.ts';
 import { isMissingSchemaObject, warnOncePerProcess } from '../utils.ts';
@@ -52,7 +52,7 @@ import {
 } from './query-cache.ts';
 import { normalizePaging, resolveHybridRequest } from './hybrid/request.ts';
 import { prepareSemanticCache, resolveCacheSearchMode, semanticCacheSkipped, serveSemanticCacheHit } from './hybrid/cache-stages.ts';
-import { buildPostFusionOpts, joinVectorSide, resolveEarlyModality, resolveModalityAndQueries, runLexicalAndRelational, startVectorSide } from './hybrid/arms.ts';
+import { buildPostFusionOpts, joinVectorSide, resolveEarlyModality, runLexicalAndRelational, startMaxRrfVectorSide } from './hybrid/arms.ts';
 import { searchVectorFallback, searchWithoutEmbeddings } from './hybrid/keyword-only.ts';
 import { factEmbeddingDisabled } from '../embedding-disabled.ts';
 import { capSessionPool, collapsePool, expandStructuralNeighbors, finalizeHybridResults, fuseArms, rerankAndPin, sizeReturnPool } from './hybrid/rank.ts';
@@ -552,7 +552,7 @@ export async function runPostFusionStages(
   degraded?: DegradedStageEntry[],
 ): Promise<void> {
   if (results.length === 0) return;
-  const policy = hasReadPolicy(opts) ? opts : undefined;
+  const policy = readPolicyOf(opts);
 
   // v0.40.4 attribution stamp (D12=A) — capture base_score ONCE at entry,
   // BEFORE any boost mutates r.score. Without this, --explain can't
@@ -599,7 +599,8 @@ export async function runPostFusionStages(
   if (backlinkCounts) {
     try {
       applyBacklinkBoost(results, await backlinkCounts, floorThreshold);
-    } catch {
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
       // Non-fatal; preserves the existing pre-v0.29.1 contract.
     }
   }
@@ -608,7 +609,8 @@ export async function runPostFusionStages(
   if (salienceScores && opts.salience !== 'off') {
     try {
       applySalienceBoost(results, await salienceScores, opts.salience, floorThreshold);
-    } catch {
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
       // Non-fatal.
     }
   }
@@ -633,7 +635,8 @@ export async function runPostFusionStages(
         Date.now(),
         floorThreshold,
       );
-    } catch {
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
       // Non-fatal.
     }
 
@@ -671,7 +674,8 @@ export async function runPostFusionStages(
         onMeta: opts.onGraphMeta,
         onScoreDistribution: opts.onScoreDistribution,
       });
-    } catch {
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
       // Non-fatal; preserves the per-stage contract.
     }
   }
@@ -1138,11 +1142,8 @@ export async function hybridSearch(
   // vector-arm query embedding without the gateway, so provider
   // availability is irrelevant — skip the keyword-only short-circuit.
   const keywordOnly = opts?.decide?.keywordOnly || (!opts?.queryEmbedFn && (opts?._embeddingOptedOut || !isAvailable('embedding', providerProbe)) && !willTryMultimodal);
-  const mmProbe = multimodalProviderProbe ?? cfgForColumn?.embedding_multimodal_model ?? 'voyage:voyage-multimodal-3';
-  const preModality = !keywordOnly && resolvedMode.subquery_fusion === 'max_rrf' && resolvedMode.expansion && Boolean(opts?.expandFn) && earlyModality !== 'image'
-    ? await resolveModalityAndQueries(req) : undefined;
-  const vectorSide = keywordOnly ? null : startVectorSide(req, mmProbe, preModality);
-  const { lexical, relationalList } = await runLexicalAndRelational(req, earlyModality, vectorSide, preModality?.queries);
+  const { side: vectorSide, expandedQueries } = await startMaxRrfVectorSide(req, keywordOnly, multimodalProviderProbe, earlyModality);
+  const { lexical, relationalList } = await runLexicalAndRelational(req, earlyModality, vectorSide, expandedQueries);
   const postFusionOpts = buildPostFusionOpts(req);
   if (!vectorSide) {
     return timer.stage('post_fusion', () => searchWithoutEmbeddings(req, lexical, relationalList, postFusionOpts, providerProbe));

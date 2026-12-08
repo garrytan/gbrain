@@ -701,3 +701,178 @@ fn slot_rows_read_the_active_conversation_rows_of_the_named_slots_oldest_first()
         "invalid_argument"
     );
 }
+
+#[test]
+fn unslotted_transition_rows_read_the_cued_unslotted_conversation_facts_newest_per_pair_oldest_first()
+ {
+    use gbrain_store::facts::recall::TransitionArgs;
+    let b = brain("facts-trust-unslotted-transitions");
+    let conv = "cli:extract-conversation-facts";
+    let row = |fact: &str, entity: &str, from: &str, extra: Value| {
+        let mut r = json!({ "fact": fact, "source": conv, "entity_slug": entity, "kind": "event",
+            "valid_from": from, "visibility": "world" });
+        for (k, v) in extra.as_object().unwrap() {
+            r[k] = v.clone();
+        }
+        r
+    };
+    let rows = vec![
+        row(
+            "Alice started a new job at Org Z.",
+            "people/a",
+            "2024-12-01T00:00:00.000Z",
+            json!({}),
+        ),
+        row(
+            "Alice moved to City A.",
+            "people/a",
+            "2025-01-10T00:00:00.000Z",
+            json!({}),
+        ),
+        row(
+            "Alice likes tea.",
+            "people/a",
+            "2025-02-01T00:00:00.000Z",
+            json!({}),
+        ),
+        row(
+            "Alice joined Org B.",
+            "people/a",
+            "2025-03-01T00:00:00.000Z",
+            json!({ "attributed_to": "assistant" }),
+        ),
+        row(
+            "Alice changed teams.",
+            "people/a",
+            "2025-03-15T00:00:00.000Z",
+            json!({ "kind": "preference" }),
+        ),
+        row(
+            "Alice relocated to City C.",
+            "people/a",
+            "2025-04-01T00:00:00.000Z",
+            json!({ "source": "mcp:remember" }),
+        ),
+        row(
+            "Alice was promoted.",
+            "people/a",
+            "2025-05-01T00:00:00.000Z",
+            json!({}),
+        ),
+        row(
+            "Alice SWITCHED employers.",
+            "people/a",
+            "2025-06-01T00:00:00.000Z",
+            json!({ "attributed_to": "other" }),
+        ),
+        row(
+            "Alice works at Org A.",
+            "people/a",
+            "2025-06-02T00:00:00.000Z",
+            json!({ "dimension": "employer", "value": "Org A", "value_hash": "h1" }),
+        ),
+        row(
+            "Alice moved away, then quit.",
+            "people/a",
+            "2025-06-03T00:00:00.000Z",
+            json!({ "valid_until": "2025-06-04T00:00:00.000Z" }),
+        ),
+        row(
+            "Alice reworked the plan.",
+            "people/a",
+            "2025-06-05T00:00:00.000Z",
+            json!({}),
+        ),
+        row(
+            "Alice was reported as unsure.",
+            "people/a",
+            "2025-06-06T00:00:00.000Z",
+            json!({ "expired_at": "2025-06-07T00:00:00.000Z" }),
+        ),
+        row(
+            "Bob moved to City D.",
+            "people/b",
+            "2025-02-10T00:00:00.000Z",
+            json!({}),
+        ),
+    ];
+    b.insert_facts(&args::<InsertFactsArgs>(
+        json!({ "rows": rows, "sourceId": "default" }),
+    ))
+    .unwrap();
+    let cues = json!([
+        "moved", "started", "promoted", "switched", "joined", "changed", "relocat", "report",
+        "work"
+    ]);
+    let pool = json!({ "sourceIds": ["default"], "includeExpired": true });
+    let pair = |entity: &str| json!({ "sourceId": "default", "entitySlug": entity });
+    let read = |entities: Value, extra: Value| {
+        let mut a = json!({ "pool": pool, "entities": entities, "limit": 200, "cues": cues });
+        for (k, v) in extra.as_object().unwrap() {
+            a[k] = v.clone();
+        }
+        b.read_unslotted_transition_rows(&args::<TransitionArgs>(a))
+            .unwrap()
+    };
+    // Cue at a word start with any ending and any case; an assistant statement, a non-fact kind, another source kind, a
+    // slotted row, an ended row (past valid_until, or expired) and a text with no cue stay out. Oldest first.
+    let all = read(json!([pair("people/a")]), json!({}));
+    assert_eq!(
+        texts(&all),
+        [
+            "Alice started a new job at Org Z.",
+            "Alice moved to City A.",
+            "Alice was promoted.",
+            "Alice SWITCHED employers."
+        ]
+    );
+    assert_eq!(all[3]["attributed_to"], json!("other"));
+    assert_eq!(all[0]["valid_from"], json!("2024-12-01T00:00:00.000000Z"));
+    let keys: Vec<&str> = all[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys.len(), 8);
+    // `valid_from > floor`, strictly.
+    let floored = read(
+        json!([pair("people/a")]),
+        json!({ "minValidFrom": "2025-01-10T00:00:00.000Z" }),
+    );
+    assert_eq!(
+        texts(&floored),
+        ["Alice was promoted.", "Alice SWITCHED employers."]
+    );
+    // The newest `limit` of each pair, each pair read once, the result by date.
+    let newest = read(
+        json!([pair("people/a"), pair("people/b"), pair("people/a")]),
+        json!({ "limit": 1 }),
+    );
+    assert_eq!(
+        texts(&newest),
+        ["Bob moved to City D.", "Alice SWITCHED employers."]
+    );
+    assert!(read(json!([]), json!({})).is_empty());
+    assert!(read(json!([pair("people/nobody")]), json!({})).is_empty());
+    assert!(
+        b.read_unslotted_transition_rows(&args::<TransitionArgs>(json!({
+            "pool": json!({ "sourceIds": ["elsewhere"], "includeExpired": true }),
+            "entities": [pair("people/a")], "limit": 200, "cues": cues,
+        })))
+        .unwrap()
+        .is_empty()
+    );
+    assert!(
+        read(json!([pair("people/a")]), json!({ "cues": [] })).is_empty(),
+        "no cue stem reads nothing"
+    );
+    assert_eq!(
+        b.read_unslotted_transition_rows(&args::<TransitionArgs>(json!({
+            "pool": pool, "entities": [pair("people/a")], "limit": 200, "cues": ["mo\u{0}ved"],
+        })))
+        .unwrap_err()
+        .code,
+        "invalid_argument"
+    );
+}

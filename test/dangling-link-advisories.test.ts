@@ -1926,18 +1926,19 @@ for (const backend of testBackends()) {
       const firstRaceJson = JSON.parse(firstRace.content.map(c => c.text).join('\n')) as { dangling_links?: DanglingLinksAdvisory };
       expect(firstRaceJson.dangling_links?.findings.map(f => f.target)).toEqual(['people/race-missing']);
 
-      // Simulate concurrent delivery missing the preliminary pre-admit lookup by hitting locked admitWrite directly
-      const origExec = harness.engine.executeRaw.bind(harness.engine);
+      // Miss only the preliminary typed lookup. Transactions remain bound to the real engine,
+      // so locked admitWrite finds the committed request and must mark its response as a replay.
+      const origReadWriteRequest = harness.engine.readWriteRequest.bind(harness.engine);
       let skippedFirstLookup = false;
       const raceProxy = new Proxy(harness.engine, {
         get(target, prop, receiver) {
-          if (prop === 'executeRaw') {
-            return async (sql: string, params?: unknown[]) => {
-              if (!skippedFirstLookup && sql.includes('FROM persistence_requests') && !sql.includes('FOR UPDATE') && Array.isArray(params) && params.includes(raceReqId)) {
+          if (prop === 'readWriteRequest') {
+            return async (...args: Parameters<BrainEngine['readWriteRequest']>) => {
+              if (!skippedFirstLookup && args[2] === raceReqId) {
                 skippedFirstLookup = true;
-                return [];
+                return null;
               }
-              return origExec(sql, params);
+              return origReadWriteRequest(...args);
             };
           }
           const v = Reflect.get(target, prop, receiver);

@@ -1523,6 +1523,43 @@ mod tests {
     }
 
     #[test]
+    fn chain_anchor_scope_distinguishes_absent_empty_and_singleton_sources() {
+        let store = seeded();
+        let sources = |scope: PageReadScope| -> Vec<String> {
+            store
+                .resolve_chain_anchor_rows("notes/a", &scope)
+                .unwrap()
+                .into_iter()
+                .map(|row| row.source_id)
+                .collect()
+        };
+        assert_eq!(sources(PageReadScope::default()), vec!["default", "work"]);
+        assert!(
+            sources(PageReadScope {
+                source_ids: Some(vec![]),
+                ..Default::default()
+            })
+            .is_empty()
+        );
+        assert!(
+            sources(PageReadScope {
+                source_id: Some("work".into()),
+                source_ids: Some(vec![]),
+                ..Default::default()
+            })
+            .is_empty()
+        );
+        assert_eq!(
+            sources(PageReadScope {
+                source_id: Some("default".into()),
+                source_ids: Some(vec!["work".into()]),
+                ..Default::default()
+            }),
+            vec!["work"]
+        );
+    }
+
+    #[test]
     fn type_orphan_reads_hide_the_pages_a_page_policy_hides() {
         // The orphan reads (schema-pack review) take the caller's page policy (`excludePrivate`): a page
         // the policy hides is neither counted by type nor listed as an orphan, as the engine-sql reads do.

@@ -29,22 +29,15 @@
  * and each caller picks its policy.
  */
 import type { BrainEngine } from '../engine.ts';
-import type { TrustTier } from '../trust/tier.ts';
-import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
-import { addDays } from '../temporal-grammar.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-facts.ts';
-import { factsFtsDocument, getFtsLanguage } from '../fts-language.ts';
+import { withdrawalCoversFactSql } from '../access/member-facts.ts';
+import { renderFragment } from '../engine-sql/fragment.ts';
 import { getEmbeddingModel } from '../ai/gateway.ts';
-import { privateProvenanceFilterUnderPolicy } from './private-visibility.ts';
-import { factVisibilitySql, withdrawalCoversFactSql } from '../access/member-facts.ts';
-import { quarantinedProvenanceFilterFragment } from '../quarantine.ts';
 import { namedEntity } from './entity-anchor.ts';
-import { projectionEligibleSql } from '../eligibility/sql.ts';
-import { escapeLikePattern } from '../cjk.ts';
-import { supportsHnswIterativeScan } from '../vector-index.ts';
-import { VECTOR_EXTENSION_VERSION_SQL } from './vector-statement.ts';
-import { withVectorSettings } from './vector-settings.ts';
+import { poolWhere, type FactPoolScope, type FactPoolFilters, type RelevanceVector } from '../engine-sql/facts-trust.ts';
+import { CALLED_OFF, type DatedFactRows } from '../engine-sql/facts-recall.ts';
 import type { HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
 import { RETRACTION } from './retraction-cues.ts';
 import { SCOPED_SLOT_BASES, type SlotRow, type UnslottedTransitionRow } from '../facts/slots.ts';
@@ -105,29 +98,7 @@ export const FACTS_ARM_COSINE_MIN = 0.6;
  */
 export const FACT_ADMISSION_FLOOR_EVIDENCE: Readonly<Record<string, string>> = {};
 
-export interface FactPoolScope {
-  sourceId?: string; sourceIds?: string[];
-  /** World-only facts: worldOnlyFacts(remote) for the caller (private facts only for the local CLI and the brain owner). */
-  worldOnly: boolean;
-  /** #5575 read floor and activation control, applied in the pool SQL like every retrieval arm. */
-  minTrust?: TrustTier; suppressFlagged?: boolean;
-  /** Hide facts whose provenance page is private (resolveExcludePrivatePages for the caller). */
-  excludePrivate: boolean;
-}
-
-/** recall's fact filters, applied inside every arm before its LIMIT. */
-export interface FactPoolFilters {
-  /** (source_id, entity_slug) pairs the entity resolved to, one per source. */
-  entities?: Array<{ sourceId: string; slug: string }>;
-  sessionId?: string;
-  /** Event time, COALESCE(valid_from, created_at). */
-  since?: Date;
-  /** With `since`: also facts with no event date saved in the window (recall's `include_undated`). */
-  includeUndated?: boolean;
-  grep?: string;
-  /** Also pool expired, superseded and lapsed facts (recall's `include_expired`). */
-  includeExpired?: boolean;
-}
+export type { FactPoolScope, FactPoolFilters };
 
 export interface FactPoolOpts {
   depth: { keyword: number; cosine: number; entity: number };
@@ -179,14 +150,13 @@ export type WordStems = Map<string, string[]>;
 async function wordStems(engine: BrainEngine, words: string[]): Promise<WordStems | null> {
   if (!words.length) return new Map();
   try {
-    const rows = await engine.executeRaw<{ w: string; lexemes: string[] | string | null }>(
-      `SELECT w, tsvector_to_array(to_tsvector('${getFtsLanguage()}'::regconfig, w)) AS lexemes FROM unnest($1::text[]) AS w`, [words]);
-    return new Map(rows.map(r => {
-      const all = Array.isArray(r.lexemes) ? r.lexemes : typeof r.lexemes === 'string' ? r.lexemes.replace(/^\{|\}$/g, '').split(',').filter(Boolean) : [];
-      const whole = all.filter(l => l.length > 1 || l === r.w);
-      return [r.w, whole.length ? whole : all];
+    const lexemes = await engine.wordLexemes(words);
+    return new Map([...lexemes].map(([w, all]) => {
+      const whole = all.filter(l => l.length > 1 || l === w);
+      return [w, whole.length ? whole : all];
     }));
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
     return null;
   }
 }
@@ -200,60 +170,17 @@ async function wordStems(engine: BrainEngine, words: string[]): Promise<WordStem
  */
 export const ENDED_FACT_SQL = `(f.superseded_by IS NOT NULL OR (f.expired_at IS NULL AND f.valid_until <= now()))
   AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility
-    AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalCoversFactSql('w', 'f')})
+    AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v2(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalCoversFactSql('w', 'f')})
   AND (f.source_markdown_slug IS NULL OR (f.dimension IS NOT NULL AND NOT ${CONVERSATION_SLOT_SQL})
     OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug))
   AND (f.source_markdown_slug IS NOT NULL OR f.source NOT IN (${PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ')})
     OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = ${contextHeadSql('f')}))`;
 
-const COLS = 'f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value, f.value_hash';
 
 /** The facts embedding column's type and declared dimensions, or null when there is none. */
 async function factsEmbeddingColumn(engine: BrainEngine): Promise<{ type: string; dims: number } | null> {
-  const [row] = await engine.executeRaw<{ type: string; dims: number }>(
-    `SELECT t.typname AS type, a.atttypmod AS dims FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid
-     WHERE a.attrelid = to_regclass('facts') AND a.attname = 'embedding' AND NOT a.attisdropped`);
+  const row = await engine.readFactsEmbeddingColumn();
   return row && (row.type === 'vector' || row.type === 'halfvec') ? { type: row.type, dims: Number(row.dims) } : null;
-}
-
-/**
- * The pool's WHERE clause and its bound params ($1.. in order): the caller's
- * read policy plus the filters. Arms append their own params after these.
- */
-function poolPredicate(scope: FactPoolScope, filters: FactPoolFilters | undefined): { where: string; params: unknown[] } {
-  const params: unknown[] = [scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'], [...AUDIT_ROW_SOURCES]];
-  const bind = (v: unknown) => { params.push(v); return `$${params.length}`; };
-  const clauses = [
-    filters?.includeExpired ? 'f.source_id = ANY($1::text[])' : 'f.source_id = ANY($1::text[]) AND f.expired_at IS NULL AND f.superseded_by IS NULL',
-    filters?.includeExpired ? 'f.source != ALL($2::text[])' : '(f.valid_until IS NULL OR f.valid_until > now()) AND f.source != ALL($2::text[])',
-    quarantinedProvenanceFilterFragment('f'),
-    ...(scope.worldOnly ? [factVisibilitySql('f', ['world'])] : []),
-    ...(scope.excludePrivate ? [privateProvenanceFilterUnderPolicy('f')] : []),
-    projectionEligibleSql('facts', 'f', { floor: scope.minTrust, suppressFlagged: scope.suppressFlagged }),
-  ];
-  if (filters?.entities) {
-    clauses.push(`(f.source_id, f.entity_slug) IN (SELECT * FROM unnest(${bind(filters.entities.map(e => e.sourceId))}::text[], ${bind(filters.entities.map(e => e.slug))}::text[]))`);
-  }
-  if (filters?.sessionId) clauses.push(`f.source_session = ${bind(filters.sessionId)}`);
-  if (filters?.since) clauses.push(...(filters.includeUndated ? [] : ['f.valid_from IS NOT NULL']), `COALESCE(f.valid_from, f.created_at) >= ${bind(filters.since.toISOString())}::text::timestamptz`);
-  if (filters?.grep?.trim()) clauses.push(`f.fact ILIKE ${bind(`%${escapeLikePattern(filters.grep.trim())}%`)} ESCAPE '\\'`);
-  return { where: clauses.join(' AND '), params };
-}
-
-/** The comparable-embedding predicate: same model, current text hash, same dimensions (`dims` null when the column declares the query's). */
-const comparable = (model: string, dims: string | null) =>
-  `f.embedding IS NOT NULL AND f.embedding_model = ${model} AND f.embedded_text_hash = md5(f.fact)${dims ? ` AND vector_dims(f.embedding) = ${dims}` : ''}`;
-
-/**
- * Run with a custom plan per call. A cached generic plan (PGLite reuses named
- * statements) cannot see the source arrays, estimates one matching fact and
- * nests the policy anti-joins over every match: about 9x slower at 100k facts.
- */
-function customPlan<T>(engine: BrainEngine, sql: string, params: unknown[]): Promise<T[]> {
-  return engine.transaction(async tx => {
-    await tx.executeRaw('SET LOCAL plan_cache_mode = force_custom_plan');
-    return tx.executeRaw<T>(sql, params);
-  });
 }
 
 /**
@@ -280,14 +207,9 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
   const literal = opts.literalFallback === true && literalQuestion(question);
   const all = literal ? literalTerms(question) : contentTerms(question);
   const searched = opts.distinctiveTerms && all.length > MAX_QUERY_TERMS ? all.slice(-SEARCH_TERMS) : all.slice(0, MAX_QUERY_TERMS);
-  const { where, params } = poolPredicate(scope, opts.filters);
   const column = queryEmbedding?.length ? await factsEmbeddingColumn(engine) : null;
   const cosine = !!column && (column.dims <= 0 || column.dims === queryEmbedding!.length);
-  const armParams = (extra: unknown[]) => [...params, ...extra];
-  const vec = cosine ? { lit: `[${Array.from(queryEmbedding!).join(',')}]`, cast: column!.type === 'halfvec' ? '::halfvec' : '::vector' } : null;
-  const n = params.length;
-  const simParams = vec ? [vec.lit, getEmbeddingModel(), queryEmbedding!.length] : [];
-  const simSql = vec ? `CASE WHEN ${comparable(`$${n + 2}`, `$${n + 3}`)} THEN 1 - (f.embedding <=> $${n + 1}${vec.cast}) END AS similarity` : 'NULL::float8 AS similarity';
+  const vec = cosine ? { lit: `[${Array.from(queryEmbedding!).join(',')}]`, type: column!.type === 'halfvec' ? 'halfvec' as const : 'vector' as const } : null;
   const allSim = vec && opts.cosineForAll;
   const found = new Map<number, FactCandidate>();
   const add = (rows: Array<FactCandidate & { similarity?: number | null }>, entity = false) => {
@@ -299,51 +221,25 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
   };
 
   type Row = FactCandidate & { similarity?: number | null };
+  const vector: RelevanceVector | null = allSim ? { literal: vec!.lit, type: vec!.type, model: getEmbeddingModel(), dims: queryEmbedding!.length } : null;
   const keyword = async (): Promise<Row[]> => {
     if (!searched.length) return [];
-    const p = armParams(allSim ? simParams : []);
-    const doc = factsFtsDocument('f');
-    const tsq = `NULLIF(replace(plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1})::text, ' & ', ' | '), '')::tsquery`;
-    // A fact holding every searched word is pooled ahead of any partial match, however many partial matches rank higher.
-    return customPlan<Row>(engine,
-      `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f WHERE ${where} AND ${doc} @@ ${tsq}
-       ORDER BY (${doc} @@ plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1})) DESC, ts_rank_cd(${doc}, ${tsq}) DESC, COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT $${p.length + 2}`,
-      [...p, searched.join(' '), opts.depth.keyword]);
+    return engine.listFactsForRelevance({ arm: 'keyword', scope, filters: opts.filters, vector, terms: searched.join(' '), limit: opts.depth.keyword }) as Promise<Row[]>;
   };
   const nearest = async (): Promise<Row[]> => {
     if (!vec) return [];
-    const p = armParams(simParams);
-    const sql = `SELECT ${COLS}, ${simSql} FROM facts f WHERE ${where} AND f.embedding IS NOT NULL AND f.embedding_model = $${n + 2}${column!.dims > 0 ? '' : ` AND vector_dims(f.embedding) = $${n + 3}`}
-       ORDER BY f.embedding <=> $${n + 1}${vec.cast} LIMIT $${p.length + 1}`;
-    const bound = [...p, opts.depth.cosine];
-    if (!opts.hnswIterativeScan) return engine.executeRaw<Row>(sql, bound);
-    return engine.transaction(async tx => {
-      const iterative = opts.hnswIterativeScan !== 'off'
-        && supportsHnswIterativeScan((await tx.executeRaw<{ extversion: string }>(VECTOR_EXTENSION_VERSION_SQL))[0]?.extversion);
-      return withVectorSettings((s, v) => tx.executeRaw(s, v), iterative, opts.depth.cosine, 20_000,
-        () => tx.executeRaw<Row>(sql, bound), undefined, opts.hnswIterativeScan);
-    });
+    return engine.listNearestFacts({ scope, filters: opts.filters, vector: { literal: vec.lit, type: vec.type, model: getEmbeddingModel(), dims: queryEmbedding!.length },
+      declared: column!.dims > 0, limit: opts.depth.cosine, hnswIterativeScan: opts.hnswIterativeScan });
   };
   const entityFacts = async (): Promise<Row[]> => {
     const sourceIds = scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'];
     const named = await namedEntity(engine, question, { sourceIds, excludePrivate: scope.excludePrivate });
     if (!named) return [];
-    const p = armParams(allSim ? simParams : []);
-    // GST-3170: a future-dated fact ranks as of when it was written, and #10288 an undated one as of when it was saved;
-    // each branch keeps an index-ordered scan.
-    const arm = (order: string, from: string) => `(SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f WHERE ${where}
-       AND f.source_id = $${p.length + 1} AND f.entity_slug = $${p.length + 2} AND ${from} ORDER BY ${order} DESC, f.id DESC LIMIT $${p.length + 3})`;
-    const active = await engine.executeRaw<Row>(
-      `SELECT * FROM (${arm('f.valid_from', 'f.valid_from <= now()')} UNION ALL ${arm('f.created_at', '(f.valid_from > now() OR f.valid_from IS NULL)')}) f
-       ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC LIMIT $${p.length + 3}`,
-      [...p, named.source_id, named.slug, opts.depth.entity]);
+    const read = (arm: 'entity' | 'entity_ended') => engine.listFactsForRelevance({ arm, scope, filters: opts.filters, vector,
+      entity: { sourceId: named.source_id, slug: named.slug }, limit: opts.depth.entity }) as Promise<Row[]>;
+    const active = await read('entity');
     if (!opts.history) return active;
-    const ended = poolPredicate(scope, { ...opts.filters, includeExpired: true });
-    const e = [...ended.params, ...(allSim ? simParams : [])];
-    return [...active, ...await engine.executeRaw<Row>(
-      `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f WHERE ${ended.where} AND ${ENDED_FACT_SQL} AND f.source_id = $${e.length + 1} AND f.entity_slug = $${e.length + 2}
-       ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC LIMIT $${e.length + 3}`,
-      [...e, named.source_id, named.slug, opts.depth.entity])];
+    return [...active, ...await read('entity_ended')];
   };
   // Independent arms run concurrently (separate connections on Postgres); merged in a fixed order.
   const [byKeyword, byCosine, byEntity] = await Promise.all([keyword(), nearest(), entityFacts()]);
@@ -361,8 +257,7 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
  * provenance or trust narrowed after the pool read is not returned. Throws on a database error.
  */
 export async function readPooledFacts<T>(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters | undefined, ids: readonly number[]): Promise<T[]> {
-  const { where, params } = poolPredicate(scope, filters);
-  return engine.executeRaw<T>(`SELECT f.* FROM facts f WHERE ${where} AND f.id = ANY($${params.length + 1}::bigint[])`, [...params, [...ids]]);
+  return await engine.listPooledFactRows(scope, filters, ids) as unknown as T[];
 }
 
 /**
@@ -371,22 +266,9 @@ export async function readPooledFacts<T>(engine: BrainEngine, scope: FactPoolSco
  * dimensions), per source. Only meaningful when an embedding was compared.
  */
 export async function countUncomparableFacts(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters | undefined, dims: number): Promise<Array<{ source_id: string; n: number }>> {
-  const { where, params } = poolPredicate(scope, filters);
-  const model = `$${params.length + 1}`;
   const column = await factsEmbeddingColumn(engine);
   if (!column) return [];
-  const declared = column.dims === dims;
-  const active = filters?.includeExpired ? '' : ' AND f.expired_at IS NULL';
-  // Cheap candidates first (idx_facts_unembedded, idx_facts_embedding_model), then the read policy on those rows only.
-  const uncomparable = declared
-    ? `SELECT f.id FROM facts f WHERE f.source_id = ANY($1::text[])${active} AND (f.embedding IS NULL OR f.embedded_text_hash IS DISTINCT FROM md5(f.fact))
-       UNION SELECT f.id FROM facts f WHERE f.source_id = ANY($1::text[])${active} AND (f.embedding_model IS NULL OR f.embedding_model < ${model} OR f.embedding_model > ${model})`
-    : `SELECT f.id FROM facts f WHERE f.source_id = ANY($1::text[])${active} AND NOT (${comparable(model, `$${params.length + 2}`)})`;
-  const rows = await customPlan<{ source_id: string; n: number | string }>(engine,
-    `WITH u AS MATERIALIZED (${uncomparable})
-     SELECT f.source_id, count(*) AS n FROM facts f WHERE f.id IN (SELECT id FROM u) AND ${where}
-     GROUP BY f.source_id ORDER BY count(*) DESC, f.source_id`, [...params, getEmbeddingModel(), ...(declared ? [] : [dims])]);
-  return rows.map(r => ({ source_id: r.source_id, n: Number(r.n) }));
+  return engine.countUncomparableFacts({ scope, filters, dims, model: getEmbeddingModel(), declared: column.dims === dims });
 }
 
 /**
@@ -401,43 +283,24 @@ export async function readSlotRows(
   opts?: { includeScoped?: boolean },
 ): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'>>> {
   if (!slots.length) return [];
-  const { where, params } = poolPredicate(scope, { includeExpired: true });
-  const n = params.length;
-  const includeScoped = opts?.includeScoped === true && slots.some(s => SCOPED_SLOT_BASES.has(s.dimension));
-  const matchSql = includeScoped
-    ? `EXISTS (
-         SELECT 1 FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]) AS s(source_id, entity_slug, dimension)
-         WHERE f.source_id = s.source_id AND f.entity_slug = s.entity_slug
-           AND (f.dimension = s.dimension OR (s.dimension = ANY($${n + 4}::text[]) AND f.dimension LIKE s.dimension || ':%'))
-       )`
-    : `(f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]))`;
-  const args = [
-    ...params,
-    slots.map(s => s.source_id),
-    slots.map(s => s.entity_slug),
-    slots.map(s => s.dimension),
-    ...(includeScoped ? [[...SCOPED_SLOT_BASES]] : []),
-  ];
-  const rows = await engine.executeRaw<SlotRow & Omit<FactCandidate, 'entity'>>(
-    `SELECT ${COLS} FROM facts f
-     WHERE ${where} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL}
-       AND ${matchSql}
-     ORDER BY f.valid_from, f.id`,
-    args);
-  return rows.map(r => ({ ...r, id: Number(r.id) }));
+  return engine.listSlotRows(scope, slots, opts);
 }
+
+/** The pool's WHERE clause and its bound params ($1.. in order): the caller's read policy plus the filters (`poolWhere`, engine-sql/facts-trust.ts). */
+function poolPredicate(scope: FactPoolScope, filters: FactPoolFilters | undefined): { where: string; params: unknown[] } {
+  const { text, params } = renderFragment(poolWhere(scope, filters));
+  return { where: text, params };
+}
+
+/** Default maximum unslotted transition rows read per (source_id, entity_slug) for slot-window derivation. */
+export { MAX_UNSLOTTED_TRANSITION_ROWS } from '../engine-sql/facts-recall.ts';
 
 /**
  * GST-5166: active, readable, unslotted conversation fact candidates for the given (source_id, entity_slug) pairs,
- * under the exact same read policy as readSlotRows. Passed to deriveSlotEnds so an unslotted state-change update
- * (including reported updates tagged attributed_to='other') closes the prior slotted stint cleanly instead of letting
- * the older value span across it. Excludes assistant statements and non-fact/event kinds.
+ * under the exact same read policy as readSlotRows, through the engine's typed member. Passed to deriveSlotEnds so an
+ * unslotted state-change update (including reported updates tagged attributed_to='other') closes the prior slotted
+ * stint cleanly instead of letting the older value span across it. Excludes assistant statements and non-fact/event kinds.
  */
-/** Default maximum unslotted transition rows read per (source_id, entity_slug) for slot-window derivation. */
-export const MAX_UNSLOTTED_TRANSITION_ROWS = 200;
-/** Broad SQL prefilter matching any transition cue stem in UNSLOTTED_TRANSITION_CUES so unrelated chatter never consumes the per-entity cap. */
-const UNSLOTTED_TRANSITION_SQL_RE = '\\m(moved|relocat|joined|hired|employ|work|switched|left|started|took|stepped|promoted|named|appointed|became|leads?|heads?|runs?|oversees?|uses?|buys?|contracts?|replaced|migrated|reports?|manager|transferred|reassigned|upgraded|downgraded|entered|shifted|transitioned|changed|updated|salary|pay|compensation|wage|stipend|budget|spending|spend|valuation|market|based|living|located|headquartered|lives|resides)';
-
 export async function readUnslottedTransitionRows(
   engine: BrainEngine,
   scope: FactPoolScope,
@@ -445,39 +308,7 @@ export async function readUnslottedTransitionRows(
   opts: { minValidFrom?: Date | string | null; limit?: number } = {},
 ): Promise<UnslottedTransitionRow[]> {
   if (!entities.length) return [];
-  const dedup = [...new Map(entities.map(e => [`${e.source_id}\u0000${e.entity_slug}`, e])).values()];
-  const { where, params } = poolPredicate(scope, { includeExpired: true });
-  const sqlParams: unknown[] = [...params, dedup.map(e => e.source_id), dedup.map(e => e.entity_slug), UNSLOTTED_TRANSITION_SQL_RE];
-  const n = params.length;
-  const cueParam = n + 3;
-  let floorSql = '';
-  if (opts.minValidFrom != null) {
-    const d = opts.minValidFrom instanceof Date ? opts.minValidFrom : new Date(opts.minValidFrom);
-    if (!Number.isNaN(d.getTime())) {
-      sqlParams.push(d.toISOString());
-      floorSql = ` AND f.valid_from > $${sqlParams.length}::timestamptz`;
-    }
-  }
-  const limit = Math.max(1, Math.min(opts.limit ?? MAX_UNSLOTTED_TRANSITION_ROWS, 500));
-  sqlParams.push(limit);
-  const rows = await engine.executeRaw<UnslottedTransitionRow>(
-    `WITH ranked AS (
-       SELECT f.id, f.source_id, f.entity_slug, f.valid_from, f.source_markdown_slug, f.fact, f.attributed_to, f.kind,
-              ROW_NUMBER() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY f.valid_from DESC, f.id DESC) AS _rn
-       FROM facts f
-       WHERE ${where} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL AND f.dimension IS NULL AND f.valid_from IS NOT NULL
-         AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL}
-         AND (f.attributed_to IS NULL OR f.attributed_to <> 'assistant')
-         AND (f.kind IS NULL OR f.kind IN ('fact', 'event'))
-         AND f.fact ~* $${cueParam}
-         AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[]))${floorSql}
-     )
-     SELECT id, source_id, entity_slug, valid_from, source_markdown_slug, fact, attributed_to, kind
-     FROM ranked WHERE _rn <= $${sqlParams.length}
-     ORDER BY valid_from, id`,
-    sqlParams,
-  );
-  return rows.map(r => ({ ...r, id: Number(r.id) }));
+  return engine.readUnslottedTransitionRows({ scope, entities, minValidFrom: opts.minValidFrom, limit: opts.limit });
 }
 
 /** Maximum cross-entity mention-matched dated facts read per branch in slot-history recovery. */
@@ -499,84 +330,21 @@ export async function readMentionedEntityDatedFacts(
 ): Promise<FactCandidate[]> {
   const cleanPhrases = [...new Set(phrases.map(p => p.trim()).filter(p => p.length >= 2))].slice(0, 4);
   if (!cleanPhrases.length) return [];
-  const limit = opts.limit ?? MAX_MENTIONED_ENTITY_DATED_FACTS;
-  const windows = opts.targetWindows?.length ? [...opts.targetWindows] : null;
-  const active = poolPredicate(scope, undefined);
-  const ended = poolPredicate(scope, { includeExpired: true });
-  const doc = factsFtsDocument('f');
-  const lang = getFtsLanguage();
-  const build = (pred: { where: string; params: unknown[] }, extra: string, useFts: boolean) => {
-    const params: unknown[] = [...pred.params, sourceId, [...excludeSlugs]];
-    let nextParam = pred.params.length + 3;
-    const phraseClauses: string[] = [];
-    for (const phrase of cleanPhrases) {
-      const likeParam = nextParam++;
-      const likeWords = phrase.split(/[\s_-]+/).filter(Boolean).map(escapeLikePattern);
-      params.push(`%${likeWords.join('%')}%`);
-      if (useFts) {
-        const ftsParam = nextParam++;
-        params.push(phrase);
-        phraseClauses.push(`((NULLIF(plainto_tsquery('${lang}'::regconfig, $${ftsParam})::text, '') IS NULL OR ${doc} @@ plainto_tsquery('${lang}'::regconfig, $${ftsParam})) AND f.fact ILIKE $${likeParam} ESCAPE '\\')`);
-      } else {
-        phraseClauses.push(`f.fact ILIKE $${likeParam} ESCAPE '\\'`);
-      }
-    }
-    const baseWhere = `${pred.where}${extra} AND COALESCE(f.dim_status, 'active') = 'active'
-         AND f.source_id = $${pred.params.length + 1}
-         AND (f.entity_slug IS NULL OR NOT (f.entity_slug = ANY($${pred.params.length + 2}::text[])))
-         AND f.valid_from IS NOT NULL
-         AND (${phraseClauses.join(' OR ')})`;
-    if (!windows) {
-      params.push(limit);
-      return {
-        sql: `SELECT ${COLS} FROM facts f WHERE ${baseWhere} ORDER BY f.valid_from DESC, f.id DESC LIMIT $${nextParam}`,
-        params,
-      };
-    }
-    const wStartsParam = nextParam++;
-    const wEndsParam = nextParam++;
-    params.push(
-      windows.map(w => `${w.start}T00:00:00Z`),
-      windows.map(w => `${addDays(w.end, 1)}T00:00:00Z`),
-    );
-    params.push(limit);
-    const limParam = `$${nextParam}`;
-    return {
-      sql: `WITH w(idx, s, e) AS (
-         SELECT idx, s, e FROM unnest($${wStartsParam}::timestamptz[], $${wEndsParam}::timestamptz[]) WITH ORDINALITY AS t(s, e, idx)
-       ), matched AS (
-         SELECT ${COLS},
-           COALESCE((SELECT MAX(CASE WHEN f.valid_from >= w.s AND f.valid_from < w.e THEN 2 WHEN f.valid_from < w.s AND (f.valid_until IS NULL OR f.valid_until > w.s) THEN 1 ELSE 0 END) FROM w), 0) AS _wtier,
-           COALESCE(
-             (SELECT MIN(w.idx) FROM w WHERE f.valid_from >= w.s AND f.valid_from < w.e),
-             (SELECT MIN(w.idx) FROM w WHERE f.valid_from < w.s AND (f.valid_until IS NULL OR f.valid_until > w.s)),
-             0
-           ) AS _widx
-         FROM facts f
-         WHERE ${baseWhere}
-       ), ranked AS (
-         SELECT f.*,
-           ROW_NUMBER() OVER (PARTITION BY f._widx ORDER BY f._wtier DESC, f.valid_from DESC, f.id DESC) AS _wrank
-         FROM matched f
-       )
-       SELECT ${COLS} FROM ranked f
-       ORDER BY (CASE WHEN f._wtier > 0 THEN 1 ELSE 0 END) DESC,
-         CASE WHEN f._wtier > 0 THEN f._wrank ELSE 0 END ASC,
-         f._wtier DESC, f.valid_from DESC, f.id DESC
-       LIMIT ${limParam}`,
-      params,
-    };
-  };
-  const a = build(active, '', true);
-  const e = build(ended, ` AND ${ENDED_FACT_SQL} AND NOT (f.dimension IS NOT NULL AND ${CONVERSATION_SLOT_SQL} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`, false);
-  const runBranch = (q: { sql: string; params: unknown[] }) => engine.executeRaw<FactCandidate>(q.sql, q.params);
-  const [activeRows, endedRows] = await Promise.all([runBranch(a), runBranch(e)]);
+  const rows = await engine.listMentionedEntityDatedFacts({
+    scope, sourceId, excludeSlugs, phrases: cleanPhrases, limit: opts.limit ?? MAX_MENTIONED_ENTITY_DATED_FACTS,
+    ...(opts.targetWindows?.length ? { windows: opts.targetWindows } : {}),
+  });
+  return mergeDatedBranches(rows);
+}
+
+/** The two branches of a dated read, as the candidates the history arm ranks: one per fact id (active over ended), newest first. */
+function mergeDatedBranches(rows: DatedFactRows): FactCandidate[] {
   const byId = new Map<number, FactCandidate>();
-  for (const r of activeRows) {
+  for (const r of rows.active) {
     const id = Number(r.id);
     if (!byId.has(id)) byId.set(id, { ...r, id, entity: true, is_ended: false });
   }
-  for (const r of endedRows) {
+  for (const r of rows.ended) {
     const id = Number(r.id);
     if (!byId.has(id)) byId.set(id, { ...r, id, entity: true, is_ended: true });
   }
@@ -600,78 +368,11 @@ export async function readEntityDatedFacts(
   opts: { allowedDimensions?: readonly string[]; limit?: number; targetWindows?: ReadonlyArray<{ start: string; end: string }> } = {},
 ): Promise<FactCandidate[]> {
   if (!slugs.length) return [];
-  const limit = opts.limit ?? MAX_ENTITY_DATED_FACTS;
-  const dims = opts.allowedDimensions?.length ? [...opts.allowedDimensions] : null;
-  const windows = opts.targetWindows?.length ? [...opts.targetWindows] : null;
-  const active = poolPredicate(scope, undefined);
-  const ended = poolPredicate(scope, { includeExpired: true });
-  const build = (pred: { where: string; params: unknown[] }, extra: string) => {
-    const params: unknown[] = [...pred.params, sourceId, [...slugs]];
-    let nextParam = pred.params.length + 3;
-    let dimSql = '';
-    if (dims) {
-      params.push(dims);
-      const dimParam = nextParam++;
-      dimSql = ` AND (f.dimension IS NULL OR f.dimension = ANY($${dimParam}::text[]) OR split_part(f.dimension, ':', 1) = ANY($${dimParam}::text[]))`;
-    }
-    const baseWhere = `${pred.where}${extra} AND COALESCE(f.dim_status, 'active') = 'active'
-         AND f.source_id = $${pred.params.length + 1} AND f.entity_slug = ANY($${pred.params.length + 2}::text[])
-         AND f.valid_from IS NOT NULL${dimSql}`;
-    if (!windows) {
-      params.push(limit);
-      return {
-        sql: `SELECT ${COLS} FROM facts f WHERE ${baseWhere} ORDER BY f.valid_from DESC, f.id DESC LIMIT $${nextParam}`,
-        params,
-      };
-    }
-    const wStartsParam = nextParam++;
-    const wEndsParam = nextParam++;
-    params.push(
-      windows.map(w => `${w.start}T00:00:00Z`),
-      windows.map(w => `${addDays(w.end, 1)}T00:00:00Z`),
-    );
-    params.push(limit);
-    const limParam = `$${nextParam}`;
-    return {
-      sql: `WITH w(idx, s, e) AS (
-         SELECT idx, s, e FROM unnest($${wStartsParam}::timestamptz[], $${wEndsParam}::timestamptz[]) WITH ORDINALITY AS t(s, e, idx)
-       ), matched AS (
-         SELECT ${COLS},
-           COALESCE((SELECT MAX(CASE WHEN f.valid_from >= w.s AND f.valid_from < w.e THEN 2 WHEN f.valid_from < w.s AND (f.valid_until IS NULL OR f.valid_until > w.s) THEN 1 ELSE 0 END) FROM w), 0) AS _wtier,
-           COALESCE(
-             (SELECT MIN(w.idx) FROM w WHERE f.valid_from >= w.s AND f.valid_from < w.e),
-             (SELECT MIN(w.idx) FROM w WHERE f.valid_from < w.s AND (f.valid_until IS NULL OR f.valid_until > w.s)),
-             0
-           ) AS _widx
-         FROM facts f
-         WHERE ${baseWhere}
-       ), ranked AS (
-         SELECT f.*,
-           ROW_NUMBER() OVER (PARTITION BY f._widx ORDER BY f._wtier DESC, f.valid_from DESC, f.id DESC) AS _wrank
-         FROM matched f
-       )
-       SELECT ${COLS} FROM ranked f
-       ORDER BY (CASE WHEN f._wtier > 0 THEN 1 ELSE 0 END) DESC,
-         CASE WHEN f._wtier > 0 THEN f._wrank ELSE 0 END ASC,
-         f._wtier DESC, f.valid_from DESC, f.id DESC
-       LIMIT ${limParam}`,
-      params,
-    };
-  };
-  const a = build(active, '');
-  const e = build(ended, ` AND ${ENDED_FACT_SQL} AND NOT (f.dimension IS NOT NULL AND ${CONVERSATION_SLOT_SQL} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`);
-  const runBranch = (q: { sql: string; params: unknown[] }) => engine.executeRaw<FactCandidate>(q.sql, q.params);
-  const [activeRows, endedRows] = await Promise.all([runBranch(a), runBranch(e)]);
-  const byId = new Map<number, FactCandidate>();
-  for (const r of activeRows) {
-    const id = Number(r.id);
-    if (!byId.has(id)) byId.set(id, { ...r, id, entity: true, is_ended: false });
-  }
-  for (const r of endedRows) {
-    const id = Number(r.id);
-    if (!byId.has(id)) byId.set(id, { ...r, id, entity: true, is_ended: true });
-  }
-  return [...byId.values()].sort((x, y) => factRecency(y) - factRecency(x) || y.id - x.id);
+  return mergeDatedBranches(await engine.listEntityDatedFacts({
+    scope, sourceId, slugs, limit: opts.limit ?? MAX_ENTITY_DATED_FACTS,
+    ...(opts.allowedDimensions?.length ? { dimensions: opts.allowedDimensions } : {}),
+    ...(opts.targetWindows?.length ? { windows: opts.targetWindows } : {}),
+  }));
 }
 
 /**
@@ -680,22 +381,13 @@ export async function readEntityDatedFacts(
  */
 export async function poolUnbackedKeys(engine: BrainEngine, scope: FactPoolScope, keys: readonly string[], limit: number): Promise<Array<{ source_id: string; entity_slug: string }>> {
   if (!keys.length) return [];
-  const { where, params } = poolPredicate(scope, undefined);
-  const n = params.length;
-  return engine.executeRaw<{ source_id: string; entity_slug: string }>(
-    `SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${where} AND f.entity_slug = ANY($${n + 1}::text[])
-       AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)
-     ORDER BY f.source_id, f.entity_slug LIMIT $${n + 2}`, [...params, [...keys], limit]);
+  return engine.listPoolUnbackedKeys(scope, keys, limit);
 }
 
-/** GBRA-574 B5: what marks a later fact as calling an earlier one off: saved-facts-match.ts's RETRACTION plus plain cancellation words. Fixed, never configurable. */
-const CALLED_OFF = String.raw`rumour|rumor|called off|cancelled|canceled|fell through|not happening|never happened|no longer planned`;
-const CALL_OFF_SQL = String.raw`\m(${RETRACTION}|${CALLED_OFF})\M`;
+/** GBRA-574 B5: what marks a later fact as calling an earlier one off: saved-facts-match.ts's RETRACTION plus plain cancellation words (`CALLED_OFF`, engine-sql/facts-recall.ts). Fixed, never configurable. */
 const CALL_OFF_WORDS = new RegExp(String.raw`\b(${RETRACTION}|${CALLED_OFF})\b`, 'gi');
 /** A cue a word or two after one of these is negated ("not cancelled", "wasn't called off", "isn't a rumour"). Fixed, never configurable. */
 const NEGATED = /(?:^|[^\p{L}\p{N}'’])(?:not|never|no|[\p{L}]+n['’]t)\s+(?:[\p{L}\p{N}'’-]+\s+)?$/iu;
-/** Cue facts read per entity at most, the newest first. */
-const CALL_OFF_DEPTH = 50;
 
 /**
  * GBRA-574 B5: for each fact, the later facts that retract it or call it off, oldest first. One read of the cue facts
@@ -711,14 +403,7 @@ export async function laterRetractions(engine: BrainEngine, scope: FactPoolScope
   const keyed = facts.filter((f): f is FactCandidate & { valid_from: Date | string } => !!f.entity_slug && f.valid_from != null);
   if (!keyed.length) return out;
   const pairs = [...new Map(keyed.map(f => [`${f.source_id}\u0000${f.entity_slug}`, f])).values()];
-  const { where, params } = poolPredicate(scope, undefined);
-  const n = params.length;
-  const cues = await engine.executeRaw<FactCandidate>(
-    `SELECT ${COLS} FROM (SELECT f.*, row_number() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC) AS call_off_rank
-       FROM facts f WHERE ${where} AND f.valid_from IS NOT NULL AND f.fact ~* $${n + 1}
-         AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest($${n + 2}::text[], $${n + 3}::text[]))) f
-     WHERE f.call_off_rank <= $${n + 4}`,
-    [...params, CALL_OFF_SQL, pairs.map(f => f.source_id), pairs.map(f => f.entity_slug), CALL_OFF_DEPTH]);
+  const cues = await engine.listCallOffCueFacts(scope, pairs.map(f => ({ source_id: f.source_id, entity_slug: f.entity_slug! })));
   const time = (v: Date | string | null) => (v == null ? Number.NaN : new Date(v).getTime());
   const calledOff = (text: string) => [...text.matchAll(CALL_OFF_WORDS)].some(m => !NEGATED.test(text.slice(0, m.index)));
   const terms = (slug: string, text: string) => {
@@ -743,9 +428,7 @@ export async function laterRetractions(engine: BrainEngine, scope: FactPoolScope
 
 /** The distinct (source_id, entity_slug) pairs with a fact in the authorized, filtered pool (the namesake check runs on these before any ranking). */
 export async function poolEntityPairs(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters): Promise<Array<{ source_id: string; entity_slug: string }>> {
-  const { where, params } = poolPredicate(scope, filters);
-  return engine.executeRaw<{ source_id: string; entity_slug: string }>(
-    `SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${where} AND f.entity_slug IS NOT NULL ORDER BY f.source_id, f.entity_slug`, params);
+  return engine.listPoolEntityPairs(scope, filters);
 }
 
 export interface ScoredFact {

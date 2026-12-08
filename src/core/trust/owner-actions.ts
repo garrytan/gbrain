@@ -19,6 +19,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { answersFromCatalog, catalogTableExists } from '../rust-engine/store-members/catalog.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
@@ -45,6 +46,7 @@ import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { lockedBeliefBatch } from '../belief/writers.ts';
 import { claimColumns } from '../facts/typed-claim.ts';
 import { holdPage, releaseEntitySlug } from './hold-page.ts';
+import type { WriteGateHoldRow } from '../engine-sql/trust-write-gate.ts';
 import {
   addTrustAllowRule, getTrustAllowRule, normalizeTrustAllowRule, parseAllowRuleRef, principalLabel, removeTrustAllowRule, type TrustAllowRule,
 } from './allow-rules.ts';
@@ -135,9 +137,7 @@ function notFound(ref: string, what: string): Error {
 interface RowTarget { table: 'facts' | 'takes'; id: number; sourceId: string; tier: TrustTier; text: string; binding: string; live: boolean }
 
 async function readFactTarget(engine: BrainEngine, id: number): Promise<RowTarget | null> {
-  const [row] = await engine.executeRaw<Record<string, unknown>>(
-    `SELECT id, source_id, trust_tier, fact, entity_slug, kind, claim_metric, claim_value, claim_unit, claim_period, value, event_type, dimension, context,
-            expired_at, superseded_by FROM facts WHERE id = $1`, [id]);
+  const row = await engine.readFactForOwnerAction(id);
   if (!row) return null;
   return { table: 'facts', id, sourceId: String(row.source_id), tier: storedTrustTier(row.trust_tier), text: String(row.fact ?? ''),
     binding: bindingOf({ ...row, expired_at: row.expired_at ? String(row.expired_at) : null }), live: !row.expired_at };
@@ -167,6 +167,7 @@ export interface HoldStoreAdapter {
   publish?(engine: BrainEngine, id: number, by: string, config?: GBrainConfig, approved?: string): Promise<boolean | null>;
 }
 async function holdTableExists(engine: BrainEngine): Promise<boolean> {
+  if (answersFromCatalog(engine)) return catalogTableExists(engine, 'write_gate_holds');
   const [row] = await engine.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_holds')::text AS t`);
   return !!row?.t;
 }
@@ -179,21 +180,29 @@ function holdRow(r: Record<string, unknown>): HoldRow {
 }
 const decideHoldSql = (status: 'released' | 'dropped') =>
   `UPDATE write_gate_holds SET status = '${status}', decided_at = now(), decided_by = $2 WHERE id = $1 AND status = 'held' RETURNING id`;
+/** Page size of the held-write listing; the listing itself keeps the oldest 1000 that match, as `trust review` always has. */
+const HOLD_PAGE = 1000;
+
 const defaultHoldStore: HoldStoreAdapter = {
   async get(engine, id) {
-    if (!(await holdTableExists(engine))) return null;
-    const [row] = await engine.executeRaw<Record<string, unknown>>(`SELECT ${holdColumns} FROM write_gate_holds WHERE id = $1`, [id]);
+    const row = await engine.getWriteGateHoldRow(id);
     return row ? holdRow(row) : null;
   },
   async list(engine, opts) {
-    if (!(await holdTableExists(engine))) return [];
-    const rows = await engine.executeRaw<Record<string, unknown>>(
-      `SELECT ${holdColumns} FROM write_gate_holds WHERE status = 'held' AND ($1::text IS NULL OR source_id = $1)
-         AND ($2::timestamptz IS NULL OR last_seen_at >= $2) ORDER BY id LIMIT 1000`, [opts.sourceId ?? null, opts.since?.toISOString() ?? null]);
-    return rows.map(holdRow);
+    const held: HoldRow[] = [];
+    // The typed listing is newest first; walk it by id so a `since` filter never hides a hold behind the page limit.
+    for (let beforeId: number | undefined; ;) {
+      const rows = await engine.listWriteGateHoldRows({ status: 'held', sourceId: opts.sourceId, beforeId, limit: HOLD_PAGE });
+      for (const r of rows) if (!opts.since || r.last_seen_at >= opts.since) held.push(holdRow(r));
+      if (rows.length < HOLD_PAGE) break;
+      beforeId = rows[rows.length - 1]!.id;
+    }
+    return held.sort((a, b) => a.id - b.id).slice(0, HOLD_PAGE);
   },
   async release(tx, id, by, approved) {
-    await tx.executeRaw('SELECT id FROM write_gate_holds WHERE id = $1 FOR UPDATE', [id]);
+    // A SQL engine locks the hold row so the preview recheck below and the decision see one state; the Rust store has no
+    // row lock to take, and its decision is a compare-and-set on the status either way.
+    if (!answersFromCatalog(tx)) await tx.executeRaw('SELECT id FROM write_gate_holds WHERE id = $1 FOR UPDATE', [id]);
     const held = await getWriteGateHold(tx, id);
     if (held?.kind === 'take') {
       throw opError('unavailable', `h${id} is a held take; releasing takes is not supported yet, so nothing was changed.`,
@@ -210,7 +219,7 @@ const defaultHoldStore: HoldStoreAdapter = {
     await publishReleasedFact(tx, hold, bound);
     return true;
   },
-  async drop(tx, id, by) { return (await tx.executeRaw(decideHoldSql('dropped'), [id, by])).length === 1; },
+  drop(tx, id, by) { return tx.decideWriteGateHold(id, 'dropped', by); },
   async publish(engine, id, by, config, approved) {
     const { submitTrustRelease, releaseCellFields } = await import('./release-publish.ts');
     return submitTrustRelease(engine, id, by, config,
@@ -220,6 +229,7 @@ const defaultHoldStore: HoldStoreAdapter = {
       });
   },
 };
+
 /** #7656: the fence cell an index-existing release of this hold indexes, with the fields it raises; null for every other hold. */
 async function releaseCellOf(engine: BrainEngine, hold: HoldRow): Promise<{ cell: ParsedFact; fields: Record<string, unknown> } | null> {
   if (hold.kind !== 'fact' || typeof hold.payload.row_num !== 'number') return null;

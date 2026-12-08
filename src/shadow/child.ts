@@ -36,6 +36,7 @@ import { createWriteComparer } from './write-compare-child.ts';
 import { droppedWeight, readOwed, sampleQualifyingWeight, sampleWeight, WriteTally, type OwedRecord } from './write-compare.ts';
 import { appendRecall, IntervalGate, recallEligible, RECALL_INTERVAL_MS, scoreRecall, type RankedKey } from './recall.ts';
 import { isShadowReadMember, SHADOW_READ_MEMBERS, type ShadowReadMember } from './reads.ts';
+import { folderRulesOf, noteFolderRulesWritten } from './folder-rules-written.ts';
 import { journalPath } from './reseed-state.ts';
 import { readSeedRecord, type SeedRecord } from './seed.ts';
 import { shadowStatePath } from './state.ts';
@@ -229,6 +230,12 @@ interface OpenedStore {
   refusedUnder?: string | null;
 }
 
+/** The primary gained a folder rule or a pending prefix, or a write that may have: this engine and every other child of the shadow refuse what needs them until a reseed. */
+function noteFolderRules(shadowDir: string, seedId: string | null, engine: () => ShadowEngine | null): void {
+  noteFolderRulesWritten(shadowDir, seedId);
+  try { (engine() as { noteFolderRules?: () => void } | null)?.noteFolderRules?.(); } catch { /* the mark is on disk */ }
+}
+
 /** Opens the Rust store for the child; a failure leaves no engine and names the reason, it never throws. */
 async function openRustStore(
   shadowDir: string, deps: ShadowChildDeps, load: Awaited<ReturnType<RustEngineAddonLoaderFn>>,
@@ -243,7 +250,7 @@ async function openRustStore(
   // The first one must find the seed the child read before it opened, the seed its evidence epoch names.
   const guard = storeGuard(shadowDir, { waitMs: deps.admissionWaitMs, pollMs: deps.admissionPollMs, expectSeedId: startSeedId });
   try {
-    const open = deps.openEngine ?? ((addon, store, admit, verifyStore) => openRustEngine({ addon, databasePath: store, admit, verifyStore }) as unknown as ShadowEngine);
+    const open = deps.openEngine ?? ((addon, store, admit, verifyStore) => openRustEngine({ addon, databasePath: store, seeded: { folderRules: folderRulesOf(shadowDir, startSeedId) }, admit, verifyStore }) as unknown as ShadowEngine);
     const storePath = join(shadowDir, 'store');
     engine = open(load.addon, storePath, guard.admit, guard.verifyStore);
     // A connect that never returns would keep the exit deadline (armed after input ends) from ever starting; a child with a deadline gives up on it.
@@ -416,15 +423,30 @@ function privateRead(args: unknown): boolean {
  * Appends a flush's rows and returns, when the append fails, its private relation_dirty rows for the next flush. Such a
  * row is written at once and is the only row that holds its privacy check open (no rerun says it again). Only these rows
  * are kept: written twice, a kept row adds one more open check (fail closed), while a compared row written twice would
- * count twice toward the read minimum. Every other row of a failed append is lost, as before.
+ * count twice toward the read minimum. Every other row of a failed append is lost, as before, but the loss is no longer
+ * silent: `fail` is told (the child writes a `ledger_append_failed` fault, which criterion 9 counts) once per day whose
+ * failed write holds a row not already reported by an earlier failure (`reported` are the rows kept from one). A shadow
+ * directory that is gone (`stop --delete`) loses its rows with it: nothing is kept or reported for evidence that no longer exists.
  */
-function appendHoldingPrivateDirty(shadowDir: string, rows: readonly ShadowLedgerRow[]): ShadowLedgerRow[] {
+function appendHoldingPrivateDirty(shadowDir: string, rows: readonly ShadowLedgerRow[], reported: ReadonlySet<ShadowLedgerRow>, fail: (day: string, count: number, error: unknown) => void): ShadowLedgerRow[] {
   const held: ShadowLedgerRow[] = [];
   for (const day of new Set(rows.map((r) => r.ts.slice(0, 10)))) { // one day file at a time: a day that takes no write never costs another day its rows, nor writes a written day twice
     const dayRows = rows.filter((r) => r.ts.slice(0, 10) === day);
-    try { appendLedgerRows(shadowDir, dayRows); } catch { held.push(...dayRows.filter((r) => r.private_read === true && r.reason === 'relation_dirty')); }
+    try { appendLedgerRows(shadowDir, dayRows); } catch (error) {
+      if (!existsSync(shadowDir)) continue;
+      if (dayRows.some((r) => !reported.has(r))) fail(day, dayRows.length, error);
+      held.push(...dayRows.filter((r) => r.private_read === true && r.reason === 'relation_dirty'));
+    }
   }
   return held.slice(-SHADOW_PRIVATE_DIRTY_HOLD_ROWS);
+}
+
+/** The `fail` callback of appendHoldingPrivateDirty: writes one `ledger_append_failed` fault (criterion 9 counts it). */
+function ledgerAppendFault(shadowDir: string, now: () => number, curEpoch: () => string | null): (day: string, count: number, error: unknown) => void {
+  return (day, count, error) => {
+    const code = (error as { code?: unknown } | null)?.code;
+    try { appendFault(shadowDir, { ts: new Date(now()).toISOString(), kind: 'ledger_append_failed', detail: `day=${day} rows=${count}${typeof code === 'string' && /^[A-Z0-9_]{1,40}$/.test(code) ? ` code=${code}` : ''}`, ...(curEpoch() ? { epoch_id: curEpoch()! } : {}) }); } catch { /* disk: the rows are lost either way */ }
+  };
 }
 
 /** Runs the child loop until stdin closes. Resolves with the number of events handled. */
@@ -451,7 +473,6 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const adopt = (o: OpenedStore): void => { opened = o; ({ engine, unavailable, openTimedOut, refused } = o); };
   adopt(opened);
   epochNow(); // the role is known now: an owner (or a child whose store did not open for another reason) opens its epoch before the first row
-
   // The follower (apply lines and reconcile calls) works on the same Rust store; it exists once the engine is open.
   const follower = (): FollowChild => followerFor(shadowDir, deps, now, () => engine, recordRustError, curEpoch);
   let follow = follower();
@@ -485,7 +506,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const flush = (force: boolean): void => {
     if (!force && rows.length < 50 && now() - lastFlush < 2_000) return;
     lastFlush = now();
-    held = appendHoldingPrivateDirty(shadowDir, [...held.splice(0), ...rows.splice(0)]);
+    held = appendHoldingPrivateDirty(shadowDir, [...held, ...rows.splice(0)], new Set(held), ledgerAppendFault(shadowDir, now, curEpoch)); // `held` rows already reported once
     try {
       summary.updated_at = new Date(now()).toISOString();
       writeSummaryFile(shadowDir, summary);
@@ -691,6 +712,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     let event: { t?: string; counters?: MirrorCounters; pid?: number; dropped?: number };
     try { event = JSON.parse(line); } catch { const w = sampleWeight(`${line}\n`); if (w > 0) { const q = sampleQualifyingWeight(`${line}\n`); received += w; receivedQualifying += q; writes.unreadable(w, q); } continue; } // a write line that cannot be read still stands for the samples its text states: settled once, as `uncomparable`
     if (event.t === 'apply' || event.t === 'watermark' || event.t === 'depth' || event.t === 'rpc' || event.t === 'seal') { follow.handle(event as FollowEvent); continue; }
+    if (event.t === 'folder_rules') { noteFolderRules(shadowDir, startSeed?.seed_id ?? null, () => engine); continue; } // the serving process wrote a folder rule or a pending prefix (follower.ts)
     if (event.t === 'answer') { ask.answer(event as never); continue; }
     if (event.t === 'write') { const q = sampleQualifyingWeight(`${line}\n`); received += 1 + droppedWeight(event.dropped); receivedQualifying += q; writes.handle(event as never, line.length, q); continue; } // the weight the serving process counted when it sent the line (write-compare.ts sampleWeight)
     if (event.t === 'stats' && event.counters) { summary.primary = { ...newMirrorCounters(), ...event.counters }; summary.primary_pid = event.pid; continue; }

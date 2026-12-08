@@ -83,6 +83,17 @@ fn en_us_space(c: char) -> bool {
     (c != '\u{85}' && pg_space(c)) || c == '\u{1680}'
 }
 
+/// `gbrain_fact_fingerprint_v2(text)` of a Postgres brain on glibc `en_US.utf8`, the oracle the embedding-scan tests pin to a
+/// Postgres 16 hash: the fingerprint before v353, which folded whitespace and `lower()` by the locale, where it differs from every
+/// current fingerprint (the claim keeps U+0085, which the current fold always folds); `None` otherwise, as on PGLite.
+/// The store matches it through [`withdrawal_fingerprints`] (the same hash is its first `en_US.utf8` entry for such a
+/// claim), so only the tests call this.
+#[cfg(test)]
+pub(crate) fn fact_fingerprint_v2(text: &str) -> Option<String> {
+    text.contains('\u{85}')
+        .then(|| hex(&normalize_with(text, en_us_space, en_us_lower_char)))
+}
+
 /// Code points in [`LOWER_KEEP`] that `lower()` on glibc `en_US.utf8` still maps, as Rust's `char::to_lowercase` does
 /// (probed on Postgres 16, glibc 2.39: 69 code points, for example U+24B6 to U+24D0).
 const EN_US_LOWERED: [(u32, u32); 13] = [
@@ -283,5 +294,20 @@ mod tests {
         let all = withdrawal_fingerprints("Alpha\u{85}Beta.");
         assert_eq!(all.len(), 4);
         assert_eq!(all[0], fact_fingerprint("Alpha\u{85}Beta."));
+    }
+
+    #[test]
+    fn the_v2_fingerprint_is_one_of_the_withdrawal_fingerprints() {
+        // The store matches the pre-v353 hash through `withdrawal_fingerprints`, so the test-only oracle must be inside it.
+        for text in [
+            "Alpha\u{85}Beta.",
+            "  Acme\u{85}RAISED 5M.  ",
+            "\u{85}",
+            "Alpha\u{85}\u{24B6}Beta",
+        ] {
+            let v2 = fact_fingerprint_v2(text).expect(text);
+            assert!(withdrawal_fingerprints(text).contains(&v2), "{text:?}");
+        }
+        assert_eq!(fact_fingerprint_v2("Acme raised 5M."), None);
     }
 }

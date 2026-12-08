@@ -6,8 +6,10 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { registeredCodes, scan } from '../../scripts/check-agent-contract.ts';
 
 const ROOT = resolve(import.meta.dir, '..', '..');
 
@@ -32,6 +34,52 @@ describe('agent-contract baselines', () => {
 
   test('hand-built-command.tsv lists each file once with a positive count', () => {
     expectWellFormed('scripts/agent-contract-baselines/hand-built-command.tsv');
+  });
+
+  test('follows only constants spread transitively from CODES', () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-agent-contract-registry-'));
+    try {
+      mkdirSync(join(root, 'src', 'core'), { recursive: true });
+      writeFileSync(join(root, 'src', 'core', 'error-registry.ts'), [
+        "import { ENGINE_CODES } from './error-registry-engine-swap.ts';",
+        'export const CODES = {',
+        '  root_registered: {},',
+        '  ...ENGINE_CODES,',
+        '} as const;',
+        '',
+      ].join('\n'));
+      writeFileSync(join(root, 'src', 'core', 'error-registry-engine-swap.ts'), [
+        "import { SHADOW_SEED_CODES } from './error-registry-shadow-seed.ts';",
+        'export const ENGINE_SWAP_CODES = { engine_swap_refused: {} } as const;',
+        'export const ENGINE_CODES = {',
+        '  ...SHADOW_SEED_CODES,',
+        '  ...ENGINE_SWAP_CODES,',
+        '} as const;',
+        'export const UNREFERENCED_CODES = {',
+        '  ignored_unregistered: {},',
+        '} as const;',
+        '',
+      ].join('\n'));
+      writeFileSync(join(root, 'src', 'core', 'error-registry-shadow-seed.ts'), [
+        'export const SHADOW_SEED_CODES = {',
+        '  shadow_seed: {},',
+        '} as const;',
+        '',
+      ].join('\n'));
+      writeFileSync(join(root, 'src', 'throws.ts'), [
+        "import { opError } from './core/ops/contract.ts';",
+        "opError('root_registered', 'registered');",
+        "opError('engine_swap_refused', 'registered through a transitive spread');",
+        "opError('shadow_seed', 'registered through a transitive spread');",
+        "opError('ignored_unregistered', 'unrelated registry constant');",
+        '',
+      ].join('\n'));
+
+      expect([...registeredCodes(root)!].sort()).toEqual(['engine_swap_refused', 'root_registered', 'shadow_seed']);
+      expect(scan(root).filter(hit => hit.rule === 'unregistered-code').map(hit => hit.text)).toEqual(['ignored_unregistered']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test('marker-literal.tsv lists each file once with a positive count', () => {

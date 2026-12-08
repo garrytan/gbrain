@@ -245,7 +245,7 @@ fn passes_read_scope(
     sources: &HashMap<String, SourceRecord>,
     owner_only: &mut OwnerOnlyCache,
 ) -> Result<bool> {
-    if let Some(ids) = scope.source_ids.as_ref().filter(|ids| !ids.is_empty()) {
+    if let Some(ids) = scope.source_ids.as_ref() {
         if !ids.contains(&page.source_id) {
             return Ok(false);
         }

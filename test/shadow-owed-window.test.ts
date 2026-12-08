@@ -374,7 +374,7 @@ describe('OWC: what closes a window at once (nothing waits for the timer)', () =
   });
 
   test('a close write that fails keeps the lines and the window; the retry closes it, and the lines are sent only after the record that owes them', async () => {
-    const r = rig({ owedWindowMs: 30 });
+    const r = rig({ owedWindowMs: 30 }); // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
     try {
       r.sup.send(sample(0)); r.sup.send(sample(1));
       r.state.fault = 'before-rename'; await sleep(60);
@@ -1302,7 +1302,8 @@ describe('An unreadable session record during the client-journal fold does not p
   const SES = 'p1s';
   test('while the session record cannot be read the fold commits nothing and writes no blocker; once it can, the blocker names the serving process and the count is the same as with no error', async () => {
     const dir = tmp(); const { epoch } = tallyOn(dir); passing(dir, epoch);
-    const serving = spawnChild('sleep', ['30'], { stdio: 'ignore' }); // the session's serving process, still running
+    // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
+    const serving = spawnChild('sleep', ['30'], { stdio: 'ignore' }); // the session's serving process, still running // pregate-literal: SHADOW_ADAPTER_VERSION=30 an unrelated 30 (a count, size or delay), not the adapter version
     try {
       writeOwed(dir, { v: 1, session: SES, serving_pid: serving.pid!, child_pid: deadPid(), owed: 3, closed: false, child_exited: false } as OwedRecord);
       const client = new WriteTally(dir, () => null, () => true, process.pid, SES); client.missing(3, 0, 1); expect(client.flush()).toBe(true); // plain, plain, window: three lost lines tagged with the session

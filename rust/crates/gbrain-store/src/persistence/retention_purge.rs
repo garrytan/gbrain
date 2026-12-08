@@ -45,6 +45,17 @@ pub struct ManagedPurgeCandidate {
     pub slug: String,
     pub cutoff: String,
     pub deleted_us: String,
+    pub store_pages: usize,
+}
+
+/// An unmanaged preview tombstone (`readPurgePreviewMetadata`), carrying its exact delete identity and the count of
+/// every stored page, including live, held, archived, and tombstoned rows.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PurgePreviewMetadata {
+    pub source_id: String,
+    pub slug: String,
+    pub deleted_us: String,
+    pub store_pages: usize,
 }
 
 /// One parked origin a manual purge counts as released (`listReleasedPurgeOrigins`); `deleted_at` is ISO text.
@@ -501,6 +512,7 @@ impl Store {
         let released = id_set(release);
         let held = id_set(hold);
         let all = all_pages(read)?;
+        let store_pages = all.len();
         let holds = RetentionHolds::read(read, &all, now)?;
         let mut picked: Vec<&PageRecord> = Vec::new();
         for page in &all {
@@ -536,6 +548,31 @@ impl Store {
                 slug: page.slug.clone(),
                 cutoff: cutoff_text.clone(),
                 deleted_us: deleted_us(page).unwrap_or_default(),
+                store_pages,
+            })
+            .collect())
+    }
+
+    /// `readPurgePreviewMetadata(keys)`: every tombstone whose `source_id + '/' + slug` is one of the upstream
+    /// preview keys. The all-page count is taken from the same read before filtering, so held, archived, young, and live
+    /// rows remain part of the bulk-purge denominator.
+    pub fn read_purge_preview_metadata(
+        &self,
+        keys: &[String],
+    ) -> Result<Vec<PurgePreviewMetadata>> {
+        let read = self.read()?;
+        let all = all_pages(&*read)?;
+        let store_pages = all.len();
+        let keys: HashSet<&str> = keys.iter().map(String::as_str).collect();
+        Ok(all
+            .into_iter()
+            .filter(|page| page.deleted_at_us.is_some())
+            .filter(|page| keys.contains(format!("{}/{}", page.source_id, page.slug).as_str()))
+            .map(|page| PurgePreviewMetadata {
+                source_id: page.source_id,
+                slug: page.slug,
+                deleted_us: page.deleted_at_us.unwrap_or_default().to_string(),
+                store_pages,
             })
             .collect())
     }

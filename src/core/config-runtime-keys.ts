@@ -34,6 +34,7 @@ export const RUNTIME_READER_CONFIG_KEYS: readonly string[] = [
   'writer.lint_on_put_page', // output/post-write.ts lint after put_page, default off
   'context.hot_memory.session_only', // facts/meta-hook.ts, read by the turn_context and context_pack IPC handlers: hot memory never falls back to other sessions' facts, default off
   'context.hot_memory.ranking', // facts/reinforcement.ts (GST-5461): hot-memory ranking mode recent (default) | recency_head | reinforced
+  'engine.swap.managed', // engine-swap/plan.ts managedSwapSwitchOn: lets `gbrain engine swap --to rust` plan a managed brain (GBRAIN_SWAP_MANAGED, when set, wins), default off; only for testing a build that carries managed mode across the swap
   'context.prompt_cache_mode', // context/turn-tail.ts (GST-5467): OpenClaw prompt-cache mode legacy (default) | tail_ephemeral (file plane)
   'serve.cli_socket', // config.ts loadConfigWithEngine (snapshot only) → serve.ts: a Postgres serve answers CLI reads over a private Unix socket, default off
   'sources.refresh_fetch_timeout_ms', 'sources.refresh_drain_wait_ms', // persistence/worktree-refresh.ts: refresh fetch bound (default 120 s) and drain wait (default 60 s), in ms

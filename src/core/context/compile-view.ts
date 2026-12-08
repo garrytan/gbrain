@@ -49,6 +49,7 @@ import { estimateTokens, packToBudget } from '../search/token-budget.ts';
 import { DEFAULT_SOURCE_BOOSTS } from '../search/source-boost.ts';
 import type { GetPageOpts, Page, PageFilters } from '../types.ts';
 import type { BrainEngine } from '../engine.ts';
+import type { Capability } from '../engine-capabilities.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { overlaidBoundedPrefix, pageLeadSource } from '../page-window/bounded-lead.ts';
 import { safeSynopsis } from './retrieval-reflex.ts';
@@ -100,10 +101,16 @@ export const COMPILED_CONTEXT_ENVELOPE =
 export interface CompileViewEngine {
   listPages(filters?: PageFilters): Promise<Page[]>;
   getPage(slug: string, opts?: GetPageOpts): Promise<Page | null>;
-  /** Relationship notes (temporal typed edges); absent → entries render without them. */
+  /** A segmented page's stored lead; absent → entries render without relationship notes. */
   executeRaw?<R = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<R[]>;
+  /** Relationship notes (temporal typed edges); absent → entries render without them. */
+  listRelationshipNoteRows?: BrainEngine['listRelationshipNoteRows'];
   /** A segmented page's excerpt: its stored lead under the withdrawal overlay; absent → such a page renders without one. */
   readPageSnapshotsBatch?: BrainEngine['readPageSnapshotsBatch'];
+  /** Fence-row normalization for that overlay; absent → such a page renders without an excerpt. */
+  normalizeFenceLines?: BrainEngine['normalizeFenceLines'];
+  listGlobalPurgeWithdrawals?: BrainEngine['listGlobalPurgeWithdrawals'];
+  capabilities?: BrainEngine['capabilities'];
 }
 
 export interface CompileViewInput {
@@ -322,9 +329,12 @@ function renderEntry(page: Page, excerpt: string, relationshipNote?: string): Re
  */
 async function entryLead(engine: CompileViewEngine, page: Page): Promise<string | null> {
   const segmented = isSegmentedPage(page);
-  if (segmented && (!engine.executeRaw || !engine.readPageSnapshotsBatch)) return null;
+  if (segmented && (!engine.executeRaw || !engine.readPageSnapshotsBatch || !engine.normalizeFenceLines || !engine.listGlobalPurgeWithdrawals)) return null;
   const reader = { executeRaw: (sql: string, params?: unknown[]) => engine.executeRaw!(sql, params),
-    readPageSnapshotsBatch: (...args: Parameters<BrainEngine['readPageSnapshotsBatch']>) => engine.readPageSnapshotsBatch!(...args) } as Pick<BrainEngine, 'readPageSnapshotsBatch' | 'executeRaw'>;
+    readPageSnapshotsBatch: (...args: Parameters<BrainEngine['readPageSnapshotsBatch']>) => engine.readPageSnapshotsBatch!(...args),
+    normalizeFenceLines: (...args: Parameters<BrainEngine['normalizeFenceLines']>) => engine.normalizeFenceLines!(...args),
+    listGlobalPurgeWithdrawals: (...args: Parameters<BrainEngine['listGlobalPurgeWithdrawals']>) => engine.listGlobalPurgeWithdrawals!(...args),
+    capabilities: engine.capabilities ?? new Set<Capability>(['raw_sql']) } as Pick<BrainEngine, 'readPageSnapshotsBatch' | 'executeRaw' | 'normalizeFenceLines' | 'listGlobalPurgeWithdrawals' | 'capabilities'>;
   const lead = await pageLeadSource(reader, page);
   return segmented ? overlaidBoundedPrefix(reader, { slug: page.slug, source_id: page.source_id ?? 'default', compiled_truth: lead }) : lead;
 }
@@ -384,39 +394,14 @@ export async function compileView(input: CompileViewInput): Promise<CompileViewR
     const excerpt = visibleExcerpt(page, await entryLead(input.engine, page));
     prepared.push({ page, excerpt });
   }
-  const raw = input.engine.executeRaw?.bind(input.engine);
-  const notes = !raw || prepared.length === 0
+  const noteRows = input.engine.listRelationshipNoteRows?.bind(input.engine);
+  const notes = !noteRows || prepared.length === 0
     ? new Map<string, string>()
-    : await (async () => {
-      // Savepoint-guarded so a failed relationship-notes query never aborts an
-      // enclosing repeatable-read snapshot transaction (25P02) on Postgres/PGLite.
-      const sp = 'gbrain_compile_relnotes';
-      let savepointOpen = false;
-      try {
-        await raw(`SAVEPOINT ${sp}`);
-        savepointOpen = true;
-      } catch {
-        // silent-read-ok: autocommit callers cannot create a SAVEPOINT outside a transaction block
-      }
-      try {
-        const res = await loadRelationshipNotes(
-          { executeRaw: raw },
-          prepared.map(({ page, excerpt }) => ({ slug: page.slug, source_id: input.sourceId, summary: excerpt })),
-          { excludePrivate: true },
-        );
-        if (savepointOpen) {
-          await raw(`RELEASE SAVEPOINT ${sp}`).catch(() => undefined);
-        }
-        return res;
-      } catch {
-        // silent-read-ok: relationship notes are best-effort enrichment on compiled views
-        if (savepointOpen) {
-          await raw(`ROLLBACK TO SAVEPOINT ${sp}`).catch(() => undefined);
-          await raw(`RELEASE SAVEPOINT ${sp}`).catch(() => undefined);
-        }
-        return new Map<string, string>();
-      }
-    })();
+    : await loadRelationshipNotes(
+      { listRelationshipNoteRows: noteRows },
+      prepared.map(({ page, excerpt }) => ({ slug: page.slug, source_id: input.sourceId, summary: excerpt })),
+      { excludePrivate: true },
+    );
   const entries: RenderedEntry[] = [];
   const scanDrops: CompileViewScanDrop[] = [];
   for (const { page, excerpt } of prepared) {

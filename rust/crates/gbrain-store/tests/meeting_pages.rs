@@ -6,6 +6,7 @@ mod common;
 
 use common::{TempDir, open};
 use gbrain_store::Store;
+use gbrain_store::meeting_pages::{AttendanceMatchInput, AttendanceMatchRow};
 use gbrain_store::pages::{PageInput, PutPageOptions};
 use serde_json::{Value, json};
 
@@ -65,37 +66,52 @@ fn a_meeting_reads_its_lowest_id_live_page() {
 }
 
 #[test]
-fn attendance_matches_person_pages_by_slug_title_or_alias_ignoring_case() {
+fn attendance_matches_report_structured_slug_title_alias_prefix_and_email_evidence() {
     let dir = TempDir::new("meeting-pages-attendance");
     let store = open(&dir);
-    page(&store, "people/alice", "person", "Alice Example", json!({}));
+    page(&store, "people/alice", "person", "Alice Example", json!({ "email": "alice@example.com" }));
     page(
         &store,
         "people/bob",
         "person",
         "Robert",
-        json!({ "aliases": ["Bobby", 7] }),
+        json!({ "aliases": ["Bobby", 7], "emails": ["mailto:bob@example.com"] }),
     );
     page(&store, "people/sam-a", "person", "Sam", json!({}));
     page(&store, "people/sam-b", "person", "SAM", json!({}));
     page(&store, "people/sam-c", "person", "sam", json!({}));
+    page(&store, "people/sam-email", "person", "Sam Duplicate", json!({ "email": "sam@example.com" }));
     page(&store, "notes/erin", "note", "Erin", json!({}));
     let slugs = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-    let m = |s: &[&str], name: &str| {
-        store
-            .list_attendance_matches("default", &slugs(s), name)
-            .unwrap()
+    let m = |s: &[&str], name: &str, email: &str, first_prefix: &str, folded_name: &str| {
+        store.list_attendance_matches("default", &slugs(s), name, &AttendanceMatchInput {
+            email: email.to_owned(),
+            first_prefix: first_prefix.to_owned(),
+            folded_name: folded_name.to_owned(),
+        }).unwrap()
     };
-    assert_eq!(m(&["people/alice"], "nobody"), vec!["people/alice"]);
-    assert_eq!(m(&[], "ALICE example"), vec!["people/alice"]);
-    assert_eq!(m(&[], "bobby"), vec!["people/bob"]);
-    assert_eq!(m(&[], "7"), vec!["people/bob"]);
-    assert_eq!(m(&[], "sam"), vec!["people/sam-a", "people/sam-b"]);
-    assert!(m(&[], "Erin").is_empty());
-    assert!(
-        store
-            .list_attendance_matches("other", &slugs(&["people/alice"]), "Alice Example")
-            .unwrap()
-            .is_empty()
-    );
+    let row = |slug: &str, by_email, exact, has_email| AttendanceMatchRow {
+        slug: slug.to_owned(), by_email, exact, has_email,
+    };
+
+    assert_eq!(m(&["people/alice"], "nobody", "", "", "nobody"), vec![row("people/alice", false, true, true)]);
+    assert_eq!(m(&[], "ALICE example", "", "", "alice example"), vec![row("people/alice", false, true, true)]);
+    assert_eq!(m(&[], "bobby", "", "", "bobby"), vec![row("people/bob", false, true, true)]);
+    assert_eq!(m(&[], "7", "", "", "7"), vec![row("people/bob", false, true, true)]);
+    assert_eq!(m(&[], "sam", "", "sam %", "sam"), vec![
+        row("people/sam-a", false, true, false),
+        row("people/sam-b", false, true, false),
+        row("people/sam-c", false, true, false),
+        row("people/sam-email", false, false, true),
+    ]);
+    assert_eq!(m(&[], "Sam", "sam@example.com", "sam %", "sam"), vec![
+        row("people/sam-email", true, false, true),
+        row("people/sam-a", false, true, false),
+        row("people/sam-b", false, true, false),
+        row("people/sam-c", false, true, false),
+    ]);
+    assert!(m(&[], "Erin", "", "", "erin").is_empty());
+    assert!(store.list_attendance_matches("other", &slugs(&["people/alice"]), "Alice Example", &AttendanceMatchInput {
+        email: "alice@example.com".to_owned(), first_prefix: "".to_owned(), folded_name: "alice example".to_owned(),
+    }).unwrap().is_empty());
 }

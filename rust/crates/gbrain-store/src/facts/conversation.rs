@@ -177,12 +177,12 @@ fn stored_window(w: &Option<Value>) -> Option<Value> {
 }
 
 /// Whether the row has a `source_window` (`source_window IS NOT NULL`).
-fn anchored(row: &FactRecord) -> bool {
+pub(crate) fn anchored(row: &FactRecord) -> bool {
     row.source_window.as_ref().is_some_and(|w| !w.is_null())
 }
 
 /// `key = ANY(keys)`: false for an empty list, NULL (`None`) for a NULL key, else membership.
-fn key_in(key: Option<&str>, keys: &[String]) -> Option<bool> {
+pub(crate) fn key_in(key: Option<&str>, keys: &[String]) -> Option<bool> {
     if keys.is_empty() {
         return Some(false);
     }
@@ -399,9 +399,9 @@ impl Store {
         })
     }
 
-    /// `narrowConversationExpiredCopies(sourceId, slug, facts)` (#10443): sets to `private` every expired extractor copy
+    /// `narrowConversationExpiredCopies(sourceId, slug, facts)` (#10443): sets to `private` every extractor copy
     /// (`source LIKE 'cli:extract-conversation-facts%'`) on the page whose claim fingerprint is one of `facts`' and whose
-    /// visibility is wider, so history never shows a claim wider than the active row that replaced it.
+    /// visibility is wider, so no active or expired copy remains wider than the private claim this run produced.
     pub fn narrow_conversation_expired_copies(&self, a: &NarrowCopiesArgs) -> Result<()> {
         const OP: &str = "narrowConversationExpiredCopies";
         no_nul(OP, &[("sourceId", &a.source_id), ("slug", &a.slug)])?;
@@ -413,7 +413,6 @@ impl Store {
                 .into_iter()
                 .filter(|r| {
                     r.source.starts_with("cli:extract-conversation-facts")
-                        && r.expired_at_us.is_some()
                         && r.visibility != "private"
                         && wanted.contains(&fact_fingerprint(&r.fact))
                 })
@@ -634,7 +633,7 @@ mod tests {
     }
 
     #[test]
-    fn narrowing_sets_the_wider_expired_extractor_copies_of_the_named_claims_private() {
+    fn narrowing_sets_every_wider_extractor_copy_of_the_named_claims_private() {
         let store = store();
         // Every row starts world-visible. The claim fingerprint folds case and spacing.
         let row = |fact: &str, source: &str, expired: bool| NewFactInput {
@@ -686,7 +685,7 @@ mod tests {
             ids.iter().map(|id| visibility(*id)).collect::<Vec<_>>(),
             before
         );
-        // Only the expired extractor copy of the named claim goes private: not the active row, not a non-extractor row.
+        // Both active and expired extractor copies of the named claim go private; a non-extractor row does not.
         store
             .narrow_conversation_expired_copies(&args(&["ship the  THING"]))
             .unwrap();
@@ -694,7 +693,7 @@ mod tests {
             ids.iter().map(|id| visibility(*id)).collect::<Vec<_>>(),
             vec![
                 "private".to_string(),
-                before[1].clone(),
+                "private".to_string(),
                 before[2].clone(),
                 before[3].clone()
             ]
@@ -704,6 +703,7 @@ mod tests {
             .narrow_conversation_expired_copies(&args(&["ship the  THING"]))
             .unwrap();
         assert_eq!(visibility(ids[0]), "private");
+        assert_eq!(visibility(ids[1]), "private");
     }
 
     #[test]

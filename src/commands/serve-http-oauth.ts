@@ -21,6 +21,7 @@ import { AGENT_LABEL_HEADER } from '../core/persistence/attribution.ts';
 import { GBRAIN_CLIENT_HEADER } from '../mcp/result-rows.ts';
 import { VERSION } from '../version.ts';
 import type { ServeHttpContext } from './serve-http.ts';
+import { sqlQueryForEngine } from '../core/sql-query.ts';
 
 /**
  * Parse `GBRAIN_HTTP_CORS_ORIGIN` into a Set of allowed origins for OAuth
@@ -512,4 +513,10 @@ export function mountOAuthConsent(app: Express, provider: GBrainOAuthProvider, r
         body.source_id === undefined ? undefined : { sourceId: body.source_id }) });
     } catch (error) { handleError(res, error); }
   });
+}
+
+/** Keep OAuth transactions on the same engine and its typed transaction member surface. */
+export function oauthEngineOptions(engine: import('../core/engine.ts').BrainEngine) {
+  return { engine, transaction: <T>(fn: (sql: import('../core/sql-query.ts').SqlQuery, tx: import('../core/engine.ts').BrainEngine) => Promise<T>) =>
+    engine.transaction(tx => fn(sqlQueryForEngine(tx), tx)) };
 }

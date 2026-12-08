@@ -285,11 +285,10 @@ fn walk_pages_in_scope(
 
 impl Store {
     /// `countPendingProjectionPages`: unsealed pages in scope that need work (class neither
-    /// `protected` nor `archived`), up to the cap, and how many could affect the query. Each
-    /// count has its own cap (`total`, `could_affect` and `could_affect_images` are each
-    /// min(every match in scope, cap)), as the SQL engines count, so the answer does not depend
-    /// on the walk order. The walk stops once every count reaches the cap. None when the walk
-    /// runs past `timeout_ms` (store clock): unknown, as a SQL count that times out is null.
+    /// `protected` nor `archived`), up to the cap, and how many of the first cap pages in
+    /// (source_id, page_kind, slug) order could affect the query, as master's SQL counts them.
+    /// None when the walk runs past `timeout_ms` (store clock): unknown, as a SQL count that
+    /// times out is null.
     pub fn count_pending_projection_pages(
         &self,
         input: &PendingCountInput,
@@ -301,7 +300,12 @@ impl Store {
             let us = i64::try_from(ms.saturating_mul(1000)).unwrap_or(i64::MAX);
             self.env.now_micros().saturating_add(us)
         });
-        let (mut total, mut could, mut images) = (0u64, 0u64, 0u64);
+        // Master's rule (b93a1a938b `countInScope`): the window is the first COVERAGE_COUNT_CAP pending pages in
+        // scope in the SQL order `ORDER BY p.source_id, p.page_kind, p.slug` (byte order, as PGLite's C collation
+        // sorts), and could-affect pages are counted inside that window only: a capped window with no
+        // could-affect page is a capped zero, which callers report as uncounted.
+        // (source_id, page_kind, slug, could affect, could-affect image) of each pending page in scope.
+        let mut pending: Vec<(String, String, String, bool, bool)> = Vec::new();
         let mut timed_out = false;
         walk_scope(read, &input.scope, |page, cls| {
             if deadline_us.is_some_and(|d| self.env.now_micros() >= d) {
@@ -311,7 +315,6 @@ impl Store {
             if served(page) || cls == ProjectionClass::Protected {
                 return true;
             }
-            total = (total + 1).min(COVERAGE_COUNT_CAP);
             let returned = relevance.page_ids.contains(&page.id);
             let haystack = pg_lower(&format!("{} {}", page.title, page.slug));
             let matches = relevance.all
@@ -319,18 +322,24 @@ impl Store {
                 || relevance.terms.iter().any(|t| token_match(&haystack, t))
                 || returned;
             let shown = relevance.image_arm || page.page_kind != "image" || returned;
-            if matches && shown {
-                could = (could + 1).min(COVERAGE_COUNT_CAP);
-                if cls == ProjectionClass::Image {
-                    images = (images + 1).min(COVERAGE_COUNT_CAP);
-                }
-            }
-            // images <= could <= total, so every count is at the cap once images is.
-            images < COVERAGE_COUNT_CAP
+            let could = matches && shown;
+            pending.push((
+                page.source_id.clone(),
+                page.page_kind.clone(),
+                page.slug.clone(),
+                could,
+                could && cls == ProjectionClass::Image,
+            ));
+            true
         })?;
         if timed_out {
             return Ok(None);
         }
+        pending.sort_unstable_by(|a, b| (&a.0, &a.1, &a.2).cmp(&(&b.0, &b.1, &b.2)));
+        let window = &pending[..pending.len().min(COVERAGE_COUNT_CAP as usize)];
+        let total = window.len() as u64;
+        let could = window.iter().filter(|p| p.3).count() as u64;
+        let images = window.iter().filter(|p| p.4).count() as u64;
         let top_counted = match relevance.exact_top_page_id {
             None => None,
             Some(id) => Some(top_counted(read, id)?),

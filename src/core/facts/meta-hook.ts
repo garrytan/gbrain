@@ -127,16 +127,12 @@ export function invalidateHotMemoryForEngine(engine: object): void {
 
 /**
  * Changes whenever a withdrawal is recorded for the source or (GBRA-218) a folder rulebook is installed, by any process.
- * Read-only embedder engines without raw SQL fall back to the TTL alone.
+ * Read-only embedder engines without the typed watermark read fall back to the TTL alone.
  */
 async function withdrawalWatermark(engine: OperationContext['engine'], sourceId: string): Promise<string> {
-  if (typeof engine.executeRaw !== 'function') return '';
-  const [row] = await engine.executeRaw<{ n: number; at: string | null; rules: string | null }>(
-    `SELECT count(*)::int AS n, max(withdrawn_at)::text AS at,
-       (SELECT md5(coalesce(string_agg(source_id || '/' || rule_id || '/' || prefix || '/' || array_to_string(readable_by, ',') || '/' || revision::text, '|' ORDER BY source_id, rule_id), '')) FROM access_rules)
-         || ':' || (SELECT md5(coalesce(string_agg(source_id || '/' || prefix || '/' || reason || '/' || coalesce(revision::text, ''), '|' ORDER BY source_id, prefix, reason), '')) FROM access_pending_coverage) AS rules
-     FROM fact_withdrawals WHERE source_id = $1`, [sourceId]);
-  return `${row?.n ?? 0}:${row?.at ?? ''}:${row?.rules ?? ''}`;
+  if (typeof engine.readFactCacheWatermark !== 'function') return '';
+  const row = await engine.readFactCacheWatermark(sourceId);
+  return `${row.withdrawals}:${row.latest_withdrawn_at ?? ''}:${row.access_rules}`;
 }
 
 /** Bounded set: evict the oldest-expiry entry when inserting at capacity. */
@@ -214,7 +210,7 @@ type RankedHotRow = CollapsedHotFact<FactRow> & {
 
 /** Quote ranked hot rows, preserving source-only transcript provenance from any collapsed cluster member. */
 async function quoteRankedRows<T extends { id: number; fact: string; source?: string | null; collapsed_ids?: number[]; _quotedProvenance?: boolean }>(
-  engine: Pick<BrainEngine, 'executeRaw'>,
+  engine: Parameters<typeof quoteFacts>[0],
   rows: T[],
   untrusted: boolean,
 ): Promise<Array<T & { quoted?: 'transcript' }>> {

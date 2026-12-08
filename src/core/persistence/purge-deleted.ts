@@ -12,13 +12,17 @@ import { readBackgroundPauseShare, resolveAdmissionOrigin } from './admission-or
 import { withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { linkStreamSlugs, redactExpiredPageJournal } from './page-purge.ts';
-import { identityDowngradePurgeHold } from '../sync-identity-downgrades.ts';
+import { identityDowngradePurgeHold, purgeHoldsSql } from './retention-purge-sql.ts';
+
+/** The purge-hold predicate moved to the statement module; re-exported so its import sites stay. */
+export { purgeHoldsSql };
 import { atomRetirementPurgeHold } from './atom-retirement-hold.ts';
 import { derivedRetirementPurgeHold } from './derived-retirement-hold.ts';
 import { faultPoint } from './fault-points.ts';
 import { clearDerivedOriginParks, DERIVED_ORIGIN_PARKED_CODE, derivedOriginPurgeHold, pruneOwedPurges, readDerivedOriginParks, readOwedPurges, recordOwedPurge, releaseStaleHolds, type DerivedOriginPark } from './derived-origin-hold.ts';
 import type { CarryForecast } from '../repair/origin-carry.ts';
 import { writerOnboardingPreflight } from './onboarding.ts';
+import { requirePurgePathServed } from './purge-path-members.ts';
 import { clearPurgePark, isParked, notePurgeSourceWriter, PURGE_PARK_LIMIT, purgeParkKey, prunePurgeParks, readPurgeParks, recordPurgeFailure, type PurgePark } from './purge-parks.ts';
 import { ItemRun, type ItemFailure } from '../item-failure.ts';
 import { readUnreviewedSyncTombstones, syncDeleteHeld } from './sync-delete-tombstones.ts';
@@ -31,10 +35,8 @@ import { assertBulkPurgeSafe } from './bulk-purge-breaker.ts';
  * `deleted_at` it set). A concept a person or a sync deleted has no such mark and expires on time; the consented and
  * explicit purges remove a kept one.
  */
-async function readRederiveHeldConcepts(engine: Pick<BrainEngine, 'executeRaw'>): Promise<number[]> {
-  const rows = await engine.executeRaw<{ id: number | string }>(`SELECT p.id FROM pages p WHERE p.deleted_at IS NOT NULL AND p.type = 'concept'
-    AND EXISTS (SELECT 1 FROM needs_rederive n WHERE n.derived_table = 'pages' AND n.derived_id = p.id::text AND n.marked_at = p.deleted_at)`);
-  return rows.map(row => Number(row.id));
+async function readRederiveHeldConcepts(engine: Pick<BrainEngine, 'listRederiveHeldConceptIds'>): Promise<number[]> {
+  return engine.listRederiveHeldConceptIds();
 }
 
 /**
@@ -245,9 +247,7 @@ export async function guardPurgeReplay(engine: BrainEngine, job: { name: string;
 /** The engine preview's pages carry their soft-delete time to the millisecond; an approval binds the microsecond the row stores. */
 async function withDeletedUs(engine: BrainEngine, pages: Array<{ slug: string; source_id: string; deleted_at: Date }>): Promise<{ pages: Array<{ slug: string; source_id: string; deleted_at: Date; deleted_us?: string }>; store_pages?: number }> {
   if (!pages.length) return { pages };
-  const rows = await engine.executeRaw<{ source_id: string; slug: string; deleted_us: string; store_pages?: number | string }>(`SELECT p.source_id, p.slug, floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us,
-      (SELECT COUNT(*)::int FROM pages) AS store_pages
-    FROM pages p WHERE p.deleted_at IS NOT NULL AND (p.source_id || '/' || p.slug) = ANY($1::text[])`, [pages.map(p => `${p.source_id}/${p.slug}`)]);
+  const rows = await engine.readPurgePreviewMetadata(pages.map(p => `${p.source_id}/${p.slug}`));
   const us = new Map(rows.map(r => [`${r.source_id}/${r.slug}`, r.deleted_us]));
   const rawTotal = rows[0]?.store_pages;
   const storePages = rawTotal !== undefined && rawTotal !== null && Number.isFinite(Number(rawTotal)) ? Number(rawTotal) : undefined;
@@ -274,11 +274,7 @@ export function notHeld(forecast: CarryForecast): PurgeFilter {
 interface RecordedTombstone { id: number; source_id: string; slug: string; deleted_us: string; key: string; park?: PurgePark }
 
 async function recordedTombstones(engine: BrainEngine, hours: string, released: readonly number[] = []): Promise<RecordedTombstone[]> {
-  const rows = await engine.executeRaw<{ id: number; source_id: string; slug: string; deleted_us: string }>(`SELECT p.id, p.source_id, p.slug,
-      floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us FROM pages p
-    WHERE p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($1 || ' hours')::interval AND ${identityDowngradePurgeHold('p')} AND ${atomRetirementPurgeHold('p')} AND ${derivedRetirementPurgeHold('p')} AND (${derivedOriginPurgeHold('p')} OR p.id = ANY($2::int[]))
-      AND EXISTS (SELECT 1 FROM belief_events e WHERE e.source_id = p.source_id AND e.subject_kind = 'coverage')
-    ORDER BY p.deleted_at ASC, p.source_id ASC, p.slug ASC`, [hours, [...released]]);
+  const rows = await engine.listRecordedTombstones(hours, released);
   const parks = rows.length ? await readPurgeParks(engine) : new Map<string, PurgePark>();
   return rows.map(row => {
     const key = purgeParkKey(row.source_id, row.slug, row.deleted_us);
@@ -404,15 +400,6 @@ export interface PurgeSelection {
   rebuild: { held: Array<{ source_id: string; slug: string }>; kept: RebuildKept[] };
 }
 
-/**
- * What keeps an expired tombstone of page `page` (source `source`) out of every managed purge: an archived source, or the
- * rename-recovery, restorable-atom, derived-retirement or derived-origin hold; `released` (an SQL int[]) lifts the
- * derived-origin hold for the parked origins a manual purge's preview counts as released.
- */
-export function purgeHoldsSql(page: string, source: string, released?: string): string {
-  const origin = released ? `(${derivedOriginPurgeHold(page)} OR ${page}.id = ANY(${released}))` : derivedOriginPurgeHold(page);
-  return `NOT ${source}.archived AND ${identityDowngradePurgeHold(page)} AND ${atomRetirementPurgeHold(page)} AND ${derivedRetirementPurgeHold(page)} AND ${origin}`;
-}
 
 /**
  * GST-2689 `forecast` (repair/origin-carry.ts forecastCarry; the consented manual purge's preview and consent): the
@@ -431,10 +418,7 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
     const excludeIds = [...skipped, ...kept.map(row => row.id), ...hold, ...opts.automatic ? await readRederiveHeldConcepts(engine) : []];
     const preview = await engine.purgeDeletedPages(olderThanHours, { dryRun: true, excludeIds });
     // The engine's preview keeps every parked origin; the ones the run frees are read here under the purge's other holds.
-    const released = release.length ? (await engine.executeRaw<{ slug: string; source_id: string; deleted_at: Date | string }>(`SELECT p.slug, p.source_id, p.deleted_at FROM pages p
-      WHERE p.id = ANY($1::int[]) AND p.id <> ALL($2::int[]) AND p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($3 || ' hours')::interval
-        AND ${identityDowngradePurgeHold('p')} AND ${atomRetirementPurgeHold('p')} AND ${derivedRetirementPurgeHold('p')}`,
-      [release, excludeIds, String(Math.max(0, Math.floor(olderThanHours)))])).map(row => ({ slug: row.slug, source_id: row.source_id, deleted_at: new Date(row.deleted_at) }))
+    const released = release.length ? (await engine.listReleasedPurgeOrigins(release, excludeIds, String(Math.max(0, Math.floor(olderThanHours))))).map(row => ({ slug: row.slug, source_id: row.source_id, deleted_at: new Date(row.deleted_at) }))
       .filter(row => !(preview.pages ?? []).some(page => page.source_id === row.source_id && page.slug === row.slug)) : [];
     const enriched = await withDeletedUs(engine, [...(preview.pages ?? []), ...released].sort((a, b) => a.deleted_at.getTime() - b.deleted_at.getTime() || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0)));
     const pages = enriched.pages;
@@ -446,12 +430,7 @@ export async function selectPurgeCandidates(engine: BrainEngine, olderThanHours:
       inactive: 0, held: held.length, sync_unreviewed: opts.automatic ? 0 : unreviewed.filter(row => row.expired).length, writers: {}, rebuild: await readHeldConcepts(engine, opts.model ?? true) };
   }
   const hours = Math.max(0, Math.floor(olderThanHours));
-  const rows = await engine.executeRaw<{ id: number | string; source_id: string; slug: string; cutoff: string; deleted_us: string; store_pages?: number | string }>(
-    `SELECT p.id, p.source_id, p.slug, (now() - ($1 || ' hours')::interval)::text AS cutoff,
-      floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us,
-      (SELECT COUNT(*)::int FROM pages) AS store_pages FROM pages p JOIN sources s ON s.id = p.source_id
-      WHERE p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($1 || ' hours')::interval AND ${purgeHoldsSql('p', 's', '$2::int[]')} AND p.id <> ALL($3::int[])
-      ORDER BY p.deleted_at ASC, p.source_id ASC, p.slug ASC`, [String(hours), release, hold]);
+  const rows = await engine.listManagedPurgeCandidates(String(hours), release, hold);
   const states = new Map<string, { state: string; physical_error?: string }>();
   if (rows.length) for (const source of (await writerOnboardingPreflight(engine)).sources) states.set(source.source_id, source);
   const parks = rows.length ? await readPurgeParks(engine) : new Map<string, PurgePark>();
@@ -554,6 +533,8 @@ export async function purgeDeletedPagesCoordinated(engine: BrainEngine, olderTha
   // though the engine purge itself refuses it (engine-errors.ts PurgeAgeError).
   assertPurgeAge(olderThanHours);
   const { release = [], allowBulkPurge = false, ...purge } = opts;
+  // A missing member or raw-SQL site refuses before the bulk preview reads or later purge writes anything.
+  await requirePurgePathServed(engine, 'retention');
   let breakerAllowed: ReadonlySet<string> | undefined;
   if (!allowBulkPurge) {
     const releaseForecast = release.length
@@ -636,9 +617,7 @@ function originParked(parks: DerivedOriginPark[]): DeletedPagePurge['blocked'] {
 async function purgeOwedPages(engine: BrainEngine, config: OperationContext['config'], olderThanHours: number, ids: readonly number[], only?: PurgeFilter) {
   const out = { slugs: [] as string[], blocked: [] as DeletedPagePurge['blocked'], failed: 0, reparked: [] as DerivedOriginPark[] };
   if (!ids.length) return out;
-  const rows = await engine.executeRaw<{ id: number; source_id: string; slug: string; deleted_us: string }>(`SELECT p.id, p.source_id, p.slug, floor(extract(epoch FROM p.deleted_at)*1000000)::bigint::text AS deleted_us FROM pages p WHERE p.id = ANY($1::int[])
-    AND p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($2 || ' hours')::interval AND ${identityDowngradePurgeHold('p')} AND ${atomRetirementPurgeHold('p')}
-    AND ${derivedRetirementPurgeHold('p')} AND ${derivedOriginPurgeHold('p')} ORDER BY p.deleted_at, p.id`, [[...ids], String(Math.max(0, Math.floor(olderThanHours)))]);
+  const rows = await engine.listOwedExpiredPages(ids, String(Math.max(0, Math.floor(olderThanHours))));
   for (const row of rows) {
     if (only && !only(row)) continue;
     try {
@@ -688,12 +667,9 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
       await declarePersistenceProtocol(tx);
       // FOR UPDATE: a page restored (and deleted again) while this runs waits, and the delete is limited to the locked pages
       // the filter approved, so a page soft-deleted after this read is never purged under the approval.
-      const approved = deleteOnly ? (await tx.executeRaw<{ id: number; source_id: string; slug: string; deleted_us: string }>(
-        `SELECT id, source_id, slug, floor(extract(epoch FROM deleted_at)*1000000)::bigint::text AS deleted_us FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - ($1 || ' hours')::interval FOR UPDATE`,
-        [String(Math.max(0, Math.floor(olderThanHours)))])).filter(page => deleteOnly(page)).map(page => Number(page.id)) : undefined;
+      const approved = deleteOnly ? (await tx.listExpiredPages(String(Math.max(0, Math.floor(olderThanHours))))).filter(page => deleteOnly(page)).map(page => page.id) : undefined;
       const skip = new Set(exclude);
-      const expiring = approved ?? (await tx.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - ($1 || ' hours')::interval`,
-        [String(Math.max(0, Math.floor(olderThanHours)))])).map(page => Number(page.id));
+      const expiring = approved ?? await tx.listExpiredPageIds(String(Math.max(0, Math.floor(olderThanHours))));
       // GST-2689: the recheck parks, in this transaction, each origin a page written after the carry still depends on; the delete's hold skips it.
       reparked.push(...await parkUncarriedInPurge(tx, expiring.filter(id => !skip.has(id))));
       const purged = await tx.purgeDeletedPages(olderThanHours, { ...(exclude.length ? { excludeIds: exclude } : {}), ...(approved ? { onlyIds: approved } : {}) });

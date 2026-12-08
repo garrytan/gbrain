@@ -136,7 +136,7 @@ impl Brain {
         })
     }
 
-    /// `listManagedPurgeCandidates(hours, release, hold)`: resolves `[{ id, source_id, slug, cutoff, deleted_us }]`.
+    /// `listManagedPurgeCandidates(hours, release, hold)`: resolves `[{ id, source_id, slug, cutoff, deleted_us, store_pages }]`.
     #[napi]
     pub fn list_managed_purge_candidates<'env>(
         &self,
@@ -148,6 +148,16 @@ impl Brain {
         self.run(env, move |s| {
             s.list_managed_purge_candidates(&hours, &release, &hold)
         })
+    }
+
+    /// `readPurgePreviewMetadata(keys)`: resolves all matching tombstones with their exact delete identity and all-page count.
+    #[napi]
+    pub fn read_purge_preview_metadata<'env>(
+        &self,
+        env: &'env Env,
+        keys: Vec<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_purge_preview_metadata(&keys))
     }
 
     /// `listExpiringOriginPages(hours)`: resolves `[{ id, source_id, slug }]`, by id.

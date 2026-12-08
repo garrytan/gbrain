@@ -190,11 +190,21 @@ impl Store {
         }
         let read = self.read()?;
         let wanted = pg_lower(title);
+        let meeting_type = types.iter().any(|page_type| page_type == "meeting");
         let mut slugs = Vec::new();
         for p in all_pages(&*read)? {
+            let is_attendance_kind = |key: &str| p.frontmatter.get(key)
+                .and_then(crate::cli_reads::entities::arrow_text)
+                .is_some_and(|value| matches!(pg_lower(&value).as_str(), "meeting" | "transcript" | "call"));
+            let source_attendance = p.page_type == "source" && (is_attendance_kind("subtype")
+                || is_attendance_kind("legacy_type")
+                || ["meetings/", "meeting/", "transcripts/", "transcript/", "calls/"]
+                    .iter().any(|prefix| pg_lower(&p.slug).starts_with(prefix)));
+            let note_attendance = p.page_type == "note" && is_attendance_kind("legacy_type");
+            let attendance_origin = meeting_type && (source_attendance || note_attendance);
             if p.source_id == source_id
                 && p.deleted_at_us.is_none()
-                && types.contains(&p.page_type)
+                && (types.contains(&p.page_type) || attendance_origin)
                 && pg_lower(&p.title) == wanted
                 && !retired(&p.frontmatter)
                 && !page_marked(&*read, p.id)?

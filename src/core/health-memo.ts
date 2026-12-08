@@ -16,7 +16,8 @@
  *   - config generation: a hash of the orphan exclusions, the embedding
  *     column registry keys and the schema pack setting;
  *   - page clock (`engine.readHealthMemoClock`): `page_generation_clock_seq.last_value`,
- *     which every page insert, update or delete advances;
+ *     which every page insert, update or delete advances; on a Rust brain the
+ *     store's commit sequence, which every write advances;
  *   - age below the TTL: `GBRAIN_HEALTH_CACHE_TTL_MS`, else config
  *     `health.cache_ttl_ms`, else 30000 ms; 0 disables the memo. The TTL
  *     bounds staleness from writes that do not touch `pages` (links,

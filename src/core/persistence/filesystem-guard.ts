@@ -2,11 +2,11 @@ import { hostIdFor } from './identity.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { OperationError } from '../ops/contract.ts';
+import type { BrainEngine } from '../engine.ts';
 import type { SqlEngine } from './model.ts';
 import { readManagedMode, readPersistenceBrain } from './managed-mode.ts';
 import { viewedEngine } from './switches.ts';
 import { canonicalFilesystemPath, checkoutGitMetadata, isRootBrainId, managedRootMarkerFor, recordManagedRoots, registeredManagedRootRecords, supportsVerifiedForeignMarkerRead, verifiedForeignRootEvidence, type ManagedRootRecord } from './root-registry.ts';
-import type { BrainEngine } from '../engine.ts';
 
 interface FileCapability { roots: string[]; active: boolean; }
 const active = new AsyncLocalStorage<FileCapability>();

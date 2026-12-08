@@ -1,0 +1,3 @@
+# Parity cases of the managed writer guard family where the Rust engine is expected to answer differently from PGLite. Edited by hand.
+# Columns (tab separated): parity file, case name, normaliser, why the answer differs (test/rust-expected-divergence/search.tsv).
+test/engine-parity/managed-write-scope.test.ts	a source scope that is not JSON is kept as set and a guarded write refuses	scope-cast-refusal	Postgres and PGLite keep the text and raise 22P02 (invalid input syntax for type json) at the guard trigger's ::jsonb cast; the Rust store keeps the text and refuses the write as no source allowed (P0001 writer_coordinator_required, managed_writer_guard:allowlist). Both refuse and write nothing. No gbrain caller sets such text: each sets JSON.stringify output.

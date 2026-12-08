@@ -10,8 +10,10 @@
  * D23 (the maintainer's C1 ruling of 2026-11-19) makes the speed bar gate only turning Rust on by default, not the
  * opt-in swap.
  */
-import { effectiveShadowMin, policyInForce, READINESS_POLICY, shadowMinLine, type PolicyInForce } from './policy.ts';
+import { DEFAULT_SHADOW_MIN_DAYS, effectiveShadowMin, policyInForce, READINESS_POLICY, shadowMinLine, type ReadinessPolicy, type PolicyInForce } from './policy.ts';
 import type { SwapRefusalReason } from './refusals.ts';
+import { describeShortfall, describeWriteBar, writeBar, type QualifyingWrites } from '../../shadow/write-bar.ts';
+import { OBSERVATION_REFRESH_MS } from '../../shadow/writer-observations.ts';
 
 /** The fields S5a reads; S3 owns the document. Counts are epoch-scoped totals unless the name says otherwise. */
 export interface ShadowStatus {
@@ -38,6 +40,8 @@ export interface ShadowStatus {
     unexplained_difference?: number;
     uncomparable?: number;
     capability_missing?: number;
+    /** The brain's qualifying write calls by day (shadow/write-bar.ts): the source of criterion 5's bar. */
+    qualifying_writes?: QualifyingWrites | null;
     /** Sampled writes outside the page and link pilot, by family (shadow/write-compare.ts). */
     capability_missing_by_family?: Record<string, number>;
     /** Sessions with an owed sample still unsettled, replays with no verdict and lost samples no tally has taken (shadow/follow-status.ts); the swap check waits for it to be absent. */
@@ -54,7 +58,7 @@ export interface ShadowStatus {
     /** Fact writes followed relation-level this epoch (no fingerprint checks them); named in the detail when criterion 7 reads no evidence. */
     relation_level_fact_writes?: number;
     mismatches?: number;
-    probe?: { state?: 'pass' | 'fail' | 'not_run'; checked_at?: string; server_version?: string; collation?: string; mismatches?: number };
+    probe?: { state?: 'pass' | 'fail' | 'not_run'; checked_at?: string; server_version?: string; collation?: string; locale_provider?: string | null; locale?: string | null; mismatches?: number };
   };
   allocators?: { verified?: boolean; checked_at?: string };
   seed?: { seed_id?: string; finished_at?: string | null; unseeded_gap_rows_total?: number };
@@ -87,8 +91,14 @@ export interface ShadowStatus {
     /** Writer hosts seen by durable writer observations in the last 7 days; null when no observation table exists. */
     writer_hosts_7d?: number | null;
     unknown_writer_paths?: number;
-    /** Observed writers of an older build (no write_protocol, or one below this build's) in the evidence epoch; counted in `unknown_writer_paths`. */
+    /** Observed writers of an older build (no write_protocol, or one below 2) in the evidence epoch; counted in `unknown_writer_paths`. */
     legacy_write_writers?: number;
+    /** The last time a writer whose write meter missed the warm transaction's writes (write_protocol below 3) was seen writing; null when none (criterion 5). */
+    old_counter_last_seen?: string | null;
+    /** The last time a writing session no process of this build claimed and no older row names was seen; null when none (criterion 5, no first-count cutoff). */
+    unclaimed_writer_last_seen?: string | null;
+    /** The newest trigger coverage gap recorded in the write bar's window; null when none (criterion 5, no first-count cutoff, no refresh slack). */
+    coverage_gap_last_seen?: string | null;
     team_brain?: boolean;
     preview_target?: boolean;
   };
@@ -126,7 +136,6 @@ export const MIN_CLEAN_RECONCILES = 3;
  */
 export const MAX_CLEAN_PASS_AGE_MS = 24 * 3_600_000;
 export const MIN_TOTAL_READS = 10_000;
-export const MIN_WRITE_COMPARISONS = 1_000;
 export const MIN_VECTOR_RECALL = 0.98;
 export const MIN_BENCH_PAIRS = 100;
 
@@ -168,6 +177,17 @@ const NO_ROW_PREFIX = 'no_row:';
 export const WRITE_NOT_VERIFIED = 'named, not verified: each count on these lines is a sampled write that was not compared; none counts toward the comparable count or the write bar';
 /** The second named loss: the writes `writeFamily` names by the first table they write and nothing compares. The last line under criterion 5. */
 export const WRITE_TABLE_LOSS = 'Named loss: raw SQL statements and typed members outside the write map are counted under the first table they write, named, not verified: timeline_entries, takes, fact_withdrawals and sources (their lines above); the side tables wanted_links, link_transitions, page_retrievals, mention_index_status, page_mention_state and memory_proposals; the process bookkeeping tables persistence_effects, persistence_requests, persistence_counters, persistence_consumers, op_checkpoints, op_checkpoint_paths, sync_notifier_leases, sync_notifier_sources, sync_wanted_markers, session_context_state and write_gate_receipts; and a typed member that only sets transaction settings or takes locks, under no_row: and its name (no_row:declarePersistence); a raw statement that writes no row is not sampled. A raw statement the parser cannot read stays raw_sql, and a typed member with no known statements is counted under unmapped: and its name.';
+/**
+ * Named losses of the Rust write path itself, not of the comparison: what a Rust brain does differently after the swap.
+ * They follow the two named losses under criterion 5 and close the guide's limits.
+ */
+export const RUST_WRITE_LOSSES: readonly string[] = [
+  'Named loss: on a Rust brain that another process holds open (a running gbrain serve or any open engine), a gbrain put, add_tag, remove_tag or import from a second process runs in the process that holds the brain and answers as PGLite does, unless a setting that write reads (the schema pack of the target source, the content checks, the chunk or fence cap, the content classifier) differs between the two processes: then it refuses engine_capability_missing (reason owner_settings) and nothing is written; every other journaled save from a second process (remember, forget, timeline and take writes, delete, restore, append, edit, put_pages, capture, revert) refuses engine_capability_missing (reason transactions) at write admission, because a transaction does not cross the owner socket, and no page is written; add_link and remove_link refuse with reason owner_link_writes. Writes from the process that holds the brain are unaffected.',
+  'Named loss: on a Rust brain a write whose process died after it claimed the write and before it committed holds later writes to sources with no owner for its publication lease (365 s by default), because abandoned claims are released at once on PGLite only and dead owners are detected on Postgres only; meanwhile each put ends write_pending (exit 10), and the first write after the lease ends replays the dead write, then the queued ones. Nothing is lost.',
+  'Named loss: embedding vectors on a Rust brain install only into a plain float vector column; half-precision columns are refused (engine_capability_missing) instead of stored, so such a page stays unembedded. As on the other chunk writes, a batch with a vector of another width than the configured embedding_dimensions (1536 when unset), or with a value too large for a 32-bit float, is refused whole (invalid_argument) and nothing in it is stored.',
+  'Named loss: on a Rust brain, every page read (get_page) checks for sync holds by listing every source, reading the state of each one, one after another, and reading every sync-hold record in the brain before it keeps the ones for that page, so one read costs one store call for the source list, one per source, plus one scan of all hold records.',
+  'Named loss: on a Rust brain that holds a page stored under a slug with capitals, deleted or not (a seeded or migrated brain; gbrain put stores slugs in lowercase), a page read by that exact spelling refuses engine_capability_missing, even when a live page with the lowercase slug exists; read the page by its lowercase slug.',
+];
 /** And on which brains: a PGLite brain's single connection cannot bound the read a sampled write waits for, so it samples no writes and criterion 5 stays missing. */
 export const WRITE_PGLITE_LIMIT = 'PGLite brains record no write comparisons';
 /** And by whom: only the shadow child that owns the Rust store records; a client child adds no evidence and can never make criterion 5 pass. */
@@ -267,6 +287,7 @@ function shadowDuration(r: Reader, now: Date, min: { required: boolean; days: nu
     if (!Number.isFinite(t)) return { state: 'fail', detail: `epoch_started_at is not a time: ${started}` };
     const days = (now.getTime() - t) / DAY_MS;
     const fails: string[] = [];
+    // The duration is the only part of criterion 1 a policy sets (policy.ts); lag and clean reconciles always apply.
     if (min.required && days < min.days) fails.push(`${days.toFixed(1)} of ${min.days} days in the epoch`);
     if (p99 >= MAX_LAG_P99_MS) fails.push(`follower lag p99 ${p99} ms (needs under ${MAX_LAG_P99_MS})`);
     if (clean < MIN_CLEAN_RECONCILES) fails.push(`${clean} of ${MIN_CLEAN_RECONCILES} consecutive clean reconcile passes`);
@@ -274,7 +295,7 @@ function shadowDuration(r: Reader, now: Date, min: { required: boolean; days: nu
     if (typeof fresh === 'string') fails.push(fresh);
     return fails.length
       ? { state: 'fail', detail: fails.join('; ') }
-      : { state: 'pass', detail: `${days.toFixed(1)} days, lag p99 ${p99} ms, ${clean} clean reconciles, last clean full pass ${hours(fresh as number)} h ago` };
+      : { state: 'pass', detail: `${days.toFixed(1)} days (minimum ${min.required ? `${min.days}` : 'not required'}), lag p99 ${p99} ms, ${clean} clean reconciles, last clean full pass ${hours(fresh as number)} h ago` };
   });
 }
 
@@ -332,7 +353,7 @@ function searchArms(r: Reader): Check {
   });
 }
 
-/** The per-type lines for criterion 5: each named type with its sampled count, or "not sampled"; the side tables, the bookkeeping tables and the members that write no row; then every other sampled key; then that none of it is compared, and the two named losses. */
+/** The per-type lines for criterion 5: each named type with its sampled count, or "not sampled"; the side tables, the bookkeeping tables and the members that write no row; then every other sampled key; then that none of it is compared, the two named losses and the losses of the Rust write path. */
 function uncoveredWriteLines(byFamily: Record<string, unknown>): string[] {
   const count = (k: string): number => { const n = byFamily[k]; return num(n) && n > 0 ? n : 0; };
   const named = new Set(WRITE_NAMED_TYPES.flatMap(([, keys]) => keys));
@@ -347,15 +368,21 @@ function uncoveredWriteLines(byFamily: Record<string, unknown>): string[] {
   };
   lines.push(group('side tables', WRITE_SIDE_TABLES), group('process bookkeeping', WRITE_BOOKKEEPING_TABLES), group('no row written', Object.keys(byFamily).filter((k) => k.startsWith(NO_ROW_PREFIX))));
   const other = Object.keys(byFamily).filter((k) => !named.has(k) && count(k)).map((k) => `${k} ${count(k)}`);
-  return [...lines, `other write families sampled: ${other.length ? other.join(', ') : 'none'}`, WRITE_NOT_VERIFIED, WRITE_COVERAGE_LOSS, WRITE_TABLE_LOSS];
+  return [...lines, `other write families sampled: ${other.length ? other.join(', ') : 'none'}`, WRITE_NOT_VERIFIED, WRITE_COVERAGE_LOSS, WRITE_TABLE_LOSS, ...RUST_WRITE_LOSSES];
 }
 
-function writeComparisons(r: Reader): Check {
+/**
+ * Criterion 5: zero unexplained differences on at least the brain's own write bar of compared writes (write-bar.ts:
+ * min(1000, max(100, window x W, K)), the window being criterion 1's shadow minimum in force).
+ */
+function writeComparisons(r: Reader, now: Date, policy: ReadinessPolicy): Check {
   const out = guarded(r, () => {
     const state = r.s('write_comparisons.state');
     const comparable = r.count('write_comparisons.comparable');
     const unexplained = r.count('write_comparisons.unexplained_difference');
-    if (state === undefined || comparable === undefined || unexplained === undefined) return { state: 'missing', detail: '' };
+    const history = r.get<QualifyingWrites>('write_comparisons.qualifying_writes',
+      v => typeof v === 'object' && v !== null && typeof (v as QualifyingWrites).by_day === 'object' && (v as QualifyingWrites).by_day !== null);
+    if (state === undefined || comparable === undefined || unexplained === undefined || history === undefined) return { state: 'missing', detail: '' };
     // A shadow that cannot compare writes never passes (S3 rule: capability_missing refuses, like a missing field).
     if (state === 'capability_missing') {
       const lostWindows = r.peek<number>('write_comparisons.write_windows_lost');
@@ -366,10 +393,48 @@ function writeComparisons(r: Reader): Check {
       if (num(unsettled) && unsettled > 0) return { state: 'missing', detail: BRAIN_BUSY }; // the swap check already waited for a lull (plan.ts)
       return { state: 'missing', detail: 'no evidence: write_comparisons.state is capability_missing' };
     }
+    const min = effectiveShadowMin(policy, now);
+    const bar = writeBar(history, min.required ? min.days : DEFAULT_SHADOW_MIN_DAYS, now);
+    // Lines an earlier counter wrote may undercount W (it missed the warm transaction's writes), and a low W lowers the bar: no evidence until they leave the window.
+    // A known unexplained difference still fails: only the bar is untrusted, not the comparisons.
+    const untrusted = (detail: string): Check => (unexplained > 0
+      ? { state: 'fail', detail: `${unexplained} unexplained differences; the write bar is not judged: ${detail.replace(/^no evidence: /, '')}` }
+      : { state: 'missing', detail });
+    if (bar.unmarked_in_window > 0) {
+      return untrusted(`no evidence: ${bar.unmarked_in_window} write-count line(s) in the ${bar.window_days}-day window came from an earlier gbrain write counter that could undercount, so the write bar cannot be trusted yet; restart every gbrain process on this brain onto this version, and the check opens once those lines are older than the window`);
+    }
+    // A process of that earlier build that writes only in the warm transaction leaves no line at all, but the writer evidence still sees it write.
+    const oldWriter = r.peek<string | null>('eligibility.old_counter_last_seen');
+    // last_seen refreshes at most once per OBSERVATION_REFRESH_MS, so that writer may have written until that long after it.
+    const oldAt = typeof oldWriter === 'string' ? Date.parse(oldWriter) + OBSERVATION_REFRESH_MS : Number.NaN;
+    const firstAt = history.first_seen ? Date.parse(history.first_seen) : Number.NaN;
+    const windowStart = Date.parse(new Date(now.getTime() - (bar.window_days - 1) * 86_400_000).toISOString().slice(0, 10));
+    if (Number.isFinite(oldAt) && oldAt >= windowStart && !(oldAt < firstAt)) {
+      return untrusted(`no evidence: a gbrain process of an earlier build, whose write counter could undercount, was seen writing to this brain at ${oldWriter}${history.first_seen ? `, after or less than 10 minutes before this version's first write count (${history.first_seen})` : ', and no process of this version has counted a write yet'}, so the write bar cannot be trusted yet; restart every gbrain process on this brain onto this version, and the check opens once that time is older than the ${bar.window_days}-day window`);
+    }
+    // A session no process of this version claimed, or a coverage gap, names no build: its writes may be uncounted whenever they happened.
+    // A session's last_seen refreshes at most once per OBSERVATION_REFRESH_MS, so it may have written until that long after; a gap's time is exact.
+    const unclaimed = r.peek<string | null>('eligibility.unclaimed_writer_last_seen');
+    const unclaimedAt = typeof unclaimed === 'string' ? Date.parse(unclaimed) + OBSERVATION_REFRESH_MS : Number.NaN;
+    if (Number.isFinite(unclaimedAt) && unclaimedAt >= windowStart) {
+      return untrusted(`no evidence: a writing session no process of this version claimed was seen at ${unclaimed}, so its writes may be missing from the write count; restart every gbrain process on this brain onto this version, and the check opens once that time is older than the ${bar.window_days}-day window`);
+    }
+    const gap = r.peek<string | null>('eligibility.coverage_gap_last_seen');
+    const gapAt = typeof gap === 'string' ? Date.parse(gap) : Number.NaN;
+    if (Number.isFinite(gapAt) && gapAt >= windowStart) {
+      return untrusted(`no evidence: a writer trigger coverage gap was recorded at ${gap}, so writes may be missing from the write count; the check opens once that time is older than the ${bar.window_days}-day window`);
+    }
+    const how = describeWriteBar(bar);
     const fails: string[] = [];
-    if (comparable < MIN_WRITE_COMPARISONS) fails.push(`${comparable} of ${MIN_WRITE_COMPARISONS} comparable write comparisons`);
+    if (comparable < bar.bar) {
+      fails.push(`${comparable} of ${bar.bar} compared writes`);
+      fails.push(describeShortfall(history, bar, comparable, r.peek<string>('epoch_started_at'), {
+        uncomparable: r.peek<number>('write_comparisons.uncomparable') ?? 0, capability_missing: r.peek<number>('write_comparisons.capability_missing') ?? 0 }, now));
+    }
     if (unexplained > 0) fails.push(`${unexplained} unexplained differences`);
-    return fails.length ? { state: 'fail', detail: fails.join('; ') } : { state: 'pass', detail: `${comparable} comparable, zero unexplained` };
+    return fails.length
+      ? { state: 'fail', detail: `${fails.join('; ')} (${how})` }
+      : { state: 'pass', detail: `${comparable} compared writes, at least ${bar.bar}, zero unexplained (${how})` };
   });
   // The coverage limit rides on every outcome. Only page and link writes are compared; every other write family is capability_missing.
   const byFamily = r.peek<Record<string, number>>('write_comparisons.capability_missing_by_family') ?? {};
@@ -471,6 +536,21 @@ function followerBehind(doc: ShadowStatus | null): boolean {
   return (typeof f.state === 'string' && f.state !== 'following') || (num(f.lag_ms) && f.lag_ms > 0) || (num(f.queue_depth) && f.queue_depth > 0) || f.coverage_watermark?.valid === false;
 }
 
+/**
+ * The plan's own gap count (engine-swap/seed-gap-recheck.ts), which replaces the seed's number: `fresh` counted on the
+ * primary now; `unknown` when that count failed, which is missing evidence, never the stale seed number.
+ */
+export type GapEvidence = { source: 'fresh'; total: number; summary: string; observed_at: string } | { source: 'unknown'; error: string };
+
+/** Criterion 1 under the plan's gap count: a fail or a missing row, or null when the fresh count found no gap. */
+function freshGapCheck(r: Reader, gaps: GapEvidence): Check | null {
+  if (gaps.source === 'unknown') {
+    if (!r.missing.includes('seed_gaps.fresh')) r.missing.push('seed_gaps.fresh');
+    return { state: 'missing', detail: `no evidence: seed_gaps.fresh (the gap count on the primary failed: ${gaps.error})` };
+  }
+  return gaps.total > 0 ? { state: 'fail', detail: `${gaps.total} unseeded gap rows (counted on the primary at ${gaps.observed_at}: ${gaps.summary})` } : null;
+}
+
 export const CRITERIA: ReadonlyArray<{ n: number; name: string }> = [
   { n: 1, name: 'shadow duration, follower lag and clean reconciles' },
   { n: 2, name: 'read comparison coverage' },
@@ -490,7 +570,7 @@ export const CRITERIA: ReadonlyArray<{ n: number; name: string }> = [
  * criterion is `missing` and the verdict is NOT READY (`no_shadow`). `policy` is the readiness policy in force for this
  * brain (the swap plan resolves it); without one, criterion 1 needs the design's default and no override applies.
  */
-export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date(), policy?: PolicyInForce): ReadinessVerdict {
+export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date(), policy?: PolicyInForce, gaps?: GapEvidence): ReadinessVerdict {
   const inForce = policy ?? policyInForce({ ...READINESS_POLICY, overrides: [] }, null, now, { managed: true });
   const r = new Reader(doc);
   const elig = eligibility(r);
@@ -499,7 +579,7 @@ export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date
     readCoverage(r),
     zeroCounts(r, [['reads.rust_error_unresolved_7d', 'unresolved rust_error'], ['reads.diverged_unexplained_7d', 'unexplained diverged']]),
     searchArms(r),
-    writeComparisons(r),
+    writeComparisons(r, now, inForce.policy),
     zeroCounts(r, [['privacy_diverged', 'privacy_diverged']]),
     fingerprintsAndAllocators(r),
     speed(r),
@@ -511,6 +591,7 @@ export function evaluateReadiness(doc: ShadowStatus | null, now: Date = new Date
   const gap = r.count('seed.unseeded_gap_rows_total');
   if (checks[0]!.state === 'pass') {
     if (gap === undefined) checks[0] = missingCheck(['seed.unseeded_gap_rows_total']);
+    else if (gaps) checks[0] = freshGapCheck(r, gaps) ?? checks[0]!;
     else if (gap > 0) checks[0] = { state: 'fail', detail: `${gap} unseeded gap rows` };
   }
   // Caught-up following can never be waived: a lagging follower fails criterion 1 whatever its p99 says (S3 rule).

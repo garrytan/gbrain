@@ -311,6 +311,19 @@ export function startVectorSide(
   return { work, timer, req: side };
 }
 
+/** Start max-RRF vector work after resolving its shared expansion variants once. */
+export async function startMaxRrfVectorSide(
+  req: HybridRequest,
+  keywordOnly: boolean,
+  multimodalProviderProbe: string | null,
+  earlyModality: ModalityMode,
+): Promise<{ side: VectorSide | null; expandedQueries?: readonly string[] }> {
+  if (keywordOnly) return { side: null };
+  const resolved = req.resolvedMode.subquery_fusion === 'max_rrf' && req.resolvedMode.expansion && Boolean(req.opts?.expandFn) && earlyModality !== 'image'
+    ? await resolveModalityAndQueries(req) : undefined;
+  return { side: startVectorSide(req, multimodalProviderProbe ?? req.cfgForColumn?.embedding_multimodal_model ?? 'voyage:voyage-multimodal-3', resolved), expandedQueries: resolved?.queries };
+}
+
 /** Lexical then relational arms on the critical path; a failure waits for the vector side to settle before it is rethrown. */
 export async function runLexicalAndRelational(
   req: HybridRequest,

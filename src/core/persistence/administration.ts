@@ -1,6 +1,7 @@
 /** Trusted local administration, shared by direct CLI and its authenticated resident proxy. */
 import { isAbsolute, join } from 'node:path';
 import { claimedWorktreeRoot, inspectClaimedPhysicalRoot } from './topology-locks.ts';
+import { readTopologyRecoveryStops } from './topology-stop.ts';
 import { foreignPhysicalRootRefusalFor, movedPhysicalRootRefusal } from './physical-root.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
@@ -11,13 +12,13 @@ import { assertValidSlugPrefixes } from '../grants/encoding.ts';
 import { isWriteRequestId } from './types.ts';
 import { writerDiagnostics } from './control.ts';
 import { acceptWriterTransfer, claimWorktree, getWorktreeBinding, humanManifestProgress, prepareWriterTransfer, readManagedMode, storedManifestScope, worktreeManifest, type StoredWorktreeManifest } from './ownership.ts';
-import { inspectPersistenceBrain } from './managed-mode.ts';
+import { inspectPersistenceBrain, readSharedSkillsState } from './managed-mode.ts';
 import { currentVerifiedLocalWriter, persistenceHome, readLocalWriter, registerLocalWriter, revokeLocalWriter, type LocalGrant, existingHostIdFor } from './identity.ts';
 import type { PersistenceAdminOperation } from './admin-contract.ts';
 import { operationScopesAllowed } from '../scope.ts';
 import { assertWriterAdminState, requireWriterAdminIntent, writerAdminState, WRITER_INSPECTION_HINT } from './admin-intent.ts';
 import { writerOnboardingPreflight } from './onboarding.ts';
-import { assertWriterAdminUnlocked, readWriterAdminLock, setWriterAdminLock } from './admin-lock.ts';
+import { assertWriterAdminLockValue, readWriterAdminLockTyped, setWriterAdminLock, WRITER_ADMIN_LOCK_KEY } from './admin-lock.ts';
 import { listBlockingEffects } from './blocking-effects.ts';
 import { listWriterVersions } from './writer-versions.ts';
 import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
@@ -72,8 +73,8 @@ async function registrationGrant(engine: BrainEngine, params: Record<string, unk
     'Pass --source-ids as a comma-separated list of active source ids, or omit it to grant every source; "*" cannot be combined with ids.',
     sourcesListFix('Lists the active source ids a grant can name, read-only.'));
   if (!sourceIds.includes('*')) {
-    const rows = await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE id=ANY($1::text[]) AND NOT archived', [sourceIds]);
-    const missing = sourceIds.filter(id => !rows.some(row => row.id === id));
+    const active = new Set((await engine.listActiveSourceConfigs()).map(row => row.id));
+    const missing = sourceIds.filter(id => !active.has(id));
     if (missing.length) throw invalid('Every source_ids entry must name an active source.',
       `${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not an active source on this brain: drop ${missing.length === 1 ? 'it' : 'them'} from --source-ids, or add or restore the source first.`,
       sourcesListFix('Lists the active source ids a grant can name, read-only.'));
@@ -193,7 +194,7 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
     return { ...await setWriterAdminLock(engine, operation === 'writer_lock') };
   }
   // Early refusal before any native lock or preview; the checks inside each transaction stay authoritative.
-  if (['writer_claim', 'writer_activate', 'writer_transfer_prepare', 'writer_transfer_accept', 'writer_transfer_cancel'].includes(operation)) await assertWriterAdminUnlocked(engine);
+  if (['writer_claim', 'writer_activate', 'writer_transfer_prepare', 'writer_transfer_accept', 'writer_transfer_cancel'].includes(operation)) assertWriterAdminLockValue(await engine.getConfig(WRITER_ADMIN_LOCK_KEY));
   if (operation === 'writer_sync') return (await import('./sync-administration.ts')).runAuthenticatedSyncSlice(engine, params);
   if (operation === 'writer_refresh') {
     keys(params, ['source_id', 'dry_run', 'resume', 'abandon', 'wait_drain_ms', 'fetch_timeout_ms']);
@@ -305,7 +306,7 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       remoteUrl:params.remote_url as string|undefined,createDirectory:params.create_directory as boolean|undefined,expiredOnly:params.expired_only as boolean|undefined});
     // #8982: a restore that re-federates names the remote-written pages without readers it makes no-grant readable.
     if (params.action !== 'restore' || params.dry_run === true || result.noop === true || params.source_id === 'default') return result;
-    const [restored] = await engine.executeRaw<{ config: unknown }>('SELECT config FROM sources WHERE id=$1', [source(params.source_id)]);
+    const restored = await engine.readSourceRow(source(params.source_id));
     const exposed = await (await import('../access/federation-exposure.ts')).remotePagesFederationExposesOrWarn(engine, source(params.source_id),
       (await import('../sources-load.ts')).isSourceFederated(restored?.config));
     return exposed ? { ...result, pages_exposed: exposed } : result;
@@ -313,8 +314,9 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
   if (operation === 'writer_failures') {
     keys(params, ['source_id', 'state', 'group_by', 'since', 'limit', 'before', 'code', 'origin', 'category', 'operation']);
     const sourceId = source(params.source_id);
-    const [known] = await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE id=$1 AND archived IS NOT TRUE', [sourceId]);
-    if (!known) throw invalid(`No active source ${sourceId}.`, 'Name an active source; archived sources are not inspected.', sourcesListFix('Lists the active source ids, read-only.'));
+    // The typed source read (engine-sql/sources.ts readSourceRow), so a Rust brain answers it too; archived NULL counts as active.
+    const known = await engine.readSourceRow(sourceId);
+    if (!known || known.archived === true) throw invalid(`No active source ${sourceId}.`, 'Name an active source; archived sources are not inspected.', sourcesListFix('Lists the active source ids, read-only.'));
     const { readTerminalFailures } = await import('./terminal-failures.ts');
     return { ...await readTerminalFailures(engine, writerFailuresQuery(sourceId, params)) };
   }
@@ -323,12 +325,9 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
     bool(params, 'probe');
     const adminState = await writerAdminState(engine);
     const diagnostics = await writerDiagnostics(engine);
-    const bindings = await engine.executeRaw(`SELECT b.source_id,b.source_incarnation,b.worktree_id,b.relative_path,b.topology_generation::text AS topology_generation,
-      w.owner_host_id,w.owner_epoch::text AS owner_epoch,w.state,w.manifest->>'digest' AS manifest_digest,w.manifest->>'prepared_at' AS prepared_at,h.local_path,h.git_durability,
-      CASE h.git_durability WHEN 'enabled' THEN 'on' WHEN 'disabled' THEN 'off' ELSE 'unknown' END AS git_durability_state FROM persistence_source_bindings b
-      JOIN persistence_worktrees w ON w.id=b.worktree_id
-      LEFT JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$1::uuid
-      WHERE ($2::text IS NULL OR b.source_id=$2) ORDER BY b.source_id`, [existingHostIdFor(engine), params.source_id === undefined ? null : source(params.source_id)]);
+    // Bindings with this host's root, and the stopped retire requests, in one typed read (engine-sql/writer-status.ts).
+    const { bindings, topology_requests: topologyRequests } = await engine.readWriterStatusRows(existingHostIdFor(engine),
+      params.source_id === undefined ? null : source(params.source_id));
     let native: unknown;
     if (params.probe === true) {
       const { nativeLockCapability, tryAcquireNativeLock } = await import('./native-lock.ts');
@@ -342,9 +341,8 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       native = { ...capability, acquired: true, released: lock.released };
     }
     const onboarding = await writerOnboardingPreflight(engine, params.source_id as string | undefined);
-    const [sharedSkills] = await engine.executeRaw<{ writer_protocol_floor: number; skill_bundles_enabled: boolean }>(
-      'SELECT writer_protocol_floor,skill_bundles_enabled FROM persistence_brain WHERE singleton=1');
-    const adminLock = await readWriterAdminLock(engine);
+    const sharedSkills = await readSharedSkillsState(engine);
+    const adminLock = await readWriterAdminLockTyped(engine);
     const blockingEffects = await listBlockingEffects(engine, { sourceId: params.source_id as string | undefined, limit: 20 });
     const writerVersions = await listWriterVersions(engine);
     await assertWriterAdminState(engine, adminState, false);
@@ -364,9 +362,9 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       host: { host_id: existingHostIdFor(engine), ...await (await import('./consumer-diagnostics.ts')).hostConsumersReport(engine, existingHostIdFor(engine)) },
       worktree_refreshes: await (await import('./worktree-refresh.ts')).activeWorktreeRefreshes(engine, params.source_id as string | undefined),
       // #8984: stopped remove/purge requests (retire admissions) and the ones a later lifecycle change superseded.
-      topology_requests: await engine.executeRaw(`SELECT request_id::text AS request_id,operation,source_id,source_incarnation::text AS source_incarnation,state,outcome->>'error' AS error,created_at::text AS created_at
-        FROM persistence_topology_changes WHERE ($1::text IS NULL OR source_id=$1) AND operation IN ('remove','purge') AND recovery IS NULL
-        AND (state='recovering' OR state='failed' AND outcome->>'error'='source_retire_superseded') ORDER BY created_at DESC LIMIT 20`, [params.source_id === undefined ? null : source(params.source_id)]),
+      topology_requests: topologyRequests,
+      // This host's recovering topology changes, and the named Rust stop that keeps them from converging (topology-stop.ts).
+      topology_recoveries: await readTopologyRecoveryStops(engine, existingHostIdFor(engine)),
       // Q1: each canonical checkout on this host against its last fetched upstream: commits it holds that the upstream lacks, and its porcelain.
       checkouts: await writerStatusCheckouts(bindings as Array<{ source_id: string; local_path: string | null }>),
       // #6317 (B4): per managed source, whether sync data moves (shares the reader of sources status, doctor and writer movement).
@@ -424,8 +422,7 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       'Pass --limit as an integer from 1 to 1000, e.g. gbrain auth local-writer list --limit 100.');
     const before = params.before === undefined ? null : uuid(params.before, 'A valid local writer UUID is required.',
       'Pass --before with the next value the previous gbrain auth local-writer list page printed (a writer UUID).', writerListFix);
-    const rows = await engine.executeRaw<{ id: string }>(`SELECT id,lane,grant_ceiling,revoked_at,created_at FROM persistence_local_writers
-      WHERE ($1::uuid IS NULL OR id<$1::uuid) ORDER BY id DESC LIMIT $2`, [before, limit + 1]);
+    const rows = await engine.listLocalWriters({ before, limit: limit + 1 });
     return { writers: rows.slice(0, limit), next: rows.length > limit ? rows[limit - 1].id : null };
   }
   if (operation === 'local_writer_register') {
@@ -440,7 +437,8 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       try { existing = await readLocalWriter(engine, params.lane); }
       catch (error) { if (!(error instanceof OperationError && error.code === 'writer_registration_required')) throw error; }
       if (existing) {
-        const [row] = await engine.executeRaw<{ grant_ceiling: LocalGrant }>('SELECT grant_ceiling FROM persistence_local_writers WHERE id=$1::uuid', [existing.id]);
+        // readLocalWriter verified this row just above (registrations are revoked, never deleted).
+        const row = (await engine.readLocalWriterRow(existing.id))!;
         const sameSet = (a: string[] | null, b: string[] | null) => a === null || b === null ? a === b : JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
         if (!sameSet(row.grant_ceiling.sourceIds, grant.sourceIds) || !sameSet(row.grant_ceiling.scopes, grant.scopes)
           || !sameSet(row.grant_ceiling.operations, grant.operations) || !sameSet(row.grant_ceiling.slugPrefixes, grant.slugPrefixes)) {

@@ -37,7 +37,8 @@ import type { OperationContext } from '../ops/contract.ts';
 import { OperationError } from '../ops/contract.ts';
 import { digest } from '../persistence/digest.ts';
 import { readJournalLimits, journalLimitKey } from '../persistence/limits.ts';
-import { isTerminal, principalKey, type RequestState } from '../persistence/model.ts';
+import { isTerminal, principalKey } from '../persistence/model.ts';
+import { getWriteRequest } from '../persistence/journal.ts';
 import { initializeLocalPersistence, requestPrincipalForContext } from '../persistence/page-mutations.ts';
 import { lookupEmbeddingPrice, estimateCostFromChars } from '../embedding-pricing.ts';
 import { shellQuote, type Action } from '../agent-output.ts';
@@ -47,6 +48,7 @@ import { acceptedPendingReceipt } from '../persistence/accepted-pending.ts';
 import { repairAdmissionWindow, repairPublicationOwner, settleRepairReceipts, type PendingRepair } from './settle.ts';
 import { RECEIPT_RESERVATION_FLOOR } from '../persistence/receipt-bytes.ts';
 import { readFix } from '../ops/op-fix.ts';
+import { sortSourcesById } from '../source-rows.ts';
 import { classifyItemFailure, ItemRun, type ItemFailure } from '../item-failure.ts';
 import type { ProgressReporter } from '../progress.ts';
 import type { GenerationsSelection } from '../generations/repair.ts';
@@ -288,11 +290,10 @@ const SAMPLE = 10;
 
 /** Default: every active source. `--source` narrows to one active source. */
 export async function resolveRepairScope(engine: BrainEngine, source?: string): Promise<RepairScope> {
-  const [brain] = await engine.executeRaw<{ brain_id: string }>('SELECT brain_id FROM persistence_brain WHERE singleton=1').catch(() => []);
-  const rows = await engine.executeRaw<{ id: string }>(
-    `SELECT id FROM sources WHERE archived IS NOT TRUE ${source ? 'AND id=$1' : ''} ORDER BY id`, source ? [source] : []);
+  const brainId = await engine.readPersistenceBrainId().catch(() => null);
+  const rows = sortSourcesById(await engine.listAllSources()).filter(row => !source || row.id === source);
   if (source && !rows.length) throw new OperationError('invalid_params', `Source '${source}' does not exist or is archived.`, 'Run `gbrain sources list` and pass an active source id.');
-  return { brain_id: brain?.brain_id ?? 'host', source_ids: rows.map(row => row.id) };
+  return { brain_id: brainId ?? 'host', source_ids: rows.map(row => row.id) };
 }
 
 /** A preview-bound apply keeps its cursor under its approval hash, so a new preview never resumes an older set's cursor. */
@@ -301,20 +302,15 @@ function fingerprint(kind: RepairKind, scope: RepairScope, approval?: string): s
 }
 
 async function readCursor(engine: BrainEngine, kind: RepairKind, scope: RepairScope, approval?: string): Promise<{ cursor: RepairCursor | null; runId: string | null }> {
-  const [row] = await engine.executeRaw<{ completed_keys: Array<{ cursor?: RepairCursor | null; run_id?: string }> }>(
-    "SELECT completed_keys FROM op_checkpoints WHERE op='repair' AND fingerprint=$1", [fingerprint(kind, scope, approval)]);
-  return { cursor: row?.completed_keys[0]?.cursor ?? null, runId: row?.completed_keys[0]?.run_id ?? null };
+  const row = await engine.readOpCheckpointRecord('repair', fingerprint(kind, scope, approval));
+  const [first] = Array.isArray(row?.completed_keys) ? row.completed_keys as Array<{ cursor?: RepairCursor | null; run_id?: string }> : [];
+  return { cursor: first?.cursor ?? null, runId: first?.run_id ?? null };
 }
 
 /** Stores the run's cursor and id; with neither, the run is finished and the row is cleared. */
 async function writeCursor(engine: BrainEngine, kind: RepairKind, scope: RepairScope, cursor: RepairCursor | null, runId: string | null, approval?: string): Promise<void> {
-  if (!cursor && !runId) {
-    await engine.executeRaw("DELETE FROM op_checkpoints WHERE op='repair' AND fingerprint=$1", [fingerprint(kind, scope, approval)]);
-    return;
-  }
-  await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('repair',$1,$2::text::jsonb)
-    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
-  [fingerprint(kind, scope, approval), JSON.stringify([{ kind, scope, cursor, run_id: runId }])]);
+  await engine.writeOpCheckpointRecord('repair', fingerprint(kind, scope, approval),
+    !cursor && !runId ? null : [{ kind, scope, cursor, run_id: runId }]);
 }
 
 /** Cumulative journal counters this repair's admissions consume, with their 90% stop line (also the keep_db policy's headroom gate). */
@@ -322,8 +318,7 @@ export async function capacity(ctx: OperationContext) {
   // A dry run never registers a writer; an unregistered installation has consumed nothing yet.
   const principal = await requestPrincipalForContext(ctx).then(principalKey, () => 'principal:unregistered');
   const limits = await readJournalLimits(ctx.engine);
-  const rows = await ctx.engine.executeRaw<{ key: string; lifetime_ids: string; terminal_bytes: string }>(
-    'SELECT key,lifetime_ids::text,terminal_bytes::text FROM persistence_counters WHERE key=ANY($1::text[])', [['brain', principal]]);
+  const rows = await ctx.engine.readCounterRows(['brain', principal]);
   return (['brain', principal] as const).flatMap(key => {
     const row = rows.find(r => r.key === key);
     const scope = key === 'brain' ? 'brain' : 'principal';
@@ -353,8 +348,6 @@ export interface RepairRequestIdOptions {
   advanceOnCommitted?: boolean;
 }
 
-const REPAIR_REQUEST_PROBE_BATCH = 16;
-
 function repairAttemptId(
   kind: RepairKind,
   item: Pick<RepairItem, 'source_id' | 'slug'> & { cursor?: RepairCursor },
@@ -371,9 +364,9 @@ function repairAttemptId(
  * admission while it is pending (or committed by default), and advances to a
  * new attempt id after a terminal failure (`failed`, `conflict`, `cancelled`),
  * or after `committed` when `opts.advanceOnCommitted` is true (#11105).
- * Probes attempt ids in lightweight `(request_id, state)` batches without
- * loading receipt `intent` payloads, preserving first-missing-or-reusable
- * attempt order. An item's cursor is part of the id, so two items that write
+ * Probes attempt ids in order through the typed `readWriteRequest` member (the Rust engine serves no raw SQL; #11105's
+ * `(request_id, state)` batch probe needs a typed state-only member first), returning the first missing-or-reusable
+ * attempt. An item's cursor is part of the id, so two items that write
  * the same page at the same revision (two facts of one page) never share one.
  */
 export async function repairRequestId(
@@ -386,17 +379,10 @@ export async function repairRequestId(
   await initializeLocalPersistence(ctx);
   const principal = await requestPrincipalForContext(ctx);
   const advanceOnCommitted = opts?.advanceOnCommitted === true;
-  for (let base = 0; ; base += REPAIR_REQUEST_PROBE_BATCH) {
-    const ids = Array.from({ length: REPAIR_REQUEST_PROBE_BATCH }, (_, offset) => repairAttemptId(kind, item, revision, base + offset));
-    const rows = await ctx.engine.executeRaw<{ request_id: string; state: RequestState }>(
-      'SELECT request_id::text AS request_id, state FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND request_id=ANY($3::uuid[])',
-      [principal.kind, principal.id, ids],
-    );
-    const stateById = new Map(rows.map(row => [row.request_id, row.state]));
-    for (const id of ids) {
-      const state = stateById.get(id);
-      if (!state || !isTerminal({ state }) || (!advanceOnCommitted && state === 'committed')) return id;
-    }
+  for (let attempt = 0; ; attempt++) {
+    const id = repairAttemptId(kind, item, revision, attempt);
+    const prior = await getWriteRequest(ctx.engine, principal, id);
+    if (!prior || !isTerminal(prior) || (!advanceOnCommitted && prior.state === 'committed')) return id;
   }
 }
 

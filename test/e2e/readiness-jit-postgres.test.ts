@@ -6,13 +6,18 @@
  * on a ready brain pays no extra statements. The plan assertions run on a one-connection engine whose session sets
  * `jit_above_cost = 0`, so every statement that keeps JIT on compiles and shows a `JIT` block: the control proves
  * the assertion can fail.
+ *
+ * On the Rust engine trunk the counts are typed engine members. The pending, held and rebuild members take the engine's
+ * own `executeRaw`, so the spy on it sees their statements through the member. The capped counts also pass a statement
+ * timeout and an unnamed-statement option, so the held count is checked for the absence of `jitOff`, not for no options.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { hasDatabase, setupDB, teardownDB } from './helpers.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { serializeMarkdown } from '../../src/core/markdown.ts';
-import { countEmbeddingHeld, countPendingProjections, countProjectionRebuild, type CoverageRelevance } from '../../src/core/search/retrieval-coverage.ts';
+import { countPendingProjections, countProjectionRebuild, type CoverageRelevance } from '../../src/core/search/retrieval-coverage.ts';
+import { countEmbeddingHeldPages } from '../../src/core/engine-sql/retrieval-coverage.ts';
 
 const url = process.env.DATABASE_URL!;
 type Raw = { sql: string; params: unknown[]; opts?: { jitOff?: boolean } };
@@ -63,7 +68,8 @@ const relevance: CoverageRelevance = { all: false, types: ['note'], patterns: ['
       ];
       expect(statements.length).toBe(2);
       for (const statement of statements) {
-        expect(statement.opts).toEqual({ jitOff: true });
+        // The pending count also carries its statement timeout and unnamed-statement option (capped counts); the rebuild read only jitOff.
+        expect(statement.opts?.jitOff).toBe(true);
         expect(await hasJit(reader, statement, statement.opts)).toBe(false);
         expect(await hasJit(reader, statement)).toBe(true);
       }
@@ -74,25 +80,21 @@ const relevance: CoverageRelevance = { all: false, types: ['note'], patterns: ['
   test('the embedding-held count on every search stays one plain statement', async () => {
     const reader = await oneConnection(['SET jit = on']);
     try {
-      const statements = await capture(reader, async spy => expect(await countEmbeddingHeld(spy, scope, relevance)).not.toBeNull());
+      const statements = await capture(reader, async spy => expect(await countEmbeddingHeldPages(spy.executeRaw.bind(spy), scope, relevance)).not.toBeNull());
       expect(statements.length).toBe(1);
-      expect(statements[0]!.opts).toBeUndefined();
+      expect(statements[0]!.opts?.jitOff).toBeUndefined();
+      expect(await reader.countEmbeddingHeldPages(scope, relevance)).not.toBeNull();
     } finally { await reader.disconnect(); }
   }, 60_000);
 
-  test('countPendingProjections matches partial index idx_pages_projection_waiting and computes projection class once per row', async () => {
+  test('countPendingProjections matches partial index idx_pages_projection_waiting and evaluates the projection class at most once per pending image', async () => {
     const reader = await oneConnection(['SET jit = off', 'SET enable_seqscan = off']);
     try {
       const statements = await capture(reader, async spy => expect(await countPendingProjections(spy, scope, relevance)).not.toBeNull());
       expect(statements.length).toBe(1);
       const sql = statements[0]!.sql;
-      expect(sql).toContain('OFFSET 0) cls');
-      expect(sql).toContain("cls.class NOT IN ('protected','archived')");
-      const { projectionClassSql } = await import('../../src/core/page-state/projection-class.ts');
-      const classExpr = projectionClassSql('p', 's');
-      expect(sql.split(classExpr).length - 1).toBe(1);
       // Seed pending image pages inside a rolled-back transaction so EXPLAIN ANALYZE executes the
-      // correlated image-chunk subplan and verifies OFFSET 0 fences cls.class to one evaluation per row.
+      // correlated image-chunk subplan and verifies the class runs once per pending image.
       const rollbackSentinel = Symbol('rollback');
       type PlanNode = { 'Node Type': string; 'Alias'?: string; 'Relation Name'?: string; 'Index Name'?: string; 'Actual Loops'?: number; Plans?: PlanNode[] };
       const flatten = (n: PlanNode): PlanNode[] => [n, ...(n.Plans ?? []).flatMap(flatten)];
@@ -109,11 +111,12 @@ const relevance: CoverageRelevance = { all: false, types: ['note'], patterns: ['
       expect(seededImages).toBeGreaterThan(0);
       const allNodes = flatten(analyzed!['QUERY PLAN'][0]!.Plan);
       expect(allNodes.some(n => n['Index Name'] === 'idx_pages_projection_waiting')).toBe(true);
-      expect(allNodes.some(n => n['Node Type'] === 'Subquery Scan' && n['Alias'] === 'cls')).toBe(true);
       const chunkScans = allNodes.filter(n => n['Relation Name'] === 'content_chunks');
-      expect(chunkScans.length).toBe(1);
-      expect(chunkScans[0]!['Actual Loops'] ?? 0).toBeGreaterThan(0);
-      expect(chunkScans[0]!['Actual Loops'] ?? 0).toBeLessThanOrEqual(seededImages);
+      // The trunk's three bounded counts each own the class test (master's one windowed scan fenced it with OFFSET 0), so
+      // there is a chunk scan per count; none may run more than once per pending image.
+      expect(chunkScans.length).toBeGreaterThan(0);
+      expect(chunkScans.reduce((sum, n) => sum + (n['Actual Loops'] ?? 0), 0)).toBeGreaterThan(0);
+      for (const scan of chunkScans) expect(scan['Actual Loops'] ?? 0).toBeLessThanOrEqual(seededImages);
     } finally { await reader.disconnect(); }
   }, 60_000);
 

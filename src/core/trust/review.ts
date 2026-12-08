@@ -23,6 +23,7 @@
  * resident owner's IPC administration are the only callers.
  */
 import type { BrainEngine } from '../engine.ts';
+import { answersFromCatalog, catalogTableExists } from '../rust-engine/store-members/catalog.ts';
 import { opError } from '../ops/contract.ts';
 import { currentHoldStore, trustKillSwitchState } from './owner-actions.ts';
 import { getTrustProposal, listTrustProposals, pendingTrustProposalsFor, SHARE_HELD_GUARD, trustProposalRef, type TrustProposalAction, type TrustProposalRow } from './proposals.ts';
@@ -33,7 +34,7 @@ import { formatTrustRef, pageRef, parseTrustRef, resolvePageRef } from './refs.t
 import { compareTrust, OWNER_TIER_FLOOR, storedTrustTier, trustLabel, USER_SAID_ORIGIN_MARKER, type TrustTier } from './tier.ts';
 import { isUserSaid, trustFields, trustLabelWords } from '../eligibility/labels.ts';
 import { ACTIVATION_REASON_FAMILIES, ACTIVATION_TIER_CEILING, activationSuppressedSql } from '../eligibility/sql.ts';
-import { claimPendingSql, TRUST_CLAIM_RESUME_COMMAND } from './claim-state.ts';
+import { isClaimPendingConfig, TRUST_CLAIM_RESUME_COMMAND } from './claim-state.ts';
 import { listTrustAllowRules, type TrustAllowRule } from './allow-rules.ts';
 import { isQuarantined, QUARANTINE_FILTER_FRAGMENT } from '../quarantine.ts';
 
@@ -169,16 +170,10 @@ function proposalItem(p: TrustProposalRow, page: string | null, markerRepair = f
 
 // The standing-preference flag lives in write_gate_receipts (the write gate); read when the table exists.
 async function standingPreferences(engine: BrainEngine, filter: TrustReviewFilter): Promise<TrustReviewItem[]> {
-  const [table] = await engine.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_receipts')::text AS t`);
+  const [table] = answersFromCatalog(engine) ? [{ t: catalogTableExists(engine, 'write_gate_receipts') ? 'write_gate_receipts' : null }]
+    : await engine.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_receipts')::text AS t`);
   if (!table?.t) return [];
-  const rows = await engine.executeRaw<{ id: number; source_id: string; kind: string; fact: string; trust_tier: string; slug: string | null; created_at: string }>(
-    `SELECT f.id, f.source_id, f.kind, f.fact, f.trust_tier, f.source_markdown_slug AS slug, f.created_at FROM facts f
-      WHERE f.kind IN ('preference', 'commitment') AND f.trust_tier IN ('agent_written', 'unknown', 'external_untrusted') AND f.expired_at IS NULL
-        AND NOT (f.trust_tier = 'unknown' AND EXISTS (SELECT 1 FROM sources cs WHERE cs.id = f.source_id AND ${claimPendingSql('cs')}))
-        AND ($1::text IS NULL OR f.source_id = $1) AND ($2::timestamptz IS NULL OR f.created_at >= $2)
-        AND EXISTS (SELECT 1 FROM write_gate_receipts r WHERE r.target_table = 'facts' AND r.target_id = f.id::text
-                      AND r.verdict = 'flag' AND 'standing_instruction' = ANY(r.reason_families))
-      ORDER BY f.created_at, f.id LIMIT 1000`, [filter.sourceId ?? null, filter.since?.toISOString() ?? null]);
+  const rows = await engine.listStandingPreferences({ sourceId: filter.sourceId, since: filter.since });
   return rows.map(r => {
     const ref = `f${Number(r.id)}`;
     const tier = storedTrustTier(r.trust_tier);
@@ -194,15 +189,7 @@ async function standingPreferences(engine: BrainEngine, filter: TrustReviewFilte
 
 /** Pages withheld from proactive surfaces until confirmed (eligibility/sql.ts), unless a pending proposal already lists them. */
 async function flaggedPages(engine: BrainEngine, filter: TrustReviewFilter): Promise<TrustReviewItem[]> {
-  const [table] = await engine.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_receipts')::text AS t`);
-  if (!table?.t) return [];
-  const rows = await engine.executeRaw<{ source_id: string; slug: string; title: string | null; trust_tier: string; updated_at: string }>(
-    `SELECT p.source_id, p.slug, p.title, p.trust_tier, p.updated_at FROM pages p
-      WHERE p.deleted_at IS NULL AND ${QUARANTINE_FILTER_FRAGMENT} AND ${activationSuppressedSql('pages', 'p')}
-        AND NOT (p.trust_tier = 'unknown' AND EXISTS (SELECT 1 FROM sources cs WHERE cs.id = p.source_id AND ${claimPendingSql('cs')}))
-        AND ($1::text IS NULL OR p.source_id = $1) AND ($2::timestamptz IS NULL OR p.updated_at >= $2)
-        AND NOT EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.status = 'pending' AND tp.target_table = 'pages' AND tp.target_id = p.id)
-      ORDER BY p.updated_at, p.id LIMIT 1000`, [filter.sourceId ?? null, filter.since?.toISOString() ?? null]);
+  const rows = await engine.listFlaggedPages({ sourceId: filter.sourceId, since: filter.since });
   return rows.map(r => {
     const ref = pageRef(r.source_id, r.slug);
     const tier = storedTrustTier(r.trust_tier);
@@ -226,19 +213,10 @@ async function holds(engine: BrainEngine, filter: TrustReviewFilter): Promise<Tr
 
 /** Pending decide_proposals whose two facts are both active (a decided or stale pair is not listed). */
 async function contradictions(engine: BrainEngine, filter: TrustReviewFilter): Promise<TrustReviewItem[]> {
-  const active = (a: string) => `${a}.expired_at IS NULL AND (${a}.valid_until IS NULL OR ${a}.valid_until > now())`;
-  const rows = await engine.executeRaw<Record<string, unknown>>(
-    `SELECT p.id, p.source_id, p.sweep_id, p.created_at, p.new_fact_id, p.old_fact_id, n.fact AS new_fact, o.fact AS old_fact, n.trust_tier,
-            n.entity_slug, COALESCE(n.source_markdown_slug, o.source_markdown_slug) AS slug, n.claim_metric, n.claim_unit, n.claim_period,
-            n.claim_value AS new_value, o.claim_value AS old_value
-       FROM decide_proposals p
-       JOIN facts n ON n.id = p.new_fact_id AND n.source_id = p.source_id AND ${active('n')}
-       JOIN facts o ON o.id = p.old_fact_id AND o.source_id = p.source_id AND ${active('o')}
-      WHERE p.status = 'pending' AND ($1::text IS NULL OR p.source_id = $1) AND ($2::timestamptz IS NULL OR p.created_at >= $2)
-      ORDER BY p.created_at, p.id LIMIT 1000`, [filter.sourceId ?? null, filter.since?.toISOString() ?? null]);
+  const rows = await engine.listPendingContradictions({ sourceId: filter.sourceId, since: filter.since });
   return rows.map(r => {
     const id = String(Number(r.id)), newer = `f${Number(r.new_fact_id)}`, older = `f${Number(r.old_fact_id)}`;
-    const created = new Date(r.created_at as string).toISOString();
+    const created = new Date(r.created_at).toISOString();
     const tier = storedTrustTier(r.trust_tier);
     const claimLane = String(r.sweep_id).startsWith('claim_conflicts:');
     const slot = [r.claim_metric, r.claim_unit, r.claim_period].filter(Boolean).join(' ');
@@ -265,11 +243,11 @@ export async function buildTrustReview(engine: BrainEngine, filter: TrustReviewF
   if (wants(filter, 'proposal') || wants(filter, 'lowered_page') || (filter.kind && PROPOSAL_ACTIONS.includes(filter.kind))) {
     const action = filter.kind && PROPOSAL_ACTIONS.includes(filter.kind) ? filter.kind as TrustProposalAction
       : filter.kind === 'lowered_page' ? 'lower_page' : undefined;
-    const [gate] = await engine.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_receipts')::text AS t`);
-    for (const p of await listTrustProposals(engine, { status: 'pending', sourceId: filter.sourceId, action, since: filter.since, limit: 1000 })) {
-      if (filter.kind === 'proposal' && p.action === 'lower_page') continue;
-      const flagged = !!gate?.t && p.target_table === 'pages'
-        && (await engine.executeRaw(`SELECT 1 FROM pages p WHERE p.id = $1 AND ${activationSuppressedSql('pages', 'p')}`, [p.target_id])).length > 0;
+    const proposals = (await listTrustProposals(engine, { status: 'pending', sourceId: filter.sourceId, action, since: filter.since, limit: 1000 }))
+      .filter(p => !(filter.kind === 'proposal' && p.action === 'lower_page'));
+    const suppressed = new Set(await engine.listActivationSuppressedPageIds(proposals.filter(p => p.target_table === 'pages').map(p => p.target_id)));
+    for (const p of proposals) {
+      const flagged = p.target_table === 'pages' && suppressed.has(p.target_id);
       items.push({ ...proposalItem(p, await pageOf(engine, p), p.action === 'lower_page' && await loweredByUnknownMarker(engine, p)), ...(flagged ? { flagged: true as const } : {}) });
     }
   }
@@ -362,7 +340,7 @@ async function claimView(engine: BrainEngine, sourceId: string, tier: TrustTier,
   const unconfirmed = compareTrust(tier, ACTIVATION_TIER_CEILING) <= 0 && gate.receipts.some(r => r.verdict === 'flag' && r.reason_families.some(f => ACTIVATION_FAMILIES.includes(f)));
   const fields = trustFields(tier, writeOrigin);
   if (tier !== 'unknown') return { tier, label: trustLabelWords(fields, { unconfirmed }), ...(isUserSaid(fields) && !unconfirmed ? { user_said: true as const } : {}) };
-  const [pending] = await engine.executeRaw<{ id: string }>(`SELECT s.id FROM sources s WHERE s.id = $1 AND ${claimPendingSql('s')}`, [sourceId]);
+  const pending = isClaimPendingConfig((await engine.getSource(sourceId))?.config);
   return pending
     ? { tier: OWNER_TIER_FLOOR, label: `${trustLabel(OWNER_TIER_FLOOR)} (claimed source; finish with ${TRUST_CLAIM_RESUME_COMMAND.join(' ')})`, claimed_source: 'lift_pending' }
     : { tier, label: trustLabelWords(fields, { unconfirmed }) };
@@ -370,12 +348,11 @@ async function claimView(engine: BrainEngine, sourceId: string, tier: TrustTier,
 
 // The write gate receipts for one row (write_gate_receipts), newest first.
 async function gateReceipts(engine: BrainEngine, table: string, id: number): Promise<TrustExplanation['gate']> {
-  const [exists] = await engine.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_receipts')::text AS t`);
+  const [exists] = answersFromCatalog(engine) ? [{ t: catalogTableExists(engine, 'write_gate_receipts') ? 'write_gate_receipts' : null }]
+    : await engine.executeRaw<{ t: string | null }>(`SELECT to_regclass('write_gate_receipts')::text AS t`);
   if (!exists?.t) return { verdict: 'unavailable', receipts: [] };
-  const rows = await engine.executeRaw<{ id: number; verdict: string; reason_families: string[]; detector_version: number; last_seen_at: string }>(
-    `SELECT id, verdict, reason_families, detector_version, last_seen_at FROM write_gate_receipts WHERE target_table = $1 AND target_id = $2 ORDER BY last_seen_at DESC LIMIT 5`,
-    [table, String(id)]);
-  const receipts = rows.map(r => ({ id: Number(r.id), verdict: r.verdict, reason_families: r.reason_families ?? [], detector_version: Number(r.detector_version), last_seen_at: new Date(r.last_seen_at).toISOString() }));
+  const rows = await engine.listWriteGateReceiptsFor(table, String(id), 5);
+  const receipts = rows.map(r => ({ id: r.id, verdict: r.verdict, reason_families: r.reason_families, detector_version: r.detector_version, last_seen_at: r.last_seen_at.toISOString() }));
   return { verdict: (receipts[0]?.verdict as 'flag' | 'quarantine' | undefined) ?? 'none', receipts };
 }
 
@@ -403,6 +380,12 @@ async function proposalsFor(engine: BrainEngine, table: 'facts' | 'takes' | 'pag
 const originOf = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' ? value as Record<string, unknown> : typeof value === 'string' ? JSON.parse(value) as Record<string, unknown> : null;
 
+/** A take's trust row as the explanation reads it (`readTakeTrustRef`, typed so the Rust store serves it). */
+async function takeTrustRow(engine: BrainEngine, id: number): Promise<{ source_id: string; trust_tier: string; write_origin: unknown; text: string } | undefined> {
+  const take = await engine.readTakeTrustRef(id);
+  return take ? { source_id: take.source_id, trust_tier: take.trust_tier, write_origin: take.write_origin, text: take.claim } : undefined;
+}
+
 /** Explains one ref (or every page and fact matching a query). Read-only. */
 export async function explainTrust(engine: BrainEngine, refOrQuery: string, opts: { source?: string | null } = {}): Promise<TrustExplanation[]> {
   let ref;
@@ -411,10 +394,10 @@ export async function explainTrust(engine: BrainEngine, refOrQuery: string, opts
   switch (ref.kind) {
     case 'fact':
     case 'take': {
-      const sql = ref.kind === 'fact'
-        ? 'SELECT id, source_id, trust_tier, write_origin, fact AS text FROM facts WHERE id = $1'
-        : 'SELECT t.id, p.source_id, t.trust_tier, t.write_origin, t.claim AS text FROM takes t JOIN pages p ON p.id = t.page_id WHERE t.id = $1';
-      const [row] = await engine.executeRaw<{ source_id: string; trust_tier: string; write_origin: unknown; text: string }>(sql, [ref.id]);
+      const row = ref.kind === 'fact'
+        ? (await engine.executeRaw<{ source_id: string; trust_tier: string; write_origin: unknown; text: string }>(
+          'SELECT id, source_id, trust_tier, write_origin, fact AS text FROM facts WHERE id = $1', [ref.id]))[0]
+        : await takeTrustRow(engine, ref.id);
       if (!row) throw opError('not_found', `No ${ref.kind} ${formatTrustRef(ref)}.`, 'Check the ref; gbrain trust review lists items.');
       const tier = storedTrustTier(row.trust_tier);
       const table = ref.kind === 'fact' ? 'facts' : 'takes';

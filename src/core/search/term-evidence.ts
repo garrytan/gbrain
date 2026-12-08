@@ -19,7 +19,10 @@
  */
 
 import { stripKoreanParticle } from '../cjk.ts';
+import { includeFullMeta, leanRetrievalMeta } from '../lean-meta.ts';
+import type { OperationContext } from '../ops/contract.ts';
 import { parseIdentifier, textContainsIdentifier, type Identifier } from './identifier-query.ts';
+import { hasRedactionMarker, redactQueryForDiagnostics } from './output-redaction.ts';
 import type { SearchResult } from '../types.ts';
 
 /** Maximum distinct query content terms evaluated per search/query call. */
@@ -65,6 +68,24 @@ export interface TermEvidenceResult {
   meta: TermEvidenceMeta | undefined;
   /** Parallel per-row `missing_terms` arrays, emitted ONLY when `explain: true`. */
   perRowMissing: string[][] | undefined;
+}
+
+/** Add returned-row term diagnostics only when every caller-visible value is safe to inspect. */
+export function attachOutputTermEvidence(
+  ctx: OperationContext,
+  p: Record<string, unknown>,
+  visible: ReadonlyArray<SearchResult>,
+  finalRows: SearchResult[],
+  outMeta: Record<string, unknown>,
+): SearchResult[] {
+  const queryText = typeof p.query === 'string' ? p.query : '';
+  const visibleMeta = includeFullMeta(ctx, p) ? outMeta : leanRetrievalMeta(outMeta);
+  if (!queryText || hasRedactionMarker(finalRows) || hasRedactionMarker(visibleMeta)) return finalRows;
+  const evidence = computeTermEvidence(redactQueryForDiagnostics(queryText), visible, { explain: p.explain === true });
+  if (evidence.meta) outMeta.term_evidence = evidence.meta;
+  return p.explain === true && evidence.perRowMissing
+    ? finalRows.map((row, index) => ({ ...row, missing_terms: evidence.perRowMissing![index] ?? [] }))
+    : finalRows;
 }
 
 // PostgreSQL `english` stopwords plus common auxiliaries, contraction stems,

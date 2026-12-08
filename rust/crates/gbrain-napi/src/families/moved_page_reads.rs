@@ -5,7 +5,7 @@ use napi::Env;
 use napi::bindgen_prelude::Object;
 use napi_derive::napi;
 
-use crate::store_binding::Brain;
+use crate::store_binding::{Brain, required};
 
 #[napi]
 impl Brain {
@@ -62,8 +62,8 @@ impl Brain {
         self.run(env, move |s| s.read_meeting_page(&source_id, &meeting_id))
     }
 
-    /// `listAttendanceMatches(sourceId, slugs, name)`: resolves at most two slugs of the live person pages of the
-    /// source the attendee name can mean (`gbrain_store::meeting_pages`).
+    /// `listAttendanceMatches(sourceId, slugs, name, match)`: structured attendance identity evidence for up to
+    /// four live person pages (`gbrain_store::meeting_pages`).
     #[napi]
     pub fn list_attendance_matches<'env>(
         &self,
@@ -71,9 +71,11 @@ impl Brain {
         source_id: String,
         slugs: Vec<String>,
         name: String,
+        input: serde_json::Value,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            s.list_attendance_matches(&source_id, &slugs, &name)
+            s.list_attendance_matches(&source_id, &slugs, &name,
+                &required::<gbrain_store::meeting_pages::AttendanceMatchInput>(input, "listAttendanceMatches match")?)
         })
     }
 

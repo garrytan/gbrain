@@ -1991,14 +1991,7 @@ export function ensureGitignore(): void {
   }
 }
 
-export function toEngineConfig(config: GBrainConfig): EngineConfig {
-  return {
-    engine: config.engine,
-    database_url: config.database_url,
-    database_path: config.database_path,
-    keyword_statement_timeout_ms: config.search?.keyword_statement_timeout_ms,
-  };
-}
+export { toEngineConfig } from './config-engine.ts';
 
 export function configDir(): string {
   // Allow override for tests, Docker, and multi-tenant deployments.

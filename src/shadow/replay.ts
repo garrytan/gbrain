@@ -43,6 +43,8 @@ export interface RunSpec {
   rust_dir?: string;
   cut: { before: number; after: number | null };
   seed_losses_present: boolean;
+  /** Whether the seeded brain held folder rules the Rust copy lacks (seed-gaps.ts `seedHoldsFolderRules`); absent means it did. */
+  folder_rules?: boolean;
   segments: string;
   /** Recording processes still alive when the epoch was sealed: their last buffered calls may be missing. */
   tail_unverified?: number;

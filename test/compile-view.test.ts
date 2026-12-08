@@ -357,6 +357,16 @@ describe('compileView — source isolation + read errors', () => {
     expect(seenOpts.every((o) => o?.excludePrivate === true)).toBe(true);
   });
 
+  test('D1: relationship-note read failures abort instead of publishing partial context', async () => {
+    const engine: CompileViewEngine = {
+      ...makeEngine([page('people/alice-example', { title: 'Alice Example' })]),
+      async listRelationshipNoteRows() {
+        throw new Error('relationship-note read refused');
+      },
+    };
+    await expect(compileView(input(engine))).rejects.toThrow('relationship-note read refused');
+  });
+
   test('D1: loadRelationshipNotes receives sanitized visible synopsis rather than raw listPages body', async () => {
     const hiddenMention = 'Acme Secret Co';
     const rawBody = [
@@ -368,9 +378,13 @@ describe('compileView — source isolation + read errors', () => {
       `| 1 | Previously worked at ${hiddenMention} | fact | 1.0 | private | high |  |  |  |  |`,
       '<!--- gbrain:facts:end -->',
     ].join('\n');
+    let noteReads = 0;
     const engine: CompileViewEngine = {
       ...makeEngine([page('people/alice-example', { title: 'Alice Example', compiled_truth: rawBody })]),
-      async executeRaw<R = Record<string, unknown>>() {
+      async listRelationshipNoteRows(subjects, opts) {
+        noteReads++;
+        expect(subjects).toEqual([{ slug: 'people/alice-example', source_id: 'default' }]);
+        expect(opts).toEqual({ excludePrivate: true });
         return [
           {
             from_slug: 'people/alice-example',
@@ -385,11 +399,13 @@ describe('compileView — source isolation + read errors', () => {
             temporal_disputed: false,
             temporal_undated_past: 0,
           },
-        ] as unknown as R[];
+        ];
       },
     };
     const { text, meta } = await compileView(input(engine));
+    expect(noteReads).toBe(1);
     expect(text).toContain('Alice builds distributed systems.');
+    expect(text).toContain('ended: works_at acme-secret');
     expect(text).not.toContain('summary may be stale');
     expect(meta.rendered_refs).toEqual([{ source_id: 'default', slug: 'people/alice-example', revision: null }]);
   });

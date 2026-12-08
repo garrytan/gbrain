@@ -7,7 +7,7 @@ use gbrain_store::Store;
 use gbrain_store::cli_reads::import::{
     PageAtRevisionRef, PageTrustKey, PageTrustLookup, RowTrustLookup,
 };
-use gbrain_store::facts::InsertFactArgs;
+use gbrain_store::facts::{InsertFactArgs, InsertFactsArgs};
 use gbrain_store::pages::{PageInput, PutPageOptions};
 use gbrain_store::sources::SourceInput;
 use gbrain_store::takes::{ListTakesOptions, SupersedeTakeInput, TakeInput, UpdateTakeInput};
@@ -463,6 +463,51 @@ fn take_writes_stamp_trust_and_fact_and_take_rows_read_it_with_contested_refs() 
         })
         .unwrap_err();
     assert!(refused.message.contains("unknown table"));
+}
+
+#[test]
+fn fact_row_trust_carries_fence_and_source_markdown_metadata_only_for_facts() {
+    let dir = TempDir::new("cli-reads-fact-trust-metadata");
+    let store = open(&dir);
+    let plain: InsertFactArgs = serde_json::from_value(json!({
+        "input": { "fact": "plain", "source": "remember" }, "sourceId": "default"
+    }))
+    .unwrap();
+    let fenced: InsertFactsArgs = serde_json::from_value(json!({
+        "rows": [{ "fact": "fenced", "source": "fence", "row_num": 0, "source_markdown_slug": "notes/fenced" }],
+        "sourceId": "default"
+    }))
+    .unwrap();
+    let fenced_id = store.insert_facts(&fenced).unwrap()["ids"][0]
+        .as_u64()
+        .unwrap();
+    let plain_id = store.insert_fact(&plain).unwrap()["id"].as_u64().unwrap();
+    let rows = store
+        .read_row_trust_rows(&RowTrustLookup {
+            table: "facts".into(),
+            ids: vec![plain_id, fenced_id],
+        })
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, fenced_id);
+    assert_eq!(rows[0].fenced, Some(true));
+    assert_eq!(
+        rows[0]
+            .source_markdown_slug
+            .as_ref()
+            .and_then(Option::as_deref),
+        Some("notes/fenced")
+    );
+    assert_eq!(rows[1].id, plain_id);
+    assert_eq!(rows[1].fenced, Some(false));
+    assert_eq!(rows[1].source_markdown_slug, Some(None));
+    let take = store
+        .read_row_trust_rows(&RowTrustLookup {
+            table: "takes".into(),
+            ids: vec![],
+        })
+        .unwrap();
+    assert!(take.is_empty());
 }
 
 #[test]

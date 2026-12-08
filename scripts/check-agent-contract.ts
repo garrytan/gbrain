@@ -365,13 +365,82 @@ export function collectThrownCodes(sf: ts.SourceFile): Array<{ code: string; lin
   return out;
 }
 
-/** Registered codes, parsed syntactically from the registry module (fixture-safe). */
+/** Removes type-only wrappers around a statically collected registry expression. */
+function unwrapRegistryExpression(expr: ts.Expression): ts.Expression {
+  while (ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isParenthesizedExpression(expr)) expr = expr.expression;
+  return expr;
+}
+
+/** Resolves a relative TypeScript module without loading or executing it. */
+function relativeModulePath(from: string, specifier: string): string | undefined {
+  if (!specifier.startsWith('.')) return undefined;
+  const base = join(from, '..', specifier);
+  return [base, `${base}.ts`, join(base, 'index.ts')].find(existsSync);
+}
+
+/** Registered codes collected through the constants spread into `CODES` (fixture-safe; no execution). */
 export function registeredCodes(root: string = ROOT): Set<string> | null {
-  const path = join(root, 'src', 'core', 'error-registry.ts');
-  if (!existsSync(path)) return null;
-  const text = readFileSync(path, 'utf8');
-  const body = text.slice(text.indexOf('export const CODES'));
-  return new Set([...body.matchAll(/^ {2}([a-z0-9_]+): \{/gm)].map(m => m[1]!));
+  const registryPath = join(root, 'src', 'core', 'error-registry.ts');
+  if (!existsSync(registryPath)) return null;
+  const sources = new Map<string, ts.SourceFile>();
+  const source = (path: string): ts.SourceFile | undefined => {
+    if (!existsSync(path)) return undefined;
+    let sf = sources.get(path);
+    if (!sf) {
+      sf = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true);
+      sources.set(path, sf);
+    }
+    return sf;
+  };
+  const declaration = (sf: ts.SourceFile, name: string): ts.VariableDeclaration | undefined => {
+    for (const statement of sf.statements) {
+      if (!ts.isVariableStatement(statement)) continue;
+      for (const item of statement.declarationList.declarations) {
+        if (ts.isIdentifier(item.name) && item.name.text === name) return item;
+      }
+    }
+    return undefined;
+  };
+  const importedConstant = (path: string, sf: ts.SourceFile, name: string): { path: string; name: string } | undefined => {
+    for (const statement of sf.statements) {
+      if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) || !statement.importClause?.namedBindings
+        || !ts.isNamedImports(statement.importClause.namedBindings)) continue;
+      for (const item of statement.importClause.namedBindings.elements) {
+        if (item.name.text !== name) continue;
+        const imported = item.propertyName?.text ?? item.name.text;
+        const modulePath = relativeModulePath(path, statement.moduleSpecifier.text);
+        if (modulePath) return { path: modulePath, name: imported };
+      }
+    }
+    return undefined;
+  };
+  const registered = new Set<string>();
+  const visiting = new Set<string>();
+  const collectConstant = (path: string, name: string): void => {
+    const key = `${path}\0${name}`;
+    if (visiting.has(key)) return;
+    visiting.add(key);
+    const sf = source(path);
+    if (!sf) return;
+    const item = declaration(sf, name);
+    if (!item?.initializer) {
+      const imported = importedConstant(path, sf, name);
+      if (imported) collectConstant(imported.path, imported.name);
+      return;
+    }
+    const initializer = unwrapRegistryExpression(item.initializer);
+    if (!ts.isObjectLiteralExpression(initializer)) return;
+    for (const property of initializer.properties) {
+      if (ts.isSpreadAssignment(property) && ts.isIdentifier(property.expression)) {
+        collectConstant(path, property.expression.text);
+      } else if (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) {
+        const key = propName(property);
+        if (key) registered.add(key);
+      }
+    }
+  };
+  collectConstant(registryPath, 'CODES');
+  return registered;
 }
 
 function readOnlyCommands(root: string): Set<string> {

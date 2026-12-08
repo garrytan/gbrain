@@ -158,7 +158,9 @@ test/enforced-member-writes-setting.serial.test.ts
 test/enforced-member-writes.serial.test.ts
 test/enforced-member.serial.test.ts
 test/engine-parity/alias-fanout-reads.test.ts
+test/engine-parity/b1-owned-d-only-parity.test.ts
 test/engine-parity/backlinks-hidden-target.test.ts
+test/engine-parity/checkpoint-first-write.test.ts
 test/engine-parity/chunk-page-segmented.test.ts
 test/engine-parity/chunk-safe-fence.test.ts
 test/engine-parity/chunk-vector-overflow.test.ts
@@ -169,10 +171,13 @@ test/engine-parity/config-ingest.test.ts
 test/engine-parity/cycle-locks.test.ts
 test/engine-parity/decide-proposals.test.ts
 test/engine-parity/decide-store.test.ts
+test/engine-parity/derived-parks-direct.test.ts
 test/engine-parity/duplicate-import.test.ts
 test/engine-parity/extraction.test.ts
 test/engine-parity/facts.test.ts
+test/engine-parity/fence-retire-direct.test.ts
 test/engine-parity/field-usage.test.ts
+test/engine-parity/git-hold-retry-direct.test.ts
 test/engine-parity/hidden-exact-identity.test.ts
 test/engine-parity/ignored-privacy-label-reads.test.ts
 test/engine-parity/import-command.test.ts
@@ -184,9 +189,11 @@ test/engine-parity/large-page.test.ts
 test/engine-parity/ledger-reads.test.ts
 test/engine-parity/lifecycle.test.ts
 test/engine-parity/links.test.ts
+test/engine-parity/managed-restore-direct.test.ts
 test/engine-parity/needs-rederive-pages.test.ts
 test/engine-parity/open-loops.test.ts
 test/engine-parity/owner-only-marks.test.ts
+test/engine-parity/ownership-manifest-typed.test.ts
 test/engine-parity/page-twin.test.ts
 test/engine-parity/page-vector-flip.test.ts
 test/engine-parity/page-vector-overflow.test.ts
@@ -205,7 +212,9 @@ test/engine-parity/search-private-fence.test.ts
 test/engine-parity/search-reads.test.ts
 test/engine-parity/search.test.ts
 test/engine-parity/segmented-body.test.ts
+test/engine-parity/shared-belief-direct.test.ts
 test/engine-parity/slug-normalize.test.ts
+test/engine-parity/slug-sources-direct.test.ts
 test/engine-parity/source-suggestion.test.ts
 test/engine-parity/stats-vectors.test.ts
 test/engine-parity/stats.test.ts
@@ -218,6 +227,7 @@ test/engine-parity/title-fuzzy-like-bound.test.ts
 test/engine-parity/title-fuzzy-unicode.test.ts
 test/engine-parity/traversal-cache.test.ts
 test/engine-parity/trust-floor-refusal.test.ts
+test/engine-parity/trust-review-write-gate.test.ts
 test/engine-parity/trust-tier-reads.test.ts
 test/engine-parity/versions-raw.test.ts
 test/engine-parity/wanted-links.test.ts
