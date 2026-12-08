@@ -1,0 +1,49 @@
+/**
+ * The store a shadow child opens by default (src/shadow/child.ts `openRustStore`, `runShadowChild`).
+ *
+ * Protects: the shadow child opens its Rust store as a shadow seed's copy (`openRustEngine({ seeded: true })`). A seed leaves the
+ * folder rules and the owner-only lineage behind, so the engine's members refuse by name what a seeded store cannot judge
+ * (src/core/rust-engine/seeded-store.ts). A child that opened the store without the flag would serve private reads from a store
+ * that does not hold the rules, and the shadow lane would read a page the primary hides.
+ * Regression it catches: the child's default open drops `seeded: true`. The test takes the child's real default path (no
+ * `openEngine` dependency), so the options reach the real `openRustEngine`, and reads the flag off the engine the child built.
+ */
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { RustEngine } from '../src/core/rust-engine.ts';
+import { runShadowChild, type ShadowChildDeps } from '../src/shadow/child.ts';
+import { SEED_RECORD_VERSION, writeSeedRecord } from '../src/shadow/seed.ts';
+
+const dirs: string[] = [];
+afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+const ADDON = async () => ({ ok: true as const, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1', catalogVersion: 3 } as never });
+const BASE: Partial<ShadowChildDeps> = { loadAddon: ADDON, addonSha256: () => 'a'.repeat(64), capabilities: () => ['search', 'pages'], readinessPolicyHash: () => 'p1', heartbeatMs: 20, childId: 'c1' };
+
+describe('the shadow child opens its Rust store as a seed copy', () => {
+  test('the engine the child builds by default is a seeded store, at the child\'s own store path', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-child-seeded-'));
+    dirs.push(dir);
+    mkdirSync(join(dir, 'store'));
+    writeSeedRecord(dir, {
+      version: SEED_RECORD_VERSION, seed_id: 's1', started_at: '2026-11-01T00:00:00.000Z', finished_at: '2026-11-01T00:05:00.000Z', primary_engine: 'pglite',
+      relations: {}, losses: { values: {}, not_copied: [], gaps: {} }, unseeded_gap_rows: {}, unseeded_gap_rows_total: 0, non_terminal_jobs: 0, segmented_pages: 0, digests: true,
+    });
+    const opened: Array<{ seeded: boolean; databasePath: string }> = [];
+    // The child's default open builds a real RustEngine; its connect is where the options it was built with can be read.
+    const connect = spyOn(RustEngine.prototype, 'connect').mockImplementation(async function (this: RustEngine) {
+      opened.push({ seeded: this.seeded, databasePath: this.databasePath });
+      throw Object.assign(new Error('stop after the open'), { code: 'rust_store_unreadable' });
+    });
+    try {
+      const input = new PassThrough();
+      const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE }); // no openEngine: the real default open path
+      input.end();
+      await done;
+    } finally { connect.mockRestore(); }
+    expect(opened).toEqual([{ seeded: true, databasePath: join(dir, 'store') }]);
+  }, 60_000);
+});

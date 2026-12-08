@@ -1,0 +1,6 @@
+
+
+/** A copy of `values` sorted by their UTF-8 bytes, the order `COLLATE "C"` gives. */
+export function byteOrder<T extends string>(values: readonly T[]): T[] {
+  return [...values].sort((a, b) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8')));
+}

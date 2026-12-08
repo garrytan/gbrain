@@ -1,0 +1,25 @@
+
+import { describe, expect } from 'bun:test';
+import { SYNC_ADMISSION_KEY, SYNC_ADMISSION_SETTING_PARAMS } from '../../src/core/persistence/sync-admission.ts';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+describe('doctor checkpoint reads', () => {
+
+  parityTest(
+    'the sync-admission setting row carries the config value and no dating row until one is written',
+    { methods: ['setConfig', 'readSyncAdmissionSettingRow'] },
+    async (engine) => {
+      const unset = await engine.readSyncAdmissionSettingRow(...(SYNC_ADMISSION_SETTING_PARAMS as [string, string, string]));
+      await engine.setConfig(SYNC_ADMISSION_KEY, 'open');
+      const stored = await engine.readSyncAdmissionSettingRow(...(SYNC_ADMISSION_SETTING_PARAMS as [string, string, string]));
+      expect({ unset, stored }).toEqual({
+        unset: { stored: null, row_value: null, set_at: null },
+        stored: { stored: 'open', row_value: null, set_at: null },
+      });
+      return { unset, stored };
+    },
+  );
+});

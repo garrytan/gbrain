@@ -1,0 +1,28 @@
+
+import { describe, expect } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { relationExists } from '../../src/core/persistence/rebuildable-cache.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const NO_REQUEST = '00000000-0000-4000-8000-000000000000';
+
+describe('engine parity: the receipt reads of a page purge', () => {
+
+  parityTest('the members answer directly: relationExists for a table, a view and an unknown name, readDerivationPurgeState for an unknown request', {
+    methods: ['relationExists', 'readDerivationPurgeState'],
+  }, async (engine) => {
+    const answers = {
+      table: await engine.relationExists('pages'),
+      view: await engine.relationExists('page_links'),
+      cache: await engine.relationExists('query_cache'),
+      unknown: await engine.relationExists('no_such_table'),
+      schema: await engine.relationExists('no_such_schema.pages'),
+      sweep: await engine.readDerivationPurgeState(NO_REQUEST),
+    };
+    expect(answers.table).toBe(true);
+    expect(answers.unknown).toBe(false);
+    return answers;
+  });
+});

@@ -1,0 +1,23 @@
+
+import { describe, expect } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { seedSource, seedSourceBinding, seedWorktree } from './persistence-fixtures.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { loadActivationPendingSourceIds } from '../../src/core/sync-policy.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+describe('sync reads answer the same on every engine', () => {
+
+  parityTest('autopilot marks a source claimed before activation as pending, from its typed binding', {
+    methods: ['writerReleaseStore', 'worktreeClaimStore'],
+  }, async (engine, backend) => {
+    await (await engine.writerReleaseStore()).setBrainEnabled(false);
+    for (const id of ['swap-bound-b', 'swap-bound-a']) {
+      await seedSourceBinding(engine, id, await seedSource(engine, backend, id), await seedWorktree(engine));
+    }
+    const pending = [...await loadActivationPendingSourceIds(engine)].sort();
+    expect(pending).toEqual(['swap-bound-a', 'swap-bound-b']);
+    return pending;
+  });
+});

@@ -1,0 +1,24 @@
+
+import { describe, expect } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { readRequestIndexStates } from '../../src/core/persistence/checkpoint-validation.ts';
+import { requestIndexesCheck } from '../../src/commands/doctor/checks/persistence-requests.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+describe('engine parity: request index states', () => {
+  parityTest('the online-built request indexes read valid, in order, and doctor persistence_request_indexes reports them healthy', {
+    methods: ['readRequestIndexStates'],
+  }, async (engine) => {
+    const states = await readRequestIndexStates(engine);
+    const raw = await engine.readRequestIndexStates(states.map(s => s.name).reverse());
+    const check = await requestIndexesCheck(engine);
+    const out = { states, rawNames: raw.map(r => r.name), rawValid: raw.map(r => r.valid), check: { name: check.name, status: check.status } };
+    expect(states.length).toBeGreaterThan(0);
+    expect(states.every(s => s.state === 'valid')).toBe(true);
+    expect(out.rawNames).toEqual(states.map(s => s.name).reverse());
+    expect(out.check.status).toBe('ok');
+    return out;
+  });
+});

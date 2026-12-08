@@ -1,0 +1,31 @@
+/** Who lifts or owns an entry. */
+export const PURGE_OWNERS = {
+  /** The page purge port itself: members and sites it serves or has still to serve. */
+  ours: 'lane 13',
+  /** The retention purge's raw-SQL stops (RETENTION_STOPS): moved to lane 4 to land before 2026-11-30. */
+  retention: 'lane 4',
+  /** The receipt reads and probes of the purge verification (facts/purge-verify.ts). */
+  receipts: 'lane 13 step 3',
+  /** The receipt's four reads (source-prose scan, source path, purge request, purge effects): rust-engine/rust-5a 90e7bea933 (not merged here). */
+  receiptReads: 'lane 4 (rust-5a 90e7bea933)',
+  /** The recorded-value probe of the receipt's ledger report: rust-engine/rust-belief-purge e211982aba serves it (carried here). */
+  beliefProbe: 'lane 3 (rust-belief-purge e211982aba)',
+  /** The fact-context probe of the receipt's ledger report. */
+  factContextProbe: 'lane 4 (rust-5a 90e7bea933)',
+  /** The online-built request index read: a typed member (engine-sql/doctor-persistence.ts) whose Rust store answers every index as valid. */
+  requestIndexes: 'lane 14',
+  /** The fact purge's transaction statements and receipt counts: rust-engine/rust-5a bc4cc890fe serves them (not merged here); see fact-purge-path-members.ts. */
+  factPurgeTx: 'lane 4 (rust-5a bc4cc890fe)',
+  /** The segmented rewrite statements and their chunk probes, typed and served on Rust by segmented-staging-2 (34fa27c472): the trunk lead's ruling, Nov 21. */
+  segmentedRewrite: 'trunk (segment-pending-stamp f71c844551, contains 34fa27c472)',
+  /** The belief-ledger half of a purge (belief/purge.ts, belief/preimages.ts): typed members the Rust store serves (rust-engine/purge-ledger-sites). */
+  beliefLedger: 'lane 3 (purge-ledger-sites)',
+} as const;
+
+/**
+ * When another lane's stop is due to lift: the date its serving head reaches this branch's base. The trunk lead's rulings, Nov 21:
+ * the fact purge receipt's ledger reads are due Nov 24; the page receipt reads, the slot-end read and the four page purge
+ * stops served on other branches (request index, origin twin, publication stamp, generation-ledger scrub) are due Nov 25,
+ * the last landing date. The fact purge's transaction statements, served on rust-5a, are due Nov 23 (the step 6 ruling).
+ */
+export const PURGE_DUE = { nov23: '5 PM PST Nov 23', nov24: '5 PM PST Nov 24', nov25: '5 PM PST Nov 25' } as const;

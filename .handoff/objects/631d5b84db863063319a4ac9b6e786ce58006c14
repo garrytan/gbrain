@@ -1,0 +1,623 @@
+{
+  "golden": {
+    "addCodeEdges#resolved+unresolved": {},
+    "addLink#default": {},
+    "addLinksBatch#default": {
+      "raw": 1
+    },
+    "addSynthesisEvidence#default": {},
+    "addTag#default": {
+      "raw": 6,
+      "tx": 1
+    },
+    "addTag#frontmatter": {
+      "raw": 6,
+      "tx": 1
+    },
+    "addTakesBatch#default": {
+      "raw": 1
+    },
+    "addTimelineEntriesBatch#default": {
+      "raw": 1
+    },
+    "addTimelineEntry#default": {},
+    "advanceSourceCommit#clearNewest": {
+      "raw": 1
+    },
+    "advanceSourceCommit#default": {
+      "raw": 1
+    },
+    "advanceSourceCommit#newest": {
+      "raw": 1
+    },
+    "advanceSourcePurgeEpoch#default": {
+      "raw": 1
+    },
+    "advanceSyncCheckpoint#default": {
+      "raw": 1
+    },
+    "batchLoadEmotionalInputs#default": {},
+    "batchLoadEmotionalInputs#slugs": {},
+    "clearCodeEdgesLeavingChunks#default": {},
+    "clearCodeTraversalCache#allSources": {
+      "raw": 1
+    },
+    "clearCodeTraversalCache#sourceId": {
+      "raw": 1
+    },
+    "consolidateFact#default": {},
+    "countChunklessPagesWithContent#default": {},
+    "countChunklessPagesWithContent#sourceId": {},
+    "countDefaultSourceSplit#default": {
+      "raw": 1
+    },
+    "countPagesBy#grouped+since+remote": {},
+    "countPagesBy#totals": {},
+    "countRepoBoundSources#default": {
+      "raw": 1
+    },
+    "countSourcePages#default": {
+      "raw": 1
+    },
+    "countSourcePages#includeDeleted": {
+      "raw": 1
+    },
+    "countStaleChunks#default": {
+      "raw": 1
+    },
+    "countStaleChunks#signature+includeNullSignature": {
+      "raw": 1
+    },
+    "countStaleChunks#signature+sourceId": {
+      "raw": 1
+    },
+    "countStaleFrontmatterKeyPages#default": {},
+    "countStalePagesForExtraction#attendance-blocked+sourceId": {},
+    "countStalePagesForExtraction#attendance-exclude": {},
+    "countStalePagesForExtraction#default": {},
+    "countStalePagesForExtraction#versionTs+sourceId": {},
+    "countStaleTakes#default": {},
+    "countUnconsolidatedFacts#default": {},
+    "createVersion#default": {
+      "raw": 5,
+      "tx": 1
+    },
+    "deleteChunks#default": {},
+    "deleteCodeEdgesForChunks#default": {},
+    "deleteFactsForPage#default": {},
+    "deleteFactsForPage#excludeSourcePrefixes+preserveExpiredLegacy": {},
+    "deletePage#default": {},
+    "deletePages#default": {},
+    "deleteSourceRecord#default": {},
+    "deleteSourceRecord#expiredArchiveOnly": {},
+    "discoverOntologyDimensions#default": {},
+    "discoverOntologyDimensions#sourceIds": {},
+    "expireFact#default": {},
+    "expireFact#supersededBy": {},
+    "findAnomalies#default": {},
+    "findAnomalies#sourceId": {},
+    "findAnomalies#sourceIds": {},
+    "findByTitleFuzzy#default": {},
+    "findByTitleFuzzy#lowSimilarity": {},
+    "findByTitleFuzzy#sourceId": {},
+    "findCandidateDuplicates#default": {},
+    "findCandidateDuplicates#embedding": {},
+    "findDuplicatePage#default": {},
+    "findDuplicatePages#default": {},
+    "findOntologyConflicts#default": {},
+    "findOntologyConflicts#sourceIds+excludePrivate": {},
+    "findOrphanPages#default": {},
+    "findOrphanPages#inbound": {},
+    "findOrphanPages#sourceId": {},
+    "findOrphanPages#sourceIds+excludePrivate": {},
+    "findPages#glob+types+sourceIds+remote": {},
+    "findPages#name": {},
+    "findTrajectory#default": {},
+    "findTrajectory#event": {},
+    "findTrajectory#sourceIds+metric+since+until": {},
+    "getAllSlugs#default": {},
+    "getAllSlugs#sourceId": {},
+    "getBacklinks#default": {},
+    "getBacklinks#excludePrivate": {},
+    "getBacklinks#sourceId": {},
+    "getBacklinks#sourceIds": {},
+    "getCalibrationCurve#allFilters": {},
+    "getCalibrationCurve#default": {},
+    "getCalibrationCurve#sourceId": {},
+    "getCalleesOf#bareFallback": {},
+    "getCalleesOf#chunkId": {},
+    "getCalleesOf#default": {},
+    "getCalleesOf#sourceId": {},
+    "getCallersOf#chunkId": {},
+    "getCallersOf#default": {},
+    "getCallersOf#sourceId": {},
+    "getChunkPage#default": {
+      "raw": 2
+    },
+    "getChunkPage#sourceIds+excludePrivate": {
+      "raw": 2
+    },
+    "getChunkWindows#default": {
+      "raw": 1
+    },
+    "getChunkWindows#scopedPrivateSafe": {
+      "raw": 1
+    },
+    "getChunks#default": {
+      "raw": 2
+    },
+    "getChunks#excludePrivate": {
+      "raw": 2
+    },
+    "getChunks#includeEmbedding": {
+      "raw": 2
+    },
+    "getChunks#includeUnsealed": {
+      "raw": 2
+    },
+    "getChunks#requireSafeChunks": {
+      "raw": 2
+    },
+    "getChunks#sourceIds": {
+      "raw": 2
+    },
+    "getChunksWithEmbeddings#default": {},
+    "getChunksWithEmbeddings#sourceId+includeUnsealed": {},
+    "getCodeTraversalCache#default": {
+      "raw": 1
+    },
+    "getContradictionCacheEntry#default": {},
+    "getEdgesByChunk#default": {},
+    "getEdgesByChunk#in+edgeType": {},
+    "getEdgesByChunk#out": {},
+    "getEmbeddingsByChunkIds#column": {},
+    "getEmbeddingsByChunkIds#default": {},
+    "getFactsHealth#default": {},
+    "getFile#default": {},
+    "getLastSeen#asof+sourceId": {},
+    "getLastSeen#default": {},
+    "getLinks#default": {},
+    "getLinks#excludePrivate": {},
+    "getLinks#sourceId": {},
+    "getLinks#sourceIds": {},
+    "getOnThisDay#date+sourceIds": {},
+    "getOnThisDay#default": {},
+    "getOntology#default": {},
+    "getOntology#sourceIds+excludePrivate": {},
+    "getPage#default": {},
+    "getPage#includeDeleted": {},
+    "getPage#sourceId": {},
+    "getPage#sourceIds": {},
+    "getPageTimestamps#default": {},
+    "getRecentSalience#default": {},
+    "getRecentSalience#slugPrefix+sourceId+recency": {},
+    "getRecentSalience#sourceIds": {},
+    "getScorecard#allFilters": {},
+    "getScorecard#default": {},
+    "getScorecard#sourceId": {},
+    "getSince#default": {},
+    "getSince#kind+sourceId": {},
+    "getSource#default": {
+      "raw": 1
+    },
+    "getTags#default": {},
+    "getTags#excludePrivate+liveOnly": {},
+    "getTags#sourceIds": {},
+    "getTakeEmbeddings#default": {},
+    "getTimeline#default": {},
+    "getTimeline#excludePrivate": {},
+    "getTimeline#sourceId": {},
+    "getTimeline#sourceIds+after+before": {},
+    "getTimelineForDate#default": {},
+    "getTimelineForDate#excludePrivate": {},
+    "getTimelineForDate#sourceIds+excludePrivate": {},
+    "getTimelineForDate#week+sourceId": {},
+    "getVersions#default": {},
+    "getVersions#excludePrivate": {},
+    "getVersions#limit": {},
+    "getVersions#metadataOnly": {},
+    "getVersions#sourceId": {},
+    "getVersions#sourceIds": {},
+    "holdPageEmbedding#default": {
+      "raw": 1
+    },
+    "insertFact#default": {},
+    "insertFact#noEntity": {},
+    "insertFact#supersedeId+embedding": {},
+    "insertFacts#default": {},
+    "insertFacts#deleteForPageFirst": {},
+    "insertSource#default": {},
+    "invalidateContentDriftEmbeddings#default": {
+      "raw": 3,
+      "tx": 1
+    },
+    "invalidateContentDriftEmbeddings#sourceId": {
+      "raw": 3,
+      "tx": 1
+    },
+    "invalidateStaleSignatureEmbeddings#default": {
+      "raw": 3,
+      "tx": 1
+    },
+    "invalidateStaleSignatureEmbeddings#sourceId+includeNullSignature": {
+      "raw": 3,
+      "tx": 1
+    },
+    "isSourceClaimed#default": {
+      "raw": 1
+    },
+    "listActiveSourceConfigs#default": {
+      "raw": 1
+    },
+    "listActiveTakesForPages#allowList": {},
+    "listActiveTakesForPages#default": {},
+    "listAllPageRefs#default": {},
+    "listAllSources#default": {},
+    "listChunklessPagesWithContent#afterPageId+sourceId": {},
+    "listChunklessPagesWithContent#default": {},
+    "listCorpusSample#default": {},
+    "listCorpusSample#seed": {
+      "tx": 1
+    },
+    "listEmbeddingStateRows#default": {
+      "raw": 1
+    },
+    "listEmbeddingStateRows#sourceIds": {
+      "raw": 1
+    },
+    "listEnrichCandidates#default": {},
+    "listEnrichCandidates#owner-contact": {},
+    "listEnrichCandidates#owner-contact-no-owner": {},
+    "listEnrichCandidates#sourceId": {},
+    "listEnrichCandidates#sourceIds+reenrich": {},
+    "listEntityKeyRows#after": {},
+    "listEntityKeyRows#default": {},
+    "listFactsByEntity#allFilters": {},
+    "listFactsByEntity#default": {},
+    "listFactsBySession#allFilters": {},
+    "listFactsBySession#default": {},
+    "listFactsKeyset#default": {},
+    "listFactsKeyset#keyset": {},
+    "listFactsKeyset#strictTime": {},
+    "listFactsSince#allFilters": {},
+    "listFactsSince#default": {},
+    "listFiles#default": {},
+    "listFiles#page_slug": {},
+    "listFilesForPage#default": {},
+    "listImportOriginDirs#default": {
+      "raw": 1
+    },
+    "listKnownNames#person": {},
+    "listKnownNames#remote": {},
+    "listLinkSources#default": {},
+    "listLinkSources#sourceId": {},
+    "listLinkSources#sourceIds": {},
+    "listLocalPathSources#default": {
+      "raw": 1
+    },
+    "listPages#default": {},
+    "listPages#effective_after": {},
+    "listPages#effective_before": {},
+    "listPages#excludePrivate": {},
+    "listPages#includeDeleted": {},
+    "listPages#slugPrefix": {},
+    "listPages#sort": {},
+    "listPages#sourceId": {},
+    "listPages#sourceIds": {},
+    "listPages#tag": {},
+    "listPages#type": {},
+    "listPages#updatedAfterKeyset": {},
+    "listPages#updated_after": {},
+    "listPrefixSampledPages#default": {},
+    "listPrefixSampledPages#sourceIds": {},
+    "listQuarantinedSlugs#default": {
+      "raw": 1
+    },
+    "listSourceIds#default": {
+      "raw": 1
+    },
+    "listSourceLocalPaths#default": {},
+    "listSourcePathPages#default": {
+      "raw": 1
+    },
+    "listSourcePathRows#default": {
+      "raw": 1
+    },
+    "listSourceRoutingRows#default": {
+      "raw": 1
+    },
+    "listStaleChunks#default": {
+      "raw": 1
+    },
+    "listStaleChunks#sourceId": {
+      "raw": 1
+    },
+    "listStaleChunks#updated_desc": {
+      "raw": 1
+    },
+    "listStaleChunks#updated_desc+cursor": {
+      "raw": 1
+    },
+    "listStaleChunks#updated_desc+sourceId": {
+      "raw": 1
+    },
+    "listStaleChunks#updated_desc+sourceId+cursor": {
+      "raw": 1
+    },
+    "listStaleFrontmatterKeyPages#default": {},
+    "listStalePagesForExtraction#afterPageId+versionTs+sourceId": {},
+    "listStalePagesForExtraction#default": {},
+    "listStaleSyncSourceIds#default": {
+      "raw": 1
+    },
+    "listStaleTakes#default": {},
+    "listSupersessions#default": {},
+    "listSupersessions#since+visibility": {},
+    "listTakes#default": {},
+    "listTakes#sourceId": {},
+    "listTakes#sourceIds+excludePrivate": {},
+    "loadContradictionsTrend#default": {},
+    "lockAllSourceRows#share": {
+      "raw": 1
+    },
+    "lockAllSourceRows#update": {
+      "raw": 1
+    },
+    "lockPageKeys#default": {
+      "raw": 4,
+      "tx": 1
+    },
+    "lockSourceForUpdate#default": {
+      "raw": 1
+    },
+    "lockSourceRow#default": {
+      "raw": 1
+    },
+    "markPagesAttendanceBlocked#default": {},
+    "markPagesExtractedBatch#default": {},
+    "markSourceSynced#default": {
+      "raw": 1
+    },
+    "mergeOntologyFact#corroborate": {},
+    "mergeOntologyFact#insert": {},
+    "mergeOntologyFact#supersede": {},
+    "migrateFactsToCanonical#default": {
+      "raw": 1
+    },
+    "purgeDeletedPages#default": {},
+    "purgeDeletedPages#dryRun": {},
+    "putCodeTraversalCache#default": {
+      "raw": 1
+    },
+    "putContradictionCacheEntry#default": {},
+    "putPage#blankBody": {
+      "raw": 5,
+      "tx": 1
+    },
+    "putPage#default": {
+      "raw": 5,
+      "tx": 1
+    },
+    "putPage#expectedRevision": {
+      "raw": 5,
+      "tx": 1
+    },
+    "readEmbeddingStateCounts#full": {
+      "raw": 1
+    },
+    "readEmbeddingStateCounts#full+sourceIds": {
+      "raw": 1
+    },
+    "readEmbeddingStateCounts#ops": {
+      "raw": 1
+    },
+    "readFirstSourceId#default": {
+      "raw": 1
+    },
+    "readLiveIdentityHolders#default": {
+      "raw": 1
+    },
+    "readPageIdentity#default": {
+      "raw": 1
+    },
+    "readPageSizeRows#default": {
+      "raw": 1
+    },
+    "readPageSizeRows#slugs": {
+      "raw": 1
+    },
+    "readPageSnapshot#default": {},
+    "readPageSnapshot#sourceId": {},
+    "readPageSnapshotsBatch#default": {},
+    "readReasonPurgeTombstones#default": {
+      "raw": 1
+    },
+    "readReasonPurgeTombstones#pair": {
+      "raw": 1
+    },
+    "readRenameIdentityRows#default": {
+      "raw": 1
+    },
+    "readSoleSourceId#default": {
+      "raw": 1
+    },
+    "readSourceChunkerVersion#default": {
+      "raw": 1
+    },
+    "readSourceDeleteImpact#default": {},
+    "readSourceLastCommit#default": {
+      "raw": 1
+    },
+    "readSourceRow#default": {
+      "raw": 1
+    },
+    "readSourcesNotReadable#default": {
+      "raw": 1
+    },
+    "readSourcesNotReadable#factsFloor": {
+      "raw": 1
+    },
+    "refreshPageBody#default": {},
+    "removeLink#default": {},
+    "removeLink#linkSource": {},
+    "removeLink#linkType": {},
+    "removeLink#linkType+linkSource": {},
+    "removeLinksByPagesAndSource#default": {
+      "raw": 1
+    },
+    "removeTag#default": {
+      "raw": 5,
+      "tx": 1
+    },
+    "renameSource#default": {},
+    "replaceDerivedLinks#default": {
+      "raw": 12,
+      "tx": 1
+    },
+    "replaceDerivedLinksBatch#default": {
+      "raw": 12,
+      "tx": 1
+    },
+    "resolveSlugWithAlias#default": {},
+    "resolveSlugWithAliasDetailed#default": {},
+    "resolveSlugWithAliasDetailed#excludePrivate": {},
+    "resolveSlugs#exactHit": {},
+    "resolveSlugs#excludePrivate": {},
+    "resolveSlugs#fuzzy": {},
+    "resolveSlugs#sourceId": {},
+    "resolveSlugs#sourceIds": {},
+    "resolveSlugsByPaths#default": {},
+    "resolveTake#default": {},
+    "restorePage#default": {
+      "raw": 1,
+      "tx": 1
+    },
+    "restorePage#sourceId": {
+      "raw": 1,
+      "tx": 1
+    },
+    "revertToVersion#default": {},
+    "revertToVersion#sourceId": {},
+    "sampleDefaultHashTwinSlugs#default": {
+      "raw": 1
+    },
+    "sampleImportedDirSlugs#default": {
+      "raw": 1
+    },
+    "sealChunks#default": {
+      "raw": 4,
+      "tx": 1
+    },
+    "sealChunks#expectedRevision": {
+      "raw": 4,
+      "tx": 1
+    },
+    "searchKeyword#cjk": {
+      "raw": 2,
+      "tx": 1
+    },
+    "searchKeyword#cjk+sourceIds+detailLow": {
+      "raw": 2,
+      "tx": 1
+    },
+    "searchKeywordChunks#cjk": {
+      "raw": 1,
+      "tx": 1
+    },
+    "searchKeywordChunks#cjk+sourceId": {
+      "raw": 1,
+      "tx": 1
+    },
+    "searchTakes#default": {},
+    "searchTakes#sourceId": {},
+    "searchTakes#sourceIds+excludePrivate": {},
+    "searchTakesVector#default": {},
+    "searchTakesVector#sourceId": {},
+    "searchTakesVector#sourceIds+excludePrivate": {},
+    "setEmotionalWeightBatch#default": {},
+    "setEmotionalWeightBatch#empty": {},
+    "setPageAliases#default": {
+      "raw": 6,
+      "tx": 1
+    },
+    "setPageAliases#empty": {
+      "raw": 5,
+      "tx": 1
+    },
+    "setPageEmbeddingSignature#default": {},
+    "setSourceChunkerVersion#default": {
+      "raw": 1
+    },
+    "softDeletePage#default": {},
+    "softDeletePage#sourceId": {},
+    "softDeletePages#default": {},
+    "stripStaleFrontmatterKeys#default": {},
+    "sumStaleChunkChars#default": {
+      "raw": 1
+    },
+    "sumStaleChunkChars#signature": {
+      "raw": 1
+    },
+    "supersedeTake#default": {},
+    "sweepContradictionCache#default": {},
+    "traverseGraph#default": {},
+    "traverseGraph#excludePrivate": {},
+    "traverseGraph#frontierCap": {},
+    "traverseGraph#sourceId": {},
+    "traverseGraph#sourceIds": {},
+    "traversePaths#default": {},
+    "traversePathsDetailed#both": {},
+    "traversePathsDetailed#both+sourceIds+excludePrivate": {},
+    "traversePathsDetailed#default": {},
+    "traversePathsDetailed#in": {},
+    "traversePathsDetailed#out+sourceId+linkType": {},
+    "updatePageContextualRetrievalState#default": {},
+    "updateSlug#moved": {
+      "raw": 19,
+      "tx": 1
+    },
+    "updateSlug#noop": {
+      "raw": 2,
+      "tx": 1
+    },
+    "updateSourceConfig#default": {},
+    "updateTake#default": {},
+    "updateTake#weight": {},
+    "updateTakeEmbeddings#default": {
+      "raw": 1
+    },
+    "upsertChunks#default": {
+      "raw": 4,
+      "tx": 1
+    },
+    "upsertChunks#embedding": {
+      "raw": 4,
+      "tx": 1
+    },
+    "upsertChunks#embeddingColumn": {
+      "raw": 4,
+      "tx": 1
+    },
+    "upsertChunks#empty": {
+      "raw": 4,
+      "tx": 1
+    },
+    "upsertChunks#expectedRevision": {
+      "raw": 4,
+      "tx": 1
+    },
+    "upsertEventProjection#default": {},
+    "upsertFile#default": {},
+    "writeContradictionsRun#default": {},
+    "writeReasonPurgeTombstones#default": {
+      "raw": 1
+    },
+    "writeSourceSyncHeartbeat#default": {
+      "raw": 1
+    },
+    "writeSourceUpstreamObservation#default": {
+      "raw": 1
+    }
+  },
+  "normalizer": "gauge-acquires-by-case-v1"
+}

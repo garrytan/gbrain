@@ -1,0 +1,18 @@
+/** Existing admission-source parity case, staged with its production reader. The complete write-misc suite arrives at its original floor. */
+import { expect } from 'bun:test';
+import { createSource, parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+const { parityTest } = parityArms(testBackends());
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  parityTest('readAdmissionSource reads config kind and role as text; no guest row joins an ordinary source', { methods: ['readAdmissionSource'] }, async (engine, backend) => {
+    await createSource(engine, backend, 'alpha', { kind: 'notes', role: 7 }, '/var/tmp/alpha-root');
+    const alpha = await engine.readAdmissionSource('alpha');
+    const plain = await engine.readAdmissionSource('default');
+    const missing = await engine.readAdmissionSource('no-such-source');
+    expect(alpha?.kind).toBe('notes');
+    expect(alpha?.role).toBe('7');
+    expect(missing).toBeNull();
+    const view = (row: typeof alpha) => row && (expect(row.incarnation).toMatch(UUID), { ...row, incarnation: 'uuid' });
+    return { alpha: view(alpha), plain: view(plain), missing };
+  });
+

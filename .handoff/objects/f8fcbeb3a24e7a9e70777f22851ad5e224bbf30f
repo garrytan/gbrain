@@ -1,0 +1,64 @@
+
+import { describe, expect } from 'bun:test';
+import type { NewFact } from '../../src/core/engine.ts';
+import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../../src/core/facts/audit-sources.ts';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const ALICE = 'people/alice-example';
+const at = (day: string) => new Date(`${day}T10:00:00Z`);
+
+const SCOPE = { sourceIds: ['default'], worldOnly: false, excludePrivate: false };
+const day = (d: Date | string | null | undefined) => d == null ? null : new Date(d).toISOString().slice(0, 10);
+
+describe('engine parity: a slot that ends at a later unslotted transition (GST-5166)', () => {
+
+  parityTest('readUnslottedTransitionRows reads the unslotted conversation facts with a transition cue, by date floor, entity and limit', {
+    methods: ['putPage', 'insertFacts', 'readUnslottedTransitionRows'],
+  }, async engine => {
+    await engine.putPage(ALICE, { type: 'person' as const, title: 'Alice Example', compiled_truth: 'Alice Example is a person.', timeline: '' });
+    let n = 0;
+    const put = async (fact: string, d: string, extra: Partial<NewFact> = {}): Promise<number> => {
+      n += 1;
+      const r = await engine.insertFacts([{
+        fact, entity_slug: ALICE, kind: 'event', visibility: 'world', source: `${CONVERSATION_FACTS_SOURCE_PREFIX}:test`, embedding: null,
+        valid_from: at(d), row_num: n, source_markdown_slug: `meetings/chat-${n}`, ...extra,
+      } as NewFact & { row_num: number; source_markdown_slug: string }], { source_id: 'default' });
+      return r.ids[0]!;
+    };
+    const early = await put('Alice Example started a new job at Org Z.', '2024-12-01');
+    const first = await put('Alice Example moved to City A.', '2025-01-10');
+    await put('Alice Example likes tea.', '2025-02-01');
+    await put('Alice Example joined Org B.', '2025-03-01', { attributed_to: 'assistant' });
+    await put('Alice Example changed teams.', '2025-03-15', { kind: 'preference' });
+    await put('Alice Example relocated to City C.', '2025-04-01', { source: 'manual' });
+    const promoted = await put('Alice Example was promoted.', '2025-05-01');
+    const switched = await put('Alice Example SWITCHED employers.', '2025-06-01', { attributed_to: 'other' });
+    await put('Alice Example works at Org A.', '2025-06-02', { dimension: 'employer', value: 'Org A' } as Partial<NewFact>);
+    const bob = await put('Bob Example moved to City D.', '2025-02-10', { entity_slug: 'people/bob-example' });
+    const pair = (entity_slug: string) => ({ source_id: 'default', entity_slug });
+    const view = (rows: Array<{ id: number; entity_slug: string; valid_from: Date | string | null; source_markdown_slug: string | null; fact: string; attributed_to?: string | null; kind?: string | null }>) =>
+      rows.map(r => ({ entity_slug: r.entity_slug, valid_from: day(r.valid_from), source_markdown_slug: r.source_markdown_slug, fact: r.fact, attributed_to: r.attributed_to ?? null, kind: r.kind ?? null }));
+    const raw = {
+      all: await engine.readUnslottedTransitionRows({ scope: SCOPE, entities: [pair(ALICE)] }),
+      floor: await engine.readUnslottedTransitionRows({ scope: SCOPE, entities: [pair(ALICE)], minValidFrom: at('2025-01-10') }),
+      newestPerEntity: await engine.readUnslottedTransitionRows({ scope: SCOPE, entities: [pair(ALICE), pair('people/bob-example'), pair(ALICE)], limit: 1 }),
+    };
+    // Fact ids are engine-local, so the rows are compared without them and the ids against this engine's own inserts.
+    expect(raw.all.map(r => r.id)).toEqual([early, first, promoted, switched]);
+    expect(raw.floor.map(r => r.id)).toEqual([promoted, switched]);
+    expect(raw.newestPerEntity.map(r => r.id)).toEqual([bob, switched]);
+    const got = {
+      all: view(raw.all), floor: view(raw.floor), newestPerEntity: view(raw.newestPerEntity),
+      none: await engine.readUnslottedTransitionRows({ scope: SCOPE, entities: [pair('people/nobody')] }),
+      otherSource: await engine.readUnslottedTransitionRows({ scope: { ...SCOPE, sourceIds: ['other'] }, entities: [pair(ALICE)] }),
+      noEntities: await engine.readUnslottedTransitionRows({ scope: SCOPE, entities: [] }),
+    };
+    expect(got.none).toEqual([]);
+    expect(got.otherSource).toEqual([]);
+    expect(got.noEntities).toEqual([]);
+    return got;
+  });
+});

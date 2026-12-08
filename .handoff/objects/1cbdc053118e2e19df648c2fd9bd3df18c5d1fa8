@@ -1,0 +1,54 @@
+
+import { describe, expect } from 'bun:test';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const at = (iso: string) => new Date(iso);
+
+describe('engine parity: ontology re-key and repair statements', () => {
+  const VALID_FROM = '2026-01-01T00:00:00Z';
+  const obs = (entitySlug: string, dimension: string, value: string, source: string, validFrom = VALID_FROM) =>
+    ({ entitySlug, dimension, value, source, validFrom, sourceId: 'default' });
+  const factsOf = async (engine: BrainEngine, slug: string) => (await engine.listFactsByEntity('default', slug)).map(f => f.fact);
+
+  parityTest('a re-key drops the observation the move would duplicate; a conversation slot loses and keeps its row', {
+    methods: ['mergeOntologyFact', 'insertFacts', 'listFactsByEntity', 'listRekeyLosers', 'repointSupersededToKept', 'clearOntologySlots', 'deleteRekeyLosers'],
+  }, async (engine) => {
+    // An ontology observation on the old entity, and a conversation fact on the new one holding the same key.
+    const old = await engine.mergeOntologyFact(obs('people/dan-old-example', 'location', 'Lisbon', 'meetings/chat-a'));
+    await engine.insertFacts([{ fact: 'Dan lives in Lisbon.', entity_slug: 'people/dan-example', kind: 'fact', visibility: 'private',
+      source: 'cli:extract-conversation-facts', source_markdown_slug: 'meetings/chat-a', row_num: 1, valid_from: at(VALID_FROM), dimension: 'location', value: 'Lisbon' } as never], { source_id: 'default' });
+    const conversation = (await engine.listFactsByEntity('default', 'people/dan-example'))[0]!;
+    const move = { where: 'f.entity_slug = $2', entity: '$3::text', sms: 'f.source_markdown_slug', params: ['people/dan-old-example', 'people/dan-example'] as [unknown, unknown] };
+    const losers = await engine.listRekeyLosers('default', move);
+    const named = losers.map(l => [Number(l.id) === Number(conversation.id) ? 'conversation fact' : 'ontology fact', Number(l.keep) === Number(old.factId) ? 'ontology fact' : 'other']);
+    await engine.clearOntologySlots(losers.map(l => Number(l.id)));
+    await engine.deleteRekeyLosers(losers.map(l => Number(l.id)));
+    const out: Record<string, unknown> = { named, oldAfter: await factsOf(engine, 'people/dan-old-example'), newAfter: await factsOf(engine, 'people/dan-example') };
+
+    // Two ontology observations: the move's own row loses to the one already at the target, and supersession follows the survivor.
+    const first = await engine.mergeOntologyFact(obs('people/eve-old-example', 'location', 'Lisbon', 'meetings/chat-b', '2026-01-01T00:00:00Z'));
+    const second = await engine.mergeOntologyFact(obs('people/eve-old-example', 'location', 'Porto', 'meetings/chat-b', '2026-02-01T00:00:00Z'));
+    const target = await engine.mergeOntologyFact(obs('people/eve-example', 'location', 'Porto', 'meetings/chat-b', '2026-02-01T00:00:00Z'));
+    const eveMove = { where: 'f.entity_slug = $2', entity: '$3::text', sms: 'f.source_markdown_slug', params: ['people/eve-old-example', 'people/eve-example'] as [unknown, unknown] };
+    const eveLosers = await engine.listRekeyLosers('default', eveMove);
+    out.eveLosers = eveLosers.map(l => [Number(l.id) === Number(second.factId) ? 'moving Porto' : 'other', Number(l.keep) === Number(target.factId) ? 'target Porto' : 'other']);
+    await engine.repointSupersededToKept(eveLosers.map(l => Number(l.id)), eveLosers.map(l => Number(l.keep)));
+    await engine.clearOntologySlots(eveLosers.map(l => Number(l.id)));
+    await engine.deleteRekeyLosers(eveLosers.map(l => Number(l.id)));
+    const left = await engine.listFactsByEntity('default', 'people/eve-old-example');
+    out.eveOld = left.map(f => [f.fact, f.superseded_by === null ? null : Number(f.superseded_by) === Number(target.factId) ? 'target Porto' : 'other']);
+    out.eveTarget = await factsOf(engine, 'people/eve-example');
+    out.nothingToDrop = (await engine.listRekeyLosers('default', { ...eveMove, params: ['people/nobody', 'people/eve-example'] })).length;
+    expect(first.factId).not.toBeNull();
+    expect(out).toMatchObject({
+      named: [['conversation fact', 'ontology fact']],
+      oldAfter: ['location: Lisbon'], newAfter: ['Dan lives in Lisbon.'],
+      eveLosers: [['moving Porto', 'target Porto']], nothingToDrop: 0,
+    });
+    return out;
+  });
+});

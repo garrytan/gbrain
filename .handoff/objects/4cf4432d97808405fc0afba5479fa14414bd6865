@@ -1,0 +1,35 @@
+
+import { describe, expect } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const note = (slug: string, type = 'note') => ({ type: type as never, title: slug, compiled_truth: `${slug} body.`, timeline: '' });
+
+describe('engine parity: the twin merge on every engine', () => {
+
+  parityTest('recordRenameAlias records the rename in the slug aliases, repoints the aliases of the old slug and drops one named like the new slug', {
+    methods: ['putPage', 'updateSlug', 'listSlugAliases', 'transaction', 'recordRenameAlias', 'resolveSlugWithAlias'], timeout: 60_000,
+  }, async engine => {
+    const note = (slug: string) => ({ type: 'note' as never, title: slug, compiled_truth: `${slug} body.`, timeline: '' });
+    await engine.putPage('rename/one', note('rename/one'), { sourceId: 'default' });
+    expect(await engine.updateSlug('rename/one', 'rename/two', { sourceId: 'default' })).toBe(1);
+    const aliases = async () => (await engine.listSlugAliases('default')).map(a => `${a.alias_slug} > ${a.canonical_slug}`).sort();
+    const first = await aliases();
+    // A merge records the twin's slug as an alias of the survivor and repoints what named the twin.
+    await engine.transaction(tx => tx.recordRenameAlias('default', 'rename/two', 'rename/three'));
+    const second = await aliases();
+    // An alias spelled like the new slug is dropped: a live page owns that slug now.
+    await engine.transaction(tx => tx.recordRenameAlias('default', 'rename/three', 'rename/one'));
+    const third = await aliases();
+    await engine.transaction(tx => tx.recordRenameAlias('default', 'rename/same', 'rename/same'));
+    const unchanged = await aliases();
+    const resolved = await engine.resolveSlugWithAlias('rename/two', 'default');
+    const answer = { first, second, third, unchanged, resolved };
+    expect(answer.first).toEqual(['rename/one > rename/two']);
+    expect(answer.unchanged).toEqual(answer.third);
+    return answer;
+  });
+});
+

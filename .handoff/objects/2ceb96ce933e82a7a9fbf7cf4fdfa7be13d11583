@@ -1,0 +1,36 @@
+
+import { describe, expect } from 'bun:test';
+import { archiveSource, createSource, parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+describe('engine parity: memory mutation reads', () => {
+  parityTest('readSourceWriteRow and readSourceLocalPath read the source row a memory write admits against [partition: readSourceWriteRow]',
+    { methods: ["readSourceWriteRow"] }, async (engine, backend) => {
+      await createSource(engine, backend, 'kinded', { kind: 'memory', role: 'scope', other: 1 }, '/var/brain/kinded');
+      await createSource(engine, backend, 'odd', { kind: 3, role: null });
+      await createSource(engine, backend, 'shelved', {}, '/var/brain/shelved');
+      await archiveSource(engine, backend, 'shelved');
+      const row = async (id: string) => {
+        const r = await engine.readSourceWriteRow(id);
+        if (!r) return r;
+        expect(typeof r.incarnation).toBe('string');
+        expect(r.incarnation.length).toBeGreaterThan(0);
+        expect((await engine.readSourceWriteRow(id))!.incarnation).toBe(r.incarnation);
+        return { ...r, incarnation: 'stable' };
+      };
+      const out = {
+kinded: await row('kinded'),
+odd: await row('odd'),
+shelved: await row('shelved'),
+default: await row('default'),
+unknown: await row('no-such-source')
+};
+      expect(out.kinded).toEqual({ incarnation: 'stable', archived: false, local_path: '/var/brain/kinded', kind: 'memory', role: 'scope' });
+      expect(out.odd).toEqual({ incarnation: 'stable', archived: false, local_path: null, kind: '3', role: null });
+      expect(out.shelved!.archived).toBe(true);
+      expect(out.unknown).toBeNull();
+      return out;
+    });
+});

@@ -1,0 +1,25 @@
+
+import { describe, expect } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { isFactWithdrawn } from '../../src/core/facts/withdrawal.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const SRC = 'default';
+const T1 = '2026-03-01T10:00:00.000Z';
+const OGHAM = '\u1680';
+
+describe('engine parity: a ledger row of one spelling never reaches a U+1680 spelling', () => {
+
+  parityTest('a withdrawal of "X Y" is not a withdrawal of "X\\u1680Y" for a writer', { methods: ['insertFactWithdrawal', 'isFactWithdrawn'] }, async (engine) => {
+    const spaced = 'Gamma withdrawn claim', ogham = `Gamma${OGHAM}withdrawn claim`;
+    await engine.insertFactWithdrawal(SRC, 'world', spaced, '*', T1);
+    const withdrawn = {
+      spaced: await isFactWithdrawn(engine, SRC, 'world', spaced, 'people/gamma'),
+      ogham: await isFactWithdrawn(engine, SRC, 'world', ogham, 'people/gamma'),
+    };
+    expect(withdrawn).toEqual({ spaced: true, ogham: false });
+    return withdrawn;
+  });
+});

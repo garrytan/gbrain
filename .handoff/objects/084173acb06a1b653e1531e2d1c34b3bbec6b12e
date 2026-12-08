@@ -1,0 +1,40 @@
+import { expect } from 'bun:test';
+
+import { describe } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+const PURGE = '00000000-0000-4000-8000-0000000000c1';
+
+describe('engine parity: belief ledger writes', () => {
+
+  parityTest(
+    'readBeliefTombstones finds a fact purge tombstone by fingerprint, alongside a take one (tombstones seeded through insertFactPurge until the Rust purge commit writes them)',
+    { methods: ['insertFactPurge', 'insertTakePurge', 'readBeliefTombstones'] },
+    async (engine) => {
+      await engine.insertFactPurge({ sourceId: 'default', visibility: 'world', subject: '*', factHash: 'fp1', requestId: PURGE, actor: 'owner:local', reason: 'parity' });
+      await engine.insertTakePurge({ sourceId: 'default', subject: 'notes/a', claimHash: 'tp1', requestId: PURGE });
+      return {
+        both: (await engine.readBeliefTombstones('default', ['fp1', 'fp2'], ['tp1'])).sort(),
+        takesOnly: await engine.readBeliefTombstones('default', [], ['tp1']),
+      };
+    },
+  );
+
+
+  parityTest(
+    'the pre-v353 fingerprint probes find no claim that holds no character the folds disagree on, and no tombstone for an empty probe list [partition: readLegacyClaimFingerprints]',
+    { methods: ["readLegacyClaimFingerprints"] },
+    async (engine) => {
+      const got = {
+none: await engine.readLegacyClaimFingerprints('default', ['Acme will win the market', 'a b']),
+empty: await engine.readLegacyClaimFingerprints('default', [])
+};
+      expect(got).toEqual({ none: [], empty: [] });
+      return got;
+    },
+  );
+});
+
+

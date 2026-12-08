@@ -1,0 +1,59 @@
+
+import { describe, expect } from 'bun:test';
+import { createSource, parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+describe('persistence binding listings sort source ids by byte', () => {
+});
+
+describe('persistence doctor groupings sort source ids and codes by byte', () => {
+});
+
+describe('moved-checkout members and topology refusals name sources by byte', () => {
+});
+
+describe('purge reads sort tombstones and park records by byte', () => {
+});
+
+describe('the reconcile audit pages by byte slug', () => {
+});
+
+describe('origin reads sort source ids by byte', () => {
+  const page = (slug: string) => ({ type: 'note' as const, title: slug, compiled_truth: `body of ${slug}`, timeline: '' });
+});
+
+describe('the revival read sorts sources by byte', () => {
+  parityTest('listRevivalPages lists the tombstones of a slug by byte source id, of one source when named', {
+    methods: ['putPage', 'softDeletePage', 'listRevivalPages'],
+  }, async (engine, backend) => {
+    for (const id of ['ab', 'a-z', 'live']) {
+      await createSource(engine, backend, id);
+      await engine.putPage('notes/revived', { type: 'note', title: 'revived', compiled_truth: 'x', timeline: '' }, { sourceId: id });
+      if (id !== 'live') await engine.softDeletePage('notes/revived', { sourceId: id });
+    }
+    const all = (await engine.listRevivalPages('notes/revived', null)).map(row => row.source_id);
+    const one = (await engine.listRevivalPages('notes/revived', 'ab')).map(row => row.source_id);
+    const live = await engine.listRevivalPages('notes/revived', 'live');
+    expect(all).toEqual(['a-z', 'ab']);
+    expect({ one, live: live.length }).toEqual({ one: ['ab'], live: 0 });
+    return { all, one, live: live.length };
+  });
+});
+
+describe('manual link reads sort text keys by byte', () => {
+  const page = (slug: string) => ({ type: 'note' as const, title: slug, compiled_truth: `body of ${slug}`, timeline: '' });
+  const SRC = 'lk';
+});
+
+describe('moved-page verdicts sort the pages they name by byte', () => {
+  const page = (slug: string) => ({ type: 'note' as const, title: slug, compiled_truth: `body of ${slug}`, timeline: '' });
+  const SRC = 'mv';
+});
+
+describe('checkpoint and receipt listings sort their text keys by byte', () => {
+});
+
+describe('a worktree refresh orders its member sources by byte', () => {
+});

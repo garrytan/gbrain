@@ -1,0 +1,22 @@
+
+import { describe, expect } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+describe('doctor reads, second set', () => {
+  parityTest(
+    'the access, token, OAuth, decide, chronicle, feedback, belief and volunteer reads answer empty on a fresh brain [partition: isAccessStateUnreadable, listAccessMemberRows]',
+    { methods: ["isAccessStateUnreadable","listAccessMemberRows"] },
+    async (engine) => {
+      const answers = {
+unreadable: await engine.isAccessStateUnreadable(),
+members: await engine.listAccessMemberRows(true),
+liveMembers: await engine.listAccessMemberRows(false)
+};
+      expect(answers.unreadable).toBe(false);
+      return answers;
+    },
+  );
+});

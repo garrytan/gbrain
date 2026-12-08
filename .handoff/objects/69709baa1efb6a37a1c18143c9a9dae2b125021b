@@ -1,0 +1,244 @@
+
+
+
+import { describe, expect } from 'bun:test';
+import { createSource, parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { fenceReadOf } from '../../src/core/generations/fence.ts';
+import { projectFactFenceGeneration } from '../../src/core/generations/adapters/fact-rows.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { listHostConsumers, probeLiveFullConsumer, startConsumerHeartbeat } from '../../src/core/persistence/consumer-heartbeat.ts';
+
+const { parityTest } = parityArms(testBackends());
+const PRINCIPAL = { kind: 'local_cli', id: 'parity-writer' };
+const KEYS = ['principal:local_cli:parity-writer', 'brain'];
+const REQUEST = 'b0000000-0000-4000-8000-0000000000b1';
+const TOKEN = 'c0000000-0000-4000-8000-0000000000c1';
+
+/** The insert one parity request uses; `requestId` and `state` vary per case. */
+const insertRow = (incarnation: string, requestId = REQUEST) => ({
+  principalKind: PRINCIPAL.kind, principalId: PRINCIPAL.id, requestId, operation: 'put_page', sourceId: 'default',
+  sourceIncarnation: incarnation, pageId: null, slug: 'notes/parity-example', worktreeId: null, topologyGeneration: null,
+  digest: 'd'.repeat(64), intent: { kind: 'put_page', slug: 'notes/parity-example' }, authority: { scopes: ['write'] }, intentBytes: 100,
+  terminalReservation: 4096, targetKind: 'page', protocolVersion: 1, admitterVersion: 'parity', admitterHostId: null, counterKeys: KEYS,
+  clientRequestId: null, state: 'queued' as const, deferredRefreshId: null,
+});
+
+/** Admits one queued request outside a transaction, as each member runs on its own; returns its journal id. */
+async function admitDirect(engine: BrainEngine, requestId = REQUEST): Promise<string> {
+  const source = await engine.readSourceMembership('default');
+  await engine.lockPersistenceCounters(KEYS);
+  return (await engine.insertWriteRequest(insertRow(source!.incarnation, requestId))).id;
+}
+
+describe('engine parity: write journal', () => {
+
+  parityTest('readWriteWatermarkRow reads the sync point and the outstanding requests of the source incarnation', {
+    methods: ['readWriteWatermarkRow', 'readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest'],
+  }, async (engine) => {
+    const read = async (id: string) => {
+      const row = await engine.readWriteWatermarkRow(id);
+      return { ...row, pending_min: row.pending_min == null ? null : Number(row.pending_min), pending_count: Number(row.pending_count),
+        pending_since: row.pending_since != null, newest_sequence: row.newest_sequence == null ? null : Number(row.newest_sequence) };
+    };
+    const empty = { last_commit: null, last_sync_at: null, pending_min: null, pending_count: 0, pending_since: false, newest_sequence: null };
+    const before = await read('default');
+    const absent = await read('no-such-source');
+    expect(before).toEqual(empty);
+    expect(absent).toEqual(empty);
+    await admitDirect(engine);
+    const queued = await read('default');
+    const absentAfter = await read('no-such-source');
+    expect(queued).toMatchObject({ pending_count: 1, pending_since: true, newest_sequence: null });
+    expect(queued.pending_min).not.toBeNull();
+    expect(absentAfter).toEqual({ ...empty, newest_sequence: queued.pending_min });
+    return { before, absent, queued, absentAfter };
+  });
+
+  parityTest('readSourceCheckoutRoot reads the source incarnation and its own path when this host binds no checkout', {
+    methods: ['readSourceCheckoutRoot', 'readSourceMembership'],
+  }, async (engine, backend) => {
+    const membership = await engine.readSourceMembership('default');
+    const own = await engine.readSourceCheckoutRoot('default', null);
+    expect(own).toEqual({ incarnation: membership!.incarnation, root: null });
+    await createSource(engine, backend, 'rooted', {}, '/var/tmp/parity-rooted');
+    const rooted = await engine.readSourceCheckoutRoot('rooted', '00000000-0000-4000-8000-000000000001');
+    expect(rooted?.root).toBe('/var/tmp/parity-rooted');
+    const absent = await engine.readSourceCheckoutRoot('no-such-source', null);
+    expect(absent).toBeNull();
+    return { own: own && { root: own.root }, rooted: rooted && { root: rooted.root }, absent };
+  });
+
+  parityTest('readUnembeddedPageSummary counts the live pages of one source with a chunk that has no vector, skipping embed_skip', {
+    methods: ['readUnembeddedPageSummary', 'putPage', 'sealChunks'],
+  }, async (engine, backend) => {
+    const read = async (id: string) => {
+      const row = await engine.readUnembeddedPageSummary(id, 'embedding');
+      return { pages: Number(row.pages), oldest: row.oldest instanceof Date, held: Number(row.held) };
+    };
+    const before = await read('default');
+    expect(before).toEqual({ pages: 0, oldest: false, held: 0 });
+    const note = (slug: string, frontmatter: Record<string, unknown> = {}, sourceId?: string) =>
+      engine.putPage(slug, { type: 'note', title: slug, compiled_truth: slug, timeline: '', frontmatter }, sourceId ? { sourceId } : undefined);
+    await createSource(engine, backend, 'elsewhere');
+    await note('notes/waiting');
+    await engine.sealChunks('notes/waiting', [{ chunk_index: 0, chunk_text: 'waiting', chunk_source: 'compiled_truth' }]);
+    await note('notes/skipped', { embed_skip: { reason: 'manual' } });
+    await engine.sealChunks('notes/skipped', [{ chunk_index: 0, chunk_text: 'skipped', chunk_source: 'compiled_truth' }]);
+    await note('notes/other', {}, 'elsewhere');
+    await engine.sealChunks('notes/other', [{ chunk_index: 0, chunk_text: 'other', chunk_source: 'compiled_truth' }], { sourceId: 'elsewhere' });
+    const after = await read('default');
+    expect(after).toEqual({ pages: 1, oldest: true, held: 0 });
+    const absent = await read('no-such-source');
+    expect(absent).toEqual({ pages: 0, oldest: false, held: 0 });
+    return { before, after, absent };
+  });
+
+  parityTest('forgetting a fact reprojects its page\'s facts fence: the generation key lock, then the generation read', {
+    methods: ['transaction', 'putPage', 'listFenceRetireCandidates', 'lockGenerationKey'],
+  }, async (engine) => {
+    await engine.putPage('people/alice-example', { type: 'person', title: 'Alice', compiled_truth: 'alice body' });
+    // The forget's page publication reprojects the fence (persistence/canonical-projections.ts) with the rows it still holds.
+    const rows = [{ row_num: 1, fact: 'Alice keeps bees', visibility: 'world' }];
+    const outcome = await engine.transaction(tx => projectFactFenceGeneration(tx, { sourceId: 'default', slug: 'people/alice-example',
+      read: fenceReadOf({ body: '## Facts block', timeline: null }), incoming: JSON.stringify(rows), rows, writer: 'projection' }));
+    expect(outcome).toMatchObject({ state: 'published', generation: 1, retiring: 0 });
+    return outcome;
+  });
+
+  parityTest('readWriteRequestProgress returns the progress columns of a queued, running and finished request, and null for an unknown id', {
+    methods: ['readWriteRequestProgress', 'stampWriteClaim', 'completeWriteRow'],
+  }, async (engine) => {
+    const id = await admitDirect(engine);
+    const progress = async () => {
+      const row = await engine.readWriteRequestProgress(id);
+      return row && { keys: Object.keys(row).sort(), state: row.state, errorCode: row.error_code ?? null, errorMessage: row.error_message ?? null,
+        outcome: row.outcome ?? null, blocked: row.blocked_reason ?? null, deferredRefresh: row.deferred_refresh_id ?? null,
+        deferredImport: row.deferred_import_from ?? null, completed: row.completed_at != null, updated: row.updated_at != null };
+    };
+    const queued = await progress();
+    await engine.stampWriteClaim(id, TOKEN, 60_000, JSON.stringify({ phase: 'parity' }));
+    const running = await progress();
+    await engine.completeWriteRow({
+      id, state: 'failed', outcome: null, errorCode: 'parity_error', errorMessage: 'parity', consumerVersion: 'parity',
+      consumerHostId: null, errorDetail: { reason: 'parity' }, resultBytes: 0, counterKeys: KEYS, intentBytes: 100, retainedBytes: 800,
+      terminalReservation: 4096, probePurges: false,
+    });
+    const finished = await progress();
+    const missing = await engine.readWriteRequestProgress('a0000000-0000-4000-8000-0000000000a9');
+    expect(queued).toMatchObject({ state: 'queued', completed: false, errorCode: null });
+    expect(queued?.keys).toEqual(['blocked_reason', 'completed_at', 'deferred_import_from', 'deferred_refresh_id', 'error_code', 'error_message', 'outcome', 'state', 'updated_at']);
+    expect(running).toMatchObject({ state: 'running', completed: false });
+    expect(finished).toMatchObject({ state: 'failed', errorCode: 'parity_error', errorMessage: 'parity', completed: true });
+    expect(missing).toBeNull();
+    return { queued, running, finished, missing };
+  });
+
+  // PGLite admits one process, so its callers answer without an engine call; the Postgres and Rust arms reach every
+  // consumer row member. The row read after the stop goes to the engine on every arm.
+  parityTest('a consumer heartbeat renews and stops without a failure, and leaves the host with no live owner',
+    { methods: ['listHostConsumerRows'] }, async (engine) => {
+    const host = 'e0000000-0000-4000-8000-0000000000e8';
+    const listed = await listHostConsumers(engine, host);
+    const owner = await probeLiveFullConsumer(engine, host);
+    const heartbeat = startConsumerHeartbeat(engine, host, { kind: 'serve', mode: 'full', everyMs: 3_600_000,
+      report: () => ({ restart_required: false, root_barrier_age_ms: null }), paths: { host_json_path: '/parity/host.json', persistence_home: '/parity', minted_under: null } });
+    await heartbeat.renew();
+    const failures = heartbeat.failures;
+    await heartbeat.stop();
+    const afterStop = await listHostConsumers(engine, host);
+    const rowsAfterStop = await engine.listHostConsumerRows(host);
+    expect(listed).toEqual([]);
+    expect(owner).toBeNull();
+    expect(failures).toBe(0);
+    expect(afterStop).toEqual([]);
+    expect(rowsAfterStop).toEqual([]);
+    return { listed, owner, failures, afterStop, rowsAfterStop };
+  });
+
+  parityTest('the managed-worktree admission reads answer no worktree, no refresh and no held write on a brain with none', {
+    methods: ['readWorktreeAdmission', 'completeSyncedRefresh', 'hasDeferralRoom', 'readRefreshTiming', 'countHeldBehindImport'],
+  }, async (engine) => {
+    const worktreeId = 'f0000000-0000-4000-8000-0000000000a1';
+    const refreshId = 'f0000000-0000-4000-8000-0000000000a2';
+    const source = await engine.readSourceMembership('default');
+    const key = { worktreeId, sourceId: 'default', sourceIncarnation: source!.incarnation, topologyGeneration: 0 };
+    const result = {
+      admission: await engine.readWorktreeAdmission(key),
+      barrier: await engine.readWorktreeAdmission(key, { lockRefresh: true }),
+      completed: await engine.completeSyncedRefresh(refreshId),
+      room: await engine.hasDeferralRoom(worktreeId, 'import_deferral', 30_000),
+      timing: await engine.readRefreshTiming(refreshId),
+      held: await engine.countHeldBehindImport('default', null),
+      heldByWriter: await engine.countHeldBehindImport('default', PRINCIPAL),
+    };
+    expect(result).toEqual({
+      admission: { worktree: null, refresh: null, bound: false }, barrier: { worktree: null, refresh: null, bound: false },
+      completed: false, room: true, timing: null, held: { count: 0, bytes: 0 }, heldByWriter: { count: 0, bytes: 0 },
+    });
+    return result;
+  });
+
+
+  parityTest('the consumer row members find no consumers of a host without one, a renewed row is gone after its delete, and the worktree stamp changes nothing [partition: stampWorktreeHeartbeats]', {
+    methods: ["listHostConsumerRows","stampWorktreeHeartbeats"],
+  }, async (engine) => {
+    // The Rust store keeps no consumer rows (one process owns its brain), so the case compares no list taken between renew and delete.
+    const host = 'e0000000-0000-4000-8000-0000000000e7';
+    const before = await engine.listHostConsumerRows(host);
+    await engine.stampWorktreeHeartbeats(host);
+    const after = await engine.listHostConsumerRows(host, { direct: true });
+    expect(before).toEqual([]);
+    expect(after).toEqual([]);
+    return { before, after };
+  });
+
+
+  parityTest('countOutstandingBySource counts one principal\'s unfinished requests per source, most first and a tie in byte order', {
+    methods: ['countOutstandingBySource', 'insertWriteRequest', 'stampWriteClaim', 'completeWriteRow'],
+  }, async (engine, backend) => {
+    // `a-c` sorts before `ab` in byte order and after it in a linguistic collation, which skips the hyphen.
+    for (const id of ['ab', 'a-c']) await createSource(engine, backend, id);
+    const admit = async (sourceId: string, requestId: string, principalId = PRINCIPAL.id) => {
+      const source = await engine.readSourceMembership(sourceId);
+      const keys = [`principal:local_cli:${principalId}`, 'brain'];
+      await engine.lockPersistenceCounters(keys);
+      return (await engine.insertWriteRequest({ ...insertRow(source!.incarnation, requestId), sourceId, principalId, counterKeys: keys })).id;
+    };
+    const empty = await engine.countOutstandingBySource(PRINCIPAL.kind, PRINCIPAL.id);
+    await admit('ab', 'b0000000-0000-4000-8000-0000000000c1');
+    await admit('default', 'b0000000-0000-4000-8000-0000000000c2');
+    await admit('a-c', 'b0000000-0000-4000-8000-0000000000c3');
+    await admit('default', 'b0000000-0000-4000-8000-0000000000c4');
+    await admit('ab', 'b0000000-0000-4000-8000-0000000000c5', 'other-writer');
+    const finished = await admit('a-c', 'b0000000-0000-4000-8000-0000000000c6');
+    await engine.stampWriteClaim(finished, TOKEN, 60_000, JSON.stringify({ phase: 'parity' }));
+    await engine.completeWriteRow({
+      id: finished, state: 'failed', outcome: null, errorCode: 'parity_error', errorMessage: 'parity', consumerVersion: 'parity',
+      consumerHostId: null, errorDetail: { reason: 'parity' }, resultBytes: 0, counterKeys: KEYS, intentBytes: 100, retainedBytes: 800,
+      terminalReservation: 4096, probePurges: false,
+    });
+    const result = {
+      empty,
+      writer: await engine.countOutstandingBySource(PRINCIPAL.kind, PRINCIPAL.id),
+      other: await engine.countOutstandingBySource(PRINCIPAL.kind, 'other-writer'),
+      otherKind: await engine.countOutstandingBySource('mcp', PRINCIPAL.id),
+    };
+    expect(result.empty).toEqual([]);
+    expect(result.writer).toEqual([{ source_id: 'default', n: 2 }, { source_id: 'a-c', n: 1 }, { source_id: 'ab', n: 1 }]);
+    expect(result.other).toEqual([{ source_id: 'ab', n: 1 }]);
+    expect(result.otherKind).toEqual([]);
+    return result;
+  });
+});
+
+describe('engine parity: write-journal housekeeping', () => {
+
+
+});
+
+
+
+
+
+

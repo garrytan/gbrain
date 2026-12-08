@@ -1,0 +1,16 @@
+
+import { describe } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+describe('engine parity: repair fence scans', () => {
+  parityTest('contact-rows write-request boundary outcomes [partition: listWriteRequestsByRequestIds]', { methods: ['listWriteRequestsByRequestIds'] }, async (engine) => {
+const scans = {
+requests_none: await engine.listWriteRequestsByRequestIds([]),
+requests_unknown: await engine.listWriteRequestsByRequestIds(['00000000-0000-4000-8000-000000000000'])
+};
+return { scans };
+});
+});

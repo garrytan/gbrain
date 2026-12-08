@@ -1,0 +1,36 @@
+import { createSource, sorted } from './harness.ts';
+
+import { describe, expect } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+const CLOCK = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+
+describe('engine parity: CLI import reads', () => {
+
+  parityTest('readDatabaseClock returns the UTC clock with microseconds', { methods: ['readDatabaseClock'] }, async (engine) => {
+    const at = await engine.readDatabaseClock();
+    expect(at).toMatch(CLOCK);
+    expect(Math.abs(Date.parse(at) - Date.now())).toBeLessThan(10 * 60_000);
+    return { shape: CLOCK.test(at) };
+  });
+
+
+  parityTest('listGuestSourceIds keeps the named sources whose config says guest, each once; hasGuestSource sees any', { methods: ['listGuestSourceIds', 'hasGuestSource'] }, async (engine, backend) => {
+    const before = await engine.hasGuestSource();
+    expect(before).toBe(false);
+    await createSource(engine, backend, 'visitors', { guest: true });
+    await createSource(engine, backend, 'texty', { guest: 'true' });
+    await createSource(engine, backend, 'plain', { guest: false });
+    const ids = sorted(await engine.listGuestSourceIds(['plain', 'visitors', 'texty', 'visitors', 'no-such-source', 'default']));
+    expect(ids).toEqual(['texty', 'visitors']);
+    const empty = await engine.listGuestSourceIds([]);
+    expect(empty).toEqual([]);
+    const after = await engine.hasGuestSource();
+    expect(after).toBe(true);
+    return { before, ids, empty, after };
+  });
+});
+
+

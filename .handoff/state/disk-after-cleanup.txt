@@ -1,0 +1,3 @@
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/root       290G  230G   61G  80% /
+/dev/nvme1n1     98G   14G   80G  15% /code

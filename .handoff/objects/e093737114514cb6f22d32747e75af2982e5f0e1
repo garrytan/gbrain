@@ -1,0 +1,42 @@
+import { describe } from 'bun:test';
+import { restrictFolder } from './harness.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { folderAccessFor } from '../../src/core/access/caller.ts';
+/** Existing admission-source parity case, staged with its production reader. The complete write-misc suite arrives at its original floor. */
+import { expect } from 'bun:test';
+import { createSource, parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+const { parityTest } = parityArms(testBackends());
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  parityTest('readAdmissionSource reads config kind and role as text; no guest row joins an ordinary source', { methods: ['readAdmissionSource'] }, async (engine, backend) => {
+    await createSource(engine, backend, 'alpha', { kind: 'notes', role: 7 }, '/var/tmp/alpha-root');
+    const alpha = await engine.readAdmissionSource('alpha');
+    const plain = await engine.readAdmissionSource('default');
+    const missing = await engine.readAdmissionSource('no-such-source');
+    expect(alpha?.kind).toBe('notes');
+    expect(alpha?.role).toBe('7');
+    expect(missing).toBeNull();
+    const view = (row: typeof alpha) => row && (expect(row.incarnation).toMatch(UUID), { ...row, incarnation: 'uuid' });
+    return { alpha: view(alpha), plain: view(plain), missing };
+  });
+
+
+describe('engine parity: write misc', () => {
+
+  // Leak case: a caller the folder's readers do not name satisfies no rule, and the folder's pages stay hidden from it.
+  parityTest('a private folder refuses a caller its rule does not name: no rule is satisfied and its pages stay hidden', { methods: ['readFolderAccess', 'putPage', 'findPagesByTitles'] }, async (engine, backend) => {
+    await restrictFolder(engine, backend, 'default', 'private/', 'rule', { ruleId: 'diary', readers: ['member:alice-example'] });
+    for (const slug of ['private/acme-diary', 'people/acme-open']) {
+      await engine.putPage(slug, { type: 'person', title: 'Acme Example', compiled_truth: `body of ${slug}`, timeline: '' });
+    }
+    const outsider = await folderAccessFor(engine, ['member:carol-example']);
+    expect(outsider).toEqual({ satisfiedRuleIds: [], folderCoverage: [] });
+    const read = (excludePrivate: boolean) => withCallerAccess({ identity: ['member:carol-example'], hidePrivate: true, ...outsider }, async () =>
+      (await engine.findPagesByTitles(['acme example'], ['default'], ['person'], { excludePrivate })).map(r => r.slug).sort());
+    const served = await read(true);
+    const unfiltered = await read(false);
+    expect(served).toEqual(['people/acme-open']);
+    expect(unfiltered).toEqual(['people/acme-open', 'private/acme-diary']);
+    return { outsider, served, unfiltered };
+  });
+});

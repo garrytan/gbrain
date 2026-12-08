@@ -1,0 +1,55 @@
+
+import { describe } from 'bun:test';
+import { createSource, parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const SRC = 'default';
+
+const note = (title: string, body: string) => ({ type: 'note' as const, title, compiled_truth: body, timeline: '' });
+
+describe('engine parity: the writes of a fact purge', () => {
+  parityTest('the purge deletes and the notice blank answer zero or nothing on an engine with none of those rows', {
+    methods: ['transaction', 'deletePurgedTakes', 'deletePurgeReviewQueue', 'deletePurgeReviewProposals', 'deletePurgeDecideProposals',
+      'deletePurgeTrustProposals', 'deletePurgeOpenLoops', 'deletePurgeWriteGateHolds', 'deletePurgeWriteGateReceipts',
+      'blankPurgeCoreEditNotices', 'deletePurgedFacts', 'deletePurgedChunks', 'listPagesForPurgeRewrite'],
+  }, async (engine) => engine.transaction(async tx => ({
+    takes: await tx.deletePurgedTakes([1, 2]),
+    takesNone: await tx.deletePurgedTakes([]),
+    reviewQueue: await tx.deletePurgeReviewQueue(SRC, ['1', '2']),
+    reviewProposals: await tx.deletePurgeReviewProposals(SRC, ['1']),
+    decideProposals: await tx.deletePurgeDecideProposals(SRC, [1, 2]),
+    trustProposals: await tx.deletePurgeTrustProposals(SRC, [1, 2], [5]),
+    openLoops: await tx.deletePurgeOpenLoops(SRC, [1, 2]),
+    holds: await tx.deletePurgeWriteGateHolds(SRC, 'hash-a'),
+    receipts: await tx.deletePurgeWriteGateReceipts(['1', '2'], ['5'], ['h1']),
+    notices: await tx.blankPurgeCoreEditNotices(SRC, 'alice likes tea'),
+    facts: await tx.deletePurgedFacts([1, 2], SRC),
+    chunks: await tx.deletePurgedChunks([1, 2]),
+    pages: await tx.listPagesForPurgeRewrite(SRC, [1, 2]),
+  })));
+
+  parityTest('listPagesForPurgeRewrite and updatePageBodyForPurge read a page with its tags and store a purged body', {
+    methods: ['putPage', 'addTag', 'getPage', 'transaction', 'listPagesForPurgeRewrite', 'updatePageBodyForPurge'],
+  }, async (engine, backend) => {
+    await createSource(engine, backend, 'other');
+    const a = await engine.putPage('notes/a', note('A', 'Tea and milk'));
+    const elsewhere = await engine.putPage('notes/c', note('C', 'in another source'), { sourceId: 'other' } as never);
+    await engine.addTag('notes/a', 'zeta');
+    await engine.addTag('notes/a', 'alpha');
+    const rows = await engine.listPagesForPurgeRewrite(SRC, [Number(a.id), Number(elsewhere.id)]);
+    const before = await engine.getPage('notes/a');
+    await engine.transaction(async tx => {
+      await tx.updatePageBodyForPurge(SRC, Number(a.id), 'Milk only', 'a timeline', 'hash-after');
+      await tx.updatePageBodyForPurge(SRC, Number(elsewhere.id), 'not this one', '', 'hash-other');
+    });
+    const after = await engine.getPage('notes/a');
+    const other = await engine.getPage('notes/c', { sourceId: 'other' } as never);
+    return {
+      rows: rows.map(r => ({ slug: r.slug, compiled: r.compiled_truth, storage: r.body_storage, tags: r.purge_tags, idMatches: Number(r.id) === Number(a.id) })),
+      after: { compiled: after?.compiled_truth, timeline: after?.timeline, hash: after?.content_hash, revisionMoved: after?.knowledge_revision !== before?.knowledge_revision },
+      other: other?.compiled_truth,
+    };
+  });
+});

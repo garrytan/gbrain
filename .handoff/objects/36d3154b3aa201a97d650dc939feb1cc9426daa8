@@ -1,0 +1,31 @@
+
+import { describe } from 'bun:test';
+import type { PageInput } from '../../src/core/types.ts';
+import { countEmbeddingHeld, type CoverageRelevance } from '../../src/core/search/retrieval-coverage.ts';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const ALICE = 'people/alice-example';
+
+function page(title: string, extra: Partial<PageInput> = {}): PageInput {
+  return { type: 'note', title, compiled_truth: `${title} body`, timeline: '', ...extra };
+}
+
+describe('engine parity: link temporal state', () => {
+
+  const RELEVANCE: CoverageRelevance = { all: true, types: [], patterns: [], pageIds: [], exactTopPageId: null, imageArm: false };
+
+  parityTest(
+    'search/retrieval-coverage: no page is held from embedding, with and without an exact top hit',
+    { methods: ['putPage', 'getPage', 'countEmbeddingHeldPages'] },
+    async (engine) => {
+      await engine.putPage(ALICE, page('Alice', { type: 'person' }));
+      const alice = await engine.getPage(ALICE);
+      const all = await countEmbeddingHeld(engine, {}, RELEVANCE);
+      const top = await countEmbeddingHeld(engine, { excludePrivate: true }, { ...RELEVANCE, exactTopPageId: alice!.id });
+      return { all, top };
+    },
+  );
+});

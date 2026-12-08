@@ -1,0 +1,37 @@
+{
+  "5.1c": {
+    "required": 132,
+    "strict_served": 63,
+    "open": 69,
+    "status_counts": {
+      "STRICT_SERVED_THREE_ARM": 50,
+      "OPEN_PREVIOUSLY_UNCLOSED": 39,
+      "OPEN_RUST_NOT_ALL_EQUAL": 30,
+      "OPEN_EXACT_CASE_TITLE_NOT_OBSERVED": 13,
+      "STRICT_SERVED_THREE_ARM_SUPPLEMENTAL": 1,
+      "STRICT_SERVED_THREE_ARM_REVISED_MAPPING": 10,
+      "STRICT_SERVED_THREE_ARM_NEXTBATCH": 1,
+      "STRICT_SERVED_THREE_ARM_PAIRED_RUST_FIX": 1
+    }
+  },
+  "5.1d": {
+    "required": 172,
+    "strict_served": 72,
+    "open": 100,
+    "status_counts": {
+      "OPEN_RUST_NOT_ALL_EQUAL": 47,
+      "OPEN_PREVIOUSLY_UNCLOSED": 49,
+      "STRICT_SERVED_THREE_ARM": 58,
+      "OPEN_EXACT_CASE_TITLE_NOT_OBSERVED": 18,
+      "STRICT_SERVED_THREE_ARM_SUPPLEMENTAL": 1,
+      "STRICT_SERVED_THREE_ARM_REVISED_MAPPING": 10,
+      "STRICT_SERVED_THREE_ARM_NEXTBATCH": 2,
+      "STRICT_SERVED_THREE_ARM_PAIRED_RUST_FIX": 1
+    }
+  },
+  "provenance": {
+    "base_ledger": "strict-served-method-witness-ledger-v3.json",
+    "phase_addon_provenance": "/var/tmp/p164/native-b1-e7ef3fac/phase-addon-provenance.md",
+    "fresh_rust_outcomes": "/var/tmp/p164/native-b1-e7ef3fac/fresh-shared-belief-rust/outcomes.jsonl"
+  }
+}

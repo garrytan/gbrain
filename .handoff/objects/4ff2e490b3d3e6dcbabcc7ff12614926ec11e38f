@@ -1,0 +1,22 @@
+
+import { describe, expect } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+describe('engine parity: facts repair, doctor and trust statements that left executeRaw', () => {
+
+  parityTest('computeFactFingerprints fingerprints each text in order, equal for texts that differ only in case and spacing', {
+    methods: ['computeFactFingerprints'],
+  }, async (engine) => {
+    const prints = await engine.computeFactFingerprints(['Alice moved to Paris', 'alice  MOVED to paris', 'Bob likes tea']);
+    expect(prints.length).toBe(3);
+    expect(prints[0]).toBe(prints[1]);
+    expect(prints[0]).not.toBe(prints[2]);
+    expect(prints[0]).toMatch(/^[0-9a-f]{64}$/);
+    const none = await engine.computeFactFingerprints([]);
+    expect(none).toEqual([]);
+    return { equal: prints[0] === prints[1], distinct: prints[0] !== prints[2], hex: /^[0-9a-f]{64}$/.test(prints[0]!), none };
+  });
+});

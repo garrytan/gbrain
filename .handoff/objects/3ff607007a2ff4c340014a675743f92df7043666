@@ -1,0 +1,47 @@
+
+import { describe, expect } from 'bun:test';
+import { createSource, parityArms, type ParityBackend } from './harness.ts';
+import { liftManagedHold } from './rust-managed.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { type SyncStatementName } from '../../src/core/engine-sql/managed-sync-store.ts';
+
+const { parityTest } = parityArms(testBackends());
+const REQUEST = 'e0000000-0000-4000-8000-0000000000e1';
+
+async function managed(engine: BrainEngine, backend: ParityBackend): Promise<void> {
+  if (backend === 'rust') liftManagedHold(engine);
+  await createSource(engine, backend, 'work', { connector: 'github' }, '/tmp/connector-checkout');
+}
+
+/** A named statement sent on the engine itself, as every caller's `syncRows` sends it on a Rust brain. */
+const named = <R = Record<string, unknown>>(engine: BrainEngine, name: SyncStatementName, params: unknown[]) => engine.runSyncStatement<R>(name, params);
+
+describe('the managed connector statements on a Rust brain', () => {
+});
+
+describe('the managed connector sweep statements on a Rust brain', () => {
+
+  parityTest('a consumed retry approval overwrites its pointer, and the selected read sees only the new one', {
+    methods: ['runSyncStatement'],
+  }, async (engine, backend) => {
+    await managed(engine, backend);
+    const pointer = (pending: boolean | undefined) => [{ checkpointKey: 'k1', principalId: 'writer', principalKind: 'local_cli', ...(pending === undefined ? {} : { pending }) }];
+    await named(engine, 'slice_put', ['managed-connector-retry', REQUEST, JSON.stringify(pointer(true))]);
+    const pending = await named(engine, 'checkpoint_keys', ['managed-connector-retry', REQUEST]);
+    await named(engine, 'slice_put', ['managed-connector-retry', REQUEST, JSON.stringify(pointer(undefined))]);
+    const out = { pending, consumed: await named(engine, 'checkpoint_keys', ['managed-connector-retry', REQUEST]),
+      otherOp: await named(engine, 'checkpoint_keys', ['managed-connector', REQUEST]) };
+    expect(out).toEqual({ pending: [{ completed_keys: pointer(true) }], consumed: [{ completed_keys: pointer(undefined) }], otherOp: [] });
+    return out;
+  });
+});
+
+describe('the connector publication checkpoint statements on a Rust brain', () => {
+});
+
+describe('the connector item holds statements on a Rust brain', () => {
+});
+
+describe('the connector retry approval statements on a Rust brain', () => {
+});

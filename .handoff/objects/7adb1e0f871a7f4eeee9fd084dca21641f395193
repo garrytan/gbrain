@@ -1,0 +1,18 @@
+import type { BrainEngine } from '../../engine.ts';
+import { assertCurrentPauseToken, type ManagedPausePrior } from '../../engine-sql/eval-harness-reads.ts';
+import { storeCall, type StoreMember } from './common.ts';
+
+type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
+
+/** One store write: read the brain mode and turn enabled off with no epoch bump. */
+export const pauseManagedPersistence: Member<'pauseManagedPersistence'> = async (brain) => {
+  const prior: { enabled: boolean; mode_epoch: string; brain_topology_changes: string } = await storeCall({ member: 'pauseManagedPersistence' }, () => brain.pauseManagedPersistence());
+  return { enabled: prior.enabled === true, mode_epoch: String(prior.mode_epoch), brain_topology_changes: String(prior.brain_topology_changes) } satisfies ManagedPausePrior;
+};
+
+/** Compare-and-set restore; an outdated token refuses before any write. */
+export const restoreManagedPersistence: Member<'restoreManagedPersistence'> = async (brain, prior) => {
+  assertCurrentPauseToken(prior);
+  return storeCall<boolean>({ member: 'restoreManagedPersistence' }, () =>
+    brain.restoreManagedPersistence({ enabled: prior.enabled, mode_epoch: prior.mode_epoch, brain_topology_changes: prior.brain_topology_changes }));
+};

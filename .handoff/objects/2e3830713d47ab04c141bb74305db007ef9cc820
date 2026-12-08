@@ -1,0 +1,62 @@
+
+import { describe, expect } from 'bun:test';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const SRC = 'default';
+const iso = (v: unknown) => (v == null ? null : new Date(v as string).toISOString());
+
+async function remember(engine: BrainEngine, rows: Array<Record<string, unknown> & { fact: string }>, sourceId = SRC): Promise<Map<string, number>> {
+  const ids = new Map<string, number>();
+  for (const [i, row] of rows.entries()) {
+    const r = await engine.insertFact({ source: 'mcp:remember', entity_slug: null, valid_from: new Date(Date.UTC(2026, 4, 1 + i)), ...row } as never, { source_id: sourceId });
+    ids.set(row.fact, r.id);
+  }
+  return ids;
+}
+
+describe('engine parity: the fact reads and writes a forget makes', () => {
+
+  parityTest('expireFactSuperseded and expireFactAtDate end a fact\'s window and leave an expired fact as it was', {
+    methods: ['expireFactSuperseded', 'expireFactAtDate', 'insertFact', 'expireFact', 'listFactsByEntity'],
+  }, async (engine) => {
+    const ids = await remember(engine, [
+      { fact: 'open ended', entity_slug: 'people/a', valid_from: new Date('2026-01-01T00:00:00Z') },
+      { fact: 'ends in the past', entity_slug: 'people/a', valid_from: new Date('2026-01-02T00:00:00Z'), valid_until: new Date('2026-02-01T00:00:00Z') },
+      { fact: 'ends in the future', entity_slug: 'people/a', valid_from: new Date('2026-01-03T00:00:00Z'), valid_until: new Date('2099-01-01T00:00:00Z') },
+      { fact: 'starts in the future', entity_slug: 'people/a', valid_from: new Date('2098-01-01T00:00:00Z') },
+      { fact: 'already expired', entity_slug: 'people/a', valid_from: new Date('2026-01-04T00:00:00Z') },
+      { fact: 'on a date', entity_slug: 'people/a', valid_from: new Date('2026-01-05T00:00:00Z') },
+      { fact: 'missing target', entity_slug: 'people/a', valid_from: new Date('2026-01-06T00:00:00Z') },
+    ]);
+    await engine.expireFact(ids.get('already expired')!, { at: new Date('2026-03-03T00:00:00Z') } as never);
+    for (const name of ['ends in the past', 'ends in the future', 'starts in the future']) await engine.expireFactSuperseded(ids.get(name)!, null);
+    await engine.expireFactSuperseded(ids.get('already expired')!, '2026-09-09T00:00:00.500Z');
+    await engine.expireFactAtDate(ids.get('on a date')!, '2026-04-05');
+    await engine.expireFactSuperseded(999_999, null);
+    await engine.expireFactAtDate(999_999, '2026-04-05');
+    const names = new Map([...ids].map(([n, id]) => [Number(id), n]));
+    const rows = await engine.listFactsByEntity(SRC, 'people/a', { activeOnly: false, limit: 100 } as never);
+    const now = Date.now();
+    const state = rows.map(r => {
+      const until = r.valid_until == null ? null : new Date(r.valid_until as never).getTime();
+      const name = names.get(Number(r.id))!;
+      // "now" ends are compared by relation: Date.now() differs between the arm's clock and ours by milliseconds.
+      const nowEnd = until !== null && Math.abs(until - now) < 60_000;
+      return { fact: name, expired: r.expired_at != null, valid_until: nowEnd ? 'now' : iso(r.valid_until) };
+    }).sort((a, b) => a.fact.localeCompare(b.fact));
+    expect(state).toEqual([
+      { fact: 'already expired', expired: true, valid_until: null },
+      { fact: 'ends in the future', expired: true, valid_until: 'now' },
+      { fact: 'ends in the past', expired: true, valid_until: '2026-02-01T00:00:00.000Z' },
+      { fact: 'missing target', expired: false, valid_until: null },
+      { fact: 'on a date', expired: true, valid_until: '2026-04-05T00:00:00.000Z' },
+      { fact: 'open ended', expired: false, valid_until: null },
+      { fact: 'starts in the future', expired: true, valid_until: '2098-01-01T00:00:00.000Z' },
+    ]);
+    return state;
+  });
+});

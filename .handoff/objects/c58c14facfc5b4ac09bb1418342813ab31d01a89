@@ -1,0 +1,45 @@
+
+import { describe, expect } from 'bun:test';
+import { parityArms, sorted } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const SRC = 'default';
+const PURGE = 'a0000000-0000-4000-8000-0000000000a1';
+const PURGE2 = 'a0000000-0000-4000-8000-0000000000a2';
+const PUB = 'd0000000-0000-4000-8000-0000000000d1';
+const PUB2 = 'd0000000-0000-4000-8000-0000000000d2';
+
+/** The source's suppressions on the subjects, without their ids, in a fixed order. */
+async function suppressions(engine: BrainEngine, subjects: string[], sourceId = SRC) {
+  const rows = await engine.readBeliefRedactions(sourceId, subjects, []);
+  return sorted(rows.map(({ id: _id, ...rest }) => rest), r => `${r.subject_key}|${r.field}|${r.purge_request}|${r.field_hash}`);
+}
+
+describe('engine parity: the belief side of a purge', () => {
+
+  parityTest('releasePurgeRedactionsForField releases the field to the new hash once, never a suppression of that hash', {
+    methods: ['registerPurgeRedaction', 'releasePurgeRedactionsForField', 'readBeliefRedactions'],
+  }, async (engine) => {
+    const base = { sourceId: SRC, subjectKey: 'fact:1', field: 'value' };
+    await engine.registerPurgeRedaction({ ...base, purgeRequest: PURGE, fieldHash: 'h-old' });
+    await engine.registerPurgeRedaction({ ...base, purgeRequest: PURGE2, fieldHash: 'h-new' });
+    await engine.registerPurgeRedaction({ ...base, field: 'context', purgeRequest: PURGE, fieldHash: 'h-ctx' });
+    await engine.registerPurgeRedaction({ ...base, subjectKey: 'fact:2', purgeRequest: PURGE, fieldHash: 'h-old' });
+    const release = { ...base, releasedBy: PUB, releasedHash: 'h-new' };
+    const first = (await engine.releasePurgeRedactionsForField(release)).sort();
+    const again = await engine.releasePurgeRedactionsForField({ ...release, releasedBy: PUB2 });
+    const later = (await engine.releasePurgeRedactionsForField({ ...release, releasedBy: PUB2, releasedHash: 'h-later' })).sort();
+    const none = await engine.releasePurgeRedactionsForField({ ...release, subjectKey: 'fact:missing' });
+    const answers = { first, again, later, none, rows: await suppressions(engine, ['fact:1', 'fact:2']) };
+    expect(answers.first).toEqual([PURGE]);
+    expect(answers.again).toEqual([]);
+    expect(answers.later).toEqual([PURGE, PURGE2]);
+    expect(answers.rows.map(r => [r.subject_key, r.field, r.purge_request, r.released_hash])).toEqual([
+      ['fact:1', 'context', PURGE, null], ['fact:1', 'value', PURGE, 'h-later'], ['fact:1', 'value', PURGE2, 'h-later'], ['fact:2', 'value', PURGE, null],
+    ]);
+    return answers;
+  });
+});

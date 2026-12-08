@@ -1,0 +1,6 @@
+file	equal	stopped	stop_reason
+test/engine-parity/hidden-exact-identity.test.ts	10	0
+test/engine-parity/import-path.test.ts	8	1	setup step enableBeliefCoverage runs raw SQL until the belief ledger lands at 8.5 (pin p164-trial.tsv)
+test/engine-parity/reads-privacy.test.ts	78	1	who-can-read case: setOwner, whoCanRead, openPages and removeSource still run executeRaw until 5.7 and 8.4 (access report and source admin, not a page read)
+test/engine-parity/search-privacy.test.ts	25	0
+test/engine-parity/search-private-fence.test.ts	5	0

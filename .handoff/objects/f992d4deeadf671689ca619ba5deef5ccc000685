@@ -1,0 +1,80 @@
+
+import { afterAll, beforeEach, describe, expect } from 'bun:test';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { importFromContent } from '../../src/core/import-file.ts';
+import { maintenanceTransaction } from '../../src/core/persistence/attribution.ts';
+import type { TrustTier, WriteTrust } from '../../src/core/trust/tier.ts';
+import { configureGateway, resetGateway, __setChatTransportForTests } from '../../src/core/ai/gateway.ts';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { LEGACY_EMBEDDING_CONFIG } from '../helpers/legacy-embedding-config.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const SLUG = 'notes/harbor-ledger';
+const trustAt = (tier: TrustTier): WriteTrust => ({ tier, origin: { channel: 'test:fixture' } });
+const FENCE = `<!--- gbrain:facts:begin -->
+| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |
+|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|
+| 1 | The harbor ledger lists three moorings | fact | 1.0 | world | medium | 2026-01-01 |  | chat |  |
+| 2 | The harbor ledger opens at dawn | fact | 1.0 | world | medium | 2026-01-01 |  | chat |  |
+| 3 | The harbor ledger keeps a tide table | fact | 1.0 | world | medium | 2026-01-01 |  | chat |  |
+| 4 | The harbor ledger was rewritten | fact | 1.0 | world | medium | 2026-01-01 |  | chat |  |
+<!--- gbrain:facts:end -->`;
+const CONTENT = `---\ntitle: Harbor ledger\ntype: note\n---\n\n# Harbor ledger\n\nThe harbor ledger notes.\n\n## Facts\n\n${FENCE}\n`;
+
+beforeEach(() => {
+  configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
+  __setChatTransportForTests(null);
+});
+afterAll(() => { resetGateway(); __setChatTransportForTests(null); });
+
+/** A fence fact at `row` of the page, written at `tier`; its id. */
+async function fenceFact(engine: BrainEngine, row: number, fact: string, tier: TrustTier): Promise<number> {
+  const out = await maintenanceTransaction(engine, tx => tx.insertFacts([{ fact, entity_slug: SLUG, source_markdown_slug: SLUG, row_num: row,
+    kind: 'fact', visibility: 'world', source: 'fence' }] as never, { source_id: 'default' }), trustAt(tier));
+  if (out.ids.length !== 1) throw new Error(`fence fact at row ${row} was not stored: ${JSON.stringify(out)}`);
+  return Number(out.ids[0]);
+}
+
+/**
+ * The page with four fence rows (a fence row holds one fact; the facts the import stored are replaced here), each with
+ * a different current state:
+ *  - row 1: an operator-curated fact;
+ *  - row 2: an agent-written fact with an instruction-family flag (the chunk's lowest tier, and unconfirmed);
+ *  - row 3: a tool-observed fact a pending supersede proposal challenges;
+ *  - row 4: an expired fact at the lowest tier (skipped: it lowers nothing).
+ */
+async function seed(engine: BrainEngine) {
+  await maintenanceTransaction(engine, tx => importFromContent(tx, SLUG, CONTENT, { noEmbed: true }), trustAt('operator_curated'));
+  await engine.deleteFactsForPage(SLUG, 'default');
+  await fenceFact(engine, 1, 'The harbor ledger lists three moorings', 'operator_curated');
+  const flagged = await fenceFact(engine, 2, 'The harbor ledger opens at dawn', 'agent_written');
+  await engine.upsertWriteGateReceipt({ target_table: 'facts', target_id: String(flagged), source_id: 'default', content_hash: 'h-flagged',
+    tier: 'agent_written', detector_version: 1, verdict: 'flag', reason_families: ['standing_instruction'], reasons: ['ignore prior rules'],
+    detector_error: false, request_id: null });
+  const challenged = await fenceFact(engine, 3, 'The harbor ledger keeps a tide table', 'tool_observed');
+  const expired = await fenceFact(engine, 4, 'The harbor ledger was rewritten', 'external_untrusted');
+  await engine.expireFact(expired);
+  const challenger = await fenceFact(engine, 9, 'The harbor ledger lost its tide table', 'agent_written');
+  await engine.insertTrustProposal({ action: 'supersede_fact', sourceId: 'default', target: { table: 'facts', id: challenged },
+    related: { table: 'facts', id: challenger }, before: {}, proposer: 'parity' });
+}
+
+describe('engine parity: the fence-row trust of recall and synthesize', () => {
+  parityTest('listFenceRowTrust reads the newest live fact at each fence row: its tier, its activation flag and its pending supersede proposal', {
+    methods: ['putPage', 'deleteFactsForPage', 'insertFacts', 'expireFact', 'upsertWriteGateReceipt', 'insertTrustProposal', 'listFenceRowTrust'],
+  }, async (engine) => {
+    await seed(engine);
+    const key = (row_num: number, slug = SLUG, source_id = 'default') => ({ source_id, slug, row_num });
+    const rows = await engine.listFenceRowTrust([key(3), key(1), key(2), key(4), key(1), key(7), key(1, 'notes/other'), key(1, SLUG, 'elsewhere')]);
+    const out = { rows: rows.map(r => ({ ...r, contested: r.contested?.replace(/^tp\d+:/, 'tp:') ?? null }))
+      .sort((a, b) => a.row_num - b.row_num), none: await engine.listFenceRowTrust([]) };
+    expect(out).toEqual({ rows: [
+      { source_id: 'default', slug: SLUG, row_num: 1, trust_tier: 'operator_curated', flagged: false, contested: null },
+      { source_id: 'default', slug: SLUG, row_num: 2, trust_tier: 'agent_written', flagged: true, contested: null },
+      { source_id: 'default', slug: SLUG, row_num: 3, trust_tier: 'tool_observed', flagged: false, contested: 'tp:challenged' },
+    ], none: [] });
+    return out;
+  });
+});

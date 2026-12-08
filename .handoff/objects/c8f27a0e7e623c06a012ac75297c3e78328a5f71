@@ -1,0 +1,94 @@
+
+import { describe, expect } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const SRC = 'default';
+const REQ = 'b0000000-0000-4000-8000-0000000000b1';
+const REQ2 = 'b0000000-0000-4000-8000-0000000000b2';
+const PRINCIPAL = { kind: 'local_cli', id: 'parity-writer' };
+const KEYS = ['principal:local_cli:parity-writer', 'brain'];
+
+/** One queued write request of the default source; returns its journal id. */
+async function admit(engine: BrainEngine, requestId: string, over: { operation?: string; slug?: string | null; intent?: unknown } = {}): Promise<string> {
+  const source = await engine.readSourceMembership(SRC);
+  await engine.lockPersistenceCounters(KEYS);
+  const slug = over.slug === undefined ? 'notes/a' : over.slug;
+  return (await engine.insertWriteRequest({
+    principalKind: PRINCIPAL.kind, principalId: PRINCIPAL.id, requestId, operation: over.operation ?? 'put_page', sourceId: SRC,
+    sourceIncarnation: source!.incarnation, pageId: null, slug, worktreeId: null, topologyGeneration: null,
+    digest: 'd'.repeat(64), intent: over.intent ?? { kind: 'put_page', slug }, authority: { scopes: ['write'] }, intentBytes: 100,
+    terminalReservation: 4096, targetKind: 'page', protocolVersion: 1, admitterVersion: 'parity', admitterHostId: null, counterKeys: KEYS,
+    clientRequestId: null, state: 'queued', deferredRefreshId: null,
+  })).id;
+}
+
+const NO_STAGING = 'a0000000-0000-4000-8000-0000000000a1';
+
+describe('engine parity: fact purge plan, transaction and segment-storage statements of the facts store', () => {
+
+  parityTest('findPurgeBlockedPublication finds an unfinished write on a page that is not the purge\'s own request, and lockPurgeSource locks the source row', {
+    methods: ['readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest', 'transaction', 'findPurgeBlockedPublication', 'lockPurgeSource'],
+  }, async (engine) => {
+    const journal = await admit(engine, REQ, { slug: 'notes/a' });
+    const own = await admit(engine, REQ2, { slug: 'notes/b', operation: 'purge_fact' });
+    const answers = await engine.transaction(async tx => ({
+      blocked: await tx.findPurgeBlockedPublication(SRC, ['notes/a', 'notes/b'], own),
+      ownOnly: await tx.findPurgeBlockedPublication(SRC, ['notes/b'], own),
+      otherPage: await tx.findPurgeBlockedPublication(SRC, ['notes/none'], own),
+      otherSource: await tx.findPurgeBlockedPublication('other', ['notes/a'], own),
+      lock: await tx.lockPurgeSource(SRC),
+      noSource: await tx.lockPurgeSource('no-such-source'),
+    }));
+    expect(journal).not.toBe(own);
+    expect(answers.blocked).toEqual({ request_id: REQ, slug: 'notes/a', state: 'queued' });
+    expect(answers.ownOnly).toBeNull();
+    expect(answers.otherPage).toBeNull();
+    expect(answers.otherSource).toBeNull();
+    expect(answers.lock?.archived).toBe(false);
+    expect(answers.noSource).toBeNull();
+    return { ...answers, lock: answers.lock && { archived: answers.lock.archived, incarnationIsText: typeof answers.lock.incarnation === 'string' } };
+  });
+
+  parityTest('the review, proposal, gate, take and staging statements of a purge answer zero or nothing on an engine with none of those rows', {
+    methods: [
+      'transaction', 'listStagingPartEdges', 'listStagingsHoldingClaim', 'countPurgeReviewRows', 'abortPurgedStagings', 'deletePurgedStagingParts',
+      'deletePageViewDigests', 'deleteUnreferencedPurgedTexts', 'deletePurgedTakes', 'deletePurgeReviewQueue', 'deletePurgeReviewProposals',
+      'deletePurgeDecideProposals', 'deletePurgeTrustProposals', 'deletePurgeOpenLoops', 'deletePurgeWriteGateHolds', 'deletePurgeWriteGateReceipts',
+      'deletePurgeTakeProposals', 'blankPurgeCoreEditNotices',
+    ],
+  }, async (engine) => {
+    const answers = {
+      edges: await engine.listStagingPartEdges(SRC, 8, { id: NO_STAGING, part: 0 }),
+      holding: await engine.listStagingsHoldingClaim(SRC, 'Alice likes tea'),
+      review: await engine.countPurgeReviewRows(SRC, ['1', '2'], [1, 2]),
+      reviewNone: await engine.countPurgeReviewRows(SRC, [], []),
+      ...(await engine.transaction(async tx => ({
+        aborted: await tx.abortPurgedStagings([NO_STAGING]),
+        parts: await tx.deletePurgedStagingParts([NO_STAGING]),
+        texts: await tx.deleteUnreferencedPurgedTexts(SRC, [new Uint8Array([1, 171])], 'Alice | tea'),
+        takes: await tx.deletePurgedTakes([1, 2]),
+        reviewQueue: await tx.deletePurgeReviewQueue(SRC, ['1', '2']),
+        reviewProposals: await tx.deletePurgeReviewProposals(SRC, ['1', '2']),
+        decideProposals: await tx.deletePurgeDecideProposals(SRC, [1, 2]),
+        trustProposals: await tx.deletePurgeTrustProposals(SRC, [1, 2], [5]),
+        openLoops: await tx.deletePurgeOpenLoops(SRC, [1, 2]),
+        holds: await tx.deletePurgeWriteGateHolds(SRC, 'hash-a'),
+        receipts: await tx.deletePurgeWriteGateReceipts(['1', '2'], ['5'], ['h1']),
+        takeProposals: await tx.deletePurgeTakeProposals(SRC, 'hash-a'),
+        notices: await tx.blankPurgeCoreEditNotices(SRC, 'alice likes tea'),
+        digests: await tx.deletePageViewDigests([1, 2]),
+      }))),
+    };
+    expect(answers).toEqual({
+      edges: [], holding: [], review: { decide_review_queue: 0, decide_review_proposals: 0, decide_proposals: 0 },
+      reviewNone: { decide_review_queue: 0, decide_review_proposals: 0, decide_proposals: 0 }, aborted: [], parts: 0, texts: 0, takes: 0,
+      reviewQueue: 0, reviewProposals: 0, decideProposals: 0, trustProposals: 0, openLoops: 0, holds: [], receipts: 0, takeProposals: 0,
+      notices: 0, digests: undefined,
+    });
+    return answers;
+  });
+});

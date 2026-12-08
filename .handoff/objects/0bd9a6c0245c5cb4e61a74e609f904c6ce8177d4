@@ -1,0 +1,79 @@
+
+import { describe, expect } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const NOTE = { type: 'note' as const, title: 'Visibility note', compiled_truth: 'A visibility example.', timeline: '' };
+const SLUGS = ['notes/vis-open', 'notes/vis-private', 'notes/vis-alice', 'notes/vis-gone'];
+const MEMBER = { identity: ['member:alice-example', 'group:team-a'], hidePrivate: true };
+const GRANTED = { identity: ['member:alice-example'], privateReadableSources: ['default'], hidePrivate: true };
+/** An anonymous remote caller on a brain whose config holds no member-access restriction. */
+const UNRESTRICTED = { identity: [], hidePrivate: true, restricted: false };
+
+async function seed(engine: BrainEngine): Promise<void> {
+  await engine.putPage('notes/vis-open', NOTE);
+  await engine.putPage('notes/vis-private', { ...NOTE, frontmatter: { visibility: 'private' } });
+  await engine.putPage('notes/vis-alice', { ...NOTE, frontmatter: { readable_by: ['member:alice-example'] } });
+  await engine.putPage('notes/vis-gone', NOTE);
+  await engine.softDeletePage('notes/vis-gone');
+}
+
+describe('engine parity: page visibility guards', () => {
+
+  parityTest('a caller on a brain with no member-access restriction gets the same answers as the no-caller policy', {
+    methods: ['putPage', 'softDeletePage', 'readPageHiddenFromCaller', 'readCallerPageAccess'],
+  }, async (engine) => {
+    // An anonymous remote request on a brain whose config says no member-access restriction is present renders the
+    // short member-access form (restricted: false). No page carries readable_by, so the answers match the no-caller
+    // policy: the open page is readable, the private page is hidden by the read policy only.
+    await engine.putPage('notes/vis-open', NOTE);
+    await engine.putPage('notes/vis-private', { ...NOTE, frontmatter: { visibility: 'private' } });
+    await engine.putPage('notes/vis-gone', NOTE);
+    await engine.softDeletePage('notes/vis-gone');
+    const slugs = ['notes/vis-open', 'notes/vis-private', 'notes/vis-gone', 'notes/vis-missing'];
+    const hidden = async (policy: 'read' | 'access') => {
+      const out: Record<string, boolean> = {};
+      for (const slug of slugs) out[slug] = await engine.readPageHiddenFromCaller('default', slug, { policy });
+      return out;
+    };
+    const access = async (policy: 'read' | 'access') => (await engine.readCallerPageAccess(slugs.map(slug => ({ source_id: 'default', slug })), { policy }))
+      .map(r => `${r.slug}:${r.readable}`).sort();
+    const answers = await withCallerAccess(UNRESTRICTED, async () => ({
+      read: await hidden('read'), access: await hidden('access'), readRows: await access('read'), accessRows: await access('access'),
+    }));
+    expect(answers).toEqual({
+      read: { 'notes/vis-open': false, 'notes/vis-private': true, 'notes/vis-gone': false, 'notes/vis-missing': false },
+      access: { 'notes/vis-open': false, 'notes/vis-private': false, 'notes/vis-gone': false, 'notes/vis-missing': false },
+      readRows: ['notes/vis-gone:false', 'notes/vis-open:true', 'notes/vis-private:false'],
+      accessRows: ['notes/vis-gone:false', 'notes/vis-open:true', 'notes/vis-private:true'],
+    });
+    return answers;
+  });
+
+  parityTest('readPageWorldVisible judges the page row by the anonymous read policy, whatever reader identity or grant the caller holds', {
+    methods: ['putPage', 'softDeletePage', 'readPageWorldVisible'],
+  }, async (engine) => {
+    await seed(engine);
+    const world = async () => {
+      const out: Record<string, boolean> = {};
+      for (const slug of [...SLUGS, 'notes/vis-missing']) out[slug] = await engine.readPageWorldVisible('default', slug);
+      return out;
+    };
+    const answers = {
+      none: await world(),
+      member: await withCallerAccess(MEMBER, world),
+      granted: await withCallerAccess(GRANTED, world),
+      unrestricted: await withCallerAccess(UNRESTRICTED, world),
+      otherSource: await engine.readPageWorldVisible('parity-missing', 'notes/vis-open'),
+    };
+    // Only the open page is world-visible: a private page, a page with named readers, a soft-deleted page and a missing
+    // page are not, and no caller identity or private-readable grant widens the answer.
+    const row = { 'notes/vis-open': true, 'notes/vis-private': false, 'notes/vis-alice': false, 'notes/vis-gone': false, 'notes/vis-missing': false };
+    expect(answers).toEqual({ none: row, member: row, granted: row, unrestricted: row, otherSource: false });
+    return answers;
+  });
+});

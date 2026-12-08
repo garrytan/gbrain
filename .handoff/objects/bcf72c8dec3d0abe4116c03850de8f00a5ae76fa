@@ -1,0 +1,20 @@
+
+import { describe, expect } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+describe('engine parity: connect gate persistence reads', () => {
+
+  parityTest('readGraduationGateRow finds no custody row on a brain no graduation touched, with or without the run setting', {
+    methods: ['readGraduationGateRow'],
+  }, async (engine) => {
+    const answers = {
+      connect: await engine.readGraduationGateRow(),
+      admission: await engine.readGraduationGateRow({ withRunSetting: true }),
+    };
+    expect(answers).toEqual({ connect: null, admission: null });
+    return answers;
+  });
+});

@@ -1,0 +1,124 @@
+/**
+ * Group 5 facts statements, recall's candidate-pool reads (docs/research/rust-cli-contract-map.md, "Facts queries, purge and
+ * unlinked-fact checks"). Each function runs the statement `search/fact-relevance.ts` and `facts/question-recall.ts` ran through
+ * `executeRaw`, on the engine's own `executeRaw`; only its home moved. They read under the pool's read policy
+ * (`poolWhere` in facts-trust.ts), so a row the caller cannot see never shapes what a caller sees.
+ *
+ * Six are byte-identical to the statement the caller sent (the placeholders were each used once, in order, so the renderer
+ * numbers them as the caller did). `listNearestFacts` is not: the caller hand-numbered the query vector, the model and the
+ * dimensions and used each twice; the renderer binds each once per use, so those three values are sent twice and the
+ * placeholders after the pool's own are numbered in the order they appear. The same rows come back (test/facts-rest-sites-sql-pin.test.ts
+ * pins the new text; test/engine-parity/facts-rest-sites.test.ts pins the rows).
+ */
+
+
+
+
+
+
+
+
+// The vetted builder below is named in scripts/check-engine-sql-dynamic.ts: it wraps one constant fragment.
+import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
+import type { SlotRow } from '../facts/slots.ts';
+import type { FactCandidate } from '../search/fact-relevance.ts';
+import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import { FACT_POOL_COLUMNS, poolWhere, type EngineRawRead, type FactPoolScope } from './facts-trust.ts';
+import { SCOPED_SLOT_BASES } from '../facts/slots.ts';
+import type { UnslottedTransitionRow } from '../facts/slots.ts';
+function conversationSlotSql(): string { return CONVERSATION_SLOT_SQL; }
+
+export type SlotFactRow = SlotRow & Omit<FactCandidate, 'entity'>;
+
+/** `includeScoped`: a slot of a SCOPED_SLOT_BASES dimension (lead, vendor) also matches the rows of its `base:scope` dimensions. */
+export interface SlotRowsOptions { includeScoped?: boolean }
+
+/**
+ * GBRA-574 B2: every active conversation slot row (dim_status active; ontology observations never shape a window) of the given
+ * (source, entity, dimension) slots under exactly the pool's read policy; ordered by valid_from, id. A row whose stored valid_until
+ * has passed still ends the value before it; withdrawn and superseded rows never do.
+ */
+export async function listSlotRows(raw: EngineRawRead, scope: FactPoolScope,
+  slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>, opts?: SlotRowsOptions): Promise<SlotFactRow[]> {
+  const includeScoped = opts?.includeScoped === true && slots.some(s => SCOPED_SLOT_BASES.has(s.dimension));
+  const slotSources = slots.map(s => s.source_id), slotEntities = slots.map(s => s.entity_slug), slotDimensions = slots.map(s => s.dimension);
+  const match = includeScoped
+    ? sqlFragment`EXISTS (
+         SELECT 1 FROM unnest(${slotSources}::text[], ${slotEntities}::text[], ${slotDimensions}::text[]) AS s(source_id, entity_slug, dimension)
+         WHERE f.source_id = s.source_id AND f.entity_slug = s.entity_slug
+           AND (f.dimension = s.dimension OR (s.dimension = ANY(${[...SCOPED_SLOT_BASES]}::text[]) AND f.dimension LIKE s.dimension || ':%'))
+       )`
+    : sqlFragment`(f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest(${slotSources}::text[], ${slotEntities}::text[], ${slotDimensions}::text[]))`;
+  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)} FROM facts f
+     WHERE ${poolWhere(scope, { includeExpired: true })} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL AND COALESCE(f.dim_status, 'active') = 'active' AND ${trustedSql(conversationSlotSql())}
+       AND ${match}
+     ORDER BY f.valid_from, f.id`);
+  const rows = await raw<SlotFactRow>(text, params);
+  return rows.map(r => ({ ...r, id: Number(r.id) }));
+}
+
+/** Default maximum unslotted transition rows read per (source_id, entity_slug) for slot-window derivation. */
+export const MAX_UNSLOTTED_TRANSITION_ROWS = 200;
+/**
+ * The cue stems of the broad prefilter an unslotted transition text must match (a stem at a word start, any ending, any case), so
+ * unrelated chatter never consumes the per-entity cap. The SQL reads them as one regex and the Rust store takes the same list, so the
+ * engines cannot drift.
+ */
+export const UNSLOTTED_TRANSITION_STEMS: readonly string[] = [
+  'moved', 'relocat', 'joined', 'hired', 'employ', 'work', 'switched', 'left', 'started', 'took', 'stepped', 'promoted', 'named',
+  'appointed', 'became', 'lead', 'head', 'run', 'oversee', 'use', 'buy', 'contract', 'replaced', 'migrated', 'report', 'manager',
+  'transferred', 'reassigned', 'upgraded', 'downgraded', 'entered', 'shifted', 'transitioned', 'changed', 'updated', 'salary', 'pay',
+  'compensation', 'wage', 'stipend', 'budget', 'spending', 'spend', 'valuation', 'market', 'based', 'living', 'located',
+  'headquartered', 'lives', 'resides',
+];
+/** The Postgres regex of `UNSLOTTED_TRANSITION_STEMS` (`\m` is a word start). */
+export const UNSLOTTED_TRANSITION_SQL_RE = String.raw`\m(${UNSLOTTED_TRANSITION_STEMS.join('|')})`;
+
+/**
+ * What `readUnslottedTransitionRows` reads: the active, readable, unslotted conversation facts of the given (source, entity) pairs.
+ * `minValidFrom` keeps only the facts dated after it; `limit` (default MAX_UNSLOTTED_TRANSITION_ROWS, at most 500) is per pair.
+ */
+export interface UnslottedTransitionQuery {
+  scope: FactPoolScope;
+  entities: ReadonlyArray<{ source_id: string; entity_slug: string }>;
+  minValidFrom?: Date | string | null;
+  limit?: number;
+}
+
+/** The read as every engine runs it: the entities once each, the date floor as an ISO instant (null when none or not a date), the per-pair limit clamped to 1..500. */
+export function unslottedTransitionBounds(q: UnslottedTransitionQuery): { entities: Array<{ source_id: string; entity_slug: string }>; floor: string | null; limit: number } {
+  const entities = [...new Map(q.entities.map(e => [`${e.source_id}\u0000${e.entity_slug}`, { source_id: e.source_id, entity_slug: e.entity_slug }])).values()];
+  let floor: string | null = null;
+  if (q.minValidFrom != null) {
+    const d = q.minValidFrom instanceof Date ? q.minValidFrom : new Date(q.minValidFrom);
+    if (!Number.isNaN(d.getTime())) floor = d.toISOString();
+  }
+  return { entities, floor, limit: Math.max(1, Math.min(q.limit ?? MAX_UNSLOTTED_TRANSITION_ROWS, 500)) };
+}
+
+/**
+ * GST-5166: active, readable, unslotted conversation fact candidates for the given (source_id, entity_slug) pairs, under the exact same
+ * read policy as listSlotRows (expired rows included by the pool, then dropped here with the superseded, ended and slotted ones).
+ * Excludes assistant statements and non-fact/event kinds; per pair the newest `limit` rows that match a transition cue, by valid_from, id.
+ */
+export async function readUnslottedTransitionRows(raw: EngineRawRead, q: UnslottedTransitionQuery): Promise<UnslottedTransitionRow[]> {
+  const { entities, floor, limit } = unslottedTransitionBounds(q);
+  if (!entities.length) return [];
+  const floorSql = floor == null ? sqlFragment`` : sqlFragment` AND f.valid_from > ${floor}::timestamptz`;
+  const { text, params } = renderFragment(sqlFragment`WITH ranked AS (
+       SELECT f.id, f.source_id, f.entity_slug, f.valid_from, f.source_markdown_slug, f.fact, f.attributed_to, f.kind,
+              ROW_NUMBER() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY f.valid_from DESC, f.id DESC) AS _rn
+       FROM facts f
+       WHERE ${poolWhere(q.scope, { includeExpired: true })} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL AND f.dimension IS NULL AND f.valid_from IS NOT NULL
+         AND COALESCE(f.dim_status, 'active') = 'active' AND ${trustedSql(conversationSlotSql())}
+         AND (f.attributed_to IS NULL OR f.attributed_to <> 'assistant')
+         AND (f.kind IS NULL OR f.kind IN ('fact', 'event'))
+         AND f.fact ~* ${UNSLOTTED_TRANSITION_SQL_RE}
+         AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest(${entities.map(e => e.source_id)}::text[], ${entities.map(e => e.entity_slug)}::text[]))${floorSql}
+     )
+     SELECT id, source_id, entity_slug, valid_from, source_markdown_slug, fact, attributed_to, kind
+     FROM ranked WHERE _rn <= ${limit}
+     ORDER BY valid_from, id`);
+  const rows = await raw<UnslottedTransitionRow>(text, params);
+  return rows.map(r => ({ ...r, id: Number(r.id) }));
+}

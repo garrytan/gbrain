@@ -1,0 +1,37 @@
+
+import { describe } from 'bun:test';
+import type { PurgeVersionBodyRow } from '../../src/core/engine-sql/segmented-purge-writes.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { parityArms } from './harness.ts';
+import { claimNeedles } from '../../src/core/facts/purge-verify.ts';
+
+const { parityTest } = parityArms(testBackends());
+const SRC = 'default';
+
+describe('engine parity: segmented purge writes', () => {
+
+  parityTest('listPurgeVersionBodies reads the inline versions of the source that the purge redacts, in id order after the keyset', {
+    methods: ['putPage', 'createVersion', 'getPage', 'listPurgeVersionBodies'],
+  }, async (engine) => {
+    const put = (slug: string, title: string, body: string, frontmatter: Record<string, unknown> = {}, timeline = '') =>
+      engine.putPage(slug, { type: 'note', title, compiled_truth: body, timeline, frontmatter }, { sourceId: SRC });
+    await put('notes/rewritten', 'Rewritten page', 'nothing to see');
+    await put('notes/in-body', 'Body carrier', 'Today Alice Said "Tea" at noon');
+    await put('notes/in-timeline', 'Timeline carrier', 'plain', {}, '- 2026-01-02: alice said "tea"');
+    await put('notes/in-title', 'Why ALICE SAID "TEA"', 'plain');
+    await put('notes/in-frontmatter', 'Frontmatter carrier', 'plain', { quote: 'Alice said "tea" today' });
+    await put('notes/elsewhere', 'Unrelated', 'alice said tea, unquoted');
+    for (const slug of ['notes/rewritten', 'notes/in-body', 'notes/in-timeline', 'notes/in-title', 'notes/in-frontmatter', 'notes/elsewhere']) {
+      await engine.createVersion(slug, { sourceId: SRC });
+    }
+    const rewritten = await engine.getPage('notes/rewritten', { sourceId: SRC });
+    const [needle, escaped] = claimNeedles('Alice said "tea"');
+    const read = (after: number) => engine.listPurgeVersionBodies({ sourceId: SRC, pageIds: [Number(rewritten!.id)], after, needle, escaped });
+    const all = await read(0);
+    const view = (rows: PurgeVersionBodyRow[]) => rows.map(r => ({ slug: r.slug, compiled_truth: r.compiled_truth, timeline: r.timeline,
+      metadata: r.metadata }));
+    const ids = all.map(r => Number(r.id));
+    return { all: view(all), ascending: ids.every((id, i) => i === 0 || id > ids[i - 1]!), afterFirst: view(await read(ids[0]!)),
+      afterLast: view(await read(ids[ids.length - 1]!)) };
+  });
+});

@@ -1,0 +1,731 @@
+/**
+ * Plan D9 — BrainEngine surface-coverage sweep (mechanical, shrink-only).
+ *
+ * Three layers, all runtime-enumerated (no TypeScript type machinery):
+ *
+ *  1. INTERFACE_METHODS is the checked-in literal list of every method on the
+ *     `BrainEngine` interface (src/core/engine.ts). It is asserted BOTH ways
+ *     against `Object.getOwnPropertyNames(PGLiteEngine.prototype)`: every
+ *     listed method must exist on the prototype, and every non-private
+ *     prototype member must be classified (interface method or pinned
+ *     internal helper). A new engine method therefore forces a visible,
+ *     reviewable edit to one of these lists.
+ *
+ *  2. The UNCALLED allowlist is SHRINK-ONLY. At runtime the test scans every
+ *     other file under test/ for a reference to each interface method
+ *     (`.name(`, `.name!(`, `.name?.(` call sites, or `name:` stub-property
+ *     definitions — the same loose-but-mechanical match a coverage grep
+ *     uses; a bare mention in a comment does not count). The set of
+ *     methods with ZERO references outside this file must equal UNCALLED
+ *     exactly:
+ *       - a NEW method with no test anywhere fails ("never-called methods
+ *         can't ship") until it either gets a real test or is explicitly
+ *         allowlisted + smoked here;
+ *       - when real coverage lands elsewhere for an UNCALLED entry, this
+ *         test fails until the entry is REMOVED (shrink-only, mechanized).
+ *
+ *  3. Every UNCALLED entry is smoked ONCE below against a seeded PGLite
+ *     engine with a real-shape assertion (not bare no-throw). The SMOKES
+ *     map's keys are asserted equal to UNCALLED so an allowlisted method
+ *     can't skip its smoke.
+ *
+ * Known softness (accepted): the corpus scan can false-positive on a
+ * `name:` object key that isn't an engine stub. That errs toward "covered"
+ * (a stale UNCALLED entry), which the shrink-only equality then flags.
+ */
+
+
+
+
+
+
+import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+const DIM = 1536;
+
+/**
+ * Every method declared on the BrainEngine interface (src/core/engine.ts),
+ * in declaration order. `kind` (a readonly data property, not a prototype
+ * method) is asserted separately on the instance in the smoke block.
+ */
+const INTERFACE_METHODS: readonly string[] = [
+  // Cycle-lock leases
+  'acquireCycleLock', 'refreshCycleLock', 'releaseCycleLock', 'readCycleLocks', 'deleteCycleLock', 'deleteCycleLockIfStale', 'takePageEmbeddingLease', 'renewPageEmbeddingLease', 'releasePageEmbeddingLease',
+  // Minion queue: health reads (engine-sql/jobs-health.ts)
+  'readQueueHealthSignals', 'listWaitingByQueue', 'readQueueDivergence', 'listQueueWedgeCounts', 'listPrivateQueueHealth',
+  'readWedgeSignals', 'readOldestWaitingAge', 'countWaitingJobs', 'listStuckActiveJobsByName',
+  // embed --stale reads and writes (engine-sql/embed-stale-work.ts; covered by test/engine-parity/embed-stale-work.test.ts)
+  'countArchivedEmbeddingWork', 'countEmbedPendingProjections', 'listEmbedPendingProjections', 'listEmbedProjectionRepairPages', 'readPageIsSegmented',
+  // The unowned admin and serve routes' reads and writes, Rust engine lanes admin-unowned-rust and admin-followups-rust (caller raw SQL moved to
+  // engine-sql/access-members.ts, client-grants.ts, health.ts, jobs.ts and jobs-status.ts).
+  'listAccessTokenRows', 'lockOauthClientName', 'readAccessMemberLink', 'insertAccessMemberLink', 'deleteAccessMemberLink',
+  'listAccessMemberLinks', 'readCredentialMemberId', 'pingStore', 'readLinkedMember', 'insertOauthClient',
+  // oauth_clients rows (engine-sql/oauth-clients.ts)
+  'readOauthClient', 'listOauthClients', 'patchOauthClient',
+  // access_tokens rows (engine-sql/access-tokens.ts)
+  'insertAccessToken', 'planFactPurgeTakes',
+  'readLivePageIdBySlug', 'readPageTierRef', 'readPageTierRows', 'pageHasFrontmatterKey', 'listTakeIdsLeavingFence', 'deleteTakesByIds', 'findTakeId', 'listTakeHoldersAtRows',
+  // The connector attempt stamp and cursor write (engine-sql/connector-attempts.ts, connector-db-cursor.ts;
+  // test/engine-parity/connector-attempts.test.ts)
+  'recordConnectorSyncAttempt',
+  // A page publication's fence projection and fence guard, tier-only row changes and the unwithdrawn-facts page body read
+  // (engine-sql/fence-projection.ts, trust-fence.ts, row-tier.ts, unwithdrawn-restore.ts; test/engine-parity/page-fence-writes.test.ts)
+  'listQuotedTakeRows', 'listPageFenceFactCells', 'hasPositionedPageFacts', 'hasFenceAbsentHold', 'listPageTakeRowNums', 'expireFenceFacts', 'refreshFenceFactFields',
+  'clearChangedTakeResolutions', 'writeFenceTakeResolutions', 'detachFenceFactRows', 'listOccupiedFenceRowNums', 'moveGuardedFenceRows', 'listTrustedPrivateCopies',
+  'readLiveFenceFactAt', 'listFactsAboveWriter', 'readOpCheckpointDoc', 'deletePurgedSlugStoreRows', 'listPageSecretOccurrences', 'deletePurgedSlugHolds', 'readHeldConcept', 'readHeldConceptRows', 'listCatalogRelations',
+  // decide family, group B: calibration profiles
+  'getLatestCalibrationProfile', 'insertCalibrationProfile', 'purgeCalibrationProfilesByWave',
+  
+  // Lifecycle
+  'connect', 'disconnect', 'reconnect', 'initSchema', 'transaction', 'transactionDirect', 'registerBeforeDisconnect', 'withReservedConnection',
+  // Pages CRUD
+  'getPage', 'readPageSnapshot', 'readPageSnapshotsBatch', 'lockPageKeys', 'putPage', 'findDuplicatePage', 'findDuplicatePages', 'deletePage', 'deletePages', 'resolveSlugsByPaths',
+  'softDeletePage', 'softDeletePages', 'restorePage', 'purgeDeletedPages', 'listPages', 'findPages', 'listKnownNames', 'countPagesBy', 'resolveSlugs', 'getAllSlugs',
+  'listAllPageRefs', 'listEntityKeyRows', 'listIdentityDecisions', 'listRestrictedIdentityMembers', 'applyIdentityDecisions', 'listAllSources', 'listSourceLocalPaths', 'listLocalPathSources', 'listImportOriginDirs', 'sampleImportedDirSlugs', 'sampleDefaultHashTwinSlugs', 'listActiveSourceConfigs', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'updateSourceConfig', 'getSource', 'deleteSourceRecord', 'readSourceRow', 'lockSourceRow', 'countSourcePages', 'insertSource', 'listPrefixSampledPages', 'listCorpusSample', 'markSourceSynced', 'readChatCensusRows', 'listEnabledLabelledOnlyMemberIds', 'readSourceIncarnationArchived', 'listTypeOrphanRows', 'countLivePagesByType', 'listLinkCandidatePages', 'listAliasCandidatePages', 'probeRetypeRows', 'resolveChainAnchorRows', 'listLiveSlugSourceIds',
+  'lockSourceForUpdate',
+  'renameSource', 'readOwnerOnlySourcesPresent', 'readOwnerOnlySourceConfig', 'listNotifierHostSourceRows', 'listQuarantinedSlugs', 'readPageSizeRows', 'holdPageEmbedding', 'readReasonPurgeTombstones', 'listSourceIds',
+  'advanceSyncCheckpoint',
+  // Hybrid search reads (engine-sql/search-reads.ts) and the onboarding signal count (engine-sql/health.ts)
+  'cosinesByChunkIds', 'hasSupersedeEdges', 'supersedingPageSlugs', 'aliasCanonicalRefs', 'pageCollapseFacts', 'slugsEndingIn',
+  'generatedPagesIn', 'livePageIdsAt', 'pagesLinkingTo', 'readPageTwinCandidates', 'readPageTwinMeta', 'countOnboardSignal', 'countBrainLivePages', 'countLivePagesBySource', 'countChunksBySource', 'readBrainMaturity', 'wordLexemes',
+  'readLinkContextMatches', 'readLinkContextOriginPages',
+  // Link temporal state, search-vector maintenance and retrieval coverage (engine-sql/link-temporal.ts, search-vector.ts, retrieval-coverage.ts).
+  'readLinkRelationshipEvidence',
+  'countSearchVectorRows', 'countPendingProjectionPages', 'countEmbeddingHeldPages', 'projectionRebuildProgress',
+  'readProjectionReadinessGeneration', 'readProjectionReadiness', 'hasUnsealedPages', 'listWithdrawalChunks', 'resolveFrozenHits',
+  // CLI reads (engine-sql/cli-reads-ops.ts; covered by test/engine-parity/cli-reads-ops.test.ts)
+  'scanExactBatch', 'nextLivePageAfter',
+  'listUnattributedFacts', 'listWantedPages', 'listHeldFenceCells', 'readFenceOverlayRows',
+  // Op checkpoints, health memo clock, synopsis sources (engine-sql/write-misc.ts; covered by test/engine-parity/write-misc.test.ts)
+  'readOpCheckpointKeys', 'writeOpCheckpointKeys', 'appendOpCheckpointPaths', 'deleteOpCheckpoint', 'deleteOpCheckpointPaths',
+  'readOpCheckpointRecord',
+  'readOpCheckpointRecords', 'writeOpCheckpointRecords', 'readRetrievalEvent', 'insertRetrievalEvents', 'applyRetrievalRatings',
+  'readAdmittedWriteRequests', 'writeSyncAdmissionStamp', 'readSyncAdmissionEffects',
+  // Repair page scans (engine-sql/repair-page-scans.ts; covered by test/engine-parity/repair-page-scans.test.ts)
+  'listSafeChunksPending', 'listUnreviewedSyncTombstones',
+  // Repair plan scans (engine-sql/repair-plan-scans.ts; covered by test/engine-parity/repair-plan-scans.test.ts)
+  'listPagesByOriginPath', 'listUntiledSegmentedPages',
+  // Git sync hold writes (engine-sql/git-holds.ts; covered by test/engine-parity/git-holds.test.ts)
+  'requestGitHoldRetry',
+  'readPageDatabaseOnlyReason',
+  'readSourceMaxPageId',
+  'listFileClaimCandidates',
+  'readHealthMemoClock', 'listSynopsisSourceIds',
+  // A source's own contextual-retrieval mode (engine-sql/source-cr-mode.ts; covered by test/engine-parity/write-misc.test.ts)
+  'setSourceContextualMode',
+  // CLI export and segmented-body reads (engine-sql/export-reads.ts; covered by test/engine-parity/cli-reads-export.test.ts)
+  'listExportPageKeys', 'readExportWithdrawalLedgerBytes', 'listExportWithdrawals', 'readExportPageRows', 'normalizeFenceLines', 'readSegmentedPageHead',
+  'readBodyManifestRows', 'readBodyManifestMeta', 'readBodyManifestOutline', 'listForcedCutSeqs', 'readSegmentedVersionBodyBytes',
+  'listAccessPolicySourceIds', 'setLocalStatementTimeout',
+  'readLongPageSizes',
+  // Retrieval reflex and brief reads (engine-sql/reflex-reads.ts; covered by test/engine-parity/retrieval-reflex.test.ts)
+  'readReflexLiveKeys', 'readReflexPages',
+  // CLI import and extract reads (engine-sql/cli-reads-import.ts; covered by test/engine-parity/cli-reads-import.test.ts)
+  'listSourceRecords', 'readSourceIncarnation', 'readSyncDispatchRow', 'hasCompanyBrainReceipt', 'readGuestSourceRow', 'listGuestSourceIds', 'readRetainedSources', 'readPageTrustRows', 'readRowTrustRows', 'readDatabaseClock', 'listStoredTimelineRows',
+  // Wanted-link writes (engine-sql/wanted-links.ts; covered by test/engine-parity/wanted-links.test.ts)
+  'lockRegisteredSourceIds', 'replaceWantedLinkRows',
+  'readChunkVectorColumn', 'readEmbeddingIdentity', 'listEmbeddingStores', 'hasStoredVectors', 'countSafeIndexPending', 'listRecordedTombstones',
+  // Doctor persistence reads (engine-sql/doctor-persistence.ts; covered by test/engine-parity/doctor-persistence.test.ts)
+  'listCapacityCounters', 'readRequestIndexStates',
+  // Doctor reads of the checks from the main join (engine-sql/doctor-join.ts; covered by test/engine-parity/doctor-join-checks.test.ts)
+  'listAccessMemberStatuses',
+  'listAccessGroupMemberships',
+  // Doctor reads, second set (engine-sql/doctor-acc.ts; covered by test/engine-parity/doctor-acc.test.ts)
+  
+  'isAccessStateUnreadable',
+  'listLabelledOnlyMemberIds',
+  'listAccessMemberRows',
+  
+  
+  
+  
+  
+  'listDecideReceiptStats',
+  'readFeedbackStatus',
+  // Doctor checkpoint reads (engine-sql/doctor-checkpoints.ts; covered by test/engine-parity/doctor-checkpoints.test.ts)
+  'listFenceCandidateRecords', 'listDerivedOriginParks', 'listPurgeParks', 'readSyncAdmissionSettingRow',
+  // Doctor fence census reads (engine-sql/fence-census.ts; covered by test/engine-parity/doctor-fence-census.test.ts)
+  'listFenceCensusSources', 'readFencePassHorizon', 'listFenceCensusPagesById', 'listFenceCensusPagesUpdated', 'listLiveFencePageIds', 'readFenceScanRecord', 'writeFenceScanRecord', 'upsertFenceCandidatePart', 'clearFenceCandidateParts', 'readFenceTrendRecords',
+  // Doctor facts, fence and trust reads (engine-sql/doctor-facts-trust.ts; covered by test/engine-parity/doctor-facts-trust.test.ts)
+  'countConversationPipelinePages', 'countLegacyUnknownBySource',
+  // Doctor source reads (engine-sql/doctor-sources.ts; covered by test/engine-parity/doctor-sources.test.ts)
+  'readDoctorSources',
+  'listActiveFactsForEntity', 'readFactSubject',
+  'readPageFileOrigin', 'readLiveStoredBody',
+  'countFactFingerprintLeftovers', 'loadPurgeTarget', 'planFactPurgeIds', 'listSimilarActiveFacts', 'insertFactPurge', 'upsertPagePurges', 'readPurgeSourceLocalPath', 'listGitEffectsCarryingReason', 'listPageGitEffectsForStrip',
+  'listDerivedRows', 'listPageChangeReasons', 'listRequestsRecordingReasons', 'listSegmentedPageBodies', 'listSegmentedVersionBodies', 'setPurgeProbeTimeout',
+  'probePurgeDerivations', 'listBeliefEventsForPurgeProbe', 'listFactContextsForPurgeProbe', 'listPageSourcePathsForPurge',
+  'listNearestFactsForPurge', 'countLegacyDerivedPages', 'vacuumPurgedTables', 'listPageProseHits', 'readPurgeReceiptSourcePath',
+  'countPagePurgeTombstones', 'readDeletePageRequest', 'listPurgeEffects', 'countPurgeFingerprintResidue',
+  'listStagingPartEdges', 'listStagingsHoldingClaim', 'purgeSubjectPageLive', 'listPurgePagesById', 'countPurgeVersionsCarryingClaim',
+  'countPurgeReviewRows', 'listPurgeStreamSlugs', 'findPurgeBlockedPublication', 'listPagesForPurgeRewrite', 'updatePageBodyForPurge',
+  'setPurgeVersionBody', 'listPurgeVersionBodies', 'redactVersionChangeReasons', 'listSegmentedVersionsForPurge', 'abortPurgedStagings', 'deletePurgedStagingParts',
+  'deletePageViewDigests', 'deleteUnreferencedPurgedTexts', 'listPurgeMatchCandidates', 'lockPurgeSource', 'insertHoldingPagePurges',
+  'insertTakePurge', 'deletePurgedTakes', 'deletePurgeReviewQueue', 'deletePurgeReviewProposals', 'deletePurgeDecideProposals',
+  'deletePurgeTrustProposals', 'deletePurgeOpenLoops', 'deletePurgeWriteGateHolds', 'deletePurgeWriteGateReceipts', 'deletePurgeTakeProposals',
+  'blankPurgeCoreEditNotices', 'deletePurgedFacts', 'deletePurgedChunks', 'listPurgedPageRevisions', 'insertPurgeEffects', 'listFactsForRelevance',
+  'countUncomparableFacts', 'matchSavedFacts', 'listFactQuotedPageMatches',
+  // Fact purge plan, dry run and --match reads (engine-sql/facts-purge-plan.ts; covered by test/engine-parity/purge-plan.test.ts)
+  'listRequestsCarryingClaim', 'listRequestsHoldingStagings', 'countPurgeProbe', 'listPurgeProbeItems',
+  // Repair, doctor and write-path statements (engine-sql/facts-repair.ts, facts-doctor.ts, facts-trust.ts; test/engine-parity/facts-repair-sites.test.ts)
+  'listActiveSourceIds', 'listLivePageTitles', 'computeFactFingerprints', 'listFactProvenance', 'recordDerivationEdges', 'expireDerivedFacts', 'deactivateDerivedTakes', 'softDeleteDerivedPages', 'markNeedsRederive', 'expireFactSuperseded', 'expireFactAtDate', 'readFactActivity', 'readFactsFtsIndexState', 'swapFactsFtsIndex',
+  'readFactsEmbeddingColumn', 'listNearestFacts', 'listSlotRows', 'readUnslottedTransitionRows', 'listPoolUnbackedKeys', 'listCallOffCueFacts', 'listPoolEntityPairs', 'listPooledFactRows',
+  'readEntityNewestFacts', 'matchHeadStems',
+  // Trust tier reads (engine-sql/trust-tier-reads.ts; covered by test/engine-parity/trust-tier-reads.test.ts)
+  'listCorePageRows', 'listPendingCoreEditNotices', 'listTrustScanRows', 'countUnscannedTrustRows', 'readBeliefHistoryRows', 'listVisibleBeliefLifetimes',
+  'listVersionTrustTiers', 'listVersionReasonWriters', 'listPageRefsByIds', 'listPageTrustTiersByKey', 'lockLivePagesByKey', 'listValidTimeIdentities', 'pickValidTimeEdition', 'listAmendmentsNotApplied',
+  'readPageVersionEdition', 'readCursorEdition', 'pageAwaitsRederive',
+  'readTrustScanCursor', 'writeTrustScanCursor', 'listClaimPendingSourceIds', 'readTrustScanCeilings',
+  // Memory mutation reads (engine-sql/memory-mutation-reads.ts; covered by test/engine-parity/memory-mutation-reads.test.ts)
+  'readSourceWriteRow', 'readSourceLocalPath',
+  // Withdrawal discovery reads (engine-sql/withdrawal-discovery.ts; covered by test/engine-parity/withdrawal-discovery-reads.test.ts)
+  'readWithdrawalDiscovery',
+  // Withdrawal page statements (engine-sql/withdrawal-pages.ts; covered by test/engine-parity/withdrawal-forget.test.ts)
+  'listSegmentedPages', 'invalidateWithdrawnPages',
+  // Withdrawal fence check (engine-sql/withdrawal-fence.ts; covered by test/engine-parity/withdrawal-fence.test.ts)
+  'hasWithdrawnFenceClaim',
+  // Derivation trust (engine-sql/derivation-trust.ts; covered by test/engine-parity/generation-write-parity.test.ts)
+  // Timeline site reads (engine-sql/timeline-reads.ts)
+  'sampleEffectiveDates', 'sampleEffectiveDateSources', 'readMaxTimelineEntryId', 'listStoredTimelineRowsOrdered',
+  'deleteTimelineRows', 'storedTimelineRowsByPageIds', 'countSegmentedTimelinePages', 'countTimelineCommentMarkupRows',
+  'listTimelineOrphanPages',
+  // Timeline repair reads (engine-sql/timeline-repair-reads.ts; test/engine-parity/repair-takes-timeline.test.ts)
+  'listTimelineHistoryPages', 'listTimelineVersionWitnesses', 'readTimelineVersionBody',
+  // Search telemetry, MCP usage and the chat usage ledger (engine-sql/telemetry.ts, engine-sql/chat-usage.ts; covered by
+  // test/engine-parity/telemetry.test.ts)
+  'recordSearchTelemetry', 'readSearchStats', 'readClientOpUsage', 'readMcpRollupPrunedBefore',
+  'logMcpRequest', 'readMcpLifetimeUsage', 'countOauthAccessTokens',
+  // schema detect --fields page samples (engine-sql/field-usage.ts; covered by test/engine-parity/field-usage.test.ts)
+  'readFieldUsageSamples',
+  // Alias fan-out reads (engine-sql/alias-fanout-reads.ts; covered by test/engine-parity/alias-fanout-reads.test.ts)
+  'findPagesByTitles', 'resolveCaseSensitiveAliases', 'readPageTitle', 'readPageAliasRows', 'readEntityAliasRows', 'listSlugAliases',
+  // Import writes (engine-sql/chunks.ts, tags.ts, pages.ts)
+  'deleteChunksExcept', 'setChunkerVersion', 'writeTextProjectionSeal', 'moveChunkIndexes', 'getChunkReuseRows', 'pruneFrontmatterTags',
+  'addPageTagsById', 'replaceDerivedAliases', 'getPageSealState', 'refreshPageOrigin',
+  // Page write guards (engine-sql/write-guards.ts).
+  'readPageOrigin', 'listRevivalPages', 'sealImportedPage', 'readInlinePageRegions',
+  'readPageIndexingState', 'hasSegmentStorage',
+  // Page visibility guards of a remote page write (engine-sql/page-visibility.ts).
+  'readPageHiddenFromCaller', 'readPageWorldVisible', 'readCallerPageAccess', 'readWriteVisibilityProbe', 'readPagePrivacyHidden', 'readWriterSlugFence',
+  // The remote links effect and a finished batch's re-arm (engine-sql/remote-links.ts).
+  'setEffectTransactionLimits', 'readOwnedLinks', 'deleteOwnedLinks', 'readLinkTargetPages', 'readPageHiddenFromWriter', 'rearmLinksEffects',
+  // The large-page write guard's stored body size read (engine-sql/large-page.ts).
+  'readStoredBodyBytes',
+  'readPageBodySizes',
+  // The source purge epoch read (engine-sql/sync-reason-reads.ts) and the job principal read (engine-sql/access-control.ts).
+  'readSourcePurgeEpoch',
+  // The fence guard's reads of a page's fact rows (engine-sql/facts.ts, engine-sql/trust-fence.ts).
+  'listFenceRetireCandidates', 'listFenceFactRows', 'restorePageTrust', 'listHeldRows', 'listGuardedTakeRows',
+  // The fact rows adapter's before-state read and restore (engine-sql/facts.ts) and its consolidation ledger reads
+  // (engine-sql/derived-generations.ts).
+  'readFactPreimages', 'restoreFactPreimage', 'listFactIdsBySourcePrefix', 'expireFactRows', 'readGenerationRestored', 'clearTieHeldGenerationRows',
+  // The trust decision queue (engine-sql/trust-proposals.ts).
+  'insertTrustProposal', 'getTrustProposal', 'listTrustProposals',
+  // The connect gate's persistence reads (engine-sql/connect-gate.ts).
+  'hasPersistenceTable', 'listManagedRootBindings', 'readGraduationGateRow',
+  // Group A (decide store)
+  'readDecideState', 'upsertDecideState', 'deleteDecideState', 'ensureDecideState',
+  'insertDecideSpend', 'dailyDecideSpend', 'listDecideSpendBySlot',
+  'insertDecideReceipts', 'pruneDecideReceipts', 'decideSlotUsage', 'decideConflictNoEntityCounts',
+  'listDecideReplayReceipts', 'listDecideResolvedModels', 'listDecideMixedModelDecisions',
+  'insertDecideCalibration', 'storeDecideQualification', 'listDecideCalibrations', 'getDecideCalibration', 'setDecideCalibrationRetired',
+  // Search
+  'searchKeyword', 'countKeywordPages', 'searchKeywordPages', 'searchTitles', 'searchVector', 'getEmbeddingsByChunkIds',
+  // Chunks
+  'upsertChunks', 'sealChunks', 'getChunks', 'getChunkPage', 'getChunkWindows', 'countStaleChunks', 'sumStaleChunkChars', 'setPageEmbeddingSignature', 'readPageProvenanceComplete',
+  'invalidateStaleSignatureEmbeddings', 'invalidateContentDriftEmbeddings', 'listStaleChunks',
+  // The page embedding ledger (engine-sql/page-embedding-budget.ts).
+  'readPageEmbeddingBudget', 'recordPageEmbeddingHold', 'openPageEmbeddingHold', 'reservePageEmbedding', 'settlePageEmbeddingReservation',
+  // The embedding effect's install path (engine-sql/embedding-install.ts).
+  'readEmbeddingCompletion', 'lockEffectClaimRow', 'lockEmbeddingSwitch', 'installChunkEmbeddings',
+  'countChunklessPagesWithContent', 'listChunklessPagesWithContent', 'readEmbeddingStateCounts', 'listEmbeddingStateRows', 'deleteChunks',
+  // Extraction watermark
+  'countStalePagesForExtraction', 'listStalePagesForExtraction', 'markPagesExtractedBatch', 'markPagesAttendanceBlocked',
+  // #6454 stale reserved frontmatter keys
+  'countStaleFrontmatterKeyPages', 'listStaleFrontmatterKeyPages', 'stripStaleFrontmatterKeys',
+  // Links + graph
+  'addLink', 'addLinksBatch', 'replaceDerivedLinks', 'replaceDerivedLinksBatch', 'removeLink', 'getLinks', 'getBacklinks', 'listLinkSources',
+  'findByTitleFuzzy', 'traverseGraph', 'traversePaths', 'traversePathsDetailed', 'relationalFanout', 'relationalChainHop', 'getBacklinkCounts',
+  'getAdjacencyBoosts', 'getContentFlagsByPageIds', 'getUnverifiedExtractionPageIds',
+  'getPageTimestamps', 'getEffectiveDates', 'getSalienceScores', 'findOrphanPages',
+  // Tags
+  'addTag', 'removeTag', 'getTags',
+  // Timeline + chronicle
+  'addTimelineEntry', 'addTimelineEntriesBatch', 'getTimeline', 'getTimelineForDate', 'getSince',
+  'getOnThisDay', 'getLastSeen', 'upsertEventProjection', 'removeTimelineRows', 'updateTimelineDetails', 'insertCanonicalTimelineRows',
+  // Ontology
+  'mergeOntologyFact', 'getOntology', 'discoverOntologyDimensions', 'findOntologyConflicts',
+  // Raw data + files
+  'putRawData', 'getRawData', 'upsertFile', 'getFile', 'listFilesForPage', 'listFiles',
+  'listLiveChunksByIds', 'listLiveTakesByIds', 'listRekeyLosers', 'repointSupersededToKept', 'clearOntologySlots',
+  'deleteRekeyLosers',
+  // `gbrain schema detect` page-shape reads (engine-sql/schema-detect.ts; test/engine-parity/schema-detect.test.ts)
+  'pageTypeTotals', 'listHandoverReaderPages', 'listHandoverPrefixPages', 'countMemberPage', 'countMemberPageFacts', 'countMemberBoundCredentials', 'readLastUndoneHandoverId', 'readHandoverRow', 'listMemberSourceRows', 'countLivePagesAtPathPrefix', 'probeUntypedPathPrefix', 'invalidateQueryCacheRows', 'pagePrefixSamples', 'countPagesByTypeForSource',
+  // Takes
+  'addTakesBatch', 'listTakes', 'searchTakes', 'searchTakesVector', 'getTakeEmbeddings',
+  'countStaleTakes', 'listStaleTakes', 'updateTake', 'supersedeTake', 'resolveTake',
+  'getScorecard', 'getCalibrationCurve', 'addSynthesisEvidence', 'matchTakeRows', 'deleteTakeRows',
+  // Dream verdicts (sweepDreamVerdicts: wave-k #4069 TTL housekeeping,
+  // covered by test/dream-verdict-cache-ttl.test.ts)
+  'getDreamVerdict', 'putDreamVerdict', 'sweepDreamVerdicts', 'readDreamJobStatus', 'ensureDreamMapConfigRow',
+  'lockDreamMapConfigRow', 'writeDreamMapConfigRow',
+  // Contradiction probe
+  'listActiveTakesForPages', 'writeContradictionsRun', 'loadContradictionsTrend',
+  'getContradictionCacheEntry', 'putContradictionCacheEntry', 'sweepContradictionCache',
+  // Facts (hot memory)
+  'insertFact', 'insertFacts', 'deleteFactsForPage', 'expireFact', 'listFactsByEntity',
+  'listFactsSince', 'listFactsKeyset', 'listFactsBySession', 'listSupersessions', 'countUnconsolidatedFacts',
+  'findCandidateDuplicates', 'consolidateFact', 'findTrajectory', 'getFactsHealth',
+  // Versions
+  'createVersion', 'getVersions', 'revertToVersion', 'readLatestVersionId', 'stampVersionChangeReason',
+  // Stats + health + ingest log
+  'getStats', 'getHealth', 'logIngest', 'getIngestLog',
+  // Sync + aliases + narrow updates
+  'updateSlug', 'rewriteLinks', 'resolveSlugWithAlias', 'resolveSlugWithAliasDetailed', 'resolveAliases', 'setPageAliases',
+  'refreshPageBody', 'updatePageContextualRetrievalState', 'migrateFactsToCanonical',
+  // Config + migration + raw SQL
+  'getConfig', 'setConfig', 'unsetConfig', 'listConfigKeys', 'runMigration',
+  'getChunksWithEmbeddings', 'executeRaw', 'executeRawDirect', 'keywordBoundedRead',
+  // v0.46.28-34 master waves (classified at the test-gap-wave merge):
+  // #3980 bulk config read, #3776 takes-embedding update, #3674 scoped
+  // link removal.
+  'getAllConfig', 'getConfigValues', 'readManagedModeRows', 'getSourceStrictness', 'readPersistenceBrainId', 'declarePersistence', 'requireSynchronousCommit', 'readLocalWriterRow', 'listLocalWriters', 'insertLocalWriterRow', 'readTransactionSettings', 'applyTransactionSettings', 'readCurrentWriteTrust', 'setWriteContext', 'beginSnapshotRead', 'readLedgerSource', 'isFolderRestricted', 'listCoveredSources', 'readMayActFor', 'readAudiencePrincipals', 'readAccessMembers', 'readAccessCredentials', 'listAudienceAccessMembers', 'readLiveMember', 'readJournalLimitRows', 'readHeldPageRows', 'readHeldHitRows', 'readSiblingGroupRows', 'readHeldCoverageRows', 'listFenceHoldRows', 'readWriteRequest', 'readWriteRequestById', 'readWriteRequestProgress', 'countOutstandingBySource', 'ownsSchemaTables', 'readCounterRows', 'readAdmissionRate', 'lockPersistenceCounters', 'insertWriteRequest', 'stampWriteClaim', 'lockWriteRequest', 'completeWriteRow', 'lockWriteRequestsById', 'compactTerminalIntent', 'insertPublicationEffects', 'insertWithdrawalEffects', 'storeSegmentDerivationsIfLive', 'listMentionSourceIds', 'readPageStampTimes', 'readIdentitySiblingCandidates', 'findExactSlug', 'readIgnoredPrivacyLabelPages', 'updateTakeEmbeddings', 'removeLinksByPagesAndSource',
+    'readWorktreeAdmission', 'completeSyncedRefresh', 'hasDeferralRoom', 'readRefreshTiming', 'countHeldBehindImport', 'readStoredConfigValue',
+  'readOAuthClientWriteGrant', 'readAccessTokenWriteGrant', 'shareLockWriteCredential',
+  'readFolderAccess', 'cancelWriteRow', 'readRetirementHop', 'listWriteRequestRows',
+  'readAccessStoreConfig', 'writeAccessStoreConfig', 'ensureAccessPolicyState', 'lockAccessPolicy', 'listAccessRules', 'readAccessPolicyRevisions', 'listAccessCoverage', 'readAccessStateUnreadable', 'applyAccessRuleChanges', 'restampAccessWindow', 'finishAccessRestamp', 'insertAccessPolicyRevision', 'markAccessRevisionsApplied', 'approveAccessPolicyRevision', 'hasAccessPolicyState', 'listAccessPrefixSlugs', 'readAccessPolicyMarks', 'replaceAccessInvalidCoverage', 'listUnboundTokenNames', 'filterUnarchivedSourceIds', 'countPeopleFolderPages', 'readGitHoldRecords', 'readGitHoldRetryRequest', 'readGitHoldReportInputs', 'lockGitHoldSummary', 'adjustGitHoldSummary', 'readGitHoldRow', 'writeGitHoldRow', 'replaceGitHoldRow', 'deleteGitHoldRow', 'countGitHolds', 'readGitHoldListingRows', 'readGitHoldCodeCountRows', 'readGitImageHoldCountRows', 'readSyncConversionRows', 'recordSyncConversion', 'readSyncPassRow', 'readLiveSyncPassRows', 'writeSyncPassRow', 'readWriteWatermarkRow', 'readSourceCheckoutRoot', 'readUnembeddedPageSummary', 'lockGenerationKey', 'readLiveGenerationRow', 'scrubGenerationPageRows', 'scrubGenerationTextRows', 'listHeldGenerationRows',
+  'revokeLocalWriterRow', 'readOAuthClientReceiptGrant', 'readAccessTokenReceiptGrant',
+  'readAccessTokenMemberGrant', 'readSharedSkillServingEpoch',
+  'readWriteRequestsByRequestId', 'insertAccessMember', 'setAccessMemberDisabled', 'setAccessMemberEmail', 'setAccessMemberKind',
+  'setAccessMemberLabelledOnly', 'tombstoneAccessMember', 'addAccessGroupMembers', 'removeAccessGroupMembers', 'deleteAccessGroup',
+  'readCredentialBindingForUpdate', 'writeCredentialBinding', 'writeCredentialReadsUnscoped', 'readAccessTokenAttest', 'readOauthClientAttest',
+  'revokeAccessTokensNamed', 'revokeAccessToken', 'deleteOAuthClient', 'readAccessGroups', 'listPagesNamingReader', 'upsertSessionState',
+  'readSessionCursor', 'ageOutSessionState',
+  'capSessionStatePerClient', 'listAccessTokens', 'readActiveAccessTokenGrant', 'accessTokenLive', 'oauthClientLive',
+  'readOauthClientColumns', 'setOauthClientTokenTtl', 'insertOauthClientGrant', 'readTokenLifetimeClampedClients',
+  'readScopeSourceConfigs', 'readOauthAccessTokenRows', 'deleteExpiredOauthCredentials',
+  'convertLegacyAccessTokenGrant', 'lockActiveAccessTokens', 'writeAccessTokenGrant', 'writeAccessTokenPrivateGrant',
+  'lockLegacyAccessTokens', 'readActiveAccessTokenByHash', 'touchAccessTokenLastUsed', 'setOauthClientReadSharedRevision',
+  'setAccessTokenReadSharedRevision', 'readSharedSourceRows', 'readOauthClientForUpdate', 'readLiveOauthClients', 'oauthClientHoldsAuthorization', 'readSourceArchivedForShare', 'readSourceAttestState', 'replaceSourceConfig',
+  'persistOauthClientGrant', 'readLatestCatalogProvenanceAudit', 'insertOauthCode', 'readOauthCodeForUpdate',
+  'deleteOauthCode', 'readOauthCodeChallenge', 'issueOauthTokens', 'deleteOauthTokenByHash', 'softDeleteOauthClient',
+  'deleteOauthClientTokens', 'deleteOauthClientCodes', 'readOauthRefreshTokenForUpdate', 'deleteOauthRefreshToken',
+  // The write journal's claim upkeep, admission reads and housekeeping (engine-sql/persistence-claims.ts, persistence-housekeeping.ts).
+  'readSourceMembership', 'findTopologyChanges', 'readTopologyChangeDigest', 'renewWriteClaim', 'releaseUnpublishedClaim', 'expireStaleWriteClaims', 'hasClaimableWrite', 'selectClaimableWrite', 'listHostConsumerRows', 'probeLiveConsumerRows',
+  'renewConsumerRow', 'deleteConsumerRow', 'stampWorktreeHeartbeats', 'readTopologyChange', 'insertTopologyChange', 'claimHousekeepingTurn',
+  'completeHousekeepingTurn', 'readReceiptBudget', 'listCompactableReceipts', 'listReservationsAfter', 'listTrueUpRequests', 'listWriteRequestsByRequestIds', 'trueUpReservations', 'readCapacityForecastInputs', 'listPendingSegmentedProjections', 'selectProjectionWindowJobs', 'deleteProjectionJob',
+  // A page projection rebuild's queue listing, job reason, keep plan and drained probe, the deferred chunk
+  // replacement's step, the rebuild loop's queue stamps and the re-seal's pending count (engine-sql/projection-rebuild.ts).
+  'listQueuedPageProjections', 'readProjectionJobReason', 'readChunkKeepState', 'clearUnkeptChunkVectors', 'readChunkInputHashes',
+  'setProjectionChunkerVersion', 'hasDrainableProjectionJob', 'readChunkRowsFingerprint', 'deleteUnkeptChunks',
+  'listStaleChunkVectors', 'clearChunkVectors', 'readProjectionHead', 'isDeferredReplacementHeld',
+  'renewDeferredReplacementClaim', 'releaseDeferredReplacementClaim', 'countPendingTextChunks',
+  'queuePageProjectionJob', 'readPagesRowEstimate',
+  'readWriteRequestsByRequestIds', 'insertWriteRequestGroup', 'readOwnerHostBinding', 'selectClaimableLaneHead', 'stampLaneHeadClaim', 'reclaimReleasedWrite', 'chargeTransientInterruption', 'listTopologyRecoveries', 'readSegmentedGateEvidence',
+  'claimNotifierLease', 'readNotifierLease', 'releaseNotifierLease', 'readNotifierSources', 'recordNotifierSyncerHost', 'readNotifierStatusRows', 'hasNotifierCoverage', 'readWantedMarkers', 'pruneSatisfiedWantedMarkers',
+  'readLivePageFrontmatter', 'readPageChunkerVersion', 'readPrivateOnlySlugs',
+  // The effect worker's recovery scans (engine-sql/persistence-effect-scans.ts).
+  'listGatedMirrorRequests', 'listEffectRecoveries', 'selectClaimableEffect', 'readRequestEffects',
+  // The batch 9 segmented-mirror statements (engine-sql/segmented-mirror-effects.ts; test/engine-parity/segmented-mirror-effects.test.ts)
+  'insertRemirrorEffects', 'readRemirrorEffects',
+  // The batch 9 fence repair bookkeeping (engine-sql/fence-repair-records.ts; test/engine-parity/repair-fence-records.test.ts)
+  'listSourceCheckpointRecords', 'insertOpCheckpointIfAbsent', 'upsertFenceTrendRunRecord', 'recordRenameAlias',
+  // The write owner's housekeeping scans (engine-sql/persistence-owner-scans.ts).
+  'listOverdueHeldWrites', 'listOwnerRecoveryHeads', 'listResumableRefreshes', 'listSourceLastCommits',
+  // The effect worker's claim, settle and gate statements (engine-sql/persistence-effect-worker.ts).
+  'stampEffectClaim', 'claimCoalescedGitEffects', 'renewEffectClaim', 'advanceEffectRow', 'completeEffectRow', 'retryEffectRow', 'retryBusyEffectRow', 'requeueEffectRow', 'parkEffectRow', 'failEffectRow', 'readMirrorGateRows', 'lockEffectGuard', 'hasRearmableTargets', 'probeIdleWork',
+  // The no-op embedding settle statements (engine-sql/persistence-embedding-noop-settle.ts).
+  'probeNoopEmbeddingSettle', 'lockNoopEmbeddingWindow', 'readNoopEmbeddingCandidates', 'settleNoopEmbeddingRows',
+  // The reads a page write makes before admission (engine-sql/page-mutation-reads.ts).
+  'readStoredPageHead', 'readSlugFolderRules',
+  // The shared-skill catalog, members and delivery batches (engine-sql/shared-skill-members.ts).
+  'readSharedSkillCatalogIdentity', 'readSharedSkillPackRow', 'readSharedSkillPolicyRow', 'writeSharedSkillPolicy', 'writeSharedSkillRevision',
+  'readSharedSkillRevision',
+  // Content setup of gbrain init (engine-sql/content-setup.ts; covered by test/engine-parity/content-setup.test.ts and test/rust-init-db-only.serial.test.ts)
+  'readFreshContentDatabase', 'readContentSetupSource',
+  // The page-write reads and upkeep that belong to no other domain (engine-sql/write-misc.ts).
+  'readSourceState', 'readAdmissionSource', 'sharedSkillPackTablePresent', 'listSharedSkillPackRoots', 'hasSharedSkillPack', 'isSharedSkillPackMember', 'readPageFileAliases', 'readPageTombstoneSourcePath', 'getWorktreeBinding', 'isSourceClaimed', 'hasExtractedEvents', 'listActiveAccessMembers', 'hasLabelledOnlyMember', 'hasNonOwnerAccessHolder', 'hasLabelledOnlyMemberAmong', 'expireMemoryProposals', 'listAwaitingMemoryProposals', 'purgeMemoryProposals', 'attachSourcePath', 'readMemoryProposal', 'readPendingProposalSummary', 'listMemoryProposalRows', 'listOwnerProposalRows',
+  'worktreeClaimStore', 'readWriterAdminState', 'writerAdminStore',
+  'readWorktreeManifest', 'writerReleaseStore', 'addPersistenceCounters', 'publicationJournalStore', 'gitDurabilityStore', 'gitEffectStore', 'topologyStore', 'refreshStore', 'groupPublishStore', 'runSyncStatement', 'persistenceUpkeepStore',
+  'readWriterDiagnosticRows', 'listOnboardingSources',
+  'releaseStaleOriginParkHolds', 'listOwedPurgeRecords', 'pruneOwedPurgeRecords', 'pruneOriginParkRecords', 'prunePurgeParkRecords', 'recordPurgeFailureRecord', 'deletePurgeParkRecord', 'markPurgeParksInactive', 'dropRearmedPurgeParks', 'listReleasedPurgeOrigins', 'listManagedPurgeCandidates', 'readPurgePreviewMetadata', 'listExpiringOriginPages',
+  'listRederiveHeldConceptIds', 'listExpiredPages', 'listExpiredPageIds', 'listOwedExpiredPages',
+  'readPrivacyOrigin', 'listOriginDependents', 'listCheckoutFiles', 'readPageLabelRow', 'writePageLabelGuard', 'readIncompleteSyncReceipt', 'readOpenPassWork', 'readIncompleteSyncReceiptRows', 'listPurgeClaimFacts', 'listPurgeClaimTakes', 'listPurgeSegmentClaims', 'listQueuedPagePurges', 'listPageLinkStreams', 'insertPageFactPurges', 'listPageVersionBodiesForPurge', 'readPurgePageBody', 'listPageMirrorFacts', 'listPageMirrorTakeHashes', 'countPageCascadeRows', 'listPageVersionSourcePaths', 'deletePurgedPageTrustProposals', 'deletePurgedPageHolds', 'deletePurgedPageGateReceipts', 'deletePurgedPageFacts', 'deletePurgedPageFiles', 'listPageTimelineReceipts', 'listPageSegmentShas', 'countPageManifestRows', 'deletePageStagings', 'sweepPageTextsForClaims', 'listRequestsForSlugs', 'readJournalCeiling', 'sweepJournalChunk', 'readEffectBytes', 'redactWriteRequestRow', 'releaseTerminalBytes', 'deletePurgedFeedbackRows', 'deletePurgedNameStoreRows', 'clearQueryCache', 'relationExists', 'readDerivationPurgeState', 'recordDerivationPurgeRow', 'continueDerivationSweep', 'listDerivationClaimForms', 'listPurgeOrigins', 'upsertDerivedOriginPark', 'recordOwedPurgeRows', 'deleteOriginHoldRows',
+  // Code edges
+  'addCodeEdges', 'deleteCodeEdgesForChunks', 'getCallersOf', 'getCalleesOf', 'getEdgesByChunk',
+  'getCodeTraversalCache', 'putCodeTraversalCache', 'clearCodeTraversalCache',
+  'searchKeywordChunks',
+  // Eval capture
+  'logEvalCandidate', 'listEvalCandidates', 'deleteEvalCandidatesBefore', 'logEvalCaptureFailure',
+  'listEvalCaptureFailures',
+  // Salience + anomaly + enrich
+  'batchLoadEmotionalInputs', 'setEmotionalWeightBatch', 'getRecentSalience', 'listEnrichCandidates',
+  'findAnomalies',
+  // Wave B segmented page bodies (src/core/engine-sql/page-body.ts; covered by test/large-pages/ and test/engine-sql-page-body.test.ts)
+  'allocateBodyOccurrenceIds', 'stageSegmentTexts', 'readSegmentTexts', 'stageManifestRows', 'readManifest', 'readSegmentedEmbedPage', 'stageSegmentChunks',
+  'createSegmentedPageShell', 'flipBodyGeneration', 'sealSegmentedPage', 'openBodyStaging', 'setBodyStagingState', 'listChunkedOccurrences', 'readRetiredChunkVectors', 'hasStaleSegmentChunks', 'listVectorlessChunkIndexes', 'sweepSegments',
+  // Wave B PR 4 per-segment derivation rows (same SQL module; covered by test/engine-sql-segment-derivations.test.ts and its Postgres arm)
+  'readSegmentDerivations', 'upsertSegmentDerivations', 'retireSegmentDerivations', 'deleteUnstagedSegmentChunks', 'deleteRewrittenSegmentDerivations',
+  // The segmented write path's statements (engine-sql/segmented-writes.ts; pinned by test/engine-sql-segmented-writes.test.ts)
+  'readSegmentedLivePage', 'readSegmentedRechunkPage', 'setMaterializingRevision', 'restorePageUpdatedAt', 'readSegmentedRewritePage', 'restorePageDeletedAt', 'lockSegmentedGenerationPage', 'splitManifestGeneration', 'publishRebuiltGeneration', 'setSegmentedVersionHash', 'hasLiveSegmentedPage', 'countSegmentedEmbedRows', 'listSegmentedStaleRows', 'readSegmentChunkInputHashes', 'installSegmentedVectors', 'listLiveEmbedSegments', 'listSegmentChunkRows',
+  // Belief ledger writes (engine-sql/belief-ledger.ts)
+  'readLegacyClaimFingerprints',
+  'readBeliefTombstones', 'readBeliefRedactions', 'insertBeliefEvents',
+  'markBeliefCommits', 'readOpenBeliefLifetimes', 'endBeliefLifetime',
+  // Belief ledger state reads (engine-sql/belief-state.ts)
+  'readBeliefStateRows', 'readBeliefFactsById',
+  // The belief side of a purge (engine-sql/belief-purge.ts)
+  'bumpSourcePurgeEpoch', 'hasBeliefEvents', 'registerPurgeRedaction', 'releasePurgeRedactionsForField',
+  // The belief-ledger half of a purge (engine-sql/belief-purge-ledger.ts)
+  'listDerivedStreamSlugs', 'listMissingPreimages', 'redactPurgedBeliefKeys', 'listBeliefCarrierEvents', 'readBeliefEventValue', 'rewriteBeliefEventFields', 'rechainBeliefPriorHash', 'listBeliefQuotingRows', 'listPageBeliefLifetimes', 'listPagePurgeLiveClaims', 'listPageVersionFenceBodies', 'listLifetimeClaimEvents', 'listPurgeCarrierVersions', 'listKnownBeliefSubjectKeys',
+  // Trust: the fact withdrawal ledger (engine-sql/trust-withdrawals.ts)
+  'hasCoveringFactWithdrawal', 'insertFactWithdrawal', 'isFactWithdrawn', 'isFactPurged', 'listFactWithdrawalDates', 'moveFactWithdrawalSubject', 'readSourcePurgeFlags', 'listPurgedTakeRows',
+  // Trust: the write gate's receipts and holds (engine-sql/trust-write-gate.ts)
+  'upsertWriteGateReceipt', 'upsertPageWriteGateReceipt', 'listWriteGateReceiptsFor', 'upsertWriteGateHold', 'listWriteGateHoldRows', 'getWriteGateHoldRow',
+  // Open loops (engine-sql/open-loops.ts)
+  'upsertOpenLoop', 'listOpenLoops', 'closeOpenLoop', 'countOpenLoopsByCounterpartyEmail',
+  // Source archive (engine-sql/source-archive.ts; pinned by test/engine-parity/source-archive.test.ts)
+  'archiveSource', 'listArchivedSourceRows',
+  // Group C: decide proposals and review proposals (engine-sql/decide-proposals.ts; pinned by test/engine-parity/decide-proposals.test.ts)
+  'insertDecideProposal', 'getDecideProposal', 'listDecideProposalIds', 'listDecideProposals', 'transitionDecideProposal',
+  'listDecideProposedPairs', 'insertDecideReviewProposal', 'listDecideReviewProposals', 'getDecideReviewProposal',
+  'transitionDecideReviewProposal', 'listDecideReviewProposalIds', 'readProposalReviewRates', 'listDueDecideReviewQueue',
+  'applyDecideReviewQueue', 'listDueDecideSweepDeferred', 'applyDecideSweepDeferred', 'listWakeWatches', 'endWakeWatches', 'countPendingWakeForgets', 'listDueWakeWatches',
+  'claimWakeWatch', 'settleWakeWatch', 'queueWakeForget', 'claimWakeForgets', 'settleWakeForget',
+  // GST-3032 owner-only delete triggers (src/core/engine-sql/owner-only-marks.ts; covered by test/owner-only-removal-lineage.test.ts)
+  'ownerOnlyMarkTriggers',
+  'readEntityOpenLoops', 'bumpPageRetrievals',
+  'purgeStaleCheckpoints', 'purgeStaleAppliedCaptures',
+  'forgetWakeMember', 'forgetWakeCredential',
+  'listFenceRowTrust',
+  'readHeldPageRows',
+  'readHeldHitRows',
+  'readHeldCoverageRows',
+  'readGitHoldRecords',
+  'readGitHoldRetryRequest',
+  'readGitHoldReportInputs',
+  'claimHousekeepingTurn',
+  'listCompactableReceipts',
+  'hasGuestSource',
+  'bumpPageRetrievals',
+  'pauseManagedPersistence',
+  'restoreManagedPersistence',
+  'withManagedPersistencePaused',
+];
+
+/**
+ * Non-interface prototype members that are legitimate engine internals
+ * (helpers/getters shared across the peeled engine modules). Names starting
+ * with `_` are treated as private implicitly and need no entry here. Adding
+ * a new PUBLIC helper requires a row here — a visible review event, same as
+ * a new interface method.
+ */
+const ENGINE_INTERNAL_HELPERS: readonly string[] = [
+  'db',
+  'connectForRestore',
+  // Write attribution: the unscoped engine-sql executor the get_write_attribution reads run through.
+  'attributionReads',
+  'applyForwardReferenceBootstrap',
+  'getBulkRetryOpts',
+  'batchRetry',
+  'activeEmbeddingColId',
+  'codeEdgesDeps',
+  // group 5 facts sites: per-call transaction executor getter for the facts relevance reads (engine-sql/facts-trust.ts).
+  'rawTransaction',
+  // refactor wave 1 C9: per-call engine-sql executor getter (EO1).
+  'engineSql',
+  // Cycle-lock leases: the engine-sql executor the lease statements run through (the methods themselves are in INTERFACE_METHODS).
+  'cycleLockSql',
+  // Write attribution reads: the unscoped engine-sql executor the attribution members run through.
+  // Hybrid search reads: the unscoped engine-sql executor the search-read methods run through.
+  'searchRead',
+  // Graph and doctor link reads: the unscoped engine-sql executor the link-read methods run through.
+  'linkRead',
+  // Link temporal state, search-vector and retrieval-coverage members: the unscoped engine-sql executor they run through.
+  'linkTemporal',
+  // Code, doctor, withdrawal, repair and evidence chunk reads: the unscoped engine-sql executor they run through.
+  'chunkRead',
+  // Timeline site reads: the unscoped engine-sql executor they run through.
+  'timelineRead',
+  // Search telemetry and MCP usage reads: the unscoped engine-sql executor they run through.
+  'telemetryRead',
+  // Alias fan-out reads: the unscoped engine-sql executor they run through.
+  'aliasFanoutRead',
+  // Entity identity reads: the unscoped engine-sql executor they run through.
+  'entityIdentityRead',
+  // CLI reads: the executors the CLI read members run through (PGLite rawRead wraps executeRaw; cliReads is the unscoped engine-sql executor).
+  'rawRead',
+  'cliReads',
+  // Entity reads: the PGLite executeRaw view the two timed entity reads run through.
+  'untimedRead',
+  // Engine graduation: PGLite close/open that keeps the kernel lock across the custody window.
+  'closeRetainingLock',
+  'connectWithHeldLock',
+  // #9227: whether this engine holds the datastore lock; the PGLite abandoned-claim release rests on it.
+  'holdsDatastoreLock',
+  // The unscoped executor the write-misc members run through (engine-sql/write-misc.ts).
+  'writeMiscReads',
+  // The unscoped executor the bookkeeping repair reads run through (engine-sql/repair-bookkeeping.ts).
+  'repairBookkeepingReads',
+];
+
+/**
+ * SHRINK-ONLY allowlist: interface methods with zero references anywhere in
+ * test/ outside this file (verified mechanically by the corpus-scan test
+ * below). Each entry is smoked once in the SMOKES block. Do NOT add an
+ * entry without a smoke; REMOVE an entry as soon as real coverage lands
+ * elsewhere (the scan test forces both).
+ *
+ * Zero-production-caller flags (deletion candidates — maintainer decision,
+ * per the coverage-plan D9 spec; smoked here regardless):
+ *   - getPageTimestamps: @deprecated since v0.29.1 in favor of
+ *     getEffectiveDates; ZERO src/ callers outside the two engines.
+ *   - getTakeEmbeddings left the list at the master merge: wave-k's #3776
+ *     semantic takes retrieval gave it real callers + coverage (the ratchet
+ *     shrank, as designed — its smoke below stays as a shape pin).
+ *   - listPrefixSampledPages, listCorpusSample and getPageTimestamps left the
+ *     list in refactor wave 1 W0: the Postgres SQL-text goldens
+ *     (test/helpers/postgres-engine-sql-cases.ts) call them. Their PGLite
+ *     smokes stay below, unchanged, as ex-UNCALLED shape pins.
+ *   - rewriteLinks left the list when the BrainEngine parity suite
+ *     (test/engine-parity/sync-aliases.test.ts) began calling it on every
+ *     engine arm. Its PGLite smoke stays below as an ex-UNCALLED shape pin.
+ */
+const UNCALLED: readonly string[] = [];
+
+function methodNames(): string[] {
+  return Object.getOwnPropertyNames(PGLiteEngine.prototype).filter((n) => n !== 'constructor');
+}
+
+describe('BrainEngine surface — mechanical enumeration (D9)', () => {
+  test('every interface method exists as a function on the PGLite prototype', () => {
+    const missing = INTERFACE_METHODS.filter((n) => {
+      const d = Object.getOwnPropertyDescriptor(PGLiteEngine.prototype, n);
+      return !d || typeof d.value !== 'function';
+    });
+    expect(missing).toEqual([]);
+  });
+
+  test('no unclassified public members on the prototype (new methods must be listed)', () => {
+    const unclassified = methodNames().filter(
+      (n) =>
+        !n.startsWith('_') &&
+        !INTERFACE_METHODS.includes(n) &&
+        !ENGINE_INTERNAL_HELPERS.includes(n),
+    );
+    expect(unclassified).toEqual([]);
+  });
+
+  test('classification lists carry no stale rows', () => {
+    const proto = new Set(methodNames());
+    expect(ENGINE_INTERNAL_HELPERS.filter((n) => !proto.has(n))).toEqual([]);
+    // UNCALLED must stay a subset of the interface.
+    expect(UNCALLED.filter((n) => !INTERFACE_METHODS.includes(n))).toEqual([]);
+    // No duplicates in the checked-in lists.
+    expect(new Set(INTERFACE_METHODS).size).toBe(INTERFACE_METHODS.length);
+    expect(new Set(UNCALLED).size).toBe(UNCALLED.length);
+  });
+
+  test('UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only)', () => {
+    const testRoot = import.meta.dir; // <repo>/test
+    const files: string[] = [];
+    (function walk(dir: string) {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+        const p = join(dir, entry.name);
+        if (entry.isDirectory()) walk(p);
+        else if (/\.(ts|tsx|mjs|js)$/.test(entry.name) && p !== import.meta.path) files.push(p);
+      }
+    })(testRoot);
+    // Fail closed if the walk ever breaks — an empty corpus would classify
+    // EVERYTHING as uncovered (or, inverted, mask a regression).
+    expect(files.length).toBeGreaterThan(500);
+
+    let corpus = '';
+    for (const f of files) corpus += readFileSync(f, 'utf8') + '\n';
+
+    // One pass over the corpus collects every referenced identifier:
+    // `.name(` / `.name!(` call sites, `.name?.(` optional-chain calls,
+    // or `name:` stub-property definitions on engine test doubles.
+    // One regex per method instead scans the corpus up to that method's first
+    // reference, so its cost depended on readdir order and drifted past the
+    // 5 s default when a checkout reordered test/.
+    const seen = new Set<string>();
+    for (const m of corpus.matchAll(/[.](\w+)(?:\s*!?\s*\(|\?\.\()|\b(\w+)\s*:/g)) seen.add(m[1] ?? m[2]!);
+
+    const unreferenced = INTERFACE_METHODS.filter((n) => !seen.has(n));
+
+    // Two-direction diff for actionable failure output:
+    //  - newlyUncovered: add a real test, or allowlist + smoke it here.
+    //  - nowCovered: coverage landed elsewhere — SHRINK the UNCALLED list.
+    const newlyUncovered = unreferenced.filter((n) => !UNCALLED.includes(n));
+    const nowCovered = UNCALLED.filter((n) => !unreferenced.includes(n));
+    expect({ newlyUncovered, nowCovered }).toEqual({ newlyUncovered: [], nowCovered: [] });
+  });
+});
+
+// ============================================================
+// Smokes: each UNCALLED method called once against a seeded engine,
+// asserting a minimal real-shape invariant.
+// ============================================================
+
+let engine: PGLiteEngine;
+let fundAPageId: number;
+let fundATakeId: number;
+
+function unitEmbedding(): Float32Array {
+  const e = new Float32Array(DIM);
+  e[0] = 1;
+  return e;
+}
+
+// Ex-UNCALLED shape pins: methods that gained references elsewhere (the
+// ratchet shrank, as designed); each keeps its original seeded-PGLite smoke.
+const EX_UNCALLED_SHAPE_PINS: Record<string, () => Promise<void>> = {
+  listPrefixSampledPages: async () => {
+    // One row per two-segment prefix, ordered by prefix; inbound-link count
+    // is the tiebreaker inside a prefix; representative_chunk_id resolves to
+    // the lowest embedded chunk (null when the page has no embedded chunks).
+    const rows = await engine.listPrefixSampledPages({ prefixes: ['wiki/vc', 'wiki/biology'] });
+    expect(rows.map((r) => r.prefix)).toEqual(['wiki/biology', 'wiki/vc']);
+    const bio = rows[0];
+    expect(bio.slug).toBe('wiki/biology/cells');
+    expect(bio.source_id).toBe('default');
+    expect(bio.connection_count).toBe(0);
+    expect(bio.representative_chunk_id).toBeNull();
+    const vc = rows[1];
+    // fund-b has 1 inbound link (from fund-a) → beats fund-a on the
+    // connection_count tiebreak.
+    expect(vc.slug).toBe('wiki/vc/fund-b');
+    expect(vc.connection_count).toBe(1);
+    expect(typeof vc.page_id).toBe('number');
+    expect(vc.compiled_truth).toContain('fund b');
+    expect(vc.representative_chunk_id).not.toBeNull();
+    // Unknown prefix → no row; empty prefix list short-circuits to [].
+    expect(await engine.listPrefixSampledPages({ prefixes: ['no/such'] })).toEqual([]);
+    expect(await engine.listPrefixSampledPages({ prefixes: [] })).toEqual([]);
+  },
+
+  listCorpusSample: async () => {
+    const a = await engine.listCorpusSample({ n: 2, seed: 0.42 });
+    expect(a).toHaveLength(2);
+    for (const row of a) {
+      expect(typeof row.slug).toBe('string');
+      expect(row.source_id).toBe('default');
+      expect(row.page_id).toBeGreaterThan(0);
+      expect(typeof row.connection_count).toBe('number');
+    }
+    // Deterministic under an explicit seed (the documented test contract).
+    const b = await engine.listCorpusSample({ n: 2, seed: 0.42 });
+    expect(b.map((r) => r.slug)).toEqual(a.map((r) => r.slug));
+    // n <= 0 short-circuits without touching the DB.
+    expect(await engine.listCorpusSample({ n: 0 })).toEqual([]);
+  },
+
+  getPageTimestamps: async () => {
+    const ts = await engine.getPageTimestamps(['wiki/vc/fund-a', 'missing/none']);
+    expect(ts.size).toBe(1);
+    const when = ts.get('wiki/vc/fund-a');
+    expect(when).toBeInstanceOf(Date);
+    expect(Number.isNaN(when!.getTime())).toBe(false);
+    expect(ts.has('missing/none')).toBe(false);
+    // Empty input short-circuits to an empty map.
+    expect((await engine.getPageTimestamps([])).size).toBe(0);
+  },
+  rewriteLinks: async () => {
+    // Ex-UNCALLED: test/engine-parity/sync-aliases.test.ts calls it on every arm.
+    // Documented no-op stub on PGLite: links key on integer page_id FKs, so
+    // they are already correct after updateSlug. Pin the no-op contract —
+    // resolves undefined and leaves the link table untouched.
+    const before = await engine.getLinks('wiki/vc/fund-a');
+    expect(before.length).toBe(1);
+    const out = await engine.rewriteLinks('wiki/vc/fund-a', 'wiki/vc/renamed');
+    expect(out).toBeUndefined();
+    const after = await engine.getLinks('wiki/vc/fund-a');
+    expect(after.map((l) => l.to_slug)).toEqual(before.map((l) => l.to_slug));
+  },
+};
+
+const SMOKES: Record<string, () => Promise<void>> = {};
+
+describe('uncovered-method smokes (seeded PGLite)', () => {
+  beforeAll(async () => {
+    configureGateway({
+      embedding_model: 'openai:text-embedding-3-large',
+      embedding_dimensions: DIM,
+      env: { ...process.env },
+    });
+    engine = new PGLiteEngine();
+    await engine.connect({}); // in-memory
+    await engine.initSchema();
+
+    const fundA = await engine.putPage('wiki/vc/fund-a', {
+      type: 'note',
+      title: 'Fund A',
+      compiled_truth: 'about fund a.',
+    });
+    fundAPageId = fundA.id;
+    await engine.putPage('wiki/vc/fund-b', { type: 'note', title: 'Fund B', compiled_truth: 'about fund b.' });
+    await engine.putPage('wiki/biology/cells', { type: 'note', title: 'Cells', compiled_truth: 'about cells.' });
+    // fund-b gets one inbound link → the prefix-sampling tiebreaker target.
+    await engine.addLink('wiki/vc/fund-a', 'wiki/vc/fund-b');
+    // One embedded chunk on fund-b → representative_chunk_id is non-null.
+    await engine.upsertChunks('wiki/vc/fund-b', [
+      {
+        chunk_index: 0,
+        chunk_text: 'about fund b.',
+        chunk_source: 'compiled_truth',
+        embedding: unitEmbedding(),
+        token_count: 3,
+      },
+    ]);
+    // One take with a hand-written embedding for getTakeEmbeddings.
+    await engine.addTakesBatch([
+      { page_id: fundAPageId, row_num: 1, claim: 'Fund A is focused', kind: 'take', holder: 'world', weight: 0.7 },
+    ]);
+    const [take] = await engine.listTakes({ page_id: fundAPageId });
+    fundATakeId = take.id;
+    const vecStr = '[' + Array.from(unitEmbedding()).join(',') + ']';
+    await engine.executeRaw(`UPDATE takes SET embedding = $1::vector, embedded_at = now() WHERE id = $2`, [
+      vecStr,
+      fundATakeId,
+    ]);
+  }, 120_000);
+
+  afterAll(async () => {
+    await engine.disconnect();
+    resetGateway(); // R5: restore the preload baseline for later files in this shard
+  });
+
+  test('kind discriminator (readonly instance property, not on the prototype)', () => {
+    expect(engine.kind).toBe('pglite');
+  });
+
+  test('smoke map covers exactly the UNCALLED allowlist', () => {
+    expect(Object.keys(SMOKES).sort()).toEqual([...UNCALLED].sort());
+  });
+
+  for (const name of Object.keys(SMOKES)) {
+    test(`smoke: ${name}`, () => SMOKES[name]());
+  }
+
+  for (const name of Object.keys(EX_UNCALLED_SHAPE_PINS)) {
+    test(`shape pin (ex-UNCALLED): ${name}`, () => EX_UNCALLED_SHAPE_PINS[name]());
+  }
+
+  // getTakeEmbeddings left UNCALLED at the master merge (#3776 gave it real
+  // coverage elsewhere); its shape pin stays here, inside the seeded engine's
+  // lifecycle, no longer tied to the UNCALLED map.
+  test('getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions', async () => {
+    const embs = await engine.getTakeEmbeddings([fundATakeId, 999_999]);
+    expect(embs.size).toBe(1);
+    const vec = embs.get(fundATakeId);
+    expect(vec).toBeInstanceOf(Float32Array);
+    expect(vec!.length).toBe(DIM);
+    expect(vec![0]).toBeCloseTo(1);
+    expect((await engine.getTakeEmbeddings([])).size).toBe(0);
+  });
+});

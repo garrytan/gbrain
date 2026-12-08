@@ -1,0 +1,68 @@
+
+import { expect } from 'bun:test';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { readAdmitted } from '../../src/core/persistence/sync-admitted.ts';
+import type { WriteRequest } from '../../src/core/persistence/model.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const rid = (n: number) => `e0000000-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`;
+const UNKNOWN = 'e0000000-0000-4000-8000-0000000000ff';
+let claims = 0;
+
+/** Admits one request of `local_cli:principalId` (queued), and completes it as `terminal` when given; returns its row id. */
+async function admit(engine: BrainEngine, n: number, principalId: string, opts: { operation?: string; kind?: string; pageId?: number | null;
+  terminal?: 'committed' | 'failed' } = {}): Promise<string> {
+  const source = await engine.readSourceMembership('default');
+  const keys = [`principal:local_cli:${principalId}`, 'brain'];
+  const operation = opts.operation ?? 'put_page';
+  await engine.lockPersistenceCounters(keys);
+  const row = await engine.insertWriteRequest({
+    principalKind: 'local_cli', principalId, requestId: rid(n), operation, sourceId: 'default', sourceIncarnation: source!.incarnation,
+    pageId: opts.pageId ?? null, slug: `notes/req-${n}`, worktreeId: null, topologyGeneration: null, digest: 'd'.repeat(64),
+    intent: { kind: opts.kind ?? operation, slug: `notes/req-${n}` }, authority: { scopes: ['write'] }, intentBytes: 100, terminalReservation: 4096,
+    targetKind: 'page', protocolVersion: 1, admitterVersion: 'parity', admitterHostId: null, counterKeys: keys, clientRequestId: null, state: 'queued',
+    deferredRefreshId: null,
+  });
+  if (!opts.terminal) return row.id;
+  await engine.stampWriteClaim(row.id, `c1000000-0000-4000-8000-0000000000${String(++claims).padStart(2, '0')}`, 60_000, JSON.stringify({ phase: 'parity' }));
+  await engine.completeWriteRow({
+    id: row.id, state: opts.terminal, outcome: { status: 'ok' }, errorCode: opts.terminal === 'failed' ? 'parity_error' : null,
+    errorMessage: opts.terminal === 'failed' ? 'parity' : null, consumerVersion: 'parity', consumerHostId: null, errorDetail: null, resultBytes: 100,
+    counterKeys: keys, intentBytes: 100, retainedBytes: 500, terminalReservation: 4096, probePurges: false,
+  });
+  return row.id;
+}
+
+/** A request row named by its request id, state and principal, with its column names (the row shape both callers read). */
+const view = (rows: WriteRequest[]) => rows.map(r => ({ request_id: String(r.request_id).toLowerCase(), state: r.state, principal: `${r.principal_kind}:${r.principal_id}`,
+  operation: r.operation, columns: Object.keys(r).sort().join(',') })).sort((a, b) => a.request_id.localeCompare(b.request_id));
+
+parityTest('readAdmittedWriteRequests reads only the asked principal\'s requests, each once, and only committed ones when asked', {
+  methods: ['readAdmittedWriteRequests', 'insertWriteRequest', 'lockPersistenceCounters', 'stampWriteClaim', 'completeWriteRow', 'readSourceMembership'],
+}, async (engine) => {
+  await admit(engine, 1, 'writer-a', { terminal: 'committed' });
+  await admit(engine, 2, 'writer-a');
+  await admit(engine, 3, 'writer-b', { terminal: 'committed' });
+  await admit(engine, 4, 'writer-a', { terminal: 'failed' });
+  const asked = [rid(1), rid(2), rid(3), rid(4), UNKNOWN, rid(1).toUpperCase()];
+  const cursor = { authority: { writer: { principal: { kind: 'local_cli', id: 'writer-a' } } } } as never;
+  const members = [
+    { requestId: rid(1), intent: {} }, { requestId: rid(2), intent: {} },
+    { requestId: rid(3), intent: { syncAuthority: { writer: { principal: { kind: 'local_cli', id: 'writer-b' } } } } },
+  ] as never;
+  const out = {
+    all: view(await engine.readAdmittedWriteRequests('local_cli', 'writer-a', asked, false)),
+    committed: view(await engine.readAdmittedWriteRequests('local_cli', 'writer-a', asked, true)),
+    otherKind: view(await engine.readAdmittedWriteRequests('mcp_token', 'writer-a', asked, false)),
+    none: view(await engine.readAdmittedWriteRequests('local_cli', 'writer-a', [], false)),
+    perPrincipal: view(await readAdmitted(engine, cursor, members)),
+    perPrincipalCommitted: view(await readAdmitted(engine, cursor, members, true)),
+  };
+  const ids = (rows: Array<{ request_id: string }>) => rows.map(r => r.request_id);
+  expect([ids(out.all), ids(out.committed), ids(out.otherKind), ids(out.perPrincipal), ids(out.perPrincipalCommitted)])
+    .toEqual([[rid(1), rid(2), rid(4)], [rid(1)], [], [rid(1), rid(2), rid(3)], [rid(1), rid(3)]]);
+  return out;
+});

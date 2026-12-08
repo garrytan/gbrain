@@ -1,0 +1,37 @@
+
+import { describe, expect } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import type { EvalCandidateInput } from '../../src/core/types.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const SRC = 'default';
+const SLUG = 'notes/doomed';
+
+const note = (title: string, body: string) => ({ type: 'note' as const, title, compiled_truth: body, frontmatter: {} });
+
+const candidate = (query: string, slugs: string[], sources: string[]): EvalCandidateInput => ({
+  tool_name: 'query', query, retrieved_slugs: slugs, retrieved_chunk_ids: [], source_ids: sources, expand_enabled: true, detail: 'medium',
+  detail_resolved: 'high', vector_enabled: true, expansion_applied: false, latency_ms: 42, remote: false, job_id: null, subagent_id: null, embedding_column: 'embedding',
+});
+
+describe('engine parity: the stores a page purge scrubs by slug', () => {
+
+  parityTest('the scrub members answer their counts directly: the five feedback stores, the two name stores and the query cache', {
+    methods: ['putPage', 'logEvalCandidate', 'listEvalCandidates', 'deletePurgedFeedbackRows', 'deletePurgedNameStoreRows', 'clearQueryCache'],
+  }, async (engine) => {
+    await engine.putPage('notes/keeper', note('Keeper', 'Keeper notes.'));
+    await engine.logEvalCandidate(candidate('keeps', ['notes/keeper', SLUG], [SRC]));
+    const empty = await engine.deletePurgedFeedbackRows(SRC, []);
+    const unknown = await engine.deletePurgedFeedbackRows('nobody', [SLUG]);
+    const stripped = await engine.deletePurgedFeedbackRows(SRC, [SLUG]);
+    const again = await engine.deletePurgedFeedbackRows(SRC, [SLUG]);
+    const names = await engine.deletePurgedNameStoreRows(SRC, [SLUG]);
+    const noNames = await engine.deletePurgedNameStoreRows(SRC, []);
+    const cache = await engine.clearQueryCache();
+    const slugs = (await engine.listEvalCandidates()).map(c => c.retrieved_slugs);
+    expect(Object.keys(stripped)).toEqual(['retrieval_event_pages', 'retrieval_event_links', 'retrieval_feedback', 'retrieval_weights', 'eval_candidates.retrieved_slugs']);
+    return { empty, unknown, stripped, again, names, noNames, cache, slugs };
+  });
+});

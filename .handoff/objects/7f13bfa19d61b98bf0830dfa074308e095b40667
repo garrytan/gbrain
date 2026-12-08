@@ -1,0 +1,149 @@
+import type { BrainEngine } from '../engine.ts';
+import { withoutReadDeadline } from '../read-deadline.ts';
+import { withoutRequestSignal } from '../request-signal.ts';
+import { engineCacheKey, withStatementDeadline } from '../statement-deadline.ts';
+
+/**
+ * The brain row's managed state before a harness pause: `enabled`, `mode_epoch` and the count of recorded brain-wide
+ * topology changes (`source_id = '*'`), each as text. A change to one source (a source add, claim, removal or a
+ * company-brain connect) does not change the brain's own state, so it is not counted. The count is named
+ * `brain_topology_changes`: a pause token from an older gbrain holds `topology_changes`, a count of every change, which
+ * the restore cannot compare, so it refuses that token (see assertCurrentPauseToken).
+ */
+export interface ManagedPausePrior { enabled: boolean; mode_epoch: string; brain_topology_changes: string }
+
+/** The code of the refusal of a pause token whose count the restore cannot compare. */
+export const PAUSE_TOKEN_OUTDATED = 'managed_pause_token_outdated';
+
+/**
+ * Refuses, before anything is written, a pause token with no `brain_topology_changes`: one an older gbrain took (an
+ * owner upgrade between the pause and the restore). Its `topology_changes` counted every topology change, so after a
+ * brain-wide deactivation it can equal the brain-wide count and the compare-and-set would turn the brain back on. The
+ * brain stays paused (enabled=false); `gbrain sources writer activate` turns it back on.
+ */
+export function assertCurrentPauseToken(prior: ManagedPausePrior): void {
+  if (typeof (prior as { brain_topology_changes?: unknown }).brain_topology_changes === 'string') return;
+  throw Object.assign(new Error('restoreManagedPersistence: this pause token was taken by an older gbrain, which counted every '
+    + 'topology change, so the restore cannot tell whether this brain changed during the pause; managed persistence stays off. '
+    + 'Run `gbrain sources writer activate` to turn it back on.'), { code: PAUSE_TOKEN_OUTDATED });
+}
+
+/** What withManagedPersistencePaused reports: fn's result and whether the prior state was put back. */
+export interface ManagedPauseOutcome<T> { result: T; restore: 'restored' | 'paused_state_changed' }
+
+/** Reads the brain row's enabled, mode_epoch and brain-wide topology change count and turns enabled off in one statement, moving nothing else. */
+export const PAUSE_MANAGED_SQL = `WITH prior AS (SELECT enabled, mode_epoch, (SELECT count(*) FROM persistence_topology_changes WHERE source_id = '*') AS topology_changes
+        FROM persistence_brain WHERE singleton = 1 FOR UPDATE),
+      paused AS (UPDATE persistence_brain SET enabled = false WHERE singleton = 1)
+    SELECT enabled, mode_epoch::text AS mode_epoch, topology_changes::text AS brain_topology_changes FROM prior`;
+/**
+ * Puts `enabled` back only while the row is still paused at the epoch the pause read and no brain-wide topology change
+ * was recorded since (compare-and-set). A deactivation of a disabled brain releases its claims without moving the
+ * epoch, but it records a brain-wide topology change.
+ */
+export const RESTORE_MANAGED_SQL = `UPDATE persistence_brain SET enabled = $1 WHERE singleton = 1 AND enabled = false AND mode_epoch = $2::bigint
+      AND (SELECT count(*) FROM persistence_topology_changes WHERE source_id = '*') = $3::bigint RETURNING true AS restored`;
+
+/** Takes the brain row's lock, so the statement after it sees every topology change committed before it. */
+export const LOCK_BRAIN_SQL = 'SELECT 1 FROM persistence_brain WHERE singleton = 1 FOR UPDATE';
+
+/**
+ * Turns managed persistence off with no mode_epoch bump; returns the prior state. Refuses a brain with no brain row.
+ * One transaction: the brain row lock first, then the pause in a later statement, whose snapshot then counts a
+ * deactivation that held the lock (a statement's snapshot is taken before it waits for a lock).
+ */
+export async function pauseManagedPersistence(engine: Pick<BrainEngine, 'transaction'>): Promise<ManagedPausePrior> {
+  const [row] = await engine.transaction(async tx => {
+    await tx.executeRaw(LOCK_BRAIN_SQL);
+    return tx.executeRaw<{ enabled: boolean; mode_epoch: string; brain_topology_changes: string }>(PAUSE_MANAGED_SQL);
+  });
+  if (!row) throw new Error('pauseManagedPersistence: this brain has no persistence brain row');
+  return { enabled: row.enabled === true, mode_epoch: String(row.mode_epoch), brain_topology_changes: String(row.brain_topology_changes) };
+}
+
+/**
+ * Puts the prior enabled value back when nothing moved during the pause; false (nothing written) otherwise. One
+ * transaction: the brain row lock first, then the compare-and-set in a later statement, whose snapshot then includes a
+ * deactivation that held the lock (a statement's snapshot is taken before it waits for a lock).
+ */
+export async function restoreManagedPersistence(engine: Pick<BrainEngine, 'transaction'>, prior: ManagedPausePrior): Promise<boolean> {
+  assertCurrentPauseToken(prior);
+  return engine.transaction(async tx => {
+    await tx.executeRaw(LOCK_BRAIN_SQL);
+    const rows = await tx.executeRaw<{ restored: boolean }>(RESTORE_MANAGED_SQL, [prior.enabled, prior.mode_epoch, prior.brain_topology_changes]);
+    return rows.length > 0;
+  });
+}
+
+/** The message of the error thrown when fn failed and the restore failed too, and fn's error cannot carry the restore error. */
+export const PAUSE_BOTH_FAILED = 'withManagedPersistencePaused: fn failed and the restore failed; the brain may still be paused';
+
+/**
+ * The error to throw when fn threw `error` and the restore threw `restoreError`: fn's error with `restoreError`
+ * attached when it is an object that takes the property, else an AggregateError of both (also with `restoreError`),
+ * so neither error hides the other.
+ */
+function withRestoreError(error: unknown, restoreError: unknown): unknown {
+  if (error && typeof error === 'object') {
+    try {
+      Object.assign(error, { restoreError });
+      if ((error as { restoreError?: unknown }).restoreError === restoreError) return error;
+    } catch { /* a frozen or non-extensible error: fall through to the AggregateError */ }
+  }
+  return Object.assign(new AggregateError([error, restoreError], PAUSE_BOTH_FAILED), { restoreError });
+}
+
+/** The engines (in this process) that hold a harness pause now. */
+const pausesHeld = new WeakSet<object>();
+
+/**
+ * The restore on the engine itself (not a deadline wrapper), outside the request's abort signal and the read and
+ * statement deadlines: a cancelled request or a callback that outlasted its deadline must not leave the brain paused.
+ */
+const restoreUncancelled = (engine: Pick<BrainEngine, 'restoreManagedPersistence'>, prior: ManagedPausePrior) => {
+  const real = engineCacheKey(engine) as Pick<BrainEngine, 'restoreManagedPersistence'>;
+  return withoutRequestSignal(() => withoutReadDeadline(() => withStatementDeadline(null, () => real.restoreManagedPersistence(prior))));
+};
+
+/**
+ * Runs `fn` with managed persistence paused (a harness step such as one import), on any engine: pause with no
+ * mode_epoch bump, run fn, then compare-and-set the prior enabled value back. An activation or deactivation that ran
+ * during fn moved the epoch or recorded a brain-wide topology change, so it is kept and the outcome reports
+ * paused_state_changed; a change to one source only is not, so the brain is restored. When fn throws, the restore still
+ * runs and fn's error is rethrown; a failed restore is attached to it as `restoreError`, or, when fn's error cannot
+ * take the property (not an object, or frozen), an AggregateError of both is thrown instead.
+ * The restore runs outside the request's abort signal and the read and statement deadlines.
+ *
+ * Contract: this is the eval harness's hook only, one pause at a time per brain. A second pause on the same engine
+ * object while one is held is refused (`managed_pause_held`); nothing records a pause, so pauses through two engine
+ * objects or two processes are not seen. A pause whose process dies before the restore leaves the brain at
+ * enabled=false at the same epoch; `gbrain sources writer activate` turns it back on (and moves the epoch).
+ */
+export async function withManagedPersistencePaused<T>(
+  engine: Pick<BrainEngine, 'pauseManagedPersistence' | 'restoreManagedPersistence'>, fn: () => Promise<T>,
+): Promise<ManagedPauseOutcome<T>> {
+  const key = engineCacheKey(engine);
+  if (pausesHeld.has(key)) {
+    throw Object.assign(new Error('withManagedPersistencePaused: this brain already holds a harness pause; pauses do not nest'), { code: 'managed_pause_held' });
+  }
+  pausesHeld.add(key);
+  try {
+    const prior = await engine.pauseManagedPersistence();
+    let result: T;
+    try {
+      result = await fn();
+    } catch (error) {
+      // try/catch, not .catch(): a restore that throws before it returns a promise must not hide fn's error.
+      try {
+        await restoreUncancelled(engine, prior);
+      } catch (restoreError) {
+        throw withRestoreError(error, restoreError);
+      }
+      throw error;
+    }
+    const restored = await restoreUncancelled(engine, prior);
+    return { result, restore: restored ? 'restored' : 'paused_state_changed' };
+  } finally {
+    pausesHeld.delete(key);
+  }
+}

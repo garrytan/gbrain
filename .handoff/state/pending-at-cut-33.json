@@ -1,0 +1,486 @@
+{
+  "ruling": "EMBER-p16.4-witness-at-cut",
+  "rows": [
+    {
+      "phase": "8.2",
+      "file": "src/core/rust-engine/member-access.ts",
+      "part": "8",
+      "missingHistoricalInput": "0075916576da5aa73efd7dfd1aa51668aba633fd",
+      "status": "PENDING-AT-CUT 8",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "8.3",
+      "file": "src/core/rust-engine/member-access.ts",
+      "part": "8",
+      "missingHistoricalInput": "311604265efe0eae8a20919660f673ad1475a631",
+      "status": "PENDING-AT-CUT 8",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "8.4",
+      "file": "src/core/rust-engine/member-access.ts",
+      "part": "8",
+      "missingHistoricalInput": "34fe8f27540c892b7de66526ca09a2f9830fcd8a",
+      "status": "PENDING-AT-CUT 8",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "8.4",
+      "file": "src/core/rust-engine/members/facts.ts",
+      "part": "8",
+      "missingHistoricalInput": "3c83dde9aadfc01f30c88ca80363029f75a8a3ee",
+      "status": "PENDING-AT-CUT 8",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "8.3",
+      "file": "src/core/rust-engine/members/facts.ts",
+      "part": "8",
+      "missingHistoricalInput": "4bfac88af4137b3466484ce0eb56c64b821a4d16",
+      "status": "PENDING-AT-CUT 8",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "8.4",
+      "file": "src/core/rust-engine/owner-ipc/typed-member-classes.ts",
+      "part": "8",
+      "missingHistoricalInput": "63df0237505062d1a5d441c7a02190284094736c",
+      "status": "PENDING-AT-CUT 8",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "7.5",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "7",
+      "missingHistoricalInput": "82559db3b3bb14bd0a4a9cd0ad3203a1fd21f1a1",
+      "status": "PENDING-AT-CUT 7",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "5.1h",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "5",
+      "missingHistoricalInput": "834882c390b8000db39f6d6d481154c7061eb808",
+      "status": "PENDING-AT-CUT 5",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "5.10",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "5",
+      "missingHistoricalInput": "9052712fb243406902a5f667caf96fc29243913c",
+      "status": "PENDING-AT-CUT 5",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "6.1",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "6",
+      "missingHistoricalInput": "9052712fb243406902a5f667caf96fc29243913c",
+      "status": "PENDING-AT-CUT 6",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "6.2",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "6",
+      "missingHistoricalInput": "9052712fb243406902a5f667caf96fc29243913c",
+      "status": "PENDING-AT-CUT 6",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "6.3",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "6",
+      "missingHistoricalInput": "9052712fb243406902a5f667caf96fc29243913c",
+      "status": "PENDING-AT-CUT 6",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "6.4",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "6",
+      "missingHistoricalInput": "9052712fb243406902a5f667caf96fc29243913c",
+      "status": "PENDING-AT-CUT 6",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "6.5",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "6",
+      "missingHistoricalInput": "9052712fb243406902a5f667caf96fc29243913c",
+      "status": "PENDING-AT-CUT 6",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "6.6",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "6",
+      "missingHistoricalInput": "9052712fb243406902a5f667caf96fc29243913c",
+      "status": "PENDING-AT-CUT 6",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "8.3",
+      "file": "src/core/rust-engine/owner-ipc/typed-member-classes.ts",
+      "part": "8",
+      "missingHistoricalInput": "95909ce44459d0bf52947db0a02c3965de3c2aba",
+      "status": "PENDING-AT-CUT 8",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "6.7",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "6",
+      "missingHistoricalInput": "a4ea3add78850baa0bcb35fb61624e7eff77fc33",
+      "status": "PENDING-AT-CUT 6",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "5.1i",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "5",
+      "missingHistoricalInput": "ab2bcee6ef4cedef49c966670eb64daa040d67ad",
+      "status": "PENDING-AT-CUT 5",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "5.4",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "5",
+      "missingHistoricalInput": "b04bb43e1b4b91f2cccc6824bb1682d7b6c170ed",
+      "status": "PENDING-AT-CUT 5",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "5.5",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "5",
+      "missingHistoricalInput": "b04bb43e1b4b91f2cccc6824bb1682d7b6c170ed",
+      "status": "PENDING-AT-CUT 5",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "5.6",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "5",
+      "missingHistoricalInput": "b04bb43e1b4b91f2cccc6824bb1682d7b6c170ed",
+      "status": "PENDING-AT-CUT 5",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "5.7",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "5",
+      "missingHistoricalInput": "b04bb43e1b4b91f2cccc6824bb1682d7b6c170ed",
+      "status": "PENDING-AT-CUT 5",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "5.8",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "5",
+      "missingHistoricalInput": "baf147c5dbd6dd0f3f74e7457acd1669c949194f",
+      "status": "PENDING-AT-CUT 5",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "5.9",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "5",
+      "missingHistoricalInput": "baf147c5dbd6dd0f3f74e7457acd1669c949194f",
+      "status": "PENDING-AT-CUT 5",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "8.2",
+      "file": "src/core/rust-engine/owner-ipc/typed-member-classes.ts",
+      "part": "8",
+      "missingHistoricalInput": "e0bd229a87ced52760eee689b33252730ff8313b",
+      "status": "PENDING-AT-CUT 8",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "8.1",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "8",
+      "missingHistoricalInput": "e249bb9b7890657cf937948e961e450bdd4cc3d2",
+      "status": "PENDING-AT-CUT 8",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "7.3",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "7",
+      "missingHistoricalInput": "e3a9565d198fff031c78ccf5c590e368888b17b6",
+      "status": "PENDING-AT-CUT 7",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "7.4",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "7",
+      "missingHistoricalInput": "f4fb5a4dec7bac3d1f64f9e5c3be07f75030b640",
+      "status": "PENDING-AT-CUT 7",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "6.8",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "6",
+      "missingHistoricalInput": "fcf2e50cecd5343b1f58c7056c72e8abac81a698",
+      "status": "PENDING-AT-CUT 6",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "7.1",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "7",
+      "missingHistoricalInput": "fcf2e50cecd5343b1f58c7056c72e8abac81a698",
+      "status": "PENDING-AT-CUT 7",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "7.2",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "7",
+      "missingHistoricalInput": "fcf2e50cecd5343b1f58c7056c72e8abac81a698",
+      "status": "PENDING-AT-CUT 7",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "5.2",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "5",
+      "missingHistoricalInput": "fef71c94a376050d0f9fed3fef0f814015abc57d",
+      "status": "PENDING-AT-CUT 5",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    },
+    {
+      "phase": "5.3",
+      "file": "src/core/rust-engine/members/ledgers.ts",
+      "part": "5",
+      "missingHistoricalInput": "fef71c94a376050d0f9fed3fef0f814015abc57d",
+      "status": "PENDING-AT-CUT 5",
+      "requiredAtCut": [
+        "part PR tree typecheck",
+        "owning-part parity rows: PGLite",
+        "owning-part parity rows: PostgreSQL",
+        "owning-part parity rows: Rust",
+        "master-preserved checker"
+      ]
+    }
+  ],
+  "rowCount": 33,
+  "passCredit": 0,
+  "lossCredit": 0,
+  "strictCoverage": {
+    "5.1c": "63/132",
+    "5.1d": "72/172"
+  },
+  "finalRequirement": {
+    "after": "last part lands",
+    "baseline": "af5f964b4b or later verified trunk head",
+    "comparison": "byte-equal",
+    "files": [
+      "src/core/rust-engine/member-access.ts",
+      "src/core/rust-engine/members/facts.ts",
+      "src/core/rust-engine/members/ledgers.ts",
+      "src/core/rust-engine/owner-ipc/typed-member-classes.ts"
+    ]
+  },
+  "recovered5.1g": "d7be17b923ce5a51c81d5b2b143675565af24065"
+}

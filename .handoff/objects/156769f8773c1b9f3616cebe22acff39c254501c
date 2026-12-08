@@ -1,0 +1,37 @@
+
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { refusesInput } from './input-refusal.ts';
+import { syncLockId } from '../../src/core/db-lock.ts';
+import { SYNC_ADMISSION_DESTRUCTIVE_KINDS, SYNC_ADMISSION_SET_OP } from '../../src/core/persistence/sync-admission.ts';
+import { MANAGED_SYNC_PASS_OP, passFingerprint } from '../../src/core/persistence/sync-pass-row.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+async function incarnationOf(engine: BrainEngine): Promise<string> {
+  return (await engine.readSourceMembership('default'))!.incarnation;
+}
+
+function effects(engine: BrainEngine, incarnation: string, setAt: string | null, kinds: readonly string[] = SYNC_ADMISSION_DESTRUCTIVE_KINDS) {
+  return engine.readSyncAdmissionEffects({ lockId: syncLockId('default'), passOp: MANAGED_SYNC_PASS_OP, passKey: passFingerprint('default', incarnation),
+    setAt, sourceId: 'default', incarnation, kinds });
+}
+
+const stamp = async (engine: BrainEngine, value: string) => engine.writeSyncAdmissionStamp(SYNC_ADMISSION_SET_OP, 'brain', value);
+
+parityTest('readSyncAdmissionEffects refuses a malformed incarnation or set_at, and a malformed stamp value writes nothing', {
+  methods: ['readSyncAdmissionEffects', 'writeSyncAdmissionStamp', 'readOpCheckpointRecords', 'readSourceMembership'],
+}, async (engine) => {
+  const incarnation = await incarnationOf(engine);
+  const refuses = refusesInput;
+  const badIncarnation = await refuses(effects(engine, 'not-a-uuid', null));
+  const badSetAt = await refuses(effects(engine, incarnation, 'not-a-time'));
+  // Control: the same probe with valid inputs answers.
+  const valid = await effects(engine, incarnation, null);
+  // A stamp value holding NUL is refused, and the stamp written before it stays.
+  await stamp(engine, 'imports_only');
+  const nulStamp = await refuses(stamp(engine, 'bad\u0000value'));
+  const [kept] = await engine.readOpCheckpointRecords(SYNC_ADMISSION_SET_OP, ['brain']) as Array<{ value: string }>;
+  return { badIncarnation, badSetAt, valid, nulStamp, kept: kept?.value };
+});

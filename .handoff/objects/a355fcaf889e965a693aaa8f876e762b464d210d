@@ -1,0 +1,108 @@
+
+import { describe, expect } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const SRC = 'default';
+const CLAIM = 'Acme "raised" a Seed';
+const lower = (s: string) => s.toLowerCase();
+const escaped = (s: string) => JSON.stringify(s).slice(1, -1).toLowerCase();
+const NEEDLES = { sourceId: SRC, claimLower: lower(CLAIM), claimJson: escaped(CLAIM), reason: escaped(CLAIM) };
+
+const note = (title: string, body: string, frontmatter: Record<string, unknown> = {}, type = 'note', source_path?: string) =>
+  ({ type: type as 'note', title, compiled_truth: body, frontmatter, ...(source_path ? { source_path } : {}) });
+
+type Fact = Partial<Parameters<BrainEngine['insertFact']>[0]> & { fact: string };
+
+class Seed {
+  readonly names = new Map<number, string>();
+  constructor(readonly engine: BrainEngine) {}
+  async fact(label: string, input: Fact, sourceId = SRC): Promise<number> {
+    const r = await this.engine.insertFact({ entity_slug: null, source: 'chat', ...input }, { source_id: sourceId });
+    expect(r.status).toBe('inserted');
+    this.names.set(r.id, label);
+    return r.id;
+  }
+  name = (id: number | string) => this.names.get(Number(id)) ?? '<unknown-id>';
+}
+
+describe('engine parity: fact purge plan, dry run and --match reads', () => {
+  parityTest('purgeSubjectPageLive, listPurgePagesById and listPageSourcePathsForPurge read pages by slug and id', {
+    methods: ['purgeSubjectPageLive', 'listPurgePagesById', 'listPageSourcePathsForPurge'],
+  }, async (engine) => {
+    const a = await engine.putPage('acme', note('Acme', 'body', {}, 'note', 'notes/acme.md'));
+    const b = await engine.putPage('gone', note('Gone', 'body'));
+    await engine.softDeletePage('gone');
+    const live = await engine.purgeSubjectPageLive(SRC, 'acme');
+    const deleted = await engine.purgeSubjectPageLive(SRC, 'gone');
+    const missing = await engine.purgeSubjectPageLive(SRC, 'nobody');
+    const elsewhere = await engine.purgeSubjectPageLive('elsewhere', 'acme');
+    const pages = (await engine.listPurgePagesById(SRC, [a.id, b.id, a.id + b.id + 1000]))
+      .map(p => ({ slug: p.slug, sameId: Number(p.page_id) === (p.slug === 'acme' ? a.id : b.id), revision: typeof p.revision }))
+      .sort((x, y) => x.slug.localeCompare(y.slug));
+    const otherSource = await engine.listPurgePagesById('elsewhere', [a.id]);
+    const paths = (await engine.listPageSourcePathsForPurge([a.id, b.id])).map(r => r.source_path);
+    const none = await engine.listPageSourcePathsForPurge([]);
+    expect(live).toBe(true);
+    expect(deleted).toBe(false);
+    expect(pages.map(p => p.slug)).toEqual(['acme', 'gone']);
+    return { live, deleted, missing, elsewhere, pages, otherSource, paths: [...paths].sort(), none };
+  });
+
+  parityTest('listPurgeMatchCandidates lists up to 25 facts of the source containing the text, by id, cut to 160 characters', {
+    methods: ['listPurgeMatchCandidates', 'insertFact', 'expireFact'],
+  }, async (engine) => {
+    const seed = new Seed(engine);
+    await seed.fact('exact', { fact: `Note: ${CLAIM}.`, entity_slug: 'companies/acme' });
+    await seed.fact('upper', { fact: CLAIM.toUpperCase(), visibility: 'world' });
+    const gone = await seed.fact('expired', { fact: `old ${CLAIM}` });
+    await engine.expireFact(gone);
+    await seed.fact('long', { fact: `${CLAIM} ${'x'.repeat(300)}` });
+    await seed.fact('other', { fact: 'unrelated' });
+    for (let i = 0; i < 25; i++) await seed.fact(`bulk-${i}`, { fact: `bulk ${i}: ${CLAIM}` });
+    const rows = await engine.listPurgeMatchCandidates(SRC, lower(CLAIM));
+    const none = await engine.listPurgeMatchCandidates(SRC, 'no such text');
+    const elsewhere = await engine.listPurgeMatchCandidates('elsewhere', CLAIM);
+    expect(rows.length).toBe(25);
+    expect(rows.slice(0, 4).map(r => [seed.name(r.id), r.expired, r.fact.length])).toEqual([['exact', false, 27], ['upper', false, 20], ['expired', true, 24], ['long', false, 160]]);
+    return {
+      rows: rows.map(r => ({ id: seed.name(r.id), entity_slug: r.entity_slug, visibility: r.visibility, expired: r.expired, length: r.fact.length, head: r.fact.slice(0, 30) })),
+      none, elsewhere,
+    };
+  });
+
+  parityTest('listRequestsCarryingClaim and listRequestsHoldingStagings read the source\'s requests by sequence', {
+    methods: ['listRequestsCarryingClaim', 'listRequestsHoldingStagings', 'insertWriteRequest', 'lockPersistenceCounters', 'readSourceMembership'],
+  }, async (engine) => {
+    const KEYS = ['principal:local_cli:purge-plan', 'brain'];
+    const source = await engine.readSourceMembership(SRC);
+    const ids = new Map<string, string>();
+    const admit = async (label: string, requestId: string, intent: Record<string, unknown>) => {
+      await engine.lockPersistenceCounters(KEYS);
+      const row = await engine.insertWriteRequest({
+        principalKind: 'local_cli', principalId: 'purge-plan', requestId, operation: 'put_page', sourceId: SRC,
+        sourceIncarnation: source!.incarnation, pageId: null, slug: 'notes/purge-plan', worktreeId: null, topologyGeneration: null,
+        digest: 'd'.repeat(64), intent, authority: { scopes: ['write'] }, intentBytes: 100, terminalReservation: 4096,
+        targetKind: 'page', protocolVersion: 1, admitterVersion: 'parity', admitterHostId: null, counterKeys: KEYS,
+        clientRequestId: null, state: 'queued', deferredRefreshId: null,
+      });
+      ids.set(row.id, label);
+    };
+    await admit('carries', 'b0000000-0000-4000-8000-0000000000b1', { kind: 'put_page', body: `say ${CLAIM}` });
+    await admit('clean', 'b0000000-0000-4000-8000-0000000000b2', { kind: 'put_page', body_ref: { staging_id: 'staging-a' } });
+    await admit('also', 'b0000000-0000-4000-8000-0000000000b3', { kind: 'put_page', text: CLAIM.toUpperCase() });
+    const name = (rows: Array<{ id: string; principal_kind: string; principal_id: string }>) =>
+      rows.map(r => `${ids.get(r.id) ?? '<unknown>'}:${r.principal_kind}:${r.principal_id}`);
+    expect(name(await engine.listRequestsCarryingClaim({ ...NEEDLES, limit: 10_000 }))).toEqual(['carries:local_cli:purge-plan', 'also:local_cli:purge-plan']);
+    return {
+      carrying: name(await engine.listRequestsCarryingClaim({ ...NEEDLES, limit: 10_000 })),
+      limited: name(await engine.listRequestsCarryingClaim({ ...NEEDLES, limit: 1 })),
+      elsewhere: name(await engine.listRequestsCarryingClaim({ ...NEEDLES, sourceId: 'elsewhere', limit: 10 })),
+      holding: name(await engine.listRequestsHoldingStagings(SRC, ['staging-a', 'staging-b'])),
+      notHolding: name(await engine.listRequestsHoldingStagings(SRC, ['staging-b'])),
+    };
+  });
+});

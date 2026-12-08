@@ -1,0 +1,49 @@
+
+import { describe, expect } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { byteOrder } from '../helpers/byte-order.ts';
+import { readDerivedOriginParks, DERIVED_ORIGIN_PARK_OP } from '../../src/core/persistence/derived-origin-hold.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+describe('legacy writer lock and cycle-lock listings sort ids by byte', () => {
+});
+
+describe('writer diagnostics sort counters and effect kinds by byte', () => {
+});
+
+describe('connector, derived-origin and atom-retirement readers sort by byte', () => {
+
+  parityTest('readDerivedOriginParks lists parks oldest first, ties by fingerprint', {
+    methods: ['putPage', 'softDeletePage', 'writeOpCheckpointRecords', 'listDerivedOriginParks'],
+  }, async (engine) => {
+    const ids: number[] = [];
+    for (const slug of ['collate/one', 'collate/two', 'collate/three']) {
+      const page = await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: 'x', timeline: '' });
+      await engine.softDeletePage(slug);
+      ids.push(Number(page.id));
+    }
+    // Every park is written by one statement, so all share one timestamp and the fingerprint breaks the tie. Page ids
+    // are decimal text, which orders the same by byte or locale.
+    await engine.writeOpCheckpointRecords(DERIVED_ORIGIN_PARK_OP, ids.map(id => ({ fingerprint: String(id), record: { page_id: id } })));
+    const parks = (await readDerivedOriginParks(engine)).map(park => park.page_id);
+    expect(parks).toEqual(byteOrder(ids.map(String)).map(Number));
+    return parks.length;
+  });
+});
+
+describe('drift, stalled-effect and retry listings sort by byte', () => {
+});
+
+describe('the typed retry and held-hit reads sort by byte', () => {
+});
+
+describe('git durability and push-hold readers sort by byte', () => {
+});
+
+describe('topology status and blocker lists sort source ids by byte', () => {
+});
+
+describe('held-read and managed-sync orphan readers sort by byte', () => {
+});

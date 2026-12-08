@@ -1,0 +1,323 @@
+/**
+ * The BrainEngine members the Rust engine serves from its store, keyed by member name. `RustEngine` installs each on its
+ * prototype (rust-engine.ts); a member in `RUST_ENGINE_MEMBERS` that is not here refuses with `engine_capability_missing`.
+ */
+import type { BrainEngine } from '../../engine.ts';
+import * as mentionPass from './mention-pass.ts';
+import * as config from './config.ts';
+import * as pages from './pages.ts';
+import * as search from './search.ts';
+import * as sources from './sources.ts';
+import * as versions from './versions.ts';
+// One module per planned family (docs/designs/RUST_ENGINE_INTERFACES.md), each listed once so building one edits
+// only its own file.
+import * as pageOps from './page-ops.ts';
+import * as fenceRepairRecords from './fence-repair-records.ts';
+import * as aliases from './aliases.ts';
+import * as pageBody from './page-body.ts';
+import * as segmentedWrites from './segmented-writes.ts';
+import * as pageSpend from './page-spend.ts';
+import * as facts from './facts.ts';
+import * as ontology from './ontology.ts';
+import * as takes from './takes.ts';
+import * as contradictions from './contradictions.ts';
+import * as dream from './dream.ts';
+import * as stats from './stats.ts';
+import * as linkQueries from './link-queries.ts';
+import * as timelineQueries from './timeline-queries.ts';
+import * as timelineRepairReads from './timeline-repair-reads.ts';
+import * as fenceProjection from './fence-projection.ts';
+import * as keyword from './keyword.ts';
+import * as chunkQueries from './chunk-queries.ts';
+import * as transactions from './transactions.ts';
+import * as relations from './relations.ts';
+import * as trustWithdrawals from './trust-withdrawals.ts';
+import * as openLoops from './open-loops.ts';
+import * as sourceArchive from './source-archive.ts';
+import * as trustWriteGate from './trust-write-gate.ts';
+import * as cliSources from './cli-sources.ts';
+import * as dreamConfig from './dream-config.ts';
+import * as dreamCycle from './dream-cycle.ts';
+import * as factsHoldingPurges from './facts-holding-purges.ts';
+import * as cliReadsImport from './cli-reads-import.ts';
+import * as listReads from './list-reads.ts';
+import * as cliReadsOps from './cli-reads-ops.ts';
+import * as cliReadsSearchPages from './cli-reads-search-pages.ts';
+import * as wantedLinks from './wanted-links.ts';
+import * as persistence from './persistence.ts';
+import * as syncHoldStore from './sync-hold-store.ts';
+import * as cliEntities from './cli-entities.ts';
+import * as embeddingCatalog from './embedding-catalog.ts';
+import * as fenceHolds from './fence-holds.ts';
+import * as derivedGenerations from './derived-generations.ts';
+import * as factsCycle from './facts-cycle.ts';
+import * as factsPurge from './facts-purge.ts';
+import * as factsPurgeTx from './facts-purge-tx.ts';
+import * as purgePlan from './purge-plan.ts';
+import * as purgeEffects from './purge-effects.ts';
+import * as beliefPurge from './belief-purge.ts';
+import * as beliefPurgeLedger from './belief-purge-ledger.ts';
+import * as projectionRebuild from './projection-rebuild.ts';
+import * as factsRepair from './facts-repair.ts';
+import * as ontologyRepair from './ontology-repair.ts';
+import * as factsTrust from './facts-trust.ts';
+import * as factsRecall from './facts-recall.ts';
+import * as handoverReads from './handover-reads.ts';
+import * as factsWritePath from './facts-write-path.ts';
+import * as factsRemember from './facts-remember.ts';
+import * as trustTierReads from './trust-tier-reads.ts';
+import * as checkpointValidation from './checkpoint-validation.ts';
+import * as labelDoor from './label-door.ts';
+import * as pagePurge from './page-purge.ts';
+import * as pagePurgeHolds from './page-purge-holds.ts';
+import * as retentionPurge from './retention-purge.ts';
+import * as pagePurgeJournal from './page-purge-journal.ts';
+import * as pagePurgeScrubs from './page-purge-scrubs.ts';
+import * as purgeReceipt from './purge-receipt.ts';
+import * as pagePurgeSweep from './page-purge-sweep.ts';
+import * as memoryMutationReads from './memory-mutation-reads.ts';
+import * as jobs from './jobs.ts';
+import * as housekeeping from './housekeeping.ts';
+import * as notifier from './notifier.ts';
+import * as effectScans from './effect-scans.ts';
+import * as ownerScans from './owner-scans.ts';
+import * as effectWorker from './effect-worker.ts';
+import * as noopSettle from './noop-settle.ts';
+import * as pageEmbeddingBudget from './page-embedding-budget.ts';
+import * as persistenceIdentity from './persistence-identity.ts';
+import * as writeMisc from './write-misc.ts';
+import * as pageMutationReads from './page-mutation-reads.ts';
+import * as writerAdmin from './writer-admin.ts';
+import * as writerRelease from './writer-release.ts';
+import * as publicationJournal from './publication-journal.ts';
+import * as persistenceUpkeep from './persistence-upkeep.ts';
+import * as gitDurability from './git-durability.ts';
+import * as topologyStore from './topology-store.ts';
+import * as groupPublishStore from './group-publish-store.ts';
+import * as managedSyncStore from './managed-sync-store.ts';
+import * as writerStatus from './writer-status.ts';
+import * as opCheckpoint from './op-checkpoint.ts';
+import * as syncRunReads from './sync-run-reads.ts';
+import * as accessPolicy from './access-policy.ts';
+import * as accessSetup from './access-setup.ts';
+import * as linkTemporal from './link-temporal.ts';
+import * as aliasFanoutReads from './alias-fanout-reads.ts';
+import * as writeGuards from './write-guards.ts';
+import * as fileClaims from './file-claims.ts';
+import * as pageVisibility from './page-visibility.ts';
+import * as conceptRebuild from './concept-rebuild.ts';
+import * as trustFence from './trust-fence.ts';
+import * as connectGate from './connect-gate.ts';
+import * as telemetry from './telemetry.ts';
+import * as importMembers from './import-members.ts';
+// Group C: decide proposals and review proposals (rust/docs/store/decide-proposals.md).
+import * as decideProposals from './decide-proposals.ts';
+import * as fieldUsage from './field-usage.ts';
+import * as decideStore from './decide-store.ts';
+import * as writeContext from './write-context.ts';
+import * as accessGrants from './access-grants.ts';
+import * as accessMembers from './access-members.ts';
+import * as sharedSkillMembers from './shared-skill-members.ts';
+import * as doctorDerived from './doctor-derived.ts';
+import * as doctorPersistence from './doctor-persistence.ts';
+import * as doctorAcc from './doctor-acc.ts';
+import * as doctorJoin from './doctor-join.ts';
+import * as doctorCheckpoints from './doctor-checkpoints.ts';
+import * as fenceCensus from './fence-census.ts';
+import * as cliReadsExport from './cli-reads-export.ts';
+import * as beliefLedger from './belief-ledger.ts';
+import * as repairPageScans from './repair-page-scans.ts';
+import * as repairPlanScans from './repair-plan-scans.ts';
+import * as gitHolds from './git-holds.ts';
+import * as sourceCrMode from './source-cr-mode.ts';
+import * as retrievalFeedback from './retrieval-feedback.ts';
+import * as access from './access.ts';
+import type { StoreMember } from './common.ts';
+import * as chunks from './chunks.ts';
+import * as graph from './graph.ts';
+import * as links from './links.ts';
+import * as tags from './tags.ts';
+import * as timeline from './timeline.ts';
+import * as extraction from './extraction.ts';
+import * as evalCapture from './eval-capture.ts';
+import * as codeEdges from './code-edges.ts';
+import * as salience from './salience.ts';
+import * as rawFiles from './raw-files.ts';
+import * as vectors from './vectors.ts';
+import * as embeddings from './embeddings.ts';
+import * as jobsHealth from './jobs-health.ts';
+import * as evalHarnessPause from './eval-harness-reads.ts';
+import * as sessionState from './session-state.ts';
+import * as embedStaleWork from './embed-stale-work.ts';
+import * as contentSetup from './content-setup.ts';
+import * as schemaDetect from './schema-detect.ts';
+import * as withdrawalDiscovery from './withdrawal-discovery.ts';
+import * as withdrawalFence from './withdrawal-fence.ts';
+import * as gitEffects from './git-effects.ts';
+import * as refreshStore from './refresh-store.ts';
+import * as doctorFactsTrust from './doctor-facts-trust.ts';
+import * as doctorSources from './doctor-sources.ts';
+import * as graduationCatalog from './graduation-catalog.ts';
+import * as remoteLinks from './remote-links.ts';
+
+/** Schema is created when the store opens (rust/README.md, `brain.open`), so there is nothing left for initSchema to run. */
+const initSchema: StoreMember<[], void> = async () => undefined;
+
+const { readBrainMode: _brainModeHelper, ...writerReleaseMembers } = writerRelease;
+
+export const STORE_MEMBERS = {
+  ...evalHarnessPause,
+  // The mention pass and the gazetteer, extract snapshot and explain reads (rust/docs/store/mention-state.md).
+  ...mentionPass,
+  initSchema,
+  ...config, ...sources, ...tags, ...versions, ...chunks, ...search, ...links, ...graph, ...timeline,
+  getPage: pages.getPage, readPageSnapshot: pages.readPageSnapshot, putPage: pages.putPage, deletePage: pages.deletePage,
+  softDeletePage: pages.softDeletePage, restorePage: pages.restorePage, listPages: pages.listPages, resolveSlugs: pages.resolveSlugs,
+  // Planned families: a member is served once its family file exports it.
+  ...pageOps, ...fenceRepairRecords, ...extraction, ...aliases, ...pageBody, ...segmentedWrites, ...pageSpend, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
+  ...evalCapture, ...codeEdges, ...salience, ...stats, ...rawFiles, ...linkQueries, ...timelineQueries, ...timelineRepairReads, ...keyword,
+  ...chunkQueries, ...vectors, ...embeddings, ...embedStaleWork, ...transactions, ...writeContext, ...relations, ...wantedLinks, ...trustWithdrawals, ...trustWriteGate, ...openLoops,
+  ...sourceArchive,
+  // The minion queue and its cycle locks (rust/crates/gbrain-store/src/jobs.rs).
+  ...jobs,
+  // Typed reads that replace raw SQL in CLI paths (rust/crates/gbrain-store/src/cli_reads/).
+  // Content-root setup of gbrain init (rust/docs/store/content-setup.md).
+  ...contentSetup,
+  ...cliSources, ...dreamConfig, ...dreamCycle, ...factsHoldingPurges,
+  // Typed reads that CLI paths ran through executeRaw (docs/research/rust-cli-executeraw-map.md).
+  ...cliReadsImport, ...cliReadsOps, ...cliReadsSearchPages,
+  // Queue health reads (rust/crates/gbrain-store/src/jobs/health.rs).
+  ...jobsHealth,
+  // The reads gbrain export makes (rust/docs/store/cli-reads-export.md).
+  ...cliReadsExport,
+  ...cliEntities, ...embeddingCatalog, ...fenceHolds, ...derivedGenerations, ...factsCycle, ...factsPurge, ...purgePlan, ...purgeEffects, ...beliefPurge, ...beliefPurgeLedger, ...projectionRebuild, ...factsRepair, ...factsTrust,
+  ...ontologyRepair, ...factsRecall, ...factsRemember, ...factsWritePath, ...factsPurgeTx,
+  // The `gbrain schema detect` page-shape reads (rust/docs/store/schema_detect.md).
+  ...schemaDetect,
+  // The member handover preview and --status reads (rust/docs/store/handover-reads.md).
+  ...handoverReads,
+  // Typed reads of stamped trust tiers (rust/docs/store/trust.md, "Tier reads").
+  ...trustTierReads,
+  // Belief ledger writes and the append's reads (rust/docs/store/trust.md, "The belief ledger").
+  ...beliefLedger,
+  ...checkpointValidation,
+  ...labelDoor,
+  // The reads and tombstone edits of a page purge (rust/docs/store/facts.md).
+  ...pagePurge,
+  // The deletes and reads of a page purge's sweep, its segment storage and its slug stores (rust/docs/store/facts.md).
+  ...pagePurgeSweep,
+  // The journal statements of a page purge's sweep and intent redaction (rust/docs/store/persistence.md).
+  ...pagePurgeJournal,
+  ...pagePurgeScrubs,
+  // The reads a page purge's receipt and verification make on the brain's own tables (rust/docs/store/pages.md).
+  ...purgeReceipt,
+  // The parks and owed-purge records of a derived-origin purge (rust/docs/store/label_door.md).
+  ...pagePurgeHolds,
+  ...retentionPurge,
+  ...memoryMutationReads,
+  // The reads withdrawal discovery makes to find the pages a withdrawn claim reaches (rust/docs/store/facts.md).
+  ...withdrawalDiscovery,
+  // The withdrawal check a prepared import runs on a malformed facts fence (rust/docs/store/facts.md).
+  ...withdrawalFence,
+  // The persistence brain identity the store already keeps (rust/docs/store/journal.md).
+  ...persistenceIdentity,
+  // Search telemetry (rust/docs/store/telemetry.md).
+  ...telemetry,
+  // Link temporal state, reindex-search-vector's steps and the embedding-held coverage count (rust/docs/store/link_temporal.md).
+  ...linkTemporal,
+  // Alias fan-out reads (rust/docs/store/alias_fanout_reads.md).
+  ...aliasFanoutReads,
+  ...persistence, ...housekeeping, ...effectScans, ...ownerScans, ...effectWorker, ...noopSettle,
+  // The git sync hold store and managed sync pass rows, kept as op checkpoint rows (rust/docs/store/persistence.md, "Checkpoint rows").
+  ...syncHoldStore,
+  // The commit notifier's host lease and host source list (rust/docs/store/persistence.md, "Commit notifier").
+  ...notifier,
+  // The page embedding ledger on the paid path (rust/docs/store/embeddings.md).
+  ...pageEmbeddingBudget,
+  ...writeMisc,
+  // The reads a page write makes before admission (rust/docs/store/page-mutation-reads.md).
+  ...pageMutationReads,
+  // Writer administration: the reviewed state digest, the operator lock, transfer prepare and cancel (same section).
+  ...writerAdmin,
+  // Writer activation, deactivation and the pre-activation release over the stored brain mode (same doc, "Writer release").
+  // `readBrainMode` is the module's shared brain-mode read for other members, not a BrainEngine member, so it is not served.
+  ...writerReleaseMembers,
+  // A bound publication's request-row reads and writes around its files (same doc, "Publication journal").
+  ...publicationJournal,
+  // The write journal's upkeep statements (rust/docs/store/persistence.md, "Upkeep").
+  ...persistenceUpkeep,
+  ...gitDurability,
+  ...gitEffects,
+  ...topologyStore,
+  ...refreshStore,
+  ...groupPublishStore,
+  ...managedSyncStore,
+  ...writerStatus,
+  ...opCheckpoint,
+  ...syncRunReads,
+  ...repairPageScans,
+  ...repairPlanScans,
+  ...gitHolds,
+  // The folder-rule policy members access/policy.ts runs (rust/docs/store/access_rules.md).
+  ...accessPolicy,
+  // The access setup and policy-store members outside access/policy.ts (rust/docs/store/access_rules.md).
+  ...accessSetup,
+  // The page write guards a page write runs around the page row (rust/docs/store/write-guards.md).
+  ...writeGuards, ...trustFence,
+  // The recorded-origin census a removal and a reconcile read (rust/docs/store/file-claims.md).
+  ...fileClaims,
+  // The page visibility guards a remote page write runs (rust/docs/store/page-visibility.md).
+  ...pageVisibility,
+  // The held-concept rebuild's reads and link carry (rust/docs/store/concept_rebuild.md).
+  ...conceptRebuild,
+  // The connect gate's persistence reads, answered from the unmanaged brain the store keeps (rust/docs/store/journal.md).
+  ...connectGate,
+  // The page and chunk statements a page import runs around its chunk write (rust/docs/store/import-members.md).
+  ...importMembers,
+  // Group C: the decide proposal tables (rust/docs/store/decide-proposals.md).
+  ...decideProposals,
+  // The field usage sample read of schema detect --fields (rust/docs/store/field-usage.md).
+  ...fieldUsage,
+  // The access-grant reads and the request-id lookup of the receipt operations (rust/docs/store/persistence.md).
+  ...accessGrants,
+  // The session cursor and checkpoint manifest of context_pack and delta (rust/docs/store/session_state.md).
+  ...sessionState,
+  // The access member and group writes and the active-member read (rust/docs/store/access-members.md).
+  ...accessMembers,
+  // The shared-skill members and delivery batches join_brain, sync_brain_skills and leave_brain use (rust/docs/store/shared-skill-members.md).
+  ...sharedSkillMembers,
+  // The statements doctor checks ran through executeRaw (rust/docs/store/cli-reads-doctor.md).
+  // The second doctor set: served, answered empty where the store keeps no writer, or left out to refuse (rust/docs/store/cli-reads-doctor-derived.md).
+  ...doctorDerived,
+  // The persistence checks' request journal and counter reads (rust/docs/store/cli-reads-doctor-per.md).
+  ...doctorPersistence,
+  ...doctorAcc,
+  // Doctor reads of the checks from the main join (rust/docs/store/cli-reads-doctor-join.md).
+  ...doctorJoin,
+  // The op_checkpoints and ingest_log statements doctor ran through executeRaw (rust/docs/store/cli-reads-doctor-checkpoints.md).
+  ...doctorCheckpoints,
+  // The doctor reads over sources (rust/docs/store/cli-reads-doctor-src.md).
+  ...doctorSources,
+  // The doctor facts, fence and trust reads (rust/docs/store/cli-reads-doctor-facts-trust.md).
+  ...doctorFactsTrust,
+  ...fenceCensus,
+  // Group A: the decide store (rust/docs/store/decide-store.md).
+  ...decideStore,
+  // The engine graduation inventory's catalog reads, answered from the store's keyspace list (rust/docs/store/keyspaces.md).
+  ...graduationCatalog,
+  // A source's own contextual-retrieval mode (rust/docs/store/source-cr-mode.md).
+  ...sourceCrMode,
+  // The remote links effect's edge reads and writes and its batch re-arm (rust/docs/store/remote-links.md).
+  ...remoteLinks,
+  // The retrieval event log, its read and a rating batch (rust/docs/store/retrieval-feedback.md).
+  ...retrievalFeedback,
+  // The page-list, slug-source, access and connector-status reads (rust/docs/store/list-reads.md).
+  ...listReads,
+  // The dream cycle's persistence journal reads (rust/docs/store/dream.md, "Dream cycle statements").
+  // A page publication's fence projection and fence guard statements, tier-only row changes and the unwithdrawn-facts restore (rust/docs/store/facts.md, "The fence projection's statements").
+  ...fenceProjection,
+  // Access reads the store answers (rust/docs/store/access-members.md).
+  ...access,
+} as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
+
+export type ServedMember = keyof typeof STORE_MEMBERS;

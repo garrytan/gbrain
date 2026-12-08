@@ -1,0 +1,81 @@
+
+import { describe, expect } from 'bun:test';
+import { createSource, parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import type { ManagedPausePrior } from '../../src/core/engine-sql/eval-harness-reads.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+describe('engine parity: the eval harness reads', () => {
+
+  /** The brain row the writer admin state reads, and the rest of that state (sources, worktrees, bindings, hosts). */
+  const brainState = async (engine: BrainEngine) => {
+    const state = JSON.parse(await engine.readWriterAdminState()) as { brain: { enabled: boolean; mode_epoch: number | string } } & Record<string, unknown>;
+    const { brain, ...rest } = state;
+    return { enabled: brain.enabled, epoch: Number(brain.mode_epoch), rest: JSON.stringify(rest) };
+  };
+  const setEnabled = async (engine: BrainEngine, enabled: boolean) => { await (await engine.writerReleaseStore()).setBrainEnabled(enabled); };
+
+  parityTest('withManagedPersistencePaused pauses a managed brain without moving mode_epoch and restores it after fn', {
+    methods: ['writerReleaseStore', 'readWriterAdminState', 'withManagedPersistencePaused'],
+  }, async (engine) => {
+    await setEnabled(engine, true);
+    const before = await brainState(engine);
+    let during: Awaited<ReturnType<typeof brainState>> | null = null;
+    const out = await engine.withManagedPersistencePaused(async () => { during = await brainState(engine); return 'ran'; });
+    const after = await brainState(engine);
+    const result = { out, during: { enabled: during!.enabled, sameEpoch: during!.epoch === before.epoch, sameRest: during!.rest === before.rest },
+      after: { enabled: after.enabled, sameEpoch: after.epoch === before.epoch, sameRest: after.rest === before.rest } };
+    expect(result).toEqual({ out: { result: 'ran', restore: 'restored' }, during: { enabled: false, sameEpoch: true, sameRest: true },
+      after: { enabled: true, sameEpoch: true, sameRest: true } });
+    return result;
+  });
+
+  parityTest('withManagedPersistencePaused restores the prior state and then rethrows when fn throws', {
+    methods: ['writerReleaseStore', 'readWriterAdminState', 'withManagedPersistencePaused'],
+  }, async (engine) => {
+    await setEnabled(engine, true);
+    const before = await brainState(engine);
+    const thrown = await engine.withManagedPersistencePaused(async () => { throw new Error('import failed'); }).then(() => 'resolved', (e: Error) => e.message);
+    const after = await brainState(engine);
+    const result = { thrown, enabled: after.enabled, sameEpoch: after.epoch === before.epoch };
+    expect(result).toEqual({ thrown: 'import failed', enabled: true, sameEpoch: true });
+    return result;
+  });
+
+  /** Records one committed topology change of `sourceId` ('*' is brain-wide), as a lifecycle writer does. */
+  const topologyChange = (engine: BrainEngine, sourceId: string, operation: string, requestId: string) =>
+    engine.transaction(tx => tx.insertTopologyChange({ principalId: 'd0000000-0000-4000-8000-0000000000f2', requestId, digest: 'e'.repeat(64), operation,
+      sourceId, sourceIncarnation: null, worktreeIds: [], state: 'committed', recovery: null, terminalBytes: 4096, outcome: { source_id: sourceId } }));
+
+  parityTest('withManagedPersistencePaused leaves the brain paused, and says why, when an owner upgrade and a deactivation run during fn', {
+    methods: ['writerReleaseStore', 'readWriterAdminState', 'withManagedPersistencePaused', 'pauseManagedPersistence', 'insertTopologyChange'],
+  }, async (engine, backend) => {
+    await createSource(engine, backend, 'work');
+    await topologyChange(engine, 'work', 'company-brain-connect', 'd0000000-0000-4000-8000-0000000000b1');
+    await setEnabled(engine, true);
+    // The pause ran on the gbrain before an owner upgrade: its token held topology_changes, a count of every topology
+    // change (the brain-wide ones plus the one source change above), not brain_topology_changes.
+    const target = engine as unknown as { pauseManagedPersistence: BrainEngine['pauseManagedPersistence'] };
+    const current = engine.pauseManagedPersistence.bind(engine);
+    target.pauseManagedPersistence = async () => {
+      const prior = await current() as unknown as Record<string, string | boolean>;
+      const everyChange = Number(prior.brain_topology_changes) + 1;
+      return { enabled: prior.enabled, mode_epoch: prior.mode_epoch, topology_changes: String(everyChange) } as unknown as ManagedPausePrior;
+    };
+    let outcome: unknown;
+    try {
+      // A brain-wide deactivation during fn makes the brain-wide count equal the old token's count of every change.
+      outcome = await engine.withManagedPersistencePaused(async () => {
+        await topologyChange(engine, '*', 'writer_deactivate', 'd0000000-0000-4000-8000-0000000000b2');
+      }).then(o => o.restore, (e: { code?: string; message?: string }) => ({ code: e.code, names: /gbrain sources writer activate/.test(e.message ?? '') }));
+    } finally {
+      delete (target as Partial<typeof target>).pauseManagedPersistence;
+    }
+    const after = await brainState(engine);
+    const result = { outcome, enabled: after.enabled };
+    expect(result).toEqual({ outcome: { code: 'managed_pause_token_outdated', names: true }, enabled: false });
+    return result;
+  });
+});

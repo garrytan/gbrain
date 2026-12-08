@@ -1,0 +1,225 @@
+/**
+ * Whole operations a client of a Rust brain's owner sends as one request. A write path that opens its own
+ * transaction (the file and content imports) cannot run in a client, because transactions do not cross the owner
+ * socket (routes.ts). An entry point that calls `forwardWholeOperation` first has the whole operation run inside the
+ * owner, transaction included, and gets its result or error back as the in-process call would give it. No entry point
+ * calls it yet for the imports, so a client's page and memory writes still stop at write admission
+ * (persistence/admission-retry.ts), which opens a transaction, on `engine_capability_missing` reason `transactions`.
+ * `snapshotStore` and `snapshotStatus` are the whole operations that are not imports: one copy of the whole brain at one
+ * committed generation, and what became of it (store-snapshot.ts). Their caller is the shadow drill and `gbrain backup`.
+ *
+ * Only data crosses: an option that is a function (a coordinator `prepare` seam) refuses with
+ * `engine_capability_missing`, and so does a caller that is not the trusted local CLI (a remote MCP caller of a second
+ * `gbrain serve`), whose authority the owner would not see. File paths are sent absolute, because the owner has its own
+ * working directory.
+ *
+ * When the owner has gone and the engine registered an election rerun (client.ts `rejoin`), the operation waits for
+ * it and goes to the new owner; when this process became the owner it ends `owner_unavailable` (`not_sent`) and the
+ * caller's retry runs it in process. An election that fails ends it with the election's own error (`rust_store_unreadable`
+ * stays permanent), and a cancel or deadline during the election ends it at once.
+ *
+ * The owner side table is owner-ops.ts; it is kept apart so the import modules can call this one without a cycle.
+ */
+import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
+import type { Action, Notice } from '../../agent-output.ts';
+import { OperationError, opError, type OperationContext } from '../../ops/contract.ts';
+import type { RegistryCode } from '../../error-registry.ts';
+import { readFix } from '../../ops/op-fix.ts';
+import { currentVerifiedLocalWriter, registerLocalWriter, type LocalRegistration } from '../../persistence/identity.ts';
+import { capabilityMissing } from '../errors.ts';
+import {
+  callEndCheck, callerIsRemote, ownerConnectionFor, ownerRejoinFor, rustOwnerServesPersistence, untilCallEnds, type OwnerConnection,
+} from './client.ts';
+import { ownerGone, ownerIpcRefusal } from './routes.ts';
+import { forwardedSettings, type ForwardedSettings } from './forward-settings.ts';
+
+export type WholeOperationName =
+  | 'importFromContent' | 'importFromFile' | 'importImageFile' | 'importManagedFiles' | 'snapshotStore' | 'snapshotStatus';
+
+/** True when `engine` reaches its brain through another process (a client of the Rust brain's owner). */
+export function isOwnerClient(engine: object): boolean {
+  const connection = ownerConnectionFor(engine);
+  return connection !== undefined && !connection.closed;
+}
+
+/** The argument positions (after the engine) that are file paths, made absolute before they are sent. */
+const PATH_ARGS: Readonly<Record<WholeOperationName, readonly number[]>> = {
+  importFromContent: [],
+  importFromFile: [0],
+  importImageFile: [0],
+  importManagedFiles: [],
+  snapshotStore: [0],
+  snapshotStatus: [],
+};
+
+/**
+ * Sends a whole operation to the owner, or returns undefined when `engine` is not an owner client (the caller then
+ * runs it in process). The arguments are the operation's own, without the engine.
+ */
+export function forwardWholeOperation<T>(engine: object, name: WholeOperationName, args: unknown[]): Promise<T> | undefined {
+  const connection = ownerConnectionFor(engine);
+  if (!connection) return undefined;
+  if (callerIsRemote()) {
+    return Promise.reject(ownerIpcRefusal(name, 'a remote caller\'s whole operation is not sent to the brain owner'));
+  }
+  const sent = args.slice();
+  for (const at of PATH_ARGS[name]) if (typeof sent[at] === 'string') sent[at] = resolve(sent[at] as string);
+  if (name === 'importManagedFiles' && Array.isArray(sent[0])) {
+    sent[0] = (sent[0] as Array<{ filePath: string }>).map(file => ({ ...file, filePath: resolve(file.filePath) }));
+  }
+  const rejoin = connection.closed ? ownerRejoinFor(connection) : undefined;
+  if (!rejoin) return connection.request('fn', name, sent) as Promise<T>;
+  // The owner has gone: run the election again. A new owner elsewhere takes the operation; when this process became
+  // the owner it cannot run it from here, so it is not sent and the caller's retry runs it in process. An election
+  // that fails for its own reason (a store that will not open, a disconnect that won) ends the operation with that
+  // error, and a caller that cancels or passes its deadline during the election stops waiting at once.
+  const elected = untilCallEnds(name, args, rejoin()).catch((error: unknown) => {
+    if (!(error instanceof OperationError && error.code === 'owner_unavailable')) throw error;
+  });
+  return elected.then(() => {
+    const next: OwnerConnection | undefined = ownerConnectionFor(engine);
+    if (next && !next.closed) return next.request('fn', name, sent) as Promise<T>;
+    throw ownerGone(name, connection.hello.pid, false);
+  });
+}
+
+
+export const OWNER_RUN_OPERATION = 'runOperation';
+
+export const OWNER_FORWARDED_OPERATIONS: ReadonlySet<string> = new Set(['put_page', 'add_tag', 'remove_tag']);
+
+export interface ForwardedOperationContext {
+  sourceId?: string;
+  admissionOrigin?: OperationContext['admissionOrigin'];
+  writeWaitMs?: number;
+  localSourceImplicit?: boolean;
+  localSourceFromCheckout?: boolean;
+  localFederatedSourceIds?: string[];
+  agentLabel?: string;
+  deferEmbeds?: boolean;
+  sessionId?: string;
+  /** A hash of each of the caller's settings (forward-settings.ts); the owner refuses the write unless all are its own. */
+  settings?: ForwardedSettings;
+}
+
+export interface ForwardedOperationResult {
+  result: unknown;
+  notices: Notice[];
+  logs: Array<['info' | 'warn' | 'error', string]>;
+}
+
+const FORWARDED_CONTEXT_KEYS = ['sourceId', 'admissionOrigin', 'writeWaitMs', 'localSourceImplicit', 'localSourceFromCheckout',
+  'localFederatedSourceIds', 'agentLabel', 'deferEmbeds', 'sessionId'] as const satisfies ReadonlyArray<keyof ForwardedOperationContext>;
+
+const UNFORWARDED_AUTHORITY_KEYS = ['auth', 'replayAuthority', 'viaSubagent', 'subagentId', 'jobId', 'allowedSlugPrefixes',
+  'attestedOp', 'attestedSource', 'accessIdentity', 'stdioMember', 'thinClient'] as const;
+
+function carriesUnforwardedAuthority(ctx: OperationContext): boolean {
+  const record = ctx as unknown as Record<string, unknown>;
+  return ctx.remote !== false || UNFORWARDED_AUTHORITY_KEYS.some(key => record[key] !== undefined);
+}
+
+function refuseUntrustedCaller(name: string): void {
+  if (callerIsRemote()) throw ownerIpcRefusal(name, 'a remote caller\'s whole operation is not sent to the brain owner');
+}
+
+function requireOwnerJournal(connection: OwnerConnection, name: string): void {
+  if (!rustOwnerServesPersistence(connection.hello.capabilities)) throw capabilityMissing('persistence_journal', name);
+}
+
+function requireOwnerOperation(connection: OwnerConnection, name: string): void {
+  if (connection.hello.operations?.includes(name)) return;
+  throw opError('engine_capability_missing',
+    `${name} cannot be sent to the process that owns this brain (pid ${connection.hello.pid}): its build does not list ${name} among the saves it runs for another process, so nothing ran.`,
+    'Restart the process that owns this brain (gbrain jobs work, gbrain serve or autopilot) on this gbrain build, then run the command again; or stop it and run the command again here.',
+    { reason: 'owner_operations', detail: `member=${name} via=owner_ipc owner_pid=${connection.hello.pid} outcome=none written=nothing`,
+      why: 'A save sent to the owner runs there under this caller\'s writer grant. An owner that does not list the save may not check that grant or may not know the save, so it is not sent.' });
+}
+
+async function callerRegistration(ctx: OperationContext, name: string): Promise<LocalRegistration> {
+  const registration = await registerLocalWriter(ctx.engine, 'cli');
+  const verified = currentVerifiedLocalWriter();
+  if (verified && verified.principal.id !== registration.id) {
+    throw ownerIpcRefusal(name, 'it runs as a writer other than this installation\'s CLI writer, whose credential this process does not hold');
+  }
+  return registration;
+}
+
+export function recoveryAdvice(name: string, params: Record<string, unknown>, requestId: string): { suggestion: string; fix?: Action } {
+  const never = 'Do not retry under a new request id.';
+  return { suggestion: `Read request ${requestId} (the command in fix) to see whether it committed. To retry, send ${name} again with request_id ${requestId}: `
+    + `the owner then returns the stored receipt, or waits for the earlier call, and never writes it twice. ${never}`,
+    fix: readFix(`Reads request ${requestId}'s durable row, read-only: its state says whether the ${name} call committed.`,
+      { argv: ['gbrain', 'write-request', '--', requestId], mcp: { tool: 'get_write_request', arguments: { request_id: requestId } } }) };
+}
+
+function namingRequestId(error: unknown, name: string, params: Record<string, unknown>, requestId: string, callerGaveId: boolean): unknown {
+  if (!(error instanceof OperationError)) return error;
+  const sentAndUnanswered = (error.code === 'owner_unavailable' && error.reason === 'outcome_unknown')
+    || error.code === 'response_too_large'
+    || (error.code === 'owner_ipc_protocol' && error.reason === 'result_undecodable');
+  const earlierMayHaveRun = callerGaveId && error.message.endsWith(', so nothing ran.');
+  if (!sentAndUnanswered && !earlierMayHaveRun) return error;
+  const advice = recoveryAdvice(name, params, requestId);
+  const message = earlierMayHaveRun
+    ? `${error.message.slice(0, -', so nothing ran.'.length)}. An earlier call with request id ${requestId} may have committed, so its outcome is unknown.`
+    : `${error.message} Its request id is ${requestId}.`;
+  const named = opError(error.code as RegistryCode, message, earlierMayHaveRun ? `${error.suggestion ?? ""} ${advice.suggestion}`.trim() : advice.suggestion,
+    { ...(error.reason ? { reason: error.reason } : {}), retryable: false,
+      detail: `${(error.detail ?? `member=${name} via=owner_ipc`).replace(' outcome=none written=nothing', ' outcome=unknown')} request_id=${requestId}`,
+      ...(error.why ? { why: error.why } : {}), ...(advice.fix ? { fix: advice.fix } : {}) });
+  named.requestId = requestId;
+  return named;
+}
+
+const NOT_SENT_RERUNS = 3;
+
+export async function forwardOwnerOperation(ctx: OperationContext, name: string, params: Record<string, unknown>,
+  rerun?: { requestId: string; left: number }): Promise<{ result: unknown } | undefined> {
+  const connection = ownerConnectionFor(ctx.engine);
+  if (!connection || !OWNER_FORWARDED_OPERATIONS.has(name)) return undefined;
+  if (connection.closed) {
+    const rejoin = ownerRejoinFor(connection);
+    if (!rejoin) return undefined; // the engine's own members give the owner_unavailable refusal
+    // The owner went away before this operation was sent: elect again. A new owner elsewhere takes it; when this process
+    // won, the caller runs the handler in process. A cancel or deadline during the election ends the call at once, and an
+    // election that fails for its own reason ends it with that error.
+    const stillWanted = callEndCheck(name, []);
+    await untilCallEnds(name, [], rejoin()).catch((error: unknown) => {
+      if (!(error instanceof OperationError && error.code === 'owner_unavailable')) throw error;
+    });
+    stillWanted();
+    if (ownerConnectionFor(ctx.engine) === connection) throw ownerGone(name, connection.hello.pid, false);
+    return forwardOwnerOperation(ctx, name, params, rerun);
+  }
+  if (carriesUnforwardedAuthority(ctx)) throw ownerIpcRefusal(name, 'only the trusted local CLI\'s operations are sent to the brain owner');
+  refuseUntrustedCaller(name);
+  requireOwnerJournal(connection, name);
+  requireOwnerOperation(connection, name);
+  const registration = await callerRegistration(ctx, name);
+  const context: ForwardedOperationContext = {};
+  for (const key of FORWARDED_CONTEXT_KEYS) if (ctx[key] !== undefined) (context as Record<string, unknown>)[key] = ctx[key];
+  context.settings = await forwardedSettings(ctx.engine, { name, params, sourceId: ctx.sourceId });
+  // A retry of this call must reuse its request id, so the owner replays the receipt instead of writing again.
+  // A request id the caller gave goes as given (the owner's handler checks it, as in process). A rerun keeps the id the
+  // first try made, and `params` stays the caller's, so `params.request_id` still says whether the caller gave one.
+  const sent: Record<string, unknown> = params.request_id === undefined ? { ...params, request_id: rerun?.requestId ?? randomUUID() } : { ...params };
+  const requestId = String(sent.request_id);
+  let answer: ForwardedOperationResult;
+  try {
+    answer = await connection.request('fn', OWNER_RUN_OPERATION, [name, sent, context, registration]) as ForwardedOperationResult;
+  } catch (error) {
+    // The owner went away after the `connection.closed` check above but before the request left (the awaits for the
+    // registration and the settings yield): nothing was sent, so the call goes back to that check, which runs the
+    // election again; the new owner takes it, or this process runs it when it became the owner. At most
+    // NOT_SENT_RERUNS times, so an owner that keeps going away ends the call with the refusal.
+    const left = rerun?.left ?? NOT_SENT_RERUNS;
+    if (left > 0 && connection.closed && error instanceof OperationError && error.code === 'owner_unavailable'
+      && (error as { reason?: unknown }).reason === 'not_sent') return forwardOwnerOperation(ctx, name, params, { requestId, left: left - 1 });
+    throw namingRequestId(error, name, sent, requestId, params.request_id !== undefined);
+  }
+  for (const notice of answer.notices) ctx.emitNotice?.(notice);
+  for (const [level, message] of answer.logs) ctx.logger?.[level]?.(message);
+  return { result: answer.result };
+}

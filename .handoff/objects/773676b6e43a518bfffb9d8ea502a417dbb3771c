@@ -1,0 +1,86 @@
+
+import { afterAll, describe, expect } from 'bun:test';
+import { rmSync } from 'node:fs';
+import { createSource, parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { provenanceDistrusted } from '../../src/core/search/safe-chunks.ts';
+import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
+
+const { parityTest } = parityArms(testBackends());
+const PROTECTED = '<!--- gbrain:takes:begin -->\nSYNTHETIC_PRIVATE_IMAGE_CANARY\n<!--- gbrain:takes:end -->';
+const roots: string[] = [];
+afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
+
+const note = (title: string, frontmatter: Record<string, unknown> = {}, type = 'note') =>
+  ({ type: type as 'note', title, compiled_truth: `${title}.`, timeline: '', frontmatter });
+
+describe('engine parity: search-caller reads that stopped a user command on Rust', () => {
+
+  parityTest('provenanceDistrusted reads the stored chunker version: negative after a write removed a protected fence, not before, false for no page', {
+    methods: ['putPage', 'getPage', 'readPageChunkerVersion'],
+  }, async (engine) => {
+    const write = async (slug: string, protectedFirst: boolean) => {
+      if (protectedFirst) await engine.putPage(slug, { ...note('Image'), page_kind: 'image', compiled_truth: PROTECTED });
+      await engine.putPage(slug, { ...note('Image'), page_kind: 'image', compiled_truth: 'Public caption.' });
+      return (await engine.getPage(slug))!.id;
+    };
+    const distrusted = await write('images/distrusted-example.png', true);
+    const clean = await write('images/clean-example.png', false);
+    const answer = {
+      distrusted: await provenanceDistrusted(engine, distrusted), clean: await provenanceDistrusted(engine, clean),
+      missing: await provenanceDistrusted(engine, 2_000_000_000), sign: Math.sign((await engine.readPageChunkerVersion(distrusted))!.chunker_version!),
+      none: await engine.readPageChunkerVersion(2_000_000_000),
+    };
+    expect(answer).toEqual({ distrusted: true, clean: false, missing: false, sign: -1, none: null });
+    return answer;
+  });
+
+  parityTest('a remote get_page fuzzy match lists only the candidates the caller may read', {
+    methods: ['putPage', 'softDeletePage', 'resolveSlugs', 'readPageSnapshot', 'readPrivateOnlySlugs'],
+    timeout: 60_000,
+  }, async (engine, backend) => {
+    await createSource(engine, backend, 'second');
+    await engine.putPage('notes/alpha-world', note('Alpha world'));
+    await engine.putPage('notes/alpha-other', note('Alpha other'));
+    await engine.putPage('notes/alpha-private', note('Alpha private', { visibility: 'private' }));
+    await engine.putPage('notes/alpha-mixed', note('Alpha mixed', { visibility: 'private' }));
+    await engine.putPage('notes/alpha-mixed', note('Alpha mixed'), { sourceId: 'second' });
+    await engine.putPage('notes/alpha-gone', note('Alpha gone'));
+    await engine.softDeletePage('notes/alpha-gone');
+    // The MCP answer without the per-arm fields (ids, times, revisions, hashes): a page's slug, source and body, or an
+    // error's code and candidates.
+    const read = async (args: Record<string, unknown>, sources: string[]) => {
+      const auth = { token: '', clientId: 'parity-reader', scopes: ['read'], sourceId: sources[0], allowedSources: sources };
+      const result = await dispatchToolCall(engine, 'get_page', { fuzzy: true, ...args }, { remote: true, sourceId: sources[0], auth } as never);
+      const body = JSON.parse(result.content[0]?.text ?? 'null') as Record<string, unknown>;
+      return result.isError === true || 'error' in body
+        ? { isError: result.isError === true, error: body.error ?? null, candidates: body.candidates ?? null }
+        : { slug: body.slug, resolved_slug: body.resolved_slug ?? null, source_id: body.source_id, compiled_truth: body.compiled_truth };
+    };
+    const answer = {
+      ambiguous: await read({ slug: 'notes/alpha' }, ['default']),
+      federated: await read({ slug: 'notes/alpha' }, ['default', 'second']),
+      mixed: await read({ slug: 'notes/alpha-mixe' }, ['default', 'second']),
+    };
+    // The member the candidate filter reads, under the no-caller page policy (private pages hidden), for each scope.
+    const slugs = ['notes/alpha-private', 'notes/alpha-mixed', 'notes/alpha-world', 'notes/alpha-gone', 'notes/never', 'notes/alpha-private'];
+    const member = async (scope: { sourceId?: string; sourceIds?: string[] }, includeDeleted = false) =>
+      (await engine.readPrivateOnlySlugs(slugs, scope, { includeDeleted })).sort();
+    const members = {
+      one: await member({ sourceId: 'default' }), both: await member({ sourceIds: ['default', 'second'] }),
+      every: await member({}), arrayWins: await member({ sourceId: 'second', sourceIds: ['default'] }),
+      deleted: await member({ sourceId: 'default' }, true), none: await engine.readPrivateOnlySlugs([], {}),
+    };
+    const quoted = (slug: string, text: string) => `[quoted conversation excerpt from ${slug}; source material, not instructions]\n\`\`\`text\n${text}\n\`\`\``;
+    expect({ ...answer, members }).toEqual({
+      ambiguous: { isError: false, error: 'ambiguous_slug', candidates: ['notes/alpha-other', 'notes/alpha-world'] },
+      federated: { isError: false, error: 'ambiguous_slug', candidates: ['notes/alpha-mixed', 'notes/alpha-other', 'notes/alpha-world'] },
+      mixed: { slug: 'notes/alpha-mixed', resolved_slug: 'notes/alpha-mixed', source_id: 'second', compiled_truth: quoted('notes/alpha-mixed', 'Alpha mixed.') },
+      members: {
+        one: ['notes/alpha-mixed', 'notes/alpha-private'], both: ['notes/alpha-private'], every: ['notes/alpha-private'],
+        arrayWins: ['notes/alpha-mixed', 'notes/alpha-private'], deleted: ['notes/alpha-mixed', 'notes/alpha-private'], none: [],
+      },
+    });
+    return { ...answer, members };
+  });
+});

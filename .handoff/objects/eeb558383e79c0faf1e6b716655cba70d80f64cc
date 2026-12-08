@@ -1,0 +1,53 @@
+
+import { describe, expect } from 'bun:test';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { createSource, parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const SRC = 'default';
+const at = (s: string) => new Date(s);
+
+type Seed = Partial<Parameters<BrainEngine['insertFact']>[0]> & { fact: string };
+
+/** Insert facts one by one, in array order, and name each id by its fact text (each row keeps a fixed valid_from). */
+async function remember(engine: BrainEngine, rows: Seed[], sourceId = SRC): Promise<Map<string, number>> {
+  const ids = new Map<string, number>();
+  for (const [i, row] of rows.entries()) {
+    const r = await engine.insertFact({ source: 'mcp:remember', entity_slug: null, valid_from: new Date(Date.UTC(2026, 4, 1 + i)), ...row }, { source_id: sourceId });
+    ids.set(row.fact, r.id);
+  }
+  return ids;
+}
+
+describe('engine parity: facts write-path and recall statements that left executeRaw', () => {
+
+  parityTest('readFactVisibility, readWithdrawalAnchor and readFactActivity read one fact of the source, or null [partition: readFactActivity]', {
+    methods: ["readFactActivity","insertFact","expireFact"],
+  }, async (engine, backend) => {
+    await createSource(engine, backend, 'other');
+    const ids = await remember(engine, [
+      { fact: 'a world fact', entity_slug: 'people/a', visibility: 'world' },
+      { fact: 'a private fact', entity_slug: 'people/a', visibility: 'private' },
+      { fact: 'a withdrawn fact', entity_slug: 'people/a', visibility: 'world' },
+      { fact: 'a lapsed fact', entity_slug: 'people/a', visibility: 'world', valid_until: at('2020-01-01T00:00:00Z') },
+      { fact: 'an expired fact', entity_slug: 'people/a', visibility: 'world' },
+    ]);
+    await engine.expireFact(ids.get('an expired fact')!);
+    const id = (n: string) => ids.get(n)!;
+    const out = {
+activity: {
+        active: await engine.readFactActivity(id('a world fact'), SRC),
+        lapsed: await engine.readFactActivity(id('a lapsed fact'), SRC),
+        expired: await engine.readFactActivity(id('an expired fact'), SRC),
+        wrongSource: await engine.readFactActivity(id('a world fact'), 'other'),
+        missing: await engine.readFactActivity(999_999, SRC),
+      }
+};
+    expect(out.activity.active!.active).toBe(true);
+    expect(out.activity.lapsed!.active).toBe(false);
+    expect(out.activity.expired!.active).toBe(false);
+    return out;
+  });
+});

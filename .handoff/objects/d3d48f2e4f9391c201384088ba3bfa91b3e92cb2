@@ -1,0 +1,145 @@
+/**
+ * Which served Rust engine members only read and which write, for the engine's writer gate (rust-engine.ts `_admit`).
+ *
+ * A read runs on a snapshot and never waits for an open transaction; a write waits until no transaction holds the
+ * writer. The member table has no read/write column, so every served member is listed here by name, in exactly one
+ * set: test/rust-engine-member-access.test.ts fails when a served member is in neither set or in both, or when a set
+ * names a member that is not served. At run time a member missing from both sets counts as a write and waits, which
+ * is always safe (the transaction runs on its own executor, so a waiting write can never block it); the test makes
+ * the omission a CI failure instead of a silent wait. The transaction members admit themselves (`SELF_ADMITTED`).
+ *
+ * A member is a read when none of the native store calls it makes can reach `Store::write` (or `begin_write`) in
+ * rust/crates/gbrain-store, and it does not change the engine's own transaction state; a member that calls no store
+ * method at all (a no-op or a refusal) is a read too. When in doubt a member is listed as a write.
+ */
+
+/** Members that run on their own admission (the transaction members) rather than the writer gate. */
+export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction', 'transactionDirect', 'lockPageKeys']);
+
+/** Served members that only read: they never wait for an open transaction. */
+export const READ_MEMBERS: ReadonlySet<string> = new Set([ 'aliasCanonicalRefs',
+  'batchLoadEmotionalInputs', 'blankPurgeCoreEditNotices', 'clearQueryCache', 'computeFactFingerprints', 'cosinesByChunkIds', 'countChunklessPagesWithContent', 'countDefaultSourceSplit', 'countHeldBehindImport', 'countKeywordPages',
+  'countOpenLoopsByCounterpartyEmail',
+  'countOutstandingBySource', 'countPagesBy', 'countPurgeReviewRows', 'countPurgeVersionsCarryingClaim',
+  'countSearchVectorRows',
+  'countStaleChunks', 'countStaleFrontmatterKeyPages', 'countStalePagesForExtraction',
+  'countStaleTakes',
+  'countUnconsolidatedFacts', 'dailyDecideSpend',
+  'decideConflictNoEntityCounts', 'decideSlotUsage',
+  'deletePageViewDigests', 'deletePurgedStagingParts', 'discoverOntologyDimensions', 'findAnomalies', 'findByTitleFuzzy',
+  'findCandidateDuplicates', 'findDuplicatePage', 'findDuplicatePages',
+  'findOntologyConflicts', 'findOrphanPages', 'findPages',
+  'findPurgeBlockedPublication', 'findTopologyChanges', 'findTrajectory', 'generatedPagesIn', 'getAdjacencyBoosts', 'getAllConfig',
+  'getAllSlugs', 'getBacklinkCounts', 'getBacklinks', 'getCalibrationCurve', 'getCalleesOf', 'getCallersOf',
+  'getChunkPage', 'getChunkReuseRows', 'getChunkWindows', 'getChunks', 'getChunksWithEmbeddings', 'getConfig', 'getConfigValues', 'getContentFlagsByPageIds', 'getContradictionCacheEntry',
+  'getDecideCalibration', 'getDecideProposal', 'getDecideReviewProposal', 'getDreamVerdict', 'getEdgesByChunk',
+  'getEffectiveDates', 'getEmbeddingsByChunkIds', 'getFactsHealth', 'getFile',
+  'getHealth', 'getIngestLog', 'getLastSeen', 'getLinks',
+  'getOnThisDay', 'getOntology', 'getPage', 'getPageSealState', 'getPageTimestamps', 'getRawData', 'getRecentSalience',
+  'getSalienceScores', 'getScorecard', 'getSince', 'getSource', 'getSourceStrictness', 'getStats', 'getTags',
+  'getTakeEmbeddings', 'getTimeline', 'getTimelineForDate', 'getUnverifiedExtractionPageIds',
+  'getVersions', 'getWorktreeBinding', 'hasBeliefEvents', 'hasClaimableWrite', 'hasCompanyBrainReceipt', 'hasCoveringFactWithdrawal', 'hasDeferralRoom', 'hasNonOwnerAccessHolder', 'hasSegmentStorage', 'hasSupersedeEdges', 'isFolderRestricted', 'listActiveFactsForEntity', 'listActiveSourceConfigs', 'listActiveTakesForPages', 'listAllPageRefs', 'listAllSources', 'listBeliefCarrierEvents', 'listBeliefQuotingRows', 'listCapacityCounters', 'listChunklessPagesWithContent', 'listConfigKeys',
+  'listCorpusSample', 'listCoveredSources', 'listDecideCalibrations',
+  'listDecideMixedModelDecisions', 'listDecideProposalIds', 'listDecideProposals', 'listDecideProposedPairs',
+  'listDecideReceiptStats', 'listDecideReplayReceipts', 'listDecideResolvedModels', 'listDecideReviewProposalIds',
+  'listDecideReviewProposals', 'listDecideSpendBySlot',
+  'listDerivationClaimForms', 'listDerivedOriginParks', 'listDerivedStreamSlugs', 'listDueDecideReviewQueue', 'listDueDecideSweepDeferred', 'listEmbeddingStateRows', 'listEnrichCandidates', 'listEvalCandidates',
+  'listEvalCaptureFailures',
+  'listFactIdsBySourcePrefix', 'listFactsByEntity', 'listFactsBySession', 'listFactsKeyset', 'listFactsSince', 'listFenceCandidateRecords', 'listFenceCensusPagesById',
+  'listFenceCensusPagesUpdated', 'listFenceCensusSources',
+  'listFenceHoldRows', 'listFenceRetireCandidates', 'listFilesForPage',
+  'listHostConsumerRows', 'listImportOriginDirs', 'listKnownBeliefSubjectKeys', 'listLifetimeClaimEvents', 'listLinkSources', 'listLocalWriters',
+  'listLiveFencePageIds',
+  'listLivePageTitles', 'listLiveSlugSourceIds', 'listLocalPathSources', 'listMissingPreimages', 'listOpenLoops', 'listOverdueHeldWrites', 'listOwnerRecoveryHeads',
+  'listPageBeliefLifetimes', 'listPagePurgeLiveClaims', 'listPageVersionFenceBodies', 'listPages',
+  'listPagesForPurgeRewrite', 'listPrefixSampledPages', 'listPrivateQueueHealth', 'listPurgeCarrierVersions', 'listPurgeMatchCandidates', 'listPurgePagesById', 'listPurgeStreamSlugs', 'listPurgeVersionBodies', 'listPurgedPageRevisions', 'listQueueWedgeCounts', 'listRequestsCarryingClaim',
+  'listRequestsForSlugs', 'listRequestsHoldingStagings', 'listRevivalPages', 'listSegmentedVersionsForPurge', 'listSharedSkillPackRoots', 'listSlotRows', 'listSourceCheckpointRecords', 'listSourceLastCommits', 'listSourceLocalPaths',
+  'listSourceRecords', 'listSourceRoutingRows', 'listStagingPartEdges', 'listStagingsHoldingClaim', 'listStaleChunks', 'listStaleFrontmatterKeyPages', 'listStalePagesForExtraction',
+  'listStaleTakes', 'listStuckActiveJobsByName', 'listSupersessions', 'listTakes', 'listTopologyRecoveries', 'listUnattributedFacts', 'listVisibleBeliefLifetimes', 'listWaitingByQueue', 'listWantedPages', 'listWriteRequestRows', 'listWriteRequestsByRequestIds', 'livePageIdsAt', 'loadContradictionsTrend', 'loadPurgeTarget',
+  'lockEmbeddingSwitch', 'lockGenerationKey',
+  'lockPurgeSource', 'lockRegisteredSourceIds', 'lockSourceForUpdate', 'lockWriteRequest',
+  'lockWriteRequestsById', 'nextLivePageAfter', 'ownsSchemaTables', 'pageCollapseFacts',
+  'pagesLinkingTo', 'planFactPurgeIds',
+  'planFactPurgeTakes', 'probeIdleWork', 'purgeSubjectPageLive', 'readAccessTokenWriteGrant', 'readAdmissionRate', 'readAdmittedWriteRequests',
+  'readBeliefEventValue', 'readBeliefFactsById', 'readBeliefHistoryRows', 'readBeliefRedactions',
+  'readBeliefStateRows', 'readBeliefTombstones', 'readCallerPageAccess', 'readCounterRows', 'readCurrentWriteTrust', 'readDatabaseClock', 'readDecideState', 'readDerivationPurgeState', 'readEffectBytes',
+  'readEmbeddingCompletion', 'readEmbeddingStateCounts', 'readEntityOpenLoops', 'readFactActivity', 'readFactPreimages',
+  'readFactSubject', 'readFencePassHorizon', 'readFenceScanRecord',
+  'readFenceTrendRecords', 'readFieldUsageSamples',
+  'readGuestSourceRow',
+  'readIgnoredPrivacyLabelPages',
+  'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readJournalCeiling',
+  'readJournalLimitRows', 'readLatestVersionId',
+  'readLedgerSource', 'readLegacyClaimFingerprints',
+  'readLinkContextMatches', 'readLinkContextOriginPages', 'readLivePageFrontmatter',
+  'readLocalWriterRow', 'readManagedModeRows', 'readManifest', 'readOAuthClientWriteGrant', 'readOldestWaitingAge',
+  'readOpCheckpointRecord', 'readOpCheckpointRecords', 'readOpenBeliefLifetimes', 'readOpenPassWork', 'readOwnerHostBinding', 'readPageEmbeddingBudget', 'readPageHiddenFromCaller',
+  'readPageSizeRows', 'readPageSnapshot', 'readPageSnapshotsBatch', 'readPageTwinCandidates', 'readPageTwinMeta',
+  'readPageWorldVisible', 'readPersistenceBrainId', 'readPrivateOnlySlugs', 'readProposalReviewRates', 'readQueueDivergence', 'readQueueHealthSignals', 'readReceiptBudget', 'readRefreshTiming', 'readRemirrorEffects',
+  'readRequestIndexStates', 'readSegmentDerivations', 'readSegmentTexts', 'readSegmentedPageHead', 'readSourceCheckoutRoot', 'readSourceIncarnation', 'readSourceMembership', 'readSourcePurgeEpoch', 'readSourceRow', 'readSourceWriteRow',
+  'readStoredConfigValue',
+  'readSyncAdmissionEffects', 'readSyncAdmissionSettingRow',
+  'readTopologyChange', 'readTopologyChangeDigest', 'readTransactionSettings',
+  'readUnembeddedPageSummary', 'readUnslottedTransitionRows', 'readWedgeSignals', 'readWorktreeAdmission',
+  'readWriteRequest', 'readWriteRequestById', 'readWriteRequestProgress',
+  'readWriteRequestsByRequestIds', 'readWriteWatermarkRow', 'readWriterAdminState', 'relationExists', 'relationalChainHop', 'relationalFanout', 'requireSynchronousCommit', 'resolveAliases',
+  'resolveChainAnchorRows', 'resolveSlugWithAlias', 'resolveSlugWithAliasDetailed',
+  'resolveSlugs', 'resolveSlugsByPaths', 'sampleDefaultHashTwinSlugs', 'sampleImportedDirSlugs', 'scanExactBatch', 'searchKeyword', 'searchKeywordChunks', 'searchKeywordPages',
+  'searchTakes', 'searchTakesVector', 'searchTitles', 'searchVector',
+  'selectClaimableWrite', 'shareLockWriteCredential',
+  'sharedSkillPackTablePresent', 'slugsEndingIn', 'sumStaleChunkChars', 'supersedingPageSlugs', 'sweepJournalChunk', 'traverseGraph', 'traversePaths', 'traversePathsDetailed', 'hasSharedSkillPack', 'selectClaimableLaneHead',
+]);
+
+
+/** Served members that write: they wait while a transaction holds the writer. */
+export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  'abortPurgedStagings', 'acquireCycleLock', 'addCodeEdges', 'addLink', 'addLinksBatch',
+  'addPageTagsById', 'addPersistenceCounters', 'addSynthesisEvidence', 'addTag',
+  'addTakesBatch', 'addTimelineEntriesBatch', 'addTimelineEntry', 'advanceSyncCheckpoint', 'allocateBodyOccurrenceIds', 'applyDecideReviewQueue',
+  'applyDecideSweepDeferred', 'applyTransactionSettings', 'bumpSourcePurgeEpoch', 'cancelWriteRow', 'clearFenceCandidateParts', 'closeOpenLoop',
+  'compactTerminalIntent', 'completeSyncedRefresh', 'completeWriteRow', 'consolidateFact',
+  'continueDerivationSweep', 'createSegmentedPageShell',
+  'createVersion', 'deleteChunks', 'deleteCodeEdgesForChunks', 'deleteDecideState', 'deleteEvalCandidatesBefore', 'deleteFactsForPage', 'deletePage',
+  'deletePages', 'deletePurgeDecideProposals', 'deletePurgeOpenLoops',
+  'deletePurgeReviewProposals', 'deletePurgeReviewQueue', 'deletePurgeTakeProposals', 'deletePurgeTrustProposals',
+  'deletePurgeWriteGateHolds', 'deletePurgeWriteGateReceipts', 'deletePurgedChunks', 'deletePurgedFacts',
+  'deletePurgedFeedbackRows', 'deletePurgedNameStoreRows', 'deletePurgedTakes',
+  'deleteUnreferencedPurgedTexts', 'endBeliefLifetime', 'ensureDecideState', 'expireFact', 'expireFactAtDate', 'expireFactRows',
+  'expireFactSuperseded', 'expireStaleWriteClaims', 'flipBodyGeneration', 'gitDurabilityStore', 'holdPageEmbedding', 'initSchema', 'insertBeliefEvents',
+  'insertDecideCalibration', 'insertDecideProposal', 'insertDecideReceipts', 'insertDecideReviewProposal',
+  'insertDecideSpend', 'insertFact', 'insertFactPurge',
+  'insertFacts', 'insertHoldingPagePurges',
+  'insertLocalWriterRow', 'insertOpCheckpointIfAbsent',
+  'insertPublicationEffects', 'insertPurgeEffects', 'insertRemirrorEffects', 'insertSource',
+  'insertTakePurge', 'insertTopologyChange', 'insertWithdrawalEffects',
+  'insertWriteRequest', 'insertWriteRequestGroup', 'installChunkEmbeddings', 'invalidateContentDriftEmbeddings', 'invalidateStaleSignatureEmbeddings',
+  'lockPersistenceCounters', 'logEvalCandidate', 'logEvalCaptureFailure', 'logIngest', 'markBeliefCommits', 'markPagesAttendanceBlocked', 'markPagesExtractedBatch', 'markSourceSynced', 'mergeOntologyFact', 'migrateFactsToCanonical', 'openBodyStaging', 'openPageEmbeddingHold',
+  'pruneDecideReceipts', 'pruneFrontmatterTags',
+  'publicationJournalStore', 'purgeDeletedPages',
+  'purgeStaleAppliedCaptures',
+  'putContradictionCacheEntry', 'putDreamVerdict', 'putPage', 'putRawData', 'rechainBeliefPriorHash', 'recordDerivationPurgeRow',
+  'recordPageEmbeddingHold', 'redactPurgedBeliefKeys',
+  'redactVersionChangeReasons', 'redactWriteRequestRow', 'refreshCycleLock', 'refreshPageBody',
+  'registerPurgeRedaction', 'releaseCycleLock',
+  'releasePurgeRedactionsForField', 'releaseTerminalBytes', 'releaseUnpublishedClaim', 'removeLink', 'removeLinksByPagesAndSource', 'removeTag', 'renewWriteClaim',
+  'replaceDerivedLinks', 'replaceDerivedLinksBatch', 'replaceWantedLinkRows', 'reservePageEmbedding', 'resolveTake', 'restoreFactPreimage', 'restorePage', 'retireSegmentDerivations', 'revertToVersion',
+  'revokeLocalWriterRow', 'rewriteBeliefEventFields', 'rewriteLinks', 'sealChunks', 'sealSegmentedPage', 'setBodyStagingState',
+  'setChunkerVersion', 'setConfig', 'setDecideCalibrationRetired', 'setEmotionalWeightBatch',
+  'setLocalStatementTimeout', 'setPageAliases', 'setPageEmbeddingSignature', 'setPurgeVersionBody', 'setWriteContext', 'settlePageEmbeddingReservation', 'softDeletePage', 'softDeletePages', 'stageManifestRows',
+  'stageSegmentChunks', 'stageSegmentTexts', 'stampEffectClaim',
+  'stampVersionChangeReason', 'stampWorktreeHeartbeats', 'stampWriteClaim',
+  'storeDecideQualification', 'storeSegmentDerivationsIfLive', 'stripStaleFrontmatterKeys',
+  'supersedeTake', 'sweepContradictionCache', 'sweepDreamVerdicts',
+  'transitionDecideProposal', 'transitionDecideReviewProposal', 'unsetConfig', 'updatePageBodyForPurge', 'updatePageContextualRetrievalState', 'updateSlug', 'updateSourceConfig', 'updateTake', 'updateTakeEmbeddings', 'upsertChunks', 'upsertDecideState', 'upsertEventProjection',
+  'upsertFenceCandidatePart', 'upsertFenceTrendRunRecord', 'upsertFile',
+  'upsertOpenLoop', 'upsertSegmentDerivations', 'writeContradictionsRun',
+  'writeFenceScanRecord', 'writeOpCheckpointRecords', 'writeSyncAdmissionStamp', 'writerReleaseStore',
+  // Batch 17 folds after the writer gate: members that write or refresh store state.
+  'chargeTransientInterruption',
+  'reclaimReleasedWrite', 'stampLaneHeadClaim',
+]);
+
+/** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */
+export function isReadMember(member: string): boolean {
+  return READ_MEMBERS.has(member) && !WRITE_MEMBERS.has(member);
+}

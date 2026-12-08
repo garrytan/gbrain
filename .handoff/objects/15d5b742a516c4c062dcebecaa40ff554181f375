@@ -1,0 +1,46 @@
+import { createSource } from './harness.ts';
+
+import { describe, expect } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+describe('engine parity: facts repair, doctor and trust statements that left executeRaw', () => {
+
+  parityTest('computeFactFingerprints fingerprints each text in order, equal for texts that differ only in case and spacing', {
+    methods: ['computeFactFingerprints'],
+  }, async (engine) => {
+    const prints = await engine.computeFactFingerprints(['Alice moved to Paris', 'alice  MOVED to paris', 'Bob likes tea']);
+    expect(prints.length).toBe(3);
+    expect(prints[0]).toBe(prints[1]);
+    expect(prints[0]).not.toBe(prints[2]);
+    expect(prints[0]).toMatch(/^[0-9a-f]{64}$/);
+    const none = await engine.computeFactFingerprints([]);
+    expect(none).toEqual([]);
+    return { equal: prints[0] === prints[1], distinct: prints[0] !== prints[2], hex: /^[0-9a-f]{64}$/.test(prints[0]!), none };
+  });
+
+
+  parityTest('listLivePageTitles and listPageAliasNames name the live pages and aliases of a source [partition: listLivePageTitles]', {
+    methods: ["putPage","softDeletePage","listLivePageTitles"],
+  }, async (engine, backend) => {
+    await createSource(engine, backend, 'other');
+    await engine.putPage('people/a', note('Alice Example', 'a', 'person'));
+    await engine.putPage('people/b', note('Bob Example', 'b', 'person'));
+    await engine.putPage('people/gone', note('Gone Example', 'g', 'person'));
+    await engine.softDeletePage('people/gone');
+    await engine.putPage('people/a', note('Elsewhere Alice', 'a', 'person'), { sourceId: 'other' });
+    const titles = (await engine.listLivePageTitles('default', ['people/a', 'people/b', 'people/gone', 'people/none'])).map(r => ({ slug: r.slug, title: r.title }))
+      .sort((x, y) => x.slug.localeCompare(y.slug));
+    expect(titles).toEqual([{ slug: 'people/a', title: 'Alice Example' }, { slug: 'people/b', title: 'Bob Example' }]);
+    const noSlugs = {
+titles: await engine.listLivePageTitles('default', [])
+};
+    expect(noSlugs).toEqual({ titles: [] });
+    return { titles, noSlugs };
+  });
+});
+
+const note = (title: string, body = 'body', type = 'note') => ({ type: type as 'note', title, compiled_truth: body, frontmatter: {} });
+

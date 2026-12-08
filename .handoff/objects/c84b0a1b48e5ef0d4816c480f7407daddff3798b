@@ -1,0 +1,56 @@
+
+import { describe, expect } from 'bun:test';
+import { createSource, parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+
+const { parityTest } = parityArms(testBackends());
+const LONG_AGO = new Date('2020-01-01T00:00:00Z');
+
+/**
+ * Fixture: one unfenced fact through the typed `insertFact`; `expired` closes it through the typed `expireFact`
+ * (`insertFact` itself stores neither `expired_at` nor a page coordinate).
+ */
+async function fact(engine: BrainEngine, text: string, extra: Record<string, unknown> = {}, sourceId = 'default'): Promise<number> {
+  const { expired, ...input } = extra;
+  const out = await engine.insertFact({ fact: text, entity_slug: null, visibility: 'world', source: 't', embedding: null, ...input } as never, { source_id: sourceId });
+  if (expired) expect(await engine.expireFact(out.id)).toBe(true);
+  return Number(out.id);
+}
+
+describe('engine parity: facts command, cycle and fence reads', () => {
+  parityTest('listActiveFactsForEntity orders by confidence then newest id and drops expired and lapsed facts', { methods: ['listActiveFactsForEntity'] }, async (engine, backend) => {
+    await createSource(engine, backend, 'other');
+    const about = (text: string, extra: Record<string, unknown> = {}) => fact(engine, text, { entity_slug: 'people/a-example', ...extra });
+    await about('low', { confidence: 0.2 });
+    await about('high-old', { confidence: 0.9, context: 'ctx' });
+    await about('high-new', { confidence: 0.9 });
+    await about('lapsed', { confidence: 1, valid_until: LONG_AGO });
+    await about('expired', { confidence: 1, expired: true });
+    await fact(engine, 'other entity', { entity_slug: 'people/b-example', confidence: 1 });
+    await fact(engine, 'other source', { entity_slug: 'people/a-example', confidence: 1 }, 'other');
+    const all = await engine.listActiveFactsForEntity('default', 'people/a-example', 10);
+    expect(all.map((r) => r.fact)).toEqual(['high-new', 'high-old', 'low']);
+    const capped = await engine.listActiveFactsForEntity('default', 'people/a-example', 2);
+    expect(capped.map((r) => r.fact)).toEqual(['high-new', 'high-old']);
+    const none = await engine.listActiveFactsForEntity('default', 'people/none', 10);
+    expect(none).toEqual([]);
+    return { all, capped, none };
+  });
+
+  parityTest('readFactSubject names the source and the row\'s page, else its entity, and null for no row', { methods: ['readFactSubject'] }, async (engine) => {
+    const { ids: [onPage = 0] } = await engine.insertFacts([{ fact: 'on a page', entity_slug: 'people/a-example', source_markdown_slug: 'n/p', row_num: 1, kind: 'fact', visibility: 'world', source: 'fence' }] as never, { source_id: 'default' });
+    const entityOnly = await fact(engine, 'entity only', { entity_slug: 'people/a-example' });
+    const neither = await fact(engine, 'neither');
+    const subjects = {
+      onPage: await engine.readFactSubject(onPage),
+      entityOnly: await engine.readFactSubject(entityOnly),
+      neither: await engine.readFactSubject(neither),
+      missing: await engine.readFactSubject(Math.max(onPage, entityOnly, neither) + 1000),
+    };
+    expect(subjects.onPage).toEqual({ source_id: 'default', slug: 'n/p' });
+    expect(subjects.entityOnly).toEqual({ source_id: 'default', slug: 'people/a-example' });
+    expect(subjects.missing).toBeNull();
+    return subjects;
+  });
+});

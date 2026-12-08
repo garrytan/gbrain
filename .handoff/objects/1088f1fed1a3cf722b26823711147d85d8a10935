@@ -1,0 +1,64 @@
+
+import { describe, expect } from 'bun:test';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import type { OperationContext } from '../../src/core/ops/contract.ts';
+import { submissionAuthority } from '../../src/core/persistence/authority.ts';
+import { registerLocalWriter } from '../../src/core/persistence/identity.ts';
+import { admitWrite } from '../../src/core/persistence/journal.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const REQUEST = 'c0000000-0000-4000-8000-0000000000d1';
+const OTHER = 'c0000000-0000-4000-8000-0000000000d2';
+
+/** 'ok', or the part of the refusal message `pattern` matches (the whole message when it does not match). */
+async function outcome(run: () => Promise<unknown>, pattern: RegExp): Promise<string> {
+  try {
+    await run();
+    return 'ok';
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return pattern.exec(message)?.[0] ?? message;
+  }
+}
+
+/** Admits one put_page request for `slug` through the real admission path; it stays queued. */
+async function admitPut(engine: BrainEngine, slug: string, requestId: string) {
+  const source = await engine.readSourceMembership('default');
+  const ctx: OperationContext = { engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: 'default',
+    logger: { info() {}, warn() {}, error() {} } } as OperationContext;
+  const authority = await submissionAuthority(ctx, 'put_page', 'default', source!.incarnation, slug);
+  return admitWrite(engine, { principal: authority.principal, authority, operation: 'put_page', sourceId: 'default',
+    sourceIncarnation: source!.incarnation, slug, requestId, callerIntent: { body: slug }, intent: { body: slug } });
+}
+
+describe('engine parity: the segmented-mirror repair statements', () => {
+  parityTest('a re-mirror queues its mirror and Git effects once, and the read answers them in kind order', {
+    methods: ['insertRemirrorEffects', 'readRemirrorEffects', 'readSourceMembership', 'transaction'],
+    timeout: 60_000,
+  }, async (engine) => {
+    await registerLocalWriter(engine, 'cli');
+    const row = await admitPut(engine, 'notes/remirror', REQUEST);
+    const data = { version: 2, commit_subject: 'gbrain: re-mirror segmented page notes/remirror', targets: [{ slug: 'notes/remirror', page_id: 1, revision: '1' }],
+      parked: true, skipped: [{ slug: 'notes/remirror', reason: 'preview_changed' }] };
+    await engine.transaction(tx => tx.insertRemirrorEffects(row.id, 'default', data));
+    await engine.transaction(tx => tx.insertRemirrorEffects(row.id, 'default', { version: 2 }));
+    await engine.transaction(tx => tx.insertRemirrorEffects(row.id, 'no-such-source', { version: 2 }));
+    const effects = await engine.readRemirrorEffects(row.id);
+    const other = await engine.readRemirrorEffects(OTHER);
+    const bad = await outcome(() => engine.readRemirrorEffects('not-a-request'), /invalid input syntax for type uuid: "[^"]*"/);
+    const skipped = [{ slug: 'notes/remirror', reason: 'preview_changed' }];
+    const answers = { effects, other, bad };
+    expect(answers).toEqual({
+      effects: [
+        { kind: 'git', state: 'queued', error_code: null, recovering: false, parked: true, skipped },
+        { kind: 'withdrawal-mirror', state: 'queued', error_code: null, recovering: false, parked: true, skipped },
+      ],
+      other: [],
+      bad: 'invalid input syntax for type uuid: "not-a-request"',
+    });
+    return answers;
+  });
+});
