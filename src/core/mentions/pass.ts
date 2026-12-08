@@ -133,15 +133,15 @@ export async function countMentionDuePages(engine: Pick<BrainEngine, 'executeRaw
 /**
  * Index-due live pages of one source: mention-due pages plus linkable entity
  * pages (`types`) whose derived aliases are behind their content or
- * ALIAS_DERIVATION_VERSION. The status row's `pending` holds this count.
+ * ALIAS_DERIVATION_VERSION. The status row's `pending` holds this count (the
+ * saved count comes from `countIndexDuePagesAt`; this one carries no time).
+ * `excludePrivate` leaves out the pages the caller may not read: a count for
+ * one untrusted caller (mentions/coverage.ts), never saved on the row.
  */
-export async function countIndexDuePages(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, types: string[]): Promise<number> {
-  const rows = await engine.executeRaw<{ n: number }>(
-    `SELECT count(*)::int AS n FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
-      WHERE p.deleted_at IS NULL AND p.source_id = $1 AND (${DUE_PREDICATE}
-        OR (p.type = ANY($3::text[]) AND (s.alias_revision IS DISTINCT FROM p.knowledge_revision OR s.alias_version IS DISTINCT FROM $4)))`,
-    [sourceId, MENTION_EXTRACTOR_VERSION, types, ALIAS_DERIVATION_VERSION]);
-  return Number(rows[0]?.n ?? 0);
+export async function countIndexDuePages(engine: Pick<BrainEngine, 'countPagesDueForMentions'>, sourceId: string, types: string[],
+  opts: { excludePrivate?: boolean } = {}): Promise<number> {
+  return engine.countPagesDueForMentions({ sourceId, mentionVersion: MENTION_EXTRACTOR_VERSION,
+    aliases: { types, version: ALIAS_DERIVATION_VERSION }, ...(opts.excludePrivate ? { excludePrivate: true } : {}) });
 }
 
 /**
@@ -789,4 +789,21 @@ export function entriesFor(gazetteer: Gazetteer, sourceId: string, slug: string)
 /** Normalized token key of a name, as the scanner compares it. */
 export function nameKey(name: string): string {
   return tokenizeTitle(name).join(' ');
+}
+
+
+
+/** The index-due count and the time of the statement that took it (microsecond text), for the status row's `counted_at`. */
+export interface IndexDueCount { pending: number; countedAt: string }
+
+
+/**
+ * `countIndexDuePages` for a count that is saved on the status row: the count and the time of its own statement
+ * (`countedAt`, `STATEMENT_TIME_US` of engine-sql/entity-reads.ts read in that statement, so no write can fall between them). The row's
+ * `counted_at` is `countedAt` less `MENTION_COUNT_MARGIN_SECONDS`.
+ */
+export async function countIndexDuePagesAt(engine: Pick<BrainEngine, 'countPagesDueForMentionsAt'>, sourceId: string, types: string[]): Promise<IndexDueCount> {
+  const { n, countedAt } = await engine.countPagesDueForMentionsAt({ sourceId, mentionVersion: MENTION_EXTRACTOR_VERSION,
+    aliases: { types, version: ALIAS_DERIVATION_VERSION } });
+  return { pending: n, countedAt };
 }

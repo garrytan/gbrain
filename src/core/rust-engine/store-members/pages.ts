@@ -1,3 +1,7 @@
+import { overlayStoreSnapshot } from '../snapshot-overlay.ts';
+import { storeNormalizer } from '../snapshot-overlay.ts';
+import type { StoreSnapshot } from '../snapshot-overlay.ts';
+import type { PagePolicyOpts } from './private-provenance.ts';
 /** Page members (BrainEngine getPage .. resolveSlugs, softDeletePage, restorePage, deletePage). */
 import type { PageSnapshot } from '../../page-state/types.ts';
 import type { PageWriteOptions, PageSnapshotOptions } from '../../page-state/types.ts';
@@ -9,14 +13,20 @@ import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { PAGE_ROWS_CALLER, refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 
-const READ_SCOPE = ['sourceId', 'sourceIds', 'includeDeleted'] as const;
+const READ_SCOPE = ['sourceId', 'sourceIds', 'includeDeleted'
+,
+ 'excludePrivate', 'resolveAlias', 'requireUnambiguous',
+  'requireLiveSource', 'preserveExactIdentity'
+] as const;
 /** readPolicyOpts keys the page SQL never reads (page-state/snapshot.ts, engine-sql/pages.ts listPages). */
 const UNREAD_POLICY_KEYS = ['requireSafeChunks', 'takesHoldersAllowList'] as const;
 
 export const readPageSnapshot: StoreMember<[slug: string, opts?: PageSnapshotOptions], PageSnapshot | null> = async (brain, slug, opts) => {
-  const scope = takeOptions('readPageSnapshot', opts, READ_SCOPE);
-  const snapshot: PageSnapshot | null = await storeCall({ member: 'readPageSnapshot', slug }, () => brain.readPageSnapshot(slug, scope));
-  return snapshot === null ? null : { ...snapshot, page: toGetPage(snapshot.page) };
+  // The exact-slug read judges its page by the page policy of `page_hidden`, which reads an audience of several identities.
+  const scope = pageScope('readPageSnapshot', opts, READ_SCOPE, [], { callerReaders: true, audience: true });
+  if (hasCapitals(slug)) return capitalRead(brain, 'readPageSnapshot', slug, scope);
+  const snapshot: StoreSnapshot | null = await storeCall({ member: 'readPageSnapshot', slug }, () => brain.readPageSnapshot(slug, scope));
+  return snapshot === null ? null : overlayStoreSnapshot(storeNormalizer(brain), { ...snapshot, page: toGetPage(snapshot.page) });
 };
 
 /**
@@ -102,3 +112,40 @@ export const resolveSlugs: StoreMember<[partial: string, opts?: PageReadScope], 
   if (found.length === 0) refuseMember('resolveSlugs', 'a name with no exact page needs trigram matching');
   return found;
 };
+
+
+
+/**
+ * The store scope of a page read: `excludePrivate` becomes the page policy (`privatePagesFilterForCaller('p')`, with the
+ * caller's reader identity and private-readable grant), under which a hidden page reads as missing. `getPage` and
+ * `listPages` pass `PAGE_ROWS_CALLER`, the opt-in of the shadow-compared page reads (private-provenance.ts): on a seeded
+ * store they serve a remote caller's plain record only on an unrestricted brain and refuse every other caller by name.
+ */
+function pageScope(member: string, opts: object | undefined, allowed: readonly string[], ignored: readonly string[] = [],
+  policyOpts: PagePolicyOpts = { callerReaders: true }): Record<string, unknown> {
+  const scope = takeOptions(member, opts, allowed, ignored);
+  if ('excludePrivate' in scope) scope.excludePrivate = storePagePolicy(member, scope.excludePrivate, policyOpts) ?? null;
+  return scope;
+}
+
+
+/**
+ * PGLite reads a page by its exact stored spelling. The store lowercases the slug it is asked for, so a slug with capitals
+ * would find the lowercase page that PGLite's exact read misses (and `get` would add `resolved_slug`). A write stores the
+ * slug lowercased, so such a read answers nothing, as on PGLite, once its options pass. A seeded store can still hold a
+ * page under that exact spelling (seed/core.rs keeps the stored slug). The read looks that one key up (`exactSlug`, in
+ * each source of the scope, as the ordinary read does) and refuses when it is there, in any deleted state, so a put or an
+ * existing-page write by that spelling stops before it writes a lowercase twin beside the page (legacy-slug-put.ts), and
+ * a read never answers the lowercase page for it (the refusal is final: chooseSpelling in ops/slug-params.ts does not
+ * try another spelling after it).
+ */
+const hasCapitals = (slug: string) => slug !== slug.toLowerCase();
+
+
+async function capitalRead(brain: StoreBrain, member: string, slug: string, scope: Record<string, unknown>): Promise<null> {
+  // The caller's scope and page policy apply: a page it may not read stays unseen, so the refusal never tells it one exists.
+  const held: StoreSnapshot | null = await storeCall({ member, slug }, () =>
+    brain.readPageSnapshot(slug, { ...scope, includeDeleted: true, exactSlug: true }));
+  if (held !== null) refuseMember(member, 'a page stored under a spelling with capitals');
+  return null;
+}

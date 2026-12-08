@@ -21,9 +21,7 @@ function policyScope(member: string, policy: PageReadPolicy | undefined): Record
 }
 
 export const resolveChainAnchorRows: StoreMember<[slug: string, policy: PageReadPolicy], PageSourceIdRow[]> = async (brain, slug, policy) => {
-  const scope = policyScope('resolveChainAnchorRows', policy);
-  await refuseUnmodelledLineage(brain, 'resolveChainAnchorRows', scope.excludePrivate as StorePrivacyPolicy | undefined, {slug});
-  const rows = (await storeCall({ member: 'resolveChainAnchorRows' }, () => brain.resolveChainAnchorRows(slug, scope))) as PageSourceIdRow[];
+  const rows = (await storeCall({ member: 'resolveChainAnchorRows' }, () => brain.resolveChainAnchorRows(slug, policyScope('resolveChainAnchorRows', policy)))) as PageSourceIdRow[];
   return rows.map(r => ({ id: Number(r.id), source_id: r.source_id }));
 };
 

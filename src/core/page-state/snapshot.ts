@@ -1,3 +1,6 @@
+import { withLegacyLedgerRows } from '../facts/withdrawal-overlay.ts';
+import type { BrainEngine } from '../engine.ts';
+import { hasCapability } from '../engine-capabilities.ts';
 import { fenceClaimHashes, overlayWithdrawalBody } from '../facts/withdrawal-overlay.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import type { ReadQuery } from '../search/read-enrichment.ts';
@@ -140,4 +143,50 @@ async function readSnapshotStatement(query: ReadQuery, slug: string, opts?: Page
   return { page, tags: row.snapshot_tags as string[], revision: row.knowledge_revision == null ? REVISION_BACKFILL_PENDING : String(row.knowledge_revision),
     sourceIncarnation: String(row.source_incarnation), withdrawals, ...(globalPurges.count > 0 ? { globalPurges } : {}),
     ...(isSegmentedPage(page) ? { bodyGeneration: Number(row.body_generation) } : {}) };
+}
+
+
+
+/**
+ * `overlayCanonicalBodies` through typed engine members: the line normalization is `normalizeFenceLines` and the `*`
+ * purge lookup is `listGlobalPurgeWithdrawals`, so an engine without raw SQL (the Rust engine) overlays the same way. An
+ * engine with raw SQL also aliases the pre-v353 Postgres fingerprints in, as the SQL form does; the Rust store never held
+ * one.
+ */
+export async function overlayCanonicalBodiesTyped(engine: Pick<BrainEngine, 'normalizeFenceLines' | 'listGlobalPurgeWithdrawals'>
+  & Partial<Pick<BrainEngine, 'executeRaw' | 'capabilities'>>, body: string, timeline: string,
+  withdrawals: PageWithdrawal[], global?: { sourceId: string; marker?: GlobalPurgeMarker }): Promise<{ compiled_truth: string; timeline: string }> {
+  const sql = engine.capabilities && engine.executeRaw && hasCapability(engine as Pick<BrainEngine, 'capabilities'>, 'raw_sql')
+    ? engine.executeRaw.bind(engine) as ReadQuery : undefined;
+  return overlayWith({
+    normalize: async () => (await engine.normalizeFenceLines([body], [timeline]))[0],
+    purges: async (sourceId, marker, texts) => {
+      if (!marker || marker.count <= 0) return [];
+      const hashes = fenceClaimHashes(texts);
+      return hashes.length ? engine.listGlobalPurgeWithdrawals(sourceId, hashes, marker.world_only === true) : [];
+    },
+    ...(sql ? { legacy: (ledger: PageWithdrawal[], pending?: { sourceId: string; marker?: GlobalPurgeMarker }) => withLegacyLedgerRows(sql, [body, timeline], ledger, pending) } : {}),
+  }, body, timeline, withdrawals, global);
+}
+
+
+interface OverlayReads {
+  normalize(): Promise<{ body: string | null; timeline: string | null } | undefined>;
+  purges(sourceId: string, marker: GlobalPurgeMarker, normalizedTexts: readonly string[]): Promise<PageWithdrawal[]>;
+  /** The ledger with the rows stored under a fence claim's pre-v353 fingerprint added (SQL engines only). */
+  legacy?(ledger: PageWithdrawal[], pending?: { sourceId: string; marker?: GlobalPurgeMarker }): Promise<PageWithdrawal[]>;
+}
+
+
+async function overlayWith(reads: OverlayReads, body: string, timeline: string, withdrawals: PageWithdrawal[],
+  global?: { sourceId: string; marker?: GlobalPurgeMarker }): Promise<{ compiled_truth: string; timeline: string }> {
+  const pending = global?.marker && global.marker.count > 0 ? global : undefined;
+  if (!withdrawals.length && !pending) return { compiled_truth: body, timeline };
+  if (!body.includes('gbrain:facts:begin') && !timeline.includes('gbrain:facts:begin')) return { compiled_truth: body, timeline };
+  const normalized = (await reads.normalize()) ?? { body: '', timeline: '' };
+  const resolved = pending ? await reads.purges(pending.sourceId, pending.marker!, [normalized.body ?? '', normalized.timeline ?? '']) : [];
+  const ledger = resolved.length ? [...withdrawals, ...resolved] : withdrawals;
+  const all = reads.legacy ? await reads.legacy(ledger, pending) : ledger;
+  return { compiled_truth: overlayWithdrawalBody(body, normalized.body ?? '', all),
+    timeline: overlayWithdrawalBody(timeline, normalized.timeline ?? '', all) };
 }

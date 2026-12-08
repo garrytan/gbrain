@@ -12,10 +12,12 @@ import type { LegacyUnscopedRead } from './brands.ts';
 import type { SqlExecutor } from './executor.ts';
 
 /** A source's identity and state as a write reads it (`readSourceState`); `config` is always an object. */
-export interface SourceStateRow { incarnation: string; archived: boolean; local_path: string | null; config: Record<string, unknown> }
+export interface SourceStateRow { incarnation: string; archived: boolean; local_path: string | null;
+    config: Record<string, unknown>; }
 
 /** `readSourceState` options. `lock: 'share'` holds the row FOR SHARE until the caller's transaction ends. */
-export interface SourceStateOptions { lock?: 'share' }
+export interface SourceStateOptions {
+    lock?: 'share'; }
 
 /**
  * Page admission's source row with, in the same statement, its guest_sources row (GBRA-504). `kind` and `role` are the
@@ -42,14 +44,18 @@ function configObject(config: unknown): Record<string, unknown> {
   const value = typeof config === 'string' ? JSON.parse(config) as unknown : config;
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
-
 /** A source's incarnation, archived flag, local path and config, or null for an unknown id; `lock: 'share'` adds FOR SHARE. */
 export async function readSourceState(exec: LegacyUnscopedRead, sourceId: string, opts?: SourceStateOptions): Promise<SourceStateRow | null> {
-  const { text, params } = renderFragment(opts?.lock === 'share'
-    ? sqlFragment`SELECT incarnation,archived,local_path,config FROM sources WHERE id=${sourceId} FOR SHARE`
-    : sqlFragment`SELECT incarnation,archived,local_path,config FROM sources WHERE id=${sourceId}`);
-  const [row] = await exec.executeRaw<{ incarnation: string; archived: boolean; local_path: string | null; config: unknown }>(text, params);
-  return row ? { incarnation: row.incarnation, archived: row.archived, local_path: row.local_path, config: configObject(row.config) } : null;
+    const { text, params } = renderFragment(opts?.lock === 'share'
+        ? sqlFragment `SELECT incarnation,archived,local_path,config FROM sources WHERE id=${sourceId} FOR SHARE`
+        : sqlFragment `SELECT incarnation,archived,local_path,config FROM sources WHERE id=${sourceId}`);
+    const [row] = await exec.executeRaw<{
+        incarnation: string;
+        archived: boolean;
+        local_path: string | null;
+        config: unknown;
+    }>(text, params);
+    return row ? { incarnation: row.incarnation, archived: row.archived, local_path: row.local_path, config: configObject(row.config) } : null;
 }
 
 /** Page admission's source and guest_sources row, or null for an unknown id; throws the missing-table error on an old schema. */

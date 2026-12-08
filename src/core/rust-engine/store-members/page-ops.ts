@@ -1,3 +1,5 @@
+import { TrustFloorError } from '../../engine-errors.ts';
+import { WHOKNOWS_KEYS } from './private-provenance.ts';
 /**
  * Batch page reads and writes over the store's page_ops family (rust/docs/store/page_ops.md).
  *
@@ -32,22 +34,25 @@ function checkBatch(member: string, n: number): void {
 }
 
 /**
- * A `PageReadScope` as the store reads it. Any scope object turns on PGLite's live filter (not deleted, not quarantined,
- * source not archived), so `live` says one was passed. The trust filters refuse when set: the store keeps no trust tiers.
- * `requireSafeChunks` changes nothing on these reads. `markerRead` is for the marker reads hybridSearch hands its whole
- * option bag: they also accept and ignore the bag's own keys (any other key still refuses) and serve `excludePrivate`
- * as the page policy `pageReadFilter` adds (private-provenance.ts `storePagePolicy`, which refuses a caller whose policy
- * is wider than the store's). The three marker reads (getContentFlagsByPageIds, getUnverifiedExtractionPageIds, getEffectiveDates) pass it.
+ * A `PageReadScope` as the store reads it (`pageReadFilter`, search/read-policy-sql.ts). Any scope object turns on
+ * PGLite's live filter (not deleted, not quarantined, source not archived), so `live` says one was passed.
+ * `excludePrivate` applies the page policy (private-provenance.ts `storePagePolicy`), a caller's reader identity and
+ * private-readable grant included; `minTrust` and `suppressFlagged`
+ * apply the page's stored trust tier and its write-gate flag receipts (`pageEligibleSql`). `requireSafeChunks` and
+ * `takesHoldersAllowList` change nothing on these reads. The marker reads (every member that uses this) are handed hybridSearch's whole option bag as
+ * their policy, so they also accept and ignore the bag's own keys (`HYBRID_BAG_KEYS`, and whoknows' `WHOKNOWS_KEYS`); any other key still refuses.
  */
-function readScope(member: string, opts: PageReadScope | undefined, markerRead = false): Record<string, unknown> {
+function readScope(member: string, opts: PageReadScope | undefined): Record<string, unknown> {
   if (opts === undefined || opts === null) return {};
-  for (const key of markerRead ? (['minTrust', 'suppressFlagged'] as const) : (['excludePrivate', 'minTrust', 'suppressFlagged'] as const)) {
-    if (opts[key]) refuseMember(member, `option ${key}`);
-  }
-  const ignored = ['requireSafeChunks', 'excludePrivate', 'minTrust', 'suppressFlagged', ...(markerRead ? HYBRID_BAG_KEYS : [])];
-  const taken = takeOptions(member, opts, ['sourceId', 'sourceIds'], ignored);
-  const excludePrivate = markerRead ? storePagePolicy(member, opts.excludePrivate) : undefined;
-  return { ...taken, live: true, ...(excludePrivate ? { excludePrivate } : {}) };
+  const taken = takeOptions(member, opts, ['sourceId', 'sourceIds', 'excludePrivate', 'minTrust', 'suppressFlagged'], ['requireSafeChunks', 'takesHoldersAllowList', ...HYBRID_BAG_KEYS, ...WHOKNOWS_KEYS]);
+  // A floor that is not text names no trust tier: refuse it as the store does for text, before the napi decode (#10276).
+  if (taken.minTrust && typeof taken.minTrust !== 'string') throw new TrustFloorError(taken.minTrust);
+  return {
+    sourceId: taken.sourceId, sourceIds: taken.sourceIds, live: true,
+    excludePrivate: storePagePolicy(member, taken.excludePrivate, { callerReaders: true }) ?? null,
+    minTrust: taken.minTrust || null,
+    suppressFlagged: taken.suppressFlagged === true,
+  };
 }
 
 const reviveDate = (value: unknown): Date => new Date(String(value));
@@ -177,10 +182,12 @@ function sinceIso(since: string): string {
 }
 
 export const countPagesBy: StoreMember<[query: PageCountQuery, groupTypes?: TypeGrouper], PageCounts> = async (brain, query, groupTypes) => {
-  const taken = takeOptions('countPagesBy', query, ['sourceId', 'sourceIds', 'since']);
+  const { untrusted, ...taken } = takeOptions('countPagesBy', query, ['sourceId', 'sourceIds', 'since', 'untrusted']);
   // PGLite's `since` is a truthiness test: an empty string adds no bound.
   if (typeof taken.since === 'string' && taken.since !== '') taken.since = sinceIso(taken.since);
   else delete taken.since;
+  // As in findPages: PGLite applies an untrusted policy (any object) as a live page read filter; the store reads it as a read scope.
+  if (untrusted) (taken as Record<string, unknown>).untrusted = readScope('countPagesBy', untrusted as PageReadScope);
   const plain: PageCounts = await storeCall({ member: 'countPagesBy' }, () => brain.countPagesBy(taken));
   if (!groupTypes) return plain;
   const types = [...new Set(plain.bySourceType.map((row) => row.type))];
@@ -244,7 +251,7 @@ export const getContentFlagsByPageIds: StoreMember<[pageIds: number[], opts?: Pa
   opts,
 ) => {
   if (!ids.length) return new Map();
-  const scope = readScope('getContentFlagsByPageIds', opts, true);
+  const scope = readScope('getContentFlagsByPageIds', opts);
   const rows: Array<{ id: number; reason: string; detail: string }> = await storeCall({ member: 'getContentFlagsByPageIds' }, () =>
     brain.getContentFlagsByPageIds(pageIds('getContentFlagsByPageIds', ids), scope));
   return new Map(rows.map((r) => [Number(r.id), { reason: r.reason, detail: r.detail }]));
@@ -256,7 +263,7 @@ export const getUnverifiedExtractionPageIds: StoreMember<[pageIds: number[], opt
   opts,
 ) => {
   if (!ids.length) return new Map();
-  const scope = readScope('getUnverifiedExtractionPageIds', opts, true);
+  const scope = readScope('getUnverifiedExtractionPageIds', opts);
   const rows: Array<{ id: number; status: string; unverified: boolean }> = await storeCall({ member: 'getUnverifiedExtractionPageIds' }, () =>
     brain.getUnverifiedExtractionPageIds(pageIds('getUnverifiedExtractionPageIds', ids), scope));
   return new Map(rows.map((r) => [Number(r.id), { unverified: r.unverified === true, status: r.status }]));
@@ -274,7 +281,7 @@ export const getEffectiveDates: StoreMember<[refs: Array<{ slug: string; source_
   opts,
 ) => {
   if (!refs.length) return new Map();
-  const scope = readScope('getEffectiveDates', opts, true);
+  const scope = readScope('getEffectiveDates', opts);
   const rows: Array<{ slug: string; source_id: string; ts: string }> = await storeCall({ member: 'getEffectiveDates' }, () =>
     brain.getEffectiveDates(refs.map((r) => ({ slug: r.slug, source_id: r.source_id })), scope));
   return new Map(rows.map((r) => [`${r.source_id}::${r.slug}`, reviveDate(r.ts)]));

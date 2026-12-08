@@ -1,3 +1,4 @@
+import type { PagePolicyPart } from '../engine-sql/page-visibility.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
 import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
@@ -218,9 +219,8 @@ export async function remoteReadPolicySql(engine: BrainEngine, pageAlias: string
  */
 export async function remoteTargetHidden(engine: BrainEngine, remote: boolean | undefined, sourceId: string, slug: string, memberAccessOnly = false): Promise<boolean> {
   if (remote === false) return false;
-  const policy = memberAccessOnly ? callerAccessAllowedSql('pages') : await remoteReadPolicySql(engine, 'pages');
-  const rows = await engine.executeRaw(`SELECT 1 FROM pages WHERE source_id=$1 AND slug=$2 AND NOT ${policy} LIMIT 1`, [sourceId, slug]);
-  return rows.length > 0;
+  const policy = memberAccessOnly ? 'access' : await remoteReadPolicyPart(engine);
+  return engine.readPageHiddenFromCaller(sourceId, slug, { policy });
 }
 
 /**
@@ -432,4 +432,11 @@ function ownerWriteKeepsLabels(frontmatter: Record<string, unknown>, stored: { f
 /** The one refusal a remote writer gets for a target it may not see; other visibility refusals reuse it verbatim. */
 export function pageNotVisibleError() {
   return opError('page_not_found', 'Page not found.', 'This page does not exist or is not visible to this connection, so nothing was written. Do not retry this slug as a create; ask the user whether the page exists and who can read it, or write to a different slug.');
+}
+
+
+
+/** Which part of the page policy remoteReadPolicySql applies, for the typed visibility reads (engine-sql/page-visibility.ts). */
+async function remoteReadPolicyPart(engine: BrainEngine): Promise<PagePolicyPart> {
+  return await resolveExcludePrivatePages(engine, true) ? 'read' : 'access';
 }

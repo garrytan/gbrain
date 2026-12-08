@@ -1,3 +1,4 @@
+import { GIT_HOLD_SUMMARY_OP } from './sync-hold-op.ts';
 /**
  * Write-journal statements: one SQL implementation for both engines (Rust engine persistence, slice 1).
  *
@@ -189,8 +190,10 @@ export async function countOutstandingBySource(exec: LegacyUnscopedRead, princip
 export const OWNS_SCHEMA_TABLES_SQL = `SELECT pg_has_role(current_user, c.relowner, 'USAGE') AS owns FROM pg_class c WHERE c.oid = to_regclass('sources')`;
 /** `ownsSchemaTables()`: false only when the role provably does not own the tables; a missing table reads as owned. */
 export async function ownsSchemaTables(exec: LegacyUnscopedRead): Promise<boolean> {
-  const [owner] = await exec.executeRaw<{ owns: boolean | null }>(OWNS_SCHEMA_TABLES_SQL);
-  return owner?.owns !== false;
+    const [owner] = await exec.executeRaw<{
+        owns: boolean | null;
+    }>(OWNS_SCHEMA_TABLES_SQL);
+    return owner?.owns !== false;
 }
 
 /**

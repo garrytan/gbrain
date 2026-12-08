@@ -17,5 +17,9 @@ export const listConfigKeys: StoreMember<[prefix: string], string[]> = (brain, p
 export const getAllConfig: StoreMember<[], Record<string, string>> = (brain) =>
   storeCall({ member: 'getAllConfig' }, () => brain.getAllConfig());
 
-export const getConfigValues: StoreMember<[keys: readonly string[]], Array<{ key: string; value: string }>> = (brain, keys) =>
+/**
+ * `forShare` is accepted and ignored: each store call is one store write transaction and one process owns the brain,
+ * so no other writer can change a config row before the caller's transaction ends (the lock FOR SHARE takes elsewhere).
+ */
+export const getConfigValues: StoreMember<[keys: readonly string[], opts?: { forShare?: boolean }], Array<{ key: string; value: string }>> = (brain, keys) =>
   storeCall({ member: 'getConfigValues' }, () => brain.getConfigValues([...keys]));

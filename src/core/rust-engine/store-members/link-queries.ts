@@ -1,3 +1,29 @@
+import { DerivedLinkSettingsChangedError } from '../../derived-links.ts';
+import { sanitizeForJsonb } from '../../batch-rows.ts';
+import { effectiveRangesEnabled } from '../../line-grammar.ts';
+import { LINK_EXTRACTION_GENERATION_KEY } from '../../line-grammar.ts';
+import type { RelationshipKey } from '../../link-relationships.ts';
+import { relationshipFilterSql } from '../../link-validity.ts';
+import type { EdgeTemporalOpts } from '../../link-validity.ts';
+import { applyTemporalEvidence } from '../../link-temporal-apply.ts';
+import { possibleWantedRows } from '../../wanted-links-store.ts';
+import type { RustEngine } from '../../rust-engine.ts';
+import { assertPageRevision } from '../../page-state/types.ts';
+import type { PageSnapshot } from '../../page-state/types.ts';
+import type { LinkContextAsk } from '../../engine-sql/link-reads.ts';
+import type { LinkContextMatch } from '../../engine-sql/link-reads.ts';
+import type { LinkContextOriginPage } from '../../engine-sql/link-reads.ts';
+import type { LinkEndpointPage } from '../../engine-sql/link-reads.ts';
+import { getConfig } from './config.ts';
+import { listConfigKeys } from './config.ts';
+import { primeRelationSemantics } from '../../link-semantics-pack.ts';
+import { atomically } from './link-refresh.ts';
+import { linkRelationshipKeysTouching } from './link-refresh.ts';
+import { refreshOnStore } from './link-refresh.ts';
+import { temporalStore } from './link-refresh.ts';
+import { readPageSnapshot } from './pages.ts';
+import { lockRegisteredSourceIds } from './wanted-links.ts';
+import { replaceWantedLinkRows } from './wanted-links.ts';
 /**
  * Link and graph members beyond the core links members: derived-link replacement (replaceDerivedLinks,
  * replaceDerivedLinksBatch), provenance-scoped deletes (removeLinksByPagesAndSource), provenance counts
@@ -41,14 +67,30 @@ const SCOPE_KEYS = ['sourceId', 'sourceIds'] as const;
  * them for the canonical chunk's safe fence and relationalChainHop's evidence text gate (`chainTextGate`).
  */
 const UNREAD_BY_FILTER = ['requireSafeChunks', 'takesHoldersAllowList'] as const;
+
+/** `pageReadFilter`'s trust options: `pageEligibleSql` over the page's stamped tier and its write-gate receipts. */
+const TRUST_KEYS = ['minTrust', 'suppressFlagged'] as const;
+
+
+
+/** The source filter plus `excludePrivate`, the page policy `privatePagesFilterForCaller` (storePagePolicy). */
+const POLICY_SCOPE_KEYS = [...SCOPE_KEYS, 'excludePrivate'] as const;
+
+
+/** The policy keys plus the trust options, for the members whose SQL is `pageReadFilter` over the whole scope. */
+const READ_SCOPE_KEYS = [...POLICY_SCOPE_KEYS, ...TRUST_KEYS] as const;
+
 /** For relationalFanout the unread keys still turn the live filter on, through `hasReadPolicy`. */
-const POLICY_KEYS = [...SCOPE_KEYS, ...UNREAD_BY_FILTER] as const;
+const POLICY_KEYS = [...SCOPE_KEYS, ...UNREAD_BY_FILTER
+,
+...READ_SCOPE_KEYS
+] as const;
 const INT32_MAX = 2 ** 31 - 1;
 
 /** `hasReadPolicy` of read-policy-sql.ts over the options takeOptions kept (the refused keys are absent or false). */
 function hasReadPolicy(opts: Record<string, unknown>): boolean {
-  return !!((opts.sourceIds as unknown[] | undefined)?.length || opts.sourceId || opts.requireSafeChunks
-    || opts.takesHoldersAllowList !== undefined);
+  return !!((opts.sourceIds as unknown[] | undefined)?.length || opts.sourceId || opts.excludePrivate || opts.requireSafeChunks
+    || opts.takesHoldersAllowList !== undefined || opts.minTrust || opts.suppressFlagged);
 }
 
 /** Ids the SQL engines cast to `int[]`: an id that is not an int4 is refused rather than guessed at. */
@@ -60,7 +102,16 @@ function int32Ids(member: string, ids: readonly number[], label?: string): numbe
   return ids as number[];
 }
 
-const scopeOf = (o: Record<string, unknown>) => ({ sourceId: o.sourceId, sourceIds: o.sourceIds });
+
+/** A caller's reader identity and private-readable grant ride along in the page policy (storePagePolicy). */
+const CALLER_READERS = { callerReaders: true } as const;
+
+
+/** The wire scope: the source filter and, under `excludePrivate`, the store page policy (null otherwise). */
+const scopeOf = (member: string, o: Record<string, unknown>) => ({
+  sourceId: o.sourceId, sourceIds: o.sourceIds, excludePrivate: storePagePolicy(member, o.excludePrivate, CALLER_READERS) ?? null,
+  minTrust: (o.minTrust as string | undefined) || null, suppressFlagged: o.suppressFlagged === true,
+});
 
 /**
  * `textGate` of readChainHop (src/core/search/read-enrichment.ts), decided here because it reads the caller: with
@@ -75,15 +126,13 @@ function chainTextGate(opts: ChainHopOpts): 'body' | 'takes' | undefined {
 }
 
 /**
- * The scope of a ranking read hybridSearch hands its whole option bag: the source filter, the bag's own keys (ignored,
- * as PGLite reads only the page policy out of the bag) and `excludePrivate` as the page policy `pageReadFilter` adds
- * (private-provenance.ts `storePagePolicy`, which refuses a caller whose policy is wider than the store's). The trust
- * filters still refuse. `scoped` says a policy object was passed at all, which turns on the live filter.
+ * The scope of a ranking read hybridSearch hands its whole option bag: the source filter, the page policy and the trust
+ * options, plus the bag's own keys (ignored, as PGLite reads only the page policy out of the bag). `scoped` says a
+ * policy object was passed at all, which turns on the live filter.
  */
 function rankingScope(member: string, opts: PageReadPolicy | undefined): Record<string, unknown> {
-  const options = takeOptions(member, opts, SCOPE_KEYS, [...UNREAD_BY_FILTER, 'excludePrivate', ...HYBRID_BAG_KEYS]);
-  const excludePrivate = storePagePolicy(member, opts?.excludePrivate);
-  return { ...scopeOf(options), scoped: !!opts, ...(excludePrivate ? { excludePrivate } : {}) };
+  const options = takeOptions(member, opts, READ_SCOPE_KEYS, [...UNREAD_BY_FILTER, ...HYBRID_BAG_KEYS]);
+  return { ...scopeOf(member, options), scoped: !!opts };
 }
 
 /**
@@ -131,11 +180,14 @@ function derivedLinkRows(origin: DerivedLinkOrigin, links: LinkBatchInput[], opt
   return { producers, rows: [...unique.values()] };
 }
 
-/** One origin as the store reads it, after the options the store cannot honour refused. */
+/**
+ * One origin as the store reads it. `lineGrammar`, `wanted` and `temporalBody` are applied around the store call
+ * (prepareDerived, finishDerived); `semanticsPrimed` is read by prepareDerived, which primes the pack relation semantics
+ * for an origin whose caller did not.
+ */
 function derivedItem(member: string, origin: DerivedLinkOrigin, links: LinkBatchInput[], opts: DerivedLinkReplacementOptions | undefined) {
-  const options = takeOptions(member, opts, ['includeFrontmatter', 'preserveExisting', 'includeLegacyNullProducer', 'expectedEndpoints'],
-    ['semanticsPrimed']) as DerivedLinkReplacementOptions;
-  if (origin.snapshot !== undefined) refuseMember(member, 'a caller-read origin snapshot');
+  const options = takeOptions(member, opts, ['includeFrontmatter', 'preserveExisting', 'includeLegacyNullProducer', 'expectedEndpoints',
+    'lineGrammar', 'wanted', 'temporalBody'], ['semanticsPrimed']) as DerivedLinkReplacementOptions;
   const { producers, rows } = derivedLinkRows(origin, links, opts ?? {});
   return {
     origin: { slug: origin.slug, sourceId: origin.sourceId, expectedRevision: origin.expectedRevision ?? undefined, sourceIncarnation: origin.sourceIncarnation },
@@ -184,19 +236,33 @@ async function publish(brain: StoreBrain, member: string, origins: DerivedLinkOr
   }
 }
 
-export const replaceDerivedLinks: StoreMember<[origin: DerivedLinkOrigin, links: LinkBatchInput[], opts?: DerivedLinkReplacementOptions], Counts> =
-  async (brain, origin, links, opts) => {
-    const item = derivedItem('replaceDerivedLinks', origin, links, opts);
+export const replaceDerivedLinks = async function replaceDerivedLinks(this: RustEngine, _brain: StoreBrain, origin: DerivedLinkOrigin, links: LinkBatchInput[], opts?: DerivedLinkReplacementOptions): Promise<Counts> {
+  const item = derivedItem('replaceDerivedLinks', origin, links, opts);
+  return atomically(this, 'replaceDerivedLinks', async (brain) => {
+    const [prepared] = await prepareDerived(brain, [origin], [opts]);
     const [result] = await publish(brain, 'replaceDerivedLinks', [origin], [item]);
+    await finishDerived(brain, prepared!, item, opts);
     return result!;
-  };
+  });
+};
 
-export const replaceDerivedLinksBatch: StoreMember<[items: readonly DerivedLinkBatchItem[]], Counts[]> =
-  async (brain, items) => {
-    const wire = items.map(item => derivedItem('replaceDerivedLinksBatch', item.origin, item.links, item.opts));
-    if (!wire.length) return [];
-    return publish(brain, 'replaceDerivedLinksBatch', items.map(item => item.origin), wire);
-  };
+/**
+ * The whole batch runs in ONE store transaction, as PGLite runs it: the links, wanted pages, temporal evidence and
+ * relationship state of every origin commit together, with one durable sync, and the call resolves only after that
+ * commit. Any failure rolls the whole batch back (the caller, `replaceDerivedLinksBatchOrReplay`, then replays it
+ * page by page). Already inside a transaction (a bound clone), the batch is a savepoint of it (see atomically).
+ */
+export const replaceDerivedLinksBatch = async function replaceDerivedLinksBatch(this: RustEngine, _brain: StoreBrain,
+  items: readonly DerivedLinkBatchItem[]): Promise<Counts[]> {
+  const wire = items.map(item => derivedItem('replaceDerivedLinksBatch', item.origin, item.links, item.opts));
+  if (!wire.length) return [];
+  return atomically(this, 'replaceDerivedLinksBatch', async (brain) => {
+    const prepared = await prepareDerived(brain, items.map(item => item.origin), items.map(item => item.opts));
+    const results = await publish(brain, 'replaceDerivedLinksBatch', items.map(item => item.origin), wire);
+    for (const [i, item] of items.entries()) await finishDerived(brain, prepared[i]!, wire[i]!, item.opts);
+    return results;
+  });
+};
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Provenance
@@ -204,13 +270,18 @@ export const replaceDerivedLinksBatch: StoreMember<[items: readonly DerivedLinkB
 
 type KeepPair = { from_slug: string; from_source_id: string; to_slug: string; to_source_id: string };
 
-export const removeLinksByPagesAndSource: StoreMember<[pages: Array<{ slug: string; source_id: string }>, opts: { linkSource: string; keepTypedNerPairs?: KeepPair[] }], number> =
-  async (brain, pages, opts) => {
-    if (pages.length === 0) return 0;
-    const options = takeOptions('removeLinksByPagesAndSource', opts, ['linkSource', 'keepTypedNerPairs']);
-    const wire = pages.map(p => ({ slug: p.slug, source_id: p.source_id }));
-    return storeCall({ member: 'removeLinksByPagesAndSource' }, () => brain.removeLinksByPagesAndSource(wire, options));
-  };
+export const removeLinksByPagesAndSource = async function removeLinksByPagesAndSource(this: RustEngine, _brain: StoreBrain, pages: Array<{ slug: string; source_id: string }>, opts: { linkSource: string; keepTypedNerPairs?: KeepPair[] }): Promise<number> {
+  if (pages.length === 0) return 0;
+  const options = takeOptions('removeLinksByPagesAndSource', opts, ['linkSource', 'keepTypedNerPairs']);
+  const wire = pages.map(p => ({ slug: p.slug, source_id: p.source_id }));
+  // The removal and the relationship refresh commit together (see atomically).
+  return atomically(this, 'removeLinksByPagesAndSource', async (brain) => {
+    const before = await linkRelationshipKeysTouching(brain, 'removeLinksByPagesAndSource', { fromPages: wire });
+    const removed: number = await storeCall({ member: 'removeLinksByPagesAndSource' }, () => brain.removeLinksByPagesAndSource(wire, options));
+    if (removed) await refreshOnStore(brain, before);
+    return removed;
+  });
+};
 
 export const listLinkSources: StoreMember<[opts?: { sourceId?: string; sourceIds?: string[] }], Array<{ link_source: string | null; count: number }>> =
   (brain, opts) => {
@@ -252,13 +323,13 @@ export const relationalFanout: StoreMember<[seeds: string[], opts?: RelationalFa
   async (brain, seeds, opts) => {
     if (!seeds?.length) return [];
     const options = takeOptions('relationalFanout', opts,
-      [...POLICY_KEYS, 'seedRefs', 'linkTypes', 'direction', 'depth', 'includeMentions', 'limit']);
+      [...POLICY_KEYS, 'seedRefs', 'linkTypes', 'direction', 'depth', 'includeMentions', 'limit', 'temporal']);
     const depth = Math.min(Math.max(1, opts?.depth ?? 2), 3);
     const limit = Math.min(Math.max(1, opts?.limit ?? 50), 200);
     // The SQL engines bind both into integer comparisons; a fraction or NaN is not guessed at.
     if (!Number.isInteger(depth) || !Number.isInteger(limit)) refuseMember('relationalFanout', 'a depth or limit that is not an integer');
     const wire = {
-      ...scopeOf(options),
+      ...scopeOf('relationalFanout', options),
       scoped: hasReadPolicy(options),
       seedRefs: opts?.seedRefs?.map(ref => ({ source_id: ref.source_id, slug: ref.slug })),
       linkTypes: opts?.linkTypes ?? undefined,
@@ -266,6 +337,7 @@ export const relationalFanout: StoreMember<[seeds: string[], opts?: RelationalFa
       depth,
       includeMentions: !!opts?.includeMentions,
       limit,
+      temporal: walkTemporal(opts),
       requireSafeChunks: requiresSafeChunks(opts),
     };
     return storeCall({ member: 'relationalFanout' }, () => brain.relationalFanout(seeds, wire));
@@ -276,13 +348,13 @@ export const relationalChainHop: StoreMember<[frontierPageIds: number[], opts: C
     if (!frontierPageIds.length || !opts.linkTypes.length) return [];
     const ids = int32Ids('relationalChainHop', [...new Set(frontierPageIds)], 'readChainHop');
     const options = takeOptions('relationalChainHop', opts,
-      [...SCOPE_KEYS, 'linkTypes', 'toward', 'subjectTypes', 'objectTypes', 'degreeLinkTypes', 'neighborCap'], UNREAD_BY_FILTER);
+      [...READ_SCOPE_KEYS, 'linkTypes', 'toward', 'subjectTypes', 'objectTypes', 'degreeLinkTypes', 'neighborCap', 'temporal'], UNREAD_BY_FILTER);
     const cap = Math.max(1, Math.min(opts.neighborCap, 1000));
     if (!Number.isInteger(cap)) refuseMember('relationalChainHop', 'a neighborCap that is not an integer');
     const wire = {
-      ...scopeOf(options),
+      ...scopeOf('relationalChainHop', options),
       linkTypes: opts.linkTypes, toward: opts.toward, subjectTypes: opts.subjectTypes, objectTypes: opts.objectTypes,
-      degreeLinkTypes: opts.degreeLinkTypes, neighborCap: cap,
+      degreeLinkTypes: opts.degreeLinkTypes, neighborCap: cap, temporal: walkTemporal(opts),
       requireSafeChunks: requiresSafeChunks(opts), textGate: chainTextGate(opts),
     };
     return storeCall({ member: 'relationalChainHop' }, () => brain.relationalChainHop(ids, wire));
@@ -290,10 +362,12 @@ export const relationalChainHop: StoreMember<[frontierPageIds: number[], opts: C
 
 type OrphanRow = { slug: string; title: string; domain: string | null; type?: string | null; quarantined?: boolean; source_id?: string };
 
+
 export const findOrphanPages: StoreMember<[opts?: PageReadScope & { mode?: 'inbound' | 'islanded'; scopeInbound?: boolean }], OrphanRow[]> =
   (brain, opts) => {
-    const options = takeOptions('findOrphanPages', opts, [...SCOPE_KEYS, 'mode', 'scopeInbound']);
-    return storeCall({ member: 'findOrphanPages' }, () => brain.findOrphanPages(options));
+    const options = takeOptions('findOrphanPages', opts, [...POLICY_SCOPE_KEYS, 'mode', 'scopeInbound']);
+    const wire = { ...options, excludePrivate: storePagePolicy('findOrphanPages', options.excludePrivate, CALLER_READERS) ?? null };
+    return storeCall({ member: 'findOrphanPages' }, () => brain.findOrphanPages(wire));
   };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -329,4 +403,94 @@ export const pagesLinkingTo: StoreMember<[fromIds: number[], toIds: number[]], n
     const to = pageIdsOnly(int32Ids('pagesLinkingTo', toIds));
     const rows: number[] = await storeCall({ member: 'pagesLinkingTo' }, () => brain.pagesLinkingTo(from, to));
     return rows.map(Number);
+  };
+
+
+/** The origin read and its relationship keys, taken before the store call; null when there is no origin to publish. */
+type Prepared = { snapshot: PageSnapshot; keysBefore: RelationshipKey[] };
+
+
+/**
+ * The checks PGLite runs under its guards before publishing (derived-links.ts): the line-grammar generation, then the
+ * origin read (the caller's snapshot or a fresh one) against the expected revision and incarnation. The store checks
+ * the origin again inside its call. Also reads the origin's relationship keys before the write.
+ */
+async function prepareDerived(brain: StoreBrain, origins: DerivedLinkOrigin[], opts: Array<DerivedLinkReplacementOptions | undefined>): Promise<Prepared[]> {
+  // derived-links.ts: an origin whose caller did not prime the pack relation semantics primes them before the keys read.
+  if (opts.some(o => !o?.semanticsPrimed)) {
+    await primeRelationSemantics({ getConfig: key => getConfig(brain, key), listConfigKeys: prefix => listConfigKeys(brain, prefix) });
+  }
+  if (opts.some(o => o?.lineGrammar)) {
+    const generation = await getConfig(brain, LINK_EXTRACTION_GENERATION_KEY);
+    if (opts.some(o => o?.lineGrammar && o.lineGrammar.generation !== (generation ?? null))) throw new DerivedLinkSettingsChangedError();
+  }
+  const temporal = temporalStore(brain);
+  const prepared: Prepared[] = [];
+  for (const origin of origins) {
+    const snapshot = origin.snapshot !== undefined ? origin.snapshot : await readPageSnapshot(brain, origin.slug, { sourceId: origin.sourceId });
+    assertPageRevision(snapshot, { expectedRevision: origin.expectedRevision });
+    if (!snapshot || snapshot.sourceIncarnation !== origin.sourceIncarnation || snapshot.page.deleted_at) {
+      throw new Error('Derived link origin changed or was deleted');
+    }
+    prepared.push({ snapshot, keysBefore: await temporal.linkRelationshipKeysForOrigin(Number(snapshot.page.id)) });
+  }
+  return prepared;
+}
+
+
+/** After the store call: the origin's wanted pages, then its temporal evidence and relationship state. */
+async function finishDerived(brain: StoreBrain, prepared: Prepared, item: ReturnType<typeof derivedItem>, opts: DerivedLinkReplacementOptions | undefined): Promise<void> {
+  const { snapshot, keysBefore } = prepared;
+  const pageId = Number(snapshot.page.id);
+  const sourceId = item.origin.sourceId;
+  const wanted = opts?.wanted;
+  if (wanted?.producers.length) {
+    if (!wanted.readAt && wanted.rows.some(row => row.ref_kind === 'name')) {
+      throw new Error('replaceWantedLinks: name rows need the readAt taken before the extraction read');
+    }
+    const rows = (await possibleWantedRows({ lockRegisteredSourceIds: ids => lockRegisteredSourceIds(brain, ids) }, sourceId,
+      wanted.rows.filter(row => wanted.producers.includes(row.producer)))).map(row => ({ ...row, context: sanitizeForJsonb(row.context) }));
+    await replaceWantedLinkRows(brain, { pageId, sourceId }, { rows, producers: wanted.producers, readAt: wanted.readAt });
+  }
+  const inlineRanges = opts?.lineGrammar ? opts.lineGrammar.effectiveRanges : await effectiveRangesEnabled({ getConfig: key => getConfig(brain, key) });
+  await applyTemporalEvidence(temporalStore(brain), snapshot.page, item.rows, keysBefore, { inlineRanges, body: opts?.temporalBody });
+}
+
+
+/**
+ * `temporal` as `temporalWalkFilter` and readChainHop read it: the walk's own `excludePrivate`
+ * picks the relationship scope. Rendering the SQL fragment first throws the same TypeError on a
+ * date that is not a calendar day.
+ */
+function walkTemporal(opts: Pick<RelationalFanoutOpts, 'temporal' | 'excludePrivate'> | undefined) {
+  const t = opts?.temporal;
+  if (!t) return undefined;
+  const temporal: EdgeTemporalOpts = { status: t.status, asOf: t.asOf, during: t.during, disabled: t.disabled, excludePrivate: !!opts.excludePrivate };
+  relationshipFilterSql('l', temporal);
+  return temporal;
+}
+
+
+/** Automatic link preparation's endpoint pages: the origin source's rows first. */
+export const listLinkEndpointPages: StoreMember<[sourceId: string, slugs: string[], crossSourceSlugs: string[]], LinkEndpointPage[]> =
+  async (brain, sourceId, slugs, crossSourceSlugs) => storeCall({ member: 'listLinkEndpointPages' },
+    () => brain.listLinkEndpointPages({ sourceId, slugs, crossSourceSlugs }));
+
+
+/** The stored link rows behind returned link contexts (worldLinkContexts): in ask order, then link id order. */
+export const readLinkContextMatches: StoreMember<[asks: readonly LinkContextAsk[]], LinkContextMatch[]> =
+  async (brain, asks) => {
+    if (asks.length === 0) return [];
+    const rows: LinkContextMatch[] = await storeCall({ member: 'readLinkContextMatches' }, () => brain.readLinkContextMatches(asks));
+    return rows.map(r => ({ ...r, i: Number(r.i), page_id: r.page_id == null ? null : Number(r.page_id) }));
+  };
+
+
+/** The origin page bodies worldLinkContexts reads, segmented pages left out: by id. */
+export const readLinkContextOriginPages: StoreMember<[ids: readonly number[]], LinkContextOriginPage[]> =
+  async (brain, ids) => {
+    if (ids.length === 0) return [];
+    const rows: LinkContextOriginPage[] = await storeCall({ member: 'readLinkContextOriginPages' },
+      () => brain.readLinkContextOriginPages(ids.map(Number)));
+    return rows.map(r => ({ ...r, id: Number(r.id) }));
   };

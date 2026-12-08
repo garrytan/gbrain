@@ -241,6 +241,25 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readAdmissionSource', 'readEntityOpenLoops', 'readHealthMemoClock', 'readMaxTimelineEntryId',
   'readMemoryProposal', 'readOpCheckpointKeys', 'readPendingProposalSummary', 'readSourceState',
   'sampleEffectiveDateSources', 'sampleEffectiveDates', 'sharedSkillPackTablePresent', 'storedTimelineRowsByPageIds',
+  'countLivePagesInSource',
+  'countMentionDueSince',
+  'countPagesDueForMentions',
+  'countPagesDueForMentionsAt',
+  'countReferrerRows',
+  'hasGuestSource',
+  'linkRelationshipKeysForOrigin',
+  'listEntityIdentityRows',
+  'listGlobalPurgeWithdrawals',
+  'listLinkEndpointPages',
+  'listPageStatusByRef',
+  'listRecordMetadataRows',
+  'listReferrerTargetSources',
+  'readLiveSlugAliases',
+  'readMentionIndexStatus',
+  'readReferrerPageDetails',
+  'readReferrerRows',
+  'readReferrerTypes',
+  'readSourceSlugProbe',
 ]);
 
 const page = 'getPage for that slug and source';
@@ -591,6 +610,11 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   expireMemoryProposals: 'listMemoryProposalRows for that source', purgeMemoryProposals: 'listMemoryProposalRows for that source',
   // The applied-capture purge (engine-sql/op-checkpoint.ts).
   purgeStaleAppliedCaptures: 'nothing: a purge removes only records past the retention, so running it again removes nothing more',
+  applyLinkTemporalRows: "getLinks for each page the call named",
+  recountMentionIndexStatus: "readMentionIndexStatus for that source (compare fingerprint and count before retrying)",
+  removeManualLinkTransitions: "readLinkRelationshipEvidence for the named relationship keys (compare transitions before retrying)",
+  writeLinkRelationshipState: "readLinkRelationshipEvidence for the keys written (inspect existing state rows)",
+  writeManualLinkTransitions: "readLinkRelationshipEvidence for the named relationship keys (compare transitions before retrying)",
 };
 
 /**

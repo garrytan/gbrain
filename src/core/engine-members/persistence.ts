@@ -1,3 +1,4 @@
+import type { ManualLinkStore } from '../engine-sql/manual-links.ts';
 import type { GraduationGateRow } from '../engine-sql/connect-gate.ts';
 import type { ReservedConnection } from '../engine.ts';
 import type { IdleProbeRow, IdleProbeSpec } from '../engine-sql/persistence-idle-probe.ts';
@@ -215,4 +216,28 @@ export interface PersistenceMembers {
   hasPersistenceTable(table: PersistenceTable): Promise<boolean>;
   /** The managed roots host `hostId` binds, plus every source with a local path, in one snapshot. */
   listManagedRootBindings(hostId: string, opts?: { signal?: AbortSignal }): Promise<ManagedRootBindingRow[]>;
+
+  /** Whether this connection's role owns the gbrain tables (so it can apply migrations); false only when it provably does not. */
+  ownsSchemaTables(): Promise<boolean>;
+
+  /** The withdrawal overlay's `*` purges: the source's subject-`*` purges of claim fingerprints `hashes` as withdrawals, world rows only when `worldOnly` (page-state/snapshot.ts overlayCanonicalBodiesTyped). */
+  listGlobalPurgeWithdrawals(sourceId: string, hashes: readonly string[], worldOnly: boolean): Promise<import('../page-state/types.ts').PageWithdrawal[]>;
+
+  /**
+   * The managed link-edit and links-fence projection statements (engine-sql/manual-links.ts). Called on a transaction
+   * engine, every store call runs in that transaction.
+   */
+  manualLinkStore(): Promise<ManualLinkStore>;
+
+
+  /**
+   * The current value of each named transaction-local setting (`current_setting(name, true)`), in `names` order, null
+   * where unset. On a transaction engine it reads inside that transaction. Names are code constants (dotted lowercase).
+   */
+  readTransactionSettings(names: readonly string[]): Promise<Array<string | null>>;
+
+
+  /** Sets each named setting to the value at its index for the rest of the current transaction (`set_config(name, value, true)`), in one statement. */
+  applyTransactionSettings(names: readonly string[], values: readonly string[]): Promise<void>;
+
 }

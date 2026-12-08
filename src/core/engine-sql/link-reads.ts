@@ -6,11 +6,14 @@ import { sqlFragment, trustedSql } from './fragment.ts';
 import { rows } from './search-reads.ts';
 
 /** One returned link context worldLinkContexts checks (eligibility/fence-overlay.ts): its row index, stored edge and text. */
-export interface LinkContextMatch { i: number; link_source: string | null; context: string; page_id: number | null }
+export interface LinkContextMatch { i: number; link_source: string | null; context: string;
+    page_id: number | null; }
 /** One ask worldLinkContexts sends: which row of the page's fence it is, its endpoints, its type and its context text. */
-export interface LinkContextAsk { i: number; fromSourceId: string; fromSlug: string; toSourceId: string; toSlug: string; linkType: string; context: string }
+export interface LinkContextAsk { i: number; fromSourceId: string; fromSlug: string; toSourceId: string; toSlug: string; linkType: string;
+    context: string; }
 /** An origin page body worldLinkContexts reads; a segmented page is never returned. */
-export interface LinkContextOriginPage { id: number; source_id: string; slug: string; compiled_truth: string | null; timeline: string | null }
+export interface LinkContextOriginPage { id: number; source_id: string; slug: string; compiled_truth: string | null;
+    timeline: string | null; }
 
 const LINK_CONTEXT_MATCH_SQL = (asks: readonly LinkContextAsk[]) => sqlFragment`SELECT u.i, l.link_source, l.context, CASE WHEN e.deleted_at IS NULL THEN e.id END AS page_id
        FROM unnest(${asks.map(a => a.i)}::int[], ${asks.map(a => a.fromSourceId)}::text[], ${asks.map(a => a.fromSlug)}::text[], ${asks.map(a => a.toSourceId)}::text[], ${asks.map(a => a.toSlug)}::text[], ${asks.map(a => a.linkType)}::text[], ${asks.map(a => a.context)}::text[]) AS u(i, fs, fslug, ts, tslug, lt, ctx)
@@ -46,4 +49,35 @@ export async function wordLexemes(exec: LegacyUnscopedRead, words: string[]): Pr
     sqlFragment`SELECT w, tsvector_to_array(to_tsvector(${getFtsLanguage()}::regconfig, w)) AS lexemes FROM unnest(${words}::text[]) AS w`);
   return new Map(found.map(r => [r.w,
     Array.isArray(r.lexemes) ? r.lexemes : typeof r.lexemes === 'string' ? r.lexemes.replace(/^\{|\}$/g, '').split(',').filter(Boolean) : []]));
+}
+
+
+/**
+ * Link endpoints by slug: every live page in the origin source, plus other
+ * sources' pages for the slugs the origin lacks or a link names elsewhere ($3).
+ * The origin read and each source's residual read use (source_id, slug).
+ */
+export const LINK_ENDPOINTS_SQL = `WITH own AS (
+    SELECT slug, source_id, type, knowledge_revision,
+      to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso
+    FROM pages WHERE source_id=$1 AND slug=ANY($2::text[]) AND deleted_at IS NULL),
+  elsewhere AS (SELECT array_agg(k) AS refs FROM unnest($2::text[]) k WHERE k=ANY($3::text[]) OR NOT EXISTS (SELECT 1 FROM own WHERE own.slug=k))
+  SELECT slug, source_id, type, knowledge_revision, updated_at_iso FROM own
+  UNION ALL
+  SELECT p.slug, p.source_id, p.type, p.knowledge_revision, NULL::text AS updated_at_iso FROM elsewhere e, sources s, LATERAL (SELECT slug, source_id, type, knowledge_revision
+    FROM pages WHERE source_id=s.id AND slug=ANY(e.refs) AND deleted_at IS NULL OFFSET 0) p
+  WHERE s.id<>$1`;
+
+/** `updated_at_iso` (UTC, microseconds) is set on the origin source's rows only; another source's row carries null. */
+export interface LinkEndpointPage {
+    slug: string;
+    source_id: string;
+    type: string;
+    knowledge_revision: string;
+    updated_at_iso: string | null;
+}
+
+/** The live pages LINK_ENDPOINTS_SQL names: the origin source's rows first (automatic link preparation). */
+export async function listLinkEndpointPages(exec: LegacyUnscopedRead, sourceId: string, slugs: string[], crossSourceSlugs: string[]): Promise<LinkEndpointPage[]> {
+    return exec.executeRaw<LinkEndpointPage>(LINK_ENDPOINTS_SQL, [sourceId, slugs, crossSourceSlugs]);
 }

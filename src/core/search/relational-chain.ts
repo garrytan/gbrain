@@ -319,14 +319,11 @@ function signatureFor(linkTypes: string[]): { subject: string[]; object: string[
 
 /** Resolve an exact slug to chain anchors in every source the policy admits (live pages only). */
 export async function resolveChainAnchors(
-  engine: Pick<BrainEngine, 'executeRaw'>,
+  engine: Pick<BrainEngine, 'resolveChainAnchorRows'>,
   slug: string,
   policy: PageReadPolicy,
 ): Promise<ChainAnchor[]> {
-  const params: unknown[] = [slug];
-  const filter = pageReadFilter('p', policy, params, true);
-  const rows = await engine.executeRaw<{ id: number; source_id: string }>(
-    `SELECT p.id, p.source_id FROM pages p WHERE p.slug = $1 AND ${filter} ORDER BY p.source_id`, params);
+  const rows = await engine.resolveChainAnchorRows(slug, policy);
   return rows.map(r => ({ page_id: Number(r.id), slug, source_id: r.source_id }));
 }
 

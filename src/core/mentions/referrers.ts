@@ -1,3 +1,4 @@
+import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
 /**
  * Pages that link to an entity, one row per referring page: the entity card's
  * `referenced_by` groups and `get_backlinks {group: "page"}` both read this
@@ -82,7 +83,7 @@ async function targetPages(engine: BrainEngine, scope: ReferrerScope, union?: bo
       const members = await listEntityIdentities(engine, { slug: scope.slug, slugSourceId: scope.sourceId, sourceId: scope.sourceId,
         allowedSources: scope.referrerSources, excludePrivate: scope.excludePrivate });
       for (const m of members) if (!targets.some(t => t.slug === m.slug && t.source_id === m.source_id)) targets.push({ slug: m.slug, source_id: m.source_id });
-    } catch { /* the union never breaks the base read */ }
+    } catch (e) { rethrowCapabilityMissing(e); /* the union never breaks the base read */ }
   }
   return { sources: targets.map(t => t.source_id), slugs: targets.map(t => t.slug) };
 }
@@ -140,12 +141,7 @@ function preview(body: string | null, keep: ('private' | 'world')[]): string {
 
 async function hydrate(engine: BrainEngine, rows: RawRow[], keep: ('private' | 'world')[]): Promise<ReferenceRow[]> {
   if (!rows.length) return [];
-  const pages = new Map((await engine.executeRaw<{ id: number; title: string | null; body: string | null; date_source: string;
-    trust_tier: string; write_origin: unknown; flagged: boolean; frontmatter: Record<string, unknown> | null }>(
-    `SELECT id, title, left(${boundedBodyPrefixSql('pages')}, 4000) AS body,
-            CASE WHEN effective_date IS NULL THEN 'updated_at' ELSE COALESCE(effective_date_source, 'effective_date') END AS date_source,
-            trust_tier, write_origin, ${activationSuppressedSql('pages', 'pages')} AS flagged, frontmatter
-       FROM pages WHERE id = ANY($1::int[]) AND ${rederiveHiddenSql('pages', 'pages')}`, [rows.map(r => r.id)])).map(r => [Number(r.id), r]));
+  const pages = new Map((await engine.readReferrerPageDetails(rows.map(r => Number(r.id)))).map(r => [r.id, r]));
   return rows.map(r => {
     const page = pages.get(Number(r.id));
     const fields = page ? trustFields(page.trust_tier, page.write_origin) : { trust_tier: 'unknown' as const, origin: 'unrecorded' };
@@ -176,9 +172,9 @@ export function decodeCursor(cursor: string): [string | null, string, string] | 
 export async function referrerTypes(engine: BrainEngine, scope: ReferrerScope): Promise<string[]> {
   const t = await targetPages(engine, scope);
   const pairs = typeAliasPairs(scope.pack);
-  const rows = await engine.executeRaw<{ canonical_type: string; type: string | null }>(
-    `${referrersCte(scope)} SELECT DISTINCT canonical_type, type FROM typed`,
-    [t.sources, t.slugs, scope.referrerSources, pairs.stored, pairs.canonical]);
+  // engine-sql/link-temporal.ts readReferrerTypes
+  const rows = await engine.readReferrerTypes(t, { referrerSources: scope.referrerSources, storedTypes: pairs.stored,
+    canonicalTypes: pairs.canonical, excludePrivate: scope.excludePrivate, eligibility: scope.eligibility, includeQuarantined: scope.includeQuarantined });
   return [...new Set(rows.flatMap(r => [r.canonical_type, ...(r.type ? [r.type] : [])]))].sort();
 }
 
@@ -187,21 +183,11 @@ export async function readReferrerPage(engine: BrainEngine, scope: ReferrerScope
   opts: { type?: string; limit: number; cursor?: [string | null, string, string] | null; recordMetadata?: boolean; pageStatus?: boolean }): Promise<{ rows: Array<ReferenceRow & RecordMetadata>; total: number; truncated: boolean; cursor: string | null }> {
   const t = await targetPages(engine, scope);
   const pairs = typeAliasPairs(scope.pack);
-  const params: unknown[] = [t.sources, t.slugs, scope.referrerSources, pairs.stored, pairs.canonical, opts.type ?? null];
-  const typeFilter = `($6::text IS NULL OR canonical_type = $6 OR type = $6)`;
-  const [count] = await engine.executeRaw<{ n: number }>(`${referrersCte(scope)} SELECT count(*)::int AS n FROM typed WHERE ${typeFilter}`, params);
-  let after = '';
-  if (opts.cursor) {
-    params.push(opts.cursor[0], opts.cursor[1], opts.cursor[2]);
-    after = ` AND ((d IS NOT DISTINCT FROM $7::timestamptz AND (source_id, slug) > ($8::text, $9::text))
-                OR ($7::timestamptz IS NOT NULL AND (d < $7::timestamptz OR d IS NULL)))`;
-  }
-  params.push(opts.limit + 1);
-  const raw = await engine.executeRaw<RawRow>(
-    `${referrersCte(scope)}
-     SELECT id, slug, source_id, type, canonical_type, ${dateText('d')} AS d FROM typed
-      WHERE ${typeFilter}${after}
-      ORDER BY d DESC NULLS LAST, source_id, slug LIMIT $${params.length}`, params);
+  // The total and one page (engine-sql/link-temporal.ts countReferrerRows, readReferrerRows).
+  const rowScope = { referrerSources: scope.referrerSources, storedTypes: pairs.stored, canonicalTypes: pairs.canonical,
+    excludePrivate: scope.excludePrivate, eligibility: scope.eligibility, includeQuarantined: scope.includeQuarantined, type: opts.type ?? null };
+  const count = await engine.countReferrerRows(t, rowScope);
+  const raw: RawRow[] = await engine.readReferrerRows(t, { ...rowScope, cursor: opts.cursor ?? null, limit: opts.limit + 1 });
   const truncated = raw.length > opts.limit;
   const page = raw.slice(0, opts.limit);
   const rows: Array<ReferenceRow & RecordMetadata> = await hydrate(engine, page, scope.keepVisibility);
@@ -212,7 +198,7 @@ export async function readReferrerPage(engine: BrainEngine, scope: ReferrerScope
     const status = await readPageStatusByRef(engine, rows, scope);
     rows.forEach(r => { const value = status.get(`${r.source_id}:${r.slug}`); if (value) r.page_status = value; });
   }
-  return { rows, total: Number(count?.n ?? 0), truncated, cursor: truncated ? encodeCursor(rows[rows.length - 1]!) : null };
+  return { rows, total: count, truncated, cursor: truncated ? encodeCursor(rows[rows.length - 1]!) : null };
 }
 
 export interface ReferenceGroup {
@@ -359,13 +345,7 @@ export async function readPageStatusByRef(engine: BrainEngine, refs: Array<{ sou
   scope: { excludePrivate: boolean; includeQuarantined?: boolean }): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   if (!refs.length) return out;
-  const priv = scope.excludePrivate ? ` AND ${privatePagesFilterForCaller('p')}` : '';
-  const quarantine = scope.includeQuarantined ? '' : ` AND ${quarantineFilterFragment('p')}`;
-  const rows = await engine.executeRaw<{ source_id: string; slug: string; status: unknown }>(
-    `SELECT p.source_id, p.slug, p.frontmatter->'status' AS status
-       FROM pages p JOIN unnest($1::text[], $2::text[]) AS u(s, g) ON p.source_id = u.s AND p.slug = u.g
-      WHERE p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND p.frontmatter ? 'status'${priv}${quarantine}`,
-    [refs.map(r => r.source_id), refs.map(r => r.slug)]);
+  const rows = await engine.listPageStatusByRef(refs, scope);
   for (const row of rows) {
     const value = pageStatusValue(row.status);
     if (value) out.set(`${row.source_id}:${row.slug}`, value);
@@ -386,20 +366,9 @@ export async function readRecordMetadata(engine: BrainEngine, pageIds: number[],
   scope: Pick<ReferrerScope, 'referrerSources' | 'excludePrivate' | 'includeQuarantined'>): Promise<Map<number, RecordMetadata>> {
   const out = new Map<number, RecordMetadata>();
   if (!pageIds.length) return out;
-  const { linkPriv, targetPriv } = referrerFilters(scope);
-  const targetQuarantine = scope.includeQuarantined ? '' : ` AND ${quarantineFilterFragment('t')}`;
-  const [status, links] = await Promise.all([
-    engine.executeRaw<{ id: number; status: unknown }>(`SELECT id, frontmatter->'status' AS status FROM pages WHERE id = ANY($1::int[]) AND ${rederiveHiddenSql('pages', 'pages')}`, [pageIds]),
-    engine.executeRaw<{ from_id: number; slug: string; link_type: string; since: string | null }>(
-      `SELECT DISTINCT l.from_page_id AS from_id, t.slug, l.link_type,
-              CASE WHEN l.link_type = 'amends' THEN to_char(r.first_start, 'YYYY-MM-DD') END AS since
-         FROM links l JOIN pages f ON f.id = l.from_page_id AND ${rederiveHiddenSql('pages', 'f')}
-         JOIN pages t ON t.id = l.to_page_id AND t.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 't')} AND t.source_id = ANY($3::text[])${targetPriv}${targetQuarantine}
-         LEFT JOIN link_relationships r ON r.from_page_id = l.from_page_id AND r.to_page_id = l.to_page_id
-              AND r.link_type = l.link_type AND r.scope = $2
-        WHERE l.from_page_id = ANY($1::int[]) AND l.link_type IN ('amends', 'supersedes')${linkPriv}
-        ORDER BY l.from_page_id, t.slug`, [pageIds, scope.excludePrivate ? 'world' : 'all', scope.referrerSources]).catch(() => []),
-  ]);
+  const { status, links } = await engine.listRecordMetadataRows(pageIds, {
+    referrerSources: scope.referrerSources, excludePrivate: scope.excludePrivate, includeQuarantined: scope.includeQuarantined,
+  });
   for (const row of status) {
     const value = pageStatusValue(row.status);
     if (value) out.set(Number(row.id), { page_status: value });

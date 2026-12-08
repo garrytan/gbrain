@@ -34,3 +34,20 @@ export function pageReadFilter(
   );
   return clauses.length ? clauses.join(' AND ') : 'TRUE';
 }
+
+
+
+const READ_POLICY_KEYS = ['sourceId', 'sourceIds', 'excludePrivate', 'requireSafeChunks', 'minTrust', 'suppressFlagged', 'takesHoldersAllowList'] as const satisfies ReadonlyArray<keyof PageReadPolicy>;
+
+
+/**
+ * Only the page read policy of a wider options object, or undefined when it restricts nothing.
+ * Pass this, never the wider object: an engine that refuses option keys it does not model
+ * would refuse the whole read.
+ */
+export function readPolicyOf(opts?: PageReadPolicy): PageReadPolicy | undefined {
+  if (!opts || !hasReadPolicy(opts)) return undefined;
+  const policy: Record<string, unknown> = {};
+  for (const key of READ_POLICY_KEYS) if (opts[key] !== undefined) policy[key] = opts[key];
+  return policy as PageReadPolicy;
+}

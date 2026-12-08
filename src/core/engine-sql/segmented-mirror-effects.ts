@@ -1,3 +1,4 @@
+import type { PageWithdrawal } from '../page-state/types.ts';
 import type { BrainEngine } from '../engine.ts';
 type Raw = Pick<BrainEngine,'executeRaw'>;
 export const REMIRROR_EFFECTS_SQL = `INSERT INTO persistence_effects(request_id,kind,data,source_id,source_incarnation,worktree_id)
@@ -18,4 +19,29 @@ const REMIRROR_EFFECT_STATES_SQL = `SELECT kind,state,error_code,recovery IS NOT
 export async function readRemirrorEffects(exec: Raw, requestId: string): Promise<RemirrorEffectState[]> {
   const rows = await exec.executeRaw<RemirrorEffectState>(REMIRROR_EFFECT_STATES_SQL, [requestId]);
   return rows.map(row => ({ ...row, skipped: typeof row.skipped === 'string' ? JSON.parse(row.skipped) : row.skipped }));
+}
+
+
+
+const GLOBAL_PURGES_HEAD = `SELECT jsonb_build_object('visibility',visibility,'fact_hash',fact_hash,
+      'withdrawn_at',min(purged_at),'purged',true) AS w
+    FROM fact_purges WHERE source_id=$1 AND subject='*' AND fact_hash=ANY($2::text[]) `;
+
+const GLOBAL_PURGES_TAIL = `
+    GROUP BY visibility,fact_hash ORDER BY visibility COLLATE "C",fact_hash COLLATE "C"`;
+
+/** `resolveGlobalPurges`' statement, every visibility. */
+export const GLOBAL_PURGES_SQL = `${GLOBAL_PURGES_HEAD}${GLOBAL_PURGES_TAIL}`;
+
+/** `resolveGlobalPurges`' statement, world rows only. */
+export const GLOBAL_WORLD_PURGES_SQL = `${GLOBAL_PURGES_HEAD}AND visibility='world'${GLOBAL_PURGES_TAIL}`;
+
+
+/**
+ * The source's `*` (every subject) purges of the claim fingerprints `hashes` as withdrawals, one per (visibility,
+ * fingerprint) with the earliest purge time, in (visibility, fingerprint) order; world rows only when `worldOnly`.
+ */
+export async function listGlobalPurgeWithdrawals(exec: Raw, sourceId: string, hashes: readonly string[], worldOnly: boolean): Promise<PageWithdrawal[]> {
+  const rows = await exec.executeRaw<{ w: PageWithdrawal | string }>(worldOnly ? GLOBAL_WORLD_PURGES_SQL : GLOBAL_PURGES_SQL, [sourceId, [...hashes]]);
+  return rows.map(r => typeof r.w === 'string' ? JSON.parse(r.w) as PageWithdrawal : r.w);
 }

@@ -79,11 +79,12 @@ function pagePolicySql(policy: PagePolicyPart, alias: 'p' | 'pages'): string {
 }
 
 export interface CallerPageAccessRow { source_id: string; slug: string; readable: boolean }
-
-export async function readPageHiddenFromCaller(exec: LegacyUnscopedRead, sourceId: string, slug: string, opts: { policy: PagePolicyPart }): Promise<boolean> {
-  const { rows } = await exec.run(
-    sqlFragment`SELECT 1 FROM pages WHERE source_id=${sourceId} AND slug=${slug} AND NOT ${trustedSql(pagePolicySql(opts.policy, 'pages'))} LIMIT 1`);
-  return rows.length > 0;
+/** Whether a row of page `slug` of `sourceId` (live or soft-deleted) fails the current caller's policy `opts.policy`. */
+export async function readPageHiddenFromCaller(exec: LegacyUnscopedRead, sourceId: string, slug: string, opts: {
+    policy: PagePolicyPart;
+}): Promise<boolean> {
+    const { rows } = await exec.run(sqlFragment `SELECT 1 FROM pages WHERE source_id=${sourceId} AND slug=${slug} AND NOT ${trustedSql(opts.policy === 'access' ? callerAccessAllowedSql('pages') : privatePagesFilterForCaller('pages'))} LIMIT 1`);
+    return rows.length > 0;
 }
 
 export async function readPageWorldVisible(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<boolean> {

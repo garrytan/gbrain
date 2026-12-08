@@ -1,3 +1,4 @@
+import { readPolicyOf } from '../search/read-policy-sql.ts';
 /**
  * get_backlinks' entity-recall parameters (`type`, `group`). Without
  * `group` the op returns `Link[]` rows paged by `limit` / `cursor`
@@ -43,25 +44,25 @@ function parseLimit(p: Record<string, unknown>, fallback: number | undefined): n
 async function scopeSources(ctx: OperationContext, policy: PageReadPolicy): Promise<string[]> {
   if (policy.sourceIds?.length) return policy.sourceIds;
   if (policy.sourceId) return [policy.sourceId];
-  return (await ctx.engine.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id')).map(r => r.id);
+  return ctx.engine.listSourceIds();
 }
 
 /**
  * The entity page's source: the first source in scope holding a live page with this slug that the caller may read.
  * A page the caller cannot read resolves like a missing one, so every later step (the type check, its refusal) answers
- * the same for both.
+ * the same for both. Where the read policy excludes private pages the typed member applies the caller's private-page filter
+ * (`privatePagesFilterForCaller`; the Rust store serves the same page policy).
  */
 async function targetSource(ctx: OperationContext, slug: string, sources: string[], excludePrivate: boolean): Promise<string | null> {
-  const readable = excludePrivate ? ` AND ${privatePagesFilterForCaller('p')}` : '';
-  const rows = await ctx.engine.executeRaw<{ source_id: string }>(
-    `SELECT p.source_id FROM pages p WHERE p.slug = $1 AND p.source_id = ANY($2::text[]) AND p.deleted_at IS NULL${readable}`, [slug, sources]);
-  const found = new Set(rows.map(r => r.source_id));
+  const found = new Set(await ctx.engine.listReferrerTargetSources(slug, sources, { excludePrivate }));
   return sources.find(s => found.has(s)) ?? null;
 }
 
 async function referrerScope(ctx: OperationContext, slug: string, policy: PageReadPolicy): Promise<{ scope: ReferrerScope; sources: string[] } | null> {
-  const sources = await scopeSources(ctx, policy);
-  const excludePrivate = policy.excludePrivate === true;
+  // Only the page read policy reaches the reads, never the wider options object.
+  const read = readPolicyOf(policy) ?? {};
+  const sources = await scopeSources(ctx, read);
+  const excludePrivate = read.excludePrivate === true;
   const sourceId = await targetSource(ctx, slug, sources, excludePrivate);
   if (!sourceId) return null;
   const pack = await loadSourcePack(ctx.engine, sourceId);
@@ -108,7 +109,7 @@ export async function readBacklinkPage(ctx: OperationContext, p: Record<string, 
     throw opError('invalid_params', 'get_backlinks: cursor is not one this tool returned.', 'Pass the cursor from the previous get_backlinks response unchanged, or omit it to start from the newest page.');
   }
   const resolved = await referrerScope(ctx, String(p.slug), policy);
-  const coverage = await readMentionCoverage(ctx.engine, resolved?.sources ?? await scopeSources(ctx, policy));
+  const coverage = await readMentionCoverage(ctx.engine, resolved?.sources ?? await scopeSources(ctx, policy), { excludePrivate: readPolicyOf(policy)?.excludePrivate === true });
   const notice = mentionCoverageNotice(coverage);
   if (notice) ctx.emitNotice?.(notice);
   if (!resolved) return { rows: [], total: 0, truncated: false, cursor: null, coverage };
@@ -151,7 +152,7 @@ export async function backlinkTypeFilter(ctx: OperationContext, p: Record<string
   if (resolved) await assertKnownType(ctx, resolved.scope, type);
   const aliasSources: string[] = [];
   const aliases: string[] = [];
-  for (const { id } of await ctx.engine.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id')) {
+  for (const id of await ctx.engine.listSourceIds()) {
     const pairs = typeAliasPairs(await loadSourcePack(ctx.engine, id));
     pairs.stored.forEach((stored, i) => {
       if (pairs.canonical[i] !== type) return;

@@ -1565,6 +1565,10 @@ export const CODES = {
   svg_active_content: { class: 'caller', summary: 'The SVG guard refused an SVG containing active or unsafe constructs (DOCTYPE/ENTITY declarations, scripts, event handlers, animations, external references, or disallowed elements), so nothing was written.', why: 'SVG is an XML format that can embed executable scripts, XXE entity bombs, or external fetches when not strictly validated.', suggestion: 'Strip DOCTYPE/ENTITY declarations and active script or animation elements from the SVG, then retry.' },
   slug_conflict: { class: 'caller', summary: 'Document admission refused to overwrite an existing unrelated page at the target slug, so nothing was written.', why: 'Converted documents only replace pages they own by matching document provenance and never overwrite hand-written notes or another document\'s page.', suggestion: 'Pass an explicit --slug that does not collide with an existing note, or rename the source document before importing.' },
   ...SHADOW_SEED_CODES,
+
+
+  engine_swap_write_fenced: { class: 'unavailable', actor: 'user', retryable: false, summary: "An engine swap is between its authority switch and its route probe, and it fences the brain's Rust store until the probe passes, so this write did not happen.", why: 'If the probe fails, authority goes back to the old engine; a write that landed only in the Rust store would be lost. Earlier writes of a compound operation may already have happened.', docs: 'docs/guides/engine-swap.md#write-fence', suggestion: 'On the brain host, read the run with gbrain engine swap --status --json, then finish it with gbrain engine swap --to rust --resume; retry the write once after.', fix: { argv: ['gbrain', 'engine', 'swap', '--status', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Reads the swap run that holds the fence without opening the brain.' } },
+
 } as const satisfies Record<string, CodeEntry>;
 
 export type RegistryCode = keyof typeof CODES;

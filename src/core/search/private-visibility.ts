@@ -157,7 +157,7 @@ export function folderRulesAllowedSql(alias: string, satisfied: readonly string[
  * a database role that row-level security keeps from reading them reads every page as covered.
  */
 function coverageSql(alias: string): string {
-  if (!callerAccessStore.getStore()) return ` AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = ${alias}.source_id AND ${ruleCoversSql(`${alias}.slug`, 'pc.prefix')}) AND NOT (SELECT gbrain_access_state_unreadable())`;
+  if (!callerAccessStore.getStore()) return liveCoverageSql(alias);
   const coverage = currentCallerAccess().folderCoverage;
   if (!coverage.length) return '';
   return coverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? ' AND FALSE'
@@ -570,9 +570,8 @@ export function callerReadersAllowedSql(alias: string, row: 'page' | 'snapshot' 
 type LabelledRecord = Pick<CallerAccess, 'identity' | 'audienceIdentities' | 'satisfiedRuleIds' | 'lineage' | 'owner'>;
 
 /** GBRA-108 design 1: every principal a labelled-only read may be named by (the identity, or each audience entry's). */
-function labelledIdentity(access: LabelledRecord): string[] {
-  const identity = [...new Set([...access.identity, ...access.audienceIdentities.flat()])].sort();
-  return identity.length && validIdentity(identity) ? identity : [];
+function labelledIdentity(access: Pick<LabelledRecord, 'identity' | 'audienceIdentities'>): string[] {
+  return sqlAppliedSets([...new Set([...access.identity, ...access.audienceIdentities.flat()])].sort(), []).identity;
 }
 
 /**
@@ -584,8 +583,9 @@ function labelledIdentity(access: LabelledRecord): string[] {
  * `readers` false tests only the rules (a version snapshot carries its own readers). Ids embed as validated literals.
  */
 function labelledOnlySql(alias: string, access: LabelledRecord, readers = true): string {
-  const identity = textArraySql(labelledIdentity(access));
-  const satisfied = textArraySql(access.satisfiedRuleIds.every(validQualifiedRuleId) ? access.satisfiedRuleIds : []);
+  const terms = labelledOnlyTerms(access);
+  const identity = textArraySql(terms.identity);
+  const satisfied = textArraySql(terms.satisfiedRuleIds);
   const named = `(${readers ? `COALESCE(${alias}.page_readers && ${identity}, false) OR ` : ''}COALESCE(${alias}.folder_rule_ids && ${satisfied}, false))`;
   if (!access.lineage || access.owner) return named;
   return `(${named} OR ((${alias}.type IN ('atom', 'question', 'concept', 'event') OR ${alias}.frontmatter ? 'derived_from')
@@ -1428,4 +1428,35 @@ export async function resolveExcludePrivatePages(
   const access = currentCallerAccess();
   if (access.audience?.length && access.hidePrivate) return true;
   return await accessRestrictionsPresent(engine) || (!access.owner && await ownerOnlySourcesPresent(engine));
+}
+
+
+
+/** A page under a pending prefix, or any page while the folder-rule state is unreadable, read live from the database. */
+export function liveCoverageSql(alias: string): string {
+  return ` AND NOT EXISTS (SELECT 1 FROM access_pending_coverage pc WHERE pc.source_id = ${alias}.source_id AND ${ruleCoversSql(`${alias}.slug`, 'pc.prefix')}) AND NOT (SELECT gbrain_access_state_unreadable())`;
+}
+
+
+/**
+ * The two sets the SQL renderer applies for a caller's identity and satisfied folder rules: a whole set is emptied when any entry
+ * of it is invalid (readersAllowedSql and labelledOnlySql: validIdentity; folderRulesAllowedSql and labelledOnlySql:
+ * validQualifiedRuleId), so a caller holding one invalid entry reads nothing through that set. An engine that matches entries one
+ * by one (the Rust store) must be sent these sets, never the raw ones.
+ */
+export function sqlAppliedSets(identity: readonly string[], satisfiedRuleIds: readonly string[]): { identity: string[]; satisfiedRuleIds: string[] } {
+  return {
+    identity: identity.length && validIdentity(identity) ? [...identity] : [],
+    satisfiedRuleIds: satisfiedRuleIds.length && satisfiedRuleIds.every(validQualifiedRuleId) ? [...satisfiedRuleIds] : [],
+  };
+}
+
+
+/**
+ * GBRA-108 design 1: the two sets a labelled-only conjunct tests a page against, as labelledOnlySql embeds them: the principals
+ * the page's readers may name (empty when any is not a valid identity) and the folder rules a page may hold (empty when any
+ * is not a valid qualified id). The Rust store takes them as data (`LabelledOnly`), so both engines judge the same sets.
+ */
+export function labelledOnlyTerms(access: Pick<LabelledRecord, 'identity' | 'audienceIdentities' | 'satisfiedRuleIds'>): { identity: string[]; satisfiedRuleIds: string[] } {
+  return { identity: labelledIdentity(access), satisfiedRuleIds: sqlAppliedSets([], access.satisfiedRuleIds).satisfiedRuleIds };
 }

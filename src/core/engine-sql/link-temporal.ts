@@ -1,3 +1,15 @@
+import { privateLinkOriginFilterForCaller } from '../search/private-visibility.ts';
+import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { quarantineFilterFragment } from '../quarantine.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { temporalLinkTypes } from '../link-validity.ts';
+import { pipelined } from '../page-state/transactions.ts';
+import { referrerTargetSourcesSql } from '../mentions/referrers-sql.ts';
+import { referrerCountSql } from '../mentions/referrers-sql.ts';
+import { referrerPageDetailsSql } from '../mentions/referrers-sql.ts';
+import { referrerRowsSql } from '../mentions/referrers-sql.ts';
+import { referrerTypesSql } from '../mentions/referrers-sql.ts';
+import type { ReadEligibility } from '../eligibility/policy.ts';
 /**
  * Link temporal state (temporal typed edges): the `link_relationships` and
  * `link_transitions` statements, and the reads that join them, once for both
@@ -113,4 +125,306 @@ export async function refreshRelationshipsSql(exec: Exec, keys: Iterable<Relatio
   const rows = temporalKeys(keys);
   if (rows.length === 0) return 0;
   return writeLinkRelationshipState(exec, buildRelationshipStateWrite(rows, await readLinkRelationshipEvidence(exec, rows)));
+}
+
+
+
+const keyRows = (rows: RelationshipKey[]) =>
+  rows.map(r => ({ from_page_id: Number(r.from_page_id), to_page_id: Number(r.to_page_id), link_type: r.link_type }));
+
+
+/** The derived transition producers an origin's evidence replacement owns (manual rows are left alone). */
+export const DERIVED_TRANSITION_PRODUCERS = ['timeline', 'explicit', 'frontmatter', 'dream', 'inline'];
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// One origin's temporal evidence (link-temporal-apply.ts)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Relationship keys whose evidence this origin page owns (links rows + derived transitions + state rows it starts). */
+export async function linkRelationshipKeysForOrigin(exec: Exec, pageId: number): Promise<RelationshipKey[]> {
+  const rows = await exec.executeRaw<RelationshipKey>(
+    `SELECT from_page_id, to_page_id, link_type FROM links
+      WHERE (origin_page_id = $1 OR (origin_page_id IS NULL AND from_page_id = $1)) AND link_type = ANY($2::text[])
+     UNION
+     SELECT from_page_id, to_page_id, link_type FROM link_transitions WHERE origin_page_id = $1
+     UNION
+     SELECT from_page_id, to_page_id, link_type FROM link_relationships WHERE from_page_id = $1 AND scope = 'all'`,
+    [pageId, temporalLinkTypes()]);
+  return keyRows(rows);
+}
+
+
+/** One links row of the origin whose `assertion_tense` is set (`past`) or cleared (null). */
+export interface LinkTenseRow {
+  from_slug: string; to_slug: string; link_type: string; link_source: string; from_source_id: string; to_source_id: string; tense: 'past' | null;
+}
+
+
+/** One derived dated transition of the origin. */
+export interface LinkTransitionRow {
+  from_slug: string; to_slug: string; link_type: string; kind: 'start' | 'end'; occurred_on: string;
+  date_precision: string; producer: string; line_hash: string;
+}
+
+
+/** What `applyLinkTemporalRows` writes for one origin page. */
+export interface LinkTemporalRows {
+  pageId: number;
+  sourceId: string;
+  tenseRows: LinkTenseRow[];
+  transitions: LinkTransitionRow[];
+  /** Targets of explicit and dream transitions, checked for a live page in the origin's source. */
+  explicitTargets: string[];
+}
+
+
+export interface LinkTemporalApplied {
+  /** The relationship of each transition inserted. */
+  inserted: RelationshipKey[];
+  /** The explicit targets that are live pages. */
+  liveTargets: string[];
+  /** linkRelationshipKeysForOrigin after the write. */
+  keysAfter: RelationshipKey[];
+}
+
+
+/**
+ * Stamp the origin's tense, replace its derived transitions, check its explicit targets and read its keys after,
+ * sent together in this order. The caller refreshes the relationship state. On Postgres the statements are pipelined,
+ * which keeps their order only on one connection, so the caller holds a transaction (the engine member opens one).
+ */
+export async function applyLinkTemporalRows(exec: Exec & Pick<SqlExecutor, 'dialect'>, input: LinkTemporalRows): Promise<LinkTemporalApplied> {
+  const { pageId, sourceId, tenseRows, transitions, explicitTargets } = input;
+  const tense = tenseRows.length ? () => executeRawJsonb(exec,
+      `UPDATE links l SET assertion_tense = v.tense
+         FROM jsonb_to_recordset(($2::jsonb)->'rows') AS v(from_slug text, to_slug text, link_type text, link_source text,
+           from_source_id text, to_source_id text, tense text)
+         JOIN pages f ON f.slug = v.from_slug AND f.source_id = v.from_source_id
+         JOIN pages t ON t.slug = v.to_slug AND t.source_id = v.to_source_id
+        WHERE l.from_page_id = f.id AND l.to_page_id = t.id AND l.link_type = v.link_type AND l.link_source = v.link_source
+          AND (l.origin_page_id = $1 OR (l.origin_page_id IS NULL AND l.from_page_id = $1))
+          AND l.assertion_tense IS DISTINCT FROM v.tense`,
+      [pageId], [{ rows: tenseRows }]) : async () => undefined;
+  const insert = transitions.length ? () => executeRawJsonb<RelationshipKey>(exec,
+      `INSERT INTO link_transitions (source_id, from_page_id, to_page_id, link_type, kind, occurred_on, date_precision, producer, origin_page_id, line_hash)
+       SELECT $2, f.id, t.id, v.link_type, v.kind, v.occurred_on::date, v.date_precision, v.producer, $1, v.line_hash
+         FROM jsonb_to_recordset(($3::jsonb)->'rows') AS v(from_slug text, to_slug text, link_type text, kind text,
+           occurred_on text, date_precision text, producer text, line_hash text)
+         JOIN pages f ON f.slug = v.from_slug AND f.source_id = $2 AND f.deleted_at IS NULL
+         JOIN pages t ON t.slug = v.to_slug AND t.source_id = $2 AND t.deleted_at IS NULL
+       ON CONFLICT DO NOTHING
+       RETURNING from_page_id, to_page_id, link_type`,
+      [pageId, sourceId], [{ rows: transitions }]) : async () => [] as RelationshipKey[];
+  const [, , inserted, live, keysAfter] = await pipelined({ kind: exec.dialect }, [
+    tense,
+    () => exec.executeRaw(`DELETE FROM link_transitions WHERE origin_page_id = $1 AND producer = ANY($2::text[])`, [pageId, DERIVED_TRANSITION_PRODUCERS]),
+    insert,
+    () => explicitTargets.length ? exec.executeRaw<{ slug: string }>(
+      `SELECT slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL`, [sourceId, explicitTargets]) : Promise.resolve([]),
+    () => linkRelationshipKeysForOrigin(exec, pageId),
+  ]) as [unknown, unknown, RelationshipKey[], Array<{ slug: string }>, RelationshipKey[]];
+  return { inserted: keyRows(inserted), liveTargets: live.map(r => r.slug), keysAfter };
+}
+
+
+/** The relationship of a manual (database-only) dated statement. */
+export interface ManualLinkRelationship { from: string; to: string; linkType: string; sourceId: string }
+
+
+/** Insert manual transitions; returns how many were inserted and the relationship key (null when an endpoint is missing). */
+export async function writeManualLinkTransitions(exec: Exec, rel: ManualLinkRelationship,
+  rows: ReadonlyArray<{ kind: 'start' | 'end'; occurred_on: string }>): Promise<{ inserted: number; key: RelationshipKey | null }> {
+  const inserted = await executeRawJsonb<RelationshipKey>(exec,
+    `INSERT INTO link_transitions (source_id, from_page_id, to_page_id, link_type, kind, occurred_on, producer, origin_page_id)
+     SELECT $1, f.id, t.id, $4, v.kind, v.occurred_on::date, 'manual', NULL
+       FROM jsonb_to_recordset(($5::jsonb)->'rows') AS v(kind text, occurred_on text)
+       JOIN pages f ON f.slug = $2 AND f.source_id = $1 AND f.deleted_at IS NULL
+       JOIN pages t ON t.slug = $3 AND t.source_id = $1 AND t.deleted_at IS NULL
+     ON CONFLICT DO NOTHING
+     RETURNING from_page_id, to_page_id, link_type`,
+    [rel.sourceId, rel.from, rel.to, rel.linkType], [{ rows }]);
+  const [key] = await exec.executeRaw<RelationshipKey>(
+    `SELECT f.id AS from_page_id, t.id AS to_page_id, $4::text AS link_type FROM pages f, pages t
+      WHERE f.slug = $2 AND f.source_id = $1 AND t.slug = $3 AND t.source_id = $1`, [rel.sourceId, rel.from, rel.to, rel.linkType]);
+  return { inserted: inserted.length, key: key ? keyRows([key])[0]! : null };
+}
+
+
+/** Delete manual transitions of a relationship (all types when `linkType` is absent); returns the keys they belonged to. */
+export async function removeManualLinkTransitions(exec: Exec,
+  rel: { from: string; to: string; linkType?: string; sourceId: string; databaseOnly?: boolean }): Promise<RelationshipKey[]> {
+  const keys = await exec.executeRaw<RelationshipKey>(
+    `DELETE FROM link_transitions lt USING pages f, pages t
+      WHERE f.id = lt.from_page_id AND t.id = lt.to_page_id AND f.slug = $1 AND t.slug = $2
+        AND f.source_id = $3 AND t.source_id = $3 AND lt.producer = 'manual'
+        AND ($4::text IS NULL OR lt.link_type = $4) AND (NOT $5::boolean OR lt.origin_page_id IS NULL)
+      RETURNING lt.from_page_id, lt.to_page_id, lt.link_type`, [rel.from, rel.to, rel.sourceId, rel.linkType ?? null, rel.databaseOnly === true]);
+  return keyRows(keys);
+}
+
+
+/** The raw frontmatter `status` of live pages by `(source_id, slug)`, for pages that have one. */
+export async function listPageStatusByRef(exec: Exec, refs: ReadonlyArray<{ source_id: string; slug: string }>,
+  scope: { excludePrivate: boolean; includeQuarantined?: boolean }): Promise<Array<{ source_id: string; slug: string; status: unknown }>> {
+  if (!refs.length) return [];
+  const priv = scope.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('p'))}` : sqlFragment``;
+  const quarantine = scope.includeQuarantined ? sqlFragment`` : sqlFragment` AND ${trustedSql(quarantineFilterFragment('p'))}`;
+  return rows<{ source_id: string; slug: string; status: unknown }>(exec, sqlFragment`SELECT p.source_id, p.slug, p.frontmatter->'status' AS status
+       FROM pages p JOIN unnest(${refs.map(r => r.source_id)}::text[], ${refs.map(r => r.slug)}::text[]) AS u(s, g) ON p.source_id = u.s AND p.slug = u.g
+      WHERE p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} AND p.frontmatter ? 'status'${priv}${quarantine}`);
+}
+
+
+/** The raw rows of referring pages' record metadata: frontmatter `status` by id, and their amends / supersedes links. */
+export interface RecordMetadataRows {
+  status: Array<{ id: number; status: unknown }>;
+  links: Array<{ from_id: number; slug: string; link_type: string; since: string | null }>;
+}
+
+
+/**
+ * Frontmatter `status` of `pageIds`, and their `amends` and `supersedes` links to visible targets in
+ * `referrerSources`, with each amends link's `since` from the relationship state of the caller's scope. A failed link
+ * read (an older schema) reads as no links, as on master.
+ */
+export async function listRecordMetadataRows(exec: Exec, pageIds: readonly number[],
+  scope: { referrerSources: readonly string[]; excludePrivate: boolean; includeQuarantined?: boolean }): Promise<RecordMetadataRows> {
+  if (!pageIds.length) return { status: [], links: [] };
+  const linkPriv = sqlFragment` AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages o WHERE o.id = l.origin_page_id AND ${trustedSql(rederiveHiddenSql('pages', 'o'))}))${scope.excludePrivate ? sqlFragment` AND ${trustedSql(privateLinkOriginFilterForCaller('l'))}` : sqlFragment``}`;
+  const targetPriv = scope.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('t'))}` : sqlFragment``;
+  const targetQuarantine = scope.includeQuarantined ? sqlFragment`` : sqlFragment` AND ${trustedSql(quarantineFilterFragment('t'))}`;
+  const [status, links] = await Promise.all([
+    rows<{ id: number; status: unknown }>(exec, sqlFragment`SELECT id, frontmatter->'status' AS status FROM pages WHERE id = ANY(${[...pageIds]}::int[]) AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))}`),
+    rows<{ from_id: number; slug: string; link_type: string; since: string | null }>(exec,
+      sqlFragment`SELECT DISTINCT l.from_page_id AS from_id, t.slug COLLATE "C" AS slug, l.link_type,
+              CASE WHEN l.link_type = 'amends' THEN to_char(r.first_start, 'YYYY-MM-DD') END AS since
+         FROM links l JOIN pages f ON f.id = l.from_page_id AND ${trustedSql(rederiveHiddenSql('pages', 'f'))}
+         JOIN pages t ON t.id = l.to_page_id AND t.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 't'))} AND t.source_id = ANY(${[...scope.referrerSources]}::text[])${targetPriv}${targetQuarantine}
+         LEFT JOIN link_relationships r ON r.from_page_id = l.from_page_id AND r.to_page_id = l.to_page_id
+              AND r.link_type = l.link_type AND r.scope = ${scope.excludePrivate ? 'world' : 'all'}
+        WHERE l.from_page_id = ANY(${[...pageIds]}::int[]) AND l.link_type IN ('amends', 'supersedes')${linkPriv}
+        ORDER BY l.from_page_id, t.slug COLLATE "C"`).catch(() => []),
+  ]);
+  return { status, links };
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The entity card's referrer groups (mentions/referrers.ts readReferrerGroups)
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface ReferrerGroupScope {
+  /** Sources a referring page may live in (the caller's read scope). */
+  referrerSources: readonly string[];
+  /** Pack type aliases and the canonical type each maps to (mentions/policy.ts typeAliasPairs), index for index. */
+  storedTypes: readonly string[];
+  canonicalTypes: readonly string[];
+  excludePrivate: boolean;
+  eligibility?: ReadEligibility;
+  includeQuarantined?: boolean;
+  /** Rows kept per canonical type. */
+  perGroup: number;
+}
+
+
+/** One referring page: its canonical type, its date (`COALESCE(effective_date, updated_at)`, UTC microsecond text) and its group's total. */
+export interface ReferrerGroupRow {
+  id: number;
+  slug: string;
+  source_id: string;
+  type: string | null;
+  canonical_type: string;
+  d: string | null;
+  gtotal: number;
+}
+
+
+/** One referring page's card details: its bounded body, date source, trust fields, activation flag and frontmatter. */
+export interface ReferrerPageDetailRow {
+  id: number;
+  title: string | null;
+  /** The first 4000 characters of the bounded body prefix. */
+  body: string | null;
+  /** `updated_at` when the page has no effective date, else the effective date's source. */
+  date_source: string;
+  trust_tier: string;
+  write_origin: unknown;
+  /** `activationSuppressedSql`: a flagged low-trust write the card marks unconfirmed. */
+  flagged: boolean;
+  frontmatter: Record<string, unknown> | null;
+}
+
+
+/** The card details of these page ids, one row per id that exists (soft-deleted pages too), in no set order. */
+export async function readReferrerPageDetails(exec: Exec, ids: readonly number[]): Promise<ReferrerPageDetailRow[]> {
+  const rows = await exec.executeRaw<ReferrerPageDetailRow>(referrerPageDetailsSql(), [[...ids]]);
+  return rows.map(r => ({ ...r, id: Number(r.id) }));
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The referrer page (get_backlinks group "page", mentions/referrers.ts readReferrerPage) and the card's record rows
+// (mentions/referrers.ts readTargetReferences)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/**
+ * The sources among `sources` that hold a live page with this slug, in no set order (ops/backlinks-paged.ts targetSource).
+ * With `excludePrivate` a page the caller cannot read is left out, the same as a missing one.
+ */
+export async function listReferrerTargetSources(exec: Exec, slug: string, sources: readonly string[],
+  opts?: { excludePrivate?: boolean }): Promise<string[]> {
+  const rows = await exec.executeRaw<{ source_id: string }>(referrerTargetSourcesSql(opts?.excludePrivate === true), [slug, [...sources]]);
+  return rows.map(r => r.source_id);
+}
+
+
+/** The referrer page's scope: the group read's, without the cap, plus the type filter (a canonical or stored type; null for all). */
+export type ReferrerRowScope = Omit<ReferrerGroupScope, 'perGroup'> & { type: string | null };
+
+
+/** One referring page of a referrer page: its canonical type and its date (UTC microsecond text). */
+export type ReferrerRow = Omit<ReferrerGroupRow, 'gtotal'>;
+
+
+/** The observed-type read's scope: the referrer page's, with no type filter. */
+export type ReferrerTypeScope = Omit<ReferrerRowScope, 'type'>;
+
+
+/** One distinct canonical and stored type pair among the referrers; `type` is the stored type as the driver returns it. */
+export interface ReferrerTypeRow { canonical_type: string; type: string | null }
+
+
+/**
+ * The distinct `(canonical_type, type)` pairs among the referring pages `countReferrerRows` counts with no type filter,
+ * in no set order: the observed types the unknown-type error names.
+ */
+export async function readReferrerTypes(exec: Exec, target: { sources: readonly string[]; slugs: readonly string[] },
+  scope: ReferrerTypeScope): Promise<ReferrerTypeRow[]> {
+  return exec.executeRaw<ReferrerTypeRow>(referrerTypesSql(scope),
+    [[...target.sources], [...target.slugs], [...scope.referrerSources], [...scope.storedTypes], [...scope.canonicalTypes]]);
+}
+
+
+/** How many referring pages `readReferrerRows` pages through (every page, no cursor). The read scope applies as in `readReferrerGroupRows`. */
+export async function countReferrerRows(exec: Exec, target: { sources: readonly string[]; slugs: readonly string[] },
+  scope: ReferrerRowScope): Promise<number> {
+  const [row] = await exec.executeRaw<{ n: number }>(referrerCountSql(scope),
+    [[...target.sources], [...target.slugs], [...scope.referrerSources], [...scope.storedTypes], [...scope.canonicalTypes], scope.type]);
+  return Number(row?.n ?? 0);
+}
+
+
+/**
+ * The referring pages of `readReferrerGroupRows`, of `scope.type` (its canonical or stored type) when set, newest first
+ * by `(d DESC, source_id, slug)`, after the cursor `[d, source_id, slug]` when one is given (a null date sorts last), at
+ * most `limit` rows.
+ */
+export async function readReferrerRows(exec: Exec, target: { sources: readonly string[]; slugs: readonly string[] },
+  scope: ReferrerRowScope & { cursor: readonly [string | null, string, string] | null; limit: number }): Promise<ReferrerRow[]> {
+  const params: unknown[] = [[...target.sources], [...target.slugs], [...scope.referrerSources], [...scope.storedTypes], [...scope.canonicalTypes], scope.type];
+  if (scope.cursor) params.push(scope.cursor[0], scope.cursor[1], scope.cursor[2]);
+  params.push(scope.limit);
+  const rows = await exec.executeRaw<ReferrerRow>(referrerRowsSql(scope, scope.cursor !== null), params);
+  return rows.map(r => ({ ...r, id: Number(r.id) }));
 }

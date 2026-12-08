@@ -1,3 +1,5 @@
+import type { LiveSlugAliasRow } from '../../engine-sql/link-slug-reads.ts';
+import type { SourceSlugProbe } from '../../engine-sql/link-slug-reads.ts';
 import type { SyncCheckpointAdvance } from '../../engine-sql/sources.ts';
 /** Source members (BrainEngine listAllSources, updateSourceConfig, getSource, listSourceLocalPaths, getSourceStrictness). */
 import type { SourceDetailRow, SourceRow } from '../../engine.ts';
@@ -45,3 +47,14 @@ export const advanceSyncCheckpoint: StoreMember<[input: SyncCheckpointAdvance], 
     sourceId: input.sourceId, incarnation: input.incarnation, commit: input.commit, from: input.from,
     acceptAtCommit: input.acceptAtCommit, slugMode: input.slugMode, keepPinnedSlugMode: input.keepPinnedSlugMode,
   })) as Promise<{ advanced: boolean; pinnedSlugMode: string | null }>;
+
+
+
+/** Link preparation's live alias targets; the store answers in alias byte order (the SQL states no order). */
+export const readLiveSlugAliases: StoreMember<[sourceId: string, targets: readonly string[]], LiveSlugAliasRow[]> = async (brain, sourceId, targets) =>
+  targets.length ? storeCall({ member: 'readLiveSlugAliases', sourceId }, () => brain.readLiveSlugAliases(sourceId, [...targets])) as Promise<LiveSlugAliasRow[]> : [];
+
+
+/** Link preparation's slug fingerprint; the store's hash is its own (a sum of per-slug FNV-1a hashes), as the caller only compares it with itself. */
+export const readSourceSlugProbe: StoreMember<[sourceId: string, afterId: number], SourceSlugProbe> = (brain, sourceId, afterId) =>
+  storeCall({ member: 'readSourceSlugProbe', sourceId }, () => brain.readSourceSlugProbe(sourceId, afterId)) as Promise<SourceSlugProbe>;

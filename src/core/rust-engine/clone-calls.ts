@@ -35,6 +35,10 @@ interface Clone {
 /** Members that keep their own order on a clone: nested transactions, page-key locks and transaction settings. */
 const OWN_ORDER: ReadonlySet<string> = new Set([
   'transaction', 'transactionDirect', 'lockPageKeys', 'applyTransactionSettings', 'readTransactionSettings',
+
+
+  'replaceDerivedLinks', 'replaceDerivedLinksBatch', 'removeLinksByPagesAndSource',
+
 ]);
 
 export function newCloneCalls(): CloneCalls {

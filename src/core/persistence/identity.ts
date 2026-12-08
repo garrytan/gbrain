@@ -45,18 +45,7 @@ export function persistenceHome(): string { return join(configDir(), 'persistenc
 /** Exclusive create keeps simultaneous installations on one identity without replacing it. */
 function privateJson<T>(path: string, create: () => T): T {
   if (existsSync(path)) return JSON.parse(readFileSync(path, 'utf8')) as T;
-  mkdirSync(persistenceHome(), { recursive: true, mode: 0o700 });
-  const temporary = `${path}.${randomUUID()}.tmp`;
-  const fd = openSync(temporary, 'wx', 0o600);
-  try {
-    const value = create();
-    writeFileSync(fd, JSON.stringify(value)); fsyncSync(fd);
-    // Publish a fully flushed inode without replacing an existing identity.
-    // O_EXCL on the final file alone exposes a partially written JSON document.
-    try { linkSync(temporary, path); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-    return JSON.parse(readFileSync(path, 'utf8')) as T;
-  } finally { closeSync(fd); unlinkSync(temporary); }
+  return publishPrivateJson(path, create());
 }
 /**
  * #6317 (I1): where a `host.json` was minted, recorded at mint time only so
@@ -203,7 +192,8 @@ function requestMemo<T>(engine: object, key: string, read: () => Promise<T>): Pr
 function brainIdentity(engine: LocalWriterEngine): Promise<string> {
   return requestMemo(engine, 'brain', () => readBrainIdentity(engine));
 }
-async function readBrainIdentity(engine: LocalWriterEngine): Promise<string> {
+/** The brain's persistence identity, through the typed member; a brain with no persistence row refuses writer_not_initialized. */
+export async function readBrainIdentity(engine: Pick<BrainEngine, 'readPersistenceBrainId'>): Promise<string> {
   const brainId = await engine.readPersistenceBrainId();
   if (brainId === null) throw opError('writer_not_initialized', 'Persistence metadata has not been initialized.',
     'This brain\'s database has no persistence metadata row, which the schema migrations create, so no local writer can be registered or verified; nothing changed. Run gbrain doctor --json on the brain host; if it reports pending migrations, bring the schema current with gbrain apply-migrations, then run the command again.',
@@ -387,4 +377,20 @@ export async function revokeLocalWriter(engine: BrainEngine, id: string): Promis
   forgetRequestIdentity();
   const rows = await engine.executeRaw('UPDATE persistence_local_writers SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1::uuid RETURNING id', [id]);
   return rows.length === 1;
+}
+
+
+/** Publishes `value` at `path` unless a file is there already; returns the file's document either way. */
+function publishPrivateJson<T>(path: string, value: T): T {
+  mkdirSync(persistenceHome(), { recursive: true, mode: 0o700 });
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  const fd = openSync(temporary, 'wx', 0o600);
+  try {
+    writeFileSync(fd, JSON.stringify(value)); fsyncSync(fd);
+    // Publish a fully flushed inode without replacing an existing identity.
+    // O_EXCL on the final file alone exposes a partially written JSON document.
+    try { linkSync(temporary, path); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    return JSON.parse(readFileSync(path, 'utf8')) as T;
+  } finally { closeSync(fd); unlinkSync(temporary); }
 }

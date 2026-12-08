@@ -9,3 +9,13 @@
 export interface MentionRaw {
   executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<R[]>;
 }
+
+
+
+/**
+ * How far before its count's own statement time a status row saves `counted_at` (seconds). Coverage adds the due
+ * pages written at or after `counted_at` to the saved count. Defined here, where the status write applies it, and
+ * re-exported by `src/core/mentions/pass.ts` with the reasoning. The Rust store's `MENTION_COUNT_MARGIN_US`
+ * (mention_state.rs) holds the same value.
+ */
+export const MENTION_COUNT_MARGIN_SECONDS = 5;

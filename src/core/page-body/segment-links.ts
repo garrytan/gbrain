@@ -172,10 +172,7 @@ export async function extractSegmentedPageLinks(engine: BrainEngine, page: Segme
         }
       }
       opts.onBlock?.(w.block);
-      if (!opts.temporal) continue;
-      temporalBody.lines.push(...detachedValue(datedLines(w.block.text)));
-      if (w.block.region === 'truth') temporalBody.narrative.push(...detachedValue(narrativeRefs(w.block.text)));
-      for (const line of rangedRelationLines(w.text)) if (line.start >= w.start && line.start < w.end) temporalBody.ranged.push(detachedValue({ ...line, start: line.start + w.offset }));
+      if (opts.temporal) addWindowTemporal(temporalBody, w);
     }
   }
   const fm = await frontmatterLinks(page.slug, page.frontmatter, page.type, resolver, opts);
@@ -489,4 +486,13 @@ export async function openSegmentedLinkSession(engine: BrainEngine, page: Segmen
       return { candidates: dedupeCandidates([...body, ...fm.candidates]), unresolved: fm.unresolved, attendanceComplete: attendance && fm.attendanceComplete, temporalBody };
     },
   };
+}
+
+
+
+/** Adds one window's temporal inputs (dated lines, narrative references, ranged relation lines) to `body`. */
+function addWindowTemporal(body: TemporalBody, w: BodyWindow): void {
+  body.lines.push(...detachedValue(datedLines(w.block.text)));
+  if (w.block.region === 'truth') body.narrative.push(...detachedValue(narrativeRefs(w.block.text)));
+  for (const line of rangedRelationLines(w.text)) if (line.start >= w.start && line.start < w.end) body.ranged.push(detachedValue({ ...line, start: line.start + w.offset }));
 }

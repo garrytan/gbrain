@@ -156,11 +156,12 @@ function isUndefinedColumnError(err: unknown): boolean {
   if (e.code === '42703') return true;
   return typeof e.message === 'string' && /column .* does not exist/i.test(e.message);
 }
-
+/** The database clock as a UTC ISO string with microseconds, independent of the session's DateStyle. */
 export async function readDatabaseClock(exec: LegacyUnscopedRead): Promise<string> {
-  const [row] = await exec.executeRaw<{ at: string }>(
-    `SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`);
-  return row!.at;
+    const [row] = await exec.executeRaw<{
+        at: string;
+    }>(`SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at`);
+    return row!.at;
 }
 
 export async function readRetainedSources(exec: LegacyUnscopedRead, sourceIds: readonly string[]): Promise<string[]> {
@@ -177,4 +178,13 @@ export async function listStoredTimelineRows(exec: LegacyUnscopedRead, sourceId:
     `SELECT t.id, to_char(t.date, 'YYYY-MM-DD') AS date, t.source, t.summary, t.detail FROM timeline_entries t
       JOIN pages p ON p.id = t.page_id
       WHERE p.source_id = $1 AND p.slug = $2 AND t.event_page_id IS NULL`, [sourceId, slug]);
+}
+
+
+/** Whether any source is a guest source (guestSourceSql), read as `read_source` like search's read policy. */
+export async function hasGuestSource(exec: LegacyUnscopedRead): Promise<boolean> {
+    const [row] = await exec.executeRaw<{
+        present: boolean;
+    }>(`SELECT EXISTS (SELECT 1 FROM sources read_source WHERE ${guestSourceSql('read_source.config', 'read_source.id')}) AS present`);
+    return row?.present !== false;
 }

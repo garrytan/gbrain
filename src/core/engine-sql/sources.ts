@@ -109,7 +109,8 @@ export async function listActiveSourceConfigs(exec: RawQuery): Promise<ActiveSou
 }
 
 /** One source row with the columns a source check reads: its checkout path, raw config and archived flag. */
-export interface SourceCheckRow { id: string; local_path: string | null; config: unknown; archived: boolean }
+export interface SourceCheckRow { id: string; local_path: string | null; config: unknown;
+    archived: boolean; }
 
 /** The source row, or null (`SELECT id, local_path, config, archived FROM sources WHERE id=$1`). Unscoped on master. */
 export async function readSourceRow(exec: RawQuery, sourceId: string): Promise<SourceCheckRow | null> {
@@ -147,15 +148,16 @@ export async function listSourceLocalPaths(exec: LegacyUnscopedRead): Promise<st
 export interface OwnerOnlyRead {
   executeRaw<R = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<R[]>;
 }
-
 /**
  * Does the brain hold an owner-only source, archived ones included, or (with `lineage` on, the v320 lineage function
  * the schema carries, see access/owner-only.ts `ownerOnlyLineageReadable`) a row derived from a removed one? No row counts as yes (fail closed).
  */
 export async function readOwnerOnlySourcesPresent(exec: OwnerOnlyRead, lineage: boolean = false): Promise<boolean> {
-  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(lineage ? OWNER_ONLY_LINEAGE_PRESENT_SQL : ANY_OWNER_ONLY_SQL)} AS present`);
-  const [row] = await exec.executeRaw<{ present: boolean }>(text, params);
-  return row?.present !== false;
+    const { text, params } = renderFragment(sqlFragment `SELECT ${trustedSql(lineage ? OWNER_ONLY_LINEAGE_PRESENT_SQL : ANY_OWNER_ONLY_SQL)} AS present`);
+    const [row] = await exec.executeRaw<{
+        present: boolean;
+    }>(text, params);
+    return row?.present !== false;
 }
 
 /** One source's raw `config` for the owner-only test, or null when the source is missing (`sourceIsOwnerOnly`). */
@@ -167,15 +169,12 @@ export async function readOwnerOnlySourceConfig(exec: OwnerOnlyRead, sourceId: s
 export async function listLocalPathSources(exec: RawQuery): Promise<LocalPathSourceRow[]> {
   return exec.executeRaw<LocalPathSourceRow>(`SELECT id, local_path, archived FROM sources WHERE local_path IS NOT NULL`);
 }
-
 /**
  * Every source row ordered by id, each carrying whether `default` holds a live page, in one statement (the request
  * config snapshot's `sources` read, #7147). Unscoped on master.
  */
 export async function listSourceRoutingRows(exec: RawQuery): Promise<SourceRoutingRow[]> {
-  return exec.executeRaw<SourceRoutingRow>(
-    `SELECT id, local_path, archived, config, EXISTS (SELECT 1 FROM pages WHERE source_id = 'default' AND deleted_at IS NULL) AS default_has_pages FROM sources ORDER BY id`,
-  );
+    return exec.executeRaw<SourceRoutingRow>(`SELECT id, local_path, archived, config, EXISTS (SELECT 1 FROM pages WHERE source_id = 'default' AND deleted_at IS NULL) AS default_has_pages FROM sources ORDER BY id COLLATE "C"`);
 }
 
 /**
@@ -304,7 +303,8 @@ export async function sampleDefaultHashTwinSlugs(exec: RawQuery, targetSourceId:
 export interface LocalPathSourceRow { id: string; local_path: string; archived: boolean }
 
 /** One source row for request-scoped source resolution, with the brain-wide `default` emptiness flag (`listSourceRoutingRows`). */
-export interface SourceRoutingRow { id: string; local_path: string | null; archived: boolean; config: unknown; default_has_pages: boolean }
+export interface SourceRoutingRow { id: string; local_path: string | null; archived: boolean; config: unknown;
+    default_has_pages: boolean; }
 
 /** Live page counts of `default` against every other source (`countDefaultSourceSplit`). */
 export interface DefaultSourceSplit { defaultPages: number; nonDefaultPages: number; nonDefaultSources: number }
@@ -467,8 +467,14 @@ export async function deleteSourceRecord(exec: SqlExecutor, id: string, opts: { 
   await exec.run(sqlFragment`WITH ${removedSourceScrubCtes(id, sqlFragment`NOT EXISTS (SELECT 1 FROM sources WHERE id = ${id})`)} SELECT 1`);
   return { deleted: true, stranded: 0 };
 }
-
+/**
+ * Every source id, archived sources included, in byte order of the id: the read scope of a caller with no source
+ * (ops/backlinks-paged.ts). `COLLATE "C"` keeps a Postgres server with a linguistic locale (en_US.utf8) in the order
+ * PGLite and the Rust engine give. Unscoped on master.
+ */
 export async function listSourceIds(exec: LegacyUnscopedRead): Promise<string[]> {
-  const rows = await exec.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id COLLATE "C"');
-  return rows.map(r => r.id);
+    const rows = await exec.executeRaw<{
+        id: string;
+    }>('SELECT id FROM sources ORDER BY id COLLATE "C"');
+    return rows.map(r => r.id);
 }

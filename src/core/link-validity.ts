@@ -378,6 +378,10 @@ export interface LinkReadScope extends PageReadScope {
   temporal?: EdgeTemporalOpts;
   /** Opt-in keyset page (get_links / get_backlinks ops); unset reads every row, as internal callers need. */
   page?: LinkReadPage;
+
+  /** `getLinks` only, the engine migration's copy: a page a `needs_rederive` mark hides still answers its links (and as an origin), as the marks themselves travel with the copy. */
+  includeRederiveHidden?: boolean;
+
 }
 
 /**

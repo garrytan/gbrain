@@ -22,9 +22,13 @@ export function normalizeLoweredClaim(claim: string): string {
 // results are byte-identical (test/fact-fingerprint-search-path.test.ts).
 const NORMALIZE_CLAIM_SQL = `pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(claim), '${FINGERPRINT_PUNCTUATION.replace(/'/g, "''")}', '${' '.repeat([...FINGERPRINT_PUNCTUATION].length)}'), '[[:space:]]+', ' ', 'g'), '\\.(?=[. ]|$)', ' ', 'g'), ' +', ' ', 'g'), ' ')`;
 
-/** Locale-folded fingerprint expression for legacy ledger matching; does not change installed SQL functions. */
+/**
+ * The v2 fingerprint (`gbrain_fact_fingerprint` before v353: whitespace by the locale's `[[:space:]]`) of SQL
+ * expression `claim`, spelled with built-ins only so a guard function can match a legacy ledger hash at any migration
+ * point, before v353 creates gbrain_fact_fingerprint_v2.
+ */
 export function factFingerprintV2Sql(claim: string): string {
-  return `pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(${NORMALIZE_CLAIM_SQL}, 'UTF8')), 'hex')`.replace(/\bclaim\b/g, () => claim);
+  return fingerprintBody('[[:space:]]').replace(/\bclaim\b/g, () => claim);
 }
 
 /** The fingerprint SQL functions, also re-created on their own by the search_path migration. */
@@ -164,3 +168,45 @@ export const MOVE_WITHDRAWAL_SUBJECT_SQL = `WITH moved AS (
   )
   INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash, withdrawn_at)
   SELECT $1, visibility, $3, fact_hash, withdrawn_at FROM moved ON CONFLICT DO NOTHING`;
+
+
+
+/**
+ * Whitespace the fact fingerprint and the fence overlay fold, as an explicit regex class: the code points Rust
+ * `is_pg_space` (rust/crates/gbrain-store/src/cli_reads/pg_text.rs) and PGLite's `[[:space:]]` take. Postgres
+ * `[[:space:]]` follows the database locale (en_US.utf8 leaves out U+0085 and adds U+1680), so a locale class would
+ * give one claim two fingerprints across engines (v353).
+ */
+export const FACT_SPACE_CLASS = '[\\x09-\\x0d \\u0085\\u2000-\\u2006\\u2008-\\u200a\\u2028\\u2029\\u205f\\u3000]';
+
+
+// Built-ins are schema-qualified instead of pinning search_path on these SQL
+// functions, which must stay inlinable (an index expression uses them); the
+// results are byte-identical (test/fact-fingerprint-search-path.test.ts).
+const normalizeClaimSql = (space: string) => `pg_catalog.btrim(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.regexp_replace(pg_catalog.translate(pg_catalog.lower(claim), '${FINGERPRINT_PUNCTUATION.replace(/'/g, "''")}', '${' '.repeat([...FINGERPRINT_PUNCTUATION].length)}'), '${space}+', ' ', 'g'), '\\.(?=[. ]|$)', ' ', 'g'), ' +', ' ', 'g'), ' ')`;
+
+const fingerprintBody = (space: string) => `pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(${normalizeClaimSql(space)}, 'UTF8')), 'hex')`;
+
+
+/** SQL: `claim` holds a FACT_SPACE_CLASS character the locale's `[[:space:]]` leaves out (U+0085 on en_US.utf8). */
+const keepsListSpaceSql = (claim: string) =>
+  `pg_catalog.regexp_replace(${claim}, '[[:space:]]', '', 'g') OPERATOR(pg_catalog.~) '${FACT_SPACE_CLASS}'`;
+
+
+/**
+ * `factFingerprintV2Sql(claim)` where no current fingerprint can equal it, else NULL: the old fold left a character of
+ * FACT_SPACE_CLASS in place (U+0085 on en_US.utf8), which the current fold never leaves. Where the old fold folded a
+ * character the current one keeps (U+1680), the v2 hash is the current hash of another spelling, so a ledger row under it
+ * may be that spelling's and matching it would differ from PGLite and the Rust store; such a row matches that spelling only.
+ */
+export function legacyFingerprintV2Sql(claim: string): string {
+  return `CASE WHEN ${keepsListSpaceSql(claim)} THEN ${factFingerprintV2Sql(claim)} END`;
+}
+
+
+/** Every character either fold (the current class, any locale's `[[:space:]]`) may treat as space outside ASCII; a claim with none has one fingerprint. */
+const FOLDS_MAY_DIFFER = /[\u0085\u00a0\u1680\u180e\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff]/;
+
+
+/** Whether `claim`'s v2 fingerprint may differ from its current one (no query is needed for any other claim). */
+export const mayHaveLegacyFingerprint = (claim: string): boolean => FOLDS_MAY_DIFFER.test(claim);

@@ -314,7 +314,7 @@ export interface LinkSourcePolicy { allowCrossSource: boolean; crossSource: bool
 
 export async function loadLinkSourcePolicy(engine: BrainEngine, sourceId: string): Promise<LinkSourcePolicy> {
   const [source, crossSource, defaultSourceId] = await Promise.all([
-    fetchSource(engine, sourceId), isCrossSourceLinksEnabled(engine), resolveLinkFallbackDefault(engine),
+    engine.readSourceState(sourceId), isCrossSourceLinksEnabled(engine), resolveLinkFallbackDefault(engine),
   ]);
   const kind = source ? parseSourceConfig(source.config).kind : undefined;
   return {

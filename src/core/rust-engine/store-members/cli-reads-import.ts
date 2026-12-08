@@ -39,3 +39,8 @@ export const listStoredTimelineRows: StoreMember<[sourceId: string, slug: string
 export const insertCanonicalTimelineRows: StoreMember<[pageId: number, rows: CanonicalTimelineRow[]], void> = async (brain, pageId, rows) => {
   await storeCall({ member: 'insertCanonicalTimelineRows' }, () => brain.insertCanonicalTimelineRows(pageId, rows));
 };
+
+
+
+export const hasGuestSource: StoreMember<[], boolean> = (brain) =>
+  storeCall({ member: 'hasGuestSource' }, () => brain.hasGuestSource());

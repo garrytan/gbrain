@@ -25,9 +25,11 @@ export const managedModeRowsJson = trustedSql(MANAGED_MODE_ROWS_JSON_SQL);
 /** A local writer's grant: the sources, operations, scopes and slug prefixes its credential may use. */
 export interface LocalGrant { sourceIds: string[]; operations: string[] | null; scopes: string[]; slugPrefixes: string[] | null; }
 /** One `persistence_local_writers` row as the registration and verification checks read it. */
-export interface LocalWriterRow { lane: string; credential_hash: string; grant_ceiling: LocalGrant; revoked_at: unknown }
+export interface LocalWriterRow { lane: string; credential_hash: string; grant_ceiling: LocalGrant;
+    revoked_at: unknown; }
 /** A local writer registration to insert; `credentialHash` is the sha256 of the credential and `grant` its ceiling. */
-export interface LocalWriterInsert { id: string; lane: string; credentialHash: string; grant: LocalGrant }
+export interface LocalWriterInsert { id: string; lane: string; credentialHash: string;
+    grant: LocalGrant; }
 
 /** The `persistence_brain` singleton rows' `enabled` values, as stored: callers refuse anything but exactly one boolean. */
 export async function readManagedModeRows(exec: LegacyUnscopedRead): Promise<Array<{ enabled: unknown }>> {
@@ -39,25 +41,32 @@ export async function getSourceStrictness(exec: LegacyUnscopedRead, sourceId: st
   const [row] = await exec.executeRaw<{ strict: boolean }>(`SELECT COALESCE(config->>'canonical','')='git' AS strict FROM sources WHERE id=$1`, [sourceId]);
   return row?.strict === true;
 }
-
 /** The persistence identity (`brain_id`), or null when the schema has no `persistence_brain` row. */
 export async function readPersistenceBrainId(exec: LegacyUnscopedRead): Promise<string | null> {
-  const [brain] = await exec.executeRaw<{ brain_id: string }>('SELECT brain_id FROM persistence_brain WHERE singleton=1');
-  return brain ? brain.brain_id : null;
+    const [brain] = await exec.executeRaw<{
+        brain_id: string;
+    }>('SELECT brain_id FROM persistence_brain WHERE singleton=1');
+    return brain ? brain.brain_id : null;
 }
-
-/** The registration row of a local writer, or undefined; `lock` appends `FOR SHARE` so a revocation waits for the reader. */
-export async function readLocalWriterRow(exec: LegacyUnscopedRead, id: string, opts: { lock?: boolean } = {}): Promise<LocalWriterRow | undefined> {
-  const { rows: [row] } = await exec.run<LocalWriterRow>(
-    sqlFragment`SELECT lane,credential_hash,grant_ceiling,revoked_at FROM persistence_local_writers WHERE id=${id}::uuid${opts.lock ? trustedSql(' FOR SHARE') : sqlFragment``}`);
-  return row;
+/**
+ * The registration row of a local writer, or undefined. `lock: true` appends `FOR SHARE` so a revocation waits for the
+ * reader; `lock: 'update'` appends `FOR UPDATE`, for a transaction that revokes the row itself (rotation), so a second
+ * one waits instead of deadlocking on two share locks.
+ */
+export async function readLocalWriterRow(exec: LegacyUnscopedRead, id: string, opts: {
+    lock?: boolean | 'update';
+} = {}): Promise<LocalWriterRow | undefined> {
+    const lock = opts.lock === 'update' ? trustedSql(' FOR UPDATE') : opts.lock ? trustedSql(' FOR SHARE') : sqlFragment ``;
+    const { rows: [row] } = await exec.run<LocalWriterRow>(sqlFragment `SELECT lane,credential_hash,grant_ceiling,revoked_at FROM persistence_local_writers WHERE id=${id}::uuid${lock}`);
+    return row;
 }
-
 /** Inserts a local writer registration unless one conflicts on its id or credential hash; true when this call inserted it. */
 export async function insertLocalWriterRow(exec: SqlExecutor, row: LocalWriterInsert): Promise<boolean> {
-  const inserted = await exec.executeRaw<{ id: string }>(`INSERT INTO persistence_local_writers(id,lane,credential_hash,grant_ceiling)
+    const inserted = await exec.executeRaw<{
+        id: string;
+    }>(`INSERT INTO persistence_local_writers(id,lane,credential_hash,grant_ceiling)
     VALUES($1::uuid,$2,$3,$4::text::jsonb) ON CONFLICT DO NOTHING RETURNING id`, [row.id, row.lane, row.credentialHash, JSON.stringify(row.grant)]);
-  return inserted.length > 0;
+    return inserted.length > 0;
 }
 
 /** Revokes a local writer registration (a second revoke keeps the first time); true when the registration exists. */

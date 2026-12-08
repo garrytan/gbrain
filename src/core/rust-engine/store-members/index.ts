@@ -1,3 +1,42 @@
+import * as a1Links0 from './link-temporal.ts';
+import * as a1Links1 from './cli-entities.ts';
+import * as a1Links2 from './cli-entities.ts';
+import * as a1Links3 from './cli-entities.ts';
+import * as a1Links4 from './cli-entities.ts';
+import * as a1Links5 from './link-temporal.ts';
+import * as a1Links6 from './entity-identities.ts';
+import * as a1Links7 from './link-queries.ts';
+import * as a1Links8 from './link-temporal.ts';
+import * as a1Links9 from './link-temporal.ts';
+import * as a1Links10 from './link-temporal.ts';
+import * as a1Links11 from './wanted-links.ts';
+import * as a1Links12 from './manual-links.ts';
+import * as a1Links13 from './cli-reads-export.ts';
+import * as a1Links14 from './trust-fence.ts';
+import * as a1Links15 from './link-queries.ts';
+import * as a1Links16 from './link-queries.ts';
+import * as a1Links17 from './link-temporal.ts';
+import * as a1Links18 from './sources.ts';
+import * as a1Links19 from './cli-entities.ts';
+import * as a1Links20 from './link-temporal.ts';
+import * as a1Links21 from './link-temporal.ts';
+import * as a1Links22 from './link-temporal.ts';
+import * as a1Links23 from './sources.ts';
+import * as a1Links24 from './write-misc.ts';
+import * as a1Links25 from './cli-entities.ts';
+import * as a1Links26 from './link-temporal.ts';
+import * as a1Links27 from './wanted-links.ts';
+import * as a1Links28 from './link-temporal.ts';
+import * as a1Links29 from './link-temporal.ts';
+import * as a1Links30 from './cli-reads-import.ts';
+import * as a1Links31 from './link-temporal.ts';
+import * as a1Links32 from './cli-reads-export.ts';
+import * as a1Links33 from './cli-reads-export.ts';
+import * as a1Links34 from './mention-pass.ts';
+import * as a1Links35 from './cli-reads-export.ts';
+import * as a1Links36 from './cli-reads-export.ts';
+import * as a1Links37 from './cli-reads-export.ts';
+import * as a1Links38 from './trust-withdrawals.ts';
 import * as segmentedReads from './segmented-reads.ts';
 import * as catalogHoldTriple from './catalog-hold-triple.ts';
 import * as poolPairs from './pool-pairs.ts';
@@ -157,6 +196,45 @@ export const STORE_MEMBERS = {
   ...cliSources, ...cliReadsImport, ...cliEntities, ...importMembers, ...jobs, ...persistenceIdentity, ...persistence, ...writerAdmin,
   // Access reads the store answers (rust/docs/store/access-members.md).
   ...poolPairs, ...originPurgeReads, ...tokenGrantWrites, ...tokenLockTouch, ...tokenLiveGrants, ...accessPolicyMutations, ...accessPolicyRevisions, ...accessPolicyState, ...accessPolicyReads, ...accessSetupReads, ...linkEvidence, ...trustFence, ...quotedTakes, ...pageSpend, ...wakeReads, ...dreamConfig, ...timelineRepairReads, ...oauthClientReads, ...oauthCodes, ...jobsAccessTokens, ...lexicalReads, ...repairPlanScans, ...handoverReads, ...sourceArchive, ...factsTrust, ...pagePurgeSweep, ...pagePurge, ...retentionPurge, ...pagePurgeHolds, ...ontologyRepair, ...doctorAcc, ...telemetry, ...retrievalFeedback, ...pageVisibility, ...access, ...housekeeping, ...persistenceAdmission, ...gitDurability, ...topologyStoreMembers, ...managedSyncStore, ...syncHoldStore, ...effectWorker, ...gitHolds, ...takesReads, ...writeMisc, ...trustWithdrawals, ...memoryMutationReads, ...listReads, ...writeContext, ...factsRemember, ...cliReadsOps, ...purgeReceipt, ...cliReadsExport, ...writeGuards, ...factsCycle, ...fenceHolds, ...syncRunReads, ...factsWritePath, ...pagePurgeScrubs, ...doctorPersistence, ...checkpointValidation, ...derivedGenerations, ...ownerScans, ...beliefPurge, ...beliefLedger, ...pagePurgeJournal, ...purgePlanReads, writerReleaseStore, ...groupPublishStore, ...persistenceUpkeep, ...beliefPurgeLedger, ...factsPurge, ...fenceCensus, ...doctorCheckpoints, ...fenceRepairRecords,
+  applyLinkTemporalRows: a1Links0.applyLinkTemporalRows,
+  countLivePagesInSource: a1Links1.countLivePagesInSource,
+  countMentionDueSince: a1Links2.countMentionDueSince,
+  countPagesDueForMentions: a1Links3.countPagesDueForMentions,
+  countPagesDueForMentionsAt: a1Links4.countPagesDueForMentionsAt,
+  countReferrerRows: a1Links5.countReferrerRows,
+  listEntityIdentityRows: a1Links6.listEntityIdentityRows,
+  listLinkEndpointPages: a1Links7.listLinkEndpointPages,
+  listPageStatusByRef: a1Links8.listPageStatusByRef,
+  listRecordMetadataRows: a1Links9.listRecordMetadataRows,
+  listReferrerTargetSources: a1Links10.listReferrerTargetSources,
+  lockRegisteredSourceIds: a1Links11.lockRegisteredSourceIds,
+  manualLinkStore: a1Links12.manualLinkStore,
+  normalizeFenceLines: a1Links13.normalizeFenceLines,
+  readFenceOverlayRows: a1Links14.readFenceOverlayRows,
+  readLinkContextMatches: a1Links15.readLinkContextMatches,
+  readLinkContextOriginPages: a1Links16.readLinkContextOriginPages,
+  readLinkRelationshipEvidence: a1Links17.readLinkRelationshipEvidence,
+  readLiveSlugAliases: a1Links18.readLiveSlugAliases,
+  readMentionIndexStatus: a1Links19.readMentionIndexStatus,
+  readReferrerPageDetails: a1Links20.readReferrerPageDetails,
+  readReferrerRows: a1Links21.readReferrerRows,
+  readReferrerTypes: a1Links22.readReferrerTypes,
+  readSourceSlugProbe: a1Links23.readSourceSlugProbe,
+  readSourceState: a1Links24.readSourceState,
+  recountMentionIndexStatus: a1Links25.recountMentionIndexStatus,
+  removeManualLinkTransitions: a1Links26.removeManualLinkTransitions,
+  replaceWantedLinkRows: a1Links27.replaceWantedLinkRows,
+  writeLinkRelationshipState: a1Links28.writeLinkRelationshipState,
+  writeManualLinkTransitions: a1Links29.writeManualLinkTransitions,
+  hasGuestSource: a1Links30.hasGuestSource,
+  linkRelationshipKeysForOrigin: a1Links31.linkRelationshipKeysForOrigin,
+  readSegmentedPageHead: a1Links32.readSegmentedPageHead,
+  listForcedCutSeqs: a1Links33.listForcedCutSeqs,
+  storeSegmentDerivationsIfLive: a1Links34.storeSegmentDerivationsIfLive,
+  readBodyManifestRows: a1Links35.readBodyManifestRows,
+  readBodyManifestMeta: a1Links36.readBodyManifestMeta,
+  readSegmentedVersionBodyBytes: a1Links37.readSegmentedVersionBodyBytes,
+  listGlobalPurgeWithdrawals: a1Links38.listGlobalPurgeWithdrawals,
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
 
 export type ServedMember = keyof typeof STORE_MEMBERS;

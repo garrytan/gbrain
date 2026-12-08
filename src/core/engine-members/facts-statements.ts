@@ -1,3 +1,5 @@
+import type { LocalWriterInsert } from '../engine-sql/persistence-state.ts';
+import type { LocalWriterRow } from '../engine-sql/persistence-state.ts';
 import type * as AccessGrantsSql from '../engine-sql/access-grants.ts';
 import type * as OntologyRepairSql from '../engine-sql/ontology-repair.ts';
 import type * as PurgeReceiptSql from '../engine-sql/purge-receipt.ts';
@@ -293,4 +295,17 @@ export interface FactsStatementMembers {
   declarePersistence(opts?: { durable?: DurablePersistenceSettings }): Promise<string | null>;
   /** Synchronous commit for the rest of the current transaction (engine-sql/persistence-declaration.ts); nothing outside one. */
   requireSynchronousCommit(): Promise<void>;
+
+
+  /** The brain's persistence identity (`persistence_brain.brain_id`), or null when the schema holds no such row. */
+  readPersistenceBrainId(): Promise<string | null>;
+
+
+  /** One local writer registration row (lane, credential hash, grant ceiling, revoked_at), or undefined; `lock: true` reads it `FOR SHARE`, `lock: 'update'` `FOR UPDATE`. */
+  readLocalWriterRow(id: string, opts?: { lock?: boolean | 'update' }): Promise<LocalWriterRow | undefined>;
+
+
+  /** Registers a local writer unless its id or credential hash is already registered; true when this call inserted the row. */
+  insertLocalWriterRow(row: LocalWriterInsert): Promise<boolean>;
+
 }

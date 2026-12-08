@@ -1,3 +1,12 @@
+import type { BodyManifestMeta } from '../engine-sql/export-reads.ts';
+import type { BodyManifestRow } from '../engine-sql/export-reads.ts';
+import type { NormalizedFenceLines } from '../engine-sql/export-reads.ts';
+import type { SegmentedPageHead } from '../engine-sql/export-reads.ts';
+import type { CoverageCountOpts } from '../engine-sql/entity-reads.ts';
+import type { MentionDueCountAt } from '../engine-sql/entity-reads.ts';
+import type { MentionDueQuery } from '../engine-sql/entity-reads.ts';
+import type { MentionIndexRecount } from '../engine-sql/entity-reads.ts';
+import type { MentionIndexStatusRow } from '../engine-sql/entity-reads.ts';
 import type {HeldRowsQuery,GuardedTakeRowsQuery,GuardedTakeRow} from '../engine-sql/trust-fence.ts';
 import type {TakesLeavingFence} from '../engine-sql/takes-reads.ts';
 import type {InlinePageRegionsRow} from '../engine-sql/write-guards.ts';
@@ -151,4 +160,55 @@ export interface ReadStatementMembers {
   readCursorEdition(spec: { pageId: number; revision: string }): Promise<CursorEditionRow | null>;
   /** Whether a purge hid the page until it is derived again (a `needs_rederive` row names it). */
   pageAwaitsRederive(pageId: number): Promise<boolean>;
+
+  /** gbrain export: each body and timeline lower-cased with whitespace runs made one space, line by line (engine-sql/export-reads.ts). */
+  normalizeFenceLines(bodies: readonly string[], timelines: readonly string[]): Promise<NormalizedFenceLines[]>;
+
+  /** A segmented body read: page `pageId`'s body columns and revision, deleted or not, or undefined (engine-sql/export-reads.ts). */
+  readSegmentedPageHead(pageId: number): Promise<SegmentedPageHead | undefined>;
+
+  /** A segmented body read: a generation's published manifest rows in seq order, `generation` null for the live one (engine-sql/export-reads.ts). */
+  readBodyManifestRows(pageId: number, generation: number | null): Promise<BodyManifestRow[]>;
+
+  /** A segmented body read: the entry state and protected regions of the named occurrences in one published generation (engine-sql/export-reads.ts). */
+  readBodyManifestMeta(pageId: number, occurrenceIds: readonly number[], generation: number): Promise<BodyManifestMeta[]>;
+
+  /** A segmented body read: the seqs of one published generation's rows that end at a forced cut, in seq order (engine-sql/export-reads.ts). */
+  listForcedCutSeqs(pageId: number, generation: number): Promise<number[]>;
+
+  /** A segmented body read: body_bytes of the newest segmented version that references `generation` and records a size, or null (engine-sql/export-reads.ts). */
+  readSegmentedVersionBodyBytes(pageId: number, generation: number): Promise<number | null>;
+
+  /** The mention-index status rows of `sourceIds` (mentions/coverage.ts), in no defined order; a source with no row has none. */
+  readMentionIndexStatus(sourceIds: readonly string[]): Promise<MentionIndexStatusRow[]>;
+
+  /**
+   * The live (not soft-deleted) pages of one source: mention coverage's pending count for a source with no status row.
+   * `excludePrivate` leaves out the pages the caller may not read.
+   */
+  countLivePagesInSource(sourceId: string, opts?: CoverageCountOpts): Promise<number>;
+
+  /**
+   * Live pages of one source written at or after `since` (`-infinity` for no bound) and not scanned at their content or
+   * `mentionVersion`; `excludePrivate` leaves out the pages the caller may not read.
+   */
+  countMentionDueSince(sourceId: string, since: string, mentionVersion: number, opts?: CoverageCountOpts): Promise<number>;
+
+  /** Writes a coverage recount on a source's status row while its fingerprint is `expectedFingerprint`; no row, no write. */
+  recountMentionIndexStatus(sourceId: string, recount: MentionIndexRecount): Promise<void>;
+
+  /**
+   * Live pages due for the mention pass (no mention state, or state behind the page's content or `mentionVersion`), in
+   * one source or every source; `aliases` also counts pages of those types whose derived aliases are behind, and
+   * `excludePrivate` leaves out the pages the caller may not read.
+   */
+  countPagesDueForMentions(q: MentionDueQuery): Promise<number>;
+
+  /**
+   * `countPagesDueForMentions` and the clock reading taken in the same statement (the Rust store: just before its
+   * read), as `{ n, countedAt }`. The mention status write saves `countedAt` less `MENTION_COUNT_MARGIN_SECONDS` as the
+   * row's `counted_at`, so a page written after the count is never older than the saved bound.
+   */
+  countPagesDueForMentionsAt(q: MentionDueQuery): Promise<MentionDueCountAt>;
+
 }
