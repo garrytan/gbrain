@@ -6,7 +6,8 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: an attendee name resolves to the one live `person` page of the source whose slug is the name (or the
  *    name's slug form under the field's folder), whose title is the name under `lower()`, or whose frontmatter `aliases`
- *    holds the name under `lower()`. Two such pages leave the name unresolved, and so do a soft-deleted person, a page of
+ *    holds the name under `lower()` — and, since GST-5469, a string `aliases` value coerces to one
+ *    entry (`jbArr`), so it matches too. Two such pages leave the name unresolved, and so do a soft-deleted person, a page of
  *    another type, a person of another source and a non-array `aliases`. The meeting's extracted attendance edges and
  *    unresolved names are the same on every arm. Each case asserts the exact answer, so one arm alone also checks it.
  *  - Regression: an engine that refuses the lookup as raw SQL (the Rust engine did, so saving a meeting with attendees
@@ -37,7 +38,7 @@ const ATTENDEES = [
   'Dana Example', // a soft-deleted person
   'Erin Example', // a note, not a person
   'Fay Example', // a person of another source
-  'Gus Example', // aliases is not an array
+  'Gus Example', // a string aliases value coerces to one entry (GST-5469 jbArr), so it matches
 ];
 
 describe('engine parity: attendance pages', () => {
@@ -76,16 +77,19 @@ describe('engine parity: attendance pages', () => {
         'Dana Example': null,
         'Erin Example': null,
         'Fay Example': null,
-        'Gus Example': null,
+        'Gus Example': 'people/g-example',
       });
       expect({ edges: result.edges, unresolved: result.unresolved, complete: result.complete }).toEqual({
         edges: [
           'people/alice-example attended meetings/2026-01-02-sync',
           'people/bob-example attended meetings/2026-01-02-sync',
           'people/c-example-1 attended meetings/2026-01-02-sync',
+        'people/g-example attended meetings/2026-01-02-sync',
         ],
-        unresolved: ['Dana Example', 'Erin Example', 'Fay Example', 'Gus Example', 'Sam Example'],
-        complete: false,
+        unresolved: ['Dana Example', 'Erin Example', 'Fay Example', 'Sam Example'],
+        // GST-5469: frontmatter attendees that do not resolve are reported unresolved but do not break
+        // attendanceComplete (completeness is the body attendance evidence's verdict).
+        complete: true,
       });
       return result;
     });

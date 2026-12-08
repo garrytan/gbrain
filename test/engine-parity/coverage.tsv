@@ -1165,8 +1165,8 @@ listReleasedPurgeOrigins	retention_purge	yes	1	no	yes	yes	serves
 listManagedPurgeCandidates	retention_purge	yes	1	no	yes	yes	serves
 listExpiringOriginPages	retention_purge	yes	2	no	yes	yes	serves
 listRederiveHeldConceptIds	retention_purge	yes	1	no	yes	yes	serves
-listExpiredPages	retention_purge	yes	1	no	yes	yes	serves
-listExpiredPageIds	retention_purge	yes	2	no	yes	yes	serves
+listExpiredPages	retention_purge	yes	2	no	yes	yes	serves
+listExpiredPageIds	retention_purge	yes	1	no	yes	yes	serves
 listOwedExpiredPages	retention_purge	yes	1	no	yes	yes	serves
 readPrivacyOrigin	label_door	yes	2	no	yes	yes	serves
 listOriginDependents	label_door	yes	2	no	yes	yes	serves

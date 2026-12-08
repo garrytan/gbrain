@@ -332,11 +332,12 @@ export async function assertConversationAdmissionHeadroom(engine: BrainEngine, a
  * fact pages, BATCH_CAPS.factPages per request.
  */
 async function plannedAdmissions(engine: BrainEngine, sourceId: string,
-  opts: { slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[] }): Promise<number> {
+  opts: { slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[]; excludeCron?: boolean; allowedCronJobs?: readonly string[] }): Promise<number> {
   const requests = (pages: number) => Math.max(1, Math.ceil(pages / batchCaps.factPages));
   if (opts.slugs) return requests(opts.slugs.length);
   if (opts.slug) return 1;
-  const backlog = await engine.countConversationPagesToExtract(sourceId, pageTypesForAllowed(opts.types ?? ALLOWED_TYPES), opts.force === true);
+  const backlog = await engine.countConversationPagesToExtract(sourceId, pageTypesForAllowed(opts.types ?? ALLOWED_TYPES), opts.force === true,
+    { exclude: opts.excludeCron === true, allowedJobs: opts.allowedCronJobs ? [...opts.allowedCronJobs] : [] });
   return requests(opts.limit ? Math.min(opts.limit, backlog) : backlog);
 }
 
@@ -554,8 +555,9 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     return { deleted: retiredWindows + outcomes.length, ...await insertConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true }) };
   });
   const stored = published.filter((_, i) => !purged.has(i));
-  // #10443: a claim this run narrows to private (stored, or skipped as a duplicate) narrows the page's expired copies of
-  // it too, matched by claim fingerprint, so history never shows it wider.
+  // #10443 + GST-5464: a claim this run narrows to private (stored, or skipped as a duplicate) narrows ALL copies
+  // of it on this page (both expired history and any active world copy retained by a window/mixed-noise publication),
+  // matched by claim fingerprint, so an unrelated heartbeat window can never leave a private claim publicly visible.
   const narrowed = kept.flatMap(({ row }) => row.visibility === 'private' && !OUTCOME_SOURCES.has(row.source) ? [row.fact] : []);
   if (narrowed.length) await tx.narrowConversationExpiredCopies(sourceId, slug, narrowed);
   if (segments) await stampSourceWindows(tx, ids, stored.map(({ index }) => segments.windows[index] ?? null));
@@ -797,7 +799,7 @@ const log = (line: string) => process.stderr.write(`[extract-conversation-facts]
  * nothing, so a source whose owner is on another host is not reported failed.
  */
 export async function managedConversationPublisher(engine: BrainEngine, sourceId: string,
-  opts: { dryRun?: boolean; slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[]; deadlineAtMs?: number; noEmbed?: boolean }): Promise<ManagedConversationPublisher | null> {
+  opts: { dryRun?: boolean; slugs?: string[]; slug?: string; limit?: number; force?: boolean; types?: readonly AllowedType[]; deadlineAtMs?: number; noEmbed?: boolean; excludeCron?: boolean; allowedCronJobs?: readonly string[] }): Promise<ManagedConversationPublisher | null> {
   if (!await maintenanceCallerPreflight(engine, sourceId) || opts.dryRun) return null;
   const config = loadConfig() ?? { engine: engine.kind };
   const prepare = async (): Promise<ManagedPublisherRun> => {

@@ -1050,3 +1050,40 @@ test('#8110: a child output whose stdio writer was replaced warns once and is le
   });
 }, 120_000);
 
+test('Wave B1: pre-commit validation refuses malformed dream_cycle_date before committing and warns cleanly', async () => {
+  await fixture(async ({ engine, sourceId, opts }) => {
+    await interruptAfterChild(engine, sourceId, opts);
+    const slug = await outputSlug(engine, sourceId);
+    const before = (await engine.readPageSnapshot(slug, { sourceId }))!;
+    const origRead = engine.readPageSnapshot;
+    const spy = spyOn(engine, 'readPageSnapshot').mockImplementation(async function (this: BrainEngine, target, options) {
+      const snap = await origRead.call(this, target, options);
+      if (snap && this === engine && target === slug && options?.sourceId === sourceId) {
+        return {
+          ...snap,
+          page: {
+            ...snap.page,
+            frontmatter: { ...snap.page.frontmatter, dream_cycle_date: 'not-a-date', dream_created_cycle_date: 'not-a-date' },
+          },
+        };
+      }
+      return snap;
+    });
+    let recovered: Awaited<ReturnType<typeof runPhaseSynthesize>>;
+    try {
+      recovered = await runPhaseSynthesize(engine, opts);
+    } finally {
+      spy.mockRestore();
+    }
+    expect({ status: recovered.status, error: recovered.error }).toEqual({ status: 'warn', error: undefined });
+    expect(recovered.details.postprocess_conflicts).toEqual([
+      expect.objectContaining({ slug, code: 'precommit_validation_failed' }),
+    ]);
+    expect(await engine.executeRaw(
+      "SELECT 1 FROM persistence_requests WHERE source_id=$1 AND slug=$2 AND intent->>'kind'='managed_maintenance_page'",
+      [sourceId, slug],
+    )).toEqual([]);
+    expect((await engine.readPageSnapshot(slug, { sourceId }))!.revision).toBe(before.revision);
+  });
+}, 120_000);
+

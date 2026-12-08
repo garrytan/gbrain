@@ -3137,6 +3137,8 @@ export interface ChatOpts {
    * LongMemEval evaluate_qa.py setting) so verdicts are reproducible.
    */
   temperature?: number;
+  /** Deterministic sampling seed, threaded verbatim to the AI SDK call (e.g. fixed-card evals). */
+  seed?: number;
   abortSignal?: AbortSignal;
   /**
    * Replaces the default chat backstop (`GBRAIN_AI_CHAT_TIMEOUT_MS`, 300 s)
@@ -3813,6 +3815,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
     tools: opts.tools && opts.tools.length > 0 ? tools : undefined,
     maxOutputTokens,
     ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
+    ...(opts.seed !== undefined ? { seed: opts.seed } : {}),
     output: out,
     // v0.42.20.0 — default a chat timeout (composes with the caller's signal,
     // shorter wins). Covers native-anthropic (the default provider + facts Haiku).

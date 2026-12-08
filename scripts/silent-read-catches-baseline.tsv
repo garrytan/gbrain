@@ -596,9 +596,6 @@ src/core/context-engine.ts#resolveTodayTasks	catch_empty	1
 src/core/context/capture-consent.ts#withoutOffPeriodTurns	catch_empty	1
 src/core/context/checkpoint-harvest.ts#readReceipt	catch_empty	1
 src/core/context/checkpoint-harvest.ts#runOne	catch_empty	1
-src/core/context/compile-view.ts#compileView	promise_catch_empty	1
-src/core/context/compiled-core.ts#readCompiledCoreRecords	catch_empty	1
-src/core/context/compiled-core.ts#updateCompiledCoreRecord	catch_empty	1
 src/core/context/corpus-segments.ts#gcCorpusArtifacts	catch_empty	2
 src/core/context/corpus-segments.ts#gcCorpusArtifacts<anon@1>	catch_empty	1
 src/core/context/corpus-segments.ts#gcCorpusTurnFiles	catch_empty	2

@@ -183,6 +183,7 @@ src/core/config-values.ts	execute_raw	1	the keyed config read for a narrow execu
 src/core/connection-manager.ts	sql_template	6	3 to 4: the direct-pool open probe's identity read (one statement reads pg_backend_pid(), database, pg_control_system() system identifier and postmaster start, run only when the login may execute pg_control_system(), so a role that may not still opens the pool). 4 to 5: when that privilege check itself fails, a fallback statement reads only the pid and database, so the pool opens unproven. The shadow seal trusts no direct-pool pid until the driver proves each socket (the lane owner's ruling readiness-10635:1503-PST). 5 to 6: when even that fallback fails (a login that may not run pg_backend_pid() or current_database()), a plain SELECT 1 opens the pool with no probe recorded, as master did; the seal still checks each direct connection as any other (the lane owner's ruling readiness-10635:1602-PST)
 src/core/connectors/api-source.ts	execute_raw	1
 src/core/context/compile-view.ts	execute_raw	1
+src/core/context/compiled-withdrawal-digest.ts	execute_raw	9	GST-5458 sb2-01 pure-TS compiled summary withdrawal/purge digest, doctor Stage-1/2 scoped confirmation, and empty-manifest restored-file fallback (zero disk text sent to DB; zero Rust/engine edits)
 src/core/context/corpus-source.ts	execute_raw	1
 src/core/contextual-retrieval-service.ts	execute_raw	3
 src/core/conversation-parser/llm-base.ts	execute_raw	2
@@ -469,6 +470,7 @@ src/core/repair/missing-tables.ts	execute_raw	2
 src/core/repair/open-facts.ts	execute_raw	9
 src/core/repair/origin-twins-heal.ts	execute_raw	4
 src/core/repair/provenance.ts	execute_raw	1
+src/core/repair/prune-noisy-mentions.ts	execute_raw	11	GST-5451 batched prune of derived plain-text auto-mention links via idx_links_to, REPEATABLE READ snapshot planning, in-tx lockPageKeys/FOR SHARE TOCTOU and source locks, and active-source-fenced single-token mention_gazetteer_entries cleanup; follows sibling repairs in src/core/repair/ until typed repair store methods land with the Rust store
 src/core/repair/readers.ts	execute_raw	3
 src/core/repair/rename-identity.ts	execute_raw	6
 src/core/repair/segmented-tiling.ts	execute_raw	6
@@ -555,7 +557,6 @@ src/core/transcripts/recover.ts	execute_raw	1
 src/core/transcripts/secret-audit.ts	execute_raw	1
 src/core/trust/backfill.ts	execute_raw	7	relowerClaimedRows: the pass-0 candidate scan, propagation passes and apply (#11122) read classifier SQL on raw-SQL engines only; a Rust brain refuses by name after countClaimLiftedRows
 src/core/trust/claim.ts	execute_raw	7
-src/core/trust/derived-gate.ts	execute_raw	1
 src/core/trust/held-removals.ts	execute_raw	4
 src/core/trust/hold-page.ts	execute_raw	1	reads the page a bound hold belongs to by id for the owner release; the held-write page binding (v333): the holds follow their page by id; no typed engine member is added (no new BrainEngine member in this change), the Rust engine's own hold store and rename paths take the contract in the PR description
 src/core/trust/label-lowerings.ts	execute_raw	1

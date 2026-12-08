@@ -50,9 +50,22 @@ async function search(client: Client, query: string, source_id?: string) {
   expect(result.isError, toolDiagnostic('search', result)).not.toBe(true);
   const content = result.content as Array<{ type: string; text: string }>;
   const rows = JSON.parse(content[0]!.text) as Array<{ slug: string; source_id: string; cosine?: number }>;
-  const meta = result._meta?.retrieval as { returned_count: number; vector_enabled?: boolean; degraded?: Array<{ stage: string; reason?: string }>; projection_readiness: { status: string } };
+  const meta = result._meta?.retrieval as { returned_count: number; vector_enabled?: boolean; degraded?: Array<{ stage: string; reason?: string }>; projection_readiness: { status: string }; term_evidence?: { missing_from_results: string[] } };
   expect(meta).toBeDefined();
-  expect(JSON.stringify(result)).not.toContain(PRIVATE);
+  if (query === PRIVATE && rows.length > 0) {
+    const resultCopy: Record<string, unknown> = { ...(result as unknown as Record<string, unknown>) };
+    const { term_evidence, ...retrievalWithoutTermEvidence } = meta as Record<string, unknown>;
+    resultCopy._meta = { ...(result._meta as Record<string, unknown>), retrieval: retrievalWithoutTermEvidence };
+    const stripped = JSON.stringify(resultCopy);
+    expect(stripped).not.toContain(PRIVATE);
+    expect(stripped.toLowerCase()).not.toContain(PRIVATE.toLowerCase());
+    expect(term_evidence).toEqual({ missing_from_results: [PRIVATE] });
+  } else {
+    if (rows.length === 0) expect(meta.term_evidence).toBeUndefined();
+    const full = JSON.stringify(result);
+    expect(full).not.toContain(PRIVATE);
+    expect(full.toLowerCase()).not.toContain(PRIVATE.toLowerCase());
+  }
   return { result, rows, meta, content };
 }
 
@@ -220,7 +233,13 @@ for (const backend of backends) describe(`search transport safety matrix (${back
       expect(hit.meta.vector_enabled).toBe(true);
       expect(hit.meta.projection_readiness.status).toBe('ready');
       expect(embeddingCalls).toBeGreaterThan(before);
-      await search(client, PRIVATE);
+      const privateProbe = await search(client, PRIVATE);
+      const absentProbe = await search(client, 'absentmatrixcanary');
+      expect(privateProbe.rows.map(row => row.slug)).toEqual(absentProbe.rows.map(row => row.slug));
+      const expectedTe = absentProbe.meta.term_evidence === undefined
+        ? undefined
+        : JSON.parse(JSON.stringify(absentProbe.meta.term_evidence).replaceAll('absentmatrixcanary', PRIVATE.toLowerCase()));
+      expect(privateProbe.meta.term_evidence).toEqual(expectedTe);
       expect((await search(client, VISIBLE, BOUND)).rows.map(row => row.slug)).toContain('notes/visible');
       expect((await search(client, VISIBLE, '__all__')).rows.every(row => row.source_id === BOUND)).toBe(true);
       const denied = await client.callTool({ name: 'search', arguments: { query: FOREIGN, source_id: FEDERATED } });
@@ -240,7 +259,11 @@ for (const backend of backends) describe(`search transport safety matrix (${back
     });
     await withStdio(PRIVATE_SOURCE, async client => {
       const miss = await search(client, PRIVATE);
+      const absentMiss = await search(client, 'absentmatrixcanary');
       expect(miss.rows).toEqual([]);
+      expect(absentMiss.rows).toEqual([]);
+      expect(miss.meta.term_evidence).toBeUndefined();
+      expect(absentMiss.meta.term_evidence).toBeUndefined();
       expect(miss.meta.degraded).toEqual([]);
       expect(miss.content.find(c => c.text.startsWith('[gbrain notice empty_retrieval'))!.text).toContain('retrieval healthy');
     });
@@ -389,7 +412,11 @@ for (const backend of backends) describe(`search transport safety matrix (${back
     await withHttp(verify);
     await withStdio(PRIVATE_SOURCE, async client => {
       const miss = await search(client, PRIVATE);
+      const absentMiss = await search(client, 'absentmatrixcanary');
       expect(miss.rows).toEqual([]);
+      expect(absentMiss.rows).toEqual([]);
+      expect(miss.meta.term_evidence).toBeUndefined();
+      expect(absentMiss.meta.term_evidence).toBeUndefined();
       expect(miss.meta.degraded ?? []).toEqual([]);
       expect(miss.meta.projection_readiness.status).toBe('ready');
     });

@@ -189,7 +189,7 @@
           "countConnectorCheckpointsKeyed: (keys: readonly string[]) => Promise<number>",
           "countContextualCoverage: (chunkerVersion: number, sourceIds: readonly string[] | null) => Promise<ContextualCoverageCounts>",
           "countConversationFactsOutsideWindows: (sourceId: string, slug: string, keys: readonly string[]) => Promise<number>",
-          "countConversationPagesToExtract: (sourceId: string, pageTypes: string[], force: boolean) => Promise<number>",
+          "countConversationPagesToExtract: (sourceId: string, pageTypes: string[], force: boolean, cron?: { exclude: boolean; allowedJobs: readonly string[]; }) => Promise<number>",
           "countConversationPipelinePages: (types: readonly string[], slugPatterns: readonly string[]) => Promise<number>",
           "countConversationWindowFacts: (sourceId: string, slug: string, key: string) => Promise<number>",
           "countCredentialProjectionPending: (sourceIds?: string[]) => Promise<RebuildableCounts>",
@@ -802,7 +802,7 @@
           "listAtomFenceCandidates: (sourceIds: readonly string[], q: AtomFenceQuery) => Promise<AtomFenceCandidate[]>",
           "listAtomLineageRows: (sourceIds: string[], atomIds: number[] | null, timeoutMs: number) => Promise<VisibilityAtomRow[]>",
           "listAtomWriteReceipts: (sourceId: string, slugs: readonly string[]) => Promise<AtomWriteReceiptRow[]>",
-          "listAttendanceMatches: (sourceId: string, slugs: readonly string[], name: string) => Promise<string[]>",
+          "listAttendanceMatches: (sourceId: string, slugs: readonly string[], query: AttendanceMatchQuery) => Promise<AttendanceMatchRow[]>",
           "listAttendedOriginSlugs: (sourceId: string, slugs?: readonly string[]) => Promise<string[]>",
           "listAttestCredentialRows: () => Promise<AttestCredentialRow[]>",
           "listAudienceAccessMembers: () => Promise<string[]>",
@@ -3661,7 +3661,7 @@
           "countConnectorCheckpointsKeyed: (keys: readonly string[]) => Promise<number>",
           "countContextualCoverage: (chunkerVersion: number, sourceIds: readonly string[] | null) => Promise<ContextualCoverageCounts>",
           "countConversationFactsOutsideWindows: (sourceId: string, slug: string, keys: readonly string[]) => Promise<number>",
-          "countConversationPagesToExtract: (sourceId: string, pageTypes: string[], force: boolean) => Promise<number>",
+          "countConversationPagesToExtract: (sourceId: string, pageTypes: string[], force: boolean, cron?: { exclude: boolean; allowedJobs: readonly string[]; }) => Promise<number>",
           "countConversationPipelinePages: (types: readonly string[], slugPatterns: readonly string[]) => Promise<number>",
           "countConversationWindowFacts: (sourceId: string, slug: string, key: string) => Promise<number>",
           "countCredentialProjectionPending: (sourceIds?: string[]) => Promise<RebuildableCounts>",
@@ -4276,7 +4276,7 @@
           "listAtomFenceCandidates: (sourceIds: readonly string[], q: AtomFenceQuery) => Promise<AtomFenceCandidate[]>",
           "listAtomLineageRows: (sourceIds: string[], ids: number[] | null, timeoutMs: number) => Promise<VisibilityAtomRow[]>",
           "listAtomWriteReceipts: (sourceId: string, slugs: readonly string[]) => Promise<AtomWriteReceiptRow[]>",
-          "listAttendanceMatches: (sourceId: string, slugs: readonly string[], name: string) => Promise<string[]>",
+          "listAttendanceMatches: (sourceId: string, slugs: readonly string[], query: AttendanceMatchQuery) => Promise<AttendanceMatchRow[]>",
           "listAttendedOriginSlugs: (sourceId: string, slugs?: readonly string[]) => Promise<string[]>",
           "listAttestCredentialRows: () => Promise<AttestCredentialRow[]>",
           "listAudienceAccessMembers: () => Promise<string[]>",
@@ -6462,8 +6462,11 @@
           "keyword_fill?: true | undefined",
           "keyword_hit?: boolean | undefined",
           "keyword_relaxed?: boolean | undefined",
+          "line_end?: number | undefined",
+          "line_start?: number | undefined",
           "matched_alias?: string | undefined",
           "message_id?: string | undefined",
+          "missing_terms?: string[] | undefined",
           "modality?: \"image\" | \"text\" | undefined",
           "origin?: string | undefined",
           "page_id: number",
@@ -6690,6 +6693,7 @@
           "providerOptions?: Record<string, Record<string, unknown>> | undefined",
           "purpose?: string | undefined",
           "responseSchema?: { name: string; description?: string; schema: Record<string, unknown>; } | undefined",
+          "seed?: number | undefined",
           "system?: string | undefined",
           "temperature?: number | undefined",
           "thinking?: \"off\" | undefined",
@@ -7747,6 +7751,7 @@
           "engine: \"postgres\" | \"pglite\" | \"rust\"",
           "eval?: { capture?: boolean; scrub_pii?: boolean; } | undefined",
           "expansion_model?: string | undefined",
+          "facts?: { agent_noise_scrubber?: string; extract_cron_jobs?: string; } | undefined",
           "google?: { mint_socket?: boolean; broker_act?: boolean; broker_allow_root_gateway?: boolean; socket_peers?: number[]; broker_joint_probe?: number; } | undefined",
           "google_api_key?: string | undefined",
           "hooks?: { stop_push_debounce_min?: number | string; } | undefined",
@@ -8744,7 +8749,7 @@
           "countConnectorCheckpointsKeyed: (keys: readonly string[]) => Promise<number>",
           "countContextualCoverage: (chunkerVersion: number, sourceIds: readonly string[] | null) => Promise<DoctorReadsSql.ContextualCoverageCounts>",
           "countConversationFactsOutsideWindows: (sourceId: string, slug: string, keys: readonly string[]) => Promise<number>",
-          "countConversationPagesToExtract: (sourceId: string, pageTypes: string[], force: boolean) => Promise<number>",
+          "countConversationPagesToExtract: (sourceId: string, pageTypes: string[], force: boolean, cron?: { exclude: boolean; allowedJobs: readonly string[]; }) => Promise<number>",
           "countConversationPipelinePages: (types: readonly string[], slugPatterns: readonly string[]) => Promise<number>",
           "countConversationWindowFacts: (sourceId: string, slug: string, key: string) => Promise<number>",
           "countCredentialProjectionPending: (sourceIds?: string[]) => Promise<DoctorDerivedSql.RebuildableCounts>",
@@ -9357,7 +9362,7 @@
           "listAtomFenceCandidates: (sourceIds: readonly string[], q: AtomFenceQuery) => Promise<AtomFenceCandidate[]>",
           "listAtomLineageRows: (sourceIds: string[], atomIds: number[] | null, timeoutMs: number) => Promise<VisibilityAtomRow[]>",
           "listAtomWriteReceipts: (sourceId: string, slugs: readonly string[]) => Promise<AtomWriteReceiptRow[]>",
-          "listAttendanceMatches: (sourceId: string, slugs: readonly string[], name: string) => Promise<string[]>",
+          "listAttendanceMatches: (sourceId: string, slugs: readonly string[], query: AttendanceMatchQuery) => Promise<AttendanceMatchRow[]>",
           "listAttendedOriginSlugs: (sourceId: string, slugs?: readonly string[]) => Promise<string[]>",
           "listAttestCredentialRows: () => Promise<DoctorAccSql.AttestCredentialRow[]>",
           "listAudienceAccessMembers: () => Promise<string[]>",
@@ -11561,9 +11566,17 @@
         "kind": "interface",
         "members": [
           "aliases?: unknown",
+          "category?: unknown",
+          "email?: unknown",
+          "emails?: unknown",
           "knowledge_revision: string",
+          "legacy_type?: unknown",
+          "page_aliases?: unknown",
           "slug: string",
           "source_id: string",
+          "source_type?: unknown",
+          "subtype?: unknown",
+          "tags?: unknown",
           "title: string",
           "type: string"
         ],
@@ -11769,9 +11782,11 @@
         "kind": "interface",
         "members": [
           "contested: string | null",
+          "fenced?: boolean | undefined",
           "flagged: boolean",
           "id: number",
           "precedence: string | null",
+          "source_markdown_slug?: string | null | undefined",
           "trust_tier: string",
           "write_origin: unknown"
         ],
@@ -12543,7 +12558,7 @@
         "kind": "function",
         "name": "extractLinksFromFile",
         "signature": [
-          "(content: string, relPath: string, allSlugs: Set<string>, opts?: { includeFrontmatter?: boolean; globalBasename?: boolean; pack?: LinkExtractionPack | null; pageTypes?: PageTypeLookup; aliases?: ReadonlyMap<string, string>; lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean; }; }) => Promise<ExtractedLink[]>"
+          "(content: string, relPath: string, allSlugs: Set<string>, opts?: { includeFrontmatter?: boolean; globalBasename?: boolean; pack?: LinkExtractionPack | null; pageTypes?: PageTypeLookup; aliases?: ReadonlyMap<string, string>; lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean; }; sourceId?: string; }) => Promise<ExtractedLink[]>"
         ]
       },
       {
@@ -12817,7 +12832,7 @@
         "kind": "function",
         "name": "importFromContent",
         "signature": [
-          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions & HouseholdStoredWriteOptions) => Promise<ImportResult>"
+          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; preserveDbOnlyFences?: boolean; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions & HouseholdStoredWriteOptions) => Promise<ImportResult>"
         ]
       },
       {
@@ -12882,7 +12897,7 @@
         "kind": "variable",
         "name": "INGESTION_CONTENT_TYPES",
         "signature": [
-          "readonly [\"text/markdown\", \"text/plain\", \"text/html\", \"application/pdf\", \"application/json\", \"image/*\", \"audio/*\", \"video/*\", \"unknown\"]"
+          "readonly [\"text/markdown\", \"text/plain\", \"text/html\", \"application/pdf\", \"application/json\", \"application/vnd.openxmlformats-officedocument.wordprocessingml.document\", \"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\", \"application/vnd.openxmlformats-officedocument.presentationml.presentation\", \"text/csv\", \"text/tab-separated-values\", \"image/svg+xml\", \"image/*\", \"audio/*\", \"video/*\", \"unknown\"]"
         ]
       },
       {
@@ -12896,7 +12911,7 @@
         "kind": "type",
         "name": "IngestionContentType",
         "signature": [
-          "\"unknown\" | \"text/markdown\" | \"text/plain\" | \"text/html\" | \"application/pdf\" | \"application/json\" | \"image/*\" | \"audio/*\" | \"video/*\""
+          "\"unknown\" | \"text/markdown\" | \"text/plain\" | \"text/html\" | \"application/pdf\" | \"application/json\" | \"application/vnd.openxmlformats-officedocument.wordprocessingml.document\" | \"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\" | \"application/vnd.openxmlformats-officedocument.presentationml.presentation\" | \"text/csv\" | \"text/tab-separated-values\" | \"image/svg+xml\" | \"image/*\" | \"audio/*\" | \"video/*\""
         ]
       },
       {
@@ -12904,7 +12919,7 @@
         "members": [
           "content: string",
           "content_hash: string",
-          "content_type: \"unknown\" | \"text/markdown\" | \"text/plain\" | \"text/html\" | \"application/pdf\" | \"application/json\" | \"image/*\" | \"audio/*\" | \"video/*\"",
+          "content_type: \"unknown\" | \"text/markdown\" | \"text/plain\" | \"text/html\" | \"application/pdf\" | \"application/json\" | \"application/vnd.openxmlformats-officedocument.wordprocessingml.document\" | \"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\" | \"application/vnd.openxmlformats-officedocument.presentationml.presentation\" | \"text/csv\" | \"text/tab-separated-values\" | \"image/svg+xml\" | \"image/*\" | \"audio/*\" | \"video/*\"",
           "kind?: \"upsert\" | \"tombstone\" | undefined",
           "metadata?: Record<string, unknown> | undefined",
           "received_at: string",
@@ -12956,6 +12971,7 @@
           "abortSignal: AbortSignal",
           "config: Record<string, unknown>",
           "emit: (event: IngestionEvent) => void",
+          "emitWithAck?: ((event: IngestionEvent) => Promise<{ accepted: boolean; reason?: string; }>) | undefined",
           "engine: BrainEngine",
           "logger: Logger"
         ],
@@ -13087,10 +13103,12 @@
         "kind": "interface",
         "members": [
           "explain?: ((e: LinkTypeExplanation) => void) | undefined",
+          "frontmatter?: Record<string, unknown> | undefined",
           "globalBasename?: boolean | undefined",
           "lineGrammar?: { enabled?: boolean; allowUndeclaredTypes?: boolean; } | undefined",
           "onResolvedFrontmatterTarget?: ((slug: string) => void) | undefined",
           "pack?: LinkExtractionPack | null | undefined",
+          "plainColonMinSpeakers?: number | undefined",
           "regexBudget?: PageRegexBudget | undefined",
           "roleText?: string | undefined",
           "skipFrontmatter?: boolean | undefined",
@@ -14947,7 +14965,7 @@
           "countConnectorCheckpointsKeyed: (keys: readonly string[]) => Promise<number>",
           "countContextualCoverage: (chunkerVersion: number, sourceIds: readonly string[] | null) => Promise<doctorReadsImpl.ContextualCoverageCounts>",
           "countConversationFactsOutsideWindows: (sourceId: string, slug: string, keys: readonly string[]) => Promise<number>",
-          "countConversationPagesToExtract: (sourceId: string, pageTypes: string[], force: boolean) => Promise<number>",
+          "countConversationPagesToExtract: (sourceId: string, pageTypes: string[], force: boolean, cron?: { exclude: boolean; allowedJobs: readonly string[]; }) => Promise<number>",
           "countConversationPipelinePages: (types: readonly string[], slugPatterns: readonly string[]) => Promise<number>",
           "countConversationWindowFacts: (sourceId: string, slug: string, key: string) => Promise<number>",
           "countCredentialProjectionPending: (sourceIds?: string[]) => Promise<doctorDerivedImpl.RebuildableCounts>",
@@ -15561,7 +15579,7 @@
           "listAtomFenceCandidates: (sourceIds: readonly string[], q: repairFenceScansImpl.AtomFenceQuery) => Promise<repairFenceScansImpl.AtomFenceCandidate[]>",
           "listAtomLineageRows: (sourceIds: string[], ids: number[] | null, timeoutMs: number) => Promise<visibilityScansImpl.VisibilityAtomRow[]>",
           "listAtomWriteReceipts: (sourceId: string, slugs: readonly string[]) => Promise<generationAtomReadsImpl.AtomWriteReceiptRow[]>",
-          "listAttendanceMatches: (sourceId: string, slugs: readonly string[], name: string) => Promise<string[]>",
+          "listAttendanceMatches: (sourceId: string, slugs: readonly string[], query: attendancePages.AttendanceMatchQuery) => Promise<attendancePages.AttendanceMatchRow[]>",
           "listAttendedOriginSlugs: (sourceId: string, slugs?: readonly string[]) => Promise<string[]>",
           "listAttestCredentialRows: () => Promise<doctorAccImpl.AttestCredentialRow[]>",
           "listAudienceAccessMembers: () => Promise<string[]>",
@@ -19312,6 +19330,62 @@
       {
         "kind": "interface",
         "members": [
+          "create: (params: { system: string; user: string; maxTokens: number; temperature?: number; seed?: number; model?: string; }, opts?: { signal?: AbortSignal; }) => Promise<{ text: string; usage?: { input_tokens?: number; output_tokens?: number; }; model?: string; }>"
+        ],
+        "name": "ComposeCardsClient"
+      },
+      {
+        "kind": "interface",
+        "members": [
+          "allowFallback?: boolean | undefined",
+          "client?: ComposeCardsClient | undefined",
+          "maxTokens?: number | undefined",
+          "model?: string | undefined",
+          "referenceDate?: string | undefined",
+          "seed?: number | undefined",
+          "signal?: AbortSignal | undefined",
+          "since?: string | undefined",
+          "temperature?: number | undefined",
+          "until?: string | undefined"
+        ],
+        "name": "ComposeFromCardsOpts"
+      },
+      {
+        "kind": "interface",
+        "members": [
+          "answer: string",
+          "cards_rendered: number",
+          "citations: ParsedCitation[]",
+          "cited_card_ids: number[]",
+          "gaps: string[]",
+          "model: string",
+          "out_of_pack_card_ids: number[]",
+          "prompt_hash: string",
+          "seed?: number | undefined",
+          "synthesisOk: boolean",
+          "temperature?: number | undefined",
+          "usage: { input_tokens: number; output_tokens: number; }",
+          "warnings: string[]"
+        ],
+        "name": "ComposeFromCardsResult"
+      },
+      {
+        "kind": "interface",
+        "members": [
+          "date?: string | null | undefined",
+          "excerpt: string",
+          "id: number",
+          "origin?: string | undefined",
+          "slug: string",
+          "source_id?: string | undefined",
+          "title?: string | undefined",
+          "trust?: string | undefined"
+        ],
+        "name": "EvidenceCard"
+      },
+      {
+        "kind": "interface",
+        "members": [
           "answer: string",
           "citations: ParsedCitation[]"
         ],
@@ -19437,6 +19511,13 @@
       },
       {
         "kind": "function",
+        "name": "composeFromEvidenceCards",
+        "signature": [
+          "(cards: readonly EvidenceCard[], question: string, opts?: ComposeFromCardsOpts) => Promise<ComposeFromCardsResult>"
+        ]
+      },
+      {
+        "kind": "function",
         "name": "looksLikeJsonEnvelope",
         "signature": [
           "(text: string) => boolean"
@@ -19454,6 +19535,13 @@
         "name": "persistSynthesis",
         "signature": [
           "(engine: BrainEngine, result: ThinkResult, scope?: { sourceId?: string; allowedSources?: string[]; }) => Promise<{ slug: string; evidenceInserted: number; warnings: string[]; }>"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "renderEvidenceCardsBlock",
+        "signature": [
+          "(cards: readonly EvidenceCard[]) => string"
         ]
       },
       {
@@ -20624,8 +20712,11 @@
           "keyword_fill?: true | undefined",
           "keyword_hit?: boolean | undefined",
           "keyword_relaxed?: boolean | undefined",
+          "line_end?: number | undefined",
+          "line_start?: number | undefined",
           "matched_alias?: string | undefined",
           "message_id?: string | undefined",
+          "missing_terms?: string[] | undefined",
           "modality?: \"image\" | \"text\" | undefined",
           "origin?: string | undefined",
           "page_id: number",

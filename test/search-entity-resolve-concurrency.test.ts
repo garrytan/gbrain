@@ -78,7 +78,7 @@ describe('readMentionPolicy', () => {
       getConfig: async () => { throw new Error('per-key read not expected'); },
     } as unknown as BrainEngine;
     const policy = await readMentionPolicy(engine);
-    expect(statements).toEqual(['getConfigValues(8)']);
+    expect(statements).toEqual(['getConfigValues(9)']);
     expect(policy).toMatchObject({ enabled: true, typeAdds: ['product'], typeRemoves: ['person'], ignore: ['Acme'] });
   });
 

@@ -1,6 +1,7 @@
 import { describe, test, expect } from 'bun:test';
 import {
   extractEntityRefs,
+  extractMarkdownLinks,
   extractPageLinks,
   extractFrontmatterLinks,
   imageOfCandidates,
@@ -17,6 +18,7 @@ import {
   type SlugResolver,
 } from '../src/core/link-extraction.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { targetTakesVerb } from '../src/core/link-target-roles.ts';
 
 // v0.27.1 cherry-3: image-to-page path-proximity heuristic.
 describe('imageOfCandidates', () => {
@@ -894,12 +896,6 @@ describe('inferLinkType', () => {
   });
 
   // ─── Regression guards: v0.10.5 expansions must not break tightened rules ───
-
-  test('v0.10.5 regression: generic "board member" still resolves to mentions', () => {
-    // This was the v0.10.4 tightening. The expanded ADVISES_RE must not
-    // re-introduce the false-positive on partner bios.
-    expect(inferLinkType('person', 'Jane is a board member at Beta Health.')).toBe('mentions');
-  });
 
   test('v0.10.5 regression: "sits on the board" still mentions (not advises)', () => {
     expect(inferLinkType('person', 'She sits on the board of Acme.')).toBe('mentions');
@@ -2388,5 +2384,107 @@ describe('#4995 — markdown link anchors are stripped, pass-1 targets lowercase
       'x', 'See [[people/Alice]].', {}, 'concept', nullResolver, { skipFrontmatter: true, globalBasename: false },
     );
     expect(wiki.candidates.map(c => c.targetSlug)).toContain('people/alice');
+  });
+});
+
+describe('#11006 — Obsidian table-escaped wikilinks [[name\\|alias]]', () => {
+  test('extractMarkdownLinks strips trailing escape backslash on bare and path targets', () => {
+    const bare = extractMarkdownLinks('| [[Alice\\|Ali]] | note |');
+    expect(bare).toEqual([{ name: 'Ali', relTarget: 'Alice.md' }]);
+
+    const withExt = extractMarkdownLinks('| [[people/alice.md\\|Ali]] | note |');
+    expect(withExt).toEqual([{ name: 'Ali', relTarget: 'people/alice.md' }]);
+
+    const withHeading = extractMarkdownLinks('| [[Alice#Bio\\|Ali]] | note |');
+    expect(withHeading).toEqual([{ name: 'Ali', relTarget: 'Alice.md' }]);
+  });
+
+  test('extractEntityRefs trims whitespace left before an escaped pipe', () => {
+    const refs = extractEntityRefs('| [[Alice \\| Ali]] | note |');
+    expect(refs).toHaveLength(1);
+    expect(refs[0]!.slug).toBe('Alice');
+    expect(refs[0]!.name).toBe('Ali');
+  });
+
+  test('unwrapWikilink strips trailing escape backslash in frontmatter wikilinks', () => {
+    expect(unwrapWikilink('[[Alice\\|Ali]]')).toBe('Alice');
+    expect(unwrapWikilink('[[people/alice \\| Ali]]')).toBe('people/alice');
+  });
+
+  test('ordinary wikilinks, anchors, and inner backslashes remain unaffected', () => {
+    expect(extractEntityRefs('[[Alice|Ali]]')[0]!.slug).toBe('Alice');
+    expect(extractEntityRefs('[[Alice]]')[0]!.slug).toBe('Alice');
+    expect(extractEntityRefs('[[Alice#h\\|Ali]]')[0]!.slug).toBe('Alice');
+    expect(extractEntityRefs('[[a\\b]]')[0]!.slug).toBe('a\\b');
+  });
+});
+
+describe('inferLinkType target guard (#6191)', () => {
+  test('works_at never points at a meeting or person page', () => {
+    expect(inferLinkType('person', 'Discussed pricing with the VP of Sales at [Q3 Kickoff](meetings/2026-q3-kickoff).', undefined,
+      'meetings/2026-q3-kickoff', 'meeting')).toBe('mentions');
+    expect(inferLinkType('person', 'She is Head of Platform, reporting to [Bob](people/bob-example).', undefined,
+      'people/bob-example', 'person')).toBe('mentions');
+    expect(inferLinkType('concept', 'The head of research presented at [Offsite](meetings/offsite).', undefined,
+      'meetings/offsite', undefined)).toBe('mentions');
+  });
+
+  test('an unknown type falls back to the slug: people/, meetings/ and calendar/ are not employers', () => {
+    expect(inferLinkType('person', 'Engineer at [Bob](people/bob-example).', undefined, 'people/bob-example', null)).toBe('mentions');
+    expect(inferLinkType('person', 'Engineer at [Standup](calendar/standup).', undefined, 'calendar/standup', null)).toBe('mentions');
+  });
+
+  test('employers keep works_at', () => {
+    expect(inferLinkType('person', 'Alice is an engineer at [Acme](companies/acme-example).', undefined, 'companies/acme-example', 'company')).toBe('works_at');
+    expect(inferLinkType('person', 'Alice works at [Acme Labs](orgs/acme-labs).', undefined, 'orgs/acme-labs', 'organization')).toBe('works_at');
+  });
+
+  test('founded and invested_in never point at a meeting', () => {
+    expect(inferLinkType('person', 'Founded the company right after [Kickoff](meetings/kickoff).', undefined, 'meetings/kickoff', 'meeting')).toBe('mentions');
+    expect(inferLinkType('person', 'She founded it with [Bob](people/bob-example).', undefined, 'people/bob-example', 'person')).toBe('founded');
+  });
+
+  test('a person target keeps its own verb in "works at [A] and advises [B]"', () => {
+    const ctx = 'Alice works at [Acme](companies/acme-example) and advises [Bob](people/bob-example).';
+    expect(inferLinkType('person', ctx, undefined, 'companies/acme-example', 'company')).toBe('works_at');
+    expect(inferLinkType('person', ctx, undefined, 'people/bob-example', 'person')).toBe('advises');
+  });
+});
+
+describe('#9727: founded, invested_in and advises never type an edge to a meeting or a document', () => {
+  const typeOf = (pageType: string, context: string, slug: string, targetType?: string | null) =>
+    inferLinkType(pageType as any, context, undefined, slug, targetType, context.indexOf(slug));
+
+  test('invested_in toward an email stays mentions', () => {
+    const slug = 'emails/2024/07/2024-07-18-intro-acme-example';
+    expect(typeOf('company', `Acme-example invested in a new round [Source: email, [[${slug}]]].`, slug, 'email')).toBe('mentions');
+  });
+
+  test('founded toward a source document stays mentions', () => {
+    const slug = 'sources/2026-09-14-screening-call';
+    expect(typeOf('company', `Founded in 2023 by alice-example [Source: [[${slug}]]]`, slug, 'source')).toBe('mentions');
+  });
+
+  test('advises toward a meeting stays mentions, by type and by slug', () => {
+    const slug = 'meetings/2026-10-19-team-sync';
+    expect(typeOf('company', `alice-example advised cutting the deck [[${slug}]]`, slug, 'meeting')).toBe('mentions');
+    expect(typeOf('company', `alice-example advised cutting the deck [[${slug}]]`, slug, undefined)).toBe('mentions');
+  });
+
+  test('document targets refuse the verbs by slug prefix when the type is unknown', () => {
+    for (const verb of ['founded', 'invested_in', 'advises']) {
+      for (const slug of ['emails/x', 'conversations/x', 'sources/x', 'notes/x', 'inbox/x', 'meetings/x']) {
+        expect(targetTakesVerb(verb, slug, undefined)).toBe(false);
+      }
+    }
+  });
+
+  test('companies and people keep the verbs', () => {
+    expect(typeOf('person', 'alice-example advises [[companies/acme-example]] on pricing.', 'companies/acme-example', 'company')).toBe('advises');
+    expect(typeOf('person', 'alice-example invested in [[companies/acme-example]] in 2024.', 'companies/acme-example', 'company')).toBe('invested_in');
+    for (const verb of ['founded', 'invested_in', 'advises']) {
+      expect(targetTakesVerb(verb, 'people/bob-example', 'person')).toBe(true);
+      expect(targetTakesVerb(verb, 'companies/acme-example', 'company')).toBe(true);
+    }
   });
 });

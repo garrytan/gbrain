@@ -285,10 +285,10 @@ export interface PageTrustLookup { ids?: readonly number[]; keys?: ReadonlyArray
 export interface PageTrustRow { id: number; source_id: string; slug: string; trust_tier: string; write_origin: unknown; flagged: boolean; guest: boolean; precedence: string; byId: boolean }
 /** `readRowTrustRows` input: a row table and the row ids to read. */
 export interface RowTrustLookup { table: 'facts' | 'takes' | 'timeline_entries'; ids: readonly number[] }
-/** One fact, take or timeline row's trust fields; `flagged` marks an activation-suppressed row, `contested` its first pending supersede proposal (`tp<id>:challenger|challenged`, never set on a timeline row), `precedence` a fact's source class, or `approved` when it came from an allowed-claims page (eligibility/precedence.ts, C3; null on a take or timeline row). */
-export interface RowTrustRow { id: number; trust_tier: string; write_origin: unknown; flagged: boolean; contested: string | null; precedence: string | null }
-/** A live page with its frontmatter aliases and knowledge revision (`listLinkPageMetadata`). */
-export interface LinkPageMetadataRow { slug: string; source_id: string; type: string; title: string; aliases?: unknown; knowledge_revision: string }
+/** One fact, take or timeline row's trust fields; `flagged` marks an activation-suppressed row, `contested` its first pending supersede proposal (`tp<id>:challenger|challenged`, never set on a timeline row), `precedence` a fact's source class, or `approved` when it came from an allowed-claims page (eligibility/precedence.ts, C3; null on a take or timeline row); `fenced` marks a fact row that carries a non-null row_num (markdown ## Facts fence row) and `source_markdown_slug` its stored facts page slug (GST-5461, facts reads only). */
+export interface RowTrustRow { id: number; trust_tier: string; write_origin: unknown; flagged: boolean; contested: string | null; precedence: string | null; fenced?: boolean; source_markdown_slug?: string | null }
+/** A live page with its frontmatter aliases, page_aliases rows, person identity and classification frontmatter, and knowledge revision (`listLinkPageMetadata`). */
+export interface LinkPageMetadataRow { slug: string; source_id: string; type: string; title: string; aliases?: unknown; page_aliases?: unknown; email?: unknown; emails?: unknown; subtype?: unknown; legacy_type?: unknown; category?: unknown; source_type?: unknown; tags?: unknown; knowledge_revision: string }
 /** One stored non-event timeline row (`listStoredTimelineRows`); `date` is `YYYY-MM-DD`. */
 export interface StoredTimelineRow { id: number; date: string; source: string; summary: string; detail: string | null }
 /** A page and the knowledge revision `filterPagesAtRevision` checks it is still at. */
@@ -2132,8 +2132,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   hasSegmentedHistory(pageId: number): Promise<boolean>;
   /** The live page of a source holding the meeting (frontmatter `meeting_id`), lowest id first; null when none (SQL in engine-sql/meeting-pages.ts). */
   readMeetingPage(sourceId: string, meetingId: string): Promise<import('./engine-sql/meeting-pages.ts').MeetingPageRow | null>;
-  /** At most two live person pages of a source an attendee name can mean: by slug, lower(title) or a lower(alias) (SQL in engine-sql/attendance-pages.ts). */
-  listAttendanceMatches(sourceId: string, slugs: readonly string[], name: string): Promise<string[]>;
+  /** The live person pages of a source one attendee entry can mean: by slug, folded or lower(title)/alias (frontmatter aliases and page_aliases), or by a frontmatter email; best matches first, each row saying by_email/exact/has_email (SQL in engine-sql/attendance-pages.ts). */
+  listAttendanceMatches(sourceId: string, slugs: readonly string[], query: import('./engine-sql/attendance-pages.ts').AttendanceMatchQuery): Promise<import('./engine-sql/attendance-pages.ts').AttendanceMatchRow[]>;
   /** Stamps a source's first connector sync attempt once (`seed` for a new state row); false for an unknown source (SQL in engine-sql/connector-attempts.ts). */
   recordConnectorSyncAttempt(sourceId: string, at: string, seed: readonly unknown[]): Promise<boolean>;
   /** Writes an unmanaged connector's cursor row, keeping its last run when `record` has no `last_run` key (SQL in engine-sql/connector-db-cursor.ts). */

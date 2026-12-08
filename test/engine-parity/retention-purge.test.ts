@@ -281,7 +281,9 @@ describe('engine parity: the retention purge bookkeeping', () => {
   });
 
   parityTest('a retention purge of an unmanaged brain removes the expired tombstones and keeps the parked origin and the downgrade', {
-    methods: ['putPage', 'softDeletePage', 'readLivePageIdBySlug', 'upsertDerivedOriginPark', 'purgeDeletedPages', 'listExpiredPageIds',
+    // master's bulk-purge breaker binds the coordinated purge to the previewed set, so the approval read is
+    // listExpiredPages (filtered by the breaker), never listExpiredPageIds.
+    methods: ['putPage', 'softDeletePage', 'readLivePageIdBySlug', 'upsertDerivedOriginPark', 'purgeDeletedPages', 'listExpiredPages',
       'listExpiringOriginPages', 'releaseStaleOriginParkHolds', 'pruneOwedPurgeRecords', 'listOwedPurgeRecords', 'getPage'],
   }, async (engine, backend) => {
     const ids: Record<string, number> = {};

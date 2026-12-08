@@ -853,7 +853,7 @@ async function runThinClientRouted(
       if (op.name === 'known_names') throw await knownNamesRemoteError(cfg, e, timeoutMs);
       if (op.name !== 'get_page') throw e;
       const { printPagedPage, remoteErrorCode, wantsWholePage } = await import('./page-render.ts');
-      if (remoteErrorCode(e) !== 'page_too_large_for_inline' || !wantsWholePage(params)) throw e;
+      if (remoteErrorCode(e) !== 'page_too_large_for_inline' || !wantsWholePage(params, e)) throw e;
       await printPagedPage(async p => unpackToolResult(await callRemoteTool(cfg, 'get_page', p, { timeoutMs, signal: sigintController.signal })), params, writeStdoutFinal);
       return null;
     }));
@@ -1599,7 +1599,7 @@ export function formatResult(
       const answerId = typeof meta?.answer_id === 'string' ? meta.answer_id : undefined;
       if (answerId && results.length > 0) process.stderr.write(`answer: ${answerId} (rate with: gbrain rate ${answerId} 1-5)\n`);
       const capLine = pageCapLine(meta, '--limit'), savedFacts: string = require('../mcp/saved-facts-notice.ts').cliSavedFacts(getCliOptions().room === undefined ? meta : null, params.json === true); // --room marks no saved fact, so none prints
-      for (const line of [capLine, require('../core/search/keyword-count-text.ts').cliKeywordCountLine(results, meta)]) if (line) process.stderr.write(line + '\n'); // #9412: the literal keyword count
+      for (const line of [capLine, require('../core/search/keyword-count-text.ts').cliKeywordCountLine(results, meta), require('../core/search/term-evidence.ts').cliTermEvidenceLine(meta)]) if (line) process.stderr.write(line + '\n'); // #9412 + GST-5393
       if (params.json === true) {
         const incompleteNotice = retrievalIncompleteLine(meta);
         if (incompleteNotice) process.stderr.write(incompleteNotice);

@@ -21,7 +21,8 @@
 //! Keys: none of its own. It reads the source, page, timeline, fact, take, trust proposal and
 //! write-gate receipt records.
 
-use crate::cli_reads::pg_text::jsonb_value;
+use crate::aliases::page_alias_rows;
+use crate::cli_reads::pg_text::{fm_text, jsonb_value};
 use crate::env::iso;
 use crate::error::{Result, StoreError};
 use crate::facts::read_fact;
@@ -119,9 +120,18 @@ pub struct RowTrustRow {
     /// A fact's class of source, or `approved` when it came from an allowed-claims page
     /// (`cli_reads/precedence.rs`); none on a take or timeline row.
     pub precedence: Option<String>,
+    /// `fenced`: a fact row that carries a non-null `row_num` (a markdown ## Facts fence row,
+    /// GST-5461); facts reads only, absent on a take or timeline row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fenced: Option<bool>,
+    /// `source_markdown_slug`: a fact row's stored facts page slug, facts reads only (null when the
+    /// row sits on no facts page); absent on a take or timeline row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_markdown_slug: Option<Option<String>>,
 }
 
-/// A live page with its aliases and knowledge revision (`listLinkPageMetadata`).
+/// A live page with its frontmatter aliases, `page_aliases` rows, person identity and classification
+/// frontmatter, and knowledge revision (`listLinkPageMetadata`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LinkPageMetadataRow {
     pub slug: String,
@@ -130,6 +140,18 @@ pub struct LinkPageMetadataRow {
     pub page_type: String,
     pub title: String,
     pub aliases: Value,
+    /// The `page_aliases` rows as `jsonb_agg(alias_norm)` (`aliases.rs`): one entry per
+    /// `(alias_norm, origin)` row, null when the page has none.
+    pub page_aliases: Value,
+    /// Person identity frontmatter (`frontmatter->>'email'` and `frontmatter->'emails'`).
+    pub email: Option<String>,
+    pub emails: Value,
+    /// Classification frontmatter (`subtype`, `legacy_type`, `category`, `source_type`, `tags`).
+    pub subtype: Option<String>,
+    pub legacy_type: Option<String>,
+    pub category: Option<String>,
+    pub source_type: Option<String>,
+    pub tags: Value,
     pub knowledge_revision: String,
 }
 
@@ -187,15 +209,39 @@ fn trust_row(read: &dyn KvRead, page: &PageRecord, by_id: bool) -> Result<PageTr
     })
 }
 
-fn link_page_metadata_row(p: PageRecord) -> LinkPageMetadataRow {
-    LinkPageMetadataRow {
+/// `frontmatter->>key`: the text of a string, the JSON text of any other non-null value; null for a
+/// missing key or a JSON null (`fm_text`, PGLite's table).
+fn frontmatter_text(fm: &Map<String, Value>, key: &str) -> Option<String> {
+    fm_text(fm, key)
+}
+
+fn link_page_metadata_row(read: &dyn KvRead, p: PageRecord) -> Result<LinkPageMetadataRow> {
+    let page_aliases = page_alias_rows(read, &p.source_id, &p.slug)?;
+    Ok(LinkPageMetadataRow {
         aliases: p.frontmatter.get("aliases").cloned().unwrap_or(Value::Null),
+        page_aliases: if page_aliases.is_empty() {
+            Value::Null
+        } else {
+            Value::Array(
+                page_aliases
+                    .into_iter()
+                    .map(|(alias_norm, _)| Value::String(alias_norm))
+                    .collect(),
+            )
+        },
         slug: p.slug,
         source_id: p.source_id,
         page_type: p.page_type,
         title: p.title,
+        email: frontmatter_text(&p.frontmatter, "email"),
+        emails: p.frontmatter.get("emails").cloned().unwrap_or(Value::Null),
+        subtype: frontmatter_text(&p.frontmatter, "subtype"),
+        legacy_type: frontmatter_text(&p.frontmatter, "legacy_type"),
+        category: frontmatter_text(&p.frontmatter, "category"),
+        source_type: frontmatter_text(&p.frontmatter, "source_type"),
+        tags: p.frontmatter.get("tags").cloned().unwrap_or(Value::Null),
         knowledge_revision: p.knowledge_revision,
-    }
+    })
 }
 
 fn live(page: &PageRecord) -> bool {
@@ -335,13 +381,18 @@ impl Store {
         }
         let wanted: BTreeSet<u64> = lookup.ids.iter().copied().collect();
         let read = self.read()?;
-        let mut found: Vec<(u64, RowTrust, Option<String>)> = Vec::new();
+        let mut found: Vec<(
+            u64,
+            RowTrust,
+            Option<String>,
+            Option<(bool, Option<String>)>,
+        )> = Vec::new();
         match table {
             "timeline_entries" if !wanted.is_empty() => {
                 let mut failure = None;
                 scan_prefix(&*read, &[keys::TIMELINE], false, &mut |_, v| {
                     match serde_json::from_slice::<TimelineRecord>(v) {
-                        Ok(r) if wanted.contains(&r.id) => found.push((r.id, r.trust, None)),
+                        Ok(r) if wanted.contains(&r.id) => found.push((r.id, r.trust, None, None)),
                         Ok(_) => {}
                         Err(e) => failure = Some(StoreError::from(e)),
                     }
@@ -350,7 +401,7 @@ impl Store {
                 if let Some(e) = failure {
                     return Err(e);
                 }
-                found.sort_by_key(|(id, _, _)| *id);
+                found.sort_by_key(|(id, _, _, _)| *id);
             }
             "facts" => {
                 for &id in &wanted {
@@ -364,14 +415,19 @@ impl Store {
                             &f.source_id,
                             f.source_markdown_slug.as_deref(),
                         )?;
-                        found.push((id, trust, Some(precedence.to_owned())));
+                        found.push((
+                            id,
+                            trust,
+                            Some(precedence.to_owned()),
+                            Some((f.row_num.is_some(), f.source_markdown_slug.clone())),
+                        ));
                     }
                 }
             }
             "takes" => {
                 for &id in &wanted {
                     if let Some(t) = read_take(&*read, id)? {
-                        found.push((id, t.trust, None));
+                        found.push((id, t.trust, None, None));
                     }
                 }
             }
@@ -379,7 +435,7 @@ impl Store {
         }
         found
             .into_iter()
-            .map(|(id, trust, precedence)| {
+            .map(|(id, trust, precedence, facts)| {
                 let tier = trust.tier();
                 let contested = match (table, i64::try_from(id)) {
                     ("timeline_entries", _) | (_, Err(_)) => None,
@@ -394,6 +450,8 @@ impl Store {
                     flagged: crate::trust::activation_suppressed(&*read, table, id, tier)?,
                     contested,
                     precedence,
+                    fenced: facts.as_ref().map(|(fenced, _)| *fenced),
+                    source_markdown_slug: facts.map(|(_, slug)| slug),
                 })
             })
             .collect()
@@ -415,7 +473,11 @@ impl Store {
             .filter(|p| live(p) && source_id.is_none_or(|s| p.source_id == s))
             .collect();
         pages.sort_by(|a, b| (&a.source_id, &a.slug).cmp(&(&b.source_id, &b.slug)));
-        Ok(pages.into_iter().map(link_page_metadata_row).collect())
+        let mut rows = Vec::with_capacity(pages.len());
+        for page in pages {
+            rows.push(link_page_metadata_row(&*read, page)?);
+        }
+        Ok(rows)
     }
 
     /// The live pages of `source_id` whose slug is in `slugs`, by slug (byte order); a slug given
@@ -433,7 +495,7 @@ impl Store {
             if let Some(page) = read_page(&*read, source_id, slug)?
                 && live(&page)
             {
-                rows.push(link_page_metadata_row(page));
+                rows.push(link_page_metadata_row(&*read, page)?);
             }
         }
         Ok(rows)

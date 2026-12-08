@@ -555,6 +555,7 @@ src/core/engine-sql/repair-page-scans.ts	listOriginClaimants	sql	STREAM	#6948 tw
 src/core/persistence/overwritten-edits.ts	CONTENT_COLUMNS	sql	STREAM	selects body_storage beside the inline body columns; a segmented version or page has NULL bodies and its overwrite is reported unknown (reason segmented), never compared or restored
 src/core/persistence/overwritten-edits.ts	overwriteContent	field	STREAM	returns null for a segmented row (body_storage segmented or NULL compiled_truth); the scan reports that overwrite unknown (reason segmented)
 src/core/persistence/overwritten-edits.ts	overwriteDigest	field	STREAM	inline content only: called on overwriteContent results, which are null for a segmented row
+src/core/persistence/page-advisories.ts	scanDanglingLinksForCommittedWrite	field	INLINE	segmented pages are skipped via isSegmentedPage before reading inline body fields
 src/core/persistence/page-advisories.ts	lineGrammarAdvisory	field	STREAM	
 src/core/persistence/page-advisories.ts	preparePageAdvisories	field	STREAM	
 src/core/persistence/page-append.ts	prepareAppendMutation	field	SEGW	inline append, or a segmented page the splice declined within PAGE_MAX_BYTES (materializedSnapshot); over it the append refuses page_body_segmented
@@ -562,6 +563,7 @@ src/core/persistence/page-append.ts	regionTail	field	INLINE	inline branch; a seg
 src/core/persistence/page-append.ts	splicedPageFile	call:serializePageToMarkdown	NONE	serializes the frontmatter head with an empty body; the body streams from the segments
 src/core/persistence/page-append.ts	prepareAppendMutation	call:serializePageToMarkdown	SEGW	inline append, or a segmented page the splice declined within PAGE_MAX_BYTES (materializedSnapshot); over it the append refuses page_body_segmented
 src/core/persistence/page-edit.ts	applyPageEdits	field	SEGW	within's stored-offset mapping on the materialized snapshot, as pageSegments; a segmented page takes prepareSegmentedEditMutation first
+src/core/persistence/page-edit.ts	applyPageSectionEdit	field	SEGW	inline section edit on materialized snapshot; segmented pages take prepareSegmentedEditMutation -> locateSegmentedSectionEdit first
 src/core/persistence/page-edit.ts	assertSegmentedFencesCompile	field	NONE	the fields hold only the stored fence text laid out at its lines (scanCanonicalFences input); no page body is read
 src/core/persistence/page-edit.ts	pageSegments	field	SEGW	
 src/core/persistence/page-edit.ts	prepareSegmentedEditMutation	call:serializePageToMarkdown	NONE	serializes the frontmatter head with an empty body; the body streams from the segments

@@ -339,6 +339,7 @@ impl Store {
                     let preferred = row.source != q.preferred_source;
                     out.push((slug, preferred, row.id, json!({
                         "slug": slug, "source": row.source, "source_session": row.source_session,
+                        "context": row.context,
                     })));
                 }
             }

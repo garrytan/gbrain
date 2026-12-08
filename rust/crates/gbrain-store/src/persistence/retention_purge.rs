@@ -37,7 +37,8 @@ const PARK_OP: &str = "derived-origin-park";
 const IDENTITY_DOWNGRADE_OP: &str = "sync-identity-downgrade";
 const HOUR_US: f64 = 3_600_000_000.0;
 
-/// One managed purge candidate (`listManagedPurgeCandidates`).
+/// One managed purge candidate (`listManagedPurgeCandidates`); `store_pages` is the count of every
+/// `pages` row (deleted ones included), the `(SELECT COUNT(*)::int FROM pages)` subselect.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ManagedPurgeCandidate {
     pub id: u64,
@@ -45,6 +46,7 @@ pub struct ManagedPurgeCandidate {
     pub slug: String,
     pub cutoff: String,
     pub deleted_us: String,
+    pub store_pages: u64,
 }
 
 /// One parked origin a manual purge counts as released (`listReleasedPurgeOrigins`); `deleted_at` is ISO text.
@@ -536,6 +538,7 @@ impl Store {
                 slug: page.slug.clone(),
                 cutoff: cutoff_text.clone(),
                 deleted_us: deleted_us(page).unwrap_or_default(),
+                store_pages: all.len() as u64,
             })
             .collect())
     }

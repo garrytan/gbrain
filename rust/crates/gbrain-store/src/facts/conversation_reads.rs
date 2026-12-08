@@ -72,6 +72,7 @@ use super::{
 };
 use crate::Store;
 use crate::aliases::read_slug_alias;
+use crate::cli_reads::pg_text::pg_lower;
 use crate::cli_reads::reads::retired;
 use crate::env::{is_uuid, parse_iso};
 use crate::error::{Result, StoreError};
@@ -132,6 +133,130 @@ pub struct PagesToExtractArgs {
     pub source_id: String,
     pub page_types: Vec<String>,
     pub force: bool,
+    /// GST-5464: with `excludeCron` on, cron-run pages leave the backlog unless their normalized
+    /// cron job is in `allowedCronJobs` (`cronExcludedPageSql`, noise-scrubber-config.ts).
+    pub exclude_cron: Option<bool>,
+    pub allowed_cron_jobs: Option<Vec<String>>,
+}
+
+/// `frontmatter->'transcript_archive'` as an object; any other JSON answers SQL NULL for the
+/// nested `->>'key'`.
+fn transcript_archive(page: &PageHead) -> Option<&Map<String, Value>> {
+    page.frontmatter
+        .get("transcript_archive")
+        .and_then(Value::as_object)
+}
+
+/// `frontmatter->'transcript_archive'->>key`: the JSON text of the key; `None` for SQL NULL (a
+/// missing key or a JSON null, or a transcript_archive that is not an object).
+fn archive_text(page: &PageHead, key: &str) -> Option<String> {
+    match transcript_archive(page)?.get(key)? {
+        Value::Null => None,
+        Value::String(s) => Some(s.clone()),
+        Value::Bool(b) => Some(b.to_string()),
+        other => Some(other.to_string()),
+    }
+}
+
+/// `normalizeCronJobSlug` as `cronExcludedPageSql` normalizes: lowercase and trim, every character
+/// outside `[a-z0-9._-]` to `-`, runs of `-` collapsed, edge `-`s trimmed away.
+fn normalize_cron_job(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut dash = false;
+    for c in pg_lower(raw.trim_matches(' ')).chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-') {
+            dash = c == '-';
+            out.push(c);
+        } else if !dash {
+            out.push('-');
+            dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// `[0-9a-f]{8}`, lowercase hex only (the SQL pattern is case-sensitive).
+fn is_hex8(s: &str) -> bool {
+    s.len() == 8 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A `YYYY-MM-DD` date segment (`[0-9]{4}-[0-9]{2}-[0-9]{2}`).
+fn cron_slug_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            _ => c.is_ascii_digit(),
+        })
+}
+
+/// The `cron-<label>` label of a cron-run slug,
+/// `^conversations/openclaw/[0-9]{4}-[0-9]{2}-[0-9]{2}/cron-([^/]+?)-[0-9a-f]{8}(?:-p[0-9]+)?$`,
+/// the capture the (case-sensitive, anchored) SQL regex takes: the leftmost prefix of the tail
+/// after `cron-` that ends `-<8 hex>` with nothing or `-p<n>` before the end, `None` when the slug
+/// is not a cron-run slug.
+fn cron_slug_label(slug: &str) -> Option<&str> {
+    let rest = slug.strip_prefix("conversations/openclaw/")?;
+    let (date, tail) = rest.split_once('/')?;
+    if !cron_slug_date(date) || tail.contains('/') {
+        return None;
+    }
+    let label = tail.strip_prefix("cron-")?;
+    let bytes = label.as_bytes();
+    for i in 1..bytes.len() {
+        if bytes[i] != b'-' {
+            continue;
+        }
+        let Some(hex) = label.get(i + 1..i + 9) else {
+            break;
+        };
+        if !is_hex8(hex) {
+            continue;
+        }
+        let after = &label[i + 9..];
+        let page_suffix = after.is_empty()
+            || (after.starts_with("-p")
+                && after[2..].bytes().all(|b| b.is_ascii_digit())
+                && !after[2..].is_empty());
+        if page_suffix {
+            return Some(&label[..i]);
+        }
+    }
+    None
+}
+
+/// The cron-run arm of `cronExcludedPageSql` (`detectOpenClawCronPage`): an `openclaw` harness with
+/// a stored cron job, or a cron-run slug.
+fn cron_run_page(page: &PageHead) -> bool {
+    if archive_text(page, "harness").as_deref() != Some("openclaw") {
+        return false;
+    }
+    transcript_archive(page)
+        .and_then(|a| a.get("cron_job"))
+        .is_some_and(|v| !v.is_null())
+        || cron_slug_label(&page.slug).is_some()
+}
+
+/// Whether the page escapes the cron exclusion: its normalized `cron_job` frontmatter is in
+/// `allowed`, or, when the frontmatter carries no cron job, its slug's lowercased `cron-<label>`
+/// label (1..=22 characters) is (`cronExcludedPageSql`'s allowed arm).
+fn cron_job_allowed(page: &PageHead, allowed: &[String]) -> bool {
+    if allowed.is_empty() {
+        return false;
+    }
+    match archive_text(page, "cron_job") {
+        Some(job) => {
+            let norm = normalize_cron_job(&job);
+            !norm.is_empty() && allowed.iter().any(|a| *a == norm)
+        }
+        None => match cron_slug_label(&page.slug) {
+            Some(label) => {
+                let label = pg_lower(label);
+                (1..=22).contains(&label.chars().count()) && allowed.iter().any(|a| *a == label)
+            }
+            None => false,
+        },
+    }
 }
 
 /// `listClearedRelinkedFacts`: the page, the claims to read (all when absent) and the active
@@ -260,6 +385,9 @@ struct PageHead {
     page_type: String,
     #[serde(default)]
     deleted_at_us: Option<i64>,
+    /// The frontmatter: the cron exclusion reads `transcript_archive` (GST-5464).
+    #[serde(default)]
+    frontmatter: crate::jsonb_exact::Exact<Map<String, Value>>,
 }
 
 /// The pages of a source, decoded as [`PageHead`].
@@ -438,15 +566,22 @@ impl Store {
         }))
     }
 
-    /// `countConversationPagesToExtract(sourceId, pageTypes, force)`.
+    /// `countConversationPagesToExtract(sourceId, pageTypes, force, cron)`; with `excludeCron` on,
+    /// cron-run pages leave the backlog unless their normalized cron job is in `allowedCronJobs`
+    /// (GST-5464, `cronExcludedPageSql`).
     pub fn count_conversation_pages_to_extract(&self, a: &PagesToExtractArgs) -> Result<i64> {
         if a.source_id.contains('\0') {
             return Ok(0);
         }
+        let exclude_cron = a.exclude_cron.unwrap_or(false);
+        let allowed: &[String] = a.allowed_cron_jobs.as_deref().unwrap_or(&[]);
         let read = self.read()?;
         let mut n = 0;
         for page in source_pages(&*read, &a.source_id)? {
             if page.deleted_at_us.is_some() || !a.page_types.contains(&page.page_type) {
+                continue;
+            }
+            if exclude_cron && cron_run_page(&page) && !cron_job_allowed(&page, allowed) {
                 continue;
             }
             let done = !a.force

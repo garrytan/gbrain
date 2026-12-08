@@ -493,6 +493,7 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
       ...(localFederated ? { localFederatedSourceIds: localFederated } : {}),
       metaHook: getBrainHotMemoryMeta,
       ...(ctx.noticeLedger ? { noticeLedger: ctx.noticeLedger } : {}),
+      ...(ctx.advisoryDedup ? { advisoryDedup: ctx.advisoryDedup } : {}),
       // MEMORY_VERBS v1: fail-closed surface enforcement + usage attribution.
       ...(surfaceAllowedOps ? { allowedOps: surfaceAllowedOps } : {}),
       surface,

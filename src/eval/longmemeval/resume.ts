@@ -16,6 +16,7 @@
  * INVARIANT: pure given its inputs (file reads are the only I/O; no engine).
  */
 
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import {
   addRowToBucket,
@@ -55,6 +56,72 @@ export function readJsonlRows(path: string): Array<Record<string, unknown>> {
     }
   }
   return out;
+}
+
+/** Compact content fingerprint for a single LongMemEval question + its haystack. */
+export function questionContentFingerprint(q: {
+  question?: unknown;
+  question_type?: unknown;
+  question_date?: unknown;
+  answer?: unknown;
+  answer_session_ids?: unknown;
+  haystack_session_ids?: unknown;
+  haystack_dates?: unknown;
+  haystack_sessions?: unknown;
+}): string {
+  return createHash('sha256')
+    .update(JSON.stringify([
+      q.question ?? '',
+      q.question_type ?? '',
+      q.question_date ?? '',
+      q.answer ?? '',
+      q.answer_session_ids ?? [],
+      q.haystack_session_ids ?? [],
+      q.haystack_dates ?? [],
+      q.haystack_sessions ?? [],
+    ]))
+    .digest('hex')
+    .slice(0, 16);
+}
+
+/**
+ * Verify prior resume rows came from matching question content (not a different
+ * dataset that happens to share question_ids). Tolerates legitimate subset-to-full
+ * resumes (identical per-question fingerprints) and legacy pre-stamp files unless
+ * a prior summary of the same dataset size carried a different dataset_sha256.
+ */
+export function checkResumeQuestionContent(
+  rows: ReadonlyArray<Record<string, unknown>>,
+  fingerprintByQid: ReadonlyMap<string, string>,
+  selectedQuestionIds: ReadonlySet<string>,
+  currentDatasetSha256?: string,
+): string | null {
+  let mismatched = 0;
+  let unstamped = 0;
+  for (const row of rows) {
+    if (!isScoredQuestionRow(row)) continue;
+    const qid = row.question_id as string;
+    if (!selectedQuestionIds.has(qid)) continue;
+    const expected = fingerprintByQid.get(qid);
+    if (!expected) continue;
+    if (typeof row.question_fingerprint !== 'string') { unstamped++; continue; }
+    if (row.question_fingerprint !== expected) mismatched++;
+  }
+  let summaryMismatch = false;
+  if (mismatched === 0 && unstamped > 0 && currentDatasetSha256) {
+    for (const row of rows) {
+      if (row.kind !== 'by_type_summary') continue;
+      const rc = row.run_config as { dataset_sha256?: unknown; dataset_questions?: unknown } | undefined;
+      if (typeof rc?.dataset_sha256 === 'string' && rc.dataset_sha256 !== currentDatasetSha256 && rc.dataset_questions === fingerprintByQid.size) {
+        summaryMismatch = true;
+      }
+    }
+  }
+  if (mismatched === 0 && !summaryMismatch) return null;
+  const parts: string[] = [];
+  if (mismatched > 0) parts.push(`${mismatched} question fingerprint(s) differ`);
+  if (summaryMismatch) parts.push('prior dataset_sha256 differs');
+  return `[longmemeval] resume: dataset mismatch (${parts.join(', ')}).`;
 }
 
 /** A per-question row (not a summary, not an error row awaiting retry). */

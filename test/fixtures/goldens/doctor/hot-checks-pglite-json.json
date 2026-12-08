@@ -592,7 +592,7 @@
                 "explicit_retention_days": null,
                 "over_target": false,
                 "target_bytes": 8589934592,
-                "used_bytes": 201398
+                "used_bytes": "<volatile>"
               },
               "inspected": 2,
               "outstanding": [],
@@ -602,7 +602,7 @@
               "verify": "gbrain doctor --only persistence_capacity --json"
             },
             "elapsed_ms": "<volatile>",
-            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds 201398 reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
+            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds <reserved-bytes> reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
             "name": "persistence_capacity",
             "priority": "hygiene",
             "status": "ok"
@@ -4441,6 +4441,32 @@
             "status": "ok"
           },
           {
+            "category": "brain",
+            "details": {
+              "checked": 0,
+              "confirmed": [],
+              "docs": "docs/guides/checkpoint-compaction.md"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No tracked compiled summaries.",
+            "name": "compiled_context_withdrawal_stale",
+            "priority": "p0",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "checked": 0,
+              "docs": "docs/guides/checkpoint-compaction.md",
+              "issues": []
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No compiled summary hygiene issues.",
+            "name": "compiled_context_withdrawal_hygiene",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
             "category": "ops",
             "details": {
               "consumers": [],
@@ -6691,7 +6717,7 @@
                 "explicit_retention_days": null,
                 "over_target": false,
                 "target_bytes": 8589934592,
-                "used_bytes": 201398
+                "used_bytes": "<volatile>"
               },
               "inspected": 2,
               "outstanding": [],
@@ -6701,7 +6727,7 @@
               "verify": "gbrain doctor --only persistence_capacity --json"
             },
             "elapsed_ms": "<volatile>",
-            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds 201398 reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
+            "message": "No cumulative write cap is set (the default), so receipt storage never refuses or pauses a write; it holds <reserved-bytes> reserved bytes, and receipts not yet compacted are under the housekeeping target of 8589934592.",
             "name": "persistence_capacity",
             "priority": "hygiene",
             "status": "ok"
@@ -10548,6 +10574,32 @@
             "elapsed_ms": "<volatile>",
             "message": "Core memory is off (opt-in). If the user wants a profile loaded in every session: gbrain config set memory.core.enabled true, then gbrain core init.",
             "name": "core_memory",
+            "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "checked": 0,
+              "confirmed": [],
+              "docs": "docs/guides/checkpoint-compaction.md"
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No tracked compiled summaries.",
+            "name": "compiled_context_withdrawal_stale",
+            "priority": "p0",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
+              "checked": 0,
+              "docs": "docs/guides/checkpoint-compaction.md",
+              "issues": []
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No compiled summary hygiene issues.",
+            "name": "compiled_context_withdrawal_hygiene",
             "priority": "hygiene",
             "status": "ok"
           },

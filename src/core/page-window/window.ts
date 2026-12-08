@@ -7,6 +7,7 @@
  * long line still pages.
  */
 import { createHash } from 'node:crypto';
+import { stepCodeFence } from '../fence-scan.ts';
 
 /**
  * Default window size: about 10k tokens of English (four bytes a token), which
@@ -241,7 +242,7 @@ export function clip(text: string, max: number): string {
  */
 export function pageOutline(buf: Buffer, from = 0, limit = DEFAULT_OUTLINE_LIMIT): PageOutline {
   const headings: Array<{ start: number; n: number; level: number; text: string }> = [];
-  let inFence = false;
+  let codeFence: string | null = null;
   let at = 0;
   let n = 1;
   while (at < buf.length) {
@@ -252,9 +253,11 @@ export function pageOutline(buf: Buffer, from = 0, limit = DEFAULT_OUTLINE_LIMIT
     while (k < end && k - at < 3 && buf[k] === 0x20) k++;
     const lead = buf[k];
     if (lead === 0x23 || lead === 0x60 || lead === 0x7e) {
-      const text = buf.subarray(at, nl === -1 ? end : nl).toString('utf8');
-      if (FENCE.test(text)) inFence = !inFence;
-      else if (!inFence) {
+      const rawText = buf.subarray(at, nl === -1 ? end : nl).toString('utf8');
+      const text = rawText.endsWith('\r') ? rawText.slice(0, -1) : rawText;
+      const step = stepCodeFence(text, codeFence);
+      codeFence = step.open;
+      if (!step.isFenceLine && codeFence === null) {
         const h = HEADING.exec(text);
         if (h) headings.push({ start: at, n, level: h[1].length, text: clip(h[2], HEADING_MAX_CHARS) });
       }

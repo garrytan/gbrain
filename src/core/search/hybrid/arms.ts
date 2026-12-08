@@ -11,6 +11,7 @@ import type { StageTimer } from '../stage-timings.ts';
 import { type PostFusionOpts, embedQueryBounded, lazyQueryEmbedDeadline } from '../hybrid.ts';
 import type { SearchOpts, SearchResult } from '../../types.ts';
 import { type VectorArm, pushVectorList } from '../fusion-lists.ts';
+import { DEFAULT_MAX_SUBQUERY_ARMS, runSubqueryLexicalArms, subqueryIdForIndex, type SubqueryLexicalArm } from '../subquery-rrf.ts';
 import { buildRelationalArm } from '../relational-recall.ts';
 import { isAmbiguousModalityQuery } from '../query-intent.ts';
 import { isDbAccessFailure } from '../../pg-access-classify.ts';
@@ -28,6 +29,8 @@ export interface LexicalArms {
   keywordResults: SearchResult[];
   titleResults: SearchResult[];
   exactLookupOpts: ExactLookupOpts;
+  /** Per-sub-query lexical arms (populated under search.subquery_fusion='max_rrf'). */
+  subqueryKeywordArms?: SubqueryLexicalArm[];
 }
 
 /**
@@ -46,7 +49,11 @@ export async function resolveEarlyModality(req: HybridRequest): Promise<Modality
 }
 
 /** Keyword + title FTS arms, fetched concurrently (fail-open per arm, rethrow when both hit a dead database). */
-export async function runLexicalArms(req: HybridRequest, earlyModality: ModalityMode): Promise<LexicalArms> {
+export async function runLexicalArms(
+  req: HybridRequest,
+  earlyModality: ModalityMode,
+  expandedQueries?: readonly string[],
+): Promise<LexicalArms> {
   const { engine, query, opts, searchOpts, identityTierOpts, degraded } = req;
   // Run keyword search (always available, no API key needed).
   //
@@ -123,7 +130,20 @@ export async function runLexicalArms(req: HybridRequest, earlyModality: Modality
   // FTS + title FTS); vector/relational arms are deliberately NOT marked.
   markKeywordHits(keywordResults);
   markKeywordHits(titleResults);
-  return { earlyModality, keywordResults, titleResults, exactLookupOpts };
+  let subqueryKeywordArms: SubqueryLexicalArm[] | undefined;
+  if (req.resolvedMode?.subquery_fusion === 'max_rrf') {
+    const q0Arm: SubqueryLexicalArm = { subqueryId: subqueryIdForIndex(0), query, role: 'original', list: keywordResults };
+    const variants = (expandedQueries ?? [])
+      .slice(1, DEFAULT_MAX_SUBQUERY_ARMS)
+      .map((q, idx) => ({ subqueryId: subqueryIdForIndex(idx + 1), query: q }));
+    const variantArms = await runSubqueryLexicalArms(engine, variants, searchOpts, {
+      earlyModality,
+      useCache: opts?.useCache,
+      degraded,
+    });
+    subqueryKeywordArms = [q0Arm, ...variantArms];
+  }
+  return { earlyModality, keywordResults, titleResults, exactLookupOpts, ...(subqueryKeywordArms ? { subqueryKeywordArms } : {}) };
 }
 
 /** Post-fusion boost options shared by all three return paths. */
@@ -276,21 +296,30 @@ export interface VectorSide {
  * relational arms. The side reads nothing they produce; it stamps its own
  * degraded list (and vector-pool sink) so the merge keeps the sequential order.
  */
-export function startVectorSide(req: HybridRequest, multimodalProviderProbe: string): VectorSide {
+export function startVectorSide(
+  req: HybridRequest,
+  multimodalProviderProbe: string,
+  preResolvedModality?: Awaited<ReturnType<typeof resolveModalityAndQueries>>,
+): VectorSide {
   const timer = req.timer.branch();
   const degraded: HybridRequest['degraded'] = [];
   const side: HybridRequest = { ...req, timer, degraded, searchOpts: { ...req.searchOpts, onVectorPoolMeta: vectorPoolMetaSink(req, degraded) } };
   const work = withUrgentSearchConnections(async () => {
-    const modality = await resolveModalityAndQueries(side);
+    const modality = preResolvedModality ?? await resolveModalityAndQueries(side);
     return { ...modality, ...await runVectorArms(side, { ...modality, multimodalProviderProbe }) };
   });
   return { work, timer, req: side };
 }
 
 /** Lexical then relational arms on the critical path; a failure waits for the vector side to settle before it is rethrown. */
-export async function runLexicalAndRelational(req: HybridRequest, earlyModality: ModalityMode, vectorSide: VectorSide | null) {
+export async function runLexicalAndRelational(
+  req: HybridRequest,
+  earlyModality: ModalityMode,
+  vectorSide: VectorSide | null,
+  expandedQueries?: readonly string[],
+) {
   try {
-    const lexical = await req.timer.stage('lexical', () => withUrgentSearchConnections(() => runLexicalArms(req, earlyModality)));
+    const lexical = await req.timer.stage('lexical', () => withUrgentSearchConnections(() => runLexicalArms(req, earlyModality, expandedQueries)));
     const relationalList = await req.timer.stage('relational', () => withUrgentSearchConnections(() => buildRelationalList(req)));
     return { lexical, relationalList };
   } catch (err) {
@@ -303,7 +332,7 @@ export async function runLexicalAndRelational(req: HybridRequest, earlyModality:
 export async function joinVectorSide(req: HybridRequest, side: VectorSide): Promise<Awaited<VectorSide['work']>> {
   const result = await req.timer.join(side.timer, side.work);
   for (const d of side.req.degraded) pushDegraded(req.degraded, d.stage, d.reason);
-  req.expansionApplied = side.req.expansionApplied;
+  req.expansionApplied = req.expansionApplied || side.req.expansionApplied;
   return result;
 }
 
@@ -470,7 +499,7 @@ export async function runVectorArms(
           }
         }
         // queries[0] is always the caller's query (expandQuery keeps it first).
-        textLists.forEach((list, i) => pushVectorList(vectorArms, list, i === 0 ? 'original' : 'variant'));
+        textLists.forEach((list, i) => pushVectorList(vectorArms, list, i === 0 ? 'original' : 'variant', subqueryIdForIndex(i)));
         // 'both' mode: also include the image-side list as another input to RRF.
         if (effectiveModality === 'both' && imageVectorList !== null) {
           pushVectorList(vectorArms, imageVectorList, 'image');
@@ -489,10 +518,11 @@ export async function runVectorArms(
       // fan-out and the searchVector fan-out so one variant's failure no
       // longer abandons the survivors (the query-vs-search asymmetry fix).
       const settled = await req.timer.stage('embed', () => Promise.allSettled(queries.map(q => embedOneQuery(q))));
-      const okEmbeds: Float32Array[] = [];
+      const okEmbeds: Array<{ emb: Float32Array; subqueryId: string; isOriginal: boolean }> = [];
       const embedFailures: unknown[] = [];
-      for (const s of settled) {
-        if (s.status === 'fulfilled') okEmbeds.push(s.value);
+      for (let qi = 0; qi < settled.length; qi++) {
+        const s = settled[qi]!;
+        if (s.status === 'fulfilled') okEmbeds.push({ emb: s.value, subqueryId: subqueryIdForIndex(qi), isOriginal: qi === 0 });
         else embedFailures.push(s.reason);
       }
       if (embedFailures.length > 0) {
@@ -520,21 +550,18 @@ export async function runVectorArms(
           queryEmbedding = null;
           pushDegraded(degraded, 'rescore_skipped', 'original_embed_failed');
         }
-        const vSettled = await req.timer.stage('vector', () => Promise.allSettled(okEmbeds.map(emb => engine.searchVector(emb, searchOpts))));
+        const vSettled = await req.timer.stage('vector', () => Promise.allSettled(okEmbeds.map(item => engine.searchVector(item.emb, searchOpts))));
         const okLists: SearchResult[][] = [];
         const okRoles: Array<'original' | 'variant'> = [];
+        const okSubqueryIds: string[] = [];
         let vFirstErr: unknown;
         let vFailed = 0;
         for (let i = 0; i < vSettled.length; i++) {
-          const s = vSettled[i];
+          const s = vSettled[i]!;
           if (s.status === 'fulfilled') {
             okLists.push(s.value);
-            // okEmbeds[0] is the ORIGINAL query only when its embed survived;
-            // the original role additionally requires its searchVector to
-            // have succeeded. Otherwise every survivor is a variant (they
-            // share the expansion budget — pre-registered original-missing
-            // behavior, fusion-lists.ts).
-            okRoles.push(i === 0 && originalOk ? 'original' : 'variant');
+            okRoles.push(okEmbeds[i]!.isOriginal && originalOk ? 'original' : 'variant');
+            okSubqueryIds.push(okEmbeds[i]!.subqueryId);
           } else {
             if (vFailed === 0) vFirstErr = s.reason;
             vFailed += 1;
@@ -551,7 +578,7 @@ export async function runVectorArms(
             r.modality = r.modality ?? 'text';
           }
         }
-        okLists.forEach((list, i) => pushVectorList(vectorArms, list, okRoles[i]));
+        okLists.forEach((list, i) => pushVectorList(vectorArms, list, okRoles[i]!, okSubqueryIds[i]));
         // 'both' mode: also include the image-side list as another input to
         // RRF — only when a text arm survived, matching the pre-wave shape
         // (a total text failure falls back to keyword-only either way).

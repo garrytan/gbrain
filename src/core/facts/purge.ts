@@ -436,7 +436,14 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
     if (prior) {
       assertReplayIntent(prior, intentDigest({ operation: PURGE_OPERATION, sourceId: p.sourceId, slug: prior.slug, callerIntent }));
       if (prior.state === 'committed') await continueDerivationPurges(ctx.engine, prior.source_id, { first: prior.id });
-      return { ...(prior.outcome ?? {}), request_id: prior.request_id, state: prior.state, replayed: true, ...await purgeCompletion(ctx.engine, prior) };
+      const replayedOut: Record<string, unknown> = { ...(prior.outcome ?? {}), request_id: prior.request_id, state: prior.state, replayed: true, ...await purgeCompletion(ctx.engine, prior) };
+      if (ctx.remote === false && prior.state === 'committed') {
+        const meta = (prior.outcome as { purge?: { subject?: string; visibility?: string } } | null)?.purge;
+        if (meta?.visibility === 'world') {
+          return attachPurgeStaleCompiledViews(ctx, prior.source_id, meta.subject ?? '*', prior.slug ? [prior.slug] : [], replayedOut);
+        }
+      }
+      return replayedOut;
     }
   }
   const target = await loadTarget(ctx.engine, p.id, p.sourceId);
@@ -588,6 +595,34 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
   if (sweepVerified && receipt.stores.some(s => s.store === 'page_segment_derivations' && s.status === 'incomplete')) {
     await recordDerivationPurge(ctx.engine, row.id, p.sourceId, committedPlan.pages.map(page => page.page_id), [target.fact, escapeFenceCell(target.fact)]);
   }
-  return { ...receipt, purge: (row.outcome as { purge?: unknown } | null)?.purge, request_id: row.request_id, state: row.state, similar_active: similar,
+  const result: Record<string, unknown> = { ...receipt, purge: (row.outcome as { purge?: unknown } | null)?.purge, request_id: row.request_id, state: row.state, similar_active: similar,
     ...await purgeCompletion(ctx.engine, row as WriteRequest, receipt) };
+  if (ctx.remote === false && target.visibility === 'world') {
+    return attachPurgeStaleCompiledViews(ctx, p.sourceId, committedPlan.subject, slugs, result);
+  }
+  return result;
+}
+
+/** Post-commit, local-only compiled-summary staleness check after a committed world fact purge. */
+async function attachPurgeStaleCompiledViews(
+  ctx: OperationContext,
+  sourceId: string,
+  subject: string,
+  pages: readonly string[],
+  response: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  if (ctx.remote !== false) return response;
+  try {
+    const { findStaleCompiledViewsForWithdrawal } = await import('../context/compiled-core.ts');
+    const stale = await findStaleCompiledViewsForWithdrawal(ctx.engine, {
+      sourceId,
+      subject,
+      visibility: 'world',
+      pages,
+    });
+    return stale.length > 0 ? { ...response, stale_compiled_views: stale } : response;
+  } catch {
+    // silent-read-ok: best-effort post-commit local compiled-view warning must never fail a committed purge
+    return response;
+  }
 }

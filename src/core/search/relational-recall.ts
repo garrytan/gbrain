@@ -132,7 +132,8 @@ async function scopeSources(engine: BrainEngine, opts: RelationalArmOpts): Promi
  *  never returns a meeting, so "Who attended <meeting title>?" needs its own
  *  exact-title tier. */
 function titleSeedTypes(parsed: RelationalQuery): string[] {
-  return parsed.direction === 'in' && parsed.linkTypes?.includes('attended') ? ['meeting', 'event'] : [];
+  return parsed.direction === 'in' && parsed.linkTypes?.includes('attended')
+    ? ['meeting', 'event', 'transcript', 'conversation', 'call'] : [];
 }
 
 /** Resolve a seed phrase to all in-scope (source_id, slug) pairs that

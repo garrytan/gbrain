@@ -27,6 +27,7 @@ import { pickCanonicalOrigin } from '../../persistence/origin-guard.ts';
 import { segmentedRevertRefusal } from '../../page-state/versions.ts';
 import type { CorpusSampleOpts, DomainBankRow, DomainBankSampleOpts, PageReadPolicy, PageReadScope } from '../../types.ts';
 import type { RestorableAtomRow } from '../../engine-sql/atom-restore-reads.ts';
+import type { AttendanceMatchQuery, AttendanceMatchRow } from '../../engine-sql/attendance-pages.ts';
 import type { MovedPageRow } from '../../engine-sql/moved-page-reads.ts';
 import type { StaleAtomRow } from '../../engine-sql/stale-atom-reads.ts';
 import type { PageDateFieldsByIdRow, PageDateFieldsRow, PageRefRow, RelationalPageRow } from '../../engine-sql/relational-reads.ts';
@@ -425,9 +426,9 @@ export const listLivePagesByFileName: StoreMember<[sourceId: string, excludeId: 
 export const readMeetingPage: StoreMember<[sourceId: string, meetingId: string], MeetingPageRow | null> = (brain, sourceId, meetingId) =>
   storeCall({ member: 'readMeetingPage', sourceId }, () => brain.readMeetingPage(sourceId, meetingId)) as Promise<MeetingPageRow | null>;
 
-/** At most two live person pages of the source an attendee name can mean (engine-sql/attendance-pages.ts; meeting_pages.rs). */
-export const listAttendanceMatches: StoreMember<[sourceId: string, slugs: readonly string[], name: string], string[]> = (brain, sourceId, slugs, name) =>
-  storeCall({ member: 'listAttendanceMatches', sourceId }, () => brain.listAttendanceMatches(sourceId, [...slugs], name)) as Promise<string[]>;
+/** The live person pages of the source one attendee entry can mean, best matches first (engine-sql/attendance-pages.ts; meeting_pages.rs). */
+export const listAttendanceMatches: StoreMember<[sourceId: string, slugs: readonly string[], query: AttendanceMatchQuery], AttendanceMatchRow[]> = (brain, sourceId, slugs, query) =>
+  storeCall({ member: 'listAttendanceMatches', sourceId }, () => brain.listAttendanceMatches(sourceId, [...slugs], query)) as Promise<AttendanceMatchRow[]>;
 
 export const listLivePagesSharingFrontmatterId: StoreMember<[sourceId: string, pageId: number], string[]> = (brain, sourceId, pageId) => {
   wholeNumber('listLivePagesSharingFrontmatterId', 'a page id', pageId);

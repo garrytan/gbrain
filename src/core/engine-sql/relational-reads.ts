@@ -99,8 +99,13 @@ export async function readPageSynopses(exec: LegacyUnscopedRead, refs: readonly 
  * seed when entity resolution only slugified the phrase.
  */
 export async function readSeedTitleSlugs(exec: LegacyUnscopedRead, sourceId: string, types: readonly string[], title: string, privacy: ResolverPrivacy = 'none'): Promise<string[]> {
-  const { text, params } = renderFragment(sqlFragment`SELECT p.slug FROM pages p WHERE p.source_id = ${sourceId} AND p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} AND p.type = ANY(${[...types]}::text[])
-           AND lower(p.title) = lower(${title}) AND NOT ${trustedSql(retiredPageSql('p'))} ${retirementPrivacySql(privacy)} LIMIT 2`);
+  // GST-5469: a meeting or transcript type also matches the attendance origin pages (subtype/legacy_type meeting-like,
+  // or a meetings/-style slug) so a person mentioned by title in a transcript resolves to the person, not the meeting.
+  const attendanceMetaClause = types.includes('meeting')
+    ? " OR (type = 'source' AND (lower(COALESCE(frontmatter->>'subtype','')) IN ('meeting','transcript','call') OR lower(COALESCE(frontmatter->>'legacy_type','')) IN ('meeting','transcript','call') OR lower(slug) LIKE 'meetings/%' OR lower(slug) LIKE 'meeting/%' OR lower(slug) LIKE 'transcripts/%' OR lower(slug) LIKE 'transcript/%' OR lower(slug) LIKE 'calls/%')) OR (type = 'note' AND lower(COALESCE(frontmatter->>'legacy_type','')) IN ('meeting','transcript','call'))"
+    : '';
+  const { text, params } = renderFragment(sqlFragment`SELECT p.slug FROM pages p WHERE p.source_id = ${sourceId} AND p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} AND (p.type = ANY(${[...types]}::text[])${trustedSql(attendanceMetaClause)})
+           AND lower(p.title) = lower(${title}) AND NOT ${trustedSql(retiredPageSql('p'))} ${retirementPrivacySql(privacy, 'p')} LIMIT 2`);
   const rows = await exec.executeRaw<{ slug: string }>(text, params);
   return rows.map(row => row.slug);
 }

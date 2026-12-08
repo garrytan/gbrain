@@ -95,12 +95,16 @@ export async function readPrincipalCounters(raw: EngineRawRead, key: string): Pr
 }
 
 /** Live pages of the given types in a source that a run would extract: all of them with `force`, else those with no active outcome row. */
-export async function countConversationPagesToExtract(raw: EngineRawRead, sourceId: string, pageTypes: string[], force: boolean): Promise<number> {
+export async function countConversationPagesToExtract(raw: EngineRawRead, sourceId: string, pageTypes: string[], force: boolean,
+  cron: { exclude: boolean; allowedJobs: readonly string[] } = { exclude: false, allowedJobs: [] }): Promise<number> {
+  // GST-5464: with `exclude` on, cron-run pages are left out of the backlog unless their normalized cron job is allowed.
+  const { cronExcludedPageSql } = await import('../facts/noise-scrubber-config.ts');
   const [row] = await raw<{ n: number | string }>(`SELECT count(*)::int AS n FROM pages p
     WHERE p.source_id=$1 AND p.deleted_at IS NULL AND p.type=ANY($2::text[])
+      AND ${cronExcludedPageSql('p', '$6', '$7')}
       AND ($3::boolean OR NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=p.source_id AND f.source_markdown_slug=p.slug
         AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source IN ($4,$5) AND f.expired_at IS NULL))`,
-  [sourceId, pageTypes, force, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE]);
+  [sourceId, pageTypes, force, TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE, cron.exclude, [...cron.allowedJobs]]);
   return Number(row?.n ?? 0);
 }
 

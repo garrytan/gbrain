@@ -30,10 +30,10 @@ test('commented attendance cannot borrow visible evidence and masking preserves 
 
 test('strict attendance names with a non-source colon remain eligible for exact title resolution', async () => {
   const calls: unknown[][] = [];
-  const engine = { async listAttendanceMatches(...args: unknown[]) { calls.push(args); return [person]; } };
+  const engine = { async listAttendanceMatches(...args: unknown[]) { calls.push(args); return [{ slug: person }]; } };
   const live = makeResolver(engine as never, { mode: 'batch', sourceId: 'example' });
   expect(await live.resolveAttendance!('Example Person: host', 'people')).toBe(person);
-  expect(calls[0]?.[2]).toBe('Example Person: host');
+  expect((calls[0]?.[2] as { name?: string }).name).toBe('Example Person: host');
   expect(await live.resolveAttendance!(`other:${person}`, 'people')).toBeNull();
   expect(calls).toHaveLength(1);
 });
@@ -144,7 +144,7 @@ test('strict attendance resolution caches repeated lookups separately within a b
     async getPage() { return { slug: person }; },
     async listAttendanceMatches(...args: unknown[]) {
       calls.push(args);
-      return args[2] === person ? [person] : [];
+      return (args[2] as { name?: string }).name === person ? [{ slug: person }] : [];
     },
   };
   const live = makeResolver(engine as never, { mode: 'live', sourceId: 'example' });
@@ -178,11 +178,28 @@ for (const label of ['**Attendees:**', '**Attendees**:']) {
   });
 }
 
-for (const body of [`**Attendees:** [[${person}]] (Acme)`, `- **Attendees:** [[${person}]]`, `**Attendees** [[${person}]]`]) {
-  test(`a qualified or non-label bold line is not attendance evidence: ${JSON.stringify(body)}`, async () => {
+for (const body of [
+  `- **Attendees:** [[${person}]]`,
+  `**Attendees** [[${person}]]`,
+  `**Attendees:** [[${person}]] (absent)`,
+  `**Attendees:** [[${person}]] (invited)`,
+  `**Attendees:** [[${person}]] (declined)`,
+]) {
+  test(`a negatively qualified or non-label bold line is not attendance evidence: ${JSON.stringify(body)}`, async () => {
     expect(attendanceEvidenceRanges(body)).toEqual([]);
     const db = await extractPageLinks(meeting, body, {}, 'meeting', resolver, { targetType: slug => types.get(slug) });
     expect(db.candidates.filter(row => row.canonicalAttendance)).toEqual([]);
+  });
+}
+
+for (const body of [
+  `**Attendees:** [[${person}]] (Acme)`,
+  `## Attendees\n- [[${person}]] (Acme)\n## Notes`,
+]) {
+  test(`an attendee line with a neutral org/role qualifier is canonical attendance: ${JSON.stringify(body)}`, async () => {
+    expect(hasAttendanceEvidence(attendanceEvidenceRanges(body), body.indexOf(`[[${person}]]`))).toBe(true);
+    const db = await extractPageLinks(meeting, body, {}, 'meeting', resolver, { targetType: slug => types.get(slug) });
+    expect(db.candidates.filter(row => row.canonicalAttendance).map(row => row.targetSlug)).toEqual([person]);
   });
 }
 

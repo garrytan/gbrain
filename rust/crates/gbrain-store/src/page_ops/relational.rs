@@ -9,7 +9,7 @@
 
 use super::{PageReadScope, PageRef, passes_read_scope, sources_by_id};
 use crate::Store;
-use crate::cli_reads::pg_text::pg_lower;
+use crate::cli_reads::pg_text::{fm_text, pg_lower};
 use crate::cli_reads::reads::retired;
 use crate::error::Result;
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy};
@@ -191,13 +191,17 @@ impl Store {
             return Ok(Vec::new());
         }
         let read = self.read()?;
+        // GST-5469: a meeting or transcript type also matches the attendance origin pages
+        // (subtype/legacy_type meeting-like, or a meetings/-style slug), so a person mentioned by
+        // title in a transcript resolves to the person, not the meeting.
+        let attendance = types.iter().any(|t| t == "meeting");
         let mut owner_only = OwnerOnlyCache::default();
         let wanted = pg_lower(title);
         let mut slugs = Vec::new();
         for p in all_pages(&*read)? {
             if p.source_id == source_id
                 && p.deleted_at_us.is_none()
-                && types.contains(&p.page_type)
+                && (types.contains(&p.page_type) || (attendance && attendance_meta_match(&p)))
                 && pg_lower(&p.title) == wanted
                 && !retired(&p.frontmatter)
                 && !page_marked(&*read, p.id)?
@@ -215,4 +219,31 @@ impl Store {
         }
         Ok(slugs)
     }
+}
+
+/// The attendance origin pages a `meeting` in the type list additionally matches
+/// (readSeedTitleSlugs's `attendanceMetaClause`): a `source` whose frontmatter subtype or
+/// legacy_type reads `meeting`, `transcript` or `call` (lowercased, `lower(COALESCE(->>,''))`) or
+/// whose slug starts with a meetings/-style prefix, or a `note` whose legacy_type reads one.
+fn attendance_meta_match(p: &PageRecord) -> bool {
+    const MEETING_LIKE: [&str; 3] = ["meeting", "transcript", "call"];
+    // `lower(COALESCE(frontmatter->>key, ''))`.
+    let lowered = |key: &str| pg_lower(&fm_text(&p.frontmatter, key).unwrap_or_default());
+    let meeting_like = |key: &str| MEETING_LIKE.contains(&lowered(key).as_str());
+    if p.page_type == "source" {
+        if meeting_like("subtype") || meeting_like("legacy_type") {
+            return true;
+        }
+        let slug = pg_lower(&p.slug);
+        return [
+            "meetings/",
+            "meeting/",
+            "transcripts/",
+            "transcript/",
+            "calls/",
+        ]
+        .iter()
+        .any(|prefix| slug.starts_with(prefix));
+    }
+    p.page_type == "note" && meeting_like("legacy_type")
 }

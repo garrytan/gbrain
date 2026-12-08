@@ -99,6 +99,7 @@ async function runResolverHealth(ctx: DoctorContext): Promise<Check[]> {
 export const resolverHealthEntry: DoctorEntry = {
   name: 'resolver_health',
   emits: ['resolver_health'],
+  scopeAllOnly: true,
   run: runResolverHealth,
 };
 
@@ -136,6 +137,7 @@ export const retrievalReflexEntry: DoctorEntry = {
   name: 'retrieval_reflex_health',
   emits: ['retrieval_reflex_health', 'volunteer_channels', 'memory_verbs_usage'],
   engineChecks: ['volunteer_channels'],
+  scopeAllOnly: true,
   run: runRetrievalReflex,
 };
 
@@ -195,6 +197,7 @@ export const skillConformanceEntry: DoctorEntry = {
     'skill_currency',
     'skill_preconditions',
   ],
+  scopeAllOnly: true,
   run: runSkillConformance,
 };
 

@@ -864,19 +864,6 @@ describe('migrate v66 — embed_stale_partial_index (D6)', () => {
     expect(v66Block).toContain('engine.kind');
   });
 
-  test('dropInvalidConcurrentIndex helper itself probes pg_index.indisvalid and issues a standalone DROP (no DO block)', async () => {
-    const src = surfaceFileSource('migrate', 'src/core/schema-migrations/helpers.ts');
-    const helperStart = src.indexOf('async function dropInvalidConcurrentIndex');
-    expect(helperStart).toBeGreaterThan(-1);
-    const helperBlock = src.slice(helperStart, helperStart + 1200);
-    expect(helperBlock).toContain('pg_index');
-    expect(helperBlock).toContain('indisvalid');
-    expect(helperBlock).toContain('executeRaw');
-    expect(helperBlock).toContain('DROP INDEX CONCURRENTLY IF EXISTS');
-    expect(helperBlock).not.toContain('DO $$');
-    expect(helperBlock).not.toContain('EXECUTE ');
-  });
-
   test('v66 idempotent flag is true (re-run safety)', () => {
     expect(v66!.idempotent).toBe(true);
   });

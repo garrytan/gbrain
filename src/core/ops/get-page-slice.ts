@@ -29,10 +29,17 @@ import type { OperationContext, ParamDef } from './contract.ts';
 import { opError } from './contract.ts';
 import { invalidParam, opTransport, paramUse, readFix } from './op-fix.ts';
 import { resultByteCap } from '../egress-budget.ts';
-import { FENCE, HEADING, HEADING_MAX_CHARS, clip } from '../page-window/window.ts';
+import { HEADING_MAX_CHARS, clip } from '../page-window/window.ts';
+import {
+  SECTION_HEADINGS_LISTED,
+  scanMarkdownSectionsStream,
+  type MarkdownSectionSpan,
+} from '../markdown-sections.ts';
+
+export { SECTION_HEADINGS_LISTED };
 
 export const GET_PAGE_SLICE_PARAMS: Record<string, ParamDef> = {
-  section: { type: 'string', description: 'Only the section under this heading (case-insensitive, first match), with its heading_path.', fullSurfaceOnly: true },
+  section: { type: 'string', description: 'Heading section (first match), with heading_path and edit_target.' },
   grep: { type: 'string', description: 'Only the paragraphs containing this text (case-insensitive substring, not a regex; an inner "a|b" also matches either side), with line numbers and total_matches.', fullSurfaceOnly: true },
   context: { type: 'number', appliesWith: 'grep', description: 'Applies only with grep (ignored without it): paragraphs of context either side (default 1, max 5).', fullSurfaceOnly: true },
 };
@@ -43,14 +50,11 @@ export const MAX_GREP_CONTEXT = 5;
 export const GREP_MAX_MATCHES = 50;
 /** Characters of page text one section or grep returns (fewer when the connection's egress cap is smaller). */
 export const SLICE_MAX_CHARS = 100_000;
-/** Headings a section miss lists. */
-export const SECTION_HEADINGS_LISTED = 20;
 const MAX_QUERY_CHARS = 500;
 /** A line longer than this is scanned in pieces that share its line number. */
 const LINE_PIECE_BYTES = 1024 * 1024;
 /** Room a sliced response keeps for its metadata inside the egress cap. */
 const RESERVE_BYTES = 64 * 1024;
-const TIMELINE_LINE = '<!-- timeline -->';
 const NL = 0x0a;
 
 export type SliceRequest = { kind: 'section'; heading: string } | { kind: 'grep'; term: string; context: number };
@@ -143,8 +147,6 @@ async function* documentLines(stream: AsyncIterable<Buffer>): AsyncGenerator<Lin
   if (carryBytes > 0) yield { text: take(Buffer.alloc(0)), line, continued };
 }
 
-const fold = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
-
 /** Characters this caller may receive in one slice. */
 export async function sliceCharBudget(ctx: OperationContext): Promise<number> {
   const cap = await resultByteCap({ remote: ctx.remote, transport: ctx.transport, engine: ctx.engine, config: ctx.config });
@@ -154,53 +156,45 @@ export async function sliceCharBudget(ctx: OperationContext): Promise<number> {
 
 interface SliceTarget { slug: string; source_id: string }
 
-/** The response fields of a section read, or the invalid_params miss naming the page's headings. */
-export async function readSection(page: SliceTarget, stream: AsyncIterable<Buffer>, heading: string, budget: number,
-  wrap: (text: string) => string): Promise<Record<string, unknown>> {
-  const want = fold(heading.replace(/^\s*#{1,6}(?=\s)/, ''));
-  const stack: Array<{ level: number; text: string }> = [];
-  const listed: string[] = [];
-  let headings = 0;
-  let fence = false;
-  let hit: { level: number; text: string; path: string[]; line_start: number } | null = null;
+export interface SectionReadResult {
+  fields: Record<string, unknown>;
+  hit: MarkdownSectionSpan;
+  matchCount: number;
+}
+
+/** Section read over the shared streaming byte-range scanner, returning both response fields and exact read-view span. */
+export async function readSectionWithSpan(
+  page: SliceTarget,
+  stream: AsyncIterable<Buffer>,
+  heading: string,
+  budget: number,
+  wrap: (text: string) => string,
+  opts?: { stopAfterFirstMatch?: boolean },
+): Promise<SectionReadResult> {
   const kept: string[] = [];
   let chars = 0, lastKept = 0, lastText = 0, omitted = 0, firstOmitted = 0;
-  for await (const l of documentLines(stream)) {
-    let h: RegExpExecArray | null = null;
-    if (!l.continued) {
-      if (FENCE.test(l.text)) fence = !fence;
-      else if (!fence) h = HEADING.exec(l.text);
-      if (!fence && l.text.trim() === TIMELINE_LINE) {
-        if (hit) break;
-        stack.length = 0;
-        continue;
+  const scan = await scanMarkdownSectionsStream(stream, {
+    targetHeading: heading,
+    stopAfterFirstMatch: opts?.stopAfterFirstMatch === true,
+    timelinePolicy: 'continue-if-unmatched',
+    onFirstMatchLine: (lineText, line, continued) => {
+      if (!lineText.trim()) return;
+      lastText = line;
+      const piece = (continued || !kept.length ? '' : '\n'.repeat(line - lastKept)) + lineText;
+      if (omitted || chars + piece.length > budget) {
+        if (!omitted) firstOmitted = line;
+        omitted += piece.length;
+        return;
       }
-    }
-    if (h) {
-      const level = h[1]!.length;
-      const text = h[2]!;
-      if (hit && level <= hit.level) break;
-      while (stack.length && stack[stack.length - 1]!.level >= level) stack.pop();
-      if (!hit) {
-        headings++;
-        if (listed.length < SECTION_HEADINGS_LISTED) listed.push(clip(text, HEADING_MAX_CHARS));
-        if (fold(text) === want) hit = { level, text, path: [...stack.map(s => s.text), text], line_start: l.line };
-      }
-      stack.push({ level, text });
-    }
-    if (!hit || !l.text.trim()) continue;
-    lastText = l.line;
-    const piece = (l.continued || !kept.length ? '' : '\n'.repeat(l.line - lastKept)) + l.text;
-    if (omitted || chars + piece.length > budget) {
-      if (!omitted) firstOmitted = l.line;
-      omitted += piece.length;
-      continue;
-    }
-    kept.push(piece);
-    chars += piece.length;
-    lastKept = l.line;
-  }
+      kept.push(piece);
+      chars += piece.length;
+      lastKept = line;
+    },
+  });
+  const hit = scan.matches[0];
   if (!hit) {
+    const headings = scan.totalHeadings;
+    const listed = scan.listedHeadings;
     const more = headings > listed.length ? ` (first ${listed.length} of ${headings})` : '';
     throw opError('invalid_params',
       `get_page: page ${page.slug} has no heading ${JSON.stringify(clip(heading, HEADING_MAX_CHARS))}. ${headings ? `Headings${more}: ${listed.map(t => JSON.stringify(t)).join(', ')}.` : 'It has no headings.'}`,
@@ -210,14 +204,22 @@ export async function readSection(page: SliceTarget, stream: AsyncIterable<Buffe
           { argv: ['gbrain', 'get', '--source', page.source_id, '--body', 'outline', '--', page.slug], mcp: { tool: 'get_page', arguments: { slug: page.slug, source_id: page.source_id, body: 'outline' } } }) });
   }
   const text = wrap(kept.join(''));
-  const lineEnd = Math.max(lastText, hit.line_start);
-  return {
+  const lineEnd = Math.max(lastText, hit.lineStart);
+  const fields: Record<string, unknown> = {
     body: 'section',
-    section: { heading: hit.text, level: hit.level, heading_path: hit.path, line_start: hit.line_start, line_end: lineEnd, text },
+    section: { heading: hit.heading, level: hit.level, heading_path: hit.headingPath, line_start: hit.lineStart, line_end: lineEnd, text },
     chars: text.length,
     truncated: omitted > 0,
+    ...(scan.matches.length > 1 ? { duplicate_headings_count: scan.matches.length } : {}),
     ...(omitted ? { omitted_chars: omitted, next: { tool: 'get_page', arguments: { slug: page.slug, source_id: page.source_id, body: 'window', lines: { from: firstOmitted, count: lineEnd - firstOmitted + 1 } } } } : {}),
   };
+  return { fields, hit, matchCount: scan.matches.length };
+}
+
+/** The response fields of a section read, or the invalid_params miss naming the page's headings. */
+export async function readSection(page: SliceTarget, stream: AsyncIterable<Buffer>, heading: string, budget: number,
+  wrap: (text: string) => string): Promise<Record<string, unknown>> {
+  return (await readSectionWithSpan(page, stream, heading, budget, wrap)).fields;
 }
 
 interface Paragraph { line_start: number; line_end: number; text: string; match: boolean }
