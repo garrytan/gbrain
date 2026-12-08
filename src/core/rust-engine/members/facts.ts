@@ -244,7 +244,6 @@ export const FACTS_MEMBERS = {
   // facts: repair classifiers and loop retirement (engine-sql/facts-repair.ts)
   loopFactDrift: 'facts',
   closedLoopWithActiveFact: 'facts',
-  listClosedConsolidationTies: 'facts',
   restoreConsolidationTie: 'facts',
   tightenDatabaseFactVisibility: 'facts',
   readFactLiveVisibility: 'facts',

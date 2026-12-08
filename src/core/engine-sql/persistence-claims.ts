@@ -237,7 +237,7 @@ export async function expireStaleWriteClaims(exec: SqlExecutor, expiry: ClaimExp
  * What this binary's consumer can drain: `refresh_barrier_1` (v292) claims writes deferred behind a worktree refresh,
  * `refresh_barrier_import_1` (v294) writes held for an import.
  */
-export const CONSUMER_CAPABILITIES = ['refresh_barrier_1', 'refresh_barrier_import_1'] as const;
+export const CONSUMER_CAPABILITIES = ['refresh_barrier_1', 'refresh_barrier_import_1', 'fast_import_head_1', 'head_pin_1'] as const;
 
 /** Every consumer row of a host, oldest first, with its liveness ages read on the database clock: $1 host id. */
 export const LIST_HOST_CONSUMERS_SQL = `SELECT host_id::text AS host_id,pid,nonce,pid_ns,kind,mode,started_at::text AS started_at,renewed_at::text AS renewed_at,restart_required,root_barrier_age_ms,pool,

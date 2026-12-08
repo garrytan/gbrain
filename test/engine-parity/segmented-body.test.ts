@@ -558,7 +558,7 @@ describe('engine parity: segmented page bodies, one call at a time', () => {
       'readSegmentTexts'] },
     async (engine) => {
       const versionView = (row: Record<string, unknown>) => ({
-        body_storage: row.body_storage, body_generation: row.body_generation, body_bytes: row.body_bytes, content_hash: row.content_hash,
+        body_storage: row.body_storage, body_generation: row.body_generation == null ? null : Number(row.body_generation), body_bytes: row.body_bytes == null ? null : Number(row.body_bytes), content_hash: row.content_hash,
         compiled_truth: row.compiled_truth ?? null, timeline: row.timeline ?? null, title: row.title,
       });
       const pinned = await publishApart(engine, 'notes/sweep-pinned');
@@ -672,7 +672,7 @@ describe('engine parity: segmented page bodies, one call at a time', () => {
         moved,
         page: page ? { slug: page.slug, title: page.title } : null,
         versions: versions.map((v) => ({ title: v.title, compiled_truth: v.compiled_truth, timeline: v.timeline, content_hash: v.content_hash ?? null,
-          body_storage: v.body_storage ?? null, body_generation: v.body_generation ?? null, body_bytes: v.body_bytes ?? null })),
+          body_storage: v.body_storage ?? null, body_generation: v.body_generation == null ? null : Number(v.body_generation), body_bytes: v.body_bytes == null ? null : Number(v.body_bytes) })),
       };
     },
   );

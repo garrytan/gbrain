@@ -314,6 +314,9 @@ export const PAGES_MEMBERS = {
   deleteManagedSyncManifest: 'persistence_journal',
   listSourceManagedSyncFailures: 'persistence_journal',
   deleteManagedSyncFailureObservation: 'persistence_journal',
+  listOwnedContentRows: 'persistence_journal',
+  readContentReceiptBinding: 'persistence_journal',
+  readConfigForUpdate: 'config',
   // The page repair reads (engine-sql/repair-page-reads.ts): answered from the store's page invariants.
   countPageChildOrphans: 'pages',
   clearPageChildOrphans: 'pages',

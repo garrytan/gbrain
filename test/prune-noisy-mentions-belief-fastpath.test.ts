@@ -717,13 +717,13 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
         const scope = await resolveRepairScope(b.engine, b.sourceId);
 
         let prunedMidWalk = false;
-        const origExec = b.engine.executeRaw.bind(b.engine);
+        const origPending = b.engine.listBeliefBaselinePending.bind(b.engine);
         const midWalkEngine = new Proxy(b.engine, {
           get(target, prop, receiver) {
-            if (prop === 'executeRaw') {
-              return async <T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]> => {
-                const rows = await origExec<T>(sql, params);
-                if (!prunedMidWalk && sql.includes('FROM pages p WHERE p.source_id = $1') && sql.includes("event_type = 'baseline'") && rows.length === 0) {
+            if (prop === 'listBeliefBaselinePending') {
+              return async (...args: Parameters<BrainEngine['listBeliefBaselinePending']>) => {
+                const rows = await origPending(...args);
+                if (!prunedMidWalk && rows.length === 0) {
                   prunedMidWalk = true;
                   const pruneRes = await runRepair(b.ctx, pruneNoisyMentionsRepair, scope, {
                     apply: true,

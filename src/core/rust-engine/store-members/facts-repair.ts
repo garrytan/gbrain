@@ -46,14 +46,6 @@ export const listWorldFactsFromPrivateSources: Member<'listWorldFactsFromPrivate
   return storeCall({ member: 'listWorldFactsFromPrivateSources' }, () => brain.listWorldFactsFromPrivateSources({ sourceIds, ids, honorAliases }));
 };
 
-/**
- * The previews of `gbrain repair consolidate-ties`, `facts-rehome`, `ontology-facts` and `duplicate-facts`: the store reads its
- * facts (and pages and withdrawals) and answers the rows of the SQL in its order. Text columns order by byte, as the lowercase
- * ids, slugs and hex fingerprints they hold do under a database collation.
- */
-export const listClosedConsolidationTies: Member<'listClosedConsolidationTies'> = (brain, sourceIds) =>
-  storeCall({ member: 'listClosedConsolidationTies' }, () => brain.listClosedConsolidationTies({ sourceIds }));
-
 export const readFactSnapshots: Member<'readFactSnapshots'> = (brain, sourceId, ids, lock) => {
   if (lock) refuseMember('readFactSnapshots', 'a row lock (FOR UPDATE)');
   wholeIds('readFactSnapshots', ids);

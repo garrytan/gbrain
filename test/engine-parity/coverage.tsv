@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 986/2246
+# covered: 985/2248
 # lifecycle: 9/12
 # pages: 94/139
 # search: 7/8
@@ -55,7 +55,7 @@
 # facts_purge: 4/84
 # purge_plan: 0/4
 # projection_rebuild: 0/34
-# facts_repair: 1/25
+# facts_repair: 1/24
 # facts_trust: 3/36
 # facts_recall: 0/8
 # facts_conversation: 0/3
@@ -82,7 +82,7 @@
 # wanted_links: 2/2
 # content_setup: 1/2
 # write_misc: 61/141
-# repair_bookkeeping: 3/40
+# repair_bookkeeping: 3/43
 # write_attribution: 5/5
 # telemetry: 4/14
 # field_usage: 1/1
@@ -113,7 +113,7 @@
 # doctor_derived: 0/30
 # doctor_persistence: 5/37
 # doctor_pages: 19/19
-# doctor_search: 1/11
+# doctor_search: 0/11
 # doctor_reads_acc: 25/29
 # doctor_checkpoints: 18/18
 # doctor_sync: 3/3
@@ -137,14 +137,14 @@ withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
 listCatalogRelations	lifecycle	no	0	no	-	-	-
 readCatalogSchemaVersion	lifecycle	no	0	no	-	-	-
 listCatalogForeignKeys	lifecycle	no	0	no	-	-	-
-getPage	pages	yes	121	yes	yes	yes	serves
+getPage	pages	yes	122	yes	yes	yes	serves
 readPageSnapshot	pages	yes	68	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	5	no	yes	yes	serves
 lockPageKeys	pages	yes	3	no	yes	yes	serves
-putPage	pages	yes	522	yes	yes	yes	serves
+putPage	pages	yes	521	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
-deletePage	pages	yes	30	yes	yes	yes	serves
+deletePage	pages	yes	29	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
 softDeletePage	pages	yes	161	yes	yes	yes	serves
@@ -676,7 +676,7 @@ readPagesForVersionHistory	stats_ingest	yes	1	no	yes	yes	serves
 readVersionHistoryPageRows	stats_ingest	yes	1	no	yes	yes	serves
 logIngest	stats_ingest	yes	4	no	yes	yes	serves
 getIngestLog	stats_ingest	yes	2	no	yes	yes	serves
-updateSlug	sync_aliases	yes	35	no	yes	yes	serves
+updateSlug	sync_aliases	yes	34	no	yes	yes	serves
 rewriteLinks	sync_aliases	yes	1	no	yes	yes	serves
 resolveSlugWithAlias	sync_aliases	yes	1	yes	yes	yes	serves
 resolveSlugWithAliasDetailed	sync_aliases	yes	1	yes	yes	yes	serves
@@ -1111,7 +1111,7 @@ readNamedEntitySlugs	entity_reads	yes	2	no	yes	yes	serves
 findFuzzyEntityCandidates	entity_reads	yes	3	no	yes	yes	serves
 findExactBasenameCandidates	entity_reads	yes	2	no	yes	yes	serves
 readRetirementHop	entity_reads	yes	4	no	yes	yes	serves
-readEntityCardRows	entity_reads	yes	4	no	yes	yes	serves
+readEntityCardRows	entity_reads	yes	5	no	yes	yes	serves
 listUnretiredPagesBySlugPattern	entity_reads	yes	2	no	yes	yes	serves
 listNameVariantCandidates	entity_reads	yes	3	no	yes	yes	serves
 listVisibleNameVariantCandidates	entity_reads	yes	1	no	yes	yes	serves
@@ -1527,7 +1527,6 @@ deferProjectionJob	projection_rebuild	no	0	no	-	-	-
 readProjectionBacklog	projection_rebuild	no	0	no	-	-	-
 loopFactDrift	facts_repair	no	0	no	-	-	-
 closedLoopWithActiveFact	facts_repair	no	0	no	-	-	-
-listClosedConsolidationTies	facts_repair	no	0	no	-	-	-
 readFactSnapshots	facts_repair	no	0	no	-	-	-
 listConceptLineageRows	facts_repair	no	0	no	-	-	-
 listConceptInputRows	facts_repair	no	0	no	-	-	-
@@ -1676,7 +1675,7 @@ listSegmentedPages	withdrawal_pages	no	0	no	-	-	-
 invalidateWithdrawnPages	withdrawal_pages	no	0	no	-	-	-
 hasWithdrawnFenceClaim	withdrawal_fence	no	0	no	-	-	-
 runMigration	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
-executeRaw	raw_sql	yes	7	yes	yes	yes	refuses:raw_sql
+executeRaw	raw_sql	yes	6	yes	yes	yes	refuses:raw_sql
 executeRawDirect	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
 keywordBoundedRead	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
 addCodeEdges	code_edges	yes	4	yes	yes	yes	serves
@@ -1935,6 +1934,9 @@ deleteManagedSyncFailureRow	repair_bookkeeping	no	0	no	-	-	-
 deleteManagedSyncManifest	repair_bookkeeping	no	0	no	-	-	-
 listSourceManagedSyncFailures	repair_bookkeeping	no	0	no	-	-	-
 deleteManagedSyncFailureObservation	repair_bookkeeping	no	0	no	-	-	-
+listOwnedContentRows	repair_bookkeeping	no	0	no	-	-	-
+readContentReceiptBinding	repair_bookkeeping	no	0	no	-	-	-
+readConfigForUpdate	repair_bookkeeping	no	0	no	-	-	-
 countPageChildOrphans	repair_bookkeeping	no	0	no	-	-	-
 clearPageChildOrphans	repair_bookkeeping	no	0	no	-	-	-
 probeTornPages	repair_bookkeeping	no	0	no	-	-	-
@@ -2266,7 +2268,7 @@ countSegmentedMarkdownBodies	doctor_search	no	0	no	-	-	-
 listRecentPageBodies	doctor_search	no	0	no	-	-	-
 countSegmentedRecentPages	doctor_search	no	0	no	-	-	-
 countPagesHiddenByPrefix	doctor_search	no	0	no	-	-	-
-listOrphanedAliasCounts	doctor_search	yes	1	no	yes	yes	serves
+listOrphanedAliasCounts	doctor_search	no	0	no	-	-	-
 readSoftDeletedAliasCounts	doctor_search	no	0	no	-	-	-
 listPageTypePairs	doctor_search	no	0	no	-	-	-
 countAccessFolderDrift	doctor_reads_acc	no	0	no	-	-	-
