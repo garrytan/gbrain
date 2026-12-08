@@ -369,7 +369,7 @@ for (const arm of arms) {
         return put.apply(this, args);
       }) as typeof put;
       try {
-        expect((await rejection(inHome(w, () => runFailback(w.deps, plan.plan_hash)))).code).toBe('permission_denied');
+        expect((await rejection(inHome(w, () => runFailback(w.deps, plan.plan_hash)))).reason).toBe('failback_unavailable');
       } finally { w.primary.putPage = put; }
       expect(await w.primary.getPage('notes/a-partial', { sourceId: 'work-example' })).not.toBeNull();
       expect(await w.primary.getPage('notes/z-partial', { sourceId: 'work-example' })).toBeNull();
