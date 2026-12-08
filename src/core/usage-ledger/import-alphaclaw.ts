@@ -5,9 +5,9 @@
  * (MIT License, Copyright (c) chrysb and contributors).
  *
  * Guarantees:
- *   1. Consistent online backup copy via SQLite VACUUM INTO (or WAL-paired
- *      copy when the source sits on a read-only filesystem) into a 0700 temp
- *      dir, cleaned up in finally.
+ *   1. Consistent online snapshot via SQLite VACUUM INTO into a 0700 temp dir
+ *      (cleaned up in finally), falling back only to a single-transaction
+ *      read-only SQLite snapshot read (never independent file copies).
  *   2. Stable (source_db_id, source_row_id) deduplication against live spool
  *      ingestion AND high-water mark fast skip via import_watermarks.
  *   3. Legacy cache detection: rows before --legacy-cache-before-ms with zero
@@ -16,7 +16,7 @@
  *      cache_status: "unknown-legacy".
  */
 import { Database } from 'bun:sqlite';
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deriveClient, ensureSecureFileMode, parseAgentAndSource } from './paths.ts';
@@ -63,7 +63,12 @@ export interface ImportAlphaClawResponse {
 
 const SAFE_SOURCE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
-function createConsistentSnapshot(sourceDbPath: string, tempDir: string): string {
+interface ConsistentSourceHandle {
+  db: Database;
+  inReadTx: boolean;
+}
+
+function openConsistentSourceSnapshot(sourceDbPath: string, tempDir: string): ConsistentSourceHandle {
   const snapPath = join(tempDir, 'snapshot.sqlite');
   let src: Database | null = null;
   try {
@@ -74,26 +79,26 @@ function createConsistentSnapshot(sourceDbPath: string, tempDir: string): string
     src.close();
     src = null;
     ensureSecureFileMode(snapPath);
-    return snapPath;
+    return { db: new Database(snapPath, { readonly: true }), inReadTx: false };
   } catch (err) {
     if (src) {
       try { src.close(); } catch { /* closing failed handle */ }
+      src = null;
     }
     const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
     if (msg.includes('sqlite_busy') || msg.includes('locked')) {
       throw mapSqliteError(err, 'import-alphaclaw snapshot');
     }
-    // Fallback for read-only mounts where VACUUM INTO is restricted: copy DB + WAL + SHM.
-    const fallbackDb = join(tempDir, 'copy.sqlite');
-    copyFileSync(sourceDbPath, fallbackDb);
-    ensureSecureFileMode(fallbackDb);
-    for (const suffix of ['-wal', '-shm']) {
-      if (existsSync(`${sourceDbPath}${suffix}`)) {
-        copyFileSync(`${sourceDbPath}${suffix}`, `${fallbackDb}${suffix}`);
-        ensureSecureFileMode(`${fallbackDb}${suffix}`);
-      }
+    // Fallback: open source read-only in ONE SQLite read transaction (WAL MVCC
+    // snapshot consistency). Never copy live main/-wal/-shm files independently.
+    try {
+      const ro = new Database(sourceDbPath, { readonly: true });
+      ro.exec('PRAGMA busy_timeout = 5000;');
+      ro.exec('BEGIN DEFERRED;');
+      return { db: ro, inReadTx: true };
+    } catch (txErr) {
+      throw mapSqliteError(txErr, 'import-alphaclaw snapshot');
     }
-    return fallbackDb;
   }
 }
 
@@ -181,10 +186,11 @@ export function importAlphaClawUsageDb(
 
   const nowMs = opts.nowMs ?? Date.now();
   const tempDir = mkdtempSync(join(tmpdir(), 'gbrain-alphaclaw-snap-'));
+  let snapHandle: ConsistentSourceHandle | null = null;
   let snapDb: Database | null = null;
   try {
-    const snapPath = createConsistentSnapshot(sourceDbPath, tempDir);
-    snapDb = new Database(snapPath, { readonly: true });
+    snapHandle = openConsistentSourceSnapshot(sourceDbPath, tempDir);
+    snapDb = snapHandle.db;
 
     const usageCols = tableColumns(snapDb, 'usage_events');
     if (!usageCols) {
@@ -333,6 +339,11 @@ export function importAlphaClawUsageDb(
     throw mapSqliteError(err, 'import-alphaclaw');
   } finally {
     if (snapDb) {
+      if (snapHandle?.inReadTx) {
+        try { snapDb.exec('COMMIT;'); } catch {
+          try { snapDb.exec('ROLLBACK;'); } catch { /* ignore */ }
+        }
+      }
       try { snapDb.close(); } catch { /* closing temp snapshot */ }
     }
     rmSync(tempDir, { recursive: true, force: true });

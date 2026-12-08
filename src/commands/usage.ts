@@ -391,7 +391,7 @@ export async function runUsage(args: string[]): Promise<UsageCliResult> {
     return { exitCode: 0, stdout: out };
   } catch (err) {
     const envelope = toDegradedEnvelope(err);
-    const exitCode = envelope.code === 'usage_contract_mismatch' ? 2 : 1;
+    const exitCode = 1;
     if (wantsJson) {
       return { exitCode, stdout: `${JSON.stringify(envelope)}\n` };
     }

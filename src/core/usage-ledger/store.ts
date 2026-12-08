@@ -268,6 +268,101 @@ export function parseNdjsonRecords(text: string): UsageLedgerRecord[] {
   return out;
 }
 
+function prepareIngestStatements(db: Database) {
+  return {
+    insertUsage: db.prepare(`
+      INSERT OR IGNORE INTO usage_events (
+        event_id, source_db_id, source_row_id, timestamp_ms, harness, client, agent_id,
+        session_id, session_key, run_id, run_key, provider, model, resolved_ref, harness_id,
+        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_tokens,
+        cache_status, prompt_prefix_hash, pricing_version, pricing_status,
+        input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_write_cost_usd, cost_usd,
+        ingested_at_ms
+      ) VALUES (
+        $event_id, $source_db_id, $source_row_id, $timestamp_ms, $harness, $client, $agent_id,
+        $session_id, $session_key, $run_id, $run_key, $provider, $model, $resolved_ref, $harness_id,
+        $input_tokens, $output_tokens, $cache_read_tokens, $cache_write_tokens, $total_tokens,
+        $cache_status, $prompt_prefix_hash, $pricing_version, $pricing_status,
+        $input_cost_usd, $output_cost_usd, $cache_read_cost_usd, $cache_write_cost_usd, $cost_usd,
+        $ingested_at_ms
+      )
+    `),
+    reconcileClaudeUsage: db.prepare(`
+      UPDATE usage_events SET
+        timestamp_ms = CASE WHEN $timestamp_ms > timestamp_ms THEN $timestamp_ms ELSE timestamp_ms END,
+        input_tokens = $input_tokens,
+        output_tokens = $output_tokens,
+        cache_read_tokens = $cache_read_tokens,
+        cache_write_tokens = $cache_write_tokens,
+        total_tokens = $total_tokens,
+        cache_status = $cache_status,
+        pricing_version = $pricing_version,
+        pricing_status = $pricing_status,
+        input_cost_usd = $input_cost_usd,
+        output_cost_usd = $output_cost_usd,
+        cache_read_cost_usd = $cache_read_cost_usd,
+        cache_write_cost_usd = $cache_write_cost_usd,
+        cost_usd = $cost_usd,
+        ingested_at_ms = $ingested_at_ms
+      WHERE event_id = $event_id
+        AND harness = 'claude_code'
+        AND source_db_id IS NULL
+        AND ($output_tokens > output_tokens OR $total_tokens > total_tokens)
+    `),
+    insertTool: db.prepare(`
+      INSERT OR IGNORE INTO tool_events (
+        event_id, source_db_id, source_row_id, timestamp_ms, harness, client, agent_id,
+        session_id, session_key, run_id, run_key, tool_name, success, duration_ms, ingested_at_ms
+      ) VALUES (
+        $event_id, $source_db_id, $source_row_id, $timestamp_ms, $harness, $client, $agent_id,
+        $session_id, $session_key, $run_id, $run_key, $tool_name, $success, $duration_ms, $ingested_at_ms
+      )
+    `),
+    reconcileClaudeTool: db.prepare(`
+      UPDATE tool_events SET
+        success = CASE WHEN $success = 0 THEN 0 ELSE success END,
+        duration_ms = COALESCE($duration_ms, duration_ms),
+        ingested_at_ms = $ingested_at_ms
+      WHERE event_id = $event_id
+        AND harness = 'claude_code'
+        AND source_db_id IS NULL
+        AND (($success = 0 AND success != 0) OR (duration_ms IS NULL AND $duration_ms IS NOT NULL))
+    `),
+    upsertRun: db.prepare(`
+      INSERT INTO agent_runs (
+        run_key, harness, client, agent_id, session_key, trigger_kind, status,
+        started_at_ms, ended_at_ms, duration_ms, error_code, input_tokens, output_tokens, updated_at_ms
+      ) VALUES (
+        $run_key, $harness, $client, $agent_id, $session_key, $trigger_kind, $status,
+        $started_at_ms, $ended_at_ms, $duration_ms, $error_code, $input_tokens, $output_tokens, $updated_at_ms
+      )
+      ON CONFLICT(run_key) DO UPDATE SET
+        client = CASE WHEN agent_runs.client = 'unknown' THEN excluded.client ELSE agent_runs.client END,
+        agent_id = CASE WHEN agent_runs.agent_id = 'unknown' THEN excluded.agent_id ELSE agent_runs.agent_id END,
+        session_key = CASE WHEN agent_runs.session_key = '' THEN excluded.session_key ELSE agent_runs.session_key END,
+        status = CASE
+          WHEN agent_runs.status IN ('completed', 'failed', 'cancelled') AND excluded.status = 'running'
+          THEN agent_runs.status
+          ELSE excluded.status
+        END,
+        started_at_ms = MIN(agent_runs.started_at_ms, excluded.started_at_ms),
+        ended_at_ms = COALESCE(excluded.ended_at_ms, agent_runs.ended_at_ms),
+        duration_ms = COALESCE(excluded.duration_ms, agent_runs.duration_ms),
+        error_code = COALESCE(excluded.error_code, agent_runs.error_code),
+        input_tokens = MAX(agent_runs.input_tokens, excluded.input_tokens),
+        output_tokens = MAX(agent_runs.output_tokens, excluded.output_tokens),
+        updated_at_ms = excluded.updated_at_ms
+    `),
+    touchSpoolStat: db.prepare(`
+      INSERT INTO spool_stats (harness, dropped_events, dropped_bytes, last_ingest_ms, updated_at_ms)
+      VALUES ($harness, 0, 0, $last_ingest_ms, $updated_at_ms)
+      ON CONFLICT(harness) DO UPDATE SET
+        last_ingest_ms = MAX(COALESCE(spool_stats.last_ingest_ms, 0), excluded.last_ingest_ms),
+        updated_at_ms = excluded.updated_at_ms
+    `),
+  };
+}
+
 export function ingestRecordsIntoDb(
   db: Database,
   records: readonly UsageLedgerRecord[],
@@ -284,67 +379,14 @@ export function ingestRecordsIntoDb(
     dropped_bytes: 0,
   };
 
-  const insertUsage = db.prepare(`
-    INSERT OR IGNORE INTO usage_events (
-      event_id, source_db_id, source_row_id, timestamp_ms, harness, client, agent_id,
-      session_id, session_key, run_id, run_key, provider, model, resolved_ref, harness_id,
-      input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_tokens,
-      cache_status, prompt_prefix_hash, pricing_version, pricing_status,
-      input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_write_cost_usd, cost_usd,
-      ingested_at_ms
-    ) VALUES (
-      $event_id, $source_db_id, $source_row_id, $timestamp_ms, $harness, $client, $agent_id,
-      $session_id, $session_key, $run_id, $run_key, $provider, $model, $resolved_ref, $harness_id,
-      $input_tokens, $output_tokens, $cache_read_tokens, $cache_write_tokens, $total_tokens,
-      $cache_status, $prompt_prefix_hash, $pricing_version, $pricing_status,
-      $input_cost_usd, $output_cost_usd, $cache_read_cost_usd, $cache_write_cost_usd, $cost_usd,
-      $ingested_at_ms
-    )
-  `);
-
-  const insertTool = db.prepare(`
-    INSERT OR IGNORE INTO tool_events (
-      event_id, source_db_id, source_row_id, timestamp_ms, harness, client, agent_id,
-      session_id, session_key, run_id, run_key, tool_name, success, duration_ms, ingested_at_ms
-    ) VALUES (
-      $event_id, $source_db_id, $source_row_id, $timestamp_ms, $harness, $client, $agent_id,
-      $session_id, $session_key, $run_id, $run_key, $tool_name, $success, $duration_ms, $ingested_at_ms
-    )
-  `);
-
-  const upsertRun = db.prepare(`
-    INSERT INTO agent_runs (
-      run_key, harness, client, agent_id, session_key, trigger_kind, status,
-      started_at_ms, ended_at_ms, duration_ms, error_code, input_tokens, output_tokens, updated_at_ms
-    ) VALUES (
-      $run_key, $harness, $client, $agent_id, $session_key, $trigger_kind, $status,
-      $started_at_ms, $ended_at_ms, $duration_ms, $error_code, $input_tokens, $output_tokens, $updated_at_ms
-    )
-    ON CONFLICT(run_key) DO UPDATE SET
-      client = CASE WHEN agent_runs.client = 'unknown' THEN excluded.client ELSE agent_runs.client END,
-      agent_id = CASE WHEN agent_runs.agent_id = 'unknown' THEN excluded.agent_id ELSE agent_runs.agent_id END,
-      session_key = CASE WHEN agent_runs.session_key = '' THEN excluded.session_key ELSE agent_runs.session_key END,
-      status = CASE
-        WHEN agent_runs.status IN ('completed', 'failed', 'cancelled') AND excluded.status = 'running'
-        THEN agent_runs.status
-        ELSE excluded.status
-      END,
-      started_at_ms = MIN(agent_runs.started_at_ms, excluded.started_at_ms),
-      ended_at_ms = COALESCE(excluded.ended_at_ms, agent_runs.ended_at_ms),
-      duration_ms = COALESCE(excluded.duration_ms, agent_runs.duration_ms),
-      error_code = COALESCE(excluded.error_code, agent_runs.error_code),
-      input_tokens = MAX(agent_runs.input_tokens, excluded.input_tokens),
-      output_tokens = MAX(agent_runs.output_tokens, excluded.output_tokens),
-      updated_at_ms = excluded.updated_at_ms
-  `);
-
-  const touchSpoolStat = db.prepare(`
-    INSERT INTO spool_stats (harness, dropped_events, dropped_bytes, last_ingest_ms, updated_at_ms)
-    VALUES ($harness, 0, 0, $last_ingest_ms, $updated_at_ms)
-    ON CONFLICT(harness) DO UPDATE SET
-      last_ingest_ms = MAX(COALESCE(spool_stats.last_ingest_ms, 0), excluded.last_ingest_ms),
-      updated_at_ms = excluded.updated_at_ms
-  `);
+  const {
+    insertUsage,
+    reconcileClaudeUsage,
+    insertTool,
+    reconcileClaudeTool,
+    upsertRun,
+    touchSpoolStat,
+  } = prepareIngestStatements(db);
 
   const latestTsByHarness = new Map<string, number>();
   const noteTs = (harness: string, ts: number) => {
@@ -371,8 +413,16 @@ export function ingestRecordsIntoDb(
         const rawCacheRead = nullableNonNegInt(u.cache_read_tokens);
         const rawCacheWrite = nullableNonNegInt(u.cache_write_tokens);
         const cacheStatus = normalizeCacheStatus(u.cache_status, rawCacheRead, rawCacheWrite);
-        const cacheRead = cacheStatus === 'unknown-legacy' ? null : (rawCacheRead ?? 0);
-        const cacheWrite = cacheStatus === 'unknown-legacy' ? null : (rawCacheWrite ?? 0);
+        const cacheRead = cacheStatus === 'unknown-legacy'
+          ? null
+          : cacheStatus === 'unavailable'
+            ? rawCacheRead
+            : (rawCacheRead ?? 0);
+        const cacheWrite = cacheStatus === 'unknown-legacy'
+          ? null
+          : cacheStatus === 'unavailable'
+            ? rawCacheWrite
+            : (rawCacheWrite ?? 0);
         const totalTokens = intOrZero(u.total_tokens) || (inputTokens + outputTokens + (cacheRead ?? 0) + (cacheWrite ?? 0));
         const sessionKey = String(u.session_key ?? '').trim();
         const sessionId = String(u.session_id ?? '').trim();
@@ -423,6 +473,26 @@ export function ingestRecordsIntoDb(
           counts.usage_events.inserted++;
           counts.inserted++;
         } else {
+          if (harness === 'claude_code' && u.source_db_id == null) {
+            reconcileClaudeUsage.run({
+              $event_id: u.event_id,
+              $timestamp_ms: tsMs,
+              $input_tokens: inputTokens,
+              $output_tokens: outputTokens,
+              $cache_read_tokens: cacheRead,
+              $cache_write_tokens: cacheWrite,
+              $total_tokens: totalTokens,
+              $cache_status: cacheStatus,
+              $pricing_version: pricing.pricing_version,
+              $pricing_status: pricing.pricing_status,
+              $input_cost_usd: pricing.input_cost_usd,
+              $output_cost_usd: pricing.output_cost_usd,
+              $cache_read_cost_usd: pricing.cache_read_cost_usd,
+              $cache_write_cost_usd: pricing.cache_write_cost_usd,
+              $cost_usd: pricing.cost_usd,
+              $ingested_at_ms: nowMs,
+            });
+          }
           counts.usage_events.deduplicated++;
           counts.deduplicated++;
         }
@@ -458,6 +528,14 @@ export function ingestRecordsIntoDb(
           counts.tool_events.inserted++;
           counts.inserted++;
         } else {
+          if (harness === 'claude_code' && t.source_db_id == null) {
+            reconcileClaudeTool.run({
+              $event_id: t.event_id,
+              $success: t.success ? 1 : 0,
+              $duration_ms: nullableNonNegInt(t.duration_ms),
+              $ingested_at_ms: nowMs,
+            });
+          }
           counts.tool_events.deduplicated++;
           counts.deduplicated++;
         }

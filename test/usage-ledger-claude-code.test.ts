@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import {
   importClaudeCodeUsage,
   reconcileClaudeCodeWindow,
+  queryCacheHealth,
   queryRuns,
   querySessionDetail,
   querySummary,
@@ -266,5 +267,207 @@ describe('Wave 1B local Claude Code ingestor & closed-window reconciliation', ()
     const parsed = JSON.parse(res.stdout);
     expect(parsed.ok).toBe(true);
     expect(parsed.import.usage_events.inserted).toBe(1);
+  });
+
+  test('re-importing active transcript reconciles partial tokens/cost and defers pending tool calls until resolved', () => {
+    const home = makeDir('cc-active-home');
+    const dir = makeDir('cc-active-src');
+    const transcriptFile = join(dir, 'sess-active.jsonl');
+
+    const partialLines = [
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'a-part',
+        sessionId: 'sess-active',
+        requestId: 'req-active-1',
+        timestamp: '2026-12-08T00:01:00.000Z',
+        message: {
+          id: 'msg-active-1',
+          role: 'assistant',
+          model: 'claude-sonnet-5-5',
+          content: [{ type: 'tool_use', id: 'tu-active-1', name: 'Bash', input: { command: 'test' } }],
+          usage: { input_tokens: 10000, output_tokens: 500, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        },
+      }),
+    ];
+    writeFileSync(transcriptFile, partialLines.join('\n') + '\n', 'utf8');
+
+    const first = importClaudeCodeUsage(transcriptFile, { gbrainHome: home, format: 'jsonl' });
+    expect(first.import.usage_events.inserted).toBe(1);
+    expect(first.import.tool_events.inserted).toBe(0);
+
+    const completedLines = [
+      ...partialLines,
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'a-final',
+        sessionId: 'sess-active',
+        requestId: 'req-active-1',
+        timestamp: '2026-12-08T00:01:05.000Z',
+        message: {
+          id: 'msg-active-1',
+          role: 'assistant',
+          model: 'claude-sonnet-5-5',
+          content: [{ type: 'text', text: 'done' }],
+          usage: { input_tokens: 10000, output_tokens: 3000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        },
+      }),
+      JSON.stringify({
+        type: 'user',
+        uuid: 'u-tool-res',
+        sessionId: 'sess-active',
+        timestamp: '2026-12-08T00:01:06.000Z',
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'tu-active-1', is_error: true, content: 'fail' }],
+        },
+      }),
+    ];
+    writeFileSync(transcriptFile, completedLines.join('\n') + '\n', 'utf8');
+
+    const second = importClaudeCodeUsage(transcriptFile, { gbrainHome: home, format: 'jsonl' });
+    expect(second.import.usage_events.inserted).toBe(0);
+    expect(second.import.usage_events.deduplicated).toBe(1);
+    expect(second.import.tool_events.inserted).toBe(1);
+
+    const summary = querySummary({ gbrainHome: home, harness: 'claude_code', days: 30, timeZone: 'UTC', nowMs: Date.parse('2026-12-08T00:05:00.000Z') });
+    expect(summary.summary.totals.outputTokens).toBe(3000);
+    expect(Math.abs((summary.summary.totals.costUsd as number) - 0.05)).toBeLessThan(1e-9);
+
+    const detail = querySessionDetail('claude_code:session:sess-active', { gbrainHome: home, harness: 'claude_code' });
+    expect(detail.session?.toolUsage).toHaveLength(1);
+    expect(detail.session?.toolUsage[0].errorCount).toBe(1);
+  });
+
+  test('parses multi-batch NDJSON OTLP resourceLogs, marks absent cache counters unavailable, and skips uncorrelated OTel overlap', () => {
+    const home = makeDir('cc-otel-ndjson-home');
+    const dir = makeDir('cc-otel-ndjson-src');
+
+    const batch1 = {
+      resourceLogs: [{
+        scopeLogs: [{
+          logRecords: [{
+            timeUnixNano: String(Date.parse('2026-12-08T00:01:00.000Z') * 1_000_000),
+            body: { stringValue: 'claude_code.api_request' },
+            attributes: [
+              { key: 'event.name', value: { stringValue: 'claude_code.api_request' } },
+              { key: 'session.id', value: { stringValue: 'sess-ndjson' } },
+              { key: 'request.id', value: { stringValue: 'req-nd-1' } },
+              { key: 'model', value: { stringValue: 'claude-sonnet-5-5' } },
+              { key: 'input_tokens', value: { intValue: '10000' } },
+              { key: 'output_tokens', value: { intValue: '1000' } },
+              { key: 'cache_read_tokens', value: { intValue: '10000' } },
+              { key: 'cache_creation_tokens', value: { intValue: '0' } },
+            ],
+          }],
+        }],
+      }],
+    };
+    const batch2 = {
+      resourceLogs: [{
+        scopeLogs: [{
+          logRecords: [{
+            timeUnixNano: String(Date.parse('2026-12-08T00:02:00.000Z') * 1_000_000),
+            body: { stringValue: 'claude_code.api_request' },
+            attributes: [
+              { key: 'event.name', value: { stringValue: 'claude_code.api_request' } },
+              { key: 'session.id', value: { stringValue: 'sess-ndjson' } },
+              { key: 'request.id', value: { stringValue: 'req-nd-2' } },
+              { key: 'model', value: { stringValue: 'claude-sonnet-5-5' } },
+              { key: 'input_tokens', value: { intValue: '5000' } },
+              { key: 'output_tokens', value: { intValue: '500' } },
+            ],
+          }],
+        }],
+      }],
+    };
+    const ndjsonOtelPath = join(dir, 'batches.jsonl');
+    writeFileSync(ndjsonOtelPath, [JSON.stringify(batch1), JSON.stringify(batch2)].join('\n') + '\n', 'utf8');
+
+    const imp = importClaudeCodeUsage(ndjsonOtelPath, { gbrainHome: home, format: 'otel' });
+    expect(imp.import.usage_events.inserted).toBe(2);
+
+    const ch = queryCacheHealth({ gbrainHome: home, harness: 'claude_code', days: 30, timeZone: 'UTC', nowMs: Date.parse('2026-12-08T00:05:00.000Z') });
+    expect(ch.cache_health.measured_events).toBe(1);
+    expect(ch.cache_health.unavailable_events).toBe(1);
+    expect(Math.abs((ch.cache_health.measured_cache_hit_rate as number) - 0.5)).toBeLessThan(1e-9);
+
+    const idlessOtelPath = join(dir, 'idless.jsonl');
+    writeFileSync(
+      idlessOtelPath,
+      JSON.stringify({
+        event_name: 'claude_code.api_request',
+        timestamp: '2026-12-08T00:01:00.000Z',
+        session_id: 'sess-ndjson',
+        model: 'claude-sonnet-5-5',
+        input_tokens: 10000,
+        output_tokens: 1000,
+      }) + '\n',
+      'utf8',
+    );
+    const idlessImp = importClaudeCodeUsage(idlessOtelPath, { gbrainHome: home, format: 'otel' });
+    expect(idlessImp.import.usage_events.inserted).toBe(0);
+    expect(idlessImp.import.uncorrelated_otel_skipped).toBe(1);
+  });
+
+  test('time-windowed and multi-fragment imports project agent_runs strictly from deduplicated destination events', () => {
+    const home = makeDir('cc-window-home');
+    const dir = makeDir('cc-window-src');
+
+    const frag1 = join(dir, 'frag1.jsonl');
+    writeFileSync(
+      frag1,
+      [
+        JSON.stringify({
+          type: 'assistant',
+          uuid: 'w-1',
+          sessionId: 'sess-win',
+          requestId: 'req-w-1',
+          timestamp: '2026-12-08T00:00:30.000Z',
+          message: { id: 'm-1', role: 'assistant', model: 'claude-sonnet-5-5', content: [], usage: { input_tokens: 1000, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          uuid: 'w-2',
+          sessionId: 'sess-win',
+          requestId: 'req-w-2',
+          timestamp: '2026-12-08T00:02:00.000Z',
+          message: { id: 'm-2', role: 'assistant', model: 'claude-sonnet-5-5', content: [], usage: { input_tokens: 2000, output_tokens: 200, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    const imp1 = importClaudeCodeUsage(frag1, {
+      gbrainHome: home,
+      format: 'jsonl',
+      sinceMs: Date.parse('2026-12-08T00:01:00.000Z'),
+      untilMs: Date.parse('2026-12-08T00:03:00.000Z'),
+    });
+    expect(imp1.import.usage_events.inserted).toBe(1);
+    expect(imp1.import.agent_runs.upserted).toBe(1);
+    const runs1 = queryRuns({ gbrainHome: home, harness: 'claude_code' });
+    expect(runs1.runs).toHaveLength(1);
+    expect(runs1.runs[0].input_tokens).toBe(2000);
+    expect(runs1.runs[0].output_tokens).toBe(200);
+
+    const frag2 = join(dir, 'frag2.jsonl');
+    writeFileSync(
+      frag2,
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'w-3',
+        sessionId: 'sess-win',
+        requestId: 'req-w-3',
+        timestamp: '2026-12-08T00:02:30.000Z',
+        message: { id: 'm-3', role: 'assistant', model: 'claude-sonnet-5-5', content: [], usage: { input_tokens: 3000, output_tokens: 300, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
+      }) + '\n',
+      'utf8',
+    );
+    const imp2 = importClaudeCodeUsage(frag2, { gbrainHome: home, format: 'jsonl' });
+    expect(imp2.import.usage_events.inserted).toBe(1);
+    const runs2 = queryRuns({ gbrainHome: home, harness: 'claude_code' });
+    expect(runs2.runs[0].input_tokens).toBe(5000);
+    expect(runs2.runs[0].output_tokens).toBe(500);
   });
 });

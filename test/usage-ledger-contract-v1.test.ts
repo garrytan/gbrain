@@ -122,6 +122,20 @@ describe('Wave 1B canonical pricing conformance (--contract v1)', () => {
       expect(priced.cost_usd).toBeNull();
       expect(priced.rates_per_mtok).toBeNull();
     }
+
+    // Omitted provider + recognizable bare model + explicit router resolved_ref -> unknown, never native!
+    const routedViaRef = priceUsageEvent({
+      provider: '',
+      model: 'claude-opus-5-5',
+      resolved_ref: 'openrouter/anthropic/claude-opus-5-5',
+      input_tokens: 10000,
+      output_tokens: 2000,
+      cache_read_tokens: 0,
+      cache_write_tokens: 0,
+    });
+    expect(routedViaRef.pricing_status).toBe('unknown');
+    expect(routedViaRef.cost_usd).toBeNull();
+    expect(routedViaRef.rates_per_mtok).toBeNull();
   });
 });
 
@@ -270,6 +284,30 @@ describe('Wave 1B bounded spool + WAL-snapshot idempotent import-alphaclaw', () 
     expect(status.harnesses.openclaw.dropped_events).toBe(drained.dropped_events);
     expect(status.harnesses.openclaw.dropped_bytes).toBe(drained.dropped_bytes);
     expect(status.harnesses.openclaw.usage_events).toBe(drained.inserted);
+  });
+
+  test('appendSpoolEvent arriving mid-drain is preserved in fresh segment and ingested on next drain', () => {
+    const home = makeHome('spool-drain-race');
+    const spoolDir = join(home, '.gbrain', 'usage-spool', 'openclaw');
+    const baseEvent = FIXTURES.pricing_cases[0].event;
+    const recA = { ...baseEvent, event_id: 'oc:race:usage_events:1', source_db_id: 'race', source_row_id: 1, timestamp_ms: TS_DEC08_00 };
+    const recB = { ...baseEvent, event_id: 'oc:race:usage_events:2', source_db_id: 'race', source_row_id: 2, timestamp_ms: TS_DEC08_01 };
+
+    appendSpoolEvent(recA, { spoolDir, nowMs: TS_DEC08_01 });
+    const first = drainHarnessSpool('openclaw', {
+      gbrainHome: home,
+      spoolDir,
+      nowMs: TS_DEC08_01,
+      onBeforeIngest: () => {
+        // Simulate concurrent writer appending while first drain is ingesting claimed segment
+        appendSpoolEvent(recB, { spoolDir, nowMs: TS_DEC08_01 + 500 });
+      },
+    });
+    expect(first.inserted).toBe(1);
+
+    const second = drainHarnessSpool('openclaw', { gbrainHome: home, spoolDir, nowMs: TS_DEC08_01 + 1000 });
+    expect(second.inserted).toBe(1);
+    expect(queryStatus({ gbrainHome: home }).harnesses.openclaw.usage_events).toBe(2);
   });
 
   test('WAL-snapshot import-alphaclaw handles legacy unknown-legacy cutoff, high-water mark, and live overlap', () => {
@@ -437,9 +475,9 @@ describe('Wave 1B CLI --contract v1 & fail-closed per-subcommand flags', () => {
     expect(statusJson.harnesses.openclaw.usage_events).toBe(2);
     expect(statusJson.harnesses.openclaw.agent_runs).toBe(1);
 
-    // Unsupported contract fails closed with usage_contract_mismatch
+    // Unsupported contract fails closed with canonical exit 1 + usage_contract_mismatch
     const badContract = await runCli(['usage', 'summary', '--json', '--contract', 'v99'], { home });
-    expect(badContract.exitCode).not.toBe(0);
+    expect(badContract.exitCode).toBe(1);
     expect(JSON.parse(badContract.stdout)).toMatchObject({
       ok: false,
       contract_version: 'v1',
@@ -447,9 +485,9 @@ describe('Wave 1B CLI --contract v1 & fail-closed per-subcommand flags', () => {
       code: 'usage_contract_mismatch',
     });
 
-    // Per-subcommand fail-closed flag allowlist: status must reject --days
+    // Per-subcommand fail-closed flag allowlist: status must reject --days with canonical exit 1
     const wrongSubFlag = await runCli(['usage', 'status', '--days', '7', '--json', '--contract', 'v1'], { home });
-    expect(wrongSubFlag.exitCode).not.toBe(0);
+    expect(wrongSubFlag.exitCode).toBe(1);
     expect(JSON.parse(wrongSubFlag.stdout)).toMatchObject({
       ok: false,
       contract_version: 'v1',
@@ -505,5 +543,29 @@ describe('Wave 1B CLI --contract v1 & fail-closed per-subcommand flags', () => {
     expect(failed.runs).toHaveLength(1);
     expect(failed.runs[0].run_key).toBe('claude_code:run-2');
     expect(failed.runs[0].error_code).toBe('rate_limit');
+  });
+
+  test('timeseries downsampling respects strict maxPoints cap and preserves final cumulative total on colliding timestamps', () => {
+    const home = makeHome('downsample-bounds');
+    const baseEvent = FIXTURES.pricing_cases[0].event;
+    const events = Array.from({ length: 25 }, (_, idx) => ({
+      ...baseEvent,
+      event_id: `oc:ds:usage_events:${idx + 1}`,
+      source_db_id: 'ds',
+      source_row_id: idx + 1,
+      // Last 3 events share the exact same millisecond timestamp!
+      timestamp_ms: idx >= 22 ? TS_DEC08_01 : TS_DEC08_00 + idx * 1000,
+      input_tokens: 1000,
+      output_tokens: 500,
+      cache_read_tokens: 0,
+      cache_write_tokens: 0,
+      total_tokens: 1500,
+    }));
+    ingestUsageRecords(events, { gbrainHome: home });
+
+    const series = querySessionTimeSeries('agent:main:ghome:direct:owner', { gbrainHome: home, maxPoints: 10 });
+    expect(series.series.points.length).toBeLessThanOrEqual(10);
+    expect(series.series.points.length).toBe(10);
+    expect(series.series.points[series.series.points.length - 1].cumulativeTokens).toBe(25 * 1500);
   });
 });

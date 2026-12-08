@@ -80,9 +80,28 @@ function lookupCanonicalRow(
     return { free: false, row: undefined };
   }
 
+  // When provider is omitted, resolve an explicit provider-qualified resolved_ref
+  // BEFORE bare-model inference so router/proxy refs never fall back to native vendor rates.
+  if (resolvedRef) {
+    const refProvider = extractProviderPrefix(resolvedRef);
+    if (refProvider) {
+      if (FREE_LOCAL_PROVIDERS.has(refProvider)) {
+        return { free: true, row: undefined };
+      }
+      const viaRef = canonicalLookup(resolvedRef);
+      if (viaRef) return { free: false, row: viaRef };
+      return { free: false, row: undefined };
+    }
+  }
+
   if (model) {
+    const modelProvider = extractProviderPrefix(model);
+    if (modelProvider && FREE_LOCAL_PROVIDERS.has(modelProvider)) {
+      return { free: true, row: undefined };
+    }
     const direct = canonicalLookup(model);
     if (direct) return { free: false, row: direct };
+    if (modelProvider) return { free: false, row: undefined };
   }
   if (resolvedRef) {
     const viaRef = canonicalLookup(resolvedRef);

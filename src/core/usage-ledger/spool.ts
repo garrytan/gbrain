@@ -2,15 +2,19 @@
  * Crash-safe bounded JSONL spool ($GBRAIN_HOME/.gbrain/usage-spool/<harness>/).
  *
  * Enforces 0700 dir / 0600 files, 50 MiB (52,428,800 bytes) cap, and 7-day
- * retention per harness. Deterministic oldest-record eviction increments
- * dropped_events and dropped_bytes in spool-state.json and syncs them into
- * SQLite spool_stats on drain/status.
+ * retention per harness. Serializes append and drain segment-claiming through a
+ * per-harness atomic lockfile and claims *.jsonl segments by renaming them to
+ * *.draining before SQLite ingestion so concurrent appends are never lost.
  */
 import {
+  closeSync,
+  constants as fsConstants,
   existsSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -36,14 +40,77 @@ export const SPOOL_DEFAULT_MAX_AGE_DAYS = 7;
 
 const SPOOL_SEGMENT_FILE = 'events.jsonl';
 const SPOOL_STATE_FILE = 'spool-state.json';
+const SPOOL_LOCK_FILE = '.spool.lock';
+const LOCK_TIMEOUT_MS = 5000;
+const STALE_LOCK_AGE_MS = 30_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+const SLEEP_VIEW = new Int32Array(new SharedArrayBuffer(4));
+function sleepSyncMs(ms: number): void {
+  Atomics.wait(SLEEP_VIEW, 0, 0, ms);
+}
+
 function writeAtomicSecure(targetPath: string, content: string): void {
-  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`;
   writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
   ensureSecureFileMode(tmpPath);
   renameSync(tmpPath, targetPath);
   ensureSecureFileMode(targetPath);
+}
+
+function withSpoolLock<T>(spoolDir: string, fn: () => T): T {
+  const lockPath = join(spoolDir, SPOOL_LOCK_FILE);
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  let fd: number | null = null;
+
+  while (fd === null) {
+    try {
+      fd = openSync(
+        lockPath,
+        fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY,
+        0o600,
+      );
+      writeFileSync(fd, `${process.pid}\n`, 'utf8');
+      break;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'EEXIST') {
+        throw new UsageLedgerError(
+          'usage_ledger_unavailable',
+          `Failed to acquire spool lock: ${err instanceof Error ? err.message : String(err)}`,
+          true,
+        );
+      }
+      try {
+        const st = statSync(lockPath);
+        if (Date.now() - st.mtimeMs > STALE_LOCK_AGE_MS) {
+          unlinkSync(lockPath);
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new UsageLedgerError(
+          'usage_ledger_timeout',
+          'Timed out waiting for local usage spool lock.',
+          true,
+        );
+      }
+      sleepSyncMs(10);
+    }
+  }
+
+  try {
+    return fn();
+  } finally {
+    try {
+      closeSync(fd);
+    } catch { /* ignore */ }
+    try {
+      unlinkSync(lockPath);
+    } catch { /* ignore */ }
+  }
 }
 
 export function readSpoolState(spoolDir: string, harness: string): SpoolState {
@@ -93,53 +160,57 @@ export function appendSpoolEvent(
   const nowMs = opts.nowMs ?? Date.now();
   const minTsMs = nowMs - maxAgeDays * DAY_MS;
 
-  const state = readSpoolState(spoolDir, harness);
-  const segPath = join(spoolDir, SPOOL_SEGMENT_FILE);
-  const existingLines = existsSync(segPath)
-    ? readFileSync(segPath, 'utf8').split(/\r?\n/).filter((l) => l.trim().length > 0)
-    : [];
+  return withSpoolLock(spoolDir, () => {
+    const state = readSpoolState(spoolDir, harness);
+    const segPath = join(spoolDir, SPOOL_SEGMENT_FILE);
+    const existingLines = existsSync(segPath)
+      ? readFileSync(segPath, 'utf8').split(/\r?\n/).filter((l) => l.trim().length > 0)
+      : [];
 
-  const newLine = JSON.stringify(record);
-  const allLines = [...existingLines, newLine];
+    const newLine = JSON.stringify(record);
+    const allLines = [...existingLines, newLine];
 
-  // 1. Age-based deterministic eviction (oldest / expired first)
-  const kept: Array<{ line: string; bytes: number }> = [];
-  for (const line of allLines) {
-    const bytes = Buffer.byteLength(`${line}\n`, 'utf8');
-    let expired = false;
-    try {
-      const parsed = JSON.parse(line) as UsageLedgerRecord;
-      if (recordTimestampMs(parsed) < minTsMs) expired = true;
-    } catch {
-      expired = true;
+    // 1. Age-based deterministic eviction (oldest / expired first)
+    const kept: Array<{ line: string; bytes: number }> = [];
+    for (const line of allLines) {
+      const bytes = Buffer.byteLength(`${line}\n`, 'utf8');
+      let expired = false;
+      try {
+        const parsed = JSON.parse(line) as UsageLedgerRecord;
+        if (recordTimestampMs(parsed) < minTsMs) expired = true;
+      } catch {
+        expired = true;
+      }
+      if (expired) {
+        state.dropped_events += 1;
+        state.dropped_bytes += bytes;
+      } else {
+        kept.push({ line, bytes });
+      }
     }
-    if (expired) {
+
+    // 2. Byte-cap deterministic eviction (evict oldest first while over maxBytes)
+    let totalBytes = kept.reduce((acc, item) => acc + item.bytes, 0);
+    while (kept.length > 0 && totalBytes > maxBytes) {
+      const evicted = kept.shift()!;
+      totalBytes -= evicted.bytes;
       state.dropped_events += 1;
-      state.dropped_bytes += bytes;
-    } else {
-      kept.push({ line, bytes });
+      state.dropped_bytes += evicted.bytes;
     }
-  }
 
-  // 2. Byte-cap deterministic eviction (evict oldest first while over maxBytes)
-  let totalBytes = kept.reduce((acc, item) => acc + item.bytes, 0);
-  while (kept.length > 0 && totalBytes > maxBytes) {
-    const evicted = kept.shift()!;
-    totalBytes -= evicted.bytes;
-    state.dropped_events += 1;
-    state.dropped_bytes += evicted.bytes;
-  }
-
-  state.updated_at_ms = nowMs;
-  const serialized = kept.length > 0 ? `${kept.map((k) => k.line).join('\n')}\n` : '';
-  writeAtomicSecure(segPath, serialized);
-  writeAtomicSecure(join(spoolDir, SPOOL_STATE_FILE), `${JSON.stringify(state, null, 2)}\n`);
-  return state;
+    state.updated_at_ms = nowMs;
+    const serialized = kept.length > 0 ? `${kept.map((k) => k.line).join('\n')}\n` : '';
+    writeAtomicSecure(segPath, serialized);
+    writeAtomicSecure(join(spoolDir, SPOOL_STATE_FILE), `${JSON.stringify(state, null, 2)}\n`);
+    return state;
+  });
 }
 
 export interface DrainSpoolOptions extends UsageLedgerPathOptions {
   spoolDir?: string;
   nowMs?: number;
+  /** Internal test hook invoked after claiming segments and before SQLite commit. */
+  onBeforeIngest?: () => void;
 }
 
 export function drainHarnessSpool(
@@ -162,14 +233,36 @@ export function drainHarnessSpool(
     };
   }
 
-  const state = readSpoolState(spoolDir, harness);
-  const files = readdirSync(spoolDir)
-    .filter((f) => f.endsWith('.jsonl'))
-    .sort();
+  // Atomically claim all *.jsonl segments by renaming them to *.draining under
+  // the per-harness lock so concurrent writers write to a fresh events.jsonl
+  // and are never unlinked by this drain. Also recover any prior *.draining
+  // files left by a crashed drainer.
+  const { state, claimedFiles } = withSpoolLock(spoolDir, () => {
+    const snapState = readSpoolState(spoolDir, harness);
+    const entries = readdirSync(spoolDir).sort();
+    const claimed: string[] = [];
+    const claimSuffix = `${nowMs}.${process.pid}.${Math.random().toString(16).slice(2, 8)}.draining`;
+
+    for (const file of entries) {
+      if (file.endsWith('.draining')) {
+        claimed.push(join(spoolDir, file));
+      } else if (file.endsWith('.jsonl')) {
+        const src = join(spoolDir, file);
+        const dst = join(spoolDir, `${file}.${claimSuffix}`);
+        renameSync(src, dst);
+        claimed.push(dst);
+      }
+    }
+    return { state: snapState, claimedFiles: claimed };
+  });
+
+  if (opts.onBeforeIngest) {
+    opts.onBeforeIngest();
+  }
 
   const records: UsageLedgerRecord[] = [];
-  for (const file of files) {
-    const content = readFileSync(join(spoolDir, file), 'utf8');
+  for (const claimedPath of claimedFiles) {
+    const content = readFileSync(claimedPath, 'utf8');
     records.push(...parseNdjsonRecords(content));
   }
 
@@ -194,9 +287,11 @@ export function drainHarnessSpool(
     return result;
   });
 
-  // Remove drained segments only after SQLite transaction committed cleanly.
-  for (const file of files) {
-    unlinkSync(join(spoolDir, file));
+  // Remove only the claimed *.draining segments after SQLite commit.
+  for (const claimedPath of claimedFiles) {
+    if (existsSync(claimedPath)) {
+      unlinkSync(claimedPath);
+    }
   }
   return counts;
 }

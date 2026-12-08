@@ -94,17 +94,17 @@ function sessionRefOf(sessionKey: string, sessionId: string): string {
   return sessionKey.trim() || sessionId.trim();
 }
 
-function downsamplePoints<T extends { timestamp: number }>(points: T[], maxPoints: number): T[] {
+function downsamplePoints<T>(points: T[], maxPoints: number): T[] {
   if (points.length <= maxPoints) return points;
-  const stride = Math.ceil(points.length / maxPoints);
+  if (maxPoints <= 1) return [points[points.length - 1]];
   const sampled: T[] = [];
-  for (let i = 0; i < points.length; i += stride) {
-    sampled.push(points[i]);
+  const lastIdx = points.length - 1;
+  const slots = maxPoints - 1;
+  for (let s = 0; s < slots; s++) {
+    const idx = Math.floor((s * lastIdx) / slots);
+    sampled.push(points[idx]);
   }
-  const last = points[points.length - 1];
-  if (sampled[sampled.length - 1]?.timestamp !== last.timestamp) {
-    sampled.push(last);
-  }
+  sampled.push(points[lastIdx]);
   return sampled;
 }
 
