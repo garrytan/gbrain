@@ -22,7 +22,7 @@ import { disableRowSecurityForTransaction } from '../engine-sql/managed-carry-re
 import { digestPlan, isoTimestamp, jsonbText, primaryKey, quoteIdent, readKeysetRows, tableColumns, withDigestSession } from '../persistence/graduation-digest.ts';
 import { graduationBlockers } from '../persistence/graduation-drain.ts';
 import { withGraduationRun } from '../persistence/graduation-schema.ts';
-import { readManagedMode } from '../persistence/managed-mode.ts';
+import { readPersistenceBrain } from '../persistence/managed-mode.ts';
 import type { ColumnMeta, InventoryEntry } from '../persistence/engine-graduation.types.ts';
 import { managedStorageError, swapRefusal } from './refusals.ts';
 import { managedSwapSwitch, readClaimedSources } from './plan.ts';
@@ -92,7 +92,10 @@ export const MANAGED_KNOWN_LIMITS: readonly string[] = [
  */
 export async function isManagedFailback(record: SwapRecord, primary: BrainEngine, rust: BrainEngine, managedExport?: ManagedExport): Promise<boolean> {
   if (record.managed === true || record.managed_carry?.verified || record.failback?.managed) return true;
-  if ((await readManagedMode(primary)) || (await readManagedMode(rust))) return true;
+  for (const engine of [primary, rust]) {
+    const brain = await readPersistenceBrain(engine);
+    if (brain.enabled || BigInt(brain.mode_epoch ?? '0') > 1n) return true;
+  }
   if ((await readClaimedSources(primary)).length) return true;
   if (!managedExport) return false;
   try {
