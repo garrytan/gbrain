@@ -318,7 +318,7 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'planFactPurgeTakes', 'probeIdleWork', 'probeLiveConsumerRows', 'probeNoopEmbeddingSettle', 'probePageTypes',
   'probeProjectionWindowCandidates', 'probeTornPages', 'projectionRebuildProgress',
   'purgeSubjectPageLive', 'rankEntities', 'recentWriterVersions', 'scanExactBatch',
-  'selectClaimableEffect', 'selectClaimableLaneHead', 'selectClaimableWrite', 'selectProjectionWindowJobs', 'sourceIdExists',
+  'selectClaimableEffect', 'selectClaimableLaneHead', 'selectClaimableWrite', 'selectProjectionWindowJobs',
   'staleLinkRelationshipKeys', 'wordLexemes',
   // The member handover preview reads (engine-sql/handover-reads.ts) whose names carry no read prefix.
   'countMemberPage', 'countMemberPageFacts', 'countMemberBoundCredentials',
@@ -342,8 +342,9 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'readPageViewDigest', 'lockHeldConcept', 'lockLiveConceptMembers', 'lockSourceForUpdate', 'relationExists', 'sweepJournalChunk',
   // The trunk's typed reads whose names carry no read prefix (the owner socket's read classes, owner-ipc/typed-member-classes.ts).
   'accessTokenLive', 'closedLoopWithActiveFact', 'codeChunksExist', 'computeFactFingerprints', 'currentCodeChunksExist', 'edgeValidityCounts', 'entityFeatureCoverage', 'entityGraphCoverage', 'factReadableUnder',
-  'factRelinkAttemptsTableExists', 'filterUnarchivedSourceIds', 'holdsNotifierLease', 'inboundLinkCoverage',
-  'linkRelationshipKeysForOrigin', 'linkRelationshipKeysForPages', 'lockActiveAccessTokens',
+  'factRelinkAttemptsTableExists', 'filterUnarchivedSourceIds',
+  'heldGenerationRowsForInput', 'holdsNotifierLease', 'inboundLinkCoverage',
+  'linkRelationshipKeysForOrigin', 'linkRelationshipKeysForPages', 'liveGenerationForOperation', 'lockActiveAccessTokens',
   'lockAllSourceRows', 'lockBodyStagingState', 'lockLegacyAccessTokens', 'lockSegmentedGenerationPage',
 ]);
 export type MemberKind = 'read_name' | 'raw' | 'reserved' | 'ignored' | 'schema' | 'mapped' | 'unmapped';
@@ -357,11 +358,10 @@ export type MemberKind = 'read_name' | 'raw' | 'reserved' | 'ignored' | 'schema'
 export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'insertFactPurge', 'insertTakePurge', 'insertTopologyChange', 'upsertPagePurges', 'clearUnkeptChunkVectors',
   'clearWantedMarker', 'closeMutedLoops', 'closeThreadLoops', 'coalesceOnIdempotencyKey', 'setProjectionChunkerVersion', 'deleteUnkeptChunks', 'clearChunkVectors', 'clearFenceCandidateParts',
-  'clearFenceHoldRows', 'clearImageSealVectors', 'clearMentionSourceIndex',
+  'clearFenceHoldRows', 'clearGenerationAttempts', 'clearImageSealVectors', 'clearMentionSourceIndex',
   'clearOntologySlots', 'clearPageChildOrphans', 'clearTieHeldGenerationRows', 'renewDeferredReplacementClaim', 'releaseDeferredReplacementClaim', 'releaseDrainLeaseHolder', 'queuePageProjectionJob', 'queueWakeForget', 'setPurgeProbeTimeout', 'vacuumPurgedTables', 'setPurgeVersionBody', 'setSourceChunkerVersion', 'setSourceContextualMode', 'settleFreshnessMarker',
-  'settleMuteRecheck', 'settleNoopEmbeddingRows', 'redactVersionChangeReasons', 'refreshConsolidatedTakeSource', 'refreshDrainLeaseHolder', 'refreshStore',
-  'registerFileRow', 'registerPurgeRedaction', 'rekeyProjectionJob',
-  'releaseBeliefRedactions', 'abortPurgedStagings', 'addAccessGroupMembers',
+  'settleMuteRecheck', 'settleNoopEmbeddingRows', 'redactVersionChangeReasons', 'refreshConsolidatedTakeSource', 'refreshDrainLeaseHolder', 'refreshStore', 'registerFileRow', 'registerPurgeRedaction', 'rekeyProjectionJob',
+  'releaseBeliefRedactions', 'abortPurgedStagings', 'activateGenerationRows', 'addAccessGroupMembers',
   'addJobTokens', 'addLoopSuppression', 'deletePurgedStagingParts', 'deletePurgedTakes', 'deleteRekeyLosers', 'deletePageViewDigests', 'deleteUnreferencedPurgedTexts',
   'deleteUnstagedSegmentChunks', 'detachChildJob', 'detachPageOrigin', 'insertHoldingPagePurges', 'insertJobAttachment', 'insertLeasePressure',
   'insertOauthClient', 'insertOauthClientGrant', 'insertOauthCode', 'insertOauthGrantAudit', 'insertOauthToken', 'deletePurgeReviewQueue', 'deletePurgeReviewProposals', 'deletePurgeDecideProposals', 'deletePurgeOpenLoops', 'deletePurgeTakeProposals', 'deletePurgeTrustProposals',
@@ -382,7 +382,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'failJob', 'failParentJob', 'failSubagentToolExecution', 'fetchSyncImportPageCursor', 'finishAccessRestamp',
   'forgetWakeCredential', 'forgetWakeMember', 'gitDurabilityStore', 'gitEffectStore', 'groupPublishStore', 'holdPageEmbedding', 'insertAccessMember', 'insertAccessMemberLink',
   'insertAccessMigration', 'insertAccessPolicyRevision', 'insertAccessReadLogRows', 'insertAccessToken', 'lockEffectGuard', 'beginSnapshotRead',
-  'bindPageOrigin', 'blankPurgeCoreEditNotices', 'bumpPageKnowledgeRevision', 'insertBeliefEvents',
+  'bindPageOrigin', 'blankPurgeCoreEditNotices', 'bumpGenerationValve', 'bumpPageKnowledgeRevision', 'insertBeliefEvents',
   'insertBeliefRedaction', 'markBeliefCommits', 'markJobWatchdogSuspect', 'endBeliefLifetime',
   'endWakeWatches', 'ensureAccessPolicyState', 'ensureDreamMapConfigRow',
   'ensureFactsKeywordIndex', 'expireAllOauthCredentials', 'bumpSourcePurgeEpoch', 'cancelJobs', 'cancelWriteRow',
@@ -410,10 +410,10 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'killWallClockJobs', 'linkEntityIdentityRow',
   'lockAccessPolicy', 'lockDreamMapConfigRow', 'setEffectTransactionLimits', 'setLocalStatementTimeout', 'setOauthClientReadSharedRevision',
   'setOauthClientRevision', 'setOauthClientTokenTtl', 'setPageType', 'deleteOwnedLinks', 'rearmLinksEffects', 'reclaimReleasedWrite', 'reclaimStalledJobs', 'recordAccessMigrationPhase',
-  'recordDerivationEdges', 'recordDreamBreakerReset', 'recordNotifierSyncerHost', 'insertTrustProposal',
+  'recordDerivationEdges', 'recordDreamBreakerReset',
+  'recordHeldGenerationRow', 'recordNotifierSyncerHost', 'insertTrustProposal',
   'insertWithdrawalEffects', 'takePageEmbeddingLease', 'tombstoneAccessMember', 'topologyStore', 'touchAccessTokenLastUsed',
-  'touchUnclaimedProjectionJob', 'unlinkEntityIdentityRow', 'updateJobProgress', 'updateOauthClientBudget', 'updatePageBodyForPurge', 'upsertFactRelinkAttempt', 'upsertFenceCandidatePart',
-  'upsertOpFileRow', 'upsertPageAliasState', 'upsertPageMentionState', 'renewPageEmbeddingLease',
+  'touchUnclaimedProjectionJob', 'unlinkEntityIdentityRow', 'updateJobProgress', 'updateOauthClientBudget', 'updatePageBodyForPurge', 'upsertFactRelinkAttempt', 'upsertFenceCandidatePart', 'upsertOpFileRow', 'upsertPageAliasState', 'upsertPageMentionState', 'renewPageEmbeddingLease',
   'renewPrivateQueueLease', 'renewSegmentedProjectionClaim', 'releasePageEmbeddingLease', 'releasePurgeRedactionsForField', 'releaseSegmentedProjectionClaim',
   'releaseClaimForPause', 'writeTrustScanCursor', 'insertCalibrationProfile', 'insertDerivedAliasRows', 'purgeCalibrationProfilesByWave',
   'purgeStaleCheckpoints', 'insertFactWithdrawal', 'upsertWriteGateReceipt', 'upsertPageWriteGateReceipt', 'upsertSessionState', 'upsertWantedMarker', 'upsertWriteGateHold',
@@ -428,7 +428,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'restoreConsolidationTie', 'tightenDatabaseFactVisibility',
   // Batch 11 typed writes (page purge port, take grades, horizons and proposals, chronicle ledger, connector stamps, sync conversions,
   // source rename): not mapped to a write plan yet, so they publish invalid like the rest of the list.
-  'carryConceptIncomingLinks', 'chronicleStore', 'clearQueryCache', 'continueDerivationSweep', 'deleteFactPurgesByRequests', 'deleteOriginHoldRows', 'deletePurgeParkRecord', 'dropRearmedPurgeParks', 'markPurgeParksInactive', 'pruneOriginParkRecords', 'pruneOwedPurgeRecords', 'prunePurgeParkRecords', 'recordPurgeFailureRecord', 'releaseStaleOriginParkHolds', 'deletePagePurgeTombstones', 'deletePageSegmentTexts', 'deletePageStagings', 'deletePurgedFeedbackRows', 'deletePurgedNameStoreRows', 'deletePurgedPageFacts', 'deletePurgedPageFiles', 'deletePurgedPageGateReceipts', 'deletePurgedPageHolds', 'deletePurgedPageTrustProposals', 'deletePurgedSlugHolds', 'deletePurgedSlugStoreRows', 'deleteTakePurgesByRequests', 'insertConfigIfAbsent', 'insertPageFactPurges', 'pruneChronicleReservations', 'recordConnectorSyncAttempt', 'recordDerivationPurgeRow', 'recordOwedPurgeRows', 'recordSyncConversion', 'redactWriteRequestRow', 'releaseTerminalBytes', 'renameSource', 'reserveChronicleJudgeSlot', 'sweepPageTextsForClaims', 'upsertDerivedOriginPark', 'upsertExtractRollupDay', 'writeConnectorDbCursor', 'writePageLabelGuard',
+  'carryConceptIncomingLinks', 'chronicleStore', 'clearQueryCache', 'continueDerivationSweep', 'deleteFactPurgesByRequests', 'deleteOriginHoldRows', 'deletePurgeParkRecord', 'dropRearmedPurgeParks', 'markPurgeParksInactive', 'pruneOriginParkRecords', 'pruneOwedPurgeRecords', 'prunePurgeParkRecords', 'recordPurgeFailureRecord', 'releaseStaleOriginParkHolds', 'deletePagePurgeTombstones', 'deletePageSegmentTexts', 'deletePageStagings', 'deletePurgedFeedbackRows', 'deletePurgedNameStoreRows', 'deletePurgedPageFacts', 'deletePurgedPageFiles', 'deletePurgedPageGateReceipts', 'deletePurgedPageHolds', 'deletePurgedPageTrustProposals', 'deletePurgedSlugHolds', 'deletePurgedSlugStoreRows', 'deleteTakePurgesByRequests', 'insertConfigIfAbsent', 'insertPageFactPurges', 'pruneChronicleReservations', 'recordConnectorSyncAttempt', 'recordDerivationPurgeRow', 'recordOwedPurgeRows', 'recordSyncConversion', 'redactWriteRequestRow', 'releaseTerminalBytes', 'renameSource', 'reserveChronicleJudgeSlot', 'sweepPageTextsForClaims', 'upsertDerivedOriginPark', 'upsertExtractRollupDay', 'writePageLabelGuard',
   // embed --stale writes (engine-sql/embed-stale-work.ts): the content-drift sweep's cursor row and one drift batch.
   'invalidateContentDriftChunks', 'lockContentDriftState',
   // The soak counters' write (engine-sql/soak-counters.ts): one op_checkpoints row per day, which no write plan maps yet.

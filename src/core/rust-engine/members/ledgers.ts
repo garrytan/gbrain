@@ -5,6 +5,7 @@ import type { MemberClass } from '../members.ts';
 export const LEDGER_MEMBERS = {
   // Group D (takes, salience and code-edge reads)
   countOffGridTakeWeights: 'takes',
+  countTakes: 'takes',
   planFactPurgeTakes: 'takes',
   listTakeRowsForPage: 'takes',
   readTakePreimages: 'takes',

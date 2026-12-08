@@ -8,12 +8,7 @@
 import type { LegacyUnscopedRead } from './brands.ts';
 import type { SqlExecutor } from './executor.ts';
 import type { StoredWorktreeManifest } from '../persistence/worktree-manifest.ts';
-
-/** One active gbrain-owned content source with its content receipt, owner binding and open work counts. */
-export interface OwnedContentRow {
-  id: string; incarnation: string; local_path: string; config: unknown; last_commit: string | null;
-  brain_id: string; receipt: string; owner_root: string; relative_path: string; pending: number; recovering: number;
-}
+import type { OwnedContentRow } from './doctor-sources.ts';
 
 /**
  * Each active source with a local path, a content receipt and an active owner binding, outside company brains.

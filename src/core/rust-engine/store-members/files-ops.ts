@@ -68,6 +68,21 @@ function listRows(brain: StoreBrain, member: string, kind: 'verify'): Promise<Ro
 
 export const listFileRowsForVerify: Member<'listFileRowsForVerify'> = brain => listRows(brain, 'listFileRowsForVerify', 'verify');
 
+export const hasFileWithHash: Member<'hasFileWithHash'> = (brain, contentHash, storagePath) =>
+  storeCall({ member: 'hasFileWithHash' }, () => brain.hasFileWithHash(text('hasFileWithHash', 'content hash', contentHash), text('hasFileWithHash', 'storage path', storagePath)));
+
+export const upsertCliFileRow: Member<'upsertCliFileRow'> = async (brain, row, metadata) => {
+  await storeCall({ member: 'upsertCliFileRow' }, () => brain.upsertFileRow('command', fileSpec('upsertCliFileRow', row, metadata, false, false)));
+};
+
+export const upsertRawFileRow: Member<'upsertRawFileRow'> = async (brain, row, metadata) => {
+  await storeCall({ member: 'upsertRawFileRow' }, () => brain.upsertFileRow('command', fileSpec('upsertRawFileRow', row, metadata, true, false)));
+};
+
+export const upsertSyncFileRow: Member<'upsertSyncFileRow'> = async (brain, row, metadata) => {
+  await storeCall({ member: 'upsertSyncFileRow' }, () => brain.upsertFileRow('sync', fileSpec('upsertSyncFileRow', row, metadata, false, false)));
+};
+
 export const upsertOpFileRow: Member<'upsertOpFileRow'> = async (brain, row, metadata) => {
   await storeCall({ member: 'upsertOpFileRow' }, () => brain.upsertFileRow('operation', fileSpec('upsertOpFileRow', row, metadata, true, true)));
 };

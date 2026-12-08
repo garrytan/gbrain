@@ -88,7 +88,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'findSpentConversationRequest', 'findTakeId', 'findTopologyChanges', 'getFailedJobForRetry', 'getJob',
   'getJobAttachment', 'getLatestCalibrationProfile', 'getTrustProposal', 'getWorktreeBinding', 'getWriteGateHoldRow',
   'hasChunkImageVectors', 'hasClaimableWrite', 'hasCodeEdgesSymbol', 'hasCompanyBrainReceipt', 'hasCoveringFactWithdrawal',
-  'hasExtractedEvents', 'hasGuestSource', 'hasHiddenFactCopy',
+  'hasExtractedEvents', 'hasFileWithHash', 'hasGuestSource', 'hasHiddenFactCopy',
   'hasLabelledOnlyMember', 'hasLiveFileBackedPage', 'hasOverdueWatchdogSuspect', 'hasPersistenceTable',
   'hasRearmableTargets', 'hasSegmentStorage', 'hasStoredVectors', 'hasSubagentToolExecution', 'hasUnsealedPages',
   'hasWakeCron', 'hasWakeTermsAcceptance', 'heldEntityPageDeleted', 'heldMoveDue', 'heldTargetPageLive',

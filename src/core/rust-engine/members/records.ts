@@ -26,7 +26,14 @@ export const RECORDS_MEMBERS = {
   getFile: 'files',
   listFilesForPage: 'files',
   listFiles: 'files',
+
+  // files: the files commands and file operations (engine-sql/files-ops.ts)
+  hasFileWithHash: 'files',
   listFileRowsForVerify: 'files',
+  readSourceLocalPathForVerify: 'sources',
+  upsertCliFileRow: 'files',
+  upsertRawFileRow: 'files',
+  upsertSyncFileRow: 'files',
   sourceIdExists: 'sources',
   readPageIdInSource: 'pages',
   readFileOwner: 'files',

@@ -40,7 +40,9 @@ export async function extractImportLinks(
     maxPages?: number;
   },
 ): Promise<ImportLinkExtractionSummary | null> {
-  if (opts.noExtract || opts.company || opts.importedSlugs.length === 0 || lacksRawSql(engine)) return null;
+  // Only a managed brain's extractor needs raw SQL (the consumer's reads); an unmanaged Rust brain answers extractStaleFromDB's
+  // reads through typed members, so it extracts right after import as PGLite does and its rows carry the same trust stamps.
+  if (opts.noExtract || opts.company || opts.importedSlugs.length === 0 || (opts.managed && lacksRawSql(engine))) return null;
   if (opts.signal?.aborted || requestSignal()?.aborted) return null;
   const timeBudgetMs = opts.timeBudgetMs ?? IMPORT_LINKS_BUDGET_MS;
   const maxPages = opts.maxPages ?? Math.max(IMPORT_LINKS_MAX_PAGES, opts.importedSlugs.length);

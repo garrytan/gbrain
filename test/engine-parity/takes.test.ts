@@ -823,6 +823,34 @@ describe('engine parity: takes reads (group D)', () => {
   const NOTE = (slug: string) => ({ type: 'note' as const, title: slug, compiled_truth: `Page ${slug}.`, timeline: '' });
 
   parityTest(
+    'countTakes and countOffGridTakeWeights count every take: inactive, resolved and soft-deleted-page takes included',
+    { methods: ['putPage', 'addTakesBatch', 'softDeletePage', 'countTakes', 'countOffGridTakeWeights'] },
+    async (engine) => {
+      const empty = { takes: await engine.countTakes(), grid: await engine.countOffGridTakeWeights() };
+      const a = await page(engine, 'notes/count-a');
+      const gone = await page(engine, 'notes/count-gone');
+      // every weight the typed API stores is on the 0.05 grid: it rounds them (the off-grid boundary is covered in
+      // test/engine-sql-takes-reads.test.ts and the Rust store's own test)
+      await engine.addTakesBatch([
+        take(a.id, 1, 'on grid low', { weight: 0.05 }),
+        take(a.id, 2, 'rounded down', { weight: 0.052 }),
+        take(a.id, 3, 'rounded up', { weight: 0.074 }),
+        take(a.id, 4, 'whole', { weight: 1 }),
+        take(a.id, 5, 'zero', { weight: 0 }),
+        take(a.id, 6, 'retired', { weight: 0.5, active: false }),
+        take(gone.id, 1, 'on a deleted page', { weight: 0.35 }),
+      ]);
+      const live = { takes: await engine.countTakes(), grid: await engine.countOffGridTakeWeights() };
+      await engine.softDeletePage('notes/count-gone');
+      const afterDelete = { takes: await engine.countTakes(), grid: await engine.countOffGridTakeWeights() };
+      expect(empty).toEqual({ takes: 0, grid: { off_grid: 0, total: 0 } });
+      expect(live).toEqual({ takes: 7, grid: { off_grid: 0, total: 7 } });
+      expect(afterDelete).toEqual(live);
+      return { empty, live, afterDelete };
+    },
+  );
+
+  parityTest(
     'listTakeRowsForPage returns the page takes by row number, active or not, and nothing for another page or an unknown id',
     { methods: ['putPage', 'addTakesBatch', 'listTakeRowsForPage'] },
     async (engine) => {
