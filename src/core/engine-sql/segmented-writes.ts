@@ -1,3 +1,6 @@
+import type {ResolvedColumn} from '../types.ts';
+import {jsonRowBatches} from '../batch-rows.ts';
+import {vectorCastSuffix} from '../search/embedding-column.ts';
 import type {BrainEngine} from '../engine.ts';
 import type {JsonObject} from '../page-body/types.ts';
 import {quoteIdentifier} from '../search/embedding-column.ts';
@@ -100,4 +103,52 @@ export async function listSegmentChunkRows(tx: Raw, pageId: number, occurrenceId
       WHERE cc.page_id = ${pageId} AND cc.occurrence_id = ${occurrenceId} AND ${trustedSql(currentTextProjectionFilter('p'))} AND ${trustedSql(chunkGenerationFilter('p', 'cc'))}
       ORDER BY cc.chunk_index`);
   return tx.executeRaw<SegmentChunkRowRow>(text, params);
+}
+
+export async function setMaterializingRevision(tx: Raw, revision: string): Promise<void> {
+  await tx.executeRaw("SELECT set_config('gbrain.materializing_revision', $1, true)", [revision]);
+}
+
+export async function restorePageUpdatedAt(tx: Raw, pageId: number, updatedUs: string): Promise<void> {
+  await tx.executeRaw(`UPDATE pages SET updated_at = 'epoch'::timestamptz + $2::bigint * interval '1 microsecond' WHERE id=$1`, [pageId, updatedUs]);
+}
+
+export async function restorePageDeletedAt(tx: Raw, pageId: number, deletedAt: string): Promise<void> {
+  await tx.executeRaw('UPDATE pages SET deleted_at=$2 WHERE id=$1', [pageId, deletedAt]);
+}
+
+export async function splitManifestGeneration(tx: Raw, pageId: number, generation: number, stagingId: string): Promise<void> {
+  const next = generation + 1;
+  await tx.executeRaw(`INSERT INTO page_body_manifest (page_id,occurrence_id,seq,region,source_id,sha256,byte_start,byte_len,line_start,line_count,cut_kind,entry_state,
+  protected_regions,facts_slots,static_proj_bytes,static_proj_lines,outline,date_min,date_max,hash_state,gen_from,gen_to,staging_id) SELECT page_id,occurrence_id,seq,region,source_id,sha256,byte_start,byte_len,line_start,line_count,cut_kind,entry_state,
+  protected_regions,facts_slots,static_proj_bytes,static_proj_lines,outline,date_min,date_max,hash_state,$3::bigint,gen_to,$4::uuid
+    FROM page_body_manifest WHERE page_id=$1 AND staging_id IS NULL AND gen_from<=$2 AND (gen_to IS NULL OR gen_to>$3)`, [pageId, generation, next, stagingId]);
+  await tx.executeRaw('UPDATE page_body_manifest SET gen_to=$2 WHERE page_id=$1 AND staging_id IS NULL AND gen_from<$2 AND (gen_to IS NULL OR gen_to>$2)', [pageId, generation]);
+  await tx.executeRaw('DELETE FROM page_body_manifest WHERE page_id=$1 AND staging_id IS NULL AND gen_from=$2', [pageId, generation]);
+}
+
+export async function setSegmentedVersionHash(tx: Raw, pageId: number, generation: number, contentHash: string, bodyBytes: number): Promise<void> {
+  await tx.executeRaw(`UPDATE page_versions SET content_hash=$3,body_bytes=$4 WHERE page_id=$1 AND body_generation=$2 AND body_storage='segmented'`,
+    [pageId, generation, contentHash, bodyBytes]);
+}
+
+export interface SegmentedVectorInstall { chunk_index: number; chunk_text: string; vector: Float32Array; hash: string; expected: string | null }
+
+export async function installSegmentedVectors(tx: Raw, pageId: number, column: ResolvedColumn, model: string | null,
+  vectors: readonly SegmentedVectorInstall[]): Promise<number> {
+  const col = quoteIdentifier(column.name);
+  const cast = vectorCastSuffix(column);
+  const updates = vectors.map(v => ({ chunk_index: v.chunk_index, chunk_text: v.chunk_text, embedding: `[${Array.from(v.vector).join(',')}]`, hash: v.hash, expected: v.expected }));
+  let installed = 0;
+  for (const batch of jsonRowBatches(updates, update => update)) {
+    const { text, params } = renderFragment(sqlFragment`UPDATE content_chunks cc SET ${trustedSql(col)} = v.embedding${trustedSql(cast)},
+          embedding_input_hash = v.hash, embedded_at = now(), embedded_text_hash = md5(cc.chunk_text), model = COALESCE(${model}, cc.model),
+          embedding_pending_since = NULL
+        FROM jsonb_to_recordset(${batch}::text::jsonb) AS v(chunk_index int, chunk_text text, embedding text, hash text, expected text), pages p
+        WHERE cc.page_id = ${pageId} AND p.id = cc.page_id AND cc.chunk_index = v.chunk_index AND cc.chunk_text = v.chunk_text
+          AND cc.embedding_input_hash IS NOT DISTINCT FROM v.expected AND ${trustedSql(chunkGenerationFilter('p', 'cc'))}
+        RETURNING cc.id`);
+    installed += (await tx.executeRaw(text, params)).length;
+  }
+  return installed;
 }

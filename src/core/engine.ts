@@ -1,3 +1,4 @@
+import type {SegmentedVectorInstall} from './engine-sql/segmented-writes.ts';
 import * as SegmentedWritesSql from './engine-sql/segmented-writes.ts';
 import * as segmentedWritesImpl from './engine-sql/segmented-writes.ts';
 import type {SegmentedLivePageRow,SegmentedRechunkPageRow,SegmentedRewritePageRow,SegmentedStaleRowsOpts,SegmentedStaleRowRow,LiveEmbedSegmentRow,SegmentChunkRowRow} from './engine-sql/segmented-writes.ts';
@@ -2979,6 +2980,12 @@ export interface BrainEngine extends ListReadMembers, ReadStatementMembers, Fact
   readSegmentChunkInputHashes(pageId: number, chunkIndexes: readonly number[]): Promise<Array<{ chunk_index: number; embedding_input_hash: string | null }>>;
   listLiveEmbedSegments(pageId: number): Promise<LiveEmbedSegmentRow[]>;
   listSegmentChunkRows(pageId: number, occurrenceId: number): Promise<SegmentChunkRowRow[]>;
+  restorePageUpdatedAt(pageId: number, updatedUs: string): Promise<void>;
+  restorePageDeletedAt(pageId: number, deletedAt: string): Promise<void>;
+  splitManifestGeneration(pageId: number, generation: number, stagingId: string): Promise<void>;
+  setSegmentedVersionHash(pageId: number, generation: number, contentHash: string, bodyBytes: number): Promise<void>;
+  setMaterializingRevision(revision: string): Promise<void>;
+  installSegmentedVectors(pageId: number, column: ResolvedColumn, model: string | null, vectors: readonly SegmentedVectorInstall[]): Promise<number>;
   createVersion(slug: string, opts?: { sourceId?: string; preimage?: PageSnapshot } & import('./page-state/versions.ts').VersionHistory): Promise<PageVersion>;
   /**
    * v0.31.8 (D12 + D16): `opts.sourceId` source-scopes the page-id lookup.

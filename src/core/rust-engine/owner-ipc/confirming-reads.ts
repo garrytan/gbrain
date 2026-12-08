@@ -221,6 +221,12 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  installSegmentedVectors: 'ask the operator to inspect the exact page generation before another attempt',
+  setMaterializingRevision: 'ask the operator to inspect the exact page generation before another attempt',
+  setSegmentedVersionHash: 'ask the operator to inspect the exact page generation before another attempt',
+  splitManifestGeneration: 'ask the operator to inspect the exact page generation before another attempt',
+  restorePageDeletedAt: 'ask the operator to inspect the exact page generation before another attempt',
+  restorePageUpdatedAt: 'ask the operator to inspect the exact page generation before another attempt',
   deletePurgedPageHolds: 'ask the operator to inspect exact hold rows before another attempt',
   deleteOriginHoldRows: 'ask the operator to inspect exact hold rows before another attempt',
   setAccessMemberDisabled: 'ask the operator to inspect the exact member and group rows before another attempt',

@@ -3,6 +3,12 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const CONTENT_MEMBERS = {
+  installSegmentedVectors: 'page_body',
+  setMaterializingRevision: 'page_body',
+  setSegmentedVersionHash: 'page_body',
+  splitManifestGeneration: 'page_body',
+  restorePageDeletedAt: 'page_body',
+  restorePageUpdatedAt: 'page_body',
   listSegmentChunkRows: 'page_body',
   listLiveEmbedSegments: 'page_body',
   readSegmentChunkInputHashes: 'page_body',

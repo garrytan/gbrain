@@ -317,6 +317,7 @@ test/engine-parity/search-reads.test.ts
 test/engine-parity/search-telemetry-direct.test.ts
 test/engine-parity/search.test.ts
 test/engine-parity/segmented-body.test.ts
+test/engine-parity/segmented-page-mutations-direct.test.ts
 test/engine-parity/segmented-page-reads-direct.test.ts
 test/engine-parity/shared-serving-epoch-direct.test.ts
 test/engine-parity/shared-sources-direct.test.ts

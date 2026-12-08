@@ -6,7 +6,8 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 713/955
+# covered: 719/961
+# segmented_page_mutations_direct: 6/6
 # segmented_page_reads_direct: 9/9
 # catalog_hold_triple_direct: 3/3
 # access_member_mutations_direct: 7/7
@@ -230,6 +231,12 @@
 # wanted_links: 2/2
 # salience_enrich: 5/5
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
+restorePageUpdatedAt	segmented_page_mutations_direct	yes	1	no	yes	yes	serves
+restorePageDeletedAt	segmented_page_mutations_direct	yes	1	no	yes	yes	serves
+splitManifestGeneration	segmented_page_mutations_direct	yes	1	no	yes	yes	serves
+setSegmentedVersionHash	segmented_page_mutations_direct	yes	1	no	yes	yes	serves
+setMaterializingRevision	segmented_page_mutations_direct	yes	1	no	yes	yes	serves
+installSegmentedVectors	segmented_page_mutations_direct	yes	1	no	yes	yes	serves
 readSegmentedLivePage	segmented_page_reads_direct	yes	1	no	yes	yes	serves
 readSegmentedRechunkPage	segmented_page_reads_direct	yes	1	no	yes	yes	serves
 readSegmentedRewritePage	segmented_page_reads_direct	yes	1	no	yes	yes	serves

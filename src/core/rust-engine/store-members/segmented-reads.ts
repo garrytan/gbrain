@@ -1,3 +1,8 @@
+import type {ResolvedColumn} from '../../types.ts';
+import type {SegmentedVectorInstall} from '../../engine-sql/segmented-writes.ts';
+import type {RustEngine} from '../../rust-engine.ts';
+import type {StoreBrain} from '../store.ts';
+import {mapStoreError} from '../store-errors.ts';
 import type {SegmentedLivePageRow,SegmentedRechunkPageRow,SegmentedRewritePageRow,SegmentedStaleRowsOpts,SegmentedStaleRowRow,LiveEmbedSegmentRow,SegmentChunkRowRow} from '../../engine-sql/segmented-writes.ts';
 import {refuseMember,storeCall,type StoreMember} from './common.ts';
 export const readSegmentedLivePage: StoreMember<[pageId: number], SegmentedLivePageRow | null> = (brain, pageId) =>
@@ -42,3 +47,37 @@ export const listLiveEmbedSegments: StoreMember<[pageId: number], LiveEmbedSegme
 
 export const listSegmentChunkRows: StoreMember<[pageId: number, occurrenceId: number], SegmentChunkRowRow[]> = (brain, pageId, occurrenceId) =>
   storeCall({ member: 'listSegmentChunkRows' }, () => brain.listSegmentChunkRows(pageId, occurrenceId));
+
+const MATERIALIZING_REVISION = 'gbrain.materializing_revision';
+
+export const restorePageUpdatedAt: StoreMember<[pageId: number, updatedUs: string], void> = async (brain, pageId, updatedUs) => {
+  await storeCall({ member: 'restorePageUpdatedAt' }, () => brain.restorePageUpdatedAt(pageId, updatedUs));
+};
+
+export const restorePageDeletedAt: StoreMember<[pageId: number, deletedAt: string], void> = async (brain, pageId, deletedAt) => {
+  await storeCall({ member: 'restorePageDeletedAt' }, () => brain.restorePageDeletedAt(pageId, String(deletedAt)));
+};
+
+export const splitManifestGeneration: StoreMember<[pageId: number, generation: number, stagingId: string], void> =
+  async (brain, pageId, generation, stagingId) => {
+    await storeCall({ member: 'splitManifestGeneration' }, () => brain.splitManifestGeneration(pageId, generation, stagingId));
+  };
+
+export const setSegmentedVersionHash: StoreMember<[pageId: number, generation: number, contentHash: string, bodyBytes: number], void> =
+  async (brain, pageId, generation, contentHash, bodyBytes) => {
+    await storeCall({ member: 'setSegmentedVersionHash' }, () => brain.setSegmentedVersionHash(pageId, generation, contentHash, bodyBytes));
+  };
+
+export const setMaterializingRevision = async function setMaterializingRevision(this: RustEngine, _brain: StoreBrain, revision: string): Promise<void> {
+  const scope = this._txScope;
+  if (scope?.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'setMaterializingRevision' });
+  scope?.settings.set(MATERIALIZING_REVISION, revision);
+};
+
+export const installSegmentedVectors: StoreMember<[pageId: number, column: ResolvedColumn, model: string | null, vectors: readonly SegmentedVectorInstall[]], number> =
+  async (brain, pageId, column, model, vectors) => {
+    storeColumn('installSegmentedVectors', column.name);
+    if (vectors.length === 0) return 0;
+    const updates = vectors.map(v => ({ chunk_index: v.chunk_index, chunk_text: v.chunk_text, vector: Array.from(v.vector), hash: v.hash, expected: v.expected }));
+    return storeCall({ member: 'installSegmentedVectors' }, () => brain.installSegmentedVectors(pageId, model ?? undefined, updates));
+  };
