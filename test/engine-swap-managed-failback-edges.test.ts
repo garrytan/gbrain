@@ -31,6 +31,8 @@ import { isoTimestamp } from '../src/core/persistence/graduation-digest.ts';
 import { readHeldPages } from '../src/core/persistence/held-reads.ts';
 import { withGraduationRun } from '../src/core/persistence/graduation-schema.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { subprocessProber } from '../src/core/engine-swap/route.ts';
+import { readBrainRef } from '../src/core/brain-ref.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { HOST, openFailbackWorld, RUN, type FailbackArm, type FailbackWorld } from './helpers/failback-world.ts';
@@ -547,6 +549,28 @@ for (const arm of arms) {
       expect(await inHome(w, async () => failback.strandedAfterRestore(readSwapRecord(w.deps.recordPath)!))).toBe(false);
       expect(await primaryFenced(w.primary, RUN)).toBe(true);
     }, () => ({ fs: stopBeforeSwitched(stranded) }));
+    if (arm.previous.engine === 'postgres') scenario(arm, 'B: a fresh process connected to another Postgres brain cannot prove the failback destination', async w => {
+      const other = await isolatedPersistencePostgres(URL_!, 'instance', 2, { collation: 'en_US' });
+      try {
+        const path = join(w.home, '.gbrain', 'config.json');
+        w.deps.beforeProbe = async () => {
+          const config = JSON.parse(readFileSync(path, 'utf8'));
+          writeFileSync(path, JSON.stringify({ ...config, engine: 'postgres', database_url: other.databaseUrl }));
+        };
+        const probe = subprocessProber([process.execPath, join(process.cwd(), 'src/cli.ts')], {
+          PATH: process.env.PATH, HOME: w.home, GBRAIN_HOME: w.home, TMPDIR: '/var/tmp',
+        });
+        w.deps.prober = async () => {
+          const result = await probe();
+          expect(result.ok).toBe(true);
+          expect(await readBrainRef(other.engine)).not.toBe(await readBrainRef(w.primary));
+          return result;
+        };
+        const plan = await inHome(w, () => planFailback(w.deps));
+        expect((await rejection(inHome(w, () => runFailback(w.deps, plan.plan_hash)))).reason).toBe('verification_incomplete');
+        expect(readSwapRecord(w.deps.recordPath)!.failback!.state).not.toBe('succeeded');
+      } finally { await other.close(); }
+    });
     if (arm.previous.engine === 'pglite') scenario(arm, 'C10: a plain CLI rerun restores Rust when a late request prevents planning', async w => {
       const hash = await strand(w);
       await execReplica(w.rust, `UPDATE persistence_requests SET state = 'queued' WHERE request_id = $1::uuid`, [REQ(1)]);
