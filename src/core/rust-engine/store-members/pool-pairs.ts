@@ -1,3 +1,6 @@
+import {withDates} from '../store-codec.ts';
+const FACT_DATES=['valid_from','valid_until','expired_at','consolidated_at','embedded_at','created_at'] as const;
+const withVector=(row:Row):Row=>Array.isArray(row.embedding)?{...row,embedding:new Float32Array(row.embedding as number[])}:row;
 import type {BrainEngine} from '../../engine.ts';
 import type {FactPoolScope,FactPoolFilters} from '../../engine-sql/facts-trust.ts';
 import {escapeLikePattern} from '../../cjk.ts';
@@ -38,4 +41,12 @@ export const listPoolEntityPairs: Member<'listPoolEntityPairs'> = async (brain, 
   const member = 'listPoolEntityPairs';
   const pool = poolArgs(member, scope, filters);
   return storeCall({ member }, () => brain.listPoolEntityPairs({ pool }));
+};
+
+export const listPooledFactRows: Member<'listPooledFactRows'> = async (brain, scope, filters, ids) => {
+  const member = 'listPooledFactRows';
+  if (!ids.every(Number.isSafeInteger)) refuseMember(member, 'a fact id that is not an integer');
+  const pool = poolArgs(member, scope, filters);
+  const found: Row[] = await storeCall({ member }, () => brain.listPooledFactRows({ pool, ids: [...ids] }));
+  return found.map(row => withDates(withVector(row), FACT_DATES)) as never;
 };

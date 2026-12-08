@@ -1,3 +1,4 @@
+import type {FactRowSqlShape} from './facts.ts';
 import type {FactPoolFilters} from './facts-trust.ts';
 /**
  * Group 5 facts statements, recall's candidate-pool reads (docs/research/rust-cli-contract-map.md, "Facts queries, purge and
@@ -53,4 +54,9 @@ export async function listPoolUnbackedKeys(raw: EngineRawRead, scope: FactPoolSc
 export async function listPoolEntityPairs(raw: EngineRawRead, scope: FactPoolScope, filters: FactPoolFilters): Promise<Array<{ source_id: string; entity_slug: string }>> {
   const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT f.source_id COLLATE "C", f.entity_slug COLLATE "C" FROM facts f WHERE ${poolWhere(scope, filters)} AND f.entity_slug IS NOT NULL ORDER BY f.source_id COLLATE "C", f.entity_slug COLLATE "C"`);
   return raw<{ source_id: string; entity_slug: string }>(text, params);
+}
+
+export async function listPooledFactRows(raw: EngineRawRead, scope: FactPoolScope, filters: FactPoolFilters | undefined, ids: readonly number[]): Promise<FactRowSqlShape[]> {
+  const { text, params } = renderFragment(sqlFragment`SELECT f.* FROM facts f WHERE ${poolWhere(scope, filters)} AND f.id = ANY(${[...ids]}::bigint[])`);
+  return raw<FactRowSqlShape>(text, params);
 }

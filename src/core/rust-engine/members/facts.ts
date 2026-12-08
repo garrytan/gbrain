@@ -3,6 +3,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const FACTS_MEMBERS = {
+  listPooledFactRows: 'facts',
   listPoolUnbackedKeys: 'facts',
   listPoolEntityPairs: 'facts',
   readFactsEmbeddingColumn: 'facts',
