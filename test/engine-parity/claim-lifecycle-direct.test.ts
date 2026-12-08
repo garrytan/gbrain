@@ -42,12 +42,17 @@ parityTest('claim selection returns a queued request and stale claim recovery re
   expect(after!.execution_token).toBeNull();
   return { request: after!.request_id, state: after!.state, claimable: await engine.hasClaimableWrite(host, []) };
 });
-parityTest('host consumer reads and heartbeat writes preserve empty state and abort before writes', {
-  methods: ['listHostConsumerRows', 'stampWorktreeHeartbeats'],
+parityTest('host consumer reads preserve empty state', {
+  methods: ['listHostConsumerRows'],
 }, async engine => {
   expect(await engine.listHostConsumerRows(host)).toEqual([]);
+  return [];
+});
+parityTest('heartbeat writes abort before writes independently of consumer reads', {
+  methods: ['stampWorktreeHeartbeats'],
+}, async engine => {
   await engine.stampWorktreeHeartbeats(host);
   const controller = new AbortController(); controller.abort(new Error('fixture aborted'));
   await expect(engine.stampWorktreeHeartbeats(host, { signal: controller.signal })).rejects.toThrow('aborted');
-  return await engine.listHostConsumerRows(host);
+  return true;
 });

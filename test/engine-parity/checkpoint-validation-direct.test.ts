@@ -39,3 +39,29 @@ parityTest('sync checkpoint validation selects a matching open receipt and exclu
   expect(result.wrong).toBe('51000000-0000-4000-8000-000000000002');
   return { receipt: result.receipt, rows: result.rows.map(row => row.request_id), open: result.open, wrong: result.wrong };
 });
+
+parityTest('checkpoint reads accept brace-wrapped and compact UUIDs, including self-request exclusion', {
+  methods: ['readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readOpenPassWork'],
+}, async (engine, backend) => {
+  const requestId = await seed(engine, backend);
+  const forms = [
+    { worktreeId: `{${id}}`, selfRequestId: `{${requestId}}` },
+    { worktreeId: id.replaceAll('-', ''), selfRequestId: requestId.replaceAll('-', '') },
+  ];
+  const results = await Promise.all(forms.map(async ({ worktreeId, selfRequestId }) => {
+    const spec = { worktreeId, runId: 'fixture-run', superseded: [], ranges: [] };
+    return {
+      receipt: await engine.readIncompleteSyncReceipt(spec),
+      rows: (await engine.readIncompleteSyncReceiptRows(spec)).map(row => row.request_id),
+      open: await engine.readOpenPassWork({ worktreeId, selfRequestId: id, ownRecovery: false }),
+      selfExcluded: await engine.readOpenPassWork({ worktreeId, selfRequestId, ownRecovery: false }),
+    };
+  }));
+  for (const result of results) {
+    expect(result.receipt).toBe(requestId);
+    expect(result.rows).toEqual([requestId]);
+    expect(result.open).toBe(requestId);
+    expect(result.selfExcluded).toBeNull();
+  }
+  return results;
+});

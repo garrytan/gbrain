@@ -563,9 +563,9 @@ computeFactFingerprints	fact_write_reads_direct	yes	1	no	yes	yes	serves
 readReceiptBudget	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
 listCompactableReceipts	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
 listCapacityCounters	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
-readIncompleteSyncReceipt	checkpoint_validation_direct	yes	1	no	yes	yes	serves
-readOpenPassWork	checkpoint_validation_direct	yes	1	no	yes	yes	serves
-readIncompleteSyncReceiptRows	checkpoint_validation_direct	yes	1	no	yes	yes	serves
+readIncompleteSyncReceipt	checkpoint_validation_direct	yes	2	no	yes	yes	serves
+readOpenPassWork	checkpoint_validation_direct	yes	2	no	yes	yes	serves
+readIncompleteSyncReceiptRows	checkpoint_validation_direct	yes	2	no	yes	yes	serves
 readLiveGenerationRow	generation_reads_direct	yes	1	no	yes	yes	serves
 readGenerationRestored	generation_reads_direct	yes	1	no	yes	yes	serves
 clearTieHeldGenerationRows	generation_reads_direct	yes	1	no	yes	yes	serves
