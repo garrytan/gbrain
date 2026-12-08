@@ -235,8 +235,11 @@ function proposalAsReceiptRow(proposal: import('../persistence/memory-proposals.
  * current grants and attest operations may no longer name. Reading it is a receipt operation, so the caller's grant is
  * checked for that one, exactly as for a held proposal; the principal, actor, source and page fences stay as accepted.
  */
-function approvedAsReceiptRow(row: WriteRequest, operation: ReceiptOperation): WriteRequest {
+async function approvedAsReceiptRow(engine: BrainEngine, row: WriteRequest, operation: ReceiptOperation): Promise<WriteRequest> {
   if (row.authority?.attestedOp !== 'memory_propose') return row;
+  const { getProposal } = await import('../persistence/memory-proposals.ts');
+  const proposal = await getProposal(engine, { kind: row.principal_kind, id: row.principal_id }, row.request_id);
+  if (proposal?.state !== 'approved') return row;
   const { attestedOp: _attestedOp, operations: _operations, ...authority } = row.authority;
   return { ...row, operation, authority: { ...authority, operations: [operation] } };
 }
@@ -287,7 +290,7 @@ export const persistenceOperations: Operation[] = [
       const { principal } = access;
       const { getWriteRequest, writeHealthFacts } = await import('../persistence/journal.ts');
       const own = await getWriteRequest(ctx.engine, principal, id);
-      if (own && !await visible(ctx, approvedAsReceiptRow(own, 'get_write_request'))) throw missing(callerSource(ctx));
+      if (own && !await visible(ctx, await approvedAsReceiptRow(ctx.engine, own, 'get_write_request'))) throw missing(callerSource(ctx));
       let row = own;
       if (!row) {
         const proposal = await ownProposal(ctx, principal, id, 'get_write_request');
@@ -326,9 +329,9 @@ export const persistenceOperations: Operation[] = [
         : typeof ctx.subagentId === 'number' ? [`wiki/agents/${ctx.subagentId}/*`] : [];
       const result = await listWriteRequests(ctx.engine, access.principal, {
         sourceId, before: params.before as string | undefined, limit,
-        slugPrefixes: access.slugPrefixes, slugAllowList,
-        authorizationRow: row => approvedAsReceiptRow(row, 'list_write_requests'),
-        authorize: row => visible(ctx, approvedAsReceiptRow(row, 'list_write_requests')),
+        slugPrefixes: access.slugPrefixes, operations: access.operations, slugAllowList,
+        authorizationRow: row => approvedAsReceiptRow(ctx.engine, row, 'list_write_requests'),
+        authorize: async row => visible(ctx, await approvedAsReceiptRow(ctx.engine, row, 'list_write_requests')),
       });
       const { writeHealthFacts } = await import('../persistence/journal.ts');
       const facts = await writeHealthFacts(ctx.engine, result.requests);

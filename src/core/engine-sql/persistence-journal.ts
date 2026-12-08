@@ -256,7 +256,9 @@ export function listWriteRequestRows(exec: LegacyUnscopedRead, principalKind: st
           THEN left(lower(r.slug),length(p.prefix))=p.prefix
           ELSE lower(r.slug)=p.prefix OR left(lower(r.slug),length(p.prefix)+1)=p.prefix||'/' END)))
       AND ($7::text[] IS NULL OR COALESCE(r.authority->>'attestedOp', r.operation)=ANY($7::text[])
-        OR ('list_write_requests'=ANY($7::text[]) AND r.authority->>'attestedOp'='memory_propose'))
+        OR ('list_write_requests'=ANY($7::text[]) AND r.authority->>'attestedOp'='memory_propose'
+          AND EXISTS (SELECT 1 FROM memory_proposals p WHERE p.principal_kind=r.principal_kind AND p.principal_id=r.principal_id
+            AND p.request_id=r.request_id AND p.state='approved')))
       AND ($8::text[] IS NULL OR EXISTS (SELECT 1 FROM unnest($8::text[]) AS a(pattern)
         WHERE CASE WHEN right(a.pattern,2)='/*' THEN left(r.slug,length(a.pattern)-1)=left(a.pattern,length(a.pattern)-1)
           ELSE r.slug=a.pattern END))
