@@ -204,6 +204,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  releaseStaleOriginParkHolds: 'inspect origin park checkpoint records before another attempt; page reads alone cannot confirm release of stale hold fields',
   recordDerivationEdges: 'inspect the stored derivation edges before another attempt; the derived page alone cannot confirm its input graph',
   logMcpRequest: 'ask the operator to inspect request log rows before another attempt; aggregate request counts cannot identify one write',
   settleWakeWatch: 'ask the operator to inspect the wake forget queue and lease before another attempt; queue counts alone do not confirm one item',

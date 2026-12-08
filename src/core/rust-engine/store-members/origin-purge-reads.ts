@@ -6,3 +6,7 @@ const honorAliases = (): boolean => privateSnapshotFilterFragment('h').includes(
 
 export const listPurgeOrigins: Member<'listPurgeOrigins'> = (brain, ids, recheckParked) =>
   storeCall({ member: 'listPurgeOrigins' }, () => brain.listPurgeOrigins([...ids], recheckParked, honorAliases()));
+
+export const releaseStaleOriginParkHolds: Member<'releaseStaleOriginParkHolds'> = async (brain, op) => {
+  await storeCall({ member: 'releaseStaleOriginParkHolds' }, () => brain.releaseStaleOriginParkHolds(op));
+};

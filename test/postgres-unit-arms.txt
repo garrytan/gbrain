@@ -325,6 +325,7 @@ test/engine-parity/source-share-direct.test.ts
 test/engine-parity/source-suggestion.test.ts
 test/engine-parity/source-watermarks-direct.test.ts
 test/engine-parity/source-write-row-direct.test.ts
+test/engine-parity/stale-origin-release-direct.test.ts
 test/engine-parity/stats-vectors.test.ts
 test/engine-parity/stats.test.ts
 test/engine-parity/sync-admission-direct.test.ts

@@ -1,3 +1,4 @@
+import * as staleOriginRelease from './engine-sql/stale-origin-release.ts';
 import * as originPurgeReads from './engine-sql/origin-purge-reads.ts';
 import type {McpRequestLogRow} from './engine-sql/telemetry.ts';
 import * as takeProposals from './engine-sql/take-proposals.ts';
@@ -2101,6 +2102,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
   recordDerivationEdges(derived: factsTrustImpl.DerivationEdgeRef, sourceId: string | null, edges: readonly factsTrustImpl.DerivationEdgeRef[]) { return factsTrustImpl.recordDerivationEdges(this.rawRead, derived, sourceId, edges); }
   readSharedSkillServingEpoch() { return accessGrantsImpl.readSharedSkillServingEpoch(unscopedExecutor(this.engineSql, 'access grants: the serving epoch read ran unscoped through executeRaw')); }
   listPurgeOrigins(ids:readonly number[],recheckParked:boolean){return originPurgeReads.listPurgeOrigins(this,ids,recheckParked);}
+  releaseStaleOriginParkHolds(op:string){return staleOriginRelease.releaseStaleOriginParkHolds(this,op);}
   writerReleaseStore() { return writerReleaseImpl.writerReleaseStore(this); }
   groupPublishStore() { return groupPublishStoreImpl.groupPublishStore(this); }
   persistenceUpkeepStore() { return persistenceUpkeepImpl.persistenceUpkeepStore(this); }
