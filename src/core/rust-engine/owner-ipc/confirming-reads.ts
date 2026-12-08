@@ -11,6 +11,10 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'listPageTakeRowNums',
+  'hasFenceAbsentHold',
+  'hasPositionedPageFacts',
+  'listPageFenceFactCells',
   'readSourceAttestState',
   'readLiveOauthClients',
   'lockLegacyAccessTokens',

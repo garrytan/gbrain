@@ -3,6 +3,8 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const LEDGER_MEMBERS = {
+  listPageTakeRowNums: 'takes',
+  hasFenceAbsentHold: 'takes',
   deleteTakesByIds: 'takes',
   listTakeIdsLeavingFence: 'takes',
   pageHasFrontmatterKey: 'pages',

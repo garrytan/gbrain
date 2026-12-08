@@ -26,6 +26,10 @@ import type { FenceOverlayIncomingRow, FenceOverlayRow, HeldFenceCellKey, HeldFe
 import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 
 export interface ReadStatementMembers {
+  listPageTakeRowNums(pageId: number): Promise<number[]>;
+  hasFenceAbsentHold(sourceId: string, kind: string, ownerKey: string): Promise<boolean>;
+  hasPositionedPageFacts(sourceId: string, slug: string): Promise<boolean>;
+  listPageFenceFactCells(sourceId: string, slug: string): Promise<import('../engine-sql/fence-projection.ts').PageFenceFactCell[]>;
   deleteTakesByIds(ids: readonly number[]): Promise<void>;
   listTakeIdsLeavingFence(pageId: number, fence: TakesLeavingFence): Promise<number[]>;
   readInlinePageRegions(pageId: number): Promise<InlinePageRegionsRow | null>;
