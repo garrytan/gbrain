@@ -171,3 +171,45 @@ fn ship_finish_refuses_a_missing_managed_brain_singleton() {
     assert!(error.message.contains("persistence_brain"), "{error:?}");
     assert!(s.swap_fence().unwrap().is_none());
 }
+
+#[test]
+fn ship_negative_effect_id_refuses_the_whole_batch() {
+    let s = store();
+    let result = put(&s, "persistence_effects", vec![effect(&s, "1", U3, "first"), effect(&s, "-1", U4, "unsupported")]);
+    let error = result.unwrap_err();
+    assert!(error.message.contains("persistence_effects.id") && error.message.contains("-1"), "{error:?}");
+    assert_eq!(native_count(&s, "persistence_effects"), 0);
+}
+
+#[test]
+fn ship_finish_refuses_a_binding_to_a_missing_worktree() {
+    let s = store();
+    put_one(&s, "persistence_brain", brain_row_u5(&s));
+    let binding = full(&s, "persistence_source_bindings", &[
+        ("source_id","default"), ("source_incarnation",U6), ("worktree_id",U1),
+        ("relative_path","."), ("topology_generation","1")]);
+    put_one(&s, "persistence_source_bindings", binding);
+    let error = s.carry_managed_finish(SEED, RUN, None).unwrap_err();
+    assert!(error.message.contains("worktree"), "{error:?}");
+    assert!(s.swap_fence().unwrap().is_none());
+}
+
+fn ship_refresh(s: &Store, id: &str) -> SeedRow {
+    full(s, "persistence_worktree_refreshes", &[
+        ("id",id),("worktree_id",U1),("source_ids","{default}"),("principal_id",U2),
+        ("owner_epoch","1"),("topology_generation","1"),("state","draining"),
+        ("old_head","a"),("target_head","b"),("upstream_ref","origin/main"),
+        ("preserved_uncommitted","{}"),("outcome","{}"),("created_at",TS),("updated_at",TS)])
+}
+
+#[test]
+fn ship_finish_refuses_two_active_refreshes_for_one_worktree() {
+    let s = store();
+    put_one(&s, "persistence_brain", brain_row_u5(&s));
+    put_one(&s, "persistence_worktrees", worktree_row(&s, U1));
+    put_one(&s, "persistence_worktree_refreshes", ship_refresh(&s, U3));
+    put_one(&s, "persistence_worktree_refreshes", ship_refresh(&s, U4));
+    let error = s.carry_managed_finish(SEED, RUN, None).unwrap_err();
+    assert!(error.message.contains("refresh"), "{error:?}");
+    assert!(s.swap_fence().unwrap().is_none());
+}
