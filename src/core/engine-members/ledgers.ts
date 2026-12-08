@@ -1,3 +1,4 @@
+import type {ActiveTokenGrantField} from '../engine-sql/access-credentials.ts';
 import type {AccessRuleChanges,AccessRestampWindow} from '../engine-sql/access-policy.ts';
 import type {AccessRevisionInsert} from '../engine-sql/access-policy.ts';
 import type {AccessRuleRow,AccessRevisionQuery,AccessRevisionRow,AccessCoverageRow,AccessPolicyMarks} from '../engine-sql/access-policy.ts';
@@ -22,6 +23,9 @@ import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 
 export interface LedgerMembers {
+  setAccessTokenReadSharedRevision(id: string, revision: number | null): Promise<void>;
+  readActiveAccessTokenGrant(id: string, field: ActiveTokenGrantField): Promise<{ value: unknown } | null>;
+  accessTokenLive(id: string): Promise<boolean>;
   readTokenLifetimeClampedClients(): Promise<string[]>;
   setOauthClientTokenTtl(clientId: string, ttlSeconds: number): Promise<boolean>;
   oauthClientLive(clientId: string): Promise<boolean>;

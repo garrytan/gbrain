@@ -11,6 +11,8 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readActiveAccessTokenGrant',
+  'accessTokenLive',
   'readTokenLifetimeClampedClients',
   'oauthClientLive',
   'readAccessPolicyMarks',
@@ -181,6 +183,7 @@ const decideKey = 'readDecideState for that key';
 const calibration = 'getDecideCalibration for that id';
 
 export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
+  setAccessTokenReadSharedRevision: 'ask the operator to inspect the client lifetime before another attempt; liveness alone cannot confirm a lifetime write',
   setOauthClientTokenTtl: 'ask the operator to inspect the client lifetime before another attempt; liveness alone cannot confirm a lifetime write',
   replaceAccessInvalidCoverage: 'ask the operator to inspect the source policy state before another attempt; a lost transaction lock needs transaction recovery',
   finishAccessRestamp: 'ask the operator to inspect the source policy state before another attempt; a lost transaction lock needs transaction recovery',

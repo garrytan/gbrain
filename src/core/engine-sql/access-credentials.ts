@@ -286,3 +286,18 @@ export async function readTokenLifetimeClampedClients(tx: Raw): Promise<string[]
   const rows = await tx.executeRaw<{ client_id: string }>(CREDENTIAL_SQL.clamped_clients);
   return rows.map(r => r.client_id);
 }
+
+export type ActiveTokenGrantField = 'private_pages' | 'permissions';
+
+export async function readActiveAccessTokenGrant(tx: Raw, id: string, field: ActiveTokenGrantField): Promise<{ value: unknown } | null> {
+  const [row] = await tx.executeRaw<Record<string, unknown>>(field === 'private_pages' ? CREDENTIAL_SQL.token_private_pages : CREDENTIAL_SQL.token_permissions, [id]);
+  return row ? { value: row[field] } : null;
+}
+
+export async function accessTokenLive(tx: Raw, id: string): Promise<boolean> {
+  return (await tx.executeRaw(CREDENTIAL_SQL.token_live, [id])).length > 0;
+}
+
+export async function setAccessTokenReadSharedRevision(tx: Raw, id: string, revision: number | null): Promise<void> {
+  await tx.executeRaw('UPDATE access_tokens SET read_shared_revision = $2 WHERE id = $1::uuid', [id, revision]);
+}
