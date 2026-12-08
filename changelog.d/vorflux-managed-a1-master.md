@@ -7,3 +7,8 @@
 ### Changed
 - The store crate boundary check now allows one more pair in the planned direction: `persistence` -> `seed` (ops -> sync), which the managed carry needs to read seed rows. Two pairs that no code uses any more (`generations` -> `seed` and `link_queries` -> `seed`) leave the list, so the frozen set goes from 685 pairs to 684.
 - A fresh or unmanaged Rust store is unchanged and keeps storage format 25.
+
+### Limits
+- Native carry refuses publication-enabled managed state before changing identity or raising its fence. Native restore refuses carried authority and notifier execution state without changing either. No managed-swap caller or abort command ships in this cut.
+- Managed shared-skill activation on Rust waits for its raw-SQL steps to be ported. Native managed publication requires fresh current-owner registration; host-ID equality is not authentication.
+- Final validation checks checkpoint parents without retaining all request/effect payloads. Native effect allocation refuses the signed sequence ceiling, and recovery JSON null and missing required request columns refuse atomically.
